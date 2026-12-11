@@ -88,6 +88,20 @@ function commands(dryRun, hooks, print) {
   return {run, gitAt};
 }
 
+// GitHub can lag behind a push: poll with backoff for about two minutes.
+const settleDelays = [1, 2, 4, 8, 15, 30, 30, 30];
+function waitFor(check) {
+  for (const delay of [0, ...settleDelays]) {
+    if (delay) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay * 1000);
+    const value = check();
+    if (value) return value;
+  }
+}
+
+function shellArgument(arg) {
+  return /^[\w@%+=:,./\\-]+$/.test(arg) ? arg : '"' + arg.replaceAll('"', '\\"') + '"';
+}
+
 function within(parent, child) {
   const path = relative(parent, child);
   return !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep);
@@ -288,6 +302,17 @@ function publish(settings, scratch, createScratch, report) {
   }
   const publicRepository = githubRepo(origin);
   const repo = publicRepository ? ['--repo', publicRepository] : [];
+  const [apiHost, apiOwner, apiName] = publicRepository?.split('/') ?? [];
+  const api = path => [apiHost ? `repos/${apiOwner}/${apiName}/${path}` : `repos/{owner}/{repo}/${path}`,
+    ...(apiHost ? ['--hostname', apiHost] : [])];
+  const resumeCommand = 'npm run publish-public -- '+[commit,'--public',publicRoot,'--channel',settings.channel,
+    ...(settings.hotfix ? ['--hotfix',settings.hotfix] : []),
+    ...(settings.message !== undefined ? ['--message',settings.message] : []),
+    ...(settings.urgentCanary !== undefined ? ['--urgent-canary',settings.urgentCanary] : []),
+    ...(settings.canarySequence !== undefined ? ['--canary-sequence',settings.canarySequence] : []),
+    ...(settings.overrideSmoke !== undefined ? ['--override-smoke',settings.overrideSmoke] : []),
+    '--tag', ...(settings.json ? ['--json'] : [])].map(shellArgument).join(' ');
+  const pushed = resume => { if (!settings.dryRun) report.resume = resume; };
   if (source(['remote']).split(/\r?\n/).includes('origin')) {
     const urls = source(['remote', 'get-url', '--all', 'origin']).trim().split(/\r?\n/);
     if (urls.some(url => url === origin || (publicRepository && githubRepo(url)?.toLowerCase() === publicRepository.toLowerCase()))) {
@@ -303,6 +328,17 @@ function publish(settings, scratch, createScratch, report) {
       canaryTag: releases.find(release=>release.channel==='canary')?.tag ?? null,
     };
   };
+  if (canary) {
+    const {stableTag} = report.readTags();
+    const stable = stableTag && releaseVersion(stableTag);
+    if (stable && compareReleaseVersions(version, stable.version) <= 0) {
+      const [major,minor,patch] = stable.version.split('.');
+      throw Error('Canary '+version+' is not newer than stable '+stable.tag+
+        '. A canary after a stable release is a pre-release of the next version: run npm version patch --no-git-tag-version'+
+        ' until the version is above '+stable.version+' and add a ## '+major+'.'+minor+'.'+(BigInt(patch)+1n)+
+        ' section to CHANGELOG.md.');
+    }
+  }
   const smokeState = defaultStateDirectory();
   if (!settings.stage && !hasSmokeDelivery(commit,smokeState) && !(canary && settings.overrideSmoke))
     throw Error('No recorded smoke delivery for '+commit+'. Run the release smoke.'+
@@ -380,6 +416,14 @@ function publish(settings, scratch, createScratch, report) {
       .filter(([ref])=>!canary || releaseVersion(ref.slice(tagPrefix.length).replace(/\^\{\}$/,''))?.day===day));
   }
   function selectTag(date, merged) {
+    if (canary) {
+      // A same-day sequence must not sort below a canary already tagged on a later day.
+      const latest = target(['ls-remote','--tags','--refs','origin',tagPrefix+'v'+version+'-canary.*']).trim().split(/\r?\n/)
+        .map(line=>releaseVersion(line.split('\t')[1]?.slice(tagPrefix.length)??''))
+        .filter(tag=>tag?.channel==='canary' && tag.core===version)
+        .sort((a,b)=>compareReleaseVersions(b.version,a.version))[0];
+      if (latest && latest.day > daily(date)) date = latest.day.replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3');
+    }
     const tag = tagFor(date);
     const listed = remoteTags(date);
     const refs = [...listed.keys()].filter(ref=>!ref.endsWith('^{}'));
@@ -530,18 +574,31 @@ function publish(settings, scratch, createScratch, report) {
         ...(advance ? ['--atomic','--force-with-lease='+publicRef+':'+remote] : []),
         'origin', ...(advance ? [merged+':'+publicRef] : []), tagRef + ':' + tagRef], {write: true});
       if (!settings.dryRun) report.publishedTag = tag;
+      pushed('Resume with: '+resumeCommand);
     }
+    if (settings.dryRun) print('Would wait until GitHub reports tag '+tag+'.');
+    else if (!waitFor(()=>run('gh',['api',...api('git/ref/tags/'+tag),'--jq','.ref'],publicRoot,{allowFailure:true})
+        ?.trim() === tagRef))
+      throw Error('GitHub did not report tag '+tag+' within two minutes.');
     run('gh', ['release','create',tag,...repo,'--verify-tag','--title',title,'--notes',notes,
       ...(canary?['--prerelease','--latest=false']:['--latest'])],publicRoot,{write:true});
     if (!settings.dryRun) report.publishedTag = tag;
     return {status:settings.dryRun?'planned':'released',tag,commit:merged,branch:publicBranch,channel:settings.channel,ciRun};
   }
   function checkPullRequest(pr) {
-    run('gh',['pr','checks',pr,...repo,'--required','--watch'],publicRoot,{write:true});
-    const json = run('gh',['pr','checks',pr,...repo,'--required','--json','name,bucket'],publicRoot,{write:true});
+    // The public repository has no required checks, so watch every check of the pull request.
+    const list = () => run('gh',['pr','checks',pr,...repo,'--json','name,bucket'],publicRoot,{write:true,allowFailure:true});
+    const reported = () => { const checks = JSON.parse(list() || '[]'); return checks.length && checks; };
+    if (!settings.dryRun && !waitFor(reported))
+      throw Error('GitHub reported no checks for the release pull request '+pr+' within two minutes.');
+    run('gh',['pr','checks',pr,...repo,'--watch'],publicRoot,{write:true});
+    const checks = reported();
     if (settings.dryRun) return;
-    if (!JSON.parse(json).some(check=>check.name==='ci' && check.bucket==='pass'))
-      throw Error('The release pull request needs a passing required check named ci.');
+    const unfinished = (checks || []).filter(check=>!['pass','skipping'].includes(check.bucket));
+    if (unfinished.length) throw Error('The release pull request has checks that did not succeed: '+
+      unfinished.map(check=>check.name+' ('+check.bucket+')').join(', ')+'.');
+    if (!checks.some(check=>check.name==='ci' && check.bucket==='pass'))
+      throw Error('The release pull request needs a passing check named ci.');
   }
   const next = canary ? remoteTip(nextRef) : '';
   const read = settings.dryRun ? target : history;
@@ -670,22 +727,27 @@ function publish(settings, scratch, createScratch, report) {
     const [proposalTree,parents] = target(['show','-s','--format=%T%n%P',proposal]).trim().split(/\r?\n/);
     if (proposalTree !== tree || parents !== head) throw Error('The public commit differs from the verified release tree or base.');
   }
-  if (initialCanary)
+  const clone = shellArgument(publicRoot);
+  if (initialCanary) {
     target(['push','--no-follow-tags','--recurse-submodules=no','--force-with-lease='+publicRef+':','origin',head+':'+publicRef],{write:true});
+    pushed('Resume with: git -C '+clone+' switch -C '+publicBranch+' '+head+' && git -C '+clone+' branch -D '+branch+
+      ', then rerun the same publish-public command.');
+  }
   target(['push', '--no-follow-tags', '--recurse-submodules=no', 'origin', proposal+':refs/heads/' + branch], {write: true});
+  pushed('The release branch '+branch+' is on origin. Open a pull request from it into '+publicBranch+
+    ', merge it once all its checks pass, then resume with: '+resumeCommand);
   const pr = run('gh', ['pr', 'create', ...repo, '--base', publicBranch, '--head', branch, '--title', title, '--body-file', bodyFile],
     publicRoot, {write: true}).trim().split(/\r?\n/).at(-1);
   if (!settings.dryRun) {
     if (!/^https?:\/\/\S+\/pull\/\d+$/.test(pr)) throw Error('gh did not return a pull request URL.');
     print(pr);
+    pushed('Merge the release pull request '+pr+' once all its checks pass, then resume with: '+resumeCommand);
   }
   if (settings.merge) {
     const url = pr || '<pull-request-url>';
     checkPullRequest(url);
-    const [hostname, owner, repository] = publicRepository?.split('/') ?? [];
-    const usePullRequest = !canary || run('gh',['api',
-      hostname ? `repos/${owner}/${repository}/branches/${publicBranch}` : `repos/{owner}/{repo}/branches/${publicBranch}`,
-      ...(hostname ? ['--hostname', hostname] : []), '--jq', '.protected'], publicRoot,{write:true}).trim() !== 'false';
+    const usePullRequest = !canary ||
+      run('gh',['api',...api('branches/'+publicBranch),'--jq','.protected'],publicRoot,{write:true}).trim() !== 'false';
     if (!(settings.dryRun && initialCanary) && head !== remoteTip(publicRef))
       throw Error('origin/'+publicBranch+' advanced while the release pull request was open.');
     if (canary) {
@@ -704,6 +766,7 @@ function publish(settings, scratch, createScratch, report) {
       target(['push','--no-follow-tags','--recurse-submodules=no','--force-with-lease='+publicRef+':'+head,
         'origin',proposal+':'+publicRef],{write:true});
     }
+    pushed('Resume with: '+resumeCommand);
     const tracking = 'refs/remotes/origin/'+publicBranch;
     target(['fetch','--no-tags','--no-recurse-submodules','origin',publicRef+':'+tracking],{write:true});
     const merged = settings.dryRun ? '<merged-commit>' : mergedRelease(target,tracking,commit,entries,publicBranch);
@@ -728,8 +791,9 @@ try {
     finally { if (created) rmSync(scratch,{recursive:true,force:true}); }
   }
 } catch (error) {
-  if (settings?.json) result = {status:'error',message:error.message,ciRun:error.ciRun??null};
-  else console.error(error.message);
+  const message = error.message+(report.resume ? '\n'+report.resume : '');
+  if (settings?.json) result = {status:'error',message,ciRun:error.ciRun??null,resume:report.resume??null};
+  else console.error(message);
   process.exitCode = 1;
 }
 let currentTags;

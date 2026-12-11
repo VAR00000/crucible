@@ -24,7 +24,8 @@ async function step(key,name,action){
 }
 
 await step('npm','npm dependencies',()=>{
- execFileSync(process.env.ComSpec??'cmd.exe',['/d','/s','/c','npm update'],{cwd:root,stdio:'inherit',windowsHide:true});
+ if(process.platform==='win32')execFileSync(process.env.ComSpec??'cmd.exe',['/d','/s','/c','npm update'],{cwd:root,stdio:'inherit',windowsHide:true});
+ else execFileSync('npm',['update'],{cwd:root,stdio:'inherit'});
 });
 await step('temporal','Temporal images and services',()=>updateTemporalDeployment({directory:join(factoryHome(process.env.LOCALAPPDATA??''),'temporal')}));
 await step('codebase-memory','Codebase Memory',async()=>{
@@ -42,12 +43,16 @@ await step('temporal-cli','Temporal CLI test fixture',async()=>{
  let failed=false;
  try{
   mkdirSync(unpacked);
-  const archive=await downloadVerifiedAsset(releases,version,`temporal_cli_${version}_windows_${arch}.zip`,scratch,120000);
-  execFileSync(windowsTar(),['-xf',archive.path,'-C',unpacked],{windowsHide:true});
-  const reported=execFileSync(join(unpacked,'temporal.exe'),['--version'],{encoding:'utf8',windowsHide:true});
-  if(!reported.includes(version))throw Error(`temporal.exe does not report ${version}`);
+  const windows=process.platform==='win32';
+  const archive=await downloadVerifiedAsset(releases,version,
+   windows?`temporal_cli_${version}_windows_${arch}.zip`:`temporal_cli_${version}_linux_${arch}.tar.gz`,scratch,120000);
+  execFileSync(windows?windowsTar():'tar',['-xf',archive.path,'-C',unpacked],{windowsHide:true});
+  const unpackedCli=join(unpacked,windows?'temporal.exe':'temporal');
+  const reported=execFileSync(unpackedCli,['--version'],{encoding:'utf8',windowsHide:true});
+  if(!reported.includes(version))throw Error(`temporal does not report ${version}`);
   mkdirSync(target,{recursive:true});
-  copyFileSync(join(unpacked,'temporal.exe'),join(target,'temporal.exe.tmp'));renameSync(join(target,'temporal.exe.tmp'),join(target,'temporal.exe'));
+  // Linux development keeps the fixture's recorded file name, so check inputs and receipts stay the same.
+  copyFileSync(unpackedCli,join(target,'temporal.exe.tmp'));renameSync(join(target,'temporal.exe.tmp'),join(target,'temporal.exe'));
   writeFileSync(record,JSON.stringify({version,archiveSha256:archive.sha256}));
   return `updated ${current??'(none)'} -> ${version}`;
  }catch(error){

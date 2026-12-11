@@ -12,6 +12,7 @@ import {pathToFileURL} from 'node:url';
 import {GitDelivery} from '../src/git.ts';
 import {FactoryStore} from '../src/store.ts';
 import {signedInAgentCiSkip, herdrCoreSkip} from './fixture-prerequisites.ts';
+import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
 
 const execute=promisify(execFile),cli=resolve('src/cli.ts');
 // Chat refuses to start without its configured backend CLI. Startup discovery is backend-neutral, so these
@@ -32,7 +33,7 @@ writeFileSync(preload,`import {registerHooks} from 'node:module';
 const environment={...process.env,LOCALAPPDATA:appData,HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1',
  DOTNET_CLI_HOME:join(appData,'dotnet'),NUGET_PACKAGES:join(appData,'nuget'),
  DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_GENERATE_ASPNET_CERTIFICATE:'false',DOTNET_ADD_GLOBAL_TOOLS_TO_PATH:'false',
- HERDR_CORE_PATH:process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!,'Programs','herdr-core','hc.exe')};
+ HERDR_CORE_PATH:process.env.HERDR_CORE_PATH??defaultHerdrCorePath()};
 const claudeReady=!signedInAgentCiSkip&&!herdrCoreSkip&&(()=>{
   const status=spawnSync('claude',['auth','status','--json'],{encoding:'utf8',windowsHide:true,timeout:15000,shell:false});
   try{return JSON.parse(status.stdout).loggedIn===true;}catch{return false;}
