@@ -7,6 +7,7 @@ import {resolve} from 'node:path';
 import {processIdentity} from './process-identity.ts';
 import {GitDelivery} from './git.ts';
 import {blockedRoots,shortReason} from './outcome-text.ts';
+import {prototypeDelivery} from './prototype-delivery.ts';
 import {expiredOwnerResponse} from './owner-hold.ts';
 import {narrowedTicket,type DecisionRecord,type NarrowedTicket,type Remainder} from './orchestrator-triage.ts';
 import {acceptanceSection,backfillProjectClosed,checklist,existingOutcomeTicket,openTracker,projectTracker,rerunOutcomeRef,ticketAcceptanceRegistration,ticketIdentity,validatedTicketRef,
@@ -14,7 +15,7 @@ import {acceptanceSection,backfillProjectClosed,checklist,existingOutcomeTicket,
 import {archivedProjects} from './dashboard-archive.ts';
 import {stateLocation} from './path-identity.ts';
 import {decisionsAt,retainedTicketReports,retainedTicketVerdict,ticketCriteriaMatchCommit,ticketVerdictInGoal} from './ticket-verdict.ts';
-import type {TicketCriterionEvidence,TicketNeedCheck,TicketSatisfaction} from './ticket-need.ts';
+import type {TicketCriterionEvidence,TicketNeedCheck,} from './ticket-need.ts';
 import type {CiReceipt} from './ci-check.ts';
 import {ciEvidenceText} from './remote-ci.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
@@ -71,14 +72,14 @@ function ticketWriter(store:FactoryStore,id:string,key:string,previous?:TicketOw
   return {owner:{pid:process.pid,identity:writerIdentity},[Symbol.dispose](){activeTicketWrites.delete(identity);}};
 }
 
-interface Outcome {key:string;outcome:string;acceptance:string[];dependencies:string[];ticket?:TicketSpec;changesDecision?:number[]}
+interface Outcome {key:string;outcome:string;acceptance:string[];dependencies:string[];ticket?:TicketSpec;changesDecision?:number[];prototype?:boolean}
 /** Plan outcomes in dependency order (or the single `outcome` key the goal workflow uses), so prerequisites get tickets first. */
 function outcomes(intake:Intake):Outcome[]{
   const brief=intake.brief!;
   if(!intake.plan){
     const rerun=brief.ticket?.ref?undefined:rerunOutcomeRef(intake);
     return [{key:'outcome',outcome:brief.outcome,acceptance:brief.acceptance,dependencies:[],
-      ticket:rerun?{ref:rerun}:brief.ticket,changesDecision:brief.changesDecision}];
+      ticket:rerun?{ref:rerun}:brief.ticket,changesDecision:brief.changesDecision,prototype:brief.prototype}];
   }
   const ordered:Outcome[]=[],seen=new Set<string>();
   const visit=(item:Outcome)=>{
@@ -122,6 +123,7 @@ function ticketBody(intake:Intake,item:Outcome,dependencies:string[]){
   const marker=`_Crucible intake ${intake.id}, outcome \`${item.key}\`. The factory comments the delivering commit and closes this ticket when the outcome is delivered._`;
   return {marker,acceptanceOffset:prefix.length,body:prefix+[acceptanceSection(item.acceptance),'## Delivery',
     ...(item.changesDecision?.length?[`Changes recorded architecture decision: invariant ${item.changesDecision.join(', ')}. The delivery updates ARCHITECTURE.md or its decision record.`]:[]),
+    ...(item.prototype?[prototypeDelivery]:[]),
     ...(dependencies.length?[dependencies.map(url=>`Depends on: ${url}`).join('\n')]:[]),
     marker].join('\n\n')};
 }
@@ -506,7 +508,7 @@ export function recordTicketCi(store:FactoryStore,id:string,key:string,receipt:C
   const {identity,candidate,check,conclusion,directory,run}=receipt;
   const posting=JSON.stringify([store.filename,id,key,identity]);
   const prior=ciComments.get(posting);
-  if(prior)return prior;
+  if(prior!==undefined)return prior;
   const post=async()=>{
     store.recordTicketCi(id,key,identity,{candidate,name:check.name,conclusion,directory,...(run?{url:run.url}:{})});
     const binding=store.tickets(id).find(item=>item.outcome===key);
