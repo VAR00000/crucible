@@ -15,12 +15,14 @@ const stateKey=(state:string)=>{
  return process.platform==='win32'?path.toLowerCase():path;
 };
 const hash=(value:string)=>createHash('sha256').update(value).digest('hex');
+/** LOCALAPPDATA, which entry points fill from the XDG data home off Windows; the home directory when it is unset there. */
+const credentialBase=()=>process.env.LOCALAPPDATA??(process.platform==='win32'?undefined:homedir());
 /** The credential directory as Herdr Factory named it; read while no Crucible-named one exists. */
-export const legacyDashboardCredentials=(state:string,base=process.platform==='win32'?process.env.LOCALAPPDATA:homedir())=>{
+export const legacyDashboardCredentials=(state:string,base=credentialBase())=>{
  if(!base)throw Error('The dashboard needs a user-private credential directory.');
  return join(base,'herdr-factory-dashboard-'+hash(stateKey(state)).slice(0,24));
 };
-export const dashboardCredentials=(state:string,base=process.platform==='win32'?process.env.LOCALAPPDATA:homedir())=>{
+export const dashboardCredentials=(state:string,base=credentialBase())=>{
  if(!base)throw Error('The dashboard needs a user-private credential directory.');
  const current=join(base,'crucible-dashboard-'+hash(stateKey(state)).slice(0,24)),legacy=legacyDashboardCredentials(state,base);
  return !existsSync(current)&&existsSync(legacy)?legacy:current;
