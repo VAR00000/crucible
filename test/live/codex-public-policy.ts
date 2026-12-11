@@ -30,15 +30,15 @@ export interface CodexRemoteGrant {path:string;workspace:string;home:string;sour
 /** Test-only native executable prefix for exercising the unmodified public CLI. */
 async function writeGuardedPublicCodexMode(directory:string,policy:{catalog:string;sha256:string},native:CliCommand,environment:NodeJS.ProcessEnv,
  codebaseMemory:GuardedCodebaseMemory|undefined,direct:boolean,metadataOnly=false,remoteGrant?:CodexRemoteGrant):Promise<GuardedPublicCodex>{
- assert.equal(process.platform,'win32','Public native launcher qualification targets Windows');
+ assert.ok(process.platform==='win32'||process.platform==='linux','Public native launcher qualification targets Windows or Linux');
  const root=resolve(directory),inside=relative(root,resolve(policy.catalog));
- assert.ok(inside&&!isAbsolute(inside)&&inside!=='..'&&!inside.startsWith('..\\'),'Keep the private test catalog inside its fixture');
+ assert.ok(inside&&!isAbsolute(inside)&&inside!=='..'&&!inside.startsWith('..\\')&&!inside.startsWith('../'),'Keep the private test catalog inside its fixture');
  assert.equal(hash(policy.catalog),policy.sha256,'Private test catalog changed');
  if(remoteGrant){
   assert.ok(metadataOnly&&!direct,'Remote grants require the guarded metadata launcher');
   for(const path of [remoteGrant.path,remoteGrant.workspace,remoteGrant.home]){
    const within=relative(root,path);
-   assert.ok(isAbsolute(path)&&within&&!isAbsolute(within)&&within!=='..'&&!within.startsWith('..\\'),
+   assert.ok(isAbsolute(path)&&within&&!isAbsolute(within)&&within!=='..'&&!within.startsWith('..\\')&&!within.startsWith('../'),
     'The remote grant, workspace and native home must stay inside the fixture');
   }
   assert.equal(realpathSync.native(remoteGrant.workspace),remoteGrant.workspace);
@@ -71,6 +71,15 @@ async function writeGuardedPublicCodexMode(directory:string,policy:{catalog:stri
   remoteGrant:remoteGrant?{...remoteGrant,configHash:hash(join(remoteGrant.home,'config.toml'))}:undefined,
   bridgePaths,sourceFiles,codebaseMemory:boundMemory,
   policyArgs:[...nativeTestPolicyArgs(policy.catalog),'-c',`model="${testModel.modelId}"`,'-c',`model_reasoning_effort="${testModel.reasoningEffort}"`]};
+ if(process.platform==='linux'){
+  // Linux has no .NET build step: the same launcher, ported to Node, reads its manifest beside it.
+  const launcher=new URL(import.meta.url.endsWith('.ts')?'./codex-public-policy.mjs':'../../../test/live/codex-public-policy.mjs',import.meta.url);
+  mkdirSync(output,{recursive:true});
+  writeFileSync(join(output,'launcher.mjs'),readFileSync(launcher));
+  writeFileSync(join(output,'manifest.json'),JSON.stringify(manifest));
+  const quote=(value:string)=>`'${value.replaceAll("'","'\\''")}'`;
+  writeFileSync(join(output,'codex'),`#!/bin/sh\nexec ${quote(process.execPath)} --no-warnings ${quote(join(output,'launcher.mjs'))} "$@"\n`,{mode:0o755});
+ }else{
  const template=new URL(import.meta.url.endsWith('.ts')?'./codex-public-policy.cs':'../../../test/live/codex-public-policy.cs',import.meta.url);
  writeFileSync(join(source,'Program.cs'),readFileSync(template,'utf8').replace('__MANIFEST__',Buffer.from(JSON.stringify(manifest)).toString('base64')));
  const project=join(source,'codex.csproj');writeFileSync(project,'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><AssemblyName>codex</AssemblyName><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup></Project>');
@@ -82,7 +91,8 @@ async function writeGuardedPublicCodexMode(directory:string,policy:{catalog:stri
   env:{...process.env,DOTNET_CLI_HOME:join(root,'dotnet-home'),NUGET_PACKAGES:join(root,'nuget-packages'),
    DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE:'true'},
   windowsHide:true,timeout:120000,maxBuffer:2*1024*1024});
- const validator={executable:join(output,'codex.exe'),args:[]};
+ }
+ const validator={executable:join(output,process.platform==='linux'?'codex':'codex.exe'),args:[]};
  const guarded={command:direct?{executable:native.executable,args:[...nativeTestPolicyArgs(policy.catalog)]}:validator,
   ...(direct?{validator}:{}),files:readdirSync(output).map(name=>({path:join(output,name),sha256:hash(join(output,name))})),
   native:{executable:native.executable,sha256:manifest.executableHash},catalog:{path:policy.catalog,sha256:policy.sha256},codebaseMemory:boundMemory,sourceFiles};
