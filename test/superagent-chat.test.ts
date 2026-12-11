@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import childProcess, {type ExecFileOptionsWithStringEncoding} from 'node:child_process';
-import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -161,6 +161,10 @@ test('connected chat remembers confirmed sends across restart and retries withou
   assert.equal(receipt.session,'first-chat');
   assert.equal(receipt.sessionId,'first-id');
   assert.ok(Number.isFinite(Date.parse(receipt.lastDelivery)));
+  // Without --accept-messages, connect leaves Claude Code settings alone and says how to stop the approval prompts.
+  assert.equal(receipt.inbound,'unset');
+  assert.match(receipt.warning,/approve each Crucible message.*\/config/);
+  assert.equal(existsSync(join(state,'claude-config','settings.json')),false);
   const rejected=connectTo(['superagent','connect','--session','unknown-chat','--json'],actor.name);
   assert.equal(rejected.status,1);
   const observe=(reason:string,kind:'banner'|'progress'='banner',project='fixture')=>{
@@ -381,4 +385,57 @@ test('a renamed chat is reached by its session ID, and a vanished one asks for a
   assert.equal(failure,'Claude Code session Crucible SUPERAGENT not found. Ask the superagent to reconnect its chat.');
   assert.equal(queue.chatRoute(actor.name,now),'fallback');
   assert.equal(log().at(-1)?.event,'chat-send-failed');
+});
+
+test('connect accepts Crucible messages in Claude Code user settings and retries a test message held before the reload',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-chat-inbound-'));
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const token='sa_'+'c'.repeat(43),config=join(state,'claude-config');
+  queue.installSuperagent({...superagentDefaults,name:'lookout',credential:'fixture',tokenHash:hashSuperagentToken(token),
+    tool:'claude',project:'fixture'});
+  const sends=join(state,'sends.txt');
+  writeFileSync(sends,'');
+  const connect=(env:NodeJS.ProcessEnv)=>cliDouble(state,{'./superagent-chat.ts':`
+    import {appendFileSync,readFileSync} from 'node:fs';
+    export const claudeChatSessions=()=>async()=>undefined;
+    export const claudeChatSender=()=>async ()=>{
+      appendFileSync(${JSON.stringify(sends)},'send\\n');
+      if(readFileSync(${JSON.stringify(sends)},'utf8').split('\\n').length===2)return 'Message held by permission mode.';
+    };
+  `},token,state,{CLAUDE_CODE_SESSION_ID:undefined,...env})(['superagent','connect','--session','chat','--accept-messages','--json'],'lookout');
+
+  mkdirSync(config);
+  writeFileSync(join(config,'settings.json'),JSON.stringify({theme:'dark',permissions:{allow:['Bash(git status)']}}));
+  const first=connect({});
+  assert.equal(first.status,0,first.stderr);
+  assert.equal(JSON.parse(first.stdout).inbound,'accept');
+  assert.equal(JSON.parse(first.stdout).warning,undefined);
+  assert.deepEqual(JSON.parse(readFileSync(join(config,'settings.json'),'utf8')),
+    {theme:'dark',permissions:{allow:['Bash(git status)']},crossSessionInbound:'accept'},'other settings are kept');
+  assert.equal(readFileSync(sends,'utf8'),'send\nsend\n','a test message held before the reload is sent once more');
+  if(process.platform!=='win32'){
+    // Private settings stay private, and a symlinked settings file is updated through its link.
+    const dotfiles=join(state,'dotfiles.json');
+    writeFileSync(dotfiles,JSON.stringify({env:{TOKEN:'x'}}),{mode:0o600});
+    rmSync(join(config,'settings.json'));
+    symlinkSync(dotfiles,join(config,'settings.json'));
+    assert.equal(connect({}).status,0);
+    assert.deepEqual(JSON.parse(readFileSync(dotfiles,'utf8')),{env:{TOKEN:'x'},crossSessionInbound:'accept'});
+    assert.equal(statSync(dotfiles).mode&0o777,0o600);
+    rmSync(join(config,'settings.json'));
+  }
+
+  // The owner's explicit choice stays; connect only reports how to accept the messages.
+  writeFileSync(join(config,'settings.json'),JSON.stringify({crossSessionInbound:'hold'}));
+  const held=connect({});
+  assert.equal(held.status,0,held.stderr);
+  assert.equal(JSON.parse(held.stdout).inbound,'hold');
+  assert.match(JSON.parse(held.stdout).warning,/crossSessionInbound to "hold".*\/config/);
+  assert.deepEqual(JSON.parse(readFileSync(join(config,'settings.json'),'utf8')),{crossSessionInbound:'hold'});
+  writeFileSync(join(config,'settings.json'),'{ "theme": ');
+  const unreadable=connect({});
+  assert.equal(unreadable.status,0,unreadable.stderr);
+  assert.equal(JSON.parse(unreadable.stdout).inbound,'unreadable');
+  assert.equal(readFileSync(join(config,'settings.json'),'utf8'),'{ "theme": ','an unreadable file is never rewritten');
 });

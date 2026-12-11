@@ -2,14 +2,15 @@
 import './local-app-data.ts';
 import {invocationSpendReport} from './invocation-cost.ts';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync,mkdirSync, readFileSync,writeFileSync } from 'node:fs';
+import { existsSync,mkdirSync, readFileSync,statSync,writeFileSync } from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { FactoryStore } from './store.ts';
 import { GitDelivery } from './git.ts';
-import { loadProject, projectFileName } from './project.ts';
+import { loadProject, projectFileName, type Project } from './project.ts';
+import {samePath} from './path-identity.ts';
 import { attachOrchestrator, callerCoreTerminal, chat } from './chat.ts';
 import { ensureTemporalRoute } from './temporal-route.ts';
 import { prepareProject, repositoryOrchestrator, repositoryState, rememberState } from './startup.ts';
@@ -118,7 +119,7 @@ const commands: Record<string, CommandSyntax> = {
     operands:[1,1],requires:'tool',options:['tool','project','goal','events','daily-check','keep-skill','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
       'launcher','launcher-cwd','launcher-protocol',...wakeLimitOptions,'json']},
   'superagent refresh-skill': {usage:' --tool <codex|claude|copilot>'+jsonUsage,requires:'tool',options:['tool','json']},
-  'superagent connect': {usage:' --session <name> --as <name>'+jsonUsage,requires:'as',options:['session','json']},
+  'superagent connect': {usage:' --session <name> [--accept-messages] --as <name>'+jsonUsage,requires:'as',options:['session','accept-messages','json']},
   'superagent list': {usage:superagentUsage+jsonUsage,options:['json']},
   'superagent remove': {usage:' <name>'+jsonUsage,operands:[1,1],options:['json']},
   'superagent permissions': {usage:' <name> [--grant <a,b>] [--revoke <a,b>] [--project <id>]'+jsonUsage,operands:[1,1],options:['grant','revoke','project','json']},
@@ -338,7 +339,8 @@ const ownerControlCommands=new Set(['intake','submit','delegate','send','amend',
   'superagent answer','superagent recheck','superagent permissions','superagent remove','superagent limits','superagent reset-session',
   'schedule add','schedule remove','watch register','watch unregister','remote-run cancel-request','project archive','project unarchive','promote-lesson']);
 const ownerOnlyInChat=(command:string)=>`${command[0]!.toUpperCase()+command.slice(1)} without --as would act as owner, and a connected superagent chat `+
-  'cannot act as owner, even when the person approves it in the chat. Use --as <name> for the scoped superagent identity. For a ruling on a held ticket, '+
+  'cannot act as owner, even when the person approves it in the chat. Use --as <name> for the scoped superagent identity; it runs owner goal commands only '+
+  'with owner authority the owner delegated to it (crucible superagent permissions <name> --grant owner, from their own terminal or the dashboard). For a ruling on a held ticket, '+
   'answer the hold with {"decision":"<ruling>"} under the identity\'s amend permission. Otherwise ask the owner to run this command in the dashboard or their own terminal.';
 let ownerConnect=false;
 if(!asSuperagent||commandName==='superagent connect'&&superagentToken===undefined){
@@ -438,7 +440,14 @@ if(ownerControlCommands.has(commandName)&&!asSuperagent){
 const jsonOutput = options.has('json');
 const output=()=>reportOutput(state);
 const root = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', import.meta.url));
-let superagentContext:SuperagentInvocation|undefined;
+let superagentContext:SuperagentInvocation|undefined,delegatedOwner:SuperagentInvocation|undefined;
+/** Owner authority for one project acts only on that registered project, as its file named it when the command was authorized. */
+function assertDelegatedProject(store:FactoryStore,owner:string,project:Project){
+  if(owner==='*')return;
+  const registered=store.projects().find(item=>item.id===owner);
+  if(project.id!==owner||!registered||!samePath(project.repo,registered.repo)||project.target!==registered.target)
+    throw new SuperagentStartRefused(`Owner authority for project ${owner} does not cover this project file. Use the registered project file of ${owner}.`);
+}
 const watcherCommand=watcher||startupCommand==='superagent'||startupCommand==='schedule'||startupCommand==='remote-run';
 const remoteWriterStatus=(goal?:string)=>readRemoteWriterRequests(state,{...superagentContext?.scope,
   goal:goal??superagentContext?.scope.goal,superagent:superagentContext?.actor.name});
@@ -458,8 +467,16 @@ if(asSuperagent||watcherCommand){
       state=await repositoryState(process.cwd(),state);
     if(asSuperagent){
       const {authorizeSuperagent,queueSuperagentEscalation}=await import('./superagent-cli.ts');
-      superagentContext=await authorizeSuperagent(state,commandName,asSuperagent,superagentToken,superagentRun,options,args.slice(2),input,ownerConnect);
-      if(commandName==='notify escalate'){
+      superagentContext=await authorizeSuperagent(state,commandName,asSuperagent,superagentToken,superagentRun,options,args.slice(2),input,ownerConnect,
+        args.slice(commandName.split(' ').length));
+      // Owner authority the owner delegated to this identity runs the command as the owner would, audited under the identity (#826).
+      if(superagentContext.owner){
+        delegatedOwner=superagentContext;superagentContext=undefined;
+        // Files the command reads go into goal text and prompts, so they must not carry credentials either.
+        for(const operand of args.slice(commandName.split(' ').length))
+          if(existsSync(operand)&&statSync(operand).isFile())assertSuperagentStartText(state,delegatedOwner.token,readFileSync(operand,'utf8'));
+      }
+      if(commandName==='notify escalate'&&superagentContext){
         const queued=queueSuperagentEscalation(state,args[2]!,superagentContext,options.get('reason'));
         const {notifyCommand}=await import('./notify-command.ts');
         const result=await notifyCommand(state,args[2],jsonOutput,queued);
@@ -849,6 +866,7 @@ try {
     if(superagentContext)assertSuperagentStartText(state,superagentContext.token,message);
     const start=superagentContext?await captureSuperagentStart(store,state,superagentContext.actor,file):undefined;
     const project=start?.project??loadProject(file,undefined,state);
+    if(delegatedOwner)assertDelegatedProject(store,delegatedOwner.owner!,project);
     const {uncommittedProjectFile}=await import('./project-setup-findings.ts');
     const uncommitted=uncommittedProjectFile(project.repo,file,project.target);
     if(uncommitted)console.error(output().text(
@@ -1127,6 +1145,7 @@ try {
     if (!Array.isArray(dependencies)) throw new Error('Dependencies must be job IDs');
     const start=superagentContext?await captureSuperagentStart(store,state,superagentContext.actor,file):undefined;
     const project=start?.project??loadProject(file,undefined,state);
+    if(delegatedOwner)assertDelegatedProject(store,delegatedOwner.owner!,project);
     ensureTemporalRoute(store, project);
     {
       if (dependencies.length) throw new Error('Temporal submissions need a brief without legacy job dependencies');
@@ -1149,11 +1168,12 @@ try {
     throw new Error('No handler for '+command);
   }
 } catch (error) {
-  if(superagentContext){
+  const audited=superagentContext??delegatedOwner;
+  if(audited){
     const {auditError}=await import('./superagent-cli.ts');
-    const message=auditError(error,superagentContext.token);
+    const message=auditError(error,audited.token);
     const {auditSuperagentCommand}=await import('./superagent-actions.ts');
-    auditSuperagentCommand(state,superagentContext.actor.name,commandName,options.get('event'),message,
+    auditSuperagentCommand(state,audited.actor.name,commandName,options.get('event'),message,
       error instanceof SuperagentStartRefused?'refused':'failed');
     console.error(output().text(message));
   }else console.error(redactCredentials(String(error)));

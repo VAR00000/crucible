@@ -72,13 +72,15 @@ test('check runs the linter, so the check job and the Factory short checks lint'
   assert.ok(manifest.herdrFactoryShortChecks.includes('check'));
 });
 
-// The CI export replaces .github/ with public main's, so this checks the candidate's workflow only once it is published.
+// The CI export takes .github/ from the private base commit, so a candidate that changes ci.yml runs main's copy.
 const workflow=parse(readFileSync(join(root,'.github','workflows','ci.yml'),'utf8'));
-test('CI measures coverage in every suite shard, merges it and enforces the ratchet',
-  {skip:!workflow.jobs.coverage&&'this workflow is public main\'s, which predates the coverage job'},()=>{
+test('CI measures coverage in every suite shard, and the ci gate merges it and enforces the ratchet',
+  {skip:workflow.jobs.coverage&&'this is the base commit\'s workflow, which still merges coverage in its own job'},()=>{
   const run=workflow.jobs.suite.steps.find((step:{id?:string})=>step.id==='tests');
   assert.match(run.run,/^node scripts\/coverage\.mjs --out "[^"]+shard-\$\{\{ matrix\.shard \}\}\.json" --shard \$env:SUITE_SHARD$/);
-  assert.deepEqual(workflow.jobs.coverage.needs,['suite']);
-  assert.ok(workflow.jobs.coverage.steps.some((step:{run?:string})=>step.run?.includes('scripts/coverage.mjs report')&&step.run.includes('--ratchet')));
-  assert.ok(workflow.jobs.ci.needs.includes('coverage'));
+  assert.ok(workflow.jobs.ci.needs.includes('suite'));
+  const steps=workflow.jobs.ci.steps as {run?:string;env?:Record<string,string>}[];
+  const report=steps.findIndex(step=>step.run?.includes('scripts/coverage.mjs report')&&step.run.includes('--ratchet'));
+  assert.ok(report>0,'ci merges the shard coverage');
+  assert.ok(steps.findIndex(step=>step.env?.CI_NEEDS)<report,'the merge runs only after every job succeeded');
 });

@@ -599,3 +599,52 @@ test('tag refuses a non-green canary push run and names it before publishing', t
   assert.ok(calls.includes('-f\nbody=Ready for canary\n\n## Changelog\n\n'+
     changelogSection+'\n-F\nprerelease=true\n-f\nmake_latest=false\n'), calls);
 });
+
+test('stable with the release request workflow requests the tag and release for the merged commit', t => {
+  const f = fixture(t);
+  mkdirSync(join(f.source, '.github/workflows'), {recursive: true});
+  f.put('.github/workflows/canary-release.yml', 'name: Release request\n');
+  f.put('package.json', JSON.stringify({name:'crucible', version, repository:{url:'../remote'},
+    crucibleReleaseCapabilities:['stable-release-request']}));
+  f.put('feature.txt', 'first\n');
+  const revision = f.commit('Prepare a stable with release requests');
+  f.ci('next', stage(f, revision));
+  writeFileSync(f.log+'.workflow-runs', JSON.stringify([{status:'completed', conclusion:'failure',
+    url:'https://example.test/public/actions/runs/700'}]));
+  const failed = f.publish(revision, '--merge');
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stderr, /Release request workflow run https:\/\/example\.test\/public\/actions\/runs\/700 ended with failure/);
+  const merged = git(f.bare, 'rev-parse', 'main');
+  const branch = 'release-request/'+tag;
+  assert.equal(git(f.bare, 'rev-parse', branch+'^'), merged);
+  const request = JSON.parse(git(f.bare, 'show', branch+':RELEASE-REQUEST.json'));
+  assert.equal(request.channel, 'stable');
+  assert.equal(request.tag, tag);
+  assert.equal(request.commit, merged);
+  assert.ok(request.notes.includes(changelogSection), request.notes);
+  assert.equal(git(f.bare, 'tag'), '');
+  assert.doesNotMatch(readFileSync(f.log, 'utf8').replaceAll('\r', ''), /\/releases\n-X\nPOST/);
+
+  // The workflow tagged and released it on a rerun: --tag reports the release.
+  rmSync(f.log+'.workflow-runs');
+  writeFileSync(f.log+'.stable-release', '');
+  git(f.bare, 'tag', '-a', '-m', 'Crucible '+version, tag, merged);
+  f.ci('main', merged);
+  const resumed = f.publish(revision, '--tag');
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.ok(resumed.stdout.includes('Published tag: '+tag), resumed.stdout);
+  assert.doesNotMatch(readFileSync(f.log, 'utf8').replaceAll('\r', ''), /\/releases\n-X\nPOST/);
+});
+
+test('stable without the release request capability still tags and releases directly', t => {
+  const f = fixture(t);
+  mkdirSync(join(f.source, '.github/workflows'), {recursive: true});
+  f.put('.github/workflows/canary-release.yml', 'name: Release request\n');
+  f.put('feature.txt', 'first\n');
+  const revision = f.commit('Prepare a stable without the capability');
+  f.ci('next', stage(f, revision));
+  const result = f.publish(revision, '--merge');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(git(f.bare, 'rev-parse', tag+'^{commit}'), git(f.bare, 'rev-parse', 'main'));
+  assert.equal(git(f.bare, 'branch', '--list', 'release-request/*'), '');
+});

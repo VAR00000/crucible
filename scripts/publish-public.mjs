@@ -3,7 +3,7 @@ import {createHash, randomUUID} from 'node:crypto';
 import {lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {isAbsolute, join, relative, resolve, sep} from 'node:path';
-import {parseChangelog} from '../src/changelog.ts';
+import {changelogFragments, isChangelogFragment, parseChangelog} from '../src/changelog.ts';
 import {compareReleaseVersions,releaseVersion} from '../src/release-version.ts';
 import {hasSmokeDelivery,recordReleaseSmoke} from '../src/release-smoke.ts';
 import {defaultStateDirectory} from '../src/state-home.ts';
@@ -14,6 +14,7 @@ const main = 'refs/heads/main';
 const nextRef = 'refs/heads/next';
 const marker = 'PUBLISHED';
 const sequenceCapability = 'canary-sequence';
+const stableRequestCapability = 'stable-release-request';
 const sequenceMarker = '<!-- crucible-capabilities: '+sequenceCapability+' -->';
 const usage = 'Usage: npm run publish-public -- <commit-or-branch> --public <clone> [--channel stable|canary] [--canary-sequence <one-line reason> | --urgent-canary <one-line reason>] [--override-smoke <one-line reason>] [--message <one line>] [--stage | --merge | --tag [--json]] [--wait] [--first-publication] [--hotfix install|data-loss|security] [--dry-run]';
 
@@ -232,13 +233,15 @@ function releaseNotes(source, previous, commit, scan) {
     .slice(0, 10).map(subject => '- ' + subject);
 }
 
-function changelogSection(markdown, version) {
+// Fragments in changes/ are entries for the current version that are not folded into CHANGELOG.md yet.
+function changelogSection(markdown, version, fragments = '') {
   for (const section of markdown.split(/^## /m).slice(1)) {
     const [heading, ...lines] = section.trimEnd().split(/\r?\n/);
     if (releaseVersion(heading.trim())?.version !== version) continue;
     const body = lines.join('\n').replace(/^\s*\n/, '');
-    if (body) return body;
+    if (body || fragments) return [fragments, body].filter(Boolean).join('\n');
   }
+  if (fragments) return fragments;
   throw Error('CHANGELOG.md needs a section for '+version+' before creating a release.');
 }
 
@@ -409,14 +412,18 @@ function publish(settings, scratch, createScratch, report) {
   const publishedText = path => entries.some(entry=>entry.path===path && entry.mode!=='120000')
     ? readBlob ? readBlob(path).bytes.toString('utf8') : readFileSync(join(exported,path),'utf8') : undefined;
   const changelog = publishedText('CHANGELOG.md') ?? '';
+  const fragments = changelogFragments(entries.filter(entry=>isChangelogFragment(entry.path) && entry.mode!=='120000')
+    .map(({path})=>({path,text:publishedText(path)})));
+  if (!canary && fragments)
+    throw Error('changes/ holds changelog fragments. Run npm run changelog:fold, commit, and stage that revision before publishing stable.');
   if (changelog.split(/^## /m).slice(1).some(section=>/^unreleased\s*$/i.test(section.split(/\r?\n/,1)[0]) &&
       section.split(/\r?\n/).slice(1).some(line=>line.trim())))
     throw Error('CHANGELOG.md has entries under ## Unreleased, which release notes never include. Move them into the ## '+
       version+' section.');
   if (!canary && !parseChangelog(changelog).some(section=>section.version===version))
     throw Error('CHANGELOG.md must contain a complete section for '+version+' before publishing stable.');
-  if (canary && (settings.merge || settings.tag)) changelogSection(changelog, version);
-  if (settings.stage || (!canary && (settings.merge || settings.tag))) verifiedReleaseNotes(changelog);
+  if (canary && (settings.merge || settings.tag)) changelogSection(changelog, version, fragments);
+  if (settings.stage || (!canary && (settings.merge || settings.tag))) verifiedReleaseNotes(changelog, fragments);
   const releaseDate = new Date().toISOString().slice(0,10);
   const daily = date => date.replaceAll('-','');
   const tagFor = date => 'v'+version+(canary ? '-canary.'+daily(date) : '');
@@ -562,11 +569,11 @@ function publish(settings, scratch, createScratch, report) {
     throw Object.assign(Error('CI run '+info.databaseId+' ('+info.url+') for '+subject+' '+staged+' is '+state+'.'+retry),
       {ciRun:info});
   }
-  function verifiedReleaseNotes(markdown) {
+  function verifiedReleaseNotes(markdown, pending) {
     const summary = settings.message ?? ('Crucible '+version+(canary ? ' canary (pre-release of '+version+')' : ''));
     const capability = Array.isArray(crucibleReleaseCapabilities) && crucibleReleaseCapabilities.includes(sequenceCapability)
       ? '\n'+sequenceMarker : '';
-    const notes = [summary+capability, urgentNote, sequenceNote, smokeNote, '## Changelog\n\n'+changelogSection(markdown, version)]
+    const notes = [summary+capability, urgentNote, sequenceNote, smokeNote, '## Changelog\n\n'+changelogSection(markdown, version, pending)]
       .filter(Boolean).join('\n\n');
     const noteHits = scan.scanText('release-notes', notes);
     if (noteHits.length) {
@@ -575,9 +582,13 @@ function publish(settings, scratch, createScratch, report) {
     }
     return notes;
   }
+  function committedFragments(read, commit) {
+    return changelogFragments(read(['ls-tree', '-z', '--name-only', commit, '--', 'changes/']).split('\0')
+      .filter(isChangelogFragment).map(path=>({path,text:read(['show', commit+':'+path])})));
+  }
   function publishTag(git, merged, date, {read = git, staged = false, advance = false, planned} = {}) {
     const markdown = merged === '<merged-commit>' ? changelog : read(['show', merged+':CHANGELOG.md']);
-    const notes = verifiedReleaseNotes(markdown);
+    const notes = verifiedReleaseNotes(markdown, merged === '<merged-commit>' ? fragments : committedFragments(read, merged));
     const {tag,exists} = settings.dryRun && planned ? planned : selectTag(date,settings.tag?merged:undefined);
     if (planned && planned.tag !== tag) throw Error('The canary slot changed on origin. Retry with --tag.');
     const tagRef = tagPrefix+tag, title = 'Crucible '+tag.slice(1);
@@ -599,43 +610,53 @@ function publish(settings, scratch, createScratch, report) {
     if (!settings.dryRun) report.publishedTag = tag;
     return {status:settings.dryRun?'planned':'released',tag,commit:merged,branch:publicBranch,channel:settings.channel,ciRun};
   }
-  // A staged commit that carries the canary release workflow is published by that workflow on the public
-  // repository: push a request branch, which needs no tag push or release API access from here.
-  const requestsRelease = staged => !!read(['ls-tree', staged, '--', requestWorkflow]).trim();
-  function requestTag(staged, date) {
-    const notes = verifiedReleaseNotes(read(['show', staged+':CHANGELOG.md']));
-    const {tag} = selectTag(date, settings.tag ? staged : undefined);
+  // A commit that carries the release request workflow is tagged and released by that workflow on the public
+  // repository: push a request branch, which needs no tag push or release API access from here. A canary is the
+  // staged commit; a stable release is the merged commit on main and needs the stable capability in its package.json.
+  const requestsRelease = (commit, git = read) => {
+    if (commit.startsWith('<') || !git(['ls-tree', commit, '--', requestWorkflow]).trim()) return false;
+    if (canary) return true;
+    const capabilities = JSON.parse(git(['show', commit+':package.json'])).crucibleReleaseCapabilities;
+    return Array.isArray(capabilities) && capabilities.includes(stableRequestCapability);
+  };
+  function requestTag(commit, date, {git = read, planned} = {}) {
+    const notes = verifiedReleaseNotes(git(['show', commit+':CHANGELOG.md']), committedFragments(git, commit));
+    const {tag} = settings.dryRun && planned ? planned : selectTag(date, settings.tag ? commit : undefined);
+    if (planned && planned.tag !== tag) throw Error('The release tag slot changed on origin. Retry with --tag.');
     const title = 'Crucible '+tag.slice(1);
-    const ciRun = requireStagedCi(staged);
+    const ciRun = canary ? requireStagedCi(commit) : requireMergedCi(commit);
     const branch = requestPrefix+tag, branchRef = 'refs/heads/'+branch;
+    const release = canary ? 'prerelease' : 'release';
     // requestedAt makes every request a new commit, so pushing it again always starts the workflow.
-    const body = JSON.stringify({version:1, channel:'canary', tag, commit:staged, title, notes,
+    const body = JSON.stringify({version:1, channel:settings.channel, tag, commit, title, notes,
       requestedAt:new Date().toISOString()}, null, 2)+'\n';
     const pending = remoteTip(branchRef);
     if (pending && !settings.dryRun) {
       fetchHistory(branchRef);
       let named;
       try { named = JSON.parse(history(['show', 'FETCH_HEAD:'+requestFile])).commit; } catch {}
-      if (named !== staged) throw Error('Branch '+branch+' already requests '+tag+' for another commit. '+
-        'Wait for its Canary release workflow run, or delete the branch if it is abandoned.');
+      if (named !== commit) throw Error('Branch '+branch+' already requests '+tag+' for another commit. '+
+        'Wait for its Release request workflow run, or delete the branch if it is abandoned.');
     }
+    if (!settings.dryRun && !history(['rev-parse', '--verify', '--quiet', commit+'^{commit}'], {allowFailure:true})?.trim())
+      fetchHistory(publicRef);
     const index = {GIT_INDEX_FILE: join(scratch, 'request-index')};
     const blob = history(['hash-object', '-w', '--stdin'], {write:true, input:body}).trim();
-    history(['read-tree', staged+'^{tree}'], {write:true, overrides:index});
+    history(['read-tree', commit+'^{tree}'], {write:true, overrides:index});
     history(['update-index', '--add', '--cacheinfo', '100644,'+blob+','+requestFile], {write:true, overrides:index});
     const tree = history(['write-tree'], {write:true, overrides:index}).trim();
-    const request = history(['commit-tree', tree || '<request-tree>', '-p', staged, '-m', 'Request '+title],
+    const request = history(['commit-tree', tree || '<request-tree>', '-p', commit, '-m', 'Request '+title],
       {write:true, overrides:identity}).trim() || '<request-commit>';
     // Pushing the same request again reruns the workflow, which resumes after a failed step.
     history(['push', '--no-follow-tags', '--recurse-submodules=no', '--force-with-lease='+branchRef+':'+pending,
       'origin', request+':'+branchRef], {write:true});
-    print((settings.dryRun ? 'Would request ' : 'Requested ')+tag+' on '+branch+'. The Canary release workflow '+
-      'fast-forwards canary, pushes the tag and creates the prerelease.');
-    const result = {tag, commit:staged, branch:publicBranch, channel:settings.channel, ciRun, request:branch};
+    print((settings.dryRun ? 'Would request ' : 'Requested ')+tag+' on '+branch+'. The Release request workflow '+
+      (canary ? 'fast-forwards canary, pushes the tag and creates the prerelease.' : 'pushes the tag and creates the release.'));
+    const result = {tag, commit, branch:publicBranch, channel:settings.channel, ciRun, request:branch};
     if (settings.dryRun) return {status:'planned', ...result};
-    pushed('Follow the Canary release workflow run for '+branch+'. If it fails, fix the cause and rerun this command, '+
+    pushed('Follow the Release request workflow run for '+branch+'. If it fails, fix the cause and rerun this command, '+
       'adding --tag once tag '+tag+' is on origin.');
-    if (!settings.wait) return {status:'requested', ...result};
+    if (canary && !settings.wait) return {status:'requested', ...result};
     const deadline = Date.now() + requestWatchMinutes * 60_000;
     let announced = false;
     for (;;) {
@@ -643,20 +664,20 @@ function publish(settings, scratch, createScratch, report) {
         '[.workflow_runs[]|select(.path==".github/workflows/canary-release.yml")|{status,conclusion,url:.html_url}]'],
         publicRoot, {allowFailure:true});
       const workflowRun = runs ? JSON.parse(runs)[0] : undefined;
-      if (workflowRun && !announced) { print('Canary release workflow run: '+workflowRun.url); announced = true; }
+      if (workflowRun && !announced) { print('Release request workflow run: '+workflowRun.url); announced = true; }
       if (workflowRun?.status === 'completed' && workflowRun.conclusion !== 'success')
-        throw Error('The Canary release workflow run '+workflowRun.url+' ended with '+workflowRun.conclusion+'.');
+        throw Error('The Release request workflow run '+workflowRun.url+' ended with '+workflowRun.conclusion+'.');
       const info = run('gh', ['api', ...api('releases/tags/'+tag), '--jq', '{isPrerelease:.prerelease,url:.html_url}'],
         publicRoot, {allowFailure:true});
-      if (info && JSON.parse(info).isPrerelease === true) {
+      if (info && JSON.parse(info).isPrerelease === canary) {
         const tagged = target(['ls-remote', '--tags', 'origin', tagPrefix+tag+'^{}']).trim().split(/\s/, 1)[0];
-        if (tagged !== staged) throw Error('Release '+tag+' exists but its tag does not point to '+staged+'.');
+        if (tagged !== commit) throw Error('Release '+tag+' exists but its tag does not point to '+commit+'.');
         report.publishedTag = tag;
         print('Released '+tag+': '+JSON.parse(info).url);
         return {status:'released', ...result};
       }
-      if (Date.now() > deadline) throw Error('The Canary release workflow did not publish '+tag+' within '+
-        requestWatchMinutes+' minutes. Check its run for '+branch+'.');
+      if (Date.now() > deadline) throw Error('The Release request workflow did not publish the '+release+' '+tag+
+        ' within '+requestWatchMinutes+' minutes. Check its run for '+branch+'.');
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, checkPollSeconds * 1000);
     }
   }
@@ -759,6 +780,7 @@ function publish(settings, scratch, createScratch, report) {
     const date = ref ? publishedMarker(read,merged).date : releaseDate;
     if (!canary) selectTag(date,merged);
     requirePromotion();
+    if (!canary && requestsRelease(merged, read)) return requestTag(merged, date, {git:read});
     return publishTag(history, merged, date, {read});
   }
   assertClean(target, head, baseRef);
@@ -861,6 +883,7 @@ function publish(settings, scratch, createScratch, report) {
     }
     target(initialCanary ? ['switch','-c',publicBranch,head] : ['switch',publicBranch],{write:true});
     target(['merge', '--ff-only', tracking], {write: true});
+    if (!canary && requestsRelease(merged, target)) return requestTag(merged, releaseDate, {git:target, planned});
     return publishTag(target, merged, releaseDate,{planned});
   }
 }

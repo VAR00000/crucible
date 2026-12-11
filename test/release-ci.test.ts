@@ -31,7 +31,7 @@ test('ci runs after all required jobs and fails for every non-success result', {
   // Every job that runs on each push gates ci (the CI export runs public main's workflow, which may lack newer jobs).
   const gated = Object.entries(workflow.jobs).filter(([name, job]) => name !== 'ci' && !job.if?.includes('workflow_dispatch')).map(([name]) => name);
   assert.deepEqual(new Set(ci.needs), new Set(gated));
-  for (const job of ['check', 'suite', 'install', 'upgrade']) assert.ok(ci.needs!.includes(job), job);
+  for (const job of ['check', 'suite', 'upgrade']) assert.ok(ci.needs!.includes(job), job);
   const step = ci.steps.find(step => step.env?.CI_NEEDS === '$'+'{{ toJSON(needs) }}');
   assert.ok(step?.run);
   const powershell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');

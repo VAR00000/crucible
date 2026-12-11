@@ -39,7 +39,7 @@ export function cliDouble(state:string,modules:Record<string,string>,token:strin
     const delimiter=args.indexOf('--'),end=delimiter<0?args.length:delimiter;
     return spawnSync(process.execPath,['--no-warnings','--import',pathToFileURL(preload).href,cli,...args.slice(0,end),
       '--state',state,...(name?['--as',name]:[]),...args.slice(end)],{cwd:state,encoding:'utf8',windowsHide:true,timeout:15_000,
-      env:{...process.env,...env,LOCALAPPDATA:state,USERPROFILE:state,CRUCIBLE_SUPERAGENT_TOKEN:name?token:undefined,CRUCIBLE_SUPERAGENT_RUN:Object.hasOwn(env,'CRUCIBLE_SUPERAGENT_RUN')?env.CRUCIBLE_SUPERAGENT_RUN:name&&token!==undefined?run:undefined,
+      env:{...process.env,CLAUDE_CONFIG_DIR:join(state,'claude-config'),...env,LOCALAPPDATA:state,USERPROFILE:state,CRUCIBLE_SUPERAGENT_TOKEN:name?token:undefined,CRUCIBLE_SUPERAGENT_RUN:Object.hasOwn(env,'CRUCIBLE_SUPERAGENT_RUN')?env.CRUCIBLE_SUPERAGENT_RUN:name&&token!==undefined?run:undefined,
         HERDR_FACTORY_DASHBOARD:'off',HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1'}});
   };
 }

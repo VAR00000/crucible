@@ -139,6 +139,11 @@ export interface TemporalAdmission {
   cancelStartRequested?: true;
 }
 
+/** A planning reply recorded from a superagent decision. `start` marks a reply under the start grant that admitted the request. */
+export type SuperagentReply={key:string;start:boolean};
+const superagentReplyFields=(reply:SuperagentReply|undefined)=>
+  !reply?{}:reply.start?{superagentStart:reply.key}:{superagentDecision:reply.key};
+
 export interface Intake {
   release?: string;
   continuationOf?: string;
@@ -167,7 +172,11 @@ export interface Intake {
   id: string;
   project: string;
   revision: number;
-  messages: { role: 'user' | 'assistant'; content: string; ownerPending?:boolean; superagentDecision?:string }[];
+  messages: { role: 'user' | 'assistant'; content: string; ownerPending?:boolean;
+    /** Key of a superagent reply without start authority: the planner asks the owner to start. */
+    superagentDecision?:string;
+    /** Key of a reply from the superagent whose start grant admitted the request: it may start the work like the owner. */
+    superagentStart?:string }[];
   notes: string;
   sources?: IssueSource[];
   brief?: Omit<Brief, 'project' | 'context'> & { ticket?: TicketSpec; documents?: AgreedDocument[]; inputs?: InputForm[] };
@@ -544,7 +553,7 @@ export class FactoryStore {
     }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
-  continueIntakePlanning(id:string,revision:number,message:string,project:Project,backend:Intake['temporalBackend'],superagentDecision?:string):Intake {
+  continueIntakePlanning(id:string,revision:number,message:string,project:Project,backend:Intake['temporalBackend'],superagent?:SuperagentReply):Intake {
     this.database.exec('BEGIN IMMEDIATE');
     try {
       const parent=this.intake(id);
@@ -562,7 +571,7 @@ export class FactoryStore {
       const tickets=this.tickets(id).flatMap(binding=>binding.ticket?[binding.ticket.url]:[]);
       const linked: Intake={id:randomUUID(),project:parent.project,revision:0,continuationOf:id,
         continuationMessageIndex:parent.messages.length,
-        messages:[...parent.messages,{role:'user',content:message,...(superagentDecision?{superagentDecision}:{})}],pending:true,ready:false,
+        messages:[...parent.messages,{role:'user',content:message,...superagentReplyFields(superagent)}],pending:true,ready:false,
         notes:[parent.notes,`Planning continuation of ${id}. Work already assigned there: ${assigned.map(item=>item.outcome).concat(tickets).join(', ')}. Plan only the unanswered part of the request. Use the existing goal's controls for any change to assigned work.`].filter(Boolean).join('\n\n'),
         instructions:parent.instructions,temporalBackend:backend,temporalProject:project,
         projectConfigFile:parent.projectConfigFile??project.configFile};
@@ -1033,7 +1042,7 @@ export class FactoryStore {
     }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
-  requestIntakeMessage(id: string, message: string, temporal?: { revision: number; backend: Intake['temporalBackend']; project?: Project; superagentDecision?:string }): Intake {
+  requestIntakeMessage(id: string, message: string, temporal?: { revision: number; backend: Intake['temporalBackend']; project?: Project; superagent?:SuperagentReply }): Intake {
     const current = this.intake(id);
     if (temporal && current.revision !== temporal.revision) throw new Error('Stale intake revision');
     if(current.dashboardDismissedAt)throw Error('This conversation has been closed. Start a new intake.');
@@ -1041,7 +1050,7 @@ export class FactoryStore {
     if (current.pending || current.invocation) throw new Error('Wait for the current intake turn before replying');
     if (current.caseHold?.exhausted) throw new Error(current.caseHold.question);
     return this.updateIntake(id, current.revision, { messages: [...current.messages, { role: 'user', content: message,
-      ...(temporal?.superagentDecision?{superagentDecision:temporal.superagentDecision}:{}) }],
+      ...superagentReplyFields(temporal?.superagent) }],
       ...(temporal ? { temporalBackend: temporal.backend, ...(temporal.project ? { temporalProject: temporal.project,
         projectConfigFile: current.projectConfigFile??temporal.project.configFile } : {}) } : {}),
       pending: true, ready: false, temporalTurn: undefined, temporalTurnInvocation: undefined, temporalTurnIssue: undefined, retryAfter: undefined, lastError: undefined,

@@ -15,6 +15,7 @@ import {loadProject} from '../src/project.ts';
 import {FactoryStore,type Intake} from '../src/store.ts';
 import {hashSuperagentToken} from '../src/superagent-queue.ts';
 import {ensureTemporalRoute} from '../src/temporal-route.ts';
+import {planningWatchHold} from '../src/watch-events.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {cliDouble,fixture,fixtureGit,limits} from './superagent-fixture.ts';
 
@@ -38,6 +39,7 @@ function startFixture(t:TestContext,settings:Record<string,unknown>={}){
     './temporal-delegation.ts':`
       import {writeFileSync} from 'node:fs';
       import {openTickets} from ${JSON.stringify(new URL('../src/tickets.ts',import.meta.url).href)};
+      export function assertIntakeTarget(){}
       export async function processTemporalConsoleTurn(store,_state,id){
         const intake=store.intake(id);
         writeFileSync(${JSON.stringify(dispatch)},JSON.stringify(intake));
@@ -394,4 +396,111 @@ test('setup status defers a Codex grant check to the start of work without launc
   const [grant]=JSON.parse(status.stdout).superagent.agents[0].grants;
   assert.match(grant.unverified,/Codex worker permissions are checked when work starts/);
   assert.equal(grant.deferred,true);
+});
+
+// #824 (public #37): the request this start grant opened starts on its replies, after a route question and on a settled plan.
+test('the start grant that admitted a request may answer its route question and start its settled plan',t=>{
+  const f=startFixture(t);
+  f.grant();
+  const admitted=f.run(f.intake,f.name);
+  assert.equal(admitted.status,0,admitted.stderr);
+  const reply=(id:string,content:string,changes:Partial<Intake>={})=>{
+    const intake=f.store.intake(id);
+    return f.store.updateIntake(id,intake.revision,{pending:false,...changes,messages:[...intake.messages,{role:'assistant',content,ownerPending:true}]});
+  };
+  const observe=(intake:Intake,key:string)=>{
+    const index=intake.messages.length-1;
+    f.queue.observe({time:new Date().toISOString(),complete:true,active:[intake.id],uncertain:[],candidates:[{key,stable:true,holdType:'planning',
+      hold:planningWatchHold(intake.id,index,intake.messages[index]!.content),
+      event:{kind:'needs-owner',project:intake.project,goal:intake.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
+    const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===intake.id)!.event.id;
+    const claim=f.run(['superagent','claim',event],f.name);
+    assert.equal(claim.status,0,claim.stderr);
+    return event;
+  };
+  const decision=(value:Record<string,string>)=>{
+    const file=join(f.state,randomUUID()+'.json');
+    writeFileSync(file,JSON.stringify({reason:'The person asked for it.',...value}));
+    return file;
+  };
+  const answer=(event:string,value:Record<string,string>)=>f.run(['superagent','answer',event,decision(value),'--json'],f.name);
+  const request=f.store.intakes()[0]!;
+  const route=reply(request.id,'Suggested route: none (direct ticket). Reply proceed, skip, or name another route.',
+    {temporalAdmission:{...request.temporalAdmission,runId:'planning-run'} as Intake['temporalAdmission']});
+  const proceeded=answer(observe(route,'route'),{decision:'proceed'});
+  assert.equal(proceeded.status,0,proceeded.stderr);
+  const continuation=f.store.intakes().find(item=>item.continuationOf===request.id)!;
+  // The planner and the turn reader treat this reply like the owner's, so a settled plan starts at once.
+  assert.deepEqual([continuation.messages.at(-1)!.content,continuation.messages.at(-1)!.superagentDecision,typeof continuation.messages.at(-1)!.superagentStart],
+    ['proceed',undefined,'string']);
+  // A planner that still asks for the go-ahead gets it from the same grant.
+  const settled=reply(continuation.id,'Plan settled. Reply "start" to start it.',{ready:true,start:false,
+    brief:{outcome:'Use JSON.',acceptance:['The response is JSON.'],dependencies:[]}});
+  const event=observe(settled,'settled');
+  const brief=JSON.parse(f.run(['superagent','brief',event,'--json'],f.name).stdout);
+  assert.ok(brief.commands.some((command:string)=>command.startsWith('crucible superagent answer '+event)),JSON.stringify(brief.commands));
+  assert.match(brief.ruling,/no answer ids.*"decision"/);
+  const guessed=answer(event,{answer:'proceed'});
+  assert.equal(guessed.status,1);
+  assert.match(guessed.stderr,/planning question offers no answer ids.*\{"decision"/);
+  const started=answer(event,{decision:'start'});
+  assert.equal(started.status,0,started.stderr);
+  const go=f.store.intake(continuation.id).messages.at(-1)!;
+  assert.deepEqual([go.content,go.superagentDecision,typeof go.superagentStart],['start',undefined,'string']);
+  // Without the admitting grant, a settled plan still waits for the owner.
+  const owner=f.store.createIntake(request.project,'Use YAML.',{project:loadProject(f.config),backend:request.temporalBackend??null});
+  f.store.updateIntake(owner.id,owner.revision,{pending:false});
+  const ownerPlan=reply(owner.id,'Plan settled. Reply "start" to start it.',{ready:true,start:false,
+    brief:{outcome:'Use YAML.',acceptance:['The response is YAML.'],dependencies:[]}});
+  const refused=answer(observe(ownerPlan,'owner-plan'),{decision:'start'});
+  assert.equal(refused.status,1,refused.stdout);
+  assert.match(refused.stderr,/needs the owner’s approval/);
+  assert.equal(f.store.intake(owner.id).messages.length,ownerPlan.messages.length);
+});
+
+// #826 (public #37 comment): the owner can delegate owner authority to a named identity, per project or for every project.
+test('owner authority delegated to a superagent runs goal commands under --as, inside its projects only',t=>{
+  const f=startFixture(t);
+  const permissions=(...args:string[])=>{
+    const result=f.run(['superagent','permissions',f.name,...args,'--json']);
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(result.stdout) as string[];
+  };
+  f.refuse(['project','archive','sample'],/Missing permission 'owner'.*--grant owner \[--project <id>\]/s);
+  const missing=f.run(['superagent','permissions',f.name,'--grant','owner','--project','missing']);
+  assert.equal(missing.status,1);
+  assert.match(missing.stderr,/No registered project has the id missing/);
+  assert.ok(permissions('--grant','owner','--project','sample').includes('owner'));
+  assert.deepEqual(f.queue.superagents.get(f.name).ownerProjects,['sample']);
+  const archived=f.run(['project','archive','sample'],f.name);
+  assert.equal(archived.status,0,archived.stderr);
+  assert.match(archived.stdout,/sample is archived/);
+  f.refuse(['project','archive','elsewhere'],/Missing permission 'owner'/);
+  // A project file that no longer names the registered project is outside the delegation.
+  const edited=join(f.repo,'crucible.json'),approved=readFileSync(edited,'utf8');
+  writeFileSync(edited,JSON.stringify({...JSON.parse(approved),id:'elsewhere'}));
+  const moved=f.run(['submit',edited,f.brief],f.name);
+  assert.equal(moved.status,1,moved.stdout);
+  writeFileSync(edited,approved);
+  assert.deepEqual(f.store.intakes(),[]);
+  permissions('--grant','owner');
+  assert.deepEqual(f.queue.superagents.get(f.name).ownerProjects,['sample','*']);
+  // Permissions, identities and the dashboard's owner key stay with the owner, even under owner authority for every project.
+  f.refuse(['superagent','permissions',f.name,'--grant','owner','--project','sample'],/Only the owner can grant or revoke owner authority/);
+  f.refuse(['superagent','permissions',f.name,'--revoke','owner'],/Only the owner can grant or revoke owner authority/);
+  f.refuse(['superagent','permissions',f.name,'--grant','cancel'],/Missing permission 'owner'/);
+  f.refuse(['dashboard','--no-open'],/Missing permission 'owner'/);
+  assert.ok(!f.queue.superagents.get(f.name).permissions.includes('cancel'));
+  permissions('--revoke','owner','--project','sample');
+  assert.deepEqual(f.queue.superagents.get(f.name).ownerProjects,['*']);
+  const unarchived=f.run(['project','unarchive','sample'],f.name);
+  assert.equal(unarchived.status,0,unarchived.stderr);
+  const log=f.queue.superagents.log(f.name);
+  assert.ok(log.some(row=>row.action==='project archive'&&row.decision==='As owner'&&row.reason==='Project sample'),JSON.stringify(log.slice(0,5)));
+  assert.ok(log.some(row=>row.action==='project unarchive'&&row.reason==='Project (all projects)'));
+  assert.ok(f.queue.superagents.log().some(row=>row.action==='grant owner'&&row.reason===`${f.name} · all projects`));
+  assert.match(f.run(['superagent','list']).stdout,/owner for all projects/);
+  assert.equal(permissions('--revoke','owner').includes('owner'),false);
+  assert.equal(f.queue.superagents.get(f.name).ownerProjects,undefined);
+  f.refuse(['project','archive','sample'],/Missing permission 'owner'/);
 });

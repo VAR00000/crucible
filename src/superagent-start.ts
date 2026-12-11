@@ -13,7 +13,7 @@ import {canonicalPath,samePath} from './path-identity.ts';
 import type {Project} from './project.ts';
 import {nativeOwnerTokens} from './report-output.ts';
 import {FactoryStore,type Intake} from './store.ts';
-import type {SuperagentActor} from './superagent-queue.ts';
+import {allProjects,type SuperagentActor,type SuperagentQueue} from './superagent-queue.ts';
 import {invocationTimeouts} from './timeouts.ts';
 import {projectTracker} from './tracker.ts';
 import {containsRegisteredSuperagentToken,WatchQueue} from './watch-queue.ts';
@@ -230,6 +230,15 @@ function projectFileId(file:string):string|undefined{
   }catch{return undefined;}
 }
 
+/** The registered project a project file names, or undefined when no single registered project claims it. */
+export function registeredProjectFor(store:FactoryStore,file:string,strict=false){
+  const claims=store.projects().map(project=>({project,filename:registeredFile(project)}))
+    .filter(({filename})=>filename!==undefined&&relative(file,filename)==='');
+  if(!claims.length)return;
+  const id=projectFileId(claims[0]!.filename!);
+  return (claims.find(({project})=>project.id===id)??(claims.length===1&&!strict?claims[0]:undefined))?.project.id;
+}
+
 export async function captureSuperagentStart(store:FactoryStore,state:string,actor:SuperagentActor,file:string){
   // The operand selects a registered path. All policy reads use the path from the registered project. Several records
   // can share one file after the owner registers a new target as a new project, so the file's own id picks among them.
@@ -286,4 +295,24 @@ export function retainSuperagentStart(store:FactoryStore,state:string,captured:A
       decision:`Checks ${grant.checksHash}\nWorker permissions ${grant.permissionsHash}`,result:'admitted'});
     return intake;
   }finally{queue.close();}
+}
+
+/**
+ * Whether this identity's start grant admitted the request behind a planning conversation and still holds with the checks and
+ * worker permissions frozen at admission. Its replies there may then start the work, as the owner's would.
+ */
+export function holdsAdmittingStartGrant(store:FactoryStore,grants:ProjectStartGrant[]|undefined,actor:SuperagentActor|undefined,
+  intake:Intake,scope?:{project?:string;goal?:string}){
+  if(!actor?.credential||scope?.goal||scope?.project&&scope.project!==intake.project)return false;
+  let root=intake;
+  for(const seen=new Set([root.id]);root.continuationOf&&!seen.has(root.continuationOf);seen.add(root.id))root=store.intake(root.continuationOf);
+  const admitted=root.superagent,grant=grants?.find(item=>item.project===intake.project);
+  return root.project===intake.project&&admitted?.name===actor.name&&admitted.credential===actor.credential&&
+    grant?.checksHash===admitted.checksHash&&grant.permissionsHash===admitted.permissionsHash;
+}
+
+/** Whether owner authority the owner delegated to this identity covers a project (#826). */
+export function ownsProject(superagents:SuperagentQueue,name:string,project:string){
+  const projects=superagents.get(name).ownerProjects??[];
+  return projects.includes(allProjects)||projects.includes(project);
 }

@@ -288,6 +288,23 @@ test('setup status requires a connected chat and a confirmed private origin for 
   const here=await asking('session-a');
   assert.equal(here.superagent.chat.status,'done');
   assert.match(here.superagent.chat.reason,/to this chat/);
+  // The asking chat's Claude Code user settings decide whether it holds Crucible's messages for approval.
+  const claudeConfig=process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR=join(root,'claude-config');
+  try{
+    mkdirSync(process.env.CLAUDE_CONFIG_DIR,{recursive:true});
+    writeFileSync(join(process.env.CLAUDE_CONFIG_DIR,'settings.json'),JSON.stringify({crossSessionInbound:'hold'}));
+    const held=await asking('session-a');
+    assert.equal(held.superagent.chat.status,'done');
+    assert.match(held.superagent.chat.inboundWarning??'',/crossSessionInbound to "hold".*\/config/);
+    assert.match(formatSetupStatus(held),/crossSessionInbound to "hold"/);
+    assert.equal((await asking('session-b')).superagent.chat.inboundWarning,undefined,'another chat\'s settings say nothing');
+    writeFileSync(join(process.env.CLAUDE_CONFIG_DIR,'settings.json'),JSON.stringify({crossSessionInbound:'accept'}));
+    assert.equal((await asking('session-a')).superagent.chat.inboundWarning,undefined);
+  }finally{
+    if(claudeConfig===undefined)delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR=claudeConfig;
+  }
   assert.equal((await asking()).superagent.chat.status,'done','a caller outside Claude Code cannot be told apart');
   queue.connectSuperagentChat(actor,'fixture-chat',Date.now());
   assert.equal((await asking('session-b')).superagent.chat.status,'done','a chat connected without its ID cannot be ruled out');

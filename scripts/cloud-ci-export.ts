@@ -1,7 +1,7 @@
 // Runs the public Windows CI for one private commit from a development container
 // (such as a Claude Code cloud session) that has no Runner:
 //
-//   node scripts/cloud-ci-export.ts <commit> [<base>]
+//   node scripts/cloud-ci-export.ts [--hotfix] <commit> [<base>]
 //
 // <base> defaults to origin/main. The export uses the same path as the Runner's
 // configured CI check (src/remote-ci.ts): it scans with the private deny-list
@@ -11,6 +11,11 @@
 // that copy's configuration names this checkout as its self-target, because
 // Crucible refuses to export a checkout it runs from.
 //
+// --hotfix puts the export in the hotfix lane (scripts/ci-hotfix-lane.ts): it first cancels the other
+// candidate runs on the public repository, so its jobs get the account's runners at once. A normal
+// export whose run was cancelled that way waits for the hotfix, reruns its cancelled jobs and
+// reports that result. Runner CI checks are never cancelled. Use --hotfix only for a fix the owner needs released urgently.
+//
 // Exit codes: 0 the CI run passed, 1 it failed or could not run, 2 usage error.
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
@@ -18,11 +23,13 @@ import {existsSync,mkdirSync,mkdtempSync,symlinkSync,writeFileSync} from 'node:f
 import {homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
+import {cancelledForHotfix,clearLaneForHotfix,cloudPrefix,hotfixPrefix,resumeAfterHotfix,type LaneApi} from './ci-hotfix-lane.ts';
 
 const repo=fileURLToPath(new URL('..',import.meta.url)).replace(/\/$/,'');
 const git=(...args:string[])=>execFileSync('git',args,{cwd:repo,encoding:'utf8'}).trim();
-const [commitArg,baseArg]=process.argv.slice(2);
-if(!commitArg){console.error('Usage: node scripts/cloud-ci-export.ts <commit> [<base>]');process.exit(2);}
+const args=process.argv.slice(2),hotfix=args[0]==='--hotfix';
+const [commitArg,baseArg]=hotfix?args.slice(1):args;
+if(!commitArg||commitArg.startsWith('-')){console.error('Usage: node scripts/cloud-ci-export.ts [--hotfix] <commit> [<base>]');process.exit(2);}
 if(!existsSync(join(homedir(),'.crucible','public-denylist.txt'))){
   console.error('Missing ~/.crucible/public-denylist.txt: the export refuses to scan without the private deny-list.');
   process.exit(2);
@@ -30,6 +37,7 @@ if(!existsSync(join(homedir(),'.crucible','public-denylist.txt'))){
 const candidate=git('rev-parse','--verify',commitArg+'^{commit}');
 const base=git('rev-parse','--verify',(baseArg??'origin/main')+'^{commit}');
 
+const started=Date.now();
 const work=mkdtempSync(join(tmpdir(),'crucible-ci-export-'));
 const runner=join(work,'runner'),worktree=join(work,'candidate'),appData=join(work,'appdata'),state=join(work,'state');
 mkdirSync(runner);mkdirSync(join(appData,'crucible'),{recursive:true});mkdirSync(join(state,'evidence'),{recursive:true});
@@ -38,8 +46,14 @@ symlinkSync(join(repo,'node_modules'),join(runner,'node_modules'));
 writeFileSync(join(appData,'crucible','config.json'),JSON.stringify({version:1,selfTarget:repo}));
 git('worktree','add','--detach',worktree,candidate);
 process.env.LOCALAPPDATA=appData;
+const publicRepository='VAR00000/crucible';
+const laneApi:LaneApi=(method,path)=>{
+  const output=execFileSync('gh',['api','-X',method,`repos/${publicRepository}/${path}`],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
+  return output.trim()?JSON.parse(output):{};
+};
 
 try{
+  if(hotfix)clearLaneForHotfix(laneApi);
   const import_=(path:string)=>import(pathToFileURL(join(runner,path)).href);
   const {FactoryStore}=await import_('src/store.ts');
   const {remoteCi}=await import_('src/remote-ci.ts');
@@ -48,8 +62,8 @@ try{
   new FactoryStore(database).close();
   // A fresh prefix per export: a sandbox that cannot delete refs leaves earlier branches behind,
   // and the public CI branch cleanup workflow removes them.
-  const check={kind:'ci',name:'Public GitHub build',provider:'github-actions',branchPrefix:`crucible/ci/cloud-${randomUUID().slice(0,8)}`,
-    workflow:'ci.yml',timeoutMs:4*3600_000,export:{repository:'VAR00000/crucible',base:'main',author:'Crucible CI <ci@example.invalid>'}};
+  const check={kind:'ci',name:'Public GitHub build',provider:'github-actions',branchPrefix:`${hotfix?hotfixPrefix:cloudPrefix}${randomUUID().slice(0,8)}`,
+    workflow:'ci.yml',timeoutMs:4*3600_000,export:{repository:publicRepository,base:'main',author:'Crucible CI <ci@example.invalid>'}};
   const request={check,repo,target:'main',cwd:worktree,candidate,base,state:database,directory:join(state,'evidence'),
     policyHash:'manual',identity:randomUUID()};
   const result=await remoteCi(githubActionsCi()).runExport(request,Date.now()+check.timeoutMs,new AbortController().signal,
@@ -57,8 +71,15 @@ try{
   console.log(JSON.stringify(result,null,1));
   // The Runner reports a passed run as unavailable while its temporary branch remains. A sandbox that
   // cannot delete refs always leaves it, so judge the run itself; the public cleanup workflow removes it.
-  const passed=result.status==='passed'||result.status==='unavailable'&&result.conclusion==='success'&&result.run?.github?.conclusion==='success';
+  let passed=result.status==='passed'||result.status==='unavailable'&&result.conclusion==='success'&&result.run?.github?.conclusion==='success';
   if(passed&&result.status!=='passed')console.error('CI passed. '+(result.reason??''));
+  const runId=Number(result.run?.id);
+  const clock={now:Date.now,sleep:(ms:number)=>{Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);}};
+  if(!passed&&!hotfix&&Number.isSafeInteger(runId)&&cancelledForHotfix(laneApi,runId,clock)){
+    const conclusion=resumeAfterHotfix(laneApi,runId,started+check.timeoutMs,clock);
+    console.log(JSON.stringify({status:conclusion==='success'?'passed':'failed',conclusion,run:result.run,resumedAfterHotfix:true},null,1));
+    passed=conclusion==='success';
+  }
   process.exitCode=passed?0:1;
 }finally{
   git('worktree','remove','--force',worktree);

@@ -11,7 +11,9 @@ import {matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,type
 
 export const defaultSuperagentPermissions=['status','reports','watch','answer','recheck','restart','note'] as const;
 // amend: answer a ticket hold with a free-text ruling from the person, applied as an assignment amendment (#767).
-export const superagentPermissions=[...defaultSuperagentPermissions,'amend','cancel','discard','dismiss','pause','resume','schedule','start'] as const;
+export const superagentPermissions=[...defaultSuperagentPermissions,'amend','cancel','discard','dismiss','pause','resume','schedule','start','owner'] as const;
+/** An owner grant for every project, rather than for named projects. */
+export const allProjects='*';
 export type SuperagentPermission=typeof superagentPermissions[number];
 export type SuperagentTool='codex'|'claude'|'copilot';
 export type SuperagentActor={name:string;run?:string;credential?:string};
@@ -25,7 +27,7 @@ export type SuperagentInstall={name:string;tool:SuperagentTool;tokenHash:string;
 type Waking={limits:WakeLimits;session:string|null;pausedReason:string|null;cooldownUntil:string|null;
   run?:{event:string;started:string;deadline:string}};
 export type SuperagentIdentity={name:string;tool:SuperagentTool;createdBy:'owner';createdAt:string;
-  permissions:SuperagentPermission[];startGrants?:ProjectStartGrant[];listening:boolean;lastHeartbeat:string|null;adopted?:true;waking?:Waking}&Limits;
+  permissions:SuperagentPermission[];startGrants?:ProjectStartGrant[];ownerProjects?:string[];listening:boolean;lastHeartbeat:string|null;adopted?:true;waking?:Waking}&Limits;
 export type SuperagentAction={id:number;time:string;superagent:string;event:string|null;action:string;decision:string|null;reason:string|null;
   result:string;goal?:string;outcome?:string};
 export type SuperagentRegistration={name:string;project?:string;goal?:string;events:WatchKind[];method:'wait'|'command'|'webhook'|'superagent';paused:boolean;
@@ -47,7 +49,7 @@ export class SuperagentPickupExpired extends Error {
 export type Decision={action:'answer'|'recheck';decision:string;reason:string;answer?:string};
 
 type Row={name:string;tool:SuperagentTool;created:number;token_hash:string;credential:string;skill:string|null;skill_digest:string|null;
-  heartbeat:number|null;permissions:string;start_grants?:string;pickup:number;handling:number;lease:number;listening:number;adopted_pause:number|null};
+  heartbeat:number|null;permissions:string;start_grants?:string;owner_projects?:string;pickup:number;handling:number;lease:number;listening:number;adopted_pause:number|null};
 type Work={seq:number;claim_name:string|null;claim_run:string|null;claimed:number|null;lease_until:number|null;handling_due:number|null;
   handled:number|null;escalated:number|null;escalation:string|null;intent:string|null;intent_by:string|null;attempt:string|null;applied:number|null;
   resolution:string|null;displaced_claim:string|null;warning_handled_at:number|null};
@@ -196,7 +198,7 @@ export function initializeSuperagentSchema(db:DatabaseSync){
       tool TEXT NOT NULL, created INTEGER NOT NULL, token_hash TEXT NOT NULL UNIQUE,
       credential TEXT NOT NULL, skill TEXT, skill_digest TEXT, permissions TEXT NOT NULL,
       heartbeat INTEGER, pickup INTEGER NOT NULL, handling INTEGER NOT NULL, lease INTEGER NOT NULL, listening INTEGER NOT NULL,
-      adopted_pause INTEGER, start_grants TEXT NOT NULL DEFAULT '[]'
+      adopted_pause INTEGER, start_grants TEXT NOT NULL DEFAULT '[]', owner_projects TEXT NOT NULL DEFAULT '[]'
     );
     CREATE TABLE IF NOT EXISTS watch_superagent_chats (
       name TEXT PRIMARY KEY REFERENCES watch_superagents(name) ON DELETE CASCADE,
@@ -280,6 +282,8 @@ export function initializeSuperagentSchema(db:DatabaseSync){
   }
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagents') WHERE name='start_grants'").get())
     db.exec("ALTER TABLE watch_superagents ADD COLUMN start_grants TEXT NOT NULL DEFAULT '[]'");
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagents') WHERE name='owner_projects'").get())
+    db.exec("ALTER TABLE watch_superagents ADD COLUMN owner_projects TEXT NOT NULL DEFAULT '[]'");
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagents') WHERE name='resume_after'").get()){
     db.exec(`ALTER TABLE watch_superagents ADD COLUMN resume_after INTEGER NOT NULL DEFAULT 0;
       UPDATE watch_superagents AS a SET resume_after=coalesce((
@@ -316,11 +320,13 @@ export function initializeSuperagentSchema(db:DatabaseSync){
 
 function identity(row:Row,now:number,paused=false):SuperagentIdentity {
   const permissions:SuperagentPermission[]=(JSON.parse(row.permissions) as SuperagentPermission[])
-    .filter(permission=>permission!=='start'&&superagentPermissions.includes(permission));
+    .filter(permission=>permission!=='start'&&permission!=='owner'&&superagentPermissions.includes(permission));
   const startGrants=JSON.parse(row.start_grants??'[]') as ProjectStartGrant[];
+  const ownerProjects=JSON.parse(row.owner_projects??'[]') as string[];
   if(startGrants.length)permissions.push('start');
+  if(ownerProjects.length)permissions.push('owner');
   return {name:row.name,tool:row.tool,createdBy:'owner',createdAt:iso(row.created),permissions,
-    ...(startGrants.length?{startGrants}:{}),
+    ...(startGrants.length?{startGrants}:{}),...(ownerProjects.length?{ownerProjects}:{}),
     ...(row.adopted_pause!=null?{adopted:true}:{}),
     listening:!paused&&row.heartbeat!==null&&now>=row.heartbeat&&now-row.heartbeat<row.listening,lastHeartbeat:time(row.heartbeat),
     pickupMs:row.pickup,handlingMs:row.handling,leaseMs:row.lease,listeningMs:row.listening};
@@ -421,12 +427,29 @@ export class SuperagentQueue {
     if([...grant,...revoke].some(p=>!superagentPermissions.includes(p)))
       throw Error('Choose permissions from '+superagentPermissions.join(', ')+'.');
     const grantStart=grant.includes('start')&&!revoke.includes('start'),changeStart=grantStart||revoke.includes('start');
+    const grantOwner=grant.includes('owner')&&!revoke.includes('owner'),changeOwner=grantOwner||revoke.includes('owner');
     if(changeStart&&!start?.project)throw Error('Choose --project <id> when changing the start grant.');
     if(grantStart&&start?.snapshot?.project!==start?.project)throw Error('The start grant needs the approved project configuration.');
     return this.transact(()=>{
       const current=identity(this.credential(name),now);
       if(!grant.length&&!revoke.length)return current.permissions;
-      const next=[...new Set([...current.permissions,...grant])].filter(permission=>permission!=='start'&&!revoke.includes(permission));
+      const next=[...new Set([...current.permissions,...grant])].filter(permission=>permission!=='start'&&permission!=='owner'&&!revoke.includes(permission));
+      let ownerProjects=current.ownerProjects??[];
+      if(changeOwner){
+        // Owner authority covers one project, or every project without --project. Revoking without --project removes all of it.
+        const project=start?.project;
+        ownerProjects=project===undefined&&!grantOwner?[]:ownerProjects.filter(item=>item!==(project??allProjects));
+        if(grantOwner){
+          const row=this.db.prepare('SELECT document FROM watch_registrations WHERE name=?').get(name)!;
+          const scope=JSON.parse(String(row.document));
+          if(scope.goal||scope.project&&scope.project!==project)
+            throw Error(`Owner authority must stay inside this superagent’s scope${scope.project?`: use --project ${scope.project}`:''}.`);
+          ownerProjects=[...ownerProjects,project??allProjects];
+        }
+        this.db.prepare('UPDATE watch_superagents SET owner_projects=? WHERE name=?').run(JSON.stringify(ownerProjects),name);
+        this.append({superagent:'owner',action:grantOwner?'grant owner':'revoke owner',reason:`${name} · ${project??'all projects'}`,
+          decision:ownerProjects.map(item=>item===allProjects?'all projects':item).join(', ')||'none',result:'ok'},now);
+      }
       let startGrants=current.startGrants??[];
       if(changeStart&&start){
         const {project,snapshot}=start;
@@ -441,9 +464,9 @@ export class SuperagentQueue {
           decision:grantStart?`Checks ${snapshot!.checksHash}\nWorker permissions ${snapshot!.permissionsHash}`:undefined,result:'ok'},now);
       }
       this.db.prepare('UPDATE watch_superagents SET permissions=?,start_grants=? WHERE name=?').run(JSON.stringify(next),JSON.stringify(startGrants),name);
-      if([...grant,...revoke].some(permission=>permission!=='start'))
+      if([...grant,...revoke].some(permission=>permission!=='start'&&permission!=='owner'))
         this.append({superagent:'owner',action:'change superagent permissions',reason:name,decision:next.join(', '),result:'ok'},now);
-      return startGrants.length?[...next,'start']:next;
+      return [...next,...startGrants.length?['start' as const]:[],...ownerProjects.length?['owner' as const]:[]];
     });
   }
 

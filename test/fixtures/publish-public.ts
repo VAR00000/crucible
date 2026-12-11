@@ -1,7 +1,7 @@
 import {execFileSync, spawnSync} from 'node:child_process';
 import {appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {delimiter, join} from 'node:path';
+import {delimiter, dirname, join} from 'node:path';
 import {after, before, type TestContext} from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
@@ -31,7 +31,10 @@ if [ "$1" = api ]; then
       fi
       printf 'refs/tags/%s\\n' "$tag" ;;
     */releases/tags/*)
-      printf '{"tagName":"%s","isDraft":false,"isPrerelease":true,"publishedAt":"2024-01-01T00:00:00Z"}\\n' "\${2##*/releases/tags/}" ;;
+      prerelease=true; if [ -f "$FAKE_GH_LOG.stable-release" ]; then prerelease=false; fi
+      printf '{"tagName":"%s","isDraft":false,"isPrerelease":%s,"publishedAt":"2024-01-01T00:00:00Z"}\\n' "\${2##*/releases/tags/}" "$prerelease" ;;
+    */actions/runs*)
+      if [ -f "$FAKE_GH_LOG.workflow-runs" ]; then cat "$FAKE_GH_LOG.workflow-runs"; else printf '[]\\n'; fi ;;
     */releases)
       if [ -f "$FAKE_GH_LOG.release-failed" ]; then exit 1; fi
       for arg in "$@"; do case "$arg" in tag_name=*) tag=\${arg#tag_name=} ;; esac; done
@@ -131,7 +134,12 @@ class FakeGh {
       var releaseAt = args[1].IndexOf("/releases/tags/");
       if (releaseAt >= 0) {
         Console.WriteLine("{\\"tagName\\":\\"" + args[1].Substring(releaseAt + "/releases/tags/".Length) +
-          "\\",\\"isDraft\\":false,\\"isPrerelease\\":true,\\"publishedAt\\":\\"2024-01-01T00:00:00Z\\"}");
+          "\\",\\"isDraft\\":false,\\"isPrerelease\\":" + (File.Exists(log + ".stable-release") ? "false" : "true") +
+          ",\\"publishedAt\\":\\"2024-01-01T00:00:00Z\\"}");
+        return 0;
+      }
+      if (args[1].Contains("/actions/runs")) {
+        Console.WriteLine(File.Exists(log + ".workflow-runs") ? File.ReadAllText(log + ".workflow-runs") : "[]");
         return 0;
       }
       if (args[1].EndsWith("/releases")) {
@@ -236,7 +244,10 @@ export function fixture(t: TestContext, {published = true, smoke = true} = {}) {
   git(source, 'config', '--local', 'core.autocrlf', 'false');
   git(source, 'config', '--local', 'user.name', 'Working Author');
   git(source, 'config', '--local', 'user.email', 'working@example.com');
-  const put = (path: string, data: string) => writeFileSync(join(source, path), data);
+  const put = (path: string, data: string) => {
+    mkdirSync(dirname(join(source, path)), {recursive: true});
+    writeFileSync(join(source, path), data);
+  };
   const commit = (message: string) => {
     git(source, 'add', '-A');
     git(source, 'commit', '-qm', message);

@@ -230,6 +230,7 @@ function requestingCandidate(t: TestContext) {
   git(f.bare, 'branch', 'canary', base);
   mkdirSync(join(f.source, '.github/workflows'), {recursive: true});
   f.put('.github/workflows/canary-release.yml', 'name: Canary release\n');
+  f.put('changes/1-requested.md', '- A requested fragment.\n');
   f.put('README.md', 'staged candidate\n');
   const revision = f.commit('Prepare candidate');
   const result = f.publish(revision, '--stage');
@@ -256,7 +257,7 @@ test('a staged commit with the release workflow is published through a release r
   assert.equal(body.tag, daily);
   assert.equal(body.commit, f.staged);
   assert.equal(body.title, 'Crucible '+daily.slice(1));
-  assert.ok(body.notes.includes(changelogSection), body.notes);
+  assert.ok(body.notes.includes('## Changelog\n\n- A requested fragment.\n'+changelogSection), body.notes);
   assert.ok(body.notes.includes('Release smoke override: '+reason), body.notes);
   const calls = readFileSync(f.log, 'utf8').replaceAll('\r\n', '\n');
   assert.doesNotMatch(calls, /\/releases\n-X\nPOST|\/pulls/);
@@ -369,6 +370,36 @@ test('canary merge requires a changelog section for its version', t => {
   assert.match(result.stderr,/CHANGELOG\.md.*section for 5\.4\.3/);
   assert.equal(git(f.bare,'show-ref'),before);
   assert.equal(existsSync(f.log),false);
+});
+
+test('canary notes include changelog fragments and stable refuses them until folded', t => {
+  const f = fixture(t);
+  f.setClock('2026-12-31T23:30:00Z');
+  f.prepareHotfix();
+  f.put('CHANGELOG.md','# Changelog\n\n## '+version+'\n\n- A folded change.\n\n## 5.4.2\n\n'+changelogSection+'\n');
+  f.put('changes/README.md','# Changelog fragments\n');
+  f.put('changes/2-second.md','- The second fragment.\n');
+  f.put('changes/1-first.md','- The first fragment.\n- Its second entry.\n');
+  const next = f.commit('Add changelog fragments');
+  const before = git(f.bare,'show-ref');
+  const stable = f.publish(next,'--channel','stable');
+  assert.equal(stable.status,1,stable.stderr);
+  assert.match(stable.stderr,/changes\/ holds changelog fragments.*changelog:fold/);
+  assert.equal(git(f.bare,'show-ref'),before);
+  const result = f.publish(next,'--channel','canary','--merge');
+  assert.equal(result.status,0,result.stderr);
+  const calls = readFileSync(f.log,'utf8').replaceAll('\r','');
+  assert.ok(calls.includes('## Changelog\n\n- The first fragment.\n- Its second entry.\n- The second fragment.\n- A folded change.\n-F\n'),calls);
+});
+
+test('canary notes accept fragments when the version section is still empty', t => {
+  const f = fixture(t);
+  f.prepareHotfix();
+  f.put('CHANGELOG.md','# Changelog\n\n## '+version+'\n\n## 5.4.2\n\n'+changelogSection+'\n');
+  f.put('changes/1-only.md','- The only change.\n');
+  const result = f.publish(f.commit('Start the version with a fragment'),'--channel','canary','--merge');
+  assert.equal(result.status,0,result.stderr);
+  assert.ok(readFileSync(f.log,'utf8').replaceAll('\r','').includes('## Changelog\n\n- The only change.\n-F\n'));
 });
 
 test('refuses an unrelated origin even with a valid marker chain', t => {

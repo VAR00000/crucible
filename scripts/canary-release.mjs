@@ -1,8 +1,9 @@
-// Publishes a canary requested by `npm run publish-public -- <commit> --channel canary`.
-// The publisher pushes `release-request/<tag>`: one commit on the staged public commit that adds only
-// RELEASE-REQUEST.json. The push runs .github/workflows/canary-release.yml from that commit, which calls
-// this script with the repository's GITHUB_TOKEN. It re-verifies the request, fast-forwards `canary`,
-// pushes the tag, creates the prerelease and deletes the request branch. Every step can be repeated.
+// Publishes a release requested by `npm run publish-public`: a canary from `--channel canary`, or a stable
+// release from `--channel stable --merge` or `--tag`. The publisher pushes `release-request/<tag>`: one commit
+// on the released public commit (staged on `next` for a canary, merged on `main` for stable) that adds only
+// RELEASE-REQUEST.json. The push runs .github/workflows/canary-release.yml from that commit, which calls this
+// script with the repository's GITHUB_TOKEN. It re-verifies the request, fast-forwards `canary` for a canary,
+// pushes the tag, creates the release and deletes the request branch. Every step can be repeated.
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -20,78 +21,90 @@ const botEmail = '41898282+github-actions[bot]@users.noreply.github.com';
 /** Checks the request commit and returns its parsed contents. */
 export function readRequest(git, request, branch) {
   const [, ...parents] = git(['rev-list', '--parents', '-n', '1', request]).trim().split(' ');
-  if (parents.length !== 1) throw Error('The release request must be one commit on the staged commit.');
-  const [staged] = parents;
-  const changes = git(['diff-tree', '--no-commit-id', '--no-renames', '--name-status', '-r', staged, request]).trim();
+  if (parents.length !== 1) throw Error('The release request must be one commit on the released commit.');
+  const [released] = parents;
+  const changes = git(['diff-tree', '--no-commit-id', '--no-renames', '--name-status', '-r', released, request]).trim();
   if (changes !== 'A\t'+requestFile) throw Error('The release request may only add '+requestFile+'.');
-  let request_;
-  try { request_ = JSON.parse(git(['show', request+':'+requestFile])); }
+  let parsed;
+  try { parsed = JSON.parse(git(['show', request+':'+requestFile])); }
   catch { throw Error(requestFile+' is not valid JSON.'); }
-  const {version, channel, tag, commit, title, notes} = request_ ?? {};
-  if (version !== 1 || channel !== 'canary') throw Error(requestFile+' must request version 1 of a canary.');
-  if (commit !== staged) throw Error(requestFile+' must name its parent commit '+staged+'.');
+  const {version, channel, tag, commit, title, notes} = parsed ?? {};
+  if (version !== 1 || !['canary', 'stable'].includes(channel))
+    throw Error(requestFile+' must request version 1 of a canary or stable release.');
+  if (commit !== released) throw Error(requestFile+' must name its parent commit '+released+'.');
   const release = typeof tag === 'string' ? releaseVersion(tag) : undefined;
-  if (release?.channel !== 'canary' || release.tag !== tag) throw Error('The requested tag must be v<version>-canary.<yyyymmdd>[.<n>].');
+  if (release?.channel !== channel || release.tag !== tag)
+    throw Error(channel === 'canary' ? 'The requested tag must be v<version>-canary.<yyyymmdd>[.<n>].' :
+      'The requested tag must be v<major>.<minor>.<patch>.');
   if (branch !== requestPrefix+tag) throw Error('The request branch must be '+requestPrefix+tag+'.');
   if (title !== 'Crucible '+tag.slice(1)) throw Error('The release title must be Crucible '+tag.slice(1)+'.');
   if (typeof notes !== 'string' || !notes.trim()) throw Error('The release notes must not be empty.');
-  const marker = git(['show', staged+':PUBLISHED']).trim();
-  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64}) \d{4}-\d{2}-\d{2}$/.test(marker)) throw Error('The staged commit has no PUBLISHED marker.');
-  const packageVersion = JSON.parse(git(['show', staged+':package.json'])).version;
+  const marker = git(['show', released+':PUBLISHED']).trim();
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64}) \d{4}-\d{2}-\d{2}$/.test(marker)) throw Error('The released commit has no PUBLISHED marker.');
+  const packageVersion = JSON.parse(git(['show', released+':package.json'])).version;
   if (release.core !== packageVersion) throw Error('The tag '+tag+' does not match package.json version '+packageVersion+'.');
-  return {staged, tag, title, notes};
+  return {released, channel, tag, title, notes};
 }
 
-/** Returns a successful CI (ci.yml) push or dispatch run for the exact commit. */
-export function greenCi(github, commit) {
+/**
+ * Returns a successful CI (ci.yml) run for the exact commit: a push or dispatch run for a staged canary,
+ * the push run on main for a stable release.
+ */
+export function greenCi(github, commit, channel = 'canary') {
   const runs = github('GET', 'actions/runs?head_sha='+commit+'&per_page=100')?.workflow_runs ?? [];
   const green = runs.find(run => run.head_sha === commit && run.path?.split('@')[0] === ciWorkflow &&
-    ['push', 'workflow_dispatch'].includes(run.event) && run.status === 'completed' && run.conclusion === 'success');
-  if (!green) throw Error('No successful CI (ci.yml) run for the staged commit '+commit+'.');
+    (channel === 'canary' ? ['push', 'workflow_dispatch'].includes(run.event) : run.event === 'push' && run.head_branch === 'main') &&
+    run.status === 'completed' && run.conclusion === 'success');
+  if (!green) throw Error('No successful CI (ci.yml) '+(channel === 'canary' ? 'run' : 'push run on main')+
+    ' for the released commit '+commit+'.');
   return green;
 }
 
 export function publishRequest({git, github, request, branch, log = console.log}) {
-  const {staged, tag, title, notes} = readRequest(git, request, branch);
-  const ci = greenCi(github, staged);
-  log('Verified CI run '+ci.id+' ('+ci.html_url+') for staged commit '+staged+'.');
-  git(['fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/next:refs/remotes/origin/next']);
+  const {released, channel, tag, title, notes} = readRequest(git, request, branch);
+  const canaryRelease = channel === 'canary';
+  const ci = greenCi(github, released, channel);
+  log('Verified CI run '+ci.id+' ('+ci.html_url+') for '+released+'.');
+  const source = canaryRelease ? 'next' : 'main';
+  git(['fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/'+source+':refs/remotes/origin/'+source]);
   const ancestor = (older, newer) => git(['merge-base', '--is-ancestor', older, newer], {allowFailure: true}) !== undefined;
-  if (!ancestor(staged, 'refs/remotes/origin/next')) throw Error('The staged commit '+staged+' is not on origin/next.');
+  if (!ancestor(released, 'refs/remotes/origin/'+source)) throw Error('The released commit '+released+' is not on origin/'+source+'.');
   // A missing canary branch or tag is normal, so fetch each on its own.
-  git(['fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/canary:refs/remotes/origin/canary'], {allowFailure: true});
+  if (canaryRelease) git(['fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/canary:refs/remotes/origin/canary'], {allowFailure: true});
   git(['fetch', '--quiet', '--no-tags', 'origin', '+refs/tags/'+tag+':refs/tags/'+tag], {allowFailure: true});
   const existing = git(['rev-parse', '--verify', '--quiet', 'refs/tags/'+tag+'^{commit}'], {allowFailure: true})?.trim();
-  if (existing && existing !== staged) throw Error('Tag '+tag+' already exists on another commit.');
-  const canary = git(['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/canary'], {allowFailure: true})?.trim() ?? '';
-  if (existing && canary !== staged) {
+  if (existing && existing !== released) throw Error('Tag '+tag+' already exists on another commit.');
+  const canary = canaryRelease ? git(['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/canary'], {allowFailure: true})?.trim() ?? '' : '';
+  if (canaryRelease && existing && canary !== released) {
     // A tag pushed earlier without the branch: bring canary up to it when that is a fast-forward.
-    if (canary && !ancestor(canary, staged)) log('origin/canary has diverged from '+staged+'. Leaving it.');
+    if (canary && !ancestor(canary, released)) log('origin/canary has diverged from '+released+'. Leaving it.');
     else {
-      git(['push', '--no-follow-tags', '--force-with-lease=refs/heads/canary:'+canary, 'origin', staged+':refs/heads/canary']);
-      log('Fast-forwarded canary to '+staged+'.');
+      git(['push', '--no-follow-tags', '--force-with-lease=refs/heads/canary:'+canary, 'origin', released+':refs/heads/canary']);
+      log('Fast-forwarded canary to '+released+'.');
     }
   }
   if (!existing) {
-    if (canary && !ancestor(canary, staged))
+    if (canary && !ancestor(canary, released))
       throw Error('origin/canary advanced past the staged commit or diverged from it.');
     git(['-c', 'user.name='+botName, '-c', 'user.email='+botEmail, '-c', 'tag.gpgSign=false',
-      'tag', '--annotate', '--message', title, tag, staged]);
-    git(['push', '--atomic', '--no-follow-tags', '--force-with-lease=refs/heads/canary:'+canary,
-      'origin', staged+':refs/heads/canary', 'refs/tags/'+tag+':refs/tags/'+tag]);
-    log('Pushed canary and tag '+tag+' at '+staged+'.');
+      'tag', '--annotate', '--message', title, tag, released]);
+    git(['push', '--atomic', '--no-follow-tags',
+      ...(canaryRelease ? ['--force-with-lease=refs/heads/canary:'+canary, 'origin', released+':refs/heads/canary'] : ['origin']),
+      'refs/tags/'+tag+':refs/tags/'+tag]);
+    log('Pushed '+(canaryRelease ? 'canary and ' : '')+'tag '+tag+' at '+released+'.');
   }
   const published = github('GET', 'releases/tags/'+tag, undefined, {allowMissing: true});
   if (published) {
-    if (!published.prerelease) throw Error('Release '+tag+' exists but is not a prerelease.');
+    if (published.prerelease !== canaryRelease) throw Error('Release '+tag+' exists but is '+(canaryRelease ? 'not ' : '')+'a prerelease.');
     log('Release '+tag+' already exists: '+published.html_url);
   } else {
-    const created = github('POST', 'releases', {tag_name: tag, name: title, body: notes, prerelease: true, make_latest: 'false'});
+    const created = github('POST', 'releases', {tag_name: tag, name: title, body: notes, prerelease: canaryRelease,
+      make_latest: canaryRelease ? 'false' : 'true'});
     log('Created release '+created.html_url);
   }
   const tip = github('GET', 'git/ref/heads/'+branch, undefined, {allowMissing: true})?.object?.sha;
   if (tip === request) github('DELETE', 'git/refs/heads/'+branch);
-  return {tag, commit: staged};
+  return {tag, commit: released};
 }
 
 function cli() {

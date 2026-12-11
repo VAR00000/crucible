@@ -49,10 +49,10 @@ function fixture(t: TestContext) {
   const github = (method: string, path: string, fields?: Record<string, unknown>) => {
     calls.push({method, path, ...(fields ? {fields} : {})});
     if (path.startsWith('actions/runs?head_sha=')) return {workflow_runs: state.ci};
-    if (path === 'releases/tags/'+tag) return state.release;
+    if (path.startsWith('releases/tags/')) return state.release;
     if (method === 'POST' && path === 'releases') return state.release = {prerelease: fields?.prerelease, html_url: 'https://example.test/r'};
-    if (path === 'git/ref/heads/release-request/'+tag) {
-      const sha = run(bare, 'rev-parse', '--verify', '--quiet', 'refs/heads/release-request/'+tag);
+    if (path.startsWith('git/ref/heads/')) {
+      const sha = run(bare, 'rev-parse', '--verify', '--quiet', 'refs/'+path.slice('git/ref/'.length));
       return {object: {sha}};
     }
     if (method === 'DELETE') { run(bare, 'update-ref', '-d', 'refs/'+path.slice('git/refs/'.length)); return; }
@@ -64,7 +64,7 @@ function fixture(t: TestContext) {
   };
   const publish = (sha: string, branch = 'release-request/'+tag) =>
     publishRequest({git, github, request: sha, branch, log: () => {}});
-  return {bare, work, base, staged, request, publish, calls, state, put};
+  return {bare, work, base, staged, request, publish, calls, state, put, github, git};
 }
 
 test('a release request fast-forwards canary, tags the staged commit and creates the prerelease', t => {
@@ -129,3 +129,48 @@ test('a release request is refused on a branch named for another tag', t => {
   const f = fixture(t);
   assert.throws(() => f.publish(f.request(), 'release-request/v'+version+'-canary.20270101'), /request branch must be/);
 });
+
+function stableFixture(t: TestContext) {
+  const f = fixture(t);
+  run(f.bare, 'update-ref', 'refs/heads/main', f.staged);
+  f.state.ci[0]!.head_branch = 'main';
+  const stable = 'v'+version;
+  const request = (fields: Record<string, unknown> = {}) => {
+    run(f.work, 'switch', '-q', '--detach', f.staged);
+    f.put(requestFile, JSON.stringify({version: 1, channel: 'stable', tag: stable, commit: f.staged, title: 'Crucible '+version,
+      notes: 'Crucible '+version+'\n\n## Changelog\n\n- A fixture change.', ...fields}));
+    run(f.work, 'add', '-A');
+    run(f.work, 'commit', '-qm', 'Request Crucible '+version);
+    const sha = run(f.work, 'rev-parse', 'HEAD');
+    run(f.work, 'push', '-q', '--force', 'origin', 'HEAD:refs/heads/release-request/'+stable);
+    return sha;
+  };
+  return {...f, stable, request};
+}
+
+test('a stable release request tags the merged main commit and creates the latest release', t => {
+  const f = stableFixture(t);
+  const canary = run(f.bare, 'rev-parse', 'canary');
+  assert.deepEqual(publishRequest({git: f.git, github: f.github, request: f.request(), branch: 'release-request/'+f.stable, log: () => {}}), {tag: f.stable, commit: f.staged});
+  assert.equal(run(f.bare, 'rev-parse', f.stable+'^{commit}'), f.staged);
+  assert.equal(run(f.bare, 'rev-parse', 'canary'), canary);
+  const created = f.calls.find(call => call.method === 'POST');
+  assert.equal(created?.fields?.prerelease, false);
+  assert.equal(created?.fields?.make_latest, 'true');
+});
+
+const stableRefusals: [string, (f: ReturnType<typeof stableFixture>) => string, RegExp][] = [
+  ['names a commit that is not on main', f => { run(f.bare, 'update-ref', 'refs/heads/main', f.base); return f.request(); },
+    /not on origin\/main/],
+  ['has only a CI run outside main', f => { f.state.ci[0]!.head_branch = 'next'; return f.request(); }, /push run on main/],
+  ['asks for a canary tag on the stable channel', f => f.request({tag: 'v'+version+'-canary.20261231'}), /v<major>\.<minor>\.<patch>/],
+];
+for (const [name, prepare, message] of stableRefusals) {
+  test(`a stable release request is refused when it ${name}`, t => {
+    const f = stableFixture(t);
+    const sha = prepare(f);
+    const before = run(f.bare, 'show-ref');
+    assert.throws(() => publishRequest({git: f.git, github: f.github, request: sha, branch: 'release-request/v'+version, log: () => {}}), message);
+    assert.equal(run(f.bare, 'show-ref'), before);
+  });
+}

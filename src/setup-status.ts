@@ -15,6 +15,7 @@ import {invocationTimeouts} from './timeouts.ts';
 import {assertPrivateRemoteWriterOrigin} from './tracker.ts';
 import {startGrantFreshness} from './superagent-start.ts';
 import {readSuperagentSetup} from './watch-queue.ts';
+import {chatInboundWarning} from './claude-inbound.ts';
 
 type SetupState='done'|'missing'|'declined'|'failing';
 const item=(status:SetupState,reason:string)=>({status,reason});
@@ -109,6 +110,8 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   })??[];
   const lastDelivery=deliveries.length?new Date(Math.max(...deliveries)).toISOString():null;
   const chatFailure=agents?.find(agent=>agent.chatFailure)?.chatFailure;
+  // Only the asking chat's own Claude Code user settings decide whether it holds Crucible's messages.
+  const inboundWarning=sessionId&&connectedHere.some(agent=>agent.chatHere)?chatInboundWarning(process.env):undefined;
   let remoteWriterStatus:ReturnType<typeof item>;
   if(!details.remoteWriters?.enabled)remoteWriterStatus=pending('remoteWriters','Remote writers are disabled for this project.');
   else if(!connected)remoteWriterStatus=item('missing','Remote writers need a connected superagent chat.'+
@@ -206,7 +209,8 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
         registrations&&!chats?item('missing','Superagent chat connections could not be read.'):
         chatFailure?item('missing','Chat delivery failed. '+chatFailure):
         pending('chat',
-          registrations?'No registered superagent has a verified chat connection.':'Chat connection status is unavailable.'),'chat'),lastDelivery},
+          registrations?'No registered superagent has a verified chat connection.':'Chat connection status is unavailable.'),'chat'),lastDelivery,
+        ...(inboundWarning?{inboundWarning}:{})},
       agents:agents??[]},
     remoteWriters:{available:remoteWriterStatus.status==='done',...remoteWriterStatus},
     intakeWorkflow:details.intakeWorkflow,
@@ -247,6 +251,7 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
     ...(budgets.pricing.unpriced.length?['  No price for '+budgets.pricing.unpriced.join(', ')+'; use token limits']:[]),
     line('Superagent registration',superagent.registration),line('Superagent chat',superagent.chat),
     ...(superagent.chat.lastDelivery?['  Last successful delivery '+superagent.chat.lastDelivery]:[]),
+    ...(superagent.chat.inboundWarning?['  '+superagent.chat.inboundWarning]:[]),
     ...superagent.agents.map(agent=>'  '+agent.name+' · '+agent.tool+' · chat '+agent.chat+
       (agent.chatHere===false?' (another chat)':agent.chatHere?' (this chat)':'')+(agent.paused?' · paused':'')+
       (agent.chatFailure?' · '+agent.chatFailure:'')+

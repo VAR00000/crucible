@@ -122,15 +122,17 @@ test('the command fails on findings, and fails or warns on an outage as asked', 
 
 // The CI export runs with public main's .github/, which lacks these workflows until they are published.
 const unpublished = !existsSync(new URL('../.github/workflows/security.yml', import.meta.url)) &&
-  'the CI export uses public main\'s workflows, which predate the security workflow';
+  'the CI export uses public main\'s workflows, which predate the security workflow' ||
+  parse(readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8')).jobs.audit &&
+  'the CI export uses the base commit\'s ci.yml, which still audits in its own job';
 
 test('public CI gates on the production audit, and the weekly security workflow scans with CodeQL', {skip: unpublished}, () => {
   type Job = {if?: string; needs?: string[]; 'runs-on': string; permissions?: Record<string, string>;
     steps: {run?: string; uses?: string; with?: Record<string, unknown>}[]};
   const read = (name: string) => parse(readFileSync(new URL('../.github/workflows/' + name, import.meta.url), 'utf8'));
   const ci = read('ci.yml') as {permissions: Record<string, string>; jobs: Record<string, Job>};
-  assert.ok(ci.jobs.ci!.needs!.includes('audit'));
-  assert.ok(ci.jobs.audit!.steps.some(step => step.run === 'node scripts/audit-dependencies.mjs --on-outage=warn'));
+  assert.ok(ci.jobs.ci!.needs!.includes('check'));
+  assert.ok(ci.jobs.check!.steps.some(step => step.run === 'node scripts/audit-dependencies.mjs --on-outage=warn'));
   assert.ok(!JSON.stringify(ci).includes('security-events'), 'CI never asks for security-events');
 
   const security = read('security.yml') as {on: Record<string, unknown>; permissions: Record<string, string>; jobs: Record<string, Job>};

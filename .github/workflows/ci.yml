@@ -22,6 +22,8 @@ concurrency:
 
 jobs:
   check:
+    # Static checks, the dependency audit and the setup preview share one runner: a GitHub Free account runs at most
+    # 20 jobs at once, so every job slot a run saves lets parallel CI runs start sooner.
     if: github.repository == 'VAR00000/crucible'
     runs-on: windows-latest
     steps:
@@ -39,20 +41,23 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npx --no-install tsc -p src/temporal/tsconfig.json --noEmit
-
-  audit:
-    # npm audit reads only package-lock.json, so it needs no install and no Windows runner.
-    if: github.repository == 'VAR00000/crucible'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '>=24.12.0 <25'
       # A registry outage only warns here so unrelated changes stay green. The weekly security workflow fails on it.
       - run: node scripts/audit-dependencies.mjs --on-outage=warn
+      - run: npm run build
+      - name: Preview setup and diagnose temporary state
+        run: |
+          $fixture = New-Item -ItemType Directory -Path (Join-Path $env:LOCALAPPDATA 'Temp\crucible-install')
+          $env:LOCALAPPDATA = $fixture.FullName
+          $env:CRUCIBLE_INSTALL_STATE = Join-Path $fixture.FullName 'state'
+          $env:CRUCIBLE_INSTALL_PREFIX = Join-Path $fixture.FullName 'commands'
+          $env:CRUCIBLE_INSTALL_CONFIG = Join-Path $env:CRUCIBLE_INSTALL_STATE 'config.json'
+          node scripts/crucible.mjs setup --dry-run --yes --use-existing --install $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path -LiteralPath $env:CRUCIBLE_INSTALL_STATE) { throw 'Dry-run setup created state' }
+          New-Item -ItemType Directory -Path $env:CRUCIBLE_INSTALL_STATE | Out-Null
+          node --input-type=module -e "import { writeFileSync } from 'node:fs'; import { config } from './test/fixtures/ci-install-config.ts'; writeFileSync(process.env.CRUCIBLE_INSTALL_CONFIG, JSON.stringify(config));"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/crucible.mjs doctor --offline --install $env:GITHUB_WORKSPACE
 
   fast:
     if: github.repository == 'VAR00000/crucible' && github.event_name == 'workflow_dispatch'
@@ -163,75 +168,6 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  coverage:
-    if: github.repository == 'VAR00000/crucible'
-    needs: [suite]
-    runs-on: windows-latest
-    steps:
-      - name: Enable long paths on the disposable runner
-        run: |
-          Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
-          git config --global core.longpaths true
-      # Same workspace path as the suite shards, so the recorded file URLs resolve.
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '>=24.12.0 <25'
-          cache: npm
-      - run: npm ci
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: coverage-v8-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/coverage-shards
-      - name: Merge shard coverage and enforce the baseline
-        id: report
-        run: node scripts/coverage.mjs report "${{ runner.temp }}/coverage-shards" --ratchet
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && steps.report.outcome != 'skipped' }}
-        with:
-          name: coverage-report
-          path: |
-            coverage/lcov.info
-            coverage/coverage-summary.json
-            coverage/lcov-report/
-          if-no-files-found: error
-          overwrite: true
-
-  install:
-    if: github.repository == 'VAR00000/crucible'
-    runs-on: windows-latest
-    steps:
-      - name: Enable long paths on the disposable runner
-        run: |
-          Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
-          git config --global core.longpaths true
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '>=24.12.0 <25'
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-      - name: Preview setup and diagnose temporary state
-        run: |
-          $fixture = New-Item -ItemType Directory -Path (Join-Path $env:LOCALAPPDATA 'Temp\crucible-install')
-          $env:LOCALAPPDATA = $fixture.FullName
-          $env:CRUCIBLE_INSTALL_STATE = Join-Path $fixture.FullName 'state'
-          $env:CRUCIBLE_INSTALL_PREFIX = Join-Path $fixture.FullName 'commands'
-          $env:CRUCIBLE_INSTALL_CONFIG = Join-Path $env:CRUCIBLE_INSTALL_STATE 'config.json'
-          node scripts/crucible.mjs setup --dry-run --yes --use-existing --install $env:GITHUB_WORKSPACE
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (Test-Path -LiteralPath $env:CRUCIBLE_INSTALL_STATE) { throw 'Dry-run setup created state' }
-          New-Item -ItemType Directory -Path $env:CRUCIBLE_INSTALL_STATE | Out-Null
-          node --input-type=module -e "import { writeFileSync } from 'node:fs'; import { config } from './test/fixtures/ci-install-config.ts'; writeFileSync(process.env.CRUCIBLE_INSTALL_CONFIG, JSON.stringify(config));"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/crucible.mjs doctor --offline --install $env:GITHUB_WORKSPACE
-
   upgrade:
     if: github.repository == 'VAR00000/crucible'
     runs-on: windows-latest
@@ -268,8 +204,9 @@ jobs:
 
   ci:
     name: ci
+    # The coverage merge runs here instead of in its own job, so the run waits for one runner after the shards, not two.
     if: ${{ always() && github.repository == 'VAR00000/crucible' }}
-    needs: [check, audit, suite, coverage, install, upgrade]
+    needs: [check, suite, upgrade]
     runs-on: windows-latest
     steps:
       - name: Require each CI job to succeed
@@ -280,6 +217,11 @@ jobs:
             Where-Object { $_.Value.result -ne 'success' } |
             ForEach-Object { "$($_.Name) ($($_.Value.result))" })
           if ($failedJobs.Count) { throw "Required CI jobs did not succeed. $($failedJobs -join ', ')" }
+      - name: Enable long paths on the disposable runner
+        run: |
+          Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
+          git config --global core.longpaths true
+      # Same workspace path as the suite shards, so the recorded coverage file URLs resolve.
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
@@ -287,5 +229,25 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '>=24.12.0 <25'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-v8-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/coverage-shards
+      - name: Merge shard coverage and enforce the baseline
+        id: report
+        run: node scripts/coverage.mjs report "${{ runner.temp }}/coverage-shards" --ratchet
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.report.outcome != 'skipped' }}
+        with:
+          name: coverage-report
+          path: |
+            coverage/lcov.info
+            coverage/coverage-summary.json
+            coverage/lcov-report/
+          if-no-files-found: error
+          overwrite: true
       - name: Enforce the weekly flake limit
         run: node scripts/check-ci-flakes.mjs
