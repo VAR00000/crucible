@@ -99,7 +99,7 @@ test('Codex catalog inspection completes the handshake and pagination without st
  ]);
 });
 
-test('a missing Windows helper prevents the catalog worker from launching Codex',{timeout:30_000},async t=>{
+test('a missing Windows helper prevents the catalog worker from launching Codex',{timeout:30_000,skip:process.platform!=='win32'&&'Only the Windows job helper is a build output that can be missing'},async t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-codex-identity-')),script=join(root,'cli.mjs');
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const source=fileURLToPath(new URL('../',import.meta.url));
