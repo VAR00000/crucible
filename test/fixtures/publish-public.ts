@@ -1,7 +1,7 @@
 import {execFileSync, spawnSync} from 'node:child_process';
 import {appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {delimiter, dirname, join} from 'node:path';
+import {delimiter, join} from 'node:path';
 import {after, before, type TestContext} from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
@@ -22,7 +22,50 @@ before(() => {
     writeFileSync(join(fakeBin, 'gh'), `#!/bin/sh
 printf '%s\\n' "$@" >> "$FAKE_GH_LOG"
 if [ "$1" = api ]; then
-  if [ -f "$FAKE_GH_LOG.protected" ]; then printf 'true\\n'; else printf 'false\\n'; fi
+  case "$2" in
+    */git/ref/tags/*)
+      tag=\${2##*/git/ref/tags/}
+      if [ -f "$FAKE_GH_LOG.tag-late" ]; then rm "$FAKE_GH_LOG.tag-late"; echo 'HTTP 404: Not Found' >&2; exit 1; fi
+      if ! git --git-dir "$FAKE_GH_REMOTE" rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
+        echo 'HTTP 404: Not Found' >&2; exit 1
+      fi
+      printf 'refs/tags/%s\\n' "$tag" ;;
+    */releases/tags/*)
+      prerelease=true; if [ -f "$FAKE_GH_LOG.stable-release" ]; then prerelease=false; fi
+      printf '{"tagName":"%s","isDraft":false,"isPrerelease":%s,"publishedAt":"2024-01-01T00:00:00Z"}\\n' "\${2##*/releases/tags/}" "$prerelease" ;;
+    */actions/runs*)
+      if [ -f "$FAKE_GH_LOG.workflow-runs" ]; then cat "$FAKE_GH_LOG.workflow-runs"; else printf '[]\\n'; fi ;;
+    */releases)
+      if [ -f "$FAKE_GH_LOG.release-failed" ]; then exit 1; fi
+      for arg in "$@"; do case "$arg" in tag_name=*) tag=\${arg#tag_name=} ;; esac; done
+      git --git-dir "$FAKE_GH_REMOTE" rev-parse --verify "refs/tags/$tag^{tag}" ;;
+    */pulls)
+      for arg in "$@"; do
+        case "$arg" in
+          base=*) printf '%s\\n' "\${arg#base=}" > "$FAKE_GH_LOG.base" ;;
+          head=*) printf '%s\\n' "\${arg#head=}" > "$FAKE_GH_LOG.branch" ;;
+        esac
+      done
+      printf '%s\\n' '${fakePr}' ;;
+    */check-runs*)
+      if [ -f "$FAKE_GH_LOG.checks-late" ]; then rm "$FAKE_GH_LOG.checks-late"; printf '[]\\n'; exit 0; fi
+      if [ -f "$FAKE_GH_LOG.retarget" ]; then printf 'main' > "$FAKE_GH_LOG.base"; fi
+      if [ -f "$FAKE_GH_LOG.failed" ]; then printf '[{"name":"ci","bucket":"fail"}]\\n'; else cat "$FAKE_GH_LOG.checks"; fi ;;
+    */pulls/*/merge)
+      subject=$(cat "$FAKE_GH_LOG.branch")
+      base="refs/heads/$(cat "$FAKE_GH_LOG.base")"
+      merged=$(git --git-dir "$FAKE_GH_REMOTE" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree "refs/heads/$subject^{tree}" -p "$base" -m Squashed) || exit
+      git --git-dir "$FAKE_GH_REMOTE" update-ref "$base" "$merged" ;;
+    */pulls/*)
+      base=$(cat "$FAKE_GH_LOG.base")
+      head=$(git --git-dir "$FAKE_GH_REMOTE" rev-parse "refs/heads/$(cat "$FAKE_GH_LOG.branch")")
+      printf '{"baseRefName":"%s","headRefOid":"%s","state":"OPEN"}\\n' "$base" "$head"
+      if [ -f "$FAKE_GH_LOG.advance" ]; then
+        git --git-dir "$FAKE_GH_REMOTE" update-ref refs/heads/canary "$(cat "$FAKE_GH_LOG.advance")"
+      fi ;;
+    *)
+      if [ -f "$FAKE_GH_LOG.protected" ]; then printf 'true\\n'; else printf 'false\\n'; fi ;;
+  esac
 elif [ "$1" = run ] && [ "$2" = list ]; then
   branch=
   while [ "$1" != --commit ]; do
@@ -41,48 +84,15 @@ elif [ "$1" = run ] && [ "$2" = list ]; then
   fi
   if [ -f "$file" ]; then
     cat "$file"
+  elif [ -z "$branch" ]; then
+    printf '[]\\n'
   elif [ "$FAKE_GH_AUTO_CI" = true ] && [ ! -f "$FAKE_GH_LOG.missing-ci" ]; then
     printf '[{"databaseId":620,"event":"push","headBranch":"%s","headSha":"%s","status":"completed","conclusion":"success","url":"https://example.test/public/actions/runs/620"}]\\n' "$branch" "$sha"
   else
     printf '[]\\n'
   fi
 elif [ "$1" = run ] && [ "$2" = watch ]; then
-  for file in "$FAKE_GH_LOG".ci.*.watched; do mv "$file" "\${file%.watched}" || exit; done
-elif [ "$1" = release ] && [ "$2" = view ]; then
-  printf '{"tagName":"%s","isDraft":false,"isPrerelease":true,"publishedAt":"2024-01-01T00:00:00Z"}\\n' "$3"
-elif [ "$1" = release ] && [ "$2" = create ]; then
-  if [ -f "$FAKE_GH_LOG.release-failed" ]; then exit 1; fi
-  git --git-dir "$FAKE_GH_REMOTE" rev-parse --verify "refs/tags/$3^{tag}"
-elif [ "$2" = checks ]; then
-  if [ -f "$FAKE_GH_LOG.failed" ]; then exit 1; fi
-  for option in "$@"; do
-    if [ "$option" = --watch ] && [ -f "$FAKE_GH_LOG.retarget" ]; then
-      printf 'main' > "$FAKE_GH_LOG.base"
-    fi
-    if [ "$option" = --json ]; then
-      cat "$FAKE_GH_LOG.checks"
-      exit
-    fi
-  done
-elif [ "$2" = create ]; then
-  while [ "$1" != --base ]; do shift; done
-  printf '%s\\n' "$2" > "$FAKE_GH_LOG.base"
-  while [ "$1" != --head ]; do shift; done
-  printf '%s\\n' "$2" > "$FAKE_GH_LOG.branch"
-  printf '%s\\n' '${fakePr}'
-elif [ "$2" = view ]; then
-  base=$(cat "$FAKE_GH_LOG.base")
-  baseOid=$(git --git-dir "$FAKE_GH_REMOTE" rev-parse "refs/heads/$base")
-  head=$(git --git-dir "$FAKE_GH_REMOTE" rev-parse "refs/heads/$(cat "$FAKE_GH_LOG.branch")")
-  printf '{"baseRefName":"%s","baseRefOid":"%s","headRefOid":"%s","state":"OPEN"}\\n' "$base" "$baseOid" "$head"
-  if [ -f "$FAKE_GH_LOG.advance" ]; then
-    git --git-dir "$FAKE_GH_REMOTE" update-ref refs/heads/canary "$(cat "$FAKE_GH_LOG.advance")"
-  fi
-elif [ "$2" = merge ]; then
-  subject=$(cat "$FAKE_GH_LOG.branch")
-  base="refs/heads/$(cat "$FAKE_GH_LOG.base")"
-  merged=$(git --git-dir "$FAKE_GH_REMOTE" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree "refs/heads/$subject^{tree}" -p "$base" -m Squashed) || exit
-  git --git-dir "$FAKE_GH_REMOTE" update-ref "$base" "$merged"
+  for file in "$FAKE_GH_LOG".ci.*.watched; do [ -f "$file" ] || continue; cp "$file" "\${file%.watched}" || exit; done
 fi
 `, {mode: 0o755});
     return;
@@ -108,6 +118,65 @@ class FakeGh {
     var log = Environment.GetEnvironmentVariable("FAKE_GH_LOG");
     File.AppendAllLines(log, args);
     if (args[0] == "api") {
+      var tagAt = args[1].IndexOf("/git/ref/tags/");
+      if (tagAt >= 0) {
+        var tagName = args[1].Substring(tagAt + "/git/ref/tags/".Length);
+        if (File.Exists(log + ".tag-late")) {
+          File.Delete(log + ".tag-late");
+          Console.Error.WriteLine("HTTP 404: Not Found");
+          return 1;
+        }
+        try { Git("rev-parse --verify --quiet refs/tags/" + tagName); }
+        catch (Exception) { Console.Error.WriteLine("HTTP 404: Not Found"); return 1; }
+        Console.WriteLine("refs/tags/" + tagName);
+        return 0;
+      }
+      var releaseAt = args[1].IndexOf("/releases/tags/");
+      if (releaseAt >= 0) {
+        Console.WriteLine("{\\"tagName\\":\\"" + args[1].Substring(releaseAt + "/releases/tags/".Length) +
+          "\\",\\"isDraft\\":false,\\"isPrerelease\\":" + (File.Exists(log + ".stable-release") ? "false" : "true") +
+          ",\\"publishedAt\\":\\"2024-01-01T00:00:00Z\\"}");
+        return 0;
+      }
+      if (args[1].Contains("/actions/runs")) {
+        Console.WriteLine(File.Exists(log + ".workflow-runs") ? File.ReadAllText(log + ".workflow-runs") : "[]");
+        return 0;
+      }
+      if (args[1].EndsWith("/releases")) {
+        if (File.Exists(log + ".release-failed")) return 1;
+        Git("rev-parse --verify refs/tags/" + Field(args, "tag_name=") + "^{tag}");
+        return 0;
+      }
+      if (args[1].EndsWith("/pulls")) {
+        File.WriteAllText(log + ".branch", Field(args, "head="));
+        File.WriteAllText(log + ".base", Field(args, "base="));
+        Console.WriteLine("${fakePr}");
+        return 0;
+      }
+      if (args[1].Contains("/check-runs")) {
+        if (File.Exists(log + ".checks-late")) {
+          File.Delete(log + ".checks-late");
+          Console.WriteLine("[]");
+          return 0;
+        }
+        if (File.Exists(log + ".retarget")) File.WriteAllText(log + ".base", "main");
+        Console.WriteLine(File.Exists(log + ".failed") ? "[{\\"name\\":\\"ci\\",\\"bucket\\":\\"fail\\"}]" : File.ReadAllText(log + ".checks"));
+        return 0;
+      }
+      if (args[1].Contains("/pulls/") && args[1].EndsWith("/merge")) {
+        var branch = "refs/heads/" + File.ReadAllText(log + ".branch");
+        var parent = "refs/heads/" + File.ReadAllText(log + ".base");
+        var merged = Git("-c user.name=Fixture -c user.email=fixture@example.invalid commit-tree " + branch + "^{tree} -p " + parent + " -m Squashed");
+        Git("update-ref " + parent + " " + merged);
+        return 0;
+      }
+      if (args[1].Contains("/pulls/")) {
+        var branchName = File.ReadAllText(log + ".base");
+        var head = Git("rev-parse refs/heads/" + File.ReadAllText(log + ".branch"));
+        Console.WriteLine("{\\"baseRefName\\":\\"" + branchName + "\\",\\"headRefOid\\":\\"" + head + "\\",\\"state\\":\\"OPEN\\"}");
+        if (File.Exists(log + ".advance")) Git("update-ref refs/heads/canary " + File.ReadAllText(log + ".advance"));
+        return 0;
+      }
       Console.WriteLine(File.Exists(log + ".protected") ? "true" : "false");
       return 0;
     }
@@ -132,41 +201,11 @@ class FakeGh {
         File.Copy(file, file.Substring(0, file.Length - ".watched".Length), true);
       return 0;
     }
-    if (args[0] == "release" && args[1] == "view") {
-      Console.WriteLine("{\\"tagName\\":\\"" + args[2] + "\\",\\"isDraft\\":false,\\"isPrerelease\\":true,\\"publishedAt\\":\\"2024-01-01T00:00:00Z\\"}");
-      return 0;
-    }
-    if (args[0] == "release" && args[1] == "create") {
-      if (File.Exists(log + ".release-failed")) return 1;
-      Git("rev-parse --verify refs/tags/" + args[2] + "^{tag}");
-      return 0;
-    }
-    if (args[0] == "pr" && args[1] == "create") {
-      File.WriteAllText(log + ".branch", args[Array.IndexOf(args, "--head") + 1]);
-      File.WriteAllText(log + ".base", args[Array.IndexOf(args, "--base") + 1]);
-      Console.WriteLine("${fakePr}");
-      return 0;
-    }
-    if (args[0] == "pr" && args[1] == "checks") {
-      if (File.Exists(log + ".failed")) return 1;
-      if (Array.IndexOf(args, "--watch") >= 0 && File.Exists(log + ".retarget")) File.WriteAllText(log + ".base", "main");
-      if (Array.IndexOf(args, "--json") >= 0) Console.WriteLine(File.ReadAllText(log + ".checks"));
-      return 0;
-    }
-    if (args[0] == "pr" && args[1] == "view") {
-      var branchName = File.ReadAllText(log + ".base");
-      var baseOid = Git("rev-parse refs/heads/" + branchName);
-      var head = Git("rev-parse refs/heads/" + File.ReadAllText(log + ".branch"));
-      Console.WriteLine("{\\\"baseRefName\\\":\\\"" + branchName + "\\\",\\\"baseRefOid\\\":\\\"" + baseOid + "\\\",\\\"headRefOid\\\":\\\"" + head + "\\\",\\\"state\\\":\\\"OPEN\\\"}");
-      if (File.Exists(log + ".advance")) Git("update-ref refs/heads/canary " + File.ReadAllText(log + ".advance"));
-      return 0;
-    }
-    if (args[0] != "pr" || args[1] != "merge") return 2;
-    var branch = "refs/heads/" + File.ReadAllText(log + ".branch");
-    var parent = "refs/heads/" + File.ReadAllText(log + ".base");
-    var merged = Git("-c user.name=Fixture -c user.email=fixture@example.invalid commit-tree " + branch + "^{tree} -p " + parent + " -m Squashed");
-    Git("update-ref " + parent + " " + merged);
-    return 0;
+    return 2;
+  }
+  static string Field(string[] args, string prefix) {
+    foreach (var arg in args) if (arg.StartsWith(prefix)) return arg.Substring(prefix.Length);
+    return "";
   }
 }`);
   execFileSync(join(process.env.WINDIR!, 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),
@@ -187,7 +226,8 @@ export function fixture(t: TestContext, {published = true, smoke = true} = {}) {
     commit, at, agents:{developer:'fixture'}, durationMs:10,
     status:crucibleFaults?'failed':'delivered', crucibleFaults,
   })+'\n');
-  const checks = (names:string[]) => writeFileSync(log+'.checks',JSON.stringify(names.map(name=>({name,bucket:'pass'}))));
+  const checks = (names:(string|{name:string,bucket:string})[]) => writeFileSync(log+'.checks',
+    JSON.stringify(names.map(check=>typeof check === 'string' ? {name:check,bucket:'pass'} : check)));
   checks(['ci']);
   const ci = (branch: string, commit: string, status = 'completed', conclusion = 'success', watched = false) => {
     writeFileSync(log+'.ci.'+branch+'.'+commit+(watched ? '.watched' : ''), JSON.stringify([{

@@ -34,7 +34,8 @@ try{
 }catch(error){
  if((error as NodeJS.ErrnoException).code!=='EPERM')throw error;
 }
-const aliases=execFileSync('cmd.exe',['/d','/c','dir /x'],{cwd:root,encoding:'utf8',windowsHide:true}).split(/\r?\n/);
+// Only Windows has 8.3 short names; elsewhere every path is its own alias.
+const aliases=process.platform==='win32'?execFileSync('cmd.exe',['/d','/c','dir /x'],{cwd:root,encoding:'utf8',windowsHide:true}).split(/\r?\n/):[];
 const short=(path:string)=>{
  const line=aliases.find(line=>line.endsWith(' '+basename(path)));
  const alias=line?.slice(0,-basename(path).length).trim().match(/\s(\S+~\d+)$/)?.[1];
@@ -196,7 +197,7 @@ for(const provider of providers){
   ['absolute sibling',other,false],
   ['relative sibling',relative(workspace,other),false],
   ['dependency',dependency,true],
-  ['different case',source.toLowerCase(),true],
+  ['different case',source.toLowerCase(),process.platform==='win32'],// Linux paths are case-sensitive: another case names another, unverifiable path.
   ['junction in',join(workspace,'junction-in','sample.ts'),true],
   ['junction out',join(mixedDir,'junction-out','sample.ts'),false],
   ['parent traversal through a junction','mixed/junction-out/../../source/sample.ts',false],
@@ -311,7 +312,8 @@ for(const provider of providers){
    const copilot=JSON.parse(readFileSync(join(guard.plugin,'hooks','hooks.json'),'utf8')).hooks.preToolUse[0];
    const command=provider==='codex'?guard.command:guard.claudeHooks.hooks.PreToolUse[0]!.hooks[0]!.command;
    const child=provider==='copilot'?runMvpHookFixture(copilot.exec,copilot.args,{input})
-    :runMvpHookFixture('cmd.exe',['/d','/s','/c',provider==='claude'?'"'+command+'"':command],{input,windowsVerbatimArguments:true});
+    :process.platform==='win32'?runMvpHookFixture('cmd.exe',['/d','/s','/c',provider==='claude'?'"'+command+'"':command],{input,windowsVerbatimArguments:true})
+    :runMvpHookFixture('sh',['-c',command],{input});
    return child.stdout.trim();
   };
   for(const file of [source,transcript,join(snapshot.directory,'roles','verifier.md'),join(snapshot.directory,'skills','code-review','SKILL.md'),
