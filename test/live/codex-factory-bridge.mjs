@@ -169,7 +169,6 @@ try{
   const relationshipCaller=process.argv.includes('--relationship-caller')?process.argv[process.argv.indexOf('--relationship-caller')+1]:'handleRequest';
   const query=await call('search_graph',{project:projectName,name_pattern:querySymbol,limit:10});
   const relationships=await call('trace_path',{project:projectName,function_name:relationshipCaller,direction:'outbound',edge_types:['CALLS'],depth:2,limit:20});
-  const combined=JSON.stringify({status,coverage,query,relationships});
   assert.ok(JSON.stringify(query).includes(querySymbol),`The exact fixture root must return ${querySymbol}`);
   if(!process.argv.includes('--query-symbol')||process.argv.includes('--relationship-caller')){
    assert.match(JSON.stringify(relationships),new RegExp(relationshipCaller));assert.match(JSON.stringify(relationships),/dispatchRoute/);

@@ -23,6 +23,8 @@ import { delegateTemporalIntake } from '../../src/temporal/delegate-intake.mjs';
 import { prepareRootAssignment } from '../../src/temporal/root-assignment.ts';
 import { prepareAssignments } from '../../src/temporal/assignments.mjs';
 import { evaluateMvpHook } from '../../src/mvp-hook.ts';
+import { suppliedAssignment } from '../../src/invariant-verdict.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 
@@ -153,6 +155,51 @@ test('normal routed admission refreshes automatic plans and keeps legacy explici
   assert.deepEqual((await capture(ready())).project.checks, submitted.checks);
 });
 
+test('a prototype ticket reaches both roles with its artifact directory, and its team carries the flag', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'hf-temporal-prototype-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const repo = join(directory, 'repo');
+  mkdirSync(repo);
+  const git = new GitDelivery();
+  await git.command(repo, 'init', '-b', 'main');
+  await git.command(repo, 'config', 'user.name', 'Fixture');
+  await git.command(repo, 'config', 'user.email', 'fixture@example.invalid');
+  writeFileSync(join(repo, 'export.js'), 'module.exports=rows=>rows.join("\\n");\n');
+  await git.command(repo, 'add', '--', 'export.js');
+  await git.command(repo, 'commit', '-m', 'base');
+  const project = { id: 'fixture', repo, target: 'main', checks: [{ name: 'contract', kind: 'test', executable: 'node', args: ['--test'] }] };
+  const base = await git.target(project);
+  const intake = { id: 'intake', project: project.id, ready: true, pending: false, notes: '', instructions: captureInstructions(directory),
+    brief: { outcome: 'Decide whether CSV export streams', acceptance: ['Decision recorded', 'Export tested'], dependencies: [] },
+    plan: [
+      { key: 'spike', outcome: 'Try a streaming CSV export', acceptance: ['Decision recorded'], covers: [0], dependencies: [], prototype: true },
+      { key: 'export', outcome: 'Test the export', acceptance: ['Export tested'], covers: [1], dependencies: [] },
+    ] };
+  const copilot = { cli: 'copilot', model: testModel.modelId, reasoning: 'low' };
+  const backend = { configuration: { version: 1, roles: { orchestrator: copilot, developer: copilot, verifier: copilot } },
+    commands: { copilot: { executable: 'fixture-copilot', args: [] } } };
+  const root = { id: 'prototype-fixture', directory: join(directory, 'assignment'), base, backend, planKey: 'spike' };
+  const [author,, review] = await prepareRootAssignment(intake, project, root);
+  const artifacts = join(root.directory, 'artifacts');
+  assert.equal(author.mvpArtifactDirectory, artifacts, 'the prototype Developer may write its code there');
+  assert.ok(author.mvpReadSources?.directories?.includes(artifacts));
+  assert.ok(review.invocation.mvpReadSources?.directories?.includes(artifacts), 'its Verifier can read the prototype');
+  assert.equal(review.invocation.mvpArtifactDirectory, undefined);
+  for (const stdin of [author.stdin, review.invocation.stdin]) {
+    const assignment = suppliedAssignment(stdin);
+    assert.equal(assignment?.prototype?.artifactDirectory, artifacts, 'the Runner gate reads this flag from the Verifier input');
+    assert.match(assignment.prototype.rule, /Throwaway prototype/);
+  }
+  assert.equal(review.team.prototype, true, 'contributions to the prototype keep its rule');
+  const [ordinary,, ordinaryReview] = await prepareRootAssignment(intake, project,
+    { ...root, id: 'ordinary-fixture', directory: join(directory, 'ordinary'), planKey: 'export' });
+  assert.equal(ordinary.mvpArtifactDirectory, undefined);
+  assert.equal(suppliedAssignment(ordinary.stdin)?.prototype, undefined);
+  assert.equal(ordinaryReview.team.prototype, undefined);
+  await assert.rejects(prepareRootAssignment(intake, { ...project, checks: [], bootstrap: true },
+    { ...root, id: 'bootstrap-fixture', directory: join(directory, 'bootstrap') }), /cannot set up project checks/);
+});
+
 test('root preparation captures both qualified roles and preserves the reserved Git draft', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'hf-temporal-root-'));
   let factory;
@@ -266,7 +313,7 @@ test('root preparation captures both qualified roles and preserves the reserved 
       const environment = { ...process.env, HC_SESSION: `workspace-proof-${randomUUID()}`, HC_SETTLE_MS: '0',
         XDG_STATE_HOME: join(directory, 'core-state'), XDG_CONFIG_HOME: join(directory, 'core-config') };
       for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID', 'SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY']) delete environment[key];
-      const core = process.env.HERDR_CORE_PATH ?? join(process.env.LOCALAPPDATA, 'Programs', 'herdr-core', 'hc.exe');
+      const core = process.env.HERDR_CORE_PATH ?? defaultHerdrCorePath();
       const adapter = new HerdrAdapter(core, environment);
       const invocation = { id: randomUUID(), cwd: goalAuthor.cwd, directory: join(directory, 'native-cwd'),
         executable: process.execPath, args: ['-e', "console.log(require('node:fs').realpathSync.native(process.cwd()))"], timeoutMs: 60_000 };
