@@ -13,6 +13,7 @@ import { reconcileRoutedGoal, startRoutedGoal } from './assignment-client.ts';
 import { ensureTemporalWorker } from './worker-startup.mjs';
 import { GitDelivery } from '../git.ts';
 import { bootstrapChecks } from './policy.mjs';
+import { prototypeBootstrapRefusal, refusesPrototypeOnBootstrap } from '../prototype-delivery.ts';
 import { temporalConnectTimeout, temporalRpc, temporalWorkflowTimeout } from '../temporal-rpc.ts';
 
 export async function delegateTemporalIntake(store, state, id, revision, ensureWorker = ensureTemporalWorker, providedClient, yolo, dispatchAsIs = false) {
@@ -97,6 +98,8 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
       else if(approved.temporalProject)approved=store.updateIntake(id,approved.revision,{temporalProject:configured});
       else store.registerProject(configured);
     }
+    // The same refusal preparation gives, before any tracker ticket opens or the goal starts.
+    if(refusesPrototypeOnBootstrap(approved,approved.temporalProject??store.project(approved.project)))throw Error(prototypeBootstrapRefusal);
   }
   const opened = await openTickets(store, id);
   const dispatch = async client => {

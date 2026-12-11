@@ -407,7 +407,7 @@ for (const width of [1440,390]) {
       await t.test('check results have one row per run followed by the total',async()=>{
         const results = panel.locator('.check-results');
         assert.deepEqual(await results.locator('li').allInnerTexts(),[
-          'npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s','mutation: not configured',
+          'npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s','mutation: not configured','coverage: not configured',
         ]);
         assert.match(await results.innerText(),/Total check time: 47 s$/);
       });

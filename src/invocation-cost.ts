@@ -78,9 +78,9 @@ export function startForegroundCost(store:FactoryStore,intake:Intake,provider:Us
  }finally{ledger.close();}
 }
 
-export function recordForegroundCost(turn:ForegroundTurnCost,samples:TokenSample[]){
+export function recordForegroundCost(turn:ForegroundTurnCost,samples:TokenSample[],finished=false){
  const ledger=new CostLedger(costLedgerFile(turn.state));
- try{ledger.record(turn.id,turn.scope,turn.provider,policyFor(turn.projectFile),turn.at,samples,turn.model,turn.effort);}
+ try{ledger.record(turn.id,turn.scope,turn.provider,policyFor(turn.projectFile),turn.at,samples,turn.model,turn.effort,finished);}
  finally{ledger.close();}
 }
 
@@ -90,10 +90,10 @@ export function foregroundCodexUsage(store:FactoryStore,intake:Intake,model?:str
  let finished=false,scheduled:NodeJS.Immediate|undefined;
  const save=()=>{
   scheduled=undefined;
-  try{recordForegroundCost(turn,usage.samples());}catch(error){failed(error);}
+  try{recordForegroundCost(turn,usage.samples(),finished);}catch(error){failed(error);}
  };
  const persist=()=>{
-  if(!deferred){recordForegroundCost(turn,usage.samples());return;}
+  if(!deferred){recordForegroundCost(turn,usage.samples(),finished);return;}
   if(!finished||scheduled)return;
   scheduled=setImmediate(save);
  };
@@ -116,6 +116,14 @@ export function clearInvocationCost(state:string,invocation:Pick<Invocation,'id'
  if(!existsSync(path))return;
  const ledger=new CostLedger(path);
  try{ledger.clear(costInvocationId(invocation));}finally{ledger.close();}
+}
+
+/** Ends the invocation's spend rows when it stopped without its worker's finish: usage it never reported is then unknown. */
+export function finishInvocationCost(state:string,invocation:Pick<Invocation,'id'|'directory'>){
+ const path=costLedgerFile(state);
+ if(!existsSync(path))return;
+ const ledger=new CostLedger(path);
+ try{ledger.finishInvocation(costInvocationId(invocation));}finally{ledger.close();}
 }
 
 export function requestCostRecheck(store:FactoryStore,goal:string,ticket?:string){
@@ -177,10 +185,12 @@ export function workerUsage(invocation:Invocation){
   const ledger=new CostLedger(path);
   try{
    if(deferredStart){
-    usageId=ledger.readmit(binding.id,{},deferredStart,start).id;
+    const next=ledger.readmit(binding.id,{},deferredStart,start).id;
+    if(next!==usageId)ledger.finish(usageId);
+    usageId=next;
     deferredStart=undefined;
    }
-   usageDay=ledger.observe(usageId,usage.samples(),policy,undefined,model,effort,provider,start);
+   usageDay=ledger.observe(usageId,usage.samples(),policy,undefined,model,effort,provider,start,finished);
    if(finished&&!limited)ledger.clear(binding.id);
   }finally{ledger.close();}
  };
@@ -208,6 +218,7 @@ export function workerUsage(invocation:Invocation){
     if(decision.admitted)turnLimited=hasCostLimits(limits);
     if(decision.admitted&&decision.id!==usageId){
      usage.beginDay();
+     ledger.finish(usageId);
      usageId=decision.id;
     }
     return decision;

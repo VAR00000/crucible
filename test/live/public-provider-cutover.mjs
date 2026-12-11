@@ -22,6 +22,7 @@ import {assertTestJournal} from './model-policy.ts';
 import {nativeBootstrap,nativeStopContinuation} from '../../src/native-journal.ts';
 import {publicPolicyDigest as digest,validatePublicProviderPolicy,claimPublicProviderRun,publicProviderLauncherSource} from './public-provider-policy.ts';
 import {observeTestResources} from './resource-observer.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const execute=promisify(execFile),json=file=>JSON.parse(readFileSync(file,'utf8'));
 const canonical=path=>win32.toNamespacedPath(realpathSync.native(path)).toLowerCase();
@@ -57,7 +58,7 @@ else{
   .map(path=>({path,sha256:digest(path)}));
  assert.equal(digest(copilot),proof.executableHash);
  const nativeTestPolicy=writeNativeTestPolicy(root),guarded=await writeGuardedPublicCodex(root,nativeTestPolicy,{executable:findCliExecutable('codex'),args:[]});
- const cli=resolve('src/cli.ts'),core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe');
+ const cli=resolve('src/cli.ts'),core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
  const userCodex=join(process.env.CODEX_HOME??join(homedir(),'.codex'),'config.toml'),userFactory=join(process.env.LOCALAPPDATA,'herdr-factory/config.json');
  const providerHashes=[userCodex,userFactory].map(path=>({path,sha256:existsSync(path)?digest(path):null}));
  const git=async(...args)=>(await execute('git',args,{cwd:repo,windowsHide:true,timeout:10000})).stdout.trim();
