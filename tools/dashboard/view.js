@@ -293,7 +293,7 @@ export function outcomeCase(goal, outcome, cases=ownerCases(goal)) {
 export function ticketStatusItem(goal, outcome) {
   if (outcome) return outcome;
   const single = list(goal.outcomes).length===1 ? goal.outcomes[0] : undefined;
-  return single && !goal.draft && !['question','stopped'].includes(goal.state) &&
+  return single && !goal.draft && !['question','stopped'].includes(goal.state) && !(goal.state==='unknown'&&goal.reason) &&
     (goal.state!=='waiting'||single.state==='waiting') ? single : goal;
 }
 
@@ -329,6 +329,7 @@ export function checkResults(item) {
     return `${run.name} (${where}) · ${run.result}`+(Number.isFinite(run.runMs)?' in '+checkSeconds(run.runMs/1000):'');
   });
   if(item.mutation)lines.push('mutation: '+item.mutation);
+  if(item.coverage)lines.push('coverage: '+item.coverage);
   return {lines,...(total?{total}:{})};
 }
 

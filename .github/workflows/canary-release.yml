@@ -1,0 +1,34 @@
+name: Canary release
+
+# `npm run publish-public -- <commit> --channel canary` pushes release-request/<tag>: one commit on
+# the staged public commit that adds only RELEASE-REQUEST.json. GitHub runs this workflow from that
+# pushed commit, so it needs no copy on main. It verifies the request and green CI on the staged
+# commit, fast-forwards canary, pushes the tag, creates the prerelease and deletes the request branch.
+on:
+  push:
+    branches: ['release-request/**']
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: canary-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'VAR00000/crucible'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '>=24.12.0 <25'
+      - name: Publish the requested canary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_BRANCH: ${{ github.ref_name }}
+        run: node scripts/canary-release.mjs
