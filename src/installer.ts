@@ -216,6 +216,7 @@ function baseRows(system: InstallerSystem, profile: Installation, bundled = prof
   const compose=probe('Docker Compose',()=>system.run('docker',['compose','version']).ok,'Compose is available.',
     'Install Docker Compose v2 for the Windows CLI with support for inline configs.'+temporalAlternative,bundled);
   const engine=probe('Docker engine',()=>system.run('docker',['info']).ok,'Running.',dockerEngineFix+temporalAlternative,bundled);
+  const unattended=bundled&&engine.ok&&system.platform==='win32'?dockerDesktopRow(system):undefined;
   const hc=probe('Herdr',()=>system.run('hc',['--version']).ok,'Installed.',
     'Install Herdr Core and reopen the terminal. Set HERDR_CORE_PATH if installed elsewhere.');
   const running=probe('Herdr connection',()=>hc.ok&&system.run('hc',['ls','--json']).ok,'Running.',
@@ -224,8 +225,23 @@ function baseRows(system: InstallerSystem, profile: Installation, bundled = prof
   const ghAuth=probe('GitHub sign-in',()=>gh.ok&&system.run('gh',['auth','status','--hostname','github.com']).ok,
     'Signed in.','Run gh auth login --hostname github.com.',!!profile.answers.Q11);
   return [...base,
-    docker,compose,engine,hc,running,gh,ghAuth,
+    docker,compose,engine,...(unattended?[unattended]:[]),hc,running,gh,ghAuth,
   ];
+}
+
+export const dockerDesktopSignIn = 'Docker Desktop starts only when you sign in to Windows, so after an unattended reboot ' +
+  'the bundled Temporal server, and with it the dashboard, stays down until someone signs in. Run Docker Engine as a service that ' +
+  'starts at boot (for example Docker Engine in WSL2), or run the local Temporal binary (temporal server start-dev) as a ' +
+  'service and choose it as an existing Temporal server in setup.';
+
+/** Bundled Temporal on Docker Desktop does not survive an unattended reboot. Inform; it is not a failure. */
+function dockerDesktopRow(system: InstallerSystem): Row | undefined {
+  let desktop: boolean;
+  try {
+    const info = system.run('docker', ['info', '--format', '{{.OperatingSystem}}']);
+    desktop = info.ok && /docker desktop/i.test(info.text);
+  } catch { return; }
+  return desktop ? {...row('Docker start at boot', false, dockerDesktopSignIn, false), warning: true} : undefined;
 }
 
 const matchesDashboard = (health: Health | undefined, profile: Installation) => !!health &&
@@ -350,7 +366,8 @@ function inspectAutostart(system: InstallerSystem, profile: Installation, fix: b
   if (status === 'mismatch') return {status, name, required: repair,
     note: `${name} points to another installation or state, or has different task settings.`};
   return {status, name, required: repair, note: profile.answers.Q15 === false ? 'Disabled in setup.' :
-    managed ? 'Missing. Run crucible doctor --fix to register it.' : 'Missing. Use setup to register the installation and its task.'};
+    managed ? `Missing. Run crucible doctor --fix --install "${profile.root}" to register it.` :
+      'Missing. Use setup to register the installation and its task.'};
 }
 
 function configDiff(before: unknown, after: unknown, path = ''): string[] {

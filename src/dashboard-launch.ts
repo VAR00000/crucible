@@ -1,8 +1,8 @@
 import {execFileSync,spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {once} from 'node:events';
-import {existsSync,lstatSync,readdirSync,readFileSync,realpathSync,renameSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
-import {isAbsolute,join,relative,resolve,sep} from 'node:path';
+import {appendFileSync,existsSync,lstatSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
+import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -183,9 +183,31 @@ function configuredDashboardPort(state:string,env:NodeJS.ProcessEnv) {
 type DashboardEnsureResult = {status:'running'|'started';state:string;url:string} |
   {status:'waiting';state:string;reason:'temporal-unavailable'|'activation'|'disabled';message:string};
 
+/** Waits between Temporal probes in one autostart run, capped at 30 s. */
+export const temporalRetryDelaysMs=[2_000,4_000,8_000,15_000,30_000,30_000] as const;
+/** One autostart run stops retrying before the scheduled task's two-minute time limit; probes take up to 8 s each. */
+export const temporalRetryBudgetMs=90_000;
+export interface TemporalRetry {
+  delays:readonly number[];sleep:(ms:number)=>Promise<unknown>;log:(line:string)=>void;budgetMs?:number;now?:()=>number;
+}
+
+/** The autostart task's retry: backs off up to 30 s and logs each retry to <state>/dashboard/autostart.log. */
+export function autostartTemporalRetry(state:string):TemporalRetry{
+  return {delays:temporalRetryDelaysMs,budgetMs:temporalRetryBudgetMs,sleep:ms=>delay(ms),log:line=>{
+    try{
+      const file=join(state,'dashboard','autostart.log');
+      mkdirSync(dirname(file),{recursive:true});
+      // Keep one previous log so a long Temporal outage cannot grow it without bound.
+      if((statSync(file,{throwIfNoEntry:false})?.size??0)>1_000_000)renameSync(file,file+'.1');
+      appendFileSync(file,new Date().toISOString()+' '+line+'\n');
+    }catch{/* Logging must not stop the dashboard from starting. */}
+  }};
+}
+
 /** A scheduled check reuses any dashboard already serving the selected state. */
 export async function ensureServingDashboard(state:string, temporal:TemporalSettings,
-  system:Pick<InstallerSystem,'env'|'health'|'temporal'>,{start=ensureDashboard,root=factoryRoot}={}):Promise<DashboardEnsureResult> {
+  system:Pick<InstallerSystem,'env'|'health'|'temporal'>,{start=ensureDashboard,root=factoryRoot,retry}:
+  {start?:typeof ensureDashboard;root?:string;retry?:TemporalRetry}={}):Promise<DashboardEnsureResult> {
   if(dashboardPreview(system.env)){
     const {url}=await startDashboardPreview(state);
     return {status:'started',state,url};
@@ -207,9 +229,24 @@ export async function ensureServingDashboard(state:string, temporal:TemporalSett
   if(!existsSync(join(state,'factory.sqlite')))throw Error('No Factory state found at '+state);
   const waiting={status:'waiting',state,reason:'activation',message:'Dashboard startup is waiting for Factory startup or activation.'} as const;
   if(activationInProgress(root))return waiting;
-  if(!(await system.temporal(temporal)).namespace)
-    return {status:'waiting',state,reason:'temporal-unavailable',
-      message:`Waiting for Temporal at ${temporal.address} in namespace ${temporal.namespace}.`};
+  // After a reboot Temporal can come up minutes after this task: retry with a bounded backoff instead of exiting at once.
+  // When the retries run out, the task's next 5-minute run starts over, so autostart keeps trying until Temporal is up.
+  const target=`Temporal at ${temporal.address} in namespace ${temporal.namespace}`;
+  let attempt=0;
+  const retries=()=>attempt+' '+(attempt===1?'retry':'retries');
+  const clock=retry?.now??Date.now,begun=clock();
+  while(!(await system.temporal(temporal)).namespace){
+    const wait=retry?.delays[attempt];
+    if(wait===undefined||retry?.budgetMs!==undefined&&clock()-begun+wait>retry.budgetMs){
+      if(attempt)retry!.log(`${target} is still unavailable after ${retries()}; the next scheduled run tries again.`);
+      return {status:'waiting',state,reason:'temporal-unavailable',message:`Waiting for ${target}.`};
+    }
+    attempt++;
+    retry!.log(`${target} is unavailable; retry ${attempt} in ${wait/1000} s.`);
+    await retry!.sleep(wait);
+    if(activationInProgress(root))return waiting;
+  }
+  if(attempt)retry!.log(`${target} is reachable after ${retries()}; starting the dashboard.`);
   const gate=await lockInstallationStartup(root,false);
   if(!gate)return waiting;
   try {

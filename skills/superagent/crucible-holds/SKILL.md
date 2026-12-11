@@ -24,6 +24,8 @@ The dashboard escalates unhandled events automatically. If it is down, tell the 
 
 For repeated findings, bounded rulings and narrowing, use [hold triage](../crucible-superagent/references/triage.md). Read the current members, conflicted files and deadline for a joint integration. Recheck membership after pauses, cancellations, withdrawals or resumes. Verify each ticket against its verdict and the shared commit, or report its fallback step.
 
+A cost-budget hold names recorded spend, runs that finished with usage unknown (the provider reported nothing, so the real spend is higher) and runs still in flight (not reported yet). Name all three when you report the hold to the owner.
+
 For remote CI, use the retained run URL, conclusion and failed job. Let **Waiting for CI** poll. Use **Re-check** at the deadline when a runner is available. For an affected-check fallback, report the retained revision pair, unmapped paths and fallback reason.
 
 Check goal status after an interrupted settlement or failed tracker close. Crucible reuses its posted settlement comment. [Commands and evidence](../crucible-superagent/references/commands.md)

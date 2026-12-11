@@ -170,7 +170,10 @@ const publication=proxyActivities<{
 }>({startToCloseTimeout:'5 minutes',heartbeatTimeout:'5 seconds',cancellationType:'WAIT_CANCELLATION_COMPLETED',
   retry:{initialInterval:'1 second',maximumInterval:'10 seconds'}});
 
-interface Amendments {instructions:string[];applied:number}
+type EffectiveBase={from:number;invocation:string;review?:string;outcome?:string;acceptance?:string[];caseList?:ClosedCase[]|null;briefRevision?:number;steps:number};
+/** A contribution's amendments. `base` is its input before any amendment, kept across a resume; `revoked` names texts
+ * its parent revoked after they were applied, and `rebuild` makes it rebuild its input without them (#816). */
+interface Amendments {instructions:string[];applied:number;base?:EffectiveBase;revoked?:string[];rebuild?:true}
 interface LedgerLocation {state:string;intake:string;key:string;decisionRun?:string}
 interface Contribution {invocation:Invocation;children?:Contribution[];observation?:InvocationOutcome;paused?:boolean;amendments?:Amendments;review?:Review;key?:string;dependencies?:string[]}
 type TransportCause='Codex connection failed'|'Codex connection closed';
@@ -412,7 +415,7 @@ export interface TicketRun {
   splitDecisions:WeakMap<Split, string>;
   revokes:string[];
   revokedTexts:Set<string>;
-  effectiveBase:{from:number;invocation:string;review?:string;outcome?:string;acceptance?:string[];caseList?:ClosedCase[]|null;briefRevision?:number;steps:number}|undefined;
+  effectiveBase:EffectiveBase|undefined;
   ownerNarrowingRequested:boolean;
   ledgerMemory:ReturnType<typeof emptyLedger>;
   ledgerView:LedgerView|undefined;
@@ -517,8 +520,8 @@ function prepareTicket(invocation:Invocation,children:Contribution[],review:Revi
   run.revokedAsk=undefined;
   run.splitDecisions=new WeakMap<Split,string>();
   run.revokes=[];
-  run.revokedTexts=new Set<string>();
-  run.effectiveBase=undefined;
+  run.revokedTexts=new Set<string>(amendments.revoked);
+  run.effectiveBase=amendments.base&&{...amendments.base};
   // The update expresses interest before findings exist. Eligible proposals live in the controller.
   run.ownerNarrowingRequested=false;
   setHandler(defineUpdate<{status:'narrowing-requested'},[]>('requestNarrowing'),()=>{
@@ -599,7 +602,7 @@ function prepareTicket(invocation:Invocation,children:Contribution[],review:Revi
       (run.inheritedAtBoundary||run.control.phase==='Paused'||run.acknowledgedRevision===run.inherited.revision)?'Paused':'Pausing'):run.control.phase}:{}),pausedByUser:run.explicitPause,controlRevision:run.controlRevision,revision:run.amendments.applied,pendingAmendments:run.amendments.instructions.length-run.amendments.applied,
     children:run.children.map(child=>({workflowId:`${workflowInfo().workflowId}/${child.invocation.id}`}))}));
   setHandler(defineQuery<Contribution>('resumeCheckpoint'),()=>({invocation:run.owner,children:run.children,observation:run.observation,...(run.currentReview?{review:run.currentReview}:{}),
-    ...(run.amendments.instructions.length?{amendments:run.amendments}:{})}));
+    ...(run.amendments.instructions.length?{amendments:{...run.amendments,...(run.effectiveBase?{base:run.effectiveBase}:{})}}:{})}));
   setHandler(defineSignal('pause'),()=>{pause(run);run.controlRevision++;});
   setHandler(defineSignal('resume'),()=>{
     if(run.control.phase!=='Running'){resume(run);run.controlRevision++;}
@@ -791,6 +794,24 @@ function restoreTicketReview(run:TicketRun,publicationBase:string|undefined,rene
   run.ticketState={phase:'preparing',resume:false};
 }
 
+// A decision revoked after its ruling reached a contribution leaves that contribution's input too (#816):
+// its amendments drop the text and it rebuilds its input from its pre-amendment base before it runs again.
+// With `forwarded` (an amendment of this ticket), every contribution also takes those instructions and is reassessed.
+function withoutRevokedRulings(run:TicketRun,marker:string,forwarded?:string[]){
+  const holds=(child:Contribution)=>child.observation?.state!=='cancelled'&&!!child.amendments?.instructions.some(instruction=>run.revokedTexts.has(instruction));
+  const revoked=run.children.some(holds)&&patched(marker);
+  const kept=(instructions:string[])=>instructions.filter(instruction=>!run.revokedTexts.has(instruction));
+  return run.children.map(child=>{
+    if(child.observation?.state==='cancelled')return child;
+    const amendments=child.amendments,instructions=amendments?.instructions??[],applied=amendments?.applied??0;
+    if(!revoked||!holds(child))return forwarded
+      ?{...child,observation:undefined,amendments:{...amendments,instructions:[...instructions,...forwarded],applied}}:child;
+    const shifted=(index:number)=>kept(instructions.slice(0,index)).length;
+    return {...child,observation:undefined,amendments:{...amendments,instructions:[...kept(instructions),...forwarded??[]],applied:shifted(applied),
+      ...(amendments?.base?{base:{...amendments.base,from:shifted(amendments.base.from)}}:{}),revoked:[...run.revokedTexts],rebuild:true as const}};
+  });
+}
+
 function amendTicketInput(run:TicketRun,pending:string[],forwarded=pending){
   const base=run.effectiveBase??={from:run.amendments.applied,invocation:run.invocation.stdin??'',review:run.review?.invocation.stdin,
     outcome:run.review?.team?.outcome,acceptance:run.review?.team?.acceptance,caseList:run.review?.team?.caseList,
@@ -800,8 +821,7 @@ function amendTicketInput(run:TicketRun,pending:string[],forwarded=pending){
     +active.join('\n'):'';
   // A correction to this assignment also supersedes its descendants' old
   // acceptance. Preserve explicit stops, but reassess completed effects.
-  run.children=run.children.map(child=>child.observation?.state==='cancelled'?child:{...child,observation:undefined,
-    amendments:{instructions:[...(child.amendments?.instructions??[]),...forwarded],applied:child.amendments?.applied??0}});
+  run.children=withoutRevokedRulings(run,'revoked-child-amendments',forwarded);
   run.invocation={...run.invocation,stdin:base.invocation+correction};
   run.owner={...run.owner,stdin:run.invocation.stdin,
     ...(run.owner.stdinArtifact?{stdinArtifact:run.invocation.stdinArtifact}:{})};
@@ -977,7 +997,9 @@ function retainInvocationModels(run:TicketRun,result:InvocationOutcome){
 function collectTicketOutcome(run:TicketRun,result:InvocationOutcome){
   if(run.repairs===0)run.contributions=result.contributions;
   const outcome={...result,...(run.contributions?{contributions:run.contributions}:{}),...(run.ticketIntegration?{ticketIntegration:run.ticketIntegration}:{}),...(run.amendments.applied?{
-    amendment:{source:'accepted-human-control',revision:run.amendments.applied,instructions:run.amendments.instructions.slice(0,run.amendments.applied)}}:{})};
+    amendment:{source:'accepted-human-control',revision:run.amendments.applied,
+    // The outcome lists only the amendments that still govern the delivery; a revoked ruling is left out (#817).
+    instructions:run.amendments.instructions.slice(0,run.amendments.applied).filter(instruction=>!run.revokedTexts.has(instruction))}}:{})};
   return outcome;
 }
 
@@ -1049,9 +1071,11 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
       run.interrupted=undefined;
     }
     restoreTicketReview(run,publicationBase,renew,priorOwner);
+    // A resume restores each contribution's checkpoint, which can predate a revoke (#816).
+    if(run.revokedTexts.size)run.children=withoutRevokedRulings(run,'revoked-child-amendments-resume');
   }
   if(CancellationScope.current().consideredCancelled)return await CancellationScope.current().cancelRequested;
-  if(run.amendments.instructions.length>run.amendments.applied||run.revokes.length){
+  if(run.amendments.instructions.length>run.amendments.applied||run.revokes.length||run.amendments.rebuild){
     const pending=run.amendments.instructions.slice(run.amendments.applied);
     const revoking=run.revokes.splice(0);
     for(const id of revoking){
@@ -1085,6 +1109,7 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
     }
     amendReview(run,pending,revoking,active,correction,base);
     run.amendments.applied=run.amendments.instructions.length;
+    delete run.amendments.rebuild;
   }
   // A revoked decision returns the ticket to the owner before anything runs again; its class counts again.
   if(run.revokedAsk){

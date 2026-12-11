@@ -8,7 +8,7 @@ import {once} from 'node:events';
 import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
-import {dirname, isAbsolute, join, resolve} from 'node:path';
+import {basename, dirname, isAbsolute, join, resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
@@ -572,6 +572,9 @@ test('doctor reads the task, fixes a legacy profile and reports the logon-only f
   assert.equal(await f.run(['doctor', '--json']), 0, f.output.join('\n'));
   const report = JSON.parse(f.output.join('\n'));
   assert.equal(report.autostart.status, 'missing');
+  // The row gives the exact command for this installation (#793).
+  assert.match(report.autostart.detail, /^Missing\. Run crucible doctor --fix --install ".+" to register it\.$/);
+  assert.ok(report.autostart.detail.includes(basename(f.root)), report.autostart.detail);
   assert.equal(report.dashboard.status, 'serving');
   assert.deepEqual(f.calls.slice(firstCall).filter(call => call.startsWith('task ')), ['task inspect']);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), legacy);
@@ -1492,6 +1495,35 @@ test('setup and doctor give Windows Server Docker alternatives and allow existin
   assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
   assert.match(f.output.join('\n'), /SKIP \| Docker \|/);
   assert.ok(!f.calls.some(call => call.includes('--no-recreate')));
+});
+
+test('doctor says bundled Temporal on Docker Desktop does not come back after an unattended reboot (#793)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const run = f.system.run!;
+  let engine = 'Docker Desktop';
+  f.system.run = (command, args, cwd, env) => command === 'docker' && args.join(' ') === 'info --format {{.OperatingSystem}}'
+    ? {ok: true, text: engine + '\n'} : run(command, args, cwd, env);
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor']), 0, f.output.join('\n'));
+  const output = f.output.join('\n');
+  assert.match(output, /WARN \| Docker start at boot \| Docker Desktop starts only when you sign in to Windows.*unattended reboot/);
+  assert.match(output, /Docker Engine as a service that starts at boot/);
+  assert.match(output, /temporal server start-dev\) as a service and choose it as an existing Temporal server/);
+  engine = 'Ubuntu 24.04 LTS';
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor']), 0, f.output.join('\n'));
+  assert.doesNotMatch(f.output.join('\n'), /Docker start at boot/, 'a service-mode engine starts without a sign-in');
+  const existing = fixture(t);
+  writeFileSync(existing.answerFile, 'Q3: {mode: existing, address: temporal.example:7233}\n');
+  assert.equal(await existing.run(['setup', '--answers', existing.answerFile]), 0, existing.output.join('\n'));
+  const existingRun = existing.system.run!;
+  existing.system.run = (command, args, cwd, env) => command === 'docker' && args.join(' ') === 'info --format {{.OperatingSystem}}'
+    ? {ok: true, text: 'Docker Desktop\n'} : existingRun(command, args, cwd, env);
+  existing.output.length = 0;
+  await existing.run(['doctor']);
+  assert.match(existing.output.join('\n'), /Docker engine/);
+  assert.doesNotMatch(existing.output.join('\n'), /Docker start at boot/, 'an existing Temporal server does not depend on Docker');
 });
 
 test('setup dry run reports skipped backend probes and leaves the state untouched', async t => {

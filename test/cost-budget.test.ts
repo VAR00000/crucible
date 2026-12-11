@@ -128,9 +128,10 @@ test('SQLite admission warns once, holds before dispatch, and rechecks from edit
  const start=()=>{const decision=admit('two');if(decision.admitted)starts++;return decision;};
  const held=start();
  assert.equal(held.admitted,false);
- assert.match(held.reason!,/100.*0.*unknown/i);
+ assert.match(held.reason!,/100 tokens recorded, 0 tokens left \(2 invocations still in flight\)/);
+ assert.doesNotMatch(held.reason!,/unknown/,'an admitted run that has not reported yet is not unknown usage');
  assert.equal(starts,0);
- assert.match(costBanners(ledger,state,at)[0]??'',/Goal goal is held.*unknown/);
+ assert.match(costBanners(ledger,state,at)[0]??'',/Goal goal is held.*still in flight/);
  config(500);
  assert.equal(start().admitted,false);
  assert.equal(admit('third').admitted,false);
@@ -140,7 +141,8 @@ test('SQLite admission warns once, holds before dispatch, and rechecks from edit
  const status=JSON.parse(JSON.stringify(budgetStatus(ledger,state,[{scope,policy:policy()}],at))) as ReturnType<typeof budgetStatus>;
  assert.equal(status.goals[0]?.spend.tokens,100);
  assert.equal(status.goals[0]?.tickets[0]?.repairs[0]?.spend.tokens,100);
- assert.equal(status.projects[0]?.spend.unknown,2);
+ assert.equal(status.projects[0]?.spend.unknown,0);
+ assert.equal(status.projects[0]?.spend.inFlight,3,'unreported, one and two are admitted and still running');
  assert.equal(status.goals[0]?.budgets.find(budget=>budget.role==='verifier')?.state,'open');
  assert.equal(ledger.notices(state,'2026-12-09T00:00:00Z').length,0);
 });
@@ -339,4 +341,63 @@ test('worker follow-ups split usage at UTC midnight and enforce the new daily li
  controller.abort();
  await assert.rejects(waiting,{name:'AbortError'});
  cost.finish();
+});
+
+test('a run that ends without reported usage counts as usage unknown, apart from runs still in flight (#795)',t=>{
+ const state=mkdtempSync(join(tmpdir(),'crucible-unreported-cost-'));
+ const ledger=new CostLedger(join(state,'spend.sqlite'));
+ t.after(()=>{ledger.close();rmSync(state,{recursive:true,force:true});});
+ const at='2026-12-08T12:00:00Z',policy={goal:{tokens:100}};
+ const scope:CostScope={state,project:'sample',repository:'sample',goal:'goal',ticket:'ticket',role:'developer'};
+ const spend=()=>budgetStatus(ledger,state,[{scope,policy}],at).goals[0]!.spend;
+ for(const id of ['succeeded','failed','cancelled','running','reported'])assert.equal(ledger.admit(id,scope,'claude',policy,at).admitted,true);
+ assert.deepEqual([spend().inFlight,spend().unreported,spend().unknown,spend().usageStatus],[5,0,0,'complete'],'admitted runs are only in flight');
+ // The worker finishes every run, whatever its outcome, with the samples it saw.
+ for(const id of ['succeeded','failed','cancelled'])ledger.observe(id,[],policy,at,undefined,undefined,'claude',undefined,true);
+ ledger.observe('reported',[{input:10,output:5,cached:0,cacheCreation:0}],policy,at,undefined,undefined,'claude',undefined,true);
+ const ended=spend();
+ assert.equal(ended.inFlight,1,'only the running invocation is still in flight');
+ assert.equal(ended.unreported,3);
+ assert.equal(ended.unknown,3);
+ assert.equal(ended.tokens,15);
+ assert.equal(ended.usageStatus,'partly unknown');
+ ledger.record('foreground',scope,'codex',policy,at,[],undefined,undefined,true);
+ assert.equal(spend().unreported,4,'a foreground turn that ends without usage is unknown too');
+ ledger.finish('running');
+ assert.deepEqual([spend().inFlight,spend().unreported],[0,5]);
+ // Rows from before the run state was recorded keep counting as unknown, as they did.
+ // Close it before the test's cleanup: an open SQLite file cannot be removed on Windows.
+ const legacy=join(state,'legacy.sqlite'),old=new CostLedger(legacy);
+ old.admit('legacy',scope,'claude',policy,at);
+ const db=new DatabaseSync(legacy);
+ const document=JSON.parse(String(db.prepare('SELECT document FROM cost_usage').get()!.document));
+ delete document.run;
+ db.prepare('UPDATE cost_usage SET document=?').run(JSON.stringify(document));
+ db.close();
+ let legacySpend;
+ try{legacySpend=budgetStatus(old,state,[{scope,policy}],at).goals[0]!.spend;}finally{old.close();}
+ assert.deepEqual([legacySpend.inFlight,legacySpend.unknown],[0,1]);
+ // A hold names both kinds separately.
+ const tight={goal:{tokens:15}};
+ const held=ledger.admit('next',scope,'claude',tight,at);
+ assert.equal(held.admitted,false);
+ assert.match(held.reason!,/5 invocations finished with usage unknown/);
+ assert.doesNotMatch(held.reason!,/unknown usage across/,'runs without any usage are counted once');
+ // A stopped worker, a remote writer or a run split at UTC midnight ends every row of its invocation.
+ const next='2026-12-09T01:00:00Z';
+ const other={...scope,goal:'other-goal'};
+ assert.equal(ledger.admit('stopped',other,'claude',{},at).admitted,true);
+ const split=ledger.readmit('stopped',{},next);
+ assert.notEqual(split.id,'stopped','the new UTC day gets its own row');
+ const later=()=>budgetStatus(ledger,state,[{scope,policy:{}}],next).machine.spend;
+ assert.equal(later().inFlight,1);
+ ledger.finishInvocation('stopped');
+ assert.deepEqual([later().inFlight,later().unreported],[0,1]);
+ // Resuming it admits it again, and its next usage keeps it running until its worker finishes.
+ ledger.readmit('stopped',{},next);
+ assert.equal(later().inFlight,1);
+ ledger.observe(split.id,[{input:1,output:1,cached:0,cacheCreation:0}],{},next);
+ assert.equal(later().inFlight,1);
+ ledger.observe(split.id,[{input:1,output:1,cached:0,cacheCreation:0}],{},next,undefined,undefined,undefined,undefined,true);
+ assert.equal(later().inFlight,0);
 });

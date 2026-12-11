@@ -21,7 +21,7 @@ import {roleResult} from './role-result.ts';
 import {guardDenials,guardDenialsByRelease} from './mvp-guard-denial.ts';
 import {readableText} from './outcome-text.ts';
 import {approvalPresentation,readApprovalAnswer,type NativeApprovalView} from './native-command-approvals.ts';
-import {FactoryStore,type Intake,type TemporalAdmission,type TicketLanding} from './store.ts';
+import {FactoryStore,localLandingKey,type Intake,type TemporalAdmission,type TicketLanding} from './store.ts';
 import {readRemoteWriterRequests} from './watch-queue.ts';
 import {remoteWriterFallbackFile} from './remote-writer.ts';
 import {RepositoryOwnership} from './repository-ownership.ts';
@@ -168,6 +168,7 @@ function retainedReviewScope(native:string,directory:string|undefined,candidate:
   }catch{return;}
 }
 
+const heldChangesCache=new Map<string,boolean>();
 async function deliveryMatch(project:Parameters<GitDelivery['target']>[0],install:string,candidate:string,base:string|undefined,
   retained:readonly string[]|undefined,alreadySatisfied:boolean,git:GitDelivery):Promise<NonNullable<OutcomeFacts['deliveryMatch']>>{
   const {repo}=project;
@@ -192,15 +193,30 @@ async function deliveryMatch(project:Parameters<GitDelivery['target']>[0],instal
     const distinct=[...new Set(commits)];
     if(!from)for(const sha of distinct)if(!await reader.hasCommitAncestor(repo,sha,candidate))return 'missing';
     if(await onBranch(candidate))return 'exact';
+    let picked=true;
     for(const sha of distinct){
       if(sha!==candidate&&await onBranch(sha))continue;
       // A root has no limit commit for git cherry. Read the actual parent header from the object.
       const header=(await read('cat-file','commit',sha)).split('\n\n',1)[0]!;
       const parent=/^parent ([a-f0-9]+)$/m.exec(header)?.[1];
       const patches=await Promise.all(heads.map(head=>read('cherry',head,sha,...(parent?[parent]:[])).catch(()=>'')));
-      if(!patches.some(patch=>patch===`- ${sha}`))return 'missing';
+      if(!patches.some(patch=>patch===`- ${sha}`)){picked=false;break;}
     }
-    return 'patch';
+    if(picked)return 'patch';
+    // A squash merge lands the whole range, or several goals' ranges, as one new commit that matches no single
+    // delivered commit. A target commit holds the delivery when merging the candidate into it changes nothing.
+    for(const head of heads){
+      // The answer depends only on these immutable commits and the objects they reach, so it is kept per head.
+      const key=JSON.stringify([repo,objects,candidate,head]);
+      let held=heldChangesCache.get(key);
+      if(held===undefined){
+        held=await reader.heldChanges(repo,candidate,head);
+        if(heldChangesCache.size>=4096)heldChangesCache.delete(heldChangesCache.keys().next().value!);
+        heldChangesCache.set(key,held);
+      }
+      if(held)return 'squash';
+    }
+    return 'missing';
   }catch{/* The retained object or its commit range is unavailable. */}
   return 'missing';
 }
@@ -773,7 +789,8 @@ export class DashboardData {
       const inputs=[intake,project,deliveryState(intake,project,at,report?.value),tickets,report?.value,report?.unavailable,report?.reason,
         binding&&this.bindingUnavailable(binding),admission?.runId&&this.missing.has(admission.runId),
         turnsOf(intake).map(turn=>this.turnEnds.get(turn.runId!)),this.artifactEpoch,this.artifactVersions.get(id),
-        tickets.map(item=>item.ticket&&landings.get(intake.project)?.get(item.ticket.url))];
+        tickets.map(item=>item.ticket&&landings.get(intake.project)?.get(item.ticket.url)),
+        [...landings.get(intake.project)?.entries()??[]].filter(([key])=>key.startsWith(localLandingKey(id,'')))];
       const live=intake.pending||report?.value?.status==='RUNNING';
       const unchanged=cached&&isDeepStrictEqual(inputs,cached.inputs)&&
         (cached.ledgerRevision===ledgerRevision||!cached.ledgers.some(name=>(this.ledgerVersions.get(name)??0)>cached.ledgerRevision));
@@ -1164,7 +1181,7 @@ export class DashboardData {
       const ticketHold = report?.ticketHolds&&Object.hasOwn(report.ticketHolds,key)?report.ticketHolds[key]:undefined;
       const liveChecks = report?.ticketChecks&&Object.hasOwn(report.ticketChecks,key)?report.ticketChecks[key]:undefined;
       const ticket = ticketLink(binding);
-      const manualLanding=ticket&&landings.get(ticket.url);
+      const manualLanding=landings.get(ticket?ticket.url:localLandingKey(intake.id,key));
       const reported = child ? timedEvents(native,child.events,report?.closedAt,project?.repo) : [];
       const deliveryEvents = reported.filter(event=>event.stage!=='Contribution integrated');
       const contributionEvents = reported.filter(event=>event.stage==='Contribution integrated');

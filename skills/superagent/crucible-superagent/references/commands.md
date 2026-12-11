@@ -24,6 +24,8 @@ If the grant is missing, stale or the configuration changed, report what changed
 
 Use `crucible status --intake <id> --as <name> --json` and the dashboard's ticket details. Read `crucible conversation <id> --as <name>` for the scoped planning history. The delivery commit must be on the requested target branch, the bound ticket must report the same outcome, and required checks and reviews must have passed for that candidate. Use retained Runner reports for check results. Give the owner a pass or the defects, with evidence paths. The owner handles publication.
 
+A squash merge of the delivered range counts as delivered, also when several goals were squashed into one commit; the dashboard says **Delivered to <target> (squash-merged)**. When a delivery still shows **Delivery not confirmed** although its change is on the target, record the landing with `crucible land <goal> <base>..<tip> [--outcome <key>] --as <name>`; it also works for local tickets without a tracker.
+
 If a final review is waiting on evidence, read the resume condition in the event brief. Use its Re-check command when the evidence is available. Report an unavailable review or a rejection with its recorded findings.
 
 ## Recover the worker
@@ -38,7 +40,7 @@ Confirm the command reports `"worker": "ready"` and the goal advances or shows i
 
 ## Owner-authorized operations
 
-In the authorized owner context, run `crucible doctor --json` to check the release, dashboard listener and autostart task. Use `crucible dashboard --ensure --json --state "<directory>"` to ensure the dashboard is serving. A `waiting` or `error` result names what to resolve. With approval, register a missing Q15 autostart task using `crucible doctor --fix` from the installation's command path.
+In the authorized owner context, run `crucible doctor --json` to check the release, dashboard listener and autostart task. Use `crucible dashboard --ensure --json --state "<directory>"` to ensure the dashboard is serving. A `waiting` or `error` result names what to resolve. With approval, register a missing Q15 autostart task with the `crucible doctor --fix --install "<checkout>"` command its doctor row names. Autostart retries an unreachable Temporal for about 90 s per run and logs each retry to `<state>/dashboard/autostart.log`. A **Docker start at boot** warning means bundled Temporal stays down after an unattended reboot until someone signs in; report its two fixes to the owner.
 
 For an update, run `crucible update --check --json` in the owner context. With approval, drain goals, close Orchestrators and run `crucible update` with the approved channel or release tag. The updater reports SQLite backups. After the update, read `crucible whatsnew --json` and use `doctor --json` to verify the checkable actions.
 

@@ -458,6 +458,38 @@ test('the start grant that admitted a request may answer its route question and 
   assert.equal(f.store.intake(owner.id).messages.length,ownerPlan.messages.length);
 });
 
+// #829 (public #38): the owner's start of a settled plan answers its planning hold for the superagent that claimed it.
+test('the owner starting a settled plan resolves the planning event a superagent claimed',async t=>{
+  const f=startFixture(t);
+  const draft=f.store.createIntake(f.original.id,'Use YAML.',{project:loadProject(f.config),backend:null});
+  const plan=f.store.updateIntake(draft.id,draft.revision,{pending:false,ready:true,start:false,
+    brief:{outcome:'Use YAML.',acceptance:['The response is YAML.'],dependencies:[]},
+    messages:[...draft.messages,{role:'assistant',content:'Plan settled. Reply "start" to start it.',ownerPending:true}]});
+  const index=plan.messages.length-1;
+  f.queue.observe({time:new Date().toISOString(),complete:true,active:[plan.id],uncertain:[],candidates:[{key:'settled',stable:true,
+    holdType:'planning',hold:planningWatchHold(plan.id,index,plan.messages[index]!.content),
+    event:{kind:'needs-owner',project:plan.project,goal:plan.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
+  const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===plan.id)!.event.id;
+  const claim=f.run(['superagent','claim',event],f.name);
+  assert.equal(claim.status,0,claim.stderr);
+  const brief=()=>JSON.parse(f.run(['superagent','brief',event,'--json'],f.name).stdout);
+  assert.equal(brief().handled,false);
+  // A start that is refused answers nothing, so the claim stays with the superagent.
+  const {ownerStartsPlan}=await import('../src/superagent-actions.ts');
+  await assert.rejects(ownerStartsPlan(f.state,f.store,plan.id,false,async()=>{throw Error('Temporal route changed during admission');}),/route changed/);
+  assert.equal(brief().handled,false);
+  assert.equal(f.queue.superagents.snapshot().events.find(item=>item.event.id===event)?.claim?.name,f.name);
+  const started=f.run(['delegate',plan.id,String(plan.revision)]);
+  assert.equal(started.status,0,started.stderr);
+  const settled=brief();
+  assert.equal(settled.handled,true);
+  assert.equal(settled.resolution.actor,'owner');
+  const resolved=f.queue.superagents.snapshot().events.find(item=>item.event.kind==='hold-resolved'&&item.event.relatedEvent===event);
+  assert.ok(resolved,'the claimant is told the owner resolved the hold');
+  const log=JSON.parse(f.run(['superagent','log','--json']).stdout) as {superagent:string;event?:string;action:string;result:string}[];
+  assert.ok(log.some(entry=>entry.superagent==='owner'&&entry.event===event&&entry.action==='start'&&entry.result==='handled'),JSON.stringify(log));
+});
+
 // #826 (public #37 comment): the owner can delegate owner authority to a named identity, per project or for every project.
 test('owner authority delegated to a superagent runs goal commands under --as, inside its projects only',t=>{
   const f=startFixture(t);

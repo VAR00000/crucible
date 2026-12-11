@@ -1,4 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { ApplicationFailure } from '@temporalio/activity';
+import { prototypeBootstrapRefusal } from '../prototype-delivery.ts';
+import { PROTOTYPE_BOOTSTRAP_REFUSED } from '../temporal-evidence-signatures.ts';
 import {suppliesScopedInvariants} from '../invariant-verdict.ts';
 import {readInvocationInput} from '../invocation-input.ts';
 import { dirname, join } from 'node:path';
@@ -78,7 +81,8 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
   if (intake.plan && !planned) throw new Error('Root assignment requires its retained plan key');
   const {effect: _effect, ...change} = brief;
   if ((planned ? planned.prototype : brief.prototype) && project.bootstrap)
-    throw new Error('A prototype ticket cannot set up project checks; deliver the check setup first');
+    // Retrying cannot change the plan: refuse once, and the goal blocks this ticket with the message.
+    throw ApplicationFailure.create({message:prototypeBootstrapRefusal,type:PROTOTYPE_BOOTSTRAP_REFUSED,nonRetryable:true});
   const assignment = planned ? { ...change, outcome: planned.outcome, acceptance: bootstrapAcceptance(project, planned.acceptance),
       changesDecision: planned.changesDecision, prototype: planned.prototype }
     : { ...change, acceptance: bootstrapAcceptance(project, change.acceptance) };

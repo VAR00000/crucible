@@ -84,7 +84,11 @@ function spendMetrics(details, snapshot, days) {
         amount(unit,total[unit])+(notes.length?' ('+notes.join(', ')+')':'');
       return cap?.[unit]!==undefined?usage+' of '+amount(unit,cap[unit]):usage;
     }).join(' / ');
-    return {id,label,value,tickets:[...tickets.values()]};
+    // A finished run the provider reported nothing for is "usage unknown"; a run still in flight has not reported yet.
+    const runs=count=>count+' run'+(count===1?'':'s');
+    const pending=[...(total.unreported?[runs(total.unreported)+' usage unknown']:[]),...(total.inFlight?[runs(total.inFlight)+' in flight']:[])];
+    const shown=pending.length?value+' · '+pending.join(', '):value;
+    return {id,label,value:shown,tickets:[...tickets.values()]};
   };
   return [
     metric('period-spend','Spend in the last '+days+' UTC days',spend[days]),

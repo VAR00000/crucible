@@ -575,10 +575,10 @@ if(commandName.startsWith('setup ')){
 if(startupCommand==='dashboard'&&options.has('ensure')){
   try {
     const {createInstallerSystem}=await import('./installer-system.ts');
-    const {ensureServingDashboard}=await import('./dashboard-launch.ts');
+    const {autostartTemporalRetry,ensureServingDashboard}=await import('./dashboard-launch.ts');
     const temporal=installation?.answers.Q3??{mode:'existing' as const,address:process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233',
       namespace:process.env.HERDR_TEMPORAL_NAMESPACE??'default'};
-    const result=await ensureServingDashboard(state,temporal,createInstallerSystem({}));
+    const result=await ensureServingDashboard(state,temporal,createInstallerSystem({}),{retry:autostartTemporalRetry(state)});
     console.log(jsonOutput?output().json(result):result.status==='waiting'?result.message:
       (result.status==='started'?'Dashboard started at ':'Dashboard already serving at ')+result.url);
   } catch(error) {
@@ -979,7 +979,11 @@ try {
   } else if (command === 'delegate') {
     const revision = Number(args[2]);
     const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
-    console.log(output().json(await delegateSelectedTemporalIntake(store,state,args[1]!,revision,yoloFlag,options.has('dispatch-as-is')),2));
+    const dispatchAsIs=options.has('dispatch-as-is'),delegate=(ownerStart:boolean)=>
+      delegateSelectedTemporalIntake(store,state,args[1]!,revision,yoloFlag,dispatchAsIs,ownerStart);
+    // The owner's start (dashboard or terminal) answers the plan's planning hold (#38).
+    const {ownerStartsPlan}=await import('./superagent-actions.ts');
+    console.log(output().json(superagentContext?await delegate(false):await ownerStartsPlan(state,store,args[1]!,dispatchAsIs,delegate),2));
   } else if (temporalIntakeCommand) {
     const intake = options.get('intake')!;
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';

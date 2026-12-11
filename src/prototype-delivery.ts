@@ -19,6 +19,19 @@ export function validPrototype(value:unknown,ticket?:{changesDecision?:unknown;d
   return true;
 }
 
+export const prototypeBootstrapRefusal='A prototype ticket cannot set up project checks; deliver the check setup first';
+
+/**
+ * A bootstrap project gets its checks from a setup ticket, and a prototype delivers no code, so it can never be that ticket.
+ * Tickets planned after a setup ticket run on the configured project, so only a goal without one is refused.
+ */
+export function refusesPrototypeOnBootstrap(intake:{brief?:{prototype?:boolean};plan?:readonly {prototype?:boolean;gateSetup?:boolean}[]},
+  project:{bootstrap?:boolean}):boolean{
+  if(!project.bootstrap)return false;
+  if(!intake.plan)return intake.brief?.prototype===true;
+  return !intake.plan.some(item=>item.gateSetup)&&intake.plan.some(item=>item.prototype);
+}
+
 /** Paths a prototype candidate changed that are not decision notes. */
 export function prototypeCodePaths(changed:readonly string[]):string[]{
   // The Runner itself asks for the project lessons file after a recurring finding.

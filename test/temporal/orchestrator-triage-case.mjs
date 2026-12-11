@@ -94,6 +94,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   }
   const base=await git.target(project),id=randomUUID(),workspace=await git.create(project,id,join(root,'owner'));
   const inputs=join(root,'developer-inputs.jsonl');
+  const contributorInputs=join(root,'contributor-inputs.jsonl');
   const common="const fs=require('node:fs'),git=(...args)=>require('node:child_process').execFileSync('git',args,{encoding:'utf8'}).trim();";
   const role=(name,script)=>({id:id+'-'+name,directory:join(root,name),cwd:workspace.path,executable:process.execPath,args:['-e',common+script],timeoutMs:120000});
   const author=role('developer',`const input=fs.readFileSync(0,'utf8');fs.appendFileSync(${JSON.stringify(inputs)},JSON.stringify(input)+'\\n');
@@ -131,9 +132,10 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
       ...(contributionFinding.checkTier?{checks:project.checks.map(check=>({...check,tier:contributionFinding.checkTier}))}:{})};
     const child=await git.create(childProject,randomUUID(),join(root,'contribution'));
     const invocation={...role('contributor',`
+      fs.appendFileSync(${JSON.stringify(contributorInputs)},JSON.stringify(fs.readFileSync(0,'utf8'))+'\\n');
       fs.appendFileSync('helper.txt','helper\\n');
       git('add','helper.txt');git('commit','-m','Update helper');
-      console.log(JSON.stringify({candidate:git('rev-parse','HEAD')}));`),cwd:child.path};
+      console.log(JSON.stringify({candidate:git('rev-parse','HEAD')}));`),cwd:child.path,stdin:'Update the helper.'};
     const childVerifier={...role('contribution-verifier',`
       const pass=${!!contributionFinding.pass}||fs.readFileSync(0,'utf8').includes(${JSON.stringify(passWhen)});
       console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass,
@@ -349,7 +351,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     }finally{store.close();}
   }
   const lines=file=>existsSync(file)?readFileSync(file,'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line)):[];
-  return {result,triages,reviews,seen,developer:lines(inputs),verifier:lines(verifierInputs),root,launched,prepareAttempts,remainderBindings,
+  return {result,triages,reviews,seen,developer:lines(inputs),verifier:lines(verifierInputs),contributor:lines(contributorInputs),root,launched,prepareAttempts,remainderBindings,
     trackerCalls:tracker?.calls(),deliveryBriefs,checkSuggestions};
 }
 

@@ -261,7 +261,9 @@ export async function chat(store: FactoryStore, project: Project, state: string,
           const current = store.intake(intake.id);
           if (current.temporalAdmission) { await showStatus(); continue; }
           try {
-            console.log(JSON.stringify(await delegateSelectedTemporalIntake(store, state, current.id, intake.revision, yolo)));
+            const {ownerStartsPlan}=await import('./superagent-actions.ts');
+            console.log(JSON.stringify(await ownerStartsPlan(state, store, current.id, false,
+              ownerStart => delegateSelectedTemporalIntake(store, state, current.id, intake!.revision, yolo, false, ownerStart))));
           } catch (error) {
             const latest=store.intake(current.id);
             if(latest.revision!==intake.revision)show(latest);

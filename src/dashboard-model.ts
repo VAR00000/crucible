@@ -74,7 +74,7 @@ export interface OutcomeFacts {
   key:string; title:string; ticket?:TicketLink; dependencies:string[];
   dependencyReasons?:Record<string,string>;
   integration?:TicketIntegrationStep;
-  events:TimedEvent[]; started?:boolean; mergedCommit?:string; deliveryMatch?:'exact'|'patch'|'missing'; deliveredAt?:string;
+  events:TimedEvent[]; started?:boolean; mergedCommit?:string; deliveryMatch?:'exact'|'patch'|'squash'|'missing'; deliveredAt?:string;
   dispatchedAt?:string;
   manualLanding?:import('./store.ts').TicketLanding;
   stale?:true;
@@ -979,7 +979,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     (!facts.deliveryCi||allCiPassed(remoteCiSteps(configured,facts.deliveryCi,false)));
   // Old goal records without a captured policy or remote observations still carry the Runner's delivery receipt.
   const legacyDelivery=goal.ciChecks===undefined&&!configured.length&&receipt==='Delivered'&&checksPassed;
-  const confirmed=(facts.deliveryMatch==='exact'||facts.deliveryMatch==='patch')&&(observedDelivery||legacyDelivery);
+  const confirmed=(facts.deliveryMatch==='exact'||facts.deliveryMatch==='patch'||facts.deliveryMatch==='squash')&&(observedDelivery||legacyDelivery);
   const unverified=receipt==='Delivered'&&facts.deliveryMatch===undefined&&!landedCandidate;
   const unverifiedDelivered=unverified&&goal.status==='COMPLETED'&&(observedDelivery||!configured.length&&checksPassed);
   const usageEvents = [...new Map(facts.events.filter(event=>event.codebaseMemoryUsage)
@@ -1138,7 +1138,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     const at = latest(...facts.events.map(event=>event.at));
     const deliveredAt=facts.deliveredAt??at??goal.closedAt;
     if(closeFailure)return {...base,state:'delivered',step:closeLabel,since:at??closeFailure.at,deliveredAt,pipeline,headline:`${closeLabel}. ${closeFailure.reason}`};
-    const headline = (facts.deliveryMatch==='patch'?'Delivered (landed by hand)':verifiedTarget?'Already satisfied on '+goal.target:'Delivered to '+goal.target)
+    const headline = (facts.deliveryMatch==='patch'?'Delivered (landed by hand)':facts.deliveryMatch==='squash'?'Delivered to '+goal.target+' (squash-merged)':verifiedTarget?'Already satisfied on '+goal.target:'Delivered to '+goal.target)
       +(repairCount?' after '+plural(repairCount,'repair round'):'')+'.';
     return {...base,state:'delivered',step:verifiedTarget?'Already satisfied':'Delivered',since:at,deliveredAt,pipeline,headline,...(narrowed?{narrowed}:{})};
   }

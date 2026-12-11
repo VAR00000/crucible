@@ -18,7 +18,7 @@ import {Connection,QueryNotRegisteredError,WorkflowNotFoundError,WorkflowClient}
 import {CostLedger,costBanners,costLedgerFile,normalizedCostState,type CostScope} from '../src/cost-budget.ts';
 import {GitDelivery} from '../src/git.ts';
 import {ciEvidenceText} from '../src/remote-ci.ts';
-import {FactoryStore} from '../src/store.ts';
+import {FactoryStore,localLandingKey} from '../src/store.ts';
 import {WorkerSupervisor} from '../src/worker-supervision.ts';
 import {workerInstallation} from '../src/worker-ownership.ts';
 import {lastWorkerExit as readLastWorkerExit,recordSupervisedWorkerExit,workerEvents,workerLogger} from '../src/worker-log.ts';
@@ -32,7 +32,7 @@ import {performAction} from '../src/dashboard-actions.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
 import {dashboardCredentials,dashboardNotificationsFile,dashboardRecordFile,dashboardRequestConfig,ownerKey,ownerLink} from '../src/dashboard-auth.ts';
 import {OwnerNotifications} from '../src/owner-notifications.ts';
-import {codeIdentity,ensureDashboard,ensureServingDashboard} from '../src/dashboard-launch.ts';
+import {autostartTemporalRetry,codeIdentity,ensureDashboard,ensureServingDashboard} from '../src/dashboard-launch.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {attachWorkerViews,finishedWorkerMessage} from '../src/herdr-view.ts';
 import {terminalEvents} from '../src/temporal-workflow-reports.ts';
@@ -2953,6 +2953,78 @@ test('the dashboard confirms every delivery commit across the target and a separ
   assert.deepEqual(Object.values(reviewed).filter(item=>item.label.startsWith('boundary:')).map(item=>item.value),['1']);
 });
 
+test('39 a squash merge of one or several goals confirms their delivery without writing the repository',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-squash-delivery-')),git=new GitDelivery(),repo=join(state,'repo');
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const data=new DashboardData(state,context.temporalUi,'',undefined,repo);
+  t.after(()=>{data.close();store.close();rmSync(state,{recursive:true,force:true});});
+  mkdirSync(repo);
+  const identity=['-c','user.name=Fixture','-c','user.email=fixture@example.test'];
+  await git.command(repo,'init','-b','main');
+  const commit=async (path:string,contents:string)=>{
+    writeFileSync(join(repo,path),contents);
+    await git.command(repo,'add',path);
+    await git.command(repo,...identity,'commit','-m',path);
+    return git.command(repo,'rev-parse','HEAD');
+  };
+  const base=await commit('shared.txt','one\ntwo\nthree\nfour\nfive\nsix\nseven\n');
+  await git.command(repo,'switch','-c','delivery');
+  const first=await commit('first.txt','first goal, first commit');
+  const second=await commit('shared.txt','one changed by the first goal\ntwo\nthree\nfour\nfive\nsix\nseven\n');
+  const third=await commit('shared.txt','one changed by the first goal\ntwo\nthree\nfour\nfive\nsix\nseven changed by the second goal\n');
+  await git.command(repo,'switch','main');
+  const project={id:'p',repo,target:'main',checks:[],ciChecks:[]};
+  store.registerProject(project);
+  const goals=[{name:'First goal',base,candidate:second,commits:[first,second]},{name:'Second goal',base:second,candidate:third,commits:[third]}]
+    .map(item=>{
+      const intake=store.createIntake('p',item.name,{project});
+      const runId=randomUUID();
+      store.updateIntake(intake.id,intake.revision,{pending:false,brief:{outcome:item.name,acceptance:['The change is on main'],dependencies:[]},
+        temporalAdmission:{workflowId:runId,runId,taskQueue:'fixture',namespace:'fixture',fingerprint:'fixture',revision:0}});
+      data.reports.set(runId,{value:{runId,status:'COMPLETED',closedAt:at(1),
+        receipts:[{key:'outcome',status:'Delivered',deliveredCommit:item.candidate,deliveredCommits:item.commits}],
+        progress:[{key:'outcome',workflowId:runId+'/outcome',runId:randomUUID(),revision:0,controlRevision:0,paused:false,
+          events:[{stage:'Delivered',sequence:1,revision:0,invocation:'fixture',directory:data.artifactRoot(intake.id),
+            candidate:item.candidate,base:item.base,at:at(1)}]}]}});
+      return intake.id;
+    });
+  const read=async()=>Promise.all(goals.map(async id=>goalView(await data.goalFacts(store,store.intake(id),'fixture'),NOW).outcomes[0]!));
+  const objects=async()=>(await git.command(repo,'count-objects','-v')).split('\n').filter(line=>/^(count|in-pack|size-pack|size):/.test(line));
+  assert.deepEqual((await read()).map(item=>item.step),['Delivery not confirmed','Delivery not confirmed']);
+  const unrelated=await commit('main.txt','target moved before the merge');
+  // One squash commit for the first goal's two commits, after the target moved on.
+  await git.command(repo,...identity,'merge','--squash',second);
+  await git.command(repo,...identity,'commit','-m','Squash first goal');
+  const squashed=await git.command(repo,'rev-parse','HEAD');
+  const after=await objects();
+  let views=await read();
+  assert.equal(views[0]!.state,'delivered');
+  assert.match(views[0]!.headline??'',/^Delivered to main \(squash-merged\)/);
+  assert.equal(views[1]!.step,'Delivery not confirmed','the second goal is not on main yet');
+  assert.deepEqual(await objects(),after,'confirming a squash merge writes nothing to the repository');
+  // Both goals squashed into a single commit: each goal's own range is held by the combined commit.
+  await git.command(repo,'reset','--hard',unrelated);
+  await git.command(repo,...identity,'merge','--squash',third);
+  await git.command(repo,...identity,'commit','-m','Squash both goals');
+  views=await read();
+  assert.deepEqual(views.map(item=>item.state),['delivered','delivered']);
+  // A squash that drops part of a range, or a target that changed a delivered line again, confirms nothing.
+  await git.command(repo,'reset','--hard',unrelated);
+  await git.command(repo,...identity,'merge','--squash',second);
+  await git.command(repo,'rm','-q','--cached','first.txt');
+  await git.command(repo,...identity,'commit','-m','Partial squash');
+  rmSync(join(repo,'first.txt'));
+  assert.deepEqual((await read()).map(item=>item.step),['Delivery not confirmed','Delivery not confirmed']);
+  await git.command(repo,'reset','--hard',unrelated);
+  await commit('shared.txt','one changed differently on main\ntwo\nthree\nfour\nfive\nsix\nseven\n');
+  await commit('first.txt','first goal, first commit');
+  assert.equal((await read())[0]!.step,'Delivery not confirmed','a conflicting target change is not the delivery');
+  // A later edit of a delivered line keeps the squash commit's confirmation.
+  await git.command(repo,'reset','--hard',squashed);
+  await commit('shared.txt','one rewritten later on main\ntwo\nthree\nfour\nfive\nsix\nseven\n');
+  assert.equal((await read())[0]!.state,'delivered');
+});
+
 test('a candidate-less legacy delivery is labeled unverified and only counts after workflow completion',()=>{
   const facts=outcome({ticket:ticket('41'),receipt:{status:'Delivered'},events:[event('Delivered',1)]});
   for(const ciChecks of [undefined,[]])for(const status of ['RUNNING','FAILED','COMPLETED']){
@@ -5195,6 +5267,40 @@ test('scheduled dashboard checks wait for the namespace and leave the serving da
   assert.deepEqual(inspectWatchQueue(state),watcher);
 });
 
+test('the autostart check retries with a bounded backoff until Temporal is reachable and logs each retry (#793)',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'crucible-ensure-retry-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const state=join(root,'state'),checkout=join(root,'checkout');
+  mkdirSync(state);
+  new FactoryStore(join(state,'factory.sqlite')).close();
+  const temporal={mode:'existing' as const,address:'127.0.0.1:17233',namespace:'default'};
+  let reachableAfter=3,probes=0,starts=0,clock=0;
+  const slept:number[]=[],logged:string[]=[];
+  const retry={delays:[2_000,4_000,8_000,30_000],budgetMs:40_000,now:()=>clock,
+    sleep:async(ms:number)=>{slept.push(ms);clock+=ms;},log:(line:string)=>logged.push(line)};
+  const check=()=>ensureServingDashboard(state,temporal,{env:{LOCALAPPDATA:root,CRUCIBLE_DASHBOARD_STATE:state},health:async()=>undefined,
+    temporal:async()=>{probes++;return {reachable:probes>reachableAfter,namespace:probes>reachableAfter};}},
+  {root:checkout,retry,start:async()=>{starts++;return {started:true,port:8240,instance:'fixture',url:'http://127.0.0.1:8240/'};}});
+  assert.equal((await check()).status,'started','the run waits for Temporal instead of exiting');
+  assert.deepEqual(slept,[2_000,4_000,8_000]);
+  assert.equal(starts,1);
+  assert.equal(logged.length,4);
+  assert.match(logged[0]!,/Temporal at 127\.0\.0\.1:17233 in namespace default is unavailable; retry 1 in 2 s/);
+  assert.match(logged[3]!,/reachable after 3 retries; starting the dashboard/);
+  // A Temporal that stays down ends the run within its budget; the next scheduled run starts over.
+  probes=0;reachableAfter=Infinity;slept.length=0;logged.length=0;clock=0;
+  const wait=await check();
+  assert.ok(wait.status==='waiting'&&wait.reason==='temporal-unavailable');
+  assert.deepEqual(slept,[2_000,4_000,8_000],'the 30 s wait would pass the 40 s budget');
+  assert.match(logged.at(-1)!,/still unavailable after 3 retries; the next scheduled run tries again/);
+  assert.equal(starts,1);
+  // The retry log goes to the state's dashboard folder.
+  const log=autostartTemporalRetry(state);
+  assert.deepEqual(log.delays,[2_000,4_000,8_000,15_000,30_000,30_000]);
+  log.log('fixture line');
+  assert.match(readFileSync(join(state,'dashboard','autostart.log'),'utf8'),/^\d{4}-\d\d-\d\dT.* fixture line\n$/);
+});
+
 test('a Verifier pass the Factory rejected for an invariant reads as that rejection, with each invariant next to the acceptance',()=>{
   const raw = {pass:true,summary:'Passed: the user approved floats.',criteria:[{met:true}],findings:[],evidence:[],
     invariants:[{index:1,status:'violated',evidence:'report.js parseFloat'},{index:6,status:'held'}]};
@@ -7143,7 +7249,7 @@ test('the owner hold exposes the dry-run outcome without changing the card summa
   assert.equal(need?.suggestions.find(item=>item.primary)?.answer,'A1');
 });
 
-test('the project page labels dollar spend as estimated and names models without a price (#765)',()=>{
+test('the project page labels dollar spend as estimated, names models without a price and counts runs without usage (#765, #795)',()=>{
   const h=(tag:string,attributes:unknown,...children:unknown[])=>({tag,attributes,children});
   const report=(total:Record<string,unknown>)=>({total:{tokens:120_000,usd:0.4,usageStatus:'complete',costStatus:'complete',
     unpriced:0,unpricedModels:[],...total},work:[{goal:'g',ticket:'o'}]});
@@ -7155,7 +7261,8 @@ test('the project page labels dollar spend as estimated and names models without
   const partly=page({costStatus:'partly unknown',unpriced:1,unpricedModels:['claude-unreleased-9']});
   assert.match(partly,/\$0\.40 \(estimated, partly unknown, no price for claude-unreleased-9\) of \$5\.00/);
   assert.match(page({costStatus:'unknown',usd:0,unpriced:2,unpricedModels:['claude-unreleased-9']}),
-    /Unknown \(no price for claude-unreleased-9\) of \$5\.00/);
+    /Unknown \(no price for claude-unreleased-9\) of \$5\.00/);  assert.match(page({unreported:2,inFlight:1}),
+    /"aria-label":"Spend in the last 7 UTC days 120,000 tokens \/ \$0\.40 \(estimated\) · 2 runs usage unknown, 1 run in flight"/);
 });
 
 test('project Stats count a cancelled ticket in a terminated goal as Cancelled',()=>{
@@ -7330,6 +7437,7 @@ test('the project page keeps setup warnings visible until the owner records the 
   const samples=[{input:25,output:5,cached:5}];
   try{
     ledger.record(randomUUID(),scope,'codex',{},at(0),samples);
+    ledger.record(randomUUID(),scope,'codex',{},at(0),[],undefined,undefined,true);
     ledger.record(randomUUID(),scope,'codex',{},at(0),[]);
     ledger.record(randomUUID(),scope,'codex',{},at(10*1440),samples);
     ledger.record(randomUUID(),scope,'codex',{},at(31*1440),samples);
@@ -7342,6 +7450,7 @@ test('the project page keeps setup warnings visible until the owner records the 
   assert.ok(usage,recorded.problem??'Recorded usage is unavailable');
   assert.deepEqual([usage[7].total.tokens,usage[30].total.tokens,usage.today.total.tokens],[30,60,30]);
   assert.equal(usage[7].total.usageStatus,'partly unknown');
+  assert.deepEqual([usage[7].total.unreported,usage[7].total.inFlight],[1,2],'a turn that ended without usage is unknown; turns not ended are in flight');
   assert.deepEqual(usage[7].work,[{goal:'fixture-goal',ticket:'outcome'}]);
   assert.equal(usage.goals[0]?.total.tokens,90,'goal spend includes evidence before both windows');
   writeFileSync(file,JSON.stringify({...current,costBudgets:undefined}));
@@ -7439,6 +7548,68 @@ test('706 manual landing reaches the delivery count and external branches reach 
   const delivered=(await board()).find(section=>section.id==='delivered');
   assert.equal(delivered?.count,1);
   assert.equal(delivered?.rows[0]?.chip.label,'Delivered (landed by hand)');
+});
+
+test('39 a squash check ignores merge drivers and finds a squash behind many target commits',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-held-changes-')),git=new GitDelivery(),repo=join(state,'repo');
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  mkdirSync(repo);
+  const identity=['-c','user.name=Fixture','-c','user.email=fixture@example.test'];
+  await git.command(repo,'init','-b','main');
+  const commit=async (path:string,contents:string)=>{
+    writeFileSync(join(repo,path),contents);
+    await git.command(repo,'add',path);
+    await git.command(repo,...identity,'commit','-m',path);
+    return git.command(repo,'rev-parse','HEAD');
+  };
+  await commit('.gitattributes','VERSION merge=ours\n');
+  await git.command(repo,'config','merge.ours.driver','true');
+  await commit('VERSION','1\n');
+  await git.command(repo,'switch','-c','delivery');
+  const bump=await commit('VERSION','2\n');
+  await git.command(repo,'switch','main');
+  await commit('VERSION','1-target\n');
+  assert.equal(await git.heldChanges(repo,bump,await git.command(repo,'rev-parse','HEAD')),false,'an ours merge driver is not a delivery');
+  await git.command(repo,'switch','-c','hot-delivery');
+  const hot=await commit('hot.txt','delivered\n');
+  await git.command(repo,'switch','main');
+  // Thirty newer target edits of the same path, after the candidate, then the squash.
+  for(let index=0;index<30;index++)await commit('hot.txt',`target edit ${index}\n`);
+  await git.command(repo,...identity,'merge','--squash','-X','theirs',hot);
+  await git.command(repo,...identity,'commit','-m','Squash delivery');
+  await commit('hot.txt','edited after the squash\n');
+  assert.equal(await git.heldChanges(repo,hot,await git.command(repo,'rev-parse','HEAD')),true,
+    'the squash is found behind many earlier commits on the same path');
+});
+
+test('39 the owner can record a hand landing for a local ticket without a tracker',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-local-land-'));
+  const {repo}=fixtureGit(state),git=new GitDelivery();
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const data=new DashboardData(state,context.temporalUi,'',()=>undefined);
+  t.after(()=>{data.close();store.close();rmSync(state,{recursive:true,force:true});});
+  store.registerProject({id:'p',repo,target:'main',checks:[]});
+  const plan=['first','second'].map(key=>({key,outcome:'Local '+key+' change',acceptance:['A change'],covers:[0],dependencies:[]}));
+  const intake=store.createIntake('p','Local delivery',{brief:{outcome:'Local delivery',acceptance:['A change'],dependencies:[]}});
+  store.updateIntake(intake.id,store.intake(intake.id).revision,{plan});
+  const runLand=(...args:string[])=>spawnSync(process.execPath,['--no-warnings',fileURLToPath(new URL('../src/cli.ts',import.meta.url)),
+    'land',intake.id,...args,'--state',state],{cwd:repo,encoding:'utf8'});
+  writeFileSync(join(repo,'landed.txt'),'Squash-merged by the owner');
+  await git.command(repo,'add','landed.txt');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','-m','Landed change');
+  let result=runLand('HEAD^..HEAD');
+  assert.notEqual(result.status,0);
+  assert.match(result.stderr,/--outcome/);
+  result=runLand('HEAD^..HEAD','--outcome','missing');
+  assert.match(result.stderr,/No ticket matches this goal and outcome/);
+  result=runLand('HEAD^..HEAD','--outcome','second');
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/Local second change as delivered by hand on main/);
+  const landing=store.ticketLandings('p').get(localLandingKey(intake.id,'second'));
+  assert.equal(landing?.commit,await git.command(repo,'rev-parse','HEAD'));
+  const outcomes=goalView(await data.goalFacts(store,store.intake(intake.id),'fixture'),Date.now()).outcomes;
+  assert.equal(outcomes.find(item=>item.key==='second')?.step,'Delivered (landed by hand)');
+  assert.notEqual(outcomes.find(item=>item.key==='first')?.step,'Delivered (landed by hand)');
 });
 
 test('a hand landing keeps outstanding approval and owner decision cards actionable',()=>{
@@ -8150,6 +8321,129 @@ test('planning holds vague tickets until the owner answers or explicitly dispatc
   const renamedDecision=(await snapshot()).needsYou.find(goal=>goal.id===renamed.id);
   assert.match(renamedDecision?.question??'',/could not write a case list after your answer/i);
   assert.deepEqual(renamedDecision?.actions,['dispatch-as-is','discard']);
+});
+
+// #829 (public #38): starting a plan that waited for the go answers its question, so the goal leaves Needs you and its hold closes.
+test('starting a plan that waited for the go leaves Needs you and closes its planning hold',async t=>{
+  const {state,store,project,data,snapshot}=await dependentRerunFixture(t);
+  t.after(()=>data.close());
+  const {defaultPayloadConverter}=await import('@temporalio/client');
+  const {startRoutedGoal,startRoutedIntakeTurn}=await import('../src/temporal/assignment-client.ts');
+  const {reconcileIntakeTurn}=await import('../src/temporal/intake-turn-client.ts');
+  const {retainIntakeReply}=await import(new URL('../src/temporal/activities.mjs',import.meta.url).href);
+  const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href);
+  const {formatCaseBlock}=await import('../src/closed-cases.ts');
+  const {captureInstructions}=await import('../src/engineering-skills.ts');
+  const instructions=captureInstructions(state);
+  const encode=(value:unknown)=>({payloads:[defaultPayloadConverter.toPayload(value)]});
+  const runs=new Map<string,object>();
+  const address='127.0.0.1:1',taskQueue='fixture';
+  let reply:object;
+  const client={
+    options:{namespace:'default'},connection:{options:{address}},
+    getHandle:(id:string)=>runs.get(id),
+    start:async(type:string,request:{workflowId:string;taskQueue:string;memo:unknown;args:[{directory:string}]})=>{
+      const {workflowId,memo,args:[invocation]}=request,runId=randomUUID();
+      const describe=async()=>({type,workflowId,taskQueue,memo,runId,status:{name:type==='goalWorkflow'?'RUNNING':'COMPLETED'}});
+      let handle:object={describe};
+      if(type==='intakeTurnWorkflow'){
+        const {directory}=invocation;
+        mkdirSync(directory,{recursive:true});
+        writeFileSync(join(directory,'stdout.log'),JSON.stringify(reply));
+        const retained=await retainIntakeReply(directory);
+        handle={describe,result:async()=>retained,
+          fetchHistory:async()=>({events:[
+            {workflowExecutionStartedEventAttributes:{firstExecutionRunId:runId,originalExecutionRunId:runId,input:encode(invocation)}},
+            {eventId:2,activityTaskScheduledEventAttributes:{activityType:{name:'executeInvocation'},input:encode(invocation)}},
+            {activityTaskCompletedEventAttributes:{scheduledEventId:2,result:encode({state:'completed',exitCode:0,directory})}},
+            {activityTaskScheduledEventAttributes:{activityType:{name:'retainIntakeReply'},input:encode(directory)}},
+          ]})};
+      }
+      runs.set(workflowId,handle);
+      return handle;
+    },
+  } as unknown as Parameters<typeof startRoutedGoal>[0];
+  const cases=[{id:'empty',text:'An empty report displays a row count of zero.'}];
+  const brief={outcome:'Adjust the report\n\n'+formatCaseBlock(cases),acceptance:[cases[0]!.text],dependencies:[]};
+  const goAsk='Plan settled; waiting for your go. Reply "start" to start it.';
+  const plan=async(id:string,answer:object)=>{
+    reply={notes:'Change the report.',brief,...answer};
+    const turn=store.intake(id),invocation={id:randomUUID(),directory:join(state,randomUUID()),cwd:project.repo,
+      executable:process.execPath,args:[],timeoutMs:1000};
+    await startRoutedIntakeTurn(client,store,id,turn.revision,taskQueue,invocation);
+    return reconcileIntakeTurn(client,store,id);
+  };
+  const draft=(message:string)=>store.createIntake(project.id,message,{project,instructions,backend:{commands:{},frozenPermissions:true}});
+  const running=(id:string)=>{
+    const runId=store.intake(id).temporalAdmission!.runId!,at=new Date().toISOString();
+    data.reports.set(runId,{at,value:{runId,status:'RUNNING',startedAt:at,receipts:[]}});
+  };
+  // Closed before the fixture removes its directory: an open queue blocks that removal on Windows.
+  const queue=new WatchQueue(state);
+  try{
+  const observe=async()=>{
+    const view=await snapshot();
+    queue.observe(watchObservation(view));
+    return view;
+  };
+  const planningHold=(id:string)=>queue.superagents.ownerEvent(id,undefined,undefined,'planning');
+
+  // The owner presses Start on a settled plan that asked for the go.
+  const settled=await plan(draft('Adjust the report.').id,{message:goAsk,ready:true,start:false,ownerPending:true});
+  assert.equal((await observe()).needsYou.find(goal=>goal.id===settled.id)?.step,'Plan settled; waiting for your go');
+  assert.ok(planningHold(settled.id),'the plan raises a planning hold');
+  const {ownerStartsPlan}=await import('../src/superagent-actions.ts');
+  const worker=async()=>({address,namespace:'default',taskQueue});
+  // The same owner start the `delegate` command runs.
+  const ownerDelegate=(id:string,revision:number)=>ownerStartsPlan(state,store,id,false,ownerStart=>
+    delegateTemporalIntake(store,state,id,revision,worker,client,undefined,false,ownerStart));
+  const started=await performAction(state,{kind:'start',intake:settled.id,revision:settled.revision},{
+    launch:async args=>{
+      assert.deepEqual(args,['delegate',settled.id,String(settled.revision)]);
+      await ownerDelegate(args[1]!,Number(args[2]));
+    },
+  });
+  assert.equal(started.ok,true,started.message);
+  running(settled.id);
+  assert.equal(openIntakeQuestion(store.intake(settled.id)),undefined);
+  const afterStart=await observe();
+  assert.ok(!afterStart.needsYou.some(goal=>goal.id===settled.id),'a started plan no longer needs the owner');
+  const runningGoal=afterStart.running.find(goal=>goal.id===settled.id);
+  assert.ok(runningGoal);
+  assert.equal(runningGoal.openPlanningQuestion,undefined);
+  assert.ok(!runningGoal.actions.includes('reply'));
+  assert.equal(planningHold(settled.id),undefined,'the planning hold closes once delivery starts');
+
+  // A go-ahead reply starts the plan even when the planner still asks for it.
+  const asked=await plan(draft('Adjust the report again.').id,{message:goAsk,ready:true,start:false,ownerPending:true});
+  store.requestIntakeMessage(asked.id,'start');
+  const goAhead=await plan(asked.id,{message:goAsk,ready:true,start:false,ownerPending:true});
+  assert.equal(goAhead.start,true);
+  assert.equal(goAhead.messages.at(-1)?.ownerPending,false);
+  await startRoutedGoal(client,store,goAhead.id,goAhead.revision,taskQueue,join(state,randomUUID()));
+  running(goAhead.id);
+  assert.equal(openIntakeQuestion(store.intake(goAhead.id)),undefined);
+  assert.ok(!(await observe()).needsYou.some(goal=>goal.id===goAhead.id));
+
+  // A question the Orchestrator leaves open while it starts on its own stays answerable.
+  const question='Starting the report change. Which export format should the next stage support?';
+  const open=await plan(draft('Adjust the report and plan the export.').id,{message:question,ready:true,start:true,ownerPending:true});
+  await startRoutedGoal(client,store,open.id,open.revision,taskQueue,join(state,randomUUID()));
+  running(open.id);
+  assert.equal(openIntakeQuestion(store.intake(open.id)),question);
+  const asking=(await observe()).needsYou.find(goal=>goal.id===open.id);
+  assert.equal(asking?.question,question);
+  assert.ok(planningHold(open.id));
+
+  // Retrying a failed automatic start is not the owner's go: the question it left open stays answerable.
+  const failed=await plan(draft('Adjust the report and plan the summary.').id,{message:question,ready:true,start:true,ownerPending:true});
+  const retried=store.updateIntake(failed.id,failed.revision,{start:false,deliveryStartAt:undefined,deliveryStartFailure:'Delivery did not start.'});
+  await ownerDelegate(retried.id,retried.revision);
+  running(retried.id);
+  assert.equal(openIntakeQuestion(store.intake(retried.id)),question);
+  assert.equal((await observe()).needsYou.find(goal=>goal.id===retried.id)?.question,question);
+  assert.ok(planningHold(retried.id));
+  }finally{queue.close();}
 });
 
 test('a single warning can be handled on a read-only dashboard connection',t=>{

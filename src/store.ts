@@ -33,6 +33,8 @@ import type {CiBranchCleanup,CiExportScope} from './ci-check.ts';
 
 export type TicketLanding = {goal:string;outcome:string;at:string;by:string}
   & ({base:string;commit:string;branch:string}|{commit?:undefined});
+/** The landing key of a local outcome, one without a tracker ticket (a tracked one uses its ticket URL). */
+export const localLandingKey=(goal:string,outcome:string)=>`local:${goal}/${outcome}`;
 
 export interface Brief {
   effect?:'change'|'result';

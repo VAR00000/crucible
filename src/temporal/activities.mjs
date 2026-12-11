@@ -1,4 +1,4 @@
-import {clearInvocationCost,costBindingFile,invocationCost} from '../invocation-cost.ts';
+import {clearInvocationCost,costBindingFile,finishInvocationCost,invocationCost} from '../invocation-cost.ts';
 import {assertTemporalIssueSources,captureGithubIssue,githubIssueRequest,retainIssue} from '../issues.ts';
 import {ArchitectureRulesChanged,assertArchitectureRules} from '../architecture.ts';
 import {HerdrAdapter,INVOCATION_DEADLINE,InvocationDirectoryError,exceedsWindowsComponentLimit,invocationCostWait,invocationProgress,readInvocationResult} from '../herdr.ts';
@@ -1214,10 +1214,16 @@ export async function executeInvocation(scheduled,admission){
         if(existing!==serialized&&existing!==JSON.stringify(legacy))throw Error('Retained usage binding changed');
       }
     }:undefined;
-    if(hosted)return await executeRemoteWriter(state,invocation,context,details=>{remoteWriter=details;beat();},()=>{
-      try{costCheck?.();}
-      catch(error){if(error!==budgetBlocked)throw error;return budgetReason??budgetBlocked.message;}
-    });
+    if(hosted)try{
+      return await executeRemoteWriter(state,invocation,context,details=>{remoteWriter=details;beat();},()=>{
+        try{costCheck?.();}
+        catch(error){if(error!==budgetBlocked)throw error;return budgetReason??budgetBlocked.message;}
+      });
+    }finally{
+      // A remote writer reports no provider usage here: once it settles, its admission is no longer in flight.
+      if(state)try{finishInvocationCost(state,invocation);}
+      catch(error){workerLogger(state)('cost-finish',{invocation:invocation.id,reason:String(error)});}
+    }
     const planningRules=invocation.planningArchitectureRules;
     const handle=await adapter.launch(invocation,predecessor||recovered||controlledWait||planningRules||beforeStart||costCheck?async()=>{
       if(planningRules)assertArchitectureRules({repo:invocation.cwd,architecture:planningRules.settings},planningRules.files);
@@ -1314,6 +1320,7 @@ export async function executeInvocation(scheduled,admission){
     const stopAtProviderWait=async(costWaiting=false)=>{
       await adapter.stop(handle);
       if(costWaiting&&state)clearInvocationCost(state,invocation);
+      if(state)finishInvocationCost(state,invocation);
       return {state:'interrupted',directory:invocation.directory,failureCode:PROVIDER_WAIT_PAUSED,...execution};
     };
     let nextWaitQuery=0,readyAttempt;
@@ -1547,7 +1554,8 @@ export async function stopInvocation(scheduled,holdRecoveredVerifier=false){
   const recovered=invocation!==scheduled;
   const state=process.env.HERDR_TEMPORAL_FACTORY_STATE;
   const finish=status=>{
-    if(state)try{clearInvocationCost(state,invocation);}
+    // A stopped worker may be killed before it records its own finish.
+    if(state)try{clearInvocationCost(state,invocation);finishInvocationCost(state,invocation);}
     catch(error){workerLogger(state)('cost-hold-cleanup',{invocation:invocation.id,reason:String(error)});}
     return status;
   };

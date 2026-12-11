@@ -8,7 +8,7 @@ import {GitDelivery} from '../src/git.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
 import {LESSONS_FILE} from '../src/lessons.ts';
 import {validateIntakeReply} from '../src/planning.ts';
-import {prototypeCodePaths,prototypeDelivery} from '../src/prototype-delivery.ts';
+import {prototypeCodePaths,prototypeDelivery,refusesPrototypeOnBootstrap} from '../src/prototype-delivery.ts';
 import {roleInvocationPolicy} from '../src/role-invocation-policy.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
 import type {Project} from '../src/project.ts';
@@ -97,4 +97,15 @@ test('only a prototype Developer gets its artifact directory as a write target',
   assert.equal(roleInvocationPolicy('developer',job,project).mvpArtifactDirectory,undefined);
   assert.equal(roleInvocationPolicy('verifier',{...job,prototype:true},project).mvpArtifactDirectory,undefined);
   rmSync(state,{recursive:true,force:true});
+});
+
+test('a prototype on a bootstrap project is refused before dispatch unless a setup ticket comes first',()=>{
+  const bootstrap={bootstrap:true},configured={};
+  const spike={prototype:true},setup={gateSetup:true};
+  assert.equal(refusesPrototypeOnBootstrap({brief:{prototype:true}},bootstrap),true);
+  assert.equal(refusesPrototypeOnBootstrap({brief:{prototype:true}},configured),false);
+  assert.equal(refusesPrototypeOnBootstrap({brief:{}},bootstrap),false);
+  assert.equal(refusesPrototypeOnBootstrap({brief:{prototype:true},plan:[spike]},bootstrap),true);
+  assert.equal(refusesPrototypeOnBootstrap({plan:[setup,spike]},bootstrap),false,'tickets after setup run on the configured project');
+  assert.equal(refusesPrototypeOnBootstrap({plan:[{}]},bootstrap),false);
 });

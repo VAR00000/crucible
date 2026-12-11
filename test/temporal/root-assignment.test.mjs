@@ -208,7 +208,9 @@ test('a prototype ticket reaches both roles with its artifact directory, and its
   assert.equal(suppliedAssignment(ordinary.stdin)?.prototype, undefined);
   assert.equal(ordinaryReview.team.prototype, undefined);
   await assert.rejects(prepareRootAssignment(intake, { ...project, checks: [], bootstrap: true },
-    { ...root, id: 'bootstrap-fixture', directory: join(directory, 'bootstrap') }), /cannot set up project checks/);
+    { ...root, id: 'bootstrap-fixture', directory: join(directory, 'bootstrap') }), error => error.nonRetryable === true &&
+      error.type === 'PROTOTYPE_BOOTSTRAP_REFUSED' && /cannot set up project checks/.test(error.message),
+    'Temporal must not retry the refusal');
 });
 
 test('root preparation captures both qualified roles and preserves the reserved Git draft', async t => {

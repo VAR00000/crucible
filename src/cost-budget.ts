@@ -31,6 +31,10 @@ interface UsageRow extends CostScope {
  usage:TokenSample[]|'unknown';
  model:string;
  effort:string;
+ /** 'admitted' until the invocation ends, then 'finished'. Rows written before #795 have neither and count as finished. */
+ run?:'admitted'|'finished';
+ /** The invocation's first row id; rows split at UTC midnight share it, so stopping the invocation ends all of them. */
+ invocation?:string;
 }
 interface UsageStart {scope:CostScope;provider:UsageProvider;at:string}
 type ScopeKind='machine'|'project'|'goal'|'role';
@@ -48,7 +52,12 @@ interface Spend {
  output:number;
  cached:number;
  cacheCreation:number;
+ /** Invocations whose usage is incomplete; finished runs without any reported usage are among them. */
  unknown:number;
+ /** Finished invocations whose provider reported no usage at all ("usage unknown"). */
+ unreported:number;
+ /** Admitted invocations that have not ended yet; their usage is not unknown, only not reported yet. */
+ inFlight:number;
  usd:number;
  unknownCost:number;
  /** Invocations with reported usage for a model without a price. A dollar limit cannot count them. */
@@ -213,10 +222,14 @@ export function normalizedCostState(state:string):string{
 }
 
 function spend(rows:UsageRow[],prices:CostPolicy['prices']):Spend{
- const total:Spend={tokens:0,input:0,output:0,cached:0,cacheCreation:0,unknown:0,usd:0,unknownCost:0,unpriced:0,unpricedModels:[],usageStatus:'complete',costStatus:'complete'};
+ const total:Spend={tokens:0,input:0,output:0,cached:0,cacheCreation:0,unknown:0,unreported:0,inFlight:0,usd:0,unknownCost:0,unpriced:0,unpricedModels:[],usageStatus:'complete',costStatus:'complete'};
  let knownUsage=false,knownCost=false;
  for(const row of rows){
-  let unknown=row.usage==='unknown',unknownCost=unknown,unpriced=false;
+  const running=row.run==='admitted';
+  total.inFlight+=Number(running);
+  // A running invocation without usage yet is pending, not unknown.
+  let unknown=row.usage==='unknown'&&!running,unknownCost=unknown,unpriced=false;
+  total.unreported+=Number(unknown);
   for(const {input,output,cached,cacheCreation,model} of row.usage==='unknown'?[]:row.usage){
    total.input+=input??0;total.output+=output??0;total.cached+=cached??0;total.cacheCreation+=cacheCreation??0;
    // Codex input includes cached reads. The other providers report separate input and cache counters.
@@ -275,16 +288,22 @@ function budgetLabel(budget:Pick<BudgetState,'scope'|'role'>,scope:CostScope):st
  }
 }
 
+const invocations=(count:number)=>count+' invocation'+(count===1?'':'s');
+
 function holdReason(scope:CostScope,budgets:BudgetState[]):string{
  const lines=budgets.map(budget=>{
   const parts=[];
   for(const unit of ['tokens','usd'] as const){
    if(budget.limits[unit]===undefined)continue;
    const format=(value:number)=>unit==='usd'?'USD '+Number(value.toPrecision(8)):value+' tokens';
-   const unknown=unit==='tokens'?budget.spend.unknown:budget.spend.unknownCost;
+   // Runs without any usage are named once below; this note counts the partly reported ones.
+   const unknown=(unit==='tokens'?budget.spend.unknown:budget.spend.unknownCost)-budget.spend.unreported;
+   const notes=[...(unknown>0?[(unit==='tokens'?budget.spend.usageStatus:budget.spend.costStatus)+' '+
+     (unit==='usd'?'cost':'usage')+' across '+invocations(unknown)]:[]),
+    ...(budget.spend.unreported?[invocations(budget.spend.unreported)+' finished with usage unknown']:[]),
+    ...(budget.spend.inFlight?[invocations(budget.spend.inFlight)+' still in flight']:[])];
    parts.push(format(budget.spend[unit])+(unit==='usd'?' estimated':' recorded')+', '+format(budget.remaining[unit]!)+' left'+
-    (unknown?' ('+(unit==='tokens'?budget.spend.usageStatus:budget.spend.costStatus)+' '+
-     (unit==='usd'?'cost':'usage')+' across '+unknown+' invocation'+(unknown===1?'':'s')+')':''));
+    (notes.length?' ('+notes.join('; ')+')':''));
   }
   return budgetLabel(budget,scope)+' reached its limit. '+parts.join('. ')+'.';
  });
@@ -377,8 +396,10 @@ export class CostLedger {
     return {admitted:false,reason};
    }
    this.db.prepare('DELETE FROM cost_holds WHERE id=?').run(holdId);
-   const row:UsageRow={...scope,day,provider,usage:'unknown',model:'unknown',effort:'unknown'};
-   this.db.prepare('INSERT OR IGNORE INTO cost_usage VALUES (?,?,?,?,?)').run(id,day,scope.state,scope.goal,JSON.stringify(row));
+   const row:UsageRow={...scope,day,provider,usage:'unknown',model:'unknown',effort:'unknown',run:'admitted',invocation:holdId};
+   // A readmitted (resumed) invocation is running again.
+   this.db.prepare("INSERT INTO cost_usage VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET document=json_set(document,'$.run','admitted')")
+    .run(id,day,scope.state,scope.goal,JSON.stringify(row));
    return {admitted:true};
   });
  }
@@ -386,33 +407,44 @@ export class CostLedger {
   const retained=this.db.prepare('SELECT document FROM cost_usage WHERE id=?').get(id);
   if(retained)return JSON.parse(String(retained.document)) as UsageRow;
   if(!start)throw Error('Usage has no admitted invocation');
-  return {...start.scope,day:utcDay(start.at),provider:start.provider,usage:'unknown',model:'unknown',effort:'unknown'};
+  return {...start.scope,day:utcDay(start.at),provider:start.provider,usage:'unknown',model:'unknown',effort:'unknown',run:'admitted',invocation:id};
  }
  readmit(id:string,policy:CostPolicy,at=now(),start?:UsageStart):Admission&{id:string}{
   const {day,provider,usage,model,effort,...scope}=this.usageRow(id,start);
   const today=utcDay(at),usageId=day===today?id:hash(id,today);
   return {...this.admit(usageId,scope,provider,policy,at,hasCostLimits(policy),undefined,id),id:usageId};
  }
- record(id:string,scope:CostScope,provider:UsageProvider,policy:CostPolicy,at:string,samples:TokenSample[],model?:string,effort?:string){
+ /** `finished` marks the turn ended: without samples it then counts as usage unknown instead of in flight. */
+ record(id:string,scope:CostScope,provider:UsageProvider,policy:CostPolicy,at:string,samples:TokenSample[],model?:string,effort?:string,finished=false){
   this.transaction(()=>{
    const day=utcDay(at),row:UsageRow={...scope,day,provider,usage:samples.length?samples:'unknown',
-    model:model??'unknown',effort:effort??'unknown'};
+    model:model??'unknown',effort:effort??'unknown',run:finished?'finished':'admitted'};
    this.db.prepare('INSERT INTO cost_usage VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document')
     .run(id,day,scope.state,scope.goal,JSON.stringify(row));
    this.warn(row,this.budgets(row,policy,at),at);
   });
  }
- observe(id:string,samples:TokenSample[],policy:CostPolicy,_at=now(),model?:string,effort?:string,provider?:UsageProvider,start?:UsageStart){
+ observe(id:string,samples:TokenSample[],policy:CostPolicy,_at=now(),model?:string,effort?:string,provider?:UsageProvider,start?:UsageStart,finished=false){
   return this.transaction(()=>{
    const previous=this.usageRow(id,start);
    if(provider&&provider!==previous.provider&&previous.usage!=='unknown')throw Error('Invocation usage changed provider');
    const row:UsageRow={...previous,provider:provider??previous.provider,usage:samples.length?samples:'unknown',
-    model:model??'unknown',effort:effort??'unknown'};
+    // Usage arriving means the invocation runs (again, after a resume); legacy rows keep no run state.
+    model:model??'unknown',effort:effort??'unknown',...(finished?{run:'finished' as const}:previous.run?{run:'admitted' as const}:{})};
    this.db.prepare('INSERT INTO cost_usage VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document')
     .run(id,row.day,row.state,row.goal,JSON.stringify(row));
    this.warn(row,this.budgets(row,policy,row.day),row.day);
    return row.day;
   });
+ }
+ /** Ends an admitted row whose invocation moved its usage to a new UTC day's row. */
+ finish(id:string){
+  this.db.prepare("UPDATE cost_usage SET document=json_set(document,'$.run','finished') WHERE id=? AND json_extract(document,'$.run')='admitted'").run(id);
+ }
+ /** Ends every admitted row of an invocation that stopped without its worker finishing it (stop, remote writer, wait). */
+ finishInvocation(invocation:string){
+  this.db.prepare("UPDATE cost_usage SET document=json_set(document,'$.run','finished') WHERE (id=? OR json_extract(document,'$.invocation')=?) "+
+   "AND json_extract(document,'$.run')='admitted'").run(invocation,invocation);
  }
  recheckHolds(state:string,goal:string,ticket?:string):Hold[]{
   const query=ticket===undefined?'':' AND ticket=?';
