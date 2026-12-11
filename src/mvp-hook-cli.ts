@@ -1,5 +1,5 @@
 import {appendFileSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
-import {dirname,join,resolve} from 'node:path';
+import {dirname,join,} from 'node:path';
 import {samePath} from './path-identity.ts';
 import {randomUUID} from 'node:crypto';
 import {evaluateMvpHook,mvpHookResponse,readMvpHookPolicy} from './mvp-hook.ts';

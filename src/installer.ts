@@ -49,6 +49,7 @@ import {machineLeasesEnabled} from './machine-lease-settings.ts';
 import {readGuardMode} from './mvp-read-guard-mode.ts';
 import {guardDenialsByRelease} from './mvp-guard-denial.ts';
 import {describeTestServices} from './test-leftovers.ts';
+import {formatDiskBytes,scratchDiskWarning,scratchRegistries,scratchTemp,testScratchBytes} from './test-scratch.ts';
 
 const manifest = JSON.parse(readFileSync(join(distributionRoot, 'package.json'), 'utf8'));
 const releaseRepository = publicRepository();
@@ -603,6 +604,26 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     if(notes.length)rows.push({...row('Leftover test services',false,notes.join(' '),false),warning:true});
   }catch(error){
     rows.push({...row('Leftover test services',false,`Could not inspect test services. ${(error as Error).message}`,false),warning:true});
+  }
+  const cleanupCommand='Run crucible cleanup --scratch to free eligible test scratch.';
+  await check('Test scratch',async()=>{
+    const notes:string[]=[];
+    const bytes=await testScratchBytes(scratchRegistries(process.cwd(),system.env),note=>notes.push(note));
+    const detail=`${formatDiskBytes(bytes)} in test scratch. ${cleanupCommand}`;
+    rows.push(notes.length
+      ? {...row('Test scratch',false,`At least ${detail} Some scratch could not be measured. ${notes.join(' ')}`,false),warning:true}
+      : {...row('Test scratch',true,detail,false),info:true});
+  },undefined,false);
+  const diskWarning=await check('Disk warning threshold',()=>scratchDiskWarning(system.env),5_000_000_000n,false);
+  for(const [name,path] of [['State volume',profile.state],['Temp volume',scratchTemp(system.env)]] as const){
+    await check(name,()=>{
+      let existing=resolve(path);
+      while(!existsSync(existing)&&dirname(existing)!==existing)existing=dirname(existing);
+      const available=system.freeDisk(existing),low=available<diskWarning;
+      const detail=`${formatDiskBytes(available)} free for ${path}.`;
+      rows.push(low ? {...row(name,false,`${detail} Below ${formatDiskBytes(diskWarning)}. ${cleanupCommand}`,false),warning:true}
+        : {...row(name,true,detail,false),info:true});
+    },undefined,false);
   }
   let notifications:ReturnType<typeof inspectOwnerNotifications>|null=null;
   let notificationError:string|undefined;

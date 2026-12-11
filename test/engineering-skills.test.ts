@@ -48,6 +48,9 @@ test('Developer guidance repairs defect classes and reconstructs RED',()=>{
     /commit before the fix \(or with only the fix reverted\)/,
     /failing output with that commit[\s\S]*passing output on the candidate/,
     /If the test passes without its fix, fix the test/,
+    // RED that cannot exist on the pre-fix commit (#767).
+    /stub that has the public interface and fails on its assertion, not with a missing-module or import failure/,
+    /rule or invariant already holds before the change, show RED by deliberately breaking the finished code/,
   ])assert.match(tdd,rule);
   const implement=readFileSync(resolve('skills/worker/implement/SKILL.md'),'utf8');
   assert.match(implement,/report the defect class fixed/);
@@ -99,7 +102,8 @@ test('Verifier guidance limits rejection to acceptance, regressions, ordinary-us
   assert.match(verifier,/For contradictory requirements, quote both exact strings in `findings` and ask one amendment question/);
   assert.match(verifier,/Only an Acceptance finding sets `acceptance`: the exact criterion violated\./);
   assert.match(verifier,/Acceptance: `acceptance` with the exact current criterion\. Regression: `existing-contract`, `required-check` or `observed-defect`[^\r\n]*Ordinary-use defect: `observed-defect` or `material-risk` with the ordinary input or call and the wrong result\. Recorded rule: `existing-contract` with the exact rule/);
-  assert.ok(verifier.length<=11_000,`${verifier.length} characters exceeds the prompt budget`);
+  // #767 added the RED rule for new subjects and rules that already hold.
+  assert.ok(verifier.length<=11_200,`${verifier.length} characters exceeds the prompt budget`);
   assert.match(verifier,/Add top-level `goalEvidence` as a nonempty array of nonblank strings/);
   assert.doesNotMatch(verifier,/"kind":"requirements"/);
 });
@@ -184,6 +188,9 @@ test('Verifier guidance applies one rejection bar while reviewing recurring caus
   const review=readFileSync(resolve('skills/worker/code-review/SKILL.md'),'utf8');
   for(const rule of [
     /RED on the pre-fix commit/,
+    /stub with the public interface that fails on its assertion is valid RED/,
+    /deliberate break of the finished code, shown failing and then passing, is valid RED/,
+    /never reject a candidate for lacking a failing run that cannot exist/,
     /Apply the caller's rejection and output rules/,
     /compare every supplied prior finding[^\r\n]*identify the round compared/,
   ])assert.match(review,rule);
@@ -220,6 +227,7 @@ test('Verifier guidance applies one rejection bar while reviewing recurring caus
   assert.match(readFileSync(resolve('src/temporal/invocation-workflow.ts'),'utf8'),/Do not re-raise a settled point \(settled-by-owner or settled-by-orchestrator\) unless it contradicts a cited acceptance line or invariant/);
   assert.match(verifier,/historicalUnavailable:true[^\r\n]*only blocker[^\r\n]*owner/);
   assert.match(verifier,/Accept reconstructed behavioral RED only on the pre-fix revision or with only the fix reverted\./);
+  assert.match(verifier,/Where no pre-fix RED can exist \(a new subject, or a rule that already held\), accept a stub failing on its assertion or a labelled break of the finished code; never demand impossible RED\./);
   assert.match(verifier,/Any other deliberate fault establishes check sensitivity only\. Confirm the fault was reverted\./);
 });
 
@@ -396,7 +404,7 @@ test('fresh captures do not depend on retired UB files and require the shared pr
   const root=mkdtempSync(join(tmpdir(),'hf-pocock-install-')),install=join(root,'install');
   try{
     mkdirSync(join(install,'src'),{recursive:true});
-    for(const module of ['engineering-skills.ts','remove-owned-directory.ts','path-identity.ts','windows-job.ts'])
+    for(const module of ['engineering-skills.ts','remove-owned-directory.ts','path-identity.ts','windows-job.ts','project-git-environment.ts','windows-long-paths.ts','helper-executable.ts'])
       cpSync(resolve('src',module),join(install,'src',module));
     copyBuiltWindowsJob(install);
     for(const folder of ['prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});

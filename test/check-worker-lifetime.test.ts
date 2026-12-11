@@ -17,8 +17,9 @@ import {nativeLaunchFingerprint,writeNativeLaunch} from '../src/native-launch-en
 import {claimFixtureController,prepareFixtureController} from './live/fixture-controller.ts';
 import {FactoryStore} from '../src/store.ts';
 import {assertRunnerNativeEnvironment} from '../src/chat.ts';
+import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
 
-const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!,'Programs','herdr-core','hc.exe');
+const core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
 const coreSkip=herdrCoreSkip||(process.platform!=='win32'?'Requires native Windows':!existsSync(core)&&`Herdr Core CLI is missing at ${core}`);
 
 const wait=async(done:()=>boolean)=>{const end=Date.now()+10000;while(!done()&&Date.now()<end)await delay(20);assert.ok(done());};
@@ -56,7 +57,8 @@ test('an externally created worker follows normal check completion and watcher l
   await wait(()=>processIdentity(worker!.child.pid!)!==worker!.identity);
   assert.equal(JSON.parse(readFileSync(join(worker.directory,'result.json'),'utf8')).exitCode,0);
   const firstWatcher=JSON.parse(readFileSync(join(worker.directory,'check-owner.json'),'utf8'));
-  assert.notEqual(processIdentity(firstWatcher.pid),firstWatcher.identity);assert.ok(inspectWorkerJob(worker.id)<=0);
+  // The watcher exits after its worker; off Windows no Job Object closes them together.
+  await wait(()=>processIdentity(firstWatcher.pid)!==firstWatcher.identity);assert.ok(inspectWorkerJob(worker.id)<=0);
   assert.equal(processIdentity(f.pid),f.created,'Normal worker completion must preserve its check owner');
   worker=externalWorker(f,f.owner);await wait(()=>existsSync(join(worker!.directory,'child.json')));
   const watcher=JSON.parse(readFileSync(join(worker.directory,'check-owner.json'),'utf8'));
