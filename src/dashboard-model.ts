@@ -2,7 +2,7 @@ import type {CaseHold,CaseOverride} from './case-dispatch.ts';
 // The dashboard's view model: plain facts in, what the owner reads out. No I/O here; dashboard-data.ts gathers the facts.
 import type {LiveWorkerModel} from './native-worker-model.ts';
 import {blockedRoots,clip,readableFinding,readableText,readFinding,ruleName,ruleOf,type Rule} from './outcome-text.ts';
-import type {Invariant} from './invariant-verdict.ts';
+import {inScopeReports,omittedInvariants,suppliedAssignment,type Invariant,type OmittedInvariant} from './invariant-verdict.ts';
 import {classifyCaseFindings,ledgerNotes,verdictFindings,verdictLedger} from './findings-ledger.ts';
 import {briefCaseList,effectiveCaseList,type ClosedCase} from './closed-cases.ts';
 import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
@@ -37,7 +37,7 @@ export interface TimedEvent {
   ci?:import('./temporal-workflow-reports.ts').TemporalLifecycleEvent['ci'];
   github?:import('./ci-check.ts').GitHubRunStatus;
   triage?:TriageTurnView;
-  check?:{mutation?:true;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number};
+  check?:{mutation?:true;coverage?:true;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number};
 }
 /** A Verifier verdict as a person reads it: one sentence, then points, follow-ups, and the method details last. */
 export interface Verdict {pass:boolean; summary:string; points:string[]; followUps:string[]; details:string[];
@@ -46,13 +46,17 @@ export interface Verdict {pass:boolean; summary:string; points:string[]; followU
   /** Each acceptance criterion's result, in acceptance order, when the Verifier gave one. */
   met?:boolean[];
   /** Each recorded architecture invariant as the Verifier reported it. */
-  invariants?:InvariantResult[]}
+  invariants?:InvariantResult[];
+  /** Scoped invariants this review was not given because no changed path is in their scope. */
+  outOfScope?:OmittedInvariant[]}
 /** One invariant as the Verifier reported it, named from the rule text that review received; number only when that text is unknown. */
 export interface InvariantResult {index:number; status:'held'|'violated'|'changed'; evidence?:string;
   /** "Invariant 3: Availability controls every decision", the same name findings use. */
   name:string;
   /** The short title and full rule text the Verifier was given. */
-  title?:string; rule?:string}
+  title?:string; rule?:string;
+  /** The paths the rule applies to; absent for a global rule. */
+  scope?:string[]}
 /** A delivery's check time per tier in seconds, its budget warnings, flaky checks, and the project's recent deliveries. */
 export interface CheckTime {fast?:number; full?:number; over:string[]; flaky:string[]; at?:string; trend?:{fast?:number;full?:number}[]}
 export interface Repair {round:number; cause:'Verifier'|'Check'|'Merge'; at?:string; findings:string[]}
@@ -62,6 +66,7 @@ export interface Tail {role:string; text:string; at?:string}
 export interface WorkerOutput {role:string; text?:string; retained:boolean}
 export interface OutcomeFacts {
   mutation?:'not configured';
+  coverage?:'not configured';
   checkSuggestions?:string[];
   caseList?:ClosedCase[]|null;
   /** The worker's recent activities, kept by the data layer across refreshes. */
@@ -151,6 +156,8 @@ export interface GoalFacts {
   /** When the dashboard first saw this goal paused: a paused goal's timer counts from here. */
   pausedAt?:string;
   ended?:boolean; unavailable?:boolean; temporal?:string; planningTail?:Tail;
+  /** Why the goal's workflow status could not be read: the endpoint, the run ID or the read error. */
+  unavailableReason?:string;
   outcomes:OutcomeFacts[];
   /** A later goal took over this goal's ticket, or repeated its request. */
   superseded?:boolean;
@@ -217,6 +224,7 @@ export interface ReviewRound {review:number; pass:boolean; by:'Verifier'|'Checks
   rejectionClasses?:string[]}
 export interface OutcomeView {
   mutation?:'not configured';
+  coverage?:'not configured';
   caseList?:ClosedCase[];
   followUps?:string[];
   superagentAnswer?:SuperagentAction;
@@ -271,6 +279,8 @@ export interface OutcomeView {
   checklist?:{text:string;met?:boolean;byFactory?:true;deferred?:true}[];
   /** The recorded architecture invariants with the last verdict's result. */
   invariants?:InvariantResult[];
+  /** Scoped invariants the last review left out because the ticket changes no path in their scope. */
+  invariantsOutOfScope?:OmittedInvariant[];
   checkTime?:CheckTime;
   approval?:Approval;
   /** The outcome in plain words, first thing on the ticket: what happened, why, and the last finding. */
@@ -495,24 +505,26 @@ export function verdictView(raw:Record<string,unknown>|undefined, rejected=false
   if (!raw || typeof raw.pass!=='boolean') return;
   const {verdict,notes}=classifyCaseFindings(raw,input);
   raw=verdict;
-  const given = new Map(supplied.map(item=>[item.index,item.rule]));
-  const invariants:InvariantResult[] = (Array.isArray(raw.invariants) ? raw.invariants as Record<string,unknown>[] : [])
+  const given = new Map(supplied.map(item=>[item.index,item.rule])), scopes = new Map(supplied.map(item=>[item.index,item.scope]));
+  const assignment = suppliedAssignment(input), outOfScope = omittedInvariants(assignment), reported = inScopeReports(raw.invariants,assignment);
+  const invariants:InvariantResult[] = (Array.isArray(reported) ? reported as Record<string,unknown>[] : [])
     .filter(item=>!!item && Number.isSafeInteger(item.index) && ['held','violated','changed'].includes(item.status as string))
     .map(item=>{
       const index = item.index as number, text = given.get(index), rule = text ? ruleOf(index,text) : undefined;
       return {index,status:item.status as InvariantResult['status'],name:ruleName(rule ?? {index}),
-        ...(rule?{title:rule.title,rule:rule.text}:{}),...(typeof item.evidence==='string'&&item.evidence.trim()?{evidence:item.evidence.trim()}:{})};
+        ...(rule?{title:rule.title,rule:rule.text}:{}),...(scopes.get(index)?{scope:scopes.get(index)}:{}),
+        ...(typeof item.evidence==='string'&&item.evidence.trim()?{evidence:item.evidence.trim()}:{})};
     })
     .sort((a,b)=>Number(a.status==='held')-Number(b.status==='held') || a.index-b.index);
   // The Factory enforces invariants itself: a Verifier pass it rejected reads as the rejection it was.
   if (rejected && raw.pass) {
     const broken = invariants.filter(item=>item.status!=='held');
     // With the rule text known, the finding takes the Factory's own form, so it reads by number and title like any other.
-    const view = verdictView({...raw,pass:false,summary:undefined,
+    const view = verdictView({...raw,pass:false,summary:undefined,invariants:reported,
       findings:[...broken.map(item=>given.has(item.index)
         ? `Architecture invariant ${item.index} ("${given.get(item.index)}") is ${item.status}.${item.evidence?' Evidence: '+item.evidence:''}`
         : `Architecture invariant ${item.index} ${item.status}${item.evidence?': '+item.evidence:''}`),...verdictFindings(raw.findings)]},false,supplied)!;
-    return {...view,followUps:[...view.followUps,...notes.map(note=>'Note: '+note)],summary:broken.length
+    return {...view,...(outOfScope.length?{outOfScope}:{}),followUps:[...view.followUps,...notes.map(note=>'Note: '+note)],summary:broken.length
       ? `Rejected by the Factory: architecture invariant ${broken.map(item=>item.index).join(', ')} ${broken.every(item=>item.status==='changed')?'changed without a recorded decision change':'violated'}`
       : 'Rejected by the Factory: the verdict did not account for every architecture invariant'};
   }
@@ -535,7 +547,7 @@ export function verdictView(raw:Record<string,unknown>|undefined, rejected=false
   return {pass:raw.pass===true,summary,points:raw.pass?points:[...findings,...(structured?criteria.filter(item=>item.startsWith('Not met')):[])],followUps,
     details:raw.pass?details:[...(structured?[]:criteria),...evidence],
     ...(raw.pass===false&&classes.length?{rejectionClasses:classes}:{}),
-    ...(structured?{met:listed.map(item=>(item as {met:boolean}).met)}:{}),...(invariants.length?{invariants}:{}),...(findings.length?{findings}:{})};
+    ...(structured?{met:listed.map(item=>(item as {met:boolean}).met)}:{}),...(invariants.length?{invariants}:{}),...(outOfScope.length?{outOfScope}:{}),...(findings.length?{findings}:{})};
 }
 
 /** Every attempt in order: each earlier attempt ends at the step that failed, with what the Developer then received. */
@@ -1006,6 +1018,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     ...(facts.dispatchedAt?{dispatchedAt:facts.dispatchedAt}:{}),
     ...(caseList?{caseList}:{}),
     ...(facts.mutation?{mutation:facts.mutation}:{}),
+    ...(facts.coverage?{coverage:facts.coverage}:{}),
     ...(facts.checkSuggestions?.length||facts.receipt?.followUps?.length?
       {followUps:[...new Set([...facts.receipt?.followUps??[],...facts.checkSuggestions??[]])]}:{}),
     ...(facts.stale?{stale:facts.stale}:{}),
@@ -1079,7 +1092,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     if(confirmed&&facts.factoryObligations?.includes(index))return {text,met:true,byFactory:true as const};
     return {text,...(met?{met:met[reviewedIndex]===true}:lastVerdict?.pass||confirmed?{met:true}:{})};
   });
-  Object.assign(base,checklist?.length?{checklist}:{},lastVerdict?.invariants?{invariants:lastVerdict.invariants}:{},facts.checkTime?{checkTime:facts.checkTime}:{});
+  Object.assign(base,checklist?.length?{checklist}:{},lastVerdict?.invariants?{invariants:lastVerdict.invariants}:{},lastVerdict?.outOfScope?{invariantsOutOfScope:lastVerdict.outOfScope}:{},facts.checkTime?{checkTime:facts.checkTime}:{});
   const hold = () => {for (const step of pipeline) if (step.state==='current') step.state = 'waiting';};
   const approvalWait = (asked:Approval):OutcomeView => {
     const until = clock(asked.until);
@@ -1471,7 +1484,10 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     const [result,step]=stopped[goal.status]??[undefined,goal.status];
     return {...base,state:'stopped',result,step,since:ended,endedAt:ended,rounds,pipeline,active:false,needsYou:false,actions:[]};
   }
-  return {...base,state:'unknown',step:goal.unavailable?'Status unavailable':'Starting',rounds,pipeline,active:false,needsYou:false,actions:[]};
+  // An admitted goal with no readable workflow is unknown, never 'Starting', and says why it could not be read.
+  const unreadable = goal.unavailable || goal.unavailableReason;
+  return {...base,state:'unknown',step:unreadable?'Status unavailable':'Starting',rounds,pipeline,active:false,needsYou:false,actions:[],
+    ...(unreadable?{reason:goal.unavailableReason??'The workflow status could not be read.'}:{})};
 }
 
 const plain = (text:string|undefined) => (text??'').replace(/\*\*|`/g,'').replace(/\s+/g,' ').trim();
