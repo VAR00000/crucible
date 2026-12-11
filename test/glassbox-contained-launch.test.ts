@@ -9,8 +9,7 @@ import {inspectWorkerJob,launchContainedProcess,workerJobMembership} from '../sr
 import {InstalledGlassboxLauncher,type GlassboxReviewRecord} from '../src/glassbox-review.ts';
 import {processIdentity} from '../src/process-identity.ts';
 
-test('Glassbox process execution begins only after its exact process is in an owned Job Object',async t=>{
- assert.equal(process.platform,'win32');
+test('Glassbox process execution begins only after its exact process is in its owned containment group',async t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-glassbox-contained-')),id=randomUUID(),marker=join(root,'started'),script=join(root,'probe.mjs'),receiptPath=join(root,'glassbox-process.json');
  let shutdownConfirmed=false;t.after(()=>{if(shutdownConfirmed)rmSync(root,{recursive:true,force:true});});
  const identityModule=new URL('../src/process-identity.ts',import.meta.url).href,jobModule=new URL('../src/windows-job.ts',import.meta.url).href;
@@ -35,7 +34,6 @@ test('Glassbox process execution begins only after its exact process is in an ow
 });
 
 test('a Glassbox bookkeeping failure drains the already contained server before returning',async t=>{
- assert.equal(process.platform,'win32');
  const root=mkdtempSync(join(tmpdir(),'hf-glassbox-bookkeeping-')),id=randomUUID(),snapshotDirectory=join(root,'snapshot'),dataDirectory=join(root,'data');
  mkdirSync(snapshotDirectory);mkdirSync(dataDirectory);let shutdownConfirmed=false,launched:{pid:number;identity:string}|undefined;
  t.after(()=>{if(shutdownConfirmed)rmSync(root,{recursive:true,force:true});});
@@ -50,7 +48,7 @@ test('a Glassbox bookkeeping failure drains the already contained server before 
    onProcess:(pid,identity)=>{launched={pid,identity};throw error;}}),/review record persistence failed/);
   assert.ok(launched,'the launched PID and creation identity reach bookkeeping before it fails');
   assert.notEqual(processIdentity(launched.pid),launched.identity,'the exact server process has shut down');
-  assert.ok(inspectWorkerJob(id)<=0,'no server descendant remains in its owned Job Object');
+  assert.ok(inspectWorkerJob(id)<=0,'no server descendant remains in its owned containment group');
   assert.notEqual(workerJobMembership(id,launched.pid,launched.identity),'owned');
   shutdownConfirmed=true;
  }finally{
