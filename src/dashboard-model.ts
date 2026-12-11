@@ -151,6 +151,8 @@ export interface GoalFacts {
   /** When the dashboard first saw this goal paused: a paused goal's timer counts from here. */
   pausedAt?:string;
   ended?:boolean; unavailable?:boolean; temporal?:string; planningTail?:Tail;
+  /** Why the goal's workflow status could not be read: the endpoint, the run ID or the read error. */
+  unavailableReason?:string;
   outcomes:OutcomeFacts[];
   /** A later goal took over this goal's ticket, or repeated its request. */
   superseded?:boolean;
@@ -1471,7 +1473,10 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     const [result,step]=stopped[goal.status]??[undefined,goal.status];
     return {...base,state:'stopped',result,step,since:ended,endedAt:ended,rounds,pipeline,active:false,needsYou:false,actions:[]};
   }
-  return {...base,state:'unknown',step:goal.unavailable?'Status unavailable':'Starting',rounds,pipeline,active:false,needsYou:false,actions:[]};
+  // An admitted goal with no readable workflow is unknown, never 'Starting', and says why it could not be read.
+  const unreadable = goal.unavailable || goal.unavailableReason;
+  return {...base,state:'unknown',step:unreadable?'Status unavailable':'Starting',rounds,pipeline,active:false,needsYou:false,actions:[],
+    ...(unreadable?{reason:goal.unavailableReason??'The workflow status could not be read.'}:{})};
 }
 
 const plain = (text:string|undefined) => (text??'').replace(/\*\*|`/g,'').replace(/\s+/g,' ').trim();
