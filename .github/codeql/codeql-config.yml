@@ -1,0 +1,9 @@
+# Code scanning for the public repository (.github/workflows/security.yml).
+paths-ignore:
+  # Test code runs only on developer machines and CI runners against fixtures it creates.
+  - test
+query-filters:
+  - exclude:
+      # Check-then-use races on local files. Crucible is a single-user local tool: every path it touches
+      # belongs to the owner, so another account cannot win such a race. Re-enable if that changes.
+      id: js/file-system-race

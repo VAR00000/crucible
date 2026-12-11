@@ -12,7 +12,7 @@ export const remoteWriterChatKinds="('"+remoteWriterKinds.join("','")+"')";
 type EventKind=WatchKind|typeof remoteWriterKinds[number];
 export type EventResolution={actor:string;at:string;decision:string};
 type EventDetails={kind:EventKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';
-  schedule?:string;note?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
+  schedule?:string;note?:string;detail?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
   remoteWriter?:Pick<RemoteWriterInput,'runBranch'|'repositoryUrl'|'brief'>;remoteWriterSession?:string};
 export type WatchEvent={id:string;time:string;collapsed?:number}&EventDetails;
 
@@ -101,11 +101,19 @@ function observeStalls(goal:GoalView,confirmed:StallGoal,time:string,observation
   }
 }
 
+// The reason keeps fixed wording. A Factory warning without its own reason carries the dashboard's text as one line,
+// so a listener can tell what it is. Worker and Temporal warnings keep only their reason: their text can quote worker output.
+const maxBannerDetail=1000;
+function bannerDetail(line:string){
+  const characters=Array.from(line.replace(/\s+/g,' ').trim());
+  return characters.length>maxBannerDetail?characters.slice(0,maxBannerDetail-1).join('')+'…':characters.join('');
+}
+
 export function dashboardBanner(line:string):WatchCandidate {
   const budget=/^Cost budget \[([\w/-]+)\] (.*? reached 80% of its limit\.)/.exec(line);
   if(budget){
     const warningKey='cost-budget:'+budget[1];
-    return {key:warningKey,stable:true,event:{kind:'banner',project:null,goal:null,ticket:null,reason:budget[2]!,warningKey}};
+    return {key:warningKey,stable:true,event:{kind:'banner',project:null,goal:null,ticket:null,reason:budget[2]!,warningKey,detail:bannerDetail(line)}};
   }
   let condition:keyof typeof bannerReasons='generic';
   if(line.startsWith('Temporal is not reachable')) condition='temporal';
@@ -115,7 +123,7 @@ export function dashboardBanner(line:string):WatchCandidate {
       ?'worker-recovery':'worker-down';
   }
   const warningKey='banner:'+(condition==='generic'?'':condition+':')+identity(line);
-  return {key:warningKey,event:{kind:'banner',project:null,goal:null,ticket:null,reason:bannerReasons[condition],warningKey}};
+  return {key:warningKey,event:{kind:'banner',project:null,goal:null,ticket:null,reason:bannerReasons[condition],warningKey,...(condition==='generic'?{detail:bannerDetail(line)}:{})}};
 }
 
 const goalReasons:Readonly<Record<GoalResult,string>>={

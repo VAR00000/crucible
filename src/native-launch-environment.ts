@@ -38,6 +38,13 @@ export function restoreTemporalNativeEnvironment(environment:Record<string,strin
  }
 }
 
+/** The settings writeNativeLaunch restores in an invocation, for a probe that must see the same environment. */
+export function nativeProbeEnvironment(environment:NodeJS.ProcessEnv=process.env):Record<string,string|null>{
+ const selected=nativeLaunchEnvironment(environment);
+ return {...selected,PATHEXT:nativeEnvironmentValue(environment,'PATHEXT')??null,
+  [machineLeasesSetting]:selected[machineLeasesSetting]??null,[readGuardSetting]:selected[readGuardSetting]??null};
+}
+
 export function completeNativeLaunchEnvironment(environment:NodeJS.ProcessEnv=process.env):Record<string,string|null>{
  return Object.fromEntries([...clearedNames,'PATHEXT'].map(name=>{
   const value=nativeEnvironmentValue(environment,name);
