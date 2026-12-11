@@ -1,7 +1,6 @@
 import {deliveryState} from './delivery-start.ts';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {randomUUID} from 'node:crypto';
 import {publicationEvidence} from './publication-evidence.ts';
 import {publicationReadback} from './publication-readback.ts';
 import {GitDelivery} from './git.ts';
@@ -66,6 +65,7 @@ export const planSchema={type:'array',minItems:1,
     dependencies:{type:'array',items:{type:'object',required:['on','reason'],properties:{on:nonBlankText,reason:nonBlankText}},
       description:`${planShapes.dependencies}. Name the concrete prerequisite or shared files. Use [] for independent tickets.`},
     inputs:inputFormsSchema,
+    prototype:{type:'boolean',description:'true only for a throwaway prototype ticket: its code stays in the artifact directory and the target gets at most a decision note under docs/prototypes/.'},
     team:{type:'array',maxItems:3,items:{type:'object',required:['slice','files','acceptance'],properties:{slice:nonBlankText,
       files:{type:'array',minItems:1,items:nonBlankText},acceptance:{type:'array',minItems:1,items:nonBlankText}}},
       description:`${planShapes.team}. Optional disjoint slices for the ticket's Developer to delegate and integrate.`},

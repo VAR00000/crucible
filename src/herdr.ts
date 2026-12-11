@@ -27,6 +27,7 @@ export interface Invocation {
   waitForExclusiveCheck?: true;
   checkName?:string;
   mutation?: {maxSurvivors:number;files:string[]};
+  coverage?: import('./coverage-check.ts').CoverageSpec&{files:string[]};
   checkTier?: import('./check-budget.ts').CheckTier;
   checkAdmission?: {candidate:string;base:string;target?:import('./git.ts').GitProject};
   checkWorkspace?: 'clean' | 'developer';
@@ -207,8 +208,7 @@ export class HerdrAdapter {
   constructor(executable?: string, environment: NodeJS.ProcessEnv = process.env) {
     this.environment = environment;
     this.executable = executable ?? process.env.HERDR_CORE_PATH ??
-      (process.platform === 'win32'
-        ? join(process.env.LOCALAPPDATA!, 'Programs', 'herdr-core', 'hc.exe') : 'hc');
+      (process.platform === 'win32' ? defaultHerdrCorePath() : 'hc');
   }
 
   private async command(args: string[]): Promise<Record<string, unknown>> {
@@ -430,7 +430,8 @@ export class HerdrAdapter {
 
   /** Observe the exact recorded processes and their named job on this host. */
   inspectInvocationProcesses(invocation: Pick<Invocation, 'id' | 'directory'> | Invocation): 'LIVE' | 'NO_LIVE_PROCESSES' | 'UNAVAILABLE' {
-    if (process.platform !== 'win32') return 'UNAVAILABLE';
+    // Linux answers through the same worker job records (src/linux-job.ts); other platforms have none.
+    if (process.platform !== 'win32' && process.platform !== 'linux') return 'UNAVAILABLE';
     const handle = { ...invocation, address: `retained:${invocation.id}` };
     try {
       const manifest = JSON.parse(readFileSync(join(handle.directory, 'invocation.json'), 'utf8')) as Invocation;
@@ -630,6 +631,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, 
 import { isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, promisify } from 'node:util';
+import {defaultHerdrCorePath} from './herdr-core-path.ts';
 import { processIdentity } from './process-identity.ts';
 import { DEFAULT_COMMAND_TIMEOUT_MS, MAX_TIMEOUT_MS } from './timeouts.ts';
 import {inspectWorkerJob,readWorkerJobScope,workerJobMembership as inspectWorkerJobMembership} from './windows-job.ts';

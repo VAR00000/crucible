@@ -16,7 +16,7 @@ export async function acknowledgeInherited(run:TicketRun){
   const parent=workflowInfo().parent;
   if(!parent||!run.inherited.paused||run.acknowledgedRevision===run.inherited.revision)return;
   const stopping=pauseStopBoundary(run),revision=run.inherited.revision;
-  if(stopping){
+  if(stopping!==undefined){
     await stopping;
     if(!run.inherited.paused||run.inherited.revision!==revision||run.acknowledgedRevision===revision)return;
   }
@@ -27,7 +27,7 @@ export async function acknowledgeInherited(run:TicketRun){
 
 export async function waitForInheritedResume(run:TicketRun){
   const stopping=pauseStopBoundary(run);
-  if(stopping)await stopping;
+  if(stopping!==undefined)await stopping;
   run.inheritedAtBoundary=true;
   try{
     while(run.inherited.paused){
@@ -60,7 +60,7 @@ export function resume(run:TicketRun){
 
 export async function waitAtPauseBoundary(run:TicketRun){
   const stopping=pauseStopBoundary(run);
-  if(stopping)await stopping;
+  if(stopping!==undefined)await stopping;
   if(run.pauseAfterOperation)run.control.phase='Paused';
   if(run.goalManaged)await waitForInheritedResume(run);
   if(!run.pauseAfterOperation)return;
