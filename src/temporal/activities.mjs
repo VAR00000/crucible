@@ -10,9 +10,9 @@ import {nativeWorkerJournalPath} from '../native-worker.ts';
 import {ApplicationFailure,Context} from '@temporalio/activity';
 import {setTimeout} from 'node:timers/promises';
 import {executeRemoteWriter,stopRemoteWriter,usesRemoteWriter} from './remote-writer-activity.ts';
-import {closeSync,existsSync,openSync,readFileSync,realpathSync,renameSync,statSync,unlinkSync,writeFileSync,mkdirSync} from 'node:fs';
+import {existsSync,readFileSync,realpathSync,renameSync,writeFileSync,mkdirSync} from 'node:fs';
 import {classifyCaseFindings,ledgerForRun,recordRejection,recordRulings,rulingsView,verdictFindings} from '../findings-ledger.ts';
-import {dirname,join} from 'node:path';
+import {join} from 'node:path';
 import {insidePath} from '../path-identity.ts';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
@@ -28,9 +28,10 @@ import {publishInvocationArtifact,readInvocationInput,retainInvocationInput} fro
 import {hasNativeLaunchEvidence,invocationStartupDecision} from '../invocation-startup.ts';
 import {recoveryInput,verificationCandidateContext} from './contribution-context.ts';
 import {RoleFormatError,roleResult} from '../role-result.ts';
-import {assignmentWait,evidenceStrings} from '../assignment-result.ts';
+import {assignmentWait,} from '../assignment-result.ts';
 import {validateMvpReview} from '../mvp-verdict.ts';
 import {invariantFindings,isArchitectureRecord,suppliedAssignment,suppliedInvariants} from '../invariant-verdict.ts';
+import {prototypeFindings} from '../prototype-delivery.ts';
 import {exceedsInlineSourceVerdict,namesCandidate,readRetainedSourceVerdict,retainedSourceEvidence,retainedSourceFindings,sourceVerdict} from '../source-verdict.ts';
 import {processIdentity} from '../process-identity.ts';
 import {isPublicationReservationOwner,isTemporalPublicationDirectoryAbsent,temporalPublicationProcess} from '../repository-ownership.ts';
@@ -40,7 +41,7 @@ import {matchesRemoteCiReceipt} from './ci-activities.mjs';
 import {ciBranch} from '../ci-check.ts';
 import {checkLocation,checkQueueInvocation,checksForStage,inCheckCheckout,isCheckCheckout} from '../check-stages.ts';
 import {assertRetainedContributionInvocation} from './contribution-input.mjs';
-import {fixtureCheckReady,hasPassingCheckReceipt,retainedCheckEnvironment,retainedCheckInputs} from '../check-receipt.ts';
+import {checkReceiptRefusal,fixtureCheckReady,hasPassingCheckReceipt,retainedCheckEnvironment,retainedCheckInputs} from '../check-receipt.ts';
 import {checkInputFiles} from '../check-environment.ts';
 import {readAffectedPaths} from '../affected-checks.ts';
 import {failedCheckOutput} from '../check-output.ts';
@@ -59,6 +60,8 @@ import {effectiveProvider,recordBackendRebind} from '../backend-rebind.ts';
 import {suffixedArtifactDirectory} from '../temporal-planning-artifact.ts';
 import {claimVerifierTransport,inspectCandidate,verifierDispatchCancelled,verifierDispatchRecorded,verifierRevisionMatches,verifierRevisionReason,
   verifierStartupCancelled,verifierStopReason,verifierStopRecorded} from '../verifier-transport-dispatch.ts';
+// Windows paths compare case-insensitively; other filesystems keep the case Git reports.
+const foldCase=path=>process.platform==='win32'?path.toLowerCase():path;
 export {preparePolicy};
 export {resolveRemoteCi,pushRemoteCi,runRemoteCiExport,inspectRemoteCi,removeRemoteCi,recordRemoteCi} from './ci-activities.mjs';
 export async function prepareCheckWorkspace(project,path,candidate){
@@ -109,18 +112,28 @@ function matchingCheckExecution(spec,execution){
 }
 
 export async function canReuseCheck(spec,receipt,candidate,base,policyHash,checkout){
+  return !await checkReuseRefusal(spec,receipt,candidate,base,policyHash,checkout);
+}
+
+/** Why a candidate receipt cannot be reused, or undefined when it can. */
+export async function checkReuseRefusal(spec,receipt,candidate,base,policyHash,checkout){
   const execution=receipt.execution??spec;
-  if(!matchingCheckExecution(spec,receipt.execution)||receipt.invocation!==spec.id||receipt.directory!==execution.directory||receipt.candidate!==candidate||receipt.base!==base||
-    receipt.policyHash!==policyHash||receipt.state!=='completed'||receipt.exitCode!==0||receipt.failure||receipt.failureCode)return false;
+  if(!matchingCheckExecution(spec,receipt.execution))return 'the retained execution does not match the check';
+  if(receipt.invocation!==spec.id||receipt.directory!==execution.directory)return 'the receipt names another invocation';
+  if(receipt.candidate!==candidate||receipt.base!==base||receipt.policyHash!==policyHash)return 'the receipt binds another candidate, base or policy';
+  if(receipt.state!=='completed'||receipt.exitCode!==0||receipt.failure||receipt.failureCode)return 'the receipt did not pass';
   try{
     const current=checkout?inCheckCheckout(spec,checkout):execution;
-    if(!hasPassingCheckReceipt(execution,false,current))return false;
+    const refusal=checkReceiptRefusal(execution,false,current);
+    if(refusal)return refusal;
     const adapter=new HerdrAdapter(),environment=retainedCheckEnvironment(execution);
-    if(!environment||environment!==await adapter.checkEnvironment(current.cwd))return false;
+    if(!environment)return 'the receipt has no check environment';
+    const now=await adapter.checkEnvironment(current.cwd);
+    if(environment!==now)return now?'the check environment changed':'the check environment is unobservable';
     const handle=await adapter.find(execution)??{...execution,address:`retained:${execution.id}`};
     const observed=await adapter.observe(handle);
-    return observed.state==='completed'&&observed.exitCode===0&&!observed.failure&&!observed.failureCode;
-  }catch{return false;}
+    if(observed.state!=='completed'||observed.exitCode!==0||observed.failure||observed.failureCode)return 'Herdr Core does not report a passing check';
+  }catch(error){return 'reuse could not be established: '+(error?.message??String(error));}
 }
 
 export async function carryCheckReceipt(spec,origin,policyHash,checkout){
@@ -334,7 +347,8 @@ async function readBoundVerification(invocation,candidate,base,sourceMvp,compact
     const caseEvidence={followUps:notes,raw,checkSuggestions};
     // Recorded invariants are enforced here, not argued: the Verifier reports each one; a violation, an unflagged or
     // unrecorded change, or a missing report rejects the candidate whatever `pass` says.
-    const architecture=await readInvariantsVerdict(invocation,candidate,base,result,input);
+    const architecture=[...await readInvariantsVerdict(invocation,candidate,base,result,input),
+      ...await readPrototypeVerdict(invocation,candidate,base,input)];
     if(architecture.length)return sourceVerdict(invocation,candidate,base,false,[...architecture,...findings],result,compactLargeEvidence,false,caseEvidence);
     const contributionVerdict=async (pass,findings,locations,structured=false)=>{
       const verdict=sourceVerdict(invocation,candidate,base,pass,findings,result,compactLargeEvidence,structured,caseEvidence);
@@ -394,6 +408,16 @@ async function readInvariantsVerdict(invocation,candidate,base,result,input){
   return invariantFindings(invariants,result.invariants,{changesDecision,recordChanged});
 }
 
+/** A throwaway prototype delivers no code: every changed path outside its decision notes rejects the candidate. */
+async function readPrototypeVerdict(invocation,candidate,base,input){
+  const assignment=suppliedAssignment(input);
+  if(!assignment?.prototype)return [];
+  // Files the factory seeded before the Developer started are not the Developer's delivery.
+  const {reference}=suppliedInvariants(assignment);
+  const changed=await new GitDelivery().command(invocation.cwd,'--no-replace-objects','diff','--name-only','--no-renames','-z',reference??base,candidate,'--');
+  return prototypeFindings(changed.split('\0').filter(Boolean));
+}
+
 export async function prepareReconciledReview(previous,current){
   try{
     const {verifier,verification,sourceMvp}=previous;
@@ -436,7 +460,8 @@ export async function prepareSourceRepair(invocation,instructions,outcome){
       const {verdict:result}=classifyCaseFindings(raw,input);
       const findings=structuredBlockers
         ?result.mvpReview.findings.filter(finding=>finding.classification==='BLOCKER').map(finding=>finding.summary)
-        :[...await readInvariantsVerdict(verifier,candidate,base,result,input),...verifierFindings(result)];
+        :[...await readInvariantsVerdict(verifier,candidate,base,result,input),...await readPrototypeVerdict(verifier,candidate,base,input),
+          ...verifierFindings(result)];
       return {findings:findings.length?findings:[unspecifiedSourceFinding],evidence:result.evidence??[]};
     }));
     const restore=(items,placeholder,field)=>{
@@ -492,7 +517,7 @@ export async function stopPublication(owner,review,candidate){
   const context=Context.current(),heartbeat=globalThis.setInterval(()=>context.heartbeat({stoppingPublication:owner.id}),1000);
   try{
   context.heartbeat({stoppingPublication:owner.id});
-  const directory=realpathSync.native(await new GitDelivery().command(review.project.repo,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+  const directory=foldCase(realpathSync.native(await new GitDelivery().command(review.project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
   const database=join(directory,'herdr-factory-owner.sqlite');
   const publication=publicationInvocation(owner,review.project,candidate,review.base,database,review.publicationRetry);
   const lock=existsSync(database)?new DatabaseSync(database,{readOnly:true}):undefined;
@@ -523,7 +548,7 @@ export async function reconcileAmendedPublication(owner,review){
   const heartbeat=globalThis.setInterval(()=>context.heartbeat({reconcilingPublication:owner.id}),1000);
   try{
     context.cancellationSignal.throwIfAborted();
-    const directory=realpathSync.native(await git.command(review.project.repo,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+    const directory=foldCase(realpathSync.native(await git.command(review.project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
     const database=join(directory,'herdr-factory-owner.sqlite'),path=join(owner.directory,'publication-amendment-reconciliation.json');
     if(!existsSync(database)){publicationOwnership(null,review.temporalRoute);return {base:review.base};}
     lock=new DatabaseSync(database);lock.exec('PRAGMA busy_timeout=1000');
@@ -667,7 +692,7 @@ async function sealIntegrationPublication(lock,git,project,directory,workflowId,
 export async function settleIntegrationPublication({manifest,identity,group,members}){
   const {project,route,intake,directory:goalDirectory}=readGoal(manifest),git=new GitDelivery();
   const directory=group.settlementDirectory??join(goalDirectory,identity,'developer');
-  const common=realpathSync.native(await git.command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+  const common=foldCase(realpathSync.native(await git.command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
   using lock=new DatabaseSync(join(common,'herdr-factory-owner.sqlite'));
   lock.exec('PRAGMA busy_timeout=1000; BEGIN IMMEDIATE');
   const retained=JSON.parse(lock.prepare('SELECT document FROM ownership WHERE id=1').get()?.document??'null');
@@ -730,7 +755,7 @@ async function publicationCommits(git,project,base,candidate){
 
 export async function recordGoalPublicationOutcome(manifest,outcome){
   const {project,route,directory,intake}=readGoal(manifest),execution=Context.current().info.workflowExecution;
-  const common=realpathSync.native(await new GitDelivery().command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+  const common=foldCase(realpathSync.native(await new GitDelivery().command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
   const database=join(common,'herdr-factory-owner.sqlite');
   if(!existsSync(database))return;
   using lock=new DatabaseSync(database);
@@ -754,7 +779,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     if(outcome.failure||outcome.failureCode)throw Error('Delivery requires a successful author invocation');
     const {project,base,integrationGroup:group}=review,candidate=outcome.verification?.candidate,git=new GitDelivery();
     if(!project||!policy?.policyHash||!candidate||outcome.verification?.pass!==true)throw Error('Delivery needs a configured project and independent candidate evidence');
-    const common=async cwd=>realpathSync.native(await git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+    const common=async cwd=>foldCase(realpathSync.native(await git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir')));
     const directory=await common(project.repo);
     if(await common(owner.cwd)!==directory||await common(verifier.cwd)!==directory)throw Error('Delivery evidence belongs to another repository');
     const database=join(directory,'herdr-factory-owner.sqlite');
@@ -1010,7 +1035,7 @@ export async function prepareSourceReconciliation(owner,project,base,identity,co
   if(!/^[a-f0-9]{40,64}$/.test(base))throw Error('Invalid reconciliation base');
   const git=new GitDelivery();
   const common=cwd=>git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir');
-  if(realpathSync.native(await common(owner.cwd)).toLowerCase()!==realpathSync.native(await common(project.repo)).toLowerCase())
+  if(foldCase(realpathSync.native(await common(owner.cwd)))!==foldCase(realpathSync.native(await common(project.repo))))
     throw Error('Reconciliation belongs to another repository');
   return {id:identity,directory:join(owner.directory,'reconcile-'+identity),cwd:owner.cwd,executable:process.execPath,timeoutMs:300000,
     args:['-e',`const {execFileSync,spawnSync}=require('node:child_process');
@@ -1091,7 +1116,7 @@ export async function currentBackendSelection(invocation){
     if(selection.requested||!selection.backend||!selection.active)return;
     const repo=store.projects().find(item=>item.id===selection.active)?.repo;
     if(!repo)return;
-    const git=new GitDelivery(),common=async cwd=>realpathSync.native(await git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir')).toLowerCase();
+    const git=new GitDelivery(),common=async cwd=>foldCase(realpathSync.native(await git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir')));
     try{if(await common(invocation.cwd)!==await common(repo))return;}catch{return;}
     return selection.backend;
   }finally{store.close();}

@@ -10,17 +10,20 @@
 - Drain goals and close Orchestrators before activation. See [activation and migration](docs/REFERENCE.md#activation-and-migration) for custom states and `--force`.
 - Prioritize simplicity and reliable execution on other repositories. Fix execution behavior rather than rebuilding the Factory.
 - Keep the accepted Orchestrator, Architect, DevLead and Developer delegation model, with one accountable Developer per atomic assignment and independent verification. Do not introduce extra permanent roles, approval rounds, repeated intake, preparation-only phases or tracking subsystems.
-- Native Windows is the execution target. Support the accepted Copilot/Codex/Claude adapter and Temporal architecture without claiming unverified provider parity.
+- Native Windows is the production platform: install, activation, operations and deployment run only there. Linux is supported for developing and testing Crucible itself, never for operations. Keep the accepted Temporal architecture.
+- Copilot, Claude and Codex are equal first-class backends (ARCHITECTURE.md invariant 12). Give each CLI an equivalent, tested path, never drop or demote a CLI's route, and claim only parity that tests verify. Follow [backend parity](docs/ENGINEERING.md#backend-parity).
+- Never remove or degrade a Windows code path for Linux. Put Linux behavior beside the Windows path, selected by platform. Every change must pass the full Windows CI before it merges to `main`; a Linux result never replaces it.
 - Managed target repositories remain local-only unless publication is authorized by their own contract or the human.
 
 ## Development and verification
 
+- Write every new feature or behavior change into the prompts, skills and owner docs in the same pull request (ARCHITECTURE.md invariant 13). Follow [prose with every change](docs/ENGINEERING.md#prose-with-every-change).
 - The dashboard is first-class: the owner follows the Factory there. Any change to goal, assignment, outcome or ticket state keeps the dashboard correct and is covered by a test in `test/dashboard.test.ts`.
 - Work test-first: observe a meaningful failing test before production changes. Exercise real temporary Git repositories and SQLite stores where relevant.
 - Use `npm run test:changed` for focused development verification. Preview it with `npm run test:changed -- --dry-run`. If the selection is broad or misses the changed behavior, name focused files through the harness (`npm test -- test/example.test.ts`). Run one test command at a time.
 - The Runner executes the fast and complete suite gates through configured checks, using hosted CI where configured. `npm run check` and `npx tsc -p src/temporal/tsconfig.json --noEmit` must pass. For manual pre-merge or activation verification, see [manual suite gates](docs/ENGINEERING.md#manual-suite-gates).
 - Skip tests that lack a required SDK, CLI or sign-in and report the reason. Fix a test file that takes more than a few minutes without extending its timeout.
-- Run GitHub Actions only in the public repository (`VAR00000/crucible`). Require passing public CI before promotion and local verification before activation.
+- Run GitHub Actions only in the public repository (`VAR00000/crucible`). Require passing public Windows CI before merging to `main` and before promotion, and local verification before activation.
 - For target projects, follow the [local verification contract](docs/REFERENCE.md#local-verification): the Runner alone executes required delivery checks, scoped to the captured project contract. Only observed target/check evidence permits Delivered.
 - A project's configured `checks` are its only quality policy, in any language. Infer them only where obvious (for example npm scripts, `cargo test`, `go test`); otherwise ask for explicit commands. Measurements such as coverage are ordinary checks. A missing tool fails or waits; it never silently passes.
 
@@ -37,6 +40,17 @@
 - Use isolated, guarded test profiles. Verify actual provider/model/effort and executable/policy binding before inference and audit descendants afterward. Reject unsupported settings, unguarded fixtures and silent fallback. Preserve the user's normal model settings.
 - Follow [live fixture instructions](test/live/README.md). Run only the smallest live scenario needed to close a specific evidence gap.
 - Stop only verified owned processes using process identity and containment. Preserve unrelated processes and services. On pause, verify owned test activity has stopped. Follow [cleanup instructions](docs/CLEANUP.md), including Windows Temp and Temp\\2, when cleaning scratch.
+
+## Releasing a canary
+
+Write each changelog entry into the top `## <version>` section of `CHANGELOG.md`, the version in `package.json`. There is no `## Unreleased` section. After a stable release, bump the patch version and start its section in the same change.
+
+Publish only when the owner asks. The full flow, stable promotion and the smoke steps are in [publishing releases](docs/ENGINEERING.md#publishing-releases). For a canary of private `main`:
+
+1. The top `## <version>` section of `CHANGELOG.md` must hold every change since the latest stable; the release notes read only that section. The `package.json` version must be above the latest stable tag.
+2. In a clean clone of the public repository on current `canary`, with a local Git name and email and the deny-list at `~/.crucible/public-denylist.txt`, run `npm run publish-public -- <commit> --public <clone> --stage --dry-run`, review it, then run it without `--dry-run`. This pushes the export to public `next`, whose push runs the full Windows CI.
+3. Run the release smoke on Windows on that commit. Without a Windows Runner, only the owner can authorize skipping it with `--override-smoke "<one-line reason>"`, which the release notes show.
+4. Once the CI run on `next` is green, run `npm run publish-public -- <commit> --public <clone> --channel canary --wait`, adding `--override-smoke` if authorized. It fast-forwards public `canary`, tags `v<version>-canary.<yyyymmdd>` (UTC day) and creates the prerelease. If it stops after pushing the tag, rerun with `--tag`.
 
 ## Writing agent instructions
 
