@@ -42,6 +42,8 @@ export interface Brief {
   dependencies: string[];
   /** Indexes of recorded architecture invariants this outcome explicitly changes (and records). */
   changesDecision?: number[];
+  /** A throwaway prototype: its code stays in the assignment's artifact directory; the target gets at most a decision note. */
+  prototype?: boolean;
   context?: string;
   sources?: IssueSource[];
 }
@@ -137,6 +139,11 @@ export interface TemporalAdmission {
   cancelStartRequested?: true;
 }
 
+/** A planning reply recorded from a superagent decision. `start` marks a reply under the start grant that admitted the request. */
+export type SuperagentReply={key:string;start:boolean};
+const superagentReplyFields=(reply:SuperagentReply|undefined)=>
+  !reply?{}:reply.start?{superagentStart:reply.key}:{superagentDecision:reply.key};
+
 export interface Intake {
   release?: string;
   continuationOf?: string;
@@ -159,11 +166,17 @@ export interface Intake {
   temporalTurnIssue?: IssueRequest;
   cleared?:{previous:string;input:string;historyThrough:number};
   instructions?:InstructionSnapshot;
+  /** The superagent identity (name and credential generation) whose start grant admitted this request. */
+  superagent?:{name:string;credential:string;checksHash:string;permissionsHash:string};
   native?: NativeFrontend;
   id: string;
   project: string;
   revision: number;
-  messages: { role: 'user' | 'assistant'; content: string; ownerPending?:boolean; superagentDecision?:string }[];
+  messages: { role: 'user' | 'assistant'; content: string; ownerPending?:boolean;
+    /** Key of a superagent reply without start authority: the planner asks the owner to start. */
+    superagentDecision?:string;
+    /** Key of a reply from the superagent whose start grant admitted the request: it may start the work like the owner. */
+    superagentStart?:string }[];
   notes: string;
   sources?: IssueSource[];
   brief?: Omit<Brief, 'project' | 'context'> & { ticket?: TicketSpec; documents?: AgreedDocument[]; inputs?: InputForm[] };
@@ -214,6 +227,7 @@ export interface PlannedOutcome {
   ticket?: TicketSpec;
   documents?: AgreedDocument[];
   changesDecision?: number[];
+  prototype?: boolean;
   /** Why each dependency exists, by key: it needs that ticket's code or edits the same files. */
   dependencyReasons?: Record<string,string>;
   /** Each external input the ticket parses or validates: its accepted form and what happens to everything else. */
@@ -488,7 +502,7 @@ export class FactoryStore {
 
   createIntake(project: string, message: string, temporal?: { brief?: NonNullable<Intake['brief']>; backend?: Intake['temporalBackend'];
     project?: Project; projectConfigFile?: string; retryFrom?: Intake['retryFrom']; instructions?: InstructionSnapshot;
-    planningArchitectureRules?: Intake['planningArchitectureRules'];
+    planningArchitectureRules?: Intake['planningArchitectureRules']; superagent?: Intake['superagent'];
     continuation?:Pick<Intake,'plan'|'notes'|'sources'|'continuedDependantsOf'> }): Intake {
     if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
     const explicit=temporal?.project;
@@ -504,6 +518,7 @@ export class FactoryStore {
       ...(temporal?.retryFrom?{retryFrom:temporal.retryFrom}:{}),
       ...(temporal?.instructions?{instructions:temporal.instructions}:{}),
       ...(temporal?.planningArchitectureRules?{planningArchitectureRules:temporal.planningArchitectureRules}:{}),
+      ...(temporal?.superagent?{superagent:temporal.superagent}:{}),
       ...(projectConfigFile?{projectConfigFile}:{}),
       ...(foregrounds.length===1?{temporalForeground:foregrounds[0]!.id}:{}),
       ...(temporal ? { brief: temporal.brief, temporalBackend: temporal.backend, ...(explicit?{temporalProject:explicit}:{}), ...temporal.continuation } : {}) };
@@ -538,7 +553,7 @@ export class FactoryStore {
     }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
-  continueIntakePlanning(id:string,revision:number,message:string,project:Project,backend:Intake['temporalBackend'],superagentDecision?:string):Intake {
+  continueIntakePlanning(id:string,revision:number,message:string,project:Project,backend:Intake['temporalBackend'],superagent?:SuperagentReply):Intake {
     this.database.exec('BEGIN IMMEDIATE');
     try {
       const parent=this.intake(id);
@@ -556,7 +571,7 @@ export class FactoryStore {
       const tickets=this.tickets(id).flatMap(binding=>binding.ticket?[binding.ticket.url]:[]);
       const linked: Intake={id:randomUUID(),project:parent.project,revision:0,continuationOf:id,
         continuationMessageIndex:parent.messages.length,
-        messages:[...parent.messages,{role:'user',content:message,...(superagentDecision?{superagentDecision}:{})}],pending:true,ready:false,
+        messages:[...parent.messages,{role:'user',content:message,...superagentReplyFields(superagent)}],pending:true,ready:false,
         notes:[parent.notes,`Planning continuation of ${id}. Work already assigned there: ${assigned.map(item=>item.outcome).concat(tickets).join(', ')}. Plan only the unanswered part of the request. Use the existing goal's controls for any change to assigned work.`].filter(Boolean).join('\n\n'),
         instructions:parent.instructions,temporalBackend:backend,temporalProject:project,
         projectConfigFile:parent.projectConfigFile??project.configFile};
@@ -1027,7 +1042,7 @@ export class FactoryStore {
     }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
-  requestIntakeMessage(id: string, message: string, temporal?: { revision: number; backend: Intake['temporalBackend']; project?: Project; superagentDecision?:string }): Intake {
+  requestIntakeMessage(id: string, message: string, temporal?: { revision: number; backend: Intake['temporalBackend']; project?: Project; superagent?:SuperagentReply }): Intake {
     const current = this.intake(id);
     if (temporal && current.revision !== temporal.revision) throw new Error('Stale intake revision');
     if(current.dashboardDismissedAt)throw Error('This conversation has been closed. Start a new intake.');
@@ -1035,7 +1050,7 @@ export class FactoryStore {
     if (current.pending || current.invocation) throw new Error('Wait for the current intake turn before replying');
     if (current.caseHold?.exhausted) throw new Error(current.caseHold.question);
     return this.updateIntake(id, current.revision, { messages: [...current.messages, { role: 'user', content: message,
-      ...(temporal?.superagentDecision?{superagentDecision:temporal.superagentDecision}:{}) }],
+      ...superagentReplyFields(temporal?.superagent) }],
       ...(temporal ? { temporalBackend: temporal.backend, ...(temporal.project ? { temporalProject: temporal.project,
         projectConfigFile: current.projectConfigFile??temporal.project.configFile } : {}) } : {}),
       pending: true, ready: false, temporalTurn: undefined, temporalTurnInvocation: undefined, temporalTurnIssue: undefined, retryAfter: undefined, lastError: undefined,

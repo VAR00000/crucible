@@ -27,13 +27,19 @@ test('Developer and Verifier prompts retain old owner rulings on a rerun and rep
   }
 });
 
-test('orchestrator triage: Override revokes the decision by id, restores the brief and returns the ticket to the owner',{skip:herdrCoreSkip,timeout:300_000},async t=>{
+// Polling every millisecond revokes the decision before its amendment is applied (#799); the default revokes it later.
+for(const [timing,pollMs] of [['',200],[' before its ruling is applied',1]])
+test(`orchestrator triage: Override revokes the decision by id${timing}, restores the brief and returns the ticket to the owner`,{skip:herdrCoreSkip,timeout:300_000},async t=>{
   let revoked=false,answered=false;
-  const {result,developer}=await triageScenario(t,{passWhen:'Owner: keep the acceptance as written.',
+  const {result,developer}=await triageScenario(t,{passWhen:'Owner: keep the acceptance as written.',pollMs,
     drive:async(handle,reports)=>{
       const active=reports.decided?.find(item=>item.status==='active');
       if(!revoked&&active){
         revoked=true;
+        // Shows whether the revoke raced the ruling's amendment (the #799 path) or followed it.
+        const {pendingAmendments}=await handle.query('controlState');
+        t.diagnostic(`pending amendments at revoke: ${pendingAmendments}`);
+        if(pollMs===1)assert.ok(pendingAmendments>0,'the revoke lands before the ruling is applied');
         await handle.executeUpdate('revokeDecision',{args:[{decision:active.id,expectedRevision:reports.controlRevision}]});
         return true;
       }
@@ -51,7 +57,8 @@ test('orchestrator triage: Override revokes the decision by id, restores the bri
   const [decision]=result.reports.decided;
   assert.equal(decision.status,'revoked');
   assert.ok(decision.revokedAt);
-  assert.doesNotMatch(developer.at(-1),/Settled by Orchestrator/,'the effective brief no longer contains the revoked ruling');
+  const last=developer.at(-1),at=last.indexOf('Settled by Orchestrator');
+  assert.equal(at,-1,`the effective brief no longer contains the revoked ruling: ${JSON.stringify(last.slice(Math.max(0,at-400),at+400))}`);
   assert.match(developer.at(-1),/Owner: keep the acceptance as written\./);
 });
 
