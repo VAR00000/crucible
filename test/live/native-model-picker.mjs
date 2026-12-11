@@ -12,6 +12,7 @@ import {setTimeout} from 'node:timers/promises';
 import {herdrApp} from '../../src/herdr-view.ts';
 import {nativeModelPlugin,retainedNativeModel} from '../../src/native-worker-model.ts';
 import {GitDelivery} from '../../src/git.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 await requireTestModelSupport();
 const root=mkdtempSync(join(tmpdir(),'hf-native-picker-')),repo=join(root,'repo'),id=randomUUID();mkdirSync(repo);
@@ -22,7 +23,7 @@ copyFileSync(originalConfig,join(home,'config.json'));
 installTestDelegatePolicy(home,root);
 const launcher=join(root,'launch.mjs');
 writeFileSync(launcher,`import {spawnSync} from 'node:child_process';const child=spawnSync('copilot.exe',process.argv.slice(2),{stdio:'inherit',windowsHide:true,env:{...process.env,COPILOT_HOME:${JSON.stringify(home)}}});if(child.error)throw child.error;process.exit(child.status??1);`);
-const git=new GitDelivery(),run=promisify(execFile),core=join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe');
+const git=new GitDelivery(),run=promisify(execFile),core=defaultHerdrCorePath();
 const hc=async(...args)=>JSON.parse((await run(core,args,{windowsHide:true,timeout:15000,maxBuffer:4*1024*1024})).stdout);
 const until=async check=>{const end=Date.now()+90000;while(Date.now()<end){if(await check())return;await setTimeout(100);}throw Error('Picker observation timed out: '+root);};
 await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Picker fixture');await git.command(repo,'config','user.email','proof@example.invalid');

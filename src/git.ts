@@ -2,8 +2,8 @@ import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, lstatSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
-import { devNull } from 'node:os';
-import { basename, dirname, join, resolve, relative, isAbsolute, toNamespacedPath } from 'node:path';
+import { devNull, tmpdir } from 'node:os';
+import { basename, delimiter, dirname, join, resolve, relative, isAbsolute, toNamespacedPath } from 'node:path';
 import { promisify } from 'node:util';
 import { createInterface } from 'node:readline';
 import {missingWorkspaceTools, type WorkspaceVerification} from './workspace-tools.ts';
@@ -498,6 +498,43 @@ export class GitDelivery {
     await read(['-1',commit],patch=>{expected=patch;});
     if(expected)await read(heads,patch=>{if(patch===expected)found=true;});
     return found;
+  }
+
+  /**
+   * Whether `head`'s history holds every change of the candidate's range in one commit: merging the candidate into
+   * that commit (at their merge base) changes nothing. This confirms a squash merge, also one that squashed several
+   * goals' ranges into one commit, and later edits to the delivered lines do not undo it. Only commits after the merge
+   * base that touch the range's paths are tried, oldest first, at most `limit` of them. The objects a merge creates go
+   * to a scratch object directory that borrows the repository's objects, so the repository itself is never written.
+   */
+  async heldChanges(repo:string,candidate:string,head:string,limit=25):Promise<boolean>{
+    const commit=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+    if(!commit.test(candidate)||!commit.test(head)||candidate.length!==head.length)return false;
+    const objects=await this.command(repo,'rev-parse','--path-format=absolute','--git-path','objects');
+    const scratch=mkdtempSync(join(tmpdir(),'crucible-held-changes-'));
+    try{
+      const alternates=[objects,...(this.alternateObjects?[this.alternateObjects]:[])].map(path=>JSON.stringify(path)).join(delimiter);
+      const env=projectGitEnvironment(process.env,{GIT_OBJECT_DIRECTORY:scratch,GIT_ALTERNATE_OBJECT_DIRECTORIES:alternates,
+        GIT_GRAFT_FILE:devNull,GIT_NO_LAZY_FETCH:'1',GIT_OPTIONAL_LOCKS:'0'});
+      const run=async (...args:string[])=>(await execute(installedGit(repo),
+        [...(process.platform==='win32'?['-c','core.longpaths=true']:[]),'--no-replace-objects','-c','core.commitGraph=false',...args],
+        {cwd:repo,env,windowsHide:true,timeout:60000,maxBuffer:8*1024*1024})).stdout;
+      const base=(await run('merge-base',head,candidate)).trim();
+      if(!commit.test(base)||base===candidate)return false;
+      // The squash commit touches every changed path, so any of them is enough to narrow the history.
+      const paths=(await run('diff','--no-ext-diff','--no-textconv','--no-renames','--name-only','-z',base,candidate,'--'))
+        .split('\0').filter(Boolean).slice(0,64);
+      if(!paths.length)return false;
+      const commits=(await run('rev-list','--reverse',head,'^'+base,'--',...paths.map(path=>':(literal)'+path)))
+        .split(/\s+/).filter(sha=>commit.test(sha)).slice(0,limit);
+      for(const sha of commits){
+        // A conflict exits 1: this commit changed the same lines differently, so it does not hold the range.
+        const merged=await run('merge-tree','--write-tree','--no-messages',sha,candidate).then(out=>out.split(/\r?\n/,1)[0]!.trim(),()=>'');
+        if(merged&&merged===(await run('rev-parse','--verify',sha+'^{tree}')).trim())return true;
+      }
+      return false;
+    }catch{return false;}
+    finally{rmSync(scratch,{recursive:true,force:true});}
   }
 
   async isPristinePublicationTarget(project: GitProject, base: string): Promise<boolean> {

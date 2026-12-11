@@ -2,7 +2,7 @@ import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {GitDelivery} from './git.ts';
 import {retainedGoalCapture} from './dependent-tickets.ts';
-import {FactoryStore,type TicketLanding} from './store.ts';
+import {FactoryStore,localLandingKey,type TicketLanding} from './store.ts';
 import {superagentSees,type SuperagentInvocation} from './superagent-cli.ts';
 
 export async function landTicket(state:string,id:string,range:string|undefined,outcome:string|undefined,actor?:SuperagentInvocation){
@@ -12,14 +12,21 @@ export async function landTicket(state:string,id:string,range:string|undefined,o
   try{
     const goal=store.intake(id);
     if(!superagentSees(actor,goal))throw Error('The goal is outside this superagent’s scope.');
-    const bindings=store.tickets(id).filter(ticket=>ticket.ticket&&(!outcome||ticket.outcome===outcome));
-    if(bindings.length!==1)throw Error(bindings.length?'Use --outcome to choose one ticket.':'No tracker ticket matches this goal and outcome.');
-    const binding=bindings[0]!,ticket=binding.ticket!;
-    const record={goal:id,outcome:binding.outcome,by:actor?.actor.name??'owner'};
+    const tracked=store.tickets(id).filter(ticket=>ticket.ticket);
+    const bindings=tracked.filter(ticket=>!outcome||ticket.outcome===outcome);
+    // A local outcome has no tracker ticket: its brief stayed local. Its landing is keyed by goal and outcome.
+    const local=[...new Set(goal.plan?.map(item=>item.key)??(goal.brief?['outcome']:[]))]
+      .filter(key=>(!outcome||key===outcome)&&!tracked.some(ticket=>ticket.outcome===key));
+    const count=bindings.length+local.length;
+    if(count!==1)throw Error(count?'Use --outcome to choose one ticket.':'No ticket matches this goal and outcome.');
+    const binding=bindings[0];
+    const key=binding?binding.ticket!.url:localLandingKey(id,local[0]!);
+    const title=binding?.title??goal.plan?.find(item=>item.key===local[0])?.outcome??goal.brief?.outcome??local[0]!;
+    const record={goal:id,outcome:binding?.outcome??local[0]!,by:actor?.actor.name??'owner'};
     if(!range){
-      if(!store.recordTicketLanding(goal.project,ticket.url,{...record,at:new Date().toISOString()}))
+      if(!store.recordTicketLanding(goal.project,key,{...record,at:new Date().toISOString()}))
         throw Error('This ticket already has a hand landing.');
-      return 'Recorded '+binding.title+' as in progress elsewhere.';
+      return 'Recorded '+title+' as in progress elsewhere.';
     }
 
     const project=retainedGoalCapture(state,goal)?.project??goal.temporalProject??store.project(goal.project);
@@ -36,8 +43,8 @@ export async function landTicket(state:string,id:string,range:string|undefined,o
       const head=await git.target({repo:project.repo,target:branch},{refOnly:true}).catch(()=>undefined);
       if(!head||!await git.hasCommitAncestor(project.repo,commit,head))continue;
       const landing:TicketLanding={...record,at:new Date().toISOString(),base,commit,branch};
-      const saved=store.recordTicketLanding(goal.project,ticket.url,landing);
-      return saved?'Recorded '+binding.title+' as delivered by hand on '+branch+'.':'This hand landing is already recorded.';
+      const saved=store.recordTicketLanding(goal.project,key,landing);
+      return saved?'Recorded '+title+' as delivered by hand on '+branch+'.':'This hand landing is already recorded.';
     }
     throw Error('The landing range must already be on '+[...new Set([project.target,'main'])].join(' or ')+'.');
   }finally{store.close();}

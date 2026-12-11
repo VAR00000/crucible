@@ -7,7 +7,7 @@ import type {FactoryStore,NativeFrontend} from './store.ts';
 import type {Project} from './project.ts';
 import type {NativeBinding} from './native-tools.ts';
 import {processIdentity} from './process-identity.ts';
-import {chat,assertRunnerNativeEnvironment} from './chat.ts';
+import {assertRunnerNativeEnvironment} from './chat.ts';
 import {ensureTemporalRoute} from './temporal-route.ts';
 import {herdrApp} from './herdr-view.ts';
 import {nativeUserEvents,nativeBootstrap,captureNativeInput} from './native-journal.ts';
