@@ -17,7 +17,7 @@ import {loadProject,projectCheckInvocations,requiredProjectChecks} from '../src/
 import {parseAffectedCheck,planAffectedCheck} from '../src/affected-checks.ts';
 import {verificationPolicyHash} from '../src/verification-policy.ts';
 import {serializedCheck} from '../src/serialized-check.ts';
-import {FactoryStore,type Job} from '../src/store.ts';
+import {FactoryStore,} from '../src/store.ts';
 import {CHECK_FIXTURE_PREREQUISITE} from '../src/temporal-evidence-signatures.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 
@@ -181,8 +181,11 @@ test('ordinary configured Python checks run the repository selector with both co
   const repo=join(root,'project'),git=new GitDelivery();
   mkdirSync(repo);
   const docs=readFileSync(resolve('docs/REFERENCE.md'),'utf8');
-  const config=docs.match(/<!-- affected-python-project -->\r?\n```json\r?\n([\s\S]*?)```/)?.[1];
-  assert.ok(config,'The published project configuration must be loadable as shown');
+  const published=docs.match(/<!-- affected-python-project -->\r?\n```json\r?\n([\s\S]*?)```/)?.[1];
+  assert.ok(published,'The published project configuration must be loadable as shown');
+  // The published example names the Windows interpreter. Elsewhere Python is python3.
+  const python=process.platform==='win32'?'python.exe':'python3';
+  const config=published.replaceAll('"python.exe"',JSON.stringify(python));
   writeFileSync(join(repo,'herdr-factory.json'),config);
   mkdirSync(join(repo,'tests'));
   writeFileSync(join(repo,'tests/__init__.py'),'');
@@ -259,7 +262,7 @@ if __name__ == "__main__":
     assert.deepEqual(Array.from(affected.stderr.matchAll(/^test_(billing|catalog) /gm),match=>match[1]),selected);
     assert.ok(affected.stdout.includes(base)&&affected.stdout.includes(candidate));
     const commands=affected.stdout.split(/\r?\n/).filter(line=>line.startsWith('[')).map(line=>JSON.parse(line));
-    assert.deepEqual(commands,selected.map(component=>['python.exe',`tests/test_${component}.py`]));
+    assert.deepEqual(commands,selected.map(component=>[python,`tests/test_${component}.py`]));
     t.diagnostic(JSON.stringify({id,base,candidate,commands,exit:affected.exitCode}));
   };
   writeFileSync(join(repo,'catalog/data.py'),'OFFSET = 0 # catalog only\n');
