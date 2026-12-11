@@ -7,7 +7,7 @@ import {loadProject,projectFileCandidates,type Project} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
 import {parsePermissions,permissionsSection,resolvePermissionLayers} from './permissions.ts';
 import {parseDashboardOrigins} from './dashboard-auth.ts';
-import {configurationFileProblem,ConfigurationFileError,parseConfigurationJson,withConfigurationFile} from './configuration-file-error.ts';
+import {ConfigurationRuleError,configurationFileProblem,ConfigurationFileError,parseConfigurationJson,withConfigurationFile} from './configuration-file-error.ts';
 import {globalConfigFile} from './state-home.ts';
 import {projectGitEnvironment} from './project-git-environment.ts';
 import {DEFAULT_NARROWING_ROUNDS,parseTriageSettings,type TriageSettings} from './orchestrator-triage.ts';
@@ -91,7 +91,7 @@ export function parseBackendLayer(value:unknown,level:'global'|'project'):Backen
 
 function backendFields(value:unknown,level:'global'|'project'){
  const object=record(value,level==='global'?['version','default','roles','permissions','dashboard','triage','holds','projectDefaults','selfTarget','superagentChatCommand','costBudgets']:['default','roles']);
- if(level==='global'&&object.version!==1)throw Error('version must be 1');
+ if(level==='global'&&object.version!==1)throw new ConfigurationRuleError('version must be 1');
  return object;
 }
 

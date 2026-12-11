@@ -221,10 +221,11 @@ interface Policy {checks?:Invocation[];ciChecks?:CiCheck[];reuseOnIntegration?:b
 interface SourceVerificationContext {candidate:string;base:string;author:string;checks?:CheckObservation[];plannedChecks?:Invocation[];rejectedReview?:SourceRejection;reconciledReview?:ReconciledReview;
   impact?:ChangeImpact;policyHash?:string;contributions:InvocationOutcome[];narrowedAcceptance?:string[];caseList?:ClosedCase[]|null}
 interface ResultBrief {id:string;outcome:string;acceptance:string[];briefRevision?:number;feedback?:string[];caseList?:ClosedCase[]|null}
-interface Team extends ResultBrief {directory:string;workspaceRoot?:string;project:Project;effect?:'change';owner?:string;backend?:BackendSelection;rolePolicy?:1;evidenceReader?:RecoveryReaderBinding}
+interface Team extends ResultBrief {directory:string;workspaceRoot?:string;project:Project;effect?:'change';prototype?:true;owner?:string;backend?:BackendSelection;rolePolicy?:1;evidenceReader?:RecoveryReaderBinding}
 interface AssignmentRequest {base:string;assignments:Assignment[]}
 type GoalPrerequisites={aggregate?:{manifest:GoalManifest;key:string;outcomes:AggregateOutcomeEvidence[]};blocked?:true};
-interface Review {checkSuggestionTicket?:Pick<LedgerLocation,'state'|'intake'|'key'>;deterministicGate?:true;candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team;narrowingRounds?:number;narrowed?:NarrowedTicket;
+interface Review {/** The Verifier's input supplies a scoped invariant, so verification narrows it to the candidate (#760). */
+  scopedInvariants?:true;checkSuggestionTicket?:Pick<LedgerLocation,'state'|'intake'|'key'>;deterministicGate?:true;candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team;narrowingRounds?:number;narrowed?:NarrowedTicket;
   targetSatisfaction?:true;preflightDecision?:DecisionRecord;initialLedgerView?:LedgerView;
   /** Null represents a current ticket with no applied narrowing. Earlier histories omit the field. */
   narrowingDecision?:string|null;
@@ -297,6 +298,14 @@ interface RejectedAttempt {outcome:InvocationOutcome;policyHash?:string;briefRev
   sourceRejection?:SourceRejection&MvpReviewBinding}
 const repairHistoryLimit=8;
 const candidateCiGateRecovery='candidate-ci-gate-recovery';
+const gateMinimumRepair='gate-minimum-repair';
+/** A ticket Verifier's input is prepared by an activity that narrows the invariants to the candidate's scope (#760). */
+const scopedInvariantReview='scoped-invariant-review';
+
+/** A ticket that can hold for its owner, where a failing local gate gets a Developer repair and a check triage. */
+function gateStopsHold(run:TicketRun){
+  return !!(run.goalOutcome&&run.currentReview?.repair&&run.currentReview.temporalRoute||run.ledgerLocation&&run.currentReview?.team);
+}
 
 function repairChangedFiles(impact:ChangeImpact){
   const files:ChangedFile[]=[];
@@ -1194,7 +1203,7 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
           ...(delivery?.status==='delivered'&&run.currentReview?.narrowed?{narrowed:run.currentReview.narrowed}:{}),
           ...completedRepairHistory(run)};
     }
-    const {repairReview,repairVerification,next,maxRepairs,kind,controlled,exhausted}=classifyRepair(run,verification,outcome,verifierRejection);
+    const {repairReview,repairVerification,next,maxRepairs,kind,controlled,exhausted,gateRepair}=classifyRepair(run,verification,outcome,verifierRejection);
     let recorded:LedgerView|undefined;
     let ledgerAction:LoopAction|undefined;
     if(kind==='verifier'&&repairVerification.status==='rejected'){
@@ -1250,6 +1259,7 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
     if(ladder){
       const {hold,canHold}=repairLadderHold(run,ladder,ladderHold,maxRepairs,repairVerification,narrowing,answerableStops);
       let settlement:TriageSettlement|undefined;
+      const triagedNow=ladder.action==='triage';
       if(ladder.action==='triage'){
         if(ladderHold&&run.currentReview?.sourceContribution)return escalate(run,hold,{needs:'contribution',outcome});
         if(!run.currentReview?.sourceContribution)settlement=await triage('replan',hold.reason,hold.class??run.ledgerView?.recurring?.class,hold);
@@ -1261,6 +1271,17 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
         if(canHold||settlement){
           const gateStop=repairVerification.gateRejected
             ?{outcome,briefRevision,policyHash:run.attemptPolicy?.policyHash,checks:run.attemptChecks}:undefined;
+          // A gate stop the Orchestrator has not seen is triaged once, a missing tool as a setup problem, before Re-check.
+          const failed=gateRepair&&gateStop&&!settlement&&!ladderHold&&!ladder.triaged&&!triagedNow&&!ladder.ownerContinuation&&
+            !run.loop?.pendingNarrowing?observedFailedCheck(outcome):undefined;
+          if(failed){
+            const checkHold=unchangedCheckHold(failed,repairVerification);
+            const held=await escalate(run,{...checkHold,reason:`Required checks still fail after ${ladder.loop.round} attempts.\n${checkHold.reason}`},
+              {...outcomeEscalation,holdKind:'provided',context:{outcome,triage,checkStop:gateStop},triage:'recheck'});
+            if(held==='applied')return await CancellationScope.current().cancelRequested;
+            if(held)return held;
+            continue;
+          }
           const expired=await escalate(run,hold,{...outcomeEscalation,holdKind:'provided',
             context:{outcome,triage,checkStop:gateStop??checkStop},triage:false,settlement,...(gateStop?{bindCheck:true}:{})});
           if(expired)return expired;
@@ -1710,11 +1731,14 @@ function classifyRepair(run:TicketRun,verification:Verification|undefined,outcom
   const kind=repairKind(repairVerification);
   const standaloneCiGate=repairVerification.gateRejected&&repairVerification.checkFailure?.kind==='ci'&&!run.currentReview?.team;
   // A standalone CI gate can use the configured number of Developer repairs before returning its final failure.
-  const rejectionLimit=standaloneCiGate&&patched(candidateCiGateRecovery)?maxRepairs+1:undefined;
+  // A failing local gate always gets at least one Developer repair, which can also report a requirements conflict.
+  const gateRepair=!!repairVerification.gateRejected&&repairVerification.checkFailure?.kind!=='ci'&&gateStopsHold(run)&&patched(gateMinimumRepair);
+  // The ladder triages at limit-2, so a limit of 3 would triage before the first repair: use 4 there.
+  const rejectionLimit=standaloneCiGate&&patched(candidateCiGateRecovery)?maxRepairs+1:gateRepair?(maxRepairs<=2?2:Math.max(maxRepairs,4)):undefined;
   const controlled=run.loop&&(verifierRejection||repairVerification.gateRejected)
     ?{loop:run.loop,rejection:verifierRejection,rejectionLimit}:undefined;
   const exhausted=run.loop!.recordRepair(kind,!!controlled,repairVerification.candidate,outcome.authoredCandidate);
-  return {repairReview,repairVerification,next,maxRepairs,kind,controlled,exhausted};
+  return {repairReview,repairVerification,next,maxRepairs,kind,controlled,exhausted,gateRepair};
 }
 
 function classifyLedgerAction(run:TicketRun,recorded:LedgerView,controlled:ReturnType<typeof classifyRepair>['controlled']){
@@ -1739,6 +1763,7 @@ function classifyRepairLadder(run:TicketRun,controlled:ReturnType<typeof classif
   const ladder=loop&&{
     loop,
     ownerContinuation:loop.rung==='owner-answered',
+    triaged:loop.rung==='triaged',
     action:loop.reject({
       recheck:recheck&&!!loop.pendingNarrowing&&patched('owner-narrowing-after-recheck'),
       focus:hasClassNote?'class-note':controlled?.rejection?.rebuttal?'rebuttal':undefined,
@@ -1978,7 +2003,11 @@ async function waitOnOutcome(run:TicketRun,options:OutcomeEscalation,outcome:Inv
         ownerHold:undefined,resumeCondition:expiredOwnerResponse}};
     }
     run.recheckHandled=run.recheckRequests;
-    const binding=run.rejectedAttempt?.ownerRecheck&&run.rejectedAttempt.passedReview?.verification;
+    // A gate stop has no passed review: Re-check binds the candidate the gate rejected.
+    const stopped=run.rejectedAttempt?.outcome.verification;
+    const binding=run.rejectedAttempt?.ownerRecheck&&(run.rejectedAttempt.passedReview?.verification??
+      (stopped?.gateRejected&&stopped.candidate&&stopped.checkFailure?.kind!=='ci'&&gateStopsHold(run)&&patched(gateMinimumRepair)
+        ?{candidate:stopped.candidate,base:stopped.base}:undefined));
     if(!binding||!run.currentReview)break;
     const retained=await assessment.reviewCandidate(run.currentReview.validationOwner?{...run.owner,...run.currentReview.validationOwner}:run.owner,binding.base);
     if(!('finding' in retained)&&retained.candidate===binding.candidate)break;
@@ -3052,7 +3081,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         :bindMvp
         ?sourceMvp?await assessment.prepareSourceVerification(review.invocation,{...context,contributions},sourceMvp)
           :{finding:'Source MVP review needs the captured verification policy'}
-        :rejectedReview||reconciledReview||narrowedAcceptance
+        :rejectedReview||reconciledReview||narrowedAcceptance||review.scopedInvariants&&patched(scopedInvariantReview)
         ?await assessment.prepareSourceVerification(review.invocation,{...context,contributions})
         :{...review.invocation,stdin:sourceVerificationInput(review.invocation.stdin,contributions,{...context,contributions})});
       if('finding' in prepared)return {...result,contributions,checks,verification:{candidate,base:review.base,pass:false,status:'unavailable',

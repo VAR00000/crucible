@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {GitDelivery} from '../src/git.ts';
@@ -70,11 +70,13 @@ const ecosystems:[string,Record<string,string>,string[]][]=[
  ['Rust',{'Cargo.toml':'[package]\nname = "x"\n'},['cargo','test']],
  ['Go',{'go.mod':'module example.com/x\n'},['go','test','./...']],
  ['Make',{'Makefile':'build:\n\techo build\ntest:\n\techo ok\n'},['make','test']],
+ ['Node test runner',{'lib.js':'export const one=1;\n','test/lib.test.js':"import test from 'node:test';\ntest('one',()=>{});\n"},[process.execPath,'--test']],
+ ['Node test runner without a test script',{'package.json':'{"type":"module"}','test/lib.test.js':"import {test} from 'node:test';\ntest('one',()=>{});\n"},[process.execPath,'--test']],
 ];
 for(const [name,files,command] of ecosystems)test(`automatic startup infers ${name} test commands as a convenience`,async()=>{
  const f=await fixture();try{
   await f.git.command(f.repo,'rm','-q','package.json','app.ts','app.test.ts');
-  for(const [file,content] of Object.entries(files))writeFileSync(join(f.repo,file),content);
+  for(const [file,content] of Object.entries(files)){mkdirSync(dirname(join(f.repo,file)),{recursive:true});writeFileSync(join(f.repo,file),content);}
   await f.git.command(f.repo,'add','.');await f.git.command(f.repo,'commit','-m',name);
   const project=await prepareProject(f.repo,f.store);
   assert.deepEqual(project.checks.map(check=>[check.executable,...check.args]),[command]);
@@ -86,6 +88,16 @@ test('automatic startup without inferable commands asks for declared checks in o
   await f.git.command(f.repo,'rm','-q','package.json','app.ts','app.test.ts');
   writeFileSync(join(f.repo,'main.zig'),'pub fn main() void {}\n');await f.git.command(f.repo,'add','.');await f.git.command(f.repo,'commit','-m','zig');
   await assert.rejects(prepareProject(f.repo,f.store),{message:'Cannot infer test commands for this repository; declare them under `checks` in crucible.json.'});
+ }finally{f.store.close();}
+});
+
+test('Node test files that do not use the built-in runner still need a test script',async()=>{
+ const f=await fixture();try{
+  await f.git.command(f.repo,'rm','-q','app.ts','app.test.ts');
+  writeFileSync(join(f.repo,'package.json'),'{"type":"module"}');mkdirSync(join(f.repo,'test'));
+  writeFileSync(join(f.repo,'test','lib.test.js'),"describe('one',()=>it('works',()=>expect(1).toBe(1)));\n");
+  await f.git.command(f.repo,'add','.');await f.git.command(f.repo,'commit','-m','jest style');
+  await assert.rejects(prepareProject(f.repo,f.store),{message:'Node startup requires a test script or explicit project checks'});
  }finally{f.store.close();}
 });
 
