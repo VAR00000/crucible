@@ -57,7 +57,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   term='dated item',finding='A new pubDate corner is accepted',className=mechanism,roundFindings,oversizedAdr=false,missingRules,
   autoApply=true,exclusiveFull=false,trackedGoal=false,narrowingRounds,bindRemainder=activities.bindSplitRemainder,
   recordDecision=activities.recordTicketDecision,prepareResume=activities.prepareResume,executeCheck=activities.executeInvocation,
-  seedTicket,seedLedger,passingCriteria,contributionFinding,unchangedDuringRepair=false,
+  seedTicket,seedLedger,passingCriteria,contributionFinding,unchangedDuringRepair=false,pollMs=200,
   environmentalCheck=false,recordRejection=activities.recordFindingsRejection,maxRepairRounds=5,
   checkTimeoutMs,sharedChecksRunning=activities.sharedChecksRunning,changedFailedCheckInputs=activities.changedFailedCheckInputs}={}){
   const root=mkdtempSync(join(tmpdir(),'hf-triage-')),repo=join(root,'repo'),git=new GitDelivery();
@@ -319,7 +319,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
         if(reports)seen.push(reports);
         if(reports&&drive&&await server.connection.withAbortSignal(t.signal,
           ()=>drive(handle,reports,root,{prepareAttempts,triages,ended,intake,address:server.address})))continue;
-        const done=await Promise.race([ended,delay(200).then(()=>undefined)]);
+        const done=await Promise.race([ended,delay(pollMs).then(()=>undefined)]);
         if(done){
           if('error' in done)throw done.error;
           if(sibling){
