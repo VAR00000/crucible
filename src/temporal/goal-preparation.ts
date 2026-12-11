@@ -4,7 +4,7 @@ import {ticketAdmission} from '../machine-probe.ts';
 import { ApplicationFailure, Context } from '@temporalio/activity';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { insidePath, stateLocation } from '../path-identity.ts';
 import { assignmentWait, evidenceStrings, type GoalOutcomeReceipt } from '../assignment-result.ts';
 import { backendAgentCommand } from '../backend-command.ts';
@@ -187,7 +187,7 @@ export async function prepareGoalTicketCheck(manifest:GoalManifest,key:string,ph
   const context:TriageContext={stop:'decision',reason:'The ticket may already be satisfied in part',brief,ledger:'',verdicts:[],
     autonomy:project.autonomy??'conservative',rulings:0,bounded:true,autoApply:readTriageAutoApply(process.env.LOCALAPPDATA,project.triage)};
   const prepared={target,acceptance,location,owner,team,context};
-  if(!intake.instructions||project.bootstrap||item.documents?.length||item.changesDecision?.length){
+  if(!intake.instructions||project.bootstrap||item.documents?.length||item.changesDecision?.length||item.prototype){
     return {...prepared,finding:'The ticket has intake changes or setup that require normal delivery.'};
   }
   if(acceptance.length>24||Buffer.byteLength(JSON.stringify(brief))>12_000){
@@ -705,6 +705,52 @@ function taggedTestNames(source: string): {name:string; declaration:string}[] {
   return tests;
 }
 
+function pytestTaggedTestNames(source: string): {name:string; declaration:string}[] {
+  // A pytest test function or method (named test*, as pytest collects by default) carries its
+  // tags as pytest markers in the decorators above it, possibly stacked with other decorators.
+  // Keep only those markers as the declaration, so the tag must sit in a marker.
+  const tokens=/(?<string>[rRbBuUfF]{0,2}(?:'''[\s\S]*?'''|"""[\s\S]*?"""|'(?:\\[\s\S]|[^'\\\n])*'|"(?:\\[\s\S]|[^"\\\n])*"))|#[^\n]*|[([{]|[)\]}]|\n|@|\b(?:async[ \t]+)?def[ \t]+(?<name>[\p{L}_][\p{L}\p{N}_]*)/gu;
+  const tests:{name:string;declaration:string}[]=[];
+  let depth=0, lineStart=0, first=true, decorator:number|undefined, markers:string[]=[];
+  const closeDecorator=(end:number)=>{
+    if (decorator===undefined) return;
+    const text=source.slice(decorator,end);
+    if (/^@\s*(?:pytest\s*\.\s*)?mark\s*\./.test(text)) markers.push(text);
+    decorator=undefined;
+  };
+  for (const token of source.matchAll(tokens)) {
+    const [text]=token, index=token.index!;
+    if (text==='\n') {
+      if (depth) continue;
+      // A logical line with code but no token, such as `class Tests:`, ends the decorator run.
+      if (first&&source.slice(lineStart,index).trim()) markers=[];
+      closeDecorator(index);
+      lineStart=index+1;
+      first=true;
+      continue;
+    }
+    if (first) {
+      first=false;
+      const name=token.groups?.name;
+      if (source.slice(lineStart,index).trim()) markers=[];
+      else if (text.startsWith('#')) {
+        // A comment-only line keeps the decorators above it.
+        lineStart=index+text.length;
+        first=true;
+        continue;
+      } else if (text==='@') decorator=index;
+      else if (name!==undefined) {
+        if (markers.length&&name.startsWith('test')) tests.push({name,declaration:markers.join('\n')});
+        markers=[];
+      } else markers=[];
+    }
+    if (token.groups?.string!==undefined) continue;
+    if ('([{'.includes(text)) depth++;
+    else if (')]}'.includes(text)) depth=Math.max(0,depth-1);
+  }
+  return tests;
+}
+
 async function removedTestTags(git: GitDelivery, repo: string, base: string, tip: string, tags: readonly string[],
   excluded: readonly string[]): Promise<Set<string>> {
   const paths=['--','.',...excluded.map(file=>':(exclude,literal)'+file)];
@@ -726,7 +772,7 @@ async function removedTestTags(git: GitDelivery, repo: string, base: string, tip
       const path=blob.slice(commit.length+1);
       if (!blob.startsWith(commit+':')||!changed.has(path)) continue;
       const source=await git.commandRaw(repo,'cat-file','blob',blob);
-      for (const {name,declaration} of taggedTestNames(source)) {
+      for (const {name,declaration} of (/\.py$/i.test(path)?pytestTaggedTestNames:taggedTestNames)(source)) {
         const identity=path+'\0'+name;
         for (const [index,pattern] of patterns.entries()) {
           if (!pattern.test(declaration)) continue;
