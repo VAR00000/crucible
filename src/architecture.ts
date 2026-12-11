@@ -2,7 +2,8 @@ import {createHash} from 'node:crypto';
 import {readdirSync,readFileSync,statSync} from 'node:fs';
 import {isAbsolute,join,resolve} from 'node:path';
 import type {Project} from './project.ts';
-import {listInvariants,type Invariant} from './invariant-verdict.ts';
+import {pathMatches,validRepositoryPath} from './affected-checks.ts';
+import {listInvariants,type Invariant,type OmittedInvariant} from './invariant-verdict.ts';
 import {LESSONS_FILE,readLessons} from './lessons.ts';
 import {canonicalPath} from './path-identity.ts';
 import {factoryHome} from './state-home.ts';
@@ -79,8 +80,9 @@ export function invariantsSection(document:string):string|undefined{
  * invariants later in the document that continue the numbering, as `N. **Title.** text` items or `**N. Title.** text`
  * paragraphs. Gaps and duplicates keep what exists (the first of a duplicate) and give a one-line warning.
  */
-export function documentInvariants(document:string):{invariants:Invariant[];warning?:string}{
-  const text=document.replaceAll('\r\n','\n'),match=SECTION.exec(text);
+export function documentInvariants(document:string):{invariants:Invariant[];warning?:string;scopeWarning?:string}{
+  // A `scope:` line is kept as one marked token through the joining of continuation lines, then read off its invariant.
+  const text=document.replaceAll('\r\n','\n').replace(SCOPE_LINE,(_line,list:string)=>`${SCOPE_OPEN}${list.trim()}${SCOPE_CLOSE}`),match=SECTION.exec(text);
   const section=match?.[1]?.trim();
   if(!match||!section)return {invariants:[]};
   // A `**N. Title.**` paragraph in the section reads as the item `N. **Title.**`.
@@ -97,25 +99,59 @@ export function documentInvariants(document:string):{invariants:Invariant[];warn
     }else if(!line.trim()||/^#{1,6}\s/.test(line)||/^\s{0,3}(\d+[.)]|[-*+])\s/.test(line))current=undefined;
     else if(current)current.rule+=' '+line.trim();
   }
+  const invalid:string[]=[];
+  for(const item of found){
+    const {rule,scope,bad}=readScope(item.rule);
+    item.rule=rule;
+    if(scope)item.scope=scope;
+    if(bad)invalid.push(`${item.index} (${bad})`);
+  }
   const sorted=[...found].sort((a,b)=>a.index-b.index),invariants:Invariant[]=[],duplicate=new Set<number>();
   for(const item of sorted)if(invariants.at(-1)?.index===item.index)duplicate.add(item.index);else invariants.push(item);
   const have=new Set(invariants.map(item=>item.index)),top=invariants.at(-1)?.index??0;
   const missing=Array.from({length:top},(_,index)=>index+1).filter(index=>!have.has(index));
   const problems=[missing.length?'missing '+missing.join(', '):'',duplicate.size?'duplicate '+[...duplicate].join(', '):''].filter(Boolean);
-  return {invariants,...(problems.length?{warning:`ARCHITECTURE.md invariant numbering has gaps or duplicates: ${problems.join('; ')}.`}:{})};
+  return {invariants,...(problems.length?{warning:`ARCHITECTURE.md invariant numbering has gaps or duplicates: ${problems.join('; ')}.`}:{}),
+    ...(invalid.length?{scopeWarning:`ARCHITECTURE.md invariant scope is not a list of repository paths: ${invalid.join('; ')}. `+
+      'Those invariants apply to every ticket until fixed. Write `scope:` with directories ending in `/` and exact file paths.'}:{})};
 }
+
+/** A line of its own: `scope: src/billing/, src/ledger/` under an invariant. */
+const SCOPE_LINE=/^[ \t]*scope:[ \t]*(.*)$/gm,SCOPE_OPEN='\uE000',SCOPE_CLOSE='\uE001';
+const SCOPE_TOKEN=new RegExp(`\\s*${SCOPE_OPEN}([^${SCOPE_CLOSE}]*)${SCOPE_CLOSE}`,'g');
+/**
+ * An invariant's rule text without its `scope:` lines, and the paths they list, read like affected-check paths: a directory
+ * ends in `/` (`dir/**` means the same), any other path names one file. Anything else (another glob, an absolute or
+ * parent path, an empty list) is `bad`, and the invariant stays global so a mistake never lets a ticket skip it.
+ */
+function readScope(text:string):{rule:string;scope?:string[];bad?:string}{
+  const lists:string[]=[];
+  const stripped=text.replace(SCOPE_TOKEN,(_token,list:string)=>{lists.push(list);return ' ';});
+  if(!lists.length)return {rule:text};
+  const rule=stripped.replace(/ {2,}/g,' ').trim();
+  const paths=lists.flatMap(list=>list.split(/[\s,]+/)).map(path=>path.replace(/^`|`$/g,'').replace(/[.;]$/,'')).filter(Boolean)
+    .map(path=>path.endsWith('/**')?path.slice(0,-2):path);
+  const bad=paths.filter(path=>!validRepositoryPath(path)||/[*?[\]{}]/.test(path));
+  if(!paths.length||bad.length)return {rule,bad:bad.length?bad.join(', '):'empty scope'};
+  return {rule,scope:[...new Set(paths)]};
+}
+
+/** The rule applies to the ticket: it is global, or one of the ticket's changed paths is in its scope. */
+export const invariantApplies=(item:Invariant,changed:readonly string[])=>
+  !item.scope||changed.some(path=>item.scope!.some(pattern=>pathMatches(path,pattern)));
 
 /** Per-invariant and whole-list character budgets of the inlined invariants. */
 export const INVARIANT_ITEM_CAP=600,INVARIANT_TOTAL_CAP=9000;
 /** One invariant within `cap` characters: its bold title always, then whole sentences, then a pointer to the full text. */
-function shortened({index,rule}:Invariant,cap:number):Invariant{
-  if(rule.length<=cap)return {index,rule};
+function shortened({index,rule,scope}:Invariant,cap:number):Invariant{
+  const scoped=scope?{scope}:{};
+  if(rule.length<=cap)return {index,rule,...scoped};
   const title=/^\*\*[^*]+\*\*/.exec(rule)?.[0]??'';
   const head=rule.slice(0,Math.max(cap,title.length));
   let end=title.length;
   for(const match of head.matchAll(/[.!?](?=\s)/g))if(match.index+1>end)end=match.index+1;
   if(!end)end=Math.max(head.lastIndexOf(' '),0)||head.length;
-  return {index,rule:`${rule.slice(0,end).trim()} … (full text: ARCHITECTURE.md, invariant ${index})`};
+  return {index,rule:`${rule.slice(0,end).trim()} … (full text: ARCHITECTURE.md, invariant ${index})`,...scoped};
 }
 /**
  * Every numbered invariant of the section, as the Developer and Verifier receive it: each keeps its number and bold title;
@@ -129,14 +165,35 @@ export function invariantExcerpt(items:readonly Invariant[]):Invariant[]{
   return result;
 }
 
-/** Paths to the target's recorded architecture and its invariants, for the Developer and Verifier; undefined when the repository has none. */
-export function recordedArchitecture(workspace:string|undefined):{document?:string;decisions?:string;invariants?:Invariant[];warnings?:string[]}|undefined{
+export interface RecordedArchitecture {document?:string;decisions?:string;invariants?:Invariant[];warnings?:string[];
+  outOfScope?:{count:number;invariants:OmittedInvariant[];rule:string}}
+
+const OUT_OF_SCOPE={
+  developer:'These scoped invariants apply only to their listed paths, and the ticket\'s committed changes touch none of them yet. If your change touches one of those paths, that invariant binds it: read it in ARCHITECTURE.md.',
+  verifier:'These scoped invariants were left out: no changed path of the candidate is in their scope. Do not report them in `invariants`. If you notice the candidate violates one anyway, report it as a finding with its number.',
+};
+
+/**
+ * Paths to the target's recorded architecture and its invariants, for the Developer and Verifier; undefined when the repository
+ * has none. With `changedPaths` (the ticket's committed changes, both sides of a rename), a scoped invariant is supplied only
+ * when a changed path is in its scope, under its original number; the rest are named with their scope and counted. The
+ * excerpt budget applies to the supplied list. Without it, or when no invariant has a scope, every invariant is supplied.
+ */
+export function recordedArchitecture(workspace:string|undefined,
+  {role,changedPaths}:{role?:'developer'|'verifier';changedPaths?:()=>readonly string[]|undefined}={}):RecordedArchitecture|undefined{
   if(!workspace)return;
   const document=join(workspace,'ARCHITECTURE.md'),decisions=join(workspace,'docs','adr');
   const text=readMarkdown(document);
-  const {invariants,warning}=text===undefined?{invariants:[],warning:undefined}:documentInvariants(text);
-  const rules=invariantExcerpt(invariants);
-  const recorded={...(text!==undefined?{document}:{}),...(rules.length?{invariants:rules}:{}),...(warning?{warnings:[warning]}:{}),
+  const {invariants,warning,scopeWarning}=text===undefined?{invariants:[]}:documentInvariants(text);
+  const changed=invariants.some(item=>item.scope)?changedPaths?.():undefined;
+  const applies=changed?invariants.filter(item=>invariantApplies(item,changed)):invariants;
+  const omitted=invariants.filter(item=>!applies.includes(item)).map(({index,rule,scope})=>{
+    const title=/^\*\*([^*]+)\*\*/.exec(rule)?.[1]?.trim();
+    return {index,...(title?{title}:{}),scope:scope!};
+  });
+  const rules=invariantExcerpt(applies),warnings=[warning,scopeWarning].filter((line):line is string=>!!line);
+  const recorded:RecordedArchitecture={...(text!==undefined?{document}:{}),...(rules.length?{invariants:rules}:{}),...(warnings.length?{warnings}:{}),
+    ...(omitted.length?{outOfScope:{count:omitted.length,invariants:omitted,rule:OUT_OF_SCOPE[role??'verifier']}}:{}),
     ...(hasDecisionRecords(decisions)?{decisions}:{})};
   return Object.keys(recorded).length?recorded:undefined;
 }

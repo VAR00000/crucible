@@ -3,7 +3,10 @@
  * The factory supplies each invariant with its index, the Verifier reports every one as
  * held, violated or changed, and the factory (not the model) decides what that means.
  */
-export interface Invariant {index:number;rule:string}
+/** `scope`: the repository paths the rule applies to (directories end in `/`); without one it applies to every ticket. */
+export interface Invariant {index:number;rule:string;scope?:string[]}
+/** A scoped invariant left out of a ticket because none of its changed paths is in the scope: number, title and scope only. */
+export interface OmittedInvariant {index:number;title?:string;scope:string[]}
 export type InvariantStatus='held'|'violated'|'changed';
 export interface InvariantReport {index:number;status:InvariantStatus;evidence:string}
 
@@ -51,6 +54,19 @@ export function suppliedInvariants(assignment:Record<string,unknown>|undefined):
   const changesDecision=Array.isArray(assignment?.changesDecision)?assignment.changesDecision.filter(Number.isSafeInteger):[];
   const reference=(assignment?.agreedDocuments as {commit?:unknown}|undefined)?.commit;
   return {invariants,changesDecision,...(typeof reference==='string'?{reference}:{})};
+}
+
+/** The scoped invariants an assignment's `architecture` left out of the ticket; empty for unscoped or older assignments. */
+export function omittedInvariants(assignment:Record<string,unknown>|undefined):OmittedInvariant[]{
+  const omitted=(assignment?.architecture as {outOfScope?:{invariants?:unknown}}|undefined)?.outOfScope?.invariants;
+  return Array.isArray(omitted)?omitted.filter((item):item is OmittedInvariant=>!!item&&Number.isSafeInteger(item.index)&&
+    Array.isArray(item.scope)&&item.scope.every((path:unknown)=>typeof path==='string')):[];
+}
+
+/** A verdict's invariant reports without those on invariants the ticket left out of scope: the Factory ignores those. */
+export function inScopeReports(reported:unknown,assignment:Record<string,unknown>|undefined):unknown{
+  const omitted=new Set(omittedInvariants(assignment).map(item=>item.index));
+  return omitted.size&&Array.isArray(reported)?reported.filter(item=>!omitted.has((item as {index?:unknown})?.index as number)):reported;
 }
 
 const STATUSES=new Set(['held','violated','changed']);
