@@ -1,5 +1,5 @@
 import '../require-harness.ts';
-import {herdrCoreSkip} from '../fixture-prerequisites.ts';
+import {herdrCoreSkip,herdrCoreTestSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {acceptance,answerOnce,fixtureTriageCommands,ruling,triageScenario} from './orchestrator-triage-case.mjs';
@@ -27,7 +27,7 @@ test('Developer and Verifier prompts retain old owner rulings on a rerun and rep
   }
 });
 
-test('orchestrator triage: Override revokes the decision by id, restores the brief and returns the ticket to the owner',{skip:herdrCoreSkip,timeout:300_000},async t=>{
+test('orchestrator triage: Override revokes the decision by id, restores the brief and returns the ticket to the owner',{skip:herdrCoreTestSkip('orchestrator triage: Override revokes the decision by id, restores the brief and returns the ticket to the owner'),timeout:300_000},async t=>{
   let revoked=false,answered=false;
   const {result,developer}=await triageScenario(t,{passWhen:'Owner: keep the acceptance as written.',
     drive:async(handle,reports)=>{

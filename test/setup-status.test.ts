@@ -2,7 +2,9 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {execFileSync,spawnSync} from 'node:child_process';
+import {once} from 'node:events';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -10,10 +12,14 @@ import {test,type TestContext} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {FactoryStore} from '../src/store.ts';
 import {loadProject} from '../src/project.ts';
+import {recordSetupCheckResults} from '../src/setup-checks.ts';
+import {invocationTimeouts} from '../src/timeouts.ts';
+import type {ProjectStartGrant} from '../src/superagent-start.ts';
 import {superagentDefaults} from '../src/superagent-queue.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 import {readDashboardProject} from '../src/dashboard-project.ts';
 import {testModel} from '../src/test-model.ts';
+import {cliDouble,fixtureGit} from './superagent-fixture.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
 const cli=fileURLToPath(new URL('../scripts/crucible.mjs',import.meta.url));
@@ -47,14 +53,27 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   assert.equal(empty.repository.state,'empty');
   assert.equal(empty.repository.status,'missing');
   assert.equal(empty.checks.status,'missing');
+  assert.equal(empty.checks.recommendation,'bootstrap');
   assert.equal(existsSync(state),false);
   assert.equal(existsSync(join(repo,'.git')),false);
   assert.equal(JSON.parse(result.stdout).repository.state,'empty');
+  assert.equal(JSON.parse(result.stdout).skills,fileURLToPath(new URL('../skills',import.meta.url)));
+  assert.equal(empty.skills,fileURLToPath(new URL('../skills',import.meta.url)));
+  assert.match(run().stdout,/^Skills .*skills$/m);
+  assert.deepEqual(JSON.parse(result.stdout).dashboard,{projectPath:null,url:null,
+    reason:'Register the project to open its dashboard page.'});
   assert.match(run().stdout,/Repository.*missing/i);
 
   git('init','-b','main');
   assert.equal((await read(repo)).repository.state,'plain git');
   writeFileSync(join(repo,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
+  assert.equal((await read(repo)).readyWithDefaults,false);
+  writeFileSync(join(repo,'ARCHITECTURE.md'),'## Invariants\n\n1. Keep records ordered.\n');
+  const inferred=await read(repo);
+  assert.equal(inferred.readyWithDefaults,true);
+  assert.equal(inferred.state,state);
+  assert.ok(inferred.checks.candidates.some(check=>check.name==='npm run test'));
+
   const file=join(repo,'crucible.json');
   const config={id:'sample',repo:'.',target:'main',checks:[],intake:{workflow:'auto'},
     backend:{default:{cli:'codex',model:testModel.modelId,reasoning:testModel.reasoningEffort}},
@@ -70,7 +89,7 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   assert.deepEqual(existing.budgets.limits,config.costBudgets);
   assert.equal(existing.repository.tracker.status,'missing');
   assert.equal(existing.repository.tracker.type,'none');
-  assert.match(existing.problem??'',/crucible\.json cannot be loaded/);
+  assert.equal(existing.problem,'crucible.json cannot be loaded: Declare at least one command under `checks` in the project config (crucible.json).');
   assert.deepEqual(existing.readiness.filter(finding=>finding.kind==='configuration'),[
     {kind:'configuration',status:'missing',reason:existing.problem},
   ]);
@@ -109,20 +128,30 @@ test('setup status distinguishes empty, existing code without checks, ready and 
     git('add','--','crucible.json');
     assert.equal((await read('sample')).checks.status,'missing');
     git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Update check policy');
-    assert.equal((await read('sample')).checks.status,'done');
+    // Committed checks that have not run are reported as such, not as a pending commit or as done.
+    assert.match((await read('sample')).checks.reason,/^Unit, Build.* have not run yet/);
     writeFileSync(file,committedConfig);
     git('add','--','crucible.json');
     git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Restore fixture policy');
   }
   writeFileSync(file,JSON.stringify({...JSON.parse(committedConfig),cleanChecks:true,timeouts:{verifier:20_000}}));
-  assert.equal((await read('sample')).checks.status,'done','equivalent checks and role-only changes leave the stage ready');
+  assert.match((await read('sample')).checks.reason,/^Unit, Build.* have not run yet/,'equivalent checks and role-only changes need no commit');
   writeFileSync(file,committedConfig);
   const queue=new WatchQueue(state,{autoOwnerWake:false});
   try{
     const credential=randomUUID();
     queue.installSuperagent({name:'listener',project:'sample',tool:'claude',credential,tokenHash:'fixture',...superagentDefaults});
-    queue.connectSuperagentChat({name:'listener',credential},'opaque-session');
+    const actor={name:'listener',credential};
+    queue.connectSuperagentChat(actor,'opaque-session');
+    assert.equal((await read('sample')).superagent.chat.status,'missing');
+    queue.connectSuperagentChat(actor,'opaque-session',Date.parse('2026-12-08T12:00:00Z'));
+    assert.equal((await read('sample')).superagent.chat.status,'missing','the chat needs a start grant');
+    // Setup status reads only the granted project; the snapshot's other fields belong to start admission.
+    queue.superagents.permissions('listener',['start'],[],{project:'sample',snapshot:{project:'sample'} as ProjectStartGrant});
   }finally{queue.close();}
+  const {checks:loadedChecks}=loadProject(file);
+  recordSetupCheckResults(state,repo,file,loadedChecks,invocationTimeouts(JSON.parse(committedConfig)).check,
+    loadedChecks.map(({name})=>({name,exitCode:0})));
   const ready=await read('sample');
   assert.deepEqual(ready.repository.uncommitted,[]);
   assert.equal(ready.repository.status,'done');
@@ -133,10 +162,17 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   assert.equal(ready.budgets.status,'done');
   assert.equal(ready.superagent.registration.status,'done');
   assert.equal(ready.superagent.chat.status,'done');
+  assert.equal(ready.superagent.chat.lastDelivery,'2026-12-08T12:00:00.000Z');
   assert.equal(ready.remoteWriters.status,'declined');
   assert.equal(ready.remoteWriters.available,false);
   assert.equal(ready.intakeWorkflow,'auto');
   assert.equal(ready.dashboard.projectPath,'/project?project=sample');
+  const withDashboard=cliDouble(state,{'./dashboard-launch.ts':`
+    export async function ensureDashboard(){return {started:true,url:'http://127.0.0.1:23456/'};}
+  `},undefined)(['setup','status','sample','--json']);
+  assert.equal(withDashboard.status,0,withDashboard.stderr);
+  assert.equal(JSON.parse(withDashboard.stdout).dashboard.url,'http://127.0.0.1:23456/project?project=sample');
+  assert.equal(JSON.parse(withDashboard.stdout).dashboard.reason,null);
   assert.ok(ready.readiness.some(finding=>finding.kind==='architecture'&&finding.status==='done'));
   assert.doesNotMatch(JSON.stringify(ready),/opaque-/);
   const dashboard=await readDashboardProject(state,'sample',{localAppData});
@@ -155,6 +191,33 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   assert.equal(invalid.remoteWriters.available,false);
   assert.match(invalid.problem??'',/crucible\.json cannot be loaded/);
   assert.equal(invalid.checks.status,'done');
+});
+
+test('setup status explains an occupied dashboard port without linking to the other listener',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-setup-dashboard-')),state=join(root,'state');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const {repo}=fixtureGit(root),file=join(repo,'crucible.json');
+  writeFileSync(file,JSON.stringify({id:'sample',repo,target:'main',checks:[],bootstrap:true,tracker:{type:'none'}}));
+  mkdirSync(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  try{store.registerProject(loadProject(file));}finally{store.close();}
+  const listener=createServer().listen(0,'127.0.0.1');
+  t.after(()=>listener.close());
+  await once(listener,'listening');
+  const {port}=listener.address() as {port:number};
+  const run=(dashboard:string)=>spawnSync(process.execPath,[cli,'setup','status','sample','--json','--state',state],{
+    cwd:repo,encoding:'utf8',windowsHide:true,timeout:15_000,env:{...process.env,LOCALAPPDATA:root,
+      CRUCIBLE_CONFIG:join(root,'global.json'),CRUCIBLE_DASHBOARD_PORT:String(port),CRUCIBLE_DASHBOARD_STATE:state,
+      HERDR_FACTORY_DASHBOARD:dashboard,NODE_TEST_CONTEXT:undefined,HF_DASHBOARD_PREVIEW:'0'},
+  });
+  const occupied=run('on');
+  assert.equal(occupied.status,0,occupied.stderr);
+  const status=JSON.parse(occupied.stdout);
+  assert.deepEqual(status.dashboard,{projectPath:'/project?project=sample',url:null,
+    reason:`Dashboard port ${port} is already occupied.`});
+  const disabled=run('off');
+  assert.equal(disabled.status,0,disabled.stderr);
+  assert.match(JSON.parse(disabled.stdout).dashboard.reason,/startup is disabled/i);
 });
 
 test('setup status requires a connected chat and a confirmed private origin for remote writers',async t=>{
@@ -198,9 +261,31 @@ test('setup status requires a connected chat and a confirmed private origin for 
   assert.match((await read()).reason,/connected.*chat/i);
   assert.deepEqual(calls(),[]);
   const actor={name:'remote-listener',credential:randomUUID()};
-  queue.installSuperagent({...superagentDefaults,...actor,project:'remote-fixture',goal,tool:'claude',tokenHash:'fixture'});
-  queue.connectSuperagentChat(actor,'fixture-chat');
+  queue.installSuperagent({...superagentDefaults,...actor,project:'remote-fixture',tool:'claude',tokenHash:'fixture'});
+  assert.equal((await status()).superagent.agents[0]?.chat,'unused');
+  queue.connectSuperagentChat(actor,'fixture-chat',Date.now());
+  const ungranted=(await status()).superagent;
+  assert.equal(ungranted.registration.status,'missing');
+  assert.equal(ungranted.chat.status,'missing');
+  assert.match(ungranted.chat.reason,/--grant start --project remote-fixture/);
+  queue.superagents.permissions(actor.name,['start'],[],{project:'remote-fixture',snapshot:{project:'remote-fixture'} as ProjectStartGrant});
+  assert.equal((await status()).superagent.registration.status,'done');
   assert.equal((await status()).superagent.chat.status,'done');
+  // Holds go to the connected session only, so another chat must not see the chat stage as done.
+  queue.connectSuperagentChat(actor,'fixture-chat',Date.now(),'session-a');
+  const asking=(sessionId?:string)=>readSetupStatus(state,'remote-fixture',{localAppData:root,sessionId});
+  const other=await asking('session-b');
+  assert.equal(other.superagent.chat.status,'missing');
+  assert.match(other.superagent.chat.reason,/remote-listener go to another Claude Code chat.*superagent connect --session .* --as remote-listener/);
+  assert.equal(other.superagent.agents.find(agent=>agent.name===actor.name)?.chatHere,false);
+  assert.match(formatSetupStatus(other),/remote-listener · claude · chat connected \(another chat\)/);
+  assert.doesNotMatch(JSON.stringify(other),/fixture-chat|session-a/,'the connected session stays private');
+  const here=await asking('session-a');
+  assert.equal(here.superagent.chat.status,'done');
+  assert.match(here.superagent.chat.reason,/to this chat/);
+  assert.equal((await asking()).superagent.chat.status,'done','a caller outside Claude Code cannot be told apart');
+  queue.connectSuperagentChat(actor,'fixture-chat',Date.now());
+  assert.equal((await asking('session-b')).superagent.chat.status,'done','a chat connected without its ID cannot be ruled out');
   assert.equal((await read()).available,false);
   assert.match((await read()).reason,/origin push URL/i);
   git('remote','set-url','--push','origin','https://github.com/acme/widgets.git');
@@ -220,13 +305,111 @@ test('setup status requires a connected chat and a confirmed private origin for 
   assert.match(deliveryFailure.superagent.chat.reason,/Chat send timed out or stopped/);
   assert.match(formatSetupStatus(deliveryFailure),/Chat send timed out or stopped/);
   queue.reportRemoteWriter(request.id,{state:'failed',reason:'Fixture complete'},actor);
-  queue.connectSuperagentChat(actor,'replacement-chat');
+  queue.connectSuperagentChat(actor,'replacement-chat',Date.now());
   process.env.FAKE_TRACKER_FAIL='Fixture tracker unavailable';
   const unavailable=await read();
   assert.equal(unavailable.available,false);
   assert.match(unavailable.reason,/Fixture tracker unavailable/);
   git('remote','remove','origin');
   assert.match((await read()).reason,/origin push URL/i);
+});
+
+test('setup status verifies saved checks and recommends budgets for known models',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-setup-verify-')),repo=join(root,'repo'),state=join(root,'state');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(repo);
+  execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'pipe'});
+  useGlobalConfig(t,join(root,'global.json'));
+  const run=(...options:string[])=>spawnSync(process.execPath,[cli,'setup','status',repo,'--state',state,'--json',...options],{
+    cwd:repo,encoding:'utf8',env:{...process.env,LOCALAPPDATA:root},
+  });
+  const read=(...options:string[])=>{
+    const result=run(...options);
+    assert.equal(result.status,0,result.stderr||result.stdout);
+    return JSON.parse(result.stdout);
+  };
+  const output=join(root,'proof.txt'),file=join(repo,'crucible.json');
+  writeFileSync(file,JSON.stringify({id:'sample',repo:'.',target:'main',checks:[
+    {name:'fails',executable:process.execPath,args:['-e','require("node:fs").appendFileSync(process.argv[1],"fail\\n");process.exit(7)',output]},
+    {name:'passes',executable:process.execPath,args:['-e','require("node:fs").appendFileSync(process.argv[1],"pass\\n")',output]},
+  ],backend:{default:{cli:'codex',model:testModel.modelId,reasoning:testModel.reasoningEffort}},costBudgets:{goal:{usd:3}}}));
+  execFileSync('git',['add','--','crucible.json'],{cwd:repo,stdio:'pipe'});
+  execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Crucible setup: Checks'],
+    {cwd:repo,stdio:'pipe'});
+  const unchecked=read();
+  assert.equal(unchecked.checks.results,undefined);
+  assert.equal(unchecked.checks.status,'missing');
+  assert.deepEqual(unchecked.checks.unverified,['fails','passes']);
+  assert.match(unchecked.checks.reason,/fails, passes have not run yet.*--verify-checks/);
+  assert.equal(existsSync(output),false);
+  const checked=read('--verify-checks');
+  assert.equal(checked.checks.status,'failing');
+  assert.deepEqual(checked.checks.results,[{name:'fails',exitCode:7},{name:'passes',exitCode:0}]);
+  assert.equal(read().checks.status,'failing');
+  read('--verify-checks');
+  assert.equal(readFileSync(output,'utf8'),'fail\npass\n');
+  // A newly saved check is not done before it runs, and verifying it reruns only that check.
+  const config=JSON.parse(readFileSync(file,'utf8'));
+  config.checks=[config.checks[1],{name:'added',executable:process.execPath,
+    args:['-e','require("node:fs").appendFileSync(process.argv[1],"added\\n")',output]}];
+  writeFileSync(file,JSON.stringify(config));
+  const added=read();
+  assert.equal(added.checks.status,'missing');
+  assert.deepEqual(added.checks.unverified,['added']);
+  const verified=read('--verify-checks').checks;
+  assert.deepEqual([verified.unverified,verified.results],[[],[{name:'passes',exitCode:0},{name:'added',exitCode:0}]]);
+  assert.equal(readFileSync(output,'utf8'),'fail\npass\nadded\n');
+  assert.deepEqual(checked.budgets.limits,{goal:{usd:3}});
+  assert.deepEqual(checked.budgets.recommendation,{goal:{usd:3,tokens:300_000},projectDay:{usd:10,tokens:1_000_000}});
+});
+
+test('setup recommends dollar limits for Claude roles and refuses a dollar limit it cannot price (#765)',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-setup-claude-budget-')),repo=join(root,'claude'),file=join(repo,'crucible.json');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(repo);
+  execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'pipe'});
+  useGlobalConfig(t,join(root,'global.json'));
+  const project=(model:string)=>writeFileSync(file,JSON.stringify({id:'claude',repo:'.',target:'main',checks:[],bootstrap:true,
+    backend:{default:{cli:'claude',model,reasoning:'low'},roles:{verifier:{cli:'claude',model:'claude-opus-5-5',reasoning:'medium'}}}}));
+  const run=cliDouble(root,{},undefined);
+  const status=()=>{
+    const result=run(['setup','status',repo,'--json']);
+    assert.equal(result.status,0,result.stderr||result.stdout);
+    return JSON.parse(result.stdout).budgets;
+  };
+  project('claude-haiku-5-5');
+  const priced=status();
+  assert.equal(priced.status,'missing');
+  // Opus 5.5 output at 20 USD per million tokens is the highest configured rate.
+  assert.deepEqual(priced.recommendation,{goal:{usd:3,tokens:150_000},projectDay:{usd:10,tokens:500_000}});
+  assert.deepEqual(priced.pricing,{estimated:true,unpriced:[]});
+  const saved=run(['setup','budget','--goal','usd:2','--day','usd:5','--project',repo]);
+  assert.equal(saved.status,0,saved.stderr||saved.stdout);
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')).costBudgets,{goal:{usd:2},projectDay:{usd:5}});
+  execFileSync('git',['add','--','crucible.json'],{cwd:repo,stdio:'pipe'});
+  execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Crucible setup: Budgets'],
+    {cwd:repo,stdio:'pipe'});
+  const configured=status();
+  assert.equal(configured.status,'done');
+  assert.match(configured.reason,/Dollar spend is estimated from token usage/);
+
+  project('claude-unreleased-9');
+  const unpriced=status();
+  assert.equal(unpriced.recommendation,undefined);
+  assert.deepEqual(unpriced.pricing.unpriced,['claude claude-unreleased-9']);
+  const before=readFileSync(file,'utf8');
+  const refused=run(['setup','budget','--goal','usd:2','--project',repo]);
+  assert.notEqual(refused.status,0);
+  assert.match(refused.stderr,/no price for claude claude-unreleased-9, so a dollar limit could not count that spend\. Use a token limit/);
+  assert.equal(readFileSync(file,'utf8'),before);
+  const tokens=run(['setup','budget','--goal','400000','--project',repo]);
+  assert.equal(tokens.status,0,tokens.stderr||tokens.stdout);
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')).costBudgets,{goal:{tokens:400_000}});
+  const config=JSON.parse(readFileSync(file,'utf8'));
+  writeFileSync(file,JSON.stringify({...config,costBudgets:{goal:{usd:2}}}));
+  const unenforceable=status();
+  assert.equal(unenforceable.status,'missing');
+  assert.match(unenforceable.reason,/A dollar limit is set, but Crucible has no price for claude claude-unreleased-9/);
 });
 
 test('setup status keeps readable sections when individual settings are invalid',async t=>{
@@ -310,4 +493,78 @@ test('setup status keeps readable sections when individual settings are invalid'
   const unreadableChat=await read();
   assert.deepEqual(unreadableChat.superagent.registration,valid.superagent.registration);
   assert.match(unreadableChat.superagent.chat.reason,/could not be read/i);
+});
+
+test('setup commands validate and write portable project settings',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-setup-write-')),repo=join(root,'converted'),file=join(repo,'crucible.json');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(repo);
+  execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'pipe'});
+  writeFileSync(file,JSON.stringify({id:'converted',repo:'.',target:'main',checks:[],bootstrap:true,
+    setup:{declined:['checks','tracker']}}));
+  const run=cliDouble(root,{},undefined);
+  const apply=(...args:string[])=>{
+    const cut=args.indexOf('--'),end=cut<0?args.length:cut;
+    const result=run(['setup',...args.slice(0,end),'--project',repo,...args.slice(end)]);
+    assert.equal(result.status,0,result.stderr||result.stdout);
+    return JSON.parse(readFileSync(file,'utf8'));
+  };
+  assert.deepEqual(apply('checks','add','Unit','--','npm','run','test','--','example with spaces').checks,
+    [{name:'Unit',executable:'npm',args:['run','test','--','example with spaces']}]);
+  assert.equal(apply('checks','add','Smoke','--','npm','test').bootstrap,undefined);
+  assert.deepEqual(apply('budget','--goal','1000','--day','usd:2.5').costBudgets,{goal:{tokens:1000},projectDay:{usd:2.5}});
+  assert.deepEqual(apply('decline','decisions').setup.declined,['tracker','decisions']);
+  const local=apply('tracker','none');
+  assert.deepEqual(local.tracker,{type:'none'});
+  assert.deepEqual(local.setup.declined,['decisions']);
+  assert.doesNotThrow(()=>loadProject(file));
+  const before=readFileSync(file,'utf8');
+  assert.notEqual(run(['setup','budget','--day','0','--project',repo]).status,0);
+  assert.notEqual(run(['setup','decline','unrecognized','--project',repo]).status,0);
+  assert.equal(readFileSync(file,'utf8'),before);
+});
+
+test('setup offers lint and coverage, saves coverage with setup coverage and verifies its report (#758)',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-setup-quality-')),repo=join(root,'repo'),state=join(root,'state'),file=join(repo,'crucible.json');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(repo);
+  execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'pipe'});
+  useGlobalConfig(t,join(root,'global.json'));
+  writeFileSync(join(repo,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
+  writeFileSync(file,JSON.stringify({id:'quality',repo:'.',target:'main',
+    checks:[{name:'unit',executable:process.execPath,args:['--version']}]}));
+  execFileSync('git',['add','-A'],{cwd:repo,stdio:'pipe'});
+  execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','init'],{cwd:repo,stdio:'pipe'});
+  const status=(...options:string[])=>{
+    const result=spawnSync(process.execPath,[cli,'setup','status',repo,'--state',state,'--json',...options],{
+      cwd:repo,encoding:'utf8',env:{...process.env,LOCALAPPDATA:root}});
+    assert.equal(result.status,0,result.stderr||result.stdout);
+    return JSON.parse(result.stdout);
+  };
+  const offered=status().checks.suggestions;
+  assert.deepEqual(offered.map((item:{kind:string;tool:string;installed:boolean})=>[item.kind,item.tool,item.installed]),
+    [['lint','Biome',false],['coverage','c8',false]]);
+  assert.match(offered[0].install,/@biomejs\/biome/);
+  const text=spawnSync(process.execPath,[cli,'setup','status',repo,'--state',state],{cwd:repo,encoding:'utf8',env:{...process.env,LOCALAPPDATA:root}});
+  assert.match(text.stdout,/Suggested coverage · c8 · npx c8 --reporter=lcovonly npm test · report coverage\/lcov\.info · not installed: Add c8/);
+  const run=cliDouble(root,{},undefined);
+  const save=(...args:string[])=>{
+    const result=run(['setup','coverage',...args.slice(0,args.indexOf('--')),'--project',repo,...args.slice(args.indexOf('--'))]);
+    assert.equal(result.status,0,result.stderr||result.stdout);
+    return JSON.parse(readFileSync(file,'utf8')).coverage;
+  };
+  const writer='require("node:fs").writeFileSync("lcov.info","SF:a.js\\nDA:1,1\\nDA:2,0\\nend_of_record\\n")';
+  assert.deepEqual(save('--report','lcov.info','--min-lines','80','--',process.execPath,'-e',writer),
+    {executable:process.execPath,args:['-e',writer],report:'lcov.info',minLines:80});
+  assert.notEqual(run(['setup','coverage','--report','../x.info','--project',repo,'--','node']).status,0);
+  assert.notEqual(run(['setup','coverage','--report','x.info','--min-lines','150','--project',repo,'--','node']).status,0);
+  const configured=status();
+  assert.deepEqual(configured.checks.suggestions.map((item:{kind:string})=>item.kind),['lint']);
+  const failing=status('--verify-checks').checks;
+  assert.equal(failing.status,'failing');
+  assert.match(failing.reason,/coverage failed: lines coverage 50% is below the minimum 80%/);
+  save('--report','lcov.info','--min-lines','50','--',process.execPath,'-e',writer);
+  const passing=status('--verify-checks').checks;
+  assert.deepEqual(passing.results.find((result:{name:string})=>result.name==='coverage'),{name:'coverage',exitCode:0});
+  assert.match(passing.reason,/Commit "crucible.json"/);
 });
