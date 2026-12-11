@@ -1,0 +1,3 @@
+- Changelog entries go into their own files under `changes/`, so parallel pull requests no longer conflict on `CHANGELOG.md`. Canary notes include them, and `npm run changelog:fold` moves them into `CHANGELOG.md` before a stable release.
+- Public Windows CI uses fewer runners per run: the dependency audit and the setup preview run in the `check` job and the coverage merge in the `ci` gate, so a run holds 19 job slots instead of 22 and waits for one runner fewer at the end.
+- `node scripts/cloud-ci-export.ts --hotfix <commit>` puts an urgent fix first: it cancels the other container exports' CI runs, which rerun their cancelled jobs on their own once the hotfix run ends.
