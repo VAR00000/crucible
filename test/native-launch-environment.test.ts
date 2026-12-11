@@ -1,6 +1,8 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
+// The crucible.cmd and PowerShell startup path is a Windows operation; Linux supports development only.
+const windowsPowerShellStartup=process.platform!=='win32'&&'PowerShell Orchestrator startup is a Windows operation';
 import {test} from 'node:test';
 import {writeFileSync,readFileSync,existsSync,rmSync,mkdirSync,mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -10,6 +12,7 @@ import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {FactoryStore} from '../src/store.ts';
 import {HerdrAdapter} from '../src/herdr.ts';
+import {retainedCheckEnvironment} from '../src/check-receipt.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {inspectWorkerJob} from '../src/windows-job.ts';
 import {stateTaskQueue} from '../src/worker-queue.ts';
@@ -35,7 +38,7 @@ import {core,fixture,hc,projectStartupFixture,until} from './native-launch-envir
 
 const execute=promisify(execFile);
 
-test('PowerShell startup recovers a missing project Orchestrator with a live Worker and a different PATH',{skip:herdrCoreSkip},async t=>{
+test('PowerShell startup recovers a missing project Orchestrator with a live Worker and a different PATH',{skip:herdrCoreSkip||windowsPowerShellStartup},async t=>{
  const {f,repo,git,store,project,route,draft,hold,settledSelection,backend,configFile,configContents,preflightHold,preflightEntered,
   binding,startWorker,originalWorker,originalWorkerTerminal,start,transcript,detach,observeCoreOwners,list,coreState,stale,staleTerminal}=await projectStartupFixture(t);
  writeFileSync(preflightHold,'');
@@ -271,6 +274,23 @@ test('owned invocation receives caller native settings paths across the real Her
  assert.equal(result.codex,true);assert.equal(result.app,true);assert.equal(result.cbmCache,true);assert.equal(result.cbmRuntime,true);assert.equal(result.version,'1.0.105');assert.equal(result.autoUpdate,'false');
  assert.equal(result.copilotExe,true);assert.equal(result.ghExe,true);
  const bootstrap=readFileSync(join(directory,'launch.mjs'),'utf8');assert.equal(bootstrap.includes('NEVER_SERIALIZE_THIS_VALUE'),false);
+});
+
+test('the check environment probe sees the caller PATHEXT that the launched check restored (#787)',{skip: herdrCoreSkip},async t=>{
+ // The Herdr Core service keeps its own PATHEXT; a probe without the caller's value never matches a retained check on Windows.
+ const f=fixture(),directory=join(f.root,'invocation'),id=randomUUID();
+ const adapter=new HerdrAdapter(core,{...f.environment,PATHEXT:'.COM;.EXE;.CRUCIBLE787'});
+ const handle=await adapter.launch({id,directory,cwd:f.root,executable:process.execPath,args:['-e','console.log(process.env.PATHEXT)'],timeoutMs:30000});
+ t.after(async()=>{
+  await adapter.stop(handle);const items=(await hc('ls','--all','--json','--label','factory-invocation='+id)).terminals;
+  for(const item of items)await hc('rm','--json',item.address);
+  cleanupDirectory(f.root);
+ });
+ await until(async()=>(await adapter.observe(handle)).state==='completed');
+ assert.equal(readFileSync(join(directory,'stdout.log'),'utf8').trim(),'.COM;.EXE;.CRUCIBLE787');
+ const retained=retainedCheckEnvironment({id,directory});
+ assert.ok(retained,'the launched check records its environment');
+ assert.equal(await adapter.checkEnvironment(f.root),retained,'the probe and the launched check see the same environment');
 });
 
 test('native launch clears stale selectors and retains its captured environment without serializing credentials',async t=>{

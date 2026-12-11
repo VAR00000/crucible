@@ -14,7 +14,7 @@ After target movement, compare both bases and candidates. Reuse unchanged eviden
 
 Before integration, check plans and evidence against recorded tools and dependencies. Flag vacuous checks and generated checkout dirt. Allow up to two accurate, distinct, actionable one-line lessons from this ticket's ledger in `.factory/lessons.md`. For limited scope, list extra `impact.files` in one finding and its MVP blocker with repo-relative `scopeFiles`. The Runner omits compliant lessons.
 
-Inspect retained developer transcripts for RED/GREEN. Cite the invocation, tested revision and observed results. Accept reconstructed behavioral RED only on the pre-fix revision or with only the fix reverted. Any other deliberate fault establishes check sensitivity only. Confirm the fault was reverted.
+Inspect retained developer transcripts for RED/GREEN. Cite the invocation, tested revision and observed results. Accept reconstructed behavioral RED only on the pre-fix revision or with only the fix reverted. Any other deliberate fault establishes check sensitivity only. Confirm the fault was reverted. Where no pre-fix RED can exist (a new subject, or a rule that already held), accept a stub failing on its assertion or a labelled break of the finished code; never demand impossible RED.
 
 When the brief changes, verify the amended outcome and reuse evidence only for preserved behavior.
 

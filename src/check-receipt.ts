@@ -79,20 +79,25 @@ function nodeSpecFailures(stdout: Buffer): Buffer|string {
 }
 
 export function hasPassingCheckReceipt(spec: Invocation, allowUnfingerprinted = false, current=spec): boolean {
-  if(spec.affectedCheck&&!allowUnfingerprinted)return false;
+  return !checkReceiptRefusal(spec,allowUnfingerprinted,current);
+}
+
+/** Why a retained check receipt cannot pass, or undefined when it passes. */
+export function checkReceiptRefusal(spec: Invocation, allowUnfingerprinted = false, current=spec): string|undefined {
+  if(spec.affectedCheck&&!allowUnfingerprinted)return 'an affected check has no input fingerprint';
   try {
-    if (readFileSync(join(spec.directory, 'invocation.json'), 'utf8') !== JSON.stringify(spec)) return false;
+    if (readFileSync(join(spec.directory, 'invocation.json'), 'utf8') !== JSON.stringify(spec)) return 'the retained invocation differs';
     const observed = readInvocationResult(spec);
     if(spec.checkAdmission){
       const inputs=retainedCheckInputs(spec);
       if(inputs){
-        if(inputs!==checkInputFiles(current))return false;
+        if(inputs!==checkInputFiles(current))return 'the check inputs changed';
       }else if(!allowUnfingerprinted || 'checkInputs' in JSON.parse(readFileSync(join(spec.directory,'result.json'),'utf8')) ||
-        checkInputFiles(current)!==undefined)return false;
+        checkInputFiles(current)!==undefined)return 'the receipt has no input fingerprint';
     }
-    return observed.state === 'completed' && observed.exitCode === 0 && !observed.failure && !observed.failureCode;
-  } catch {
-    return false;
+    if(observed.state !== 'completed' || observed.exitCode !== 0 || observed.failure || observed.failureCode)return 'the check did not pass';
+  } catch (error) {
+    return 'the receipt is unreadable: '+(error as Error).message;
   }
 }
 

@@ -38,6 +38,11 @@ export function restoreTemporalNativeEnvironment(environment:Record<string,strin
  }
 }
 
+/** The settings a launched invocation restores, including PATHEXT, for a probe that must see the same environment. */
+export function nativeProbeEnvironment(environment:NodeJS.ProcessEnv=process.env):Record<string,string|null>{
+ return {...nativeLaunchEnvironment(environment),PATHEXT:nativeEnvironmentValue(environment,'PATHEXT')??null};
+}
+
 export function completeNativeLaunchEnvironment(environment:NodeJS.ProcessEnv=process.env):Record<string,string|null>{
  return Object.fromEntries([...clearedNames,'PATHEXT'].map(name=>{
   const value=nativeEnvironmentValue(environment,name);
@@ -159,7 +164,7 @@ export function nativeChildEnvironment(environment:NodeJS.ProcessEnv=process.env
 /** Herdr's service owns process creation; restore caller settings before importing factory code in that same process. */
 export function writeNativeLaunch(file:string,entry:string,args:string[],environment:NodeJS.ProcessEnv=process.env,complete=false):string{
  const selected=complete?completeNativeLaunchEnvironment(environment):{
-  ...nativeLaunchEnvironment(environment),PATHEXT:nativeEnvironmentValue(environment,'PATHEXT')??null,
+  ...nativeProbeEnvironment(environment),
  };
  const target=resolve(entry),launcher=(captured:Record<string,string|null>)=>`const environment=${JSON.stringify(captured)};
  for(const [name,value] of Object.entries(environment)){if(value===null)delete process.env[name];else process.env[name]=value;}
