@@ -24,6 +24,7 @@ import {startRoutedGoal} from '../../src/temporal/assignment-client.ts';
 import {factoryTaskQueue} from '../../src/temporal/worker-queue.mjs';
 import {factoryWorkflowBundleFile,service} from './service.mjs';
 import {buildScopedVerificationJob} from '../verification-slot-fixture.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const execute=promisify(execFile);
 const checkout=fileURLToPath(new URL('../../',import.meta.url));
@@ -45,7 +46,7 @@ test(exhaust
 {skip:herdrCoreSkip,timeout:170_000},async t=>{
   if(process.platform!=='win32')return t.skip('Requires Windows process and Herdr ownership');
   const temporal=temporalFixtureCli(checkout,process.cwd());
-  const executable=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs','herdr-core','hc.exe');
+  const executable=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
   if(!statSync(temporal,{throwIfNoEntry:false})?.isFile())return t.skip(`Temporal CLI is missing at ${temporal}`);
   if(!statSync(executable,{throwIfNoEntry:false})?.isFile())return t.skip(`Herdr Core CLI is missing at ${executable}`);
   const root=mkdtempSync(join(tmpdir(),'hf-worker-supervision-'));
@@ -75,11 +76,10 @@ test(exhaust
     writeFileSync(host,hostSource.replace(workflowsPath,`workflowBundle: {codePath:${JSON.stringify(bundle)}},`));
     const activities=join(runtime,'src','temporal','activities.mjs'), argsFile=join(root,'outcome.json');
     const production=readFileSync(activities,'utf8');
-    assert.match(production,/goalSlotYielded,prepareGoalOutcome,prepareAggregateGoalReview/);
+    assert.match(production,/goalSlotYielded,prepareGoalOutcome,/);
     // Substitute deterministic role commands at the preparation boundary. Workflow replay, checks,
     // Herdr execution, delivery, and both production process entry points are exercised.
-    writeFileSync(activities,production.replace('goalSlotYielded,prepareGoalOutcome,prepareAggregateGoalReview',
-      'goalSlotYielded,prepareAggregateGoalReview')+
+    writeFileSync(activities,production.replace('goalSlotYielded,prepareGoalOutcome,','goalSlotYielded,')+
       `\nexport async function prepareGoalOutcome(){return JSON.parse(readFileSync(${JSON.stringify(argsFile)},'utf8'));}\n`);
     const worker=join(runtime,'src','temporal','run-worker.mjs');
     const entry=readFileSync(worker,'utf8');

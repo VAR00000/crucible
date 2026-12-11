@@ -49,8 +49,8 @@ async function proveResumeDispatch(root,invocation,binding){
       assert.deepEqual(result.execution.nativeResume,binding);
       const history=await run.fetchHistory();
       assert.deepEqual(history.events.flatMap(event=>event.activityTaskScheduledEventAttributes?.activityType?.name??[]),
-        ['acquireDispatchSlot','executeInvocation','releaseDispatchSlot','prepareResume',
-          'acquireDispatchSlot','executeInvocation','releaseDispatchSlot']);
+        ['acquireDispatchSlot','readModelRetryWorktree','executeInvocation','releaseDispatchSlot','prepareResume',
+          'acquireDispatchSlot','readModelRetryWorktree','executeInvocation','releaseDispatchSlot']);
       await Worker.runReplayHistory({workflowsPath},history,workflowId);
     });
   }finally{

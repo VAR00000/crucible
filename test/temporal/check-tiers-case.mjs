@@ -1,4 +1,4 @@
-import {herdrCoreSkip} from '../fixture-prerequisites.ts';
+import {herdrCoreSkip,herdrCoreTestSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
@@ -17,7 +17,7 @@ import {executeFixtureCommand,factoryWorkflows,sharedTemporalService} from './se
 const startTemporal=sharedTemporalService();
 
 export function checkTierCase(mode){
-test('check stages with '+mode,{skip:mode!=='final repair round'&&herdrCoreSkip,timeout:90_000},async t=>{
+test('check stages with '+mode,{skip:mode!=='final repair round'&&herdrCoreTestSkip('check stages with '+mode),timeout:90_000},async t=>{
     const root=mkdtempSync(join(tmpdir(),'hf-tiers-')),repo=join(root,'repo'),git=new GitDelivery();
     mkdirSync(repo);
     const command=(...args)=>git.command(repo,...args);

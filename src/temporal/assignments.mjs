@@ -65,6 +65,8 @@ export async function prepareAssignments(owner,team,request,identities,retainedK
     const effect='change';
     const job={id:identity.job,project:team.project.id,generation:1,briefRevision:1,phase:'Working',dependencies:[],effect,
       outcome:assignment.outcome,acceptance:assignment.acceptance,instructions:owner.instructions,workspace,artifactDirectory,
+      // A contribution to a throwaway prototype keeps its code out of the candidate like its owner.
+      ...(team.prototype?{prototype:true}:{}),
       assignment:{parent:team.id,owner:team.owner??team.id,key:assignment.key,invocation:owner.id,base:request.base},
       context:'Shared parent acceptance: '+JSON.stringify({outcome:team.outcome,acceptance:team.acceptance})};
     const task=assignment.outcome.replace(/[\x00-\x1f\x7f\s]+/g,' ').trim();
