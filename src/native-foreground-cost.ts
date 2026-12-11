@@ -66,7 +66,7 @@ export function finishNativeForegroundTurn(bindingPath:string,owner:string){
    }
   }finally{closeSync(fd);}
  }
- recordForegroundCost(cost,usage.samples());
+ recordForegroundCost(cost,usage.samples(),true);
  rmSync(spendFile(bindingPath),{force:true});
 }
 
