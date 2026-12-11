@@ -1,11 +1,28 @@
 import {appendFileSync,mkdirSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
+import type {BackendBinding} from './backend-config.ts';
 import {defaultStateDirectory} from './state-home.ts';
+import {testModel} from './test-model.ts';
 
 export type SmokeDelivery = {
   commit:string; at:string; agents:Record<string,string>; durationMs:number;
   status:'delivered'|'failed'; failure?:string; crucibleFaults:number;
 };
+
+/** The smoke runs every role on the approved low-effort test model; name the expected setting and the file to fix. */
+export function smokeAgents(roles:Partial<Record<string,BackendBinding>>, configFile:string):Record<string,string> {
+  const agents:Record<string,string> = {};
+  for (const [role,binding] of Object.entries(roles)) {
+    if (!binding) continue;
+    const {cli,model,reasoning} = binding;
+    const expected = cli==='claude'?'claude-haiku-5-5':testModel.modelId;
+    if (model!==expected || reasoning!==testModel.reasoningEffort)
+      throw Error(`The isolated smoke profile for ${role} uses ${cli} model ${model} with reasoning ${reasoning}; `+
+        `it must use ${expected} with reasoning ${testModel.reasoningEffort}. Update ${configFile}.`);
+    agents[role] = `${cli}/${model}/${reasoning}`;
+  }
+  return agents;
+}
 
 const ledger = (state:string) => join(state,'release-smoke.jsonl');
 
