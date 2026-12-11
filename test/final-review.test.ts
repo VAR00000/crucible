@@ -183,6 +183,98 @@ ambiguities: []
   ]);
 });
 
+test('final review selects pytest tests whose invariant marker stays when they are renamed or removed',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-final-review-pytest-')),repo=join(root,'repo');
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  mkdirSync(join(repo,'.factory'),{recursive:true});
+  mkdirSync(join(repo,'tests'));
+  const git=new GitDelivery();
+  await git.command(repo,'init','-b','main');
+  const commit=async (message:string)=>{
+    await git.command(repo,'add','-A');
+    await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m',message);
+  };
+  const config=join(repo,'crucible.json');
+  const checks=[{name:'pytest',kind:'test' as const,executable:'python',args:['-m','pytest']}];
+  writeFileSync(config,JSON.stringify({id:'fixture',repo:'.',target:'main',checks}));
+  const invariants=['reads_ordered','writes_ordered','opens_ordered','closes_ordered','skips_ordered','seeks_ordered'];
+  writeFileSync(join(repo,'.factory','contract.yaml'),`api: []
+invariants:
+${invariants.map((tag,index)=>`  - {id: INV-${index+1}, text: Test ${tag}, kind: testable, test_tag: ${tag}, stage: build, ticket: T-1}`).join('\n')}
+ambiguities: []
+`);
+  const tests=join(repo,'tests','test_records.py');
+  const source=(reads:string,writes:string,opens:string)=>`import pytest
+
+
+@pytest.mark.reads_ordered
+def ${reads}():
+    assert read_records() == "(not a decorator)"
+${writes}
+class TestRecords:
+    @pytest.mark.opens_ordered
+    # The parametrized cases share the marker.
+    @pytest.mark.parametrize(
+        "mode", ["r)", "rb"],
+    )
+    @pytest.mark.timeout(5)
+    async def ${opens}(self, mode):
+        assert open_records(mode)
+
+    @pytest.mark.closes_ordered
+    def test_closes(self):
+        assert close_records()
+
+
+# skips_ordered is mentioned only in a comment.
+def test_skips():
+    @pytest.mark.seeks_ordered
+    def helper():
+        pass
+    assert skip_records()
+`;
+  const writing=`
+
+@pytest.mark.writes_ordered(reason="the writer keeps order")
+def test_writes():
+    assert write_records()
+
+`;
+  writeFileSync(tests,source('test_reads',writing,'test_opens'));
+  await commit('Record pytest invariants');
+  const project={id:'fixture',repo,target:'main',configFile:config,checks};
+  const acceptance=['Establish the records baseline','Refresh the records'];
+  const brief={outcome:'Refresh records',acceptance,dependencies:[]};
+  const intake=store.createIntake(project.id,brief.outcome,{project,brief});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const ready=store.updateIntake(intake.id,intake.revision,{instructions:captureInstructions(root),plan:[{
+    key:'baseline',outcome:caseOutcome('Establish the baseline',acceptance[0]!),
+    acceptance:[acceptance[0]!],covers:[0],dependencies:[],
+  },{
+    key:'records',outcome:caseOutcome(brief.outcome,acceptance[1]!),acceptance:[acceptance[1]!],covers:[1],dependencies:['baseline'],
+  }]});
+  const artifacts=join(root,'native',intake.id,'artifacts','temporal-'+ready.revision);
+  const manifest=await captureGoalManifest(store,ready.id,ready.revision,artifacts);
+  mkdirSync(artifacts,{recursive:true});
+  writeFileSync(join(artifacts,'test-results.json'),JSON.stringify([]));
+  const base=await git.target(project);
+  // Rename the plain test and the stacked-decorator method, remove the parametrized-marker test,
+  // and remove a marked helper pytest does not collect and a test tagged only in a comment.
+  writeFileSync(tests,source('test_reads_new','\n','test_opens_new')
+    .replace(/# skips_ordered[\s\S]*$/,'def test_skips():\n    assert skip_records()\n'));
+  await commit('Rename and remove pytest tests');
+  const candidate=await git.target(project);
+  const review=await prepareAggregateGoalReview(manifest,[
+    {key:'baseline',status:'Delivered',workflowId:'baseline',evidenceDirectory:artifacts,candidate:base,briefRevision:1},
+    {key:'records',status:'Delivered',workflowId:'records',evidenceDirectory:artifacts,candidate,briefRevision:1,
+      deliveredCommits:[candidate]},
+  ],'pytest-coverage-review');
+  const scope=suppliedAssignment(review.invocation.stdin)?.goalReview as GoalReview|undefined;
+  assert.deepEqual(scope?.contractCoverage?.invariants?.map(({id})=>id),['INV-1','INV-2','INV-3']);
+});
+
 test('final review uses retained issue bodies and comments and distinguishes waits, missing verdicts and findings',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-final-review-')),repo=join(root,'repo');
   mkdirSync(repo);
@@ -249,8 +341,24 @@ class IssueFixture {
     return 0;
   }
 }`);
-  execFileSync(join(process.env.WINDIR!,'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),
+  if(process.platform==='win32')execFileSync(join(process.env.WINDIR!,'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),
     ['/nologo','/r:System.Web.Extensions.dll','/out:'+executable,script],{windowsHide:true});
+  else{
+    // The same fixture as a Node script behind an executable shell wrapper.
+    const fake=join(root,'issue-fixture.mjs');
+    writeFileSync(fake,`import {appendFileSync,readFileSync} from 'node:fs';
+const args=process.argv.slice(2);
+if(args.length!==5||args[0]!=='issue'||args[1]!=='view'||args[3]!=='--json'||!args[4].includes('body,comments'))process.exit(2);
+const url=args[2],number=Number.parseInt(url.slice(url.lastIndexOf('/')+1),10);
+appendFileSync(${JSON.stringify(log)}+number,[process.cwd(),process.env.NoDefaultCurrentDirectoryInExePath??'',process.env.CRUCIBLE_ISSUE_TEST_SECRET??''].join('|')+'\\n');
+const edition=readFileSync(${JSON.stringify(edition)},'utf8');
+if(edition==='fail'){console.error(${JSON.stringify(join(root,'private-diagnostic.txt'))});process.exit(1);}
+let body=edition==='large'?'x'.repeat(400000):edition==='oversize'?'x'.repeat(600000):edition+' body '+number;
+if(edition==='first'&&number===9)body+='\\n'+'x'.repeat(500000);
+process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comments:[{author:{login:'owner'},body:edition+' owner action '+number}]}));
+`);
+    writeFileSync(executable,`#!/bin/sh\nexec '${process.execPath}' '${fake}' "$@"\n`,{mode:0o755});
+  }
   process.env.GH_EXECUTABLE=executable;
   process.env.CRUCIBLE_ISSUE_TEST_SECRET='sentinel';
   writeFileSync(edition,'first');
