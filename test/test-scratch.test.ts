@@ -15,6 +15,7 @@ import {inspectTestLeftovers} from '../src/test-leftovers.ts';
 import {attachWorkerJob,inspectWorkerJob,stopOwnedProcess,workerJobMembership} from '../src/windows-job.ts';
 import {randomUUID} from 'node:crypto';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
+import {buildHoldExecutable} from './hold-executable.ts';
 
 const execute=promisify(execFile);
 type NestedInvocationOwner={controllerPid:number;controllerIdentity:string;jobId:string;ownerPid:number;ownerIdentity:string;membership:string};
@@ -77,13 +78,8 @@ function ownedFixtureProcesses(t:TestContext){
   writeFileSync(join(run.root,'owner.json'),JSON.stringify({version:1,id:run.id,pid:owner.pid,identity:owner.identity}));
   return {base,run,owner};
  }
- async function fakeService(name:string){
-  const source=join(root,'hold.cs'),executable=join(root,name);
-  writeFileSync(source,'class Hold { static void Main() { System.Threading.Thread.Sleep(-1); } }');
-  await execute(join(process.env.WINDIR!,'Microsoft.NET','Framework64','v4.0.30319','csc.exe'),
-   ['/nologo','/out:'+executable,source],{env,windowsHide:true,timeout:15_000});
-  return executable;
- }
+ // Windows image names carry .exe; Linux command names do not.
+ const fakeService=(name:string)=>buildHoldExecutable(root,process.platform==='win32'?name:name.replace(/\.exe$/,''),env);
  return {root,env,launch,stoppedRun,fakeService};
 }
 
@@ -163,12 +159,19 @@ test('reap preserves dashboard state and Temporal data that resolve outside scra
 });
 
 test('a protected listener keeps a verified test job running',async t=>{
- const {root,launch,stoppedRun}=ownedFixtureProcesses(t),{base,run}=await stoppedRun();
+ const {root,env,launch,stoppedRun}=ownedFixtureProcesses(t),{base,run}=await stoppedRun();
  const sources=join(root,'src'),dashboard=join(sources,'dashboard.ts'),state=join(run.temporary,'state');
  mkdirSync(sources);mkdirSync(state);
- writeFileSync(dashboard,'setInterval(()=>{},1000);');
+ // Linux reads listeners from /proc, so the fixture really listens on the protected port there.
+ writeFileSync(dashboard,process.platform==='win32'?'setInterval(()=>{},1000);'
+  :"require('node:net').createServer().listen(8240,'127.0.0.1',()=>require('node:fs').writeFileSync(process.env.LISTENING_MARKER,'listening'));setInterval(()=>{},1000);");
  writeFileSync(join(state,'factory.sqlite'),'fixture state');
- const member=launch(process.execPath,[dashboard,'--state',state,'--port','8242']);
+ const listening=join(root,'listening');
+ const member=launch(process.execPath,[dashboard,'--state',state,'--port','8242'],{...env,LISTENING_MARKER:listening});
+ if(process.platform!=='win32'){
+  for(const deadline=Date.now()+5000;!existsSync(listening)&&Date.now()<deadline;)await delay(20);
+  if(!existsSync(listening))return t.skip('Port 8240 is already in use on this machine');
+ }
  attachWorkerJob(run.id,member.pid,member.identity);
  writeFileSync(join(run.root,'start'),run.id+'|'+member.pid+'|'+member.identity);
  const executeSync=childProcess.execFileSync;
@@ -345,11 +348,9 @@ test('harness startup reports escaped test services of a killed controller and p
  const sources=join(root,'src'),dashboard=join(sources,'dashboard.ts'),worker=join(sources,'cli.ts');
  mkdirSync(sources);
  for(const entry of [dashboard,worker])writeFileSync(entry,'setInterval(()=>{},1000);');
- const source=join(root,'hold.cs'),core=join(root,'hc.exe'),temporal=join(root,'temporal.exe');
- writeFileSync(source,'class Hold { static void Main() { System.Threading.Thread.Sleep(-1); } }');
- await execute(join(process.env.WINDIR!,'Microsoft.NET','Framework64','v4.0.30319','csc.exe'),
-  ['/nologo','/out:'+core,source],{env,windowsHide:true,timeout:15_000});
- writeFileSync(temporal,readFileSync(core));
+ const suffix=process.platform==='win32'?'.exe':'';
+ const core=await buildHoldExecutable(root,'hc'+suffix,env),temporal=join(root,'temporal'+suffix);
+ writeFileSync(temporal,readFileSync(core),{mode:0o755});
 
  const processes:Array<{pid:number;identity:string;closed:Promise<unknown>}>=[];
  let nestedJob:string|undefined;

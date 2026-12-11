@@ -47,6 +47,37 @@ export function superagentSkillLocation(tool:SuperagentTool,env:NodeJS.ProcessEn
   return resolve(root,'skills',skillName);
 }
 
+const claudeMemoryBlock='\n\n<!-- Crucible superagent -->\n'+
+  'Load the crucible router for project requests. Never edit product code or tests in a project repository. '+
+  'Route changes through Crucible intake. Apply only approved setup changes to crucible.json, ARCHITECTURE.md and ADRs.\n'+
+  '<!-- End Crucible superagent -->\n';
+
+function claudeMemoryPath(skill:string){
+  return join(dirname(dirname(skill)),'CLAUDE.md');
+}
+
+function installClaudeMemory(skill:string){
+  const path=claudeMemoryPath(skill);
+  outsideRepository(dirname(path));
+  const existing=lstatSync(path,{throwIfNoEntry:false});
+  if(existing&&!existing.isFile())throw Error('Use a regular CLAUDE.md file for Claude Code memory.');
+  const personal=existing?readFileSync(path,'utf8'):'';
+  if(personal.includes(claudeMemoryBlock))return false;
+  if(personal.includes('<!-- Crucible superagent -->'))throw Error('The Crucible instructions in CLAUDE.md have local changes.');
+  writeFileSync(path,claudeMemoryBlock,{flag:existing?'a':'wx'});
+  return true;
+}
+
+function removeClaudeMemory(skill:string){
+  const path=claudeMemoryPath(skill);
+  if(!lstatSync(path,{throwIfNoEntry:false})?.isFile())return;
+  outsideRepository(path);
+  const original=readFileSync(path,'utf8'),remaining=original.replace(claudeMemoryBlock,'');
+  if(remaining===original)return;
+  if(remaining)writeFileSync(path,remaining);
+  else rmSync(path);
+}
+
 function skillDigest(directory:string){
   if(!lstatSync(directory,{throwIfNoEntry:false})?.isDirectory())return;
   const hash=createHash('sha256');
@@ -254,6 +285,7 @@ function refreshSuperagentSkill(queue:WatchQueue,state:string,root:string,name:s
   const {tool,credential}=queue.superagents.credential(name),{skill,digest,backup,backups,copies}=installSkill(root,tool,env,'setup');
   for(const copy of copies)if(!existsSync(join(copy.skill,referencePrefix+credential)))
     writeFileSync(join(copy.skill,referencePrefix+credential),'',{flag:'wx'});
+  if(tool==='claude')installClaudeMemory(skill);
   queue.superagents.bindSkill(name,credential,skill,digest);
   return {...queue.superagents.get(name),registration:name,tokenFile:superagentTokenFile(state,credential,env),skill,skills:copies.map(copy=>copy.skill),backup,backups,adopted:true};
 }
@@ -269,9 +301,16 @@ export function installSuperagent(queue:WatchQueue,state:string,root:string,inpu
   if(containsSuperagentToken(input.name))throw Error('Choose a name distinct from the superagent credential.');
   if(!superagentName.test(input.name))throw Error('Use a superagent name of 1–80 letters, digits, dots, underscores or hyphens, beginning with a letter or digit.');
   if(['owner','system'].includes(input.name.toLowerCase()))throw Error('Choose a superagent name other than owner or system.');
-  const existing=queue.list().some(item=>item.name===input.name);
+  const existing=queue.list().find(item=>item.name===input.name);
+  if(existing&&queue.superagents.isSuperagent(input.name)){
+    const {tool,credential}=queue.superagents.credential(input.name);
+    if(!adopt&&(tool!==input.tool||existing.project!==input.project||existing.goal!==input.goal))
+      throw Error('A superagent with that name is already registered with a different tool or scope.');
+    if(input.keepSkill)return {...queue.superagents.get(input.name),registration:input.name,
+      tokenFile:superagentTokenFile(state,credential,env),adopted:true};
+    return refreshSuperagentSkill(queue,state,root,input.name,env);
+  }
   if(existing&&!adopt)throw Error('A watcher with that name is already registered.');
-  if(existing&&queue.superagents.isSuperagent(input.name))return refreshSuperagentSkill(queue,state,root,input.name,env);
   const credential=randomUUID(),token='sa_'+randomBytes(32).toString('base64url'),file=superagentTokenFile(state,credential,env);
   outsideRepository(file);
   const directory=dirname(file);
@@ -280,13 +319,17 @@ export function installSuperagent(queue:WatchQueue,state:string,root:string,inpu
     writeFileSync(file,token+'\n',{flag:'wx',mode:0o600});
     checkCredentialPath(file);
     const installed=input.keepSkill?undefined:installSkill(root,input.tool,env,adopt?'setup':'install');
+    let memoryAdded=false;
     try{
       for(const copy of installed?.copies??[])writeFileSync(join(copy.skill,referencePrefix+credential),'',{flag:'wx'});
+      if(installed&&input.tool==='claude')memoryAdded=installClaudeMemory(installed.skill);
       const identity=queue.installSuperagent({...input,tokenHash:hashSuperagentToken(token),credential,
         skill:installed?.skill,skillDigest:installed?.digest},Date.now(),adopt);
-      return {...identity,registration:input.name,tokenFile:file,skill:installed?.skill,skills:installed?.copies.map(copy=>copy.skill),backup:installed?.backup,backups:installed?.backups,adopted:existing};
+      return {...identity,registration:input.name,tokenFile:file,skill:installed?.skill,skills:installed?.copies.map(copy=>copy.skill),backup:installed?.backup,backups:installed?.backups,adopted:!!existing};
     }catch(error){
       for(const copy of installed?.copies??[])releaseSkill(copy.skill,credential,copy.digest);
+      if(memoryAdded&&installed&&(!existsSync(installed.skill)||!readdirSync(installed.skill).some(skillReference)))
+        removeClaudeMemory(installed.skill);
       throw error;
     }
   }catch(error){
@@ -309,6 +352,8 @@ export function removeSuperagent(queue:WatchQueue,state:string,name:string,env=p
       if(existsSync(join(skill,referencePrefix+removed.credential)))releaseSkill(skill,removed.credential,undefined);
     }
     releaseSkill(removed.skill,removed.credential,removed.skill_digest??undefined);
+    if(removed.tool==='claude'&&(!existsSync(removed.skill)||!readdirSync(removed.skill).some(skillReference)))
+      removeClaudeMemory(removed.skill);
   }
   return {name,removed:true};
 }

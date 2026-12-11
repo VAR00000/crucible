@@ -1,6 +1,8 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
+// The crucible.cmd and PowerShell startup path is a Windows operation; Linux supports development only.
+const windowsPowerShellStartup=process.platform!=='win32'&&'PowerShell Orchestrator startup is a Windows operation';
 import {test} from 'node:test';
 import {writeFileSync,readFileSync,existsSync,rmSync,mkdirSync,mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -35,7 +37,7 @@ import {core,fixture,hc,projectStartupFixture,until} from './native-launch-envir
 
 const execute=promisify(execFile);
 
-test('PowerShell startup recovers a missing project Orchestrator with a live Worker and a different PATH',{skip:herdrCoreSkip},async t=>{
+test('PowerShell startup recovers a missing project Orchestrator with a live Worker and a different PATH',{skip:herdrCoreSkip||windowsPowerShellStartup},async t=>{
  const {f,repo,git,store,project,route,draft,hold,settledSelection,backend,configFile,configContents,preflightHold,preflightEntered,
   binding,startWorker,originalWorker,originalWorkerTerminal,start,transcript,detach,observeCoreOwners,list,coreState,stale,staleTerminal}=await projectStartupFixture(t);
  writeFileSync(preflightHold,'');

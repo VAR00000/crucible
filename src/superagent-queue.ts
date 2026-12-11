@@ -10,7 +10,8 @@ import {stateIdentity} from './state-home.ts';
 import {matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,type EventResolution,type WatchCandidate,type WatchEvent,type WatchKind} from './watch-events.ts';
 
 export const defaultSuperagentPermissions=['status','reports','watch','answer','recheck','restart','note'] as const;
-export const superagentPermissions=[...defaultSuperagentPermissions,'cancel','discard','dismiss','pause','resume','schedule','start'] as const;
+// amend: answer a ticket hold with a free-text ruling from the person, applied as an assignment amendment (#767).
+export const superagentPermissions=[...defaultSuperagentPermissions,'amend','cancel','discard','dismiss','pause','resume','schedule','start'] as const;
 export type SuperagentPermission=typeof superagentPermissions[number];
 export type SuperagentTool='codex'|'claude'|'copilot';
 export type SuperagentActor={name:string;run?:string;credential?:string};
@@ -199,9 +200,9 @@ export function initializeSuperagentSchema(db:DatabaseSync){
     );
     CREATE TABLE IF NOT EXISTS watch_superagent_chats (
       name TEXT PRIMARY KEY REFERENCES watch_superagents(name) ON DELETE CASCADE,
-      session TEXT NOT NULL, generation TEXT NOT NULL, cursor INTEGER NOT NULL, progress_cursor INTEGER NOT NULL,
+      session TEXT NOT NULL, session_id TEXT, generation TEXT NOT NULL, cursor INTEGER NOT NULL, progress_cursor INTEGER NOT NULL,
       lease TEXT, lease_until INTEGER NOT NULL DEFAULT 0, failure TEXT, attempts INTEGER NOT NULL DEFAULT 0,
-      retry_at INTEGER NOT NULL DEFAULT 0
+      retry_at INTEGER NOT NULL DEFAULT 0, last_delivery INTEGER
     );
     CREATE TABLE IF NOT EXISTS watch_superagent_chat_sent (
       name TEXT REFERENCES watch_superagent_chats(name) ON DELETE CASCADE,
@@ -257,6 +258,10 @@ export function initializeSuperagentSchema(db:DatabaseSync){
     CREATE UNIQUE INDEX IF NOT EXISTS watch_superagent_one_run ON watch_superagent_runs(name) WHERE finished IS NULL;
     CREATE INDEX IF NOT EXISTS watch_superagent_run_times ON watch_superagent_runs(name,generation,started);
   `);
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='last_delivery'").get())
+    db.exec('ALTER TABLE watch_superagent_chats ADD COLUMN last_delivery INTEGER');
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='session_id'").get())
+    db.exec('ALTER TABLE watch_superagent_chats ADD COLUMN session_id TEXT');
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chat_replacements') WHERE name='event_id'").get())
     db.exec('ALTER TABLE watch_superagent_chat_replacements ADD COLUMN event_id TEXT');
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chat_replacements') WHERE name='failure'").get())
@@ -1033,6 +1038,18 @@ export class SuperagentQueue {
     if(row.length!==1)return;
     this.settleDeadlines(Number(row[0]!.seq),now);
     return String(row[0]!.id);
+  }
+
+  /**
+   * The newest open owner hold on a goal that `name` may answer, so a refused continuation can name it.
+   * Holds outside the identity's registrations stay hidden.
+   */
+  answerableHold(name:string,goal:string,now=Date.now()){
+    if(!this.get(name).permissions.includes('answer'))return;
+    const ids=new Set(this.db.prepare(`SELECT e.id FROM watch_open_holds h JOIN watch_events e USING(seq)
+      WHERE e.kind='needs-owner' AND e.goal=?`).all(goal).map(row=>String(row.id)));
+    const view=this.snapshot(now,[],false,true).events.filter(item=>ids.has(item.event.id)&&item.registrations.includes(name)).at(-1);
+    return view&&{id:view.event.id,reason:typeof view.event.reason==='string'?view.event.reason:''};
   }
 
   workerApprovalEvent(goal:string,key:string){

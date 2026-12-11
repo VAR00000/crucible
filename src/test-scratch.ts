@@ -59,7 +59,7 @@ export async function pruneTestScratch(registries:string[],{
   now=Date.now(),minimumAgeMs=scratchMinimumAge(),report=(message:string)=>console.warn(message),
 }:ScratchPruneOptions={}):Promise<ScratchCleanup>{
   const result:ScratchCleanup={removed:[],bytes:0n};
-  if(process.platform!=='win32')return result;
+  if(process.platform!=='win32'&&process.platform!=='linux')return result;
   const cutoff=Math.floor(now-minimumAgeMs);
   for(const base of registries){
     try{
@@ -96,7 +96,7 @@ export async function pruneTestScratch(registries:string[],{
 
 export async function testScratchBytes(registries:string[],report:(message:string)=>void):Promise<bigint>{
   let bytes=0n;
-  if(process.platform!=='win32')return bytes;
+  if(process.platform!=='win32'&&process.platform!=='linux')return bytes;
   for(const base of registries){
     try{bytes+=(await inspectScratch(base))?.bytes??0n;}
     catch(error){report(base+'. '+(error instanceof Error?error.message:String(error)));}

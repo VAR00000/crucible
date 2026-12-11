@@ -127,7 +127,7 @@ function inspectJob(id:string,anchor:WorkerProcessIdentity,owner:WorkerProcessId
 }
 
 function containedPath(root:string,path:string,description:string):string {
-  if(!/^(?:[a-z]:[/\\]|[/\\]{2})/i.test(path))throw Error(description+' has no verified absolute path');
+  if(process.platform==='win32'?!/^(?:[a-z]:[/\\]|[/\\]{2})/i.test(path):!isAbsolute(path))throw Error(description+' has no verified absolute path');
   let real:string;
   try{real=realpathSync.native(path);}
   catch(error){throw Error(description+' path cannot be resolved',{cause:error});}
@@ -240,7 +240,9 @@ export async function inspectTestRun(root:string,run:TestRun){
   for(const [identity,process] of candidates){
     inspect(()=>{
       if(!validProcess(process))throw Error('Incomplete test service process identity');
-      const {pid,identity:created,name,session,args}=process;
+      const {pid,identity:created,session,args}=process;
+      // Windows reports image names (node.exe); Linux reports the command name (node).
+      const name=globalThis.process.platform==='win32'?process.name:process.name+'.exe';
       const ports=listeners.filter(item=>item.pid===pid).map(item=>item.port);
       if(ports.includes(DEFAULT_PORT))issues.push('PID '+pid+' is listening on protected port '+DEFAULT_PORT);
       if((name==='node.exe'||name==='temporal.exe')&&!args)throw Error('Test process '+pid+' command line is unreadable');
@@ -273,7 +275,7 @@ export async function inspectTestRun(root:string,run:TestRun){
 /** Doctor can inspect the same ownership evidence without changing the registry. */
 export async function inspectTestLeftovers(registries=testScratchRegistries(),report:ReportEvidence=()=>{}):Promise<TestService[]> {
   const leftovers:TestService[]=[];
-  if(process.platform!=='win32')return leftovers;
+  if(process.platform!=='win32'&&process.platform!=='linux')return leftovers;
   for(const base of registries){
     try{
       for(const {id,root} of testRunRoots(base,report)){

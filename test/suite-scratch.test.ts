@@ -162,7 +162,8 @@ for(const stage of ['registry inspection','run inspection'])test(
   }finally{mock.mock.restore();syncBuiltinESMExports();}
  });
 
-test('native inventory keeps measuring the registry when a listed child disappears',t=>{
+test('native inventory keeps measuring the registry when a listed child disappears',
+ {skip:process.platform!=='win32'&&'patches the Windows helper source'},t=>{
  const {path,remove}=fs.mkdtempDisposableSync(join(tmpdir(),'hf-inventory-'));
  t.after(remove);
  const registry=join(path,'registry'),vanishing=join(registry,'vanishing');
