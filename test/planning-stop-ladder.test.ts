@@ -33,6 +33,9 @@ test('the Orchestrator roles and the Verifier profile receive the captured plann
   assert.match(developerContract,/These rules adapt the pinned Stop That Shit skill/);
   assert.match(developerContract,/only for an acceptance criterion, a supported behaviour, an observed defect or a material security, data-loss or correctness risk/);
   assert.match(developerContract,/Inspect an existing protection before removing it/);
+  // #768: a Developer does not decide how unnamed inputs behave; it reports them (an unrequested BOM rejection reached main).
+  assert.match(developerContract,/When a recorded rule decides an input it does not name[^.]*follow the rule and add one FOLLOW-UP line/);
+  assert.match(developerContract,/input no acceptance, brief or recorded rule covers, keep its current behaviour[^.]*FOLLOW-UP line instead of a new rejection or acceptance rule/);
   assert.match(policy,/any.*Matt Pocock.*planning/i);
   assert.match(policy,/before.*(?:publish|delegate|submit)/i);
   assert.match(policy,/same.*(?:context|agent)/i);
