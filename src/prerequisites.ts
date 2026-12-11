@@ -3,6 +3,7 @@ import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import type {BackendConfiguration,CliBackend} from './backend-config.ts';
 import {findCliExecutable} from './cli-runtime.ts';
+import {defaultHerdrCorePath} from './herdr-core-path.ts';
 
 export interface PrerequisiteProbe {
   run(executable: string, args: string[]): {status: number | null; stdout: string; error?: NodeJS.ErrnoException};
@@ -27,7 +28,7 @@ const probe: PrerequisiteProbe = {
 export function missingPrerequisites(configuration: BackendConfiguration | undefined, env: NodeJS.ProcessEnv = process.env,
   tools: PrerequisiteProbe = probe): string[] {
   const problems: string[] = [];
-  const core = env.HERDR_CORE_PATH ?? join(env.LOCALAPPDATA ?? '', 'Programs', 'herdr-core', 'hc.exe');
+  const core = env.HERDR_CORE_PATH ?? defaultHerdrCorePath(env);
   if (!tools.exists(core)) problems.push(`Herdr Core is not installed (expected ${core}); install Herdr, then run crucible again.`);
   else if (tools.run(core, ['ls', '--json']).status !== 0) problems.push('Herdr Core is not running; start the Herdr app, then run crucible again.');
   if (!env.HERDR_TEMPORAL_ADDRESS) {
