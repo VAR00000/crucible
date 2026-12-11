@@ -204,7 +204,8 @@ test('the starting CLI does not count as a process using the old home',async t=>
 
 test('evidence recorded under the old home stays available after the move, and nested links stay refused',async t=>{
  const home=await legacyHome(t);
- const recordedRoot=join(home.identity.toLowerCase(),'native','intake-1','artifacts','temporal-1');
+ // Windows records may differ in case from the directory; Linux paths are case-sensitive.
+ const recordedRoot=join(process.platform==='win32'?home.identity.toLowerCase():home.identity,'native','intake-1','artifacts','temporal-1');
  const author=join(home.identity,'native','intake-1','artifacts','temporal-1','job-2'),verifier=join(author,'verify');
  mkdirSync(verifier,{recursive:true});
  mkdirSync(join(home.localAppData,'outside'));

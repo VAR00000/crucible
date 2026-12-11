@@ -296,13 +296,24 @@ test('a Factory pause committed during the rollout check leaves the send unsent'
 
 test('a terminal safety stop during the final Windows identity checks leaves the send unsent',async t=>{
  const f=fixture(t);f.lastTurn('completed');f.onAdd(f.receive);
- const exec=childProcess.execFileSync;
  let checks=0;
- const hook=t.mock.method(childProcess,'execFileSync',(file:string,args:string[],options:childProcess.ExecFileSyncOptions)=>{
-  const result=exec(file,args,options);
-  if(args[0]==='identity'&&args[1]===String(process.pid)&&++checks===4)f.screen('Codex output\r\n  Goal stalled (/goal resume)\r\n');
-  return result;
- });
+ const checked=()=>{if(++checks===4)f.screen('Codex output\r\n  Goal stalled (/goal resume)\r\n');};
+ // Windows reads identity through the native helper; Linux reads it from /proc.
+ const hook=process.platform==='win32'?(()=>{
+  const exec=childProcess.execFileSync;
+  return t.mock.method(childProcess,'execFileSync',(file:string,args:string[],options:childProcess.ExecFileSyncOptions)=>{
+   const result=exec(file,args,options);
+   if(args[0]==='identity'&&args[1]===String(process.pid))checked();
+   return result;
+  });
+ })():(()=>{
+  const read=fs.readFileSync,own=`/proc/${process.pid}/stat`;
+  return t.mock.method(fs,'readFileSync',(...args:Parameters<typeof fs.readFileSync>)=>{
+   const result=read(...args);
+   if(args[0]===own)checked();
+   return result;
+  });
+ })();
  let result;
  try{syncBuiltinESMExports();result=await f.send();}
  finally{hook.mock.restore();syncBuiltinESMExports();}
