@@ -28,7 +28,7 @@ An invariant is a numbered project rule that must keep holding as the code chang
 
 The parser accepts a level-two or level-three `Invariants` heading, including a numbered heading such as `## 2. Invariants`. It can also pick up later bold-titled entries in either form when they continue the section's numbering. Use one section when writing new rules. The assignment may warn about gaps or duplicates.
 
-Both the Developer and Verifier get an `architecture` field built from the assignment worktree. It contains the paths to `ARCHITECTURE.md` and the ADR directory when present, and an `invariants` array of `{index, rule}` entries. Short rules are inlined in full. Longer entries keep their number and title, plus a pointer to the complete Markdown. Each numbered rule remains listed. Both roles are instructed to read the source. [Assignment prompt](../src/copilot.ts)
+Both the Developer and Verifier get an `architecture` field built from the assignment worktree. It contains the paths to `ARCHITECTURE.md` and the ADR directory when present, and an `invariants` array of `{index, rule}` entries, with `scope` on a rule that has a `scope:` line. Short rules are inlined in full. Longer entries keep their number and title, plus a pointer to the complete Markdown. The Developer gets every rule. When a candidate goes to review, the Verifier's list is narrowed to the global rules and those whose scope the candidate touches; the rest are listed in `outOfScope`. See [architecture invariants](REFERENCE.md#architecture-invariants). Both roles are instructed to read the source. [Assignment prompt](../src/copilot.ts)
 
 If intake and the owner agree a new or updated architecture, the Orchestrator attaches the complete documents to the brief or foundation outcome. The runtime seeds those files before the Developer starts and passes the seeded commit and paths as `agreedDocuments`. The Developer builds from that text. The Verifier compares the candidate with the seeded commit and flags unauthorized changes to rules, formulas or decisions. [Document seeding](../src/temporal/root-assignment.ts)
 
@@ -87,6 +87,16 @@ Prerequisites: Node 24.12 or later, Git 2.44 or later (Crucible passes `--no-laz
 On Linux, `src/linux-job.ts` and `src/linux-job-cli.ts` stand in for the native Windows helper (`windows-job.exe`). A job is a registry file plus a detached keeper that follows the root's process tree through `/proc` and kills every member when the root exits. Process identity is the boot time plus the `/proc` start time. Named locks are files that record their holder's identity. Per-user data (global config, the default state home, Codebase Memory) lives under `$XDG_DATA_HOME`, or `~/.local/share`, which the entry points expose as `LOCALAPPDATA`.
 
 A Linux suite result does not replace the Windows suite or public CI. Every change passes the full Windows CI before it merges to `main`.
+
+## Prose with every change
+
+The superagent and the owner know what Crucible does only from its prose ([invariant 13](../ARCHITECTURE.md#invariants)). A change that adds or alters a feature or behavior updates in the same pull request:
+
+- the role prompts (`prompts/roles/`) and worker skills (`skills/worker/`) whose agents use or check it;
+- the superagent skills and references (`skills/superagent/`) that set it up, explain it or act on it;
+- the owner documentation: `README.md` where it changes how Crucible is used, `docs/REFERENCE.md` for settings, syntax and behavior, and a `CHANGELOG.md` entry.
+
+Search the prose for the feature's terms before opening the pull request, and fix every place that is now wrong or silent. Keep prompt budgets: shorten other wording rather than drop the update. Review checks this list and rejects a behavior change whose prose is missing or stale.
 
 ## Backend parity
 

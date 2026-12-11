@@ -17,6 +17,7 @@
 
 ## Development and verification
 
+- Write every new feature or behavior change into the prompts, skills and owner docs in the same pull request (ARCHITECTURE.md invariant 13). Follow [prose with every change](docs/ENGINEERING.md#prose-with-every-change).
 - The dashboard is first-class: the owner follows the Factory there. Any change to goal, assignment, outcome or ticket state keeps the dashboard correct and is covered by a test in `test/dashboard.test.ts`.
 - Work test-first: observe a meaningful failing test before production changes. Exercise real temporary Git repositories and SQLite stores where relevant.
 - Use `npm run test:changed` for focused development verification. Preview it with `npm run test:changed -- --dry-run`. If the selection is broad or misses the changed behavior, name focused files through the harness (`npm test -- test/example.test.ts`). Run one test command at a time.

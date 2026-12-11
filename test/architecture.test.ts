@@ -382,6 +382,10 @@ test('the architecture skill asks for as few reviewed rules as needed and docume
     /`review: none \(check-backed\)`[^\r\n]*check-backed rules don't count toward the reviewed list/,
     /`scope: <directory\/>, <file>`[^\r\n]*a rule without `scope:` applies to every ticket/,/a scope too narrow lets a ticket skip the rule/])
     assert.match(skill,rule);
+  // Every role and skill that applies invariants knows scoped ones.
+  assert.match(readFileSync(resolve('prompts/roles/engineering-developer.md'),'utf8'),/invariant with a `scope` binds it wherever the change touches a path in that scope/);
+  assert.match(readFileSync(resolve('skills/worker/code-review/SKILL.md'),'utf8'),/An invariant with a `scope:` line applies when the change touches a path in its scope/);
+  assert.match(readFileSync(resolve('skills/superagent/crucible-intake/SKILL.md'),'utf8'),/`scope:` line on each rule that governs only some paths/);
   const reference=readFileSync(resolve('docs/REFERENCE.md'),'utf8');
   assert.match(reference,/### Architecture invariants[\s\S]*An invariant without `scope:` is global/);
 });

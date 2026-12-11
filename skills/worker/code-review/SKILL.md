@@ -15,7 +15,7 @@ For a standalone review, resolve the requested fixed point, candidate and spec f
 
 ## Standards
 
-Inspect applicable repository instructions and coding conventions, including CODING_STANDARDS.md and CONTRIBUTING.md when present. For standalone review, read the applicable architecture document and ADRs. A broken recorded invariant or decision or a removed, weakened or bypassed invariant check blocks the candidate in standalone review. A decision change requires explicit authorization and an updated record. Cite the rule, location and consequence. Reuse tooling evidence for mechanically enforced rules.
+Inspect applicable repository instructions and coding conventions, including CODING_STANDARDS.md and CONTRIBUTING.md when present. For standalone review, read the applicable architecture document and ADRs. An invariant with a `scope:` line applies when the change touches a path in its scope. A broken recorded invariant or decision or a removed, weakened or bypassed invariant check blocks the candidate in standalone review. A decision change requires explicit authorization and an updated record. Cite the rule, location and consequence. Reuse tooling evidence for mechanically enforced rules.
 
 Pocock's smell baseline is advisory: mysterious names, duplicated code, feature envy, data clumps, primitive obsession, repeated switches, shotgun surgery, divergent change, speculative generality, message chains, middle men and refused bequests. Repository standards take precedence. Label a smell as a judgment call.
 
