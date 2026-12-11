@@ -159,9 +159,9 @@ test('canary publishes an exact staged commit with green CI from any branch', t 
   assert.equal(git(f.bare, 'rev-parse', 'canary'), f.staged);
   assert.equal(git(f.bare, 'rev-parse', tag+'-canary.20261231^{commit}'), f.staged);
   const calls = readFileSync(f.log, 'utf8').replaceAll('\r\n', '\n');
-  assert.match(calls, /release\ncreate/);
+  assert.match(calls, /\/releases\n-X\nPOST\n/);
   assert.ok(calls.includes(changelogSection));
-  assert.doesNotMatch(calls, /(?:^|\n)(?:pr|--branch)\n/);
+  assert.doesNotMatch(calls, /\/pulls|(?:^|\n)--branch\n/);
   assert.equal(calls.match(/run\nlist/g)?.length, 1);
 });
 
@@ -232,6 +232,24 @@ test('the legacy urgent flag adds a note to a same-day staged canary', t => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(git(f.bare, 'rev-parse', tag+'-canary.20261231.2^{commit}'), f.staged);
   assert.match(readFileSync(f.log, 'utf8'), new RegExp('Urgent canary: '+reason));
+});
+
+test('every channel refuses changelog entries left under Unreleased', t => {
+  const f = fixture(t);
+  f.put('CHANGELOG.md','# Changelog\n\n## Unreleased\n\n- A forgotten change.\n\n## '+version+'\n\n'+changelogSection+'\n');
+  const next = f.commit('Prepare a release');
+  const before = git(f.target,'show-ref');
+  const remote = git(f.bare,'show-ref');
+  for (const options of [['--stage'], ['--channel','canary'], ['--channel','stable'], ['--channel','canary','--dry-run']]) {
+    const result = f.publish(next,...options);
+    assert.equal(result.status,1,result.stderr);
+    assert.match(result.stderr,/entries under ## Unreleased.*## 5\.4\.3 section/);
+  }
+  assert.equal(git(f.target,'show-ref'),before);
+  assert.equal(git(f.bare,'show-ref'),remote);
+  f.put('CHANGELOG.md','# Changelog\n\n## Unreleased\n\n## '+version+'\n\n'+changelogSection+'\n');
+  const empty = f.publish(f.commit('Empty the Unreleased section'),'--stage');
+  assert.equal(empty.status,0,empty.stderr);
 });
 
 test('stable refuses a version without a changelog section', t => {
@@ -346,8 +364,8 @@ test('canary dry-run plans the daily branch and pre-release without writing file
   const before = git(f.bare,'show-ref');
   const result = f.publish(next,'--channel','canary','--merge','--dry-run');
   assert.equal(result.status,0,result.stderr);
-  assert.match(result.stdout,/--base canary/);
-  assert.match(result.stdout,/gh release create v5\.4\.3-canary\.\d{8} .*--prerelease --latest=false/);
+  assert.match(result.stdout,/-f base=canary /);
+  assert.match(result.stdout,/gh api repos\/\{owner\}\/\{repo\}\/releases -X POST -f tag_name=v5\.4\.3-canary\.\d{8} .*-F prerelease=true -f make_latest=false/);
   assert.equal(git(f.bare,'show-ref'),before);
   assert.equal(existsSync(f.log),false);
   assert.deepEqual(readdirSync(f.temporary),[]);
@@ -378,8 +396,8 @@ test('publishes multiple canaries on one UTC day and reports the current tags', 
   assert.equal(git(f.bare,'rev-parse',daily+'^{commit}'),git(f.bare,'rev-parse','canary'));
   assert.equal(git(f.bare,'rev-parse','main'),main);
   const calls = readFileSync(f.log,'utf8').replaceAll('\r','');
-  assert.ok(calls.includes('--notes\nCrucible 5.4.3 canary (pre-release of 5.4.3)\n\n## Changelog\n\n'+
-    changelogSection+'\n--prerelease\n--latest=false\n'),calls);
+  assert.ok(calls.includes('-f\nbody=Crucible 5.4.3 canary (pre-release of 5.4.3)\n\n## Changelog\n\n'+
+    changelogSection+'\n-F\nprerelease=true\n-f\nmake_latest=false\n'),calls);
   f.setVersion('5.4.4');
   f.put('CHANGELOG.md','# Changelog\n\n## 5.4.4\n\n'+changelogSection+'\n');
   const second = f.publish(f.commit('Publish another build'),'--channel','canary','--merge');
@@ -408,11 +426,11 @@ test('sequenced canary dry-run plans the next suffix across cores and includes t
   assert.match(missing.stderr,/--canary-sequence.*one nonempty line/);
   const ordinary = f.publish(next,...options);
   assert.equal(ordinary.status,0,ordinary.stderr);
-  assert.match(ordinary.stdout,/gh release create v5\.4\.3-canary\.20261231\.10 /);
+  assert.match(ordinary.stdout,/-f tag_name=v5\.4\.3-canary\.20261231\.10 /);
   assert.match(ordinary.stdout,/Published tag: none/);
   const planned = f.publish(next,...options,'--canary-sequence',reason);
   assert.equal(planned.status,0,planned.stderr);
-  assert.match(planned.stdout,/gh release create v5\.4\.3-canary\.20261231\.10 /);
+  assert.match(planned.stdout,/-f tag_name=v5\.4\.3-canary\.20261231\.10 /);
   assert.ok(planned.stdout.includes(reason));
   assert.equal(git(f.bare,'show-ref'),before);
   assert.deepEqual(readdirSync(f.temporary),[]);
@@ -444,7 +462,7 @@ test('the legacy urgent flag accepts a scanned one-line reason even for the firs
   }
   const planned = f.publish(next,'--channel','canary','--merge','--dry-run','--urgent-canary','Fix a regression');
   assert.equal(planned.status,0,planned.stderr);
-  assert.match(planned.stdout,/gh release create v5\.4\.3-canary\.20261231 /);
+  assert.match(planned.stdout,/-f tag_name=v5\.4\.3-canary\.20261231 /);
   assert.equal(git(f.bare,'show-ref'),remote);
   const rejected = f.publish(next,'--channel','canary','--urgent-canary','Fix '+denied,'--dry-run');
   assert.equal(rejected.status,1,rejected.stderr);
