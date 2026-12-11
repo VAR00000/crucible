@@ -207,13 +207,22 @@ export class HerdrAdapter {
   constructor(executable?: string, environment: NodeJS.ProcessEnv = process.env) {
     this.environment = environment;
     this.executable = executable ?? process.env.HERDR_CORE_PATH ??
-      (process.platform === 'win32'
-        ? join(process.env.LOCALAPPDATA!, 'Programs', 'herdr-core', 'hc.exe') : 'hc');
+      (process.platform === 'win32' ? defaultHerdrCorePath() : 'hc');
   }
 
   private async command(args: string[]): Promise<Record<string, unknown>> {
     const { stdout } = await execute(this.executable, args, { windowsHide: true, timeout: 15000, env: this.environment });
     return JSON.parse(stdout) as Record<string, unknown>;
+  }
+
+  async checkEnvironmentDebug(cwd:string):Promise<unknown> {
+    const module=new URL(import.meta.url.endsWith('.ts')?'./check-environment.ts':'./check-environment.js',import.meta.url);
+    const code=`import {checkEnvironmentDebug} from ${JSON.stringify(module.href)}; console.log(JSON.stringify({keys:checkEnvironmentDebug(process.env,JSON.parse(process.argv[1]))}));`;
+    try{
+      const result=await this.command(['exec','--cwd',cwd,'--timeout','5','--',process.execPath,'--input-type=module','-e',code,
+        JSON.stringify(nativeLaunchEnvironment(this.environment))]);
+      return result.keys;
+    }catch(error){return String(error);}
   }
 
   async checkEnvironment(cwd:string):Promise<string|undefined> {
@@ -430,7 +439,8 @@ export class HerdrAdapter {
 
   /** Observe the exact recorded processes and their named job on this host. */
   inspectInvocationProcesses(invocation: Pick<Invocation, 'id' | 'directory'> | Invocation): 'LIVE' | 'NO_LIVE_PROCESSES' | 'UNAVAILABLE' {
-    if (process.platform !== 'win32') return 'UNAVAILABLE';
+    // Linux answers through the same worker job records (src/linux-job.ts); other platforms have none.
+    if (process.platform !== 'win32' && process.platform !== 'linux') return 'UNAVAILABLE';
     const handle = { ...invocation, address: `retained:${invocation.id}` };
     try {
       const manifest = JSON.parse(readFileSync(join(handle.directory, 'invocation.json'), 'utf8')) as Invocation;
@@ -630,6 +640,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, 
 import { isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, promisify } from 'node:util';
+import {defaultHerdrCorePath} from './herdr-core-path.ts';
 import { processIdentity } from './process-identity.ts';
 import { DEFAULT_COMMAND_TIMEOUT_MS, MAX_TIMEOUT_MS } from './timeouts.ts';
 import {inspectWorkerJob,readWorkerJobScope,workerJobMembership as inspectWorkerJobMembership} from './windows-job.ts';

@@ -10,7 +10,7 @@ import { claimInvocationStartup, invocationStartupDecision } from './invocation-
 import { assertTemporalIssueSources } from './issues.ts';
 import { processIdentity } from './process-identity.ts';
 import { DEFAULT_COMMAND_TIMEOUT_MS } from './timeouts.ts';
-import {checkEnvironment,checkInputFiles,failedCheckInputs} from './check-environment.ts';
+import {checkEnvironment,checkEnvironmentDebug,checkInputFiles,failedCheckInputs} from './check-environment.ts';
 import {CHECK_FIXTURE_PREREQUISITE} from './temporal-evidence-signatures.ts';
 import {observeSharedCheck,retainedBusyCheckOutput,type CheckContention} from './shared-check.ts';
 import {runCodexWorker} from './codex-worker.ts';
@@ -26,6 +26,7 @@ import {prepareMvpHooks} from './mvp-native-hooks.ts';
 import {copilotForegroundEnv,reportFactoryPane} from './terminal-appearance.ts';
 import {nativeCompletion} from './native-worker-completion.ts';
 import {acquireExclusiveCheck,acquireVerificationSlot,attachWorkerJob,inspectWorkerJob,readWorkerJobScope,watchCheckOwner} from './windows-job.ts';
+import {listLinuxProcesses} from './linux-process-identity.ts';
 import {admitVerifierTransportStartup} from './verifier-transport-dispatch.ts';
 import {assertExpectedCodebaseMemory,codebaseMemoryCacheRoot,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryProviderArgs,
  codebaseMemoryRuntimeRoot,prepareCodebaseMemory} from './codebase-memory.ts';
@@ -67,7 +68,7 @@ const leasesEnabled=invocation.ticketCheckTokenLimit===undefined&&machineLeasesE
 let deadlineAt=leasesEnabled||timeoutMs===0||invocation.verificationSlot?null:Date.parse(startedAt)+timeoutMs;
 const started = { id: invocation.id, wrapperPid: process.pid, wrapperIdentity: processIdentity(process.pid), startedAt, timeoutMs,
   deadlineAt,...(leasesEnabled?{machineLeasePending:true}:{}),
-  checkEnvironment:checkEnvironment() };
+  checkEnvironment:checkEnvironment(),checkEnvironmentDebug:checkEnvironmentDebug() };
 record('started', started);
 let finishSharedCheck:ReturnType<typeof observeSharedCheck>|undefined;
 function settleSharedCheck(failed:boolean):CheckContention|undefined{
@@ -103,6 +104,19 @@ async function admitInvocationStartup(): Promise<void> {
     catch(error){record('git-identity',{supplied:false,error:String(error)});}
   }
 }
+/** Kill root's live descendants, deepest first, then root, as taskkill /T /F does on Windows. */
+function stopLinuxTree(root: number) {
+  const processes = listLinuxProcesses(), order: number[] = [];
+  const visit = (pid: number) => {
+    for (const entry of processes.values()) if (entry.ppid === pid && entry.pid !== pid) visit(entry.pid);
+    order.push(pid);
+  };
+  visit(root);
+  for (const pid of order) {
+    try { process.kill(pid, 'SIGKILL'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+  }
+}
 function commandDeadline(expires: number | null) {
   if (expires===null) return;
   return setTimeout(() => {
@@ -119,6 +133,11 @@ function commandDeadline(expires: number | null) {
       return;
     }
     // The wrapper is still alive and owns this PID. Stop its entire descendant tree.
+    if (process.platform !== 'win32') {
+      try { stopLinuxTree(process.pid); }
+      catch (error) { record('stop-error', { id: invocation.id, error: String(error) }); }
+      return;
+    }
     execFile('taskkill.exe', ['/PID', String(process.pid), '/T', '/F'], { windowsHide: true }, error => {
       if (error) record('stop-error', { id: invocation.id, error: error.message });
     });
