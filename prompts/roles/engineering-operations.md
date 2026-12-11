@@ -17,7 +17,7 @@ Use ordinary assistant messages for progress. `factory-answer` closes the captur
 
 Use research for concrete factual gaps, primary sources and cited claims. Delegate substantial investigation; collect a cited Markdown artifact under artifactDirectory and report its link or blocker.
 
-Use prototype with LOGIC.md/UI.md for a named design question. Keep exploratory artifacts outside active source worktrees under artifactDirectory; record the conclusion. Application edits require the existing coding owner and ordinary delivery gates. Preserve planning-only intent.
+Use prototype with LOGIC.md/UI.md for a named design question. Mark its ticket `prototype:true`: the Developer keeps the prototype under artifactDirectory, outside the worktree, and the target gets at most a decision note under `docs/prototypes/`; the Runner rejects any other change. Application edits require the existing coding owner and ordinary delivery gates. Preserve planning-only intent.
 
 Read improve-codebase-architecture for an explicit architecture survey and retro for a requested retrospective; reuse codebase-design and writing-for-agents as those references require. Respect existing decisions, scoped ownership and explicit user budgets. Return evidence-based opportunities before creating unrelated implementation work. Human setup wizards remain need-driven and require a qualified native Windows procedure; an upstream Bash template is not proof of support.
 

@@ -8,7 +8,7 @@ import {copyFileSync,cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdi
 import {tmpdir} from 'node:os';
 import {delimiter,dirname,join} from 'node:path';
 import {backup as sqliteBackup,DatabaseSync} from 'node:sqlite';
-import {test,type TestContext} from 'node:test';
+import {test as nodeTest,type TestContext} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {registerHooks,syncBuiltinESMExports} from 'node:module';
 import {FactoryStore,TEMPORAL_WORKER_PROTOCOL} from '../src/store.ts';
@@ -31,6 +31,10 @@ import {WatchQueue} from '../src/watch-queue.ts';
 import {stopOwnedProcess,windowsJobExecutable} from '../src/windows-job.ts';
 import {dashboardFixturePort} from './dashboard-fixtures.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
+import {bundledNpmCli} from '../src/npm-cli.ts';
+// Activation is a Windows operation. Off Windows every test here reports that reason as its skip.
+const windowsOperation=process.platform!=='win32'&&'Activation is a Windows operation; Linux supports development only';
+const test=(windowsOperation?((name:string)=>nodeTest(name,{skip:windowsOperation},()=>{})):nodeTest) as typeof nodeTest;
 
 const script = () => import(new URL('../scripts/activate.mjs',import.meta.url).href);
 const result = (stdout='',status=0) => ({stdout,stderr:'',status});
@@ -329,7 +333,7 @@ function writeRestartRelease(root: string, release: string, {entry = true, failu
     writeFileSync(join(root, worker), restartWorkerSource);
   } else {
     copyReleaseFile(sourceRoot, root, worker, workerFile);
-    for (const file of ['path-identity.ts', 'state-home.ts', 'worker-log.ts', 'dashboard-log.ts', 'windows-long-paths.ts'])
+    for (const file of ['path-identity.ts', 'state-home.ts', 'worker-log.ts', 'dashboard-log.ts', 'windows-long-paths.ts', 'local-app-data.ts'])
       writeFileSync(join(root, 'src', file), 'export * from ' + JSON.stringify(new URL('../src/' + file, import.meta.url).href) + ';');
     copyReleaseFile(sourceRoot, root, 'src/worker-ownership.ts');
     copyReleaseFile(sourceRoot, root, join(dirname(worker), 'worker-queue.mjs'), 'src/temporal/worker-queue.mjs');
@@ -641,7 +645,7 @@ for (const legacyActivator of [false, true]) test(
   const scratch = mkdtempSync(join(tmpdir(), 'hf-packed-restart-'));
   t.after(() => rmSync(scratch, {recursive: true, force: true, maxRetries: 5}));
   const source = fileURLToPath(sourceRoot);
-  const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const npm = process.env.npm_execpath ?? bundledNpmCli();
   const pack = spawnSync(process.execPath, [npm, 'pack', '--offline', '--cache', join(scratch, 'npm-cache'),
     '--ignore-scripts', '--json', '--pack-destination', scratch], {cwd: source, encoding: 'utf8', windowsHide: true});
   assert.equal(pack.status, 0, pack.error?.message ?? pack.stderr);
@@ -749,7 +753,7 @@ test('activation builds the Windows job helper before smoke testing or starting 
     writeFileSync(join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{outDir:'dist',rootDir:'.',types:[]},include:['src/*.ts']}));
     for(const file of files)copyReleaseFile(sourceRoot,root,file);
   },'fixture',{build});
-  const npm=process.env.npm_execpath??join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+  const npm=process.env.npm_execpath??bundledNpmCli();
   const env={...process.env,PATH:fileURLToPath(new URL('node_modules/.bin',sourceRoot))+delimiter+process.env.PATH};
   const runBuild=(cwd:string)=>{
     const result=spawnSync(process.execPath,[npm,'run','build'],{cwd,env,encoding:'utf8',windowsHide:true});
@@ -2140,7 +2144,7 @@ test('update stages the actual previous release and restores its legacy worker a
           const staged = readFileSync(join(cwd!, file), 'utf8').trim().replaceAll('\r\n', '\n');
           assert.ok(staged === git(root, 'show', `${releaseToStage}:${file}`).replaceAll('\r\n', '\n'), `staged release ${file}`);
         }
-        const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+        const npm = process.env.npm_execpath ?? bundledNpmCli();
         const lifecycle = spawnSync(process.execPath, [npm, 'run', 'prepare', '--if-present'], {cwd, env, encoding: 'utf8', windowsHide: true});
         assert.equal(lifecycle.status, 0, lifecycle.stdout + lifecycle.stderr);
         mkdirSync(join(cwd!, 'node_modules'));

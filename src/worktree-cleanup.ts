@@ -187,7 +187,7 @@ export async function cleanupProjectWorktrees(store:FactoryStore,state:string,pr
  const observations=new Map<string,Promise<CleanupGoalObservation|undefined>>();
  const status=(intake:Intake)=>{
   const prior=observations.get(intake.id);
-  if(prior)return prior;
+  if(prior!==undefined)return prior;
   const next=observe!(intake);
   observations.set(intake.id,next);
   return next;
@@ -247,7 +247,7 @@ export async function watchWorkerCleanup(store:FactoryStore,state:string,signal:
     const closed=terminal.get(run);
     if(closed&&Date.now()<closed.retryAt)return Promise.resolve(closed.goal);
     const prior=cycle.get(run);
-    if(prior)return prior;
+    if(prior!==undefined)return prior;
     const current=observe!(intake).then(goal=>{
      if(!goal){terminal.set(run,{retryAt:Date.now()+60_000});return;}
      const count=goal.receipts.filter(item=>item.status==='Delivered').length;

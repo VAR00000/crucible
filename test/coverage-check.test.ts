@@ -1,0 +1,179 @@
+import './require-harness.ts';
+import assert from 'node:assert/strict';
+import {execFile,execFileSync} from 'node:child_process';
+import {mkdirSync,mkdtempSync,readFileSync,rmSync,utimesSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test,type TestContext} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
+import {evaluateCoverage,findCoverageReport,parseCoverageReport} from '../src/coverage-check.ts';
+import type {Invocation} from '../src/herdr.ts';
+import {loadProject,parseProjectChecks} from '../src/project.ts';
+import {suggestQualityChecks} from '../src/quality-suggestions.ts';
+const policyModule:string='../src/temporal/policy.mjs';
+const {preparePolicy}=await import(policyModule) as {preparePolicy:(...args:unknown[])=>Promise<{checks?:Invocation[];finding?:string}>};
+
+const lcov=(lines:[string,number[],number[]][])=>lines.map(([file,hits,branches])=>['SF:'+file,
+  ...hits.map((count,index)=>`DA:${index+1},${count}`),
+  ...branches.map((taken,index)=>`BRDA:1,0,${index},${taken===-1?'-':taken}`),'end_of_record'].join('\n')).join('\n')+'\n';
+
+function scratch(t:TestContext,prefix:string){
+  const root=mkdtempSync(join(tmpdir(),prefix));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  return root;
+}
+
+function repository(t:TestContext){
+  const repo=scratch(t,'hf-coverage-repo-');
+  const git=(...args:string[])=>execFileSync('git',['-c','user.name=Test','-c','user.email=test@example.invalid',...args],
+    {cwd:repo,encoding:'utf8',windowsHide:true}).trim();
+  git('init','-q','-b','main');
+  return {repo,git};
+}
+
+test('LCOV, Cobertura and Go reports give line and branch counts per file',()=>{
+  const fromLcov=parseCoverageReport(lcov([['src/a.js',[1,0,3],[1,0,-1]],['src/b.js',[0],[]]]));
+  assert.equal(fromLcov.format,'lcov');
+  assert.deepEqual(fromLcov.files,[
+    {path:'src/a.js',lines:{covered:2,total:3},branches:{covered:1,total:3}},
+    {path:'src/b.js',lines:{covered:0,total:1},branches:{covered:0,total:0}}]);
+  const cobertura=`<?xml version="1.0"?><coverage line-rate="0.5"><sources><source>/nowhere</source></sources><packages><package><classes>
+    <class name="A" filename="pkg/a.py"><methods><method><lines><line number="1" hits="1"/></lines></method></methods>
+      <lines><line number="1" hits="1"/><line number="2" hits="0" branch="true" condition-coverage="50% (1/2)"/></lines></class>
+    <class name="A2" filename="pkg/a.py"><lines><line number="2" hits="3"/><line number="3" hits="0"/></lines></class>
+  </classes></package></packages></coverage>`;
+  assert.deepEqual(parseCoverageReport(cobertura),{format:'cobertura',files:[
+    {path:'pkg/a.py',lines:{covered:2,total:3},branches:{covered:1,total:2}}]});
+  const go='mode: set\nexample.com/m/pkg/a.go:3.1,5.2 2 1\nexample.com/m/pkg/a.go:6.1,7.2 3 0\nexample.com/m/pkg/a.go:6.1,7.2 3 1\n';
+  assert.deepEqual(parseCoverageReport(go),{format:'go',files:[
+    {path:'example.com/m/pkg/a.go',lines:{covered:5,total:5},branches:{covered:0,total:0}}]});
+  assert.throws(()=>parseCoverageReport('{"total":{}}'),/not LCOV, Cobertura XML or a Go cover profile/);
+});
+
+test('coverage minimums fail closed and the changed files are reported beside the totals',t=>{
+  const repo=scratch(t,'hf-coverage-min-');
+  mkdirSync(join(repo,'coverage'));
+  writeFileSync(join(repo,'coverage','lcov.info'),lcov([[join(repo,'src','a.js'),[1,1,1,0],[1,0]],['src/b.js',[0,0,0,0],[]]]));
+  const passed=evaluateCoverage(repo,{report:'coverage/lcov.info',minLines:30},['src/a.js']);
+  assert.equal(passed.failure,undefined);
+  assert.deepEqual(passed.summary!.total.lines,{covered:3,total:8,percent:37.5});
+  assert.deepEqual(passed.summary!.changed.files.map(file=>file.path),['src/a.js']);
+  assert.deepEqual(passed.summary!.changed.lines,{covered:3,total:4,percent:75});
+  const failed=evaluateCoverage(repo,{report:'coverage/lcov.info',minLines:40,minBranches:60},[]);
+  assert.match(failed.failure!,/lines coverage 37\.5% is below the minimum 40%/);
+  assert.match(failed.failure!,/branches coverage 50% is below the minimum 60%/);
+  assert.match(evaluateCoverage(repo,{report:'coverage/missing.info'},[]).failure!,/did not write its report coverage\/missing\.info/);
+  // A report left from an earlier run does not count for this one.
+  const old=new Date(Date.now()-60_000);
+  utimesSync(join(repo,'coverage','lcov.info'),old,old);
+  assert.match(evaluateCoverage(repo,{report:'coverage/lcov.info'},[],{since:Date.now()-10_000}).failure!,/did not write/);
+  writeFileSync(join(repo,'go.out'),'mode: set\nexample.com/m/a.go:1.1,2.2 1 1\n');
+  assert.match(evaluateCoverage(repo,{report:'go.out',minBranches:10},[]).failure!,/no branches data/);
+});
+
+test('a coverage report path may name directories by wildcard',t=>{
+  const repo=scratch(t,'hf-coverage-glob-');
+  for(const run of ['run-a','run-b'])mkdirSync(join(repo,'TestResults','c',run),{recursive:true});
+  writeFileSync(join(repo,'TestResults','c','run-a','coverage.cobertura.xml'),'<coverage/>');
+  const old=new Date(Date.now()-60_000);
+  utimesSync(join(repo,'TestResults','c','run-a','coverage.cobertura.xml'),old,old);
+  writeFileSync(join(repo,'TestResults','c','run-b','coverage.cobertura.xml'),'<coverage/>');
+  assert.equal(findCoverageReport(repo,'TestResults/c/*/coverage.cobertura.xml'),join(repo,'TestResults','c','run-b','coverage.cobertura.xml'));
+  assert.equal(findCoverageReport(repo,'TestResults/**/coverage.*.xml'),join(repo,'TestResults','c','run-b','coverage.cobertura.xml'));
+});
+
+test('the ratchet reads its baseline from the target branch, so a candidate cannot lower it',t=>{
+  const {repo,git}=repository(t);
+  writeFileSync(join(repo,'coverage-baseline.json'),JSON.stringify({lines:80}));
+  git('add','-A');git('commit','-qm','baseline');
+  const base=git('rev-parse','HEAD');
+  writeFileSync(join(repo,'coverage-baseline.json'),JSON.stringify({lines:10}));
+  writeFileSync(join(repo,'lcov.info'),lcov([['src/a.js',[1,1,1,0],[]]]));
+  const spec={report:'lcov.info',baseline:'coverage-baseline.json'};
+  const ratchet=evaluateCoverage(repo,spec,[],{base});
+  assert.match(ratchet.failure!,/lines coverage 75% is more than 0\.5 points below the baseline 80% in coverage-baseline\.json on the target branch/);
+  // Without a base, as in setup, the workspace file is the baseline.
+  assert.equal(evaluateCoverage(repo,spec,[]).failure,undefined);
+  writeFileSync(join(repo,'coverage-baseline.json'),JSON.stringify({lines:75.4}));
+  assert.equal(evaluateCoverage(repo,spec,[]).failure,undefined);
+  // A target without a baseline yet passes and says what to commit.
+  const missing=evaluateCoverage(repo,{...spec,baseline:'none.json'},[],{base});
+  assert.equal(missing.failure,undefined);
+  assert.deepEqual(missing.summary!.baseline,{missing:`none.json on the target branch (${base.slice(0,12)})`});
+});
+
+test('the top-level coverage object becomes a check that receives the changed paths',async t=>{
+  const {repo,git}=repository(t);
+  const file=join(repo,'crucible.json');
+  const config=(value:object)=>writeFileSync(file,JSON.stringify({id:'fresh',repo:'.',target:'main',
+    checks:[{name:'tests',executable:'node',args:['--version']}],...value}));
+  const coverage={executable:'npx',args:['c8','--reporter=lcovonly','npm','test'],report:'coverage/lcov.info',minLines:70,baseline:'coverage-baseline.json'};
+  config({coverage});
+  git('add','-A');git('commit','-qm','init');
+  const base=git('rev-parse','HEAD');
+  const project=loadProject(file);
+  writeFileSync(join(repo,'tool.js'),'');
+  writeFileSync(join(repo,'other.js'),'');
+  git('add','-A');git('commit','-qm','coverage');
+  const policy=await preparePolicy({id:'author',directory:join(repo,'..','artifacts-'+Date.now()),cwd:repo},git('rev-parse','HEAD'),base,project);
+  assert.equal(policy.finding,undefined);
+  const check=policy.checks!.at(-1)!;
+  assert.deepEqual([check.checkName,check.executable,check.args],['coverage','npx',coverage.args]);
+  assert.deepEqual(check.coverage,{report:'coverage/lcov.info',minLines:70,baseline:'coverage-baseline.json',files:['other.js','tool.js']});
+  for(const invalid of [{...coverage,report:'../outside.info'},{...coverage,report:'C:/abs.info'},{...coverage,minLines:101},{...coverage,extra:true},
+    {executable:'npx',args:[]}])
+    assert.throws(()=>parseProjectChecks({checks:[{name:'t',executable:'x',args:[]}],coverage:invalid}),/coverage needs an executable/);
+});
+
+test('the invocation worker fails a coverage check below its minimum and retains the summary',async t=>{
+  const root=scratch(t,'hf-coverage-worker-');
+  const worker=fileURLToPath(new URL('../src/invocation-worker.ts',import.meta.url));
+  const report=lcov([['src/a.js',[1,0],[]]]);
+  const run=async (id:string,minLines:number)=>{
+    const directory=join(root,id);mkdirSync(directory);
+    const invocation:Invocation={id,directory,cwd:root,executable:process.execPath,timeoutMs:15_000,
+      args:['-e','require("node:fs").writeFileSync("lcov.info",process.argv[1])',report],
+      coverage:{report:'lcov.info',minLines,files:['src/a.js']}};
+    writeFileSync(join(directory,'invocation.json'),JSON.stringify(invocation));
+    await promisify(execFile)(process.execPath,[worker,join(directory,'invocation.json')],
+      {env:{...process.env,CRUCIBLE_MACHINE_LEASES:'0'},timeout:20_000}).catch(()=>undefined);
+    return {result:JSON.parse(readFileSync(join(directory,'result.json'),'utf8')),
+      summary:JSON.parse(readFileSync(join(directory,'coverage.json'),'utf8'))};
+  };
+  const passed=await run('passes',50);
+  assert.equal(passed.result.exitCode,0);
+  assert.deepEqual(passed.summary.changed.lines,{covered:1,total:2,percent:50});
+  const failed=await run('fails',60);
+  assert.equal(failed.result.exitCode,1);
+  assert.match(failed.result.failure,/lines coverage 50% is below the minimum 60%/);
+});
+
+test('setup suggests lint and coverage per stack and proposes tools the repository lacks',t=>{
+  const repo=scratch(t,'hf-quality-suggestions-');
+  const write=(file:string,text:string)=>{mkdirSync(join(repo,file,'..'),{recursive:true});writeFileSync(join(repo,file),text);};
+  const summary=(files:string[])=>suggestQualityChecks(repo,files).map(item=>[item.kind,item.tool,item.installed,
+    [...(item.check??item.coverage)!.args].join(' ')]);
+  write('package.json',JSON.stringify({scripts:{test:'node --test'},devDependencies:{c8:'1'}}));
+  write('biome.json','{}');
+  assert.deepEqual(summary(['package.json','biome.json']),[
+    ['lint','Biome',true,'biome lint'],['coverage','c8',true,'c8 --reporter=lcovonly npm test']]);
+  write('package.json',JSON.stringify({scripts:{test:'node --test',lint:'eslint .'}}));
+  const bare=suggestQualityChecks(repo,['package.json']);
+  assert.deepEqual(bare.map(item=>[item.kind,item.tool,item.installed]),[['lint','npm run lint',true],['coverage','c8',false]]);
+  assert.match(bare[1]!.install!,/Add c8 as a dev dependency/);
+  write('pyproject.toml','[project]\ndependencies=[]\n[tool.ruff]\nline-length=100\n[project.optional-dependencies]\ndev=["pytest-cov>=5"]\n');
+  assert.deepEqual(summary(['pyproject.toml','tests/test_a.py']),[
+    ['lint','Ruff',true,'-m ruff check .'],['coverage','pytest-cov',true,'-m pytest --cov --cov-report=xml:coverage.xml']]);
+  write('setup.cfg','[flake8]\nmax-line-length=100\n');
+  assert.deepEqual(summary(['setup.cfg','tests/test_a.py']).map(item=>item.slice(0,3)),[['lint','flake8',true],['coverage','pytest-cov',false]]);
+  write('go.mod','module example.com/m\n');
+  assert.deepEqual(summary(['go.mod']),[['lint','go vet',true,'vet ./...'],['coverage','go test -cover',true,'test -coverprofile=coverage.out ./...']]);
+  assert.deepEqual(summary(['Cargo.toml']).map(item=>item.slice(0,2)),[['lint','cargo clippy']]);
+  write('App.Tests/App.Tests.csproj','<Project><ItemGroup><PackageReference Include="xunit" /><PackageReference Include="coverlet.collector" /></ItemGroup></Project>');
+  write('App/App.csproj','<Project></Project>');
+  assert.deepEqual(summary(['App.sln','App/App.csproj','App.Tests/App.Tests.csproj']),[
+    ['lint','dotnet format',true,'format App.sln --verify-no-changes'],
+    ['coverage','coverlet',true,'test App.Tests/App.Tests.csproj --nologo --collect XPlat Code Coverage --results-directory TestResults/crucible-coverage']]);
+  assert.deepEqual(suggestQualityChecks(repo,['README.md']),[]);
+});
