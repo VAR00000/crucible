@@ -247,12 +247,14 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 
 ## Develop Crucible
 
-Crucible refuses its own repository, its worktrees and other clones as targets. Make Crucible changes directly in a separate worktree and follow the [repository instructions](AGENTS.md).
+Crucible refuses its own repository, its worktrees and other clones as targets. Make Crucible changes directly in a separate worktree and follow the [repository instructions](AGENTS.md). You can develop and test Crucible on Windows or Linux ([Linux development](docs/ENGINEERING.md#linux-development)); every change must still pass the Windows CI.
 
 | Command | What it runs |
 | --- | --- |
 | `npm run build` | Compiles TypeScript and builds the Windows job helper required by the test harness. |
-| `npm run check` | TypeScript checking for the main project. |
+| `npm run check` | TypeScript checking for the main project, the linter and the public scan. |
+| `npm run lint` | The linter alone ([Biome](https://biomejs.dev), configured in `biome.json`). |
+| `npm run coverage` | The full harness with coverage of `src/`; pass harness arguments after `--`. The report lands in `coverage/`. |
 | `npx tsc -p src/temporal/tsconfig.json --noEmit` | TypeScript checking for the Temporal runtime. |
 | `npm run test:fast` | Tests that need no Temporal server. |
 | `npm test` | The full harness, including Temporal scenarios and the Python helper test. |
@@ -273,7 +275,7 @@ The harness runs bounded pools and runs files that hold shared machine resources
 
 ## Known limits
 
-- Execution is single-machine and Windows-first.
+- Execution is single-machine. Native Windows is the only supported platform for production use; Linux is for developing Crucible only.
 - Temporal bounds goal history. Current slot waiting stays inside activities to avoid repeated workflow events. Very long goals have no automatic history rollover.
 - Delivery can update a checklist Crucible created in a tracker. Acceptance checkboxes on pre-existing issues stay as written.
 - The dashboard has no push notifications.
