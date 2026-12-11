@@ -41,16 +41,32 @@ function validCommand(command:unknown):command is FallbackCommand{
 }
 
 function validPaths(paths:unknown):paths is string[]{
-  return Array.isArray(paths)&&paths.every(path=>typeof path==='string'&&!/[\\:\0]/.test(path)&&
-    path.replace(/\/$/,'').split('/').every(part=>part&&part!=='.'&&part!=='..'));
+  return Array.isArray(paths)&&paths.every(validRepositoryPath);
+}
+
+const repositoryGit=(cwd:string)=>(args:string[],input?:string)=>execFileSync('git',['--no-replace-objects',...args],
+  {cwd,input,env:projectGitEnvironment(),encoding:'utf8',windowsHide:true,timeout:5000,stdio:['pipe','pipe','ignore'],maxBuffer:16*1024*1024});
+
+/** The object type of each repository path at a commit: `tree`, `blob`, or undefined when the path does not exist there. */
+export function pathTypesAt(cwd:string,commit:string,paths:readonly string[]):Map<string,string|undefined>{
+  if(!/^(?:[a-f\d]{40}|[a-f\d]{64})$/.test(commit))throw Error('A valid commit is required.');
+  const unique=[...new Set(paths)],types=new Map<string,string|undefined>();
+  if(!unique.length)return types;
+  const lines=repositoryGit(cwd)(['cat-file','--batch-check=%(objecttype)'],unique.map(path=>`${commit}:${path}`).join('\n')+'\n').trim().split(/\r?\n/);
+  unique.forEach((path,index)=>types.set(path,/^(tree|blob)$/.test(lines[index]??'')?lines[index]:undefined));
+  return types;
+}
+
+/** A file's text at a commit, or undefined when it does not exist there. */
+export function fileAt(cwd:string,commit:string,path:string):string|undefined{
+  try{return repositoryGit(cwd)(['show',`${commit}:${path}`]);}catch{return;}
 }
 
 export function readAffectedPaths(cwd:string,base?:string,candidate?:string):string[]{
   const revision=/^(?:[a-f\d]{40}|[a-f\d]{64})$/;
   if(!base||!candidate||!revision.test(base)||!revision.test(candidate))
     throw Error('A valid check base and candidate are required.');
-  const git=(args:string[],input?:string)=>execFileSync('git',['--no-replace-objects',...args],
-    {cwd,input,env:projectGitEnvironment(),encoding:'utf8',windowsHide:true,timeout:5000,stdio:['pipe','pipe','ignore'],maxBuffer:16*1024*1024});
+  const git=repositoryGit(cwd);
   const types=git(['cat-file','--batch-check=%(objecttype)'],`${base}\n${candidate}\n`).trim().split(/\r?\n/);
   if(types.length!==2||types.some(type=>type!=='commit'))throw Error('The check base and candidate must be Git commits.');
   // Treat a rename as a deletion and an addition, retaining both owners.
@@ -58,10 +74,19 @@ export function readAffectedPaths(cwd:string,base?:string,candidate?:string):str
     .split('\0').filter(Boolean);
 }
 
+/** The affected-check path rule, shared with invariant scopes: a pattern ending in `/` is a directory, any other names one file. */
+export function pathMatches(path:string,pattern:string):boolean{
+  return pattern.endsWith('/')?path.startsWith(pattern):path===pattern;
+}
+
+/** Whether a scope or component path is repository-relative: forward slashes, no drive, no empty, `.` or `..` parts. */
+export function validRepositoryPath(path:unknown):path is string{
+  return typeof path==='string'&&!/[\\:\0]/.test(path)&&path.replace(/\/$/,'').split('/').every(part=>part&&part!=='.'&&part!=='..');
+}
+
 export function selectAffected<T extends {paths:readonly string[]}>(changed:readonly string[],rules:readonly T[],
   sharedPaths:readonly string[]=[]):{selected:T[];unmapped:string[]}{
-  const includes=(path:string,patterns:readonly string[])=>patterns.some(pattern=>
-    pattern.endsWith('/')?path.startsWith(pattern):path===pattern);
+  const includes=(path:string,patterns:readonly string[])=>patterns.some(pattern=>pathMatches(path,pattern));
   const selected=new Set<T>(),unmapped:string[]=[];
   for(const path of changed){
     const owners=includes(path,sharedPaths)?rules:rules.filter(rule=>includes(path,rule.paths));

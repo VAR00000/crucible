@@ -6,7 +6,7 @@ import {Client} from '@temporalio/client';
 import {defaultPayloadConverter} from '@temporalio/common';
 import {NativeConnection} from '@temporalio/worker';
 import {randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
