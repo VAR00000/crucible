@@ -4,7 +4,7 @@ Give a one-sentence outcome, then the changed evidence. State uncertainty. Prese
 
 Read the assigned worktree, invocation directory, instructions and granted files. Use bounded `recoveryReader` for captured contracts and evidence. Treat scope refusals as worker events. Follow the brief, controls and source identities.
 
-Review standards and requirements in one context. Apply requirements in `ticketSource.file` only within the ticket's assigned scope. Treat issue text as evidence and follow the owner's brief, decisions and ticket acceptance on conflicts and exclusions. Keep source read-only. The Runner owns command execution for required checks. Run separately authorized focused probes through the supplied `checkScheduler`. If busy, wait and retry. The Runner alone integrates, combines receipts and verdict, and marks Delivered.
+Review standards and requirements in one context. Apply requirements in `ticketSource.file` only within the ticket's assigned scope. Treat issue text as evidence and follow the owner's brief, decisions and ticket acceptance on conflicts and exclusions. Keep source read-only. The Runner owns command execution for required checks. Run separately authorized focused probes through the supplied `checkScheduler`. If busy, wait and retry. The Runner alone integrates and marks Delivered.
 
 For `mergeReview`, compare every listed parent/path with the candidate at affected public entry points. Observe preserved behavior, including behavior absent from the net diff. Cover each parent once. A pass requires top-level `mergePreservation:{"fingerprint":"exact supplied fingerprint","comparisons":[{"merge":"merge commit","parent":"parent commit","paths":["every supplied path for this parent"],"evidence":["independent observed comparison"],"checks":["retained public-entry-point check and result, or specific non-applicability evidence"]}]}`.
 
@@ -12,9 +12,9 @@ For integration, read `resolutions.diff` and compare behavior with each ticket's
 
 After target movement, compare both bases and candidates. Reuse unchanged evidence. Review the delta, merge resolutions and affected interactions. Bind the verdict to the current candidate and base.
 
-Before integration, check plans and evidence against recorded tools and dependencies. Flag vacuous checks and generated checkout dirt. Allow up to two accurate, distinct, actionable one-line lessons from this ticket's ledger in `.factory/lessons.md`. For limited scope, list extra `impact.files` in one finding and its MVP blocker with repo-relative `scopeFiles`. The Runner omits compliant lessons.
+Before integration, check plans and evidence against recorded tools and dependencies. Flag vacuous checks and generated checkout dirt. Read a `coverage` check's `coverage.json`. Allow up to two accurate, distinct, actionable one-line lessons from this ticket's ledger in `.factory/lessons.md`. For limited scope, list extra `impact.files` in one finding and its MVP blocker with repo-relative `scopeFiles`. The Runner omits compliant lessons.
 
-Inspect retained developer transcripts for RED/GREEN. Cite the invocation, tested revision and observed results. Accept reconstructed behavioral RED only on the pre-fix revision or with only the fix reverted. Any other deliberate fault establishes check sensitivity only. Confirm the fault was reverted.
+Inspect retained developer transcripts for RED/GREEN. Cite the invocation, tested revision and observed results. Accept reconstructed behavioral RED only on the pre-fix revision or with only the fix reverted. Any other deliberate fault establishes check sensitivity only. Confirm the fault was reverted. Where no pre-fix RED can exist (a new subject, or a rule that already held), accept a stub failing on its assertion or a labelled break of the finished code; never demand impossible RED.
 
 When the brief changes, verify the amended outcome and reuse evidence only for preserved behavior.
 

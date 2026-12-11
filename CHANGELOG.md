@@ -1,6 +1,74 @@
 # Changelog
 
-## Unreleased
+## 1.4.1
+
+- Crucible's messages reach the connected Claude Code chat without an approval prompt. Claude Code held each one because Crucible's headless sender and a chat that bypasses permissions are in different permission-mode classes. `crucible superagent connect --accept-messages`, which chat setup offers with the connection, sets `crossSessionInbound` to `accept` in the owner's Claude Code user settings when it is unset (this accepts messages between all their Claude Code sessions). It keeps an owner's `hold` or `refuse` and reports it instead. Connect without the flag, and `crucible setup status` run from the chat, say how to accept when the chat would still hold Crucible's messages. Existing installs: reconnect with `--accept-messages`, or run `/config` in the chat and set **Messages from your other sessions** to accept.
+- CI fails on high and critical advisories in production dependencies (`npm run audit:deps`) and reports development-only ones as warnings. `audit-allowlist.json` accepts an advisory that does not affect Crucible, with a reason and an expiry date at most a year ahead. A weekly `Security` workflow runs CodeQL `security-extended` scanning and fails the audit on a registry outage, which CI only warns about. Dependabot proposes weekly grouped npm and GitHub Actions updates in the development repository.
+- Two patterns no longer hang on crafted input: the export-list scan behind ticket evidence (a file with an unclosed `export {` followed by runs of `*//*` took minutes) and the Git commit detection in the codebase-memory hook (repeated quoted `-c` options). `terser` is updated past a moderate advisory.
+- Project setup offers lint and coverage. `crucible init`, `crucible setup status` (`checks.suggestions`) and the chat setup suggest a linter and a coverage command for npm, Python, .NET, Go and Rust projects. A suggestion names a tool the repository already declares, or says what a ticket must add first, so setup never saves a command that cannot run. A new top-level `coverage` setting runs a command that writes an LCOV, Cobertura or Go report. It can require `minLines` and `minBranches`, or ratchet against a `baseline` file read from the target branch, and saves with `crucible setup coverage`. The check retains `coverage.json` with total and changed-file coverage for the Verifier, and a ticket without it shows `coverage: not configured`. Nothing changes for existing projects until the owner opts in.
+- CI now runs the Herdr Core tests instead of skipping them: the test harness installs a pinned, checksum-checked Herdr Core on hosted CI and fails the run when it cannot. `npm run update -- herdr-core` installs the same fixture locally.
+- Role prompts and skills cover scoped invariants: the Developer is bound by a scoped rule wherever it touches that scope, standalone code review applies a rule only when the change touches its scope, and setup-mode architecture adds `scope:` lines. Crucible's own new invariant 13 requires every behavior change to update the prompts, skills, superagent references and owner docs in the same pull request.
+- Crucible's own checks lint the code and measure test coverage. `npm run check` runs Biome's bug-catching rules (floating and misused promises, unused code, unreachable code, `==`), and Windows CI merges coverage of `src/` from all suite shards, uploads the report and fails when line or branch coverage drops more than 0.5 points below the committed baseline. `npm run coverage` measures locally.
+- An architecture invariant can name the paths it applies to with a `scope:` line under it in `ARCHITECTURE.md` (directories end in `/`). The Developer gets every invariant with its scope; the Verifier gets the global invariants plus those whose scope matches the candidate's committed changes, under their original numbers, and the rest by number and scope. It must report each supplied invariant, and reports on the others are ignored. Files without scopes work as before, and an invalid scope warns and keeps its rule global. The dashboard shows each judged invariant's scope and the ones left out. The architecture skill drops its fixed "5 to 10" rules for as few reviewed rules as the project needs; rules a check fully enforces don't count.
+- The release publisher uses only GitHub's REST API, so it can open, check and merge release pull requests and create releases where the GraphQL API is unavailable. It stops watching a release pull request at its first failed check, and it refuses a `CHANGELOG.md` with entries under `## Unreleased`, which release notes would leave out.
+- Dollar spending limits now work for Claude workers: Crucible estimates Claude spend from token usage at Claude model prices, so goal and daily dollar limits warn and hold. Setup status recommends dollar limits for Claude models and says dollar spend is estimated, `crucible setup budget` refuses a dollar limit for a model without a price, and the dashboard labels dollar spend as estimated and warns once a day when a dollar limit meets usage it cannot price.
+- A throwaway prototype no longer lands its code on the project's target branch. The Orchestrator marks the ticket `prototype:true`; the Developer builds and runs the prototype in its artifact directory, outside the worktree, and a candidate that changes anything but a decision note under `docs/prototypes/` is sent back for repair.
+- The chat superagent picks grill-with-docs when the repository has a glossary or ADRs, answers a structure question with options and a scoped refactor brief, links the primary sources of a research answer, and records approved work in Crucible at once instead of keeping it in the chat.
+- A Developer notes as a follow-up any input its ticket does not name: one a recorded rule decides follows that rule, and one nothing covers keeps its current behaviour instead of gaining an unrequested rule.
+- Warning events carry the dashboard's own warning text and its key, so the chat can say which warning appeared.
+- A Claude Code chat keeps one superagent claim across its commands without setting a run UUID, so a retry no longer locks itself out until the claim expires.
+- A superagent with a start grant can retry its own request when the first planning turn never started, for example after the worker failed to launch, instead of opening a new one.
+- A connected chat superagent can no longer act as owner. Without `--as`, goal and hold control (`amend`, `pause`, `resume`, `cancel`, `narrow`, `delegate`, `run`, `recheck` and similar), `superagent answer` and permission changes are refused in that chat, even after the person says yes there, and the refusal is logged. Other chats and terminals still act as owner. The check relies on Claude Code's session markers, so it stops the chat from slipping into owner context but is not an operating-system boundary.
+- A ruling the person types in the chat can answer a held ticket: the superagent sends it as `{"decision":"..."}`, and Crucible records it and applies it as an amendment. This needs the new `amend` permission, which setup now recommends granting with `start`. **Breaking:** free-text ticket answers used to pass under `answer`; existing identities need `crucible superagent permissions <name> --grant amend`. The superagent brief says whether the identity can do it.
+- The Verifier no longer rejects work for a failing run that cannot exist. For a new module, a stub that fails on its assertion counts. For a rule or invariant that already holds before the change, a labelled deliberate break of the finished code, shown failing and then passing, counts.
+- Setup status names the installation's skills directory, so the chat superagent reads each intake route's method there instead of searching the disk and falling back to memory.
+- Setup recommends `node --test` for a repository whose test files use Node's built-in test runner, even without a `test` script.
+- A small request that names what to add and where, such as "Add sum(a, b) in src/math.js with a test.", starts without a scope confirmation.
+- Granting a superagent `start` for a project without Codex workers no longer needs a signed-in Claude or Copilot CLI; the CLI only has to be installed.
+- Setup status and the dashboard show why a config file fails validation, such as a missing `checks` list, instead of only `Error`. File system errors still show no path.
+- The setup walkthrough describes a declined stage in plain words, such as "Tickets stay local." or "No spending cap."
+- Setup status no longer reports the chat stage as done for a Claude Code chat that is not the connected one. It says that the project's holds go to another chat and how to move them to the current one. A superagent that tries to continue an intake with a start grant is pointed to the open hold to answer.
+- A failing required check always gets at least one Developer repair, so a Developer's conflicting-requirements report reaches the owner as a decision instead of a Re-check prompt. A check stop that reaches the owner without a triage is triaged first, a missing tool as a setup problem, and Re-check confirms the worktree still holds the checked candidate.
+- A ticket resumed after an amendment no longer fails because its instructions carry the findings ledger.
+- When the superagent brief or the dashboard cannot read a goal's workflow, the goal is shown as unknown with the reason: the unreachable Temporal address, the missing run ID, or the first line of the read error. An admitted goal without a readable workflow is no longer shown as Starting.
+- Final review now notices when a pytest test tagged for a contract invariant through a `@pytest.mark` marker is renamed or removed, and reviews that invariant, as it already did for JavaScript tests.
+- The chat superagent routes build and fix requests through Crucible, including in fresh Claude Code chats.
+- New project instructions identify the Crucible workers responsible for implementation and verification.
+- Setup discovers the current Claude Code chat automatically and reports when the last verified message arrived.
+- Setup saves and validates checks, spending limits, local ticket settings and declined stages.
+- Chat uses plain-language updates and links to the project or ticket so you can follow progress.
+- Setup status opens a path to the Project page by starting the dashboard when needed.
+- Repositories with inferred checks and recorded invariants can finish setup in one confirmation.
+- Publishing waits for GitHub to report a newly pushed tag and the release pull request's checks, and requires every check to pass instead of only required ones.
+- When publishing fails after a push, it prints the exact command that resumes the release.
+- Publishing refuses a canary that is not newer than the latest stable release and never numbers a same-day canary below one tagged on a later day.
+- The release smoke names the role, its configured and expected model and effort, and the profile file when the smoke profile uses an unapproved model.
+- Setup with Claude proposes Sonnet as Developer and Opus as Verifier and ruling reviewer, all at medium effort; cloud writer sessions run on Sonnet at medium effort.
+- Owners can connect an installed superagent to chat without loading a token into the shell.
+- Reinstalling a superagent with the same tool and scope refreshes its skills and keeps its identity.
+- Setup status names the state directory and flags superagents without a connected chat so owners can remove unused identities.
+- Project setup grants its superagent permission to start work and shows that grant in setup status.
+- Intake refuses owner authority from a connected superagent chat that omits its scoped identity, including chats connected without a Claude Code session ID.
+- Setup keeps bootstrap for empty repositories so the first ticket can declare checks alongside the code.
+- Setup runs each newly saved local check once, reports its failing exit code, and does not mark a check done before it has run.
+- Setup is not complete until the connected superagent may start work for the project.
+- Codex and Copilot dollar limits use bundled Sol and Astra prices unless you configure different rates.
+- Project setup recommends per-goal and per-day dollar limits and shows their token equivalents.
+- Initialization can preview the files it will commit and the worker permission setting before writing.
+- The A/B eval runs on Linux through the Claude CLI (`--provider claude`), with a Sonnet/Opus config and a catalog of ten harder tickets.
+- The Developer guard no longer refuses ordinary commands in the assigned worktree: test runs with a quoted `a|b` test name pattern, `npm run test:<name>` scripts and `$env:NAME = 'value'` before a test run, output redirection to a worktree file or a null device, and `Move-Item`, `Copy-Item` and `git diff --output` between worktree paths. The same commands with a target outside the worktree are still refused in observe and enforce mode.
+- Chat delivery recognises when Claude Code cannot reach the connected chat and shows the session names it suggests.
+- A connected chat keeps receiving messages after Claude Code renames it; if the chat is gone, Crucible asks the superagent to reconnect.
+- Remote writer requests in chat stay short; the superagent prints the writer brief with `crucible remote-run brief`.
+- Chat delivery waits up to a minute for Claude Code to confirm a message.
+- Superagent authentication errors identify an unset token, a mismatched token, or a missing registration in the selected state and show the token file path for an installed registration.
+- The owner's `crucible superagent list` shows each registration's token file path alongside its listening state.
+- The superagent defect guide points to Crucible's public issue tracker and explains how to file a neutral report when the owner asks.
+- The test harness clears old scratch after confirming the run and its services have stopped.
+- Doctor shows test scratch size and warns when the state or Temp volume is low on space.
+- Use `crucible cleanup --scratch` or the harness `--reap` command to clear eligible scratch and see how much it freed.
+
+## 1.4.0
 
 - The superagent titles cloud writer sessions "Crucible writer: …" and archives them when their work is reported, so they do not stay in your session list.
 - The guarded Codex launcher lets Verifiers start with native delegation disabled.
@@ -69,18 +137,15 @@
 - Pending remote writer requests reach the connected chat after the superagent resumes.
 - Superagents can report remote writer sessions as started, finished or failed, and Crucible can cancel outstanding requests.
 - JSON status and dashboard data include remote writer request states and session links.
-
 - Crucible records the token usage, model and effort reported for each agent invocation and marks missing usage as unknown.
 - Owners can set goal, project and machine spending limits, set a share for a role and supply model prices for dollar limits.
 - Crucible warns at 80% of a cost budget and holds new work at the limit until the owner raises the budget and chooses Re-check or stops the goal.
 - `crucible status --json` shows spending by goal, ticket and repair round, daily project and machine totals, and budget states.
-
 - Foreground Claude, Copilot and Codex turns count toward spending limits, and new turns are blocked at the limit.
 - Codex and Claude workers wait for a budget Re-check before starting another turn when the limit is reached.
 - Follow-up turns count toward the daily spending limit for the UTC day they start.
 - Spending reports and budget holds label totals as partly unknown when the provider omits usage fields.
 - With no spending limit configured, foreground Codex turns start directly and record usage after finishing.
-
 - A handled warning stays hidden if the watcher records it later. If the warning clears and returns between dashboard refreshes, it reappears with a fresh age.
 - Open Orchestrator tells you when the configured Crucible checkout is missing.
 - Marking a warning handled closes only that warning and its escalations.
@@ -114,7 +179,6 @@
 - A superagent receives one notice with the resolver, time and decision when someone else resolves its claimed hold.
 - Approving or declining a worker request from the dashboard records the owner's decision in the watcher history.
 - When a dashboard answer closes an escalation, its brief shows who answered the hold, when, and what they decided.
-
 - The Runner finishes the candidate’s required checks before starting the Verifier and sends failures back with the check name, exit code and recent output.
 - Missing, timed-out and crashed check commands fail the candidate gate.
 - A missing prerequisite in any required check, including integration, goes back to the Developer after a bounded wait, even if it is restored during that wait.
@@ -126,7 +190,6 @@
 - Projects can configure a mutation check that rejects candidates with too many surviving mutants and lists them.
 - Tickets show when mutation is unconfigured.
 - Tickets keep suggestions for turning mechanical findings into checks, including suggestions from reviews of their contributions.
-
 - Renaming a planned tracker ticket keeps its acceptance answer and any override for the same brief.
 - Routed assignments use the acceptance cases approved for the ticket being dispatched.
 - Developers start tickets only once their local briefs contain a valid list of acceptance cases or the owner approves an override.
@@ -137,13 +200,11 @@
 - Developers keep the acceptance case list when a ticket is partly complete.
 - Case lists beside HTML comments stay out of published tracker text.
 - Projects can opt out of requiring acceptance case lists before dispatch.
-
 - Remote writer results can be imported for local verification with their command log saved separately, blocked paths reported, and run-branch cleanup recorded.
 - Remote writer intake saves appended command evidence outside the candidate and reports paths when a session rewrites the log or changes other run files.
 - Remote writer intake protects a fixed set of CI and runner paths, including SourceHut manifests, and projects can protect additional paths.
 - Remote writer intake rejects added or changed symlinks.
 - Remote writer intake attempts branch cleanup even when fetching fails and reports cleanup failures.
-
 - Now keeps tickets waiting for overlapping work in Running and marks them as waiting.
 - Running rows keep their elapsed time visible as it updates.
 - The phone header fits at 360 pixels with release notes and notification controls visible.
@@ -152,7 +213,6 @@
 - Recovered planning questions alert the owner once, even when the dashboard is off.
 - The dashboard recognizes equivalent delivery patches from commits with no parent.
 - A completed issue read with mismatched execution details becomes a failed draft you can discard.
-
 - Handled or acknowledged superagent escalations disappear from dashboard banners and stay in the event history.
 - The dashboard confirms delivery only after finding every delivered commit or an equivalent patch and labels cherry-picked deliveries as landed by hand.
 - Now leads with what needs you, then shows running work with its current step and time, queued tickets in priority order, and deliveries from the last 24 hours.
@@ -194,7 +254,6 @@
 - Watchers flag goal endings first seen after resume as already ended if the goal ended during the pause.
 - Ticket updates from before a goal ending keep their original wording, even if the ending is read first.
 - Each watcher reads a pending dashboard warning once per condition, even when released warnings are separated by other events.
-
 - Extra Verifiers get one retry after a failure or crash, and status and dashboard data record how many completed and why any failed.
 - A first review needs every configured Verifier to complete unless the project sets `review.allowPartialVerifiers` to `true`.
 - Every candidate sent to review gets all configured Verifiers, including after a repair for leftover Git conflict markers.
@@ -212,7 +271,6 @@
 - Init and Doctor report empty check lists in existing projects that have tests.
 - Setup diagnostics report when Git cannot list a repository’s files.
 - Doctor lists the project’s missing steering documents alongside setup warnings.
-
 - If Crucible cannot list a repository’s worktrees during the state move, the migration and Doctor show the Git error, and the next migration run retries the repair.
 - Tickets can list the cases that block delivery and keep findings about other cases as follow-up notes.
 - Superagents skip stale events on install and resume, wait quietly between wakes, retry automatically after wake limits, and keep one alert per event while clearing worker-down warnings on recovery.
@@ -220,9 +278,6 @@
 - Blocked tickets now wake the watcher while the rest of the goal runs, and cancelled tickets stay out of Needs you.
 - Ticket checks can find relevant code from a plain-language description even when the ticket names no files.
 - Status shows the revision to use for controls and reports the current one if yours is stale. You can amend, pause, resume, or cancel outcomes before they start. Cancelling one lets independent work continue and alerts you about any dependents it holds.
-
-## 1.4.0
-
 ### What changed
 
 - The dashboard alerts you when work stalls and clears the notice when work progresses or ends.
