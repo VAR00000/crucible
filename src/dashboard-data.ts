@@ -74,7 +74,8 @@ export function temporalWorkflowUrl(ui:string,namespace:string,workflowId:string
 const run = promisify(execFile);
 const now = () => new Date().toISOString();
 const validTime = (value?:string):value is string => typeof value==='string' && Number.isFinite(Date.parse(value));
-interface Sample<T> {value?:T; at?:string; unavailable?:boolean}
+interface Sample<T> {value?:T; at?:string; unavailable?:boolean; /** Why the last read failed, for a goal shown as unknown. */ reason?:string}
+const firstLine = (error:unknown) => (error instanceof Error?error.message:String(error)).split(/\r?\n/,1)[0]!.trim()||'no error message';
 type Report = TemporalReportSnapshot;
 
 function json<T>(path:string):T|undefined {
@@ -765,7 +766,7 @@ export class DashboardData {
       const report=admission?.runId?this.reports.get(admission.runId):undefined;
       const tickets=bindings.get(id)??[],cached=this.history.get(id);
       const project=byProject.get(intake.project);
-      const inputs=[intake,project,deliveryState(intake,project,at,report?.value),tickets,report?.value,report?.unavailable,
+      const inputs=[intake,project,deliveryState(intake,project,at,report?.value),tickets,report?.value,report?.unavailable,report?.reason,
         binding&&this.bindingUnavailable(binding),admission?.runId&&this.missing.has(admission.runId),
         turnsOf(intake).map(turn=>this.turnEnds.get(turn.runId!)),this.artifactEpoch,this.artifactVersions.get(id),
         tickets.map(item=>item.ticket&&landings.get(intake.project)?.get(item.ticket.url))];
@@ -977,7 +978,12 @@ export class DashboardData {
         !this.reading.has(admission.runId)&&readPriority(admission.runId,this.reports,running,this.missing)>0)
         .sort((a,b)=>readPriority(b.temporalAdmission?.runId,this.reports,running,this.missing)-readPriority(a.temporalAdmission?.runId,this.reports,running,this.missing)||
           lastRead(a.temporalAdmission?.runId).localeCompare(lastRead(b.temporalAdmission?.runId))):[];
-      const reader=toRead.length?await import('./temporal-assignment-status.ts').catch(()=>undefined):undefined;
+      let readerProblem:string|undefined;
+      const reader=toRead.length?await import('./temporal-assignment-status.ts').catch(error=>{readerProblem=firstLine(error);return undefined;}):undefined;
+      if(readerProblem)for(const intake of toRead.slice(0,12)){
+        const runId=intake.temporalAdmission!.runId!;
+        this.reports.set(runId,{...this.reports.get(runId),at:now(),unavailable:true,reason:`The workflow reader could not load: ${readerProblem}`});
+      }
       const reads = reader?toRead.slice(0,12).map(async intake=>{
         const runId = intake.temporalAdmission!.runId!;
         if(this.reading.has(runId))return;
@@ -986,7 +992,8 @@ export class DashboardData {
           const address = intake.temporalAdmission!.address??this.runtime.address;
           const value = await reader.inspectTemporalGoalReports(store,intake.id,address,'dashboard');
           const prior = this.reports.get(runId)?.value;
-          if (value.runId!==runId) this.reports.set(runId,{...this.reports.get(runId),at:now(),unavailable:true});
+          if (value.runId!==runId) this.reports.set(runId,{...this.reports.get(runId),at:now(),unavailable:true,
+            reason:`Workflow run ${runId} was not found; Temporal answered with ${value.runId?'run '+value.runId:'no run'}.`});
           else {
             if(options.watchStalls)this.pendingStallReports.set(runId,value);
             const progress = value.progressUnavailable && prior?.progress?.length ?
@@ -999,8 +1006,10 @@ export class DashboardData {
             this.missing.delete(runId);
           }
         } catch (error) {
-          if (runNotFound(error)) this.missing.set(runId,Date.now());
-          this.reports.set(runId,{...this.reports.get(runId),at:now(),unavailable:true});
+          const missing=runNotFound(error);
+          if (missing) this.missing.set(runId,Date.now());
+          this.reports.set(runId,{...this.reports.get(runId),at:now(),unavailable:true,
+            reason:missing?`Workflow run ${runId} was not found in Temporal.`:`Reading workflow run ${runId} failed: ${firstLine(error)}`});
         } finally {this.reading.delete(runId);}
       }):[];
       // A run without a live worker can take many seconds to answer; it lands in a later refresh instead of holding this one.
@@ -1136,6 +1145,9 @@ export class DashboardData {
       if (paused && !this.pausedSince.has(admission.runId)) this.pausedSince.set(admission.runId,now());
       if (!paused) this.pausedSince.delete(admission.runId);
     }
+    // Why an admitted goal has no workflow status: the endpoint, the run, or the read error, so it never looks like 'Starting'.
+    const unavailableReason = report?.status ? undefined : endpointUnavailable ? `Temporal at ${binding!.address??this.runtime.address} is unreachable.`
+      : sample?.reason ?? (admission?.runId ? `The workflow for run ${admission.runId} has not been read yet.` : undefined);
     const ended = report?.status==='RUNNING' && !!this.health.value && !endpointUnavailable && !this.health.value.runs.has(admission!.runId!);
     const launched:string[] = [];
     const outcomes:OutcomeFacts[] = await Promise.all(keys.map(async key=>{
@@ -1345,7 +1357,8 @@ export class DashboardData {
         : (capturedProject??(!admission?project:undefined))?.ciChecks?.map(check=>check.name),
       startedAt:report?.startedAt??runStartedAt(admission?.runId),closedAt:report?.closedAt,
       paused,...(paused&&admission?.runId?{pausedAt:this.pausedSince.get(admission.runId)}:{}),
-      ended,unavailable:endpointUnavailable||sample?.unavailable,aggregatePassed:aggregateUnavailable?undefined:report?.aggregate,
+      ended,unavailable:endpointUnavailable||sample?.unavailable,
+      ...(unavailableReason?{unavailableReason}:{}),aggregatePassed:aggregateUnavailable?undefined:report?.aggregate,
       aggregateUnavailable,aggregateContractCoverage:report?.aggregateContractCoverage,aggregateFindings:(report?.aggregateFindings??(recordedFinding?[recordedFinding]:retainedFindings))?.map(trimFinding),
       aggregateHold:report?.aggregateHold,
       historyMissing:!!admission?.runId && !endpointUnavailable && this.missing.has(admission.runId) && !this.health.value?.runs.has(admission.runId),
@@ -1383,7 +1396,6 @@ export function invocationDirectories(root:string, marker='invocation.json'):str
   return found;
 }
 type Approval = NonNullable<OutcomeFacts['approval']>;
-const powershellScript = (command:string) => /^"[^"]*powershell(?:\.exe)?"\s+-Command\s+(['"])([\s\S]*)\1$/i.exec(command)?.[2]?.replace(/\\"/g,'"') ?? command;
 /** A live model worker's launch mode from its retained manifest and any backend rebinding: sandboxed only for Codex without --yolo. */
 export function launchedMode(directory:string):'yolo'|'sandboxed'|undefined {
   const spec = json<{backend?:{cli?:string};args?:string[];backendCommand?:{args?:string[]};nativeCopilot?:boolean}>(join(directory,'invocation.json'));
