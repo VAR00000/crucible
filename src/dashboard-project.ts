@@ -1,8 +1,9 @@
 import {existsSync,readFileSync} from 'node:fs';
 import {dirname,join,resolve,win32} from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
 import {BACKEND_ROLES,inspectSetupBackend,inspectSetupRole,type BackendBinding,type FactoryRole} from './backend-config.ts';
 import {parseCheckBudget} from './check-budget.ts';
-import {configurationFileProblem,parseConfigurationJson} from './configuration-file-error.ts';
+import {ConfigurationRuleError,configurationFileProblem,parseConfigurationJson} from './configuration-file-error.ts';
 import {contractPurpose,latestContractCoverage,noContract,optionalProjectContract,
   type InvariantCoverage} from './contract-coverage.ts';
 import {samePath} from './path-identity.ts';
@@ -10,8 +11,9 @@ import {modelSelection} from './copilot-session.ts';
 import {normalizedCostState,readCostLedger} from './cost-budget.ts';
 import {projectFile} from './dashboard-actions.ts';
 import {DEFAULT_MAX_REPAIR_ROUNDS} from './loop-controller.ts';
-import {checkBudget,loadProject,parseProjectChecks,parseProjectOptions,type Project} from './project.ts';
+import {checkBudget,loadProject,missingChecks,parseProjectChecks,parseProjectOptions,type Project} from './project.ts';
 import {hasProjectCode,localProjectGit,projectSetupFiles,projectSetupFindings} from './project-setup-findings.ts';
+import {suggestQualityChecks,type QualitySuggestion} from './quality-suggestions.ts';
 import {inferChecks} from './startup.ts';
 import {FactoryStore} from './store.ts';
 import {invocationTimeouts} from './timeouts.ts';
@@ -70,6 +72,12 @@ export async function readProjectSetup(repo:string,file:string|undefined,registe
   if(listing.files)try{
     candidates.push(...inferChecks(repo,listing.files,{portable:true}).checks.map(candidateDetails));
   }catch{/* An uncertain inference needs an explicit command. */}
+  // Lint and coverage are opt-in: offered until configured, never added on their own.
+  const configuredChecks=configured?.checks??[];
+  const suggestions:QualitySuggestion[]=listing.files&&!checksProblem?suggestQualityChecks(repo,listing.files).filter(suggestion=>
+    suggestion.kind==='coverage'?!configuredChecks.some(check=>check.coverage):
+      !configuredChecks.some(check=>check.name==='lint'||check.executable===suggestion.check!.executable&&
+        isDeepStrictEqual(check.args,suggestion.check!.args))):[];
 
   let trackerConfig:Project['tracker'];
   let trackerProblem:string|undefined;
@@ -111,11 +119,11 @@ export async function readProjectSetup(repo:string,file:string|undefined,registe
     ({remoteWriters}=parseProjectOptions(config));
   }catch(error){optionsProblem=configurationFileProblem(error,file);}
   const emptyChecksProblem=file&&config&&!checksProblem&&!checks.length&&!config.bootstrap?
-    configurationFileProblem(new Error('Missing required checks'),file):undefined;
+    configurationFileProblem(new ConfigurationRuleError(missingChecks),file):undefined;
   const configurationProblems=[configurationProblem,optionsProblem??emptyChecksProblem,backend.problem,backend.triage?.problem]
     .filter((problem):problem is string=>problem!==undefined);
   const intakeWorkflow=config?.intake?.workflow??(!file?registered?.intake?.workflow:undefined);
-  return {readiness,candidates,repository,identity,config,tracker,trackerDeclined,checks,roles,roleProblems,budgets,prices,permissions,
+  return {readiness,candidates,suggestions,repository,identity,config,tracker,trackerDeclined,checks,roles,roleProblems,budgets,prices,permissions,
     configurationProblems,text,triage:backend.triage?.value,checksProblem,trackerProblem,modelsProblem,budgetsProblem,permissionsProblem,
     configurationUnavailable:!!configurationProblem,budgetsAvailable:!!availableBudgets,remoteWriters,
     intakeWorkflow:intakeWorkflow==='auto'||intakeWorkflow==='skip'?intakeWorkflow:'suggest'};

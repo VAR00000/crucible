@@ -4,9 +4,8 @@ import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {FactoryStore,type ConversationResponse} from '../src/store.ts';
+import {FactoryStore,} from '../src/store.ts';
 import {GitDelivery} from '../src/git.ts';
-import {HerdrAdapter} from '../src/herdr.ts';
 
 test('returned source contributors do not make a completed goal eligible for replacement',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-completed-tree-conversation-')),repo=join(root,'repo');mkdirSync(repo);
