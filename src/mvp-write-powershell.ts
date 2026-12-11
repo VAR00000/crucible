@@ -126,6 +126,8 @@ const expressionOperators=new Set(['Plus','Minus','DotDot','Ireplace','Creplace'
  'Ceq','Cne','Cgt','Clt','Cge','Cle','And','Or','Join','Format','Ilike','Imatch']);
 const stringEdits=new Set(['replace','substring','insert','remove']);
 const unsupported=()=>{throw Error('Unproven PowerShell write');};
+// Variables that choose executables, modules, configuration or file locations keep their inherited values.
+const protectedEnvironment=/^(?:path|pathext|comspec|psmodulepath|temp|tmp|tmpdir|home|homedrive|homepath|userprofile|appdata|localappdata|programdata|systemroot|windir|(?:node|npm_config|git|xdg|crucible_read)_\w*)$/i;
 
 function parse(script:string):Syntax|undefined{
  // Module and assembly directives can influence parsing and type resolution.
@@ -405,6 +407,12 @@ export function checkScopedPowerShell(scope:ReadScope,cwd:string,script:string,g
     children.forEach(child=>visit(child,readOnly,conditional));return;
    case 'AssignmentStatementAst':{
     const name=variable(first);
+    // A test run may set ordinary environment variables to literal text first.
+    if(name?.startsWith('env:')&&!conditional&&node.value==='Equals'){
+     const key=name.slice(4),value=expression(second,true);
+     if(!/^[a-z_][a-z0-9_]*$/.test(key)||protectedEnvironment.test(key)||typeof value!=='object'||value.temp)return unsupported();
+     return;
+    }
     if(conditional&&!readOnly||node.value!=='Equals'||!name||!localVariable.test(name)||
      ['lastexitcode','true','false','null','pwd','home','env','executioncontext','shellid'].includes(name))return unsupported();
     bindings.set(name,expression(second,true));return;

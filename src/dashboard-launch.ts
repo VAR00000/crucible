@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {checkCredentialPath,dashboardCredentials,dashboardPreview,dashboardRecordFile,legacyDashboardCredentials} from './dashboard-auth.ts';
 import {herdrCoreExecutable} from './herdr-view.ts';
+import {linuxListeners} from './linux-listeners.ts';
 import type {TemporalSettings} from './installation-profile.ts';
 import type {InstallerSystem} from './installer-system.ts';
 import {processIdentity} from './process-identity.ts';
@@ -47,6 +48,7 @@ const key = (path:string) => {
 interface ServerRecord {port:number;pid:number;processIdentity:string;identity:string;root:string;instance:string;state?:string}
 interface Listener {port:number;pid:number;address:string}
 export function dashboardListeners():Listener[] {
+  if(process.platform==='linux')return linuxListeners();
   const executable=join(process.env.SystemRoot??'C:/Windows','System32','netstat.exe');
   if(!isAbsolute(executable))throw Error('The Windows netstat executable path must be absolute.');
   const output=execFileSync(executable,['-ano'],
@@ -233,14 +235,19 @@ export async function ensureServingDashboard(state:string, temporal:TemporalSett
 export async function ensureDashboard(state:string,{force=false,expectedPort,restart,startOnly=false}:{
   force?:boolean;expectedPort?:number;restart?:ServerRecord;startOnly?:boolean
 }={}):Promise<{url:string;port:number;instance:string;started:boolean}|undefined> {
+  const unavailable=(reason:string)=>{
+    if(startOnly)throw Error(reason);
+    return undefined;
+  };
   try {
-    if(dashboardPreview())return force?startDashboardPreview(state):undefined;
-    if (!force && (process.env.HERDR_FACTORY_DASHBOARD==='off' || process.env.NODE_TEST_CONTEXT)) return;
-    if (!force && activationInProgress()) return;
-    if (!existsSync(join(state,'factory.sqlite'))) return;
+    if(dashboardPreview())return force?startDashboardPreview(state):unavailable('Dashboard startup is disabled in preview mode.');
+    if (!force && (process.env.HERDR_FACTORY_DASHBOARD==='off' || process.env.NODE_TEST_CONTEXT))
+      return unavailable('Dashboard startup is disabled.');
+    if (!force && activationInProgress()) return unavailable('Dashboard startup is waiting for Factory activation.');
+    if (!existsSync(join(state,'factory.sqlite'))) return unavailable('The Factory state database is missing.');
     expectedPort ??= configuredDashboardPort(state,process.env);
     // A state in the temporary directory belongs to a test or a throwaway run; it only gets a dashboard on request.
-    if (!force && key(state).startsWith(key(tmpdir())+sep)) return;
+    if (!force && !startOnly && key(state).startsWith(key(tmpdir())+sep)) return;
     const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
     try {
       const owner=store.runnerOwner();
@@ -275,10 +282,11 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
       !sockets.some(item=>item.port===port&&(expectedPort!==undefined||item.address==='127.0.0.1'||item.address==='0.0.0.0')));
     if(port===undefined){
       if(restart)throw Error('The recorded dashboard port '+restart.port+' is still occupied.');
-      return;
+      return unavailable(expectedPort===undefined?'All candidate dashboard ports are occupied.':
+        `Dashboard port ${expectedPort} is already occupied.`);
     }
     const instance=randomUUID(),{child,viaCore}=launch(state,port,instance);
-    if(!force&&!restart)return result(port,instance,true);
+    if(!force&&!restart&&!startOnly)return result(port,instance,true);
     const deadline=Date.now()+8000;
     while(Date.now()<deadline){
       const record=readStateDashboardRecord(directory,state);
@@ -291,7 +299,7 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
       await delay(100);
     }
     throw Error('The dashboard could not verify ownership of its listener.');
-  } catch(error) {if(force||restart)throw error;}
+  } catch(error) {if(force||restart||startOnly)throw error;}
   return;
 }
 
