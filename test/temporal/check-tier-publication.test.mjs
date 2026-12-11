@@ -303,7 +303,7 @@ test('a ticket withdrawn after reservation and before native dispatch fences the
   assert.equal(await target(),candidate);
 });
 
-test('a partial checkout cleanup can leave locked files without stranding the next attempt',async t=>{
+test('a partial checkout cleanup can leave locked files without stranding the next attempt',{skip:process.platform!=='win32'&&'Only Windows sharing locks keep an open file from being removed'},async t=>{
   const root=mkdtempSync(join(tmpdir(),'tier-')),repo=join(root,'repo'),git=new GitDelivery();
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   await git.command(root,'init','-b','main',repo);
@@ -429,7 +429,7 @@ test('a pre-tier full check contract refreshes before a new publication',async t
 test('an existing pre-tier publication reservation finishes under its captured full-check contract',async t=>{
   const f=await fixture(t,'full',true);
   f.evidence.integrationChecks=[{...f.receipt,reusedFrom:f.receipt.invocation}];
-  const database=join(realpathSync.native(join(f.repo,'.git')).toLowerCase(),'herdr-factory-owner.sqlite');
+  const common=realpathSync.native(join(f.repo,'.git')),database=join(process.platform==='win32'?common.toLowerCase():common,'herdr-factory-owner.sqlite');
   const identity=temporalPublicationProcess(f.owner);
   const publication={...identity,cwd:f.repo,executable:process.execPath,timeoutMs:300000,
     args:[publicationWorker,JSON.stringify({database,invocation:f.owner.id,

@@ -1,6 +1,6 @@
 import {execFileSync,spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {existsSync,lstatSync,readdirSync,readFileSync,realpathSync,statSync} from 'node:fs';
+import {existsSync,readFileSync,realpathSync,statSync} from 'node:fs';
 import {basename,delimiter,dirname,extname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import type {Invocation} from './herdr.ts';
 import {defaultTemporalFixtureCli,resolveTemporalFixtureOverride} from './temporal-fixture-path.ts';
@@ -18,7 +18,7 @@ const fixtureVersions={'Herdr Core':/^hc\s+\d+\.\d+\.\d+\S*(?:\s|$)/, Python:/^P
 // probe. Checks that exercise terminal presentation require a fresh run.
 // PWD is the launch directory Herdr sets: a clean check runs in a fresh checkout generation each
 // attempt, and its logical location is compared separately, so the path itself is not environment.
-const terminalVariables=new Set(['COLORTERM','HC_SCOPE','HC_TERMINAL_ID','HC_TERMINAL_SOCKET','PWD','TERM','TERM_PROGRAM']);
+const terminalVariables=new Set(['COLORTERM','HC_SCOPE','HC_TERMINAL_ID','HC_TERMINAL_SOCKET','PWD','TERM','TERM_PROGRAM','TERM_PROGRAM_VERSION']);
 
 const cmdBuiltins=new Set([
   'assoc','break','call','cd','chdir','cls','color','copy','date','del','dir','dpath',
@@ -352,7 +352,6 @@ function commandInputs(spec:CheckCommandInput,trackMissing:boolean,admitted=fals
             requirePython(python,'python.exe on the npm lifecycle PATH',lifecyclePath);
           }
           const operands=forwarded.map(arg=>arg.replaceAll('\\','/').replace(/^\.\//,''));
-          const selected=suite?operands:undefined;
           let checksTemporal=false;
           if(Array.isArray(declarations))for(const declared of declarations){
             if(!declared||typeof declared.path!=='string'||!declared.path||
