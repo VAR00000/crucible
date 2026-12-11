@@ -25,7 +25,7 @@ type ReadClaim={name:string;progress:boolean;first:number;seq:number;lease:strin
 type Writer=(event:WatchEvent)=>void;
 export type WatchClaim={name:string;seq:number;event:WatchEvent;lease:string;wake:Hook;attempt:number};
 type ChatConnection={name:string;session:string;generation:string;cursor:number;progress_cursor:number;
-  lease:string|null;lease_until:number;failure:string|null;attempts:number;retry_at:number;last_delivery:number|null;session_id:string|null};
+  lease:string|null;lease_until:number;failure:string|null;attempts:number;retry_at:number;last_delivery:number|null;session_id:string|null;process?:string|null};
 export type ChatClaim={name:string;session:string;sessionId?:string|null;generation:string;lease:string;attempt:number}&
   ({seq:number;event:WatchEvent}|{replacement:number;eventId:string});
 export type WatchResult={failure?:string;durationMs?:number;exitCode?:number|null;stdoutBytes?:number;stderrBytes?:number;stdout?:string;stderr?:string};
@@ -123,15 +123,29 @@ export function readSuperagentSetup(state:string,project:string|undefined,goals:
 }
 
 /**
- * Whether a Claude Code process may be a connected superagent chat. A chat connected without its session ID
- * cannot be ruled out, so any such chat counts for every Claude Code process.
+ * Whether an owner command may come from a connected superagent chat (#767, #772). `marked` says Claude Code's shell
+ * markers (CLAUDECODE, CLAUDE_CODE_SESSION_ID) are set; `ancestors` are the live Claude Code processes above the command.
+ * A chat matches when its recorded Claude Code process is one of the ancestors, whatever the environment says, or by its
+ * session ID. Without a session ID (none known for the chat, or unset in a Claude Code process) any chat counts.
+ * Undefined `ancestors` asks only whether any chat is connected.
  */
-export function isConnectedSuperagentChat(state:string,sessionId:string|undefined):boolean{
+/** Claude Code processes ("pid identity") above a connect command, and which recorded ones are still alive. */
+export interface ChatProcesses {ancestors:string[];live?:(entry:string)=>boolean}
+
+export function isConnectedSuperagentChat(state:string,sessionId:string|undefined,marked=true,ancestors?:{pid:number;identity:string}[]):boolean{
   return readSuperagentQueue(state,false,(_queue,legacy,db)=>{
     if(legacy||!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_superagent_chats'").get())return false;
-    const storedId=db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='session_id'").get();
-    if(!storedId)return !!db.prepare('SELECT 1 FROM watch_superagent_chats LIMIT 1').get();
-    return !!db.prepare('SELECT 1 FROM watch_superagent_chats WHERE session_id IS NULL OR session_id=? LIMIT 1').get(sessionId??null);
+    const column=(name:string)=>!!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name=?").get(name);
+    const chats=db.prepare(`SELECT ${column('session_id')?'session_id':"'' AS session_id"},${column('process')?'process':'NULL AS process'}
+      FROM watch_superagent_chats`).all() as {session_id:string|null;process:string|null}[];
+    if(!chats.length)return false;
+    if(!ancestors)return true;
+    const processes=new Set(ancestors.map(item=>`${item.pid} ${item.identity}`));
+    if(chats.some(chat=>chat.process?.split(',').some(entry=>processes.has(entry))))return true;
+    if(!marked&&!ancestors.length)return false;
+    // A Claude Code process without a session ID may be the chat with its ID unset.
+    if(!sessionId)return true;
+    return chats.some(chat=>chat.session_id===null||chat.session_id===''||chat.session_id===sessionId);
   })??false;
 }
 
@@ -1304,16 +1318,16 @@ export class WatchQueue {
     });
   }
 
-  async verifySuperagentChat(actor:SuperagentActor,session:string,send:(session:string)=>Promise<string|undefined>,sessionId?:string){
+  async verifySuperagentChat(actor:SuperagentActor,session:string,send:(session:string)=>Promise<string|undefined>,sessionId?:string,chatProcesses?:ChatProcesses){
     this.assertChatConnection(actor,session);
     const generation=this.chatConnection(actor.name)?.generation;
     const failure=await send(session);
     if(failure!==undefined)throw Error(`Could not connect to Claude Code session "${session}". ${failure}`);
-    const lastDelivery=Date.now();
+    const lastDelivery=Date.now(),exited=this.exitedChatProcesses(actor.name,chatProcesses);
     return this.change(()=>{
       if(generation!==this.chatConnection(actor.name)?.generation)
         throw Error('The active chat changed while verifying this connection. Retry the connection.');
-      return {...this.recordChatConnection(actor,session,lastDelivery,sessionId),lastDelivery:new Date(lastDelivery).toISOString()};
+      return {...this.recordChatConnection(actor,session,lastDelivery,sessionId,chatProcesses?.ancestors,exited),lastDelivery:new Date(lastDelivery).toISOString()};
     });
   }
 
@@ -1324,29 +1338,40 @@ export class WatchQueue {
     this.superagents.require(actor.name,'watch','connect chat');
   }
 
-  connectSuperagentChat(actor:SuperagentActor,session:string,lastDelivery?:number,sessionId?:string){
-    return this.change(()=>this.recordChatConnection(actor,session,lastDelivery,sessionId));
+  connectSuperagentChat(actor:SuperagentActor,session:string,lastDelivery?:number,sessionId?:string,chatProcesses?:ChatProcesses){
+    const exited=this.exitedChatProcesses(actor.name,chatProcesses);
+    return this.change(()=>this.recordChatConnection(actor,session,lastDelivery,sessionId,chatProcesses?.ancestors,exited));
+  }
+
+  /** Recorded chat processes that have exited, checked before the write so the process probes never hold the queue lock. */
+  private exitedChatProcesses(name:string,chatProcesses?:ChatProcesses){
+    const recorded=this.chatConnection(name)?.process?.split(',')??[];
+    return new Set(chatProcesses?.live?recorded.filter(entry=>!chatProcesses.live!(entry)):[]);
   }
 
   /** Records the chat by name and, when known, by its stable session ID, which survives Claude Code renaming the chat. */
-  private recordChatConnection(actor:SuperagentActor,session:string,lastDelivery?:number,sessionId?:string){
+  private recordChatConnection(actor:SuperagentActor,session:string,lastDelivery?:number,sessionId?:string,ancestors:string[]=[],exited=new Set<string>()){
     this.assertChatConnection(actor,session);
     const {name}=actor;
     const current=this.chatConnection(name);
+    // A reconnect adds the new Claude Code processes and keeps every earlier one that is still alive, so connecting again
+    // from a detached or stand-in process cannot drop the chat's own process (#772).
+    const kept=(current?.process?.split(',')??[]).filter(entry=>!exited.has(entry));
+    const chatProcess=[...new Set([...ancestors,...kept])].join(',')||null;
     const id=sessionId??null;
     const result={name,session,...(id?{sessionId:id}:{})};
     if(current&&(id&&current.session_id?current.session_id===id:current.session===session)){
       if(lastDelivery!==undefined)this.db.prepare(`UPDATE watch_superagent_chats SET last_delivery=?,failure=NULL,
         attempts=0,retry_at=0 WHERE name=?`).run(lastDelivery,name);
       // A reconnect without an ID must not keep an earlier ID, or intake could not tell this chat apart.
-      this.db.prepare('UPDATE watch_superagent_chats SET session=?,session_id=? WHERE name=?').run(session,id,name);
+      this.db.prepare('UPDATE watch_superagent_chats SET session=?,session_id=?,process=? WHERE name=?').run(session,id,chatProcess,name);
       return result;
     }
     const registration=this.row(name)!;
-    this.db.prepare(`INSERT INTO watch_superagent_chats(name,session,session_id,generation,cursor,progress_cursor,last_delivery) VALUES (?,?,?,?,?,?,?)
-      ON CONFLICT(name) DO UPDATE SET session=excluded.session,session_id=excluded.session_id,generation=excluded.generation,
+    this.db.prepare(`INSERT INTO watch_superagent_chats(name,session,session_id,process,generation,cursor,progress_cursor,last_delivery) VALUES (?,?,?,?,?,?,?,?)
+      ON CONFLICT(name) DO UPDATE SET session=excluded.session,session_id=excluded.session_id,process=excluded.process,generation=excluded.generation,
         last_delivery=excluded.last_delivery,failure=NULL,attempts=0,retry_at=0`)
-      .run(name,session,id,randomUUID(),registration.cursor,registration.progress_cursor,lastDelivery??null);
+      .run(name,session,id,chatProcess,randomUUID(),registration.cursor,registration.progress_cursor,lastDelivery??null);
     if(current)this.db.prepare('INSERT INTO watch_superagent_chat_replacements(name,session,event_id) VALUES (?,?,?)')
       .run(name,current.session,current.generation);
     return result;

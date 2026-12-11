@@ -96,6 +96,12 @@ For a fix the owner needs released urgently, export with `--hotfix`. It first ca
 
 Changelog entries go in `changes/` fragments (see [publishing releases](#publishing-releases)), so merging `main` into a branch whose CI passed does not conflict on `CHANGELOG.md` and needs no second export.
 
+## Production scenarios
+
+`test/temporal/prod-scenarios.test.mjs` replays the flows the owner and a connected superagent run, end to end: the real CLI (owner and `--as` superagent), a real Temporal service and worker, the planning-turn reader, delivery admission, the dashboard snapshot (`DashboardData`) and the watcher events the superagent reads (`watchObservation`). Only the model replies are scripted, and delivery roles wait instead of launching a CLI. Unit tests that stub one side of a join, such as planning in the superagent tests or the superagent in the dashboard tests, cannot see a flow that breaks between them (public #34, #37, #38).
+
+A fix for a bug the owner reported, such as a public issue, adds a scenario there that follows the reported steps and asserts what the owner sees: the dashboard state, the superagent's events and briefs, and the CLI result. Show it failing before the fix. Add focused unit tests as usual; the scenario does not replace them. Where a scenario cannot run, for example a third-party CLI's own behavior, say so in the pull request.
+
 ## Prose with every change
 
 The superagent and the owner know what Crucible does only from its prose ([invariant 13](../ARCHITECTURE.md#invariants)). A change that adds or alters a feature or behavior updates in the same pull request:

@@ -3,6 +3,7 @@ import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {delimiter,join} from 'node:path';
 import {test,type TestContext} from 'node:test';
@@ -24,6 +25,7 @@ function startFixture(t:TestContext,settings:Record<string,unknown>={}){
   t.after(()=>opened?.close());
   const {state,queue}=fixture(t),{repo,git}=fixtureGit(state),file=join(state,'factory.sqlite');
   const config=join(repo,'crucible.json'),request=join(state,'request.txt'),brief=join(state,'brief.json'),dispatch=join(state,'dispatched.json');
+  const turn=join(state,'planning-turn.json'),delegations=join(state,'delegations.log'),delegationFailure=join(state,'delegation-fails');
   const original={id:'sample',repo:'.',target:'main',checks:[{name:'check',executable:process.execPath,args:['-v']}],...settings};
   const configure=(changes:Record<string,unknown>={})=>writeFileSync(config,JSON.stringify({...original,...changes}));
   configure();
@@ -37,15 +39,19 @@ function startFixture(t:TestContext,settings:Record<string,unknown>={}){
   const run=cliDouble(state,{
     './backend-model-inspection.ts':`export async function inspectBackendModels(){ throw Error('Unexpected provider probe'); }`,
     './temporal-delegation.ts':`
-      import {writeFileSync} from 'node:fs';
+      import {appendFileSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
       import {openTickets} from ${JSON.stringify(new URL('../src/tickets.ts',import.meta.url).href)};
       export function assertIntakeTarget(){}
       export async function processTemporalConsoleTurn(store,_state,id){
         const intake=store.intake(id);
         writeFileSync(${JSON.stringify(dispatch)},JSON.stringify(intake));
-        return store.updateIntake(id,intake.revision,{pending:false});
+        // A test can script what the planning turn settles.
+        const turn=existsSync(${JSON.stringify(turn)})?JSON.parse(readFileSync(${JSON.stringify(turn)},'utf8')):{};
+        return store.updateIntake(id,intake.revision,{pending:false,...turn});
       }
       export async function delegateSelectedTemporalIntake(store,_state,id){
+        appendFileSync(${JSON.stringify(delegations)},id+'\\n');
+        if(existsSync(${JSON.stringify(delegationFailure)}))throw Error('The Temporal worker is unreachable.');
         const result=await openTickets(store,id);
         writeFileSync(${JSON.stringify(dispatch)},JSON.stringify(store.intake(id)));
         return result;
@@ -63,7 +69,7 @@ function startFixture(t:TestContext,settings:Record<string,unknown>={}){
     assert.match(result.stderr,reason);
     return result;
   };
-  return {state,queue,repo,git,store,original,configure,config,request,brief,dispatch,tracker,token,name,run,grant,intake,submit,refuse};
+  return {state,queue,repo,git,store,original,configure,config,request,brief,dispatch,turn,delegations,delegationFailure,tracker,token,name,run,grant,intake,submit,refuse};
 }
 
 test('a project start grant binds the qualified native permission settings for every backend',t=>{
@@ -458,6 +464,45 @@ test('the start grant that admitted a request may answer its route question and 
   assert.equal(f.store.intake(owner.id).messages.length,ownerPlan.messages.length);
 });
 
+// #837: the start grant's go-ahead admits delivery itself; a failed admission is reported, and a retry admits it.
+test('a start grant\'s go-ahead admits delivery, and a retry after a failed admission admits it',t=>{
+  const f=startFixture(t);
+  f.grant();
+  const admitted=f.run(f.intake,f.name);
+  assert.equal(admitted.status,0,admitted.stderr);
+  const request=f.store.intakes()[0]!;
+  const route=f.store.updateIntake(request.id,request.revision,{pending:false,
+    temporalAdmission:{...request.temporalAdmission,runId:'planning-run'} as Intake['temporalAdmission'],
+    messages:[...request.messages,{role:'assistant',content:'Suggested route: none (direct ticket). Reply proceed, skip, or name another route.',ownerPending:true}]});
+  const index=route.messages.length-1;
+  f.queue.observe({time:new Date().toISOString(),complete:true,active:[route.id],uncertain:[],candidates:[{key:'route',stable:true,holdType:'planning',
+    hold:planningWatchHold(route.id,index,route.messages[index]!.content),
+    event:{kind:'needs-owner',project:route.project,goal:route.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
+  const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===route.id)!.event.id;
+  assert.equal(f.run(['superagent','claim',event],f.name).status,0);
+  const file=join(f.state,'proceed.json');
+  writeFileSync(file,JSON.stringify({decision:'proceed',reason:'The person asked for it.'}));
+  const answer=()=>f.run(['superagent','answer',event,file,'--json'],f.name);
+  const delegated=()=>existsSync(f.delegations)?readFileSync(f.delegations,'utf8').trim().split('\n').filter(Boolean):[];
+  // The planning turn settles the plan with the go-ahead; admission then fails once.
+  writeFileSync(f.turn,JSON.stringify({ready:true,start:true,deliveryStartAt:Date.now(),brief:{outcome:'Use JSON.',acceptance:['The response is JSON.'],dependencies:[]}}));
+  writeFileSync(f.delegationFailure,'');
+  const failed=answer();
+  assert.equal(failed.status,1,failed.stdout);
+  assert.match(failed.stderr,/worker is unreachable/);
+  const plan=f.store.intakes().find(item=>item.continuationOf===request.id)!;
+  assert.deepEqual(delegated(),[plan.id],'the answer admits the plan it started');
+  // The failed answer leaves the plan queued and the event open, so the superagent can retry it.
+  const after=f.store.intake(plan.id);
+  assert.deepEqual([after.ready,after.start,after.temporalAdmission],[true,true,undefined]);
+  assert.equal(f.queue.superagents.snapshot().events.find(item=>item.event.id===event)?.status,'pending');
+  unlinkSync(f.delegationFailure);
+  assert.equal(f.run(['superagent','claim',event],f.name).status,0);
+  const retried=answer();
+  assert.equal(retried.status,0,retried.stderr);
+  assert.deepEqual(delegated(),[plan.id,plan.id]);
+});
+
 // #829 (public #38): the owner's start of a settled plan answers its planning hold for the superagent that claimed it.
 test('the owner starting a settled plan resolves the planning event a superagent claimed',async t=>{
   const f=startFixture(t);
@@ -504,6 +549,8 @@ test('owner authority delegated to a superagent runs goal commands under --as, i
   assert.match(missing.stderr,/No registered project has the id missing/);
   assert.ok(permissions('--grant','owner','--project','sample').includes('owner'));
   assert.deepEqual(f.queue.superagents.get(f.name).ownerProjects,['sample']);
+  // An id that also names a folder beside the command is still an id (#828).
+  mkdirSync(join(f.state,'sample'),{recursive:true});
   const archived=f.run(['project','archive','sample'],f.name);
   assert.equal(archived.status,0,archived.stderr);
   assert.match(archived.stdout,/sample is archived/);
@@ -514,6 +561,22 @@ test('owner authority delegated to a superagent runs goal commands under --as, i
   const moved=f.run(['submit',edited,f.brief],f.name);
   assert.equal(moved.status,1,moved.stdout);
   writeFileSync(edited,approved);
+  assert.deepEqual(f.store.intakes(),[]);
+  // Credentials are checked in the text the handlers read: an escaped token in a JSON brief and a retry report count too (#828).
+  const escaped=join(f.state,'escaped-brief.json');
+  writeFileSync(escaped,JSON.stringify({outcome:'Use JSON.',acceptance:['The response is JSON.']})
+    .replace('Use JSON.','Use '+[...f.token].map(char=>'\\u'+char.charCodeAt(0).toString(16).padStart(4,'0')).join('')));
+  f.refuse(['submit',edited,escaped],/Remove the credential/);
+  const report=join(f.state,'retry-report.txt');
+  writeFileSync(report,'Retry with '+f.token);
+  f.refuse(['intake',edited,f.request,'--retry-report',report],/Remove the credential/);
+  writeFileSync(report,Buffer.from('Retry with '+f.token,'utf16le'));
+  f.refuse(['intake',edited,f.request,'--retry-report',report],/Remove the credential/);
+  if(process.platform!=='win32'){
+    const fifo=join(f.state,'brief.fifo');
+    assert.equal(spawnSync('mkfifo',[fifo]).status,0);
+    f.refuse(['submit',edited,fifo],/not a regular file/);
+  }
   assert.deepEqual(f.store.intakes(),[]);
   permissions('--grant','owner');
   assert.deepEqual(f.queue.superagents.get(f.name).ownerProjects,['sample','*']);

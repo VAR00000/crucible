@@ -12,7 +12,8 @@ import {FactoryStore} from '../src/store.ts';
 import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
 import {WatchDelivery} from '../src/watch-delivery.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
-import {cliDouble} from './superagent-fixture.ts';
+import {cliDouble,insideClaudeCode} from './superagent-fixture.ts';
+import {randomUUID} from 'node:crypto';
 
 const log = '.crucible-run/admitted-commands.jsonl';
 const script = '.claude/crucible-guard.mjs';
@@ -387,19 +388,23 @@ test('a remote writer request reaches the connected chat once and accepts only m
       if(!['connected-chat','unrelated-chat'].includes(session))return 'Claude Code session not found.';
     };
   `};
-  // The test may itself run inside Claude Code; the connection must not pick up that session's ID.
+  // The test may itself run inside Claude Code, so each chat connects from a stand-in Claude Code process with its own
+  // session ID, and the owner acts from another Claude Code session. Otherwise the owner would be refused (#772).
   const chatEnv={CLAUDE_CODE_SESSION_ID:undefined};
   const cli=cliDouble(state,modules,token,state,chatEnv),other=cliDouble(state,modules,otherToken,state,chatEnv);
+  const owner=cliDouble(state,modules,token,state,{CLAUDECODE:'1',CLAUDE_CODE_SESSION_ID:randomUUID()});
   queue.installSuperagent({...superagentDefaults,name:'writer-chat',credential:'fixture',tokenHash:hashSuperagentToken(token),tool:'claude'});
   queue.installSuperagent({...superagentDefaults,name:'other-chat',credential:'fixture',tokenHash:hashSuperagentToken(otherToken),tool:'claude'});
-  const run=(args:string[],name?:string)=>cli(args,name);
+  const run=(args:string[],name?:string)=>name?cli(args,name):owner(args);
   const ok=(result:ReturnType<typeof run>)=>assert.equal(result.status,0,result.stderr);
   const refused=(result:ReturnType<typeof run>,pattern:RegExp)=>{
     assert.equal(result.status,1,result.stdout);
     assert.match(result.stderr,pattern);
   };
-  ok(run(['superagent','connect','--session','connected-chat'],'writer-chat'));
-  ok(other(['superagent','connect','--session','unrelated-chat'],'other-chat'));
+  for(const result of insideClaudeCode(state,[
+    cliDouble(state,modules,token,state,{CLAUDE_CODE_SESSION_ID:randomUUID()}).command(['superagent','connect','--session','connected-chat'],'writer-chat'),
+    cliDouble(state,modules,otherToken,state,{CLAUDE_CODE_SESSION_ID:randomUUID()}).command(['superagent','connect','--session','unrelated-chat'],'other-chat')]))
+    ok(result as ReturnType<typeof run>);
   const input={project:'fixture',goal:'goal',ticket:'ticket-1',attempt:1,superagent:'writer-chat',runBranch:'runs/ticket-1',
     repositoryUrl:'file:///fixture/repository',brief:'Write the requested change.\nRun the captured checks.'};
   const request=queue.requestRemoteWriter(input);

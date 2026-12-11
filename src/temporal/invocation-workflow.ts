@@ -412,6 +412,7 @@ export interface TicketRun {
   heldClass:string|undefined;
   pendingAnswer:HoldAnswer|undefined;
   revokedAsk:DecisionRecord|undefined;
+  revokedHeld:DecisionRecord|undefined;
   splitDecisions:WeakMap<Split, string>;
   revokes:string[];
   revokedTexts:Set<string>;
@@ -518,6 +519,7 @@ function prepareTicket(invocation:Invocation,children:Contribution[],review:Revi
   run.heldClass=undefined;
   run.pendingAnswer=undefined;
   run.revokedAsk=undefined;
+  run.revokedHeld=undefined;
   run.splitDecisions=new WeakMap<Split,string>();
   run.revokes=[];
   run.revokedTexts=new Set<string>(amendments.revoked);
@@ -1077,6 +1079,8 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
   if(CancellationScope.current().consideredCancelled)return await CancellationScope.current().cancelRequested;
   if(run.amendments.instructions.length>run.amendments.applied||run.revokes.length||run.amendments.rebuild){
     const pending=run.amendments.instructions.slice(run.amendments.applied);
+    // An answer or amendment ends the revoked-decision hold; a pause alone keeps it open (#834).
+    if(run.revokedHeld){if(run.revokedAsk===run.revokedHeld)run.revokedAsk=undefined;run.revokedHeld=undefined;}
     const revoking=run.revokes.splice(0);
     for(const id of revoking){
       if(!run.ledgerLocation)break;
@@ -1113,14 +1117,20 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
   }
   // A revoked decision returns the ticket to the owner before anything runs again; its class counts again.
   if(run.revokedAsk){
-    const {hold,reason}=revokedDecisionHold(run,run.revokedAsk);
-    if(run.loop&&run.currentReview?.sourceContribution)return escalate(run,{...hold,ownerOnly:true},{needs:'contribution',outcome:{
+    const record=run.revokedAsk;
+    const {hold,reason}=revokedDecisionHold(run,record);
+    const keepOnPause=patched('revoked-hold-pause');
+    if(!keepOnPause)run.revokedAsk=undefined;
+    if(run.loop&&run.currentReview?.sourceContribution){run.revokedAsk=undefined;return escalate(run,{...hold,ownerOnly:true},{needs:'contribution',outcome:{
       state:'unavailable',directory:run.owner.directory,verification:{
         status:'unavailable',pass:false,base:run.currentReview.base,directory:run.owner.directory,findings:[],evidence:[],
       },
-    }});
+    }});}
     run.loop?.hold();
+    // The hold stays pending until it is answered, so a pause and resume asks the owner again.
+    if(keepOnPause)run.revokedHeld=record;
     const response=await escalate(run,hold,{needs:'revoked-decision',deadline:'owner-response'});
+    run.revokedAsk=undefined;run.revokedHeld=undefined;
     if(response==='expired'){
       run.loop?.end();
       run.ticketState={phase:'expired'};
@@ -1969,7 +1979,6 @@ async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:number):Prom
 }
 
 function revokedDecisionHold(run:TicketRun,record:DecisionRecord){
-  run.revokedAsk=undefined;
   if(record.settles)run.heldClass=record.settles;
   observeStage(run,'NeedsOwner',run.owner,undefined,undefined,`The owner revoked decision ${record.id}`);
   const reason=`The owner revoked decision ${record.id} (${record.title}); the brief no longer contains it and its class counts again.`;

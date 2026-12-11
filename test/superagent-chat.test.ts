@@ -10,7 +10,7 @@ import {claudeSessionLookup,findClaudeSession,parseClaudeSessions,resolveClaudeS
 import {chatMessage,chatMessageLimit,claudeChatSender} from '../src/superagent-chat.ts';
 import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
 import {WatchDelivery} from '../src/watch-delivery.ts';
-import {readSuperagentSetup,WatchQueue} from '../src/watch-queue.ts';
+import {isConnectedSuperagentChat,readSuperagentSetup,WatchQueue} from '../src/watch-queue.ts';
 import {cliDouble} from './superagent-fixture.ts';
 import {dashboardBanner} from '../src/watch-events.ts';
 
@@ -438,4 +438,31 @@ test('connect accepts Crucible messages in Claude Code user settings and retries
   assert.equal(unreadable.status,0,unreadable.stderr);
   assert.equal(JSON.parse(unreadable.stdout).inbound,'unreadable');
   assert.equal(readFileSync(join(config,'settings.json'),'utf8'),'{ "theme": ','an unreadable file is never rewritten');
+});
+
+test('a reconnect keeps the chat\'s live Claude Code process and an owner command below it is refused (#772)',t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-chat-process-')),queue=new WatchQueue(state),actor={name:'lookout'};
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  queue.installSuperagent({...superagentDefaults,name:actor.name,credential:'fixture',tokenHash:hashSuperagentToken('sa_'+'d'.repeat(43)),tool:'claude'});
+  const chat={pid:100,identity:'1000'},stand={pid:200,identity:'2000'},other={pid:300,identity:'3000'};
+  const entry=(item:{pid:number;identity:string})=>`${item.pid} ${item.identity}`;
+  queue.connectSuperagentChat(actor,'chat',undefined,'chat-id',{ancestors:[entry(chat)]});
+  // A reconnect from a detached process, or under a short-lived stand-in, records no process or another one.
+  queue.connectSuperagentChat(actor,'chat',undefined,'fake-id',{ancestors:[],live:()=>true});
+  queue.connectSuperagentChat(actor,'chat',undefined,'fake-id',{ancestors:[entry(stand)],live:item=>item===entry(chat)});
+  assert.equal(isConnectedSuperagentChat(state,'another-id',true,[chat]),true,'the chat itself, with a changed session ID');
+  assert.equal(isConnectedSuperagentChat(state,undefined,false,[stand,chat]),true,'below a stand-in, markers unset');
+  assert.equal(isConnectedSuperagentChat(state,'another-id',true,[other]),false,'another Claude Code chat with its own ID');
+  assert.equal(isConnectedSuperagentChat(state,undefined,true,[other]),true,'a Claude Code process with its session ID unset');
+  assert.equal(isConnectedSuperagentChat(state,undefined,false,[other]),true,'a Claude Code process with both markers unset');
+  assert.equal(isConnectedSuperagentChat(state,undefined,false,[]),false,'a terminal');
+  // Connecting a new chat keeps the previous chat's process while it lives; that chat stays refused.
+  const next={pid:400,identity:'4000'};
+  queue.connectSuperagentChat(actor,'new-chat',undefined,'new-id',{ancestors:[entry(next)],live:()=>true});
+  assert.equal(isConnectedSuperagentChat(state,'chat-id-renewed',true,[chat]),true,'the previous chat');
+  assert.equal(isConnectedSuperagentChat(state,'another-id',true,[next]),true,'the new chat');
+  // Once the chat's process has exited, the next connection drops it.
+  queue.connectSuperagentChat(actor,'new-chat',undefined,'new-id',{ancestors:[],live:item=>item!==entry(chat)});
+  assert.equal(isConnectedSuperagentChat(state,'another-id',true,[chat]),false);
+  assert.equal(isConnectedSuperagentChat(state,'another-id',true,[next]),true);
 });

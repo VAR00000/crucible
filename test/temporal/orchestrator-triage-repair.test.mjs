@@ -2,6 +2,8 @@ import '../require-harness.ts';
 import {herdrCoreSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {existsSync,readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {acceptance,answerOnce,fixtureTriageCommands,ruling,triageScenario} from './orchestrator-triage-case.mjs';
 import {recordFindingsRulings,revokeTicketDecision} from '../../src/temporal/activities.mjs';
 
@@ -107,9 +109,14 @@ test('unrelated date-reader and amount-writer findings do not stop workflow repa
 test('a decision revoked after its ruling was applied leaves the contribution input too (#816)',{skip:herdrCoreSkip,timeout:300_000},async t=>{
   let revoked=false,answered=false;
   const {result,contributor}=await triageScenario(t,{passWhen:'Owner: keep the acceptance as written.',contributionFinding:{pass:true},
-    drive:async(handle,reports)=>{
+    drive:async(handle,reports,root)=>{
       const active=reports.decided?.find(item=>item.status==='active');
-      if(!revoked&&active&&(await handle.query('controlState')).pendingAmendments===0){
+      // Revoke only once the contribution has run with the ruling; slow runners apply it before the contribution starts.
+      const received=()=>{
+        const file=join(root,'contributor-inputs.jsonl');
+        return existsSync(file)&&readFileSync(file,'utf8').includes('Settled by Orchestrator');
+      };
+      if(!revoked&&active&&(await handle.query('controlState')).pendingAmendments===0&&received()){
         revoked=true;
         await handle.executeUpdate('revokeDecision',{args:[{decision:active.id,expectedRevision:reports.controlRevision}]});
         return true;
@@ -129,4 +136,37 @@ test('a decision revoked after its ruling was applied leaves the contribution in
   assert.doesNotMatch(last,/Settled by Orchestrator/,'the revoked ruling stays out of the contribution input');
   assert.match(last,/Owner: keep the acceptance as written\./);
   assert.equal(result.amendment.instructions.some(text=>/Settled by Orchestrator/.test(text)),false,'the ticket outcome omits the revoked ruling (#817)');
+});
+
+for(const [variant,contributionFinding] of [['',undefined],[' of a contribution',{pass:true}]])
+test(`a pause and resume keeps the open revoked-decision hold${variant} (#834)`,{skip:herdrCoreSkip,timeout:300_000},async t=>{
+  let revoked=false,paused=false,answered=false,revokedHold;
+  const {result,developer,contributor}=await triageScenario(t,{passWhen:'Owner: keep the acceptance as written.',contributionFinding,
+    drive:async(handle,reports)=>{
+      const active=reports.decided?.find(item=>item.status==='active');
+      if(!revoked&&active&&(await handle.query('controlState')).pendingAmendments===0){
+        revoked=true;
+        await handle.executeUpdate('revokeDecision',{args:[{decision:active.id,expectedRevision:reports.controlRevision}]});
+        return true;
+      }
+      if(paused&&!answered&&reports.needs)assert.match(reports.needs.reason,/revoked decision D-/,'after resume the ticket asks the revoke question again');
+      if(!revoked||answered||!/revoked decision D-/.test(reports.needs?.reason??''))return false;
+      if(!paused){
+        paused=true;revokedHold=reports.needs.id;
+        await handle.signal('pause');
+        for(let i=0;i<200&&(await handle.query('controlState')).phase!=='Paused';i++)await new Promise(resolve=>setTimeout(resolve,50));
+        assert.equal((await handle.query('controlState')).phase,'Paused');
+        await handle.signal('resume');
+        return true;
+      }
+      answered=true;
+      const keep=reports.needs.ask.suggestions.find(item=>item.label==='Keep the acceptance');
+      await handle.executeUpdate('answerHold',{args:[{hold:reports.needs.id,answer:keep.id,expectedRevision:reports.controlRevision}]});
+      return true;
+    }});
+  assert.equal(revoked&&paused,true);
+  assert.equal(answered,true,'after resume the ticket still asks the revoke question');
+  assert.ok(revokedHold);
+  assert.equal(result.verification.pass,true,JSON.stringify(result.verification).slice(0,800));
+  assert.match((contributionFinding?contributor:developer).at(-1),/Owner: keep the acceptance as written\./);
 });

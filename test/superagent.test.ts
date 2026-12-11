@@ -14,11 +14,12 @@ import {WatchQueue} from '../src/watch-queue.ts';
 import {installSuperagent} from '../src/superagent-install.ts';
 import {hashSuperagentToken} from '../src/superagent-queue.ts';
 import {chatSessionRun} from '../src/superagent-cli.ts';
+import {claudeCodeAncestors} from '../src/windows-job.ts';
 import {loadProject} from '../src/project.ts';
 import {FactoryStore} from '../src/store.ts';
 import {ensureTemporalRoute} from '../src/temporal-route.ts';
 import {codexPermissionFingerprint} from '../src/codex-permissions.ts';
-import {cliDouble,fixture,fixtureGit,limits} from './superagent-fixture.ts';
+import {cliDouble,fixture,fixtureGit,insideClaudeCode,limits} from './superagent-fixture.ts';
 import {fixtureStates} from './dashboard-fixtures.ts';
 import {readWatchAcl,requireHookFixtureRoot,sandboxGroup,watchAcl,watchState} from './watch-fixtures.ts';
 
@@ -146,10 +147,24 @@ line({type:'result',is_error:false,result:'CRUCIBLE_MESSAGE_DELIVERED'});`);
   writeFileSync(config,JSON.stringify({version:1,superagentChatCommand:{executable:process.execPath,args:[sender]}}));
   const chatEnv={CRUCIBLE_CONFIG:config,CLAUDECODE:undefined};
   const run=cliDouble(state,{},undefined,state,{...chatEnv,CLAUDE_CODE_SESSION_ID:sessionId});
-  const connected=run(['superagent','connect','--session','owner-chat','--json'],'superagent');
-  assert.equal(connected.status,0,connected.stderr);
-  assert.deepEqual({...JSON.parse(connected.stdout),lastDelivery:undefined},{name:'superagent',session:'owner-chat',sessionId,lastDelivery:undefined});
-  assert.ok(!connected.stdout.includes(token));
+  // The chat connects from its own Claude Code process, which the connection records (#772). Its commands that unset or
+  // change Claude Code's markers are still refused, and so is any Claude Code process with no session ID.
+  const unmarked={...chatEnv,CLAUDE_CODE_SESSION_ID:undefined};
+  const [connected,...chatCommands]=insideClaudeCode(state,[run.command(['superagent','connect','--session','owner-chat','--json'],'superagent'),
+    ...[unmarked,{...unmarked,CLAUDECODE:'1',CLAUDE_CODE_SESSION_ID:randomUUID()}].flatMap(env=>[
+      cliDouble(state,{},undefined,state,env).command(['intake','unused.json','unused.txt']),
+      cliDouble(state,{},undefined,state,env).command(['pause','--intake','goal','0',randomUUID()])])]);
+  assert.equal(connected!.status,0,connected!.stderr);
+  for(const refused of chatCommands){
+    assert.equal(refused.status,1,refused.stderr);
+    assert.match(refused.stderr,/would act as owner/);
+  }
+  const [stripped,other]=insideClaudeCode(state,[cliDouble(state,{},undefined,state,unmarked).command(['intake','unused.json','unused.txt']),
+    cliDouble(state,{},undefined,state,{...unmarked,CLAUDECODE:'1',CLAUDE_CODE_SESSION_ID:randomUUID()}).command(['intake','unused.json','unused.txt'])],{native:true});
+  assert.match(stripped!.stderr,/would act as owner/);
+  assert.doesNotMatch(other!.stderr,/would act as owner/);
+  assert.deepEqual({...JSON.parse(connected!.stdout),lastDelivery:undefined},{name:'superagent',session:'owner-chat',sessionId,lastDelivery:undefined});
+  assert.ok(!connected!.stdout.includes(token));
   const protectedConnect=cliDouble(state,{},undefined,state,{CRUCIBLE_SUPERAGENT_NAME:'other'})(
     ['superagent','connect','--session','replacement'],'superagent');
   assert.equal(protectedConnect.status,1,protectedConnect.stderr);
@@ -199,7 +214,8 @@ line({type:'result',is_error:false,result:'CRUCIBLE_MESSAGE_DELIVERED'});`);
       assert.match(refused.stderr,/would act as owner/,session);
     }
   }
-  assert.doesNotMatch(intake({}).stderr,/would act as owner/);
+  // An owner terminal outside Claude Code still acts as owner. The suite can itself run inside a Claude Code session.
+  if(!claudeCodeAncestors(process.pid).length)assert.doesNotMatch(intake({}).stderr,/would act as owner/);
 });
 
 test('a project start grant fences branch switches before admission and pins the policy passed to Temporal',t=>{

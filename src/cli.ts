@@ -46,7 +46,7 @@ import type {LeaseCommand} from './lease-cli.ts';
 import type {SuperagentInvocation} from './superagent-cli.ts';
 import {SuperagentTokenPathError} from './superagent-queue.ts';
 import {assertSuperagentStartText,captureSuperagentStart,retainSuperagentStart,SuperagentStartRefused} from './superagent-start.ts';
-import {inSuperagentWake} from './windows-job.ts';
+import {claudeCodeAncestors,inSuperagentWake} from './windows-job.ts';
 import {redactCredentials,reportOutput} from './report-output.ts';
 
 interface CommandSyntax {
@@ -417,30 +417,60 @@ try{
 if(ownerControlCommands.has(commandName)&&!asSuperagent){
   // A connected superagent chat acts through its scoped identity. Goal control, hold answers and permission changes
   // without --as would act as owner, whatever the person typed in the chat (#767). The owner uses the dashboard or a
-  // terminal outside the connected chat. Claude Code marks its shell tools with CLAUDECODE; older versions omit the session ID.
-  const sessionId=process.env.CLAUDE_CODE_SESSION_ID||undefined;
-  if(sessionId||process.env.CLAUDECODE){
-    try{
-      // Intake resolves its state from the repository, as before. The others keep their state but are checked against both.
-      const repository=explicitState===undefined?await repositoryState(process.cwd(),state).catch(error=>{if(commandName==='intake')throw error;return state;}):state;
-      if(commandName==='intake')state=repository;
-      if(isConnectedSuperagentChat(state,sessionId)||repository!==state&&isConnectedSuperagentChat(repository,sessionId))
+  // terminal outside the connected chat. Claude Code marks its shell tools with CLAUDECODE and CLAUDE_CODE_SESSION_ID,
+  // which an agent can unset or change, so a live Claude Code ancestor counts too, and the chat's own Claude Code
+  // process, recorded at connect, is refused whatever the environment says (#772).
+  const sessionId=process.env.CLAUDE_CODE_SESSION_ID||undefined,marked=!!(sessionId||process.env.CLAUDECODE);
+  try{
+    // Intake resolves its state from the repository, as before. The others keep their state but are checked against both.
+    const repository=explicitState===undefined?await repositoryState(process.cwd(),state).catch(error=>{if(marked&&commandName==='intake')throw error;return state;}):state;
+    if(marked&&commandName==='intake')state=repository;
+    const states=repository===state?[state]:[state,repository];
+    // Without markers this check is new (#772); a state it cannot read keeps the earlier behaviour and lets the command run.
+    const connected=(...args:Parameters<typeof isConnectedSuperagentChat>)=>{
+      try{return isConnectedSuperagentChat(...args);}catch(error){if(marked)throw error;return false;}
+    };
+    if(states.some(item=>connected(item,sessionId))){
+      let ancestors:{pid:number;identity:string}[]=[];
+      // Without the helper only the markers decide, as before.
+      try{ancestors=claudeCodeAncestors(process.pid);}
+      catch(error){console.error(`Could not check for a Claude Code parent process. ${(error as Error).message} Run crucible doctor for details.`);}
+      if(states.some(item=>connected(item,sessionId,marked,ancestors)))
         throw Error(commandName==='intake'?missingIntakeIdentity:ownerOnlyInChat(commandName));
-    }catch(error){
-      const message=redactCredentials((error as Error).message);
-      console.error(message);
-      if(message===ownerOnlyInChat(commandName)||message===missingIntakeIdentity){
-        const {auditSuperagentCommand}=await import('./superagent-actions.ts');
-        auditSuperagentCommand(state,'owner',commandName,undefined,'Refused in a connected superagent chat');
-      }
-      process.exit(1);
     }
+  }catch(error){
+    const message=redactCredentials((error as Error).message);
+    console.error(message);
+    if(message===ownerOnlyInChat(commandName)||message===missingIntakeIdentity){
+      const {auditSuperagentCommand}=await import('./superagent-actions.ts');
+      auditSuperagentCommand(state,'owner',commandName,undefined,'Refused in a connected superagent chat');
+    }
+    process.exit(1);
   }
 }
 const jsonOutput = options.has('json');
 const output=()=>reportOutput(state);
 const root = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', import.meta.url));
 let superagentContext:SuperagentInvocation|undefined,delegatedOwner:SuperagentInvocation|undefined;
+/**
+ * Checks every file a delegated owner command names for credentials, as the handlers will read them: the raw text and,
+ * for JSON, the decoded text, so an escaped token (\uXXXX) is caught too, and without NULs (UTF-16 text read as UTF-8).
+ * Operands that name a directory are ids, not files. A pipe or device is refused, since it gives the handler other text than the check.
+ */
+function assertDelegatedFiles(state:string,token:string,paths:string[]){
+  for(const path of paths){
+    if(!existsSync(path))continue;
+    const stat=statSync(path);
+    if(stat.isDirectory())continue;
+    if(!stat.isFile())throw new SuperagentStartRefused(`${path} is not a regular file. Pass request and brief files as regular files.`);
+    const text=readFileSync(path,'utf8');
+    assertSuperagentStartText(state,token,text);
+    if(text.includes('\0'))assertSuperagentStartText(state,token,text.replaceAll('\0',''));
+    let decoded:string|undefined;
+    try{decoded=JSON.stringify(JSON.parse(text));}catch{/* not JSON */}
+    if(decoded!==undefined)assertSuperagentStartText(state,token,decoded);
+  }
+}
 /** Owner authority for one project acts only on that registered project, as its file named it when the command was authorized. */
 function assertDelegatedProject(store:FactoryStore,owner:string,project:Project){
   if(owner==='*')return;
@@ -472,9 +502,9 @@ if(asSuperagent||watcherCommand){
       // Owner authority the owner delegated to this identity runs the command as the owner would, audited under the identity (#826).
       if(superagentContext.owner){
         delegatedOwner=superagentContext;superagentContext=undefined;
-        // Files the command reads go into goal text and prompts, so they must not carry credentials either.
-        for(const operand of args.slice(commandName.split(' ').length))
-          if(existsSync(operand)&&statSync(operand).isFile())assertSuperagentStartText(state,delegatedOwner.token,readFileSync(operand,'utf8'));
+        // Files the command reads go into goal text and prompts, so they must not carry credentials either (#828).
+        assertDelegatedFiles(state,delegatedOwner.token,[...args.slice(commandName.split(' ').length),
+          ...['retry-report'].flatMap(name=>options.get(name)??[])]);
       }
       if(commandName==='notify escalate'&&superagentContext){
         const queued=queueSuperagentEscalation(state,args[2]!,superagentContext,options.get('reason'));

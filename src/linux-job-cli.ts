@@ -150,6 +150,34 @@ function leaseAncestry(requester:ProcessRef,owner:ProcessRef):string {
   }
 }
 
+/** The native claude binary (or a versions/<version> build of it), or Node or Bun running the npm package. */
+function isClaudeCode(pid:number):boolean {
+  let path='',comm='';
+  try{path=readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/,'');}catch{/* Unreadable images are not Claude Code. */}
+  try{comm=readFileSync(`/proc/${pid}/comm`,'utf8').trim();}catch{/* Exited. */}
+  const image=basename(path);
+  if(image==='claude'||comm==='claude'||/\/claude\/versions\/[^/]+$/.test(path))return true;
+  const argv=readArgs(pid);
+  if(!argv?.length)return false;
+  if(basename(argv[0]!)==='claude')return true;
+  return /^(?:node|bun)$/.test(image)&&argv.slice(1).some(arg=>/\/@anthropic-ai\/claude-code\//.test(arg));
+}
+
+/** Live Claude Code processes above pid, nearest first, as "pid identity" pairs joined by commas, or "none". */
+function claudeCodeAncestors(pid:number):string {
+  const table=listLinuxProcesses(),seen=new Set<number>(),found:string[]=[];
+  let child=table.get(pid);
+  if(!child||linuxProcessEnded(child))throw Error('The process is not running');
+  while(child.ppid>0&&!seen.has(child.pid)){
+    seen.add(child.pid);
+    const parent=table.get(child.ppid);
+    if(!parent||linuxProcessEnded(parent)||BigInt(parent.identity)>BigInt(child.identity))break;
+    if(isClaudeCode(parent.pid))found.push(`${parent.pid} ${parent.identity}`);
+    child=parent;
+  }
+  return found.join(',')||'none';
+}
+
 const wakePath=(pid:number)=>join(linuxJobDirectory(),`superagent-wake-${pid}.json`);
 function bindWake(id:string,root:ProcessRef){
   if(!/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(id))throw Error('Invalid superagent wake run');
@@ -493,6 +521,7 @@ export function linuxJobCommand(args:string[]):string {
     case 'lease-ancestry':return leaseAncestry(ref(args[1]!,args[2]!),ref(args[3]!,args[4]!));
     case 'bind-superagent-wake':bindWake(args[1]!,ref(args[2]!,args[3]!));return '';
     case 'in-superagent-wake':return wakeMembership(Number(args[1]));
+    case 'claude-code-ancestors':return claudeCodeAncestors(Number(args[1]));
     case 'verification-slot-holders':return slotHolders(args);
     case 'launch-contained':return launchContained(args);
     case 'inspect-test-scratch':return inspectScratch(args[1]!,args[2]!,args[3]!);

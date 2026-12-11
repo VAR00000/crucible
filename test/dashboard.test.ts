@@ -8457,3 +8457,38 @@ test('a single warning can be handled on a read-only dashboard connection',t=>{
   (button?.attrs?.onclick as ()=>void)();
   assert.deepEqual(mount.items,[]);
 });
+
+test('dashboard owner commands drop the launching chat\'s Claude Code markers (#835)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-markers-'));
+  // The detached command can still hold its log open on Windows.
+  t.after(()=>rmSync(state,{recursive:true,force:true,maxRetries:10,retryDelay:200}));
+  const sessionId=randomUUID();
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  try{
+    queue.installSuperagent({...limits,name:'lookout',credential:'fixture',tokenHash:hashSuperagentToken('sa_'+'b'.repeat(43)),tool:'claude'});
+    queue.connectSuperagentChat({name:'lookout'},'onboarding-chat',undefined,sessionId);
+  }finally{queue.close();}
+  // The connected chat started the dashboard, so the dashboard process carries its markers. Like the real dashboard, it runs
+  // detached from whatever launched it: a short-lived launcher starts it and exits, so no Claude Code process is above it,
+  // even when the suite itself runs inside a Claude Code session.
+  const dashboard=join(state,'dashboard-stand-in.mjs');
+  writeFileSync(dashboard,`const {runCli}=await import(process.argv[2]);
+await runCli(process.argv[3],['delegate',process.argv[4],'0']);`);
+  const launched=spawnSync(process.execPath,['-e',`const {spawn}=require('node:child_process');
+spawn(process.execPath,['--no-warnings',...process.argv.slice(1)],{detached:true,stdio:'ignore',windowsHide:true}).unref();`,
+  dashboard,pathToFileURL(join(import.meta.dirname,'..','src','dashboard-actions.ts')).href,state,randomUUID()],
+  {encoding:'utf8',windowsHide:true,timeout:15_000,
+    env:{...process.env,CLAUDECODE:'1',CLAUDE_CODE_SESSION_ID:sessionId,CRUCIBLE_SUPERAGENT_NAME:'lookout'}});
+  assert.equal(launched.status,0,launched.stderr);
+  const directory=join(state,'dashboard','actions');
+  const read=()=>existsSync(directory)?readdirSync(directory).map(file=>readFileSync(join(directory,file),'utf8')).join(''):'';
+  let output='';
+  for(let attempt=0;attempt<600&&!output.trim();attempt++){
+    await new Promise(resolve=>setTimeout(resolve,100));
+    output=read();
+  }
+  await new Promise(resolve=>setTimeout(resolve,500));
+  output=read();
+  assert.ok(output.trim(),'the delegate command wrote its result');
+  assert.doesNotMatch(output,/would act as owner|in a superagent session/,'the owner key authorized the dashboard action');
+});

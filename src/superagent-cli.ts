@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {existsSync,readFileSync,realpathSync,statSync} from 'node:fs';
 import {isAbsolute,join,resolve} from 'node:path';
+import {claudeCodeAncestors,readLiveProcessIdentity} from './windows-job.ts';
 import {superagentText,readSuperagentDecision,runSuperagentDecision,SuperagentDecisionRefused} from './superagent-actions.ts';
 import {planningReplyShape,superagentBrief} from './superagent-brief.ts';
 import {installSuperagent,readSuperagentToken,removeSuperagent,replaceSuperagentSkill} from './superagent-install.ts';
@@ -286,7 +287,17 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
   }
   if(intake.pending){
     // The usual console turn processes the retained reply. It cannot admit work from a superagent decision.
-    await processTemporalConsoleTurn(store,state,intake.id,new AbortController().signal);
+    intake=await processTemporalConsoleTurn(store,state,intake.id,new AbortController().signal);
+  }
+  // A reply from the admitting start grant settles the plan with its go-ahead (#824). The turn reader only marks it
+  // to start, so admit it here, as `crucible intake` does for its own turn (#837). Only this decision's go-ahead counts,
+  // and the grant and the attempt are checked again, since a retry or a long planning turn can outlive them.
+  const prompt=intake.messages.findLast(message=>message.role==='user');
+  if(prompt?.superagentStart===key&&intake.ready&&intake.start&&!intake.pending&&!intake.temporalAdmission?.runId&&
+    !intake.deliveryStartFailure&&canStart(intake)){
+    fence();
+    const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
+    await delegateSelectedTemporalIntake(store,state,intake.id,intake.revision);
   }
 }
 
@@ -300,9 +311,10 @@ export async function respondToSuperagentEvent(queue:WatchQueue,state:string,id:
     try{
       if(store.intake(event.goal).project!==event.project)throw new SuperagentDecisionRefused('The recorded event no longer matches the goal’s project.');
       if(holdType==='planning'&&input.action==='answer'){
-        const grants=actor?queue.superagents.get(actor.name).startGrants:undefined;
+        // Read the grants at each check: delivery is admitted after the planning turn, which can outlive them.
         await applyPlanningDecision(state,store,event.goal,hold,key,input,fence,
-          intake=>!actor||holdsAdmittingStartGrant(store,grants,actor,intake,context?.scope)||ownsProject(queue.superagents,actor.name,intake.project));
+          intake=>!actor||holdsAdmittingStartGrant(store,queue.superagents.get(actor.name).startGrants,actor,intake,context?.scope)||
+            ownsProject(queue.superagents,actor.name,intake.project));
         return;
       }
       if(!hold||holdType==='ticket'&&!outcome||input.action==='answer'&&holdType!=='ticket'||
@@ -354,6 +366,15 @@ export async function superagentCommand(command:string,state:string,root:string,
         // Claude Code renames sessions, so delivery resolves the ID to the current name before each send.
         const sourceId=process.env.CLAUDE_CODE_SESSION_ID;
         const ownId=sourceId?superagentText(sourceId,'The chat session ID',context?.token,256):undefined;
+        // Every Claude Code process above this command may be the chat. Owner commands below any of them are refused even
+        // with the chat's markers unset or changed (#772). A connection from a terminal or a detached process adds none.
+        let ancestors:string[]=[];
+        try{ancestors=claudeCodeAncestors(process.pid).map(item=>`${item.pid} ${item.identity}`);}
+        catch(error){console.error(`Could not record the chat's Claude Code process. ${(error as Error).message}`);}
+        const live=(entry:string)=>{
+          const [pid,identity]=entry.split(' ');
+          try{return readLiveProcessIdentity(Number(pid))===identity;}catch{return true;}
+        };
         const {claudeChatSender,claudeChatSessions}=await import('./superagent-chat.ts');
         const {chatSendBudgetMs,findClaudeSession}=await import('./claude-sessions.ts');
         const send=claudeChatSender(process.env);
@@ -371,7 +392,7 @@ export async function superagentCommand(command:string,state:string,root:string,
           if(failure!=='Message held by permission mode.'||!inbound?.changed)return failure;
           await delay(inboundReloadMs*2);
           return send(name,'Crucible: connection test',AbortSignal.timeout(chatSendBudgetMs));
-        },ownId??found?.id);
+        },ownId??found?.id,{ancestors,live});
         const warning=inbound&&claudeInboundWarning(inbound);
         print({...result,...(inbound?{inbound:inbound.state,...(inbound.changed?{inboundSettings:inbound.path}:{})}:{}),
           ...(warning?{warning}:{})},

@@ -531,6 +531,19 @@ export function inSuperagentWake(pid:number){
   return result!=='no';
 }
 
+/**
+ * Live Claude Code processes above pid, nearest first. The walk follows live parents that are older than their child,
+ * so a process detached from its parent has none.
+ */
+export function claudeCodeAncestors(pid:number):{pid:number;identity:string}[]{
+  if(process.platform!=='win32'&&process.platform!=='linux')return [];
+  const result=invoke(['claude-code-ancestors',String(pid)]);
+  if(result==='none')return [];
+  const ancestors=result.split(',').map(item=>/^([1-9]\d*) ([1-9]\d*)$/.exec(item));
+  if(!ancestors.length||ancestors.some(match=>!match))throw Error('Could not establish Claude Code ancestry.');
+  return ancestors.map(match=>({pid:Number(match![1]),identity:match![2]!}));
+}
+
 /** Stops only the creation-identity-matched process; never follows parent-PID trees. */
 export function stopOwnedProcess(pid:number,identity:string):'absent'|'foreign'|'stopped'{
   if(!Number.isSafeInteger(pid)||pid<=0||!/^\d+$/.test(identity))throw new Error('Invalid owned process identity');

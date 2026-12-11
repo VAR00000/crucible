@@ -264,6 +264,9 @@ export function initializeSuperagentSchema(db:DatabaseSync){
     db.exec('ALTER TABLE watch_superagent_chats ADD COLUMN last_delivery INTEGER');
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='session_id'").get())
     db.exec('ALTER TABLE watch_superagent_chats ADD COLUMN session_id TEXT');
+  // The chat's Claude Code process ("pid identity") when it connected from one; owner commands below it are refused.
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='process'").get())
+    db.exec('ALTER TABLE watch_superagent_chats ADD COLUMN process TEXT');
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chat_replacements') WHERE name='event_id'").get())
     db.exec('ALTER TABLE watch_superagent_chat_replacements ADD COLUMN event_id TEXT');
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chat_replacements') WHERE name='failure'").get())

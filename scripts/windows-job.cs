@@ -76,6 +76,7 @@ public static class FactoryProcessJob {
             }
             if (args.Length == 4 && args[0] == "bind-superagent-wake") { BindSuperagentWake(args[1], int.Parse(args[2]), long.Parse(args[3])); return 0; }
             if (args.Length == 2 && args[0] == "in-superagent-wake") { Console.WriteLine(SuperagentWakeMembership(int.Parse(args[1]))); return 0; }
+            if (args.Length == 2 && args[0] == "claude-code-ancestors") { Console.WriteLine(ClaudeCodeAncestors(int.Parse(args[1]))); return 0; }
             if (args.Length == 1 && args[0] == "scope") { Console.WriteLine(LocalJobScope()); return 0; }
             if (args.Length == 4 && args[0] == "attach") Attach(int.Parse(args[1]), long.Parse(args[2]), args[3]);
             else if (args.Length == 3 && args[0] == "inspect") Console.WriteLine(Inspect(args[1], bool.Parse(args[2])));
@@ -1435,6 +1436,61 @@ public static class FactoryProcessJob {
                     return "marked";
             }
             return "no";
+        } finally { CloseHandle(process); }
+    }
+
+    // Live Claude Code processes above pid, nearest first, as "pid identity" pairs joined by commas, or "none".
+    // The walk stops at an exited or reused parent, so a detached process has no Claude Code ancestor.
+    static string ClaudeCodeAncestors(int pid) {
+        var parents = ProcessParents();
+        long created = LiveCreationTime(pid);
+        if (created == 0) throw new InvalidOperationException("The process is not running");
+        var found = new List<string>();
+        var seen = new HashSet<int>();
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        for (int child = pid; ;) {
+            int parent;
+            if (!seen.Add(child) || !parents.TryGetValue(child, out parent) || parent <= 0) break;
+            long parentCreated = LiveCreationTime(parent);
+            // Windows retains the original parent PID, even after it has been reused.
+            if (parentCreated == 0 || parentCreated > created) break;
+            if (IsClaudeCode(parent, parentCreated)) found.Add(parent.ToString(culture) + " " + parentCreated.ToString(culture));
+            child = parent;
+            created = parentCreated;
+        }
+        return found.Count == 0 ? "none" : String.Join(",", found.ToArray());
+    }
+
+    // The native claude.exe (or a versions\<version>.exe build of it), or Node or Bun running the npm package.
+    // The Claude desktop app is also claude.exe; its own process is not a Claude Code session.
+    static bool IsClaudeCode(int pid, long identity) {
+        string path;
+        IntPtr process = OpenProcess(0x101000, false, pid); // Query limited information and synchronize.
+        if (process == IntPtr.Zero) return false;
+        try {
+            if (CreationTicks(process) != identity) return false;
+            int length = 32768;
+            var image = new StringBuilder(length);
+            if (!QueryFullProcessImageName(process, 0, image, ref length)) return false;
+            path = image.ToString();
+        } finally { CloseHandle(process); }
+        const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        string name = Path.GetFileName(path);
+        // The desktop app counts only when it runs the npm package as Node.
+        bool desktop = Regex.IsMatch(path, @"[\\/](?:AnthropicClaude[\\/]app-[^\\/]+|WindowsApps[\\/]Claude_[^\\/]+[\\/]app)[\\/]claude\.exe$", options);
+        if (!desktop && (String.Equals(name, "claude.exe", StringComparison.OrdinalIgnoreCase) || Regex.IsMatch(path, @"[\\/]claude[\\/]versions[\\/][^\\/]+$", options)))
+            return true;
+        bool runtime = desktop || String.Equals(name, "node.exe", StringComparison.OrdinalIgnoreCase) || String.Equals(name, "bun.exe", StringComparison.OrdinalIgnoreCase);
+        process = OpenProcess(0x101410, false, pid); // Query information, read memory, synchronize.
+        if (process == IntPtr.Zero) return false;
+        try {
+            if (CreationTicks(process) != identity) return false;
+            int width;
+            var parameters = TestProcessParameters(process, out width);
+            string commandLine = parameters == null ? null : TestProcessCommandLine(process, parameters, width);
+            if (commandLine == null) return false;
+            if (!desktop && Regex.IsMatch(commandLine, @"^\s*(?:""(?:[^""]*[\\/])?claude(?:\.exe)?""|(?:[^\s""]*[\\/])?claude(?:\.exe)?)(?=\s|$)", options)) return true;
+            return runtime && Regex.IsMatch(commandLine, @"[\\/]@anthropic-ai[\\/]claude-code[\\/]", options);
         } finally { CloseHandle(process); }
     }
 
