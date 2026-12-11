@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {dirname,join} from 'node:path';
+import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {Context} from '@temporalio/activity';
 import {failedCheckOutput} from '../src/check-output.ts';
@@ -11,6 +11,7 @@ import {HerdrAdapter,type Invocation} from '../src/herdr.ts';
 import {projectCheckInvocations} from '../src/project.ts';
 import {missingBuildStepHold} from '../src/project-check-step.ts';
 import {launchFixtureSync} from './fixture-process.ts';
+import {bundledNpmCli} from '../src/npm-cli.ts';
 
 test('a failed check hands the end of its own output to the repair',t=>{
   const directory=mkdtempSync(join(tmpdir(),'hf-check-output-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
@@ -28,7 +29,7 @@ async function checkFixture(t:TestContext,scripts:Record<string,string>,output:s
   const root=mkdtempSync(join(tmpdir(),'hf-missing-step-')),repo=join(root,'repo'),git=new GitDelivery();
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   mkdirSync(repo);
-  const npm=join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+  const npm=bundledNpmCli();
   const command=(name:string,...args:string[])=>({name,kind:'test' as const,executable:process.execPath,args:[npm,...args]});
   const project={id:'fixture',repo,target:'main',checks:[command('Install','ci','--offline','--ignore-scripts'),command('Tests','test')]};
   writeFileSync(join(repo,'package.json'),JSON.stringify({
