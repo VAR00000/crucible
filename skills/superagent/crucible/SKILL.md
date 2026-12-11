@@ -1,15 +1,19 @@
 ---
 name: crucible
-description: Route Crucible (cru, Factory, Herdr Factory) requests for project setup, intake, holds, cloud work or installation operations.
+description: Route Crucible (cru, Factory, Herdr Factory) requests including "start a new project", "build me …", "add … to …" and "fix …", plus holds, cloud work and installation operations.
 ---
 
 # Crucible
+
+The superagent never edits product code or tests in a project repository. Route every product change through Crucible intake. Apply only approved setup edits to `crucible.json`, `ARCHITECTURE.md` and ADRs. Use initialization for generated project files.
+
+Replies to the owner contain no command lines, flags or JSON keys. Describe the action in plain language, such as "I will register the repository." For progress, give the Project or ticket page link.
 
 Read the selected skill's SKILL.md before recommending a step. Open only the skill the current situation calls for.
 
 | Situation | Read |
 | --- | --- |
-| The owner wants to start, add or set up a project, or asks where setup left off | [Project setup](../crucible-setup/SKILL.md) |
+| The owner wants to start, add or set up a project, needs a repository for their first build, or asks where setup left off | [Project setup](../crucible-setup/SKILL.md) |
 | A Crucible message, watcher event or hold arrives | [Holds](../crucible-holds/SKILL.md) |
 | The owner has an idea, feature or first request for a project | [Intake](../crucible-intake/SKILL.md) |
 | Something is broken | [Intake's diagnosing-bugs route](../crucible-intake/SKILL.md) |

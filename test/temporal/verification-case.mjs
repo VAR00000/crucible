@@ -79,7 +79,8 @@ test(`Temporal independently assesses ${outcome} verdict against the committed c
     const expectedPass=['pass','no-evidence','slow-read','check-pass','pause-review'].includes(outcome);
     assert.equal(result.verification?.pass,expectedPass,'Only a verdict for the unchanged candidate can pass');
     // An uncommitted tracked edit goes back to the Developer as a repair finding, not an unavailable ending.
-    assert.equal(result.verification.status,expectedPass?'passed':['reject','check-fail','dirty'].includes(outcome)?'rejected':'unavailable');
+    // A required check that cannot launch is a failing check too, so it gets a Developer repair before any triage (#748).
+    assert.equal(result.verification.status,expectedPass?'passed':['reject','check-fail','check-missing','dirty'].includes(outcome)?'rejected':'unavailable');
     if(outcome==='dirty')assert.match(result.verification.findings[0],/^Commit or discard these uncommitted changes to tracked files, then submit again: README\.md$/);
     if(outcome==='pause-review'){
       assert.equal(readFileSync(join(root,'author-launches'),'utf8'),'author');

@@ -1,7 +1,7 @@
 import '../require-harness.ts';
 import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
-import {herdrCoreSkip} from '../fixture-prerequisites.ts';
+import {herdrCoreTestSkip} from '../fixture-prerequisites.ts';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,readdirSync,rmSync} from 'node:fs';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
@@ -20,13 +20,20 @@ import {HerdrAdapter} from '../../src/herdr.ts';
 import {captureInstructions} from '../../src/engineering-skills.ts';
 import * as factoryActivities from '../../src/temporal/activities.mjs';
 import {sharedTemporalService,factoryWorkflows,privateCheckRuntime} from './service.mjs';
+import {bundledNpmCli} from '../../src/npm-cli.ts';
 
 const startTemporal=sharedTemporalService();
 
 export const REPAIR_MODES=['repair','source-rereview','still-broken-rereview','unrelated-rereview','bounded-repair-artifact','policy-repair','deadline-check-repair','deadline-environment-repair','deadline-delayed-recovery','changed-check-environment','restored-check-launcher','restored-explicit-check-launcher','restored-quoted-check-launcher','missing-check-launcher','legacy-check-launcher','restored-check-executable','restored-check-executable-with-cmd-builtin','same-candidate-rejected','frozen-candidate','large-verifier-repair','interrupt-large-verifier-repair','amend-large-verifier-repair','cancel','native-repair','native-check-repair','native-interrupt-review','native-interrupt-final-review','native-interrupt-model-review','native-interrupt-model-parent-pause','round-cap'];
 /** One scenario; the test files that import this module each register a share of REPAIR_MODES, so they can run in parallel. */
 export function repairCase(mode){
-test(`Temporal ${mode} retains completed contributions and fresh worker sessions`,{skip: herdrCoreSkip},async t=>{
+// These modes restore an npm script launcher written as a cmd.exe shim (.cmd), which only Windows runs.
+// Missing-launcher detection reads npm's cmd.exe lifecycle, and the builtin mode relies on cmd.exe's case-insensitive ECHO.
+const windowsLauncher=(['restored-check-launcher','restored-explicit-check-launcher','restored-quoted-check-launcher',
+  'missing-check-launcher','legacy-check-launcher'].includes(mode)
+  &&process.platform!=='win32'&&'The check launcher is a cmd.exe shim, which runs only on Windows')
+  ||(mode==='restored-check-executable-with-cmd-builtin'&&process.platform!=='win32'&&'The check is a cmd.exe builtin, which runs only on Windows');
+test(`Temporal ${mode} retains completed contributions and fresh worker sessions`,{skip: windowsLauncher||herdrCoreTestSkip(`Temporal ${mode} retains completed contributions and fresh worker sessions`)},async t=>{
   const boundedArtifact=mode==='bounded-repair-artifact';
   const cancel=mode==='cancel';
   const finalReview=mode==='native-interrupt-final-review';
@@ -58,7 +65,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
     ?(await privateCheckRuntime(root,fileURLToPath(new URL('../../',import.meta.url)))).activities
     :factoryActivities;
   const tooling=join(root,'recovered-tooling'),originalPath=process.env.PATH;
-  const tool='factory-fixture-check',npmCli=process.env.npm_execpath??join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+  const tool='factory-fixture-check',npmCli=process.env.npm_execpath??bundledNpmCli();
   const launcherDirectory=quotedLauncher?'tool dir':explicitLauncher?'tools':'node_modules/.bin';
   const executable=join(root,'node.exe');
   if(environmentRepair)t.after(()=>{process.env.PATH=originalPath;});
