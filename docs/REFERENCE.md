@@ -19,9 +19,31 @@ Put `crucible.json` at the repository root. Discovery prefers it over `herdr-fac
 | `verificationClass` | `"short"` assigns an ordinary command to the Windows short-check slot. |
 | `crossBaseInputs` | `{"exclude":["exact/repo-relative/path"]}` declares inputs for receipt reuse across a change of base. |
 
-An empty or omitted `checks` array starts a goal with a setup ticket. Configure ordinary measurements such as coverage as commands.
+An empty or omitted `checks` array starts a goal with a setup ticket. Configure a linter as an ordinary check, and coverage with the top-level `coverage` object below.
 
 Set the optional top-level `mutation` object with `executable`, `args`, and optionally `timeoutMs` and `maxSurvivors` (default 0). The command receives the committed repository-relative changed paths as a JSON array in `HERDR_MUTATION_FILES`, including both paths for a rename. Exit zero and write one JSON array of surviving mutant descriptions to stdout (up to 64 KiB). Write other diagnostics to stderr. Crucible rejects malformed reports, failed commands and counts above the threshold. The ticket shows `mutation: not configured` when the check is absent.
+
+Set the optional top-level `coverage` object to run a coverage command as a check named `coverage`:
+
+| Coverage field | Value and effect |
+| --- | --- |
+| `executable` and `args` | The command that runs the tests and writes the report. |
+| `report` | Repository-relative report path, ignored in Git: LCOV (`lcov.info`), Cobertura XML or a Go cover profile, detected from the content. A `*` or `**` segment matches directories; the newest match wins. A report older than the run fails the check. |
+| `minLines`, `minBranches` | Optional minimum total percentages. A report without branch data fails a `minBranches`. Go reports statements, counted as lines. |
+| `baseline` | Optional repository-relative JSON file such as `{"lines": 81.2, "branches": 70.4}`. During delivery Crucible reads it from the target branch, so a candidate cannot lower it, and fails a total more than 0.5 points below it. Raise it in a deliberate commit. Without the file on the target branch the check passes and the `note` in `coverage.json` says what to commit. |
+| `timeoutMs` | Overrides `timeouts.check`. |
+
+The check fails when the command fails, the report is missing or unreadable, or a minimum or the baseline is not met. Crucible writes `coverage.json` beside the check's logs with the totals and the coverage of the candidate's changed files, and the Verifier reads it as evidence. The ticket shows `coverage: not configured` when the check is absent. `crucible setup coverage --report <path> [--min-lines <percent>] [--min-branches <percent>] [--baseline <file>] -- <command> [args...]` saves the object.
+
+Setup offers lint and coverage for the detected stack in `crucible init` messages, `init --json`, and `crucible setup status` under `checks.suggestions`. They are suggestions only. Nothing is added to a project without the owner's yes. A suggestion marked `installed: false` names a tool the repository does not declare yet. Its `install` text says what a ticket must add before the check can run.
+
+| Stack | Lint | Coverage |
+| --- | --- | --- |
+| npm | `npm run lint`, else Biome or ESLint when configured, else Biome (to install) | c8 or nyc around the test script, an existing `coverage` script writing `coverage/lcov.info`, else c8 (to install) |
+| Python | Ruff or flake8 when configured, else Ruff (to install) | pytest-cov writing `coverage.xml` (to install when absent) |
+| .NET | `dotnet format --verify-no-changes` for the single solution or project | coverlet.collector for the single test project (to install when absent) |
+| Go | `go vet ./...` | `go test -coverprofile=coverage.out ./...` |
+| Rust | `cargo clippy --all-targets -- -D warnings` | none |
 
 Checks do not install dependencies automatically. With `cleanChecks` enabled, declare installation in `checks` or use a command that prepares its own environment each time it runs. `crucible init` and `crucible config` warn when they see a Node or Python project with no recognizable install step. Both accept `--json` and report this under `warnings`.
 
@@ -34,7 +56,7 @@ Checks do not install dependencies automatically. With `cleanChecks` enabled, de
 | Python project with discoverable tests | pytest or unittest. Uses a recognized `.venv` or `venv` interpreter when available. |
 | Makefile with a `test` target | `make test`. |
 
-Declare commands explicitly for ambiguous projects and Node projects using a different package manager. Explicit project checks take precedence. The runtime can refresh automatically inferred npm checks when the manifest changes. See the [Python example](../examples/project.python.json) and [C# example](../examples/project.csharp.json).
+Declare commands explicitly for ambiguous projects and Node projects using a different package manager. Explicit project checks take precedence. The runtime can refresh automatically inferred npm checks when the manifest changes. See the [Node example](../examples/project.node.json), [Python example](../examples/project.python.json) and [C# example](../examples/project.csharp.json), which also configure lint and coverage.
 
 ### Project contracts
 
@@ -160,7 +182,7 @@ For recursive searches, use a source directory as the root. `rg --no-ignore` can
 | Field | Default | Effect |
 | --- | --- | --- |
 | `yolo` | `true` | Unrestricted native provider mode. Set `false` for Codex's native sandbox and prompts. Copilot and Claude workers use their unattended modes. |
-| `network` | empty list | Hostnames allowed by the sandboxed Codex worker policy. |
+| `network` | empty list | Hostnames allowed by the sandboxed Codex worker policy. Claude and Copilot workers have no host allow-list yet (a tracked parity gap). |
 | `approvalWaitMinutes` | `30` | Time a supported approval can wait for the owner before it is declined. |
 
 Supported approval requests offer **Approve** and **Decline** in the dashboard. Other requests may need the worker terminal. Approvals are bound to the recorded invocation. Codex verifies its invocation guard at startup. A missing or changed guard can leave work waiting for prerequisite recovery.
@@ -179,7 +201,7 @@ Use one `--check "<name>=<command line>"` per explicit check. Without those flag
 
 ## Repair rounds, re-checks and the findings ledger
 
-`review.firstPassVerifiers` accepts 1 to 3 passes and defaults to 1. First-review passes use the same candidate and combine their findings. A failed extra pass gets one retry. A first review requires every configured pass to complete unless `review.allowPartialVerifiers` is set to `true`. `maxRepairRounds` sets the shared candidate gate and Verifier rejection limit (N, default 5).
+`review.firstPassVerifiers` accepts 1 to 3 passes and defaults to 1. First-review passes use the same candidate and combine their findings. A failed extra pass gets one retry. A first review requires every configured pass to complete unless `review.allowPartialVerifiers` is set to `true`. `maxRepairRounds` sets the shared candidate gate and Verifier rejection limit (N, default 5). A failing required check always gets at least one Developer repair. If the ladder reaches the owner without a triage, the Orchestrator triages the check stop once (a missing tool as a setup problem) before the owner gets Re-check.
 
 | Rung | When it applies |
 |---|---|
@@ -270,7 +292,7 @@ Run `crucible --help` for the complete syntax. The source entry point is availab
 | `intake` | Give it a project file and a text file. Supply the returned intake ID to reply while the conversation is unassigned. `--as <name>` opens a fresh intake with a project `start` grant. `--json` writes the reply document to stdout. |
 | `delegate` | Give it the ready intake ID and its reviewed planning revision. |
 | `submit` | Give it a JSON brief with an `outcome` string and an `acceptance` array of observable criteria. `--as <name>` requires a project `start` grant. Temporal submission rejects legacy job dependencies. |
-| `send` | Sends a message file to a Codex foreground using its intake and session IDs and a stable request UUID. |
+| `send` | Sends a message file to a Codex foreground using its intake and session IDs and a stable request UUID. Copilot and Claude foregrounds are not supported yet (a tracked parity gap). |
 | `status` | Read the active release and the list of goals. |
 | `status --intake <intake-id> [outcome]` | Inspect a retained goal or one outcome. |
 | `version [--json]` or `--version [--json]` | Print the active version, channel, commit and activation time. |
@@ -382,7 +404,7 @@ Use the same `--state <directory>` as the dashboard for a custom state. A new re
 
 The owner can select **Mark handled** on a warning or run `crucible watch ack <warning-event-id>`. This closes the warning and its escalation for every watcher and records who closed it and when. A related request in Needs you keeps its own response.
 
-Every event has `id`, `time` (when the watcher detected it, in UTC), `kind`, `project`, `goal`, `ticket`, and a one-line `reason`. The project and goal fields contain IDs and the ticket field contains a label such as `#17`. An inapplicable field is `null`. Reasons use fixed wording.
+Every event has `id`, `time` (when the watcher detected it, in UTC), `kind`, `project`, `goal`, `ticket`, and a one-line `reason`. The project and goal fields contain IDs and the ticket field contains a label such as `#17`. An inapplicable field is `null`. Reasons use fixed wording. A dashboard `banner` also carries `warningKey`, which identifies the warning on the dashboard. A warning without its own fixed reason also carries `detail`, the dashboard's warning text on one line (up to 1,000 characters). Worker and Temporal warnings keep only their reason, because their text can quote worker output.
 
 | Kind | When it is queued |
 | --- | --- |
@@ -417,13 +439,13 @@ Setup and `superagent install` record the bundled file hash in the installed cop
 
 `superagent remove <name>` revokes the token, removes the notebook, releases claims and cleans up the unchanged skill copy if it has no other users. It removes registrations and schedules created with a new identity. An adopted registration keeps its scope, delivery position, acknowledgements and schedules. The action history remains available to the owner.
 
-For manual listening, set `CRUCIBLE_SUPERAGENT_TOKEN` to the contents of the token file. Give each separate session its own `CRUCIBLE_SUPERAGENT_RUN` UUID and reuse it across its commands. Automatic wakes receive these values in their environment. Superagent commands use `--as <name>`. Crucible refuses owner commands when it finds a wake environment marker or Windows wake membership evidence. Choose `--project`, `--goal` and `--events` at install to narrow the registration. Select the same state for the listener, its schedules and its commands.
+For manual listening, set `CRUCIBLE_SUPERAGENT_TOKEN` to the contents of the token file. Give each separate session its own `CRUCIBLE_SUPERAGENT_RUN` UUID and reuse it across its commands. In a Claude Code chat without one, Crucible derives the run from the chat's session ID, so every command of that chat shares its claim and another chat stays fenced. Automatic wakes receive these values in their environment. Superagent commands use `--as <name>`. Crucible refuses owner commands when it finds a wake environment marker or Windows wake membership evidence. Choose `--project`, `--goal` and `--events` at install to narrow the registration. Select the same state for the listener, its schedules and its commands.
 
 The initial grants are `status`, `reports` (including `conversation` and `superagent brief`), `watch`, `answer`, `recheck`, `restart` and `note`. The watcher grant covers reading the superagent's own registration, managing its claims and completing reminders. `restart` uses `run --intake` to restore the Factory worker. The owner can inspect permissions with `crucible superagent permissions <name>` and change them with `--grant <comma-list>` or `--revoke <comma-list>`. Optional grants cover `cancel`, `discard`, `dismiss`, `pause`, `resume`, `schedule` and `start`. Delegating a retained draft, publication, other identities, worker prompts, splits that file a remainder, narrowing approval and decision revocation require the owner. A refusal names the missing grant and shows the grant command when it applies.
 
-Grant `start` from the owner terminal with `crucible superagent permissions <name> --grant start --project '<project id>'`. Choose a registered project with configured checks that the listener can see. The grant records SHA-256 hashes of the check configuration and worker policy. The policy includes effective permissions and qualified backend commands, including Codex's native sandbox settings, plus the ticket destination, architecture house rules and effective triage auto-apply setting.
+Grant `start` from the owner terminal with `crucible superagent permissions <name> --grant start --project '<project id>'`. Choose a registered project with configured checks that the listener can see. The grant records SHA-256 hashes of the check configuration and worker policy. The policy includes effective permissions and qualified backend commands, including Codex's native sandbox settings, plus the ticket destination, architecture house rules and effective triage auto-apply setting. Without a Codex role, granting only locates each CLI: it needs no sign-in, which is checked when work starts. The grant pins the project's repository and target too. When the owner moves the target in `crucible.json`, `setup status` and `superagent list` report the grant as stale with each changed field (for example `target main -> dev`, `checks`, `worker permissions`) and the re-approval command, and intake refusals name the same fields. Re-running the grant is the owner's one confirmation: it registers the project file's new target and pins the current policy. A project with legacy Runner assignments keeps its target and needs a new project identity.
 
-Pass the registered project file path to `submit --as <name>` or fresh `intake --as <name>`. Crucible reads the registered configuration at admission and retains the matched policy with the request. Permission flags and intake replies or retries require the owner. If checks or policy changed, review the changes and run the printed re-approval command. Use `--revoke start --project '<project id>'` to revoke the grant for that project.
+Pass the registered project file path to `submit --as <name>` or fresh `intake --as <name>`. Crucible reads the registered configuration at admission and retains the matched policy with the request. Permission flags, intake replies and other retries require the owner. The superagent can retry its own retained intake while its first planning turn never started a run, for example after the worker failed to launch: run `crucible intake <project file> <original request file> <intake id> --as <name>` with the original request text after the first command has exited. The retry needs the current start grant and the same checks and worker permissions that were approved when the request was admitted. The action log records it as `retried`. If checks or policy changed, review the changes and run the printed re-approval command. Use `--revoke start --project '<project id>'` to revoke the grant for that project.
 
 Before planning launches, Crucible checks the available architecture house-rule files and their SHA-256 hashes against the start snapshot. If a file was added, removed or changed, planning refuses to start and names the affected paths. Restore the approved files to retry the retained intake, or review the changes and re-approve a new request.
 
@@ -435,9 +457,11 @@ Superagent intake and submission refuse text containing the token of any registe
 
 #### Connect the owner's Claude Code chat
 
-Name the running Claude Code session. In that chat's environment, load the installed superagent credential and select the watcher state as above. Run `crucible superagent connect --session "<session name>" --as <superagent>`. Each identity has one connected chat. Connecting a different session sends a replacement notice to the previous chat.
+Chat connection works only with Claude Code today. Codex and Copilot chats cannot be connected yet (a tracked parity gap); their superagents use automatic waking or a manual listener.
 
-Crucible sends the registration's events into the connected chat as peer messages. Each starts with `Crucible:` and includes `event <id>`, the event kind, project, goal, ticket, reason, and the `superagent claim` and `superagent answer` commands. Replacement notices also carry an ID. Delivery is at-least-once. If the worker exits after sending and before recording confirmation in the watcher queue, it can send the same message again. The chat can recognize duplicates by their event IDs. A hold resolved by another listener before delivery is skipped. Claim the event by its existing pick-up deadline to avoid an owner phone escalation.
+Name the running Claude Code session and select the watcher state. Run `crucible superagent connect --session "<session name>" --as <superagent>` from the owner context to use the installed credential, or from the scoped context with its session credential. Each identity has one connected chat. Connecting a different session sends a replacement notice to the previous chat. Holds and events reach only that chat. When both chats' session IDs are known, `crucible setup status` run from another Claude Code chat reports the chat stage as missing and explains how to reconnect.
+
+Crucible sends the registration's events into the connected chat as peer messages. Each starts with `Crucible:` and includes `event <id>`, the event kind, project, goal, ticket, reason, and the `superagent claim` and `superagent answer` commands. A warning also shows its warning key and, when it has one, its dashboard text. Replacement notices also carry an ID. Delivery is at-least-once. If the worker exits after sending and before recording confirmation in the watcher queue, it can send the same message again. The chat can recognize duplicates by their event IDs. A hold resolved by another listener before delivery is skipped. Claim the event by its existing pick-up deadline to avoid an owner phone escalation.
 
 The default sender runs a short headless `claude -p --allowedTools SendMessage` call. Sender and receiver must be in the same Claude Code permission-mode class unless the receiving chat allows cross-session inbound messages. If a send fails or is held, the **Superagent** page shows `chat unreachable: <reason>`. Crucible retries with increasing delays and the existing listener paths remain available.
 
@@ -464,7 +488,7 @@ crucible superagent limits lookout --min-interval-seconds 60 --runs-per-hour 6 -
 crucible superagent reset-session lookout
 ```
 
-For Codex and Claude Code, `--launcher auto` resolves the native executable during install. An absolute local executable path also works. The installation records that executable, the working directory, and any fixed arguments after `--`. Choose a working directory and harness permissions appropriate to the owner's approved commands. For Claude Code, omit the Codex-specific argument shown above. The dashboard uses the protected watcher hook path and a small environment with Windows and tool paths, the selected state, and the superagent identity. It sends fixed prompt text and the event ID on stdin.
+For Codex and Claude Code, `--launcher auto` resolves the native executable during install. Copilot has no built-in launcher yet (a tracked parity gap); use the session-aware launcher below. An absolute local executable path also works. The installation records that executable, the working directory, and any fixed arguments after `--`. Choose a working directory and harness permissions appropriate to the owner's approved commands. For Claude Code, omit the Codex-specific argument shown above. The dashboard uses the protected watcher hook path and a small environment with Windows and tool paths, the selected state, and the superagent identity. It sends fixed prompt text and the event ID on stdin.
 
 The dashboard starts at most one run per superagent. An active run can take more events with an authenticated `watch wait --timeout 0`. Pending events wait durably for the next run. The defaults are a 60-second minimum interval, six runs per rolling hour, 24 per rolling day, and 15 minutes per run. Set them at install or use `superagent limits` or the Superagent page. The minimum interval pauses waking until it elapses. An hourly or daily cap, a run beyond its maximum duration or three consecutive launcher failures pause waking until the owner resumes it. The original event stays available and the dashboard queues an escalation.
 
@@ -525,8 +549,9 @@ An interactive start can move the old state home when it is idle. The migration 
 
 | Maintenance command | What it updates |
 | --- | --- |
-| `npm run update` | npm dependencies, Temporal images and services, Codebase Memory and the Temporal CLI for local tests. |
+| `npm run update` | npm dependencies, Temporal images and services, Codebase Memory, and the Temporal CLI and Herdr Core for local tests. |
 | `npm run update -- temporal-cli` | Only the Temporal CLI fixture under `.factory/temporal-tools/cli`. |
+| `npm run update -- herdr-core` | Only the pinned Herdr Core test fixture under `.factory/herdr-core/cli`. The test harness uses it when `HERDR_CORE_PATH` is unset. |
 | `npm run update:skills` | Refresh the pinned upstream skills in a development checkout. Review the changes alongside the pinned role adaptations. |
 
 ## Local verification
@@ -552,7 +577,8 @@ Set `costBudgets` in the global `config.json` or the project's `crucible.json`. 
 - `goal` limits total spend for a goal, including its planning and repair turns.
 - `projectDay` limits spend for the project each UTC day. `machineDay` limits all projects on the machine each UTC day and belongs in the global file.
 - Each limit accepts `tokens`, `usd`, or both. `roleShares` assigns a fraction of the goal limit to each listed role. For example, `"roleShares": {"verifier": 0.4}` caps Verifier spend at 40% of the goal limit.
-- To use `usd`, add global `costBudgets.prices` entries by provider and reported model. Each entry gives `input`, `output` and `cached` rates in USD per million tokens, with `cacheCreation` for providers that bill cache writes separately. Crucible includes no prices.
+- Dollar spend is always an estimate from reported token usage, never a provider bill. Crucible bundles the OpenAI Standard short-context rates for GPT-6.1 Sol, GPT-6.2 Sol and GPT-6.2 Astra in Codex and Copilot, and the Anthropic API rates for current Claude models in Claude Code, including dated IDs and the `fable`, `opus`, `sonnet` and `haiku` aliases. Claude cache writes use the 5-minute rate, and Claude Haiku 5.5 uses its long-prompt rate. Global `costBudgets.prices` entries add models or override these estimates by provider and reported model. Each entry gives `input`, `output` and `cached` rates in USD per million tokens, with `cacheCreation` for separately reported cache writes. Setup status recommends per-goal and per-day dollar limits with token equivalents at the highest configured rate. [OpenAI pricing](https://developers.openai.com/api/docs/pricing) · [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing)
+- `crucible setup budget` refuses a dollar limit while a configured role's model has no price. If a model without a price still runs under a dollar limit, the dashboard shows one warning a day for that budget, and the dollar limit counts only priced usage.
 
 For example, `"costBudgets": {"goal": {"tokens": 200000}, "projectDay": {"tokens": 800000}}` sets token limits for a project. `crucible status --json` shows recorded spend and counts invocations with unknown usage or cost. Daily totals use the UTC day each turn starts, including follow-ups. Running turns can finish after a limit is reached. Raise the applicable limit and run `crucible recheck --intake <intake-id>` to release the held work, or cancel the goal. Reopen a foreground Codex session after adding its first spending limit so it starts with admission enabled.
 
@@ -626,6 +652,25 @@ This configuration assumes the named modules and tests exist and `python.exe` is
 ```
 
 For npm test commands, `herdrFactoryCheckInputs` in `package.json` can bind tool files by `testPathPrefix` and workspace-relative `path`, with an optional `environment` variable for an override. `delivery: true` selects an entry for `test:delivery`. `required: true` makes a selected missing file a prerequisite. Input fingerprints help determine when a check must run again.
+
+### Architecture invariants
+
+The Developer and Verifier receive the numbered rules under `## Invariants` in the target's root `ARCHITECTURE.md`. The Verifier reports each supplied rule as `held`, `violated` or `changed`. A missing report or a violation rejects the ticket.
+
+An invariant can apply to part of the repository. Put a `scope:` line of its own under the rule. List repository paths separated by commas, using the [affected check](#project-owned-affected-checks) path rules: a directory ends in `/` (`dir/**` means the same), and any other path names one exact file.
+
+```markdown
+## Invariants
+
+1. **Amounts are integer cents.** Every stored amount is an integer number of cents.
+2. **The ledger is append-only.** Entries are never updated or deleted.
+   check: ledger append test (fast)
+   scope: src/ledger/, src/billing/, migrations/
+```
+
+An invariant without `scope:` is global, so a file without scopes works as before. The Developer gets every invariant with its scope, because it decides which paths it changes. When a candidate goes to review, Crucible reads its committed changes from the base, counting both paths of a rename. A repair's new candidate is read again. The Verifier gets the global rules plus each scoped rule that matches a changed path, under its original number. The rules left out are listed by number, title and scope with their count. The Verifier must report every supplied rule, and the Runner ignores reports on the rules left out. The Verifier can still raise a violation of such a rule as a finding. Reviews of an already satisfied target and final goal reviews get every rule.
+
+A scope path that is a directory at the base counts as a directory even without its `/`. Paths are case-sensitive, as in Git. A scope path can name nothing at the base or among the changes, for example after a misspelling, a case mistake, a file written with `/`, or a directory not created yet. Then the rule applies to the ticket and the assignment carries a warning. A scope entry that is another glob pattern, an absolute path or `..` also adds a warning, and that invariant applies to every ticket until it is fixed. A `scope:` line with spaces inside an entry is read as ordinary rule text. The per-rule and whole-list excerpt budgets apply to the Verifier's narrowed list. The ticket on the dashboard shows each judged rule's scope and the rules left out of scope.
 
 ### Runner check activity
 

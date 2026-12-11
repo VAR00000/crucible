@@ -9,6 +9,7 @@ import type {CheckCommand} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
 import {assertNotFactoryRepository} from './self-target.ts';
 import {projectGitEnvironment} from './project-git-environment.ts';
+import {suggestQualityChecks,type QualitySuggestion} from './quality-suggestions.ts';
 import {inferChecks} from './startup.ts';
 import {parseTrackerConfig,trackerFromRemote} from './tracker.ts';
 import {resolvePermissions} from './permissions.ts';
@@ -25,6 +26,7 @@ export interface InitOptions {
   github?: {repository?: string; visibility?: 'private' | 'public'};
   force?: boolean;
   yes?: boolean;
+  dryRun?: boolean;
   env?: NodeJS.ProcessEnv;
   /** Written as permissions.yolo; workers run with full access and no approval prompts when true. */
   yolo?: boolean;
@@ -32,7 +34,10 @@ export interface InitOptions {
   approveChecks?: (finding:ProjectSetupFinding)=>Promise<boolean>;
 }
 
-export interface InitResult {repo: string; file: string; changed: boolean; bootstrap: boolean; messages: string[]; findings:ProjectSetupFinding[]}
+interface InitPlan {target:string;commitFiles:string[];permissions:{yolo:boolean};initializeGit:boolean;github?:InitOptions['github']}
+export interface InitResult {repo: string; file: string; changed: boolean; bootstrap: boolean; messages: string[]; findings:ProjectSetupFinding[];plan?:InitPlan;
+  /** Opt-in lint and coverage for the detected stack; nothing is saved without the owner's yes. */
+  suggestions?:QualitySuggestion[]}
 
 export const missingIdentity = 'Git has no identity to commit with; set one with git config --global user.name "Your Name" and git config --global user.email "you@example.com", then run init again.';
 
@@ -79,7 +84,7 @@ function agentsGuide(checks: CheckEntry[],existingCode:boolean): string {
     ? checks.map(check => `- ${check.name}: \`${formatCheck(check)}\``)
     : [existingCode?'- Declare this project’s commands under `checks` in crucible.json.':
       '- Declared under `checks` in crucible.json once the project has its first code.'];
-  return ['# Agent instructions', '', 'Run these checks from the repository root; all must pass before a change is done:', ...commands, '',
+  return ['For Crucible workers (Developer, Verifier). A chat superagent does not implement; it hands requests to Crucible.', '', 'Run these checks from the repository root; all must pass before a change is done:', ...commands, '',
     'Add or update tests for every behaviour change, and observe a failing test before the fix.',
     'Keep the check commands in crucible.json in step with how the project is really built and tested.', ''].join('\n');
 }
@@ -95,7 +100,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
   const git = (cwd: string, ...args: string[]) => {
     const result = spawnSync('git', ['-c', 'user.useConfigOnly=true', ...args], {cwd, env:projectGitEnvironment(env), encoding: 'utf8', windowsHide: true});
     if (result.error) throw result.error;
-    return {ok: result.status === 0, out: (result.stdout ?? '').trim(), err: (result.stderr ?? '').trim()};
+    return {ok: result.status === 0, raw: result.stdout??'', out: (result.stdout ?? '').trim(), err: (result.stderr ?? '').trim()};
   };
   const must = (cwd: string, ...args: string[]) => {
     const result = git(cwd, ...args);
@@ -115,13 +120,17 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     const project=projectSetupConfiguration(existing,config);
     assertNotFactoryRepository(project.repo,undefined,false,options.state);
     const findings=projectSetupFindings(project,await projectSetupFiles(project.repo,env));
-    return {repo, file: existing, changed: false, bootstrap: config.bootstrap===true, findings,
+    const plan=options.dryRun?{target:config.target,commitFiles:[],initializeGit:false,
+      permissions:{yolo:config.permissions?.yolo??options.yolo??true}}:undefined;
+    return {repo, file: existing, changed: false, bootstrap: config.bootstrap===true, findings,plan,
       messages: [`Already initialized: ${existing} exists; nothing changed (use --force to rewrite it${existing === legacy ? ` as ${configFile}` : ''}).`,
         ...findings.map(finding=>finding.line)]};
   }
-  let probe = repo;
-  while (!existsSync(probe)) probe = dirname(probe);
-  for (const role of ['AUTHOR', 'COMMITTER']) if (!git(probe, 'var', `GIT_${role}_IDENT`).ok) throw Error(missingIdentity);
+  if(!options.dryRun){
+    let probe = repo;
+    while (!existsSync(probe)) probe = dirname(probe);
+    for (const role of ['AUTHOR', 'COMMITTER']) if (!git(probe, 'var', `GIT_${role}_IDENT`).ok) throw Error(missingIdentity);
+  }
   const target = top?.ok ? git(repo, 'symbolic-ref', '--quiet', '--short', 'HEAD') : {ok:true,out:'main'};
   if (!target.ok) throw Error('HEAD is detached; check out the branch the Factory should deliver to, then run init again.');
   const tracker = options.github ? {type: 'github' as const} : options.defaults?.tracker ??
@@ -141,11 +150,10 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
         findings.push(finding);
       }
       finding.line+=' Suggested checks: '+suggested.map(formatCheck).join(', ')+'.';
-      if(!options.yes&&await options.approveChecks?.(finding))checks=suggested;
+      if(!options.dryRun&&!options.yes&&await options.approveChecks?.(finding))checks=suggested;
     }
   }
-  mkdirSync(repo, {recursive: true});
-  if (!top?.ok) { must(repo, 'init', '-q', '-b', 'main'); messages.push(`Created a Git repository in ${repo} on branch main.`); }
+  const suggestions=listing.files&&existingCode?suggestQualityChecks(repo,listing.files):[];
   const bootstrap = !checks.length;
   const id = options.id ?? (basename(repo).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project');
   const config = {id, repo: '.', target: target.out, checks, ...(bootstrap ? {bootstrap: true} : {}),
@@ -154,15 +162,23 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
       codebaseMemory: options.defaults.codebaseMemory} : {}),
     ...(options.backend ? {backend: {default: options.backend}} : {}),
     ...(options.yolo !== undefined ? {permissions: {yolo: options.yolo}} : {})};
-  writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
-  const written = [configFile];
-  // A rewrite replaces the file of a repository set up before the rename.
-  if (existsSync(legacy)) {
-    const tracked = git(repo, 'ls-files', '--error-unmatch', '--', LEGACY_PROJECT_FILE).ok;
-    rmSync(legacy);
-    if (tracked) written.push(LEGACY_PROJECT_FILE);
+  const contents=JSON.stringify(config,null,2)+'\n';
+  const newGuide=!existsSync(join(repo,'AGENTS.md'));
+  const trackedLegacy=existsSync(legacy)&&git(repo,'ls-files','--error-unmatch','--',LEGACY_PROJECT_FILE).ok;
+  const written=[configFile,...(trackedLegacy?[LEGACY_PROJECT_FILE]:[]),...(newGuide?['AGENTS.md']:[])];
+  if(options.dryRun){
+    const previous=top?.ok?git(repo,'show','HEAD:'+configFile):undefined;
+    const commitFiles=written.filter(path=>path!==configFile||!previous?.ok||previous.raw!==contents);
+    const plan={target:target.out,commitFiles,permissions:{yolo:options.yolo??true},initializeGit:!top?.ok,
+      ...(options.github?{github:options.github}:{})};
+    return {repo,file,changed:false,bootstrap,messages,findings,plan,suggestions};
   }
-  if (!existsSync(join(repo, 'AGENTS.md'))) { writeFileSync(join(repo, 'AGENTS.md'), agentsGuide(checks,existingCode)); written.push('AGENTS.md'); }
+  mkdirSync(repo, {recursive: true});
+  if (!top?.ok) { must(repo, 'init', '-q', '-b', 'main'); messages.push(`Created a Git repository in ${repo} on branch main.`); }
+  writeFileSync(file,contents);
+  // A rewrite replaces the file of a repository set up before the rename.
+  if(existsSync(legacy))rmSync(legacy);
+  if(newGuide)writeFileSync(join(repo,'AGENTS.md'),agentsGuide(checks,existingCode));
 
   must(repo, 'add', '--', ...written);
   if (git(repo, 'diff', '--cached', '--quiet', '--', ...written).ok) messages.push('Configuration unchanged; no commit made.');
@@ -180,10 +196,20 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     messages.push(`Created the GitHub repository ${options.github.repository ?? config.id} (${options.github.visibility ?? 'private'}) and pushed ${target.out}.`);
   }
   messages.push(...findings.map(finding=>finding.line));
-  return {repo, file, changed: true, bootstrap, messages, findings};
+  if(suggestions.length)messages.push(qualitySuggestionLine(suggestions));
+  return {repo, file, changed: true, bootstrap, messages, findings, suggestions};
 }
 
-const usage='Usage: crucible init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private|--public] [--no-yolo] [--force] [--yes]';
+/** Names each suggestion with its command, and what a setup ticket adds for a tool the repository lacks. */
+export function qualitySuggestionLine(suggestions:QualitySuggestion[]):string{
+  return 'Optional lint and coverage checks: '+suggestions.map(suggestion=>{
+    const command=suggestion.check??suggestion.coverage!;
+    return suggestion.kind+' with '+suggestion.tool+' ('+[command.executable,...command.args].join(' ')+
+      (suggestion.coverage?', report '+suggestion.coverage.report:'')+')'+(suggestion.installed?'':', not installed yet: '+suggestion.install);
+  }).join('; ')+'. Add them with crucible setup checks add lint and crucible setup coverage, or ask Crucible to install a missing tool.';
+}
+
+const usage='Usage: crucible init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private|--public] [--no-yolo] [--force] [--yes] [--dry-run] [--json]';
 
 export function parseInitArguments(args: string[]): InitOptions {
   const options: InitOptions = {directory: '.'};
@@ -202,6 +228,7 @@ export function parseInitArguments(args: string[]): InitOptions {
     else if (arg === '--reasoning') backend.reasoning = value();
     else if (arg === '--yes') options.yes = true;
     else if (arg === '--force') options.force = true;
+    else if (arg === '--dry-run') options.dryRun = true;
     else if (arg === '--private' || arg === '--public') visibility = arg.slice(2) as 'private' | 'public';
     else if (arg === '--github') {
       const next = args[index + 1];
@@ -233,7 +260,7 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
   }
   const options=parseInitArguments(args),print=interaction?.print??console.log;
   state??=factoryHome(localAppData);
-  const interactive=!json&&!options.yes&&(interaction?!!interaction.ask:!!(process.stdin.isTTY&&process.stdout.isTTY));
+  const interactive=!json&&!options.yes&&!options.dryRun&&(interaction?!!interaction.ask:!!(process.stdin.isTTY&&process.stdout.isTTY));
   const input=interactive&&!interaction?createInterface({input:process.stdin,crlfDelay:Infinity}):undefined;
   const replies=input?.[Symbol.asyncIterator]();
   const ask=interactive?(interaction?.ask??(replies?async (question:string)=>{
@@ -249,6 +276,18 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
         print(finding.line);
         return approve('Commit the inferred checks? [y/N]');
       }:undefined});
+    if(result.plan){
+      const {target,commitFiles,permissions,initializeGit,github}=result.plan;
+      if(json)print(JSON.stringify({repo:result.repo,file:result.file,changed:false,bootstrap:result.bootstrap,plan:result.plan,
+        findings:result.findings,suggestions:result.suggestions??[]},null,2));
+      else{
+        if(initializeGit)print(`Initialize Git in ${result.repo} on ${target}.`);
+        print(commitFiles.length?`Commit ${commitFiles.join(' and ')} on ${target}.`:'No commit is planned.');
+        print(permissions.yolo?'Workers run without approval prompts.':'Workers run with approval prompts.');
+        if(github)print(`Create a ${github.visibility??'private'} GitHub repository and push ${target}.`);
+      }
+      return;
+    }
     const project = loadProject(result.file,undefined,state,{allowEmptyChecks:true});
     const {warnings,...backend}=describeBackendConfiguration(localAppData,result.file);
     const summary={project: {file: result.file, id: project.id, target: project.target,
@@ -266,7 +305,8 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
       registerSetupProject(state,project);
     }
     if(json){
-      print(JSON.stringify({...summary,changed:result.changed,messages:messages.filter(message=>!warnings.includes(message)),warnings,findings,next},null,2));
+      print(JSON.stringify({...summary,changed:result.changed,messages:messages.filter(message=>!warnings.includes(message)),warnings,findings,
+        suggestions:result.suggestions??[],next},null,2));
       return;
     }
     for(const message of messages)print(message);

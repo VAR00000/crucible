@@ -1,5 +1,4 @@
 // Native-status observation only; this does not establish model execution or delivery.
-import {win32} from 'node:path';
 import {samePath} from './path-identity.ts';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {ModelChoice} from './native-model.ts';
