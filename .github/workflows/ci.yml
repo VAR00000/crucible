@@ -108,6 +108,10 @@ jobs:
           # Match the native fixture version documented in src/temporal/README.md.
           HERDR_TEMPORAL_CLI_VERSION: '1.10.0'
         run: npm run update -- temporal-cli
+      - name: Prepare Herdr Core
+        # Pinned with its checksums in src/herdr-core-fixture.ts. The harness also installs it on
+        # hosted CI and fails the shard when it cannot, so Herdr Core tests never skip here.
+        run: npm run update -- herdr-core
       - name: Select profile-local test scratch
         run: |
           "CRUCIBLE_CI_TEMP=$(Join-Path $env:LOCALAPPDATA 'Temp')" >> $env:GITHUB_ENV
@@ -118,7 +122,15 @@ jobs:
           CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY: ${{ runner.temp }}/crucible-leases
           CRUCIBLE_TEST_FLAKE_REPORT: ${{ runner.temp }}/flakes.json
           SUITE_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-        run: node test/run-tests.ts --shard $env:SUITE_SHARD
+        # Runs the shard with coverage of every Node process it starts, compacted to src/.
+        run: node scripts/coverage.mjs --out "${{ runner.temp }}/coverage-shard/shard-${{ matrix.shard }}.json" --shard $env:SUITE_SHARD
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        with:
+          name: coverage-v8-${{ matrix.shard }}
+          path: ${{ runner.temp }}/coverage-shard/shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+          overwrite: true
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         with:
@@ -134,6 +146,43 @@ jobs:
         with:
           name: suite-timings-${{ matrix.shard }}
           path: ${{ env.CRUCIBLE_CI_TEMP }}/herdr-factory-tests/reports/full-suite-shard-*-latest-file-seconds.json
+          if-no-files-found: error
+          overwrite: true
+
+  coverage:
+    if: github.repository == 'VAR00000/crucible'
+    needs: [suite]
+    runs-on: windows-latest
+    steps:
+      - name: Enable long paths on the disposable runner
+        run: |
+          Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
+          git config --global core.longpaths true
+      # Same workspace path as the suite shards, so the recorded file URLs resolve.
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '>=24.12.0 <25'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-v8-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/coverage-shards
+      - name: Merge shard coverage and enforce the baseline
+        id: report
+        run: node scripts/coverage.mjs report "${{ runner.temp }}/coverage-shards" --ratchet
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.report.outcome != 'skipped' }}
+        with:
+          name: coverage-report
+          path: |
+            coverage/lcov.info
+            coverage/coverage-summary.json
+            coverage/lcov-report/
           if-no-files-found: error
           overwrite: true
 
@@ -205,7 +254,7 @@ jobs:
   ci:
     name: ci
     if: ${{ always() && github.repository == 'VAR00000/crucible' }}
-    needs: [check, suite, install, upgrade]
+    needs: [check, suite, coverage, install, upgrade]
     runs-on: windows-latest
     steps:
       - name: Require each CI job to succeed

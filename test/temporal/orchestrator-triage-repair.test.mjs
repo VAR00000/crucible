@@ -1,5 +1,5 @@
 import '../require-harness.ts';
-import {herdrCoreSkip} from '../fixture-prerequisites.ts';
+import {herdrCoreSkip,herdrCoreTestSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {acceptance,answerOnce,fixtureTriageCommands,ruling,triageScenario} from './orchestrator-triage-case.mjs';
@@ -27,11 +27,14 @@ test('Developer and Verifier prompts retain old owner rulings on a rerun and rep
   }
 });
 
-test('orchestrator triage: Override revokes the decision by id, restores the brief and returns the ticket to the owner',{skip:herdrCoreSkip,timeout:300_000},async t=>{
+test('orchestrator triage: Override revokes the decision by id, restores the brief and returns the ticket to the owner',{skip:herdrCoreTestSkip('orchestrator triage: Override revokes the decision by id, restores the brief and returns the ticket to the owner'),timeout:300_000},async t=>{
   let revoked=false,answered=false;
   const {result,developer}=await triageScenario(t,{passWhen:'Owner: keep the acceptance as written.',
-    drive:async(handle,reports)=>{
+    drive:async(handle,reports,root)=>{
       const active=reports.decided?.find(item=>item.status==='active');
+      const fs=await import('node:fs'),path=await import('node:path');
+      const file=path.join(root,process.env.DIAG_SLOW==='verifier'?'verifier-inputs.jsonl':'developer-inputs.jsonl');
+      if(process.env.DIAG_SLOW&&!(fs.existsSync(file)&&fs.readFileSync(file,'utf8').includes('Settled by Orchestrator')))return false;
       if(!revoked&&active){
         revoked=true;
         await handle.executeUpdate('revokeDecision',{args:[{decision:active.id,expectedRevision:reports.controlRevision}]});
@@ -47,11 +50,14 @@ test('orchestrator triage: Override revokes the decision by id, restores the bri
       return false;
     }});
   assert.equal(revoked&&answered,true);
+  for(const [i,brief] of developer.entries()){const at=brief.indexOf('Settled by Orchestrator');t.diagnostic(`DIAG dev ${i} len ${brief.length} settled ${at} owner ${brief.indexOf('Owner: keep')} ctx ${JSON.stringify(at<0?'':brief.slice(Math.max(0,at-300),at+80))}`);}
   assert.equal(result.verification.pass,true,JSON.stringify(result.verification).slice(0,800));
   const [decision]=result.reports.decided;
   assert.equal(decision.status,'revoked');
   assert.ok(decision.revokedAt);
-  assert.doesNotMatch(developer.at(-1),/Settled by Orchestrator/,'the effective brief no longer contains the revoked ruling');
+  const last=developer.at(-1),at=last.indexOf('Settled by Orchestrator');
+  assert.equal(at,-1,`the effective brief no longer contains the revoked ruling (brief ${developer.length} of ${developer.length}, `+
+    `decisions ${JSON.stringify(result.reports.decided.map(item=>[item.id,item.status]))}): ${JSON.stringify(last.slice(Math.max(0,at-400),at+600))}`);
   assert.match(developer.at(-1),/Owner: keep the acceptance as written\./);
 });
 

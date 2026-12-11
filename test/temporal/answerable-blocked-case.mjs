@@ -184,7 +184,10 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
       assert.fail('The outcome did not publish the expected owner hold. '+JSON.stringify({status,last,triage:triages.map(({context})=>context.reason)}));
     };
     let report=await waitForHold();
-    const originalReviewRuns=deadEnd?readFileSync(runs,'utf8').split(/\r?\n/).filter(role=>role==='first-verifier').length:undefined;
+    // Required checks gate the Verifier (#748): a check stop is never reviewed, so Re-check has no signed review to retain.
+    const gateStop=deadEnd||!!ticket;
+    const originalReviewRuns=gateStop?readFileSync(runs,'utf8').split(/\r?\n/).filter(role=>role==='first-verifier').length:undefined;
+    if(gateStop)assert.equal(originalReviewRuns,0,'the failing required check stops each attempt before the Verifier');
     assert.equal(report?.needs?.kind,amend||conflict||linkedTerm?'decision':'recheck','the stopped outcome stays answerable');
     if(deadEnd){
       assert.equal(triages.length,1,'an unchanged candidate with a missing tool goes through triage');
@@ -337,7 +340,9 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
       assert.equal(roles.filter(role=>role==='first-developer').length,4,'each amendment authorizes one new attempt');
       assert.match(JSON.stringify(readFindingsLedger(triages[0].location).entries),/restored inputs/);
     }else if(linkedTerm)assert.equal(roles.filter(role=>role==='first-developer').length,3);
-    else if(!conflict&&!race&&!linkedRetry)assert.equal(roles.filter(role=>role==='first-verifier').length,originalReviewRuns??2,
+    else if(gateStop)assert.equal(roles.filter(role=>role==='first-verifier').length,1,
+      'the Verifier reviews the candidate once, after Re-check passes the recorded checks');
+    else if(!conflict&&!race&&!linkedRetry)assert.equal(roles.filter(role=>role==='first-verifier').length,2,
       'Re-check retains the signed review under the recorded check policy');
     await assert.rejects(cli('recheck','--intake',intake.id,'first'),/closed[\s\S]*crucible intake/);
   });
