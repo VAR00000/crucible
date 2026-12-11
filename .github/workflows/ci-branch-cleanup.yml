@@ -1,0 +1,76 @@
+name: CI branch cleanup
+
+# Temporary CI branches (crucible/ci/**) carry exported candidates. The exporter
+# sweeps them after each run, but it cannot always delete refs from where it
+# runs. This workflow removes them without a person: once their CI run ends,
+# and daily for any branch whose run never started or whose cleanup was missed.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch || 'sweep' }}
+
+jobs:
+  finished-run:
+    if: >-
+      github.repository == 'VAR00000/crucible' &&
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'push' &&
+      startsWith(github.event.workflow_run.head_branch, 'crucible/ci/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete the branch if it still holds the finished candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          CANDIDATE: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          # A branch that moved to another candidate belongs to a newer run.
+          if ! sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha 2>/dev/null); then
+            echo "$BRANCH is already gone."; exit 0
+          fi
+          if [ "$sha" != "$CANDIDATE" ]; then
+            echo "$BRANCH now holds $sha, not $CANDIDATE. Leaving it."; exit 0
+          fi
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH"
+          echo "Deleted $BRANCH."
+
+  stale-branches:
+    if: >-
+      github.repository == 'VAR00000/crucible' &&
+      github.event_name != 'workflow_run'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete temporary CI branches older than the longest CI wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The exporter waits at most four hours for a run; allow two more.
+          MAX_AGE_SECONDS: '21600'
+        run: |
+          set -euo pipefail
+          now=$(date +%s)
+          gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/crucible/ci" \
+            --jq '.[] | select(.ref | startswith("refs/heads/crucible/ci/")) | [.ref, .object.sha] | @tsv' |
+          while IFS=$'\t' read -r ref sha; do
+            committed=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$sha" --jq .committer.date)
+            age=$(( now - $(date -d "$committed" +%s) ))
+            # Export commits are dated when they are made. Also keep any branch
+            # whose CI run is still queued or in progress.
+            active=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&per_page=20" \
+              --jq '[.workflow_runs[] | select(.status != "completed")] | length')
+            if [ "$age" -lt "$MAX_AGE_SECONDS" ] || [ "$active" -gt 0 ]; then
+              echo "Keeping ${ref#refs/heads/} (age ${age}s, active runs $active)."; continue
+            fi
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/${ref/refs\//git/refs/}" >/dev/null
+            echo "Deleted ${ref#refs/heads/}."
+          done

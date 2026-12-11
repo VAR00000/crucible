@@ -17,6 +17,7 @@ import {writeCopilotMetadataGate} from './copilot-metadata-gate.ts';
 import {publicPolicyDigest} from './public-provider-policy.ts';
 import {observeTestResources} from './resource-observer.ts';
 import {assertNoCopilotModelWork} from './copilot-effort-evidence.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const json=file=>JSON.parse(readFileSync(file,'utf8'));
 const rows=(file,allowIncompleteTail=false)=>{
@@ -26,7 +27,7 @@ const rows=(file,allowIncompleteTail=false)=>{
  return lines.filter(line=>line.trim()).map(JSON.parse);
 };
 const option=process.argv.indexOf('--copilot-executable');assert.ok(option>=0&&process.argv[option+1],'Supply the pinned qualified Copilot executable');
-const root=mkdtempSync(resolve('.factory/copilot-effort-guard-')),repo=join(root,'repo'),core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe');
+const root=mkdtempSync(resolve('.factory/copilot-effort-guard-')),repo=join(root,'repo'),core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
 mkdirSync(repo);let phase='preparation',active;
 writeFileSync(join(root,'driver-owner.json'),JSON.stringify({pid:process.pid,identity:processIdentity(process.pid)}));
 console.log(JSON.stringify({root,phase}));
