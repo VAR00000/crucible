@@ -38,6 +38,8 @@ public static class FactoryProcessJob {
             if (args.Length == 2 && args[0] == "checkout-lock") { HoldCheckoutLock(args[1]); return 0; }
             if (args.Length == 5 && args[0] == "remove-directory" ||
                 args.Length == 8 && args[0] == "guarded-worktree-remove") return RunDirectoryOperation(args);
+            if (args.Length == 5 && args[0] == "inspect-test-scratch" ||
+                args.Length == 6 && args[0] == "remove-test-scratch") return RunDirectoryOperation(args);
             if (args.Length == 5 && args[0] == "exclusive-check") { HoldExclusiveCheck(int.Parse(args[1]), long.Parse(args[2]), args[3], args[4]); return 0; }
             if (args.Length >= 7 && args[0] == "launch-contained") { LaunchContained(args); return 0; }
             if (args.Length == 4 && args[0] == "observe-worker-exit") { ObserveWorkerExit(int.Parse(args[1]), long.Parse(args[2]), args[3]); return 0; }
@@ -74,6 +76,7 @@ public static class FactoryProcessJob {
             }
             if (args.Length == 4 && args[0] == "bind-superagent-wake") { BindSuperagentWake(args[1], int.Parse(args[2]), long.Parse(args[3])); return 0; }
             if (args.Length == 2 && args[0] == "in-superagent-wake") { Console.WriteLine(SuperagentWakeMembership(int.Parse(args[1]))); return 0; }
+            if (args.Length == 2 && args[0] == "claude-code-ancestors") { Console.WriteLine(ClaudeCodeAncestors(int.Parse(args[1]))); return 0; }
             if (args.Length == 1 && args[0] == "scope") { Console.WriteLine(LocalJobScope()); return 0; }
             if (args.Length == 4 && args[0] == "attach") Attach(int.Parse(args[1]), long.Parse(args[2]), args[3]);
             else if (args.Length == 3 && args[0] == "inspect") Console.WriteLine(Inspect(args[1], bool.Parse(args[2])));
@@ -649,23 +652,34 @@ public static class FactoryProcessJob {
     static int RunDirectoryOperation(string[] args, bool checkout = false) {
         // Bind traversal to the checked state handle, then open components one at a time without following links.
         var parts = args[1].Split('\\');
+        bool inspectScratch = args[0] == "inspect-test-scratch";
+        bool removeScratch = args[0] == "remove-test-scratch";
+        uint share = inspectScratch ? 7u : ShareRead; // Read-only inventory must allow concurrent test writers.
         var held = new List<SafeFileHandle>();
         try {
-            var parent = OpenDirectoryEntry(args[3], ListDirectory | ReadAttributes, ShareRead);
+            var parent = OpenDirectoryEntry(args[3], ListDirectory | ReadAttributes, share);
             held.Add(parent);
             var origin = ReadDirectoryEntry(parent);
             RequirePlainDirectory(origin);
-            if (origin.Identity != args[4]) throw new IOException("Cleanup boundary changed ownership");
+            if (!inspectScratch && origin.Identity != args[4]) throw new IOException("Cleanup boundary changed ownership");
             for (int index = 0; index < parts.Length - 1; index++) {
-                parent = OpenDirectoryChild(parent, parts[index], ListDirectory | ReadAttributes, ShareRead);
+                parent = OpenDirectoryChild(parent, parts[index], ListDirectory | ReadAttributes, share);
                 held.Add(parent);
                 RequirePlainDirectory(ReadDirectoryEntry(parent));
             }
             bool protect = args[0] == "guarded-worktree-remove";
             var manifest = args[0] == "remove-checkout" ? ReadManifest(args[7]) : null;
-            using (var root = OpenDirectoryChild(parent, parts[parts.Length - 1], ListDirectory | ReadAttributes | (protect ? 0 : DeleteAccess), ShareRead)) {
+            using (var root = OpenDirectoryChild(parent, parts[parts.Length - 1],
+                ListDirectory | ReadAttributes | (protect || inspectScratch ? 0 : DeleteAccess), share)) {
                 var entry = ReadDirectoryEntry(root);
                 RequirePlainDirectory(entry);
+                if (inspectScratch) {
+                    var scratch = new TestScratchUsage();
+                    if (args[2] == "tree") MeasureTestScratch(root, entry, scratch, share);
+                    Console.WriteLine(entry.Identity + " " + origin.Identity + " " + scratch.Bytes + " " +
+                        scratch.Newest + " " + (scratch.SkipEvidence ? "2" : scratch.Protected ? "1" : "0"));
+                    return 0;
+                }
                 if (entry.Identity != args[2]) throw new IOException("Cleanup directory changed ownership");
                 if (protect) {
                     // Git validates this backlink before either its checkout walk or registration deletion.
@@ -678,11 +692,23 @@ public static class FactoryProcessJob {
                 long bytes = 0;
                 if (checkout && args.Length >= 7) CheckCheckoutRegistration(args[5], args[6]);
                 if (args[0] == "remove-empty-directory") DeleteDirectoryEntry(root, entry);
-                else bytes = RemoveDirectoryEntry(root, entry, manifest);
+                else {
+                    if (removeScratch) {
+                        var scratch = new TestScratchUsage();
+                        MeasureTestScratch(root, entry, scratch, share);
+                        if (scratch.Protected || scratch.Newest >= long.Parse(args[5]))
+                            throw new IOException("Test scratch contains protected or recently changed files");
+                    }
+                    bytes = RemoveDirectoryEntry(root, entry, manifest, scratchAncestors: removeScratch ? held : null);
+                }
                 Console.WriteLine((checkout ? "ok " : "") + bytes);
             }
             return 0;
         } catch (Win32Exception error) {
+            if (inspectScratch && (error.NativeErrorCode == 2 || error.NativeErrorCode == 3)) {
+                Console.WriteLine("missing");
+                return 0;
+            }
             if (checkout && (error.NativeErrorCode == 2 || error.NativeErrorCode == 3 || error.NativeErrorCode == 145))
                 throw new IOException(ChangedDuringCleanup, error);
             throw;
@@ -708,13 +734,15 @@ public static class FactoryProcessJob {
         public ulong Index;
         public uint Attributes;
     }
-    static List<CleanupChild> DirectoryChildren(SafeFileHandle directory) {
+    static List<CleanupChild> DirectoryChildren(SafeFileHandle directory, bool restart = false) {
         // FILE_ID_BOTH_DIR_INFO. Enumerate through the already-verified directory handle.
         const int bufferSize = 64 * 1024;
         var buffer = Marshal.AllocHGlobal(bufferSize);
         var children = new List<CleanupChild>();
         try {
-            while (GetFileInformationByHandleEx(directory, 10, buffer, bufferSize)) {
+            int kind = restart ? 11 : 10;
+            while (GetFileInformationByHandleEx(directory, kind, buffer, bufferSize)) {
+                kind = 10;
                 int offset = 0, next;
                 do {
                     var record = IntPtr.Add(buffer, offset);
@@ -731,43 +759,94 @@ public static class FactoryProcessJob {
             return children;
         } finally { Marshal.FreeHGlobal(buffer); }
     }
+    sealed class TestScratchUsage {
+        public long Bytes, Newest;
+        public bool Protected, SkipEvidence;
+    }
+    static bool SkipScratchEvidence(CleanupChild child) {
+        return (child.Attributes & ReparseAttribute) != 0 ||
+            child.Name.Equals("retain-scratch", StringComparison.OrdinalIgnoreCase);
+    }
+    static bool ProtectedScratchEntry(CleanupChild child) {
+        return SkipScratchEvidence(child) || child.Name.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
+            child.Name.Equals("factory.sqlite", StringComparison.OrdinalIgnoreCase);
+    }
+    static void MeasureTestScratch(SafeFileHandle handle, FileInformation entry, TestScratchUsage usage, uint share) {
+        long written = ((((long)entry.WriteHigh << 32) | entry.WriteLow) - 116444736000000000L) / 10000;
+        usage.Newest = Math.Max(usage.Newest, written);
+        if ((entry.Attributes & DirectoryAttribute) == 0) {
+            usage.Bytes += ((long)entry.SizeHigh << 32) | entry.SizeLow;
+            return;
+        }
+        foreach (var child in DirectoryChildren(handle)) {
+            if (ProtectedScratchEntry(child)) usage.Protected = true;
+            if (SkipScratchEvidence(child)) usage.SkipEvidence = true;
+            if ((child.Attributes & ReparseAttribute) != 0) continue;
+            uint list = (child.Attributes & DirectoryAttribute) != 0 ? ListDirectory : 0;
+            try {
+                using (var opened = OpenDirectoryChild(handle, child.Name, ReadAttributes | list, share)) {
+                    var current = ReadDirectoryEntry(opened);
+                    if (current.Index != child.Index || (current.Attributes & (DirectoryAttribute | ReparseAttribute)) !=
+                        (child.Attributes & (DirectoryAttribute | ReparseAttribute)))
+                        throw new IOException("Test scratch entry changed during inspection: " + child.Name);
+                    MeasureTestScratch(opened, current, usage, share);
+                }
+            } catch (Win32Exception error) {
+                // A concurrent cleanup can leave an enumerated child missing or delete-pending.
+                if (error.NativeErrorCode != 2 && error.NativeErrorCode != 3 && error.NativeErrorCode != 303) throw;
+            }
+        }
+    }
     static long RemoveDirectoryEntry(SafeFileHandle handle, FileInformation entry,
-        Dictionary<string, string> manifest = null, string prefix = "") {
+        Dictionary<string, string> manifest = null, string prefix = "", List<SafeFileHandle> scratchAncestors = null) {
         const uint kind = DirectoryAttribute | ReparseAttribute;
         long bytes = 0;
         if ((entry.Attributes & kind) == DirectoryAttribute) {
             RequirePlainDirectory(ReadDirectoryEntry(handle));
-            var children = DirectoryChildren(handle);
+            bool protectScratch = scratchAncestors != null;
+            var children = DirectoryChildren(handle, protectScratch);
+            if (protectScratch && children.Exists(ProtectedScratchEntry))
+                throw new IOException("Test scratch contains a protected entry");
             // Keep Git metadata available until every other path has been removed.
             var git = children.Find(child => child.Name.Equals(".git", StringComparison.OrdinalIgnoreCase));
             if (git != null) { children.Remove(git); children.Add(git); }
             if (manifest != null)
                 foreach (var child in children)
                     if (!manifest.ContainsKey(prefix + child.Name)) throw new IOException(ChangedDuringCleanup);
-            foreach (var child in children) {
-                RequirePlainDirectory(ReadDirectoryEntry(handle));
-                uint list = (child.Attributes & kind) == DirectoryAttribute ? ListDirectory : 0;
-                using (var opened = OpenDirectoryChild(handle, child.Name, ReadAttributes | DeleteAccess | list, ShareRead)) {
-                    var current = ReadDirectoryEntry(opened);
-                    if (current.Index != child.Index || (current.Attributes & kind) != (child.Attributes & kind))
-                        throw new IOException("Cleanup entry changed ownership or reparse state: " + child.Name);
-                    string key = prefix + child.Name;
-                    if (manifest != null && manifest[key] != ManifestEntry(opened, current))
-                        throw new IOException(ChangedDuringCleanup);
-                    bytes += RemoveDirectoryEntry(opened, current, manifest, key + "/");
+            if (protectScratch) scratchAncestors.Add(handle);
+            try {
+                foreach (var child in children) {
+                    RequirePlainDirectory(ReadDirectoryEntry(handle));
+                    uint list = (child.Attributes & kind) == DirectoryAttribute ? ListDirectory : 0;
+                    using (var opened = OpenDirectoryChild(handle, child.Name, ReadAttributes | DeleteAccess | list, ShareRead)) {
+                        var current = ReadDirectoryEntry(opened);
+                        if (current.Index != child.Index || (current.Attributes & kind) != (child.Attributes & kind))
+                            throw new IOException("Cleanup entry changed ownership or reparse state: " + child.Name);
+                        string key = prefix + child.Name;
+                        if (manifest != null && manifest[key] != ManifestEntry(opened, current))
+                            throw new IOException(ChangedDuringCleanup);
+                        bytes += RemoveDirectoryEntry(opened, current, manifest, key + "/", scratchAncestors);
+                    }
                 }
-            }
-        } else if ((entry.Attributes & kind) == 0) bytes = ((long)entry.SizeHigh << 32) | entry.SizeLow;
-        DeleteDirectoryEntry(handle, entry);
+            } finally { if (protectScratch) scratchAncestors.RemoveAt(scratchAncestors.Count - 1); }
+        }
+        // Each handle was opened relative to its pinned parent without following reparse points.
+        // Rechecking the chain keeps the delete bound to the verified run root.
+        if (scratchAncestors != null)
+            foreach (var ancestor in scratchAncestors) RequirePlainDirectory(ReadDirectoryEntry(ancestor));
+        var final = DeleteDirectoryEntry(handle, entry);
+        if ((entry.Attributes & kind) == 0 && (scratchAncestors == null || final.Links == 1))
+            bytes = ((long)entry.SizeHigh << 32) | entry.SizeLow;
         return bytes;
     }
-    static void DeleteDirectoryEntry(SafeFileHandle handle, FileInformation entry) {
+    static FileInformation DeleteDirectoryEntry(SafeFileHandle handle, FileInformation entry) {
         const uint kind = DirectoryAttribute | ReparseAttribute;
         var final = ReadDirectoryEntry(handle);
         if (final.Identity != entry.Identity || (final.Attributes & kind) != (entry.Attributes & kind))
             throw new IOException("Cleanup entry changed before deletion");
         uint disposition = 0x1 | 0x2 | 0x10; // Delete, POSIX semantics, ignore read-only attribute.
         Check(SetFileInformationByHandle(handle, 21, ref disposition, sizeof(uint)));
+        return final;
     }
     static string LocalJobScope() {
         using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
@@ -1357,6 +1436,61 @@ public static class FactoryProcessJob {
                     return "marked";
             }
             return "no";
+        } finally { CloseHandle(process); }
+    }
+
+    // Live Claude Code processes above pid, nearest first, as "pid identity" pairs joined by commas, or "none".
+    // The walk stops at an exited or reused parent, so a detached process has no Claude Code ancestor.
+    static string ClaudeCodeAncestors(int pid) {
+        var parents = ProcessParents();
+        long created = LiveCreationTime(pid);
+        if (created == 0) throw new InvalidOperationException("The process is not running");
+        var found = new List<string>();
+        var seen = new HashSet<int>();
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        for (int child = pid; ;) {
+            int parent;
+            if (!seen.Add(child) || !parents.TryGetValue(child, out parent) || parent <= 0) break;
+            long parentCreated = LiveCreationTime(parent);
+            // Windows retains the original parent PID, even after it has been reused.
+            if (parentCreated == 0 || parentCreated > created) break;
+            if (IsClaudeCode(parent, parentCreated)) found.Add(parent.ToString(culture) + " " + parentCreated.ToString(culture));
+            child = parent;
+            created = parentCreated;
+        }
+        return found.Count == 0 ? "none" : String.Join(",", found.ToArray());
+    }
+
+    // The native claude.exe (or a versions\<version>.exe build of it), or Node or Bun running the npm package.
+    // The Claude desktop app is also claude.exe; its own process is not a Claude Code session.
+    static bool IsClaudeCode(int pid, long identity) {
+        string path;
+        IntPtr process = OpenProcess(0x101000, false, pid); // Query limited information and synchronize.
+        if (process == IntPtr.Zero) return false;
+        try {
+            if (CreationTicks(process) != identity) return false;
+            int length = 32768;
+            var image = new StringBuilder(length);
+            if (!QueryFullProcessImageName(process, 0, image, ref length)) return false;
+            path = image.ToString();
+        } finally { CloseHandle(process); }
+        const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        string name = Path.GetFileName(path);
+        bool desktop = Regex.IsMatch(path, @"[\\/](?:AnthropicClaude[\\/]app-[^\\/]+|WindowsApps[\\/]Claude_[^\\/]+[\\/]app)[\\/]claude\.exe$", options);
+        if (desktop) return false;
+        if (String.Equals(name, "claude.exe", StringComparison.OrdinalIgnoreCase) || Regex.IsMatch(path, @"[\\/]claude[\\/]versions[\\/][^\\/]+$", options))
+            return true;
+        bool runtime = String.Equals(name, "node.exe", StringComparison.OrdinalIgnoreCase) || String.Equals(name, "bun.exe", StringComparison.OrdinalIgnoreCase);
+        process = OpenProcess(0x101410, false, pid); // Query information, read memory, synchronize.
+        if (process == IntPtr.Zero) return false;
+        try {
+            if (CreationTicks(process) != identity) return false;
+            int width;
+            var parameters = TestProcessParameters(process, out width);
+            string commandLine = parameters == null ? null : TestProcessCommandLine(process, parameters, width);
+            if (commandLine == null) return false;
+            if (Regex.IsMatch(commandLine, @"^\s*(?:""(?:[^""]*[\\/])?claude(?:\.exe)?""|(?:[^\s""]*[\\/])?claude(?:\.exe)?)(?=\s|$)", options)) return true;
+            return runtime && Regex.IsMatch(commandLine, @"[\\/]@anthropic-ai[\\/]claude-code[\\/]", options);
         } finally { CloseHandle(process); }
     }
 
