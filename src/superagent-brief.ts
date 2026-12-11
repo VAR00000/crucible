@@ -42,6 +42,10 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
     commands.push(`crucible superagent answer ${id} decision.json${suffix}`);
   if(actionable&&hold&&(holdType==='final-review'||current&&ticket?.needsOwner==='recheck'||pendingDecision?.action==='recheck')&&(!permissions||permissions.includes('recheck')))
     commands.push(`crucible superagent recheck ${id} --reason "<reason>"${suffix}`);
+  // A ruling the person types in the chat answers a ticket hold as {"decision":...} under the amend grant (#767).
+  const ruling=actionable&&hold&&holdType==='ticket'?(!permissions||permissions.includes('amend')
+    ?'For a ruling that is not an offered answer, write {"decision":"<the person\'s ruling>","reason":"<evidence>"} and use the answer command.'
+    :`A ruling that is not an offered answer needs the owner's amend grant: crucible superagent permissions ${quote(actor!.name)} --grant amend`):null;
   if(actor&&work&&work.handled==null&&!ownerNotice(event.kind)&&permissions?.includes('watch'))
     commands.push(`crucible superagent complete ${id} --reason "<reason>"${suffix}`);
   return {event,hold:hold??null,holdType:holdType??null,handled:work?.handled!=null,resolution,
@@ -51,7 +55,7 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
       holdClass:ticket.holdClass,acceptance:ticket.checklist}:null,
     reviews:ticket?.reviews??[],rulingReviews:ticket?.rulingSteps??[],findings:ticket?.findings??[],holdFindings:ticket?.holdFindings??[],proposal:proposal??null,
     whyNotApplied:current?ticket?.autoApply?.reason??proposal?.failedAnswer?.reason??proposal?.review?.objection??ticket?.reason??null:null,
-    waitingBehind,priorOwnerDecisions,steering,permissions,commands,pendingDecision,notes:actor?superagents.notes(actor.name):[]};
+    waitingBehind,priorOwnerDecisions,steering,permissions,commands,ruling,pendingDecision,notes:actor?superagents.notes(actor.name):[]};
 }
 
 export async function superagentBrief(state:string,superagents:SuperagentQueue,id:string,actor?:SuperagentActor){
