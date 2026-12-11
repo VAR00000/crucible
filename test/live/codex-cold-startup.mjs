@@ -15,6 +15,7 @@ import {writeNativeLaunch} from '../../src/native-launch-environment.ts';
 import {prepareCodebaseMemory,codebaseMemoryCacheRoot,codebaseMemoryRuntimeRoot} from '../../src/codebase-memory.ts';
 import {writeNativeTestPolicy} from './codex-test-policy.ts';
 import {writeGuardedPublicCodex,assertGuardedPublicCodex} from './codex-public-policy.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const execute=promisify(execFile),option=name=>process.argv[process.argv.indexOf(name)+1];
 assert.ok(process.argv.includes('--codex'),'Supply --codex with the qualified absolute native executable');
@@ -33,7 +34,7 @@ mkdirSync(join(app,'herdr-factory'));
 writeFileSync(join(app,'herdr-factory/config.json'),JSON.stringify({version:1,default:{cli:'codex',model:testModel.modelId,reasoning:'low'}}));
 const memory=await prepareCodebaseMemory(repo);assert.equal(memory.status,'ready',memory.reason);
 const memoryTarget=join(app,'Programs/codebase-memory-mcp/0.12.1/codebase-memory-mcp.exe');mkdirSync(dirname(memoryTarget),{recursive:true});copyFileSync(memory.executable,memoryTarget);
-const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe');
+const core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
 const herdrApp=process.env.HERDR_APP_PATH??join(process.env.LOCALAPPDATA,'Programs/herdr-app/herdr-app.exe');
 const environment={...process.env,CODEX_HOME:home,LOCALAPPDATA:app,HERDR_FACTORY_AUTO_UPDATE:'0',
  HERDR_CORE_PATH:core,HERDR_APP_PATH:herdrApp,

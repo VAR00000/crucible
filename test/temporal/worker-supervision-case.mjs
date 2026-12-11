@@ -1,4 +1,4 @@
-import {herdrCoreSkip} from '../fixture-prerequisites.ts';
+import {herdrCoreTestSkip} from '../fixture-prerequisites.ts';
 import {caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import {execFile,spawn} from 'node:child_process';
@@ -24,6 +24,7 @@ import {startRoutedGoal} from '../../src/temporal/assignment-client.ts';
 import {factoryTaskQueue} from '../../src/temporal/worker-queue.mjs';
 import {factoryWorkflowBundleFile,service} from './service.mjs';
 import {buildScopedVerificationJob} from '../verification-slot-fixture.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const execute=promisify(execFile);
 const checkout=fileURLToPath(new URL('../../',import.meta.url));
@@ -39,13 +40,13 @@ async function until(observe, description, ms=50_000){
 }
 
 export function workerSupervisionCase(exhaust){
-test(exhaust
+const name=exhaust
   ?'repeated worker launch failures reach the restart limit and appear in the dashboard banner'
-  :'the dashboard restarts a killed worker, adopts the in-flight writer and completes the same goal',
-{skip:herdrCoreSkip,timeout:170_000},async t=>{
+  :'the dashboard restarts a killed worker, adopts the in-flight writer and completes the same goal';
+test(name,{skip:herdrCoreTestSkip(name),timeout:170_000},async t=>{
   if(process.platform!=='win32')return t.skip('Requires Windows process and Herdr ownership');
   const temporal=temporalFixtureCli(checkout,process.cwd());
-  const executable=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs','herdr-core','hc.exe');
+  const executable=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
   if(!statSync(temporal,{throwIfNoEntry:false})?.isFile())return t.skip(`Temporal CLI is missing at ${temporal}`);
   if(!statSync(executable,{throwIfNoEntry:false})?.isFile())return t.skip(`Herdr Core CLI is missing at ${executable}`);
   const root=mkdtempSync(join(tmpdir(),'hf-worker-supervision-'));
@@ -75,11 +76,10 @@ test(exhaust
     writeFileSync(host,hostSource.replace(workflowsPath,`workflowBundle: {codePath:${JSON.stringify(bundle)}},`));
     const activities=join(runtime,'src','temporal','activities.mjs'), argsFile=join(root,'outcome.json');
     const production=readFileSync(activities,'utf8');
-    assert.match(production,/goalSlotYielded,prepareGoalOutcome,prepareAggregateGoalReview/);
+    assert.match(production,/goalSlotYielded,prepareGoalOutcome,/);
     // Substitute deterministic role commands at the preparation boundary. Workflow replay, checks,
     // Herdr execution, delivery, and both production process entry points are exercised.
-    writeFileSync(activities,production.replace('goalSlotYielded,prepareGoalOutcome,prepareAggregateGoalReview',
-      'goalSlotYielded,prepareAggregateGoalReview')+
+    writeFileSync(activities,production.replace('goalSlotYielded,prepareGoalOutcome,','goalSlotYielded,')+
       `\nexport async function prepareGoalOutcome(){return JSON.parse(readFileSync(${JSON.stringify(argsFile)},'utf8'));}\n`);
     const worker=join(runtime,'src','temporal','run-worker.mjs');
     const entry=readFileSync(worker,'utf8');
@@ -201,7 +201,7 @@ test(exhaust
         const {terminals}=await core('ls','--all');
         for(const terminal of terminals){
           const detail=await core('get',terminal.address);
-          assert.ok(detail.labels?.['factory-state']===state || detail.labels?.['factory-invocation']);
+          assert.ok(detail.labels?.['factory-state']===state || detail.labels?.['factory-invocation'],JSON.stringify(detail));
           if(detail.state==='live')await core('kill',terminal.address);
           await until(async()=>(await core('get',terminal.address)).state==='finished','An owned terminal did not stop',10_000);
           await core('rm',terminal.address);

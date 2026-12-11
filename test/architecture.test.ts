@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
@@ -10,6 +10,7 @@ import {captureInstructions,engineeringGuidance,engineeringMethods,installNative
 import {copilotCommand,copilotIntakeCommand} from '../src/copilot.ts';
 import {FactoryStore} from '../src/store.ts';
 import {loadProject} from '../src/project.ts';
+import {ROLE_ASSIGNMENT as ROLE_ASSIGNMENT_TEXT,ROLE_EVIDENCE as ROLE_EVIDENCE_TEXT} from '../src/invariant-verdict.ts';
 
 
 test('the factory-owned architecture skill and its profiles are in the catalogue of every backend',()=>{
@@ -223,4 +224,168 @@ test('invariants continued after the Invariants section reach the assignment, an
       [{index:1,rule:'**Para rule.** Text.'},{index:2,rule:'**Next rule.** More.'}]);
     assert.deepEqual(documentInvariants('# Notes\n\n1. **Bold step.** Not a rule.\n').invariants,[]);
   }finally{store.close();}
+});
+
+/** ARCHITECTURE.md with a global rule, two scoped rules and one with an invalid scope. */
+const scopedArchitecture=['# App','','## Invariants','',
+  '1. **Amounts are integer cents.** Every amount is stored as cents.','   check: money test (fast)','',
+  '2. **The ledger is append-only.** Entries are never updated.','   scope: src/ledger/, `src/billing/**`, migrations/001.sql.','',
+  '3. **Reports read one snapshot.** A report never mixes runs.','   scope: src/reports/','   review: none (check-backed)','',
+  '4. **Exports are UTF-8.** Every export writes UTF-8.','   scope: /abs/path, src/*.ts','',
+  '## Other','','scope: not/an/invariant/',''].join('\n');
+
+test('a scope line under an invariant reads as its repository paths; invalid scopes warn and keep the rule global',async()=>{
+  const {documentInvariants,invariantApplies}=await import('../src/architecture.ts');
+  const {invariants,warning,scopeWarning}=documentInvariants(scopedArchitecture);
+  assert.equal(warning,undefined);
+  assert.deepEqual(invariants,[
+    {index:1,rule:'**Amounts are integer cents.** Every amount is stored as cents. check: money test (fast)'},
+    {index:2,rule:'**The ledger is append-only.** Entries are never updated.',scope:['src/ledger/','src/billing/','migrations/001.sql']},
+    {index:3,rule:'**Reports read one snapshot.** A report never mixes runs. review: none (check-backed)',scope:['src/reports/']},
+    {index:4,rule:'**Exports are UTF-8.** Every export writes UTF-8. scope: /abs/path, src/*.ts'},
+  ]);
+  assert.equal(scopeWarning,'ARCHITECTURE.md invariant scope is not a list of repository paths: 4 (/abs/path, src/*.ts). '+
+    'Those invariants apply to every ticket until fixed. Write `scope:` with directories ending in `/` and exact file paths.');
+  // The affected-check path rule: a directory prefix or one exact file.
+  const [global,ledger]=[invariants[0]!,invariants[1]!];
+  assert.ok(invariantApplies(global,[]),'a global invariant always applies');
+  assert.ok(invariantApplies(ledger,['src/billing/charge.ts']));
+  assert.ok(invariantApplies(ledger,['migrations/001.sql']));
+  assert.ok(!invariantApplies(ledger,['migrations/002.sql','src/ledgers.ts','docs/src/ledger/x.md']));
+  assert.ok(!invariantApplies(ledger,[]));
+  // A file without scopes reads exactly as before, double spaces and all.
+  assert.deepEqual(documentInvariants('## Invariants\n\n1. **A.**  Two  spaces.\n').invariants,[{index:1,rule:'**A.**  Two  spaces.'}]);
+  assert.match(documentInvariants('## Invariants\n\n1. **A.** Rule.\n   scope:\n').scopeWarning??'',/: 1 \(empty scope\)\./);
+  // A sentence that starts a line with `scope:` is no path list: the rule keeps its text, stays global, and warns.
+  const prose=documentInvariants('## Invariants\n\n1. **A.** Rule.\n   scope: the billing module.\n');
+  assert.deepEqual(prose,{invariants:[{index:1,rule:'**A.** Rule. scope: the billing module.'}]});
+});
+
+/** A Git repository with an ARCHITECTURE.md, committed as the base; `commit` adds a candidate. */
+function scopedRepo(prefix:string,document:string,files:Record<string,string>={}){
+  const root=mkdtempSync(join(tmpdir(),prefix)),repo=join(root,'repo');mkdirSync(repo);
+  const git=(...args:string[])=>execFileSync('git',['-c','user.name=t','-c','user.email=t@t.invalid',...args],{cwd:repo,encoding:'utf8',windowsHide:true}).trim();
+  const write=(path:string,text:string)=>{mkdirSync(join(repo,path,'..'),{recursive:true});writeFileSync(join(repo,path),text);};
+  git('init','-q','-b','main');
+  write('ARCHITECTURE.md',document);for(const [path,text] of Object.entries(files))write(path,text);
+  git('add','.');git('commit','-q','-m','base');
+  const commit=(change:()=>void)=>{change();git('add','-A');git('commit','-q','-m','candidate');return git('rev-parse','HEAD');};
+  return {root,repo,git,write,commit,base:git('rev-parse','HEAD')};
+}
+
+test('the Developer gets every invariant with its scope; the Verifier only the global and in-scope ones, under their numbers, and the rest by scope',async()=>{
+  const {suppliedAssignment,suppliedInvariants,invariantFindings,omittedInvariants}=await import('../src/invariant-verdict.ts');
+  const {readInvocationInput}=await import('../src/invocation-input.ts');
+  const sourceInput:string='../src/temporal/contribution-input.mjs';
+  const {prepareSourceVerification}=await import(sourceInput) as {prepareSourceVerification:(invocation:object,context:object)=>Promise<object>};
+  const {root,repo,git,write,commit,base}=scopedRepo('hf-architecture-scoped-',scopedArchitecture,{'src/ledger/entries.ts':'export {};\n','src/app.ts':'export {};\n','src/reports/run.ts':'export {};\n','migrations/001.sql':'-- one\n','src/billing/charge.ts':'export {};\n'});
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  try{
+    const project={id:'p',repo,target:'main',checks:[]};store.registerProject(project);
+    const accepted=store.accept({project:'p',outcome:'Change the app',acceptance:['Changed'],dependencies:[]});
+    const job=store.update(accepted.id,accepted.revision,'prepared',{workspace:{path:repo,branch:'main',base},instructions:captureInstructions(root)});
+    // The Developer decides which paths it changes, so it gets every rule, each scoped one with its scope.
+    const developer=suppliedAssignment(copilotCommand('developer',job,project).stdin!)!;
+    assert.deepEqual(suppliedInvariants(developer).invariants.map(item=>[item.index,item.scope]),
+      [[1,undefined],[2,['src/ledger/','src/billing/','migrations/001.sql']],[3,['src/reports/']],[4,undefined]]);
+    assert.match((developer.architecture as {warnings:string[]}).warnings.join('\n'),/invariant scope is not a list of repository paths: 4/);
+    // The Verifier's input is built before any candidate, with every rule; verification narrows it to the candidate it judges.
+    const original={id:'review',cwd:repo,directory:join(root,'verifier'),executable:process.execPath,args:[],stdin:copilotCommand('verifier',job,project).stdin!};
+    mkdirSync(original.directory);
+    const verify=async(candidate:string)=>{
+      const prepared=await prepareSourceVerification(original,{candidate,base,contributions:[]});
+      assert.ok(!('finding' in prepared),JSON.stringify(prepared));
+      const assignment=suppliedAssignment(readInvocationInput(prepared as never))!;
+      return {assignment,indexes:suppliedInvariants(assignment).invariants.map(item=>item.index),omitted:omittedInvariants(assignment),
+        architecture:assignment.architecture as {outOfScope?:{count:number;rule:string};warnings?:string[]}};
+    };
+    // A candidate that touches no scoped path: only the global ones (and rule 4, whose invalid scope keeps it global).
+    const narrow=await verify(commit(()=>write('src/app.ts','export const x=1;\n')));
+    assert.deepEqual(narrow.indexes,[1,4]);
+    assert.deepEqual(narrow.omitted,[{index:2,title:'The ledger is append-only.',scope:['src/ledger/','src/billing/','migrations/001.sql']},
+      {index:3,title:'Reports read one snapshot.',scope:['src/reports/']}]);
+    assert.equal(narrow.architecture.outOfScope!.count,2);
+    assert.match(narrow.architecture.outOfScope!.rule,/Do not report them in `invariants`/);
+    // A repair that renames a ledger file out of src/ledger/: both rename paths count, so the ledger rule applies again.
+    const widened=await verify(commit(()=>{mkdirSync(join(repo,'src','app'));git('mv','src/ledger/entries.ts','src/app/entries.ts');}));
+    assert.deepEqual(widened.indexes,[1,2,4]);
+    assert.deepEqual(widened.omitted.map(item=>item.index),[3]);
+    const {invariants}=suppliedInvariants(widened.assignment);
+    const held=(indexes:number[])=>indexes.map(index=>({index,status:'held',evidence:'traced'}));
+    // Every in-scope rule needs a report; one on the out-of-scope rule 3 is ignored, even a violation.
+    assert.deepEqual(invariantFindings(invariants,held([1,4]),{changesDecision:[],recordChanged:false}),
+      ['The independent verdict does not report architecture invariant 2 as held, violated or changed.']);
+    assert.deepEqual(invariantFindings(invariants,[...held([1,2,4]),{index:3,status:'violated',evidence:'noticed'}],{changesDecision:[],recordChanged:false}),[]);
+    assert.equal(invariantFindings(invariants,[...held([1,4]),{index:2,status:'violated',evidence:'updates rows'}],{changesDecision:[],recordChanged:false}).length,1);
+  }finally{store.close();}
+});
+
+test('a scope that names a directory without its slash still covers it, and a scope naming nothing that exists applies with a warning',async()=>{
+  const {scopeVerifierArchitecture}=await import('../src/architecture.ts');
+  const {suppliedAssignment,suppliedInvariants}=await import('../src/invariant-verdict.ts');
+  const document='## Invariants\n\n1. **Billing.** Rule.\n   scope: src/billing\n\n2. **Typo.** Rule.\n   scope: Src/Ledger/, docs/nothing.md\n\n3. **Other.** Rule.\n   scope: src/other/\n\n'+
+    '4. **Half typo.** Rule.\n   scope: src/other/, src/Billing/\n\n5. **File as directory.** Rule.\n   scope: src/other/, src/billing/a.ts/\n';
+  const {repo,write,commit,base}=scopedRepo('hf-architecture-scope-paths-',document,{'src/billing/a.ts':'a\n','src/ledger/a.ts':'a\n','src/other/a.ts':'a\n'});
+  const candidate=commit(()=>write('src/billing/a.ts','b\n'));
+  const {documentInvariants,invariantExcerpt}=await import('../src/architecture.ts');
+  const input='Role'+ROLE_ASSIGNMENT_TEXT+JSON.stringify({role:'verifier',architecture:{invariants:invariantExcerpt(documentInvariants(document).invariants)}})+ROLE_EVIDENCE_TEXT;
+  const assignment=suppliedAssignment(scopeVerifierArchitecture(input,repo,base,candidate))!;
+  assert.deepEqual(suppliedInvariants(assignment).invariants.map(item=>item.index),[1,2,4,5]);
+  assert.deepEqual((assignment.architecture as {warnings:string[]}).warnings,
+    ['ARCHITECTURE.md invariant 2, 4, 5 scope names a path that does not exist at the base or change here, so it applies to this ticket. Check the scope\'s spelling, case and trailing `/`.']);
+  // Nothing scoped, an unreadable diff, or an input already narrowed: unchanged.
+  const plain='Role'+ROLE_ASSIGNMENT_TEXT+JSON.stringify({role:'verifier',architecture:{invariants:[{index:1,rule:'Global.'}]}})+ROLE_EVIDENCE_TEXT;
+  assert.equal(scopeVerifierArchitecture(plain,repo,base,candidate),plain);
+  assert.equal(scopeVerifierArchitecture(input,repo,base,'0'.repeat(40)),input);
+  const once=scopeVerifierArchitecture(input,repo,base,candidate);
+  assert.equal(scopeVerifierArchitecture(once,repo,base,candidate),once);
+});
+
+test('with every invariant scoped away the Verifier gets none, only their count, and needs no reports',async()=>{
+  const {scopeVerifierArchitecture}=await import('../src/architecture.ts');
+  const {suppliedAssignment,suppliedInvariants,invariantsReminder}=await import('../src/invariant-verdict.ts');
+  const document='## Invariants\n\n1. **Ledger.** Append only.\n   scope: src/ledger/\n';
+  const {repo,write,commit,base}=scopedRepo('hf-architecture-none-in-scope-',document,{'src/ledger/a.ts':'a\n'});
+  const candidate=commit(()=>write('README.md','Docs.\n'));
+  const input='Role'+ROLE_ASSIGNMENT_TEXT+JSON.stringify({role:'verifier',architecture:{invariants:[{index:1,rule:'**Ledger.** Append only.',scope:['src/ledger/']}]}})+ROLE_EVIDENCE_TEXT;
+  const narrowed=scopeVerifierArchitecture(input,repo,base,candidate),assignment=suppliedAssignment(narrowed)!;
+  assert.deepEqual(suppliedInvariants(assignment).invariants,[]);
+  assert.deepEqual((assignment.architecture as {outOfScope?:unknown}).outOfScope,
+    {count:1,invariants:[{index:1,title:'Ledger.',scope:['src/ledger/']}],rule:(assignment.architecture as {outOfScope:{rule:string}}).outOfScope.rule});
+  assert.equal(invariantsReminder({pass:true},narrowed),undefined);
+});
+
+test('the excerpt budget applies to the in-scope list: a long list stays whole when scoping leaves a few',async()=>{
+  const {INVARIANT_ITEM_CAP,INVARIANT_TOTAL_CAP,documentInvariants,invariantExcerpt,recordedArchitecture,scopeVerifierArchitecture}=await import('../src/architecture.ts');
+  const {suppliedAssignment,suppliedInvariants}=await import('../src/invariant-verdict.ts');
+  const rule=(index:number)=>`**Rule ${index}.** `+`Sentence ${index} states the constraint in full. `.repeat(10).trim();
+  const text='## Invariants\n\n'+Array.from({length:30},(_,index)=>`${index+1}. ${rule(index+1)}\n   scope: src/part${index+1}/\n`).join('');
+  const all=documentInvariants(text).invariants;
+  assert.ok(all.every(item=>item.rule.length<INVARIANT_ITEM_CAP)&&all.reduce((sum,item)=>sum+item.rule.length,0)>INVARIANT_TOTAL_CAP);
+  assert.ok(invariantExcerpt(all).every(item=>item.rule.includes('… (full text')),'unscoped, the whole list is cut tighter');
+  const files=Object.fromEntries(Array.from({length:30},(_,index)=>[`src/part${index+1}/a.ts`,'a\n']));
+  const {repo,write,commit,base}=scopedRepo('hf-architecture-scoped-budget-',text,files);
+  const recorded=recordedArchitecture(repo)!;
+  assert.equal(recorded.invariants!.length,30,'before a candidate, every invariant');
+  const candidate=commit(()=>{write('src/part3/a.ts','b\n');write('src/part7/a.ts','b\n');});
+  const input='Role'+ROLE_ASSIGNMENT_TEXT+JSON.stringify({role:'verifier',architecture:recorded})+ROLE_EVIDENCE_TEXT;
+  const assignment=suppliedAssignment(scopeVerifierArchitecture(input,repo,base,candidate))!;
+  assert.deepEqual(suppliedInvariants(assignment).invariants,[{index:3,rule:rule(3),scope:['src/part3/']},{index:7,rule:rule(7),scope:['src/part7/']}]);
+  assert.equal((assignment.architecture as {outOfScope:{count:number}}).outOfScope.count,28);
+  assert.equal((assignment.architecture as {document:string}).document,recorded.document,'the rest of the architecture is kept');
+});
+
+test('the architecture skill asks for as few reviewed rules as needed and documents scope lines',()=>{
+  const skill=readFileSync(resolve('skills/worker/architecture/SKILL.md'),'utf8');
+  assert.doesNotMatch(skill,/5 to 10/);
+  for(const rule of [/keep the reviewed list as short as the project needs/,/Prefer an automated check to a review obligation/,
+    /`review: none \(check-backed\)`[^\r\n]*check-backed rules don't count toward the reviewed list/,
+    /`scope: <directory\/>, <file>`[^\r\n]*a rule without `scope:` applies to every ticket/,/a scope too narrow lets a ticket skip the rule/])
+    assert.match(skill,rule);
+  // Every role and skill that applies invariants knows scoped ones.
+  assert.match(readFileSync(resolve('prompts/roles/engineering-developer.md'),'utf8'),/invariant with a `scope` binds it wherever the change touches a path in that scope/);
+  assert.match(readFileSync(resolve('skills/worker/code-review/SKILL.md'),'utf8'),/An invariant with a `scope:` line applies when the change touches a path in its scope/);
+  assert.match(readFileSync(resolve('skills/superagent/crucible-intake/SKILL.md'),'utf8'),/`scope:` line on each rule that governs only some paths/);
+  const reference=readFileSync(resolve('docs/REFERENCE.md'),'utf8');
+  assert.match(reference,/### Architecture invariants[\s\S]*An invariant without `scope:` is global/);
 });

@@ -3,7 +3,10 @@
  * The factory supplies each invariant with its index, the Verifier reports every one as
  * held, violated or changed, and the factory (not the model) decides what that means.
  */
-export interface Invariant {index:number;rule:string}
+/** `scope`: the repository paths the rule applies to (directories end in `/`); without one it applies to every ticket. */
+export interface Invariant {index:number;rule:string;scope?:string[]}
+/** A scoped invariant left out of a ticket because none of its changed paths is in the scope: number, title and scope only. */
+export interface OmittedInvariant {index:number;title?:string;scope:string[]}
 export type InvariantStatus='held'|'violated'|'changed';
 export interface InvariantReport {index:number;status:InvariantStatus;evidence:string}
 
@@ -39,8 +42,14 @@ export function suppliedAssignment(input:string|undefined):Record<string,unknown
 export function withAssignmentAcceptance(input:string,acceptance:string[]):string{
   const task=suppliedAssignment(input);
   if(!task)throw Error('The retained role input has no assignment');
-  const end=input.lastIndexOf(ROLE_EVIDENCE),start=input.lastIndexOf(ROLE_ASSIGNMENT,end)+ROLE_ASSIGNMENT.length;
-  return input.slice(0,start)+JSON.stringify({...task,acceptance},null,2)+input.slice(end);
+  return withAssignment(input,{...task,acceptance});
+}
+
+/** The retained role input with its assignment JSON replaced. */
+export function withAssignment(input:string,task:Record<string,unknown>):string{
+  const end=input.lastIndexOf(ROLE_EVIDENCE),start=end<0?-1:input.lastIndexOf(ROLE_ASSIGNMENT,end);
+  if(start<0)throw Error('The retained role input has no assignment');
+  return input.slice(0,start+ROLE_ASSIGNMENT.length)+JSON.stringify(task,null,2)+input.slice(end);
 }
 
 /** The invariants supplied in an assignment's `architecture`, and the decisions its ticket explicitly changes. */
@@ -51,6 +60,22 @@ export function suppliedInvariants(assignment:Record<string,unknown>|undefined):
   const changesDecision=Array.isArray(assignment?.changesDecision)?assignment.changesDecision.filter(Number.isSafeInteger):[];
   const reference=(assignment?.agreedDocuments as {commit?:unknown}|undefined)?.commit;
   return {invariants,changesDecision,...(typeof reference==='string'?{reference}:{})};
+}
+
+/** Whether a role input supplies a scoped invariant: only then does verification narrow the list to the candidate. */
+export const suppliesScopedInvariants=(input:string|undefined)=>suppliedInvariants(suppliedAssignment(input)).invariants.some(item=>item.scope);
+
+/** The scoped invariants an assignment's `architecture` left out of the ticket; empty for unscoped or older assignments. */
+export function omittedInvariants(assignment:Record<string,unknown>|undefined):OmittedInvariant[]{
+  const omitted=(assignment?.architecture as {outOfScope?:{invariants?:unknown}}|undefined)?.outOfScope?.invariants;
+  return Array.isArray(omitted)?omitted.filter((item):item is OmittedInvariant=>!!item&&Number.isSafeInteger(item.index)&&
+    Array.isArray(item.scope)&&item.scope.every((path:unknown)=>typeof path==='string')):[];
+}
+
+/** A verdict's invariant reports without those on invariants the ticket left out of scope: the Factory ignores those. */
+export function inScopeReports(reported:unknown,assignment:Record<string,unknown>|undefined):unknown{
+  const omitted=new Set(omittedInvariants(assignment).map(item=>item.index));
+  return omitted.size&&Array.isArray(reported)?reported.filter(item=>!omitted.has((item as {index?:unknown})?.index as number)):reported;
 }
 
 const STATUSES=new Set(['held','violated','changed']);
