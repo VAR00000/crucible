@@ -1,0 +1,1 @@
+- Delegated owner commands (`--as` under `--grant owner`) check the text their handlers read for credentials: JSON files after decoding escapes, `--retry-report` files too, and pipes or other non-regular files are refused. The reference now states that delegated `intake` and `submit` use the registered project file's current checks and worker permissions (#828).
