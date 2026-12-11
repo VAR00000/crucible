@@ -85,7 +85,8 @@ test('cleanup reclaims delivered work, retains blocked and cancelled work until 
  const results=Object.fromEntries((await cleanupFactoryWorktrees(options)).map(item=>[item.id,item]));
  assert.equal(results.delivered?.status,'removed',results.delivered?.reason??'missing cleanup result');
  assert.ok((results.delivered?.bytesFreed??0)>=17);
- assert.equal(fallback,true,'Git removal was attempted with the Windows sharing guard');
+ // Only Windows first tries Git removal under its sharing guard.
+ assert.equal(fallback,process.platform==='win32','Git removal was attempted with the Windows sharing guard');
  assert.equal(results.blocked?.status,'removed');
  assert.equal(results.cancelled?.status,'removed');
  for(const work of [delivered,blocked,cancelled])assert.equal(existsSync(work),false,work);
@@ -205,14 +206,18 @@ for(const change of ['new file','tracked edit','file in disposable directory','G
  git(work,'add','src');git(work,'commit','-qm','tracked source');
  mkdirSync(join(work,'.runtime'));
  const draft=join(work,change==='file in disposable directory'?'.runtime':'src',change==='tracked edit'?'tracked.ts':'draft.ts');
- let reads=0,afterGuard=false;
+ // The change lands after the manifest capture, at the final registration read. Windows reaches it two reads after its
+ // guarded Git removal. Elsewhere there is no such step: it is the fifth read, after the listing, the retirement,
+ // the first ownership check and the manifest capture.
+ const lateRead=process.platform==='win32'?2:5;
+ let reads=0,afterGuard=process.platform!=='win32';
  const adapter=new class extends GitDelivery {
   override async removeCheckoutWithGit(...args:Parameters<GitDelivery['removeCheckoutWithGit']>){
    try{await super.removeCheckoutWithGit(...args);}finally{afterGuard=true;}
   }
   override async command(cwd:string,...args:string[]){
    const result=await super.command(cwd,...args);
-   if(afterGuard&&args[0]==='worktree'&&args[1]==='list'&&++reads===2){
+   if(afterGuard&&args[0]==='worktree'&&args[1]==='list'&&++reads===lateRead){
     if(change==='Git lock')git(repo,'worktree','lock','--reason','owner lock',work);
     else writeFileSync(draft,'only copy');
    }
@@ -220,7 +225,7 @@ for(const change of ['new file','tracked edit','file in disposable directory','G
   }
  };
  const [result]=await cleanupFactoryWorktrees({repo,state,target:'main',git:adapter,goal:expired});
- assert.ok(reads>=2,'the change was made after the last Git registration read');
+ assert.ok(reads>=lateRead,'the change was made after the last Git registration read');
  assert.ok(existsSync(join(work,'.git')));
  if(change==='Git lock')assert.match(git(repo,'worktree','list','--porcelain'),/locked owner lock/);
  else assert.equal(readFileSync(draft,'utf8'),'only copy');
@@ -332,7 +337,7 @@ test('cleanup serializes removal and rechecks a retained intent after a tracked 
  assert.equal(readFileSync(join(work,'a.txt'),'utf8'),'owner edit');
 });
 
-test('the Windows mutex owner finishes its own deletion when the controller pipe closes',async t=>{
+test('the Windows mutex owner finishes its own deletion when the controller pipe closes',{skip:process.platform!=='win32'&&'The checkout mutex belongs to the native Windows helper'},async t=>{
  const {state}=fixture(t),work=join(state,'abandoned');
  mkdirSync(work);
  const key=createHash('sha256').update(canonicalPath(work)).digest('hex');
@@ -349,7 +354,7 @@ test('the Windows mutex owner finishes its own deletion when the controller pipe
  }finally{helper.stdin.end();await closed;}
 });
 
-test('a Git refusal does not fall back, and a filesystem failure retires only its own registration',async t=>{
+test('a Git refusal does not fall back, and a filesystem failure retires only its own registration',{skip:process.platform!=='win32'&&'Only Windows tries guarded Git removal before its own deletion'},async t=>{
  const {root,repo,state,assignment}=fixture(t),branch='factory/locked-race',work=assignment('locked-race');
  const commit=git(repo,'rev-parse',branch),external=join(root,'external'),offline=join(root,'offline');
  git(repo,'worktree','add','--detach',external,'main');
