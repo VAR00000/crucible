@@ -12,8 +12,12 @@ const names=['CODEX_HOME','COPILOT_HOME','CLAUDE_CONFIG_DIR','LOCALAPPDATA','APP
  'HERDR_CORE_PATH','HERDR_APP_PATH','HERDR_FACTORY_AUTO_UPDATE','HERDR_FACTORY_MODEL','HERDR_FACTORY_REASONING_EFFORT','HERDR_FACTORY_COLOR',
  'HERDR_FACTORY_CHECK_OWNER','CBM_CACHE_DIR','CBM_RUNTIME_DIR','TEMPORAL_CLI'];
 const machineLeasesSetting='CRUCIBLE_MACHINE_LEASES';
+// The long verification slot count must reach the slot helper each check worker starts, or Core-launched checks use the processor default.
+const verificationSlotsSetting='HERDR_FACTORY_VERIFICATION_SLOTS';
 const installationNames=['CRUCIBLE_CONFIG','CRUCIBLE_DEFAULT_STATE','CRUCIBLE_DASHBOARD_PORT','CRUCIBLE_DASHBOARD_STATE','HERDR_TEMPORAL_UI',
- 'CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY',machineLeasesSetting,readGuardSetting];
+ 'CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY',machineLeasesSetting,readGuardSetting,verificationSlotsSetting];
+// Settings added after workers were first recorded; an older record without them still restarts with the setting unset.
+const laterSettings=new Set(['PATHEXT',verificationSlotsSetting]);
 const clearedNames=[...names,...installationNames];
 const directories=new Set(['CODEX_HOME','COPILOT_HOME','CLAUDE_CONFIG_DIR','LOCALAPPDATA','APPDATA','CBM_CACHE_DIR','CBM_RUNTIME_DIR',
  'CRUCIBLE_CONFIG','CRUCIBLE_DEFAULT_STATE','CRUCIBLE_DASHBOARD_STATE','CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY']);
@@ -33,9 +37,16 @@ export function temporalNativeEnvironment(environment:NodeJS.ProcessEnv=process.
 export function restoreTemporalNativeEnvironment(environment:Record<string,string|null>):void{
  for(const name of [...names,...temporalNames]){
   const value=environment[name];
-  if(value===null||(value===undefined&&(name==='TEMPORAL_CLI'||name===machineLeasesSetting||name===readGuardSetting)))delete process.env[name];
+  if(value===null||(value===undefined&&(name==='TEMPORAL_CLI'||name===machineLeasesSetting||name===readGuardSetting||name===verificationSlotsSetting)))delete process.env[name];
   else if(typeof value==='string')process.env[name]=value;
  }
+}
+
+/** The settings writeNativeLaunch restores in an invocation, for a probe that must see the same environment. */
+export function nativeProbeEnvironment(environment:NodeJS.ProcessEnv=process.env):Record<string,string|null>{
+ const selected=nativeLaunchEnvironment(environment);
+ return {...selected,PATHEXT:nativeEnvironmentValue(environment,'PATHEXT')??null,
+  [machineLeasesSetting]:selected[machineLeasesSetting]??null,[readGuardSetting]:selected[readGuardSetting]??null};
 }
 
 export function completeNativeLaunchEnvironment(environment:NodeJS.ProcessEnv=process.env):Record<string,string|null>{
@@ -46,9 +57,8 @@ export function completeNativeLaunchEnvironment(environment:NodeJS.ProcessEnv=pr
 }
 
 export function hasCompleteNativeLaunchEnvironment(environment?:Record<string,string|null>):environment is Record<string,string|null>{
- return !!environment&&clearedNames.every(name=>Object.hasOwn(environment,name)&&
-  (environment[name]===null||typeof environment[name]==='string'))&&
-  (!Object.hasOwn(environment,'PATHEXT')||environment.PATHEXT===null||typeof environment.PATHEXT==='string');
+ return !!environment&&[...clearedNames,'PATHEXT'].every(name=>!Object.hasOwn(environment,name)&&laterSettings.has(name)||
+  Object.hasOwn(environment,name)&&(environment[name]===null||typeof environment[name]==='string'));
 }
 
 export function nativeLaunchEnvironment(environment:NodeJS.ProcessEnv=process.env):Record<string,string|null>{
@@ -68,6 +78,8 @@ function fingerprintSettings(environment:NodeJS.ProcessEnv){
  // Absent overrides keep the identity of workers recorded before these settings were transported.
  if(selected.CLAUDE_CONFIG_DIR===null)delete selected.CLAUDE_CONFIG_DIR;
  if(selected.TEMPORAL_CLI===null)delete selected.TEMPORAL_CLI;
+ // The slot count is a host setting, not a worker identity: a CLI shell without it must still match the Runner.
+ delete selected[verificationSlotsSetting];
  return selected;
 }
 
@@ -148,7 +160,8 @@ export function nativeLaunchMismatch(owner:LaunchIdentity,environment:NodeJS.Pro
 export function nativeChildEnvironment(environment:NodeJS.ProcessEnv=process.env,
  selected=nativeLaunchEnvironment(environment)):NodeJS.ProcessEnv{
  const child={...environment};
- const capturedNames=Object.hasOwn(selected,'PATHEXT')?[...clearedNames,'PATHEXT']:clearedNames;
+ // A capture without PATHEXT or the slot count leaves the inherited value in place.
+ const capturedNames=[...clearedNames,'PATHEXT'].filter(name=>!laterSettings.has(name)||Object.hasOwn(selected,name));
  for(const key of Object.keys(child))if(capturedNames.includes(key.toUpperCase()))delete child[key];
  for(const [name,value] of Object.entries(selected)){
   if(typeof value==='string'&&capturedNames.includes(name))child[name]=value;
@@ -176,7 +189,10 @@ export function writeNativeLaunch(file:string,entry:string,args:string[],environ
   const legacy={...selected};delete legacy.PATHEXT;
   const oldest={...legacy};
   if(oldest.CLAUDE_CONFIG_DIR===null)delete oldest.CLAUDE_CONFIG_DIR;
-  if(retained!==source&&(complete||![selected,legacy,oldest].some(compatible)))
+  // A launcher written before the slot setting was transported recovers when that setting is the only addition.
+  // Its check keeps the slot count it inherited from Core; the slot helper still sees every slot that other checks hold.
+  const beforeSlots=[selected,legacy,oldest].map(capture=>{const prior={...capture};delete prior[verificationSlotsSetting];return prior;});
+  if(retained!==source&&(complete||![selected,legacy,oldest,...beforeSlots].some(compatible)))
    throw Error('Retained native launch environment changed; preserve it and create a fresh invocation');
  }else writeFileSync(file,source,{flag:'wx'});
  return file;
