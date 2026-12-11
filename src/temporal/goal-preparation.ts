@@ -4,7 +4,7 @@ import {ticketAdmission} from '../machine-probe.ts';
 import { ApplicationFailure, Context } from '@temporalio/activity';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { insidePath, stateLocation } from '../path-identity.ts';
 import { assignmentWait, evidenceStrings, type GoalOutcomeReceipt } from '../assignment-result.ts';
 import { backendAgentCommand } from '../backend-command.ts';

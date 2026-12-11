@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {join,} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';

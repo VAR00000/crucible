@@ -160,7 +160,7 @@ For recursive searches, use a source directory as the root. `rg --no-ignore` can
 | Field | Default | Effect |
 | --- | --- | --- |
 | `yolo` | `true` | Unrestricted native provider mode. Set `false` for Codex's native sandbox and prompts. Copilot and Claude workers use their unattended modes. |
-| `network` | empty list | Hostnames allowed by the sandboxed Codex worker policy. |
+| `network` | empty list | Hostnames allowed by the sandboxed Codex worker policy. Claude and Copilot workers have no host allow-list yet (a tracked parity gap). |
 | `approvalWaitMinutes` | `30` | Time a supported approval can wait for the owner before it is declined. |
 
 Supported approval requests offer **Approve** and **Decline** in the dashboard. Other requests may need the worker terminal. Approvals are bound to the recorded invocation. Codex verifies its invocation guard at startup. A missing or changed guard can leave work waiting for prerequisite recovery.
@@ -270,7 +270,7 @@ Run `crucible --help` for the complete syntax. The source entry point is availab
 | `intake` | Give it a project file and a text file. Supply the returned intake ID to reply while the conversation is unassigned. `--as <name>` opens a fresh intake with a project `start` grant. `--json` writes the reply document to stdout. |
 | `delegate` | Give it the ready intake ID and its reviewed planning revision. |
 | `submit` | Give it a JSON brief with an `outcome` string and an `acceptance` array of observable criteria. `--as <name>` requires a project `start` grant. Temporal submission rejects legacy job dependencies. |
-| `send` | Sends a message file to a Codex foreground using its intake and session IDs and a stable request UUID. |
+| `send` | Sends a message file to a Codex foreground using its intake and session IDs and a stable request UUID. Copilot and Claude foregrounds are not supported yet (a tracked parity gap). |
 | `status` | Read the active release and the list of goals. |
 | `status --intake <intake-id> [outcome]` | Inspect a retained goal or one outcome. |
 | `version [--json]` or `--version [--json]` | Print the active version, channel, commit and activation time. |
@@ -435,6 +435,8 @@ Superagent intake and submission refuse text containing the token of any registe
 
 #### Connect the owner's Claude Code chat
 
+Chat connection works only with Claude Code today. Codex and Copilot chats cannot be connected yet (a tracked parity gap); their superagents use automatic waking or a manual listener.
+
 Name the running Claude Code session and select the watcher state. Run `crucible superagent connect --session "<session name>" --as <superagent>` from the owner context to use the installed credential, or from the scoped context with its session credential. Each identity has one connected chat. Connecting a different session sends a replacement notice to the previous chat. Holds and events reach only that chat. When both chats' session IDs are known, `crucible setup status` run from another Claude Code chat reports the chat stage as missing and explains how to reconnect.
 
 Crucible sends the registration's events into the connected chat as peer messages. Each starts with `Crucible:` and includes `event <id>`, the event kind, project, goal, ticket, reason, and the `superagent claim` and `superagent answer` commands. A warning also shows its warning key and, when it has one, its dashboard text. Replacement notices also carry an ID. Delivery is at-least-once. If the worker exits after sending and before recording confirmation in the watcher queue, it can send the same message again. The chat can recognize duplicates by their event IDs. A hold resolved by another listener before delivery is skipped. Claim the event by its existing pick-up deadline to avoid an owner phone escalation.
@@ -464,7 +466,7 @@ crucible superagent limits lookout --min-interval-seconds 60 --runs-per-hour 6 -
 crucible superagent reset-session lookout
 ```
 
-For Codex and Claude Code, `--launcher auto` resolves the native executable during install. An absolute local executable path also works. The installation records that executable, the working directory, and any fixed arguments after `--`. Choose a working directory and harness permissions appropriate to the owner's approved commands. For Claude Code, omit the Codex-specific argument shown above. The dashboard uses the protected watcher hook path and a small environment with Windows and tool paths, the selected state, and the superagent identity. It sends fixed prompt text and the event ID on stdin.
+For Codex and Claude Code, `--launcher auto` resolves the native executable during install. Copilot has no built-in launcher yet (a tracked parity gap); use the session-aware launcher below. An absolute local executable path also works. The installation records that executable, the working directory, and any fixed arguments after `--`. Choose a working directory and harness permissions appropriate to the owner's approved commands. For Claude Code, omit the Codex-specific argument shown above. The dashboard uses the protected watcher hook path and a small environment with Windows and tool paths, the selected state, and the superagent identity. It sends fixed prompt text and the event ID on stdin.
 
 The dashboard starts at most one run per superagent. An active run can take more events with an authenticated `watch wait --timeout 0`. Pending events wait durably for the next run. The defaults are a 60-second minimum interval, six runs per rolling hour, 24 per rolling day, and 15 minutes per run. Set them at install or use `superagent limits` or the Superagent page. The minimum interval pauses waking until it elapses. An hourly or daily cap, a run beyond its maximum duration or three consecutive launcher failures pause waking until the owner resumes it. The original event stays available and the dashboard queues an escalation.
 
@@ -627,6 +629,25 @@ This configuration assumes the named modules and tests exist and `python.exe` is
 ```
 
 For npm test commands, `herdrFactoryCheckInputs` in `package.json` can bind tool files by `testPathPrefix` and workspace-relative `path`, with an optional `environment` variable for an override. `delivery: true` selects an entry for `test:delivery`. `required: true` makes a selected missing file a prerequisite. Input fingerprints help determine when a check must run again.
+
+### Architecture invariants
+
+The Developer and Verifier receive the numbered rules under `## Invariants` in the target's root `ARCHITECTURE.md`. The Verifier reports each supplied rule as `held`, `violated` or `changed`. A missing report or a violation rejects the ticket.
+
+An invariant can apply to part of the repository. Put a `scope:` line of its own under the rule. List repository paths separated by commas, using the [affected check](#project-owned-affected-checks) path rules: a directory ends in `/` (`dir/**` means the same), and any other path names one exact file.
+
+```markdown
+## Invariants
+
+1. **Amounts are integer cents.** Every stored amount is an integer number of cents.
+2. **The ledger is append-only.** Entries are never updated or deleted.
+   check: ledger append test (fast)
+   scope: src/ledger/, src/billing/, migrations/
+```
+
+An invariant without `scope:` is global, so a file without scopes works as before. The Developer gets every invariant with its scope, because it decides which paths it changes. When a candidate goes to review, Crucible reads its committed changes from the base, counting both paths of a rename. A repair's new candidate is read again. The Verifier gets the global rules plus each scoped rule that matches a changed path, under its original number. The rules left out are listed by number, title and scope with their count. The Verifier must report every supplied rule, and the Runner ignores reports on the rules left out. The Verifier can still raise a violation of such a rule as a finding. Reviews of an already satisfied target and final goal reviews get every rule.
+
+A scope path that is a directory at the base counts as a directory even without its `/`. Paths are case-sensitive, as in Git. A scope path can name nothing at the base or among the changes, for example after a misspelling, a case mistake, a file written with `/`, or a directory not created yet. Then the rule applies to the ticket and the assignment carries a warning. A scope entry that is another glob pattern, an absolute path or `..` also adds a warning, and that invariant applies to every ticket until it is fixed. A `scope:` line with spaces inside an entry is read as ordinary rule text. The per-rule and whole-list excerpt budgets apply to the Verifier's narrowed list. The ticket on the dashboard shows each judged rule's scope and the rules left out of scope.
 
 ### Runner check activity
 

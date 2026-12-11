@@ -1,6 +1,6 @@
 import {execFileSync,spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {existsSync,lstatSync,readdirSync,readFileSync,realpathSync,statSync} from 'node:fs';
+import {existsSync,readFileSync,realpathSync,statSync} from 'node:fs';
 import {basename,delimiter,dirname,extname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import type {Invocation} from './herdr.ts';
 import {defaultTemporalFixtureCli,resolveTemporalFixtureOverride} from './temporal-fixture-path.ts';
@@ -352,7 +352,6 @@ function commandInputs(spec:CheckCommandInput,trackMissing:boolean,admitted=fals
             requirePython(python,'python.exe on the npm lifecycle PATH',lifecyclePath);
           }
           const operands=forwarded.map(arg=>arg.replaceAll('\\','/').replace(/^\.\//,''));
-          const selected=suite?operands:undefined;
           let checksTemporal=false;
           if(Array.isArray(declarations))for(const declared of declarations){
             if(!declared||typeof declared.path!=='string'||!declared.path||

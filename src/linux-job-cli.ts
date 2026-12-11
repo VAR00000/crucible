@@ -5,7 +5,7 @@ import {hostname,tmpdir} from 'node:os';
 import {basename,dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {attachJob,inspectJob,jobMembers,jobMembership,keepJob,kernelName,linuxJobDirectory,lockAnyUntilExit,
-  processExited,tryLock,unlock,waitForExit,type ProcessRef} from './linux-job.ts';
+  processExited,unlock,waitForExit,type ProcessRef} from './linux-job.ts';
 import {linuxProcessEnded,linuxProcessIdentity,listLinuxProcesses,readLinuxProcess} from './linux-process-identity.ts';
 
 /*

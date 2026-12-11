@@ -17,7 +17,7 @@ import {loadProject,projectCheckInvocations,requiredProjectChecks} from '../src/
 import {parseAffectedCheck,planAffectedCheck} from '../src/affected-checks.ts';
 import {verificationPolicyHash} from '../src/verification-policy.ts';
 import {serializedCheck} from '../src/serialized-check.ts';
-import {FactoryStore,type Job} from '../src/store.ts';
+import {FactoryStore,} from '../src/store.ts';
 import {CHECK_FIXTURE_PREREQUISITE} from '../src/temporal-evidence-signatures.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 

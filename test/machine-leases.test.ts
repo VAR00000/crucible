@@ -359,7 +359,7 @@ test('urgent requests run before a normal exclusive drain and keep FIFO order',a
       const {granted,request}=await Promise.race(competing.map(async request=>({granted:await request,request})));
       assert.equal(granted.pid,pid);
       assert.ok(table.release(granted.id,granted));
-      competing.splice(competing.indexOf(request),1);
+      void competing.splice(competing.indexOf(request),1);
     }
   }finally{
     controller.abort();

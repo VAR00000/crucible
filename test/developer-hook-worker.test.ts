@@ -4,7 +4,7 @@ import {launchFixtureSync} from './fixture-process.ts';
 import {randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {dirname,join} from 'node:path';
+import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {CancellationScope,RootCancellationScope} from '@temporalio/workflow/lib/cancellation-scope';

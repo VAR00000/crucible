@@ -9,15 +9,13 @@ import {GitDelivery} from '../src/git.ts';
 import {FactoryStore} from '../src/store.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
 import {copilotCommand} from '../src/copilot.ts';
-import {readRecoveryEvidence,evidenceReadCommand,isEvidenceReadCommand,type RecoveryReaderBinding} from '../src/recovery-evidence.ts';
+import {readRecoveryEvidence,evidenceReadCommand,isEvidenceReadCommand,} from '../src/recovery-evidence.ts';
 import {evaluateMvpHook,type MvpHookPolicy} from '../src/mvp-hook.ts';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
 import {readInstructionResource} from '../src/engineering-skills.ts';
 import {backendAgentCommand} from '../src/backend-command.ts';
-import {HerdrAdapter,type Invocation,type Handle,type Observation} from '../src/herdr.ts';
-import {prepareMvpHooks} from '../src/mvp-native-hooks.ts';
 import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 

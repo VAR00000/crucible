@@ -2,7 +2,7 @@ import {testModel} from '../../src/test-model.ts';
 // Reconcile retained native observations after a fixture observation window.
 // Never starts a model turn; it resumes only an already-completed captured turn.
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync,readdirSync,existsSync} from 'node:fs';
+import {readFileSync,writeFileSync,existsSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';

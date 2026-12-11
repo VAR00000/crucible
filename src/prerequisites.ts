@@ -1,6 +1,5 @@
 import {spawnSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
-import {join} from 'node:path';
 import type {BackendConfiguration,CliBackend} from './backend-config.ts';
 import {findCliExecutable} from './cli-runtime.ts';
 import {defaultHerdrCorePath} from './herdr-core-path.ts';

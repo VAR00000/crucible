@@ -4,7 +4,7 @@ Crucible is a local software factory. Give it a written request or links to exis
 
 ## Use it through your agent (recommended)
 
-A **superagent** is your own AI coding agent, such as Claude Code or Codex, running Crucible for you with the bundled skill. It drafts requests, answers routine holds within its grants and verifies deliveries. Crucible can wake its standing session for holds, warnings and scheduled reminders. You can give it a project-scoped `start` grant and override its hold answers. [Superagent permissions](docs/REFERENCE.md#operating-crucible)
+A **superagent** is your own AI coding agent, such as Claude Code, Codex or Copilot CLI, running Crucible for you with the bundled skill. It drafts requests, answers routine holds within its grants and verifies deliveries. Crucible can wake its standing session for holds, warnings and scheduled reminders. You can give it a project-scoped `start` grant and override its hold answers. [Superagent permissions](docs/REFERENCE.md#operating-crucible)
 
 Use Crucible through a superagent (recommended), through the dashboard on a phone or desktop, or directly through the CLI.
 
@@ -221,7 +221,7 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 | Project | `repo` | Repository path relative to the config, or an absolute path. |
 | Project | `target` | Local branch that receives delivery. |
 | Project | `checks` | Required local commands and opt-in [remote CI checks](docs/REFERENCE.md#remote-ci-checks). |
-| Project | `remoteWriters` | Set `enabled: true` to authorize hosted Claude Developer turns using the private `origin` remote and a connected superagent chat. `maxConcurrent` defaults to 4. Turns fall back to local execution when no chat or slot is available. The Runner verifies returned work locally. |
+| Project | `remoteWriters` | Set `enabled: true` to authorize hosted Claude Developer turns using the private `origin` remote and a connected superagent chat. `maxConcurrent` defaults to 4. Turns fall back to local execution when no chat or slot is available. The Runner verifies returned work locally. Codex and Copilot hosted writers are not supported yet (a tracked parity gap). |
 | Project | `remoteWriterProtectedPaths` | Extra repository-relative files or directories remote writer results cannot change. Matches are case-insensitive. |
 | Project | `bootstrap` | Lets a new repository start with empty checks and declare them in its first delivery. |
 | Project | `backend` | Default and `roles` bindings for `orchestrator`, `developer`, `verifier`, `triage` and `rulingReview`. |
@@ -252,7 +252,9 @@ Crucible refuses its own repository, its worktrees and other clones as targets. 
 | Command | What it runs |
 | --- | --- |
 | `npm run build` | Compiles TypeScript and builds the Windows job helper required by the test harness. |
-| `npm run check` | TypeScript checking for the main project. |
+| `npm run check` | TypeScript checking for the main project, the linter and the public scan. |
+| `npm run lint` | The linter alone ([Biome](https://biomejs.dev), configured in `biome.json`). |
+| `npm run coverage` | The full harness with coverage of `src/`; pass harness arguments after `--`. The report lands in `coverage/`. |
 | `npx tsc -p src/temporal/tsconfig.json --noEmit` | TypeScript checking for the Temporal runtime. |
 | `npm run test:fast` | Tests that need no Temporal server. |
 | `npm test` | The full harness, including Temporal scenarios and the Python helper test. |

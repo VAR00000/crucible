@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {dirname,join} from 'node:path';
+import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {Context} from '@temporalio/activity';
 import {failedCheckOutput} from '../src/check-output.ts';

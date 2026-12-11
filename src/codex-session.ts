@@ -1,6 +1,6 @@
 import {spawn,execFile,type ChildProcess} from 'node:child_process';
 import {appendFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync} from 'node:fs';
-import {join,resolve,win32} from 'node:path';
+import {join,resolve,} from 'node:path';
 import {homedir} from 'node:os';
 import {randomBytes,createHash} from 'node:crypto';
 import {promisify,isDeepStrictEqual} from 'node:util';

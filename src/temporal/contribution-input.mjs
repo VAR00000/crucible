@@ -2,6 +2,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {ApplicationFailure} from '@temporalio/activity';
 import {readInvocationInput,retainInvocationInput} from '../invocation-input.ts';
 import {bindSourceMvpReview} from '../copilot.ts';
+import {scopeVerifierArchitecture} from '../architecture.ts';
 import {repairReviewInstructions,sourceRepairReview} from '../source-repair-review.ts';
 import {isContributionInput,sourceVerificationInput} from './contribution-context.ts';
 import {bindContributionReview} from './assignments.mjs';
@@ -15,7 +16,9 @@ export async function prepareSourceVerification(invocation,context,sourceMvp,con
     const contributions=context.contributions;
     const {rejectedReview,...current}=context;
     const repairReview=rejectedReview&&await sourceRepairReview(invocation.cwd,current.candidate,rejectedReview);
-    const input=readInvocationInput(invocation);
+    // The Verifier answers only for the invariants in the scope of the candidate it judges.
+    const read=readInvocationInput(invocation);
+    const input=read&&context.base&&context.candidate?scopeVerifierArchitecture(read,invocation.cwd,context.base,context.candidate):read;
     const original=contribution?bindContributionReview(input,context.base):input;
     const bound=sourceMvp?bindSourceMvpReview(original??'',sourceMvp.binding,sourceMvp.acceptance):original;
     const instructions=repairReview?repairReviewInstructions:context.reconciledReview?

@@ -1,10 +1,9 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { exclusiveCheckKey, loadProject, projectCheckInvocations, requiredProjectChecks } from '../src/project.ts';
 import { invocationTimeouts } from '../src/timeouts.ts';

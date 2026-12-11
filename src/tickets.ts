@@ -15,7 +15,7 @@ import {acceptanceSection,backfillProjectClosed,checklist,existingOutcomeTicket,
 import {archivedProjects} from './dashboard-archive.ts';
 import {stateLocation} from './path-identity.ts';
 import {decisionsAt,retainedTicketReports,retainedTicketVerdict,ticketCriteriaMatchCommit,ticketVerdictInGoal} from './ticket-verdict.ts';
-import type {TicketCriterionEvidence,TicketNeedCheck,TicketSatisfaction} from './ticket-need.ts';
+import type {TicketCriterionEvidence,TicketNeedCheck,} from './ticket-need.ts';
 import type {CiReceipt} from './ci-check.ts';
 import {ciEvidenceText} from './remote-ci.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
@@ -508,7 +508,7 @@ export function recordTicketCi(store:FactoryStore,id:string,key:string,receipt:C
   const {identity,candidate,check,conclusion,directory,run}=receipt;
   const posting=JSON.stringify([store.filename,id,key,identity]);
   const prior=ciComments.get(posting);
-  if(prior)return prior;
+  if(prior!==undefined)return prior;
   const post=async()=>{
     store.recordTicketCi(id,key,identity,{candidate,name:check.name,conclusion,directory,...(run?{url:run.url}:{})});
     const binding=store.tickets(id).find(item=>item.outcome===key);

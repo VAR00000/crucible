@@ -1,5 +1,5 @@
 import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
-import {isAbsolute,join,resolve} from 'node:path';
+import {isAbsolute,join,} from 'node:path';
 import {samePath} from './path-identity.ts';
 import {fileURLToPath} from 'node:url';
 import type {Invocation} from './herdr.ts';

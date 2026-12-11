@@ -94,7 +94,7 @@ test('starting in an SDK-style C# repository identifies its real production and 
 });
 
 test('startup finds an earlier repository-local state automatically without an explicit state argument',{skip},async()=>{
-  const {root,repo}=await repository(),state=join(repo,'.factory','state');mkdirSync(state,{recursive:true});
+  const {repo}=await repository(),state=join(repo,'.factory','state');mkdirSync(state,{recursive:true});
   const store=new FactoryStore(join(state,'factory.sqlite'));store.registerProject({id:'previous',repo,target:'main',checks:[{name:'existing',kind:'test',executable:process.execPath,args:['--version']}]});
   const intake=store.createIntake('previous','Retain this conversation');store.updateIntake(intake.id,intake.revision,{pending:false});const release=(()=>{});
   try{

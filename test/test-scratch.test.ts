@@ -485,7 +485,7 @@ test('suite worker cannot observe a partially published owner gate',async t=>{
  if(setupError)throw setupError;
  assert.ok(shutdownVerified,'Retain scratch unless the exact owner process and Job Object are confirmed stopped');
  assert.ok(ready);
- const [ownerId,ownerPid,ownerIdentity]=ready.owner.split('|');
+ const [,ownerPid,ownerIdentity]=ready.owner.split('|');
  assert.equal(ready.gateOwnerPid,Number(ownerPid));assert.equal(ready.gateOwnerIdentity,ownerIdentity);
  assert.equal(ready.gateOwnerMembership,'owned','The producer must confirm actual Job Object membership before gate publication');
  assert.equal(ready.gateVisibleAtPause,false,`The owner gate must remain absent while its complete tuple is staged; ready=${JSON.stringify(ready)} observation=${JSON.stringify(earlyObservation)}`);
@@ -549,7 +549,7 @@ test('options-only test commands preserve nested ownership and explicit test dir
 });
 
 test('missing owner receipt stops the exact controller and retains scratch',async t=>{
- const root=mkdtempSync(join(harnessTemp,'hf-scratch-no-receipt-')),jobId=randomUUID(),child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{windowsHide:true,stdio:'ignore'}),exited=once(child,'exit');
+ const root=mkdtempSync(join(harnessTemp,'hf-scratch-no-receipt-')),child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{windowsHide:true,stdio:'ignore'}),exited=once(child,'exit');
  let identity:string|undefined;
  t.after(async()=>{
   if(identity&&processIdentity(child.pid!)===identity)stopOwnedProcess(child.pid!,identity);

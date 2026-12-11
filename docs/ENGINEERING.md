@@ -72,6 +72,12 @@ Run the complete `npm test` before merging to `main` when the change touches wor
 
 The suites run files in bounded parallel pools. Files that hold a machine-wide resource run alone. Run one test command at a time. Require passing `npm run check` and `npx tsc -p src/temporal/tsconfig.json --noEmit`.
 
+### Lint and coverage
+
+`npm run check` includes `biome lint`. The rule set in `biome.json` targets bugs, not formatting: floating and misused promises, unused variables and imports, unreachable code and `==`. Biome infers types itself, so the promise rules work with TypeScript 7, which typescript-eslint does not support. Test a promise that may be absent with `!== undefined`, not truthiness; the promise rule reports `if (promise)`. Suppress a false report with `// biome-ignore lint/<group>/<rule>: <reason>` on the line before.
+
+Every Windows CI suite shard records V8 coverage of all Node processes it starts (`NODE_V8_COVERAGE`) and compacts it to the `src/` scripts. The `coverage` job merges the shards, uploads the `coverage-report` artifact (lcov and HTML) and fails when line or branch coverage falls more than 0.5 points below `coverage-baseline.json`. The baseline is the Windows CI measurement; raise it in a deliberate commit when coverage grows. Until `coverage-baseline.json` exists the job reports the totals in a warning and passes, because the CI export runs the public `main` workflow and a workflow change first runs there. Workflow code runs in Temporal's bundled sandbox and code the tests reach through `dist/` is not mapped back to `src/`, so neither counts. `npm run coverage` measures locally, for example `npm run coverage -- test/dashboard.test.ts`; Linux skips Windows-only tests, so its totals are lower than CI's.
+
 ### Linux development
 
 Crucible builds, tests and runs locally on Linux (x64 or arm64) for its own development only. Native Windows is the production platform: production operations, deployment, the installer, activation and superagent waking stay there, and their tests skip on Linux with that reason. Linux behavior sits beside the Windows path, selected by platform; never remove or degrade a Windows path for Linux.
@@ -81,6 +87,18 @@ Prerequisites: Node 24.12 or later, Git 2.44 or later (Crucible passes `--no-laz
 On Linux, `src/linux-job.ts` and `src/linux-job-cli.ts` stand in for the native Windows helper (`windows-job.exe`). A job is a registry file plus a detached keeper that follows the root's process tree through `/proc` and kills every member when the root exits. Process identity is the boot time plus the `/proc` start time. Named locks are files that record their holder's identity. Per-user data (global config, the default state home, Codebase Memory) lives under `$XDG_DATA_HOME`, or `~/.local/share`, which the entry points expose as `LOCALAPPDATA`.
 
 A Linux suite result does not replace the Windows suite or public CI. Every change passes the full Windows CI before it merges to `main`.
+
+## Backend parity
+
+Copilot, Claude and Codex are equal first-class backends ([invariant 12](../ARCHITECTURE.md#invariants)). Every capability works the same for all three CLIs. When a change adds or alters a capability that depends on the CLI:
+
+- Implement it behind the backend binding with an equivalent path for each CLI. Selecting a CLI never removes a feature, a guard or a dashboard view.
+- Cover each CLI's path with model-free tests. Live runs use the pinned test models in `AGENTS.md`.
+- Give each CLI a setup recommendation per role and a bundled price for each recommended model.
+- Name all three CLIs, or none, in docs, skills and examples, and alternate the CLI that examples use.
+- When a CLI cannot support the capability yet, file a ticket for the gap and state it where the capability is documented. Review rejects a change that adds a new one-CLI capability without that ticket.
+
+Crucible's own development workers may use one CLI; that choice does not change product parity.
 
 ## Continuous integration
 

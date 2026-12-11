@@ -33,7 +33,6 @@ import {checkWindowsJobHelper,stopOwnedProcess,windowsJobExecutable} from './win
 import {installedGit} from './windows-long-paths.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 import {activationMarker, ownsWorker} from './worker-ownership.ts';
-import {factoryTaskQueue} from './worker-queue.ts';
 import {defaultHerdrCorePath} from './herdr-core-path.ts';
 
 export interface CommandResult {ok: boolean; text: string}

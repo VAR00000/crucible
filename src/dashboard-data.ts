@@ -49,7 +49,7 @@ import {classifyCaseFindings,verdictFindings} from './findings-ledger.ts';
 import {briefCaseList,closedCaseBlock,verificationCaseList} from './closed-cases.ts';
 import {dispatchedIssueLocation,githubIssueBudget,readDispatchedGithubIssue,validateSourceArtifact} from './issues.ts';
 import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
-import {suppliedAssignment,suppliedInvariants,type Invariant} from './invariant-verdict.ts';
+import {inScopeReports,suppliedAssignment,suppliedInvariants,type Invariant} from './invariant-verdict.ts';
 import {installedGit,windowsLongPathWarning} from './windows-long-paths.ts';
 import {openIntakeQuestion} from './intake-workflow.ts';
 import {dependentOffers,retainedGoalCapture,retainedPlan,settledRetryReport,verifyDependentOffer} from './dependent-tickets.ts';
@@ -349,8 +349,12 @@ function invocationStarted(native:string,directory:string) {
   return admitted?.id===started.id&&validTime(admitted.startedAt)?{...started,startedAt:admitted.startedAt}:started;
 }
 
-const hasBrokenInvariant = (raw:Record<string,unknown>) => Array.isArray(raw.invariants) && raw.invariants.some(item=>
-  !!item&&typeof item==='object'&&['violated','changed'].includes((item as {status?:unknown}).status as string));
+/** A reported invariant broke the review; reports on invariants the ticket left out of scope are ignored, as the Factory ignores them. */
+const hasBrokenInvariant = (raw:Record<string,unknown>,input?:string) => {
+  const reported = inScopeReports(raw.invariants,suppliedAssignment(input));
+  return Array.isArray(reported) && reported.some(item=>
+    !!item&&typeof item==='object'&&['violated','changed'].includes((item as {status?:unknown}).status as string));
+};
 
 /** Count a recorded individual pass while the workflow is still collecting the other reviews. */
 function recordedReviewPass(native:string,event:Pick<TimedEvent,'directory'|'candidate'>):boolean {
@@ -358,7 +362,7 @@ function recordedReviewPass(native:string,event:Pick<TimedEvent,'directory'|'can
   if(!raw)return false;
   const {verdict}=classifyCaseFindings(raw,retainedReviewInput(native,event.directory));
   return verdict.pass===true && !verdict.waiting && (!event.candidate||namesCandidate(verdict.candidate,event.candidate)) &&
-    !verdictFindings(verdict.findings).length && !hasBrokenInvariant(verdict);
+    !verdictFindings(verdict.findings).length && !hasBrokenInvariant(verdict,retainedReviewInput(native,event.directory));
 }
 
 function triageTurn(result:{exitCode?:number;failure?:string;failureCode?:string}|undefined,raw?:Record<string,unknown>):TriageTurnView {
@@ -542,7 +546,7 @@ export function ticketRelatedSteps(native:string,events:TimedEvent[],active:stri
       return [{id,name:'Orchestrator triage',state:end?'done':'current',at,end,note,...(triage?{triage}:{})}];
     }
     const contribution = contributionName(directory)??'Helper '+basename(dirname(directory));
-    const verdict = typeof raw?.pass==='boolean' ? readVerdict(native,directory,!raw.pass||hasBrokenInvariant(raw),repo) : undefined;
+    const verdict = typeof raw?.pass==='boolean' ? readVerdict(native,directory,!raw.pass||hasBrokenInvariant(raw,retainedReviewInput(native,directory)),repo) : undefined;
     return [{id,name:contribution+' · Verifier',contribution,state:!end?'current':verdict?.pass?'done':'failed',at,end,verdict,
       note:verdict?(verdict.pass?'passed: ':'rejected: ')+verdict.summary:end?'no valid verdict':undefined}];
   });
@@ -618,7 +622,7 @@ export function earlierInvocations(native:string,events:TimedEvent[],repo?:strin
     // The run ended but left no readable verdict: say so, never a pass.
     if (typeof raw?.pass!=='boolean') return [{stage:'Verifying',directory,at:started.startedAt,...usage},{stage:'Unavailable',directory,at:done}];
     // The Factory enforces invariants itself: a raw pass with a broken invariant was a rejection.
-    const passed = raw.pass && !hasBrokenInvariant(raw);
+    const passed = raw.pass && !hasBrokenInvariant(raw,retainedReviewInput(native,directory));
     const verdict = readVerdict(native,directory,!passed,repo);
     return [{stage:'Verifying',directory,at:started.startedAt,...usage},{stage:passed?'Verified':'Rejected',directory,at:done,...(verdict?{verdict}:{})}];
   });
@@ -1257,7 +1261,8 @@ export class DashboardData {
       const finalReview = aggregate ? {...(reviewDirectory?(times=>times)({at:invocationStarted(native,reviewDirectory)?.startedAt,
         end:json<{completedAt?:string}>(join(reviewDirectory,'result.json'))?.completedAt}):{}),
         verdict:(reviewDirectory?(()=>{try {const raw = roleResult(reviewDirectory);
-          return verdictView(raw,false,Array.isArray(raw.invariants)&&raw.invariants.length?reviewedInvariants(reviewDirectory,typeof raw.candidate==='string'?raw.candidate:undefined,project?.repo):[]);} catch {return undefined;}})():undefined)
+          return verdictView(raw,false,Array.isArray(raw.invariants)&&raw.invariants.length?reviewedInvariants(reviewDirectory,typeof raw.candidate==='string'?raw.candidate:undefined,project?.repo):[],
+            retainedReviewInput(native,reviewDirectory));} catch {return undefined;}})():undefined)
           ?? {pass:aggregate.pass,summary:aggregate.pass?'Passed: the delivered tickets together meet the goal.'
             :aggregate.findings?.[0]??'The final review rejected the goal.',points:aggregate.findings?.map(detail=>readableText(detail))??[],followUps:[],details:[]}} : undefined;
       const decided=child?.decided?.length?child.decided:ticketDecisions(this.state,binding?.ticket?.url??intake.id+'/'+key)?.filter(decision=>
@@ -1396,7 +1401,6 @@ export function invocationDirectories(root:string, marker='invocation.json'):str
   return found;
 }
 type Approval = NonNullable<OutcomeFacts['approval']>;
-const powershellScript = (command:string) => /^"[^"]*powershell(?:\.exe)?"\s+-Command\s+(['"])([\s\S]*)\1$/i.exec(command)?.[2]?.replace(/\\"/g,'"') ?? command;
 /** A live model worker's launch mode from its retained manifest and any backend rebinding: sandboxed only for Codex without --yolo. */
 export function launchedMode(directory:string):'yolo'|'sandboxed'|undefined {
   const spec = json<{backend?:{cli?:string};args?:string[];backendCommand?:{args?:string[]};nativeCopilot?:boolean}>(join(directory,'invocation.json'));

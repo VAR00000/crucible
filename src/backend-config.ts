@@ -2,7 +2,7 @@ import {mergeCostPolicy,parseCostBudgets,type CostPolicy} from './cost-budget.ts
 import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
-import {dirname,join,resolve} from 'node:path';
+import {dirname,resolve} from 'node:path';
 import {loadProject,projectFileCandidates,type Project} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
 import {parsePermissions,permissionsSection,resolvePermissionLayers} from './permissions.ts';

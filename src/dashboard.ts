@@ -220,7 +220,7 @@ async function serialize(view:DashboardView){
 
 function update(watchTick=true):Promise<void> {
   if(watchTick)advanceWatch();
-  if(refreshing)return watchTick&&!refreshingWatcher?refreshing.then(()=>update()):refreshing;
+  if(refreshing!==undefined)return watchTick&&!refreshingWatcher?refreshing.then(()=>update()):refreshing;
   const details=!!fixture||!watchTick||hasDemand();
   refreshingWatcher=watchTick;
   refreshingDetails=details;

@@ -10,7 +10,8 @@ import {backendAgentCommand} from '../backend-command.ts';
 import {roleInvocationPolicy} from '../role-invocation-policy.ts';
 import {supplyTemporalEvidenceReader} from '../recovery-evidence.ts';
 import {invocationTimeouts} from '../timeouts.ts';
-import {ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment} from '../invariant-verdict.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment,suppliesScopedInvariants} from '../invariant-verdict.ts';
+import {readInvocationInput} from '../invocation-input.ts';
 
 export function bindContributionReview(input,base){
   const task=suppliedAssignment(input);
@@ -80,8 +81,10 @@ export async function prepareAssignments(owner,team,request,identities,retainedK
         agent:{role,name:`${role} · ${shortTask} · ${job.id.slice(0,8)}`,task:assignment.outcome,...(owner.agent?.parent?{parent:owner.agent.parent}:{})}})},team.evidenceReader);
     };
     const brief={id:job.id,outcome:job.outcome,acceptance:job.acceptance,briefRevision:1};
+    const verifier=make('verifier',identity.verifier);
     children.push({key:assignment.key,dependencies:assignment.dependencies??[],invocation:make('developer',identity.author),
-      review:{invocation:make('verifier',identity.verifier),base:request.base,project:team.project,repair:true,
+      review:{invocation:verifier,base:request.base,project:team.project,repair:true,
+        ...(suppliesScopedInvariants(readInvocationInput(verifier))?{scopedInvariants:true}:{}),
         sourceContribution:true,team:{...brief,project:team.project,directory:join(directory,'team'),owner:team.owner??team.id,effect,
           ...(team.workspaceRoot?{workspaceRoot:team.workspaceRoot}:{}),
           ...(team.backend?{backend:team.backend}:{}),...(team.rolePolicy===1?{rolePolicy:1}:{}),

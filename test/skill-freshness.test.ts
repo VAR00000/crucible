@@ -322,7 +322,7 @@ await startSkillFreshnessCheck(state,root,api);writeFileSync(done,'complete');`;
   assert.equal(existsSync(childRequests),false,'the second process made no duplicate upstream requests');
   assert.equal(JSON.parse(readFileSync(join(state,'freshness.json'),'utf8')).report.status,'current');
  }finally{
-  release();if(first)await first.catch(()=>{});if(child&&readProcessIdentity(child.pid)===child.identity&&inspectWorkerJob(job)>0)inspectWorkerJob(job,true);
+  release();if(first!==undefined)await first.catch(()=>{});if(child&&readProcessIdentity(child.pid)===child.identity&&inspectWorkerJob(job)>0)inspectWorkerJob(job,true);
   const deadline=Date.now()+5000;while(child&&Date.now()<deadline&&(readProcessIdentity(child.pid)===child.identity||inspectWorkerJob(job)>0))await delay(25);
   cleanupSafe=!child||readProcessIdentity(child.pid)!==child.identity&&inspectWorkerJob(job)<=0;
   if(cleanupSafe)rmSync(root,{recursive:true,force:true});
@@ -340,7 +340,7 @@ test('an overlapping waiter consumes token-bound completion while marker and pro
  try{pending=runSkillFreshness(state,install);await delay(80);
   const completed={...unfinished,status:'current',checkedAt:new Date().toISOString()};writeFileSync(join(state,'freshness.json'),JSON.stringify({bundle,completedCheckToken:token,lastSuccess:completed,report:completed}));writer.exec('COMMIT;');writer.close();writerClosed=true;
   const observed=await Promise.race([pending.then(report=>({report})),delay(2000).then(()=>undefined)]);assert.equal(observed?.report.status,'current','the waiter consumes the completed token without waiting for producer exit or marker deletion');assert.equal(existsSync(marker),true);assert.equal(readProcessIdentity(process.pid),identity);
- }finally{cleaned=await settleFixtureBeforeCleanup(root,()=>{if(!writerClosed){try{writer.exec('COMMIT;');}catch{}try{writer.close();}catch{}writerClosed=true;}rmSync(marker,{force:true});},[...(pending?[pending]:[])]);}
+ }finally{cleaned=await settleFixtureBeforeCleanup(root,()=>{if(!writerClosed){try{writer.exec('COMMIT;');}catch{}try{writer.close();}catch{}writerClosed=true;}rmSync(marker,{force:true});},[...(pending!==undefined?[pending]:[])]);}
  assert.equal(cleaned,true,'fixture scratch is removed only after the waiter settles');
 });
 
@@ -516,7 +516,7 @@ test('a later launch does not reuse a completed check while notification owns th
  try{delivery=deliverSkillFreshnessNotice(state,async()=>{noticeStarted();await gate;return {success:true};},bundle);await started;
   launch=startSkillFreshnessCheck(state,install,api);await delay(80);assert.deepEqual(calls,[],'the notification writer blocks upstream work');
   release();await Promise.all([delivery,launch]);assert.equal(calls[0],'/repos/mattpocock/skills/releases/latest','a later launch performs a fresh upstream evaluation');
- }finally{await settleFixtureBeforeCleanup(root,()=>release?.(),[...(delivery?[delivery]:[]),...(launch?[launch]:[])]);}
+ }finally{await settleFixtureBeforeCleanup(root,()=>release?.(),[...(delivery!==undefined?[delivery]:[]),...(launch!==undefined?[launch]:[])]);}
 });
 
 test('a completed marker left by failed cleanup is reconciled under the next SQLite writer',async()=>{

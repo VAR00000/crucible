@@ -25,7 +25,7 @@ import {acknowledgeGoalPause,acknowledgeInherited,acknowledgeNested,pause,pauseS
 import type {SourceRejection} from '../source-repair-review.ts';
 import type {SourceVerdictReference} from '../source-verdict.ts';
 import {nativeModelArgs,type ModelChoice} from '../native-model.ts';
-import type {AssignmentResult,AssignmentResultReference,AssignmentWait} from '../assignment-result.ts';
+import type {AssignmentWait} from '../assignment-result.ts';
 import {staleControlRevision} from '../temporal-outcome-control.ts';
 import type {BackendSelection} from '../backend-config.ts';
 import type {Assignment} from '../assignments.ts';
@@ -44,9 +44,9 @@ import {busyCheckEndpoint,busyCheckOutput,legacyBusyCheckOutput} from '../check-
 import {missingBuildStepHold,type BuildStepEvidence} from '../project-check-step.ts';
 import {artifactComponentStart,boundedPlanningResumeDirectory,suffixedArtifactDirectory} from '../temporal-planning-artifact.ts';
 import {correctPlanningReply,type PlanningReply} from '../planning-correction.ts';
-import {classRepairInstruction,emptyLedger,ledgerText,lessonInstruction,recordRejection,recordRulings,rulingsView,
+import {classRepairInstruction,emptyLedger,lessonInstruction,recordRejection,recordRulings,rulingsView,
   type LedgerNote,type LedgerRejection,type LedgerView} from '../findings-ledger.ts';
-import {answers,askAbout,clearsNarrowing,keptAcceptance,narrowedTicket,reviewedRuling,rulingAmendment,splitAmendment,triageAmendment,triageOwnerReason,
+import {answers,askAbout,clearsNarrowing,keptAcceptance,narrowedTicket,reviewedRuling,splitAmendment,triageAmendment,triageOwnerReason,
   type AskOwner,type DecisionRecord,type NarrowedTicket,type NarrowingEvidence,type Remainder,type RulingReview,type Ruling,type Split,type Suggestion as TriageSuggestion,
   type NarrowingRequest,type OwnerRuleCard,type TriageAutoApplyDecision,type TriageContext,type TriageDecision,type TriageStop} from '../orchestrator-triage.ts';
 
@@ -224,7 +224,8 @@ interface ResultBrief {id:string;outcome:string;acceptance:string[];briefRevisio
 interface Team extends ResultBrief {directory:string;workspaceRoot?:string;project:Project;effect?:'change';prototype?:true;owner?:string;backend?:BackendSelection;rolePolicy?:1;evidenceReader?:RecoveryReaderBinding}
 interface AssignmentRequest {base:string;assignments:Assignment[]}
 type GoalPrerequisites={aggregate?:{manifest:GoalManifest;key:string;outcomes:AggregateOutcomeEvidence[]};blocked?:true};
-interface Review {checkSuggestionTicket?:Pick<LedgerLocation,'state'|'intake'|'key'>;deterministicGate?:true;candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team;narrowingRounds?:number;narrowed?:NarrowedTicket;
+interface Review {/** The Verifier's input supplies a scoped invariant, so verification narrows it to the candidate (#760). */
+  scopedInvariants?:true;checkSuggestionTicket?:Pick<LedgerLocation,'state'|'intake'|'key'>;deterministicGate?:true;candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team;narrowingRounds?:number;narrowed?:NarrowedTicket;
   targetSatisfaction?:true;preflightDecision?:DecisionRecord;initialLedgerView?:LedgerView;
   /** Null represents a current ticket with no applied narrowing. Earlier histories omit the field. */
   narrowingDecision?:string|null;
@@ -298,6 +299,8 @@ interface RejectedAttempt {outcome:InvocationOutcome;policyHash?:string;briefRev
 const repairHistoryLimit=8;
 const candidateCiGateRecovery='candidate-ci-gate-recovery';
 const gateMinimumRepair='gate-minimum-repair';
+/** A ticket Verifier's input is prepared by an activity that narrows the invariants to the candidate's scope (#760). */
+const scopedInvariantReview='scoped-invariant-review';
 
 /** A ticket that can hold for its owner, where a failing local gate gets a Developer repair and a check triage. */
 function gateStopsHold(run:TicketRun){
@@ -353,7 +356,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
         // Recursive child cancellation and native cleanup have completed before
         // exposing Paused. Explicit cancellation can still end this durable wait.
         const stopping=pauseStopBoundary(run);
-        if(stopping)await stopping;
+        if(stopping!==undefined)await stopping;
         run.control.phase='Paused';
         await condition(()=>run.resumeRequested);
         run.resumeRequested=false;run.resumes++;run.ticketState={phase:'preparing',resume:true};run.execution=new CancellationScope();run.control.phase='Running';
@@ -3078,7 +3081,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         :bindMvp
         ?sourceMvp?await assessment.prepareSourceVerification(review.invocation,{...context,contributions},sourceMvp)
           :{finding:'Source MVP review needs the captured verification policy'}
-        :rejectedReview||reconciledReview||narrowedAcceptance
+        :rejectedReview||reconciledReview||narrowedAcceptance||review.scopedInvariants&&patched(scopedInvariantReview)
         ?await assessment.prepareSourceVerification(review.invocation,{...context,contributions})
         :{...review.invocation,stdin:sourceVerificationInput(review.invocation.stdin,contributions,{...context,contributions})});
       if('finding' in prepared)return {...result,contributions,checks,verification:{candidate,base:review.base,pass:false,status:'unavailable',
@@ -3257,7 +3260,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       let followUps=retainedReview?.followUps;
       let firstPassVerifiersCompleted=retainedReview?.firstPassVerifiersCompleted;
       let failedPasses:UnavailablePass[]=[];
-      if(concurrentPasses){
+      if(concurrentPasses!==undefined){
         const passes=await take(concurrentPasses);
         failedPasses=passes.filter((pass):pass is UnavailablePass=>!!pass&&'reason' in pass);
         if(reviewEachCandidate&&verdict.status!=='unavailable'&&passes.every(pass=>pass&&'status' in pass))

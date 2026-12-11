@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import type {TicketBinding} from './tickets.ts';
 import {randomUUID} from 'node:crypto';
-import {closeSync,existsSync,mkdirSync,openSync,readdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {closeSync,existsSync,mkdirSync,openSync,readFileSync,writeFileSync} from 'node:fs';
 import {isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {FactoryStore} from './store.ts';
 import {factoryRoot} from './dashboard-launch.ts';

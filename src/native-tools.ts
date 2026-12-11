@@ -1,7 +1,6 @@
 import {deliveryState} from './delivery-start.ts';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {randomUUID} from 'node:crypto';
 import {publicationEvidence} from './publication-evidence.ts';
 import {publicationReadback} from './publication-readback.ts';
 import {GitDelivery} from './git.ts';

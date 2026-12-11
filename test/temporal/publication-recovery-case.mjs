@@ -364,6 +364,7 @@ test(`an unfinished Git publication handles ${mode} without replaying an effect`
         }
       }finally{
         try{if(serviceReplacement)await server?.close();}
+        // biome-ignore lint/nursery/noFloatingPromises: postgresService().close() is synchronous.
         finally{postgres?.close();}
       }
     }

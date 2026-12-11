@@ -6,8 +6,6 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {FactoryStore} from '../src/store.ts';
-import {HerdrAdapter,type Invocation} from '../src/herdr.ts';
-import {GitDelivery} from '../src/git.ts';
 import {copilotCommand,copilotIntakeCommand} from '../src/copilot.ts';
 import {backendAgentCommand,backendIntakeCommand} from '../src/backend-command.ts';
 import type {BackendConfiguration} from '../src/backend-config.ts';

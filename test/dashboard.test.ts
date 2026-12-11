@@ -11,7 +11,6 @@ import {createServer,request as httpRequest} from 'node:http';
 import {on,once} from 'node:events';
 import {registerHooks,syncBuiltinESMExports} from 'node:module';
 import {DatabaseSync} from 'node:sqlite';
-import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {tmpdir} from 'node:os';
 import {dirname,join,relative} from 'node:path';
@@ -5233,6 +5232,48 @@ test('each invariant is named by number and title from the rules its review rece
   const ticketView = goalView(goal({outcomes:[outcome({events:[event('Working',9),event('Submitted',5),event('Rejected',3,'a/verifier',{verdict:overruled})],
     receipt:{status:'Blocked'},stop:{findings:[`Architecture invariant 3 ("${RULES[2]!.rule}") is violated. Evidence: registry.py:310 backdates`]}})],status:'COMPLETED'}),NOW).outcomes[0]!;
   assert.equal(ticketView.reviews!.at(-1)!.rule,ticketView.invariants![0]!.name,'the checklist and the review name the rule identically');
+});
+
+test('a ticket shows each judged invariant with its scope and the invariants left out of its scope; reports on those are ignored',async()=>{
+  const {runInNewContext} = await import('node:vm');
+  const supplied = [{index:1,rule:'**Money is integer cents.** Amounts are cents.'},{index:2,rule:'**One ledger.** Built once.',scope:['src/ledger/']}];
+  const omitted = [{index:3,title:'Reports read one snapshot.',scope:['src/reports/','report.ts']}];
+  const input = 'Role text'+ROLE_ASSIGNMENT+JSON.stringify({role:'verifier',architecture:{invariants:supplied,outOfScope:{count:1,invariants:omitted,rule:'r'}}})+ROLE_EVIDENCE+' ...';
+  const raw = {pass:true,summary:'Passed.',criteria:[{met:true}],findings:[],evidence:[],
+    invariants:[{index:1,status:'held'},{index:2,status:'held',evidence:'append only'},{index:3,status:'violated',evidence:'noticed'}]};
+  const view = verdictView(raw,false,supplied,input)!;
+  assert.deepEqual(view.invariants!.map(item=>[item.index,item.status,item.scope]),[[1,'held',undefined],[2,'held',['src/ledger/']]],
+    'the out-of-scope report is ignored, as the Factory ignores it');
+  assert.deepEqual(view.outOfScope,omitted);
+  // A rejected pass keeps the same reading: only in-scope reports can break it.
+  const overruled = verdictView({...raw,invariants:[{index:2,status:'violated'},{index:3,status:'violated'}]},true,supplied,input)!;
+  assert.equal(overruled.summary,'Rejected by the Factory: architecture invariant 2 violated');
+  assert.deepEqual(overruled.outOfScope,omitted);
+  const ticket = goalView(goal({outcomes:[outcome({acceptance:['row placed'],events:[event('Working',9),event('Submitted',5),
+    event('Verified',3,'a/verifier',{verdict:view})]})]}),NOW).outcomes[0]!;
+  assert.deepEqual(ticket.invariants!.map(item=>item.scope),[undefined,['src/ledger/']]);
+  assert.deepEqual(ticket.invariantsOutOfScope,omitted);
+  // The renderer names the scope in the row and lists the rules left out.
+  class Element {
+    children:(Element|string)[] = []; tag:string;
+    constructor(tag:string) {this.tag = tag;}
+    setAttribute() {} addEventListener() {}
+    append(...children:unknown[]) {this.children.push(...children.map(value=>value instanceof Element?value:String(value)));}
+    get text():string {return this.children.map(child=>child instanceof Element?child.text:child).join(' ');}
+  }
+  const source = readFileSync(new URL('../tools/dashboard/dashboard.js',import.meta.url),'utf8');
+  const helper = source.slice(source.indexOf('function h('),source.indexOf('const external'));
+  const marks = source.slice(source.indexOf('const INVARIANT ='),source.indexOf('\n',source.indexOf('const INVARIANT =')));
+  const list = source.slice(source.indexOf('/** Scoped invariants the ticket left out'),source.indexOf('function checkTimeLine('));
+  const render = (items:unknown,left:unknown) => runInNewContext(`${helper}\n${marks}\n${list}\ninvariantList(items,undefined,'o',left);`,{
+    document:{createElement:(tag:string)=>new Element(tag)},items,left,asOf:()=>'',clock:()=>'',
+    kept:(_key:string,attributes:unknown,...children:unknown[])=>runInNewContext(`${helper}\nh('details',attributes,...children)`,{document:{createElement:(tag:string)=>new Element(tag)},attributes,children}),
+  }) as Element|null;
+  const shown = render(ticket.invariants,ticket.invariantsOutOfScope)!.text;
+  assert.match(shown,/Scope:\s+src\/ledger\//);
+  assert.match(shown,/1 out of scope for this ticket: 3 Reports read one snapshot\. \(src\/reports\/, report\.ts\)/);
+  assert.match(render([],omitted)!.text,/No invariant applies to this ticket's changes\.[\s\S]*1 out of scope/);
+  assert.equal(render([],undefined),null);
 });
 
 test('the invariant titles are bound to the review: its retained input first, else ARCHITECTURE.md at the reviewed candidate, else none',async()=>{

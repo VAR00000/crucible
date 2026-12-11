@@ -4,33 +4,12 @@ import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
 import {GitDelivery} from '../src/git.ts';
-import {FactoryStore,type Job} from '../src/store.ts';
+import {FactoryStore,} from '../src/store.ts';
 import {prepareProject} from '../src/startup.ts';
-import {HerdrAdapter,type Invocation,type Handle,type Observation} from '../src/herdr.ts';
 import {loadProject,type Project} from '../src/project.ts';
 import {preparePolicy} from '../src/temporal/policy.mjs';
-import {checkEnvironment,checkInputFiles} from '../src/check-environment.ts';
 
-const execute=promisify(execFile);
-class Commands extends HerdrAdapter{
- readonly results=new Map<string,Observation>();
- override async checkEnvironment():Promise<string>{return checkEnvironment();}
- override async launch(spec:Invocation):Promise<Handle>{mkdirSync(spec.directory,{recursive:true});let stdout='',stderr='';
-  const checkInputs=spec.checkAdmission?checkInputFiles(spec):undefined;
-  try{const result=await execute(spec.executable,spec.args,{cwd:spec.cwd,windowsHide:true,timeout:15000});stdout=result.stdout;stderr=result.stderr;this.results.set(spec.id,{state:'completed',exitCode:0});}
-  catch(error){const failure=error as any;stdout=failure.stdout??'';stderr=failure.stderr??'';this.results.set(spec.id,{state:'completed',exitCode:typeof failure.code==='number'?failure.code:-1,failureCode:typeof failure.code==='string'?failure.code:undefined});}
-  if(spec.checkAdmission){
-   writeFileSync(join(spec.directory,'invocation.json'),JSON.stringify(spec));
-   writeFileSync(join(spec.directory,'started.json'),JSON.stringify({id:spec.id,checkEnvironment:checkEnvironment()}));
-   writeFileSync(join(spec.directory,'result.json'),JSON.stringify({id:spec.id,...this.results.get(spec.id),checkInputs}));
-  }
-  writeFileSync(join(spec.directory,'stdout.log'),stdout);writeFileSync(join(spec.directory,'stderr.log'),stderr);return {id:spec.id,address:'completed-tool-command',directory:spec.directory};}
- override async observe(handle:Handle):Promise<Observation>{return this.results.get(handle.id)!;}
- override async stop(_handle:Handle):Promise<void>{}
-}
 async function fixture(){
  const root=mkdtempSync(join(tmpdir(),'hf-generic-quality-')),repo=join(root,'repo');mkdirSync(repo);const git=new GitDelivery();
  await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Fixture');await git.command(repo,'config','user.email','fixture@example.invalid');
