@@ -1,5 +1,5 @@
 import '../require-harness.ts';
-import {herdrCoreSkip} from '../fixture-prerequisites.ts';
+import {herdrCoreTestSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {existsSync,readFileSync,writeFileSync} from 'node:fs';
@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {answerOnce,ruling,triageScenario} from './orchestrator-triage-case.mjs';
 
-test('a second-rejection hold survives exclusive full-check contention without an extra repair',{skip:herdrCoreSkip,timeout:120_000},async t=>{
+test('a second-rejection hold survives exclusive full-check contention without an extra repair',{skip:herdrCoreTestSkip('a second-rejection hold survives exclusive full-check contention without an extra repair'),timeout:120_000},async t=>{
   let approved=false,queued=false;
   const answer=answerOnce(suggestions=>suggestions.find(item=>item.recommended));
   const countAuthors=root=>readFileSync(join(root,'developer-inputs.jsonl'),'utf8').trim().split(/\r?\n/).length;

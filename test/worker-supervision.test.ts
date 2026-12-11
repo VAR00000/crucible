@@ -370,7 +370,9 @@ test('only explicit kill evidence identifies external termination when the termi
   assert.equal(workerTerminalExit({exit_code:-1,signal:'SIGKILL'}).reason,'killed externally');
 });
 
-for(const mode of ['exit','kill','requested stop','exception','native status','early'])test(`worker supervision records a real worker after ${mode}`,{timeout:20_000},async t=>{
+// A native status is a Windows NTSTATUS exit code such as an access violation; other systems truncate it.
+for(const mode of ['exit','kill','requested stop','exception','native status','early'])test(`worker supervision records a real worker after ${mode}`,
+  {timeout:20_000,skip:mode==='native status'&&process.platform!=='win32'&&'NTSTATUS exit codes exist only on Windows'},async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-worker-evidence-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
   const entry=fileURLToPath(new URL('../src/temporal/run-worker.mjs',import.meta.url));
@@ -456,7 +458,9 @@ for(const mode of ['exit','kill','requested stop','exception','native status','e
       else assert.equal(exit.code,0xc0000005);
     }else{
       if(mode==='exit')assert.equal(exit.code,37);
-      assert.equal(exit.reason,mode==='requested stop'?'requested stop':`exited with code ${exit.code}, cause unknown`);
+      // Windows reports only TerminateProcess's exit code; elsewhere the supervisor sees the kill signal itself.
+      const killed=mode==='kill'&&process.platform!=='win32';
+      assert.equal(exit.reason,mode==='requested stop'?'requested stop':killed?'killed externally':`exited with code ${exit.code}, cause unknown`);
       assert.equal(exit.stderr?.split('\n').length,12);
       assert.match(exit.stderr!,/diagnostic first\ndiagnostic last$/);
     }
