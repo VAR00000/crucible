@@ -1,4 +1,4 @@
-import {herdrCoreSkip} from '../fixture-prerequisites.ts';
+import {herdrCoreTestSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
@@ -17,7 +17,7 @@ import {fileURLToPath} from 'node:url';
 import {serializedCheck} from '../../src/serialized-check.ts';
 
 export function checkContentionCase(mode){
-test(`contention handles ${mode}`,{skip:herdrCoreSkip,timeout:180_000},async t=>{
+test(`contention handles ${mode}`,{skip:herdrCoreTestSkip(`contention handles ${mode}`),timeout:180_000},async t=>{
   const normal=mode==='runner peer'||mode==='agent peer',agent=mode==='agent peer',bounded=mode==='hung peer'||mode==='retry limit';
   const root=mkdtempSync(join(tmpdir(),'hf-check-contention-')),repo=join(root,'repo'),git=new GitDelivery();
   mkdirSync(repo);

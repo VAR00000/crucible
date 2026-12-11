@@ -4,7 +4,6 @@ import { execFile, spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {randomUUID} from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout } from 'node:timers/promises';
@@ -16,6 +15,7 @@ import {workerLogger} from './worker-log.ts';
 import {herdrApp} from './herdr-view.ts';
 import {canonicalPath,samePath} from './path-identity.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
+import {defaultHerdrCorePath} from './herdr-core-path.ts';
 
 const execute = promisify(execFile);
 interface CoreTerminal {address:string;pid?:number;state:string;exit_code?:number;signal?:string;labels?:Record<string,string>}
@@ -36,7 +36,7 @@ export function runnerNativeEnvironmentError(state:string,mismatch:string):Error
 }
 
 function factoryCore(environment=process.env):string {
-  return environment.HERDR_CORE_PATH??join(environment.LOCALAPPDATA!,'Programs','herdr-core','hc.exe');
+  return environment.HERDR_CORE_PATH??defaultHerdrCorePath(environment);
 }
 
 export function workerPaneName(state:string):string {
