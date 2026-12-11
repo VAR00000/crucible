@@ -8,11 +8,11 @@ Set `intake.workflow` in `crucible.json`.
 
 | Value | What happens |
 | --- | --- |
-| `suggest` (default) | On the first eligible turn for undelegated work, the Orchestrator suggests one route and waits. For a clear small feature or ordinary docs edit, it can confirm scope in one line instead. Reply `proceed`, `skip` or name a different route. Correct the scope if needed. |
+| `suggest` (default) | On the first eligible turn for undelegated work, the Orchestrator suggests one route and waits. For a small feature or docs edit that leaves a choice open, it can confirm scope in one line instead. A closed request that names what to add and where starts without a question. Reply `proceed`, `skip` or name a different route. Correct the scope if needed. |
 | `auto` | The Orchestrator picks and runs the route without asking which to use. It can still ask questions needed to settle the work. |
 | `skip` | The Orchestrator goes straight to the ticket without a route suggestion or scope line. It asks only a question that blocks settlement. |
 
-Naming a supported route in the first request suppresses the suggestion. So do `skip`, `just do it` and `no route`. A question or a trivial fix with the exact change stated can go directly to an answer or ticket. Follow-ups, status, controls and repairs stay in the existing conversation. The runtime sets whether a suggestion is due. The Orchestrator chooses the method and carries it out using the captured prompts. [Route selection code](../src/intake-workflow.ts) · [Intake role guidance](../prompts/roles/engineering-intake.md)
+Naming a supported route in the first request suppresses the suggestion. So do `skip`, `just do it` and `no route`. A question, a trivial fix with the exact change stated, or a small feature that names what to add and where goes directly to an answer or ticket. Follow-ups, status, controls and repairs stay in the existing conversation. The runtime sets whether a suggestion is due. The Orchestrator chooses the method and carries it out using the captured prompts. [Route selection code](../src/intake-workflow.ts) · [Intake role guidance](../prompts/roles/engineering-intake.md)
 
 ## Follow the route
 

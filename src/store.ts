@@ -159,6 +159,8 @@ export interface Intake {
   temporalTurnIssue?: IssueRequest;
   cleared?:{previous:string;input:string;historyThrough:number};
   instructions?:InstructionSnapshot;
+  /** The superagent identity (name and credential generation) whose start grant admitted this request. */
+  superagent?:{name:string;credential:string;checksHash:string;permissionsHash:string};
   native?: NativeFrontend;
   id: string;
   project: string;
@@ -488,7 +490,7 @@ export class FactoryStore {
 
   createIntake(project: string, message: string, temporal?: { brief?: NonNullable<Intake['brief']>; backend?: Intake['temporalBackend'];
     project?: Project; projectConfigFile?: string; retryFrom?: Intake['retryFrom']; instructions?: InstructionSnapshot;
-    planningArchitectureRules?: Intake['planningArchitectureRules'];
+    planningArchitectureRules?: Intake['planningArchitectureRules']; superagent?: Intake['superagent'];
     continuation?:Pick<Intake,'plan'|'notes'|'sources'|'continuedDependantsOf'> }): Intake {
     if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
     const explicit=temporal?.project;
@@ -504,6 +506,7 @@ export class FactoryStore {
       ...(temporal?.retryFrom?{retryFrom:temporal.retryFrom}:{}),
       ...(temporal?.instructions?{instructions:temporal.instructions}:{}),
       ...(temporal?.planningArchitectureRules?{planningArchitectureRules:temporal.planningArchitectureRules}:{}),
+      ...(temporal?.superagent?{superagent:temporal.superagent}:{}),
       ...(projectConfigFile?{projectConfigFile}:{}),
       ...(foregrounds.length===1?{temporalForeground:foregrounds[0]!.id}:{}),
       ...(temporal ? { brief: temporal.brief, temporalBackend: temporal.backend, ...(explicit?{temporalProject:explicit}:{}), ...temporal.continuation } : {}) };

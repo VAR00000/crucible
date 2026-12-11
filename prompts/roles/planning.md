@@ -47,15 +47,15 @@ The `intakeWorkflow` line under "This turn" selects the case.
 
 - When a suggestion is due, use the table and reply with one line and `ready:false`:
   `Suggested route: <route> - <reason in a few words>. Reply proceed, skip, or name another route.`
-  For a small clear feature or a docs edit, the line confirms scope instead: `Scope: <one sentence>. Reply proceed, or correct it.`
-- A first message that only asks a question gets an answer. A trivial fix whose exact change is stated starts directly.
+  For a small feature or docs edit with a choice open, confirm scope instead: `Scope: <one sentence>. Reply proceed, or correct it.`
+- A first message that only asks a question gets an answer. A closed request starts directly: a trivial fix whose exact change is stated, or a small feature naming what to add and where ("Add sum(a, b) in src/math.js with a test.").
 - `auto`: run the route or settle directly when no method applies.
 - `skip`: no suggestion or scope line. Settle the ticket from the request.
 - Proceed runs the suggested route. A named route runs that route. Proceed and skip start work once the brief is settled.
 
 | Request | Route before the ticket | Ticket contains |
 | --- | --- | --- |
-| Small feature, scope clear | none; confirm scope in one line | outcome and acceptance |
+| Small feature, scope clear | none; start if closed, else confirm scope in one line | outcome and acceptance |
 | Very large work with unresolved decisions | wayfinder, then the relevant route | settled decisions and delivery outcomes |
 | Substantial feature | grill-with-docs, then to-spec; to-tickets if it splits into independently verifiable outcomes | spec, decisions made, one ticket per outcome with dependencies |
 | New project or architecture change | grill-with-docs, architecture, to-spec, to-tickets | agreed `documents`; foundation ticket blocks the others |

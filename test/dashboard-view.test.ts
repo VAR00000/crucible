@@ -8,7 +8,7 @@ import {runInNewContext} from 'node:vm';
 import {activitySummary,ago,checkResults,clock,duration,figure,filtered,goalStatus,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
 import {dashboardView,goalView,type Approval,type DashboardView,type GoalFacts,type GoalView,type Need,type NeedKind,type OutcomeFacts,type OutcomeView} from '../src/dashboard-model.ts';
 import {deliveredDetailFacts,fixtureStates} from './dashboard-fixtures.ts';
-import {outcomeStatus,ownerCases,pipelineLanes,queueGroups} from '../tools/dashboard/view.js';
+import {outcomeStatus,ownerCases,pipelineLanes,queueGroups,ticketStatusItem} from '../tools/dashboard/view.js';
 
 test('the shared What’s new page renders each release as an article with its changes and actions',()=>{
   class Element {
@@ -714,4 +714,16 @@ test('a team ticket shows each live contributor on its own sub-row with its own 
   const rows = liveRows(goal('t','ledger-lab',{state:'running',active:true,step:'Developer working',outcomes:[lead]}));
   assert.deepEqual(rows.map(row=>[row.title,row.sub??false,row.tail?.text]),
     [['Parse Feed dates',false,'integrating slices'],['↳ developer-tests',true,'Running pytest tests/test_feed.py'],['↳ developer-docs',true,undefined]]);
+});
+
+test('694 an unknown goal shows its own status and reason, not its single ticket',()=>{
+  const outcome={key:'outcome',title:'Work',state:'queued',step:'Queued',rounds:0,pipeline:[]} as unknown as OutcomeView;
+  const goal={id:'g',state:'unknown',step:'Status unavailable',reason:'Temporal at 127.0.0.1:7233 is unreachable.',pipeline:[],outcomes:[outcome]} as unknown as GoalView;
+  const item=ticketStatusItem(goal);
+  assert.equal(item,goal);
+  assert.equal(goalStatus(goal).stepStatus,'Status unavailable');
+  const notes=pipelineLanes(item).flatMap(group=>group.steps).map(step=>step.note);
+  assert.ok(notes.includes('Temporal at 127.0.0.1:7233 is unreachable.'),JSON.stringify(notes));
+  // A goal that is merely starting still shows its single ticket.
+  assert.equal(ticketStatusItem({...goal,step:'Starting',reason:undefined} as unknown as GoalView),outcome);
 });
