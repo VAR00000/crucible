@@ -48,6 +48,7 @@
     "lint": "biome lint",
     "coverage": "node scripts/coverage.mjs",
     "public-scan": "node scripts/public-scan.mjs",
+    "audit:deps": "node scripts/audit-dependencies.mjs",
     "publish-public": "node scripts/publish-public.mjs",
     "activate": "node scripts/activate.mjs",
     "migrate-state": "node scripts/migrate-state.mjs",

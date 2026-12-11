@@ -130,6 +130,17 @@ test('normal routed admission refreshes automatic plans and keeps legacy explici
   assert.deepEqual((await capture(ready())).project.checks, submitted.checks);
   const broad = { ...submitted, checks: submitted.checks.map(check => ({ ...check, runOnIntegration: true })) };
   assert.deepEqual((await capture(ready(broad))).project.checks, broad.checks);
+  // An admitted goal keeps delivering to its approved target after the project moves to a new target in place.
+  const pinned = ready(submitted), pinnedCapture = await capture(pinned);
+  store.recordTemporalAdmission(pinned.id, { revision: pinned.revision, namespace: 'default', taskQueue: 'fixture',
+    workflowType: 'goalWorkflow', fingerprint: assignmentFingerprint([pinnedCapture.manifest]) });
+  const unpinned = ready(), unpinnedCapture = await capture(unpinned);
+  store.recordTemporalAdmission(unpinned.id, { revision: unpinned.revision, namespace: 'default', taskQueue: 'fixture',
+    workflowType: 'goalWorkflow', fingerprint: assignmentFingerprint([unpinnedCapture.manifest]) });
+  store.registerProject({ ...submitted, target: 'moved' });
+  assert.deepEqual(await capture(pinned), pinnedCapture);
+  assert.deepEqual(await capture(unpinned), unpinnedCapture);
+  store.registerProject(submitted);
   const legacy = store.createIntake(automatic.id, 'Earlier unassigned planning', { backend: null });
   const settled = store.updateIntake(legacy.id, legacy.revision, { pending: false,
     sources: [{ status: 'read', url: 'https://github.com/fixture/repo/issues/1' }],

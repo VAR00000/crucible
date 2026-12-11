@@ -210,3 +210,17 @@ test('refresh merges complete shard reports into an ordered table and rejects in
   assert.throws(refresh, /Duplicate timing for/);
   assert.equal(readFileSync(output, 'utf8'), expected);
 });
+
+test('hosted CI logs each failing test diagnostics, capped, because failure artifacts may be unreachable',()=>{
+ const output=['TAP version 13','# Subtest: passes','ok 1 - passes','  ---','  duration_ms: 1','  ...',
+  '# Subtest: breaks','not ok 2 - breaks','  ---','  error: \'Expected values to be strictly equal\'','  expected: 2','  actual: 1','  ...',
+  'ok 3 - after','1..3'].join('\n');
+ const shown=suite.failureDiagnostics('test/a.test.ts',output).split('\n'),token=shown[1]!.replace('::stop-commands::','');
+ assert.match(token,/^[\da-f-]{36}$/,'test output cannot issue workflow commands');
+ assert.deepEqual(shown,['::group::Failure diagnostics: test/a.test.ts',`::stop-commands::${token}`,'not ok 2 - breaks','  ---',
+  '  error: \'Expected values to be strictly equal\'','  expected: 2','  actual: 1','  ...',`::${token}::`,'::endgroup::']);
+ const many=Array.from({length:10},(_,n)=>[`not ok ${n+1} - case ${n}`,...Array(50).fill('  stack line')]).flat().join('\n');
+ const lines=suite.failureDiagnostics('test/b.test.ts',many,40,100).split('\n');
+ assert.equal(lines.length,104);
+ assert.equal(lines.filter(line=>line.startsWith('not ok')).length,3);
+});

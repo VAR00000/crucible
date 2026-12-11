@@ -1,5 +1,6 @@
 import {workerUsage} from './invocation-cost.ts';
 import {mutationFailure} from './mutation-check.ts';
+import {evaluateCoverage} from './coverage-check.ts';
 import { execFile, spawn } from 'node:child_process';
 import { closeSync, openSync, readFileSync, renameSync, writeFileSync, writeSync,existsSync,realpathSync,statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -174,6 +175,7 @@ let verificationTiming: VerificationTiming | undefined;
 let checkInputs:string|undefined;
 let retryCheckInputs:string|undefined;
 let missingCheckLauncher=false;
+let coverageSince=0;
 function fixturePrerequisite(detail:string):never{
   throw Object.assign(Error(`Required check fixture prerequisite: ${detail}`),{code:CHECK_FIXTURE_PREREQUISITE});
 }
@@ -346,6 +348,8 @@ try{
     if(invocation.checkAdmission&&(!leasesEnabled||localCommand))await captureCheckInputs();
   }
   observeCheck();
+  // A report older than this run is stale; the margin covers coarse file times.
+  coverageSince=Date.now()-2000;
   // Agents and native sessions name executables; configured checks may name a Windows batch shim such as npm.
   const launch=invocation.agent||invocation.nativeCopilot?{executable:invocation.executable,args}:commandLaunch(invocation.executable,args,invocation.cwd);
   child=spawn(launch.executable, launch.args, {
@@ -442,6 +446,14 @@ child.once('close', async (exitCode, signal) => {
       failure=statSync(report).size>64*1024?'Mutation report exceeds 64 KiB.':
         mutationFailure(readFileSync(report,'utf8'),invocation.mutation.maxSurvivors);
     }catch(error){failure=`Could not read the mutation report: ${String(error)}`;}
+    if(failure)exitCode=1;
+  }
+  if(invocation.coverage&&exitCode===0&&!failure){
+    const {files,...spec}=invocation.coverage;
+    const measured=evaluateCoverage(invocation.cwd,spec,files,{base:invocation.checkAdmission?.base,since:coverageSince});
+    // The Verifier reads the retained summary beside the check's logs.
+    if(measured.summary)writeFileSync(join(invocation.directory,'coverage.json'),JSON.stringify(measured.summary,null,2)+'\n');
+    failure=measured.failure;
     if(failure)exitCode=1;
   }
   const ownedCompletion=exitRequested&&nativeJournal?.complete&&!nativeJournal.error&&!failure;

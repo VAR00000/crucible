@@ -237,7 +237,7 @@ const roleOf = (directory:string) => {
   const name = basename(directory);
   if (/-triage-\d+$/.test(name)) return 'Orchestrator';
   if (/^(verifier|developer|check)(?:-|$)/.test(name) || /-ruling-review-\d+$/.test(name)) {
-    return contributionName(directory) ?? (/^verifier|-ruling-review-\d+$/.test(name)?'Verifier':/^developer/.test(name)?'Developer':'Runner');
+    return contributionName(directory) ?? (/^verifier/.test(name)||/-ruling-review-\d+$/.test(name)?'Verifier':/^developer/.test(name)?'Developer':'Runner');
   }
   const role = json<{agent?:{role?:string}}>(join(directory,'invocation.json'))?.agent?.role;
   return role ? role[0]!.toUpperCase()+role.slice(1) : 'Worker';
@@ -1290,6 +1290,8 @@ export class DashboardData {
         ...(binding?.checkSuggestions?.length?{checkSuggestions:binding.checkSuggestions}:{}),
         ...(project&&!project.checks.some(check=>check.mutation)&&!events.some(event=>event.check?.mutation)
           ?{mutation:'not configured' as const}:{}),
+        ...(project&&!project.checks.some(check=>check.coverage)&&!events.some(event=>event.check?.coverage)
+          ?{coverage:'not configured' as const}:{}),
         ...(closeFailure&&binding?.settlement?{trackerCloseFailure:{reason:closeFailure,at:binding.settlement.at,
           satisfied:binding.settlement.alreadySatisfied===true||binding.settlement.outcome==='Delivered'}}:{}),
         workerActive:workers.length>0,

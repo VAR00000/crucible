@@ -99,9 +99,9 @@ export function readSuperagentSetup(state:string,project:string|undefined,goals:
         .all({$project:project??null,$goals:JSON.stringify(goals),$identity:identity??null})
         .map(row=>{
           const name=String(row.name);
-          const grants=(queue.get(name).startGrants??[]).filter(grant=>grant.project===project)
-            .map(({project})=>({project,permission:'start' as const}));
-          return {name,tool:String(row.tool),paused:!!row.paused,grants};
+          const startGrants=(queue.get(name).startGrants??[]).filter(grant=>grant.project===project);
+          const grants=startGrants.map(({project})=>({project,permission:'start' as const}));
+          return {name,tool:String(row.tool),paused:!!row.paused,grants,startGrants};
         });
     }catch{/* Chat data can still be read from its own table. */}
     let chats,chatFailures,chatDeliveries,chatSessions;

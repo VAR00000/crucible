@@ -5,7 +5,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {parseConfigurationJson} from './configuration-file-error.ts';
 import {unpricedRoles} from './cost-budget.ts';
 import {readProjectSetup,registeredProjects} from './dashboard-project.ts';
-import {loadProject,PROJECT_FILE} from './project.ts';
+import {loadProject,parseCoverageSetting,PROJECT_FILE} from './project.ts';
 import {selectProject} from './project-selection.ts';
 import {samePath} from './path-identity.ts';
 
@@ -46,6 +46,19 @@ export async function writeSetupSettings(state:string,selector:string|undefined,
       if(!existing)config.checks.push(check);
       delete config.bootstrap;
       decline.delete('checks');
+      break;
+    }
+    case 'setup coverage': {
+      const [executable,...coverageArgs]=checkCommand;
+      const percent=(name:string)=>{
+        const value=options.get(name);
+        if(value===undefined)return undefined;
+        if(!/^\d+(?:\.\d+)?$/.test(value)||Number(value)>100)throw Error(`--${name} must be a percentage from 0 to 100.`);
+        return Number(value);
+      };
+      const minLines=percent('min-lines'),minBranches=percent('min-branches'),baseline=options.get('baseline');
+      config.coverage=parseCoverageSetting({executable,args:coverageArgs,report:options.get('report'),
+        ...(minLines===undefined?{}:{minLines}),...(minBranches===undefined?{}:{minBranches}),...(baseline===undefined?{}:{baseline})});
       break;
     }
     case 'setup budget': {

@@ -1,7 +1,7 @@
 import '../require-harness.ts';
 import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
-import {herdrCoreSkip} from '../fixture-prerequisites.ts';
+import {herdrCoreTestSkip} from '../fixture-prerequisites.ts';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,readdirSync,} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
@@ -32,7 +32,7 @@ const windowsLauncher=(['restored-check-launcher','restored-explicit-check-launc
   'missing-check-launcher','legacy-check-launcher'].includes(mode)
   &&process.platform!=='win32'&&'The check launcher is a cmd.exe shim, which runs only on Windows')
   ||(mode==='restored-check-executable-with-cmd-builtin'&&process.platform!=='win32'&&'The check is a cmd.exe builtin, which runs only on Windows');
-test(`Temporal ${mode} retains completed contributions and fresh worker sessions`,{skip: herdrCoreSkip||windowsLauncher},async t=>{
+test(`Temporal ${mode} retains completed contributions and fresh worker sessions`,{skip: windowsLauncher||herdrCoreTestSkip(`Temporal ${mode} retains completed contributions and fresh worker sessions`)},async t=>{
   const boundedArtifact=mode==='bounded-repair-artifact';
   const cancel=mode==='cancel';
   const finalReview=mode==='native-interrupt-final-review';

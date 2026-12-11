@@ -40,6 +40,20 @@ jobs:
       - run: npm run check
       - run: npx --no-install tsc -p src/temporal/tsconfig.json --noEmit
 
+  audit:
+    # npm audit reads only package-lock.json, so it needs no install and no Windows runner.
+    if: github.repository == 'VAR00000/crucible'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '>=24.12.0 <25'
+      # A registry outage only warns here so unrelated changes stay green. The weekly security workflow fails on it.
+      - run: node scripts/audit-dependencies.mjs --on-outage=warn
+
   fast:
     if: github.repository == 'VAR00000/crucible' && github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
@@ -108,6 +122,10 @@ jobs:
           # Match the native fixture version documented in src/temporal/README.md.
           HERDR_TEMPORAL_CLI_VERSION: '1.10.0'
         run: npm run update -- temporal-cli
+      - name: Prepare Herdr Core
+        # Pinned with its checksums in src/herdr-core-fixture.ts. The harness also installs it on
+        # hosted CI and fails the shard when it cannot, so Herdr Core tests never skip here.
+        run: npm run update -- herdr-core
       - name: Select profile-local test scratch
         run: |
           "CRUCIBLE_CI_TEMP=$(Join-Path $env:LOCALAPPDATA 'Temp')" >> $env:GITHUB_ENV
@@ -219,6 +237,7 @@ jobs:
     runs-on: windows-latest
     env:
       npm_config_prefer_offline: 'true'
+      # Skipped for speed only. The audit job checks the same lockfile.
       npm_config_audit: 'false'
       npm_config_fund: 'false'
     steps:
@@ -250,7 +269,7 @@ jobs:
   ci:
     name: ci
     if: ${{ always() && github.repository == 'VAR00000/crucible' }}
-    needs: [check, suite, coverage, install, upgrade]
+    needs: [check, audit, suite, coverage, install, upgrade]
     runs-on: windows-latest
     steps:
       - name: Require each CI job to succeed

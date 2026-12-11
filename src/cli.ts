@@ -144,6 +144,8 @@ const commands: Record<string, CommandSyntax> = {
   'schedule list': {usage:superagentUsage+jsonUsage,options:['json']},
   'schedule remove': {usage:' <schedule>'+superagentUsage+jsonUsage,operands:[1,1],options:['json']},
   'setup checks add': {usage:' <name> [--project <project>] -- <command> [args...]',operands:[1,1],options:['project']},
+  'setup coverage': {usage:' --report <path> [--min-lines <percent>] [--min-branches <percent>] [--baseline <file>] [--project <project>] -- <command> [args...]',
+    requires:'report',options:['report','min-lines','min-branches','baseline','project']},
   'setup budget': {usage:' [--goal <tokens|usd:amount>] [--day <tokens|usd:amount>] [--project <project>]',options:['goal','day','project']},
   'setup decline': {usage:' <stage> [--project <project>]',operands:[1,1],options:['project']},
   'setup tracker none': {usage:' [--project <project>]',options:['project']},
@@ -161,7 +163,7 @@ const valueOptions = new Set(['state','internal-foreground','id','check','backen
   'name','project','goal','day','events','wake','command','webhook','secret-file','timeout','install','answers','channel','since',
   'kind','max-wait','max-duration','owner-pid',
   'as','session','url','commit','tool','grant','revoke','cron','at','note','reason','event','outcome','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
-  'launcher','launcher-cwd',...wakeLimitOptions]);
+  'launcher','launcher-cwd','report','min-lines','min-branches','baseline',...wakeLimitOptions]);
 const exclusiveOptions = [
   ['plain','native'], permissions, ['private','public'], ['no-open','origin','revoke','ensure'],
   ['yes','answers'], ['use-existing','separate'], ['command','webhook'],['cron','at'],['owner-pid','stale'],
@@ -171,7 +173,7 @@ function showUsage(command?: string, error?: string): never {
   const lines = Object.entries(commands).flatMap(([name,spec]) => {
     if (command ? name!==command&&!name.startsWith(command+' ') : spec.internal) return [];
     const state = command&&!spec.installer&&!name.startsWith('lease ') ? ' [--state <directory>]' : '';
-    const syntax=name==='setup checks add'?spec.usage.replace(' -- ',state+' -- '):spec.usage+state;
+    const syntax=name==='setup checks add'||name==='setup coverage'?spec.usage.replace(' -- ',state+' -- '):spec.usage+state;
     return ['crucible '+name+syntax];
   });
   const usage = lines.length&&command ? 'Usage: '+lines.join('\n       ') :
@@ -261,10 +263,10 @@ function parseCommandLine(input: string[]) {
   const watcher = name?.startsWith('watch ') ? name.slice(6) as WatchCommand : undefined;
   const lease = name?.startsWith('lease ') ? name.slice(6) as LeaseCommand : undefined;
   const forwarding = watcher==='register'&&options.has('command')||lease==='run'||
-    name==='superagent install'&&options.has('launcher')||name==='setup checks add';
-  if(name==='setup checks add'&&!tail?.[0])fail('Use -- followed by a check command.');
+    name==='superagent install'&&options.has('launcher')||name==='setup checks add'||name==='setup coverage';
+  if((name==='setup checks add'||name==='setup coverage')&&!tail?.[0])fail('Use -- followed by a check command.');
   if(name==='setup budget'&&!options.has('goal')&&!options.has('day'))fail('Provide --goal or --day.');
-  if(name?.startsWith('setup ')&&name!=='setup checks add'&&tail)fail('Only setup checks add accepts a command after --.');
+  if(name?.startsWith('setup ')&&name!=='setup checks add'&&name!=='setup coverage'&&tail)fail('Only setup checks add and setup coverage accept a command after --.');
   if(lease==='run'&&!tail?.[0])fail('Use -- followed by a command.');
   if(lease&&lease!=='run'&&tail)fail('Only lease run accepts a command after --.');
   if(options.has('kind')&&!leaseKinds.includes(options.get('kind') as LeaseKind))fail('Choose suite, scenario, browser, agent or build for --kind.');

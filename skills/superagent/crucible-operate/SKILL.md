@@ -9,6 +9,8 @@ Use the [commands and evidence](../crucible-superagent/references/commands.md) f
 
 For a registration or refresh in an owner-authorized session, follow [installation and recovery](../crucible-superagent/references/watchers.md#install-and-start). From the owner's named Claude Code chat, run `crucible superagent connect --session "<session name>" --as <superagent>` in the owner context. Connect loads the selected identity's credential. The chat and headless sender must use the same permission-mode class or allow cross-session inbound messages. A new named session replaces the previous chat. Check the Superagent page after delivery or when it reports an unreachable chat. Follow [notification setup](../crucible-superagent/references/watchers.md#notify-the-owners-phone) for requested phone alerts.
 
+To move a project to a new target branch, check `crucible setup status <project> --json` after the owner changes `target` in `crucible.json`. The same project moves in place, goals included: report the stale grant's `superagent.agents[].grants[].fix` as the owner's one re-approval, outside this chat. Running goals keep their approved target; new requests go to the new one.
+
 For guard refusals, use the dashboard or doctor counts by release. Report the denied command and rule for a verified Crucible fault. [Report a defect](../crucible-superagent/references/crucible-bugs.md)
 
 For releases, verify smoke delivery for the selected private revision and follow the maintainer checkout's `docs/ENGINEERING.md` release procedure. The owner controls publication and canary smoke overrides.

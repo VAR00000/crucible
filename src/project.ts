@@ -16,6 +16,7 @@ import {parseTriageSettings,type TriageSettings} from './orchestrator-triage.ts'
 import {parseHoldSettings,type HoldSettings} from './owner-hold.ts';
 import {parseCiCheck,type CiCheck} from './ci-check.ts';
 import {ConfigurationRuleError} from './configuration-file-error.ts';
+import type {CoverageSpec} from './coverage-check.ts';
 
 export interface CheckCommand {
   name: string;
@@ -32,6 +33,7 @@ export interface CheckCommand {
   /** fast (default): unit tests, lints, architecture checks a Developer runs while working; full: slower integration tests. */
   tier?: CheckTier;
   mutation?: {maxSurvivors:number};
+  coverage?: CoverageSpec;
 }
 type CheckDeclaration=Omit<CheckCommand,'kind'> & {kind:'test'} |
   Omit<CheckCommand,'kind'|'executable'|'args'> & {kind:'affected'};
@@ -121,6 +123,7 @@ export function projectCheckInvocations(author: Pick<Invocation, 'id' | 'directo
     cwd: author.cwd, executable: check.executable, args: check.args, timeoutMs: checkBudget(check, timeoutMs),
     checkName:check.name,checkTier:check.tier??'fast',
     ...(check.mutation?{mutation:{...check.mutation,files:changedFiles}}:{}),
+    ...(check.coverage?{coverage:{...check.coverage,files:changedFiles}}:{}),
     ...(verificationSlot ? { verificationSlot, ...shortCheckAdmission(check) } : {}),...(checkAdmission?{checkAdmission}:{}),
     ...(check.exclusive&&repo?{exclusiveCheck:exclusiveCheckKey(repo,check.name)}:{}),
     ...(repo?{sharedCheck:{key:exclusiveCheckKey(repo,check.name)}}:{}),
@@ -166,7 +169,9 @@ export function bootstrapAcceptance(project:Pick<Project,'bootstrap'|'repo'>,acc
   const criterion=projectFileName(project.repo)+' declares under `checks` the real commands that build and test '+
     'this project, each as {"name": "...", "executable": "...", "args": ["..."]} run from the repository root without a shell; '+
     "they pass on the candidate, they actually run the project's tests (not vacuous), and the `bootstrap` field is removed. "+
-    'Where the stack supports them, include type checking, linting and tests. Ignore generated caches and build output in Git.';
+    'Where the stack supports them, include type checking, linting and tests, and measure test coverage with the top-level '+
+    '`coverage` object ({"executable": "...", "args": ["..."], "report": "..."} writing an LCOV, Cobertura or Go cover report). '+
+    'Ignore generated caches and build output in Git.';
   return acceptance.includes(criterion)?acceptance:[...acceptance,criterion];
 }
 
@@ -176,7 +181,7 @@ export const missingChecks='Declare at least one command under `checks` in the p
 export const bootstrapWithChecks='Remove `bootstrap` from the project config (crucible.json): it is only for a repository whose `checks` are still empty.';
 
 /** Reads a project config or committed revision. Init can inspect empty checks for its setup report. */
-export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mutation?:unknown},
+export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mutation?:unknown;coverage?:unknown},
   {allowEmptyChecks=false}: {allowEmptyChecks?:boolean} = {}){
   if (value.bootstrap !== undefined && value.bootstrap !== true) throw new ConfigurationRuleError('bootstrap must be true or absent');
   const declaredChecks=value.checks;
@@ -220,7 +225,33 @@ export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mut
     if(declaredChecks.length||bootstrap)checks.push({name:'mutation',kind:'test',executable:mutation.executable,args:mutation.args,
       timeoutMs:mutation.timeoutMs,mutation:{maxSurvivors:mutation.maxSurvivors??0}});
   }
+  if(value.coverage!==undefined){
+    const {executable,args,timeoutMs,...coverage}=parseCoverageSetting(value.coverage);
+    if(declaredChecks.length||bootstrap)checks.push({name:'coverage',kind:'test',executable,args,...(timeoutMs===undefined?{}:{timeoutMs}),coverage});
+  }
   return {checks,ciChecks,bootstrap};
+}
+
+const coverageKeys=['executable','args','timeoutMs','report','minLines','minBranches','baseline'];
+const relativePath=(path:unknown)=>typeof path==='string'&&!!path.trim()&&!/^(?:[\\/]|[A-Za-z]:)|\0/.test(path)&&
+  !path.split(/[\\/]/).includes('..');
+
+/** The top-level `coverage` object: a command that writes an LCOV, Cobertura or Go report, with optional minimums and a ratchet. */
+export function parseCoverageSetting(value:unknown):CoverageSpec&{executable:string;args:string[];timeoutMs?:number}{
+  const coverage=value as Record<string,unknown>;
+  const percent=(key:string)=>coverage[key]===undefined||typeof coverage[key]==='number'&&coverage[key]>=0&&coverage[key]<=100;
+  if(!coverage||typeof coverage!=='object'||Array.isArray(coverage)||Object.keys(coverage).some(key=>!coverageKeys.includes(key))||
+    typeof coverage.executable!=='string'||!coverage.executable.trim()||
+    !Array.isArray(coverage.args)||coverage.args.some((arg:unknown)=>typeof arg!=='string')||
+    !relativePath(coverage.report)||!percent('minLines')||!percent('minBranches')||
+    coverage.baseline!==undefined&&!relativePath(coverage.baseline))
+    throw new ConfigurationRuleError('coverage needs an executable, args and a repository-relative report path, '+
+      'with optional minLines and minBranches percentages and a repository-relative baseline file');
+  return {executable:coverage.executable,args:coverage.args as string[],report:coverage.report as string,
+    ...(coverage.timeoutMs===undefined?{}:{timeoutMs:coverage.timeoutMs as number}),
+    ...(coverage.minLines===undefined?{}:{minLines:coverage.minLines as number}),
+    ...(coverage.minBranches===undefined?{}:{minBranches:coverage.minBranches as number}),
+    ...(coverage.baseline===undefined?{}:{baseline:coverage.baseline as string})};
 }
 
 type ProjectOptions=Partial<Pick<Project,'concurrency'|'codebaseMemory'|'cleanChecks'|'cleanup'|'review'|'autonomy'|

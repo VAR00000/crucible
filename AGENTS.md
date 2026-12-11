@@ -25,7 +25,7 @@
 - Skip tests that lack a required SDK, CLI or sign-in and report the reason. Fix a test file that takes more than a few minutes without extending its timeout.
 - Run GitHub Actions only in the public repository (`VAR00000/crucible`). Require passing public Windows CI before merging to `main` and before promotion, and local verification before activation.
 - For target projects, follow the [local verification contract](docs/REFERENCE.md#local-verification): the Runner alone executes required delivery checks, scoped to the captured project contract. Only observed target/check evidence permits Delivered.
-- A project's configured `checks` are its only quality policy, in any language. Infer them only where obvious (for example npm scripts, `cargo test`, `go test`); otherwise ask for explicit commands. Measurements such as coverage are ordinary checks. A missing tool fails or waits; it never silently passes.
+- A project's configured `checks` are its only quality policy, in any language. Infer them only where obvious (for example npm scripts, `cargo test`, `go test`); otherwise ask for explicit commands. Measurements are configured commands too: coverage and mutation use the top-level `coverage` and `mutation` settings. Setup only suggests lint and coverage; the owner opts in. A missing tool fails or waits; it never silently passes.
 
 ## Execution and recovery
 
@@ -50,7 +50,7 @@ Publish only when the owner asks. The full flow, stable promotion and the smoke 
 1. The top `## <version>` section of `CHANGELOG.md` must hold every change since the latest stable; the release notes read only that section. The `package.json` version must be above the latest stable tag.
 2. In a clean clone of the public repository on current `canary`, with a local Git name and email and the deny-list at `~/.crucible/public-denylist.txt`, run `npm run publish-public -- <commit> --public <clone> --stage --dry-run`, review it, then run it without `--dry-run`. This pushes the export to public `next`, whose push runs the full Windows CI.
 3. Run the release smoke on Windows on that commit. Without a Windows Runner, only the owner can authorize skipping it with `--override-smoke "<one-line reason>"`, which the release notes show.
-4. Once the CI run on `next` is green, run `npm run publish-public -- <commit> --public <clone> --channel canary --wait`, adding `--override-smoke` if authorized. It fast-forwards public `canary`, tags `v<version>-canary.<yyyymmdd>` (UTC day) and creates the prerelease. If it stops after pushing the tag, rerun with `--tag`.
+4. Once the CI run on `next` is green, run `npm run publish-public -- <commit> --public <clone> --channel canary --wait`, adding `--override-smoke` if authorized. It pushes a `release-request/v<version>-canary.<yyyymmdd>` (UTC day) branch, and the public Canary release workflow fast-forwards `canary`, pushes the tag and creates the prerelease with its own token, so no tag push or release rights are needed where the publisher runs. `--wait` returns once the release exists and fails when the workflow run fails. If it failed, fix the cause and rerun the command, adding `--tag` once the tag is on origin; a fault in the workflow itself needs a new staged commit. A staged commit without `.github/workflows/canary-release.yml` is still tagged and released directly, which needs those rights.
 
 ## Writing agent instructions
 

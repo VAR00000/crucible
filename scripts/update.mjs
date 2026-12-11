@@ -1,6 +1,6 @@
 // Update everything that follows upstream: npm dependencies, the Temporal images and running
-// services, the Codebase Memory executable and the Temporal CLI used by the Factory's own tests.
-// Usage: npm run update [-- npm temporal codebase-memory temporal-cli]   (default: all steps)
+// services, the Codebase Memory executable, and the Temporal CLI and Herdr Core used by the Factory's own tests.
+// Usage: npm run update [-- npm temporal codebase-memory temporal-cli herdr-core]   (default: all steps)
 // The Matt Pocock skills stay pinned: npm run update:skills
 import {execFileSync} from 'node:child_process';
 import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
@@ -11,6 +11,7 @@ import {fileURLToPath} from 'node:url';
 import {updateTemporalDeployment} from '../deploy/temporal/compose-service.mjs';
 import {updateCodebaseMemory,windowsTar} from '../src/codebase-memory.ts';
 import {downloadVerifiedAsset,latestReleaseVersion} from '../src/github-release.ts';
+import {installHerdrCoreFixture} from '../src/herdr-core-fixture.ts';
 import {factoryHome} from '../src/state-home.ts';
 
 const root=fileURLToPath(new URL('..',import.meta.url));
@@ -66,6 +67,8 @@ await step('temporal-cli','Temporal CLI test fixture',async()=>{
   });
  }
 });
+// Pinned in src/herdr-core-fixture.ts; the test harness uses it when HERDR_CORE_PATH names none.
+await step('herdr-core','Herdr Core test fixture',()=>installHerdrCoreFixture(root));
 
 console.log(failures.length?`\nUpdate finished with failures: ${failures.join(', ')}`:'\nUpdate finished.');
 process.exitCode=failures.length?1:0;

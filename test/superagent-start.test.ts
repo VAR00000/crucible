@@ -285,3 +285,113 @@ test('the reference identifies the run-time settings outside the superagent star
   assert.ok(/legacy Copilot model and (?:reasoning )?effort[^\n]*global owner-response timeout[^\n]*run time[^\n]*outside the (?:start )?snapshot/i.test(reference),
     'Document that these three settings are resolved at run time, outside the snapshot.');
 });
+
+test('a start grant goes stale when the project target changes, and setup status and the refusal name the change',t=>{
+  const f=startFixture(t);
+  f.git('branch','dev');
+  f.grant();
+  const fresh=JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout);
+  assert.equal(fresh.superagent.registration.status,'done');
+  f.configure({target:'dev'});
+  const status=f.run(['setup','status',f.original.id,'--json']);
+  assert.equal(status.status,0,status.stderr);
+  const {registration,agents}=JSON.parse(status.stdout).superagent;
+  assert.equal(registration.status,'missing');
+  assert.match(registration.reason,/target main -> dev/);
+  assert.match(registration.reason,/--grant start --project 'sample'/);
+  assert.deepEqual(agents[0].grants[0].changes,['target main -> dev']);
+  const list=f.run(['superagent','list','--json']);
+  assert.equal(list.status,0,list.stderr);
+  assert.deepEqual(JSON.parse(list.stdout)[0].startGrants[0].stale.changes,['target main -> dev']);
+  assert.match(f.run(['superagent','list']).stdout,/start for sample is stale: target main -> dev/);
+  f.refuse(f.intake,/target main -> dev/);
+  assert.deepEqual(f.store.intakes(),[]);
+  // The owner's re-grant is the one confirmation: it follows the project file to the new target.
+  assert.equal(f.grant().target,'dev');
+  assert.equal(f.store.project(f.original.id).target,'dev');
+  const after=JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout);
+  assert.equal(after.superagent.registration.status,'done');
+  const result=f.run(f.intake,f.name);
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(f.store.intakes()[0]?.temporalProject?.target,'dev');
+});
+
+test('a stale start grant names changed checks and worker permissions',t=>{
+  const f=startFixture(t);
+  f.grant();
+  f.configure({checks:[{...f.original.checks[0],args:['--help']}],concurrency:1});
+  const {registration}=JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout).superagent;
+  assert.equal(registration.status,'missing');
+  assert.match(registration.reason,/checks/);
+  assert.match(registration.reason,/worker permissions/);
+  f.refuse(f.intake,/checks and worker permissions changed/);
+});
+
+test('a project with goals moves to a new target in place after one owner re-approval',t=>{
+  const f=startFixture(t);
+  f.git('branch','dev');
+  f.grant();
+  const earlier=f.run(f.intake,f.name);
+  assert.equal(earlier.status,0,earlier.stderr);
+  f.configure({target:'dev'});
+  const {registration}=JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout).superagent;
+  assert.equal(registration.status,'missing');
+  assert.match(registration.reason,/target main -> dev.*move project sample to the new target.*--grant start --project 'sample'/);
+  f.refuse(f.intake,/target main -> dev.*--grant start --project 'sample'/);
+  assert.equal(f.grant().target,'dev');
+  assert.equal(f.store.project(f.original.id).target,'dev');
+  assert.equal(JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout).superagent.registration.status,'done');
+  const result=f.run(f.intake,f.name);
+  assert.equal(result.status,0,result.stderr);
+  // The earlier goal keeps the target it was approved for; the new request goes to the new target.
+  assert.deepEqual(f.store.intakes().map(item=>[item.project,item.temporalProject?.target]),[['sample','main'],['sample','dev']]);
+});
+
+test('a project file that names another registered project selects it on the same file',t=>{
+  const f=startFixture(t);
+  f.git('branch','dev');
+  f.grant();
+  f.configure({id:'sample-dev',target:'dev'});
+  f.store.registerProject(loadProject(f.config));
+  const {registration}=JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout).superagent;
+  assert.match(registration.reason,/now belongs to project sample-dev.*--revoke start --project 'sample'/);
+  const granted=f.run(['superagent','permissions',f.name,'--grant','start','--project','sample-dev']);
+  assert.equal(granted.status,0,granted.stderr);
+  const result=f.run(f.intake,f.name);
+  assert.equal(result.status,0,result.stderr);
+  assert.deepEqual(f.store.intakes().map(item=>[item.project,item.temporalProject?.target]),[['sample-dev','dev']]);
+});
+
+test('setup status does not count a start grant whose project file is unreadable',t=>{
+  const f=startFixture(t);
+  f.grant();
+  writeFileSync(f.config,'{not json');
+  const {registration}=JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout).superagent;
+  assert.notEqual(registration.status,'done');
+});
+
+test('superagent start refuses a project file that several records claim without its id',t=>{
+  const f=startFixture(t);
+  f.git('branch','dev');
+  f.configure({id:'sample-dev',target:'dev'});
+  f.store.registerProject(loadProject(f.config));
+  const granted=f.run(['superagent','permissions',f.name,'--grant','start','--project','sample-dev']);
+  assert.equal(granted.status,0,granted.stderr);
+  f.configure({id:'unregistered',target:'dev'});
+  f.refuse(f.intake,/Projects sample, sample-dev are registered for this project file, and none has its id unregistered/);
+  assert.deepEqual(f.store.intakes(),[]);
+});
+
+test('setup status defers a Codex grant check to the start of work without launching Codex',t=>{
+  const codex={cli:'codex',model:testModel.modelId,reasoning:'low'} as const;
+  const f=startFixture(t,{backend:{roles:{orchestrator:codex,developer:codex,verifier:codex}},permissions:{yolo:false}});
+  // The CLI double fails any provider probe, so a launched Codex inspection would fail this status read.
+  const project=loadProject(f.config);
+  f.queue.superagents.permissions(f.name,['start'],[],{project:f.original.id,snapshot:{project:f.original.id,repo:project.repo,
+    target:'main',checksHash:'',permissionsHash:''}});
+  const status=f.run(['setup','status',f.original.id,'--json']);
+  assert.equal(status.status,0,status.stderr);
+  const [grant]=JSON.parse(status.stdout).superagent.agents[0].grants;
+  assert.match(grant.unverified,/Codex worker permissions are checked when work starts/);
+  assert.equal(grant.deferred,true);
+});

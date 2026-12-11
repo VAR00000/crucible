@@ -13,6 +13,7 @@ import {assertScratchRegistryPath,formatScratchCleanup,pruneTestScratch,scratchR
 import {createSuiteScratch,finishSuiteScratch,reportBytes} from './suite-scratch.ts';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 import {checkLocalDependencies} from './verification-setup.ts';
+import {prepareHerdrCore} from '../src/herdr-core-fixture.ts';
 import {isTemporalScenario,parseSuiteShard,runFullSuite,suiteFiles} from './full-suite.ts';
 import {verificationSlotPreload} from './verification-slot-fixture.ts';
 import {testLeaseAdmitted,testLeaseKind,withTestLease} from './test-lease.ts';
@@ -56,6 +57,9 @@ if(options[0]==='--reap'){
  try{
   // Borrowed dependencies make executable receipts resolve into another checkout.
   await checkLocalDependencies(root);
+  // Hosted CI installs the pinned Herdr Core (or fails), so its tests run instead of skipping.
+  const herdrCore=await prepareHerdrCore(root);
+  if(herdrCore)process.env.HERDR_CORE_PATH=herdrCore;
   if(affected&&(!files.length||args[0]!=='--'))throw Error('Expected --affected -- followed by test files');
   process.exitCode=await withTestLease(testLeaseKind(atRoot&&!files.length,files.map(file=>resolve(file))),async suiteLease=>{
    if(suiteLease&&process.env.HERDR_FACTORY_TEST_SUITE_LEASE&&process.connected)process.send?.(testLeaseAdmitted);

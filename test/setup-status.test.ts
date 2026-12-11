@@ -14,7 +14,7 @@ import {FactoryStore} from '../src/store.ts';
 import {loadProject} from '../src/project.ts';
 import {recordSetupCheckResults} from '../src/setup-checks.ts';
 import {invocationTimeouts} from '../src/timeouts.ts';
-import type {ProjectStartGrant} from '../src/superagent-start.ts';
+import {grantProjectStart,type ProjectStartGrant} from '../src/superagent-start.ts';
 import {superagentDefaults} from '../src/superagent-queue.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 import {readDashboardProject} from '../src/dashboard-project.ts';
@@ -268,7 +268,12 @@ test('setup status requires a connected chat and a confirmed private origin for 
   assert.equal(ungranted.registration.status,'missing');
   assert.equal(ungranted.chat.status,'missing');
   assert.match(ungranted.chat.reason,/--grant start --project remote-fixture/);
-  queue.superagents.permissions(actor.name,['start'],[],{project:'remote-fixture',snapshot:{project:'remote-fixture'} as ProjectStartGrant});
+  const localAppData=process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA=root;
+  let approval;
+  try{approval=await grantProjectStart(state,'remote-fixture','remote-listener');}
+  finally{if(localAppData===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=localAppData;}
+  queue.superagents.permissions(actor.name,['start'],[],{project:'remote-fixture',snapshot:approval.grant});
   assert.equal((await status()).superagent.registration.status,'done');
   assert.equal((await status()).superagent.chat.status,'done');
   // Holds go to the connected session only, so another chat must not see the chat stage as done.
@@ -522,4 +527,49 @@ test('setup commands validate and write portable project settings',t=>{
   assert.notEqual(run(['setup','budget','--day','0','--project',repo]).status,0);
   assert.notEqual(run(['setup','decline','unrecognized','--project',repo]).status,0);
   assert.equal(readFileSync(file,'utf8'),before);
+});
+
+test('setup offers lint and coverage, saves coverage with setup coverage and verifies its report (#758)',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-setup-quality-')),repo=join(root,'repo'),state=join(root,'state'),file=join(repo,'crucible.json');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(repo);
+  execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'pipe'});
+  useGlobalConfig(t,join(root,'global.json'));
+  writeFileSync(join(repo,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
+  writeFileSync(file,JSON.stringify({id:'quality',repo:'.',target:'main',
+    checks:[{name:'unit',executable:process.execPath,args:['--version']}]}));
+  execFileSync('git',['add','-A'],{cwd:repo,stdio:'pipe'});
+  execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','init'],{cwd:repo,stdio:'pipe'});
+  const status=(...options:string[])=>{
+    const result=spawnSync(process.execPath,[cli,'setup','status',repo,'--state',state,'--json',...options],{
+      cwd:repo,encoding:'utf8',env:{...process.env,LOCALAPPDATA:root}});
+    assert.equal(result.status,0,result.stderr||result.stdout);
+    return JSON.parse(result.stdout);
+  };
+  const offered=status().checks.suggestions;
+  assert.deepEqual(offered.map((item:{kind:string;tool:string;installed:boolean})=>[item.kind,item.tool,item.installed]),
+    [['lint','Biome',false],['coverage','c8',false]]);
+  assert.match(offered[0].install,/@biomejs\/biome/);
+  const text=spawnSync(process.execPath,[cli,'setup','status',repo,'--state',state],{cwd:repo,encoding:'utf8',env:{...process.env,LOCALAPPDATA:root}});
+  assert.match(text.stdout,/Suggested coverage · c8 · npx c8 --reporter=lcovonly npm test · report coverage\/lcov\.info · not installed: Add c8/);
+  const run=cliDouble(root,{},undefined);
+  const save=(...args:string[])=>{
+    const result=run(['setup','coverage',...args.slice(0,args.indexOf('--')),'--project',repo,...args.slice(args.indexOf('--'))]);
+    assert.equal(result.status,0,result.stderr||result.stdout);
+    return JSON.parse(readFileSync(file,'utf8')).coverage;
+  };
+  const writer='require("node:fs").writeFileSync("lcov.info","SF:a.js\\nDA:1,1\\nDA:2,0\\nend_of_record\\n")';
+  assert.deepEqual(save('--report','lcov.info','--min-lines','80','--',process.execPath,'-e',writer),
+    {executable:process.execPath,args:['-e',writer],report:'lcov.info',minLines:80});
+  assert.notEqual(run(['setup','coverage','--report','../x.info','--project',repo,'--','node']).status,0);
+  assert.notEqual(run(['setup','coverage','--report','x.info','--min-lines','150','--project',repo,'--','node']).status,0);
+  const configured=status();
+  assert.deepEqual(configured.checks.suggestions.map((item:{kind:string})=>item.kind),['lint']);
+  const failing=status('--verify-checks').checks;
+  assert.equal(failing.status,'failing');
+  assert.match(failing.reason,/coverage failed: lines coverage 50% is below the minimum 80%/);
+  save('--report','lcov.info','--min-lines','50','--',process.execPath,'-e',writer);
+  const passing=status('--verify-checks').checks;
+  assert.deepEqual(passing.results.find((result:{name:string})=>result.name==='coverage'),{name:'coverage',exitCode:0});
+  assert.match(passing.reason,/Commit "crucible.json"/);
 });

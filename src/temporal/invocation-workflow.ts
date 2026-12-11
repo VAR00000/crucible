@@ -232,13 +232,13 @@ interface Review {/** The Verifier's input supplies a scoped invariant, so verif
   integrationTicket?:string;integrationGroup?:TicketIntegrationGroup;publicationRetry?:number;
   integrationMembers?:TicketIntegrationMember[];integrationTree?:string}
 interface Delivery {unchanged?:true;status:'delivered'|'unavailable'|'busy'|'moved'|'recheck'|'refresh'|'dirty-target';commit?:string;base?:string;commits?:string[];policyHash?:string;finding?:string;reconciliation?:string;index?:number;retryPublication?:true;retainedPublication?:true;blocker?:{goal?:string;ticket?:string;candidate?:string}}
-interface CheckObservation {mutation?:true;flakyRetryOf?:string;name?:string;tier?:Invocation['checkTier'];invocation:string;candidate:string;base:string;state:string;exitCode?:number;directory:string;cwd?:string;checkWorkspace?:Invocation['checkWorkspace'];execution?:Invocation;failure?:string;failureCode?:string;missingCheckLauncher?:true;policyHash?:string;reusedFrom?:string;verificationTiming?:VerificationTiming;carriedFrom?:CheckReceiptOrigin;contentionSuggestion?:string;contentionExhausted?:true;contentionRetried?:true}
+interface CheckObservation {mutation?:true;coverage?:true;flakyRetryOf?:string;name?:string;tier?:Invocation['checkTier'];invocation:string;candidate:string;base:string;state:string;exitCode?:number;directory:string;cwd?:string;checkWorkspace?:Invocation['checkWorkspace'];execution?:Invocation;failure?:string;failureCode?:string;missingCheckLauncher?:true;policyHash?:string;reusedFrom?:string;verificationTiming?:VerificationTiming;carriedFrom?:CheckReceiptOrigin;contentionSuggestion?:string;contentionExhausted?:true;contentionRetried?:true}
 interface CheckReceiptOrigin {spec:Invocation;receipt:Omit<CheckObservation,'carriedFrom'>}
 interface ReconciliationReviewOrigin extends PassedCheckReview {
   policyHash:string;sourceMvp?:SourceMvpReview;
 }
 interface ReconciledReview {previous:Verification;current:{base:string;candidate:string};targetChanges:string;candidateChanges:string}
-type RepairCheck = Pick<CheckObservation,'invocation'|'candidate'|'base'|'state'|'exitCode'|'directory'|'failure'|'verificationTiming'|'tier'|'name'|'mutation'|'checkWorkspace'|'contentionSuggestion'> & {stage:'candidate'|'integration'};
+type RepairCheck = Pick<CheckObservation,'invocation'|'candidate'|'base'|'state'|'exitCode'|'directory'|'failure'|'verificationTiming'|'tier'|'name'|'mutation'|'coverage'|'checkWorkspace'|'contentionSuggestion'> & {stage:'candidate'|'integration'};
 type ChangedFile = Pick<ChangeImpact['files'][number], 'status'|'path'|'previousPath'>;
 interface RepairAttempt {
   sequence:number;invocation:string;directory:string;briefRevision:number;candidate?:string;base:string;policyHash?:string;kind?:keyof RepairKinds;
@@ -791,7 +791,7 @@ function restoreTicketReview(run:TicketRun,publicationBase:string|undefined,rene
   run.ticketState={phase:'preparing',resume:false};
 }
 
-function amendTicketInput(run:TicketRun,pending:string[]){
+function amendTicketInput(run:TicketRun,pending:string[],forwarded=pending){
   const base=run.effectiveBase??={from:run.amendments.applied,invocation:run.invocation.stdin??'',review:run.review?.invocation.stdin,
     outcome:run.review?.team?.outcome,acceptance:run.review?.team?.acceptance,caseList:run.review?.team?.caseList,
     briefRevision:run.review?.team?.briefRevision,steps:0};
@@ -801,7 +801,7 @@ function amendTicketInput(run:TicketRun,pending:string[]){
   // A correction to this assignment also supersedes its descendants' old
   // acceptance. Preserve explicit stops, but reassess completed effects.
   run.children=run.children.map(child=>child.observation?.state==='cancelled'?child:{...child,observation:undefined,
-    amendments:{instructions:[...(child.amendments?.instructions??[]),...pending],applied:child.amendments?.applied??0}});
+    amendments:{instructions:[...(child.amendments?.instructions??[]),...forwarded],applied:child.amendments?.applied??0}});
   run.invocation={...run.invocation,stdin:base.invocation+correction};
   run.owner={...run.owner,stdin:run.invocation.stdin,
     ...(run.owner.stdinArtifact?{stdinArtifact:run.invocation.stdinArtifact}:{})};
@@ -1067,13 +1067,16 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
       }
       run.loop?.resetExecutionRepairs();
     }
-    const {active,correction,base}=amendTicketInput(run,pending);
+    // A decision revoked before its amendment was applied reaches no ledger or contribution (#799).
+    const unrevoked=pending.filter(instruction=>!run.revokedTexts.has(instruction));
+    const recorded=unrevoked.length<pending.length&&patched('revoked-pending-ruling')?unrevoked:pending;
+    const {active,correction,base}=amendTicketInput(run,pending,recorded);
     if(run.review?.repair){
       const rulings:{instructions:string[];briefRevision:number;run:string;settles?:string;by?:'owner'|'orchestrator';decision?:string}=
-        {instructions:pending,briefRevision:(run.review.team?.briefRevision??1)+pending.length,run:workflowInfo().workflowId};
+        {instructions:recorded,briefRevision:(run.review.team?.briefRevision??1)+pending.length,run:workflowInfo().workflowId};
       // A ruling made while a class held the ticket, or by the Orchestrator, names the class it settles (only on the triage path).
-      const named=run.heldClass||pending.some(instruction=>run.rulingMeta.has(instruction));
-      for(const batch of named?pending.map((instruction):typeof rulings=>({...rulings,instructions:[instruction],
+      const named=run.heldClass||recorded.some(instruction=>run.rulingMeta.has(instruction));
+      for(const batch of named?recorded.map((instruction):typeof rulings=>({...rulings,instructions:[instruction],
         ...(run.rulingMeta.get(instruction)??(run.heldClass?{settles:run.heldClass,by:'owner' as const}:{}))})):[rulings]){
         if(run.ledgerLocation)run.ledgerView=await assessment.recordFindingsRulings(run.ledgerLocation,batch);
         else{run.ledgerMemory=recordRulings(run.ledgerMemory,batch.instructions,batch.briefRevision,batch.run,{settles:batch.settles,by:batch.by,decision:batch.decision});run.ledgerView=rulingsView(run.ledgerMemory);}
@@ -1416,8 +1419,8 @@ function recordAttempt(run:TicketRun,outcome:InvocationOutcome,policy?:Policy){
     ['candidate',outcome.checks],['integration',outcome.integrationChecks],
   ] as const).flatMap(([stage,observations])=>{
     return (observations??[]).filter(check=>!check.reusedFrom&&!check.carriedFrom)
-      .map(({invocation,candidate,base,state,exitCode,directory,failure,verificationTiming,tier,name,mutation,checkWorkspace,contentionSuggestion})=>
-        ({stage,invocation,candidate,base,state,exitCode,directory,tier,name,checkWorkspace,...(mutation?{mutation}:{}),...(verificationTiming?{verificationTiming}:{}),
+      .map(({invocation,candidate,base,state,exitCode,directory,failure,verificationTiming,tier,name,mutation,coverage,checkWorkspace,contentionSuggestion})=>
+        ({stage,invocation,candidate,base,state,exitCode,directory,tier,name,checkWorkspace,...(mutation?{mutation}:{}),...(coverage?{coverage}:{}),...(verificationTiming?{verificationTiming}:{}),
           ...(verification?.reviewedDirectory&&directory===verification.directory&&failure?{failure}:{}),
           ...(contentionSuggestion?{contentionSuggestion}:{})}));
   }):[];
@@ -2314,7 +2317,7 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
           if(carried){checks.push(carried);continue;}
         }
         const checkProgress:TemporalLifecycleEvent['check']=observeStage?{position:position+1,total:selected.length,
-          name:requiredCheck.checkName,tier:requiredCheck.checkTier??'fast',phase:integration?'integration':'candidate',checkWorkspace:check.checkWorkspace,...(check.mutation?{mutation:true as const}:{})}:undefined;
+          name:requiredCheck.checkName,tier:requiredCheck.checkTier??'fast',phase:integration?'integration':'candidate',checkWorkspace:check.checkWorkspace,...(check.mutation?{mutation:true as const}:{}),...(check.coverage?{coverage:true as const}:{})}:undefined;
         const execute=(spec:Invocation):Promise<InvocationOutcome>=>{
           if(checkProgress)observeStage?.('Checking',spec,candidate,base,undefined,checkProgress);
           const observation=runAssignmentChild(`${workflowInfo().workflowId}/check/${spec.id}`,
@@ -2426,7 +2429,7 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
           checked=await run();
         }
         checks.push({invocation:logical.id,name:requiredCheck.checkName,tier:requiredCheck.checkTier??'fast',candidate,base:base,state:checked.state,exitCode:checked.exitCode,directory:checked.directory,
-          failure:checked.failure,failureCode:checked.failureCode,...(check.mutation?{mutation:true as const}:{}),...checkLocation(checked.execution??check),
+          failure:checked.failure,failureCode:checked.failureCode,...(check.mutation?{mutation:true as const}:{}),...(check.coverage?{coverage:true as const}:{}),...checkLocation(checked.execution??check),
           ...(checked.missingCheckLauncher?{missingCheckLauncher:true as const}:{}),
           ...(contentionSuggestion?{contentionSuggestion}:{}),
           ...(contentionRetries?{contentionRetried:true as const}:{}),

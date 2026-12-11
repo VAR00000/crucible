@@ -13,6 +13,7 @@ import {setupCheckResults} from './setup-checks.ts';
 import {FactoryStore} from './store.ts';
 import {invocationTimeouts} from './timeouts.ts';
 import {assertPrivateRemoteWriterOrigin} from './tracker.ts';
+import {startGrantFreshness} from './superagent-start.ts';
 import {readSuperagentSetup} from './watch-queue.ts';
 
 type SetupState='done'|'missing'|'declined'|'failing';
@@ -40,7 +41,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const selection=selectProject(state,projects??[],selector,registeredOnly);
   const {repo,file,registered}=selection;
   const details=await readProjectSetup(repo,file,registered,{localAppData});
-  const {config,tracker,trackerDeclined,checks,roles,roleProblems,budgets,permissions,candidates,readiness,configurationProblems,
+  const {config,tracker,trackerDeclined,checks,roles,roleProblems,budgets,permissions,candidates,suggestions,readiness,configurationProblems,
     checksProblem,trackerProblem,modelsProblem,budgetsProblem,permissionsProblem,budgetsAvailable,configurationUnavailable}=details;
   const [problem]=configurationProblems;
   const {containsCode,path,git,remotes}=details.repository;
@@ -72,22 +73,36 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   let superagentSetup;
   try{superagentSetup=readSuperagentSetup(state,id,goals,identity);}catch{/* Project settings stay available if the watcher database cannot be opened. */}
   const {registrations,chats,chatFailures,chatDeliveries,chatSessions}=superagentSetup??{};
-  const agents=registrations?.map(({name,tool,paused,grants})=>{
+  const agents=registrations&&await Promise.all(registrations.map(async({name,tool,paused,grants,startGrants})=>{
     const chatSession=chatSessions?.get(name);
     // A connection stored without its session ID cannot be ruled out, so it counts as this chat.
     const elsewhere=!!(sessionId&&chatSession?.sessionId&&chatSession.sessionId!==sessionId);
+    // A grant whose pinned target, checks or worker permissions moved refuses the next intake, so it is reported as stale.
+    const checked=await Promise.all(grants.map(async(grant,index)=>{
+      const freshness=await startGrantFreshness(state,name,startGrants[index]!);
+      return !freshness?grant:'changes' in freshness?{...grant,changes:freshness.changes,fix:freshness.fix}
+        :{...grant,unverified:freshness.unverified,...(freshness.deferred?{deferred:true}:{})};
+    }));
     // The session name addresses chat delivery, so setup status reports only whether it is the asking chat.
-    return {name,tool,paused,grants,chat:chats?chats.get(name)??'unused':'unknown',
+    return {name,tool,paused,grants:checked,chat:chats?chats.get(name)??'unused':'unknown',
       ...(sessionId&&chatSession?{chatHere:!elsewhere}:{}),chatFailure:chatFailures?.get(name)};
-  });
+  }));
   const connected=agents?.some(agent=>agent.chat==='connected');
   const connectedHere=agents?.filter(agent=>agent.chat==='connected'&&agent.chatHere!==false)??[];
   // An identity this chat connected but has not verified yet is reported as unverified, not as connected elsewhere.
   const connectedElsewhere=connectedHere.length||agents?.some(agent=>agent.chatHere)?undefined:agents?.find(agent=>agent.chat==='connected');
   // Setup is complete only when the chat's identity can start requests without another approval.
-  const granted=agents?.some(agent=>agent.grants.length>0);
-  const connectedGranted=connectedHere.some(agent=>agent.grants.length>0);
-  const noStartGrant=`Grant start with crucible superagent permissions <identity> --grant start --project ${id??'<project>'}.`;
+  // A grant counts when it still holds, or when only its Codex check waits for the start of work.
+  const usable=(grant:NonNullable<typeof agents>[number]['grants'][number])=>
+    !('changes' in grant)&&(!('unverified' in grant)||'deferred' in grant);
+  const current=(agent:NonNullable<typeof agents>[number])=>agent.grants.some(usable);
+  const granted=agents?.some(current);
+  const connectedGranted=connectedHere.some(current);
+  const stale=agents?.flatMap(agent=>agent.grants.flatMap(grant=>usable(grant)?[]:[{name:agent.name,...grant}]))[0];
+  const staleGrant=!stale?undefined:'changes' in stale
+    ?`The start grant for ${stale.name} is stale: ${stale.changes.join(', ')}. The next intake will be refused. ${stale.fix}`
+    :`The start grant for ${stale.name} cannot be checked, so the next intake will be refused: ${'unverified' in stale?stale.unverified:''}`;
+  const noStartGrant=staleGrant??`Grant start with crucible superagent permissions <identity> --grant start --project ${id??'<project>'}.`;
   const deliveries=agents?.flatMap(({name})=>{
     const time=chatDeliveries?.get(name);
     return time===undefined?[]:[time];
@@ -119,9 +134,9 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const verification=file&&checkPolicy?setupCheckResults(state,path,file,checkPolicy.checks,checkPolicy.timeout,verifyChecks&&!identity):undefined;
   const results=verification?.results.length?verification.results:undefined;
   const unverified=verification?.unverified??[];
-  const failing=results?.filter(result=>result.exitCode!==0);
-  const checksBase=failing?.length?item('failing',failing.map(({name,exitCode,error})=>
-    `${name} ${exitCode===null?'could not complete ('+(error??'unknown reason')+')':'exited with code '+exitCode}.`).join(' ')):
+  const failing=results?.filter(result=>result.exitCode!==0||result.failure);
+  const checksBase=failing?.length?item('failing',failing.map(({name,exitCode,error,failure})=>
+    `${name} ${exitCode===null?'could not complete ('+(error??'unknown reason')+')':exitCode===0?'failed: '+failure:'exited with code '+exitCode}.`).join(' ')):
     pendingCommit(configurationUnavailable?item('missing','Configured check commands are unavailable.'):
     checksProblem?unreadable('Checks',checksProblem):
     checks.length?item('done','Required check commands are configured and have passed once.'):
@@ -154,7 +169,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
         remotes.length?item('done','Git has a configured remote.'):pending('remote','Git has no configured remote.'),'remote'),
         origin:remotes?.includes('origin')??false},
       tracker:{...trackerStatus,type:configurationUnavailable||trackerProblem?null:tracker.type}},
-    checks:{...checksStatus,configured:checks,candidates,recommendation:containsCode===false?'bootstrap' as const:undefined,results,unverified},
+    checks:{...checksStatus,configured:checks,candidates,suggestions,recommendation:containsCode===false?'bootstrap' as const:undefined,results,unverified},
     contractCoverage,
     readiness:[...readiness.filter(({kind})=>!(kind==='tracker'&&(trackerProblem||configurationUnavailable)||
       kind==='checks'&&(checksProblem||configurationUnavailable))).map(({kind,line,ready})=>{
@@ -217,6 +232,11 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
     ...(checks.recommendation?['  Recommended check policy · '+checks.recommendation]:[]),
     ...checks.configured.map(check=>'  '+check.stage+' · '+check.name+('executable' in check?' · '+check.executable:'')),
     ...checks.candidates.map(check=>'  Candidate · '+check.stage+' · '+[check.executable,...check.args].join(' ')),
+    ...checks.suggestions.map(suggestion=>{
+      const command=suggestion.check??suggestion.coverage!;
+      return '  Suggested '+suggestion.kind+' · '+suggestion.tool+' · '+[command.executable,...command.args].join(' ')+
+        (suggestion.coverage?' · report '+suggestion.coverage.report:'')+(suggestion.installed?'':' · not installed: '+suggestion.install);
+    }),
     'Contract coverage · '+contractCoverage.summary,...(detail?['  '+detail]:[]),
     ...readiness.map(finding=>line('Readiness · '+finding.kind,finding)),
     line('Models',models),...models.roles.map(role=>'  '+role.role+' · '+role.backend+' · '+role.model+(role.effort?' · '+role.effort:'')),
@@ -230,7 +250,7 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
     ...superagent.agents.map(agent=>'  '+agent.name+' · '+agent.tool+' · chat '+agent.chat+
       (agent.chatHere===false?' (another chat)':agent.chatHere?' (this chat)':'')+(agent.paused?' · paused':'')+
       (agent.chatFailure?' · '+agent.chatFailure:'')+
-      agent.grants.map(grant=>' · '+grant.permission+' for '+grant.project).join('')),
+      agent.grants.map(grant=>' · '+grant.permission+' for '+grant.project+('changes' in grant?' (stale: '+grant.changes.join(', ')+')':'unverified' in grant?' (not verified: '+grant.unverified+')':'')).join('')),
     line('Remote writers',remoteWriters),'Intake workflow '+status.intakeWorkflow,'Skills '+status.skills,
     ...(dashboard.url||dashboard.projectPath?['Project page '+(dashboard.url??dashboard.projectPath)]:[]),
   ].join('\n');

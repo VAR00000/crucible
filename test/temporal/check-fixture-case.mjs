@@ -1,4 +1,4 @@
-import {herdrCoreSkip} from '../fixture-prerequisites.ts';
+import {herdrCoreTestSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import { lockFixtureFile } from '../fixture-file-lock.ts';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -22,7 +22,7 @@ import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 const startTemporal = sharedTemporalService();
 
 export function checkFixtureCase(scenario){
-test(scenario==='deadline'
+const name=scenario==='deadline'
   ? 'Temporal returns a missing fixture and a later check deadline to the Developer'
   : scenario==='live'
   ? 'Temporal reports live Windows checks before independent review without admitting a model turn'
@@ -30,7 +30,8 @@ test(scenario==='deadline'
   ? 'Temporal check fixture drains a cancelled queued Windows check before teardown'
   : scenario==='exhausted'
   ? 'Temporal returns an unrestored fixture failure to the Developer within the check timeout'
-  : 'Temporal waits for '+(scenario==='locked'?'an unreadable fixture':'tools selected by the admitted delivery command')+' and returns the failure before checking again', { skip: herdrCoreSkip, timeout: 180_000 }, async t => {
+  : 'Temporal waits for '+(scenario==='locked'?'an unreadable fixture':'tools selected by the admitted delivery command')+' and returns the failure before checking again';
+test(name, { skip: herdrCoreTestSkip(name), timeout: 180_000 }, async t => {
   const locked=scenario==='locked', exhausted=scenario==='exhausted';
   if(locked&&process.platform!=='win32')return t.skip('Requires Windows file locking');
   const timedOut=scenario==='deadline';

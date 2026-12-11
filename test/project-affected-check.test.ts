@@ -1,6 +1,6 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {herdrCoreSkip} from './fixture-prerequisites.ts';
+import {herdrCoreSkip,herdrCoreTestSkip} from './fixture-prerequisites.ts';
 import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
@@ -25,7 +25,7 @@ import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 const execute=promisify(execFile);
 const ordinaryPayload='{"components":[{"paths":["README.md"],"executable":"node.exe","args":[]}],"sharedPaths":[]}';
 
-test('Temporal requires fresh integration for an affected check registered through the built CLI',{skip: herdrCoreSkip},async t=>{
+test('Temporal requires fresh integration for an affected check registered through the built CLI',{skip: herdrCoreTestSkip('Temporal requires fresh integration for an affected check registered through the built CLI')},async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-built-affected-'));
   const repo=join(root,'repo'),install=join(root,'install'),state=join(root,'state');
   const git=new GitDelivery();
@@ -102,10 +102,10 @@ test('Temporal requires fresh integration for an affected check registered throu
     }
     assert.match(readFileSync(join(spec.directory,'stdout.log'),'utf8'),/Component passed/);
     const receipt={candidate,base,policyHash,invocation:spec.id,directory:spec.directory,...observed,execution:spec};
-    reused.push(await activities.canReuseCheck(logical,receipt,candidate,base,policyHash,cleanCheckout));
+    reused.push(await activities.checkReuseRefusal(logical,receipt,candidate,base,policyHash,cleanCheckout));
   }
   t.diagnostic(JSON.stringify({base,candidate,policyHash,reused}));
-  assert.deepEqual(reused,[true,false],'Only the ordinary command can reuse a candidate receipt');
+  assert.deepEqual(reused,[undefined,'an affected check has no input fingerprint'],'Only the ordinary command can reuse a candidate receipt');
 });
 
 test('Temporal retries a declarative check when its selected executable is restored in place',{skip: herdrCoreSkip},async t=>{

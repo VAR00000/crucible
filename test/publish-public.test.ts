@@ -1,6 +1,6 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {existsSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 import {changelogSection, denied, fakePr, fixture, git, tag, version} from './fixtures/publish-public.ts';
@@ -221,6 +221,97 @@ test('staged publication leaves a concurrently moved canary tip intact', t => {
   assert.match(result.stderr, /stale info|canary.*advanced/i);
   assert.equal(git(f.bare, 'rev-parse', 'canary'), advanced);
   assert.equal(git(f.bare, 'tag'), '');
+});
+
+function requestingCandidate(t: TestContext) {
+  const f = fixture(t);
+  f.setClock('2026-12-30T12:00:00Z');
+  const base = git(f.bare, 'rev-parse', 'main');
+  git(f.bare, 'branch', 'canary', base);
+  mkdirSync(join(f.source, '.github/workflows'), {recursive: true});
+  f.put('.github/workflows/canary-release.yml', 'name: Canary release\n');
+  f.put('README.md', 'staged candidate\n');
+  const revision = f.commit('Prepare candidate');
+  const result = f.publish(revision, '--stage');
+  assert.equal(result.status, 0, result.stderr);
+  f.setClock('2026-12-31T12:00:00Z');
+  return {...f, base, staged: git(f.bare, 'rev-parse', 'next'), revision};
+}
+
+test('a staged commit with the release workflow is published through a release request branch', t => {
+  const f = requestingCandidate(t);
+  f.ci('next', f.staged);
+  const reason = 'No Windows smoke machine';
+  const result = f.publish(f.revision, '--channel', 'canary', '--override-smoke', reason);
+  assert.equal(result.status, 0, result.stderr);
+  const daily = tag+'-canary.20261231', branch = 'release-request/'+daily;
+  assert.match(result.stdout, new RegExp('Requested '+daily.replaceAll('.', '\\.')+' on '+branch));
+  assert.match(result.stdout, /Published tag: none/);
+  assert.equal(git(f.bare, 'rev-parse', 'canary'), f.base);
+  assert.equal(git(f.bare, 'tag'), '');
+  const request = git(f.bare, 'rev-parse', branch);
+  assert.equal(git(f.bare, 'rev-parse', branch+'^'), f.staged);
+  assert.equal(git(f.bare, 'diff-tree', '--no-commit-id', '--name-status', '-r', f.staged, request), 'A\tRELEASE-REQUEST.json');
+  const body = JSON.parse(git(f.bare, 'show', branch+':RELEASE-REQUEST.json'));
+  assert.equal(body.tag, daily);
+  assert.equal(body.commit, f.staged);
+  assert.equal(body.title, 'Crucible '+daily.slice(1));
+  assert.ok(body.notes.includes(changelogSection), body.notes);
+  assert.ok(body.notes.includes('Release smoke override: '+reason), body.notes);
+  const calls = readFileSync(f.log, 'utf8').replaceAll('\r\n', '\n');
+  assert.doesNotMatch(calls, /\/releases\n-X\nPOST|\/pulls/);
+
+  // Requesting again replaces the request branch and reruns the workflow.
+  const again = f.publish(f.revision, '--channel', 'canary', '--override-smoke', reason);
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(git(f.bare, 'rev-parse', branch+'^'), f.staged);
+});
+
+test('a pending release request for another staged commit is never replaced', t => {
+  const f = requestingCandidate(t);
+  f.ci('next', f.staged);
+  const branch = 'release-request/'+tag+'-canary.20261231';
+  git(f.target, 'fetch', '-q', 'origin', 'next');
+  git(f.target, 'switch', '-q', '--detach', 'FETCH_HEAD');
+  writeFileSync(join(f.target, 'RELEASE-REQUEST.json'), JSON.stringify({commit: f.base})+'\n');
+  git(f.target, 'add', 'RELEASE-REQUEST.json');
+  git(f.target, 'commit', '-qm', 'Other request');
+  git(f.target, 'push', '-q', 'origin', 'HEAD:refs/heads/'+branch);
+  git(f.target, 'switch', '-q', 'main');
+  const before = git(f.bare, 'rev-parse', branch);
+  const result = f.publish(f.revision, '--channel', 'canary', '--override-smoke', 'No smoke machine');
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /already requests .* for another commit/);
+  assert.equal(git(f.bare, 'rev-parse', branch), before);
+});
+
+test('a release request with --tag --wait resumes and reports the release the workflow created', t => {
+  const f = requestingCandidate(t);
+  f.ci('next', f.staged);
+  const daily = tag+'-canary.20261231';
+  git(f.bare, 'update-ref', 'refs/heads/canary', f.staged);
+  git(f.bare, 'tag', '-a', '-m', 'Crucible '+daily.slice(1), daily, f.staged);
+  const result = f.publish(f.revision, '--channel', 'canary', '--override-smoke', 'No smoke machine', '--tag', '--wait');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, new RegExp('Published tag: '+daily.replaceAll('.', '\\.')));
+  assert.equal(git(f.bare, 'rev-parse', 'release-request/'+daily+'^'), f.staged);
+});
+
+test('a release request is never made without green CI on the staged commit', t => {
+  const f = requestingCandidate(t);
+  f.ci('next', f.staged, 'completed', 'failure');
+  const result = f.publish(f.revision, '--channel', 'canary', '--override-smoke', 'No smoke machine');
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /CI run 620.*failure/);
+  assert.equal(git(f.bare, 'branch', '--list', 'release-request/*'), '');
+});
+
+test('the release request file name is reserved in the private tree', t => {
+  const f = fixture(t);
+  f.put('RELEASE-REQUEST.json', '{}\n');
+  const result = f.publish(f.commit('Add a request file'), '--stage');
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /RELEASE-REQUEST\.json is reserved/);
 });
 
 test('the legacy urgent flag adds a note to a same-day staged canary', t => {

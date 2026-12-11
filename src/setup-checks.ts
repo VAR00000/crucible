@@ -4,12 +4,13 @@ import {existsSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {canonicalPath} from './path-identity.ts';
+import {evaluateCoverage} from './coverage-check.ts';
 import {checkBudget,type CheckCommand} from './project.ts';
 import {projectGitEnvironment} from './project-git-environment.ts';
 import {assertNotFactoryRepository} from './self-target.ts';
 import {commandLaunch} from './windows-command.ts';
 
-type CheckResult={name:string;exitCode:number|null;error?:string};
+type CheckResult={name:string;exitCode:number|null;error?:string;failure?:string};
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 /**
@@ -44,10 +45,13 @@ export function setupCheckResults(state:string,repo:string,file:string,checks:Ch
       if(row){results.push({...JSON.parse(String(row.result)) as CheckResult,name:check.name});return;}
       if(!verify){missing.push(check.name);return;}
       const {executable,args,windowsVerbatimArguments}=commandLaunch(check.executable,check.args,repo,env!);
+      const started=Date.now()-2000;
       const result=spawnSync(executable,args,{cwd:repo,env,stdio:'ignore',windowsHide:true,windowsVerbatimArguments,
         timeout:checkBudget(check,timeout)});
       const error=(result.error as NodeJS.ErrnoException|undefined)?.code??result.signal;
-      const outcome:CheckResult={name:check.name,exitCode:result.status,...(error?{error}:{})};
+      // A coverage check must also write a readable report that meets its minimums.
+      const coverage=check.coverage&&result.status===0?evaluateCoverage(repo,check.coverage,[],{since:started}).failure:undefined;
+      const outcome:CheckResult={name:check.name,exitCode:result.status,...(error?{error}:{}),...(coverage?{failure:coverage}:{})};
       write!.run(project,keys[index]!,JSON.stringify(outcome));
       results.push(outcome);
     });

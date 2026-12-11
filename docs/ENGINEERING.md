@@ -56,7 +56,7 @@ Built-in invariant enforcement uses the rules supplied in the Verifier's assignm
 
 ## Project quality
 
-The captured `checks` are the project's delivery policy. Coverage, mutation testing and other measurements are ordinary configured commands. The runtime reports missing required evidence as unresolved. A matching passing receipt can be reused after the runtime verifies its inputs.
+The captured `checks` are the project's delivery policy. Coverage, mutation testing and other measurements are configured commands; the top-level `coverage` and `mutation` settings add thresholds to theirs. The runtime reports missing required evidence as unresolved. A matching passing receipt can be reused after the runtime verifies its inputs.
 
 Mark slower integration commands `full` and focused commands `fast`. The runtime checks the candidate and makes sure the candidate that reaches the target still has valid evidence. See [project checks](REFERENCE.md#project-checks) and [local verification](REFERENCE.md#local-verification).
 
@@ -82,7 +82,7 @@ Every Windows CI suite shard records V8 coverage of all Node processes it starts
 
 Crucible builds, tests and runs locally on Linux (x64 or arm64) for its own development only. Native Windows is the production platform: production operations, deployment, the installer, activation and superagent waking stay there, and their tests skip on Linux with that reason. Linux behavior sits beside the Windows path, selected by platform; never remove or degrade a Windows path for Linux.
 
-Prerequisites: Node 24.12 or later, Git 2.44 or later (Crucible passes `--no-lazy-fetch`), a C compiler (`cc`, for test fixtures), `tar`, Herdr Core at `~/.local/bin/herdr-core` (`curl -fsSL https://releases.herdr.dev/core/install.sh | sh`) and the Playwright browsers (`npx playwright install`). Run `npm run update -- temporal-cli` once to fetch the Linux Temporal CLI. Tests that need a missing tool skip and name it. In a fresh container, such as a Claude Code cloud session, `sh scripts/cloud-dev-setup.sh` installs all of these into `~/.cache/crucible`, runs `npm ci` and prints the `PATH` to use. On Git older than 2.44 it adds a shim that drops `--no-lazy-fetch`, so the one test of that flag fails there.
+Prerequisites: Node 24.12 or later, Git 2.44 or later (Crucible passes `--no-lazy-fetch`), a C compiler (`cc`, for test fixtures), `tar`, Herdr Core at `~/.local/bin/herdr-core` (`curl -fsSL https://releases.herdr.dev/core/install.sh | sh`) and the Playwright browsers (`npx playwright install`). Run `npm run update -- temporal-cli` once to fetch the Linux Temporal CLI. Tests that need a missing tool skip and name it. Instead of a Herdr Core install, `npm run update -- herdr-core` fetches the pinned version that CI uses; hosted CI (or `CRUCIBLE_REQUIRE_HERDR_CORE=1`) installs it automatically and fails rather than skip the Herdr Core tests. In a fresh container, such as a Claude Code cloud session, `sh scripts/cloud-dev-setup.sh` installs all of these into `~/.cache/crucible`, runs `npm ci` and prints the `PATH` to use. On Git older than 2.44 it adds a shim that drops `--no-lazy-fetch`, so the one test of that flag fails there.
 
 On Linux, `src/linux-job.ts` and `src/linux-job-cli.ts` stand in for the native Windows helper (`windows-job.exe`). A job is a registry file plus a detached keeper that follows the root's process tree through `/proc` and kills every member when the root exits. Process identity is the boot time plus the `/proc` start time. Named locks are files that record their holder's identity. Per-user data (global config, the default state home, Codebase Memory) lives under `$XDG_DATA_HOME`, or `~/.local/share`, which the entry points expose as `LOCALAPPDATA`.
 
@@ -116,7 +116,23 @@ Use `npm run test:changed -- --dry-run` to preview the affected test files or se
 
 A dry run over the 30 most recent first-parent merges on `main` at `1d862a5c` compared each merge with its first parent and read files from that merge's tree. The complete suite was selected for 8 of 30 ranges (26.7%). The median was 301 files among narrowed selections and 324 across all ranges when fallbacks counted the full suite at that revision. Some sampled trees predate the Temporal test move. The dry run used the current selector and counted the historical test locations for full-suite fallbacks.
 
-GitHub Actions runs on public pull requests and pushes to `main`, `canary` and `next`. On Windows with Node 24, it runs the public scan, both type checks, 16 full-suite shards, setup and upgrade checks. The full suite includes every fast test and uses the checksum-verified Temporal CLI 1.10.0. Manual dispatch also runs the fast suite with one to five repetitions. The aggregate `ci` check requires check, suite, install and upgrade to succeed. Failed tests and upgrades upload their logs.
+GitHub Actions runs on public pull requests and pushes to `main`, `canary` and `next`. On Windows with Node 24, it runs the public scan, both type checks, 16 full-suite shards, setup and upgrade checks. The full suite includes every fast test and uses the checksum-verified Temporal CLI 1.10.0. Manual dispatch also runs the fast suite with one to five repetitions. The aggregate `ci` check requires check, audit, suite, coverage, install and upgrade to succeed. Failed tests and upgrades upload their logs.
+
+### Dependency audit and code scanning
+
+The `audit` job runs `node scripts/audit-dependencies.mjs --on-outage=warn` (locally: `npm run audit:deps`). It fails on any high or critical advisory in production dependencies and reports development-only and lower-severity advisories as warnings. When the registry stays unreachable after one retry, CI only warns; the weekly `Security` workflow runs the audit without `--on-outage=warn`, so an outage fails there.
+
+To accept an advisory that does not affect Crucible, add it to `audit-allowlist.json`:
+
+```json
+[{"id": "GHSA-xxxx-xxxx-xxxx", "reason": "Only reached from the build-time bundler, never with untrusted input.", "expires": "2027-03-31"}]
+```
+
+Each entry needs a GitHub advisory ID, a reason and an expiry date at most a year ahead. An expired entry fails the audit until someone rechecks the advisory, and an entry npm no longer reports gives a warning to remove it.
+
+The `Security` workflow also runs CodeQL `security-extended` queries for JavaScript and TypeScript on pull requests, pushes and weekly. Only its `codeql` job has `security-events: write`. `.github/codeql/codeql-config.yml` leaves out `test/` and the file-system race query, with the reasons. Fix real alerts; dismiss a false positive in the public repository's code scanning view with a one-line reason.
+
+Dependabot opens weekly grouped npm and GitHub Actions update pull requests in the private development repository only; its configuration stays out of the public export. Merge one like any change, after the public Windows CI export of its head.
 
 ### CI flakes
 
@@ -165,7 +181,9 @@ Each run reports the tag it published and the current stable and canary tags on 
 On the selected revision, run `npm run test:fast` and `npm run check` and compare the dashboard at desktop and phone widths on a read-only copy of real state.
 
 1. Right after activating an authorized candidate, preview the export with `npm run publish-public -- <revision> --public <clone> --stage --dry-run`. Review it for private information, then rerun without `--dry-run` to push to public `next` and print the public commit. Add `--first-publication` if the base has no `PUBLISHED` history. Staging records the source revision and staging date in `PUBLISHED`. Staging the same revision again returns the existing commit.
-2. Run the release smoke from the clean source revision. When the smoke and hosted CI pass, run `npm run publish-public -- <revision> --public <clone> --channel canary`. The publisher verifies the tree and CI, fast-forwards `canary`, and creates the prerelease using that same public commit. Use `--wait` to watch a pending run. If release creation fails after the tag is pushed, retry with `--tag`.
+2. Run the release smoke from the clean source revision. When the smoke and hosted CI pass, run `npm run publish-public -- <revision> --public <clone> --channel canary`. The publisher verifies the tree, CI and release notes, then requests the canary for that same public commit. Use `--wait` to watch a pending run and the release workflow. If the workflow fails, fix the cause and rerun the command, adding `--tag` once the tag is on origin.
+
+A staged commit that contains `.github/workflows/canary-release.yml` is published through a release request, so the publisher needs only branch push rights. It pushes `release-request/<tag>`: one commit on the staged commit that adds `RELEASE-REQUEST.json` with the tag, staged commit, title and scanned notes. GitHub runs the Canary release workflow from that pushed commit, so the workflow works before it reaches public `main`. `scripts/canary-release.mjs` checks that the request adds only that file, names its parent, which must be on `next`, matches the `package.json` version and the branch name, and that a `ci.yml` push or dispatch run on the staged commit succeeded. It then fast-forwards `canary` and pushes the annotated tag atomically, creates the prerelease with the repository's `GITHUB_TOKEN`, and deletes the request branch. Each step is skipped when already done, and every request is a new commit, so rerunning the publisher resumes it. The publisher refuses to replace a pending request for another staged commit. `--wait` prints the workflow run, fails as soon as it fails, and gives up after 30 minutes. The workflow and script run from the staged commit, so a fault in them needs a new staged commit. Pushes made with `GITHUB_TOKEN` start no other workflows, so `canary` gets no CI push run; the CI run on the staged commit is the release's evidence. A staged commit without the workflow is tagged and released directly by the publisher.
 
 The first canary on a UTC day uses `v<version>-canary.<yyyymmdd>`. Further canaries use the next sequence automatically, starting at `.2`. A same-day sequence never sorts below an existing canary of the version, so a canary tagged on a later UTC day sets the date. A canary must be newer than the latest stable release: after a stable, bump the patch version and add its `CHANGELOG.md` section. Canary releases are excluded from Latest. The optional `--canary-sequence "<one-line reason>"` and `--urgent-canary "<one-line reason>"` flags add context to the release notes.
 

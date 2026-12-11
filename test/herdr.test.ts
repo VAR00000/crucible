@@ -442,7 +442,8 @@ test('contained shutdown waits when PID observation briefly lags an empty kernel
  }finally{observer.recordedProcessIsAlive=original;await adapter.stop(handle);}
 });
 
-for(const mode of ['complete','partial','retry','crash','display','exited-error','root-loss'])test(`stopping an invocation ${mode==='root-loss'?'contains descendants when only the wrapper is killed':mode==='exited-error'?'reconciles an error after the whole process tree exited':mode==='display'?'recovers terminal lookup after confirmed tree termination':mode==='crash'?'retains uncertainty across controller death':mode==='partial'?'retains an unresolved partial tree stop':mode==='retry'?'retries a failed stop while its identified root remains alive':'fences its native Git hook before closing the terminal'}`,{skip: herdrCoreSkip},async()=>{
+for(const mode of ['complete','partial','retry','crash','display','exited-error','root-loss'])test(`stopping an invocation ${mode==='root-loss'?'contains descendants when only the wrapper is killed':mode==='exited-error'?'reconciles an error after the whole process tree exited':mode==='display'?'recovers terminal lookup after confirmed tree termination':mode==='crash'?'retains uncertainty across controller death':mode==='partial'?'retains an unresolved partial tree stop':mode==='retry'?'retries a failed stop while its identified root remains alive':'fences its native Git hook before closing the terminal'}`,{skip: herdrCoreSkip||
+ (['partial','retry','crash','display','exited-error','root-loss'].includes(mode)&&process.platform!=='win32'&&'Uses taskkill.exe, csc.exe or PowerShell, which run only on Windows')},async()=>{
   const partial=['partial','retry','crash'].includes(mode);
   const directory=mkdtempSync(join(tmpdir(),'hf-stop-tree-')),id=crypto.randomUUID(),git=new GitDelivery();
   const stopStarted=join(directory,'stop-started'),releaseStop=join(directory,'release-stop');
@@ -494,7 +495,7 @@ for(const mode of ['complete','partial','retry','crash','display','exited-error'
   const marker=join(directory,'descendant.pid'),hook=join(directory,'hook.cjs'),hooks=join(directory,'hooks');mkdirSync(hooks);
   writeFileSync(hook,`require('node:fs').writeFileSync(${JSON.stringify(marker)},String(process.pid));setInterval(()=>{},100);`);
   const quote=(value:string)=>"'"+value.replaceAll('\\','/').replaceAll("'","'\\''")+"'";
-  writeFileSync(join(hooks,'post-merge'),`#!/bin/sh\n${quote(process.execPath)} ${quote(hook)}\n`);await git.command(repo,'config','core.hooksPath',hooks);
+  writeFileSync(join(hooks,'post-merge'),`#!/bin/sh\n${quote(process.execPath)} ${quote(hook)}\n`,{mode:0o755});await git.command(repo,'config','core.hooksPath',hooks);
   const publisher=join(directory,'publish.mjs');
   writeFileSync(publisher,`import {GitDelivery} from ${JSON.stringify(new URL('../src/git.ts',import.meta.url).href)};await new GitDelivery().publish(${JSON.stringify({repo,target:'main'})},${JSON.stringify(candidate)},${JSON.stringify(base)});`);
   // The retry exercises a live legacy root and its writer. Keep the Git hook
@@ -732,7 +733,8 @@ test('a replacement observer recovers real command output and its failure exit c
   assert.match(readFileSync(join(directory, 'stderr.log'), 'utf8'), /observable-error/);
 });
 
-test('a native reader holding the initial process record cannot interrupt command completion', {skip: herdrCoreSkip}, async () => {
+test('a native reader holding the initial process record cannot interrupt command completion', {skip: herdrCoreSkip||
+ (process.platform!=='win32'&&'The reader is a PowerShell script, which runs only on Windows')}, async () => {
   const directory=mkdtempSync(join(tmpdir(),'hf-process-record-reader-')),script=join(directory,'reader.ps1');
   writeFileSync(script,`param([string]$directory)
     [IO.File]::WriteAllText((Join-Path $directory 'reader-ready'),'ready')

@@ -1,4 +1,5 @@
 import {fork,spawn,spawnSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmdirSync,rmSync,writeFileSync} from 'node:fs';
 import {availableParallelism,tmpdir} from 'node:os';
 import {basename,join} from 'node:path';
@@ -164,6 +165,8 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
   if(row.status!=='ok'&&row.status!=='skip'){
    const failures=output.split(/\r?\n/).filter(line=>/^\s*not ok /.test(line)).join('\n');
    if(failures)console.log(failures);
+   // Failure artifacts are not always downloadable, so hosted CI also logs each failure's diagnostics.
+   if(process.env.GITHUB_ACTIONS==='true')console.log(failureDiagnostics(row.file,output));
    writeFileSync(report,`===== ${row.file}${retry?' retry':''} (${row.status}, exit ${code})\n${output}\n`,{flag:'a'});
    // A retry can create a clean fixture while concealing drift observed in the original state.
    if(retryFailed&&!retry&&!/\bERR_FIXTURE_CONSISTENCY\b/.test(output))
@@ -307,4 +310,20 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  }
  if(failed.length)console.log(`Failing file output: ${report}`);
  return failed.length||interrupted?1:0;
+}
+
+/**
+ * Each failing test's TAP diagnostics (error, expected, actual, stack), capped per test and per file. Workflow
+ * commands are paused around it, so test output cannot end the group or issue its own commands.
+ */
+export function failureDiagnostics(file:string,output:string,perTest=40,perFile=200):string{
+ const lines=output.split(/\r?\n/),shown:string[]=[];
+ for(let n=0;n<lines.length&&shown.length<perFile;n++){
+  if(!/^\s*not ok \d+ /.test(lines[n]!))continue;
+  const block=[lines[n]!];
+  for(let m=n+1;m<lines.length&&!/^\s*(?:not )?ok \d+ /.test(lines[m]!)&&block.length<perTest;m++)block.push(lines[m]!);
+  shown.push(...block.slice(0,perFile-shown.length));
+ }
+ const token=randomUUID();
+ return [`::group::Failure diagnostics: ${file}`,`::stop-commands::${token}`,...shown,`::${token}::`,'::endgroup::'].join('\n');
 }

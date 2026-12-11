@@ -9,6 +9,7 @@ import type {CheckCommand} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
 import {assertNotFactoryRepository} from './self-target.ts';
 import {projectGitEnvironment} from './project-git-environment.ts';
+import {suggestQualityChecks,type QualitySuggestion} from './quality-suggestions.ts';
 import {inferChecks} from './startup.ts';
 import {parseTrackerConfig,trackerFromRemote} from './tracker.ts';
 import {resolvePermissions} from './permissions.ts';
@@ -34,7 +35,9 @@ export interface InitOptions {
 }
 
 interface InitPlan {target:string;commitFiles:string[];permissions:{yolo:boolean};initializeGit:boolean;github?:InitOptions['github']}
-export interface InitResult {repo: string; file: string; changed: boolean; bootstrap: boolean; messages: string[]; findings:ProjectSetupFinding[];plan?:InitPlan}
+export interface InitResult {repo: string; file: string; changed: boolean; bootstrap: boolean; messages: string[]; findings:ProjectSetupFinding[];plan?:InitPlan;
+  /** Opt-in lint and coverage for the detected stack; nothing is saved without the owner's yes. */
+  suggestions?:QualitySuggestion[]}
 
 export const missingIdentity = 'Git has no identity to commit with; set one with git config --global user.name "Your Name" and git config --global user.email "you@example.com", then run init again.';
 
@@ -150,6 +153,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
       if(!options.dryRun&&!options.yes&&await options.approveChecks?.(finding))checks=suggested;
     }
   }
+  const suggestions=listing.files&&existingCode?suggestQualityChecks(repo,listing.files):[];
   const bootstrap = !checks.length;
   const id = options.id ?? (basename(repo).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project');
   const config = {id, repo: '.', target: target.out, checks, ...(bootstrap ? {bootstrap: true} : {}),
@@ -167,7 +171,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     const commitFiles=written.filter(path=>path!==configFile||!previous?.ok||previous.raw!==contents);
     const plan={target:target.out,commitFiles,permissions:{yolo:options.yolo??true},initializeGit:!top?.ok,
       ...(options.github?{github:options.github}:{})};
-    return {repo,file,changed:false,bootstrap,messages,findings,plan};
+    return {repo,file,changed:false,bootstrap,messages,findings,plan,suggestions};
   }
   mkdirSync(repo, {recursive: true});
   if (!top?.ok) { must(repo, 'init', '-q', '-b', 'main'); messages.push(`Created a Git repository in ${repo} on branch main.`); }
@@ -192,7 +196,17 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     messages.push(`Created the GitHub repository ${options.github.repository ?? config.id} (${options.github.visibility ?? 'private'}) and pushed ${target.out}.`);
   }
   messages.push(...findings.map(finding=>finding.line));
-  return {repo, file, changed: true, bootstrap, messages, findings};
+  if(suggestions.length)messages.push(qualitySuggestionLine(suggestions));
+  return {repo, file, changed: true, bootstrap, messages, findings, suggestions};
+}
+
+/** Names each suggestion with its command, and what a setup ticket adds for a tool the repository lacks. */
+export function qualitySuggestionLine(suggestions:QualitySuggestion[]):string{
+  return 'Optional lint and coverage checks: '+suggestions.map(suggestion=>{
+    const command=suggestion.check??suggestion.coverage!;
+    return suggestion.kind+' with '+suggestion.tool+' ('+[command.executable,...command.args].join(' ')+
+      (suggestion.coverage?', report '+suggestion.coverage.report:'')+')'+(suggestion.installed?'':', not installed yet: '+suggestion.install);
+  }).join('; ')+'. Add them with crucible setup checks add lint and crucible setup coverage, or ask Crucible to install a missing tool.';
 }
 
 const usage='Usage: crucible init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private|--public] [--no-yolo] [--force] [--yes] [--dry-run] [--json]';
@@ -265,7 +279,7 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
     if(result.plan){
       const {target,commitFiles,permissions,initializeGit,github}=result.plan;
       if(json)print(JSON.stringify({repo:result.repo,file:result.file,changed:false,bootstrap:result.bootstrap,plan:result.plan,
-        findings:result.findings},null,2));
+        findings:result.findings,suggestions:result.suggestions??[]},null,2));
       else{
         if(initializeGit)print(`Initialize Git in ${result.repo} on ${target}.`);
         print(commitFiles.length?`Commit ${commitFiles.join(' and ')} on ${target}.`:'No commit is planned.');
@@ -291,7 +305,8 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
       registerSetupProject(state,project);
     }
     if(json){
-      print(JSON.stringify({...summary,changed:result.changed,messages:messages.filter(message=>!warnings.includes(message)),warnings,findings,next},null,2));
+      print(JSON.stringify({...summary,changed:result.changed,messages:messages.filter(message=>!warnings.includes(message)),warnings,findings,
+        suggestions:result.suggestions??[],next},null,2));
       return;
     }
     for(const message of messages)print(message);

@@ -41,7 +41,7 @@ import {matchesRemoteCiReceipt} from './ci-activities.mjs';
 import {ciBranch} from '../ci-check.ts';
 import {checkLocation,checkQueueInvocation,checksForStage,inCheckCheckout,isCheckCheckout} from '../check-stages.ts';
 import {assertRetainedContributionInvocation} from './contribution-input.mjs';
-import {fixtureCheckReady,hasPassingCheckReceipt,retainedCheckEnvironment,retainedCheckInputs} from '../check-receipt.ts';
+import {checkReceiptRefusal,fixtureCheckReady,hasPassingCheckReceipt,retainedCheckEnvironment,retainedCheckInputs} from '../check-receipt.ts';
 import {checkInputFiles} from '../check-environment.ts';
 import {readAffectedPaths} from '../affected-checks.ts';
 import {failedCheckOutput} from '../check-output.ts';
@@ -112,18 +112,28 @@ function matchingCheckExecution(spec,execution){
 }
 
 export async function canReuseCheck(spec,receipt,candidate,base,policyHash,checkout){
+  return !await checkReuseRefusal(spec,receipt,candidate,base,policyHash,checkout);
+}
+
+/** Why a candidate receipt cannot be reused, or undefined when it can. */
+export async function checkReuseRefusal(spec,receipt,candidate,base,policyHash,checkout){
   const execution=receipt.execution??spec;
-  if(!matchingCheckExecution(spec,receipt.execution)||receipt.invocation!==spec.id||receipt.directory!==execution.directory||receipt.candidate!==candidate||receipt.base!==base||
-    receipt.policyHash!==policyHash||receipt.state!=='completed'||receipt.exitCode!==0||receipt.failure||receipt.failureCode)return false;
+  if(!matchingCheckExecution(spec,receipt.execution))return 'the retained execution does not match the check';
+  if(receipt.invocation!==spec.id||receipt.directory!==execution.directory)return 'the receipt names another invocation';
+  if(receipt.candidate!==candidate||receipt.base!==base||receipt.policyHash!==policyHash)return 'the receipt binds another candidate, base or policy';
+  if(receipt.state!=='completed'||receipt.exitCode!==0||receipt.failure||receipt.failureCode)return 'the receipt did not pass';
   try{
     const current=checkout?inCheckCheckout(spec,checkout):execution;
-    if(!hasPassingCheckReceipt(execution,false,current))return false;
+    const refusal=checkReceiptRefusal(execution,false,current);
+    if(refusal)return refusal;
     const adapter=new HerdrAdapter(),environment=retainedCheckEnvironment(execution);
-    if(!environment||environment!==await adapter.checkEnvironment(current.cwd))return false;
+    if(!environment)return 'the receipt has no check environment';
+    const now=await adapter.checkEnvironment(current.cwd);
+    if(environment!==now)return now?'the check environment changed':'the check environment is unobservable';
     const handle=await adapter.find(execution)??{...execution,address:`retained:${execution.id}`};
     const observed=await adapter.observe(handle);
-    return observed.state==='completed'&&observed.exitCode===0&&!observed.failure&&!observed.failureCode;
-  }catch{return false;}
+    if(observed.state!=='completed'||observed.exitCode!==0||observed.failure||observed.failureCode)return 'Herdr Core does not report a passing check';
+  }catch(error){return 'reuse could not be established: '+(error?.message??String(error));}
 }
 
 export async function carryCheckReceipt(spec,origin,policyHash,checkout){
@@ -157,7 +167,7 @@ export async function changedFailedCheckInputs(spec,receipt,next,checkout){
   const location=receipt.execution??spec;
   if(receipt.invocation!==spec.id||location.directory!==receipt.directory||!matchingCheckExecution(spec,receipt.execution))return false;
   const sameCommand=(a,b)=>a.cwd===b.cwd&&a.executable===b.executable&&isDeepStrictEqual(a.args,b.args)&&
-    a.timeoutMs===b.timeoutMs&&a.affectedCheck===b.affectedCheck&&isDeepStrictEqual(a.mutation,b.mutation)&&isDeepStrictEqual(a.checkAdmission,b.checkAdmission);
+    a.timeoutMs===b.timeoutMs&&a.affectedCheck===b.affectedCheck&&isDeepStrictEqual(a.mutation,b.mutation)&&isDeepStrictEqual(a.coverage,b.coverage)&&isDeepStrictEqual(a.checkAdmission,b.checkAdmission);
   if(!sameCommand(spec,next))return false;
   try{
     const retrySpec={...inCheckCheckout(next,checkout),id:location.id,directory:location.directory};

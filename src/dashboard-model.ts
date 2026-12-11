@@ -37,7 +37,7 @@ export interface TimedEvent {
   ci?:import('./temporal-workflow-reports.ts').TemporalLifecycleEvent['ci'];
   github?:import('./ci-check.ts').GitHubRunStatus;
   triage?:TriageTurnView;
-  check?:{mutation?:true;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number};
+  check?:{mutation?:true;coverage?:true;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number};
 }
 /** A Verifier verdict as a person reads it: one sentence, then points, follow-ups, and the method details last. */
 export interface Verdict {pass:boolean; summary:string; points:string[]; followUps:string[]; details:string[];
@@ -66,6 +66,7 @@ export interface Tail {role:string; text:string; at?:string}
 export interface WorkerOutput {role:string; text?:string; retained:boolean}
 export interface OutcomeFacts {
   mutation?:'not configured';
+  coverage?:'not configured';
   checkSuggestions?:string[];
   caseList?:ClosedCase[]|null;
   /** The worker's recent activities, kept by the data layer across refreshes. */
@@ -223,6 +224,7 @@ export interface ReviewRound {review:number; pass:boolean; by:'Verifier'|'Checks
   rejectionClasses?:string[]}
 export interface OutcomeView {
   mutation?:'not configured';
+  coverage?:'not configured';
   caseList?:ClosedCase[];
   followUps?:string[];
   superagentAnswer?:SuperagentAction;
@@ -1016,6 +1018,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     ...(facts.dispatchedAt?{dispatchedAt:facts.dispatchedAt}:{}),
     ...(caseList?{caseList}:{}),
     ...(facts.mutation?{mutation:facts.mutation}:{}),
+    ...(facts.coverage?{coverage:facts.coverage}:{}),
     ...(facts.checkSuggestions?.length||facts.receipt?.followUps?.length?
       {followUps:[...new Set([...facts.receipt?.followUps??[],...facts.checkSuggestions??[]])]}:{}),
     ...(facts.stale?{stale:facts.stale}:{}),

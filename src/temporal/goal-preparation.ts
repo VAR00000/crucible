@@ -95,7 +95,7 @@ export async function captureGoalManifest(store: FactoryStore, id: string, revis
     if(intake.temporalAdmission.workflowType!=='goalWorkflow'||intake.temporalAdmission.fingerprint!==fingerprint
       ||!isDeepStrictEqual(retained.intake,JSON.parse(JSON.stringify(approvedIntake)))||!isDeepStrictEqual(retained.route,route)
       ||retained.directory!==directory||retained.project.id!==currentProject.id||retained.project.repo!==currentProject.repo
-      ||retained.project.target!==currentProject.target
+      // The fingerprint binds the retained target, so an admitted goal keeps it after the project moves in place.
        ||intake.temporalProject&&!isDeepStrictEqual(retained.project,JSON.parse(JSON.stringify(intake.temporalProject))))throw new Error('Retained goal manifest differs from the approved goal');
     return manifest;
   }

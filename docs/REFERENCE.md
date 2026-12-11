@@ -19,9 +19,31 @@ Put `crucible.json` at the repository root. Discovery prefers it over `herdr-fac
 | `verificationClass` | `"short"` assigns an ordinary command to the Windows short-check slot. |
 | `crossBaseInputs` | `{"exclude":["exact/repo-relative/path"]}` declares inputs for receipt reuse across a change of base. |
 
-An empty or omitted `checks` array starts a goal with a setup ticket. Configure ordinary measurements such as coverage as commands.
+An empty or omitted `checks` array starts a goal with a setup ticket. Configure a linter as an ordinary check, and coverage with the top-level `coverage` object below.
 
 Set the optional top-level `mutation` object with `executable`, `args`, and optionally `timeoutMs` and `maxSurvivors` (default 0). The command receives the committed repository-relative changed paths as a JSON array in `HERDR_MUTATION_FILES`, including both paths for a rename. Exit zero and write one JSON array of surviving mutant descriptions to stdout (up to 64 KiB). Write other diagnostics to stderr. Crucible rejects malformed reports, failed commands and counts above the threshold. The ticket shows `mutation: not configured` when the check is absent.
+
+Set the optional top-level `coverage` object to run a coverage command as a check named `coverage`:
+
+| Coverage field | Value and effect |
+| --- | --- |
+| `executable` and `args` | The command that runs the tests and writes the report. |
+| `report` | Repository-relative report path, ignored in Git: LCOV (`lcov.info`), Cobertura XML or a Go cover profile, detected from the content. A `*` or `**` segment matches directories; the newest match wins. A report older than the run fails the check. |
+| `minLines`, `minBranches` | Optional minimum total percentages. A report without branch data fails a `minBranches`. Go reports statements, counted as lines. |
+| `baseline` | Optional repository-relative JSON file such as `{"lines": 81.2, "branches": 70.4}`. During delivery Crucible reads it from the target branch, so a candidate cannot lower it, and fails a total more than 0.5 points below it. Raise it in a deliberate commit. Without the file on the target branch the check passes and the `note` in `coverage.json` says what to commit. |
+| `timeoutMs` | Overrides `timeouts.check`. |
+
+The check fails when the command fails, the report is missing or unreadable, or a minimum or the baseline is not met. Crucible writes `coverage.json` beside the check's logs with the totals and the coverage of the candidate's changed files, and the Verifier reads it as evidence. The ticket shows `coverage: not configured` when the check is absent. `crucible setup coverage --report <path> [--min-lines <percent>] [--min-branches <percent>] [--baseline <file>] -- <command> [args...]` saves the object.
+
+Setup offers lint and coverage for the detected stack in `crucible init` messages, `init --json`, and `crucible setup status` under `checks.suggestions`. They are suggestions only. Nothing is added to a project without the owner's yes. A suggestion marked `installed: false` names a tool the repository does not declare yet. Its `install` text says what a ticket must add before the check can run.
+
+| Stack | Lint | Coverage |
+| --- | --- | --- |
+| npm | `npm run lint`, else Biome or ESLint when configured, else Biome (to install) | c8 or nyc around the test script, an existing `coverage` script writing `coverage/lcov.info`, else c8 (to install) |
+| Python | Ruff or flake8 when configured, else Ruff (to install) | pytest-cov writing `coverage.xml` (to install when absent) |
+| .NET | `dotnet format --verify-no-changes` for the single solution or project | coverlet.collector for the single test project (to install when absent) |
+| Go | `go vet ./...` | `go test -coverprofile=coverage.out ./...` |
+| Rust | `cargo clippy --all-targets -- -D warnings` | none |
 
 Checks do not install dependencies automatically. With `cleanChecks` enabled, declare installation in `checks` or use a command that prepares its own environment each time it runs. `crucible init` and `crucible config` warn when they see a Node or Python project with no recognizable install step. Both accept `--json` and report this under `warnings`.
 
@@ -34,7 +56,7 @@ Checks do not install dependencies automatically. With `cleanChecks` enabled, de
 | Python project with discoverable tests | pytest or unittest. Uses a recognized `.venv` or `venv` interpreter when available. |
 | Makefile with a `test` target | `make test`. |
 
-Declare commands explicitly for ambiguous projects and Node projects using a different package manager. Explicit project checks take precedence. The runtime can refresh automatically inferred npm checks when the manifest changes. See the [Python example](../examples/project.python.json) and [C# example](../examples/project.csharp.json).
+Declare commands explicitly for ambiguous projects and Node projects using a different package manager. Explicit project checks take precedence. The runtime can refresh automatically inferred npm checks when the manifest changes. See the [Node example](../examples/project.node.json), [Python example](../examples/project.python.json) and [C# example](../examples/project.csharp.json), which also configure lint and coverage.
 
 ### Project contracts
 
@@ -421,7 +443,9 @@ For manual listening, set `CRUCIBLE_SUPERAGENT_TOKEN` to the contents of the tok
 
 The initial grants are `status`, `reports` (including `conversation` and `superagent brief`), `watch`, `answer`, `recheck`, `restart` and `note`. The watcher grant covers reading the superagent's own registration, managing its claims and completing reminders. `restart` uses `run --intake` to restore the Factory worker. The owner can inspect permissions with `crucible superagent permissions <name>` and change them with `--grant <comma-list>` or `--revoke <comma-list>`. Optional grants cover `cancel`, `discard`, `dismiss`, `pause`, `resume`, `schedule` and `start`. Delegating a retained draft, publication, other identities, worker prompts, splits that file a remainder, narrowing approval and decision revocation require the owner. A refusal names the missing grant and shows the grant command when it applies.
 
-Grant `start` from the owner terminal with `crucible superagent permissions <name> --grant start --project '<project id>'`. Choose a registered project with configured checks that the listener can see. The grant records SHA-256 hashes of the check configuration and worker policy. The policy includes effective permissions and qualified backend commands, including Codex's native sandbox settings, plus the ticket destination, architecture house rules and effective triage auto-apply setting. Without a Codex role, granting only locates each CLI: it needs no sign-in, which is checked when work starts.
+Grant `start` from the owner terminal with `crucible superagent permissions <name> --grant start --project '<project id>'`. Choose a registered project with configured checks that the listener can see. The grant records SHA-256 hashes of the check configuration and worker policy. The policy includes effective permissions and qualified backend commands, including Codex's native sandbox settings, plus the ticket destination, architecture house rules and effective triage auto-apply setting. Without a Codex role, granting only locates each CLI: it needs no sign-in, which is checked when work starts. The grant pins the project's repository and target too. When the target, checks or worker policy move after the grant, `setup status` and `superagent list` report the grant as stale with each changed field (for example `target main -> dev`, `checks`, `worker permissions`) and the owner's fix, and intake refusals name the same fields. A Codex worker policy is compared only once its backend is qualified; until then the grant shows as not verified.
+
+To move a project to a new target branch, change `target` in its `crucible.json` on that branch and switch the registered checkout to it. The project keeps its id and goals: re-running the owner's `start` grant moves the registered project to the new target and pins it, and new requests go there. Goals admitted before the move keep delivering to the target they were approved for, also after a restart. A draft approved before the move but not started still carries the old target; open a fresh request for the new one. A legacy Runner project with assignments cannot move. If several registered projects claim the same `crucible.json`, `intake` and `submit` pick the one whose id the file names.
 
 Pass the registered project file path to `submit --as <name>` or fresh `intake --as <name>`. Crucible reads the registered configuration at admission and retains the matched policy with the request. Permission flags, intake replies and other retries require the owner. The superagent can retry its own retained intake while its first planning turn never started a run, for example after the worker failed to launch: run `crucible intake <project file> <original request file> <intake id> --as <name>` with the original request text after the first command has exited. The retry needs the current start grant and the same checks and worker permissions that were approved when the request was admitted. The action log records it as `retried`. If checks or policy changed, review the changes and run the printed re-approval command. Use `--revoke start --project '<project id>'` to revoke the grant for that project.
 
@@ -527,8 +551,9 @@ An interactive start can move the old state home when it is idle. The migration 
 
 | Maintenance command | What it updates |
 | --- | --- |
-| `npm run update` | npm dependencies, Temporal images and services, Codebase Memory and the Temporal CLI for local tests. |
+| `npm run update` | npm dependencies, Temporal images and services, Codebase Memory, and the Temporal CLI and Herdr Core for local tests. |
 | `npm run update -- temporal-cli` | Only the Temporal CLI fixture under `.factory/temporal-tools/cli`. |
+| `npm run update -- herdr-core` | Only the pinned Herdr Core test fixture under `.factory/herdr-core/cli`. The test harness uses it when `HERDR_CORE_PATH` is unset. |
 | `npm run update:skills` | Refresh the pinned upstream skills in a development checkout. Review the changes alongside the pinned role adaptations. |
 
 ## Local verification

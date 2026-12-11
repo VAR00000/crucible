@@ -435,3 +435,21 @@ test('init offers each finding and saves only the requested Orchestrator draft f
   assert.equal(git(repo,'status','--porcelain'),'');
   assert.equal(JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8')).tracker,undefined);
 });
+
+test('init offers lint and coverage for an existing repository but saves neither without a yes (#758)',async t=>{
+  const {root,env,git}=scratch(t);
+  const repo=join(root,'go-tool'),state=join(root,'state');
+  git(root,'init','-q','-b','main','go-tool');
+  writeFileSync(join(repo,'go.mod'),'module example.com/tool\n');
+  writeFileSync(join(repo,'main.go'),'package main\n');
+  git(repo,'add','-A');git(repo,'commit','-qm','code');
+  const lines:string[]=[];
+  await initCommand([repo,'--dry-run'],root,undefined,true,state,{print:line=>lines.push(line)});
+  assert.deepEqual(JSON.parse(lines[0]!).suggestions.map((item:{kind:string;tool:string;installed:boolean})=>[item.kind,item.tool,item.installed]),
+    [['lint','go vet',true],['coverage','go test -cover',true]]);
+  const result=await initRepository({directory:repo,env,yes:true});
+  assert.ok(result.messages.some(message=>/^Optional lint and coverage checks: lint with go vet \(go vet \.\/\.\.\.\); coverage with go test -cover \(go test -coverprofile=coverage\.out \.\/\.\.\., report coverage\.out\)\..*crucible setup coverage/.test(message)),result.messages.join('\n'));
+  const config=JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8'));
+  assert.equal(config.coverage,undefined);
+  assert.ok(!config.checks.some((check:{name:string})=>check.name==='lint'));
+});

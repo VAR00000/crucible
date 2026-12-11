@@ -7,7 +7,7 @@ import {installSuperagent,readSuperagentToken,removeSuperagent,replaceSuperagent
 import {findCliExecutable} from './cli-runtime.ts';
 import {intakeProject,openIntakeQuestion} from './intake-workflow.ts';
 import {reportOutput} from './report-output.ts';
-import {grantProjectStart} from './superagent-start.ts';
+import {grantProjectStart,startGrantFreshness,type ProjectStartGrant} from './superagent-start.ts';
 import {containsSuperagentToken,superagentDefaults,superagentNotInstalled,superagentPermissions,superagentTokenFile,type Decision,type SuperagentActor,
   type SuperagentLauncher,type SuperagentPermission,type SuperagentTool,type WakeLimits} from './superagent-queue.ts';
 import {FactoryStore,type Intake} from './store.ts';
@@ -269,20 +269,31 @@ export async function superagentCommand(command:string,state:string,root:string,
       }
       case 'list': {
         if(actor)superagents.record({superagent:actor.name,action:'list',result:'ok'});
-        const list=superagents.registrations().flatMap(({superagent})=>superagent&&(!actor||superagent.name===actor.name)?[superagent]:[])
-          .map(item=>({...item,tokenFile:actor?undefined:superagentTokenFile(state,superagents.credential(item.name).credential)}));
+        type ListedGrant=ProjectStartGrant&{stale?:{changes:string[];fix:string};unverified?:string};
+        // A grant whose pinned target, checks or worker permissions moved refuses the next intake.
+        const checkGrants=(name:string,grants:ProjectStartGrant[])=>Promise.all(grants.map(async(grant):Promise<ListedGrant>=>{
+          const freshness=await startGrantFreshness(state,name,grant);
+          return !freshness?grant:'changes' in freshness?{...grant,stale:freshness}:{...grant,unverified:freshness.unverified};
+        }));
+        const list=await Promise.all(superagents.registrations().flatMap(({superagent})=>superagent&&(!actor||superagent.name===actor.name)?[superagent]:[])
+          .map(async({startGrants,...item})=>({...item,tokenFile:actor?undefined:superagentTokenFile(state,superagents.credential(item.name).credential),
+            ...(startGrants?{startGrants:await checkGrants(item.name,startGrants)}:{})})));
         print(list,list.map(item=>`${item.name} (${item.tool}) ${item.listening?'listening':'not listening'}`+
           (item.tokenFile?`, token file ${item.tokenFile}`:'')+
-          (item.lastHeartbeat?`, last heartbeat ${item.lastHeartbeat}`:'')).join('\n')||'No superagents installed.');
+          (item.lastHeartbeat?`, last heartbeat ${item.lastHeartbeat}`:'')+
+          ((item.startGrants??[]) as ListedGrant[]).map(grant=>grant.stale?`\n  start for ${grant.project} is stale: ${grant.stale.changes.join(', ')}. `+
+            grant.stale.fix:`\n  start for ${grant.project}`+(grant.unverified?` (not verified: ${grant.unverified})`:'')).join('')).join('\n')||'No superagents installed.');
         break;
       }
       case 'permissions': {
         const grant=permissionList(fields.get('grant')),revoke=permissionList(fields.get('revoke')),project=fields.get('project');
-        const snapshot=project&&grant.includes('start')&&!revoke.includes('start')?await grantProjectStart(state,project):undefined;
-        const list=superagents.permissions(name,grant,revoke,project?{project,snapshot}:undefined);
+        const approval=project&&grant.includes('start')&&!revoke.includes('start')?await grantProjectStart(state,project,name):undefined;
+        const list=superagents.permissions(name,grant,revoke,project?{project,snapshot:approval?.grant}:undefined);
+        // A target move follows the project file only once the grant that approves it is saved.
+        const moved=approval?.register?.();
         const starts=superagents.get(name).startGrants?.map(item=>
           `start for ${item.project}\n  Checks SHA-256 ${item.checksHash}\n  Worker permissions SHA-256 ${item.permissionsHash}`);
-        print(list,[`${name} permissions: ${list.join(', ')||'none'}`,...starts??[]].join('\n'));
+        print(list,[`${name} permissions: ${list.join(', ')||'none'}`,...starts??[],...moved?[moved]:[]].join('\n'));
         break;
       }
       case 'limits': {

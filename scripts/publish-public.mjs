@@ -8,6 +8,7 @@ import {compareReleaseVersions,releaseVersion} from '../src/release-version.ts';
 import {hasSmokeDelivery,recordReleaseSmoke} from '../src/release-smoke.ts';
 import {defaultStateDirectory} from '../src/state-home.ts';
 import {createPublicScan, isPublishedPath, loadPublicDenylist, parsePublishExclusions, publishExcludeFile, reportHits} from './public-scan.mjs';
+import {requestFile, requestPrefix, requestWorkflow} from './canary-release.mjs';
 
 const main = 'refs/heads/main';
 const nextRef = 'refs/heads/next';
@@ -92,7 +93,7 @@ function commands(dryRun, hooks, print) {
 const checkBuckets = '[.check_runs[]|{name,bucket:(if .status != "completed" then "pending" '+
   'elif .conclusion == "success" then "pass" elif (.conclusion == "skipped" or .conclusion == "neutral") then "skipping" '+
   'elif .conclusion == "cancelled" then "cancel" else "fail" end)}]';
-const checkPollSeconds = 15, checkWatchHours = 3;
+const checkPollSeconds = 15, checkWatchHours = 3, requestWatchMinutes = 30;
 
 // GitHub can lag behind a push: poll with backoff for about two minutes.
 const settleDelays = [1, 2, 4, 8, 15, 30, 30, 30];
@@ -277,6 +278,9 @@ function publish(settings, scratch, createScratch, report) {
   const tracked = treeEntries(source, commit);
   if (tracked.some(({path}) => path.split('/')[0].toUpperCase() === marker)) {
     throw Error('PUBLISHED is reserved for the public repository.');
+  }
+  if (tracked.some(({path}) => path.split('/')[0].toUpperCase() === requestFile.toUpperCase())) {
+    throw Error(requestFile+' is reserved for canary release requests.');
   }
   const manifest = tracked.find(({path}) => path === publishExcludeFile);
   if (manifest?.mode === '120000') throw Error(publishExcludeFile + ' must be a regular file.');
@@ -595,6 +599,67 @@ function publish(settings, scratch, createScratch, report) {
     if (!settings.dryRun) report.publishedTag = tag;
     return {status:settings.dryRun?'planned':'released',tag,commit:merged,branch:publicBranch,channel:settings.channel,ciRun};
   }
+  // A staged commit that carries the canary release workflow is published by that workflow on the public
+  // repository: push a request branch, which needs no tag push or release API access from here.
+  const requestsRelease = staged => !!read(['ls-tree', staged, '--', requestWorkflow]).trim();
+  function requestTag(staged, date) {
+    const notes = verifiedReleaseNotes(read(['show', staged+':CHANGELOG.md']));
+    const {tag} = selectTag(date, settings.tag ? staged : undefined);
+    const title = 'Crucible '+tag.slice(1);
+    const ciRun = requireStagedCi(staged);
+    const branch = requestPrefix+tag, branchRef = 'refs/heads/'+branch;
+    // requestedAt makes every request a new commit, so pushing it again always starts the workflow.
+    const body = JSON.stringify({version:1, channel:'canary', tag, commit:staged, title, notes,
+      requestedAt:new Date().toISOString()}, null, 2)+'\n';
+    const pending = remoteTip(branchRef);
+    if (pending && !settings.dryRun) {
+      fetchHistory(branchRef);
+      let named;
+      try { named = JSON.parse(history(['show', 'FETCH_HEAD:'+requestFile])).commit; } catch {}
+      if (named !== staged) throw Error('Branch '+branch+' already requests '+tag+' for another commit. '+
+        'Wait for its Canary release workflow run, or delete the branch if it is abandoned.');
+    }
+    const index = {GIT_INDEX_FILE: join(scratch, 'request-index')};
+    const blob = history(['hash-object', '-w', '--stdin'], {write:true, input:body}).trim();
+    history(['read-tree', staged+'^{tree}'], {write:true, overrides:index});
+    history(['update-index', '--add', '--cacheinfo', '100644,'+blob+','+requestFile], {write:true, overrides:index});
+    const tree = history(['write-tree'], {write:true, overrides:index}).trim();
+    const request = history(['commit-tree', tree || '<request-tree>', '-p', staged, '-m', 'Request '+title],
+      {write:true, overrides:identity}).trim() || '<request-commit>';
+    // Pushing the same request again reruns the workflow, which resumes after a failed step.
+    history(['push', '--no-follow-tags', '--recurse-submodules=no', '--force-with-lease='+branchRef+':'+pending,
+      'origin', request+':'+branchRef], {write:true});
+    print((settings.dryRun ? 'Would request ' : 'Requested ')+tag+' on '+branch+'. The Canary release workflow '+
+      'fast-forwards canary, pushes the tag and creates the prerelease.');
+    const result = {tag, commit:staged, branch:publicBranch, channel:settings.channel, ciRun, request:branch};
+    if (settings.dryRun) return {status:'planned', ...result};
+    pushed('Follow the Canary release workflow run for '+branch+'. If it fails, fix the cause and rerun this command, '+
+      'adding --tag once tag '+tag+' is on origin.');
+    if (!settings.wait) return {status:'requested', ...result};
+    const deadline = Date.now() + requestWatchMinutes * 60_000;
+    let announced = false;
+    for (;;) {
+      const runs = run('gh', ['api', ...api('actions/runs?event=push&head_sha='+request), '--jq',
+        '[.workflow_runs[]|select(.path==".github/workflows/canary-release.yml")|{status,conclusion,url:.html_url}]'],
+        publicRoot, {allowFailure:true});
+      const workflowRun = runs ? JSON.parse(runs)[0] : undefined;
+      if (workflowRun && !announced) { print('Canary release workflow run: '+workflowRun.url); announced = true; }
+      if (workflowRun?.status === 'completed' && workflowRun.conclusion !== 'success')
+        throw Error('The Canary release workflow run '+workflowRun.url+' ended with '+workflowRun.conclusion+'.');
+      const info = run('gh', ['api', ...api('releases/tags/'+tag), '--jq', '{isPrerelease:.prerelease,url:.html_url}'],
+        publicRoot, {allowFailure:true});
+      if (info && JSON.parse(info).isPrerelease === true) {
+        const tagged = target(['ls-remote', '--tags', 'origin', tagPrefix+tag+'^{}']).trim().split(/\s/, 1)[0];
+        if (tagged !== staged) throw Error('Release '+tag+' exists but its tag does not point to '+staged+'.');
+        report.publishedTag = tag;
+        print('Released '+tag+': '+JSON.parse(info).url);
+        return {status:'released', ...result};
+      }
+      if (Date.now() > deadline) throw Error('The Canary release workflow did not publish '+tag+' within '+
+        requestWatchMinutes+' minutes. Check its run for '+branch+'.');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, checkPollSeconds * 1000);
+    }
+  }
   function checkPullRequest(pr, sha) {
     // The public repository has no required checks, so watch every check run of the pull request's head.
     const list = () => run('gh',['api',...api('commits/'+sha+'/check-runs?per_page=100'),'--jq',checkBuckets],
@@ -675,9 +740,10 @@ function publish(settings, scratch, createScratch, report) {
         throw Error('The staged release has not been merged into origin/'+publicBranch+'.');
       const day = stagedTag?.day;
       const date = day ? day.replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3') : releaseDate;
-      return publishTag(history,staged,date,{read,staged:true});
+      return requestsRelease(staged) ? requestTag(staged,date) : publishTag(history,staged,date,{read,staged:true});
     }
     if (tip && !ancestor(read,tip,staged)) throw Error('origin/canary advanced past the staged commit or diverged from it.');
+    if (requestsRelease(staged)) return requestTag(staged,releaseDate);
     return publishTag(history,staged,releaseDate,{read,staged:true,advance:true});
   }
   if (settings.tag) {

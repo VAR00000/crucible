@@ -154,6 +154,7 @@ test('Claude installs the routing rules without replacing personal memory',t=>{
   assert.match(setup,/ListAgents.*This session is/);
   assert.match(setup,/readyWithDefaults/);
   assert.match(setup,/setup checks add/);
+  assert.match(setup,/checks\.suggestions[\s\S]*setup coverage[\s\S]*installed: false[\s\S]*intake/);
   removeSuperagent(queue,state,'listener',env);
   assert.equal(readFileSync(memory,'utf8'),'Personal instructions\n');
 });

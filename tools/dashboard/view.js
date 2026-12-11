@@ -329,6 +329,7 @@ export function checkResults(item) {
     return `${run.name} (${where}) · ${run.result}`+(Number.isFinite(run.runMs)?' in '+checkSeconds(run.runMs/1000):'');
   });
   if(item.mutation)lines.push('mutation: '+item.mutation);
+  if(item.coverage)lines.push('coverage: '+item.coverage);
   return {lines,...(total?{total}:{})};
 }
 
