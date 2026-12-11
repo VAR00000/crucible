@@ -14,10 +14,11 @@ import {roleResult} from '../../src/role-result.ts';
 import {processIdentity} from '../../src/process-identity.ts';
 import {inspectWorkerJob} from '../../src/windows-job.ts';
 import {qualifyChildEvidence} from './codex-child-evidence.mjs';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const childProbe=process.argv.includes('--children');
 const root=mkdtempSync(resolve('.factory/codex-native-worker-')),repo=join(root,'repo'),directory=join(root,'invocation');mkdirSync(repo);
-const run=promisify(execFile),execution=new HerdrAdapter(),core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe');
+const run=promisify(execFile),execution=new HerdrAdapter(),core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
 const git=async(...args)=>(await run('git',args,{cwd:repo,windowsHide:true,timeout:5000})).stdout.trim();
 const config=join(process.env.CODEX_HOME??join(homedir(),'.codex'),'config.toml');
 const configHash=()=>existsSync(config)?createHash('sha256').update(readFileSync(config)).digest('hex'):'absent';
