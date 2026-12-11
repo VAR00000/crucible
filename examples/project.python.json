@@ -1,21 +1,24 @@
 {
   "id": "my-python-project",
-  "repo": "C:/work/my-python-project",
-  "target": "delivery",
+  "repo": ".",
+  "target": "main",
   "checks": [
     {
       "name": "tests",
-      "kind": "test",
-      "executable": "C:/work/crucible/.tools/python-quality/Scripts/python.exe",
-      "args": ["-m", "unittest", "discover", "-s", "tests", "-v"]
+      "executable": "python",
+      "args": ["-m", "pytest"]
+    },
+    {
+      "name": "lint",
+      "executable": "python",
+      "args": ["-m", "ruff", "check", "."]
     }
   ],
-  "quality": {
-    "language": "python",
-    "python": "C:/work/crucible/.tools/python-quality/Scripts/python.exe",
-    "duplication": "C:/work/crucible/.tools/jscpd/jscpd.exe",
-    "sources": ["src"],
-    "tests": ["tests"],
-    "testArgs": ["-m", "unittest", "discover", "-s", "tests", "-v"]
+  "coverage": {
+    "executable": "python",
+    "args": ["-m", "pytest", "--cov", "--cov-report=xml:coverage.xml"],
+    "report": "coverage.xml",
+    "minLines": 80,
+    "baseline": "coverage-baseline.json"
   }
 }

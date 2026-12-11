@@ -15,8 +15,6 @@ For changed behavior, the Developer uses the adapted `implement` and `tdd` metho
 
 The Verifier applies the adapted `code-review` method, assessing standards and scope in the same review. The project can configure several independent first passes. The runtime combines findings and returns required repairs to the Developer. For a team, the assembled candidate gets its own review and required evidence. See [skill routing](skills.md#developer-and-verifier-routing).
 
-For version comparisons, use the [seeded Crucible A/B eval](../scripts/eval/README.md).
-
 ## Architecture and invariants
 
 An invariant is a numbered project rule that must keep holding as the code changes. It can cover a public contract, a state transition or a guarantee shared by several modules. Record it under `## Invariants` in the root `ARCHITECTURE.md`. The architecture skill asks for a real caller, a breaking example and the check and tier that would catch it, or a reason to rely on review. ADRs in `docs/adr/` explain consequential decisions. The architecture method also reads house rules from `architecture.rules` or `.factory/architecture.md`, then the owner's global architecture rules when present. [Architecture skill](../skills/worker/architecture/SKILL.md) · [Architecture reader](../src/architecture.ts)
@@ -30,7 +28,7 @@ An invariant is a numbered project rule that must keep holding as the code chang
 
 The parser accepts a level-two or level-three `Invariants` heading, including a numbered heading such as `## 2. Invariants`. It can also pick up later bold-titled entries in either form when they continue the section's numbering. Use one section when writing new rules. The assignment may warn about gaps or duplicates.
 
-Both the Developer and Verifier get an `architecture` field built from the assignment worktree. It contains the paths to `ARCHITECTURE.md` and the ADR directory when present, and an `invariants` array of `{index, rule}` entries. Short rules are inlined in full. Longer entries keep their number and title, plus a pointer to the complete Markdown. Each numbered rule remains listed. Both roles are instructed to read the source. [Assignment prompt](../src/copilot.ts)
+Both the Developer and Verifier get an `architecture` field built from the assignment worktree. It contains the paths to `ARCHITECTURE.md` and the ADR directory when present, and an `invariants` array of `{index, rule}` entries, with `scope` on a rule that has a `scope:` line. Short rules are inlined in full. Longer entries keep their number and title, plus a pointer to the complete Markdown. The Developer gets every rule. When a candidate goes to review, the Verifier's list is narrowed to the global rules and those whose scope the candidate touches; the rest are listed in `outOfScope`. See [architecture invariants](REFERENCE.md#architecture-invariants). Both roles are instructed to read the source. [Assignment prompt](../src/copilot.ts)
 
 If intake and the owner agree a new or updated architecture, the Orchestrator attaches the complete documents to the brief or foundation outcome. The runtime seeds those files before the Developer starts and passes the seeded commit and paths as `agreedDocuments`. The Developer builds from that text. The Verifier compares the candidate with the seeded commit and flags unauthorized changes to rules, formulas or decisions. [Document seeding](../src/temporal/root-assignment.ts)
 
@@ -58,7 +56,7 @@ Built-in invariant enforcement uses the rules supplied in the Verifier's assignm
 
 ## Project quality
 
-The captured `checks` are the project's delivery policy. Coverage, mutation testing and other measurements are ordinary configured commands. The runtime reports missing required evidence as unresolved. A matching passing receipt can be reused after the runtime verifies its inputs.
+The captured `checks` are the project's delivery policy. Coverage, mutation testing and other measurements are configured commands; the top-level `coverage` and `mutation` settings add thresholds to theirs. The runtime reports missing required evidence as unresolved. A matching passing receipt can be reused after the runtime verifies its inputs.
 
 Mark slower integration commands `full` and focused commands `fast`. The runtime checks the candidate and makes sure the candidate that reaches the target still has valid evidence. See [project checks](REFERENCE.md#project-checks) and [local verification](REFERENCE.md#local-verification).
 
@@ -74,13 +72,75 @@ Run the complete `npm test` before merging to `main` when the change touches wor
 
 The suites run files in bounded parallel pools. Files that hold a machine-wide resource run alone. Run one test command at a time. Require passing `npm run check` and `npx tsc -p src/temporal/tsconfig.json --noEmit`.
 
+### Lint and coverage
+
+`npm run check` includes `biome lint`. The rule set in `biome.json` targets bugs, not formatting: floating and misused promises, unused variables and imports, unreachable code and `==`. Biome infers types itself, so the promise rules work with TypeScript 7, which typescript-eslint does not support. Test a promise that may be absent with `!== undefined`, not truthiness; the promise rule reports `if (promise)`. Suppress a false report with `// biome-ignore lint/<group>/<rule>: <reason>` on the line before.
+
+Every Windows CI suite shard records V8 coverage of all Node processes it starts (`NODE_V8_COVERAGE`) and compacts it to the `src/` scripts. After every job passes, the `ci` gate job merges the shards, uploads the `coverage-report` artifact (lcov and HTML) and fails when line or branch coverage falls more than 0.5 points below `coverage-baseline.json`. The baseline is the Windows CI measurement; raise it in a deliberate commit when coverage grows. Until `coverage-baseline.json` exists the job reports the totals in a warning and passes, because the CI export runs the workflow of its base commit (private `main`) and a workflow change first runs there. Workflow code runs in Temporal's bundled sandbox and code the tests reach through `dist/` is not mapped back to `src/`, so neither counts. `npm run coverage` measures locally, for example `npm run coverage -- test/dashboard.test.ts`; Linux skips Windows-only tests, so its totals are lower than CI's.
+
+### Linux development
+
+Crucible builds, tests and runs locally on Linux (x64 or arm64) for its own development only. Native Windows is the production platform: production operations, deployment, the installer, activation and superagent waking stay there, and their tests skip on Linux with that reason. Linux behavior sits beside the Windows path, selected by platform; never remove or degrade a Windows path for Linux.
+
+Prerequisites: Node 24.12 or later, Git 2.44 or later (Crucible passes `--no-lazy-fetch`), a C compiler (`cc`, for test fixtures), `tar`, Herdr Core at `~/.local/bin/herdr-core` (`curl -fsSL https://releases.herdr.dev/core/install.sh | sh`) and the Playwright browsers (`npx playwright install`). Run `npm run update -- temporal-cli` once to fetch the Linux Temporal CLI. Tests that need a missing tool skip and name it. Instead of a Herdr Core install, `npm run update -- herdr-core` fetches the pinned version that CI uses; hosted CI (or `CRUCIBLE_REQUIRE_HERDR_CORE=1`) installs it automatically and fails rather than skip the Herdr Core tests. In a fresh container, such as a Claude Code cloud session, `sh scripts/cloud-dev-setup.sh` installs all of these into `~/.cache/crucible`, runs `npm ci` and prints the `PATH` to use. On Git older than 2.44 it adds a shim that drops `--no-lazy-fetch`, so the one test of that flag fails there.
+
+On Linux, `src/linux-job.ts` and `src/linux-job-cli.ts` stand in for the native Windows helper (`windows-job.exe`). A job is a registry file plus a detached keeper that follows the root's process tree through `/proc` and kills every member when the root exits. Process identity is the boot time plus the `/proc` start time. Named locks are files that record their holder's identity. Per-user data (global config, the default state home, Codebase Memory) lives under `$XDG_DATA_HOME`, or `~/.local/share`, which the entry points expose as `LOCALAPPDATA`.
+
+A Linux suite result does not replace the Windows suite or public CI. Every change passes the full Windows CI before it merges to `main`.
+
+### Public CI from a development container
+
+`node scripts/cloud-ci-export.ts <commit>` runs the public Windows CI for a private commit from a container without a Runner, through the same scan and export as the Runner's CI check. The public repository's account runs at most 20 GitHub Actions jobs at once and one `ci.yml` run uses most of them (16 suite shards, `check`, `upgrade` and the `ci` gate), so parallel exports queue behind each other. Keep each run's job count low: add a step to an existing job rather than a new job.
+
+For a fix the owner needs released urgently, export with `--hotfix`. It first cancels every other active container export run (`crucible/ci/cloud-*`; a Runner's CI check runs are left alone) so the hotfix gets the runners at once. A normal export whose run was cancelled that way, and that has no failed or timed-out job, waits until no hotfix run is active, reruns only its cancelled jobs (finished shards keep their results) and reports that result, so its thread does nothing. A run with a failed job reports that failure as usual. Every job still has to pass; the lane changes only the order.
+
+Changelog entries go in `changes/` fragments (see [publishing releases](#publishing-releases)), so merging `main` into a branch whose CI passed does not conflict on `CHANGELOG.md` and needs no second export.
+
+## Prose with every change
+
+The superagent and the owner know what Crucible does only from its prose ([invariant 13](../ARCHITECTURE.md#invariants)). A change that adds or alters a feature or behavior updates in the same pull request:
+
+- the role prompts (`prompts/roles/`) and worker skills (`skills/worker/`) whose agents use or check it;
+- the superagent skills and references (`skills/superagent/`) that set it up, explain it or act on it;
+- the owner documentation: `README.md` where it changes how Crucible is used, `docs/REFERENCE.md` for settings, syntax and behavior, and a changelog fragment in `changes/`.
+
+Search the prose for the feature's terms before opening the pull request, and fix every place that is now wrong or silent. Keep prompt budgets: shorten other wording rather than drop the update. Review checks this list and rejects a behavior change whose prose is missing or stale.
+
+## Backend parity
+
+Copilot, Claude and Codex are equal first-class backends ([invariant 12](../ARCHITECTURE.md#invariants)). Every capability works the same for all three CLIs. When a change adds or alters a capability that depends on the CLI:
+
+- Implement it behind the backend binding with an equivalent path for each CLI. Selecting a CLI never removes a feature, a guard or a dashboard view.
+- Cover each CLI's path with model-free tests. Live runs use the pinned test models in `AGENTS.md`.
+- Give each CLI a setup recommendation per role and a bundled price for each recommended model.
+- Name all three CLIs, or none, in docs, skills and examples, and alternate the CLI that examples use.
+- When a CLI cannot support the capability yet, file a ticket for the gap and state it where the capability is documented. Review rejects a change that adds a new one-CLI capability without that ticket.
+
+Crucible's own development workers may use one CLI; that choice does not change product parity.
+
 ## Continuous integration
 
 Use `npm run test:changed -- --dry-run` to preview the affected test files or see which paths require the complete suite. The output records the merge base with `main` and the candidate `HEAD`, and flags local changes when present. Explicit paths use the current worktree with `HEAD` as both revisions. Keep the output with focused verification evidence.
 
 A dry run over the 30 most recent first-parent merges on `main` at `1d862a5c` compared each merge with its first parent and read files from that merge's tree. The complete suite was selected for 8 of 30 ranges (26.7%). The median was 301 files among narrowed selections and 324 across all ranges when fallbacks counted the full suite at that revision. Some sampled trees predate the Temporal test move. The dry run used the current selector and counted the historical test locations for full-suite fallbacks.
 
-GitHub Actions runs on public pull requests and pushes to `main`, `canary` and `next`. On Windows with Node 24, it runs the public scan, both type checks, 16 full-suite shards, setup and upgrade checks. The full suite includes every fast test and uses the checksum-verified Temporal CLI 1.10.0. Manual dispatch also runs the fast suite with one to five repetitions. The aggregate `ci` check requires check, suite, install and upgrade to succeed. Failed tests and upgrades upload their logs.
+GitHub Actions runs on public pull requests and pushes to `main`, `canary` and `next`. On Windows with Node 24, it runs the public scan, both type checks, 16 full-suite shards, setup and upgrade checks. The full suite includes every fast test and uses the checksum-verified Temporal CLI 1.10.0. Manual dispatch also runs the fast suite with one to five repetitions. The aggregate `ci` check requires check, audit, suite, coverage, install and upgrade to succeed. Failed tests and upgrades upload their logs.
+
+### Dependency audit and code scanning
+
+The `audit` job runs `node scripts/audit-dependencies.mjs --on-outage=warn` (locally: `npm run audit:deps`). It fails on any high or critical advisory in production dependencies and reports development-only and lower-severity advisories as warnings. When the registry stays unreachable after one retry, CI only warns; the weekly `Security` workflow runs the audit without `--on-outage=warn`, so an outage fails there.
+
+To accept an advisory that does not affect Crucible, add it to `audit-allowlist.json`:
+
+```json
+[{"id": "GHSA-xxxx-xxxx-xxxx", "reason": "Only reached from the build-time bundler, never with untrusted input.", "expires": "2027-03-31"}]
+```
+
+Each entry needs a GitHub advisory ID, a reason and an expiry date at most a year ahead. An expired entry fails the audit until someone rechecks the advisory, and an entry npm no longer reports gives a warning to remove it.
+
+The `Security` workflow also runs CodeQL `security-extended` queries for JavaScript and TypeScript on pull requests, pushes and weekly. Only its `codeql` job has `security-events: write`. `.github/codeql/codeql-config.yml` leaves out `test/` and the file-system race query, with the reasons. Fix real alerts; dismiss a false positive in the public repository's code scanning view with a one-line reason.
+
+Dependabot opens weekly grouped npm and GitHub Actions update pull requests in the private development repository only; its configuration stays out of the public export. Merge one like any change, after the public Windows CI export of its head.
 
 ### CI flakes
 
@@ -109,7 +169,7 @@ The `upgrade` job installs the latest stable tag with temporary state and comman
 
 Publish snapshots from private `main` to a separate public repository. Keep private terms in `CRUCIBLE_PUBLIC_DENYLIST` or `~/.crucible/public-denylist.txt`. Both channels apply `.publish-exclude` and scan their trees, history fixtures and release notes. Keep reports from canary machines redacted when filing public issues.
 
-Use a clean clone of the public repository named in `package.json` with a local Git name and email. Every stable and canary release includes the version's `CHANGELOG.md` section under `## Changelog`.
+Use a clean clone of the public repository named in `package.json` with a local Git name and email. Each pull request adds its changelog entries as `- ` items in its own `changes/<issue>-<short-name>.md`, so parallel branches never conflict on `CHANGELOG.md`. Fragments belong to the `## <version>` section for the version in `package.json`; the publisher refuses a `CHANGELOG.md` with entries under `## Unreleased`, because release notes never include them. Every canary includes the fragments and the version's `CHANGELOG.md` section under `## Changelog`. Stable refuses while fragments remain: run `npm run changelog:fold`, which moves them to the top of that section (under `### What changed` once it exists) and deletes them, then commit and stage that revision.
 
 ### Pull request publication
 
@@ -120,7 +180,7 @@ Use this flow for stable and for canaries whose revision has not been staged.
 3. Wait for the PR's `ci` check, obtain the owner's approval on `main`, and squash-merge the PR. Then wait for the `CI` push run on the merged commit on `canary` or `main` to succeed.
 4. Run the publication command for the same revision and channel with `--tag` to create the tag and release. `--tag --json` reports the public commit, tag and CI run. A missing or non-green push run blocks tagging. The publisher identifies the commit and any matching run so you can resolve it and retry `--tag`.
 
-`--merge` can submit the merge once the PR gates pass. If the push run still needs to finish, resume with `--tag` once it succeeds.
+The publisher talks to GitHub only through the REST API (`gh api` and `gh run`), so it also works where GitHub's GraphQL API is unavailable. `--merge` waits up to two minutes for GitHub to report the check runs of the PR's head commit, polls them every 15 seconds for up to three hours, stops at the first failed check, and submits the squash merge once every check passes or is skipped and `ci` passed. If the push run still needs to finish, resume with `--tag` once it succeeds. After pushing a tag, the publisher waits up to two minutes for GitHub to report it before creating the release. A failure after any push prints the exact command that resumes from that point.
 
 Each run reports the tag it published and the current stable and canary tags on origin.
 
@@ -131,7 +191,7 @@ On the selected revision, run `npm run test:fast` and `npm run check` and compar
 1. Right after activating an authorized candidate, preview the export with `npm run publish-public -- <revision> --public <clone> --stage --dry-run`. Review it for private information, then rerun without `--dry-run` to push to public `next` and print the public commit. Add `--first-publication` if the base has no `PUBLISHED` history. Staging records the source revision and staging date in `PUBLISHED`. Staging the same revision again returns the existing commit.
 2. Run the release smoke from the clean source revision. When the smoke and hosted CI pass, run `npm run publish-public -- <revision> --public <clone> --channel canary`. The publisher verifies the tree and CI, fast-forwards `canary`, and creates the prerelease using that same public commit. Use `--wait` to watch a pending run. If release creation fails after the tag is pushed, retry with `--tag`.
 
-The first canary on a UTC day uses `v<version>-canary.<yyyymmdd>`. Further canaries use the next sequence automatically, starting at `.2`. Canary releases are excluded from Latest. The optional `--canary-sequence "<one-line reason>"` and `--urgent-canary "<one-line reason>"` flags add context to the release notes.
+The first canary on a UTC day uses `v<version>-canary.<yyyymmdd>`. Further canaries use the next sequence automatically, starting at `.2`. A same-day sequence never sorts below an existing canary of the version, so a canary tagged on a later UTC day sets the date. A canary must be newer than the latest stable release: after a stable, bump the patch version and add its `CHANGELOG.md` section. Canary releases are excluded from Latest. The optional `--canary-sequence "<one-line reason>"` and `--urgent-canary "<one-line reason>"` flags add context to the release notes.
 
 ### Stable promotion
 
@@ -155,7 +215,7 @@ Run the smoke before publishing from the root of a clean candidate checkout on W
    & .\.factory\temporal-tools\cli\temporal.exe server start-dev --ip 127.0.0.1 --port 7234 --ui-port 8234
    ```
 
-3. Save a separate guarded smoke profile as JSON. This example uses Codex for all five roles and sets guarded worker permissions with `yolo` set to `false` and an empty network allowlist. Use `gpt-6.2-sol` with Codex or Copilot and `claude-haiku-5-5` with Claude for smoke and live acceptance. Set reasoning effort to `low` for every role and descendant.
+3. Save a separate guarded smoke profile as JSON. This example uses Codex for all five roles and sets guarded worker permissions with `yolo` set to `false` and an empty network allowlist. Use `gpt-6.2-sol` with Codex or Copilot and `claude-haiku-5-5` with Claude for smoke and live acceptance. Set reasoning effort to `low` for every role and descendant. When a test model changes, update `src/test-model.ts`, the documents that name it, including this example, and your saved smoke profile before the next smoke. The smoke names any role whose model or effort differs and the profile file to fix.
 
    ```json
    {
