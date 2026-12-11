@@ -1,0 +1,1 @@
+- A decision the owner revokes after its ruling was applied no longer lingers (#816, #817). Contributions that received the ruling rebuild their input without it before they run again, also after a resume, and the ticket's outcome lists only the amendments that still govern the delivery instead of reporting the revoked ruling as accepted.

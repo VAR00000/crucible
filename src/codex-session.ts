@@ -1,6 +1,6 @@
 import {spawn,execFile,type ChildProcess} from 'node:child_process';
 import {appendFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync} from 'node:fs';
-import {join,resolve,win32} from 'node:path';
+import {join,resolve,} from 'node:path';
 import {homedir} from 'node:os';
 import {randomBytes,createHash} from 'node:crypto';
 import {promisify,isDeepStrictEqual} from 'node:util';
@@ -22,6 +22,7 @@ import {codexSessionModels} from './codex-model.ts';
 import {codexInstructionBoundary,type CodexInstructionSource} from './codex-instructions.ts';
 import {codexWorkspacePermission,qualifiedCodexPermissions,validateCodexPermissions} from './codex-permissions.ts';
 import type {PreparedMvpHooks} from './mvp-native-hooks.ts';
+import {defaultHerdrCorePath} from './herdr-core-path.ts';
 
 export interface CodexSessionEnd {component:string;code:number|null;error?:Error}
 export async function admitCodexWorkerViewer(binding:BackendBinding,getCurrent:()=>Promise<{modelId:string;reasoningEffort?:string}>,
@@ -354,7 +355,7 @@ export async function openCodexSession(options:CodexSessionOptions){
    if(!selected?.name)throw Error('Native Codex role display name is absent from the native catalog');
    const settings=await connection!.request<any>('config/read',{cwd:options.cwd,includeLayers:false});
    const statusLine=codexStatusLine(settings?.config?.tui?.status_line);
-   const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!,'Programs','herdr-core','hc.exe');
+   const core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
    if(options.factoryPane)observeCodexPaneStatus(core,process.env.HC_TERMINAL_ID!,options.factoryPane,lifetime.signal,
      error=>options.record('native-pane-status-unavailable',{id:options.id,error:error.message}),options.terminalStatus);
    if(lifetime.signal.aborted||connectionEnded)throw Error('Native Codex session closed before its viewer opened');
