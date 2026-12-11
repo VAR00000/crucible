@@ -4,7 +4,6 @@ import {herdrCoreSkip} from '../fixture-prerequisites.ts';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,unlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {ApplicationFailure,Context} from '@temporalio/activity';
@@ -17,7 +16,6 @@ import {GitDelivery} from '../../src/git.ts';
 import {HerdrAdapter} from '../../src/herdr.ts';
 import {copilotCommand} from '../../src/copilot.ts';
 import {captureInstructions} from '../../src/engineering-skills.ts';
-import {verificationPolicyHash} from '../../src/verification-policy.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {sharedTemporalService,factoryWorkflows} from './service.mjs';
 
