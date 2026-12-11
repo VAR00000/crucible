@@ -3,6 +3,7 @@ import {closeSync,existsSync,fstatSync,openSync,readSync} from 'node:fs';
 import {join} from 'node:path';
 import {containsSuperagentToken,type Decision,type SuperagentActor,type SuperagentQueue} from './superagent-queue.ts';
 import type {WatchCandidate} from './watch-events.ts';
+import type {FactoryStore} from './store.ts';
 import {WatchQueue} from './watch-queue.ts';
 
 export class SuperagentDecisionRefused extends Error {}
@@ -108,4 +109,23 @@ export function recordWorkerApproval(state:string,goal:string,key:string,action:
       else if(superagents.hasSuperagents())superagents.record({superagent:'owner',action,decision,goal,result:'ok'});
     });
   }catch{console.error('Could not record the owner’s action in the watcher queue.');}
+}
+
+/**
+ * The owner starts a settled plan that waited for the go. Once that answer is given, it settles the plan's planning hold
+ * for every superagent event raised for it (#38). A refused start leaves the hold and its claim alone.
+ */
+export async function ownerStartsPlan<T>(state:string,store:FactoryStore,id:string,dispatchAsIs:boolean,
+  start:(ownerStart:boolean)=>Promise<T>):Promise<T>{
+  const before=store.intake(id);
+  const waiting=!before.temporalAdmission&&!before.start&&!before.deliveryStartFailure;
+  let started:T|undefined;
+  try{return started=await start(waiting);}
+  finally{
+    const asked=before.messages.at(-1),reply=store.intake(id).messages[before.messages.length-1];
+    const answered=started!==undefined?!(started&&typeof started==='object'&&'caseHold' in started):
+      asked?.role==='assistant'&&asked.ownerPending!==false&&reply?.ownerPending===false;
+    if(waiting&&answered)recordOwnerHold(state,id,undefined,undefined,'planning')(dispatchAsIs?'dispatch-as-is':'start',
+      dispatchAsIs?'Dispatch as is.':'Start delivery of the settled plan.');
+  }
 }
