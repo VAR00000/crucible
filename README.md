@@ -4,7 +4,7 @@ Crucible is a local software factory. Give it a written request or links to exis
 
 ## Use it through your agent (recommended)
 
-A **superagent** is your own AI coding agent, such as Claude Code or Codex, running Crucible for you with the bundled skill. It drafts requests, answers routine holds within its grants and verifies deliveries. Crucible can wake its standing session for holds, warnings and scheduled reminders. You can give it a project-scoped `start` grant and override its hold answers. [Superagent permissions](docs/REFERENCE.md#operating-crucible)
+A **superagent** is your own AI coding agent, such as Claude Code, Codex or Copilot CLI, running Crucible for you with the bundled skill. It drafts requests, answers routine holds within its grants and verifies deliveries. Crucible can wake its standing session for holds, warnings and scheduled reminders. You can give it a project-scoped `start` grant and override its hold answers. [Superagent permissions](docs/REFERENCE.md#operating-crucible)
 
 Use Crucible through a superagent (recommended), through the dashboard on a phone or desktop, or directly through the CLI.
 
@@ -247,7 +247,7 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 
 ## Develop Crucible
 
-Crucible refuses its own repository, its worktrees and other clones as targets. Make Crucible changes directly in a separate worktree and follow the [repository instructions](AGENTS.md).
+Crucible refuses its own repository, its worktrees and other clones as targets. Make Crucible changes directly in a separate worktree and follow the [repository instructions](AGENTS.md). You can develop and test Crucible on Windows or Linux ([Linux development](docs/ENGINEERING.md#linux-development)); every change must still pass the Windows CI.
 
 | Command | What it runs |
 | --- | --- |
@@ -273,7 +273,7 @@ The harness runs bounded pools and runs files that hold shared machine resources
 
 ## Known limits
 
-- Execution is single-machine and Windows-first.
+- Execution is single-machine. Native Windows is the only supported platform for production use; Linux is for developing Crucible only.
 - Temporal bounds goal history. Current slot waiting stays inside activities to avoid repeated workflow events. Very long goals have no automatic history rollover.
 - Delivery can update a checklist Crucible created in a tracker. Acceptance checkboxes on pre-existing issues stay as written.
 - The dashboard has no push notifications.
