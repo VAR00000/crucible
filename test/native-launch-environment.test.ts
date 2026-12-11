@@ -1,6 +1,8 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
+// The crucible.cmd and PowerShell startup path is a Windows operation; Linux supports development only.
+const windowsPowerShellStartup=process.platform!=='win32'&&'PowerShell Orchestrator startup is a Windows operation';
 import {test} from 'node:test';
 import {writeFileSync,readFileSync,existsSync,rmSync,mkdirSync,mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -10,10 +12,11 @@ import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {FactoryStore} from '../src/store.ts';
 import {HerdrAdapter} from '../src/herdr.ts';
+import {retainedCheckEnvironment} from '../src/check-receipt.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {inspectWorkerJob} from '../src/windows-job.ts';
 import {stateTaskQueue} from '../src/worker-queue.ts';
-import {nativeChildEnvironment,nativeLaunchEnvironment,nativeLaunchFingerprint,nativeLaunchMismatch,restoreTemporalNativeEnvironment,temporalNativeEnvironment,writeNativeLaunch} from '../src/native-launch-environment.ts';
+import {completeNativeLaunchEnvironment,hasCompleteNativeLaunchEnvironment,nativeChildEnvironment,nativeLaunchEnvironment,nativeLaunchFingerprint,nativeLaunchIdentity,nativeLaunchMismatch,nativeProbeEnvironment,restoreTemporalNativeEnvironment,temporalNativeEnvironment,writeNativeLaunch} from '../src/native-launch-environment.ts';
 
 test('native worker launches carry experimental read enforcement and clear a stale setting',()=>{
  const enforce={CRUCIBLE_READ_GUARD:'enforce'};
@@ -35,7 +38,7 @@ import {core,fixture,hc,projectStartupFixture,until} from './native-launch-envir
 
 const execute=promisify(execFile);
 
-test('PowerShell startup recovers a missing project Orchestrator with a live Worker and a different PATH',{skip:herdrCoreSkip},async t=>{
+test('PowerShell startup recovers a missing project Orchestrator with a live Worker and a different PATH',{skip:herdrCoreSkip||windowsPowerShellStartup},async t=>{
  const {f,repo,git,store,project,route,draft,hold,settledSelection,backend,configFile,configContents,preflightHold,preflightEntered,
   binding,startWorker,originalWorker,originalWorkerTerminal,start,transcript,detach,observeCoreOwners,list,coreState,stale,staleTerminal}=await projectStartupFixture(t);
  writeFileSync(preflightHold,'');
@@ -228,6 +231,35 @@ test('only opted-in machine leases change the native environment fingerprint',()
  assert.equal(temporalNativeEnvironment(enabled).CRUCIBLE_MACHINE_LEASES,'1');
 });
 
+test('the verification slot setting reaches Core-launched checks and keeps older launch records valid (#789)',()=>{
+ const slots={HERDR_FACTORY_VERIFICATION_SLOTS:'2'};
+ assert.equal(nativeChildEnvironment(slots).HERDR_FACTORY_VERIFICATION_SLOTS,'2');
+ assert.equal(temporalNativeEnvironment(slots).HERDR_FACTORY_VERIFICATION_SLOTS,'2');
+ // A CLI shell without the setting still matches a Runner that sets it, in both directions.
+ assert.equal(nativeLaunchFingerprint(slots),nativeLaunchFingerprint({}));
+ assert.equal(nativeLaunchMismatch(nativeLaunchIdentity(slots),{}),undefined);
+ assert.equal(nativeLaunchMismatch(nativeLaunchIdentity({}),slots),undefined);
+ // A worker recorded before the setting was transported keeps the value it inherits on restart.
+ const older=nativeLaunchEnvironment({});
+ assert.equal(nativeChildEnvironment({HERDR_FACTORY_VERIFICATION_SLOTS:'3'},older).HERDR_FACTORY_VERIFICATION_SLOTS,'3');
+ assert.equal(nativeChildEnvironment({HERDR_FACTORY_VERIFICATION_SLOTS:'3'},nativeLaunchEnvironment(slots)).HERDR_FACTORY_VERIFICATION_SLOTS,'2');
+ const root=mkdtempSync(join(tmpdir(),'hf-slots-')),entry=join(root,'entry.mjs');
+ try{
+  const file=writeNativeLaunch(join(root,'launch.mjs'),entry,[],slots);
+  assert.match(readFileSync(file,'utf8'),/"HERDR_FACTORY_VERIFICATION_SLOTS":"2"/);
+  // An invocation launched before the setting was transported recovers under a Runner that now sets it.
+  const before=writeNativeLaunch(join(root,'before.mjs'),entry,[],{});
+  assert.equal(writeNativeLaunch(before,entry,[],slots),before);
+  assert.throws(()=>writeNativeLaunch(file,entry,[],{HERDR_FACTORY_VERIFICATION_SLOTS:'3'}),/Retained native launch environment changed/);
+ }finally{rmSync(root,{recursive:true,force:true});}
+ const recorded=completeNativeLaunchEnvironment({});
+ assert.equal(hasCompleteNativeLaunchEnvironment(recorded),true);
+ delete recorded.HERDR_FACTORY_VERIFICATION_SLOTS;
+ assert.equal(hasCompleteNativeLaunchEnvironment(recorded),true,'a worker recorded before the setting existed still restarts');
+ delete recorded.PATH;
+ assert.equal(hasCompleteNativeLaunchEnvironment(recorded),false);
+});
+
 test('a retained worker restart restores the installation state and filters captured environment keys',()=>{
  const state=resolve('fixture-state');
  const capture=nativeLaunchEnvironment({CRUCIBLE_DEFAULT_STATE:state,PATH:'fixture-bin',CRUCIBLE_MACHINE_LEASES:'1'});
@@ -271,6 +303,34 @@ test('owned invocation receives caller native settings paths across the real Her
  assert.equal(result.codex,true);assert.equal(result.app,true);assert.equal(result.cbmCache,true);assert.equal(result.cbmRuntime,true);assert.equal(result.version,'1.0.105');assert.equal(result.autoUpdate,'false');
  assert.equal(result.copilotExe,true);assert.equal(result.ghExe,true);
  const bootstrap=readFileSync(join(directory,'launch.mjs'),'utf8');assert.equal(bootstrap.includes('NEVER_SERIALIZE_THIS_VALUE'),false);
+});
+
+test('the check environment probe restores exactly what a native launch restores',()=>{
+ const root=mkdtempSync(join(tmpdir(),'hf-native-probe-'));
+ try{
+  for(const environment of [{...process.env,PATHEXT:'.COM;.EXE',CRUCIBLE_MACHINE_LEASES:'0'},{...process.env,CRUCIBLE_MACHINE_LEASES:'1'}]){
+   const source=readFileSync(writeNativeLaunch(join(root,randomUUID()+'.mjs'),join(root,'entry.mjs'),[],environment),'utf8');
+   const captured=JSON.parse(/^const environment=(.*);$/m.exec(source)![1]!);
+   assert.deepEqual(nativeProbeEnvironment(environment),captured);
+  }
+ }finally{cleanupDirectory(root);}
+});
+
+test('the check environment probe sees the caller PATHEXT that the launched check restored (#787)',{skip: herdrCoreSkip},async t=>{
+ // The Herdr Core service keeps its own PATHEXT; a probe without the caller's value never matches a retained check on Windows.
+ const f=fixture(),directory=join(f.root,'invocation'),id=randomUUID();
+ const adapter=new HerdrAdapter(core,{...f.environment,PATHEXT:'.COM;.EXE;.CRUCIBLE787'});
+ const handle=await adapter.launch({id,directory,cwd:f.root,executable:process.execPath,args:['-e','console.log(process.env.PATHEXT)'],timeoutMs:30000});
+ t.after(async()=>{
+  await adapter.stop(handle);const items=(await hc('ls','--all','--json','--label','factory-invocation='+id)).terminals;
+  for(const item of items)await hc('rm','--json',item.address);
+  cleanupDirectory(f.root);
+ });
+ await until(async()=>(await adapter.observe(handle)).state==='completed');
+ assert.equal(readFileSync(join(directory,'stdout.log'),'utf8').trim(),'.COM;.EXE;.CRUCIBLE787');
+ const retained=retainedCheckEnvironment({id,directory});
+ assert.ok(retained,'the launched check records its environment');
+ assert.equal(await adapter.checkEnvironment(f.root),retained,'the probe and the launched check see the same environment');
 });
 
 test('native launch clears stale selectors and retains its captured environment without serializing credentials',async t=>{

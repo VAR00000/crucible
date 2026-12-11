@@ -4,7 +4,6 @@ import {herdrCoreSkip} from '../fixture-prerequisites.ts';
 import {mkdtempSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {setTimeout} from 'node:timers/promises';

@@ -1,0 +1,1 @@
+- Dashboard actions that run a Crucible command (new goals, replies, starting or retrying delivery) are no longer refused as "would act as owner" when the connected Claude Code chat started the dashboard: the command drops the chat's Claude Code and superagent markers, since the dashboard's owner key already authorized it (#835).

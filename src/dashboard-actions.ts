@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import type {TicketBinding} from './tickets.ts';
 import {randomUUID} from 'node:crypto';
-import {closeSync,existsSync,mkdirSync,openSync,readdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {closeSync,existsSync,mkdirSync,openSync,readFileSync,writeFileSync} from 'node:fs';
 import {isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {FactoryStore} from './store.ts';
 import {factoryRoot} from './dashboard-launch.ts';
@@ -97,18 +97,29 @@ export function projectFile(state:string,project:{id:string;repo:string;configFi
   return repositoryProjectFile(project.repo);
 }
 
-/** Runs a factory command detached, as the human would from a terminal; its output goes to a log beside the state. */
-async function runCli(state:string,args:string[]):Promise<void> {
+/**
+ * Runs a factory command detached, as the human would from a terminal; its output goes to a log beside the state.
+ * The dashboard's owner key already authorized the action, so the command drops the Claude Code and superagent markers
+ * the dashboard inherited from whatever started it, such as the connected chat during chat-only onboarding (#835).
+ */
+export async function runCli(state:string,args:string[]):Promise<void> {
   const directory = join(state,'dashboard','actions');
   mkdirSync(directory,{recursive:true});
   const id = new Date().toISOString().replace(/[:.]/g,'-')+'-'+args[0];
   const log = openSync(join(directory,id+'.log'),'a');
   try {
     const child = spawn(process.execPath,['--no-warnings',join(factoryRoot,'src','cli.ts'),...args,...(args[0]==='intake'?['--json']:[]),'--state',state],
-      {cwd:factoryRoot,detached:true,stdio:['ignore',log,log],windowsHide:true});
+      {cwd:factoryRoot,env:ownerCommandEnvironment(process.env),detached:true,stdio:['ignore',log,log],windowsHide:true});
     await once(child,'spawn');
     child.unref();
   } finally {closeSync(log);}
+}
+const inheritedMarkers=['CLAUDECODE','CLAUDE_CODE_SESSION_ID','CRUCIBLE_SUPERAGENT_TOKEN','CRUCIBLE_SUPERAGENT_RUN','CRUCIBLE_SUPERAGENT_NAME','CRUCIBLE_SUPERAGENT_SESSION'];
+function ownerCommandEnvironment(env:NodeJS.ProcessEnv):NodeJS.ProcessEnv {
+  const owner={...env};
+  // Windows environment names are case-insensitive, so match them that way.
+  for (const name of Object.keys(owner)) if (inheritedMarkers.includes(name.toUpperCase())) delete owner[name];
+  return owner;
 }
 function message(state:string,text:string,extension='txt'):string {
   const directory = join(state,'dashboard','actions');
