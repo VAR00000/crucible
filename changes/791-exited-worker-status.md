@@ -1,0 +1,1 @@
+- On Windows, `crucible status` and the dashboard no longer treat a Factory worker that has just exited as running while another process still holds it open. Status now says no worker is running, and the dashboard restarts it, right after the exit.

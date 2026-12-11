@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -45,6 +45,64 @@ test('Core receives one executable and one launcher for a supervised worker',asy
   const exit=workerEvents(state).find(event=>event.event==='exit');
   assert.equal(exit?.code,0);
   assert.equal(exit.stderr,'fixture native stderr');
+});
+
+test('an exited worker that something still holds open is not running',
+  {skip:process.platform!=='win32'&&process.platform!=='linux'?'process liveness is read only on Windows and Linux':false},async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-worker-exited-'));
+  const file=join(root,'factory.sqlite'),store=new FactoryStore(file);
+  const worker=`import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
+    new FactoryStore(${JSON.stringify(file)}).claimRunner({address:'127.0.0.1:1',namespace:'default',taskQueue:'fixture',identity:'fixture'},'fixture');
+    console.log('ready');setInterval(()=>{},1000);`;
+  const holders:ReturnType<typeof spawn>[]=[];
+  t.after(async()=>{
+    for(const holder of holders){
+      const closed=once(holder,'close');
+      if(holder.exitCode===null&&holder.signalCode===null)holder.kill();
+      await closed;
+    }
+    store.close();
+    rmSync(root,{recursive:true,force:true});
+  });
+  const ready=async(child:ReturnType<typeof spawn>,line:string)=>{
+    let output='';
+    child.stdout!.on('data',chunk=>{output+=chunk;});
+    const exited=once(child,'exit').then(()=>{throw Error('A fixture process exited early: '+output);});
+    await Promise.race([exited,(async()=>{while(!output.includes(line))await new Promise(resolve=>setTimeout(resolve,50));})()]);
+  };
+  if(process.platform==='linux'){
+    // The worker's parent never reaps it, so the killed worker stays listed as a zombie.
+    const parent=spawn('sh',['-c','"$0" --input-type=module -e "$1" & exec sleep 120',process.execPath,worker],
+      {stdio:['ignore','pipe','inherit']});
+    holders.push(parent);
+    await ready(parent,'ready');
+  }else{
+    const child=spawn(process.execPath,['--input-type=module','-e',worker],{windowsHide:true,stdio:['ignore','pipe','inherit']});
+    holders.push(child);
+    await ready(child,'ready');
+  }
+  const owner=store.runnerOwner()!;
+  assert.ok(store.runnerIsAlive());
+  if(process.platform==='linux'){
+    process.kill(owner.pid,'SIGKILL');
+    const deadline=Date.now()+10_000;
+    while(readFileSync(`/proc/${owner.pid}/stat`,'utf8').split(') ')[1]?.[0]!=='Z'){
+      assert.ok(Date.now()<deadline,'The killed worker did not become a zombie');
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+  }else{
+    // Another process keeps a handle to the worker, as a watcher or terminal host does after it exits.
+    const powershell=join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+    const holder=spawn(powershell,['-NoProfile','-NonInteractive','-Command',
+      `$p=[Diagnostics.Process]::GetProcessById(${owner.pid}); $null=$p.Handle; [Console]::Out.WriteLine('held'); Start-Sleep 120`],
+      {windowsHide:true,stdio:['ignore','pipe','inherit']});
+    holders.unshift(holder);
+    await ready(holder,'held');
+    assert.equal(stopOwnedProcess(owner.pid,owner.identity),'stopped');
+  }
+  // Windows still lists the exited process with its creation time, yet it is no longer the running worker.
+  if(process.platform==='win32')assert.equal(processIdentity(owner.pid),owner.identity);
+  assert.equal(store.runnerIsAlive(),false);
 });
 
 test('every generated worker pane name fits the Herdr name rules',()=>{
@@ -370,7 +428,9 @@ test('only explicit kill evidence identifies external termination when the termi
   assert.equal(workerTerminalExit({exit_code:-1,signal:'SIGKILL'}).reason,'killed externally');
 });
 
-for(const mode of ['exit','kill','requested stop','exception','native status','early'])test(`worker supervision records a real worker after ${mode}`,{timeout:20_000},async t=>{
+// A native status is a Windows NTSTATUS exit code such as an access violation; other systems truncate it.
+for(const mode of ['exit','kill','requested stop','exception','native status','early'])test(`worker supervision records a real worker after ${mode}`,
+  {timeout:20_000,skip:mode==='native status'&&process.platform!=='win32'&&'NTSTATUS exit codes exist only on Windows'},async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-worker-evidence-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
   const entry=fileURLToPath(new URL('../src/temporal/run-worker.mjs',import.meta.url));
@@ -456,7 +516,9 @@ for(const mode of ['exit','kill','requested stop','exception','native status','e
       else assert.equal(exit.code,0xc0000005);
     }else{
       if(mode==='exit')assert.equal(exit.code,37);
-      assert.equal(exit.reason,mode==='requested stop'?'requested stop':`exited with code ${exit.code}, cause unknown`);
+      // Windows reports only TerminateProcess's exit code; elsewhere the supervisor sees the kill signal itself.
+      const killed=mode==='kill'&&process.platform!=='win32';
+      assert.equal(exit.reason,mode==='requested stop'?'requested stop':killed?'killed externally':`exited with code ${exit.code}, cause unknown`);
       assert.equal(exit.stderr?.split('\n').length,12);
       assert.match(exit.stderr!,/diagnostic first\ndiagnostic last$/);
     }
