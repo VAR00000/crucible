@@ -3,6 +3,7 @@ import {isAbsolute,join} from 'node:path';
 import {setTimeout} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import type {FactoryStore} from './store.ts';
+import {defaultHerdrCorePath} from './herdr-core-path.ts';
 
 const execute=promisify(execFile);
 function herdrExecutable(file:string) {
@@ -10,7 +11,7 @@ function herdrExecutable(file:string) {
   return file;
 }
 export const herdrAppExecutable=()=>herdrExecutable(process.env.HERDR_APP_PATH??join(process.env.LOCALAPPDATA??'','Programs/herdr-app/herdr-app.exe'));
-export const herdrCoreExecutable=()=>herdrExecutable(process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA??'','Programs/herdr-core/hc.exe'));
+export const herdrCoreExecutable=()=>herdrExecutable(process.env.HERDR_CORE_PATH??defaultHerdrCorePath());
 class HerdrAppRejection extends Error {}
 
 export async function herdrApp(command:string,args?:Record<string,unknown>):Promise<any>{

@@ -175,6 +175,7 @@ async function nativeServiceRecovery(t,usePostgres,planning=false){
           const retained=handle??{...invocation,address:`retained:${id}`};
           if((await adapter.observe(retained)).state==='running')await adapter.stop(retained);
         }
+      // biome-ignore lint/nursery/noFloatingPromises: postgresService().close() is synchronous.
       }finally{try{await server?.close();}finally{try{store?.close();}finally{postgres?.close();}}}
     }
   }
