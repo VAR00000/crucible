@@ -649,3 +649,23 @@ test('a review child has an overall deadline independent of activity retries',as
   await workflow.activate([resolveActivity(stop.seq,'stopped')]);
   assert.match((await workflow.query('controlState')).aggregateHold.reason,/^Final review could not run: .*20.minute/i);
 });
+
+test('a refused prototype preparation blocks its outcome once with the refusal instead of retrying',async t=>{
+  const workflow=await execution(t);
+  const acquire=scheduled(await begin(workflow,['spike'],1),'acquireGoalSlot');
+  const prepare=scheduled(await workflow.activate([resolveActivity(acquire.seq,true)]),'prepareGoalOutcome');
+  assert.equal(prepare.retryPolicy?.maximumAttempts??0,0,'the refusal, not the policy, ends the attempts');
+  const refusal='A prototype ticket cannot set up project checks; deliver the check setup first';
+  const commands=await workflow.activate([{resolveActivity:{seq:prepare.seq,result:{failed:{failure:{
+    message:'Activity task failed',activityFailureInfo:{activityType:{name:'prepareGoalOutcome'},activityId:String(prepare.seq)},
+    cause:{message:refusal,applicationFailureInfo:{type:'PROTOTYPE_BOOTSTRAP_REFUSED',nonRetryable:true}},
+  }}}}}]);
+  assert.equal(scheduled(commands,'prepareGoalOutcome'),undefined,'no second preparation');
+  const release=scheduled(commands,'releaseGoalSlot');
+  assert.ok(release);
+  const done=await workflow.activate([resolveActivity(release.seq,undefined)]);
+  assert.ok(!done.some(command=>command.failWorkflowExecution),'the goal reports the refusal instead of failing');
+  const [receipt]=(await workflow.query('outcomeReceipts'));
+  assert.equal(receipt.status,'Blocked');
+  assert.equal(receipt.reason,refusal);
+});
