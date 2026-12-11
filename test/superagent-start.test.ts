@@ -2,8 +2,9 @@ import './require-harness.ts';
 import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {delimiter,join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {Context} from '@temporalio/activity';
 import {backendIntakeCommand} from '../src/backend-command.ts';
@@ -97,6 +98,40 @@ test('a project start grant binds the qualified native permission settings for e
   const result=f.run(f.submit,f.name);
   assert.equal(result.status,0,result.stderr);
   assert.equal(f.store.intakes()[0]?.temporalBackend?.commands.codex?.codexPermissions?.fingerprint,codexPermissionFingerprint(workspace));
+});
+
+test('granting start locates the CLI without a provider probe and binds its executable',t=>{
+  const claude={cli:'claude',model:'claude-haiku-5-5',reasoning:'low'} as const;
+  const roles={orchestrator:claude,developer:claude,verifier:claude};
+  const bin=mkdtempSync(join(tmpdir(),'hf-grant-cli-')),executable=join(bin,process.platform==='win32'?'claude.exe':'claude');
+  writeFileSync(executable,'#!/bin/sh\nexit 1\n',{mode:0o755});
+  // The fixture captures its environment when it is created, so the CLI's directory goes on PATH first.
+  const path=process.env.PATH;
+  process.env.PATH=bin+delimiter+(path??'');
+  t.after(()=>{process.env.PATH=path;rmSync(bin,{recursive:true,force:true});});
+  const f=startFixture(t,{backend:{roles},permissions:{yolo:false}}),project=loadProject(f.config);
+  // No qualified selection exists and any provider probe fails, as with a signed-out Claude CLI.
+  assert.equal(f.grant().project,f.original.id);
+  const select=(command:string)=>{
+    const selected=f.store.requestSelection(project,{configuration:{version:1,roles},commands:{claude:{executable:command,args:[]}}});
+    f.store.completeSelection(selected.revision,project.id);
+  };
+  select(executable);
+  const result=f.run(f.submit,f.name);
+  assert.equal(result.status,0,result.stderr);
+  select(join(f.state,'elsewhere','claude'));
+  f.refuse(f.submit,/worker permissions changed/i);
+});
+
+test('setup can grant a fresh intake on an approved bootstrap project',t=>{
+  const f=startFixture(t,{checks:[],bootstrap:true});
+  assert.equal(f.grant().project,f.original.id);
+  const status=f.run(['setup','status',f.original.id,'--json']);
+  assert.equal(status.status,0,status.stderr);
+  assert.deepEqual(JSON.parse(status.stdout).superagent.agents[0].grants,[{project:f.original.id,permission:'start'}]);
+  const result=f.run(f.intake,f.name);
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(f.store.intakes()[0]?.temporalProject?.bootstrap,true);
 });
 
 test('superagent start uses the registered project file and refuses caller copies',t=>{
