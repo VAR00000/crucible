@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {mkdirSync,mkdtempSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {executeFixtureSync,launchFixtureSync} from './fixture-process.ts';
 import {fileURLToPath} from 'node:url';
 import {captureInstructions} from '../src/engineering-skills.ts';
@@ -20,6 +20,9 @@ import {isGuardCommand} from '../src/guard-command-corpus.ts';
 import {roleInvocationPolicy} from '../src/role-invocation-policy.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
+// Codex runs shell commands through PowerShell only on Windows, and the guard parses PowerShell with Windows PowerShell.
+// Off Windows the guard refuses these forms, so tests that expect them admitted are Windows-only.
+const powershellOnly={skip:process.platform!=='win32'&&'The guard recognizes PowerShell edit forms only on Windows'};
 
 const directory=mkdtempSync(join(tmpdir(),'hf-hook-cli-')),snapshot=captureInstructions(directory),policy=join(directory,'policy.json');
 const invocation:MvpHookPolicy={version:1,invocation:'cli-test',mode:'review',cwd:directory,snapshot,allowedPaths:null};
@@ -63,14 +66,16 @@ test('the guard corpus declares decisions in observe and enforce mode across nat
  const fixture=developerWorktree();
  t.after(()=>rmSync(fixture.root,{recursive:true,force:true}));
  t.after(()=>{process.env.CRUCIBLE_READ_GUARD='enforce';});
- writeFileSync(join(fixture.cwd,'package.json'),JSON.stringify({scripts:{test:'node --test',check:'node --version'}}));
+ writeFileSync(join(fixture.cwd,'package.json'),JSON.stringify({scripts:{test:'node --test',check:'node --version','test:changed':'node --test'}}));
  fixture.git(fixture.repo,'commit','--allow-empty','-m','Later target');
  const later=fixture.git(fixture.repo,'rev-parse','HEAD');
  const rawCheck='cargo test --locked';
  const scheduled=serializedCheckShell(fixture.cwd,{executable:'cargo',args:['test','--locked']});
  type Decision='allow'|'observe'|'deny';
  const corpus=JSON.parse(readFileSync(new URL('./fixtures/guard-commands.json',import.meta.url),'utf8')) as
-  {mode:MvpHookPolicy['mode']|'all';command:string;cwd:string;tool?:string;pinned?:true;observe:Decision;enforce:Decision}[];
+  {mode:MvpHookPolicy['mode']|'all';command:string;cwd:string;tool?:string;pinned?:true;windows?:true;observe:Decision;enforce:Decision}[];
+ // A windows row holds a PowerShell form that Codex runs only on Windows.
+ if(process.platform!=='win32')corpus.splice(0,corpus.length,...corpus.filter(row=>!row.windows));
  const privateCorpus=process.env.CRUCIBLE_GUARD_CORPUS;
  if(privateCorpus){
   const rows:unknown[]=JSON.parse(readFileSync(privateCorpus,'utf8'));
@@ -222,7 +227,7 @@ function writeLocalCheckFixtures(cwd:string){
  writeFileSync(join(cwd,'node_modules','.bin','prettier.cmd'),'fixture');
 }
 
-test('Developer shell recognition covers scoped check, Git, edit, patch and redirection forms',()=>{
+test('Developer shell recognition covers scoped check, Git, edit, patch and redirection forms',powershellOnly,()=>{
  const fixture=developerWorktree(),{cwd,policy,git}=fixture,change=readMvpHookPolicy(policy);
  const evaluate=(cmd:string)=>evaluateMvpHook(change,'codex',
   {cwd,hook_event_name:'PreToolUse',tool_name:'Bash',tool_input:{command:cmd}},policy);
@@ -299,9 +304,10 @@ test('Developer shell recognition preserves outside, state and ambiguous refusal
   const result=evaluate(cmd);
   assert.equal(result.allowed,false,cmd);
  }
+ // A redirection to a null device writes nothing, so an outside read with one is observed like any other read.
+ assert.equal(observeCall(fixture,'Bash',{command:'Get-Content ../repo/private.txt 2>$null'}),'');
  for(const cmd of [
   "Get-Content README.md > ../repo/out.txt",
-  'Get-Content ../repo/private.txt 2>$null',
   `git -C '${repo}' commit -m "outside"`,
   `$path = '${join(state,'report.json')}'; 'fixture' | Set-Content -LiteralPath $path`,
   unboundProbe,
@@ -310,7 +316,7 @@ test('Developer shell recognition preserves outside, state and ambiguous refusal
  assert.match(observeCall(verifier,'Bash',{command:unboundProbe}),/deny/);
 });
 
-test('every recognized PowerShell command checks outside redirections in an edit chain',()=>{
+test('every recognized PowerShell command checks outside redirections in an edit chain',powershellOnly,()=>{
  const {cwd,policy}=developerWorktree(),change=readMvpHookPolicy(policy);
  writeLocalCheckFixtures(cwd);
  const evaluate=(command:string)=>evaluateMvpHook(change,'codex',
@@ -350,7 +356,7 @@ test('PowerShell instance methods require a proven text receiver for Replace',()
  }
 });
 
-test('relative .NET write destinations are observed by default and refused in enforce mode',()=>{
+test('relative .NET write destinations are observed by default and refused in enforce mode',powershellOnly,()=>{
  const fixture=developerWorktree();
  const commands=[
   "[IO.File]::WriteAllText('README.md','sample')",
@@ -373,7 +379,7 @@ test('relative .NET write destinations are observed by default and refused in en
  }),/deny/);
 });
 
-test('Developer admits scoped PowerShell text edits and executes a static write',()=>{
+test('Developer admits scoped PowerShell text edits and executes a static write',powershellOnly,()=>{
  const fixture=developerWorktree(),{cwd,root}=fixture,readme=join(cwd,'README.md');
  const initial='fixture\r\nstart\r\nkeep\r\nstart\r\ncandidate\r\nend\r\n';
  writeFileSync(readme,initial);
@@ -394,7 +400,7 @@ test('Developer admits scoped PowerShell text edits and executes a static write'
  assert.equal(readFileSync(readme,'utf8'),initial.replace('fixture','sample').replace('candidate','samplecandidate'));
 });
 
-test('Developer npm test observes earlier package file edits and refuses them in enforce mode',()=>{
+test('Developer npm test observes earlier package file edits and refuses them in enforce mode',powershellOnly,()=>{
  const fixture=developerWorktree(),{cwd,git}=fixture;
  mkdirSync(join(cwd,'nested'));
  writeFileSync(join(cwd,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
@@ -434,6 +440,43 @@ test('Developer npm test admits existing pretest and posttest scripts',()=>{
   scripts:{test:'node --test',pretest:'echo before',posttest:'echo after'},
  }));
  assert.equal(observeCall(fixture,'exec_command',{command:'npm test'}),'');
+});
+
+test('a quoted test name alternation reaches npm only without a cmd.exe shim',t=>{
+ const fixture=developerWorktree();
+ t.after(()=>rmSync(fixture.root,{recursive:true,force:true}));
+ writeFileSync(join(fixture.cwd,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
+ const change=readMvpHookPolicy(fixture.policy);
+ const evaluate=(command:string)=>evaluateMvpHook(change,'codex',
+  {cwd:fixture.cwd,hook_event_name:'PreToolUse',tool_name:'exec_command',tool_input:{command}},fixture.policy).allowed;
+ const commands=["npm test -- README.md --test-name-pattern 'a|b'","npm test -- README.md '--test-name-pattern=a|b'"];
+ if(process.platform!=='win32'){
+  for(const command of commands)assert.equal(evaluate(command),true,command);
+  return;
+ }
+ // PowerShell runs npm.ps1 and Bash runs npm, which start Node directly; npm.cmd alone would pass the | to cmd.exe.
+ const path=process.env.PATH;
+ t.after(()=>{process.env.PATH=path;});
+ for(const [shims,allowed] of [[['npm','npm.cmd','npm.ps1'],true],[['npm.cmd'],false],[['npm','npm.cmd'],false]] as const){
+  const bin=mkdtempSync(join(fixture.root,'npm-'));
+  for(const shim of shims)writeFileSync(join(bin,shim),'fixture');
+  process.env.PATH=bin+';'+path;
+  for(const command of commands)assert.equal(evaluate(command),allowed,shims.join(',')+': '+command);
+ }
+});
+
+test('a chain may read the worktree file that its earlier redirection creates',t=>{
+ const fixture=developerWorktree();
+ t.after(()=>rmSync(fixture.root,{recursive:true,force:true}));
+ writeFileSync(join(fixture.cwd,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
+ const change=readMvpHookPolicy(fixture.policy);
+ const evaluate=(command:string)=>evaluateMvpHook(change,'codex',
+  {cwd:fixture.cwd,hook_event_name:'PreToolUse',tool_name:'exec_command',tool_input:{command}},fixture.policy).allowed;
+ assert.equal(evaluate('npm test -- README.md > red.log 2>&1; Get-Content red.log -Tail 20'),true);
+ assert.equal(evaluate('npm test -- README.md > red.log 2>&1; tail -n 20 red.log'),true);
+ // Only the redirection target becomes readable before it exists.
+ assert.equal(evaluate('npm test -- README.md > red.log; Get-Content other.log -Tail 20'),false);
+ assert.equal(evaluate('Get-Content red.log -Tail 20; npm test -- README.md > red.log'),false);
 });
 
 test('a project check does not require unrestricted source writes',t=>{
@@ -501,7 +544,8 @@ test('Developer test runners use the assigned package and newly guarded writes f
   process.env.PATH=repo;
   assert.equal(evaluate('vitest run','.'),false);
   process.env.PATH=join(cwd,'node_modules','.bin');
-  assert.equal(evaluate('vitest run','.'),true);
+  // A bare vitest resolves to its Windows command shim; off Windows the guard refuses it.
+  assert.equal(evaluate('vitest run','.'),process.platform==='win32');
  }finally{
   if(path===undefined)delete process.env.PATH;
   else process.env.PATH=path;
@@ -580,7 +624,8 @@ test('Git for Windows installation diff settings allow all ordinary Developer di
  }
 });
 
-test('worktree attributes cannot activate an installation diff helper',()=>{
+// Git for Windows ships the astextplain driver in its installation config; the guard's Git ignores GIT_CONFIG_SYSTEM.
+test('worktree attributes cannot activate an installation diff helper',{skip:process.platform!=='win32'&&'Only Git for Windows ships an installation diff driver'},()=>{
  const {root,cwd,policy}=developerWorktree(),change=readMvpHookPolicy(policy);
  const system=process.env.GIT_CONFIG_SYSTEM;
  process.env.GIT_CONFIG_SYSTEM=join(root,'installation.gitconfig');
@@ -613,7 +658,10 @@ for(const level of ['local','worktree'] as const)test(`Git safety checks cover $
  }
 });
 
-for(const level of ['local','worktree'] as const)test(`a commit refuses active hooks from ${level} Git configuration`,()=>{
+// Hooks defined in Git configuration need a Git that has `git hook list`.
+const configHooks=spawnSync('git',['hook','list','pre-commit'],{encoding:'utf8'}).status!==129;
+for(const level of ['local','worktree'] as const)test(`a commit refuses active hooks from ${level} Git configuration`,
+ {skip:!configHooks&&'This Git has no hooks defined in configuration (git hook list)'},()=>{
  const {repo,cwd,policy,git}=developerWorktree(),change=readMvpHookPolicy(policy);
  git(repo,'config','--local','extensions.worktreeConfig','true');
  git(cwd,'config',`--${level}`,'hook.fixture-lint.command','exit 0');

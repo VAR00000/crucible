@@ -2,8 +2,9 @@ import './require-harness.ts';
 import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {delimiter,join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {Context} from '@temporalio/activity';
 import {backendIntakeCommand} from '../src/backend-command.ts';
@@ -97,6 +98,40 @@ test('a project start grant binds the qualified native permission settings for e
   const result=f.run(f.submit,f.name);
   assert.equal(result.status,0,result.stderr);
   assert.equal(f.store.intakes()[0]?.temporalBackend?.commands.codex?.codexPermissions?.fingerprint,codexPermissionFingerprint(workspace));
+});
+
+test('granting start locates the CLI without a provider probe and binds its executable',t=>{
+  const claude={cli:'claude',model:'claude-haiku-5-5',reasoning:'low'} as const;
+  const roles={orchestrator:claude,developer:claude,verifier:claude};
+  const bin=mkdtempSync(join(tmpdir(),'hf-grant-cli-')),executable=join(bin,process.platform==='win32'?'claude.exe':'claude');
+  writeFileSync(executable,'#!/bin/sh\nexit 1\n',{mode:0o755});
+  // The fixture captures its environment when it is created, so the CLI's directory goes on PATH first.
+  const path=process.env.PATH;
+  process.env.PATH=bin+delimiter+(path??'');
+  t.after(()=>{process.env.PATH=path;rmSync(bin,{recursive:true,force:true});});
+  const f=startFixture(t,{backend:{roles},permissions:{yolo:false}}),project=loadProject(f.config);
+  // No qualified selection exists and any provider probe fails, as with a signed-out Claude CLI.
+  assert.equal(f.grant().project,f.original.id);
+  const select=(command:string)=>{
+    const selected=f.store.requestSelection(project,{configuration:{version:1,roles},commands:{claude:{executable:command,args:[]}}});
+    f.store.completeSelection(selected.revision,project.id);
+  };
+  select(executable);
+  const result=f.run(f.submit,f.name);
+  assert.equal(result.status,0,result.stderr);
+  select(join(f.state,'elsewhere','claude'));
+  f.refuse(f.submit,/worker permissions changed/i);
+});
+
+test('setup can grant a fresh intake on an approved bootstrap project',t=>{
+  const f=startFixture(t,{checks:[],bootstrap:true});
+  assert.equal(f.grant().project,f.original.id);
+  const status=f.run(['setup','status',f.original.id,'--json']);
+  assert.equal(status.status,0,status.stderr);
+  assert.deepEqual(JSON.parse(status.stdout).superagent.agents[0].grants,[{project:f.original.id,permission:'start'}]);
+  const result=f.run(f.intake,f.name);
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(f.store.intakes()[0]?.temporalProject?.bootstrap,true);
 });
 
 test('superagent start uses the registered project file and refuses caller copies',t=>{
@@ -249,4 +284,100 @@ test('the reference identifies the run-time settings outside the superagent star
   const reference=readFileSync(new URL('../docs/REFERENCE.md',import.meta.url),'utf8');
   assert.ok(/legacy Copilot model and (?:reasoning )?effort[^\n]*global owner-response timeout[^\n]*run time[^\n]*outside the (?:start )?snapshot/i.test(reference),
     'Document that these three settings are resolved at run time, outside the snapshot.');
+});
+
+test('a start grant goes stale when the project target changes, and setup status and the refusal name the change',t=>{
+  const f=startFixture(t);
+  f.git('branch','dev');
+  f.grant();
+  const fresh=JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout);
+  assert.equal(fresh.superagent.registration.status,'done');
+  f.configure({target:'dev'});
+  const status=f.run(['setup','status',f.original.id,'--json']);
+  assert.equal(status.status,0,status.stderr);
+  const {registration,agents}=JSON.parse(status.stdout).superagent;
+  assert.equal(registration.status,'missing');
+  assert.match(registration.reason,/target main -> dev/);
+  assert.match(registration.reason,/--grant start --project 'sample'/);
+  assert.deepEqual(agents[0].grants[0].changes,['target main -> dev']);
+  const list=f.run(['superagent','list','--json']);
+  assert.equal(list.status,0,list.stderr);
+  assert.deepEqual(JSON.parse(list.stdout)[0].startGrants[0].stale.changes,['target main -> dev']);
+  assert.match(f.run(['superagent','list']).stdout,/start for sample is stale: target main -> dev/);
+  f.refuse(f.intake,/target main -> dev/);
+  assert.deepEqual(f.store.intakes(),[]);
+  // The owner's re-grant is the one confirmation: it follows the project file to the new target.
+  assert.equal(f.grant().target,'dev');
+  assert.equal(f.store.project(f.original.id).target,'dev');
+  const after=JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout);
+  assert.equal(after.superagent.registration.status,'done');
+  const result=f.run(f.intake,f.name);
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(f.store.intakes()[0]?.temporalProject?.target,'dev');
+});
+
+test('a stale start grant names changed checks and worker permissions',t=>{
+  const f=startFixture(t);
+  f.grant();
+  f.configure({checks:[{...f.original.checks[0],args:['--help']}],concurrency:1});
+  const {registration}=JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout).superagent;
+  assert.equal(registration.status,'missing');
+  assert.match(registration.reason,/checks/);
+  assert.match(registration.reason,/worker permissions/);
+  f.refuse(f.intake,/checks and worker permissions changed/);
+});
+
+test('a project with goals moves to a new target in place after one owner re-approval',t=>{
+  const f=startFixture(t);
+  f.git('branch','dev');
+  f.grant();
+  const earlier=f.run(f.intake,f.name);
+  assert.equal(earlier.status,0,earlier.stderr);
+  f.configure({target:'dev'});
+  const {registration}=JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout).superagent;
+  assert.equal(registration.status,'missing');
+  assert.match(registration.reason,/target main -> dev.*move project sample to the new target.*--grant start --project 'sample'/);
+  f.refuse(f.intake,/target main -> dev.*--grant start --project 'sample'/);
+  assert.equal(f.grant().target,'dev');
+  assert.equal(f.store.project(f.original.id).target,'dev');
+  assert.equal(JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout).superagent.registration.status,'done');
+  const result=f.run(f.intake,f.name);
+  assert.equal(result.status,0,result.stderr);
+  // The earlier goal keeps the target it was approved for; the new request goes to the new target.
+  assert.deepEqual(f.store.intakes().map(item=>[item.project,item.temporalProject?.target]),[['sample','main'],['sample','dev']]);
+});
+
+test('a project file that names another registered project selects it on the same file',t=>{
+  const f=startFixture(t);
+  f.git('branch','dev');
+  f.grant();
+  f.configure({id:'sample-dev',target:'dev'});
+  f.store.registerProject(loadProject(f.config));
+  const {registration}=JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout).superagent;
+  assert.match(registration.reason,/now belongs to project sample-dev.*--revoke start --project 'sample'/);
+  const granted=f.run(['superagent','permissions',f.name,'--grant','start','--project','sample-dev']);
+  assert.equal(granted.status,0,granted.stderr);
+  const result=f.run(f.intake,f.name);
+  assert.equal(result.status,0,result.stderr);
+  assert.deepEqual(f.store.intakes().map(item=>[item.project,item.temporalProject?.target]),[['sample-dev','dev']]);
+});
+
+test('setup status does not count a start grant whose project file is unreadable',t=>{
+  const f=startFixture(t);
+  f.grant();
+  writeFileSync(f.config,'{not json');
+  const {registration}=JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout).superagent;
+  assert.notEqual(registration.status,'done');
+});
+
+test('superagent start refuses a project file that several records claim without its id',t=>{
+  const f=startFixture(t);
+  f.git('branch','dev');
+  f.configure({id:'sample-dev',target:'dev'});
+  f.store.registerProject(loadProject(f.config));
+  const granted=f.run(['superagent','permissions',f.name,'--grant','start','--project','sample-dev']);
+  assert.equal(granted.status,0,granted.stderr);
+  f.configure({id:'unregistered',target:'dev'});
+  f.refuse(f.intake,/Projects sample, sample-dev are registered for this project file, and none has its id unregistered/);
+  assert.deepEqual(f.store.intakes(),[]);
 });
