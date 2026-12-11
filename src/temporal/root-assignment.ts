@@ -75,8 +75,10 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
   const planned = intake.plan?.find(item => item.key === root.planKey);
   if (intake.plan && !planned) throw new Error('Root assignment requires its retained plan key');
   const {effect: _effect, ...change} = brief;
+  if ((planned ? planned.prototype : brief.prototype) && project.bootstrap)
+    throw new Error('A prototype ticket cannot set up project checks; deliver the check setup first');
   const assignment = planned ? { ...change, outcome: planned.outcome, acceptance: bootstrapAcceptance(project, planned.acceptance),
-      changesDecision: planned.changesDecision }
+      changesDecision: planned.changesDecision, prototype: planned.prototype }
     : { ...change, acceptance: bootstrapAcceptance(project, change.acceptance) };
   const git = new GitDelivery();
   const legacy = join(root.directory, 'work');
@@ -140,7 +142,7 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
     team: { ...resultBrief, project, directory: join(root.directory, 'team'), owner: job.id,
       ...(caseList!==undefined?{caseList}:{}),
       ...(root.workspaceRoot ? {workspaceRoot:root.workspaceRoot} : {}),
-      effect: 'change', backend: root.backend, rolePolicy: 1,
+      effect: 'change', backend: root.backend, rolePolicy: 1, ...(job.prototype ? {prototype: true} : {}),
       ...(root.evidenceReader?{evidenceReader:root.evidenceReader}:{}) },
   }];
 }
