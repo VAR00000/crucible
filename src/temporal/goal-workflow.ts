@@ -422,7 +422,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
         error instanceof Error?(error.cause instanceof Error?error.cause.message:error.message):String(error);
     }finally{
       try{
-        if(deadline){timer.cancel();await deadline;}
+        if(deadline!==undefined){timer.cancel();await deadline;}
         // A timeout leaves the Git effect uncertain. Only a completed settlement can release the tickets.
         while(!delivery){
           try{
@@ -489,7 +489,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   const scheduled=new Map<string,Promise<GoalOutcomeReceipt>>();
   const dispatch=(item:GoalOutcome):Promise<GoalOutcomeReceipt>=>{
     const existing=scheduled.get(item.key);
-    if(existing)return existing;
+    if(existing!==undefined)return existing;
     const work=(async():Promise<GoalOutcomeReceipt>=>{
       // Register the plan in order before following dependencies, including forward references.
       await Promise.resolve();
@@ -735,7 +735,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
               const blocked=dependencies.some(receipt=>receipt.status==='Blocked')||evidence.size!==plan.length-1;
               try{await (await child).signal(goalPrerequisites,blocked?{blocked:true}:{aggregate:{manifest,key:item.key,
                 outcomes:plan.filter(other=>other!==item).map(other=>evidence.get(other.key)!)}});}
-              catch(error){await completion;}
+              catch{await completion;}
             }
           }
           result=await completion;
