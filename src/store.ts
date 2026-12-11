@@ -42,6 +42,8 @@ export interface Brief {
   dependencies: string[];
   /** Indexes of recorded architecture invariants this outcome explicitly changes (and records). */
   changesDecision?: number[];
+  /** A throwaway prototype: its code stays in the assignment's artifact directory; the target gets at most a decision note. */
+  prototype?: boolean;
   context?: string;
   sources?: IssueSource[];
 }
@@ -214,6 +216,7 @@ export interface PlannedOutcome {
   ticket?: TicketSpec;
   documents?: AgreedDocument[];
   changesDecision?: number[];
+  prototype?: boolean;
   /** Why each dependency exists, by key: it needs that ticket's code or edits the same files. */
   dependencyReasons?: Record<string,string>;
   /** Each external input the ticket parses or validates: its accepted form and what happens to everything else. */

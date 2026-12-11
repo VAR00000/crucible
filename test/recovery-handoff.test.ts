@@ -67,15 +67,20 @@ test('large transcript search and bounded reads keep valid byte offsets, complet
  }finally{f.store.close();}
 });
 
+/** Agents run reader commands through PowerShell on Windows and a POSIX shell elsewhere. */
+const runShell=(script:string)=>process.platform==='win32'
+ ?promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,timeout:15000})
+ :promisify(execFile)('sh',['-c',script],{timeout:15000});
+
 test('real tool-only reader commands work under both read-only provider guards without opening arbitrary shell authority',async()=>{
  const f=await fixture();try{
   const command=copilotCommand('verifier',f.job,f.project),binding=command.mvpEvidenceReader!,task=taskOf(command.stdin!);
   const policy:MvpHookPolicy={version:1,invocation:'recovery-read',cwd:f.repo,snapshot:f.job.instructions!,mode:'review',allowedPaths:null,evidenceReader:binding};
   const allowed=(script:string,provider:'copilot'|'codex')=>evaluateMvpHook(policy,provider,provider==='copilot'?{toolName:'powershell',toolArgs:{command:script}}:{hook_event_name:'PreToolUse',tool_name:'exec_command',tool_input:{cmd:script}}).allowed;
   for(const provider of ['copilot','codex'] as const){assert.equal(allowed(task.recoveryReader.tail,provider),true);assert.equal(allowed(task.recoveryReader.tail+'; Write-Output bypass',provider),false);}
-  const stdout=(await promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-Command',task.recoveryReader.tail],{windowsHide:true,timeout:15000})).stdout;
+  const stdout=(await runShell(task.recoveryReader.tail)).stdout;
   const read=JSON.parse(stdout);assert.match(read.content,/missing consumer path/);assert.ok(read.bytes<=8192);
-  const search=JSON.parse((await promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-Command',task.recoveryReader.findRoleResults],{windowsHide:true,timeout:15000})).stdout);assert.equal(search.matches.length,1);
+  const search=JSON.parse((await runShell(task.recoveryReader.findRoleResults)).stdout);assert.equal(search.matches.length,1);
   assert.equal(isEvidenceReadCommand(binding,binding.commandPrefix+" 'e30='"),false);
   assert.equal(isEvidenceReadCommand(binding,evidenceReadCommand(binding,{id:'assignment'}).replace(binding.sha256,'0'.repeat(64))),false);
   const settings={version:1 as const,roles:{orchestrator:{cli:'codex' as const,model:testModel.modelId,reasoning:'low'},developer:{cli:'codex' as const,model:testModel.modelId,reasoning:'low'},verifier:{cli:'codex' as const,model:testModel.modelId,reasoning:'low'}}};
