@@ -1,7 +1,9 @@
 {
   "name": "crucible",
-  "version": "1.4.0",
-  "crucibleReleaseCapabilities": ["canary-sequence"],
+  "version": "1.4.1",
+  "crucibleReleaseCapabilities": [
+    "canary-sequence"
+  ],
   "private": false,
   "license": "MIT",
   "repository": {
@@ -44,6 +46,7 @@
     "test:changed": "node scripts/test-changed.mjs",
     "check": "tsc --noEmit && node scripts/public-scan.mjs",
     "public-scan": "node scripts/public-scan.mjs",
+    "audit:deps": "node scripts/audit-dependencies.mjs",
     "publish-public": "node scripts/publish-public.mjs",
     "activate": "node scripts/activate.mjs",
     "migrate-state": "node scripts/migrate-state.mjs",
