@@ -1,5 +1,7 @@
 import './require-harness.ts';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
+// The crucible.cmd and PowerShell startup path is a Windows operation; Linux supports development only.
+const windowsPowerShellStartup=process.platform!=='win32'&&'PowerShell Orchestrator startup is a Windows operation';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {existsSync,rmSync,writeFileSync} from 'node:fs';
@@ -7,7 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {processIdentity} from '../src/process-identity.ts';
 import {hc,projectStartupFixture,until} from './native-launch-environment-fixture.ts';
 
-test('PowerShell and hosted startup converge on one Orchestrator in both launch orders',{skip:herdrCoreSkip},async t=>{
+test('PowerShell and hosted startup converge on one Orchestrator in both launch orders',{skip:herdrCoreSkip||windowsPowerShellStartup},async t=>{
  const {repo,store,project,draft,hold,preflightHold,preflightEntered,originalWorker,start,transcript,detach,observeCoreOwners,owners,coreState}=
   await projectStartupFixture(t,'replacement-fixture');
  const priorViewer=await start(repo,'-Yolo');
