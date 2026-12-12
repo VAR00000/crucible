@@ -135,6 +135,7 @@ Drain goals and close the selected state's Herdr worker terminal. The example re
 
 | Result | Next step |
 | --- | --- |
+| Docker start at boot warning | Docker Desktop starts only when someone signs in, so bundled Temporal and the dashboard stay down after an unattended reboot. Run [Docker Engine in WSL2](#docker-engine-in-wsl2) as a service that starts at boot, or run `temporal server start-dev` as a service and select it as an existing Temporal server in Q3. |
 | Docker engine unavailable | Start Docker Desktop on a supported Windows client or start [Docker Engine in WSL2](#docker-engine-in-wsl2) and check `DOCKER_HOST`. Run `docker info` before setup. If you have an existing Temporal server, select it in Q3. |
 | A port is occupied | Run `Get-NetTCPConnection -State Listen -LocalPort <port>`. Identify the owning PID before discussing shutdown. Choose another port for an independent install. |
 | CLI installed but sign-in failed | Use the provider's login command and rerun setup. Copilot also needs its installed SDK available for the metadata probe. |

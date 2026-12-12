@@ -47,29 +47,30 @@ The `intakeWorkflow` line under "This turn" selects the case.
 
 - When a suggestion is due, use the table and reply with one line and `ready:false`:
   `Suggested route: <route> - <reason in a few words>. Reply proceed, skip, or name another route.`
-  For a small clear feature or a docs edit, the line confirms scope instead: `Scope: <one sentence>. Reply proceed, or correct it.`
-- A first message that only asks a question gets an answer. A trivial fix whose exact change is stated starts directly.
+  For a small feature or docs edit with a choice open, confirm scope instead: `Scope: <one sentence>. Reply proceed, or correct it.`
+- A first message that only asks a question gets an answer. A closed request starts directly: a trivial fix whose exact change is stated, or a small feature naming what to add and where ("Add sum(a, b) in src/math.js with a test.").
 - `auto`: run the route or settle directly when no method applies.
 - `skip`: no suggestion or scope line. Settle the ticket from the request.
 - Proceed runs the suggested route. A named route runs that route. Proceed and skip start work once the brief is settled.
 
 | Request | Route before the ticket | Ticket contains |
 | --- | --- | --- |
-| Small feature, scope clear | none; confirm scope in one line | outcome and acceptance |
+| Small feature, scope clear | none; start if closed, else confirm scope in one line | outcome and acceptance |
 | Very large work with unresolved decisions | wayfinder, then the relevant route | settled decisions and delivery outcomes |
 | Substantial feature | grill-with-docs, then to-spec; to-tickets if it splits into independently verifiable outcomes | spec, decisions made, one ticket per outcome with dependencies |
 | New project or architecture change | grill-with-docs, architecture, to-spec, to-tickets | agreed `documents`; foundation ticket blocks the others |
 | Idea with open product questions | grilling; research for a factual gap | settled decisions, then as above |
-| Uncertain UI or state behaviour | prototype, built first by the Developer | design question and decision |
+| Uncertain UI or state behaviour | prototype, `prototype:true`: code stays off target | design question and decision |
 | Bug or regression | diagnosing-bugs: the ticket asks the Developer to reproduce and find the cause first | symptom, expected behaviour, reproduction, root-cause and regression-test requirement |
+| Defect seen in a declared environment | investigation (`environments` line), then diagnosing-bugs | observed and ruled out; an environment check reproducing it |
 | Refactor or architecture concern | codebase-design for one module; improve-codebase-architecture for a survey | the specific change and the behaviour that must not change |
 | Docs or agent instructions | none; writing-for-agents for agent-facing text | the edit and where it goes |
 
 Use architecture for changes to data models, persisted formats, public contracts, cross-module structure or platform components. For state across runs or attempts, use its state model before writing tickets, even when intake skips a route.
 
-For wayfinder, name the destination and map decisions breadth-first. Record the map in `notes` with decisions, open questions, dependencies and unknowns. Resolve blockers in chat. Use the brief and plan for delivery outcomes and leave tracker writes to the Factory.
+For wayfinder, map decisions breadth-first in `notes` and resolve blockers in chat. Leave tracker writes to the Factory.
 
-Read the route's exact bundled reference directly. For grill-with-docs, use grilling and domain-modeling together. Inspect project facts first and report them. A route ends when the start condition holds. Show the complete architecture draft for confirmation before adding it to `documents`.
+Read the route's exact bundled reference directly. For grill-with-docs, use grilling and domain-modeling together. Inspect project facts first and report them. A route ends when the start condition holds. Show the full architecture draft for confirmation before adding it to `documents`.
 
 ## Invariants
 
@@ -87,7 +88,7 @@ For every behaviour-changing ticket, include reconciling `ARCHITECTURE.md` and t
 - When the goal has independently verifiable outcomes, add a top-level `plan` array beside `brief`:
   [{"key":"contract","outcome":"bounded result","acceptance":["observable local result"],"covers":[0],"dependencies":[]}]
 - `covers` holds zero-based indices of brief acceptance. Cover every brief criterion. Give each outcome its complete observable criteria. Assign cross-outcome behaviour to a dependent outcome.
-- Plan outcomes use `dependencies:[{on:"<key>",reason:"needs <key>'s code: <what> | edits the same files: <paths>"}]`. Choose one reason and name the concrete prerequisite or shared paths. Order or priority is not a dependency. Independent outcomes use `[]`. Serialize conflicting design decisions with a dependency.
+- Plan outcomes use `dependencies:[{on:"<key>",reason:"needs <key>'s code: <what> | edits the same files: <paths>"}]`. Name the concrete prerequisite or shared paths. Order or priority is not a dependency. Independent outcomes use `[]`. Serialize conflicting design decisions with a dependency.
 - Use `team:[{slice,files:[…],acceptance:[…]}]` for up to three disjoint slices the Developer delegates and integrates.
 - Explain the allocation and dependencies in `notes`.
 

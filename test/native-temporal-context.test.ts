@@ -499,7 +499,8 @@ test('the native context offers the route suggestion only on the first turn of a
   const store = new FactoryStore(join(root, 'factory.sqlite'));
   try {
     await new GitDelivery().command(root, 'init', '-b', 'main');
-    store.registerProject({ id: 'fixture', repo: root, target: 'main', checks: [] });
+    store.registerProject({ id: 'fixture', repo: root, target: 'main', checks: [], environments: [{ name: 'test', purpose: 'Shared test tenant',
+      level: 'unattended', tools: [{ name: 'azure-mcp', kind: 'mcp', access: 'read' }], probe: { executable: 'az', args: ['account', 'show'] } }] });
     assert.deepEqual(store.fenceDrainedRepository(root, 'fixture'), []);
     assert.deepEqual(store.selectTemporalRoute(root, 'fixture'), []);
     const identity = processIdentity(process.pid);
@@ -521,7 +522,10 @@ test('the native context offers the route suggestion only on the first turn of a
         } });
       };
       captureNativeInput(store, intake.id, 'The month totals look wrong across years.', 'request', undefined, { human: true });
-      const first = JSON.parse((await context.handler({})).textResultForLlm).intakeWorkflow;
+      const firstContext = JSON.parse((await context.handler({})).textResultForLlm);
+      // Native Orchestrators (Claude, Codex, Copilot) get the same investigation line as the file-based planning turn (#615).
+      assert.match(firstContext.environments, /^environments: test \[unattended\] read tools: azure-mcp \(mcp\)\. Investigation route: /);
+      const first = firstContext.intakeWorkflow;
       assert.match(first, /intakeWorkflow: suggest; if this is new work/);
       assert.match(first, /first reply.*ARCHITECTURE\.md.*CONTEXT\.md.*GLOSSARY\.md.*docs\/adr\/.*\.factory\/lessons\.md/);
       assert.match(first, /Architecture intake/);

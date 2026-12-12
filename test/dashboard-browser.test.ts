@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {writeFileSync} from 'node:fs';
 import {base,browser,detail,fixture,fixtureLink,fromMore,nextDashboardPoll,now,open,overflow,recorded,recordedAction,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
+import type {Locator} from 'playwright-core';
 
 for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`,async t=>{
   if (skip()) return t.skip(skip() as string);
@@ -627,11 +628,31 @@ test('a multi-ticket goal shows a line per live ticket and, opened, each ticket 
   await page.close();
 });
 
+/** #684: the latest shell command reads as plain words first; the command as run is behind a Command toggle. */
+async function activityCommand(body:Locator) {
+  const activity = body.locator('.activity').first();
+  assert.match(await activity.locator('.activity-latest').innerText(),/^Developer\s+running\s+tests\b/);
+  const command = activity.locator('details.activity-command');
+  assert.equal(await command.locator('code').isVisible(),false,'the raw command waits behind the toggle');
+  await command.locator('summary').click();
+  assert.equal(await command.locator('code').innerText(),'npm test -- test/summary.test.js');
+}
+
+test('on a phone the latest shell command reads as plain words with the command behind a toggle',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('repair',{width:390,height:844,mobile:true});
+  try {
+    await activityCommand(await detail(page,'Summary statistics'));
+    assert.equal(await overflow(page),0);
+  } finally {await page.close();}
+});
+
 test('repair, blocked and provider-limit states say what happened and what comes next',async t=>{
   if (skip()) return t.skip(skip() as string);
   let page = await open('repair');
   let body = await detail(page,'Summary statistics');
   assert.match(await body.locator('article').innerText(),/Developer repairing \(round 1\)[\s\S]*Verifier[\s\S]*Repair/);
+  await activityCommand(body);
   await body.getByRole('tab',{name:'Evidence'}).click();
   assert.match(await body.locator('.story-item.failed').innerText(),/Rejected by the Factory: architecture invariant 1 violated/);
   await shot(page,'repair-wide');

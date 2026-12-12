@@ -25,6 +25,7 @@ import {parseTriageSettings} from './orchestrator-triage.ts';
 import {parseHoldSettings} from './owner-hold.ts';
 import {parseParallelism} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
+import {environmentDoctorRows,parseEnvironments} from './environments.ts';
 import {selectProject} from './project-selection.ts';
 import {repositoryState} from './startup.ts';
 import {factoryHome, stateOverride} from './state-home.ts';
@@ -49,6 +50,7 @@ import {machineLeasesEnabled} from './machine-lease-settings.ts';
 import {readGuardMode} from './mvp-read-guard-mode.ts';
 import {guardDenialsByRelease} from './mvp-guard-denial.ts';
 import {describeTestServices} from './test-leftovers.ts';
+import {formatDiskBytes,scratchDiskWarning,scratchRegistries,scratchTemp,testScratchBytes} from './test-scratch.ts';
 
 const manifest = JSON.parse(readFileSync(join(distributionRoot, 'package.json'), 'utf8'));
 const releaseRepository = publicRepository();
@@ -92,7 +94,7 @@ function options(args: string[]) {
 }
 
 interface Destination {root: string; state: string; config: string; prefix: string}
-interface Row {name: string; ok: boolean; note: string; required: boolean; info?: true; warning?: true; availableVersion?:string;check?:string}
+interface Row {name: string; ok: boolean; note: string; required: boolean; info?: true; warning?: true; availableVersion?:string;check?:string;paused?:{name:string;by:string;at:string|null}[]}
 const row = (name: string, ok: boolean, note: string, required = true): Row => ({name, ok, note, required});
 const errorDetail = (error:unknown):string => error instanceof Error ? error.message||error.name : String(error);
 const failedCheck = (name:string,error:unknown,required=true):Row =>
@@ -215,6 +217,7 @@ function baseRows(system: InstallerSystem, profile: Installation, bundled = prof
   const compose=probe('Docker Compose',()=>system.run('docker',['compose','version']).ok,'Compose is available.',
     'Install Docker Compose v2 for the Windows CLI with support for inline configs.'+temporalAlternative,bundled);
   const engine=probe('Docker engine',()=>system.run('docker',['info']).ok,'Running.',dockerEngineFix+temporalAlternative,bundled);
+  const unattended=bundled&&engine.ok&&system.platform==='win32'?dockerDesktopRow(system):undefined;
   const hc=probe('Herdr',()=>system.run('hc',['--version']).ok,'Installed.',
     'Install Herdr Core and reopen the terminal. Set HERDR_CORE_PATH if installed elsewhere.');
   const running=probe('Herdr connection',()=>hc.ok&&system.run('hc',['ls','--json']).ok,'Running.',
@@ -223,8 +226,23 @@ function baseRows(system: InstallerSystem, profile: Installation, bundled = prof
   const ghAuth=probe('GitHub sign-in',()=>gh.ok&&system.run('gh',['auth','status','--hostname','github.com']).ok,
     'Signed in.','Run gh auth login --hostname github.com.',!!profile.answers.Q11);
   return [...base,
-    docker,compose,engine,hc,running,gh,ghAuth,
+    docker,compose,engine,...(unattended?[unattended]:[]),hc,running,gh,ghAuth,
   ];
+}
+
+export const dockerDesktopSignIn = 'Docker Desktop starts only when you sign in to Windows, so after an unattended reboot ' +
+  'the bundled Temporal server, and with it the dashboard, stays down until someone signs in. Run Docker Engine as a service that ' +
+  'starts at boot (for example Docker Engine in WSL2), or run the local Temporal binary (temporal server start-dev) as a ' +
+  'service and choose it as an existing Temporal server in setup.';
+
+/** Bundled Temporal on Docker Desktop does not survive an unattended reboot. Inform; it is not a failure. */
+function dockerDesktopRow(system: InstallerSystem): Row | undefined {
+  let desktop: boolean;
+  try {
+    const info = system.run('docker', ['info', '--format', '{{.OperatingSystem}}']);
+    desktop = info.ok && /docker desktop/i.test(info.text);
+  } catch { return; }
+  return desktop ? {...row('Docker start at boot', false, dockerDesktopSignIn, false), warning: true} : undefined;
 }
 
 const matchesDashboard = (health: Health | undefined, profile: Installation) => !!health &&
@@ -349,7 +367,8 @@ function inspectAutostart(system: InstallerSystem, profile: Installation, fix: b
   if (status === 'mismatch') return {status, name, required: repair,
     note: `${name} points to another installation or state, or has different task settings.`};
   return {status, name, required: repair, note: profile.answers.Q15 === false ? 'Disabled in setup.' :
-    managed ? 'Missing. Run crucible doctor --fix to register it.' : 'Missing. Use setup to register the installation and its task.'};
+    managed ? `Missing. Run crucible doctor --fix --install "${profile.root}" to register it.` :
+      'Missing. Use setup to register the installation and its task.'};
 }
 
 function configDiff(before: unknown, after: unknown, path = ''): string[] {
@@ -604,6 +623,26 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   }catch(error){
     rows.push({...row('Leftover test services',false,`Could not inspect test services. ${(error as Error).message}`,false),warning:true});
   }
+  const cleanupCommand='Run crucible cleanup --scratch to free eligible test scratch.';
+  await check('Test scratch',async()=>{
+    const notes:string[]=[];
+    const bytes=await testScratchBytes(scratchRegistries(process.cwd(),system.env),note=>notes.push(note));
+    const detail=`${formatDiskBytes(bytes)} in test scratch. ${cleanupCommand}`;
+    rows.push(notes.length
+      ? {...row('Test scratch',false,`At least ${detail} Some scratch could not be measured. ${notes.join(' ')}`,false),warning:true}
+      : {...row('Test scratch',true,detail,false),info:true});
+  },undefined,false);
+  const diskWarning=await check('Disk warning threshold',()=>scratchDiskWarning(system.env),5_000_000_000n,false);
+  for(const [name,path] of [['State volume',profile.state],['Temp volume',scratchTemp(system.env)]] as const){
+    await check(name,()=>{
+      let existing=resolve(path);
+      while(!existsSync(existing)&&dirname(existing)!==existing)existing=dirname(existing);
+      const available=system.freeDisk(existing),low=available<diskWarning;
+      const detail=`${formatDiskBytes(available)} free for ${path}.`;
+      rows.push(low ? {...row(name,false,`${detail} Below ${formatDiskBytes(diskWarning)}. ${cleanupCommand}`,false),warning:true}
+        : {...row(name,true,detail,false),info:true});
+    },undefined,false);
+  }
   let notifications:ReturnType<typeof inspectOwnerNotifications>|null=null;
   let notificationError:string|undefined;
   try{notifications=inspectOwnerNotifications(credentials);}catch(error){notificationError=String(error);}
@@ -631,10 +670,14 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     }
     const required=superagents.length>0&&activeGoals,ok=!required||listening>0;
     superagentHealth={configured:superagents.length,listening,activeGoals};
-    rows.push({...row('Superagent listeners',ok,!superagents.length?'No superagents configured.':listening
+    // Who paused each listener, so the owner sees a pause another superagent made (#691).
+    const paused=superagents.flatMap(({name,pause})=>pause?[{name,by:pause.by,at:pause.at}]:[]);
+    const pauses=paused.map(item=>` ${item.name} paused by ${item.by}${item.at?` at ${item.at}`:''}.`).join('');
+    rows.push({...row('Superagent listeners',ok,(!superagents.length?'No superagents configured.':listening
       ?`${listening} of ${superagents.length} listening.`:activeGoals
         ?'Goals are running. Resume a superagent listener or send a heartbeat. See the Superagent page.'
-        :'No superagents listening. No active goals were found.',required),check:'superagent-listeners',warning:superagents.length>0&&!listening||undefined});
+        :'No superagents listening. No active goals were found.')+pauses+(paused.length?' Resume with crucible superagent resume <name>.':''),required),
+      check:'superagent-listeners',...(paused.length?{paused}:{}),warning:superagents.length>0&&!listening||undefined});
   }catch(error){rows.push({...failedCheck('Superagent listeners',error,false),check:'superagent-listeners'});}
   rows.push({...superagentSkillRow(system,profile,!!opts.fix),check:'superagent-skill'});
   const projectRoot = await check('Project Git checkout',()=>system.run('git',['rev-parse','--show-toplevel']),{ok:false,text:''});
@@ -661,6 +704,12 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
       rows.push({...row('Contract coverage',true,summary,false),info:true});
     },undefined,false);
   }
+  if(projectFile)await check('Environments',async()=>{
+    const declared=readJson(projectFile).environments;
+    if(declared===undefined)return;
+    for(const entry of await environmentDoctorRows(parseEnvironments(declared),projectContext?.selection.repo??projectRoot.text,{offline:!!opts.offline,env:system.env}))
+      rows.push({...row(entry.name,entry.ok,entry.note,false),...(entry.warning?{warning:true}:{}),...(entry.info?{info:true}:{})});
+  },undefined,false);
   if (opts.offline) {
     rows.push(row('Runtime checks', false,
       'Temporal, agent sign-in and model support, workers, dashboards and command links require a provisioned installation.', false));

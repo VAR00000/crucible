@@ -16,7 +16,7 @@ Save each substantive response through `factory-answer` before your final reply:
 - If the person explicitly wants discussion or planning without execution, set `discussionOnly:true`. This persists across turns. Set `discussionOnly:false` when they ask to proceed.
 - Respect explicit pauses and cancellations.
 
-In the planning rules below, your reply's JSON is the `result` of `factory-answer`, the `intakeWorkflow` line is `intakeWorkflow` in `factory-context`, and a route's file is in the bundled references at the end. Ask with native questions or ordinary Markdown.
+In the planning rules below, your reply's JSON is the `result` of `factory-answer`, the `intakeWorkflow` and `environments` lines are those fields in `factory-context`, and a route's file is in the bundled references at the end. Ask with native questions or ordinary Markdown.
 
 Source and documentation changes belong to the Developer's candidate, including glossary, ADRs and `ARCHITECTURE.md`. Where a method in the bundled references says to write, update or create a file, draft that text in your reply and put it in `notes`, `documents` or acceptance. You do not edit project files while planning.
 

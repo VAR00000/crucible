@@ -132,7 +132,7 @@ test('the shared intake guidance carries the route table once and reaches the na
   assert.match(guidance,/The `intakeWorkflow` line under "This turn" selects the case/);
   assert.equal(routeSuggestion({messages:[user('Add CSV export'),assistant('Scope: CSV export. Reply proceed, or correct it.'),user('what is the status?')]},{}).due,false);
   assert.match(guidance,/never a ticket per method step/);
-  assert.match(guidance,/A first message that only asks a question gets an answer\. A trivial fix whose exact change is stated starts directly\./);
+  assert.match(guidance,/A first message that only asks a question gets an answer\. A closed request starts directly: a trivial fix whose exact change is stated, or a small feature naming what to add and where/);
   assert.match(guidance,/never blocks local work/);
   for(const role of ['orchestrator','native-orchestrator'])
     assert.doesNotMatch(readFileSync(resolve(`prompts/roles/${role}.md`),'utf8'),/grill-with-docs/,`${role} defers to the shared intake guidance instead of repeating it`);
@@ -151,7 +151,7 @@ test('the shared intake guidance carries the route table once and reaches the na
   assert.doesNotMatch(native,/This turn is read-only|"start":true|`start:true`/);
   assert.ok(native.startsWith('# Native factory Orchestrator\n'),'The role contract opens the prompt');
   assert.ok(native.indexOf('## Start condition')<700&&native.indexOf('Work starts when you save `ready:true` with a valid `brief` through `factory-answer`')<1000,'The start rule leads the native prompt');
-  assert.match(native,/your reply's JSON is the `result` of `factory-answer`, the `intakeWorkflow` line is `intakeWorkflow` in `factory-context`/);
+  assert.match(native,/your reply's JSON is the `result` of `factory-answer`, the `intakeWorkflow` and `environments` lines are those fields in `factory-context`/);
   assert.ok(native.replaceAll(snapshot.directory.replaceAll('\\','/'),'<capture>').length<=32000,'The native Orchestrator prompt stays at most 32,000 characters');
   assert.match(native,/\[diagnosing-bugs\]\([^)]+SKILL\.md\)/,'Every route skill is an exact bundled reference');
   const store=new FactoryStore(join(root,'factory.sqlite'));
@@ -163,7 +163,7 @@ test('the shared intake guidance carries the route table once and reaches the na
     assert.ok(prompt.includes('| Bug or regression | diagnosing-bugs'),'The file-based intake receives the same table');
     for(const handoff of [native,prompt]){
       assert.match(handoff,/\| Very large work with unresolved decisions \| wayfinder/);
-      assert.match(handoff,/Record the map in `notes`/);
+      assert.match(handoff,/map decisions breadth-first in `notes`/);
       assert.ok(handoff.includes(`[wayfinder](${join(snapshot.directory,'skills/wayfinder/SKILL.md').replaceAll('\\','/')})`));
     }
     assert.match(prompt,/\[diagnosing-bugs\]\([^)]+SKILL\.md\)/);
@@ -176,6 +176,13 @@ test('the shared intake guidance carries the route table once and reaches the na
     assert.match(prompt,/"ticket":\{"title"/);
     const skipped=copilotIntakeCommand({...intake,instructions:snapshot},{...project,intake:{workflow:'skip' as const}}).stdin!;
     assert.match(skipped,/intakeWorkflow: skip; no route suggestion/);
+    assert.doesNotMatch(skipped.split('\nContext:\n')[0]!,/environments:/,'Only a project with environments gets the investigation line');
+    const environments=[{name:'test',purpose:'Shared test tenant',level:'unattended' as const,tools:[{name:'azure-mcp',kind:'mcp' as const,access:'read' as const},
+      {name:'deploy.ps1',kind:'cli' as const,access:'write' as const}],probe:{executable:'az',args:['account','show']}}];
+    const investigating=copilotIntakeCommand({...intake,instructions:snapshot},{...project,environments}).stdin!.split('\nContext:\n')[0]!;
+    assert.match(investigating,/environments: test \[unattended\] read tools: azure-mcp \(mcp\)\. Investigation route: read an environment only through its read tools and `crucible env check <name>`, never a write tool/);
+    assert.doesNotMatch(investigating,/deploy\.ps1/);
+    assert.match(guidance,/\| Defect seen in a declared environment \| investigation \(`environments` line\), then diagnosing-bugs \|/);
     assert.match(guidance,/`skip`: no suggestion or scope line\. Settle the ticket from the request\./);
   }finally{store.close();}
 });

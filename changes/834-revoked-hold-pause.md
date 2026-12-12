@@ -1,0 +1,1 @@
+- Pausing and resuming a ticket while it waits on the revoked-decision question no longer drops the question: the ticket asks the owner again instead of continuing without an answer (#834).

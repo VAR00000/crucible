@@ -25,7 +25,7 @@ import {acknowledgeGoalPause,acknowledgeInherited,acknowledgeNested,pause,pauseS
 import type {SourceRejection} from '../source-repair-review.ts';
 import type {SourceVerdictReference} from '../source-verdict.ts';
 import {nativeModelArgs,type ModelChoice} from '../native-model.ts';
-import type {AssignmentResult,AssignmentResultReference,AssignmentWait} from '../assignment-result.ts';
+import type {AssignmentWait} from '../assignment-result.ts';
 import {staleControlRevision} from '../temporal-outcome-control.ts';
 import type {BackendSelection} from '../backend-config.ts';
 import type {Assignment} from '../assignments.ts';
@@ -40,13 +40,13 @@ import type {StoppedTemporalPublication,UnlaunchedTemporalPublication} from '../
 import {CHECK_FIXTURE_PREREQUISITE,CRUCIBLE_GUARD_DENIED,PLANNING_ARCHITECTURE_CHANGED,PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED,checkFixtureResumeCondition,costBudgetHold,temporalErrorSignatures} from '../temporal-evidence-signatures.ts';
 import {DEFAULT_MAX_REPAIR_ROUNDS,eligibleNarrowing,LoopController,MERGE_CONFLICT_STAGE,nextLoopAction,type LoopAction,type RepairKinds} from '../loop-controller.ts';
 import {finishTicket,startTicketAttempt,type TicketState} from './ticket-state.ts';
-import {busyCheckEndpoint,busyCheckOutput,legacyBusyCheckOutput} from '../check-resource-output.ts';
+import {busyCheckEndpoint,busyCheckOutput,ENVIRONMENT_UNAVAILABLE_EXIT,environmentUnavailableOutput,legacyBusyCheckOutput} from '../check-resource-output.ts';
 import {missingBuildStepHold,type BuildStepEvidence} from '../project-check-step.ts';
 import {artifactComponentStart,boundedPlanningResumeDirectory,suffixedArtifactDirectory} from '../temporal-planning-artifact.ts';
 import {correctPlanningReply,type PlanningReply} from '../planning-correction.ts';
-import {classRepairInstruction,emptyLedger,ledgerText,lessonInstruction,recordRejection,recordRulings,rulingsView,
+import {classRepairInstruction,emptyLedger,lessonInstruction,recordRejection,recordRulings,rulingsView,
   type LedgerNote,type LedgerRejection,type LedgerView} from '../findings-ledger.ts';
-import {answers,askAbout,clearsNarrowing,keptAcceptance,narrowedTicket,reviewedRuling,rulingAmendment,splitAmendment,triageAmendment,triageOwnerReason,
+import {answers,askAbout,clearsNarrowing,keptAcceptance,narrowedTicket,reviewedRuling,splitAmendment,triageAmendment,triageOwnerReason,
   type AskOwner,type DecisionRecord,type NarrowedTicket,type NarrowingEvidence,type Remainder,type RulingReview,type Ruling,type Split,type Suggestion as TriageSuggestion,
   type NarrowingRequest,type OwnerRuleCard,type TriageAutoApplyDecision,type TriageContext,type TriageDecision,type TriageStop} from '../orchestrator-triage.ts';
 
@@ -170,7 +170,10 @@ const publication=proxyActivities<{
 }>({startToCloseTimeout:'5 minutes',heartbeatTimeout:'5 seconds',cancellationType:'WAIT_CANCELLATION_COMPLETED',
   retry:{initialInterval:'1 second',maximumInterval:'10 seconds'}});
 
-interface Amendments {instructions:string[];applied:number}
+type EffectiveBase={from:number;invocation:string;review?:string;outcome?:string;acceptance?:string[];caseList?:ClosedCase[]|null;briefRevision?:number;steps:number};
+/** A contribution's amendments. `base` is its input before any amendment, kept across a resume; `revoked` names texts
+ * its parent revoked after they were applied, and `rebuild` makes it rebuild its input without them (#816). */
+interface Amendments {instructions:string[];applied:number;base?:EffectiveBase;revoked?:string[];rebuild?:true}
 interface LedgerLocation {state:string;intake:string;key:string;decisionRun?:string}
 interface Contribution {invocation:Invocation;children?:Contribution[];observation?:InvocationOutcome;paused?:boolean;amendments?:Amendments;review?:Review;key?:string;dependencies?:string[]}
 type TransportCause='Codex connection failed'|'Codex connection closed';
@@ -221,23 +224,24 @@ interface Policy {checks?:Invocation[];ciChecks?:CiCheck[];reuseOnIntegration?:b
 interface SourceVerificationContext {candidate:string;base:string;author:string;checks?:CheckObservation[];plannedChecks?:Invocation[];rejectedReview?:SourceRejection;reconciledReview?:ReconciledReview;
   impact?:ChangeImpact;policyHash?:string;contributions:InvocationOutcome[];narrowedAcceptance?:string[];caseList?:ClosedCase[]|null}
 interface ResultBrief {id:string;outcome:string;acceptance:string[];briefRevision?:number;feedback?:string[];caseList?:ClosedCase[]|null}
-interface Team extends ResultBrief {directory:string;workspaceRoot?:string;project:Project;effect?:'change';owner?:string;backend?:BackendSelection;rolePolicy?:1;evidenceReader?:RecoveryReaderBinding}
+interface Team extends ResultBrief {directory:string;workspaceRoot?:string;project:Project;effect?:'change';prototype?:true;owner?:string;backend?:BackendSelection;rolePolicy?:1;evidenceReader?:RecoveryReaderBinding}
 interface AssignmentRequest {base:string;assignments:Assignment[]}
 type GoalPrerequisites={aggregate?:{manifest:GoalManifest;key:string;outcomes:AggregateOutcomeEvidence[]};blocked?:true};
-interface Review {checkSuggestionTicket?:Pick<LedgerLocation,'state'|'intake'|'key'>;deterministicGate?:true;candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team;narrowingRounds?:number;narrowed?:NarrowedTicket;
+interface Review {/** The Verifier's input supplies a scoped invariant, so verification narrows it to the candidate (#760). */
+  scopedInvariants?:true;checkSuggestionTicket?:Pick<LedgerLocation,'state'|'intake'|'key'>;deterministicGate?:true;candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team;narrowingRounds?:number;narrowed?:NarrowedTicket;
   targetSatisfaction?:true;preflightDecision?:DecisionRecord;initialLedgerView?:LedgerView;
   /** Null represents a current ticket with no applied narrowing. Earlier histories omit the field. */
   narrowingDecision?:string|null;
   integrationTicket?:string;integrationGroup?:TicketIntegrationGroup;publicationRetry?:number;
   integrationMembers?:TicketIntegrationMember[];integrationTree?:string}
 interface Delivery {unchanged?:true;status:'delivered'|'unavailable'|'busy'|'moved'|'recheck'|'refresh'|'dirty-target';commit?:string;base?:string;commits?:string[];policyHash?:string;finding?:string;reconciliation?:string;index?:number;retryPublication?:true;retainedPublication?:true;blocker?:{goal?:string;ticket?:string;candidate?:string}}
-interface CheckObservation {mutation?:true;flakyRetryOf?:string;name?:string;tier?:Invocation['checkTier'];invocation:string;candidate:string;base:string;state:string;exitCode?:number;directory:string;cwd?:string;checkWorkspace?:Invocation['checkWorkspace'];execution?:Invocation;failure?:string;failureCode?:string;missingCheckLauncher?:true;policyHash?:string;reusedFrom?:string;verificationTiming?:VerificationTiming;carriedFrom?:CheckReceiptOrigin;contentionSuggestion?:string;contentionExhausted?:true;contentionRetried?:true}
+interface CheckObservation {mutation?:true;coverage?:true;flakyRetryOf?:string;name?:string;tier?:Invocation['checkTier'];invocation:string;candidate:string;base:string;state:string;exitCode?:number;directory:string;cwd?:string;checkWorkspace?:Invocation['checkWorkspace'];execution?:Invocation;failure?:string;failureCode?:string;missingCheckLauncher?:true;policyHash?:string;reusedFrom?:string;verificationTiming?:VerificationTiming;carriedFrom?:CheckReceiptOrigin;contentionSuggestion?:string;contentionExhausted?:true;contentionRetried?:true}
 interface CheckReceiptOrigin {spec:Invocation;receipt:Omit<CheckObservation,'carriedFrom'>}
 interface ReconciliationReviewOrigin extends PassedCheckReview {
   policyHash:string;sourceMvp?:SourceMvpReview;
 }
 interface ReconciledReview {previous:Verification;current:{base:string;candidate:string};targetChanges:string;candidateChanges:string}
-type RepairCheck = Pick<CheckObservation,'invocation'|'candidate'|'base'|'state'|'exitCode'|'directory'|'failure'|'verificationTiming'|'tier'|'name'|'mutation'|'checkWorkspace'|'contentionSuggestion'> & {stage:'candidate'|'integration'};
+type RepairCheck = Pick<CheckObservation,'invocation'|'candidate'|'base'|'state'|'exitCode'|'directory'|'failure'|'verificationTiming'|'tier'|'name'|'mutation'|'coverage'|'checkWorkspace'|'contentionSuggestion'> & {stage:'candidate'|'integration'};
 type ChangedFile = Pick<ChangeImpact['files'][number], 'status'|'path'|'previousPath'>;
 interface RepairAttempt {
   sequence:number;invocation:string;directory:string;briefRevision:number;candidate?:string;base:string;policyHash?:string;kind?:keyof RepairKinds;
@@ -297,6 +301,14 @@ interface RejectedAttempt {outcome:InvocationOutcome;policyHash?:string;briefRev
   sourceRejection?:SourceRejection&MvpReviewBinding}
 const repairHistoryLimit=8;
 const candidateCiGateRecovery='candidate-ci-gate-recovery';
+const gateMinimumRepair='gate-minimum-repair';
+/** A ticket Verifier's input is prepared by an activity that narrows the invariants to the candidate's scope (#760). */
+const scopedInvariantReview='scoped-invariant-review';
+
+/** A ticket that can hold for its owner, where a failing local gate gets a Developer repair and a check triage. */
+function gateStopsHold(run:TicketRun){
+  return !!(run.goalOutcome&&run.currentReview?.repair&&run.currentReview.temporalRoute||run.ledgerLocation&&run.currentReview?.team);
+}
 
 function repairChangedFiles(impact:ChangeImpact){
   const files:ChangedFile[]=[];
@@ -347,7 +359,7 @@ export async function invocationProof(invocation:Invocation,children:Contributio
         // Recursive child cancellation and native cleanup have completed before
         // exposing Paused. Explicit cancellation can still end this durable wait.
         const stopping=pauseStopBoundary(run);
-        if(stopping)await stopping;
+        if(stopping!==undefined)await stopping;
         run.control.phase='Paused';
         await condition(()=>run.resumeRequested);
         run.resumeRequested=false;run.resumes++;run.ticketState={phase:'preparing',resume:true};run.execution=new CancellationScope();run.control.phase='Running';
@@ -400,10 +412,11 @@ export interface TicketRun {
   heldClass:string|undefined;
   pendingAnswer:HoldAnswer|undefined;
   revokedAsk:DecisionRecord|undefined;
+  revokedHeld:DecisionRecord|undefined;
   splitDecisions:WeakMap<Split, string>;
   revokes:string[];
   revokedTexts:Set<string>;
-  effectiveBase:{from:number;invocation:string;review?:string;outcome?:string;acceptance?:string[];caseList?:ClosedCase[]|null;briefRevision?:number;steps:number}|undefined;
+  effectiveBase:EffectiveBase|undefined;
   ownerNarrowingRequested:boolean;
   ledgerMemory:ReturnType<typeof emptyLedger>;
   ledgerView:LedgerView|undefined;
@@ -506,10 +519,11 @@ function prepareTicket(invocation:Invocation,children:Contribution[],review:Revi
   run.heldClass=undefined;
   run.pendingAnswer=undefined;
   run.revokedAsk=undefined;
+  run.revokedHeld=undefined;
   run.splitDecisions=new WeakMap<Split,string>();
   run.revokes=[];
-  run.revokedTexts=new Set<string>();
-  run.effectiveBase=undefined;
+  run.revokedTexts=new Set<string>(amendments.revoked);
+  run.effectiveBase=amendments.base&&{...amendments.base};
   // The update expresses interest before findings exist. Eligible proposals live in the controller.
   run.ownerNarrowingRequested=false;
   setHandler(defineUpdate<{status:'narrowing-requested'},[]>('requestNarrowing'),()=>{
@@ -590,7 +604,7 @@ function prepareTicket(invocation:Invocation,children:Contribution[],review:Revi
       (run.inheritedAtBoundary||run.control.phase==='Paused'||run.acknowledgedRevision===run.inherited.revision)?'Paused':'Pausing'):run.control.phase}:{}),pausedByUser:run.explicitPause,controlRevision:run.controlRevision,revision:run.amendments.applied,pendingAmendments:run.amendments.instructions.length-run.amendments.applied,
     children:run.children.map(child=>({workflowId:`${workflowInfo().workflowId}/${child.invocation.id}`}))}));
   setHandler(defineQuery<Contribution>('resumeCheckpoint'),()=>({invocation:run.owner,children:run.children,observation:run.observation,...(run.currentReview?{review:run.currentReview}:{}),
-    ...(run.amendments.instructions.length?{amendments:run.amendments}:{})}));
+    ...(run.amendments.instructions.length?{amendments:{...run.amendments,...(run.effectiveBase?{base:run.effectiveBase}:{})}}:{})}));
   setHandler(defineSignal('pause'),()=>{pause(run);run.controlRevision++;});
   setHandler(defineSignal('resume'),()=>{
     if(run.control.phase!=='Running'){resume(run);run.controlRevision++;}
@@ -782,7 +796,25 @@ function restoreTicketReview(run:TicketRun,publicationBase:string|undefined,rene
   run.ticketState={phase:'preparing',resume:false};
 }
 
-function amendTicketInput(run:TicketRun,pending:string[]){
+// A decision revoked after its ruling reached a contribution leaves that contribution's input too (#816):
+// its amendments drop the text and it rebuilds its input from its pre-amendment base before it runs again.
+// With `forwarded` (an amendment of this ticket), every contribution also takes those instructions and is reassessed.
+function withoutRevokedRulings(run:TicketRun,marker:string,forwarded?:string[]){
+  const holds=(child:Contribution)=>child.observation?.state!=='cancelled'&&!!child.amendments?.instructions.some(instruction=>run.revokedTexts.has(instruction));
+  const revoked=run.children.some(holds)&&patched(marker);
+  const kept=(instructions:string[])=>instructions.filter(instruction=>!run.revokedTexts.has(instruction));
+  return run.children.map(child=>{
+    if(child.observation?.state==='cancelled')return child;
+    const amendments=child.amendments,instructions=amendments?.instructions??[],applied=amendments?.applied??0;
+    if(!revoked||!holds(child))return forwarded
+      ?{...child,observation:undefined,amendments:{...amendments,instructions:[...instructions,...forwarded],applied}}:child;
+    const shifted=(index:number)=>kept(instructions.slice(0,index)).length;
+    return {...child,observation:undefined,amendments:{...amendments,instructions:[...kept(instructions),...forwarded??[]],applied:shifted(applied),
+      ...(amendments?.base?{base:{...amendments.base,from:shifted(amendments.base.from)}}:{}),revoked:[...run.revokedTexts],rebuild:true as const}};
+  });
+}
+
+function amendTicketInput(run:TicketRun,pending:string[],forwarded=pending){
   const base=run.effectiveBase??={from:run.amendments.applied,invocation:run.invocation.stdin??'',review:run.review?.invocation.stdin,
     outcome:run.review?.team?.outcome,acceptance:run.review?.team?.acceptance,caseList:run.review?.team?.caseList,
     briefRevision:run.review?.team?.briefRevision,steps:0};
@@ -791,8 +823,7 @@ function amendTicketInput(run:TicketRun,pending:string[]){
     +active.join('\n'):'';
   // A correction to this assignment also supersedes its descendants' old
   // acceptance. Preserve explicit stops, but reassess completed effects.
-  run.children=run.children.map(child=>child.observation?.state==='cancelled'?child:{...child,observation:undefined,
-    amendments:{instructions:[...(child.amendments?.instructions??[]),...pending],applied:child.amendments?.applied??0}});
+  run.children=withoutRevokedRulings(run,'revoked-child-amendments',forwarded);
   run.invocation={...run.invocation,stdin:base.invocation+correction};
   run.owner={...run.owner,stdin:run.invocation.stdin,
     ...(run.owner.stdinArtifact?{stdinArtifact:run.invocation.stdinArtifact}:{})};
@@ -968,7 +999,9 @@ function retainInvocationModels(run:TicketRun,result:InvocationOutcome){
 function collectTicketOutcome(run:TicketRun,result:InvocationOutcome){
   if(run.repairs===0)run.contributions=result.contributions;
   const outcome={...result,...(run.contributions?{contributions:run.contributions}:{}),...(run.ticketIntegration?{ticketIntegration:run.ticketIntegration}:{}),...(run.amendments.applied?{
-    amendment:{source:'accepted-human-control',revision:run.amendments.applied,instructions:run.amendments.instructions.slice(0,run.amendments.applied)}}:{})};
+    amendment:{source:'accepted-human-control',revision:run.amendments.applied,
+    // The outcome lists only the amendments that still govern the delivery; a revoked ruling is left out (#817).
+    instructions:run.amendments.instructions.slice(0,run.amendments.applied).filter(instruction=>!run.revokedTexts.has(instruction))}}:{})};
   return outcome;
 }
 
@@ -1040,10 +1073,14 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
       run.interrupted=undefined;
     }
     restoreTicketReview(run,publicationBase,renew,priorOwner);
+    // A resume restores each contribution's checkpoint, which can predate a revoke (#816).
+    if(run.revokedTexts.size)run.children=withoutRevokedRulings(run,'revoked-child-amendments-resume');
   }
   if(CancellationScope.current().consideredCancelled)return await CancellationScope.current().cancelRequested;
-  if(run.amendments.instructions.length>run.amendments.applied||run.revokes.length){
+  if(run.amendments.instructions.length>run.amendments.applied||run.revokes.length||run.amendments.rebuild){
     const pending=run.amendments.instructions.slice(run.amendments.applied);
+    // An answer or amendment ends the revoked-decision hold; a pause alone keeps it open (#834).
+    if(run.revokedHeld){if(run.revokedAsk===run.revokedHeld)run.revokedAsk=undefined;run.revokedHeld=undefined;}
     const revoking=run.revokes.splice(0);
     for(const id of revoking){
       if(!run.ledgerLocation)break;
@@ -1058,13 +1095,16 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
       }
       run.loop?.resetExecutionRepairs();
     }
-    const {active,correction,base}=amendTicketInput(run,pending);
+    // A decision revoked before its amendment was applied reaches no ledger or contribution (#799).
+    const unrevoked=pending.filter(instruction=>!run.revokedTexts.has(instruction));
+    const recorded=unrevoked.length<pending.length&&patched('revoked-pending-ruling')?unrevoked:pending;
+    const {active,correction,base}=amendTicketInput(run,pending,recorded);
     if(run.review?.repair){
       const rulings:{instructions:string[];briefRevision:number;run:string;settles?:string;by?:'owner'|'orchestrator';decision?:string}=
-        {instructions:pending,briefRevision:(run.review.team?.briefRevision??1)+pending.length,run:workflowInfo().workflowId};
+        {instructions:recorded,briefRevision:(run.review.team?.briefRevision??1)+pending.length,run:workflowInfo().workflowId};
       // A ruling made while a class held the ticket, or by the Orchestrator, names the class it settles (only on the triage path).
-      const named=run.heldClass||pending.some(instruction=>run.rulingMeta.has(instruction));
-      for(const batch of named?pending.map((instruction):typeof rulings=>({...rulings,instructions:[instruction],
+      const named=run.heldClass||recorded.some(instruction=>run.rulingMeta.has(instruction));
+      for(const batch of named?recorded.map((instruction):typeof rulings=>({...rulings,instructions:[instruction],
         ...(run.rulingMeta.get(instruction)??(run.heldClass?{settles:run.heldClass,by:'owner' as const}:{}))})):[rulings]){
         if(run.ledgerLocation)run.ledgerView=await assessment.recordFindingsRulings(run.ledgerLocation,batch);
         else{run.ledgerMemory=recordRulings(run.ledgerMemory,batch.instructions,batch.briefRevision,batch.run,{settles:batch.settles,by:batch.by,decision:batch.decision});run.ledgerView=rulingsView(run.ledgerMemory);}
@@ -1073,17 +1113,24 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
     }
     amendReview(run,pending,revoking,active,correction,base);
     run.amendments.applied=run.amendments.instructions.length;
+    delete run.amendments.rebuild;
   }
   // A revoked decision returns the ticket to the owner before anything runs again; its class counts again.
   if(run.revokedAsk){
-    const {hold,reason}=revokedDecisionHold(run,run.revokedAsk);
-    if(run.loop&&run.currentReview?.sourceContribution)return escalate(run,{...hold,ownerOnly:true},{needs:'contribution',outcome:{
+    const record=run.revokedAsk;
+    const {hold,reason}=revokedDecisionHold(run,record);
+    const keepOnPause=patched('revoked-hold-pause');
+    if(!keepOnPause)run.revokedAsk=undefined;
+    if(run.loop&&run.currentReview?.sourceContribution){run.revokedAsk=undefined;return escalate(run,{...hold,ownerOnly:true},{needs:'contribution',outcome:{
       state:'unavailable',directory:run.owner.directory,verification:{
         status:'unavailable',pass:false,base:run.currentReview.base,directory:run.owner.directory,findings:[],evidence:[],
       },
-    }});
+    }});}
     run.loop?.hold();
+    // The hold stays pending until it is answered, so a pause and resume asks the owner again.
+    if(keepOnPause)run.revokedHeld=record;
     const response=await escalate(run,hold,{needs:'revoked-decision',deadline:'owner-response'});
+    run.revokedAsk=undefined;run.revokedHeld=undefined;
     if(response==='expired'){
       run.loop?.end();
       run.ticketState={phase:'expired'};
@@ -1194,7 +1241,7 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
           ...(delivery?.status==='delivered'&&run.currentReview?.narrowed?{narrowed:run.currentReview.narrowed}:{}),
           ...completedRepairHistory(run)};
     }
-    const {repairReview,repairVerification,next,maxRepairs,kind,controlled,exhausted}=classifyRepair(run,verification,outcome,verifierRejection);
+    const {repairReview,repairVerification,next,maxRepairs,kind,controlled,exhausted,gateRepair}=classifyRepair(run,verification,outcome,verifierRejection);
     let recorded:LedgerView|undefined;
     let ledgerAction:LoopAction|undefined;
     if(kind==='verifier'&&repairVerification.status==='rejected'){
@@ -1250,6 +1297,7 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
     if(ladder){
       const {hold,canHold}=repairLadderHold(run,ladder,ladderHold,maxRepairs,repairVerification,narrowing,answerableStops);
       let settlement:TriageSettlement|undefined;
+      const triagedNow=ladder.action==='triage';
       if(ladder.action==='triage'){
         if(ladderHold&&run.currentReview?.sourceContribution)return escalate(run,hold,{needs:'contribution',outcome});
         if(!run.currentReview?.sourceContribution)settlement=await triage('replan',hold.reason,hold.class??run.ledgerView?.recurring?.class,hold);
@@ -1261,6 +1309,17 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
         if(canHold||settlement){
           const gateStop=repairVerification.gateRejected
             ?{outcome,briefRevision,policyHash:run.attemptPolicy?.policyHash,checks:run.attemptChecks}:undefined;
+          // A gate stop the Orchestrator has not seen is triaged once, a missing tool as a setup problem, before Re-check.
+          const failed=gateRepair&&gateStop&&!settlement&&!ladderHold&&!ladder.triaged&&!triagedNow&&!ladder.ownerContinuation&&
+            !run.loop?.pendingNarrowing?observedFailedCheck(outcome):undefined;
+          if(failed){
+            const checkHold=unchangedCheckHold(failed,repairVerification);
+            const held=await escalate(run,{...checkHold,reason:`Required checks still fail after ${ladder.loop.round} attempts.\n${checkHold.reason}`},
+              {...outcomeEscalation,holdKind:'provided',context:{outcome,triage,checkStop:gateStop},triage:'recheck'});
+            if(held==='applied')return await CancellationScope.current().cancelRequested;
+            if(held)return held;
+            continue;
+          }
           const expired=await escalate(run,hold,{...outcomeEscalation,holdKind:'provided',
             context:{outcome,triage,checkStop:gateStop??checkStop},triage:false,settlement,...(gateStop?{bindCheck:true}:{})});
           if(expired)return expired;
@@ -1395,8 +1454,8 @@ function recordAttempt(run:TicketRun,outcome:InvocationOutcome,policy?:Policy){
     ['candidate',outcome.checks],['integration',outcome.integrationChecks],
   ] as const).flatMap(([stage,observations])=>{
     return (observations??[]).filter(check=>!check.reusedFrom&&!check.carriedFrom)
-      .map(({invocation,candidate,base,state,exitCode,directory,failure,verificationTiming,tier,name,mutation,checkWorkspace,contentionSuggestion})=>
-        ({stage,invocation,candidate,base,state,exitCode,directory,tier,name,checkWorkspace,...(mutation?{mutation}:{}),...(verificationTiming?{verificationTiming}:{}),
+      .map(({invocation,candidate,base,state,exitCode,directory,failure,verificationTiming,tier,name,mutation,coverage,checkWorkspace,contentionSuggestion})=>
+        ({stage,invocation,candidate,base,state,exitCode,directory,tier,name,checkWorkspace,...(mutation?{mutation}:{}),...(coverage?{coverage}:{}),...(verificationTiming?{verificationTiming}:{}),
           ...(verification?.reviewedDirectory&&directory===verification.directory&&failure?{failure}:{}),
           ...(contentionSuggestion?{contentionSuggestion}:{})}));
   }):[];
@@ -1710,11 +1769,14 @@ function classifyRepair(run:TicketRun,verification:Verification|undefined,outcom
   const kind=repairKind(repairVerification);
   const standaloneCiGate=repairVerification.gateRejected&&repairVerification.checkFailure?.kind==='ci'&&!run.currentReview?.team;
   // A standalone CI gate can use the configured number of Developer repairs before returning its final failure.
-  const rejectionLimit=standaloneCiGate&&patched(candidateCiGateRecovery)?maxRepairs+1:undefined;
+  // A failing local gate always gets at least one Developer repair, which can also report a requirements conflict.
+  const gateRepair=!!repairVerification.gateRejected&&repairVerification.checkFailure?.kind!=='ci'&&gateStopsHold(run)&&patched(gateMinimumRepair);
+  // The ladder triages at limit-2, so a limit of 3 would triage before the first repair: use 4 there.
+  const rejectionLimit=standaloneCiGate&&patched(candidateCiGateRecovery)?maxRepairs+1:gateRepair?(maxRepairs<=2?2:Math.max(maxRepairs,4)):undefined;
   const controlled=run.loop&&(verifierRejection||repairVerification.gateRejected)
     ?{loop:run.loop,rejection:verifierRejection,rejectionLimit}:undefined;
   const exhausted=run.loop!.recordRepair(kind,!!controlled,repairVerification.candidate,outcome.authoredCandidate);
-  return {repairReview,repairVerification,next,maxRepairs,kind,controlled,exhausted};
+  return {repairReview,repairVerification,next,maxRepairs,kind,controlled,exhausted,gateRepair};
 }
 
 function classifyLedgerAction(run:TicketRun,recorded:LedgerView,controlled:ReturnType<typeof classifyRepair>['controlled']){
@@ -1739,6 +1801,7 @@ function classifyRepairLadder(run:TicketRun,controlled:ReturnType<typeof classif
   const ladder=loop&&{
     loop,
     ownerContinuation:loop.rung==='owner-answered',
+    triaged:loop.rung==='triaged',
     action:loop.reject({
       recheck:recheck&&!!loop.pendingNarrowing&&patched('owner-narrowing-after-recheck'),
       focus:hasClassNote?'class-note':controlled?.rejection?.rebuttal?'rebuttal':undefined,
@@ -1916,7 +1979,6 @@ async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:number):Prom
 }
 
 function revokedDecisionHold(run:TicketRun,record:DecisionRecord){
-  run.revokedAsk=undefined;
   if(record.settles)run.heldClass=record.settles;
   observeStage(run,'NeedsOwner',run.owner,undefined,undefined,`The owner revoked decision ${record.id}`);
   const reason=`The owner revoked decision ${record.id} (${record.title}); the brief no longer contains it and its class counts again.`;
@@ -1978,7 +2040,11 @@ async function waitOnOutcome(run:TicketRun,options:OutcomeEscalation,outcome:Inv
         ownerHold:undefined,resumeCondition:expiredOwnerResponse}};
     }
     run.recheckHandled=run.recheckRequests;
-    const binding=run.rejectedAttempt?.ownerRecheck&&run.rejectedAttempt.passedReview?.verification;
+    // A gate stop has no passed review: Re-check binds the candidate the gate rejected.
+    const stopped=run.rejectedAttempt?.outcome.verification;
+    const binding=run.rejectedAttempt?.ownerRecheck&&(run.rejectedAttempt.passedReview?.verification??
+      (stopped?.gateRejected&&stopped.candidate&&stopped.checkFailure?.kind!=='ci'&&gateStopsHold(run)&&patched(gateMinimumRepair)
+        ?{candidate:stopped.candidate,base:stopped.base}:undefined));
     if(!binding||!run.currentReview)break;
     const retained=await assessment.reviewCandidate(run.currentReview.validationOwner?{...run.owner,...run.currentReview.validationOwner}:run.owner,binding.base);
     if(!('finding' in retained)&&retained.candidate===binding.candidate)break;
@@ -2222,7 +2288,8 @@ function isEnvironmentalCheckFailure(failed:Pick<CheckObservation,'state'|'exitC
     const output=finding.indexOf(marker);
     if(output<0)return false;
     const diagnostic=finding.slice(output+marker.length);
-    return busyCheckOutput(diagnostic)||busyCheckEndpoint(diagnostic);
+    return busyCheckOutput(diagnostic)||busyCheckEndpoint(diagnostic)||
+      failed.exitCode===ENVIRONMENT_UNAVAILABLE_EXIT&&environmentUnavailableOutput(diagnostic.replace(/\nThis check ran in a clean checkout of commit [^\n]+\.\s*$/,''));
   });
 }
 
@@ -2285,7 +2352,7 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
           if(carried){checks.push(carried);continue;}
         }
         const checkProgress:TemporalLifecycleEvent['check']=observeStage?{position:position+1,total:selected.length,
-          name:requiredCheck.checkName,tier:requiredCheck.checkTier??'fast',phase:integration?'integration':'candidate',checkWorkspace:check.checkWorkspace,...(check.mutation?{mutation:true as const}:{})}:undefined;
+          name:requiredCheck.checkName,tier:requiredCheck.checkTier??'fast',phase:integration?'integration':'candidate',checkWorkspace:check.checkWorkspace,...(check.mutation?{mutation:true as const}:{}),...(check.coverage?{coverage:true as const}:{})}:undefined;
         const execute=(spec:Invocation):Promise<InvocationOutcome>=>{
           if(checkProgress)observeStage?.('Checking',spec,candidate,base,undefined,checkProgress);
           const observation=runAssignmentChild(`${workflowInfo().workflowId}/check/${spec.id}`,
@@ -2397,7 +2464,7 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
           checked=await run();
         }
         checks.push({invocation:logical.id,name:requiredCheck.checkName,tier:requiredCheck.checkTier??'fast',candidate,base:base,state:checked.state,exitCode:checked.exitCode,directory:checked.directory,
-          failure:checked.failure,failureCode:checked.failureCode,...(check.mutation?{mutation:true as const}:{}),...checkLocation(checked.execution??check),
+          failure:checked.failure,failureCode:checked.failureCode,...(check.mutation?{mutation:true as const}:{}),...(check.coverage?{coverage:true as const}:{}),...checkLocation(checked.execution??check),
           ...(checked.missingCheckLauncher?{missingCheckLauncher:true as const}:{}),
           ...(contentionSuggestion?{contentionSuggestion}:{}),
           ...(contentionRetries?{contentionRetried:true as const}:{}),
@@ -2428,7 +2495,8 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
           const receipt=checks.at(-1)!;
           const gateEnvironment=!!loop&&checked.failureCode!==CHECK_FIXTURE_PREREQUISITE&&(
             receipt.contentionExhausted||checked.state==='unavailable'&&checked.exitCode===undefined&&!checked.failureCode||
-            !checked.failureCode&&!!checked.output&&(busyCheckOutput(checked.output)||busyCheckEndpoint(checked.output)));
+            !checked.failureCode&&!!checked.output&&(busyCheckOutput(checked.output)||busyCheckEndpoint(checked.output)||
+              checked.exitCode===ENVIRONMENT_UNAVAILABLE_EXIT&&environmentUnavailableOutput(checked.output)));
           if(gate&&checked.failureCode!=='OBSOLETE_CHECK_INPUT'&&!gateEnvironment){
             const exit=checked.exitCode??'unavailable';
             const buildHold=checked.buildSteps&&missingBuildStepHold(checked.buildSteps,check,selected.slice(0,position));
@@ -3052,7 +3120,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         :bindMvp
         ?sourceMvp?await assessment.prepareSourceVerification(review.invocation,{...context,contributions},sourceMvp)
           :{finding:'Source MVP review needs the captured verification policy'}
-        :rejectedReview||reconciledReview||narrowedAcceptance
+        :rejectedReview||reconciledReview||narrowedAcceptance||review.scopedInvariants&&patched(scopedInvariantReview)
         ?await assessment.prepareSourceVerification(review.invocation,{...context,contributions})
         :{...review.invocation,stdin:sourceVerificationInput(review.invocation.stdin,contributions,{...context,contributions})});
       if('finding' in prepared)return {...result,contributions,checks,verification:{candidate,base:review.base,pass:false,status:'unavailable',
@@ -3231,7 +3299,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       let followUps=retainedReview?.followUps;
       let firstPassVerifiersCompleted=retainedReview?.firstPassVerifiersCompleted;
       let failedPasses:UnavailablePass[]=[];
-      if(concurrentPasses){
+      if(concurrentPasses!==undefined){
         const passes=await take(concurrentPasses);
         failedPasses=passes.filter((pass):pass is UnavailablePass=>!!pass&&'reason' in pass);
         if(reviewEachCandidate&&verdict.status!=='unavailable'&&passes.every(pass=>pass&&'status' in pass))
