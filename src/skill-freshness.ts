@@ -9,6 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {processIdentity} from './process-identity.ts';
 import {factoryHome} from './state-home.ts';
 import {pocockSkillsDirectory} from './engineering-skills.ts';
+import {defaultHerdrCorePath} from './herdr-core-path.ts';
 
 export type SkillSnapshot={revision:string;files:Record<string,Record<string,string>>;catalog:string[];roots?:Record<string,string>};
 export type SkillFreshnessInput={pin:string;selected:Record<string,Record<string,string>>;baseline:SkillSnapshot;latest:SkillSnapshot;provenance?:Record<string,string>;latestProvenance?:Record<string,string>};
@@ -276,7 +277,7 @@ export function launchSkillFreshnessCheck(cli:string,factoryState:string,root:st
  // Give a bounded check its own Core lifetime and remove its record on exit.
  const localAppData=process.env.LOCALAPPDATA;
  const core=process.platform==='win32'&&process.env.HC_TERMINAL_ID?
-  process.env.HERDR_CORE_PATH??(localAppData?join(localAppData,'Programs','herdr-core','hc.exe'):'hc'):undefined;
+  process.env.HERDR_CORE_PATH??(localAppData?defaultHerdrCorePath():'hc'):undefined;
  const launch=core?['run','--bg','--no-parent','--no-notify','--rm','--cwd',root,'--label','factory-maintenance=skill-freshness','--',
   process.execPath,'--input-type=module','-e',
   (localAppData?`process.env.LOCALAPPDATA=${JSON.stringify(localAppData)};`:'delete process.env.LOCALAPPDATA;')

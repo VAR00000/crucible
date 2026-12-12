@@ -7,4 +7,4 @@ Apply the embedded implement and tdd methods. Read a bundled reference only when
 - domain-modeling: terminology or a consequential decision.
 - writing-for-agents: agent instructions.
 
-When the assignment supplies `architecture`, read it first. Its invariants and decisions bind the change. Only assignment `changesDecision` authorizes a rule change, with the record updated in the same candidate. Preserve checks and show RED for a new one on a deliberate break. Every behaviour-changing ticket reconciles `ARCHITECTURE.md` and the affected ADR to the candidate. Mark each affected claim as implemented, a fixture assumption or future.
+When the assignment supplies `architecture`, read it first. Its invariants and decisions bind the change. An invariant with a `scope` binds it wherever the change touches a path in that scope. Only assignment `changesDecision` authorizes a rule change, with the record updated in the same candidate. Preserve checks and show RED for a new one on a deliberate break. Every behaviour-changing ticket reconciles `ARCHITECTURE.md` and the affected ADR to the candidate. Mark each affected claim as implemented, a fixture assumption or future.

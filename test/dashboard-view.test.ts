@@ -8,7 +8,7 @@ import {runInNewContext} from 'node:vm';
 import {activitySummary,ago,checkResults,clock,duration,figure,filtered,goalStatus,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
 import {dashboardView,goalView,type Approval,type DashboardView,type GoalFacts,type GoalView,type Need,type NeedKind,type OutcomeFacts,type OutcomeView} from '../src/dashboard-model.ts';
 import {deliveredDetailFacts,fixtureStates} from './dashboard-fixtures.ts';
-import {outcomeStatus,ownerCases,pipelineLanes,queueGroups} from '../tools/dashboard/view.js';
+import {outcomeStatus,ownerCases,pipelineLanes,queueGroups,ticketStatusItem} from '../tools/dashboard/view.js';
 
 test('the shared What’s new page renders each release as an article with its changes and actions',()=>{
   class Element {
@@ -53,6 +53,8 @@ test('a project summary counts only the current goals and tickets',()=>{
   assert.equal(activitySummary(checking!.tail!,checking!.role),'reviewing');
   assert.equal(activitySummary(handedOff!.tail!,handedOff!.role),'submitted candidate d26c6c4');
   assert.equal(activitySummary({role:'Runner',text:'Running npm test'}),'running checks');
+  assert.equal(activitySummary({role:'Developer',text:'Running tests',command:'npm test'}),'running checks','a described test run');
+  assert.equal(activitySummary({role:'Developer',text:'Running rg -n limit tests/integration'}),'working on the ticket');
   assert.equal(projectBlocks(fixtureStates(now)['two-holds']!,now)[0]!.line,'1 goal · 1 ticket in progress · 2 need you');
 });
 
@@ -119,7 +121,7 @@ test('the shared detail view reads the delivery and its retained evidence',async
   });
   await t.test('runs are labelled separately and their total uses unrounded times',()=>{
     assert.deepEqual(checkResults(ticket!),{
-      lines:['npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s','mutation: not configured'],total:'47 s',
+      lines:['npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s','mutation: not configured','coverage: not configured'],total:'47 s',
     });
   });
   await t.test('a passed review can have a finding or follow-up',()=>{
@@ -274,7 +276,8 @@ test('pipeline lanes group repairs, keep proposals neutral, and name the current
     {name:'Repair 2',state:'done'}, {name:'Orchestrator triage',state:'done',note:'proposed: a rule'},
     {name:'Ruling review',state:'done'}, {name:'Waited for you',state:'waiting',owner:true}, {name:'Merged',state:'todo'}
   ]});
-  assert.deepEqual(lanes.map(lane=>lane.label),['Round 1 · initial attempt','Round 2 · repair','Round 3 · repair','Ruling']);
+  // #684: no separate Ruling lane; triage, ruling review and the owner step belong to the attempt they followed.
+  assert.deepEqual(lanes.map(lane=>[lane.label,lane.steps.length]),[['Round 1 · initial attempt',2],['Round 2 · repair 1',2],['Round 3 · repair 2',5]]);
   const steps = lanes.flatMap(lane=>lane.steps);
   assert.deepEqual(steps.map(step=>step.marker),['passed','failed','passed','failed','passed','neutral','passed','owner','unreached']);
   assert.equal(steps.find(step=>step.name==='Verifier')?.reason,'Imported passwords get through.');
@@ -338,15 +341,15 @@ test('a partial dashboard snapshot keeps the project usable and marks unavailabl
   await t.test('unknown hold kind',()=>assert.equal(ownerCases(split)[1]?.content.summary,'Details unavailable'));
 });
 
-test('checks resumed after a hold have their own lane in the same round',()=>{
-  for (const [decision,label] of [['Re-check','Re-check'],['Use the proposed rule','After your decision']]) {
+test('checks resumed after a hold stay in the attempt they belong to',()=>{
+  for (const decision of ['Re-check','Use the proposed rule']) {
     const lanes = pipelineLanes({step:'Delivered',state:'delivered',pipeline:[
       {name:'Developer',state:'done'}, {name:'Checks',state:'failed',note:'Check failed'},
       {name:'Waited for you',state:'done',owner:true,note:'decided: '+decision},
       {name:'Checks',state:'done'}, {name:'Merged',state:'done'}
     ]});
     assert.deepEqual(lanes.map(lane=>[lane.label,lane.steps.map(step=>step.name)]),[
-      ['Round 1 · initial attempt',['Developer','Checks']],['Ruling',['Waited for you']],[label,['Checks','Merged']]
+      ['Round 1 · initial attempt',['Developer','Checks','Waited for you','Checks','Merged']]
     ]);
   }
 });
@@ -714,4 +717,16 @@ test('a team ticket shows each live contributor on its own sub-row with its own 
   const rows = liveRows(goal('t','ledger-lab',{state:'running',active:true,step:'Developer working',outcomes:[lead]}));
   assert.deepEqual(rows.map(row=>[row.title,row.sub??false,row.tail?.text]),
     [['Parse Feed dates',false,'integrating slices'],['↳ developer-tests',true,'Running pytest tests/test_feed.py'],['↳ developer-docs',true,undefined]]);
+});
+
+test('694 an unknown goal shows its own status and reason, not its single ticket',()=>{
+  const outcome={key:'outcome',title:'Work',state:'queued',step:'Queued',rounds:0,pipeline:[]} as unknown as OutcomeView;
+  const goal={id:'g',state:'unknown',step:'Status unavailable',reason:'Temporal at 127.0.0.1:7233 is unreachable.',pipeline:[],outcomes:[outcome]} as unknown as GoalView;
+  const item=ticketStatusItem(goal);
+  assert.equal(item,goal);
+  assert.equal(goalStatus(goal).stepStatus,'Status unavailable');
+  const notes=pipelineLanes(item).flatMap(group=>group.steps).map(step=>step.note);
+  assert.ok(notes.includes('Temporal at 127.0.0.1:7233 is unreachable.'),JSON.stringify(notes));
+  // A goal that is merely starting still shows its single ticket.
+  assert.equal(ticketStatusItem({...goal,step:'Starting',reason:undefined} as unknown as GoalView),outcome);
 });

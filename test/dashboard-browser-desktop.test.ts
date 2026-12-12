@@ -407,7 +407,7 @@ for (const width of [1440,390]) {
       await t.test('check results have one row per run followed by the total',async()=>{
         const results = panel.locator('.check-results');
         assert.deepEqual(await results.locator('li').allInnerTexts(),[
-          'npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s','mutation: not configured',
+          'npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s','mutation: not configured','coverage: not configured',
         ]);
         assert.match(await results.innerText(),/Total check time: 47 s$/);
       });
@@ -579,7 +579,7 @@ for (const [width,height] of [[1280,800],[1920,1080]] as const) {
       const card = ruling.locator('xpath=..');
       await card.getByRole('button',{name:'View ticket'}).click();
       const detail = page.locator('#desk-detail'), pipeline = detail.locator('.desk-lanes');
-      assert.deepEqual(await pipeline.getByRole('heading').allInnerTexts(),['Round 1 · initial attempt','Round 2 · repair','Round 3 · repair','Ruling']);
+      assert.deepEqual(await pipeline.getByRole('heading').allInnerTexts(),['Round 1 · initial attempt','Round 2 · repair 1','Round 3 · repair 2']);
       const rejected = pipeline.locator('[data-marker=failed]');
       assert.equal(await rejected.count(),4);
       assert.ok((await rejected.locator('summary').allInnerTexts()).every(reason=>reason.trim().length>12));

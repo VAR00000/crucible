@@ -1,7 +1,10 @@
 {
   "name": "crucible",
-  "version": "1.4.0",
-  "crucibleReleaseCapabilities": ["canary-sequence"],
+  "version": "1.4.1",
+  "crucibleReleaseCapabilities": [
+    "canary-sequence",
+    "stable-release-request"
+  ],
   "private": false,
   "license": "MIT",
   "repository": {
@@ -38,12 +41,17 @@
     "prepare": "node -e \"if (require('node:fs').existsSync('scripts/prepare.mjs')) import('./scripts/prepare.mjs')\"",
     "setup": "node scripts/crucible.mjs setup",
     "factory": "node src/cli.ts",
-    "dashboard": "node src/dashboard.ts",
+    "dashboard": "node --single-threaded-gc --optimize-for-size --no-memory-reducer src/dashboard.ts",
     "test": "node test/run-tests.ts",
     "test:fast": "node test/run-tests.ts --fast",
     "test:changed": "node scripts/test-changed.mjs",
-    "check": "tsc --noEmit && node scripts/public-scan.mjs",
+    "check": "tsc --noEmit && biome lint && node scripts/public-scan.mjs",
+    "lint": "biome lint",
+    "changelog:fold": "node scripts/fold-changelog.mjs",
+    "coverage": "node scripts/coverage.mjs",
+    "bench:dashboard": "node scripts/profile-dashboard.mjs idle && node scripts/profile-dashboard.mjs client",
     "public-scan": "node scripts/public-scan.mjs",
+    "audit:deps": "node scripts/audit-dependencies.mjs",
     "publish-public": "node scripts/publish-public.mjs",
     "activate": "node scripts/activate.mjs",
     "migrate-state": "node scripts/migrate-state.mjs",
@@ -76,9 +84,12 @@
     }
   ],
   "devDependencies": {
+    "@bcoe/v8-coverage": "1.0.2",
+    "@biomejs/biome": "2.6.10",
     "@types/node": "^26.6.6",
     "@types/web-push": "3.6.4",
     "@types/ws": "^8.18.2",
+    "c8": "12.0.0",
     "playwright-core": "^1.65.1",
     "typescript": "^7.0.2"
   },
@@ -93,5 +104,10 @@
     "web-push": "4.0.0",
     "ws": "^8.23.1",
     "yaml": "^2.9.1"
+  },
+  "overrides": {
+    "test-exclude": {
+      "glob": "15.0.3"
+    }
   }
 }

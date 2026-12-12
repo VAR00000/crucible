@@ -1,0 +1,2 @@
+- Crucible blocks startup when Claude’s sign-in command fails, even if its output reports success. A signed-out response still directs the owner to sign in.
+- Linux checks now report the configured path of an unreadable Temporal CLI before running the test command.
