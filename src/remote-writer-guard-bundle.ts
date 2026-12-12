@@ -51,6 +51,8 @@ try {
   runRemoteWriterGuard(fileURLToPath(new URL('../', import.meta.url)), ...${JSON.stringify([branch, allowedPaths, checks, protectedPaths])});
 } catch (error) {
   console.error(String(error));
+  // Copilot reads the decision from stdout; Claude Code reads stderr with exit code 2. Either way the call is denied.
+  console.log(JSON.stringify({permissionDecision: 'deny', permissionDecisionReason: String(error)}));
   process.exitCode = 2;
 }
 `;

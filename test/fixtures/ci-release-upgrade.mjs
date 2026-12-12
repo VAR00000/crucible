@@ -9,6 +9,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {inspectWindowsProcesses} from '../../src/installation-processes.ts';
 import {latestPublishedRelease, releaseRepository} from '../../src/public-releases.ts';
 import {compareReleaseVersions, releaseVersion} from '../../src/release-version.ts';
+import {legacySequenceNote, releaseSequence} from '../../src/release-sequence.ts';
 import {readPackageVersion, readReleaseHistory, releaseDatabaseManifest, releaseDatabaseSchema, releaseFile} from '../../src/release.ts';
 import {installationFile, pathKey} from '../../src/installation-profile.ts';
 
@@ -18,6 +19,8 @@ const script = fileURLToPath(import.meta.url);
 const workspace = fileURLToPath(new URL('../../', import.meta.url));
 const npm = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
 const dashboardPort = 18240;
+// A fresh-clone setup and the npx route each install and build a whole release in one command.
+const longCommand = 900_000;
 const skip = reason => console.log('SKIP | '+reason);
 
 function timing(label, started) {
@@ -58,10 +61,10 @@ class CommandFailure extends Error {
   get output() { return this.#output; }
 }
 
-export function command(program, args, {cwd = workspace, env = process.env, capture = true, label} = {}) {
+export function command(program, args, {cwd = workspace, env = process.env, capture = true, label, timeout = 360_000} = {}) {
   const started = performance.now();
   try {
-    const result = spawnSync(program, args, {cwd, env, encoding:'utf8', windowsHide:true, timeout:360_000,
+    const result = spawnSync(program, args, {cwd, env, encoding:'utf8', windowsHide:true, timeout,
       maxBuffer:16 * 1024 * 1024, stdio:['ignore','pipe','pipe']});
     const failed = result.error || result.status !== 0;
     if ((!capture || failed) && result.stdout) process.stdout.write(result.stdout);
@@ -91,7 +94,9 @@ export async function runStableSetup(run) {
 async function fromInstalled(action, checkout, args) {
   const setup = action === 'setup';
   assert.ok(setup || action === 'update');
-  const moduleAt = name => pathToFileURL(join(checkout, setup ? 'src' : 'dist/src', name+(setup ? '.ts' : '.js'))).href;
+  // Setup from a published tag runs that release's installer from its package, as npx does, and clones the install.
+  const source = process.env.CRUCIBLE_UPGRADE_SOURCE || checkout;
+  const moduleAt = name => pathToFileURL(join(source, setup ? 'src' : 'dist/src', name+(setup ? '.ts' : '.js'))).href;
   const {installer} = await import(moduleAt('installer'));
   const {createInstallerSystem} = await import(moduleAt('installer-system'));
   // The stable release can still have a 15-second inventory limit on busy hosted runners.
@@ -101,7 +106,7 @@ async function fromInstalled(action, checkout, args) {
   const ready = {present:true,signedIn:true,models:[{id:binding.model,reasoning:[binding.reasoning]}]};
   const unavailable = {present:false,signedIn:false,models:[]};
   // A retry can reuse the installation saved before dashboard startup and skip provisioning.
-  const needsBootstrap = setup && !existsSync(installationFile(checkout));
+  const needsBootstrap = setup && source === checkout && !existsSync(installationFile(checkout));
   let reusedBootstrap = false;
   if (setup) skip('This runner lacks Herdr, a Temporal server and signed-in agents. Setup uses readiness fixtures.');
   const result = await installer([action, ...args, '--install', checkout], {
@@ -110,7 +115,7 @@ async function fromInstalled(action, checkout, args) {
       if (setup && program === 'docker') return {ok:false,text:'CI uses an existing Temporal profile.'};
       if (setup && program === 'hc' && (argv[0] === '--version' || argv.join(' ') === 'ls --json'))
         return {ok:true,text:'CI readiness fixture'};
-      if (setup && program === 'npm' && argv.length === 1 && argv[0] === 'ci' && cwd &&
+      if (setup && source === checkout && program === 'npm' && argv.length === 1 && argv[0] === 'ci' && cwd &&
           realpathSync(cwd) === realpathSync(checkout)) {
         assert.ok(!reusedBootstrap, 'Setup requested another dependency installation');
         reusedBootstrap = true;
@@ -145,24 +150,12 @@ async function fromInstalled(action, checkout, args) {
   return result;
 }
 
-async function exercise(scratch, stableTag, candidate, commit) {
-  const root = mkdtempSync(join(scratch, 'release-'));
-  const remote = join(root, 'remote.git');
-  const checkout = join(root, 'install');
+function installation(root, checkout, remote) {
   const app = join(root, 'app');
   const state = join(app, 'crucible');
   const prefix = join(root, 'commands');
   const configPath = join(state, 'config.json');
-  const baseRef = 'refs/tags/'+stableTag;
   const repo = releaseRepository(), mirror = pathToFileURL(remote).href;
-  const gitAt = (cwd, ...args) => command('git', args, {cwd});
-  gitAt(root, 'init', '--quiet', '--bare', '--initial-branch=main', remote);
-  gitAt(remote, 'fetch', '--no-tags', workspace, baseRef+':'+baseRef, 'HEAD:refs/heads/candidate');
-  const base = gitAt(remote, 'rev-parse', '--verify', baseRef+'^{commit}');
-  assert.equal(gitAt(remote, 'rev-parse', '--verify', 'refs/heads/candidate'), commit);
-  gitAt(remote, 'update-ref', 'refs/heads/main', base);
-  gitAt(remote, 'tag', candidate.tag, commit);
-  gitAt(root, 'clone', '--quiet', '--branch', 'main', '--', remote, checkout);
   mkdirSync(app);
   const npmCache = command(process.execPath, [npm, 'config', 'get', 'cache']);
   assert.ok(isAbsolute(npmCache), 'Expected the runner npm cache path');
@@ -171,10 +164,18 @@ async function exercise(scratch, stableTag, candidate, commit) {
     CRUCIBLE_DASHBOARD_PORT:String(dashboardPort),
     GIT_CONFIG_COUNT:'1', GIT_CONFIG_KEY_0:'url.'+mirror+'.insteadOf', GIT_CONFIG_VALUE_0:repo,
     GIT_TERMINAL_PROMPT:'0', GCM_INTERACTIVE:'Never'};
-  const installed = (args, capture = false, label) => command(process.execPath, args, {cwd:checkout, env, capture, label});
-  const fixture = (action, label, ...args) => installed([script, '--installed', action, checkout, ...args], false, label);
-  const cli = (args, capture = false) => installed([join(checkout, 'scripts', 'crucible.mjs'), ...args], capture);
-  const verify = (version, expected, channel) => {
+  const installed = (args, capture = false, label, cwd = existsSync(checkout) ? checkout : root, timeout) =>
+    command(process.execPath, args, {cwd, env, capture, label, timeout});
+  const fixture = (action, label, ...args) => installed([script, '--installed', action, checkout, ...args], false, label,
+    undefined, longCommand);
+  const cli = (args, capture = false, label) => installed([join(checkout, 'scripts', 'crucible.mjs'), ...args], capture, label);
+  const gitAt = (cwd, ...args) => command('git', args, {cwd});
+  const health = async () => {
+    const response = await fetch(`http://127.0.0.1:${dashboardPort}/api/health`, {signal:AbortSignal.timeout(5_000), redirect:'error'});
+    assert.ok(response.ok, 'The dashboard must answer its health check');
+    return response.json();
+  };
+  const verify = async (version, expected, channel) => {
     const started = performance.now();
     assert.equal(gitAt(checkout, 'rev-parse', 'HEAD'), expected);
     assert.ok(existsSync(join(state, 'factory.sqlite')), 'The installer must create SQLite state');
@@ -192,20 +193,59 @@ async function exercise(scratch, stableTag, candidate, commit) {
     assert.equal(doctor.ok, true);
     assert.equal(realpathSync(doctor.state), realpathSync(state));
     for (const {status,name,detail} of doctor.checks) console.log(status+' | '+name+' | '+detail);
+    // The dashboard of this install keeps running across every update.
+    const dashboard = await health();
+    assert.equal(realpathSync(dashboard.root), realpathSync(checkout));
+    assert.equal(realpathSync(dashboard.state), realpathSync(state));
     timing('verify '+version, started);
+    return dashboard;
   };
+  const shutdown = () => {
+    if (existsSync(join(prefix, 'crucible.cmd'))) cli(['uninstall', '--stop-only', '--install', checkout], false, 'fixture shutdown');
+  };
+  return {state, configPath, env, installed, fixture, cli, verify, shutdown};
+}
 
-  console.log('Install '+stableTag+' at '+base);
+function answersFile(root) {
   const answers = join(root, 'answers.json');
   writeFileSync(answers, JSON.stringify({
     Q3:{mode:'existing',address:'127.0.0.1:1',namespace:'default'}, Q4:config.default, Q5:{},
     Q6:config.permissions.yolo, Q9:{port:dashboardPort,open:false,access:'local'}, Q15:false,
   }));
+  return answers;
+}
+
+/** The candidate's updater, run once through npx from its Git tag, as the docs tell an owner to (#872). */
+function npxUpdate(at, remote, tag, args, label) {
+  const spec = 'git+'+pathToFileURL(remote).href+'#'+tag;
+  // Outside the install, so npm runs the fetched package and not the checkout's own bin.
+  at.installed([npm, 'exec', '--yes', '--package='+spec, '--', 'crucible', 'update', tag, ...args], false, label, dirname(remote),
+    longCommand);
+}
+
+async function exerciseStable(scratch, stableTag, candidate, commit) {
+  const root = mkdtempSync(join(scratch, 'release-'));
+  const remote = join(root, 'remote.git');
+  const checkout = join(root, 'install');
+  const baseRef = 'refs/tags/'+stableTag;
+  const gitAt = (cwd, ...args) => command('git', args, {cwd});
+  gitAt(root, 'init', '--quiet', '--bare', '--initial-branch=main', remote);
+  gitAt(remote, 'fetch', '--no-tags', workspace, baseRef+':'+baseRef, 'HEAD:refs/heads/candidate');
+  const base = gitAt(remote, 'rev-parse', '--verify', baseRef+'^{commit}');
+  assert.equal(gitAt(remote, 'rev-parse', '--verify', 'refs/heads/candidate'), commit);
+  gitAt(remote, 'update-ref', 'refs/heads/main', base);
+  gitAt(remote, 'tag', candidate.tag, commit);
+  gitAt(root, 'clone', '--quiet', '--branch', 'main', '--', remote, checkout);
+  const at = installation(root, checkout, remote);
+  const {state} = at;
+
+  console.log('Install '+stableTag+' at '+base);
+  const answers = answersFile(root);
   // The full install loads the source installer and supplies the dependencies for setup's build.
-  installed([npm, 'ci'], false, 'stable npm ci (setup bootstrap)');
+  at.installed([npm, 'ci'], false, 'stable npm ci (setup bootstrap)');
   try {
-    await runStableSetup(() => fixture('setup', 'stable setup', '--use-existing', '--answers', answers));
-    verify(stableTag.slice(1), base, 'stable');
+    await runStableSetup(() => at.fixture('setup', 'stable setup', '--use-existing', '--answers', answers));
+    await at.verify(stableTag.slice(1), base, 'stable');
     const queue = join(state, 'watcher', 'queue.sqlite');
     const deadline = performance.now() + 15_000;
     while (!queueEvidence(queue)?.objects && performance.now() < deadline) await delay(100);
@@ -225,24 +265,109 @@ async function exercise(scratch, stableTag, candidate, commit) {
     assert.equal(readReleaseHistory(state).at(-1)?.databases?.find(({path}) => path === queueKey)?.schema, emptySchema);
     reportQueueEvidence('before canary', state);
     console.log('Update to '+candidate.tag+' at '+commit);
-    fixture('update', 'candidate activation', candidate.tag, '--channel', 'canary');
-    verify(candidate.version, commit, 'canary');
+    at.fixture('update', 'candidate activation', candidate.tag, '--channel', 'canary');
+    await at.verify(candidate.version, commit, 'canary');
     console.log('Return to '+stableTag);
-    const selected = JSON.parse(cli(['update', '--channel', 'stable', '--check', '--json', '--install', checkout], true));
+    const selected = JSON.parse(at.cli(['update', '--channel', 'stable', '--check', '--json', '--install', checkout], true));
     assert.equal(selected.tag, stableTag, 'The public stable release changed during verification');
     reportQueueEvidence('before return to stable', state);
     try {
-      fixture('update', 'stable activation', '--channel', 'stable');
+      at.fixture('update', 'stable activation', '--channel', 'stable');
     } catch (error) {
       reportQueueEvidence('failed return to stable', state);
       throw error;
     }
-    verify(stableTag.slice(1), base, 'stable');
+    await at.verify(stableTag.slice(1), base, 'stable');
     assert.deepEqual(releaseDatabaseManifest([state]), before);
+    // The fallback route: the candidate's updater drives the installed stable activator (#872, #875).
+    console.log('Update '+stableTag+' to '+candidate.tag+' through npx');
+    npxUpdate(at, remote, candidate.tag, ['--channel', 'canary', '--install', checkout], 'npx candidate activation');
+    await at.verify(candidate.version, commit, 'canary');
   } finally {
-    if (existsSync(join(prefix, 'crucible.cmd')))
-      installed([join(checkout, 'scripts', 'crucible.mjs'), 'uninstall', '--stop-only', '--install', checkout], false, 'fixture shutdown');
+    at.shutdown();
   }
+}
+
+/**
+ * Installs the latest published canary the way an owner does (a fresh clone from its tag, channel canary) and updates
+ * it to the candidate with that canary's own command (#871, #875). The candidate is staged on the canary like the
+ * publisher stages it: the tested tree on top of the published canary commit.
+ */
+async function exerciseCanary(scratch, canaryTag, candidate, published) {
+  const root = mkdtempSync(join(scratch, 'canary-'));
+  const remote = join(root, 'remote.git');
+  const source = join(root, 'package');
+  const checkout = join(root, 'install');
+  const gitAt = (cwd, ...args) => command('git', args, {cwd});
+  gitAt(root, 'init', '--quiet', '--bare', '--initial-branch=main', remote);
+  // Every public tag, so setup and update read the real release list (#871 recorded the wrong one).
+  gitAt(remote, 'fetch', '--no-tags', workspace, 'refs/tags/v*:refs/tags/v*', 'HEAD:refs/heads/candidate-source');
+  const stableCommit = gitAt(remote, 'rev-parse', '--verify', 'refs/tags/'+published.stable+'^{commit}');
+  const canaryCommit = gitAt(remote, 'rev-parse', '--verify', 'refs/tags/'+canaryTag+'^{commit}');
+  gitAt(remote, 'update-ref', 'refs/heads/main', stableCommit);
+  gitAt(remote, 'update-ref', 'refs/heads/canary', canaryCommit);
+  const tree = gitAt(workspace, 'rev-parse', 'HEAD^{tree}');
+  const identity = {GIT_AUTHOR_NAME:'Crucible CI', GIT_AUTHOR_EMAIL:'ci@example.invalid',
+    GIT_COMMITTER_NAME:'Crucible CI', GIT_COMMITTER_EMAIL:'ci@example.invalid'};
+  const staged = command('git', ['commit-tree', tree, '-p', canaryCommit, '-m', 'Stage Crucible '+candidate.version],
+    {cwd:remote, env:{...process.env, ...identity}});
+  gitAt(remote, 'update-ref', 'refs/heads/canary', staged, canaryCommit);
+  gitAt(remote, 'tag', candidate.tag, staged);
+  // The package npx unpacks for setup: the canary's source with the commit its prepare step records.
+  gitAt(root, 'clone', '--quiet', '--no-checkout', '--', remote, source);
+  gitAt(source, 'checkout', '--quiet', '--detach', canaryCommit);
+  const at = installation(root, checkout, remote);
+  at.installed([npm, 'ci'], false, 'canary package npm ci', source);
+  mkdirSync(join(source, 'dist'), {recursive:true});
+  writeFileSync(join(source, 'dist', 'release.json'), JSON.stringify({release:canaryCommit})+'\n');
+
+  console.log('Install '+canaryTag+' at '+canaryCommit);
+  const answers = answersFile(root);
+  try {
+    at.env.CRUCIBLE_UPGRADE_SOURCE = source;
+    try { await runStableSetup(() => at.fixture('setup', 'canary setup', '--answers', answers)); }
+    finally { delete at.env.CRUCIBLE_UPGRADE_SOURCE; }
+    // Setup records the published canary, not package.json's core (#871).
+    const before = await at.verify(canaryTag.slice(1), canaryCommit, 'canary');
+    console.log('Update '+canaryTag+' to '+candidate.tag+' with its own command');
+    const dryRun = at.cli(['update', candidate.tag, '--dry-run', '--json', '--install', checkout], true, 'canary update dry run');
+    assert.equal(JSON.parse(dryRun.slice(dryRun.search(/^\{/m))).status, 'ready', dryRun);
+    at.installed([join(checkout, 'scripts', 'crucible.mjs'), 'update', candidate.tag, '--install', checkout], false,
+      'canary own update', checkout, longCommand);
+    const after = await at.verify(candidate.version, staged, 'canary');
+    assert.notEqual(after.pid, before.pid, 'The update must restart the dashboard on the candidate');
+  } finally {
+    at.shutdown();
+  }
+}
+
+/** The next canary the publisher would tag for this package version (same-day canaries take a sequence). */
+export function candidateVersion(packageVersion, stable, canary, day) {
+  let core = packageVersion;
+  if (compareReleaseVersions(core, stable) <= 0) {
+    const [major, minor, patch] = releaseVersion(stable).core.split('.');
+    core = [major, minor, BigInt(patch)+1n].join('.');
+  }
+  const version = core+'-canary.'+day;
+  if (!canary || compareReleaseVersions(version, canary) > 0) return version;
+  const latest = releaseVersion(canary);
+  return latest.core+'-canary.'+latest.day+'.'+(BigInt(latest.sequence ?? '1')+1n);
+}
+
+/** The newest release's activator snapshot in test/fixtures, which activate.test.ts runs under this installer. */
+function checkPredecessorSnapshot(tag) {
+  try { comparePredecessorSnapshot(tag); }
+  catch (error) { console.log('::warning::Could not compare the predecessor activator snapshot. '+error.message); }
+}
+
+function comparePredecessorSnapshot(tag) {
+  const snapshot = join(workspace, 'test', 'fixtures', 'predecessor-latest');
+  const recorded = readFileSync(join(snapshot, 'TAG'), 'utf8').trim();
+  const published = command('git', ['show', tag+':scripts/activate.mjs']);
+  const current = readFileSync(join(snapshot, 'scripts', 'activate.mjs'), 'utf8').replaceAll('\r\n', '\n').trim();
+  if (recorded !== tag || current !== published.replaceAll('\r\n', '\n'))
+    console.log(`::warning::test/fixtures/predecessor-latest holds ${recorded}, but the newest release is ${tag}. ` +
+      'Refresh it with node scripts/refresh-predecessor.mjs '+tag+'.');
 }
 
 export async function main() {
@@ -250,6 +375,8 @@ export async function main() {
     throw Error('Run release upgrade verification on a disposable Windows Actions runner.');
   const [mode, action, checkout, ...args] = process.argv.slice(2);
   if (mode === '--installed') return fromInstalled(action, checkout, args);
+  const scenarios = mode ? [mode] : ['stable', 'canary'];
+  assert.ok(scenarios.every(name => name === 'stable' || name === 'canary'), 'Choose the stable or canary scenario');
   // The new release verifies ownership of the helper cache ancestors, including the volume root.
   const scratch = mkdtempSync(join(process.env.LOCALAPPDATA, 'Temp', 'crucible-upgrade-'));
   const commit = command('git', ['rev-parse','--verify','HEAD']);
@@ -257,16 +384,28 @@ export async function main() {
   console.log('Candidate '+process.env.GITHUB_EVENT_NAME+' '+process.env.GITHUB_REF+' tree '+command('git', ['rev-parse', 'HEAD^{tree}']));
   const stable = await latestPublishedRelease('stable');
   assert.ok(compareReleaseVersions(stable, '1.3.0') >= 0, 'Stable must support release channels');
+  const tags = command('git', ['tag', '--list', 'v*']).split(/\r?\n/).filter(tag => releaseVersion(tag));
+  const canary = await latestPublishedRelease('canary');
+  // A tag whose release was never created still takes its slot, so the candidate sorts above every tag.
+  const canarySlot = [canary, ...tags.filter(tag => releaseVersion(tag).channel === 'canary')].sort((a, b) => compareReleaseVersions(b, a))[0];
   const packageVersion = readPackageVersion(workspace);
   assert.ok(packageVersion && releaseVersion(packageVersion)?.core === packageVersion, 'Expected a candidate package version');
   const day = new Date().toISOString().slice(0,10).replaceAll('-','');
-  let version = packageVersion+'-canary.'+day;
-  if (compareReleaseVersions(version, stable) <= 0) {
-    // Keep the tested tree and commit intact when the package version already matches stable.
-    const [major, minor, patch] = stable.slice(1).split('.');
-    version = [major, minor, BigInt(patch)+1n].join('.')+'-canary.'+day;
+  const version = candidateVersion(packageVersion, stable, canarySlot, day);
+  const candidate = {version, tag:'v'+version};
+  // Every published tag must see the candidate as an upgrade, as publish-public checks before staging (#875).
+  const sequence = releaseSequence(tags, candidate.tag);
+  assert.deepEqual(sequence.blocking, [], 'The release sequence refuses the candidate');
+  const note = legacySequenceNote(sequence, candidate.tag);
+  if (note) console.log('NOTE | '+note);
+  checkPredecessorSnapshot(compareReleaseVersions(canary, stable) > 0 ? canary : stable);
+  const started = new Map();
+  for (const scenario of scenarios) {
+    started.set(scenario, performance.now());
+    if (scenario === 'stable') await exerciseStable(scratch, stable, candidate, commit);
+    else await exerciseCanary(scratch, canary, candidate, {stable});
+    timing(scenario+' scenario', started.get(scenario));
   }
-  await exercise(scratch, stable, {version, tag:'v'+version}, commit);
   return 0;
 }
 

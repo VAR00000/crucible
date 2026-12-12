@@ -1,4 +1,5 @@
 import {isDeepStrictEqual} from 'node:util';
+import {remoteWriterRunnerLabel} from './remote-writer-runner.ts';
 import {join} from 'node:path';
 import {DEFAULT_CHECK_BUDGET,parseCheckBudget} from './check-budget.ts';
 import {parseConfigurationJson} from './configuration-file-error.ts';
@@ -131,7 +132,9 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     else if(trackerProblem)remoteWriterStatus=unreadable('Tracker settings',trackerProblem);
     else try{
       await assertPrivateRemoteWriterOrigin(tracker.type==='github'?tracker:{type:'none'},path,urls[0]);
-      remoteWriterStatus=item('done','Remote writers are enabled, a chat is connected, and the origin is private.');
+      const runner=details.remoteWriters.runner;
+      remoteWriterStatus=item('done','Remote writers are enabled, a chat is connected, and the origin is private. Runner: '+
+        remoteWriterRunnerLabel[runner??'claude']+'.');
     }catch(error){
       remoteWriterStatus=item('missing',error instanceof Error?error.message:'The origin repository visibility could not be verified.');
     }

@@ -16,6 +16,7 @@ import {conformanceNotes} from './review-obligations.ts';
 import type {MachineLease} from './machine-leases.ts';
 import type {SuperagentAction,SuperagentSnapshot} from './superagent-queue.ts';
 import type {RemoteWriterRequest} from './remote-writer.ts';
+import {remoteWriterRunnerLabel} from './remote-writer-runner.ts';
 import type {SpendTotal} from './cost-budget.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
 import {CRUCIBLE_GUARD_DENIED} from './temporal-evidence-signatures.ts';
@@ -405,7 +406,7 @@ export interface Health {temporal:'up'|'down'|'unknown'; worker:'up'|'down'|'unk
   workerRecovery?:string; lastWorkerExit?:string; workerLogWarning?:string}
 export interface DashboardView {
   superagent?:SuperagentSnapshot;
-  remoteWriterRequests?:(RemoteWriterRequest&{provider:'Claude cloud'})[];
+  remoteWriterRequests?:(RemoteWriterRequest&{provider:string})[];
   at:string; state:string; build:string; temporalUi:string; banners:string[];
   bannerEvents?: (string|null)[];
   bannerKeys?: string[];
@@ -1859,6 +1860,6 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
   return {at:context.at,state:context.state,build:context.build,temporalUi:context.temporalUi,banners,
     ...(machineLeases?{machineLeases}:{}),
     ...(context.release!==undefined?{release:context.release}:{}),...(context.versionLabel?{versionLabel:context.versionLabel}:{}),
-    ...(context.remoteWriterRequests?{remoteWriterRequests:context.remoteWriterRequests.map(request=>({...request,provider:'Claude cloud' as const}))}:{}),
+    ...(context.remoteWriterRequests?{remoteWriterRequests:context.remoteWriterRequests.map(request=>({...request,provider:remoteWriterRunnerLabel[request.runner??'claude']}))}:{}),
     ...(context.whatsNew?{whatsNew:context.whatsNew}:{}),running,needsYou,drafts,recent,projects:context.projects,history};
 }

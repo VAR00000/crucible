@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {changelogFragments, isChangelogFragment, parseChangelog} from '../src/changelog.ts';
 import {compareReleaseVersions,releaseVersion} from '../src/release-version.ts';
+import {legacySequenceNote,releaseSequence} from '../src/release-sequence.ts';
 import {hasSmokeDelivery,recordReleaseSmoke} from '../src/release-smoke.ts';
 import {defaultStateDirectory} from '../src/state-home.ts';
 import {createPublicScan, isPublishedPath, loadPublicDenylist, parsePublishExclusions, publishExcludeFile, reportHits} from './public-scan.mjs';
@@ -460,6 +461,15 @@ function publish(settings, scratch, createScratch, report) {
     }
     return {tag:tag+'.'+(highest+1n),exists:false};
   }
+  // Every install set up from a published tag must see the new tag as an upgrade (#875).
+  function requireReleaseSequence(tag) {
+    const published = target(['ls-remote','--tags','--refs','origin','refs/tags/v*']).trim().split(/\r?\n/)
+      .map(line=>line.split('\t')[1]?.slice(tagPrefix.length)).filter(name=>name && releaseVersion(name));
+    const sequence = releaseSequence(published, tag);
+    if (sequence.blocking.length) throw Error('The release sequence refuses '+tag+'. '+sequence.blocking.join(' '));
+    const note = legacySequenceNote(sequence, tag);
+    if (note) print(note);
+  }
   function existingCanaryTag(publicCommit) {
     const listed = target(['ls-remote','--tags','origin',tagPrefix+'v*-canary.*']);
     for (const line of listed.trim().split(/\r?\n/)) {
@@ -623,6 +633,7 @@ function publish(settings, scratch, createScratch, report) {
     const notes = verifiedReleaseNotes(markdown, merged === '<merged-commit>' ? fragments : committedFragments(read, merged));
     const {tag,exists} = settings.dryRun && planned ? planned : selectTag(date,settings.tag?merged:undefined);
     if (planned && planned.tag !== tag) throw Error('The canary slot changed on origin. Retry with --tag.');
+    if (!exists) requireReleaseSequence(tag);
     const tagRef = tagPrefix+tag, title = 'Crucible '+tag.slice(1);
     const ciRun = staged ? requireStagedCi(merged) : requireMergedCi(merged);
     const releaseBody = notes+ciNote(ciRun);
@@ -654,8 +665,9 @@ function publish(settings, scratch, createScratch, report) {
   };
   function requestTag(commit, date, {git = read, planned} = {}) {
     const notes = verifiedReleaseNotes(git(['show', commit+':CHANGELOG.md']), committedFragments(git, commit));
-    const {tag} = settings.dryRun && planned ? planned : selectTag(date, settings.tag ? commit : undefined);
+    const {tag,exists} = settings.dryRun && planned ? planned : selectTag(date, settings.tag ? commit : undefined);
     if (planned && planned.tag !== tag) throw Error('The release tag slot changed on origin. Retry with --tag.');
+    if (!exists) requireReleaseSequence(tag);
     const title = 'Crucible '+tag.slice(1);
     const ciRun = canary ? requireStagedCi(commit) : requireMergedCi(commit);
     const branch = requestPrefix+tag, branchRef = 'refs/heads/'+branch;
@@ -763,6 +775,7 @@ function publish(settings, scratch, createScratch, report) {
     throw Error('The staged commit already has canary tag '+stagedTag.tag+' on origin.');
   if (canary && (settings.stage || staged || (settings.dryRun && next && !nextTip))) {
     if (settings.stage) {
+      requireReleaseSequence(selectTag(releaseDate).tag);
       // Without a canary branch, keep the staged history even after a stable squash merge.
       const base = remote || next || remoteTip(main);
       const tip = loadTip(remote ? publicRef : next ? nextRef : main,base);

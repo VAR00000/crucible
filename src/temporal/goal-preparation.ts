@@ -34,7 +34,13 @@ import { FactoryStore, type Intake, type Job } from '../store.ts';
 import { refreshInferredNodeChecks } from '../startup.ts';
 import { boundTicketIdentity, openTracker, projectTracker, validatedTicketRef } from '../tracker.ts';
 import { bootstrapAcceptance, loadProject, projectFileCandidates, requiredProjectChecks } from '../project.ts';
-import { remoteWriterChecks } from '../remote-writer.ts';
+import { remoteWriterChecks, type RemoteWriterRunner } from '../remote-writer.ts';
+
+/** Claude stays implicit so tickets prepared before #782 and after it carry the same input. */
+function remoteWriterRunnerFields(runner:RemoteWriterRunner|undefined,codexEnvironment?:string){
+  if(!runner||runner==='claude')return {};
+  return {runner,...(runner==='codex'&&codexEnvironment?{codexEnvironment}:{})};
+}
 import { TICKET_CHECK_TIMEOUT_MS, TICKET_CHECK_TOKEN_LIMIT, type TicketCheckPhase, type TicketNeedCheck, type TicketReplacement } from '../ticket-need.ts';
 import { ticketEvidencePath } from '../mvp-read-shell.ts';
 import type { TriageContext } from '../orchestrator-triage.ts';
@@ -478,7 +484,9 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
         ticket:tracked&&boundTicketIdentity(tracked)||JSON.stringify([project.id,ticket.intake,ticket.key]),
         ticketLabel:tracked?.id??ticket.key,maxConcurrent:project.remoteWriters.maxConcurrent??4,
         protectedPaths:project.remoteWriterProtectedPaths,tracker:projectTracker(project),
-        checks:remoteWriterChecks(requiredProjectChecks(project,false),project.repo,owner.cwd)};
+        checks:remoteWriterChecks(requiredProjectChecks(project,false),project.repo,owner.cwd),
+        // Codex cloud and Copilot need the owner's own setup there, so the project names them; Claude cloud stays the default.
+        ...remoteWriterRunnerFields(project.remoteWriters.runner,project.remoteWriters.codexEnvironment)};
     const initialLedgerView:LedgerView|undefined=readInitialFindingsRulings({state:goal.route.state,...ticket});
     return [owner, children, { ...review, ownerResponseTimeoutMs, temporalRoute: goal.route, ticket,
       ...(initialLedgerView?{initialLedgerView}:{}),

@@ -1,10 +1,11 @@
 import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename,dirname,join} from 'node:path';
 import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {ApplicationFailure,Context} from '@temporalio/activity';
 import {Client} from '@temporalio/client';
@@ -17,6 +18,7 @@ import {loadProject} from '../../src/project.ts';
 import {FactoryStore} from '../../src/store.ts';
 import {hashSuperagentToken,superagentDefaults} from '../../src/superagent-queue.ts';
 import {watchObservation} from '../../src/watch-events.ts';
+import {openWorkflows,replayOnRelease,temporalReader} from '../../src/update-carry-over.ts';
 import {cliDouble,fixture,fixtureGit} from '../superagent-fixture.ts';
 import {factoryWorkflows,service} from './service.mjs';
 
@@ -98,8 +100,9 @@ async function scenario(t){
     }
     throw context.cancellationSignal.reason??Error('Cancelled');
   };
-  const worker=await createFactoryWorker({connection,namespace:server.namespace,taskQueue,...await factoryWorkflows(),
-    activities:{...activities,executeInvocation,acquireDispatchSlot:()=>({admitted:true}),releaseDispatchSlot:()=>{}}});
+  const workerOptions={connection,namespace:server.namespace,taskQueue,...await factoryWorkflows(),
+    activities:{...activities,executeInvocation,acquireDispatchSlot:()=>({admitted:true}),releaseDispatchSlot:()=>{}}};
+  const worker=await createFactoryWorker(workerOptions);
 
   const data=new DashboardData(state,'http://127.0.0.1/');
   closers.push(()=>data.close());
@@ -134,6 +137,8 @@ async function scenario(t){
   };
   const goalOf=(view,id)=>[...view.needsYou,...view.running,...view.drafts,...view.history].find(goal=>goal.id===id);
   return {state,store,queue,git,run,client:new Client({connection:server.connection,namespace:server.namespace}).workflow,worker,config,request,name,
+    /** Another worker on the same task queue, as the activated release starts after an update. */
+    newWorker:()=>createFactoryWorker(workerOptions),
     replies,prompts,roles,deliver,poll,owner,superagent,planningEvent,decide,waitFor,goalOf};
 }
 
@@ -364,5 +369,61 @@ test('prod scenario: an attempt sent back before review shows how long it ran an
     assert.ok(Date.parse(first.end)-Date.parse(first.at)>=4*60_000,JSON.stringify(first));
     assert.ok(!ticket.pipeline.some(step=>step.name==='Verifier'&&step.state!=='todo'),'no review ran');
     assert.deepEqual(ticket.repairKinds,{verifier:0,check:0,merge:0,submission:1});
+  });
+});
+
+// #870, as the owner hit it: a goal with work in flight blocked the update, so the owner cancelled a 26-ticket plan.
+// Update now lists every open workflow of the goal, replays each history on the new release's workflow code, stops
+// the worker and starts the new one; the goal continues there and the role that was running starts again.
+test('prod scenario: update keeps a running goal: its workflows replay on the release and continue on the new worker',{timeout:300_000},async t=>{
+  const s=await scenario(t);
+  const reader=await temporalReader();
+  t.after(()=>reader.close());
+  const root=fileURLToPath(new URL('../../',import.meta.url));
+  let request,current,open;
+  await s.worker.runUntil(async()=>{
+    let route;
+    ({request,route,current}=await grantedRequest(s));
+    s.replies.push({message:goAsk,notes:'Use JSON.',brief,ready:true,start:false,ownerPending:true});
+    await s.decide(route,'proceed');
+    await assertDelivering(s,request,current);
+    open=await openWorkflows([s.state],reader);
+    const goal=current().temporalAdmission;
+    assert.ok(open.some(workflow=>workflow.workflowId===goal.workflowId&&workflow.runId===goal.runId),JSON.stringify(open));
+    assert.ok(open.some(workflow=>workflow.workflowId!==goal.workflowId),'the ticket\'s child workflow is listed too');
+    const histories=await Promise.all(open.map(async workflow=>({workflow,json:await reader.history(workflow)})));
+    assert.deepEqual(replayOnRelease(root,histories).filter(result=>result.error),[],'the same code replays every history');
+
+    // A release whose workflow code cannot replay these histories keeps the goal where it is.
+    const changed=mkdtempSync(join(tmpdir(),'hf-carry-over-release-'));
+    // Remove the link itself before the directory, so cleanup never reaches the repository's node_modules.
+    t.after(()=>{try{unlinkSync(join(changed,'node_modules'));}catch{}rmSync(changed,{recursive:true,force:true});});
+    mkdirSync(join(changed,'scripts'));
+    mkdirSync(join(changed,'src','temporal'),{recursive:true});
+    copyFileSync(join(root,'scripts','replay-history.mjs'),join(changed,'scripts','replay-history.mjs'));
+    symlinkSync(join(root,'node_modules'),join(changed,'node_modules'),'junction');
+    writeFileSync(join(changed,'src','temporal','workflows.ts'),
+      [...new Set(open.map(workflow=>workflow.workflowType))].map(type=>`export async function ${type}(){}`).join('\n'));
+    const refused=replayOnRelease(changed,histories);
+    assert.equal(refused.length,open.length);
+    assert.ok(refused.every(result=>/determinism/i.test(result.error??'')),JSON.stringify(refused));
+  });
+  // The old worker has stopped, as activation stops it; the new release's worker takes the goal over.
+  const before=s.roles.length;
+  const next=await s.newWorker();
+  await next.runUntil(async()=>{
+    try{
+      await s.waitFor('the running role to start again on the new worker',()=>s.roles.length>before,120_000);
+      const goal=current().temporalAdmission;
+      const execution=await s.client.getHandle(goal.workflowId,goal.runId).describe();
+      assert.equal(execution.status.name,'RUNNING','the goal keeps running on the new worker');
+      assert.equal(s.store.intakes().filter(intake=>intake.temporalAdmission).length,1,'no goal was cancelled or resubmitted');
+    }finally{
+      for(const intake of s.store.intakes()){
+        const admission=intake.temporalAdmission;
+        if(admission?.runId)await s.client.getHandle(admission.workflowId,admission.runId).terminate('Scenario finished').catch(()=>{});
+      }
+      await s.poll().catch(error=>console.error('Final dashboard poll failed:',error));
+    }
   });
 });

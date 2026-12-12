@@ -13,7 +13,7 @@ type EventKind=WatchKind|typeof remoteWriterKinds[number];
 export type EventResolution={actor:string;at:string;decision:string};
 type EventDetails={kind:EventKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';
   schedule?:string;note?:string;detail?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
-  remoteWriter?:Pick<RemoteWriterInput,'runBranch'|'repositoryUrl'|'brief'>;remoteWriterSession?:string};
+  remoteWriter?:Pick<RemoteWriterInput,'runBranch'|'repositoryUrl'|'brief'|'runner'|'model'|'codexEnvironment'>;remoteWriterSession?:string};
 export type WatchEvent={id:string;time:string;collapsed?:number}&EventDetails;
 
 export const ownerNotice=(kind:EventKind)=>kind==='needs-owner'||kind==='stalled';

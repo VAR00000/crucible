@@ -196,6 +196,7 @@ function fixture(t: TestContext, {setupSuperagent = false, version = installedVe
     processes: () => [],
     knownStates: async () => [state],
     active: async () => [],
+    carryOver: async () => { throw Error('The fixture has no Temporal service to replay running goals on.'); },
     checkUpgradeDashboard: async () => {},
     freeDisk: () => 1n << 40n,
     activate: async (_profile, _commit, _states, beforeStop) => { await beforeStop(); calls.push('activate'); },
@@ -1805,9 +1806,9 @@ test('update names in-flight goals and backs up SQLite before activating a versi
     const calls = f.calls.length;
     const output = f.output.length;
     assert.equal(await f.run(['update']), 1);
-    assert.match(f.output.slice(output).join('\n'), /Drain these goals/);
+    assert.match(f.output.slice(output).join('\n'), /Drain these goals[\s\S]*no Temporal service to replay running goals/);
     assert.ok(f.output.slice(output).some(line => line.includes(goal.workflowId)));
-    assert.ok(!f.calls.slice(calls).some(call => /^(?:activate|git fetch )/.test(call)));
+    assert.ok(!f.calls.slice(calls).some(call => /^activate/.test(call)));
   }
   f.system.active = async () => [];
   const nextVersion = '4.6.0';
@@ -2099,7 +2100,8 @@ test('production scenario #872: update names every blocker at once and changes n
     assert.equal(await f.run(['update', ...(dry ? ['--dry-run'] : [])]), 1, f.output.join('\n'));
     const text = f.output.join('\n');
     assert.match(text, /cannot start\. Nothing was changed; fix these first:/);
-    for (const blocker of [/Drain these goals[\s\S]*goal-26-tickets[\s\S]*a paused goal still counts/, /EADDRINUSE/, /free disk space/]) assert.match(text, blocker);
+    for (const blocker of [/Running goals: Build the shop\. Once the blockers below are fixed, update checks that they continue/, /EADDRINUSE/, /free disk space/])
+      assert.match(text, blocker);
   }
   assert.ok(!f.calls.some(call => call === 'activate' || call.startsWith('git fetch ') || call === 'stop dashboard'));
   assert.deepEqual(readdirSync(f.state), before);
@@ -2119,6 +2121,97 @@ test('production scenario #872: update names every blocker at once and changes n
   f.output.length = 0;
   assert.equal(await f.run(['update']), 1);
   assert.match(f.output.at(-1)!, /previous release is still installed.*crucible doctor --fix --install ".*" and then crucible dashboard --ensure/s);
+});
+
+test('production scenario #870: update keeps a running 26-ticket goal when its workflows replay on the release', async t => {
+  // The owner's steps: a goal with 26 planned tickets is running; the owner wants the canary without cancelling it.
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.system.linked = () => ({root: f.root, valid: true});
+  const goal = {workflowId: 'goal-26-tickets', state: f.state, title: 'Build the shop'};
+  f.system.active = async () => [goal];
+  const open = [goal.workflowId, 'goal-26-tickets/outcome/1'].map(workflowId => ({state: f.state, address: '127.0.0.1:7233',
+    namespace: 'default', workflowId, runId: 'run-' + workflowId, workflowType: 'goalWorkflow', intake: 'intake-1', title: goal.title}));
+  const events: string[] = [];
+  f.system.carryOver = async (_profile, _states, commit, version) => {
+    assert.equal(commit, 'b'.repeat(40));
+    events.push('check ' + version);
+    return {workflows: open, verify: async () => { events.push('verify'); return open; }, close: async () => { events.push('close'); }};
+  };
+  let carried: unknown;
+  f.system.activate = async (_profile, _commit, _states, beforeStop, _selection, moving) => {
+    await beforeStop();
+    carried = moving;
+    events.push('activate');
+  };
+
+  assert.equal(await f.run(['update', '--dry-run']), 0, f.output.join('\n'));
+  assert.deepEqual(events, ['check 4.6.0', 'close'], 'the dry run replays the goals and changes nothing');
+  assert.match(f.output.join('\n'), /Running goals continue on 4\.6\.0: "Build the shop" \(2 workflows replayed on its code\)/);
+
+  events.length = 0;
+  assert.equal(await f.run(['update']), 0, f.output.join('\n'));
+  assert.deepEqual(events, ['check 4.6.0', 'verify', 'activate', 'close'], 'checked again just before the worker stops');
+  assert.deepEqual(carried, open, 'the activator lets exactly these goals stay open');
+  assert.equal(readReleaseHistory(f.state).at(-1)?.version, '4.6.0');
+
+  // A goal that moved on since the preflight and no longer replays stops the update before anything is stopped.
+  events.length = 0;
+  writeFileSync(join(f.root, 'package.json'), JSON.stringify({name: 'crucible', version: '4.6.0'}));
+  f.system.latestRelease = async () => 'v4.6.1';
+  f.system.carryOver = async () => ({workflows: open, close: async () => { events.push('close'); },
+    verify: async () => { throw Error('"Build the shop" cannot continue on 4.6.1: its workflow history does not replay on the new code (nondeterminism).'); }});
+  f.output.length = 0;
+  assert.equal(await f.run(['update']), 1);
+  assert.match(f.output.at(-1)!, /cannot continue on 4\.6\.1[\s\S]*previous release is still installed/);
+  assert.deepEqual(events, ['close']);
+});
+
+test('update refuses to move running goals to a release that cannot take them, naming why and nothing changes (#870)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.system.linked = () => ({root: f.root, valid: true});
+  f.system.active = async () => [{workflowId: 'goal-1', state: f.state, title: 'Build the shop'}];
+  f.system.carryOver = async () => { throw Error('4.6.0 changes the worker protocol (106 -> 107), so running goals cannot move to it.'); };
+  const before = readdirSync(f.state);
+  for (const dry of [true, false]) {
+    f.output.length = 0;
+    assert.equal(await f.run(['update', ...(dry ? ['--dry-run'] : [])]), 1);
+    assert.match(f.output.join('\n'), /Drain these goals[\s\S]*goal-1[\s\S]*changes the worker protocol \(106 -> 107\)[\s\S]*Nothing was changed/);
+  }
+  assert.ok(!f.calls.includes('activate'));
+  assert.deepEqual(readdirSync(f.state), before);
+});
+
+test('returning to an older release that restores the database still requires running goals to finish (#870)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.system.linked = () => ({root: f.root, valid: true});
+  f.system.active = async () => [{workflowId: 'goal-1', state: f.state, title: 'Build the shop'}];
+  f.system.carryOver = async () => assert.fail('A restoring return must not offer to carry goals over.');
+  f.output.length = 0;
+  assert.equal(await f.run(['update', 'v4.5.5-canary.20261201', '--channel', 'canary']), 1);
+  assert.match(f.output.join('\n'), /Drain these goals[\s\S]*goal-1[\s\S]*restores the database from before the upgrade/);
+  assert.ok(!f.calls.includes('activate'));
+});
+
+test('the installed activator keeps refusing goals that were not replayed on the release (#870)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const {activate: _fixtureActivate, ...overrides} = f.system;
+  let seen: string[] | undefined;
+  const system = createInstallerSystem(overrides, async () => ({
+    restartsWorkers: true, supportsBeforeStop: true, supportsReleaseSelection: true,
+    runningGoals: async () => [{workflowId: 'carried', state: f.state}, {workflowId: 'started-since', state: f.state}],
+    activate: async (_root, _commit, options) => {
+      seen = (await options.running!([f.state], undefined, {uncertainStarts: true})).map(goal => goal.workflowId);
+      await options.beforeStop();
+    },
+  }));
+  await system.activate(readInstallation(f.root)!, 'b'.repeat(40), [f.state], async () => ({from: 'a'.repeat(40), stamp: 's', files: []}),
+    {expectedHead: 'a'.repeat(40), previousChannel: 'stable', channel: 'stable', version: '4.6.0'},
+    [{state: f.state, address: 'a', namespace: 'n', workflowId: 'carried', runId: 'r', workflowType: 'goalWorkflow'}]);
+  assert.deepEqual(seen, ['started-since']);
 });
 
 test('an update run from a newer release lends the installed activator its own dashboard listener readers (#872)', async t => {

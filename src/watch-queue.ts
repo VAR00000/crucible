@@ -6,7 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {reportOutput} from './report-output.ts';
 import {openReadOnlyDatabase} from './sqlite-read-only.ts';
 import {FactoryStore} from './store.ts';
-import {applyRemoteWriterReport,type RemoteWriterInput,type RemoteWriterReport,type RemoteWriterRequest} from './remote-writer.ts';
+import {applyRemoteWriterReport,remoteWriterRunners,type RemoteWriterInput,type RemoteWriterReport,type RemoteWriterRequest} from './remote-writer.ts';
 import {initializeWatchDatabase,initializeWatchSchema} from './watch-schema.ts';
 import {matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
@@ -1388,6 +1388,7 @@ export class WatchQueue {
   requestRemoteWriter(input:RemoteWriterInput,now=Date.now()):RemoteWriterRequest {
     return this.change(()=>{
       const {ticket,attempt,project,goal,superagent,runBranch,repositoryUrl,brief}=input;
+      if(input.runner!==undefined&&!remoteWriterRunners.includes(input.runner))throw Error('Unknown remote writer runner.');
       if(!Number.isSafeInteger(attempt)||attempt<1||[ticket,project,goal,runBranch,repositoryUrl,brief].some(value=>!value.trim()))
         throw Error('Provide the remote writer ticket, positive attempt, project, goal, run branch, repository URL and brief.');
       const previous=this.db.prepare('SELECT document FROM remote_writer_requests WHERE ticket=? AND attempt=?').get(ticket,attempt);
@@ -1399,8 +1400,12 @@ export class WatchQueue {
       const request:RemoteWriterRequest={...input,id:randomUUID(),state:'requested',createdAt:new Date(now).toISOString()};
       this.db.prepare('INSERT INTO remote_writer_requests(id,project,ticket,attempt,document) VALUES (?,?,?,?,?)')
         .run(request.id,project,ticket,attempt,JSON.stringify(request));
+      const runner=input.runner??'claude';
+      const reason={claude:'Start a hosted Claude cloud session for this writer.',codex:'Start a Codex cloud task for this writer.',
+        copilot:'Start a Copilot coding agent task for this writer.'}[runner];
       this.emit({key:request.id,recipient:superagent,event:{kind:'remote-writer-request',project,goal,ticket,
-        reason:'Start a hosted Claude cloud session for this writer.',remoteWriter:{runBranch,repositoryUrl,brief}}},request.createdAt,false,request.id);
+        reason,remoteWriter:{runBranch,repositoryUrl,brief,...(input.runner?{runner}:{}),...(input.model?{model:input.model}:{}),
+          ...(input.codexEnvironment?{codexEnvironment:input.codexEnvironment}:{})}}},request.createdAt,false,request.id);
       return request;
     });
   }

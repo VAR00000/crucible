@@ -1,9 +1,10 @@
 import {execFile, spawn, spawnSync} from 'node:child_process';
-import {accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, statfsSync, statSync, symlinkSync, unlinkSync} from 'node:fs';
-import {release} from 'node:os';
+import {accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, mkdtempSync, rmSync, statfsSync, statSync, symlinkSync, unlinkSync} from 'node:fs';
+import {release, tmpdir} from 'node:os';
 import {basename, dirname, isAbsolute, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
+import {setTimeout as delay} from 'node:timers/promises';
 import {Connection} from '@temporalio/client';
 import {githubActionsCi} from './github-actions-ci.ts';
 import {remoteCi} from './remote-ci.ts';
@@ -33,18 +34,27 @@ import {checkWindowsJobHelper,stopOwnedProcess,windowsJobExecutable} from './win
 import {installedGit} from './windows-long-paths.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 import {activationMarker, ownsWorker} from './worker-ownership.ts';
+import {describeOpen, installedWorkerProtocol, openWorkflows, replayOnRelease, temporalReader, workerProtocol, type OpenWorkflow} from './update-carry-over.ts';
 import {defaultHerdrCorePath} from './herdr-core-path.ts';
 
 export interface CommandResult {ok: boolean; text: string}
 export interface Health {root: string; state: string; pid: number; instance: string}
 export interface Goal {workflowId: string; state: string; title?: string}
+export interface CarryOver {
+  /** The open workflows the last check replayed on the release. */
+  workflows: OpenWorkflow[];
+  /** Lists the open workflows again and replays them on the release; throws when one cannot continue there. */
+  verify(): Promise<OpenWorkflow[]>;
+  close(): Promise<void>;
+}
 interface WorkerInspection {running:boolean;canStart:boolean;intake?:string;detail?:string}
 interface Activation {
   restartsWorkers?: boolean;
   supportsBeforeStop?: boolean;
   supportsReleaseSelection?: boolean;
-  runningGoals(states: string[]): Promise<Goal[]>;
+  runningGoals(states: string[], ...rest: unknown[]): Promise<Goal[]>;
   activate(root: string, release: string, options: {
+    running?: (states: string[], ...rest: unknown[]) => Promise<Goal[]>;
     defaultState: string; states: string[]; dashboardPort: number;
     inspect: () => InstallationProcess[]; stop: (process: InstallationProcess) => ReturnType<typeof stopOwnedProcess>;
     restartWorker: (process: InstallationProcess) => Promise<void>;
@@ -90,10 +100,14 @@ export interface InstallerSystem {
   latestRelease(channel: ReleaseChannel, singleRequest?:boolean): Promise<string>;
   releaseNotice(root:string, installed:string|undefined, channel:ReleaseChannel, enabled:boolean):Promise<ReleaseNotice>;
   activate(profile: Installation, release: string, states: string[], beforeStop: () => Promise<ReleaseBackup>,
-    selection: ReleaseSelection): Promise<boolean | void>;
+    selection: ReleaseSelection, carried?: OpenWorkflow[]): Promise<boolean | void>;
+  /** Checks that the running goals continue on `release` (#870); throws with the reason when they cannot. */
+  carryOver(profile: Installation, states: string[], release: string, version: string): Promise<CarryOver>;
   restartWorker(root: string, process: InstallationProcess): Promise<void>;
   initProject(profile: Installation, directory: string, ask?:(question:string)=>Promise<string>): Promise<void>;
 }
+
+const carryOverWaitMs = 5 * 60_000;
 
 function npmPath(env: NodeJS.ProcessEnv): string {
   if (env.npm_execpath) return env.npm_execpath;
@@ -668,7 +682,59 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
     restartWorker(root, worker) {
       return restartInstallationWorkerInChild(root, worker, system.print === system.progress ? process.stderr : process.stdout);
     },
-    async activate(profile, target, states, beforeStop, selection) {
+    async carryOver(profile, states, commit, version) {
+      const installed = installedWorkerProtocol(profile.root);
+      const shown = system.run('git', ['show', commit + ':src/store.ts'], profile.root);
+      const target = shown.ok ? workerProtocol(shown.text) : undefined;
+      if (installed === undefined || target !== installed)
+        throw Error(`${version} changes the worker protocol (${installed ?? 'unknown'} -> ${target ?? 'unknown'}), so running goals cannot move to it.`);
+      const reader = await temporalReader();
+      let checkout: string | undefined;
+      // Cleanup never turns a finished update into a failure: it warns and names what is left.
+      const close = async () => {
+        try { await reader.close(); }
+        catch (error) { system.print(`Warning: could not close the Temporal connection. ${(error as Error).message}`); }
+        if (!checkout) return;
+        system.run('git', ['worktree', 'remove', '--force', checkout], profile.root);
+        try { rmSync(checkout, {recursive: true, force: true, maxRetries: 5, retryDelay: 200}); }
+        catch (error) { system.print(`Warning: the replay checkout remains at ${checkout}. ${(error as Error).message}`); }
+        system.run('git', ['worktree', 'prune'], profile.root);
+      };
+      try {
+        let workflows = await openWorkflows(states, reader);
+        const verify = async () => {
+          workflows = await openWorkflows(states, reader);
+          // A step that runs once (a final review, a decision turn, a CI read) fails for good if the worker stops under it.
+          // These take minutes at most, so wait for them rather than stop the worker.
+          for (const deadline = Date.now() + carryOverWaitMs; workflows.some(workflow => workflow.onceOnly?.length);) {
+            const steps = [...new Set(workflows.flatMap(workflow => workflow.onceOnly ?? []).map(step => step.activityType))].join(', ');
+            if (Date.now() > deadline) throw Error(`${describeOpen(workflows.filter(workflow => workflow.onceOnly?.length))} ` +
+              `is running a step that cannot start again after a worker restart (${steps}). Run update again in a few minutes.`);
+            system.print(`Waiting for ${steps} to finish before the worker stops.`);
+            await delay(10_000);
+            workflows = await openWorkflows(states, reader);
+          }
+          if (!workflows.length) return workflows;
+          if (!checkout) {
+            checkout = mkdtempSync(join(tmpdir(), 'crucible-update-'));
+            rmSync(checkout, {recursive: true, force: true});
+            system.print(`Checking that running goals continue on ${version}: preparing its workflow code.`);
+            if (!system.run('git', ['worktree', 'add', '--detach', checkout, commit], profile.root).ok)
+              throw Error(`Could not check out ${version} to replay the running goals.`);
+            if (!system.run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], checkout).ok)
+              throw Error(`Could not install ${version}'s dependencies to replay the running goals. Check registry access.`);
+          }
+          const histories = await Promise.all(workflows.map(async workflow => ({workflow, json: await reader.history(workflow)})));
+          const failed = replayOnRelease(checkout, histories).filter(result => result.error);
+          if (failed.length) throw Error(`${describeOpen(failed.map(result => result.workflow))} cannot continue on ${version}: ` +
+            `its workflow history does not replay on the new code (${failed[0]!.error}).`);
+          return workflows;
+        };
+        await verify();
+        return {get workflows() { return workflows; }, verify, close};
+      } catch (error) { await close(); throw error; }
+    },
+    async activate(profile, target, states, beforeStop, selection, carried) {
       const {root, state} = profile;
       const runtime = await loadActivation(root);
       await inEnvironment(profile, env, async () => {
@@ -704,6 +770,11 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
             // The installed activator may predate a fix in how this release finds its dashboard's listener (#863).
             // Activators since 1.4.0 accept these readers, so an update run from the newer release uses its own (#872).
             dashboardListeners, listenerCommand: pid => inspectWindowsProcesses(pid)[0]?.commandLine,
+            // Goals whose histories replayed on the release continue there; the activator still refuses every other one (#870).
+            ...(carried?.length ? {running: async (checked: string[], ...rest: unknown[]) => {
+              const moving = new Set(carried.map(workflow => workflow.workflowId));
+              return (await runtime.runningGoals(checked, ...rest)).filter(goal => !moving.has(goal.workflowId));
+            }} : {}),
             inspect,
             stop: process => {
               const result = stopOwnedProcess(process.pid, process.identity);

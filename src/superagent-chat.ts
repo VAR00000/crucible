@@ -1,6 +1,7 @@
 import {execFile} from 'node:child_process';
 import {readSuperagentChatCommand} from './backend-config.ts';
 import {claudeExecutable,claudeSessionLookup} from './claude-sessions.ts';
+import {remoteWriterRunnerLabel} from './remote-writer-runner.ts';
 import {superagentEnvironment} from './superagent-launcher.ts';
 import type {ChatClaim} from './watch-queue.ts';
 
@@ -29,8 +30,10 @@ export function chatMessage(claim:ChatClaim) {
   const {kind,goal,reason,id,relatedEvent,note,resolution,warningKey,detail}=claim.event;
   const project=clip(claim.event.project??'none',120),ticket=clip(claim.event.ticket??'none',120);
   if(kind==='remote-writer-request'&&claim.event.remoteWriter){
-    const {runBranch,repositoryUrl}=claim.event.remoteWriter;
+    const {runBranch,repositoryUrl,runner,model,codexEnvironment}=claim.event.remoteWriter;
     return [`Crucible: ${kind} (event ${id})`,`Project: ${project}`,`Ticket: ${ticket}`,
+      `Runner: ${remoteWriterRunnerLabel[runner??'claude']}`,...model?[`Model: ${clip(model,80)}`]:[],
+      ...codexEnvironment?[`Codex environment: ${clip(codexEnvironment,128)}`]:[],
       `Run branch: ${clip(runBranch,160)}`,`Repository: ${clip(repositoryUrl,200)}`,
       'Follow the crucible-cloud skill. Print the writer brief with:',
       `crucible remote-run brief ${id} --as ${claim.name}`].join('\n');

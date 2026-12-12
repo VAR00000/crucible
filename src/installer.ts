@@ -19,7 +19,7 @@ import {canonicalPath, distributionRoot, inside, installationFile, installationS
 import {collectAnswers, effectiveRoles, readAnswers, readQuestions, type Catalogs} from './installer-questions.ts';
 import {activationNeedsRecovery, checkUpdateCommandLinks, commandLinksMatch, createInstallerSystem, existingShims, firstCommand,
   readJson, repairMovedCommandLink, stateWritable, temporalComposeArgs, temporalComposeEnvironment,
-  temporalPasswordFile, type Health, type InstallerSystem} from './installer-system.ts';
+  temporalPasswordFile, type CarryOver, type Goal, type Health, type InstallerSystem} from './installer-system.ts';
 import {parsePermissions} from './permissions.ts';
 import {parseTriageSettings} from './orchestrator-triage.ts';
 import {parseHoldSettings} from './owner-hold.ts';
@@ -38,6 +38,7 @@ import {activeRelease,checkReleaseLocations,formatVersion,moveLegacyReleaseBacku
   recordInstalledRelease,releaseBackupDirectory,releaseBackupPath,activatedReleaseDatabaseManifest,releaseDatabasePaths,releaseDatabaseSchema,type ReleaseBackup} from './release.ts';
 import {releaseRepository as publicRepository} from './public-releases.ts';
 import {compareReleaseVersions,releaseVersion,type ReleaseChannel} from './release-version.ts';
+import {describeOpen} from './update-carry-over.ts';
 import {inspectOwnerNotifications} from './owner-notifications.ts';
 import {inspectWatchSuperagents,inspectWatchQueue,WatchQueue} from './watch-queue.ts';
 import {checkSuperagentSkills,installSuperagent,refreshInstalledSuperagentSkills,skillUpdateMessage,superagentSkillSource} from './superagent-install.ts';
@@ -875,11 +876,10 @@ async function namedStates(profile: Installation, system: InstallerSystem, suppl
   return [...new Map(states.map(state => [pathKey(state), canonicalPath(state)])).values()];
 }
 
-async function refuseActive(system: InstallerSystem, profile: Installation, states: string[], forUpdate = false) {
+async function refuseActive(system: InstallerSystem, profile: Installation, states: string[]) {
   const active = await system.active(profile, states);
   if (active.length) throw Error('Drain these goals before continuing:\n' + active.map(goal =>
-    `${goal.title ? goal.title + ' ' : ''}${goal.workflowId} in ${goal.state}`).join('\n') +
-    (forUpdate ? '\nLet them finish (crucible status shows them) or cancel them; a paused goal still counts. Nothing was changed.' : ''));
+    `${goal.title ? goal.title + ' ' : ''}${goal.workflowId} in ${goal.state}`).join('\n'));
 }
 
 function checkBackupSpace(system: InstallerSystem, states: string[]): string[] {
@@ -991,8 +991,9 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
     catch (error) { blockers.push(errorDetail(error)); }
   };
   let repairLink = false;
+  let open: Goal[] = [];
   if (!currentInPlace) {
-    await preflight(() => refuseActive(system, profile, states, true));
+    await preflight(async () => { open = await system.active(profile, states); });
     await preflight(() => { repairLink = !!checkUpdateCommandLinks(system, profile, !!(opts.install ?? system.env.CRUCIBLE_INSTALL_ROOT)); });
   }
   if (!blockers.length && current && previousRelease?.commit === before) {
@@ -1010,8 +1011,15 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
   await preflight(() => checkReleaseLocations(profile.root, states));
   await preflight(() => checkBackupSpace(system, states));
   if (!before) blockers.push('Could not read the installed commit.');
+  let notedOpen = false;
   const refuse = () => {
     if (!blockers.length) return;
+    // Running goals are no blocker by themselves (#870); name them so the owner knows the check is still to come.
+    if (open.length && !notedOpen && !blockers.some(line => line.startsWith('Drain these goals'))) {
+      notedOpen = true;
+      (opts.json ? system.progress : system.print)(`Running goals: ${open.map(goal => goal.title ?? goal.workflowId).join(', ')}. ` +
+        'Once the blockers below are fixed, update checks that they continue on the new release.');
+    }
     const lines = [`Update ${transition} cannot start. Nothing was changed; fix these first:`, ...blockers.map(line => '- ' + line.replace(/\n/g, '\n  '))];
     if (dryRun) {
       report({...plan, status: 'blocked', blockers}, lines.join('\n'));
@@ -1045,9 +1053,29 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
       `Wait for a newer ${channel} release, or choose the other channel with --channel.`);
   else if (olderLabel)
     system.print(`${version} is older than the installed ${previousVersion}. Returning to it restores the upgrade backup; work done since the upgrade is lost.`);
+  // Running goals move to the release when every open workflow's history replays on its code (#870).
+  let carry: CarryOver | undefined;
+  // A return that restores the upgrade backup puts the database back to before running goals existed: they must finish first.
+  const restoring = olderLabel && !contains;
+  if (open.length && !blockers.length && restoring)
+    blockers.push('Drain these goals before continuing:\n' + open.map(goal => `${goal.title ? goal.title + ' ' : ''}${goal.workflowId} in ${goal.state}`).join('\n') +
+      `\nReturning to ${version} restores the database from before the upgrade, so running goals cannot move to it. Let them finish or cancel them.`);
+  if (open.length && !blockers.length) {
+    try {
+      carry = await system.carryOver(profile, states, next, version);
+      if (carry.workflows.length) system.print(`Running goals continue on ${version}: ${describeOpen(carry.workflows)} ` +
+        `(${carry.workflows.length} workflow${carry.workflows.length === 1 ? '' : 's'} replayed on its code). A role that is running when the worker stops starts again; steps that may run only once are awaited first.`);
+    } catch (error) {
+      blockers.push('Drain these goals before continuing:\n' + open.map(goal =>
+        `${goal.title ? goal.title + ' ' : ''}${goal.workflowId} in ${goal.state}`).join('\n') +
+        `\n${errorDetail(error)} Let them finish (crucible status shows them) or cancel them. Nothing was changed.`);
+    }
+  }
+  try {
   if (refuse()) return 1;
   if (dryRun) {
-    report({...plan, status: 'ready', commit: next}, `Dry run: update ${transition} (${channel}) passed every check. Run it without --dry-run to install. ` +
+    report({...plan, status: 'ready', commit: next, ...(carry ? {carriedWorkflows: carry.workflows.length} : {})},
+      `Dry run: update ${transition} (${channel}) passed every check. Run it without --dry-run to install. ` +
       'Activation still closes on open Orchestrators and goal starts it cannot confirm.');
     return 0;
   }
@@ -1078,12 +1106,14 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
         const schema = schemas.get(path);
         return schema === undefined ? {path, present: false} : {path, present: true, schema};
       })};
+      // Checked again last, just before the worker stops: a goal that moved on since the preflight must still replay.
+      if (carry) await carry.verify();
       return databaseBackup;
     }, {expectedHead:before, previousChannel, ...(fromVersion ? {previousVersion: fromVersion} : {}), channel, version,
       confirmRestore: async prompt => {
         try { return confirm(await system.ask(prompt)); }
         catch (error) { throw Error(prompt + '\nOpen an interactive terminal to confirm the restore.', {cause: error}); }
-      }}) === true;
+      }}, carry?.workflows) === true;
   } catch (error) {
     if (!activationNeedsRecovery(error))
       error = Error(errorDetail(error) + `\nThe previous release is still installed. If its worker or dashboard is not running, run ` +
@@ -1111,6 +1141,10 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
     `Installed ${formatVersion(version,next,release?.activatedAt)} (${channel}).${changes.ok && changes.text ? '\n' + changes.text : ''}`+
     '\n\n'+formatWhatsNew(whatsNew));
   return 0;
+  } finally {
+    try { await carry?.close(); }
+    catch (error) { system.print(`Warning: update cleanup failed. ${errorDetail(error)}`); }
+  }
 }
 
 async function uninstall(system: InstallerSystem, profile: Installation, opts: Options): Promise<number> {

@@ -145,7 +145,7 @@ const commands: Record<string, CommandSyntax> = {
   'remote-run list': {usage:' --as <name>',operands:[0,0],requires:'as'},
   'remote-run brief': {usage:' <request-id> --as <name>',operands:[1,1],requires:'as'},
   'remote-run started': {usage:' <request-id> --session <id> [--url <url>] --as <name>',operands:[1,1],requires:'as',options:['session','url']},
-  'remote-run finished': {usage:' <request-id> [--commit <sha>] --as <name>',operands:[1,1],requires:'as',options:['commit']},
+  'remote-run finished': {usage:' <request-id> [--commit <sha>] [--branch <copilot-branch>] [--patch <file>] --as <name>',operands:[1,1],requires:'as',options:['commit','branch','patch']},
   'remote-run failed': {usage:' <request-id> --reason <text> --as <name>',operands:[1,1],requires:'as',options:['reason']},
   'remote-run cancel-request': {usage:' <request-id>',operands:[1,1]},
   'schedule add': {usage:' <schedule> --name <watcher> (--cron <expression> | --at <time>) [--note <text>]'+superagentUsage+jsonUsage,
@@ -172,7 +172,7 @@ const commands: Record<string, CommandSyntax> = {
 const valueOptions = new Set(['words','state','delivery-branch','internal-foreground','id','check','backend-cli','model','reasoning','origin','intake','retry-from','retry-report',
   'name','project','goal','day','events','wake','command','webhook','secret-file','timeout','install','answers','channel','since',
   'kind','max-wait','max-duration','owner-pid',
-  'as','session','url','commit','tool','grant','revoke','cron','at','note','reason','event','outcome','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
+  'as','session','url','commit','branch','patch','tool','grant','revoke','cron','at','note','reason','event','outcome','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
   'launcher','launcher-cwd','report','min-lines','min-branches','baseline',...wakeLimitOptions]);
 const exclusiveOptions = [
   ['plain','native'], permissions, ['private','public'], ['no-open','origin','revoke'], ['origin','revoke','ensure'],
@@ -550,10 +550,20 @@ if(asSuperagent||watcherCommand){
       if(!existsSync(join(state,'watcher','queue.sqlite')))throw Error('No remote writer request with that ID is in scope.');
       const reports:Record<string,()=>RemoteWriterReport>={
         started:()=>({state:'started',sessionId:options.get('session')!,sessionUrl:options.get('url')}),
-        finished:()=>({state:'finished',commit:options.get('commit')}),
+        finished:()=>({state:'finished',commit:options.get('commit'),
+          ...(options.has('branch')?{branch:options.get('branch')!}:{}),...(patch?{patchSha256:patch.sha256}:{})}),
         failed:()=>({state:'failed',reason:options.get('reason')!}),
         'cancel-request':()=>({state:'cancelled'}),
       };
+      // A Codex cloud result is a diff. It is stored before the report, so a recorded hash always has its file.
+      let patch:{sha256:string}|undefined;
+      if(commandName==='remote-run finished'&&options.has('patch')){
+        const request=remoteWriterStatus().find(item=>item.id===args[2]);
+        if(!request)throw Error('No remote writer request with that ID is in scope.');
+        if((request.runner??'claude')!=='codex')throw Error('Only a Codex request takes --patch.');
+        if(request.state!=='started'&&request.state!=='finished')throw Error(`Cannot report finished for a ${request.state} remote writer request.`);
+        patch=(await import('./remote-writer-cli.ts')).storeRemoteWriterPatch(state,request.id,options.get('patch')!,request.state==='finished');
+      }
       const queue=new WatchQueue(state,{busyMs:750});
       try{
         const request=queue.reportRemoteWriter(args[2]!,reports[args[1]!]!(),superagentContext?.actor);

@@ -205,7 +205,7 @@ State normally lives in `%LOCALAPPDATA%\crucible`. The worker removes eligible d
 
 ### Updates
 
-Run `crucible update --check` to see the next release and `crucible update` to install it. Setup defaults to stable. Use `crucible update --channel canary` for daily prereleases or `crucible update --channel stable` to return to the last stable release. You can also name a published version tag. Drain goals and close Orchestrators before updating. [Update procedure](docs/INSTALL.md#update)
+Run `crucible update --check` to see the next release and `crucible update` to install it. Setup defaults to stable. Use `crucible update --channel canary` for daily prereleases or `crucible update --channel stable` to return to the last stable release. You can also name a published version tag. Close Orchestrators before updating. Running goals keep running: update checks that their histories replay on the new release and moves them to it, or names why they must finish first. [Update procedure](docs/INSTALL.md#update)
 
 `crucible version`, the dashboard footer and `crucible doctor` show the installed channel. The footer and doctor show available updates from that channel. Set `"checkForUpdates": false` in the installation's `.factory/installation.json` to turn off automatic checks. [Release checks](docs/REFERENCE.md#release-channels)
 
@@ -225,7 +225,7 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 | Project | `repo` | Repository path relative to the config, or an absolute path. |
 | Project | `target` | Local branch that receives delivery. |
 | Project | `checks` | Required local commands and opt-in [remote CI checks](docs/REFERENCE.md#remote-ci-checks). |
-| Project | `remoteWriters` | Set `enabled: true` to authorize hosted Claude Developer turns using the private `origin` remote and a connected superagent chat. `maxConcurrent` defaults to 4. Turns fall back to local execution when no chat or slot is available. The Runner verifies returned work locally. Codex and Copilot hosted writers are not supported yet (a tracked parity gap). |
+| Project | `remoteWriters` | Set `enabled: true` to authorize hosted Developer turns using the private `origin` remote and a connected superagent chat. `runner` picks the host: `claude` (Claude cloud session, the default), `codex` (Codex cloud task) or `copilot` (Copilot coding agent); Codex cloud and Copilot need the owner's account set up for them, so a project names them explicitly. `codexEnvironment` names the Codex cloud environment ID. `maxConcurrent` defaults to 4. Turns fall back to local execution when no chat or slot is available. Claude and Copilot writers run Crucible's guard as a hook; Codex cloud runs no repository hooks. The Runner checks Codex and Copilot results against the ticket's write scope again on return. The Runner verifies returned work locally. |
 | Project | `remoteWriterProtectedPaths` | Extra repository-relative files or directories remote writer results cannot change. Matches are case-insensitive. |
 | Project | `bootstrap` | Lets a new repository start with empty checks and declare them in its first delivery. |
 | Project | `backend` | Default and `roles` bindings for `orchestrator`, `developer`, `verifier`, `triage` and `rulingReview`. |

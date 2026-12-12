@@ -846,6 +846,32 @@ test('an idle canary can activate stable on another history and roll back a fail
   assert.equal(readReleaseHistory(f.active).at(-1)?.channel,'stable');
 });
 
+// The newest published activator runs from its snapshot beside this tree's src/, as an installed release would load it.
+async function latestActivator(t:TestContext) {
+  const directory=mkdtempSync(join(tmpdir(),'hf-latest-activator-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  copyReleaseFile(predecessorRoot('predecessor-latest'),directory,activatorFile);
+  symlinkSync(fileURLToPath(new URL('src/',sourceRoot)),join(directory,'src'),'junction');
+  return import(pathToFileURL(join(directory,activatorFile)).href);
+}
+
+for (const [name,load] of [['this release',()=>script()],['the newest published release',latestActivator]] as const)
+test(`${name}'s activator upgrades to a canary that contains an install recorded at its core version (#871)`,async t=>{
+  const {activate} = await load(t);
+  const f = releaseFixture(t);
+  mkdirSync(f.active);
+  new FactoryStore(join(f.active,'factory.sqlite')).close();
+  const options = {...f.options,inspect:()=>[],smoke:()=>{},
+    npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist'))};
+  await activate(f.root,f.previous,options);
+  // A checkout set up from a canary tag before #871 recorded package.json's core, which sorts above every canary of it.
+  const canary = '2.0.0-canary.20261212.2';
+  await activate(f.root,f.next,{...options,selection:{expectedHead:f.previous,previousChannel:'canary',previousVersion:'2.0.0',
+    channel:'canary',version:canary,confirmRestore:async()=>assert.fail('An upgrade must not offer a restore')}});
+  assert.equal(f.must('rev-parse','HEAD'),f.next);
+  assert.equal(readReleaseHistory(f.active).at(-1)?.commit,f.next);
+});
+
 test('a downgrade checks the recorded schemas of factory and watcher databases before backup',async t=>{
   const {activate} = await script();
   const f = releaseFixture(t);
@@ -1751,9 +1777,12 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
 }
 
 // Freeze the activator and its loaded launcher from the private 1.2.1 (8ed9d722) and 1.3.0 (edd16d45) sources.
-for (const version of ['1.2.1','1.3.0','1.4.0']) {
+// `latest` is the newest published release (test/fixtures/predecessor-latest/TAG, scripts/refresh-predecessor.mjs).
+for (const version of ['1.2.1','1.3.0','latest','1.4.0']) {
   test(`activator ${version} verifies the new listening dashboard when its native helper is unavailable`,async t=>{
     const snapshot=version==='1.4.0'?sourceRoot:predecessorRoot('predecessor-'+version);
+    // Activators since 1.4.0 (this tree and the newest release) keep the replacement dashboard instead of rolling back.
+    const current=version==='1.4.0'||version==='latest';
     const dashboardLaunch='src/dashboard-launch.ts';
     const {root,previous,next,options,must,calls,active}=releaseFixture(t,(directory,phase)=>{
       if (phase==='previous') {
@@ -1762,7 +1791,7 @@ for (const version of ['1.2.1','1.3.0','1.4.0']) {
         copyReleaseFile(snapshot,directory,activatorFile);
         copyReleaseFile(snapshot,directory,dashboardLaunch,version==='1.4.0'?dashboardLaunch:dashboardLaunch+'.txt');
         // The 1.2.1 and 1.3.0 activators imported the same historical worker helper.
-        if (version!=='1.4.0') copyReleaseFile(predecessorRoot('predecessor-1.2.1'),directory,
+        if (version==='1.2.1'||version==='1.3.0') copyReleaseFile(predecessorRoot('predecessor-1.2.1'),directory,
           'src/activation-worker.ts','src/activation-worker.ts.txt');
       } else {
         copyReleaseFile(sourceRoot,directory,dashboardLaunch);
@@ -1836,7 +1865,7 @@ for (const version of ['1.2.1','1.3.0','1.4.0']) {
         },
         smoke:options.smoke,
       });
-      if(version!=='1.4.0'){
+      if(!current){
         failStart=true;
         await assert.rejects(run(),/dashboard failed.*could not verify ownership of its listener.*previous release was preserved/s);
         assert.equal(must('rev-parse','HEAD'),previous);
@@ -1854,7 +1883,7 @@ for (const version of ['1.2.1','1.3.0','1.4.0']) {
       }
       assert.equal(must('rev-parse','HEAD'),next);
       assert.deepEqual(readdirSync(join(root,'dist')),['new']);
-      const replacement=version==='1.4.0'?await serving(null):await serving();
+      const replacement=current?await serving(null):await serving();
       assert.notEqual(replacement.instance,dashboard.instance);
       assert.ok(calls.includes(`Dashboard http://127.0.0.1:${port}/`));
     } finally {
@@ -1862,7 +1891,7 @@ for (const version of ['1.2.1','1.3.0','1.4.0']) {
       syncBuiltinESMExports();
       // The current activator launches the replacement from a child, beyond this test's spawn mock.
       const record=readDashboardRecord(credentials);
-      if(version==='1.4.0' && record && samePath(record.root,root) && record.state && samePath(record.state,active) &&
+      if(current && record && samePath(record.root,root) && record.state && samePath(record.state,active) &&
           !launched.some(({child})=>child.pid===record.pid) && processIdentity(record.pid)===record.processIdentity)
         stopOwnedProcess(record.pid,record.processIdentity);
       for (const [name,value] of original) {

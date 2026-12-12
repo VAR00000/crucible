@@ -38,7 +38,9 @@ export interface Invocation {
   affectedCheck?: true;
   agent?: {role:'developer'|'verifier';name:string;task?:string;parent?:string};
   remoteWriter?: {project:string;goal:string;ticket:string;ticketLabel:string;maxConcurrent:number;protectedPaths?:string[];
-    tracker?:import('./tracker.ts').TrackerConfig;checks?:string[]};
+    tracker?:import('./tracker.ts').TrackerConfig;checks?:string[];
+    /** Missing means Claude cloud, as before #782. */
+    runner?:import('./remote-writer-runner.ts').RemoteWriterRunner;codexEnvironment?:string};
   decisionRole?:import('./backend-config.ts').DecisionRole;
   nativeCopilot?: boolean;
   /** An attended Codex role can require its native viewer before its first turn. */
