@@ -12,7 +12,7 @@ export const remoteWriterChatKinds="('"+remoteWriterKinds.join("','")+"')";
 type EventKind=WatchKind|typeof remoteWriterKinds[number];
 export type EventResolution={actor:string;at:string;decision:string};
 type EventDetails={kind:EventKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';
-  schedule?:string;note?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
+  schedule?:string;note?:string;detail?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
   remoteWriter?:Pick<RemoteWriterInput,'runBranch'|'repositoryUrl'|'brief'>;remoteWriterSession?:string};
 export type WatchEvent={id:string;time:string;collapsed?:number}&EventDetails;
 
@@ -101,11 +101,19 @@ function observeStalls(goal:GoalView,confirmed:StallGoal,time:string,observation
   }
 }
 
+// The reason keeps fixed wording. A Factory warning without its own reason carries the dashboard's text as one line,
+// so a listener can tell what it is. Worker and Temporal warnings keep only their reason: their text can quote worker output.
+const maxBannerDetail=1000;
+function bannerDetail(line:string){
+  const characters=Array.from(line.replace(/\s+/g,' ').trim());
+  return characters.length>maxBannerDetail?characters.slice(0,maxBannerDetail-1).join('')+'…':characters.join('');
+}
+
 export function dashboardBanner(line:string):WatchCandidate {
   const budget=/^Cost budget \[([\w/-]+)\] (.*? reached 80% of its limit\.)/.exec(line);
   if(budget){
     const warningKey='cost-budget:'+budget[1];
-    return {key:warningKey,stable:true,event:{kind:'banner',project:null,goal:null,ticket:null,reason:budget[2]!,warningKey}};
+    return {key:warningKey,stable:true,event:{kind:'banner',project:null,goal:null,ticket:null,reason:budget[2]!,warningKey,detail:bannerDetail(line)}};
   }
   let condition:keyof typeof bannerReasons='generic';
   if(line.startsWith('Temporal is not reachable')) condition='temporal';
@@ -115,12 +123,23 @@ export function dashboardBanner(line:string):WatchCandidate {
       ?'worker-recovery':'worker-down';
   }
   const warningKey='banner:'+(condition==='generic'?'':condition+':')+identity(line);
-  return {key:warningKey,event:{kind:'banner',project:null,goal:null,ticket:null,reason:bannerReasons[condition],warningKey}};
+  return {key:warningKey,event:{kind:'banner',project:null,goal:null,ticket:null,reason:bannerReasons[condition],warningKey,...(condition==='generic'?{detail:bannerDetail(line)}:{})}};
 }
 
 const goalReasons:Readonly<Record<GoalResult,string>>={
   delivered:'Goal delivered.',completed:'Goal run completed.',superseded:'Goal superseded.',blocked:'Goal blocked.',cancelled:'Goal cancelled.',terminated:'Goal terminated.',failed:'Goal failed.','timed-out':'Goal timed out.'
 };
+
+// A retained goal can appear on thousands of detector ticks. Its result can change,
+// but its current and pre-migration event identities depend only on the run.
+const endingKeys=new WeakMap<GoalView,{run:string;key:string;legacyKeys:string[]}>();
+function endingIdentity(goal:GoalView,run:string){
+  const cached=endingKeys.get(goal);
+  if(cached?.run===run)return cached;
+  const entry={run,key:identity(run,'end'),legacyKeys:Object.keys(goalReasons).map(result=>identity(run,'end',result))};
+  endingKeys.set(goal,entry);
+  return entry;
+}
 
 /** Use the dashboard's state and identifiers. Questions, command lines, titles, and diagnostics never become wake text. */
 export function watchObservation(view?:DashboardView,problem?:string,stalls?:ReadonlyMap<string,StallGoal>):WatchObservation {
@@ -212,9 +231,11 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
       candidates.push({key:identity(run,'ci-failed',outcome.key),event:goalEvent('progress','Ticket stopped after a remote CI failure.',outcome.ticket?.label),
         stable:true,history:true,occurredAt:outcome.since??goal.endedAt});
     }
-    if(goal.result)candidates.push({key:identity(run,'end'),legacyKeys:Object.keys(goalReasons).map(result=>identity(run,'end',result)),
-      event:{...goalEvent('goal-ended',goalReasons[goal.result]),state:goal.result},
-      stable:true,history:true,occurredAt:goal.endedAt});
+    if(goal.result){
+      const {key,legacyKeys}=endingIdentity(goal,run);
+      candidates.push({key,legacyKeys,event:{...goalEvent('goal-ended',goalReasons[goal.result]),state:goal.result},
+        stable:true,history:true,occurredAt:goal.endedAt});
+    }
   }
   return observation;
 }

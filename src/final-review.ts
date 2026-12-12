@@ -11,6 +11,8 @@ export interface FinalReviewVerdict extends ReviewLocation {
   findings:string[];
   evidence:string[];
   contractCoverage?:string;
+  /** The stage's conformance findings and the follow-up ticket each became. */
+  conformance?:import('./review-obligations.ts').FiledConformance[];
   failureCode?:FailureCode;
 }
 

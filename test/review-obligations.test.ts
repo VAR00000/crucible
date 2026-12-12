@@ -1,0 +1,114 @@
+import './require-harness.ts';
+import assert from 'node:assert/strict';
+import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {GitDelivery} from '../src/git.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
+import {validateIntakeReply} from '../src/planning.ts';
+import {conformanceFindings,fileConformanceTickets,securityAssignment,securitySectionFindings,validSecurity,type SecurityReview} from '../src/review-obligations.ts';
+
+type Verdict={pass:boolean;status:string;findings:string[]};
+const activities:string='../src/temporal/activities.mjs';
+const {readVerification}=await import(activities) as {readVerification:(invocation:object,candidate:string,base:string)=>Promise<Verdict>};
+const input=(assignment:object)=>'GUIDANCE'+ROLE_ASSIGNMENT+JSON.stringify(assignment,null,2)+ROLE_EVIDENCE+', complete its evidence.';
+
+const security:SecurityReview={signals:[{kind:'untrusted-input',where:'issue text reaches the shell'},{kind:'secrets',where:'the deploy token'}],
+  deployment:'public',review:'required',reason:'Untrusted text reaches a shell in a public service'};
+const brief={outcome:'Run the issue command',acceptance:['The command runs'],dependencies:[]};
+
+test('planning records the security pass on the brief and refuses a malformed one',()=>{
+  const reply=(value:unknown)=>validateIntakeReply({message:'Ready.',notes:'',ready:true,brief:{...brief,security:value}},false);
+  assert.deepEqual(reply(security).brief?.security,security);
+  assert.equal(reply(undefined).brief?.security,undefined);
+  const none={signals:[],deployment:'local',review:'not-required',reason:'A local formatter with no input from outside'};
+  assert.deepEqual(validSecurity(none),none);
+  for(const invalid of [{...security,review:'maybe'},{...security,reason:' '},{...security,deployment:'cloud'},
+    {...security,signals:[{kind:'shell',where:'x'}]},{...security,signals:[{kind:'secrets'}]},{...security,extra:true},[]])
+    assert.throws(()=>reply(invalid),/security needs \{signals/);
+});
+
+test('an agreed contract document must load as the factory reads it',()=>{
+  const reply=(content:string)=>validateIntakeReply({message:'Ready.',notes:'',ready:true,
+    brief:{...brief,documents:[{path:'.factory/contract.yaml',content}]}},false);
+  assert.ok(reply('api: []\ninvariants: []\nambiguities: []\n').brief?.documents);
+  assert.throws(()=>reply('api: []\ninvariants: []\nambiguities:\n  - {question: Which dates?, stage: s, ticket: 1}\n'),/ambiguities\[0\]\.about: required/);
+});
+
+test('a ticket Verifier pass counts only with the security section planning required',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-security-verdict-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const repo=join(root,'repo'),git=new GitDelivery();mkdirSync(repo);
+  await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','T');await git.command(repo,'config','user.email','t@example.invalid');
+  writeFileSync(join(repo,'run.js'),'export const run=()=>0;\n');
+  await git.command(repo,'add','.');await git.command(repo,'commit','-m','base');
+  const base=await git.command(repo,'rev-parse','HEAD');
+  writeFileSync(join(repo,'run.js'),'export const run=text=>JSON.stringify(text);\n');
+  await git.command(repo,'commit','-am','Quote the issue text');
+  const candidate=await git.command(repo,'rev-parse','HEAD');
+  let count=0;
+  const read=async(verdict:object,assignment:object)=>{
+    const directory=join(root,'verifier-'+count++);mkdirSync(directory);
+    writeFileSync(join(directory,'stdout.log'),JSON.stringify({type:'assistant.message',provider:'codex',
+      data:{content:JSON.stringify({candidate,findings:[],...verdict}),toolRequests:[]}})+'\n');
+    return readVerification({id:'v'+count,cwd:repo,directory,stdin:input(assignment)},candidate,base);
+  };
+  const required={role:'verifier',securityReview:securityAssignment(security,'verifier')};
+  const missing=await read({pass:true},required);
+  assert.equal(missing.pass,false);
+  assert.deepEqual(missing.findings,['The independent Verifier passed without the required security section for untrusted-input, secrets.']);
+  const partial=await read({pass:true,security:{summary:'Checked',signals:[{kind:'untrusted-input',evidence:'quoted as JSON'}]}},required);
+  assert.match(partial.findings[0]!,/for secrets\.$/);
+  const complete={summary:'Both signals are handled',signals:[{kind:'untrusted-input',evidence:'run.js quotes the text'},{kind:'secrets',evidence:'no token is read'}]};
+  assert.equal((await read({pass:true,security:complete},required)).status,'passed');
+  assert.equal((await read({pass:false,findings:['The command still runs raw text']},required)).status,'rejected','a rejection needs no section');
+  const notRequired={role:'verifier',securityReview:securityAssignment({...security,review:'not-required'},'verifier')};
+  assert.equal((await read({pass:true},notRequired)).status,'passed');
+  assert.equal((await read({pass:true},{role:'verifier'})).status,'passed');
+});
+
+test('each role reads the security pass with its own rule',()=>{
+  assert.match(securityAssignment(security,'verifier').rule,/Add top-level "security"/);
+  assert.match(securityAssignment(security,'developer').rule,/Handle each signal safely/);
+  assert.match(securityAssignment({...security,review:'not-required'},'verifier').rule,/no security review necessary/);
+  assert.deepEqual(securitySectionFindings(undefined,{pass:true}),[]);
+});
+
+test('conformance findings are read strictly, shown as follow-ups and filed once',async t=>{
+  const drift={kind:'drift',summary:'The docs name a retired importer.',acceptance:'The docs name the current importer'};
+  assert.deepEqual(conformanceFindings([drift]),[drift]);
+  assert.deepEqual(conformanceFindings([]),[]);
+  assert.equal(conformanceFindings(undefined),undefined);
+  assert.equal(conformanceFindings([{...drift,kind:'style'}]),undefined);
+  assert.equal(conformanceFindings([{...drift,acceptance:''}]),undefined);
+  const directory=mkdtempSync(join(tmpdir(),'hf-conformance-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const filed=await fileConformanceTickets({repo:directory,tracker:{type:'none'}},'goal',directory,[drift as never]);
+  assert.deepEqual(filed,[{...drift,local:true}]);
+  const receipt=JSON.parse(readFileSync(join(directory,'conformance-tickets.json'),'utf8'));
+  assert.deepEqual(receipt.filed,filed);
+  assert.deepEqual(await fileConformanceTickets({repo:directory,tracker:{type:'none'}},'goal',directory,[]),filed,'a repeated read keeps the first filing');
+});
+
+test('a ticket\'s Developer and Verifier receive the goal\'s security pass with their own rule',async t=>{
+  const {FactoryStore}=await import('../src/store.ts');
+  const {captureInstructions}=await import('../src/engineering-skills.ts');
+  const {prepareRootAssignment}=await import('../src/temporal/root-assignment.ts');
+  const {suppliedAssignment}=await import('../src/invariant-verdict.ts');
+  const root=mkdtempSync(join(tmpdir(),'hf-security-assignment-')),repo=join(root,'repo');mkdirSync(repo);
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  const git=new GitDelivery();
+  await git.command(repo,'init','-b','main');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-m','Initial');
+  const project={id:'fixture',repo,target:'main',tracker:{type:'none' as const},planning:{requireCaseBlock:false},
+    checks:[{name:'unit',kind:'test' as const,executable:process.execPath,args:['--version']}]};
+  store.registerProject(project);
+  const intake=store.createIntake(project.id,brief.outcome,{brief:{...brief,security},instructions:captureInstructions(root)});
+  const ready=store.updateIntake(intake.id,intake.revision,{ready:true});
+  const [developer,,review]=await prepareRootAssignment(ready,project,{id:'secure',base:await git.target(project),directory:join(root,'secure')});
+  const developerRule=suppliedAssignment(developer.stdin)?.securityReview as {rule:string;signals:unknown};
+  const verifierRule=suppliedAssignment(review?.invocation.stdin)?.securityReview as {rule:string;signals:unknown};
+  assert.deepEqual(developerRule.signals,security.signals);
+  assert.match(developerRule.rule,/Handle each signal safely/);
+  assert.match(verifierRule.rule,/Add top-level "security"/);
+});

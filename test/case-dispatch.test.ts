@@ -1,10 +1,10 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
-import {applyCasePlanning,caseBriefIdentity,caseTickets,missingCaseTicket} from '../src/case-dispatch.ts';
+import {applyCasePlanning,assertCaseDispatch,caseBriefIdentity,caseTickets,missingCaseTicket} from '../src/case-dispatch.ts';
 import {briefCaseList,closedCaseBlock,formatCaseBlock,omitCaseBlocks,withoutCaseBlocks} from '../src/closed-cases.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
 import {GitDelivery} from '../src/git.ts';
@@ -153,4 +153,67 @@ test('tracker omission recognizes the same case fences as brief validation',()=>
   assert.deepEqual(closedCaseBlock(commented),cases);
   assert.equal(withoutCaseBlocks('Report\n\n'+commented),'Report');
   assert.deepEqual(omitCaseBlocks(['Report\n'+commented.split('\n')[0]!,...block.split('\n').slice(1),'Keep the total']),['Report','','','Keep the total']);
+});
+
+const openContract=(ticket:string)=>`api: []
+invariants: []
+ambiguities:
+  - question: Which date formats does the feed accept?
+    about: input-format
+    stage: build
+    ticket: ${ticket}
+`;
+const settledContract=(ticket:string)=>openContract(ticket).replace('    about: input-format\n',
+  '    about: input-format\n    decision: RFC 3339 only\n    confidence: high\n    alternatives: [RFC 822 dates]\n');
+
+test('a ticket the contract leaves an open input-format question about cannot dispatch until planning settles it or the owner answers',()=>{
+  const brief={outcome:'Import the feed',acceptance:['Import feed items','Report totals'],dependencies:[]};
+  const feed={key:'feed',outcome:'Parse the feed\n\n'+block,acceptance:['Import feed items'],covers:[0],dependencies:[],
+    documents:[{path:'.factory/contract.yaml',content:openContract('feed')}]};
+  const report={key:'report',outcome:'Report totals\n\n'+block,acceptance:['Report totals'],covers:[1],dependencies:[]};
+  const project={repo:'.',tracker:{type:'none' as const}};
+  const draft={id:'goal',brief,plan:[feed,report],messages:[{role:'user' as const,content:'Import the feed.'}]};
+  const reply={brief,plan:[feed,report],message:'Ready.',notes:'',ready:true,start:true};
+  const held=applyCasePlanning(project,draft,reply);
+  assert.equal(held.ready,false);
+  assert.equal(held.start,false);
+  assert.equal(held.ownerPending,true);
+  assert.equal(held.caseHold?.key,caseTickets(project,draft)[0]!.identity);
+  assert.equal(held.message,'Before “Parse the feed” can start, settle its input format: Which date formats does the feed accept?');
+  assert.ok(missingCaseTicket(project,{...draft,...held}));
+  assert.throws(()=>assertCaseDispatch(project,{...draft,...held}),/settle its input format/);
+  // The Orchestrator writes the owner's answer into the contract: the ticket dispatches.
+  const settledFeed={...feed,documents:[{path:'.factory/contract.yaml',content:settledContract('feed')}]};
+  const answered={...draft,...held,messages:[...draft.messages,{role:'assistant' as const,content:held.message},{role:'user' as const,content:'RFC 3339 only.'}]};
+  const settled=applyCasePlanning(project,answered,{...reply,plan:[settledFeed,report]});
+  assert.equal(settled.ready,true);
+  assert.equal(settled.caseHold,undefined);
+  assert.equal(missingCaseTicket(project,{...answered,...settled}),undefined);
+  // Still open after the answer: the owner decides, with no second question.
+  const exhausted=applyCasePlanning(project,answered,reply);
+  assert.equal(exhausted.caseHold?.exhausted,true);
+  assert.match(exhausted.message,/could not settle its input format: Which date formats/);
+});
+
+test('an open contract ambiguity holds its ticket without required case lists, by tracker reference, until the owner dispatches as is',t=>{
+  const repo=mkdtempSync(join(tmpdir(),'hf-dispatch-ambiguity-'));
+  t.after(()=>rmSync(repo,{recursive:true,force:true}));
+  mkdirSync(join(repo,'.factory'));
+  writeFileSync(join(repo,'.factory','contract.yaml'),openContract('"#41"').replace('about: input-format','about: state-model'));
+  const project={repo,tracker:{type:'github' as const,repo:'example/reports'},planning:{requireCaseBlock:false}};
+  const brief={outcome:'Resume the sync',acceptance:['Resume after a restart'],dependencies:[]};
+  const sync={...brief,key:'sync',covers:[0],ticket:{ref:'https://github.com/example/reports/issues/41'}};
+  const other={...brief,outcome:'Show the sync',key:'view',covers:[0],ticket:{ref:'#42'}};
+  const draft={id:'goal',brief,plan:[sync,other],messages:[{role:'user' as const,content:'Resume the sync.'}]};
+  const reply={brief,plan:[sync,other],message:'Ready.',notes:'',ready:true,start:true};
+  const held=applyCasePlanning(project,draft,reply);
+  assert.equal(held.ready,false);
+  assert.match(held.message,/settle its state model: Which date formats/);
+  const missing=missingCaseTicket(project,draft)!;
+  assert.equal(missing.key,'sync');
+  const override={key:missing.identity,brief:caseBriefIdentity(missing),at:new Date().toISOString()};
+  assert.equal(missingCaseTicket(project,{...draft,caseOverrides:[override]}),undefined);
+  writeFileSync(join(repo,'.factory','contract.yaml'),settledContract('"#41"'));
+  assert.equal(missingCaseTicket(project,draft),undefined);
+  assert.deepEqual(applyCasePlanning(project,draft,reply),reply);
 });

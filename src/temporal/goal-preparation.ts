@@ -4,12 +4,13 @@ import {ticketAdmission} from '../machine-probe.ts';
 import { ApplicationFailure, Context } from '@temporalio/activity';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { insidePath, stateLocation } from '../path-identity.ts';
 import { assignmentWait, evidenceStrings, type GoalOutcomeReceipt } from '../assignment-result.ts';
 import { backendAgentCommand } from '../backend-command.ts';
 import { optionalProjectContract, readContractCoverage } from '../contract-coverage.ts';
 import { contractFile, parseProjectContract } from '../project-contract.ts';
+import { conformanceFindings, conformanceGuidance, fileConformanceTickets, securitySection, securitySectionFindings } from '../review-obligations.ts';
 import { withoutCaseBlocks } from '../closed-cases.ts';
 import type { BoundedFinalReviewRead } from '../final-review.ts';
 import type { GoalReview } from '../goal-review.ts';
@@ -95,7 +96,7 @@ export async function captureGoalManifest(store: FactoryStore, id: string, revis
     if(intake.temporalAdmission.workflowType!=='goalWorkflow'||intake.temporalAdmission.fingerprint!==fingerprint
       ||!isDeepStrictEqual(retained.intake,JSON.parse(JSON.stringify(approvedIntake)))||!isDeepStrictEqual(retained.route,route)
       ||retained.directory!==directory||retained.project.id!==currentProject.id||retained.project.repo!==currentProject.repo
-      ||retained.project.target!==currentProject.target
+      // The fingerprint binds the retained target, so an admitted goal keeps it after the project moves in place.
        ||intake.temporalProject&&!isDeepStrictEqual(retained.project,JSON.parse(JSON.stringify(intake.temporalProject))))throw new Error('Retained goal manifest differs from the approved goal');
     return manifest;
   }
@@ -187,7 +188,7 @@ export async function prepareGoalTicketCheck(manifest:GoalManifest,key:string,ph
   const context:TriageContext={stop:'decision',reason:'The ticket may already be satisfied in part',brief,ledger:'',verdicts:[],
     autonomy:project.autonomy??'conservative',rulings:0,bounded:true,autoApply:readTriageAutoApply(process.env.LOCALAPPDATA,project.triage)};
   const prepared={target,acceptance,location,owner,team,context};
-  if(!intake.instructions||project.bootstrap||item.documents?.length||item.changesDecision?.length){
+  if(!intake.instructions||project.bootstrap||item.documents?.length||item.changesDecision?.length||item.prototype){
     return {...prepared,finding:'The ticket has intake changes or setup that require normal delivery.'};
   }
   if(acceptance.length>24||Buffer.byteLength(JSON.stringify(brief))>12_000){
@@ -705,6 +706,52 @@ function taggedTestNames(source: string): {name:string; declaration:string}[] {
   return tests;
 }
 
+function pytestTaggedTestNames(source: string): {name:string; declaration:string}[] {
+  // A pytest test function or method (named test*, as pytest collects by default) carries its
+  // tags as pytest markers in the decorators above it, possibly stacked with other decorators.
+  // Keep only those markers as the declaration, so the tag must sit in a marker.
+  const tokens=/(?<string>[rRbBuUfF]{0,2}(?:'''[\s\S]*?'''|"""[\s\S]*?"""|'(?:\\[\s\S]|[^'\\\n])*'|"(?:\\[\s\S]|[^"\\\n])*"))|#[^\n]*|[([{]|[)\]}]|\n|@|\b(?:async[ \t]+)?def[ \t]+(?<name>[\p{L}_][\p{L}\p{N}_]*)/gu;
+  const tests:{name:string;declaration:string}[]=[];
+  let depth=0, lineStart=0, first=true, decorator:number|undefined, markers:string[]=[];
+  const closeDecorator=(end:number)=>{
+    if (decorator===undefined) return;
+    const text=source.slice(decorator,end);
+    if (/^@\s*(?:pytest\s*\.\s*)?mark\s*\./.test(text)) markers.push(text);
+    decorator=undefined;
+  };
+  for (const token of source.matchAll(tokens)) {
+    const [text]=token, index=token.index!;
+    if (text==='\n') {
+      if (depth) continue;
+      // A logical line with code but no token, such as `class Tests:`, ends the decorator run.
+      if (first&&source.slice(lineStart,index).trim()) markers=[];
+      closeDecorator(index);
+      lineStart=index+1;
+      first=true;
+      continue;
+    }
+    if (first) {
+      first=false;
+      const name=token.groups?.name;
+      if (source.slice(lineStart,index).trim()) markers=[];
+      else if (text.startsWith('#')) {
+        // A comment-only line keeps the decorators above it.
+        lineStart=index+text.length;
+        first=true;
+        continue;
+      } else if (text==='@') decorator=index;
+      else if (name!==undefined) {
+        if (markers.length&&name.startsWith('test')) tests.push({name,declaration:markers.join('\n')});
+        markers=[];
+      } else markers=[];
+    }
+    if (token.groups?.string!==undefined) continue;
+    if ('([{'.includes(text)) depth++;
+    else if (')]}'.includes(text)) depth=Math.max(0,depth-1);
+  }
+  return tests;
+}
+
 async function removedTestTags(git: GitDelivery, repo: string, base: string, tip: string, tags: readonly string[],
   excluded: readonly string[]): Promise<Set<string>> {
   const paths=['--','.',...excluded.map(file=>':(exclude,literal)'+file)];
@@ -726,7 +773,7 @@ async function removedTestTags(git: GitDelivery, repo: string, base: string, tip
       const path=blob.slice(commit.length+1);
       if (!blob.startsWith(commit+':')||!changed.has(path)) continue;
       const source=await git.commandRaw(repo,'cat-file','blob',blob);
-      for (const {name,declaration} of taggedTestNames(source)) {
+      for (const {name,declaration} of (/\.py$/i.test(path)?pytestTaggedTestNames:taggedTestNames)(source)) {
         const identity=path+'\0'+name;
         for (const [index,pattern] of patterns.entries()) {
           if (!pattern.test(declaration)) continue;
@@ -940,9 +987,15 @@ export async function prepareAggregateGoalReview(
   const contractGuidance = contractCoverage
     ? '\nUse goalReview.contractCoverage. List each missing invariant in findings. Report pending coverage as informational goalEvidence.'
     : '';
+  // A planned goal's final review closes its stage: it is also the conformance review (#562), and a required security
+  // review needs its security section here too (#576).
+  const securityReview = intake.brief?.security?.review==='required' ? intake.brief.security : undefined;
+  const securityGuidance = securityReview
+    ? '\nPlanning required a security review against these signals: '+JSON.stringify(securityReview.signals)+` (deployment: ${securityReview.deployment}). `+securitySection
+    : '';
   const captured = new Set(reviewSources.filter(source => source.status==='read'));
   const sources = captured.size ? [...intakeSources??[], ...captured] : intakeSources;
-  const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance + ticketGuidance + supersessionGuidance + cancellationGuidance + contractGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
+  const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance + ticketGuidance + supersessionGuidance + cancellationGuidance + contractGuidance + conformanceGuidance + securityGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
     timeoutMs: invocationTimeouts(project).verifier, instructions, codebaseMemory: project.codebaseMemory,
     ...(sources?.length ? { temporalIssueSources: sources } : {}),
     ...(command.backend || command.nativeCopilot ? { modelObservation: 1 } : {}),
@@ -953,18 +1006,20 @@ export async function prepareAggregateGoalReview(
   )??[]} : undefined;
   return { invocation:retainInput ? retainInvocationInput(prepared) : prepared, candidate, target, fingerprint, repairOutcome: unpublished?.key,
     ...(contractReport ? {contractReport} : {}),
+    obligations: {conformance: true as const, ...(securityReview ? {security: securityReview} : {})},
     ...(delivered ? {delivered} : {}),
     ...(finalReview ? {ownerResponseTimeoutMs: Math.round(resolveOwnerTimeoutHours(process.env.LOCALAPPDATA, project.holds) * MILLISECONDS_PER_HOUR)} : {}) };
 }
 
-export type AggregateReviewBinding = Pick<Awaited<ReturnType<typeof prepareAggregateGoalReview>>, 'candidate' | 'target' | 'fingerprint' | 'repairOutcome' | 'delivered' | 'contractReport'> & {
+export type AggregateReviewBinding = Pick<Awaited<ReturnType<typeof prepareAggregateGoalReview>>, 'candidate' | 'target' | 'fingerprint' | 'repairOutcome' | 'delivered' | 'contractReport'> &
+  Partial<Pick<Awaited<ReturnType<typeof prepareAggregateGoalReview>>, 'obligations'>> & {
   invocation: Pick<Invocation, 'id' | 'cwd' | 'directory'>;
 };
 
 export async function readAggregateGoalReview(manifest: GoalManifest, prepared: AggregateReviewBinding,
   directory: string): Promise<BoundedFinalReviewRead> {
-  const { project, route } = readGoal(manifest);
-  const { candidate, target, fingerprint, invocation, repairOutcome, delivered, contractReport } = prepared;
+  const { project, route, intake } = readGoal(manifest);
+  const { candidate, target, fingerprint, invocation, repairOutcome, delivered, contractReport, obligations } = prepared;
   const location = { candidate, fingerprint, directory };
   const invalid = {...location, status:'invalid' as const};
   try {
@@ -987,11 +1042,17 @@ export async function readAggregateGoalReview(manifest: GoalManifest, prepared: 
     const goalEvidence = evidenceStrings(result.goalEvidence) ? result.goalEvidence : [];
     const hasEvidence = evidenceStrings(result.evidence) && goalEvidence.length > 0;
     if (result.pass ? !hasEvidence || result.findings.length > 0 : !result.findings.length) return invalid;
+    // Reviews prepared before these obligations keep their original contract.
+    const conformance = obligations?.conformance ? conformanceFindings(result.conformance) : [];
+    if (result.pass && (!conformance || securitySectionFindings(obligations?.security, result).length)) return invalid;
     const findings = [...(result.findings as string[])];
     for (const finding of contractReport?.findings ?? []) if (!findings.includes(finding)) findings.push(finding);
     const pass = result.pass && !findings.length;
     const repairable = !pass && !!repairOutcome && result.repairOutcome === repairOutcome;
+    // The stage passed: its conformance findings become follow-up tickets.
+    const filed = pass && conformance?.length ? await fileConformanceTickets(project, intake.id, directory, conformance) : [];
     return { ...location, pass, repairable, status: pass ? 'passed' : 'rejected', findings, evidence: goalEvidence,
-      ...(contractReport ? {contractCoverage:contractReport.summary} : {}) };
+      ...(contractReport ? {contractCoverage:contractReport.summary} : {}),
+      ...(filed.length ? {conformance: filed} : {}) };
   } catch { return invalid; }
 }

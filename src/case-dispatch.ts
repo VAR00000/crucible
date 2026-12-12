@@ -4,6 +4,8 @@ import type {Project} from './project.ts';
 import type {Intake} from './store.ts';
 import type {IntakeReply} from './planning.ts';
 import {boundTicketIdentity,existingOutcomeTicket,openTracker,projectTracker} from './tracker.ts';
+import {optionalProjectContract} from './contract-coverage.ts';
+import {contractFile,openAmbiguities,parseProjectContract,type ProjectContract} from './project-contract.ts';
 
 /** New records use the tracker or goal outcome identity as their key. */
 export interface CaseHold {key:string;question:string;exhausted?:true}
@@ -14,6 +16,8 @@ type CasePolicy=Pick<Project,'planning'|'repo'|'tracker'>;
 type CaseDraft=Pick<Intake,'id'|'brief'|'plan'|'caseOverrides'|'sources'|'messages'|'continuationOf'|'continuationMessageIndex'>;
 type CaseHistory=Pick<Intake,'caseAnswers'>;
 type CaseTicket=ReturnType<typeof caseTickets>[number];
+/** A ticket that cannot dispatch yet: its case list is missing, or the contract leaves its input format or state model open. */
+type PendingTicket=CaseTicket&{casesMissing?:boolean;ambiguity?:{question:string;about:'input-format'|'state-model'}};
 
 export function caseTickets(project:CasePolicy|undefined,intake:CaseDraft) {
   const tickets=intake.plan??(intake.brief?[{...intake.brief,key:'outcome'}]:[]);
@@ -38,10 +42,36 @@ export function caseWasOverridden(intake:Pick<Intake,'caseOverrides'>,ticket:Cas
     :override.key===ticket.key&&override.brief===caseBriefIdentity(ticket,ticket.ticket?.ref))??false;
 }
 
-export function missingCaseTicket(project:CasePolicy,intake:CaseDraft,identity?:string) {
-  if(project.planning?.requireCaseBlock===false)return;
-  return caseTickets(project,intake).find(ticket=>(identity===undefined||matchesCaseIdentity(ticket,identity))
-    &&!briefCaseList(ticket)&&!caseWasOverridden(intake,ticket));
+/** The contract the draft agrees (its last `.factory/contract.yaml` document), otherwise the repository's own. */
+function draftContract(project:CasePolicy,intake:Pick<Intake,'brief'|'plan'>):ProjectContract|undefined{
+  const agreed=[...intake.brief?.documents??[],...(intake.plan??[]).flatMap(item=>item.documents??[])]
+    .findLast(item=>item.path.replaceAll('\\','/').toLowerCase()===contractFile);
+  // Planning validated agreed text; a repository contract that does not load is reported by contract check and coverage.
+  try{return agreed?parseProjectContract(agreed.content):optionalProjectContract(project.repo);}catch{return;}
+}
+
+const ticketNames=(ticket:CaseTicket)=>{
+  const ref=ticket.ticket?.ref?.trim();
+  return new Set([ticket.key,ref,ref?.match(/(?:#|\/|^)(\d+)$/)?.[1],ticket.ticket?.title?.trim()]
+    .filter((name):name is string=>!!name).map(name=>name.toLowerCase()));
+};
+
+/** Tickets that may not dispatch, in plan order, with what each still needs. An owner override releases a ticket. */
+function pendingTickets(project:CasePolicy,intake:CaseDraft):PendingTicket[]{
+  const tickets=caseTickets(project,intake);
+  if(!tickets.length)return [];
+  const open=openAmbiguities(draftContract(project,intake)??{api:[],invariants:[],ambiguities:[]});
+  return tickets.flatMap(ticket=>{
+    const casesMissing=project.planning?.requireCaseBlock!==false&&!briefCaseList(ticket);
+    const names=ticketNames(ticket);
+    const found=open.find(item=>names.has(String(item.ticket).trim().replace(/^#/,'').toLowerCase())||names.has(String(item.ticket).trim().toLowerCase()));
+    if(!casesMissing&&!found||caseWasOverridden(intake,ticket))return [];
+    return [{...ticket,casesMissing,...(found?{ambiguity:{question:found.question,about:found.about}}:{})}];
+  });
+}
+
+export function missingCaseTicket(project:CasePolicy,intake:CaseDraft,identity?:string):PendingTicket|undefined {
+  return pendingTickets(project,intake).find(ticket=>identity===undefined||matchesCaseIdentity(ticket,identity));
 }
 
 export function assertCaseDispatch(project:CasePolicy,intake:CaseDraft & CaseHistory):void {
@@ -53,20 +83,29 @@ export function caseBriefIdentity(ticket:{outcome:string;acceptance:string[]},le
   return createHash('sha256').update(JSON.stringify([ticket.outcome,ticket.acceptance,legacyRef])).digest('hex');
 }
 
-export function caseQuestion(ticket:CaseTicket,history:CaseHistory):CaseHold {
+export function caseQuestion(ticket:PendingTicket,history:CaseHistory):CaseHold {
   const name=ticket.ticket?.title??ticket.ticket?.ref??ticket.outcome.split(/\r?\n/,1)[0]!;
   const label=name.slice(0,160);
+  const {ambiguity}=ticket,cases=ticket.casesMissing!==false;
+  const topic=ambiguity?.about==='state-model'?'state model':'input format';
+  const open=ambiguity&&`settle its ${topic}: ${ambiguity.question.trim().slice(0,400)}`;
   if(history.caseAnswers?.some(answer=>typeof answer==='string'
     ?matchesCaseIdentity(ticket,answer):answer.identity===ticket.identity))
-    return {key:ticket.identity,exhausted:true,question:`The Orchestrator could not write a case list after your answer for “${label}”.`};
-  return {key:ticket.identity,question:`What observable result should count as acceptance for “${label}”?`};
+    return {key:ticket.identity,exhausted:true,question:cases
+      ?`The Orchestrator could not write a case list after your answer for “${label}”.`
+      :`The Orchestrator could not ${open} for “${label}” after your answer.`};
+  return {key:ticket.identity,question:cases
+    ?`What observable result should count as acceptance for “${label}”?${open?` Also ${open}`:''}`
+    :`Before “${label}” can start, ${open}`};
 }
 
 /** Retain the answer across planning turns so a missing block never causes a second question for the ticket. */
 export function applyCasePlanning(project:CasePolicy,intake:CaseDraft & CaseHistory & Pick<Intake,'caseHold'|'native'>,reply:IntakeReply):
   IntakeReply & Pick<Intake,'caseHold'|'caseAnswers'> {
   const {caseHold:previous}=intake;
-  if(project.planning?.requireCaseBlock===false)return reply;
+  const draft={...intake,...reply,...(previous&&!reply.brief?{brief:intake.brief,plan:intake.plan}:{})};
+  // Without required case lists only an open contract ambiguity can hold a ticket.
+  if(project.planning?.requireCaseBlock===false&&!pendingTickets(project,draft).length)return reply;
   const priorTickets=previous||intake.caseAnswers?.some(entry=>typeof entry==='string')?caseTickets(project,intake):[];
   const priorIdentity=(key:string)=>priorTickets.find(ticket=>matchesCaseIdentity(ticket,key))?.identity;
   const previousIdentity=previous&&(priorIdentity(previous.key)??previous.key);
@@ -80,9 +119,7 @@ export function applyCasePlanning(project:CasePolicy,intake:CaseDraft & CaseHist
   if(previousIdentity&&answer!==undefined&&!answers.some(entry=>entry.identity===previousIdentity))
     answers.push({identity:previousIdentity,answer});
   const caseAnswers=answers.length||intake.caseAnswers?answers:undefined;
-  const draft={...intake,...reply,...(previous&&!reply.brief?{brief:intake.brief,plan:intake.plan}:{})};
-  const missing=previous||reply.ready||reply.caseQuestion?caseTickets(project,draft)
-    .filter(ticket=>!briefCaseList(ticket)&&!caseWasOverridden(draft,ticket)):[];
+  const missing=previous||reply.ready||reply.caseQuestion?pendingTickets(project,draft):[];
   const held=previousIdentity&&missing.find(ticket=>ticket.identity===previousIdentity);
   const named=reply.caseQuestion&&missing.find(ticket=>ticket.key===reply.caseQuestion);
   const ticket=held||named||((reply.ready||reply.caseQuestion)&&missing[0]);

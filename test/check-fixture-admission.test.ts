@@ -2,27 +2,31 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import childProcess, { type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { GitDelivery } from '../src/git.ts';
-import { HerdrAdapter } from '../src/herdr.ts';
+import { HerdrAdapter, readInvocationResult } from '../src/herdr.ts';
 import { projectCheckInvocations } from '../src/project.ts';
 import { failedCheckInputs, checkInputFiles } from '../src/check-environment.ts';
 import { hasPassingCheckReceipt } from '../src/check-receipt.ts';
 import { temporalFixtureCli } from '../src/temporal-fixture-path.ts';
 import { lockFixtureFile } from './fixture-file-lock.ts';
+import {bundledNpmCli} from '../src/npm-cli.ts';
 
-test('an unreadable Temporal fixture reports its configured path even through a Windows alias', async t => {
-  if(process.platform!=='win32')return t.skip('Requires Windows file locking');
+const windows=process.platform==='win32';
+test('an unreadable Temporal fixture reports its configured path even through a '+(windows?'Windows alias':'Linux symlink'), async t => {
+  if(!windows&&process.getuid?.()===0)return t.skip('Root can read a mode 000 file');
   const root=mkdtempSync(join(tmpdir(),'hf-check-lock-')),actual=join(root,'actual'),cwd=join(root,'alias');
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   mkdirSync(actual);
-  symlinkSync(actual,cwd,'junction');
-  const npm=join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+  symlinkSync(actual,cwd,windows?'junction':'dir');
+  const npm=bundledNpmCli();
   const path='.factory/temporal-tools/cli/temporal.exe',tool=join(cwd,path);
   mkdirSync(dirname(tool),{recursive:true});
   writeFileSync(tool,'fixture');
@@ -41,7 +45,8 @@ test('an unreadable Temporal fixture reports its configured path even through a 
   const original=process.env.TEMPORAL_CLI;
   delete process.env.TEMPORAL_CLI;
   try{
-    const unlock=await lockFixtureFile(join(actual,path));
+    const unlock=windows?await lockFixtureFile(join(actual,path)):()=>chmodSync(tool,0o700);
+    if(!windows)chmodSync(tool,0);
     try{
       assert.throws(()=>readFileSync(tool),{code:/^(?:EBUSY|EACCES|EPERM)$/});
       const result=failedCheckInputs(spec);
@@ -49,6 +54,7 @@ test('an unreadable Temporal fixture reports its configured path even through a 
       assert.ok(result?.inspectionFailure?.includes(tool),result?.inspectionFailure??'Missing fixture diagnostic');
     }finally{await unlock();}
     assert.equal(failedCheckInputs(spec)?.ready,true);
+    if(!windows)return;
     npmConfigTimesOut=true;
     const timedOut=failedCheckInputs(spec);
     assert.equal(timedOut?.ready,false);
@@ -65,7 +71,7 @@ test('worktree setup reports a project tool before authoring and sees its restor
   const root=mkdtempSync(join(tmpdir(),'hf-declared-tool-')),repo=join(root,'repo'),git=new GitDelivery();
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   mkdirSync(repo);
-  const npm=join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+  const npm=bundledNpmCli();
   const check={executable:process.execPath,args:[npm,'test','--','test/parser.ts']};
   const project={repo,target:'main',checks:[check]};
   writeFileSync(join(repo,'package.json'),JSON.stringify({scripts:{test:'node test.js'},
@@ -88,7 +94,7 @@ test('worktree setup reports a project tool before authoring and sees its restor
 test('generic delivery only waits for explicitly declared delivery tools, including with lifecycle hooks',async t=>{
   const repo=mkdtempSync(join(tmpdir(),'hf-delivery-scope-'));
   t.after(()=>rmSync(repo,{recursive:true,force:true}));
-  const npm=join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+  const npm=bundledNpmCli();
   const tool=join(repo,'parser.exe');
   const spec={cwd:repo,executable:process.execPath,args:[npm,'run','test:delivery'],checkAdmission:{base:'a'.repeat(40),candidate:'b'.repeat(40)}};
   function manifest(hooks:boolean,delivery:boolean){
@@ -109,7 +115,10 @@ test('generic delivery only waits for explicitly declared delivery tools, includ
   assert.equal(checkInputFiles(suite),undefined);
 });
 
-test('admitted Windows fixture check waits for its Temporal CLI', {skip: herdrCoreSkip}, async t => {
+test('admitted Windows fixture check waits for its Temporal CLI', {skip: herdrCoreSkip}, t => checkFixture(t, 'core'));
+test('the invocation worker blocks, retries and invalidates receipts when its Temporal CLI changes', t => checkFixture(t, 'direct'));
+
+async function checkFixture(t: TestContext, transport: 'core' | 'direct') {
   const root = mkdtempSync(join(tmpdir(), 'hf-check-tools-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, 'repo'), git = new GitDelivery();
@@ -124,7 +133,7 @@ test('admitted Windows fixture check waits for its Temporal CLI', {skip: herdrCo
   const testPath = 'test/temporal/tool.test.mjs';
   const tool = join(cwd, '.factory', 'temporal-tools', 'cli', 'temporal.exe');
   const entered = join(root, 'suite-entered');
-  const npm = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const npm = bundledNpmCli();
   mkdirSync(dirname(join(cwd, testPath)), { recursive: true });
   writeFileSync(join(cwd, '.gitignore'), '.factory/\n.tools/\nnode_modules/\n.npmrc\ntemporal.cmd\n');
   writeFileSync(join(cwd, 'package.json'), JSON.stringify({
@@ -152,12 +161,27 @@ test('admitted Windows fixture check waits for its Temporal CLI', {skip: herdrCo
     const [spec] = projectCheckInvocations({ id, directory: join(root, id), cwd },
       [{ name: 'fixture', kind: 'test', executable: process.execPath, args: [npm, 'test', '--', testPath] }],
       30_000, true, { candidate, base });
-    const handle = await adapter.launch(spec!);
+    assert.ok(spec);
+    if (transport === 'direct') {
+      mkdirSync(spec.directory, {recursive: true});
+      const worker = fileURLToPath(new URL('../src/invocation-worker.ts', import.meta.url));
+      const manifest = join(spec.directory, 'invocation.json');
+      writeFileSync(manifest, JSON.stringify(spec));
+      try {
+        await promisify(childProcess.execFile)(process.execPath, [worker, manifest],
+          {cwd, env: {...process.env, CRUCIBLE_MACHINE_LEASES: '0'}, timeout: 35_000, windowsHide: true});
+      } catch (error) {
+        // The worker records admission failures before it exits with a nonzero status.
+        if ((error as {killed?: boolean}).killed || readInvocationResult(spec).failureCode !== 'CHECK_FIXTURE_PREREQUISITE') throw error;
+      }
+      return { result: readInvocationResult(spec), spec };
+    }
+    const handle = await adapter.launch(spec);
     try {
       const deadline = Date.now() + 35_000;
       while (Date.now() < deadline) {
         const result = await adapter.observe(handle);
-        if (result.state !== 'running') return { result, spec: spec! };
+        if (result.state !== 'running') return { result, spec };
         await setTimeout(50);
       }
       assert.fail('The required check did not settle');
@@ -172,13 +196,28 @@ test('admitted Windows fixture check waits for its Temporal CLI', {skip: herdrCo
   assert.ok(missing.result.failure?.includes(tool));
   assert.equal(existsSync(entered), false);
   assert.equal(existsSync(join(missing.spec.directory, 'verification-started.json')), false);
-  const unchanged = await adapter.checkRetryInputs(missing.spec);
+  const retryInputs = () => {
+    if (transport === 'core') return adapter.checkRetryInputs(missing.spec);
+    const inputs = failedCheckInputs(missing.spec);
+    assert.ok(inputs);
+    return inputs.ready ? inputs.digest : undefined;
+  };
+  const unchanged = await retryInputs();
   assert.equal(unchanged, undefined);
   mkdirSync(dirname(tool), { recursive: true });
   copyFileSync(qualifiedTemporal, tool);
-  const changed = await adapter.checkRetryInputs(missing.spec);
+  const changed = await retryInputs();
   assert.ok(changed);
   assert.notEqual(changed, unchanged);
+  if (process.platform === 'linux' && process.getuid?.() !== 0) {
+    chmodSync(tool, 0);
+    const unreadable = await run();
+    assert.equal(unreadable.result.failureCode, 'CHECK_FIXTURE_PREREQUISITE');
+    assert.ok(unreadable.result.failure?.includes(tool));
+    assert.equal(existsSync(entered), false);
+    assert.equal(existsSync(join(unreadable.spec.directory, 'verification-started.json')), false);
+    chmodSync(tool, 0o700);
+  }
   const restored = await run();
   assert.equal(restored.result.exitCode, 0);
   assert.equal(readFileSync(entered, 'utf8'), 'entered');
@@ -186,4 +225,4 @@ test('admitted Windows fixture check waits for its Temporal CLI', {skip: herdrCo
   rmSync(tool);
   assert.equal(hasPassingCheckReceipt(restored.spec), false);
   assert.equal(await git.target(project), base);
-});
+}
