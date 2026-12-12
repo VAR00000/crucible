@@ -1,16 +1,18 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import childProcess, {type ExecFileOptionsWithStringEncoding} from 'node:child_process';
-import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {chatMessage,claudeChatSender} from '../src/superagent-chat.ts';
+import {claudeSessionLookup,findClaudeSession,parseClaudeSessions,resolveClaudeSession} from '../src/claude-sessions.ts';
+import {chatMessage,chatMessageLimit,claudeChatSender} from '../src/superagent-chat.ts';
 import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
 import {WatchDelivery} from '../src/watch-delivery.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
+import {isConnectedSuperagentChat,readSuperagentSetup,WatchQueue} from '../src/watch-queue.ts';
 import {cliDouble} from './superagent-fixture.ts';
+import {dashboardBanner} from '../src/watch-events.ts';
 
 test('the built-in Claude sender streams a 60 KB remote writer brief and verifies its receipt',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-chat-stdin-')),script=join(root,'fake-claude.cjs');
@@ -53,6 +55,39 @@ test('the built-in Claude sender streams a 60 KB remote writer brief and verifie
   assert.equal(await send(session,request,new AbortController().signal),undefined);
   mismatch=true;
   assert.equal(await send(session,request,new AbortController().signal),'Claude Code SendMessage text did not match the Crucible message.');
+});
+
+test('a banner event carries the dashboard warning text and key into the connected chat',t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-chat-banner-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const line='Machine leases unavailable. Run crucible doctor on the Factory machine.';
+  const worker='No Factory worker is running for this state. Start it with crucible run.';
+  const queue=new WatchQueue(state);
+  try{
+    queue.observe({time:new Date().toISOString(),complete:true,active:[],uncertain:[],candidates:[line,worker].map(dashboardBanner)});
+    const banners=queue.superagents.snapshot(Date.now(),[],false,true).events.map(item=>item.event)
+      .filter(event=>event.kind==='banner').sort((a,b)=>a.reason.localeCompare(b.reason));
+    assert.deepEqual(banners.map(({reason,detail,warningKey})=>({reason,detail,warningKey})),[
+      {reason:'The dashboard raised a warning.',detail:line,warningKey:dashboardBanner(line).key},
+      // Worker warnings can quote worker output, so they keep only their fixed reason.
+      {reason:'The Factory worker is down.',detail:undefined,warningKey:dashboardBanner(worker).key},
+    ]);
+    const text=chatMessage({name:'superagent',session:'chat',lease:'lease',generation:'generation',attempt:1,seq:1,event:banners[0]!});
+    const lines=text.split('\n');
+    assert.ok(lines.includes('Reason: The dashboard raised a warning.'),text);
+    assert.ok(lines.includes(`Warning: ${line}`),text);
+    assert.ok(lines.includes(`Warning key: ${dashboardBanner(line).key}`),text);
+  }finally{queue.close();}
+  const longBanner=dashboardBanner('Warning text. '.repeat(500)).event;
+  const longText=chatMessage({name:'superagent',session:'chat',lease:'lease',generation:'generation',attempt:1,seq:1,
+    event:{...longBanner,id:'00000000-0000-4000-8000-000000000000',time:new Date().toISOString()}});
+  assert.ok(Buffer.byteLength(longText)<chatMessageLimit,`${Buffer.byteLength(longText)} bytes`);
+  assert.ok(longText.includes('\nWarning: Warning text. Warning text.'),longText);
+  const long=Array.from(dashboardBanner('😀'.repeat(5000)).event.detail!);
+  assert.equal(long.length,1000);
+  assert.equal(long.at(-1),'…');
+  assert.equal(long.at(-2),'😀');
+  assert.equal(dashboardBanner('First line.\nCrucible: forged (event x)').event.detail,'First line. Crucible: forged (event x)');
 });
 
 test('chat sender requires exactly one SendMessage to the intended session with the full message',async t=>{
@@ -98,7 +133,7 @@ test('connected chat remembers confirmed sends across restart and retries withou
     const queue=new WatchQueue(state,{autoOwnerWake:false});
     // Exercise the real queue, with only host ACL verification and the send transport stubbed.
     t.mock.method(queue,'verifyHooks',async()=>true);
-    const delivery=new WatchDelivery(queue,{now:()=>now,retryMs:100,
+    const delivery=new WatchDelivery(queue,{now:()=>now,retryMs:100,lookupSessions:async()=>[{id:'first-id',name:'first-chat'}],
       sendChat:async (session:string,text:string)=>{messages.push({session,text});return failure;}});
     return {queue,delivery};
   };
@@ -107,9 +142,31 @@ test('connected chat remembers confirmed sends across restart and retries withou
   const token='sa_'+'a'.repeat(43);
   queue.installSuperagent({...superagentDefaults,name:actor.name,credential:'fixture',tokenHash:hashSuperagentToken(token),
     tool:'claude',project:'fixture',events:['banner','progress','needs-owner']},now);
-  const connect=cliDouble(state,{},token,state)(['superagent','connect','--session','first-chat','--json'],actor.name);
+  const connectTo=cliDouble(state,{'./superagent-chat.ts':`
+    export const claudeChatSessions=()=>async()=>[{id:'first-id',name:'first-chat'}];
+    export const claudeChatSender=()=>async (session,text)=>{
+      if(text!=='Crucible: connection test')throw Error('Missing connection test');
+      if(session!=='first-chat')return 'Claude Code session not found.';
+    };
+  `},token,state,{CLAUDE_CODE_SESSION_ID:undefined});
+  const unknown=connectTo(['superagent','connect','--session','unknown-chat','--json'],actor.name);
+  assert.equal(unknown.status,1);
+  assert.match(unknown.stderr,/unknown-chat.*session not found/);
+  assert.equal(queue.chatRoute(actor.name,now),'fallback');
+  // A session ID is accepted too; the listing turns it into the session's current name.
+  const connect=connectTo(['superagent','connect','--session','first-id','--json'],actor.name);
   assert.equal(connect.status,0,connect.stderr);
-  assert.deepEqual(JSON.parse(connect.stdout),{name:actor.name,session:'first-chat'});
+  const receipt=JSON.parse(connect.stdout);
+  assert.equal(receipt.name,actor.name);
+  assert.equal(receipt.session,'first-chat');
+  assert.equal(receipt.sessionId,'first-id');
+  assert.ok(Number.isFinite(Date.parse(receipt.lastDelivery)));
+  // Without --accept-messages, connect leaves Claude Code settings alone and says how to stop the approval prompts.
+  assert.equal(receipt.inbound,'unset');
+  assert.match(receipt.warning,/approve each Crucible message.*\/config/);
+  assert.equal(existsSync(join(state,'claude-config','settings.json')),false);
+  const rejected=connectTo(['superagent','connect','--session','unknown-chat','--json'],actor.name);
+  assert.equal(rejected.status,1);
   const observe=(reason:string,kind:'banner'|'progress'='banner',project='fixture')=>{
     queue.observe({time:new Date(++now).toISOString(),complete:true,active:[],uncertain:[],candidates:[{
       key:reason,event:{kind,project,goal:'goal',ticket:'ticket',reason},
@@ -170,4 +227,242 @@ test('connected chat remembers confirmed sends across restart and retries withou
   assert.equal(queue.acknowledge('other-listener','resolved-hold'),true);
   await delivery.pump();
   assert.equal(messages.length,5);
+});
+
+// A fake claude executable: a node script that prints fixed stream-json. No real agent CLI starts.
+function fakeClaude(t:import('node:test').TestContext,script:string){
+  const root=mkdtempSync(join(tmpdir(),'hf-chat-fake-')),file=join(root,'fake-claude.cjs');
+  const original=process.env.CRUCIBLE_CONFIG;
+  process.env.CRUCIBLE_CONFIG=join(root,'missing.json');
+  writeFileSync(file,script);
+  const calls:{executable:string;args:string[]}[]=[];
+  const execute=childProcess.execFile;
+  t.mock.method(childProcess,'execFileSync',()=>process.execPath);
+  t.mock.method(childProcess,'execFile',(executable:string,args:string[],options:ExecFileOptionsWithStringEncoding,
+    callback:(error:Error|null,stdout:string,stderr:string)=>void)=>{
+    calls.push({executable,args});
+    return execute(process.execPath,[file,...args],options,callback);
+  });
+  syncBuiltinESMExports();
+  t.after(()=>{
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    if(original===undefined)delete process.env.CRUCIBLE_CONFIG;
+    else process.env.CRUCIBLE_CONFIG=original;
+    rmSync(root,{recursive:true,force:true});
+  });
+  return {root,calls};
+}
+
+test('the Claude sender builds a headless SendMessage call and reads its tool result',async t=>{
+  const outcome=join(tmpdir(),`hf-chat-outcome-${process.pid}-${Date.now()}.json`);
+  t.after(()=>rmSync(outcome,{force:true}));
+  const {root,calls}=fakeClaude(t,`
+    const {toolResult,final,delayMs}=JSON.parse(require('node:fs').readFileSync(${JSON.stringify(outcome)},'utf8'));
+    const prompt=require('node:fs').readFileSync(0,'utf8');
+    const {session,text}=JSON.parse(prompt.slice(prompt.lastIndexOf('\\n')+1));
+    setTimeout(()=>{
+      for(const row of [
+        {type:'assistant',message:{content:[{type:'tool_use',name:'SendMessage',id:'send',input:{to:session,message:text}}]}},
+        {type:'user',message:{content:[{type:'tool_result',tool_use_id:'send',content:toolResult}]}},
+        {type:'result',is_error:false,result:final},
+      ]) console.log(JSON.stringify(row));
+    },delayMs);
+  `);
+  const send=claudeChatSender({LOCALAPPDATA:root});
+  const session='Crucible SUPERAGENT',text='Crucible: banner (event fixture)\nReason: unique-message-marker';
+  const run=(toolResult:unknown,final='CRUCIBLE_MESSAGE_DELIVERED',{delayMs=0,signal=new AbortController().signal}={})=>{
+    writeFileSync(outcome,JSON.stringify({toolResult,final,delayMs}));
+    return send(session,text,signal);
+  };
+  const json=(value:unknown)=>[{type:'text',text:JSON.stringify(value)}];
+
+  assert.equal(await run(json({success:true,message:'Message delivered to inbox.'})),undefined);
+  const call=calls.at(-1)!;
+  assert.deepEqual(call.args,['-p','--allowedTools','SendMessage','--tools','SendMessage','--output-format','stream-json','--verbose']);
+  assert.ok(!call.args.some(arg=>arg.includes('unique-message-marker')||arg.includes(session)),'The session and message travel on stdin');
+
+  assert.equal(await run(json({success:false,message:"No agent named 'Crucible SUPERAGENT' is reachable. Did you mean: crucible-superagent, Crucible SUPERAGENT 2?"})),
+    'Claude Code session Crucible SUPERAGENT not found. Did you mean: crucible-superagent, Crucible SUPERAGENT 2?');
+  assert.equal(await run(json({success:false,message:'Inbox closed.'})),'Claude Code SendMessage failed: Inbox closed.');
+  // A JSON failure is final even if the model still claims delivery.
+  assert.equal(await run(json({success:false})),'Claude Code SendMessage failed.');
+
+  // Non-JSON tool results: known failure wording fails, anything else needs the model's confirmation.
+  assert.equal(await run("No agent named 'Crucible SUPERAGENT' is reachable. Did you mean: crucible-chat?"),
+    'Claude Code session Crucible SUPERAGENT not found. Did you mean: crucible-chat?');
+  assert.equal(await run('Delivered to inbox.'),undefined);
+  assert.equal(await run('Delivered to inbox.','The message could not be confirmed.'),'Claude Code did not confirm delivery.');
+
+  assert.equal(await run(json({success:true}),'CRUCIBLE_MESSAGE_DELIVERED',{delayMs:5_000,signal:AbortSignal.timeout(200)}),
+    'Chat send timed out or stopped.');
+});
+
+test('a 26 KB remote writer request becomes a chat message under 1 KB that names the brief command',()=>{
+  const brief='Write the change. '.repeat(1500);
+  assert.ok(Buffer.byteLength(brief)>26*1024);
+  const long='x'.repeat(400),id='00000000-0000-4000-8000-000000000000',name='n'.repeat(80);
+  for(const [project,ticket,runBranch,repositoryUrl] of [['fixture','ticket-1','crucible/run/ticket-1','https://example.test/repo'],[long,long,long,long]] as const){
+    const text=chatMessage({name,session:'chat',lease:'lease',generation:'generation',attempt:1,seq:1,
+      event:{id,time:new Date().toISOString(),kind:'remote-writer-request',project,goal:long,ticket,reason:brief,
+        remoteWriter:{brief,repositoryUrl,runBranch}}});
+    assert.ok(Buffer.byteLength(text)<chatMessageLimit,`${Buffer.byteLength(text)} bytes`);
+    assert.ok(!text.includes('Write the change.'));
+    assert.ok(text.startsWith(`Crucible: remote-writer-request (event ${id})`));
+    assert.ok(text.endsWith(`\ncrucible remote-run brief ${id} --as ${name}`));
+    if(project==='fixture')for(const line of ['Project: fixture','Ticket: ticket-1','Run branch: crucible/run/ticket-1','Repository: https://example.test/repo'])
+      assert.ok(text.includes(line),line);
+  }
+});
+
+test('Claude Code session listing is read in one place and tolerates a format change',async t=>{
+  assert.deepEqual(parseClaudeSessions(JSON.stringify([{sessionId:'a1',name:'First'},{id:'b2',title:'Second'},{id:'c3'}])),
+    [{id:'a1',name:'First'},{id:'b2',name:'Second'}]);
+  assert.deepEqual(parseClaudeSessions('[]'),[]);
+  assert.equal(parseClaudeSessions('[{"pid":1}]'),undefined);
+  assert.equal(parseClaudeSessions('not json'),undefined);
+  assert.equal(findClaudeSession([{id:'a',name:'same'},{id:'b',name:'same'}],'same'),undefined);
+  assert.deepEqual(findClaudeSession([{id:'a',name:'one'},{id:'b',name:'two'}],'b'),{id:'b',name:'two'});
+
+  const {root,calls}=fakeClaude(t,`console.log(JSON.stringify([{sessionId:'s-1',name:'Renamed chat',kind:'interactive'}]));`);
+  assert.deepEqual(await claudeSessionLookup({LOCALAPPDATA:root})(new AbortController().signal),[{id:'s-1',name:'Renamed chat'}]);
+  assert.deepEqual(calls.at(-1)!.args,['agents','--json']);
+  const lookup=async()=>[{id:'s-1',name:'Renamed chat'}];
+  const signal=new AbortController().signal;
+  assert.deepEqual(await resolveClaudeSession(lookup,{session:'Old name',sessionId:'s-1'},signal),{name:'Renamed chat'});
+  assert.deepEqual(await resolveClaudeSession(lookup,{session:'Old name',sessionId:'gone'},signal),
+    {failure:'Claude Code session Old name not found. Ask the superagent to reconnect its chat.'});
+  assert.deepEqual(await resolveClaudeSession(async()=>undefined,{session:'Old name',sessionId:'s-1'},signal),{name:'Old name'});
+  assert.deepEqual(await resolveClaudeSession(lookup,{session:'Old name',sessionId:null},signal),{name:'Old name'});
+});
+
+test('a renamed chat is reached by its session ID, and a vanished one asks for a reconnect',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-chat-rename-'));
+  const actor={name:'lookout'};
+  let now=Date.now();
+  const messages:{session:string;text:string}[]=[];
+  let sessions:{id:string;name:string}[]|undefined=[{id:'stable-id',name:'Crucible SUPERAGENT'}];
+  let budget:number|undefined;
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.mock.method(queue,'verifyHooks',async()=>true);
+  const delivery=new WatchDelivery(queue,{now:()=>now,retryMs:100,budgetMs:10,
+    lookupSessions:async()=>sessions,
+    sendChat:async (session:string,text:string,signal:AbortSignal)=>{
+      messages.push({session,text});
+      const started=performance.now();
+      await new Promise(resolve=>setTimeout(resolve,50));
+      budget=signal.aborted?undefined:performance.now()-started;
+    }});
+  t.after(async()=>{await delivery.stop();queue.close();rmSync(state,{recursive:true,force:true});});
+  queue.installSuperagent({...superagentDefaults,name:actor.name,credential:'fixture',tokenHash:hashSuperagentToken('sa_'+'c'.repeat(43)),
+    tool:'claude',project:'fixture',events:['banner']},now);
+  assert.deepEqual(queue.connectSuperagentChat(actor,'crucible-superagent',undefined,'stable-id'),
+    {name:actor.name,session:'crucible-superagent',sessionId:'stable-id'});
+  const observe=(reason:string)=>queue.observe({time:new Date(++now).toISOString(),complete:true,active:[],uncertain:[],candidates:[{
+    key:reason,event:{kind:'banner',project:'fixture',goal:'goal',ticket:'ticket',reason},
+  }]});
+  const log=()=>readFileSync(join(state,'watcher.log'),'utf8').trim().split('\n').map(line=>JSON.parse(line))
+    .filter(record=>String(record.event).startsWith('chat-'));
+
+  observe('After rename');
+  await delivery.pump();
+  assert.equal(messages.length,1);
+  assert.equal(messages[0]!.session,'Crucible SUPERAGENT');
+  assert.ok(budget!==undefined,'The chat budget is separate from the 10 ms hook budget');
+  assert.deepEqual(log().map(({event,session,sessionId})=>({event,session,sessionId})),
+    [{event:'chat-delivered',session:'Crucible SUPERAGENT',sessionId:'stable-id'}]);
+  // Reconnecting by the new name keeps the same chat instead of replacing it.
+  assert.deepEqual(queue.connectSuperagentChat(actor,'Crucible SUPERAGENT',undefined,'stable-id'),
+    {name:actor.name,session:'Crucible SUPERAGENT',sessionId:'stable-id'});
+  await delivery.pump();
+  assert.equal(messages.length,1);
+
+  sessions=[{id:'other-id',name:'Crucible SUPERAGENT'}];
+  observe('After the chat closed');
+  await delivery.pump();
+  assert.equal(messages.length,1);
+  const failure=readSuperagentSetup(state,'fixture',['goal']).chatFailures?.get(actor.name);
+  assert.equal(failure,'Claude Code session Crucible SUPERAGENT not found. Ask the superagent to reconnect its chat.');
+  assert.equal(queue.chatRoute(actor.name,now),'fallback');
+  assert.equal(log().at(-1)?.event,'chat-send-failed');
+});
+
+test('connect accepts Crucible messages in Claude Code user settings and retries a test message held before the reload',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-chat-inbound-'));
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const token='sa_'+'c'.repeat(43),config=join(state,'claude-config');
+  queue.installSuperagent({...superagentDefaults,name:'lookout',credential:'fixture',tokenHash:hashSuperagentToken(token),
+    tool:'claude',project:'fixture'});
+  const sends=join(state,'sends.txt');
+  writeFileSync(sends,'');
+  const connect=(env:NodeJS.ProcessEnv)=>cliDouble(state,{'./superagent-chat.ts':`
+    import {appendFileSync,readFileSync} from 'node:fs';
+    export const claudeChatSessions=()=>async()=>undefined;
+    export const claudeChatSender=()=>async ()=>{
+      appendFileSync(${JSON.stringify(sends)},'send\\n');
+      if(readFileSync(${JSON.stringify(sends)},'utf8').split('\\n').length===2)return 'Message held by permission mode.';
+    };
+  `},token,state,{CLAUDE_CODE_SESSION_ID:undefined,...env})(['superagent','connect','--session','chat','--accept-messages','--json'],'lookout');
+
+  mkdirSync(config);
+  writeFileSync(join(config,'settings.json'),JSON.stringify({theme:'dark',permissions:{allow:['Bash(git status)']}}));
+  const first=connect({});
+  assert.equal(first.status,0,first.stderr);
+  assert.equal(JSON.parse(first.stdout).inbound,'accept');
+  assert.equal(JSON.parse(first.stdout).warning,undefined);
+  assert.deepEqual(JSON.parse(readFileSync(join(config,'settings.json'),'utf8')),
+    {theme:'dark',permissions:{allow:['Bash(git status)']},crossSessionInbound:'accept'},'other settings are kept');
+  assert.equal(readFileSync(sends,'utf8'),'send\nsend\n','a test message held before the reload is sent once more');
+  if(process.platform!=='win32'){
+    // Private settings stay private, and a symlinked settings file is updated through its link.
+    const dotfiles=join(state,'dotfiles.json');
+    writeFileSync(dotfiles,JSON.stringify({env:{TOKEN:'x'}}),{mode:0o600});
+    rmSync(join(config,'settings.json'));
+    symlinkSync(dotfiles,join(config,'settings.json'));
+    assert.equal(connect({}).status,0);
+    assert.deepEqual(JSON.parse(readFileSync(dotfiles,'utf8')),{env:{TOKEN:'x'},crossSessionInbound:'accept'});
+    assert.equal(statSync(dotfiles).mode&0o777,0o600);
+    rmSync(join(config,'settings.json'));
+  }
+
+  // The owner's explicit choice stays; connect only reports how to accept the messages.
+  writeFileSync(join(config,'settings.json'),JSON.stringify({crossSessionInbound:'hold'}));
+  const held=connect({});
+  assert.equal(held.status,0,held.stderr);
+  assert.equal(JSON.parse(held.stdout).inbound,'hold');
+  assert.match(JSON.parse(held.stdout).warning,/crossSessionInbound to "hold".*\/config/);
+  assert.deepEqual(JSON.parse(readFileSync(join(config,'settings.json'),'utf8')),{crossSessionInbound:'hold'});
+  writeFileSync(join(config,'settings.json'),'{ "theme": ');
+  const unreadable=connect({});
+  assert.equal(unreadable.status,0,unreadable.stderr);
+  assert.equal(JSON.parse(unreadable.stdout).inbound,'unreadable');
+  assert.equal(readFileSync(join(config,'settings.json'),'utf8'),'{ "theme": ','an unreadable file is never rewritten');
+});
+
+test('a reconnect keeps the chat\'s live Claude Code process and an owner command below it is refused (#772)',t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-chat-process-')),queue=new WatchQueue(state),actor={name:'lookout'};
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  queue.installSuperagent({...superagentDefaults,name:actor.name,credential:'fixture',tokenHash:hashSuperagentToken('sa_'+'d'.repeat(43)),tool:'claude'});
+  const chat={pid:100,identity:'1000'},stand={pid:200,identity:'2000'},other={pid:300,identity:'3000'};
+  const entry=(item:{pid:number;identity:string})=>`${item.pid} ${item.identity}`;
+  queue.connectSuperagentChat(actor,'chat',undefined,'chat-id',{ancestors:[entry(chat)]});
+  // A reconnect from a detached process, or under a short-lived stand-in, records no process or another one.
+  queue.connectSuperagentChat(actor,'chat',undefined,'fake-id',{ancestors:[],live:()=>true});
+  queue.connectSuperagentChat(actor,'chat',undefined,'fake-id',{ancestors:[entry(stand)],live:item=>item===entry(chat)});
+  assert.equal(isConnectedSuperagentChat(state,'another-id',true,[chat]),true,'the chat itself, with a changed session ID');
+  assert.equal(isConnectedSuperagentChat(state,undefined,false,[stand,chat]),true,'below a stand-in, markers unset');
+  assert.equal(isConnectedSuperagentChat(state,'another-id',true,[other]),false,'another Claude Code chat with its own ID');
+  assert.equal(isConnectedSuperagentChat(state,undefined,true,[other]),true,'a Claude Code process with its session ID unset');
+  assert.equal(isConnectedSuperagentChat(state,undefined,false,[other]),true,'a Claude Code process with both markers unset');
+  assert.equal(isConnectedSuperagentChat(state,undefined,false,[]),false,'a terminal');
+  // Connecting a new chat keeps the previous chat's process while it lives; that chat stays refused.
+  const next={pid:400,identity:'4000'};
+  queue.connectSuperagentChat(actor,'new-chat',undefined,'new-id',{ancestors:[entry(next)],live:()=>true});
+  assert.equal(isConnectedSuperagentChat(state,'chat-id-renewed',true,[chat]),true,'the previous chat');
+  assert.equal(isConnectedSuperagentChat(state,'another-id',true,[next]),true,'the new chat');
+  // Once the chat's process has exited, the next connection drops it.
+  queue.connectSuperagentChat(actor,'new-chat',undefined,'new-id',{ancestors:[],live:item=>item!==entry(chat)});
+  assert.equal(isConnectedSuperagentChat(state,'another-id',true,[chat]),false);
+  assert.equal(isConnectedSuperagentChat(state,'another-id',true,[next]),true);
 });

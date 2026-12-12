@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {FactoryStore} from '../src/store.ts';
 import {processIdentity} from '../src/process-identity.ts';
-import {openProjectOrchestrator,orchestratorButton,type Herdr} from '../src/dashboard-orchestrator.ts';
+import {openProjectOrchestrator,orchestratorButton,prerequisiteStatus,missingFor,type Herdr} from '../src/dashboard-orchestrator.ts';
 
 test('the Open Orchestrator button shows a running one, explains a missing prerequisite, or opens one',()=>{
   assert.deepEqual(orchestratorButton('t7',['Docker is not running']),{state:'show',terminal:'t7'},'a running Orchestrator is always shown');
@@ -75,4 +75,17 @@ test('opening the Orchestrator shows the running one, starts one in a new space 
     assert.deepEqual([single.ok,blocked.calls.length],[false,0]);
     assert.match(single.message,/concurrency in its project file\); an interactive Orchestrator needs 2/,'the CLI rule is told before anything starts');
   } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('dashboard polls share a pending prerequisite check and launch waits for the actual result',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-prerequisite-status-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const file=join(root,'unavailable.json');
+  assert.deepEqual(prerequisiteStatus(file),['Checking Orchestrator prerequisites.']);
+  const pending=missingFor(file);
+  assert.equal(missingFor(file),pending);
+  const completed=await pending;
+  assert.ok(completed.length);
+  assert.deepEqual(prerequisiteStatus(file),completed);
+  assert.notDeepEqual(completed,['Checking Orchestrator prerequisites.']);
 });
