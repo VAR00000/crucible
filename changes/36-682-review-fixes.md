@@ -1,0 +1,4 @@
+- The dashboard still confirms a feature-branch delivery after the branch is merged into the integration branch and deleted.
+- A redirected or rewritten feature branch, or a Git failure while checking it, stops the ticket for the owner instead of sending the Developer into a repair it cannot make. A changed policy file still goes back to the Developer.
+- The Open Orchestrator button keeps its last prerequisite result while the minute-old result is rechecked.
+- A failed `claude auth status` keeps its exit code and output as the error's cause.
