@@ -1,9 +1,10 @@
 import {closeSync,fstatSync,openSync,readSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {describeCodexItem} from './codex-activity.ts';
+import {describeCommand,rawCommand,shortPath} from './command-description.ts';
 
 /** What a native role last did, read from its retained stdout.log. */
-export interface RoleLog {now?:string; final?:string; at?:string}
+export interface RoleLog {now?:string; final?:string; at?:string; /** The raw shell command behind `now`, when `now` describes one. */ command?:string}
 
 const cache=new Map<string,{key:string;value:RoleLog}>();
 const limit=512*1024;
@@ -21,11 +22,11 @@ function tail(path:string,size:number):string{
   return size>length?text.slice(text.indexOf('\n')+1):text;
 }
 
-function shortPath(path:unknown):string{
-  if(typeof path!=='string'||!path)return 'a file';
-  const parts=path.replace(/\\/g,'/').split('/');
-  const work=parts.lastIndexOf('work');
-  return (work>=0&&work<parts.length-1?parts.slice(work+1):parts.slice(-3)).join('/');
+/** The raw shell command of a tool request, kept behind its description. */
+export function toolCommand(request:{name?:unknown;arguments?:unknown}):string|undefined{
+  const input=(request.arguments&&typeof request.arguments==='object'?request.arguments:{}) as Record<string,unknown>;
+  return ['Bash','PowerShell','shell'].includes(request.name as string)&&typeof input.command==='string'&&input.command.trim()?
+    clean(rawCommand(input.command),2000):undefined;
 }
 
 /** A plain description of one tool request. */
@@ -35,8 +36,7 @@ export function describeTool(request:{name?:unknown;arguments?:unknown}):string{
   const text=(value:unknown)=>typeof value==='string'?clean(value.split(/\r?\n/)[0]!,140):'';
   switch(name){
     case 'Bash':case 'PowerShell':case 'shell':
-      // A leading change into the worktree is noise; the command after it is the action.
-      return text(input.description)||'Running '+(text(typeof input.command==='string'?input.command.replace(/^\s*cd\s+("[^"]*"|'[^']*'|\S+)\s*(&&|;)\s*/,''):undefined)||'a command');
+      return text(input.description)||(typeof input.command==='string'&&input.command.trim()?describeCommand(input.command):'Running a command');
     case 'Edit':case 'MultiEdit':case 'Write':case 'NotebookEdit':return 'Editing '+shortPath(input.file_path??input.notebook_path);
     case 'Read':return 'Reading '+shortPath(input.file_path);
     case 'Grep':return 'Searching for '+(text(input.pattern)||'text');
@@ -78,7 +78,7 @@ export function roleLog(directory:string):RoleLog|undefined{
   try{({size,mtime}=statSync(path));}catch{return;}
   const key=size+':'+mtime.getTime(),hit=cache.get(path);
   if(hit?.key===key)return hit.value;
-  let now:string|undefined,final:string|undefined;
+  let now:string|undefined,final:string|undefined,command:string|undefined;
   try{
     for(const line of tail(path,size).split(/\r?\n/)){
       let event;
@@ -86,14 +86,14 @@ export function roleLog(directory:string):RoleLog|undefined{
       if(event?.type!=='assistant.message'||event.agentId)continue;
       const requests=Array.isArray(event.data?.toolRequests)?event.data.toolRequests:[];
       const content=typeof event.data?.content==='string'?event.data.content:'';
-      if(requests.length)now=describeTool(requests.at(-1));
+      if(requests.length){now=describeTool(requests.at(-1));command=toolCommand(requests.at(-1));}
       else if(content.trim()){
         const prose=substantive(replyProse(content)??'');
-        if(prose){final=prose;now='Said: '+clean(prose,700);}
+        if(prose){final=prose;now='Said: '+clean(prose,700);command=undefined;}
       }
     }
   }catch{return;}
-  const value={now,final,at:mtime.toISOString()};
+  const value={now,final,at:mtime.toISOString(),...(command?{command}:{})};
   cache.set(path,{key,value});
   if(cache.size>400)cache.delete(cache.keys().next().value!);
   return value;
@@ -156,13 +156,14 @@ export function codexLog(directory:string):RoleLog|undefined{
             if(event?.method!=='item/started'&&event?.method!=='item/completed')continue;
             const item=event.params?.item, completed=event.method==='item/completed';
             let described=describeCodexItem(item,completed);
+            const command=item?.type==='commandExecution'&&typeof item.command==='string'&&item.command.trim()?clean(rawCommand(item.command),2000):undefined;
             if(item?.type==='agentMessage'&&completed&&typeof item.text==='string'){
               const prose=substantive(item.text);
               described=prose?'Said: '+clean(prose,700):undefined;
-            }else if(described&&item?.type==='commandExecution'&&completed&&Number.isInteger(item.exitCode)){
-              described='Ran '+described.slice('Running '.length)+' · exit '+item.exitCode;
+            }else if(described&&command&&completed&&Number.isInteger(item.exitCode)){
+              described=(described.startsWith('Running ')?'Ran '+described.slice('Running '.length):described)+' · exit '+item.exitCode;
             }
-            if(described){seen.now=described;seen.at=stat.mtime.toISOString();}
+            if(described){seen.now=described;seen.command=command;seen.at=stat.mtime.toISOString();}
           }catch{/* A malformed record does not hide later activity. */}
         }
         if(start<count&&!seen.skipping){
@@ -182,5 +183,5 @@ export function codexLog(directory:string):RoleLog|undefined{
       return;
     }
   }
-  return seen?.now?{now:seen.now,at:seen.at}:undefined;
+  return seen?.now?{now:seen.now,at:seen.at,...(seen.command?{command:seen.command}:{})}:undefined;
 }

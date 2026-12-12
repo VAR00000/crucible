@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {existsSync,mkdirSync,readFileSync} from 'node:fs';
+import {existsSync,mkdirSync,readFileSync,rmSync} from 'node:fs';
 import {isAbsolute,join,resolve} from 'node:path';
 import {setTimeout} from 'node:timers/promises';
 import type {Context} from '@temporalio/activity';
@@ -8,7 +8,7 @@ import type {Invocation} from '../herdr.ts';
 import {publishInvocationArtifact,readInvocationInput} from '../invocation-input.ts';
 import {suppliedAssignment} from '../invariant-verdict.ts';
 import {discardRemoteWriterRun,intakeRemoteWriter,prepareRemoteWriterRun,pushRemoteWriterRun,remoteWriterFallbackFile,type RemoteWriterRequest,
-  remoteWriterChecks,type RemoteWriterRun} from '../remote-writer.ts';
+  remoteWriterChecks,remoteWriterPatchFile,remoteWriterRunnerLabel,type RemoteWriterRun,type RemoteWriterRunner} from '../remote-writer.ts';
 import {configuredCheckCommand} from '../serialized-check.ts';
 import {FactoryStore} from '../store.ts';
 import {assertPrivateRemoteWriterOrigin,projectTracker} from '../tracker.ts';
@@ -33,6 +33,13 @@ function read<T>(spec:Invocation,file:string):T|undefined {
 
 function retain<T>(spec:Invocation,file:string,value:T):T {
   return publishInvocationArtifact(artifact(spec,file),JSON.stringify(value))?value:read<T>(spec,file)!;
+}
+
+/** The Codex patch the superagent reported, checked against the hash recorded with the report. */
+function readPatch(state:string,request:RemoteWriterRequest){
+  const bytes=readFileSync(remoteWriterPatchFile(state,request.id));
+  if(createHash('sha256').update(bytes).digest('hex')!==request.patchSha256)throw Error('The stored Codex cloud patch changed after it was reported');
+  return bytes;
 }
 
 function requestFor(state:string,spec:Writer){
@@ -111,6 +118,7 @@ export async function stopRemoteWriter(state:string,spec:Writer){
 export async function executeRemoteWriter(state:string,spec:Writer,context:Context,beat:(remote:RemoteWriterHeartbeat)=>void,
   costHold:()=>string|undefined){
   const {cancellationSignal:signal,info}=context,scope=spec.remoteWriter;
+  const runner:RemoteWriterRunner=scope.runner??'claude',label=remoteWriterRunnerLabel[runner];
   const previous=info.heartbeatDetails?.remoteWriter as RemoteWriterHeartbeat|undefined;
   let plan:Plan|undefined,run:RemoteWriterRun|undefined,request:RemoteWriterRequest|undefined;
   let requestChecked=false,submitting=false;
@@ -146,7 +154,8 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
     const receipt=read<Receipt>(spec,'result');
     if(receipt){
       const expired=retainedRequest?.state==='cancelled'&&retainedRequest.reason;
-      if(plan&&run)await clean(spec,plan,run,receipt.tip||expired?plan.remote:undefined,receipt.tip);
+      // A Copilot or Codex tip is not the run branch's value, so delete the run branch by its advertised value.
+      if(plan&&run)await clean(spec,plan,run,receipt.tip||expired?plan.remote:undefined,runner==='claude'?receipt.tip:undefined);
       return complete(receipt);
     }
     const superagent=request?undefined:connectedRemoteWriterChat(state,scope.project,scope.goal);
@@ -164,7 +173,7 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
     const checks=scope.checks??remoteWriterChecks((spec.mvpChecks??[]).flatMap(command=>configuredCheckCommand(command)??[]),
       workspace.path,workspace.path);
     run??=retain(spec,'guard',await prepareRemoteWriterRun(workspace,ticket,attempt(spec),spec.mvpAllowedPaths??null,
-      plan.createdAt,checks,scope.protectedPaths));
+      plan.createdAt,checks,scope.protectedPaths,runner));
     if(superagent){
       assertActive();
       retain(spec,'push',true);
@@ -172,8 +181,16 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
       assertActive();
       const task=suppliedAssignment(readInvocationInput(spec));
       const notes=[task?.context,task?.acceptance,task?.feedback].flat().filter((value):value is string=>typeof value==='string'&&!!value.trim());
+      const start={
+        claude:`Work on ${run.branch} with its installed guard. Commit your source changes and return them with git push origin refs/heads/${run.branch}.`,
+        copilot:`Your branch starts from ${run.branch}, whose first commit installs Crucible's guard hook. Commit your source changes to your pull request branch. Do not change .github/ or .crucible-run/.`,
+        codex:`Start from commit ${workspace.base} (branch ${run.branch} holds the same files). Make your source changes in the working tree. `+
+          'When you are done, run `git add -A` and end your final message with the complete output of `git diff --cached --binary '+workspace.base+'` in exactly one ```diff block and no other diff block; Crucible applies that diff. '+
+          (spec.mvpAllowedPaths&&!spec.mvpAllowedPaths.includes('**')?'Change only these paths: '+spec.mvpAllowedPaths.join(', ')+'. ':'')+
+          'Do not change CI files, .github/, .claude/ or .crucible-run/.',
+      }[runner];
       const brief=[
-        `Work on ${run.branch} with its installed guard. Commit your source changes and return them with git push origin refs/heads/${run.branch}.`,
+        start,
         'Follow the repository instructions. Report the checks you ran and their results. The local Runner will perform delivery checks and independent review.',
         typeof task?.outcome==='string'?task.outcome:spec.agent?.task||scope.ticket,
         ...(notes.length?[notes.map(note=>'- '+note).join('\n')]:[]),
@@ -181,14 +198,17 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
       ].join('\n\n');
       submitting=true;
       identify(withQueue(state,queue=>queue.requestRemoteWriter({project:scope.project,goal:scope.goal,ticket:scope.ticket,
-        attempt:attempt(spec),invocation:spec.id,superagent,runBranch:run!.branch,repositoryUrl,brief})));
+        attempt:attempt(spec),invocation:spec.id,superagent,runBranch:run!.branch,repositoryUrl,brief,
+        // The Developer's model only means something to a runner on the same CLI.
+        ...(runner==='claude'?{}:{runner}),...(spec.backend?.model&&spec.backend.cli===runner?{model:spec.backend.model}:{}),
+        ...(runner==='codex'&&scope.codexEnvironment?{codexEnvironment:scope.codexEnvironment}:{})})));
     }
     while(request){
       const pending=request.state==='requested'||request.state==='started';
       const deadline=Date.parse(request.createdAt)+(spec.timeoutMs||3*60*60_000);
       const now=Date.now();
       if(now>=deadline&&(pending||request.state==='finished')){
-        const reason='The Claude cloud writer exceeded its invocation deadline';
+        const reason=`The ${label} writer exceeded its invocation deadline`;
         const id=request.id;
         withQueue(state,queue=>queue.reportRemoteWriter(id,{state:'cancelled',reason},undefined,now,'expired'));
         const result=retain(spec,'result',failure(reason));
@@ -204,17 +224,24 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
     }
     assertActive();
     if(request?.state==='finished'){
+      const finished=request;
+      const patch=finished.patchSha256?readPatch(state,finished):undefined;
       const intake=await intakeRemoteWriter({workspace,run,remote,invocationDirectory:spec.directory,
         project:{remoteWriterProtectedPaths:scope.protectedPaths},beforeApply:assertActive,requireResult:true,expectedCommit:request.commit,
+        ...(finished.branch?{resultBranch:finished.branch}:{}),
+        // Codex cloud runs no guard hook and Copilot's hook is not proven live, so their results are checked against the write scope again.
+        ...(runner==='claude'?{}:{scope:spec.mvpAllowedPaths??null}),
+        ...(patch===undefined?{}:{patch,patchDate:finished.finishedAt}),
         retainResult:(result,tip)=>retain(spec,'result',result.status==='accepted'?{exitCode:0,candidate:result.candidate,tip}:
-          {...failure('Claude cloud result intake failed. '+result.reason.replaceAll(remote,repositoryUrl)),tip})});
+          {...failure(`${label} result intake failed. `+result.reason.replaceAll(remote,repositoryUrl)),tip})});
+      if(patch!==undefined)rmSync(remoteWriterPatchFile(state,finished.id),{force:true});
       if(intake.cleanupError)retain(spec,'cleanup-error',{message:intake.cleanupError.replaceAll(remote,repositoryUrl)});
       await clean(spec,plan,run);
       assertActive();
       return complete(read<Receipt>(spec,'result')!);
     }
     const result=retain<Receipt>(spec,'result',{
-      ...failure(request?.reason??'The Claude cloud writer request was cancelled'),
+      ...failure(request?.reason??`The ${label} writer request was cancelled`),
       // Session creation errors go through normal attempt failure handling, even when they resemble a native model retry.
       ...(request?.state==='failed'&&!request.sessionId?{failureCode:'REMOTE_WRITER_SESSION_CREATION_FAILED'}:{}),
     });

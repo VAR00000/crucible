@@ -246,3 +246,14 @@ test('contract check reports the latest goal evidence in text and JSON', t => {
   assert.equal(unreadableContract.status, 1);
   assert.deepEqual(JSON.parse(unreadableContract.stdout), {valid: false, error: path + ' could not be read: expected a regular file'});
 });
+
+test('an open ambiguity names what it leaves undecided and carries no confidence', () => {
+  const open = yaml.replace('    decision: Use normal number semantics\n    confidence: medium\n', '    about: input-format\n');
+  const contract = parseProjectContract(open);
+  assert.deepEqual(contract.ambiguities[0], {question: 'How should large numbers be handled?', about: 'input-format',
+    alternatives: ['Use big integers'], stage: 'design', ticket: 1});
+  assert.throws(() => parseProjectContract(open.replace('    about: input-format\n', '')), /ambiguities\[0\]\.about: required field/);
+  assert.throws(() => parseProjectContract(open.replace('about: input-format', 'about: output')), /input-format or state-model/);
+  assert.throws(() => parseProjectContract(open.replace('    about: input-format\n', '    about: input-format\n    confidence: low\n')),
+    /ambiguities\[0\]\.confidence: an open ambiguity/);
+});

@@ -5,19 +5,23 @@ import {appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import test, {type TestContext} from 'node:test';
-import {loadProject, type Project} from '../src/project.ts';
+import {loadProject, parseProjectOptions, type Project} from '../src/project.ts';
 import {projectGitEnvironment} from '../src/project-git-environment.ts';
-import {intakeRemoteWriter, prepareRemoteWriterRun, remoteWriterRunBranch} from '../src/remote-writer.ts';
+import {applyRemoteWriterReport, intakeRemoteWriter, prepareRemoteWriterRun, remoteWriterPatch, remoteWriterPatchFile, remoteWriterRunBranch,
+  type RemoteWriterRequest, type RemoteWriterRunner} from '../src/remote-writer.ts';
+import {chatMessage} from '../src/superagent-chat.ts';
 import {FactoryStore} from '../src/store.ts';
 import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
 import {WatchDelivery} from '../src/watch-delivery.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
-import {cliDouble} from './superagent-fixture.ts';
+import {cliDouble,insideClaudeCode} from './superagent-fixture.ts';
+import {randomUUID} from 'node:crypto';
 
 const log = '.crucible-run/admitted-commands.jsonl';
 const script = '.claude/crucible-guard.mjs';
 
-async function fixture(t: TestContext, allowedPaths: string[] | null = null, baseSymlink = false, legacyLog = false) {
+async function fixture(t: TestContext, allowedPaths: string[] | null = null, baseSymlink = false, legacyLog = false,
+  runner: RemoteWriterRunner = 'claude') {
   const root = mkdtempSync(join(tmpdir(), 'remote-writer-'));
   t.after(() => rmSync(root, {recursive: true, force: true}));
   const repo = join(root, 'repo'), remote = join(root, 'remote.git'), writer = join(root, 'writer');
@@ -56,7 +60,7 @@ async function fixture(t: TestContext, allowedPaths: string[] | null = null, bas
   git(repo, 'init', '--bare', remote);
   const workspace = {path, branch: 'factory/ticket', base};
   git(repo, 'worktree', 'add', '-b', workspace.branch, path, base);
-  let run = await prepareRemoteWriterRun(workspace, 'WRK-7', 2, allowedPaths, undefined, ['npm run check','node -p 726','git push origin main'], ['config/']);
+  let run = await prepareRemoteWriterRun(workspace, 'WRK-7', 2, allowedPaths, undefined, ['npm run check','node -p 726','git push origin main'], ['config/'], runner);
   assert.equal(run.branch, 'crucible/run/WRK-7-2');
   const ref = 'refs/heads/' + run.branch;
   assert.equal(git(path, 'rev-parse', ref), run.guardCommit);
@@ -73,13 +77,15 @@ async function fixture(t: TestContext, allowedPaths: string[] | null = null, bas
   git(repo, 'push', remote, ref);
   git(root, 'clone', '--branch', run.branch, remote, writer);
   const push = () => git(writer, 'push', 'origin', 'HEAD:' + ref);
-  const intake = (project?: Project) => intakeRemoteWriter({workspace, run, remote, invocationDirectory, project});
+  const intake = (project?: Project, extra: Partial<Parameters<typeof intakeRemoteWriter>[0]> = {}) =>
+    intakeRemoteWriter({workspace, run, remote, invocationDirectory, project, ...extra});
   const remoteRef = () => git(remote, 'for-each-ref', '--format=%(objectname)', ref);
   const unchanged = () => {
     assert.equal(git(path, 'rev-parse', 'HEAD'), base);
     assert.equal(git(path, 'status', '--porcelain'), '');
   };
-  return {repo, path, base, run, ref, remote, writer, invocationDirectory, env, git, write, commit, stageSymlink, push, intake, remoteRef, unchanged};
+  return {repo, path, base, run, ref, remote, writer, invocationDirectory, env, git, write, commit, stageSymlink, push, intake, remoteRef, unchanged,
+    workspace};
 }
 
 test('prepares an isolated run branch with a standalone Claude hook', async t => {
@@ -125,6 +131,124 @@ test('prepares an isolated run branch with a standalone Claude hook', async t =>
   const entries = readFileSync(join(f.writer, '.git/crucible-admitted-commands.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(entries.map(row => row.command), ['git status --short', 'node --test e2e/', 'npm test', 'npm run check',
     'git status && git log && ls && cat src/base.txt']);
+});
+
+test('a Copilot run installs the guard as a cloud agent hook and takes the result from its pull request branch', async t => {
+  const f = await fixture(t, ['src/**'], false, false, 'copilot');
+  assert.equal(f.git(f.writer, 'show', 'HEAD:.claude/settings.json'), '{"original":true}');
+  const hooks = JSON.parse(readFileSync(join(f.writer, '.github/hooks/crucible-guard.json'), 'utf8'));
+  assert.equal(hooks.version, 1);
+  assert.equal(hooks.hooks.preToolUse[0].bash, 'node .crucible-run/crucible-guard.mjs');
+  const hook = (toolName: string, toolArgs: object, stringArgs = true) => spawnSync(process.execPath,
+    [join(f.writer, '.crucible-run/crucible-guard.mjs')], {cwd: f.writer, env: f.env, encoding: 'utf8',
+      input: JSON.stringify({sessionId: 's', timestamp: 1, cwd: f.writer, toolName, toolArgs: stringArgs ? JSON.stringify(toolArgs) : toolArgs})});
+  const allowed = (result: ReturnType<typeof hook>) => assert.equal(result.status, 0, result.stderr);
+  const denied = (result: ReturnType<typeof hook>) => {
+    assert.equal(result.status, 2, result.stdout);
+    assert.ok(result.stderr.trim());
+  };
+  allowed(hook('bash', {command: 'git status --short'}));
+  allowed(hook('bash', {command: 'npm run check'}, false));
+  denied(hook('bash', {command: 'npm run unconfigured'}));
+  allowed(hook('create', {path: join(f.writer, 'src/new.txt'), file_text: 'x'}));
+  allowed(hook('str_replace_editor', {command: 'view', path: join(f.writer, 'src/base.txt')}));
+  allowed(hook('edit', {path: 'src/base.txt', old_str: 'base', new_str: 'next'}));
+  denied(hook('edit', {path: '.github/hooks/crucible-guard.json', old_str: 'a', new_str: 'b'}));
+  denied(hook('create', {path: '.crucible-run/crucible-guard.mjs', file_text: ''}));
+  denied(hook('create', {path: 'other.txt', file_text: ''}));
+  denied(hook('view', {path: '../outside.txt'}));
+  const search = hook('bash', {command: 'rg needle'});
+  denied(search);
+  assert.match(search.stderr, /scoped search instead/);
+  assert.equal(JSON.parse(search.stdout).permissionDecision, 'deny');
+  allowed(hook('report_progress', {commitMessage: 'Progress', prDescription: '- [x] done'}));
+  denied(hook('github-mcp-server-get_file_contents', {owner: 'o', repo: 'r', path: 'x'}));
+
+  // Copilot branches from the run branch and pushes its own pull request branch.
+  f.git(f.writer, 'switch', '-c', 'copilot/fix-wrk-7');
+  f.write(f.writer, 'src/copilot.txt', 'Copilot result\n');
+  const tip = f.commit(f.writer, 'Add the Copilot result');
+  f.git(f.writer, 'push', 'origin', 'copilot/fix-wrk-7');
+  await assert.rejects(f.intake(undefined, {resultBranch: 'main'}), /Invalid remote writer intake binding/);
+  const result = await f.intake(undefined, {resultBranch: 'copilot/fix-wrk-7', expectedCommit: tip, requireResult: true});
+  assert.equal(result.status, 'accepted', JSON.stringify(result));
+  assert.equal(result.remoteBranchCleanup, 'succeeded');
+  assert.equal(f.git(f.path, 'show', 'HEAD:src/copilot.txt'), 'Copilot result');
+  assert.equal(f.git(f.path, 'ls-tree', '-r', '--name-only', 'HEAD', '--', '.crucible-run', '.github'), '');
+  assert.equal(f.git(f.path, 'show', 'HEAD:.claude/settings.json'), '{"original":true}');
+  assert.equal(f.git(f.remote, 'for-each-ref', '--format=%(refname)'), '');
+});
+
+test('a Copilot branch without this run\'s guard commit is rejected and left in place', async t => {
+  const f = await fixture(t, null, false, false, 'copilot');
+  f.git(f.writer, 'switch', '-c', 'copilot/unrelated', f.base);
+  f.write(f.writer, 'src/other.txt', 'other\n');
+  f.commit(f.writer, 'Unrelated work');
+  f.git(f.writer, 'push', 'origin', 'copilot/unrelated');
+  const result = await f.intake(undefined, {resultBranch: 'copilot/unrelated'});
+  assert.equal(result.status, 'rejected');
+  assert.match(result.status === 'rejected' ? result.reason : '', /guard commit/);
+  assert.equal(f.git(f.remote, 'for-each-ref', '--format=%(refname)'), 'refs/heads/copilot/unrelated');
+  f.unchanged();
+});
+
+test('a Codex run applies the returned diff on an empty guard commit and checks the write scope', async t => {
+  const f = await fixture(t, ['src/**'], false, false, 'codex');
+  assert.equal(f.git(f.path, 'rev-parse', f.run.guardCommit + '^{tree}'), f.git(f.path, 'rev-parse', f.base + '^{tree}'));
+  const diff = (file: string, content: string) => {
+    const scratch = join(dirname(f.writer), 'codex-' + randomUUID());
+    f.git(f.repo, 'worktree', 'add', '--detach', scratch, f.base);
+    f.write(scratch, file, content);
+    f.git(scratch, 'add', '-A');
+    const patch = f.git(scratch, 'diff', '--cached', '--binary', f.base) + '\n';
+    f.git(f.repo, 'worktree', 'remove', '--force', scratch);
+    return patch;
+  };
+  const outside = await f.intake(undefined, {patch: Buffer.from(diff('notes.txt', 'outside\n')), scope: ['src/**']});
+  assert.equal(outside.status, 'rejected');
+  assert.deepEqual(outside.status === 'rejected' ? outside.paths : [], ['notes.txt']);
+  f.unchanged();
+  const ci = await f.intake(undefined, {patch: Buffer.from(diff('.github/workflows/ci.yml', 'on: push\n')), scope: null});
+  assert.deepEqual(ci.status === 'rejected' ? ci.paths : [], ['.github/workflows/ci.yml']);
+  const broken = await f.intake(undefined, {patch: Buffer.from('diff --git a/src/base.txt b/src/base.txt\n--- a/src/base.txt\n+++ b/src/base.txt\n@@ -1 +1 @@\n-missing\n+next\n')});
+  assert.match(broken.status === 'rejected' ? broken.reason : '', /does not apply/);
+  f.git(f.repo, 'push', f.remote, f.run.guardCommit + ':' + f.ref);
+  // CRLF bytes survive the round trip through a final message.
+  const message = Buffer.concat([Buffer.from('Done.\r\n\r\n```diff\r\n'), Buffer.from(diff('src/codex.txt', 'Codex result\r\nnext\r\nend\n')),
+    Buffer.from('```\r\n')]);
+  const patchDate = new Date(0).toISOString();
+  const accepted = await f.intake(undefined, {patch: remoteWriterPatch(message), patchDate, scope: ['src/**'], requireResult: true});
+  assert.equal(accepted.status, 'accepted', JSON.stringify(accepted));
+  assert.deepEqual(execFileSync('git', ['show', 'HEAD:src/codex.txt'], {cwd: f.path}), Buffer.from('Codex result\r\nnext\r\nend\n'));
+  assert.equal(f.git(f.path, 'log', '-1', '--format=%an'), 'Codex cloud writer');
+  assert.equal(f.remoteRef(), '');
+});
+
+test('Codex results take a raw diff or one diff block, and reports name the runner\'s result', () => {
+  const raw = 'diff --git a/x b/x\nnew file mode 100644\n';
+  const patch = (text: string) => remoteWriterPatch(Buffer.from(text)).toString();
+  assert.equal(patch(raw), raw);
+  assert.equal(patch(raw.replaceAll('\n', '\r\n')), raw.replaceAll('\n', '\r\n'));
+  assert.equal(patch('Summary\n\n```diff\n' + raw + '```\n'), raw);
+  assert.throws(() => patch('```diff\n' + raw + '```\n```diff\n' + raw + '```\n'), /more than one diff block/);
+  assert.throws(() => patch('No changes were needed.'), /unified diff/);
+  assert.throws(() => remoteWriterPatchFile('/state', '../x'), /Invalid/);
+  const at = new Date(0).toISOString();
+  const request = (runner?: RemoteWriterRunner): RemoteWriterRequest => ({id: randomUUID(), project: 'p', goal: 'g', ticket: 't', attempt: 1,
+    superagent: 's', runBranch: 'crucible/run/t-1', repositoryUrl: 'https://example.invalid/r', brief: 'b', state: 'started', createdAt: at,
+    sessionId: 'session', ...(runner ? {runner} : {})});
+  const hash = 'a'.repeat(64);
+  assert.throws(() => applyRemoteWriterReport(request('copilot'), {state: 'finished'}, at), /--branch/);
+  assert.throws(() => applyRemoteWriterReport(request('copilot'), {state: 'finished', branch: 'main'}, at), /copilot\//);
+  assert.equal(applyRemoteWriterReport(request('copilot'), {state: 'finished', branch: 'copilot/fix-1'}, at).branch, 'copilot/fix-1');
+  assert.throws(() => applyRemoteWriterReport(request('codex'), {state: 'finished', commit: 'abcdef1'}, at), /--patch/);
+  assert.equal(applyRemoteWriterReport(request('codex'), {state: 'finished', patchSha256: hash}, at).patchSha256, hash);
+  assert.throws(() => applyRemoteWriterReport(request(), {state: 'finished', patchSha256: hash}, at), /Only a Codex request/);
+  assert.throws(() => applyRemoteWriterReport(request(), {state: 'finished', branch: 'copilot/fix-1'}, at), /Only a Copilot request/);
+  const text = chatMessage({name: 'chat', eventId: 'e', event: {id: 'e', kind: 'remote-writer-request', project: 'p', ticket: 't', reason: 'r',
+    remoteWriter: {runBranch: 'crucible/run/t-1', repositoryUrl: 'https://example.invalid/r', brief: 'b', runner: 'codex', model: 'gpt-6.3-astra',
+      codexEnvironment: 'env-1'}}} as never);
+  for (const line of ['Runner: Codex cloud', 'Model: gpt-6.3-astra', 'Codex environment: env-1']) assert.ok(text.includes(line), text);
 });
 
 test('the remote guard logs Git status and a configured check in linked worktree metadata', async t => {
@@ -373,24 +497,37 @@ test('a remote writer request reaches the connected chat once and accepts only m
   const queue=new WatchQueue(state,{autoOwnerWake:false,busyMs:750});
   const messages:{session:string;text:string}[]=[];
   t.mock.method(queue,'verifyHooks',async()=>true);
-  const delivery=new WatchDelivery(queue,{sendChat:async (session,text)=>{messages.push({session,text});return undefined;}});
+  const delivery=new WatchDelivery(queue,{lookupSessions:async()=>undefined,sendChat:async (session,text)=>{messages.push({session,text});return undefined;}});
   t.after(async()=>{
     try{await delivery.stop();}
     finally{queue.close();rmSync(state,{recursive:true,force:true});}
   });
 
   const token='sa_'+'a'.repeat(43),otherToken='sa_'+'b'.repeat(43);
-  const cli=cliDouble(state,{},token,state),other=cliDouble(state,{},otherToken,state);
+  const modules={'./superagent-chat.ts':`
+    export const claudeChatSessions=()=>async()=>undefined;
+    export const claudeChatSender=()=>async (session,text)=>{
+      if(text!=='Crucible: connection test')throw Error('Missing connection test');
+      if(!['connected-chat','unrelated-chat'].includes(session))return 'Claude Code session not found.';
+    };
+  `};
+  // The test may itself run inside Claude Code, so each chat connects from a stand-in Claude Code process with its own
+  // session ID, and the owner acts from another Claude Code session. Otherwise the owner would be refused (#772).
+  const chatEnv={CLAUDE_CODE_SESSION_ID:undefined};
+  const cli=cliDouble(state,modules,token,state,chatEnv),other=cliDouble(state,modules,otherToken,state,chatEnv);
+  const owner=cliDouble(state,modules,token,state,{CLAUDECODE:'1',CLAUDE_CODE_SESSION_ID:randomUUID()});
   queue.installSuperagent({...superagentDefaults,name:'writer-chat',credential:'fixture',tokenHash:hashSuperagentToken(token),tool:'claude'});
   queue.installSuperagent({...superagentDefaults,name:'other-chat',credential:'fixture',tokenHash:hashSuperagentToken(otherToken),tool:'claude'});
-  const run=(args:string[],name?:string)=>cli(args,name);
+  const run=(args:string[],name?:string)=>name?cli(args,name):owner(args);
   const ok=(result:ReturnType<typeof run>)=>assert.equal(result.status,0,result.stderr);
   const refused=(result:ReturnType<typeof run>,pattern:RegExp)=>{
     assert.equal(result.status,1,result.stdout);
     assert.match(result.stderr,pattern);
   };
-  ok(run(['superagent','connect','--session','connected-chat'],'writer-chat'));
-  ok(other(['superagent','connect','--session','unrelated-chat'],'other-chat'));
+  for(const result of insideClaudeCode(state,[
+    cliDouble(state,modules,token,state,{CLAUDE_CODE_SESSION_ID:randomUUID()}).command(['superagent','connect','--session','connected-chat'],'writer-chat'),
+    cliDouble(state,modules,otherToken,state,{CLAUDE_CODE_SESSION_ID:randomUUID()}).command(['superagent','connect','--session','unrelated-chat'],'other-chat')]))
+    ok(result as ReturnType<typeof run>);
   const input={project:'fixture',goal:'goal',ticket:'ticket-1',attempt:1,superagent:'writer-chat',runBranch:'runs/ticket-1',
     repositoryUrl:'file:///fixture/repository',brief:'Write the requested change.\nRun the captured checks.'};
   const request=queue.requestRemoteWriter(input);
@@ -417,10 +554,14 @@ test('a remote writer request reaches the connected chat once and accepts only m
   assert.equal(messages.length,1);
   assert.equal(messages[0]!.session,'connected-chat');
   assert.ok(messages[0]!.text.startsWith(`Crucible: remote-writer-request (event ${request.id})`));
-  for(const text of [input.runBranch,input.repositoryUrl,input.brief,
-    `crucible remote-run started ${request.id} --session <id> [--url <url>] --as writer-chat`,
-    `crucible remote-run finished ${request.id} --commit <sha> --as writer-chat`,
-    `crucible remote-run failed ${request.id} --reason <text> --as writer-chat`])assert.ok(messages[0]!.text.includes(text),text);
+  for(const text of [input.runBranch,input.repositoryUrl,`crucible remote-run brief ${request.id} --as writer-chat`])
+    assert.ok(messages[0]!.text.includes(text),text);
+  assert.ok(!messages[0]!.text.includes(input.brief),'The chat message leaves the brief to the brief command');
+  const briefOutput=run(['remote-run','brief',request.id],'writer-chat');
+  ok(briefOutput);
+  assert.equal(briefOutput.stdout,input.brief+'\n');
+  refused(other(['remote-run','brief',request.id],'other-chat'),/no remote writer request/i);
+  refused(run(['remote-run','brief',request.id]),/--as is required/);
 
   const sessionUrl='https://192.0.2.1/session';
   const start=['--session','cloud-session','--url',sessionUrl];
@@ -493,4 +634,36 @@ test('a remote writer request reaches the connected chat once and accepts only m
   assert.equal(failedBeforeStart.reason,'Session creation refused');
   assert.ok(failedBeforeStart.failedAt);
   assert.equal(failedBeforeStart.sessionId,undefined);
+
+  // Copilot and Codex requests name their runner in the chat and return a branch or a patch (#782).
+  const copilot=queue.requestRemoteWriter({...input,attempt:5,runner:'copilot',model:'claude-sonnet-5.5'});
+  const codex=queue.requestRemoteWriter({...input,attempt:6,runner:'codex',codexEnvironment:'env-fixture'});
+  await delivery.pump();
+  await delivery.pump();
+  const requestText=(id:string)=>messages.find(message=>message.text.includes(`(event ${id})`))?.text??'';
+  assert.match(requestText(copilot.id),/Runner: Copilot coding agent\nModel: claude-sonnet-5\.5/);
+  assert.match(requestText(codex.id),/Runner: Codex cloud\nCodex environment: env-fixture/);
+  for(const id of [copilot.id,codex.id])ok(run(['remote-run','started',id,'--session','task-'+id],'writer-chat'));
+  refused(run(['remote-run','finished',copilot.id],'writer-chat'),/--branch/);
+  ok(run(['remote-run','finished',copilot.id,'--branch','copilot/fix-ticket-1'],'writer-chat'));
+  assert.equal(status().find((item:{id:string})=>item.id===copilot.id).branch,'copilot/fix-ticket-1');
+  const patchFile=join(state,'codex-final-message.md');
+  writeFileSync(patchFile,'Done.\n\n```diff\ndiff --git a/src/x b/src/x\nnew file mode 100644\n```\n');
+  refused(run(['remote-run','finished',copilot.id,'--patch',patchFile],'writer-chat'),/Only a Codex request/);
+  refused(other(['remote-run','finished',codex.id,'--patch',patchFile],'other-chat'),/no remote writer request/i);
+  ok(run(['remote-run','finished',codex.id,'--patch',patchFile],'writer-chat'));
+  const stored=readFileSync(remoteWriterPatchFile(state,codex.id),'utf8');
+  assert.equal(stored,'diff --git a/src/x b/src/x\nnew file mode 100644\n');
+  assert.match(status().find((item:{id:string})=>item.id===codex.id).patchSha256,/^[0-9a-f]{64}$/);
+  ok(run(['remote-run','finished',codex.id,'--patch',patchFile],'writer-chat'));
+  writeFileSync(patchFile,'diff --git a/src/y b/src/y\nnew file mode 100644\n');
+  refused(run(['remote-run','finished',codex.id,'--patch',patchFile],'writer-chat'),/different Codex cloud result/);
+});
+
+test('project settings choose a remote writer runner and a Codex environment', () => {
+  const options = (remoteWriters: unknown) => parseProjectOptions({remoteWriters} as never).remoteWriters;
+  assert.deepEqual(options({enabled: true, runner: 'copilot'}), {enabled: true, runner: 'copilot'});
+  assert.deepEqual(options({enabled: true, runner: 'codex', codexEnvironment: 'env_123'}), {enabled: true, runner: 'codex', codexEnvironment: 'env_123'});
+  for (const invalid of [{runner: 'gemini'}, {codexEnvironment: ''}, {codexEnvironment: 'a b'}, {codexEnvironment: 7}])
+    assert.throws(() => options(invalid), /runner of claude, codex or copilot/);
 });

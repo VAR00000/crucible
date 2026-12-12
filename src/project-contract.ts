@@ -7,6 +7,8 @@ export const contractFile = '.factory/contract.yaml';
 const methods = ['code-inspection', 'grep', 'file-structure', 'lint-rule', 'import-contract'] as const;
 const kinds = ['checkable', 'testable'] as const;
 const confidences = ['low', 'medium', 'high'] as const;
+/** What an open ambiguity leaves undecided for the ticket it names. */
+const ambiguityTopics = ['input-format', 'state-model'] as const;
 
 interface Provenance {
   stage: string;
@@ -21,12 +23,11 @@ export type ContractInvariant = Provenance & {id: string; text: string} & (
   {kind: 'checkable'; method: typeof methods[number]} |
   {kind: 'testable'; test_tag: string}
 );
-interface ContractAmbiguity extends Provenance {
-  question: string;
-  decision: string;
-  confidence: typeof confidences[number];
-  alternatives: string[];
-}
+/** Settled at planning with a decision, or open (no decision yet) about the named ticket's input format or state model. */
+export type ContractAmbiguity = Provenance & {question: string; about?: typeof ambiguityTopics[number]} & (
+  {decision: string; confidence: typeof confidences[number]; alternatives: string[]} |
+  {decision?: undefined; alternatives?: string[]}
+);
 
 export interface ProjectContract {
   api: ContractApi[];
@@ -147,17 +148,34 @@ export function parseProjectContract(source: string): ProjectContract {
   });
   const ambiguities = list(required(root, '', 'ambiguities'), 'ambiguities', (node, field): ContractAmbiguity => {
     const entry = mapping(node, field);
-    knownFields(entry, field, ['question', 'decision', 'confidence', 'alternatives', 'stage', 'ticket']);
+    const has = (name: string) => entry.items.some(({key}) => isScalar(key) && key.value === name);
+    const settled = has('decision');
+    knownFields(entry, field, ['question', 'about', 'decision', 'confidence', 'alternatives', 'stage', 'ticket']);
+    const question = string(required(entry, field, 'question'), field + '.question');
+    // An open ambiguity names what it leaves undecided; a settled one may keep that topic.
+    const about = settled && !has('about') ? undefined
+      : choice(required(entry, field, 'about'), field + '.about', ambiguityTopics);
+    const alternatives = () => list(required(entry, field, 'alternatives'), field + '.alternatives', string);
+    if (!settled) {
+      if (has('confidence')) invalid(entry, field + '.confidence', 'an open ambiguity has no decision to rate; add decision or remove confidence');
+      return {question, ...(about ? {about} : {}), ...(has('alternatives') ? {alternatives: alternatives()} : {}), ...provenance(entry, field)};
+    }
     return {
-      question: string(required(entry, field, 'question'), field + '.question'),
+      question, ...(about ? {about} : {}),
       decision: string(required(entry, field, 'decision'), field + '.decision'),
       confidence: choice(required(entry, field, 'confidence'), field + '.confidence', confidences),
-      alternatives: list(required(entry, field, 'alternatives'), field + '.alternatives', string),
+      alternatives: alternatives(),
       ...provenance(entry, field),
     };
   });
   knownFields(root, '', ['api', 'invariants', 'ambiguities']);
   return {api, invariants, ambiguities};
+}
+
+/** Ambiguities planning has not settled yet: they hold back the ticket they name. */
+export function openAmbiguities(contract: ProjectContract): (ContractAmbiguity & {about: typeof ambiguityTopics[number]})[] {
+  return contract.ambiguities.filter((item): item is ContractAmbiguity & {about: typeof ambiguityTopics[number]} =>
+    item.decision === undefined && item.about !== undefined);
 }
 
 export interface TaggedTestResult {
