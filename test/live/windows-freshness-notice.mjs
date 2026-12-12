@@ -1,4 +1,4 @@
-import {mkdtempSync,readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {mkdtempSync,readFileSync,writeFileSync,} from 'node:fs';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -8,7 +8,7 @@ import {deliverSkillFreshnessNotice,runSkillFreshness} from '../../src/skill-fre
 
 if(process.platform!=='win32')throw Error('This acceptance requires native Windows');
 const root=mkdtempSync(join(tmpdir(),'hf-windows-notice-'));
- const identity='windows-notice-probe-'+Date.now(),message='Matt Pocock skill changes found. Ask the Orchestrator for the complete deterministic report.';
+ const identity='windows-notice-probe-'+Date.now();
  writeFileSync(join(root,'freshness.json'),JSON.stringify({bundle:'windows-bundle',report:{status:'changes',changeSet:identity,baseline:'windows-pin',changed:[],addedSkills:[],removedSkills:[],changedProvenance:[]}}),{flag:'wx'});
  let receipt,deliveredNoticeIdentity;const deliver=()=>deliverSkillFreshnessNotice(root,async(notice,noticeIdentity)=>{deliveredNoticeIdentity=noticeIdentity;receipt=await showWindowsFreshnessNotice(root,notice,noticeIdentity);return receipt;});
  assert.equal(await deliver(),true);assert.equal(await deliver(),false,'an acknowledged native event is not shown twice');

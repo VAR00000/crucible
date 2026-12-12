@@ -1,0 +1,1 @@
+- Give a new `intake` or `submit` request `--delivery-branch feature/json` to deliver locally on that branch. The project keeps its integration target. An owner can approve prefixes such as `"deliveryBranches": ["feature/*", "VR/*"]` once for a superagent's start grant. Repeat the branch name for follow-ups to the same pull request.
