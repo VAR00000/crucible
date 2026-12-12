@@ -103,7 +103,7 @@ test(`an unfinished Git publication handles ${mode} without replaying an effect`
     fs.writeFileSync(${JSON.stringify(hookPid)},String(process.pid));
     const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)}))clearInterval(timer);},100);`);
   const quote=value=>"'"+value.replaceAll('\\','/').replaceAll("'","'\\''")+"'";
-  writeFileSync(join(hooks,'post-merge'),`#!/bin/sh\n${quote(process.execPath)} ${quote(hook)}\n`);
+  writeFileSync(join(hooks,'post-merge'),`#!/bin/sh\n${quote(process.execPath)} ${quote(hook)}\n`,{mode:0o755});
   await git.command(repo,'config','core.hooksPath',hooks);
   const id=randomUUID(),workflowsPath=fileURLToPath(new URL('../../src/temporal/workflows.ts',import.meta.url));
   const postgres=mode==='postgres-replacement'?postgresService(root,`herdr-temporal-publication-${id}`):undefined;
@@ -128,7 +128,8 @@ test(`an unfinished Git publication handles ${mode} without replaying an effect`
   };
   const publicationLocation=temporalPublicationProcess(owner);
   let first,second,third,workflow,server;
-  const resultWithin=()=>server.connection.withDeadline(Date.now()+60_000,()=>workflow.result());
+  // Cancellation cleanup restarts workers; a busy hosted Windows runner needs more than a minute (#818).
+  const resultWithin=()=>server.connection.withDeadline(Date.now()+(process.env.GITHUB_ACTIONS==='true'&&process.platform==='win32'?150_000:60_000),()=>workflow.result());
   try{
     server=await (postgres?.start()??(serviceReplacement?privateTemporalService(root):startTemporal()));
     first=worker('first');
@@ -364,6 +365,7 @@ test(`an unfinished Git publication handles ${mode} without replaying an effect`
         }
       }finally{
         try{if(serviceReplacement)await server?.close();}
+        // biome-ignore lint/nursery/noFloatingPromises: postgresService().close() is synchronous.
         finally{postgres?.close();}
       }
     }
