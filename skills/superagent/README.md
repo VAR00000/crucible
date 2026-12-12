@@ -15,6 +15,6 @@ Crucible's Orchestrator, Developer and Verifier use [worker skills](../worker/) 
 
 ## Install
 
-Run `crucible superagent install <name> --tool codex --project '<project id>'` as the owner. Choose `codex`, `claude` or `copilot` and keep the project or goal scope the owner selected. Add `--launcher auto` for automatic waking with Codex or Claude Code. The supervised dashboard then resumes its standing session as events arrive. For manual listening, start the agent and follow the installation skill. [Setup and recovery](crucible-superagent/references/watchers.md#install-and-start)
+Run `crucible superagent install <name> --tool codex --project '<project id>'` as the owner. Choose `codex`, `claude` or `copilot` and keep the project or goal scope the owner selected. Add `--launcher auto` for automatic waking with Codex, Claude Code or Copilot. The supervised dashboard then resumes its standing session as events arrive. For manual listening, start the agent and follow the installation skill. [Setup and recovery](crucible-superagent/references/watchers.md#install-and-start)
 
 `scripts/watch.sh` needs `bash`, `curl` and `node`. It reads the dashboard at `http://127.0.0.1:8240` unless `CRUCIBLE_DASHBOARD_URL` is set.

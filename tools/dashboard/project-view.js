@@ -77,10 +77,18 @@ function spendMetrics(details, snapshot, days) {
     }
     const value=['tokens','usd'].map(unit=>{
       const status=unit==='usd'?total.costStatus:total.usageStatus;
-      const usage=status==='unknown'||!hasRecords?'Unknown':amount(unit,total[unit])+(status==='partly unknown'?' (partly unknown)':'');
+      // Dollar spend is always estimated from token usage at model prices; say so, and name models without a price.
+      const notes=[...(unit==='usd'?['estimated']:[]),...(status==='partly unknown'?['partly unknown']:[]),
+        ...(unit==='usd'&&total.unpricedModels?.length?['no price for '+total.unpricedModels.join(', ')]:[])];
+      const usage=status==='unknown'||!hasRecords?'Unknown'+(unit==='usd'&&total.unpricedModels?.length?' (no price for '+total.unpricedModels.join(', ')+')':''):
+        amount(unit,total[unit])+(notes.length?' ('+notes.join(', ')+')':'');
       return cap?.[unit]!==undefined?usage+' of '+amount(unit,cap[unit]):usage;
     }).join(' / ');
-    return {id,label,value,tickets:[...tickets.values()]};
+    // A finished run the provider reported nothing for is "usage unknown"; a run still in flight has not reported yet.
+    const runs=count=>count+' run'+(count===1?'':'s');
+    const pending=[...(total.unreported?[runs(total.unreported)+' usage unknown']:[]),...(total.inFlight?[runs(total.inFlight)+' in flight']:[])];
+    const shown=pending.length?value+' · '+pending.join(', '):value;
+    return {id,label,value:shown,tickets:[...tickets.values()]};
   };
   return [
     metric('period-spend','Spend in the last '+days+' UTC days',spend[days]),

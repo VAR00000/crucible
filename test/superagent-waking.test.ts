@@ -4,7 +4,7 @@ import {launchFixtureSync} from './fixture-process.ts';
 import {existsSync,mkdtempSync,readFileSync,readdirSync,rmSync,watch,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {test,type TestContext} from 'node:test';
+import {test as nodeTest,type TestContext} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {processIdentity} from '../src/process-identity.ts';
 import {FactoryStore} from '../src/store.ts';
@@ -12,6 +12,9 @@ import {WatchDelivery} from '../src/watch-delivery.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 import {bindSuperagentWake,stopOwnedProcess} from '../src/windows-job.ts';
 import {requireHookFixtureRoot} from './watch-fixtures.ts';
+// Automatic superagent waking is a Windows operation. Off Windows every test here reports that reason as its skip.
+const windowsOperation=process.platform!=='win32'&&'Automatic superagent waking is a Windows operation; Linux supports development only';
+const test=(windowsOperation?((name:string)=>nodeTest(name,{skip:windowsOperation},()=>{})):nodeTest) as typeof nodeTest;
 
 const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 const launcherSource=String.raw`
@@ -165,7 +168,7 @@ if(trace){
 function fixture(t:TestContext){
   const state=mkdtempSync(join(requireHookFixtureRoot(),'crucible-superagent-wake-'));
   const home=mkdtempSync(join(tmpdir(),'crucible-superagent-home-'));
-  const profile={LOCALAPPDATA:home,USERPROFILE:home};
+  const profile={LOCALAPPDATA:home,USERPROFILE:home,CODEX_HOME:join(home,'.codex')};
   const script=join(state,'agent-double.mjs'),preload=join(state,'workflow-double.mjs'),receipt=join(state,'decision-receipt.json');
   const skill=join(home,'.agents','skills','crucible-superagent','SKILL.md');
   writeFileSync(script,launcherSource);
@@ -572,7 +575,7 @@ test('every skill install or watcher registration example preserves the selected
   for(const [index,[command,example]] of examples.entries()){
     const name='skill-example-'+index;
     const args=Array.from(example.matchAll(/'([^']*)'|"([^"]*)"|(<[^>]+>|\S+)/g),match=>
-      (match[1]??match[2]??match[3]!).replace(/^<?(?:lookout|name)>?$/,name)
+      (match[1]??match[2]??match[3]!).replace(/^<?(?:lookout|name|superagent)>?$/,name)
         .replace(/^<tool>$|^codex\|claude\|copilot$/,'codex')
         .replace(/^<?project id>?$/,project)
         .replace(/^<?(?:state directory|working directory)>?$/,f.state));
@@ -587,6 +590,8 @@ test('every skill install or watcher registration example preserves the selected
 test('two automatically woken identities use their installed skill and exactly one answers the hold',async t=>{
   const f=fixture(t);
   f.install('first','answer');f.install('second','answer');
+  // The launcher double answers with a free-text ruling, which needs the amend grant (#767).
+  for(const name of ['first','second'])f.queue.superagents.permissions(name,['amend'],[]);
   const event=f.hold(),active=f.delivery.pump();
   const claims=await f.waitFor(active,'both claim results',rows=>{
     const attempts=rows.filter(entry=>entry.kind==='claimed'||entry.kind==='claim-refused');

@@ -1,13 +1,14 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {chmodSync,copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import type {TestContext} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {WatchQueue} from '../src/watch-queue.ts';
+import {readLiveProcessIdentity} from '../src/windows-job.ts';
 
 export const limits={pickupMs:10_000,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000};
 export function fixture(t:TestContext,root=tmpdir()){
@@ -17,7 +18,7 @@ export function fixture(t:TestContext,root=tmpdir()){
   return {state,queue,superagents:queue.superagents};
 }
 
-export function cliDouble(state:string,modules:Record<string,string>,token:string,checkedQueue?:string,env:NodeJS.ProcessEnv={}){
+export function cliDouble(state:string,modules:Record<string,string>,token:string|undefined,checkedQueue?:string,env:NodeJS.ProcessEnv={}){
   const preload=join(state,'cli-double.mjs'),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
   const urls=Object.fromEntries(Object.entries(modules).map(([name,code])=>[name,'data:text/javascript,'+encodeURIComponent(code)]));
   const run=randomUUID();
@@ -30,16 +31,90 @@ export function cliDouble(state:string,modules:Record<string,string>,token:strin
     ${queueFixture}
     const urls=${JSON.stringify(urls)};
     registerHooks({resolve(specifier,context,next){
+      // A key "<module under src>|<specifier>" replaces that import in that module only.
+      const scoped=Object.keys(urls).find(key=>key.includes('|')&&key.endsWith('|'+specifier)&&
+        context.parentURL?.endsWith('/src/'+key.slice(0,key.indexOf('|'))));
+      if(scoped)return {url:urls[scoped],shortCircuit:true};
       if(Object.hasOwn(urls,specifier)&&(/\\/src\\/(?:superagent-)?cli\\.ts$/.test(context.parentURL)||
         specifier==='./backend-model-inspection.ts'&&context.parentURL.endsWith('/src/backend-startup.ts')))
         return {url:urls[specifier],shortCircuit:true};
       return next(specifier,context);
     }});`);
-  return (args:string[],name?:string)=>spawnSync(process.execPath,['--no-warnings','--import',pathToFileURL(preload).href,cli,...args,
-    '--state',state,...(name?['--as',name]:[])],{cwd:state,encoding:'utf8',windowsHide:true,timeout:15_000,
-    env:{...process.env,...env,LOCALAPPDATA:state,USERPROFILE:state,CRUCIBLE_SUPERAGENT_TOKEN:name?token:undefined,CRUCIBLE_SUPERAGENT_RUN:name?run:undefined,
-      HERDR_FACTORY_DASHBOARD:'off',HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1'}});
+  const command=(args:string[],name?:string):FixtureCommand=>{
+    const delimiter=args.indexOf('--'),end=delimiter<0?args.length:delimiter;
+    return {args:['--no-warnings','--import',pathToFileURL(preload).href,cli,...args.slice(0,end),
+      '--state',state,...(name?['--as',name]:[]),...args.slice(end)],cwd:state,
+      env:{...process.env,CLAUDE_CONFIG_DIR:join(state,'claude-config'),...env,LOCALAPPDATA:state,USERPROFILE:state,CODEX_HOME:join(state,'.codex'),CRUCIBLE_SUPERAGENT_TOKEN:name?token:undefined,CRUCIBLE_SUPERAGENT_RUN:Object.hasOwn(env,'CRUCIBLE_SUPERAGENT_RUN')?env.CRUCIBLE_SUPERAGENT_RUN:name&&token!==undefined?run:undefined,
+        HERDR_FACTORY_DASHBOARD:'off',HERDR_TEMPORAL_ADDRESS:env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:1'}};
+  };
+  /** Keeps the test process's event loop free, so a Temporal worker in the test can serve the CLI's workflows. */
+  const runAsync=(args:string[],name?:string,timeoutMs=60_000)=>new Promise<FixtureResult>((resolve,reject)=>{
+    const {args:argv,cwd,env}=command(args,name);
+    const child=spawn(process.execPath,argv,{cwd,env,windowsHide:true,stdio:['ignore','pipe','pipe']});
+    let stdout='',stderr='';
+    child.stdout.setEncoding('utf8').on('data',chunk=>stdout+=chunk);
+    child.stderr.setEncoding('utf8').on('data',chunk=>stderr+=chunk);
+    const timer=setTimeout(()=>child.kill(),timeoutMs);
+    child.on('error',reject);
+    child.on('close',status=>{clearTimeout(timer);resolve({status,stdout,stderr});});
+  });
+  return Object.assign((args:string[],name?:string)=>{
+    const {args:argv,cwd,env}=command(args,name);
+    return spawnSync(process.execPath,argv,{cwd,env,encoding:'utf8',windowsHide:true,timeout:15_000});
+  },{command,async:runAsync});
 }
+
+export interface FixtureCommand {args:string[];cwd:string;env:NodeJS.ProcessEnv}
+export interface FixtureResult {status:number|null;stdout:string;stderr:string}
+
+/**
+ * Runs Node commands one after another under one stand-in Claude Code process: Node running a script from
+ * node_modules/@anthropic-ai/claude-code, the npm package's layout. With `native`, the stand-in is a copy of Node named
+ * claude(.exe), like the native install. Every command is a live descendant of that one process, like a chat's shell tools.
+ * The stand-in itself runs detached from the test.
+ */
+export function insideClaudeCode(root:string,commands:FixtureCommand[],{native=false}={}):FixtureResult[] {
+  const directory=mkdtempSync(join(root,'claude-code-')),plan=join(directory,'plan.json'),results=join(directory,'results.json');
+  const script=join(directory,'node_modules','@anthropic-ai','claude-code','cli.cjs');
+  mkdirSync(join(script,'..'),{recursive:true});
+  writeFileSync(script,`const {spawnSync}=require('node:child_process'),{readFileSync,writeFileSync}=require('node:fs');
+const [node,plan,results]=process.argv.slice(2);
+const out=JSON.parse(readFileSync(plan,'utf8')).map(({args,cwd,env})=>{
+  const result=spawnSync(node,args,{cwd,env,encoding:'utf8',windowsHide:true,timeout:15000});
+  return {status:result.status,stdout:result.stdout??'',stderr:(result.stderr??'')+(result.error?String(result.error):'')};
+});
+writeFileSync(results+'.partial',JSON.stringify(out));
+require('node:fs').renameSync(results+'.partial',results);`);
+  writeFileSync(plan,JSON.stringify(commands.map(({args,cwd,env})=>({args,cwd,
+    env:Object.fromEntries(Object.entries(env).filter((entry):entry is [string,string]=>entry[1]!==undefined))}))));
+  let executable=process.execPath;
+  if(native){
+    executable=join(directory,process.platform==='win32'?'claude.exe':'claude');
+    copyFileSync(process.execPath,executable);
+    chmodSync(executable,0o755);
+  }
+  // A short-lived launcher starts the stand-in detached and exits, so the stand-in has no Claude Code process above it
+  // even when the suite itself runs inside a Claude Code session.
+  // The script path goes through the environment, so the launcher itself never looks like Claude Code.
+  const errors=join(directory,'stand-in.err');
+  const launched=spawnSync(process.execPath,['-e',`const {spawn}=require('node:child_process'),{openSync}=require('node:fs');
+const child=spawn(process.argv[1],[process.env.CRUCIBLE_STAND_IN_SCRIPT,...process.argv.slice(3)],
+  {detached:true,stdio:['ignore','ignore',openSync(process.argv[2],'w')],windowsHide:true,env:{...process.env,CRUCIBLE_STAND_IN_SCRIPT:undefined}});
+child.unref();
+process.stdout.write(String(child.pid));`,executable,errors,process.execPath,plan,results],
+  {encoding:'utf8',windowsHide:true,timeout:15_000,env:{...process.env,CRUCIBLE_STAND_IN_SCRIPT:script}});
+  assert.equal(launched.status,0,launched.stderr+String(launched.error??''));
+  const pid=Number(launched.stdout),deadline=Date.now()+120_000;
+  const alive=()=>readLiveProcessIdentity(pid)!==undefined;
+  // Wait for the stand-in to exit as well, so its directory can be removed on Windows.
+  while(!existsSync(results)||alive()){
+    assert.ok(Date.now()<deadline,'The stand-in Claude Code process did not finish. '+(existsSync(errors)?readFileSync(errors,'utf8'):''));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,100);
+  }
+  assert.ok(existsSync(results),readFileSync(errors,'utf8'));
+  return JSON.parse(readFileSync(results,'utf8'));
+}
+
 
 export function fixtureGit(state:string){
   const repo=join(state,'repo');
