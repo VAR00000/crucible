@@ -28,9 +28,12 @@ export async function collectClaudeCatalog(command:CliCommand,timeoutMs:number):
  const run=(args:string[])=>promisify(execFile)(command.executable,[...command.args,...args],{windowsHide:true,timeout:timeoutMs,maxBuffer:1024*1024});
  const version=await run(['--version']);
  // A signed-out CLI exits nonzero while still reporting JSON status.
- const auth=await run(['auth','status','--json']).catch((error:{stdout?:string})=>{
-  if(typeof error?.stdout==='string'&&error.stdout.trim())return {stdout:error.stdout};
-  throw error;
- });
- return claudeCatalogFrom(version.stdout,auth.stdout);
+ const auth=await run(['auth','status','--json']).then(
+  ({stdout})=>({stdout,failed:false}),
+  (error:{stdout?:string})=>({stdout:error.stdout,failed:true}),
+ );
+ if(typeof auth.stdout!=='string'||!auth.stdout.trim())throw Error('Claude authentication status command failed');
+ const catalog=claudeCatalogFrom(version.stdout,auth.stdout);
+ if(auth.failed&&catalog.authenticated)throw Error('Claude authentication status command failed');
+ return catalog;
 }
