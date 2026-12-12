@@ -12,6 +12,7 @@ import {GlassboxReviewLedger,recoverGlassboxCompletions} from './glassbox-review
 import {join as pathJoin} from 'node:path';
 import {collectTemporalWorkflowReports,collectRunnerApprovalReports,finalReviewSummary,type TemporalReportReader} from './temporal-workflow-reports.ts';
 import {nativeForegroundMeter} from './native-foreground-cost.ts';
+import {drainCopilotInbox,foregroundSendInbox} from './copilot-chat.ts';
 
 type Log=(message:string,options:{level:'info'|'warning'})=>Promise<unknown>;
 interface NativeSession extends CopilotReportSession {
@@ -138,6 +139,18 @@ export async function observeFactory(connect:(config:{tools:NativeTool[];hooks:F
       if(!observedEvent&&generation===idleGeneration&&!tasks.tasks.some(task=>!['idle','completed','failed','cancelled'].includes(task.status))){idle=true;idleGeneration++;}
     }
   };
+  // `crucible send` messages for this foreground arrive as the human's own input (#786). They have their own timer, so a
+  // long pass of the report loop below never delays them past the sender's wait.
+  let draining=false;
+  const sends=setInterval(()=>{
+    const current=session;
+    if(draining||!current?.send)return;
+    draining=true;
+    let inbox:string;
+    try{inbox=foregroundSendInbox(initial.state,factory.binding().intake);}catch{draining=false;return;}
+    drainCopilotInbox(inbox,request=>current.send!({prompt:request.text,mode:'enqueue',clientTurnId:request.id}))
+      .catch(()=>{/* A request stays in the inbox for the next pass. */}).finally(()=>{draining=false;});
+  },500);
   try{
     await join();
     while(true){
@@ -184,5 +197,5 @@ export async function observeFactory(connect:(config:{tools:NativeTool[];hooks:F
       }
       await setTimeout(1000);
     }
-  }finally{unsubscribe?.();factory.close();}
+  }finally{clearInterval(sends);unsubscribe?.();factory.close();}
 }

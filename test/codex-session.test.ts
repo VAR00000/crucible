@@ -56,9 +56,11 @@ test('a matching custom profile name cannot authorize an unrestricted normal lau
 });
 
 test('native directory proof rejects a missing/foreign workspace and preserves Windows path equivalence',()=>{
- validateCodexThreadDirectory('c:/fixture/repo','C:\\fixture\\repo');
- assert.throws(()=>validateCodexThreadDirectory(undefined,'C:\\fixture\\repo'),/directory/);
- assert.throws(()=>validateCodexThreadDirectory('C:\\foreign','C:\\fixture\\repo'),/directory/);
+ const windows=process.platform==='win32',repo=windows?'C:\\fixture\\repo':'/fixture/repo';
+ validateCodexThreadDirectory(windows?'c:/fixture/repo':'/fixture/repo/',repo);
+ assert.throws(()=>validateCodexThreadDirectory(undefined,repo),/directory/);
+ assert.throws(()=>validateCodexThreadDirectory(windows?'C:\\foreign':'/foreign',repo),/directory/);
+ if(!windows)assert.throws(()=>validateCodexThreadDirectory('/Fixture/Repo',repo),/directory/,'Linux paths are case-sensitive');
 });
 
 for(const sticky of [false,true])test(`normal reopening ${sticky?'rejects failed restoration':'restores provider defaults'} after a previous yolo session`,async()=>{

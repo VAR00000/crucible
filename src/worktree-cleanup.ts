@@ -6,6 +6,7 @@ import {HerdrAdapter} from './herdr.ts';
 import {insidePath,samePath} from './path-identity.ts';
 import type {Project} from './project.ts';
 import type {FactoryStore,Intake} from './store.ts';
+import {goalProject} from './dependent-tickets.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
 
 const day=86_400_000;
@@ -18,6 +19,8 @@ export interface AssignmentGoal {
  delivered?:boolean;
  superseded?:boolean;
  reclaimable?:boolean;
+ /** Branches the goal delivers to, first its own (a feature branch or the target it was admitted with). Defaults to the project target. */
+ targets?:string[];
 }
 
 export interface CleanupResult {
@@ -101,9 +104,15 @@ export async function cleanupFactoryWorktrees(options:{repo:string;target:string
    if(!goal){result('kept','goal status unavailable');continue;}
    if(goal.reclaimable===false){result('kept','the goal has no confirmed safe stop');continue;}
    if(goal.active&&!goal.delivered){result('kept','its goal is still active');continue;}
-   const merged=goal.delivered&&await git.hasCommitAncestor(repo,commit,await git.target({repo,target},{refOnly:true}));
-   if(goal.delivered&&!merged){result('kept',`delivered commits are no longer on ${target}`);continue;}
-   let reason=`delivered: commits are on ${target}`;
+   // A goal from before a target move, or on a feature branch that was merged and deleted, delivered elsewhere.
+   let landed:string|undefined;
+   if(goal.delivered)for(const branch of goal.targets??[target]){
+    const tip=await git.featureHead(repo,branch).catch(()=>undefined);
+    if(tip&&await git.hasCommitAncestor(repo,commit,tip)){landed=branch;break;}
+   }
+   const merged=!!landed,goalTarget=landed??goal.targets?.[0]??target;
+   if(goal.delivered&&!merged){result('kept',`delivered commits are no longer on ${goalTarget}`);continue;}
+   let reason=`delivered: commits are on ${goalTarget}`;
    if(!merged){
     if(!worktree){result('kept','committed candidate retained on the branch');continue;}
     const outcome=goal.cancelled?'cancelled':'blocked';
@@ -124,7 +133,7 @@ export async function cleanupFactoryWorktrees(options:{repo:string;target:string
     bytesFreed=removed;
     if(basename(path)==='work')removeEmptyWorktreeParent(state,dirname(path));
    }
-   if(merged)await git.deleteDeliveredBranch({repo,target},branch,commit);
+   if(merged)await git.deleteDeliveredBranch({repo,target:goalTarget},branch,commit);
    result('removed',reason);
   }catch(error){
    if(error instanceof UncommittedChangesError)result('kept','the worktree has uncommitted tracked edits');
@@ -153,10 +162,8 @@ async function cleanupObserver(store:FactoryStore):Promise<ObserveGoal>{
 }
 
 function projectIntakes(store:FactoryStore,project:CleanupProject){
- return store.intakes(project.id).filter(intake=>{
-  const captured=intake.temporalProject??store.project(intake.project);
-  return captured.target===project.target&&samePath(captured.repo,project.repo);
- });
+ // Every goal of the project in this repository, also those admitted before an in-place target move.
+ return store.intakes(project.id).filter(intake=>samePath(goalProject(store,intake).repo,project.repo));
 }
 
 async function cleanupRetiredChecks(repo:string,state:string,git:GitDelivery):Promise<CleanupResult[]>{
@@ -187,7 +194,7 @@ export async function cleanupProjectWorktrees(store:FactoryStore,state:string,pr
  const observations=new Map<string,Promise<CleanupGoalObservation|undefined>>();
  const status=(intake:Intake)=>{
   const prior=observations.get(intake.id);
-  if(prior)return prior;
+  if(prior!==undefined)return prior;
   const next=observe!(intake);
   observations.set(intake.id,next);
   return next;
@@ -224,7 +231,9 @@ export async function cleanupProjectWorktrees(store:FactoryStore,state:string,pr
        (newer.startedAt??0)>(goal.startedAt??settledAt)){superseded=true;break;}
     }
    }
-   return {active:goal.active,cancelled:goal.cancelled,settledAt,delivered,superseded,
+   const captured=goalProject(store,intake);
+   const targets=[...new Set([captured.target,captured.delivery?.integration??captured.target])];
+   return {active:goal.active,cancelled:goal.cancelled,settledAt,delivered,superseded,targets,
     reclaimable:goal.reclaimable!==false&&!receipt?.unconfirmedVerifierStop&&
      !receipt?.waiting?.resumeCondition.startsWith('Confirm the exact replacement verifier')};
   }}));
@@ -247,7 +256,7 @@ export async function watchWorkerCleanup(store:FactoryStore,state:string,signal:
     const closed=terminal.get(run);
     if(closed&&Date.now()<closed.retryAt)return Promise.resolve(closed.goal);
     const prior=cycle.get(run);
-    if(prior)return prior;
+    if(prior!==undefined)return prior;
     const current=observe!(intake).then(goal=>{
      if(!goal){terminal.set(run,{retryAt:Date.now()+60_000});return;}
      const count=goal.receipts.filter(item=>item.status==='Delivered').length;

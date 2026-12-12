@@ -1,0 +1,1 @@
+- `HERDR_FACTORY_VERIFICATION_SLOTS` now takes effect. Checks launched through Herdr Core ignored the Runner's value and used the processor default (one long slot below 16 logical processors), so a raised slot count never let two checks overlap.

@@ -58,8 +58,7 @@ test('every generated worker pane name fits the Herdr name rules',()=>{
   assert.equal(workerPaneName(states[0]!),names[0]);
 });
 
-test('a copied main-era worker record cannot fence the original worker',async t=>{
-  if(process.platform!=='win32') return t.skip('Windows process identity is required');
+test('a copied main-era worker record cannot fence the original worker',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-worker-copy-')), state=join(root,'state'), copy=join(root,'copy');
   mkdirSync(state);mkdirSync(copy);
   const file=join(state,'factory.sqlite'), database=join(copy,'factory.sqlite');
@@ -93,8 +92,7 @@ test('a copied main-era worker record cannot fence the original worker',async t=
   }
 });
 
-test('an activation marker stops blocking worker start after its owner dies',async t=>{
-  if(process.platform!=='win32') return t.skip('Windows process identity is required');
+test('an activation marker stops blocking worker start after its owner dies',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-dead-activation-'));
   const marker=join(root,'.factory','activate.lock');
   const child=spawn(process.execPath,['--input-type=module','-e',`
@@ -175,8 +173,7 @@ test('a startup refused by the old activation marker does not pause recovery of 
   }finally{store.close();}
 });
 
-test('read-only commands and foreign checkout or state cannot replace a live worker', async t=>{
-  if(process.platform!=='win32') return t.skip('Windows process identity is required');
+test('read-only commands and foreign checkout or state cannot replace a live worker', async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-worker-guard-'));
   const state=join(root,'state'), other=join(root,'other'), foreign=join(root,'foreign');
   for(const path of [state,other,foreign])mkdirSync(path);
@@ -185,7 +182,7 @@ test('read-only commands and foreign checkout or state cannot replace a live wor
   const child=spawn(process.execPath,['--input-type=module','-e',`
     import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
     const store=new FactoryStore(${JSON.stringify(file)});
-    store.claimRunner({address:'127.0.0.1:1',namespace:'default',taskQueue:'fixture',identity:'fixture'},${JSON.stringify(foreign.toLowerCase())});
+    store.claimRunner({address:'127.0.0.1:1',namespace:'default',taskQueue:'fixture',identity:'fixture'},${JSON.stringify(canonicalPath(foreign))});
     console.log('ready');setInterval(()=>{},1000);
   `],{env:{...environment,PATH:root},windowsHide:true,stdio:['ignore','pipe','inherit']});
   const exited=once(child,'exit');
@@ -334,8 +331,7 @@ test('the checkout-wide startup gate excludes activation while a worker claims a
   activation.close();
 });
 
-for(const retained of [true,false])test(`an externally killed worker has one exit record ${retained?'with its owner row':'after releasing its owner row'}`,async t=>{
-  if(process.platform!=='win32') return t.skip('Windows process identity is required');
+for(const retained of [true,false])test(`an externally killed worker has one exit record ${retained?'with its owner row':'after releasing its owner row'}`,async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-worker-exit-'));
   const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});
   const exited=once(child,'exit');
@@ -370,7 +366,9 @@ test('only explicit kill evidence identifies external termination when the termi
   assert.equal(workerTerminalExit({exit_code:-1,signal:'SIGKILL'}).reason,'killed externally');
 });
 
-for(const mode of ['exit','kill','requested stop','exception','native status','early'])test(`worker supervision records a real worker after ${mode}`,{timeout:20_000},async t=>{
+// A native status is a Windows NTSTATUS exit code such as an access violation; other systems truncate it.
+for(const mode of ['exit','kill','requested stop','exception','native status','early'])test(`worker supervision records a real worker after ${mode}`,
+  {timeout:20_000,skip:mode==='native status'&&process.platform!=='win32'&&'NTSTATUS exit codes exist only on Windows'},async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-worker-evidence-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
   const entry=fileURLToPath(new URL('../src/temporal/run-worker.mjs',import.meta.url));
@@ -456,7 +454,9 @@ for(const mode of ['exit','kill','requested stop','exception','native status','e
       else assert.equal(exit.code,0xc0000005);
     }else{
       if(mode==='exit')assert.equal(exit.code,37);
-      assert.equal(exit.reason,mode==='requested stop'?'requested stop':`exited with code ${exit.code}, cause unknown`);
+      // Windows reports only TerminateProcess's exit code; elsewhere the supervisor sees the kill signal itself.
+      const killed=mode==='kill'&&process.platform!=='win32';
+      assert.equal(exit.reason,mode==='requested stop'?'requested stop':killed?'killed externally':`exited with code ${exit.code}, cause unknown`);
       assert.equal(exit.stderr?.split('\n').length,12);
       assert.match(exit.stderr!,/diagnostic first\ndiagnostic last$/);
     }
