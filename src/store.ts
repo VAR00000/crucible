@@ -33,6 +33,8 @@ import type {CiBranchCleanup,CiExportScope} from './ci-check.ts';
 
 export type TicketLanding = {goal:string;outcome:string;at:string;by:string}
   & ({base:string;commit:string;branch:string}|{commit?:undefined});
+/** The landing key of a local outcome, one without a tracker ticket (a tracked one uses its ticket URL). */
+export const localLandingKey=(goal:string,outcome:string)=>`local:${goal}/${outcome}`;
 
 export interface Brief {
   effect?:'change'|'result';
@@ -42,6 +44,8 @@ export interface Brief {
   dependencies: string[];
   /** Indexes of recorded architecture invariants this outcome explicitly changes (and records). */
   changesDecision?: number[];
+  /** A throwaway prototype: its code stays in the assignment's artifact directory; the target gets at most a decision note. */
+  prototype?: boolean;
   context?: string;
   sources?: IssueSource[];
 }
@@ -137,6 +141,11 @@ export interface TemporalAdmission {
   cancelStartRequested?: true;
 }
 
+/** A planning reply recorded from a superagent decision. `start` marks a reply under the start grant that admitted the request. */
+export type SuperagentReply={key:string;start:boolean};
+const superagentReplyFields=(reply:SuperagentReply|undefined)=>
+  !reply?{}:reply.start?{superagentStart:reply.key}:{superagentDecision:reply.key};
+
 export interface Intake {
   release?: string;
   continuationOf?: string;
@@ -159,11 +168,17 @@ export interface Intake {
   temporalTurnIssue?: IssueRequest;
   cleared?:{previous:string;input:string;historyThrough:number};
   instructions?:InstructionSnapshot;
+  /** The superagent identity (name and credential generation) whose start grant admitted this request. */
+  superagent?:{name:string;credential:string;checksHash:string;permissionsHash:string};
   native?: NativeFrontend;
   id: string;
   project: string;
   revision: number;
-  messages: { role: 'user' | 'assistant'; content: string; ownerPending?:boolean; superagentDecision?:string }[];
+  messages: { role: 'user' | 'assistant'; content: string; ownerPending?:boolean;
+    /** Key of a superagent reply without start authority: the planner asks the owner to start. */
+    superagentDecision?:string;
+    /** Key of a reply from the superagent whose start grant admitted the request: it may start the work like the owner. */
+    superagentStart?:string }[];
   notes: string;
   sources?: IssueSource[];
   brief?: Omit<Brief, 'project' | 'context'> & { ticket?: TicketSpec; documents?: AgreedDocument[]; inputs?: InputForm[] };
@@ -214,6 +229,7 @@ export interface PlannedOutcome {
   ticket?: TicketSpec;
   documents?: AgreedDocument[];
   changesDecision?: number[];
+  prototype?: boolean;
   /** Why each dependency exists, by key: it needs that ticket's code or edits the same files. */
   dependencyReasons?: Record<string,string>;
   /** Each external input the ticket parses or validates: its accepted form and what happens to everything else. */
@@ -488,13 +504,13 @@ export class FactoryStore {
 
   createIntake(project: string, message: string, temporal?: { brief?: NonNullable<Intake['brief']>; backend?: Intake['temporalBackend'];
     project?: Project; projectConfigFile?: string; retryFrom?: Intake['retryFrom']; instructions?: InstructionSnapshot;
-    planningArchitectureRules?: Intake['planningArchitectureRules'];
+    planningArchitectureRules?: Intake['planningArchitectureRules']; superagent?: Intake['superagent'];
     continuation?:Pick<Intake,'plan'|'notes'|'sources'|'continuedDependantsOf'> }): Intake {
     if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
     const explicit=temporal?.project;
     if(explicit){
       if(explicit.id!==project)throw Error('Submission project does not match its registered repository and target');
-      this.database.prepare('INSERT OR IGNORE INTO projects VALUES (?, ?)').run(project, JSON.stringify(explicit));
+      if(!explicit.delivery)this.database.prepare('INSERT OR IGNORE INTO projects VALUES (?, ?)').run(project, JSON.stringify(explicit));
       this.assertTemporalProject(project, explicit);
     }else this.project(project);
     const foregrounds=temporal?.brief?this.nativeFrontends(project).filter(item=>item.native?.owner?.terminal&&!item.native.owner.retiring):[];
@@ -504,6 +520,7 @@ export class FactoryStore {
       ...(temporal?.retryFrom?{retryFrom:temporal.retryFrom}:{}),
       ...(temporal?.instructions?{instructions:temporal.instructions}:{}),
       ...(temporal?.planningArchitectureRules?{planningArchitectureRules:temporal.planningArchitectureRules}:{}),
+      ...(temporal?.superagent?{superagent:temporal.superagent}:{}),
       ...(projectConfigFile?{projectConfigFile}:{}),
       ...(foregrounds.length===1?{temporalForeground:foregrounds[0]!.id}:{}),
       ...(temporal ? { brief: temporal.brief, temporalBackend: temporal.backend, ...(explicit?{temporalProject:explicit}:{}), ...temporal.continuation } : {}) };
@@ -538,12 +555,12 @@ export class FactoryStore {
     }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
-  continueIntakePlanning(id:string,revision:number,message:string,project:Project,backend:Intake['temporalBackend'],superagentDecision?:string):Intake {
+  continueIntakePlanning(id:string,revision:number,message:string,project:Project,backend:Intake['temporalBackend'],superagent?:SuperagentReply):Intake {
     this.database.exec('BEGIN IMMEDIATE');
     try {
       const parent=this.intake(id);
       if(parent.revision!==revision)throw Error('Stale intake revision');
-      this.assertTemporalProject(parent.project,project);
+      this.assertTemporalProject(parent.project,project,parent.temporalProject?.delivery);
       if(!message.trim()||!openIntakeQuestion(parent))throw Error('This goal has no unanswered planning question. Start separate work with crucible intake <project.json> <message.txt>.');
       const existing=this.intakes(parent.project).find(item=>item.continuationOf===id&&!item.dashboardDismissedAt);
       if(existing){
@@ -556,7 +573,7 @@ export class FactoryStore {
       const tickets=this.tickets(id).flatMap(binding=>binding.ticket?[binding.ticket.url]:[]);
       const linked: Intake={id:randomUUID(),project:parent.project,revision:0,continuationOf:id,
         continuationMessageIndex:parent.messages.length,
-        messages:[...parent.messages,{role:'user',content:message,...(superagentDecision?{superagentDecision}:{})}],pending:true,ready:false,
+        messages:[...parent.messages,{role:'user',content:message,...superagentReplyFields(superagent)}],pending:true,ready:false,
         notes:[parent.notes,`Planning continuation of ${id}. Work already assigned there: ${assigned.map(item=>item.outcome).concat(tickets).join(', ')}. Plan only the unanswered part of the request. Use the existing goal's controls for any change to assigned work.`].filter(Boolean).join('\n\n'),
         instructions:parent.instructions,temporalBackend:backend,temporalProject:project,
         projectConfigFile:parent.projectConfigFile??project.configFile};
@@ -632,9 +649,14 @@ export class FactoryStore {
     const held=this.automaticRecoverySourceHold(source.id);if(held)throw Error(held);
   }
 
-  private assertTemporalProject(id: string, supplied: Project): void {
+  /** A delivery branch must be allowed by the registered project, unless it is the one this intake already holds. */
+  private assertTemporalProject(id: string, supplied: Project, retained?: Project['delivery']): void {
     const registered = this.project(id);
-    if (supplied.id !== id || supplied.repo !== registered.repo || supplied.target !== registered.target) {
+    const scope=supplied.delivery;
+    const approved=!scope||retained&&isDeepStrictEqual(scope,retained)||
+      registered.deliveryBranches?.some(pattern=>scope.branch.startsWith(pattern.slice(0,-1)));
+    if (supplied.id !== id || supplied.repo !== registered.repo || (scope?.integration??supplied.target)!==registered.target||
+        scope&&(scope.branch!==supplied.target||!approved)) {
       throw new Error('Submission project does not match its registered repository and target');
     }
   }
@@ -940,10 +962,25 @@ export class FactoryStore {
     return JSON.parse(String(row.document)) as Intake;
   }
 
-  intakes(project?: string): Intake[] {
-    return this.database.prepare('SELECT document FROM intakes ORDER BY rowid').all()
-      .map(row => JSON.parse(String(row.document)) as Intake)
-      .filter(item => project === undefined || item.project === project);
+  intakes(project?: string, decoded?:Map<string,Intake>): Intake[] {
+    // The dashboard treats these records as immutable. Compare complete documents so
+    // writes that preserve an intake revision are still visible on the next poll.
+    const result:Intake[]=[];
+    const stale=decoded&&new Set(decoded.keys());
+    let remaining=16*1024*1024; // Bound retained JSON in code units, even with large transcripts.
+    for(const row of this.database.prepare('SELECT document FROM intakes ORDER BY rowid').all()){
+      const document=String(row.document);
+      const item=decoded?.get(document)??JSON.parse(document) as Intake;
+      if(project!==undefined&&item.project!==project)continue;
+      result.push(item);
+      if(decoded&&document.length<=remaining){
+        stale!.delete(document);
+        decoded.set(document,item);
+        remaining-=document.length;
+      }
+    }
+    if(stale)for(const document of stale)decoded!.delete(document);
+    return result;
   }
 
   recentTemporalEvidenceIntakes(project:string){
@@ -970,7 +1007,9 @@ export class FactoryStore {
       if (changes.temporalBackend?.admitted && current.temporalAdmission) throw new Error('The admitted Temporal backend is retained');
       if (changes.temporalProject) {
         if (current.temporalAdmission) throw new Error('The admitted Temporal project is retained');
-        this.assertTemporalProject(current.project, changes.temporalProject);
+        if(!isDeepStrictEqual(current.temporalProject?.delivery,changes.temporalProject.delivery))
+          throw Error('An existing intake cannot change its delivery branch.');
+        this.assertTemporalProject(current.project, changes.temporalProject, current.temporalProject?.delivery);
       }
       if (changes.pending && changes.messages?.at(-1)?.role === 'user') this.assertRetainedAssignmentRoute(current);
       if (current.job && (changes.brief !== undefined || changes.plan !== undefined || changes.ready === true)) {
@@ -1027,7 +1066,7 @@ export class FactoryStore {
     }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
-  requestIntakeMessage(id: string, message: string, temporal?: { revision: number; backend: Intake['temporalBackend']; project?: Project; superagentDecision?:string }): Intake {
+  requestIntakeMessage(id: string, message: string, temporal?: { revision: number; backend: Intake['temporalBackend']; project?: Project; superagent?:SuperagentReply }): Intake {
     const current = this.intake(id);
     if (temporal && current.revision !== temporal.revision) throw new Error('Stale intake revision');
     if(current.dashboardDismissedAt)throw Error('This conversation has been closed. Start a new intake.');
@@ -1035,7 +1074,7 @@ export class FactoryStore {
     if (current.pending || current.invocation) throw new Error('Wait for the current intake turn before replying');
     if (current.caseHold?.exhausted) throw new Error(current.caseHold.question);
     return this.updateIntake(id, current.revision, { messages: [...current.messages, { role: 'user', content: message,
-      ...(temporal?.superagentDecision?{superagentDecision:temporal.superagentDecision}:{}) }],
+      ...superagentReplyFields(temporal?.superagent) }],
       ...(temporal ? { temporalBackend: temporal.backend, ...(temporal.project ? { temporalProject: temporal.project,
         projectConfigFile: current.projectConfigFile??temporal.project.configFile } : {}) } : {}),
       pending: true, ready: false, temporalTurn: undefined, temporalTurnInvocation: undefined, temporalTurnIssue: undefined, retryAfter: undefined, lastError: undefined,
@@ -1416,6 +1455,16 @@ export class FactoryStore {
       }
     }
     this.database.prepare('INSERT OR REPLACE INTO projects VALUES (?, ?)').run(project.id, JSON.stringify(project));
+  }
+
+  /**
+   * Records the delivery branch prefixes of an approved project file (the owner's file or a start grant's capture)
+   * on the registered project. The submission guard trusts only this registered list.
+   */
+  approveDeliveryBranches(id:string,deliveryBranches:string[]):void{
+    const registered=this.project(id);
+    if(JSON.stringify(registered.deliveryBranches??[])===JSON.stringify(deliveryBranches))return;
+    this.database.prepare('UPDATE projects SET document=? WHERE id=?').run(JSON.stringify({...registered,deliveryBranches}),id);
   }
 
   projects(): Project[] {

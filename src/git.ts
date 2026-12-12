@@ -2,8 +2,8 @@ import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, lstatSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
-import { devNull } from 'node:os';
-import { basename, dirname, join, resolve, relative, isAbsolute, toNamespacedPath } from 'node:path';
+import { devNull, tmpdir } from 'node:os';
+import { basename, delimiter, dirname, join, resolve, relative, isAbsolute, toNamespacedPath } from 'node:path';
 import { promisify } from 'node:util';
 import { createInterface } from 'node:readline';
 import {missingWorkspaceTools, type WorkspaceVerification} from './workspace-tools.ts';
@@ -31,7 +31,13 @@ function worktreeFilesystemFailure(error:unknown,guarded:boolean):boolean{
     // Git reports READ_GITFILE_ERR_OPEN_FAILED when the native sharing guard holds the backlink.
     (guarded&&/validation failed, cannot remove working tree: .*\/\.git' is not a \.git file, error code 3\b/i.test(detail));
 }
-export interface GitProject { repo: string; target: string }
+/** A feature branch changed a policy file that only the integration branch may change. */
+export class DeliveryPolicyChanged extends Error {}
+export interface GitProject {
+  repo:string; target:string;
+  /** A request-scoped local branch, bound to its approved policy and original tip. */
+  delivery?:{branch:string;integration:string;base:string;head:string;policyFiles:string[]};
+}
 export interface Workspace { path: string; branch: string; base: string; missingToolsAtSetup?: string[] }
 export function factoryWorkspaceBranch(id: string): string {
   if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('Invalid workspace job identity');
@@ -80,7 +86,74 @@ export class GitDelivery {
     return stdout;
   }
 
+  async featureHead(repo:string,branch:string):Promise<string|undefined>{
+    const ref='refs/heads/'+branch;
+    await this.command(repo,'check-ref-format',ref);
+    const refs=await this.command(repo,'for-each-ref','--ignore-case','--format=%(refname) %(objectname) %(symref)',ref);
+    const matches=refs.split('\n').filter(line=>line.split(' ')[0]!.toLowerCase()===ref.toLowerCase());
+    if(!matches.length){
+      // for-each-ref omits symbolic refs whose destination does not exist.
+      try{await this.command(repo,'symbolic-ref','--quiet','--no-recurse',ref);}
+      catch(error){if((error as {code?:number}).code===1)return;throw error;}
+      throw Error('Choose a direct branch. Symbolic aliases are refused.');
+    }
+    const [name,sha,symbolic]=matches[0]!.split(' ');
+    if(matches.length!==1||name!==ref||symbolic||!sha)throw Error('Choose an exact, direct branch. Symbolic and case aliases are refused.');
+    return sha;
+  }
+
+  async createFeature(repo:string,branch:string,integration:string,base:string){
+    await this.command(repo,'check-ref-format','refs/heads/'+integration);
+    await this.command(repo,'check-ref-format','refs/heads/'+branch);
+    await this.refTransaction(repo,'crucible: create delivery branch',async send=>{
+      await send(`verify refs/heads/${integration} ${base}\noption no-deref\ncreate refs/heads/${branch} ${base}\nprepare`,'prepare: ok');
+      await send('commit','commit: ok');
+    });
+  }
+
+  /** Deletes a delivery branch only while it still points at the given commit. */
+  async discardFeature(repo:string,branch:string,expected:string){
+    await this.command(repo,'check-ref-format','refs/heads/'+branch);
+    await this.refTransaction(repo,'crucible: discard unused delivery branch',async send=>{
+      await send(`option no-deref\ndelete refs/heads/${branch} ${expected}\nprepare`,'prepare: ok');
+      await send('commit','commit: ok');
+    });
+  }
+
+  /** The newest commit of the integration branch that the feature branch contains. */
+  async forkPoint(repo:string,integration:string,feature:string):Promise<string|undefined>{
+    try{return (await this.command(repo,'merge-base',integration,feature)).trim()||undefined;}
+    catch(error){if((error as {code?:number}).code===1)return;throw error;}
+  }
+
+  /** Policy files that differ between two commits. */
+  async changedPolicyFiles(repo:string,from:string,to:string,files:string[]):Promise<string[]>{
+    const changed=await this.command(repo,'--no-lazy-fetch','--no-replace-objects','--literal-pathspecs',
+      'diff','--no-ext-diff','--no-textconv','--no-renames','--name-only',from,to,'--',...files);
+    return changed.split('\n').map(line=>line.trim()).filter(Boolean);
+  }
+
+  async checkDelivery(project:GitProject,tip:string){
+    const scope=project.delivery;
+    if(!scope)return;
+    if(scope.branch!==project.target||scope.integration.toLowerCase()===project.target.toLowerCase()||
+      !await this.hasCommitAncestor(project.repo,scope.head,tip,{strict:true}))
+      throw Error('The delivery branch was redirected or rewritten after admission.');
+    if(tip===scope.base)return;
+    const changed=await this.command(project.repo,'--no-lazy-fetch','--no-replace-objects','--literal-pathspecs',
+      'diff','--no-ext-diff','--no-textconv','--no-renames','--name-only',scope.base,tip,'--',...scope.policyFiles);
+    if(changed)throw new DeliveryPolicyChanged('Delivery branch policy differs from '+scope.integration+': '+changed);
+  }
+
   async target(project: GitProject, { refOnly = false } = {}): Promise<string> {
+    if(project.delivery){
+      const [tip,integration]=await Promise.all([this.featureHead(project.repo,project.target),
+        this.featureHead(project.repo,project.delivery.integration)]);
+      if(!integration)throw Error('The approved integration branch is missing.');
+      if(!tip)throw Error('The admitted delivery branch is missing.');
+      await this.checkDelivery(project,tip);
+      return tip;
+    }
     if (project.target.startsWith('-')) throw new Error('Invalid target branch');
     await this.command(project.repo, 'check-ref-format', '--branch', project.target);
     return this.command(project.repo, 'rev-parse', '--verify', `refs/heads/${project.target}${refOnly ? '' : '^{commit}'}`);
@@ -500,6 +573,64 @@ export class GitDelivery {
     return found;
   }
 
+  /**
+   * Whether `head` or a recent commit in its history holds every change of the candidate's range: merging the
+   * candidate into that commit (at their merge base) changes nothing. This confirms a squash merge, also one that
+   * squashed several goals' ranges into one commit, and later edits to the delivered lines do not undo it. `head`
+   * is tried first; then target commits after the merge base that touch the range's paths and are no older than an
+   * hour before the candidate: the oldest and newest of them, at most `limit` in all. The trial merge ignores Git attributes, so no
+   * merge driver runs or decides a path. Its objects go to a scratch object directory that borrows the repository's
+   * objects, so the repository itself is never written.
+   */
+  async heldChanges(repo:string,candidate:string,head:string,limit=25):Promise<boolean>{
+    const commit=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+    if(!commit.test(candidate)||!commit.test(head)||candidate.length!==head.length)return false;
+    let scratch:string|undefined;
+    try{
+      const objects=await this.command(repo,'rev-parse','--path-format=absolute','--git-path','objects');
+      scratch=mkdtempSync(join(tmpdir(),'crucible-held-changes-'));
+      const alternates=[objects,...(this.alternateObjects?[this.alternateObjects]:[])].map(path=>JSON.stringify(path)).join(delimiter);
+      const env=projectGitEnvironment(process.env,{GIT_OBJECT_DIRECTORY:scratch,GIT_ALTERNATE_OBJECT_DIRECTORIES:alternates,
+        GIT_GRAFT_FILE:devNull,GIT_NO_LAZY_FETCH:'1',GIT_OPTIONAL_LOCKS:'0'});
+      const run=async (...args:string[])=>(await execute(installedGit(repo),
+        [...(process.platform==='win32'?['-c','core.longpaths=true']:[]),'--no-replace-objects','-c','core.commitGraph=false',...args],
+        {cwd:repo,env,windowsHide:true,timeout:60000,maxBuffer:8*1024*1024})).stdout;
+      const base=(await run('merge-base',head,candidate)).trim();
+      if(!commit.test(base)||base===candidate)return false;
+      // An empty tree in the scratch directory is the attribute source, so the repository's .gitattributes merge
+      // drivers neither run nor make an unlanded path look merged.
+      const empty=join(scratch,'empty');
+      writeFileSync(empty,'');
+      const attributes=(await run('hash-object','-t','tree','-w','--',empty)).trim();
+      const holds=async (sha:string,tree:string)=>{
+        // A conflict exits 1: this commit changed the same lines differently, so it does not hold the range.
+        const merged=await run('--attr-source='+attributes,'-c','core.attributesFile='+devNull,
+          'merge-tree','--write-tree','--no-messages',sha,candidate).then(out=>out.split(/\r?\n/,1)[0]!.trim(),()=>'');
+        return commit.test(merged)&&merged===tree;
+      };
+      // A squash commit touches the changed paths that the target did not already hold; a few of them narrow the walk.
+      const paths=(await run('diff','--no-ext-diff','--no-textconv','--no-renames','--name-only','-z',base,candidate,'--'))
+        .split('\0').filter(Boolean).slice(0,16);
+      // A range without a net change delivers nothing to confirm.
+      if(!paths.length)return false;
+      if(await holds(head,(await run('rev-parse','--verify',head+'^{tree}')).trim()))return true;
+      // A squash cannot predate its candidate; an hour allows for clock skew between machines.
+      const since=Number((await run('show','-s','--format=%ct',candidate)).trim())-3600;
+      const log=(await run('log','--reverse','--format=%H %T','--max-count=500',...(Number.isSafeInteger(since)?['--since='+since]:[]),
+        head,'^'+base,'--',...paths.map(path=>':(top,literal)'+path))).split(/\r?\n/).filter(Boolean);
+      // The oldest commits hold the squash itself; the newest cover a squash after many unrelated edits of a hot path.
+      const tried=log.length<=limit?log:[...log.slice(0,limit-Math.floor(limit/3)),...log.slice(-Math.floor(limit/3))];
+      for(const line of tried){
+        const [sha,tree]=line.split(' ');
+        if(sha!==head&&commit.test(sha!)&&commit.test(tree!)&&await holds(sha!,tree!))return true;
+      }
+      return false;
+    }catch{return false;}
+    finally{
+      if(scratch)try{rmSync(scratch,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch{/* A leftover scratch directory is harmless. */}
+    }
+  }
+
   async isPristinePublicationTarget(project: GitProject, base: string): Promise<boolean> {
     if (await this.target(project, { refOnly: true }) !== base) return false;
     const ref = `refs/heads/${project.target}`;
@@ -716,11 +847,12 @@ export class GitDelivery {
     if (actual === candidate) return;
     if (actual !== base) throw new Error('Target moved: owner must reconcile and reverify');
     await this.command(project.repo, 'merge-base', '--is-ancestor', base, candidate);
+    await this.checkDelivery(project,candidate);
     const path=await this.checkedOutTarget(project);
     if (path) {
       await this.publishCheckedOut(path, project.target, candidate, base);
     } else {
-      await this.command(project.repo, 'update-ref', `refs/heads/${project.target}`, candidate, base);
+      await this.command(project.repo, 'update-ref', ...(project.delivery?['--no-deref']:[]), `refs/heads/${project.target}`, candidate, base);
     }
     if (await this.target(project) !== candidate) throw new Error('Target changed during integration');
   }
