@@ -1,6 +1,6 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {test} from 'node:test';
 import {changelogSection, denied, fakePr, fixture, git, tag, version} from './fixtures/publish-public.ts';
@@ -40,7 +40,10 @@ test('a same-day canary keeps its sequence when tagged after midnight', t => {
   writeFileSync(f.log+'.release-failed','');
   const interrupted = f.publish(next,...options,'--tag','--json');
   assert.equal(interrupted.status,1,interrupted.stdout);
-  assert.equal(JSON.parse(interrupted.stdout).publishedTag,sequenced);
+  const receiptOnFailure = JSON.parse(interrupted.stdout);
+  assert.equal(receiptOnFailure.publishedTag,sequenced);
+  assert.equal(receiptOnFailure.resume,'Resume with: npm run publish-public -- '+next+' --public "'+realpathSync(f.target)+
+    '" --channel canary --canary-sequence "'+reason+'" --tag --json');
   assert.equal(git(f.bare,'rev-parse',sequenced+'^{commit}'),merged);
   rmSync(f.log+'.release-failed');
   const released = f.publish(next,...options,'--tag','--json','--message','Ready for canary');
@@ -51,10 +54,10 @@ test('a same-day canary keeps its sequence when tagged after midnight', t => {
   assert.equal(receipt.stableTag,null);
   assert.equal(git(f.bare,'rev-parse',sequenced+'^{commit}'),merged);
   const calls = readFileSync(f.log,'utf8').replaceAll('\r','');
-  assert.ok(calls.includes('--head\nrelease/canary/20261231.2\n--title\nCrucible '+sequenced.slice(1)+'\n--body-file\n'),calls);
-  assert.ok(calls.includes('release\ncreate\n'+sequenced+'\n--verify-tag\n--title\nCrucible '+sequenced.slice(1)+
-    '\n--notes\nReady for canary\n\nSame-day canary: '+reason+'\n\n## Changelog\n\n'+
-    changelogSection+'\n--prerelease\n--latest=false\n'),calls);
+  assert.ok(calls.includes('-f\nhead=release/canary/20261231.2\n-f\ntitle=Crucible '+sequenced.slice(1)+'\n-F\nbody=@'),calls);
+  assert.ok(calls.includes('api\nrepos/{owner}/{repo}/releases\n-X\nPOST\n-f\ntag_name='+sequenced+'\n-f\nname=Crucible '+sequenced.slice(1)+
+    '\n-f\nbody=Ready for canary\n\nSame-day canary: '+reason+'\n\n## Changelog\n\n'+
+    changelogSection+'\n-F\nprerelease=true\n-f\nmake_latest=false\n'),calls);
 });
 
 test('a protected canary merges its checked pull request without pushing to canary', t => {
@@ -73,8 +76,8 @@ test('a protected canary merges its checked pull request without pushing to cana
   assert.notEqual(merged, main);
   assert.equal(git(f.bare, 'rev-parse', git(f.bare, 'tag', '--list')+'^{commit}'), merged);
   const log = readFileSync(f.log, 'utf8').replaceAll('\r', '');
-  assert.match(log, /pr\ncreate\n--base\ncanary\n/);
-  assert.match(log, /pr\nview\n[^\n]+\n--json\n[^\n]+\npr\nmerge\n[^\n]+\n--squash\n--match-head-commit\n/);
+  assert.match(log, /api\n[^\n]+\/pulls\n-X\nPOST\n-f\nbase=canary\n/);
+  assert.match(log, /api\n[^\n]+\/pulls\/42\n--jq\n[^\n]+\napi\n[^\n]+\/pulls\/42\/merge\n-X\nPUT\n-f\nmerge_method=squash\n-f\nsha=[0-9a-f]{40}\n/);
 });
 
 test('a canary retargeted while checks run cannot merge into public main', t => {
@@ -88,7 +91,7 @@ test('a canary retargeted while checks run cannot merge into public main', t => 
   assert.equal(git(f.bare,'rev-parse','main'),before);
   assert.equal(result.status,1,result.stderr);
   assert.match(result.stderr,/pull request base.*canary/i);
-  assert.doesNotMatch(readFileSync(f.log,'utf8').replaceAll('\r',''),/pr\nmerge\n/);
+  assert.doesNotMatch(readFileSync(f.log,'utf8').replaceAll('\r',''),/\/merge\n/);
   assert.equal(git(f.bare,'tag','--list'),'');
 });
 
@@ -137,8 +140,9 @@ test('stable can promote a same-day canary behind the branch tip with only priva
   assert.equal(stable.status,0,stable.stderr);
   assert.equal(git(f.bare,'rev-parse',tag+'^{commit}'),git(f.bare,'rev-parse','main'));
   const calls = readFileSync(f.log,'utf8').replaceAll('\r','');
-  assert.match(calls,/release\nview\nv5\.4\.3-canary\.\d{8}/);
-  assert.match(calls,/pr\nchecks\n[^\n]+\n--required\n--watch\npr\nchecks\n[^\n]+\n--required\n--json\nname,bucket\npr\nmerge/);
+  assert.match(calls,/api\n[^\n]+\/releases\/tags\/v5\.4\.3-canary\.\d{8}\n/);
+  assert.match(calls,/api\n[^\n]+\/commits\/[0-9a-f]{40}\/check-runs\?per_page=100\n--jq\n[^\n]+\napi\n[^\n]+\/pulls\/42\/merge\n/);
+  assert.doesNotMatch(calls,/--required/);
   assert.doesNotMatch(calls,/--admin/);
 });
 
@@ -177,7 +181,7 @@ test('stable can ship directly from next and a repeated stable requires a patch 
   assert.equal(git(f.bare,'rev-parse',tag+'^{commit}'),released);
 });
 
-test('a failed required check keeps the stable branch and release tag unchanged', t => {
+test('a failed check keeps the stable branch and release tag unchanged and names the resume steps', t => {
   const f = fixture(t);
   f.prepareHotfix();
   f.put('feature.txt','first\n');
@@ -187,7 +191,9 @@ test('a failed required check keeps the stable branch and release tag unchanged'
   f.ci('next',stage(f,revision));
   const result = f.publish(revision,'--merge','--hotfix','install');
   assert.equal(result.status,1,result.stderr);
-  assert.match(result.stderr,/gh pr failed/);
+  assert.match(result.stderr,/checks that did not succeed: ci \(fail\)/);
+  assert.ok(result.stderr.includes('Merge the release pull request '+fakePr+' once all its checks pass, then resume with: '+
+    'npm run publish-public -- '+revision+' --public "'+realpathSync(f.target)+'" --channel stable --hotfix install --tag'),result.stderr);
   assert.equal(git(f.bare,'rev-parse','main'),before);
   assert.equal(git(f.bare,'tag','--list'),'v5.4.2');
 });
@@ -205,7 +211,75 @@ test('merge leaves an untagged commit when its push run has yet to start', t => 
   const merged = git(f.bare, 'rev-parse', 'main');
   assert.ok(result.stderr.includes(merged), result.stderr);
   assert.equal(git(f.bare, 'tag', '--list'), 'v5.4.2');
-  assert.doesNotMatch(readFileSync(f.log, 'utf8').replaceAll('\r', ''), /release\ncreate\n/);
+  assert.doesNotMatch(readFileSync(f.log, 'utf8').replaceAll('\r', ''), /\/releases\n-X\nPOST\n/);
+  const resume = 'npm run publish-public -- '+next+' --public "'+realpathSync(f.target)+'" --channel stable --hotfix install --tag';
+  assert.ok(result.stderr.includes('Resume with: '+resume),result.stderr);
+  rmSync(f.log+'.missing-ci');
+  f.ci('main',merged);
+  const resumed = f.publish(next,'--channel','stable','--hotfix','install','--tag');
+  assert.equal(resumed.status,0,resumed.stderr);
+  assert.equal(git(f.bare,'rev-parse',tag+'^{commit}'),merged);
+});
+
+test('the publisher waits for GitHub to report a new tag and the release pull request checks', t => {
+  const f = fixture(t);
+  f.put('feature.txt','first\n');
+  writeFileSync(f.log+'.tag-late','');
+  writeFileSync(f.log+'.checks-late','');
+  f.checks(['check',{name:'upgrade',bucket:'skipping'},'ci']);
+  const result = f.publish(f.commit('Prepare a canary'),'--channel','canary','--merge');
+  assert.equal(result.status,0,result.stderr);
+  const published = git(f.bare,'tag','--list');
+  assert.match(published,/^v5\.4\.3-canary\.\d{8}$/);
+  assert.equal(existsSync(f.log+'.tag-late'),false);
+  assert.equal(existsSync(f.log+'.checks-late'),false);
+  const calls = readFileSync(f.log,'utf8').replaceAll('\r','');
+  const listChecks = /api\n[^\n]+\/check-runs\?per_page=100\n--jq\n[^\n]+\n/.source;
+  assert.match(calls,new RegExp(listChecks+listChecks+'api\n[^\n]+/branches/canary\n'));
+  assert.doesNotMatch(calls,/--required/);
+  const readTag = 'api\nrepos/{owner}/{repo}/git/ref/tags/'+published+'\n--jq\n.ref\n';
+  assert.ok(calls.includes(readTag+readTag+'api\nrepos/{owner}/{repo}/releases\n-X\nPOST\n-f\ntag_name='+published+'\n'),calls);
+});
+
+test('a release pull request with a failing check that is not required cannot merge', t => {
+  const f = fixture(t);
+  f.put('feature.txt','first\n');
+  const before = git(f.bare,'rev-parse','main');
+  f.checks(['ci',{name:'install',bucket:'fail'},{name:'upgrade',bucket:'pending'}]);
+  const result = f.publish(f.commit('Prepare a canary'),'--channel','canary','--merge');
+  assert.equal(result.status,1,result.stderr);
+  assert.match(result.stderr,/checks that did not succeed: install \(fail\), upgrade \(pending\)/);
+  assert.equal(git(f.bare,'rev-parse','canary'),before);
+  assert.equal(git(f.bare,'tag','--list'),'');
+});
+
+test('a canary must be newer than the latest stable release', t => {
+  const f = fixture(t);
+  git(f.bare,'tag',tag,'main');
+  f.put('feature.txt','first\n');
+  const revision = f.commit('Prepare a canary after the stable release');
+  const before = git(f.bare,'show-ref');
+  for (const options of [['--channel','canary','--merge'],['--stage']]) {
+    const result = f.publish(revision,...options);
+    assert.equal(result.status,1,result.stderr);
+    assert.match(result.stderr,/Canary 5\.4\.3 is not newer than stable v5\.4\.3/);
+    assert.match(result.stderr,/npm version patch --no-git-tag-version/);
+    assert.match(result.stderr,/## 5\.4\.4 section to CHANGELOG\.md/);
+  }
+  assert.equal(git(f.bare,'show-ref'),before);
+  assert.equal(existsSync(f.log),false);
+});
+
+test('a same-day canary sequence never sorts below a canary tagged on a later day', t => {
+  const f = fixture(t);
+  f.setClock('2026-12-09T12:00:00Z');
+  git(f.bare,'tag','v5.4.3-canary.20261210','main');
+  f.put('feature.txt','first\n');
+  const result = f.publish(f.commit('Prepare a canary'),'--channel','canary','--merge');
+  assert.equal(result.status,0,result.stderr);
+  const sequenced = 'v5.4.3-canary.20261210.2';
+  assert.equal(git(f.bare,'rev-parse',sequenced+'^{commit}'),git(f.bare,'rev-parse','canary'));
+  assert.ok(result.stdout.includes('Published tag: '+sequenced),result.stdout);
 });
 
 test('a canary cannot merge without the aggregate required check', t => {
@@ -215,7 +289,7 @@ test('a canary cannot merge without the aggregate required check', t => {
   f.checks(['check','install','upgrade']);
   const result = f.publish(f.commit('Prepare a canary'),'--channel','canary','--merge');
   assert.equal(result.status,1,result.stderr);
-  assert.match(result.stderr,/required check named ci/);
+  assert.match(result.stderr,/passing check named ci/);
   assert.equal(git(f.bare,'rev-parse','canary'),before);
   assert.equal(git(f.bare,'tag','--list'),'');
 });
@@ -248,7 +322,7 @@ test('stage and release scan changelog-derived notes even when the changelog fil
   assert.match(result.stderr,/release-notes:\d+: private-denylist/);
   assert.equal(git(f.bare,'tag','--list'),'v5.4.2');
   const calls = existsSync(f.log) ? readFileSync(f.log,'utf8').replaceAll('\r','') : '';
-  assert.doesNotMatch(calls,/release\ncreate\n/);
+  assert.doesNotMatch(calls,/\/releases\n-X\nPOST\n/);
 });
 
 test('omits private paths and the exclusion list from the selected revision', t => {
@@ -344,7 +418,7 @@ test('replaces the full tree, records the commit, filters notes, and opens a PR'
   assert.equal(message, 'Crucible '+version+'\n\nReady to share\n\n- Update the readme');
   assert.doesNotMatch(message, /Improve|Backfill/);
   assert.equal(git(f.bare, 'rev-parse', 'refs/heads/'+branch), git(f.target, 'rev-parse', 'HEAD'));
-  assert.match(readFileSync(f.log,'utf8').replaceAll('\r',''), /pr\ncreate\n[\s\S]*--title\nCrucible 5\.4\.3\n/);
+  assert.match(readFileSync(f.log,'utf8').replaceAll('\r',''), /\/pulls\n-X\nPOST\n[\s\S]*-f\ntitle=Crucible 5\.4\.3\n/);
   assert.equal(git(f.bare, 'tag', '--list'), '');
 });
 
@@ -371,13 +445,13 @@ test('dry-run logs preflight and release commands without modifying the public c
   const remote = git(f.bare, 'show-ref');
   const result = f.publish(next, '--dry-run', '--merge', '--hotfix', 'install', '--message', 'Ready to share');
   assert.equal(result.status, 0, result.stderr);
-  for (const command of ['archive', 'switch', 'push', 'pr create', 'pr merge', '--ff-only']) {
+  for (const command of ['archive', 'switch', 'push', '/pulls -X POST', '/merge -X PUT', '--ff-only']) {
     assert.ok(result.stdout.includes(command), result.stdout);
   }
-  assert.match(result.stdout, /--title "Crucible 5\.4\.3"/);
+  assert.match(result.stdout, /"title=Crucible 5\.4\.3"/);
   assert.match(result.stdout, /Would run .*git .* tag .* v5\.4\.3 .*merged-commit/);
-  assert.ok(result.stdout.includes('gh release create v5.4.3 --verify-tag --title "Crucible 5.4.3" --notes '+
-    JSON.stringify('Ready to share\n\n## Changelog\n\n'+changelogSection)), result.stdout);
+  assert.ok(result.stdout.includes('gh api repos/{owner}/{repo}/releases -X POST -f tag_name=v5.4.3 -f "name=Crucible 5.4.3" -f '+
+    JSON.stringify('body=Ready to share\n\n## Changelog\n\n'+changelogSection)+' -F prerelease=false -f make_latest=true'), result.stdout);
   assert.equal(git(f.target, 'show-ref'), before);
   assert.equal(git(f.bare, 'show-ref'), remote);
   assert.equal(git(f.target, 'status', '--porcelain'), '');
@@ -420,9 +494,9 @@ test('fast-forwards local main, tags the squash merge and creates the GitHub rel
   const result = f.publish(next, '--merge', '--hotfix', 'install', '--message', 'Ready to share');
   assert.equal(result.status, 0, result.stderr);
   const commands = readFileSync(f.log, 'utf8').replaceAll('\r','');
-  assert.match(commands, /pr\nmerge\n[^\n]+\n--squash\n--match-head-commit\n/);
-  assert.ok(commands.includes('release\ncreate\nv5.4.3\n--verify-tag\n--title\nCrucible 5.4.3\n--notes\n'+
-    'Ready to share\n\n## Changelog\n\n'+changelogSection+'\n--latest\n'), commands);
+  assert.match(commands, /\/pulls\/42\/merge\n-X\nPUT\n-f\nmerge_method=squash\n-f\nsha=[0-9a-f]{40}\n/);
+  assert.ok(commands.includes('api\nrepos/{owner}/{repo}/releases\n-X\nPOST\n-f\ntag_name=v5.4.3\n-f\nname=Crucible 5.4.3\n-f\nbody='+
+    'Ready to share\n\n## Changelog\n\n'+changelogSection+'\n-F\nprerelease=false\n-f\nmake_latest=true\n'), commands);
   assert.equal(git(f.target, 'branch', '--show-current'), 'main');
   const main = git(f.bare, 'rev-parse', 'refs/heads/main');
   assert.equal(git(f.target, 'rev-parse', 'HEAD'), main);
@@ -463,7 +537,7 @@ test('tag finds the manually merged release after main advances', t => {
   assert.equal(plan.status, 0, plan.stderr);
   assert.ok(plan.stdout.includes(tag+' '+merged), plan.stdout);
   const notes = 'Crucible '+version+'\n\n## Changelog\n\n'+changelogSection;
-  assert.ok(plan.stdout.includes('--notes '+JSON.stringify(notes)), plan.stdout);
+  assert.ok(plan.stdout.includes('-f '+JSON.stringify('body='+notes)), plan.stdout);
   assert.equal(git(f.target, 'show-ref'), before);
   assert.equal(git(f.bare, 'show-ref'), remote);
   assert.equal(readFileSync(f.log,'utf8'), log);
@@ -481,8 +555,8 @@ test('tag finds the manually merged release after main advances', t => {
   assert.equal(git(f.bare, 'rev-parse', 'refs/tags/'+tag+'^{commit}'), merged);
   const calls = readFileSync(f.log, 'utf8').slice(log.length).replaceAll('\r', '');
   assert.ok(calls.includes('--workflow\nci.yml\n--branch\nmain\n--commit\n'+merged+'\n--event\npush\n'), calls);
-  assert.doesNotMatch(calls, /pr\n(?:list|checks)\n/);
-  assert.ok(calls.includes('--notes\n'+notes+'\n--latest\n'), calls);
+  assert.doesNotMatch(calls, /\/check-runs|\/pulls\/\d/);
+  assert.ok(calls.includes('-f\nbody='+notes+'\n-F\nprerelease=false\n-f\nmake_latest=true\n'), calls);
 });
 
 test('tag refuses a non-green canary push run and names it before publishing', t => {
@@ -506,7 +580,7 @@ test('tag refuses a non-green canary push run and names it before publishing', t
     assert.ok(result.stderr.includes(conclusion || status), result.stderr);
     assert.equal(git(f.bare, 'tag', '--list'), '');
   }
-  assert.doesNotMatch(readFileSync(f.log, 'utf8').replaceAll('\r', ''), /release\ncreate\n/);
+  assert.doesNotMatch(readFileSync(f.log, 'utf8').replaceAll('\r', ''), /\/releases\n-X\nPOST\n/);
 
   f.ci('canary', merged);
   const result = f.publish(next, '--channel', 'canary', '--tag', '--json', '--message', 'Ready for canary');
@@ -521,7 +595,56 @@ test('tag refuses a non-green canary push run and names it before publishing', t
   assert.equal(receipt.commit, merged);
   assert.equal(receipt.ciRun.databaseId, 620);
   const calls = readFileSync(f.log, 'utf8').replaceAll('\r', '');
-  assert.doesNotMatch(calls, /pr\n(?:list|checks)\n/);
-  assert.ok(calls.includes('--notes\nReady for canary\n\n## Changelog\n\n'+
-    changelogSection+'\n--prerelease\n--latest=false\n'), calls);
+  assert.doesNotMatch(calls, /\/check-runs|\/pulls\/\d/);
+  assert.ok(calls.includes('-f\nbody=Ready for canary\n\n## Changelog\n\n'+
+    changelogSection+'\n-F\nprerelease=true\n-f\nmake_latest=false\n'), calls);
+});
+
+test('stable with the release request workflow requests the tag and release for the merged commit', t => {
+  const f = fixture(t);
+  mkdirSync(join(f.source, '.github/workflows'), {recursive: true});
+  f.put('.github/workflows/canary-release.yml', 'name: Release request\n');
+  f.put('package.json', JSON.stringify({name:'crucible', version, repository:{url:'../remote'},
+    crucibleReleaseCapabilities:['stable-release-request']}));
+  f.put('feature.txt', 'first\n');
+  const revision = f.commit('Prepare a stable with release requests');
+  f.ci('next', stage(f, revision));
+  writeFileSync(f.log+'.workflow-runs', JSON.stringify([{status:'completed', conclusion:'failure',
+    url:'https://example.test/public/actions/runs/700'}]));
+  const failed = f.publish(revision, '--merge');
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stderr, /Release request workflow run https:\/\/example\.test\/public\/actions\/runs\/700 ended with failure/);
+  const merged = git(f.bare, 'rev-parse', 'main');
+  const branch = 'release-request/'+tag;
+  assert.equal(git(f.bare, 'rev-parse', branch+'^'), merged);
+  const request = JSON.parse(git(f.bare, 'show', branch+':RELEASE-REQUEST.json'));
+  assert.equal(request.channel, 'stable');
+  assert.equal(request.tag, tag);
+  assert.equal(request.commit, merged);
+  assert.ok(request.notes.includes(changelogSection), request.notes);
+  assert.equal(git(f.bare, 'tag'), '');
+  assert.doesNotMatch(readFileSync(f.log, 'utf8').replaceAll('\r', ''), /\/releases\n-X\nPOST/);
+
+  // The workflow tagged and released it on a rerun: --tag reports the release.
+  rmSync(f.log+'.workflow-runs');
+  writeFileSync(f.log+'.stable-release', '');
+  git(f.bare, 'tag', '-a', '-m', 'Crucible '+version, tag, merged);
+  f.ci('main', merged);
+  const resumed = f.publish(revision, '--tag');
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.ok(resumed.stdout.includes('Published tag: '+tag), resumed.stdout);
+  assert.doesNotMatch(readFileSync(f.log, 'utf8').replaceAll('\r', ''), /\/releases\n-X\nPOST/);
+});
+
+test('stable without the release request capability still tags and releases directly', t => {
+  const f = fixture(t);
+  mkdirSync(join(f.source, '.github/workflows'), {recursive: true});
+  f.put('.github/workflows/canary-release.yml', 'name: Release request\n');
+  f.put('feature.txt', 'first\n');
+  const revision = f.commit('Prepare a stable without the capability');
+  f.ci('next', stage(f, revision));
+  const result = f.publish(revision, '--merge');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(git(f.bare, 'rev-parse', tag+'^{commit}'), git(f.bare, 'rev-parse', 'main'));
+  assert.equal(git(f.bare, 'branch', '--list', 'release-request/*'), '');
 });

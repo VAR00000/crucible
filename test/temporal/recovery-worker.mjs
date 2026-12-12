@@ -7,8 +7,10 @@ import {once} from 'node:events';
 import {setTimeout} from 'node:timers/promises';
 import {factoryWorkflowBundleFile} from './service.mjs';
 
+// Shared hosted Windows runners can take over a minute to relaunch a resumed native child (#818).
+const observationWindowMs=process.env.GITHUB_ACTIONS&&process.platform==='win32'?120_000:40_000;
 export async function until(check){
-  const deadline=Date.now()+40000;
+  const deadline=Date.now()+observationWindowMs;
   while(Date.now()<deadline){if(await check())return;await setTimeout(100);}
   assert.fail('The expected native effect was not observed within the test observation window');
 }
