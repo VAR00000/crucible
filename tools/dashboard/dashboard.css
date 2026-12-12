@@ -146,6 +146,8 @@ button.ghost:hover { color:var(--text); }
 .superagent-limit-fields input { min-width:0; width:100%; }
 .superagent-permission-options { display:flex; flex-wrap:wrap; gap:4px 12px; margin-bottom:8px; }
 .superagent-permission-options label { white-space:nowrap; }
+.superagent-owner-projects { border:0; padding:0; margin:0 0 8px; }
+.superagent-owner-projects legend { padding:0; margin-bottom:4px; font-weight:600; }
 .superagent-action-detail pre { margin:8px 0; padding:8px; background:var(--surface-2); white-space:pre-wrap; }
 .superagent-attribution { margin:4px 0 8px; color:var(--muted); font-size:.88rem; }
 .superagent-warning a { color:inherit; font-weight:700; }
