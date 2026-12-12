@@ -1,10 +1,9 @@
 import '../require-harness.ts';
 import assert from 'node:assert/strict';
-import {herdrCoreSkip} from '../fixture-prerequisites.ts';
+import {herdrCoreTestSkip} from '../fixture-prerequisites.ts';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,unlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {ApplicationFailure,Context} from '@temporalio/activity';
@@ -17,7 +16,6 @@ import {GitDelivery} from '../../src/git.ts';
 import {HerdrAdapter} from '../../src/herdr.ts';
 import {copilotCommand} from '../../src/copilot.ts';
 import {captureInstructions} from '../../src/engineering-skills.ts';
-import {verificationPolicyHash} from '../../src/verification-policy.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {sharedTemporalService,factoryWorkflows} from './service.mjs';
 
@@ -29,7 +27,7 @@ const failFast=activity=>async(...args)=>{
   catch(error){if(error?.code==='ERR_ASSERTION')throw ApplicationFailure.nonRetryable(String(error.message),'TestAssertion');throw error;}
 };
 /** One local-delivery scenario; delivery.test.mjs and delivery-recovery.test.mjs each register a coherent half. */
-export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified local delivery`,{skip: herdrCoreSkip},async t=>{
+export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified local delivery`,{skip: herdrCoreTestSkip(`Temporal reconciles ${kind} verified local delivery`)},async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-delivery-')),repo=join(root,'repo'),git=new GitDelivery();
   mkdirSync(repo);await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Proof');
   await git.command(repo,'config','user.email','proof@example.invalid');writeFileSync(join(repo,'README.md'),'Baseline');
@@ -72,9 +70,9 @@ export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified lo
         const assert=require('node:assert/strict');
         const context=JSON.parse(fs.readFileSync(0,'utf8').split('Verification candidate:\n')[1]);
         assert.equal(context.genericQualityReview,undefined,'A plain verdict needs no policy fingerprint');
-        assert.equal(context.checks.length,0,'The code review precedes final project checks');
-        assert.deepEqual(context.plannedChecks.map(check=>check.timeoutMs),
-          ${contribution}?[]:${receiptRace}?[4500000,9000]:[4500000,4500000]);
+        assert.equal(context.deterministicGate,true,'The deterministic project checks precede the code review');
+        assert.deepEqual(context.checks.map(check=>[check.exitCode,check.execution.timeoutMs]),
+          ${contribution}?[]:${receiptRace}?[[0,4500000],[0,9000]]:[[0,4500000],[0,4500000]]);
       `:''}
       console.log(JSON.stringify(verdict));`]};
   const review={invocation:reviewer,base,project,deliver:!contribution,sourceContribution:contribution};

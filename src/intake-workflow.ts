@@ -25,7 +25,7 @@ export function routeSuggestion(intake:Pick<Intake,'messages'|'job'|'jobs'|'temp
   const undelegated=!intake.job&&!intake.jobs?.length&&!intake.temporalAdmission;
   const workflow=undelegated&&skipConfirmation.test(human.at(-1)??'')?'skip':project.intake?.workflow??'suggest';
   const request=human[0]??'';
-  const named=intakeRoutes.some(route=>new RegExp(`(?<![\\w-])${route}(?![\\w-])`,'i').test(request));
+  const named=[...intakeRoutes,'investigation'].some(route=>new RegExp(`(?<![\\w-])${route}(?![\\w-])`,'i').test(request));
   const due=workflow!=='skip'&&human.length===1&&undelegated&&!optOut.test(request)&&!named;
   const line=!due?`intakeWorkflow: ${workflow}; no route suggestion on this turn${workflow==='skip'?'; settle the ticket without a suggestion or scope line, asking only a question that blocks it':''}.`
     :workflow==='auto'?'intakeWorkflow: auto; if this is new work, run its most appropriate route now without asking which one.'

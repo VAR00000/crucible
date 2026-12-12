@@ -11,6 +11,7 @@ import {NativeConnection} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import {GitDelivery} from '../../src/git.ts';
 import {checkRuns,checkTiming} from '../../src/check-budget.ts';
+import {parseProjectChecks} from '../../src/project.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {factoryWorkflows,sharedTemporalService} from './service.mjs';
 
@@ -37,11 +38,23 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
       :`!fs.existsSync(${JSON.stringify(freed)})&&fs.existsSync('change.txt')`;
     // These failures start at integration, after the candidate gates and the review have passed.
     const developerCheckout=mode==='environmental fast check in the Developer checkout';
-    const goal=mode.startsWith('environmental');
+    const goal=mode.startsWith('environmental')||mode==='unreachable environment in a goal';
     const tier=mode==='environmental fast check in a goal'||developerCheckout?'fast':'full';
     const checks=(mode==='two flaky full checks'?['system','journal']:['system']).map(name=>({name,kind:'test',tier,runOnIntegration:true,executable:process.execPath,
       args:['-e',common+`fs.appendFileSync(${JSON.stringify(runs)},JSON.stringify([${JSON.stringify(name)},git('rev-parse','HEAD')])+'\\n');`+
         `if(fs.existsSync(${JSON.stringify(reviewed)}+git('rev-parse','HEAD'))&&(${failure(name)})){console.error(${JSON.stringify(goal?'port 7233 is already in use':'AssertionError: expected 2 records, got 1')});process.exit(17);}`]}));
+    // An environment check (#615) whose environment is unreachable until it is freed: the real wrapper probes it first.
+    const unreachable=mode==='unreachable environment in a goal';
+    if(unreachable){
+      process.env.CRUCIBLE_ENVIRONMENT_PROBE_ATTEMPTS='1';
+      t.after(()=>{delete process.env.CRUCIBLE_ENVIRONMENT_PROBE_ATTEMPTS;});
+      checks.splice(0,checks.length,...parseProjectChecks({checks:[
+        {name:'unit',executable:process.execPath,args:['-e','process.exit(0)']},
+        {name:'system',environment:'staging',runOnIntegration:true,executable:process.execPath,
+          args:['-e',`const fs=require('node:fs');fs.appendFileSync(${JSON.stringify(runs)},JSON.stringify(['system',fs.existsSync('change.txt'),fs.existsSync(${JSON.stringify(freed)})])+'\\n')`]}],
+        environments:[{name:'staging',purpose:'Shared staging tenant',level:'unattended',
+          probe:{executable:process.execPath,args:['-e',`const fs=require('node:fs');process.exit(fs.existsSync('change.txt')&&!fs.existsSync(${JSON.stringify(freed)})?1:0)`]}}]}).checks);
+    }
     const project={id:'after-review',repo,target:'main',checks,maxRepairRounds:1,...(developerCheckout?{cleanChecks:false}:{})};
     const base=await git.target(project);
     const id=randomUUID();
@@ -94,8 +107,14 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
         if(finished)assert.fail('The goal ended without waiting for a re-check: '+JSON.stringify(finished.receipts).slice(0,2000));
       }
       assert.equal(reports?.needs?.kind,'recheck',JSON.stringify(reports?.events?.slice(-3)));
-      assert.match(reports.needs.reason,/system.*exit code 17/);
-      assert.match(reports.needs.reason,/Last output: port 7233 is already in use/);
+      if(unreachable){
+        assert.match(reports.needs.reason,/system.*exit code 75/);
+        assert.match(reports.needs.reason,/Last output: Crucible environment unavailable: staging\. The probe failed with exit code 1\./);
+        assert.ok(!executed().some(([,change,free])=>change&&!free),'the check command never runs while its environment is unreachable');
+      }else{
+        assert.match(reports.needs.reason,/system.*exit code 17/);
+        assert.match(reports.needs.reason,/Last output: port 7233 is already in use/);
+      }
       assert.doesNotMatch(reports.needs.reason,/unchanged/);
       assert.equal(reports.events.at(-1).stage,'NeedsOwner');
       // The dependent waits in the same goal; nothing of it has run.
@@ -143,6 +162,7 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
     const firstResult=await client.workflow.getHandle(firstReceipt.workflowId).result();
     assert.equal(firstResult.repairKinds?.verifier??0,0);assert.equal(firstResult.repairKinds?.check??0,0);
     if(developerCheckout)assert.equal(firstResult.checks[0].checkWorkspace,'developer');
+    if(unreachable)assert.ok(executed().some(([,change,free])=>change&&free),'the environment check ran once its environment was reachable');
     assert.equal(readFileSync(join(repo,'second.txt'),'utf8'),'second');
     assert.equal(readFileSync(join(repo,'change.txt'),'utf8'),'submitted');
   });

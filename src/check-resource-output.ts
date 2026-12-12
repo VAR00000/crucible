@@ -28,3 +28,7 @@ export function busyCheckEndpoint(output:string):boolean{
   return output.split('\n').some(line=>!compilerDiagnostic.test(line.trim())&&
     /^\s*(?:Error:\s*)?(?:port|endpoint|address)(?:[ \t]+\S+)?[ \t]+(?:is[ \t]+)?(?:busy|(?:already[ \t]+)?in use)\b/i.test(line));
 }
+
+/** The last line an environment check (#615) prints when its environment cannot be reached: an infrastructure failure, not a finding. */
+export const environmentUnavailableMarker='Crucible environment unavailable:';
+export const environmentUnavailableOutput=(output:string)=>output.split('\n').some(line=>line.trimStart().startsWith(environmentUnavailableMarker));
