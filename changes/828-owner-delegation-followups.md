@@ -1,0 +1,4 @@
+- Commands run with delegated owner authority are attributed to the identity, not the owner: the holds they settle, the claims they override and their failures are logged under the identity's name with `authority: "owner"` (`as owner` in `crucible superagent log`), and the extra `owner … requested` row is gone. Refusals of owner commands in a connected chat are logged as `refused` (#828).
+- The dashboard grants owner authority per project: the permission editor lists each registered project and "all projects" (a project-scoped listener only its own), instead of one checkbox that granted every project (#828).
+- The owner's own `crucible superagent answer` without `--as` starts a settled plan, as `crucible delegate` does (#828).
+- A superagent's planning start now also respects its listener's scope in the brief, and an answer to a dismissed planning conversation says it was dismissed instead of "The planning question changed" (#828).

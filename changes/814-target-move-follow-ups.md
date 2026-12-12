@@ -1,0 +1,4 @@
+- After an in-place target move, goals admitted before it keep their target: ticket comments and Run again read the goal's retained capture instead of the registered project, and worktree cleanup reclaims their worktrees against the branch they delivered to (also for feature-branch goals, including after the feature branch was merged and deleted).
+- A plan approved before a target move but not started is refused at Start, bootstrap or not: start work again so it is planned on the new target. Console chat drafts record no target and follow the project.
+- Run again and Continue dependent tickets on a goal from before a target move say the project moved, instead of a generic refusal.
+- Setup status names the stale start grant of the asking chat's own identity first.

@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {checkRecordPath} from '../src/check-records.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
@@ -47,7 +48,7 @@ test('actual competing shared-output commands collide raw and complete serially 
  const specs=['a','b'].map(id=>serializedCheck(workspace,{executable:process.execPath,args:[script,workspace,id]}));
  const results=await Promise.all(specs.map(spec=>execute(spec.executable,spec.args,{windowsHide:true,timeout:15000})));assert.ok(results.every(result=>/complete/.test(result.stdout)));
  const events=readFileSync(join(workspace,'events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));assert.deepEqual(events.map(event=>event.kind),['start','end','start','end']);
- const owner=readFileSync(join(tmpdir(),'herdr-factory-checks',checkWorkspaceKey(workspace)+'.owner'),'utf8').trim().split(/\r?\n/);assert.notEqual(processIdentity(Number(owner[1])),owner[2]);assert.ok(inspectWorkerJob(owner[0]!)<=0);
+ const owner=readFileSync(checkRecordPath(checkWorkspaceKey(workspace)+'.owner'),'utf8').trim().split(/\r?\n/);assert.notEqual(processIdentity(Number(owner[1])),owner[2]);assert.ok(inspectWorkerJob(owner[0]!)<=0);
 });
 test('isolated workspaces remain concurrent and serialized checks preserve arguments and exit failures',async()=>{
  const {root,script}=probe(),barrier=join(root,'barrier');mkdirSync(barrier);const workspaces=['a','b'].map(id=>{const path=join(root,id);mkdirSync(path);return path;});
@@ -66,7 +67,7 @@ test('an abandoned workspace lock cannot outlive owned physical cleanup',async()
  let owner:string[]|undefined;
  try{
   const end=Date.now()+8000;while(!existsSync(marker)&&Date.now()<end)await setTimeout(20);assert.ok(existsSync(marker));
-  owner=readFileSync(join(tmpdir(),'herdr-factory-checks',checkWorkspaceKey(workspace)+'.owner'),'utf8').trim().split(/\r?\n/);assert.equal(processIdentity(Number(owner[1])),owner[2]);
+  owner=readFileSync(checkRecordPath(checkWorkspaceKey(workspace)+'.owner'),'utf8').trim().split(/\r?\n/);assert.equal(processIdentity(Number(owner[1])),owner[2]);
   const child=Number(readFileSync(marker,'utf8')),childIdentity=processIdentity(child);assert.ok(childIdentity);inspectWorkerJob(owner[0]!,true);
   for(let n=0;n<100&&processIdentity(child)===childIdentity;n++)await setTimeout(20);assert.notEqual(processIdentity(child),childIdentity);
   const next=serializedCheck(workspace,{executable:process.execPath,args:['-e','console.log("reconciled")']});assert.match((await execute(next.executable,next.args,{windowsHide:true,timeout:10000})).stdout,/reconciled/);

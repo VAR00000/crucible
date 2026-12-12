@@ -12,7 +12,7 @@ import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
 
 export interface TemporalLifecycleEvent {
  sequence:number;revision:number;stage:string;invocation:string;directory:string;candidate?:string;base?:string;policyHash?:string;detail?:string;
- at?:string;check?:{mutation?:true;position:number;total:number;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;startedAt?:string;checkWorkspace?:'clean'|'developer'};
+ at?:string;check?:{mutation?:true;coverage?:true;position:number;total:number;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;startedAt?:string;checkWorkspace?:'clean'|'developer'};
  /** A provider usage limit's reset time, when the provider stated one. */
  resumeAt?:string;
  ci?:{name:string;url?:string;conclusion?:string};
@@ -40,7 +40,7 @@ export interface TemporalReportSnapshot {
  /** Live shared integration reports, keyed to the lead ticket for watcher observations. */
  integrationProgress?:TemporalProgress[];
  aggregateFinding?:string;
- aggregateUnavailable?:string;aggregateFindings?:string[];aggregateContractCoverage?:string;aggregateHold?:FinalReviewHold;
+ aggregateUnavailable?:string;aggregateFindings?:string[];aggregateContractCoverage?:string;aggregateConformance?:string[];aggregateHold?:FinalReviewHold;
  ticketChecks?:Record<string,TicketNeedCheck[]>;
  ticketHolds?:Record<string,TicketSupersessionHold>;
  progressUnavailable?:boolean;
@@ -86,7 +86,7 @@ export function observeTemporalCheckStarts<T extends Pick<TemporalProgress,'even
  })};
 }
 
-interface TerminalCheck {invocation:string;directory:string;state?:string;exitCode?:number;failure?:string;reusedFrom?:string;carriedFrom?:unknown;stage?:string;tier?:'fast'|'full';name?:string;mutation?:true;checkWorkspace?:'clean'|'developer';
+interface TerminalCheck {invocation:string;directory:string;state?:string;exitCode?:number;failure?:string;reusedFrom?:string;carriedFrom?:unknown;stage?:string;tier?:'fast'|'full';name?:string;mutation?:true;coverage?:true;checkWorkspace?:'clean'|'developer';
  contentionSuggestion?:string;
  verificationTiming?:{queuedAt?:string;startedAt?:string;runMs?:number}}
 interface TerminalVerification {status:string;directory?:string;gateRejected?:true;reviewedDirectory?:string}
@@ -138,7 +138,7 @@ export function terminalEvents(result:{directory?:string;gateFirst?:true;verific
   const reportChecks=(phase:'candidate'|'integration')=>{
    const checks=runs.filter(check=>(check.stage??'candidate')===phase);
    for(const [index,check] of checks.entries()){
-    const timing=check.verificationTiming,position={phase,tier:check.tier,name:check.name,position:index+1,total:checks.length,checkWorkspace:check.checkWorkspace,...(check.mutation?{mutation:check.mutation}:{})};
+    const timing=check.verificationTiming,position={phase,tier:check.tier,name:check.name,position:index+1,total:checks.length,checkWorkspace:check.checkWorkspace,...(check.mutation?{mutation:check.mutation}:{}),...(check.coverage?{coverage:check.coverage}:{})};
     const end=timing?.startedAt&&Number.isFinite(timing.runMs)?new Date(Date.parse(timing.startedAt)+timing.runMs!).toISOString():undefined;
     push('Checking',check.directory,{invocation:check.invocation,...(timing?.queuedAt?{at:timing.queuedAt}:{}),
      check:{...position,...(timing?.startedAt?{startedAt:timing.startedAt}:{})}});

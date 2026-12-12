@@ -146,6 +146,8 @@ button.ghost:hover { color:var(--text); }
 .superagent-limit-fields input { min-width:0; width:100%; }
 .superagent-permission-options { display:flex; flex-wrap:wrap; gap:4px 12px; margin-bottom:8px; }
 .superagent-permission-options label { white-space:nowrap; }
+.superagent-owner-projects { border:0; padding:0; margin:0 0 8px; }
+.superagent-owner-projects legend { padding:0; margin-bottom:4px; font-weight:600; }
 .superagent-action-detail pre { margin:8px 0; padding:8px; background:var(--surface-2); white-space:pre-wrap; }
 .superagent-attribution { margin:4px 0 8px; color:var(--muted); font-size:.88rem; }
 .superagent-warning a { color:inherit; font-weight:700; }
@@ -285,6 +287,9 @@ details.method > summary { cursor:pointer; color:var(--muted); font-size:.88rem;
 .graph-icon { flex:none; width:22px; height:22px; border-radius:50%; display:grid; place-items:center; font-size:15px; line-height:1; font-weight:800; }
 .graph-label { font-weight:700; color:var(--live); }
 .graph-runs { margin-left:auto; font-weight:700; color:var(--attention); white-space:nowrap; }
+.graph-attempts { margin:8px 0; padding:10px 12px; border-radius:12px; background:var(--code-bg); }
+.graph-attempts header { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+.graph-attempts ol { margin:6px 0 0; padding-left:0; list-style:none; display:grid; gap:4px; overflow-wrap:anywhere; }
 .graph-title { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
 .graph-state { font-weight:700; }
 .graph-wait, .graph-round { color:var(--muted); }
@@ -487,6 +492,9 @@ html.boot-failed .boot-status { color:var(--blocked); font-weight:600; }
 
 .activity { margin:0 0 12px; padding:12px 14px; border-radius:12px; background:var(--code-bg); border-left:3px solid var(--live); }
 .activity-latest { margin:0 0 8px; font-size:1rem; overflow-wrap:anywhere; }
+.activity-command { margin:-4px 0 8px; font-size:.85rem; }
+.activity-command summary { cursor:pointer; color:var(--muted, #666); }
+.activity-command code { display:block; margin-top:4px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .activity-list { list-style:none; margin:0; padding:0; max-height:13em; overflow:auto; display:grid; gap:4px; font-size:1rem; color:var(--muted); }
 .activity-at { font-variant-numeric:tabular-nums; }
 

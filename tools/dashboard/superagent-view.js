@@ -10,7 +10,7 @@ const limitFields=[['minIntervalMs','Minimum interval (seconds)',1000,86400],['r
   ['runsPerDay','Runs per day',1,86400],['maxRunMs','Maximum duration (seconds)',1000,86400]];
 
 export function superagentDecisionLink(h,answer){
-  return answer?h('p',{class:'superagent-attribution'},'Answered by ',h('strong',null,answer.superagent),' ',
+  return answer?h('p',{class:'superagent-attribution'},'Answered by ',h('strong',null,answer.superagent),answer.authority?' as owner ':' ',
     h('a',{href:'/superagent?decision='+encodeURIComponent(answer.id)},'Superagent decision')):null;
 }
 
@@ -140,10 +140,11 @@ export function dashboardWarnings(mount,h,view,options){
     :items));
 }
 
-export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,actionAttrs,actionKey}){
+export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,actionAttrs,actionKey,projects=[]}){
   const {registrations=[],schedules=[],events=[],log=[],answers=[],permissions=[],detectorHeartbeat=null}=snapshot??{};
-  const editablePermissions=permissions.filter(permission=>permission!=='start');
-  const key=JSON.stringify([registrations,schedules,events,log,answers,permissions,owner,selection]);
+  // Owner authority is chosen per project below, never with one checkbox for every project (#828).
+  const editablePermissions=permissions.filter(permission=>permission!=='start'&&permission!=='owner');
+  const key=JSON.stringify([registrations,schedules,events,log,answers,permissions,owner,selection,projects]);
   const clockLine=()=>h('p',{class:'muted superagent-detector'},'Detector heartbeat ',date(h,detectorHeartbeat,'Unavailable'));
   if(page.dataset.key===key){
     if(page.dataset.detector!==String(detectorHeartbeat))page.querySelector('.superagent-detector')?.replaceWith(clockLine());
@@ -152,9 +153,9 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
   }
   const drafts=new Map([...page.querySelectorAll('.superagent-permission-form')].filter(form=>form.dataset.draft==='true')
     .map(form=>{
-      const current=JSON.parse(form.dataset.permissions),selected=new FormData(form).getAll('permission');
+      const current=JSON.parse(form.dataset.permissions),values=new FormData(form),selected=values.getAll('permission');
       return [form.dataset.name,{grant:selected.filter(permission=>!current.includes(permission)),
-        revoke:current.filter(permission=>!selected.includes(permission))}];
+        revoke:current.filter(permission=>!selected.includes(permission)),ownerProjects:values.getAll('owner-project')}];
     }));
   const limitDrafts=new Map([...page.querySelectorAll('.superagent-limit-form')].filter(form=>form.dataset.draft==='true')
     .map(form=>[form.dataset.name,new FormData(form)]));
@@ -169,20 +170,29 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
   const block=(title,body,empty)=>h('section',{class:'superagent-section card'},h('h3',null,title),
     body.length?h('ul',{class:'superagent-items'},body):h('p',{class:'muted'},empty));
   const title=(name,status,tone)=>h('div',{class:'superagent-item-title'},h('strong',null,name),h('span',{class:'superagent-state '+tone},status));
-  const permissionEditor=(name,current)=>{
+  const permissionEditor=(name,current,ownerProjects,{project,goal})=>{
     if(!owner)return null;
     const draft=drafts.get(name);
     const selected=new Set([...current,...(draft?.grant??[])].filter(permission=>!draft?.revoke.includes(permission)));
+    const ownerSelected=new Set(draft?.ownerProjects??ownerProjects);
+    // A registration scoped to one project can hold owner authority for that project only, one scoped to a goal for none.
+    const ownerChoices=permissions.includes('owner')?[...new Set([...goal?[]:project?[project]:[...projects,'*'],...ownerProjects])]:[];
     const form=h('form',{class:'superagent-permission-form','data-name':name,'data-permissions':JSON.stringify(current),'data-draft':String(!!draft),
       onchange:()=>{form.dataset.draft='true';},onsubmit:async event=>{
         event.preventDefault();
-        const values=new FormData(form).getAll('permission');
+        const data=new FormData(form),values=data.getAll('permission'),chosen=data.getAll('owner-project');
         const grant=values.filter(value=>!current.includes(value)),revoke=current.filter(value=>!values.includes(value));
+        const ownerChanged=chosen.length!==ownerProjects.length||chosen.some(project=>!ownerProjects.includes(project));
         form.dataset.draft='false';
-        if(!await act(undefined,'superagent-permissions',{name,grant,revoke}))form.dataset.draft='true';
+        if(!await act(undefined,'superagent-permissions',{name,grant,revoke,...ownerChanged?{ownerProjects:chosen}:{}}))form.dataset.draft='true';
       }},h('div',{class:'superagent-permission-options'},editablePermissions.map(permission=>h('label',null,
         h('input',{type:'checkbox',name:'permission',value:permission,checked:selected.has(permission),
-          'data-superagent-focus':name+' '+permission}),' ',permission))),h('button',{type:'submit',class:'secondary'},'Save permissions'));
+          'data-superagent-focus':name+' '+permission}),' ',permission))),
+      ownerChoices.length?h('fieldset',{class:'superagent-owner-projects'},h('legend',null,'Owner authority'),
+        h('div',{class:'superagent-permission-options'},ownerChoices.map(project=>h('label',null,
+          h('input',{type:'checkbox',name:'owner-project',value:project,checked:ownerSelected.has(project),
+            'data-superagent-focus':name+' owner '+project}),' ',project==='*'?'all projects':project)))):null,
+      h('button',{type:'submit',class:'secondary'},'Save permissions'));
     return kept('superagent-permissions:'+name,null,h('summary',null,'Change permissions'),form);
   };
   const limitEditor=(name,limits)=>{
@@ -222,12 +232,14 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
           ...(waking.run?[['Running until',date(h,waking.run.deadline)]]:[]),
           ...(waking.cooldownUntil?[['Waking resumes',date(h,waking.cooldownUntil)]]:[]),
         ]:[])]),
-      paused&&superagent?h('p',{class:'muted'},'Paused by owner'):null,
+      paused&&superagent?h('p',{class:'muted'},'Paused by '+(superagent.pause?.by??'owner'),
+        superagent.pause?.at?[' · ',date(h,superagent.pause.at)]:null):null,
       entry.chat?.failure?h('p',{class:'superagent-escalated'},'chat unreachable: '+entry.chat.failure):null,
       entry.chat?.replacementFailures?.map(({session,reason})=>h('p',{class:'superagent-escalated'},
         'Previous chat '+session+' unreachable: '+reason)),
       waking?.pausedReason?h('p',{class:'superagent-escalated'},waking.pausedReason):null,
-      superagent?permissionEditor(name,superagent.permissions.filter(permission=>permission!=='start')):null,
+      superagent?permissionEditor(name,superagent.permissions.filter(permission=>permission!=='start'&&permission!=='owner'),
+        superagent.ownerProjects??[],entry):null,
       waking?limitEditor(name,waking.limits):null,
       owner?h('div',{class:'superagent-controls'},command((resume?'Resume ':'Pause ')+name,'superagent-pause',{name,paused:!resume}),
         waking?command('Reset standing session','superagent-reset-session',{name}):null,
@@ -252,7 +264,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
     claim?command('Release '+event.id,'superagent-release',{event:event.id}):null);
   const actionDetails=row=>h('div',{class:'superagent-action-detail'},
     row.decision?h('pre',null,row.decision):null,
-    data([['Actor',row.superagent],['Result',row.result],['Time',date(h,row.time)],
+    data([['Actor',row.superagent+(row.authority?' (as owner)':'')],['Result',row.result],['Time',date(h,row.time)],
       ...(row.event?[['Event',h('a',{href:'/superagent?event='+encodeURIComponent(row.event)},row.event)]]:[]),
       ...(row.reason?[['Reason',row.reason]]:[])]));
   const selected=[...log,...answers].find(row=>String(row.id)===selection.decision);
@@ -264,7 +276,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
     h('div',{class:'superagent-grid'},h('div',null,block('Listeners',listeners,'No watcher registrations.'),block('Schedules',scheduleRows,'No schedules.')),
       h('div',null,block('Events',events.filter(row=>row!==event).map(eventRow),'No events.'),
         block('Action log',log.map(row=>h('li',null,kept('superagent-log:'+row.id,null,
-          h('summary',null,row.superagent+' · '+row.action+' · ',date(h,row.time)),actionDetails(row)))),'No actions recorded.'))),
+          h('summary',null,row.superagent+(row.authority?' (as owner)':'')+' · '+row.action+' · ',date(h,row.time)),actionDetails(row)))),'No actions recorded.'))),
   ].filter(Boolean));
   if(focus)[...page.querySelectorAll('[data-superagent-focus]')].find(item=>item.dataset.superagentFocus===focus)?.focus({preventScroll:true});
 }

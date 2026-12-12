@@ -12,6 +12,7 @@ import {GlassboxReviewLedger,recoverGlassboxCompletions} from './glassbox-review
 import {join as pathJoin} from 'node:path';
 import {collectTemporalWorkflowReports,collectRunnerApprovalReports,finalReviewSummary,type TemporalReportReader} from './temporal-workflow-reports.ts';
 import {nativeForegroundMeter} from './native-foreground-cost.ts';
+import {drainCopilotInbox,foregroundSendInbox} from './copilot-chat.ts';
 
 type Log=(message:string,options:{level:'info'|'warning'})=>Promise<unknown>;
 interface NativeSession extends CopilotReportSession {
@@ -144,6 +145,9 @@ export async function observeFactory(connect:(config:{tools:NativeTool[];hooks:F
       const binding=JSON.parse(readFileSync(filename,'utf8')) as NativeBinding,intake=store.intake(binding.intake);
       if(binding.token!==initial.token||intake.native?.owner?.token!==initial.token)return;
       if(session!.sessionId!==binding.session)await join();
+      // `crucible send` messages for this foreground arrive as the human's own input (#786).
+      if(session!.send)await drainCopilotInbox(foregroundSendInbox(initial.state,binding.intake),
+        request=>session!.send!({prompt:request.text,mode:'enqueue',clientTurnId:request.id}));
       if(idle&&idleGeneration!==checkedGeneration&&!pending.length){
         const generation=idleGeneration;checkedGeneration=generation;
         const priorReport=intake.native?.workflowReports?.pending;

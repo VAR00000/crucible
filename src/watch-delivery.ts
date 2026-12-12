@@ -2,7 +2,12 @@ import {spawn} from 'node:child_process';
 import {createHmac} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
+import {chatSendBudgetMs,claudeSessionLookup,resolveClaudeSession,type ClaudeSessionLookup} from './claude-sessions.ts';
 import {chatMessage,claudeChatSender,type ChatSender} from './superagent-chat.ts';
+import {codexChatSender,codexChatSessions} from './codex-chat.ts';
+import {copilotChatSender,copilotChatSessions} from './copilot-chat.ts';
+import {chatToolName} from './chat-cli.ts';
+import type {SuperagentTool} from './superagent-queue.ts';
 import {SuperagentWaking} from './superagent-waking.ts';
 import {watchBusy,type WatchQueue,type WatchResult,type WatchWake} from './watch-queue.ts';
 import {watchCommandEntry} from './watch-security.ts';
@@ -82,20 +87,32 @@ function runCommand(wake:CommandHook,json:string,signal:AbortSignal):Promise<Wat
 export class WatchDelivery {
   private readonly queue:WatchQueue;
   private readonly budgetMs:number;
+  private readonly chatBudgetMs:number;
   private readonly retryMs:number;
   private readonly now:()=>number;
   private readonly waking:SuperagentWaking;
-  private readonly sendChat:ChatSender;
+  private readonly transports:Record<SuperagentTool,{send:ChatSender;lookup:ClaudeSessionLookup}>;
   private readonly shutdown=new AbortController();
   private readonly running=new Map<string,Promise<void>>();
 
-  constructor(queue:WatchQueue,{budgetMs=15_000,retryMs=60_000,now=Date.now,env=process.env,sendChat=claudeChatSender(env)}:
-    {budgetMs?:number;retryMs?:number;now?:()=>number;env?:NodeJS.ProcessEnv;sendChat?:ChatSender}={}) {
+  /**
+   * budgetMs bounds hooks; chat sends can run a model turn, so they have their own, longer chatBudgetMs. Each chat goes
+   * through its identity's CLI (#779); `sendChat` and `lookupSessions` replace the transport for every CLI.
+   */
+  constructor(queue:WatchQueue,{budgetMs=15_000,chatBudgetMs=chatSendBudgetMs,retryMs=60_000,now=Date.now,env=process.env,
+    sendChat,lookupSessions}:
+    {budgetMs?:number;chatBudgetMs?:number;retryMs?:number;now?:()=>number;env?:NodeJS.ProcessEnv;sendChat?:ChatSender;
+      lookupSessions?:ClaudeSessionLookup}={}) {
     this.queue=queue;
     this.budgetMs=budgetMs;
+    this.chatBudgetMs=chatBudgetMs;
+    this.transports={
+      claude:{send:sendChat??claudeChatSender(env),lookup:lookupSessions??claudeSessionLookup(env)},
+      codex:{send:sendChat??codexChatSender(env),lookup:lookupSessions??codexChatSessions(env)},
+      copilot:{send:sendChat??copilotChatSender(env),lookup:lookupSessions??copilotChatSessions(env)},
+    };
     this.retryMs=retryMs;
     this.now=now;
-    this.sendChat=sendChat;
     this.waking=new SuperagentWaking(queue,now,env);
   }
 
@@ -119,14 +136,20 @@ export class WatchDelivery {
 
   private async deliverChat(name:string) {
     if(!await this.queue.verifyHooks()||this.shutdown.signal.aborted)return;
-    const claim=this.queue.reserveChatSend(name,this.now(),this.budgetMs+30_000);
+    const claim=this.queue.reserveChatSend(name,this.now(),this.chatBudgetMs+30_000);
     if(!claim)return;
-    const signal=AbortSignal.any([this.shutdown.signal,AbortSignal.timeout(this.budgetMs)]);
-    let failure:string|undefined;
-    try {failure=await this.sendChat(claim.session,chatMessage(claim),signal);}
+    const signal=AbortSignal.any([this.shutdown.signal,AbortSignal.timeout(this.chatBudgetMs)]);
+    let failure:string|undefined,reached=claim.session;
+    try {
+      const transport=this.transports[claim.tool]??this.transports.claude;
+      const target=await resolveClaudeSession(transport.lookup,claim,signal,chatToolName[claim.tool]);
+      if('failure' in target)failure=target.failure;
+      else if(signal.aborted)failure='Chat send timed out or stopped.';
+      else {reached=target.name;failure=await transport.send(reached,chatMessage(claim),signal,claim.sessionId??undefined);}
+    }
     catch {failure='Chat send command could not start.';}
     const retryAt=this.now()+this.retryMs*2**Math.min(claim.attempt-1,4);
-    await this.settle(()=>this.queue.settleChatSend(claim,failure,retryAt));
+    await this.settle(()=>this.queue.settleChatSend(claim,failure,retryAt,this.now(),reached));
   }
 
   private async deliver(name:string,auto:boolean) {

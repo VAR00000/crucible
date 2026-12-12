@@ -7,7 +7,7 @@ import {costBudgetHold} from './temporal-evidence-signatures.ts';
 type Report=NonNullable<NonNullable<NativeFrontend['workflowReports']>['pending']>;
 export interface CopilotReportSession {
  sessionId:string;
- send?:(options:{prompt:string;source:'system';mode:'enqueue';clientTurnId:string})=>Promise<string>;
+ send?:(options:{prompt:string;source?:'system';mode:'enqueue';clientTurnId:string})=>Promise<string>;
  getEvents?:()=>Promise<NativeDelegationEvent[]>;
  log:(message:string,options:{level:'info'|'warning'})=>Promise<unknown>;
 }

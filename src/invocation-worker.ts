@@ -1,5 +1,6 @@
 import {workerUsage} from './invocation-cost.ts';
 import {mutationFailure} from './mutation-check.ts';
+import {evaluateCoverage} from './coverage-check.ts';
 import { execFile, spawn } from 'node:child_process';
 import { closeSync, openSync, readFileSync, renameSync, writeFileSync, writeSync,existsSync,realpathSync,statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,7 +11,7 @@ import { claimInvocationStartup, invocationStartupDecision } from './invocation-
 import { assertTemporalIssueSources } from './issues.ts';
 import { processIdentity } from './process-identity.ts';
 import { DEFAULT_COMMAND_TIMEOUT_MS } from './timeouts.ts';
-import {checkEnvironment,checkInputFiles,failedCheckInputs} from './check-environment.ts';
+import {checkComparisonBase,checkEnvironment,checkInputFiles,failedCheckInputs} from './check-environment.ts';
 import {CHECK_FIXTURE_PREREQUISITE} from './temporal-evidence-signatures.ts';
 import {observeSharedCheck,retainedBusyCheckOutput,type CheckContention} from './shared-check.ts';
 import {runCodexWorker} from './codex-worker.ts';
@@ -26,6 +27,7 @@ import {prepareMvpHooks} from './mvp-native-hooks.ts';
 import {copilotForegroundEnv,reportFactoryPane} from './terminal-appearance.ts';
 import {nativeCompletion} from './native-worker-completion.ts';
 import {acquireExclusiveCheck,acquireVerificationSlot,attachWorkerJob,inspectWorkerJob,readWorkerJobScope,watchCheckOwner} from './windows-job.ts';
+import {listLinuxProcesses} from './linux-process-identity.ts';
 import {admitVerifierTransportStartup} from './verifier-transport-dispatch.ts';
 import {assertExpectedCodebaseMemory,codebaseMemoryCacheRoot,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryProviderArgs,
  codebaseMemoryRuntimeRoot,prepareCodebaseMemory} from './codebase-memory.ts';
@@ -103,6 +105,19 @@ async function admitInvocationStartup(): Promise<void> {
     catch(error){record('git-identity',{supplied:false,error:String(error)});}
   }
 }
+/** Kill root's live descendants, deepest first, then root, as taskkill /T /F does on Windows. */
+function stopLinuxTree(root: number) {
+  const processes = listLinuxProcesses(), order: number[] = [];
+  const visit = (pid: number) => {
+    for (const entry of processes.values()) if (entry.ppid === pid && entry.pid !== pid) visit(entry.pid);
+    order.push(pid);
+  };
+  visit(root);
+  for (const pid of order) {
+    try { process.kill(pid, 'SIGKILL'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+  }
+}
 function commandDeadline(expires: number | null) {
   if (expires===null) return;
   return setTimeout(() => {
@@ -119,6 +134,11 @@ function commandDeadline(expires: number | null) {
       return;
     }
     // The wrapper is still alive and owns this PID. Stop its entire descendant tree.
+    if (process.platform !== 'win32') {
+      try { stopLinuxTree(process.pid); }
+      catch (error) { record('stop-error', { id: invocation.id, error: String(error) }); }
+      return;
+    }
     execFile('taskkill.exe', ['/PID', String(process.pid), '/T', '/F'], { windowsHide: true }, error => {
       if (error) record('stop-error', { id: invocation.id, error: error.message });
     });
@@ -155,6 +175,7 @@ let verificationTiming: VerificationTiming | undefined;
 let checkInputs:string|undefined;
 let retryCheckInputs:string|undefined;
 let missingCheckLauncher=false;
+let coverageSince=0;
 function fixturePrerequisite(detail:string):never{
   throw Object.assign(Error(`Required check fixture prerequisite: ${detail}`),{code:CHECK_FIXTURE_PREREQUISITE});
 }
@@ -327,6 +348,8 @@ try{
     if(invocation.checkAdmission&&(!leasesEnabled||localCommand))await captureCheckInputs();
   }
   observeCheck();
+  // A report older than this run is stale; the margin covers coarse file times.
+  coverageSince=Date.now()-2000;
   // Agents and native sessions name executables; configured checks may name a Windows batch shim such as npm.
   const launch=invocation.agent||invocation.nativeCopilot?{executable:invocation.executable,args}:commandLaunch(invocation.executable,args,invocation.cwd);
   child=spawn(launch.executable, launch.args, {
@@ -334,7 +357,7 @@ try{
   ...(invocation.nativeCopilot?{stdio:'inherit',env:copilotForegroundEnv(process.env,Boolean(process.stdout.isTTY))}:
     {stdio:[input??'ignore',invocation.agent?'pipe':stdout,invocation.agent?'pipe':stderr],
       ...(invocation.checkAdmission||invocation.mutation?{env:{...process.env,
-        ...(invocation.checkAdmission?{HERDR_CHECK_BASE:invocation.checkAdmission.base,
+        ...(invocation.checkAdmission?{HERDR_CHECK_BASE:checkComparisonBase(invocation.checkAdmission),
           HERDR_CHECK_CANDIDATE:invocation.checkAdmission.candidate}:{}),
         ...(invocation.mutation?{HERDR_MUTATION_FILES:JSON.stringify(invocation.mutation.files)}:{})}}:{})}),
 });}catch(error){
@@ -423,6 +446,14 @@ child.once('close', async (exitCode, signal) => {
       failure=statSync(report).size>64*1024?'Mutation report exceeds 64 KiB.':
         mutationFailure(readFileSync(report,'utf8'),invocation.mutation.maxSurvivors);
     }catch(error){failure=`Could not read the mutation report: ${String(error)}`;}
+    if(failure)exitCode=1;
+  }
+  if(invocation.coverage&&exitCode===0&&!failure){
+    const {files,...spec}=invocation.coverage;
+    const measured=evaluateCoverage(invocation.cwd,spec,files,{base:invocation.checkAdmission?checkComparisonBase(invocation.checkAdmission):undefined,since:coverageSince});
+    // The Verifier reads the retained summary beside the check's logs.
+    if(measured.summary)writeFileSync(join(invocation.directory,'coverage.json'),JSON.stringify(measured.summary,null,2)+'\n');
+    failure=measured.failure;
     if(failure)exitCode=1;
   }
   const ownedCompletion=exitRequested&&nativeJournal?.complete&&!nativeJournal.error&&!failure;
