@@ -57,6 +57,16 @@ for(const width of [390,1440])test(`Superagent page and hold decision at ${width
     await listener.getByRole('button',{name:'Save permissions',exact:true}).click();
     await recordedAction('superagent-permissions');
     assert.deepEqual(recorded().at(-1),{kind:'superagent-permissions',name:'lookout',grant:['cancel'],revoke:[]});
+    // Owner authority is a per-project choice; lookout watches one project, so only that project is offered (#828).
+    assert.equal(await listener.getByRole('checkbox',{name:'owner',exact:true}).count(),0);
+    const ownerChoices=listener.getByRole('group',{name:'Owner authority'}).getByRole('checkbox');
+    assert.deepEqual(await ownerChoices.evaluateAll(inputs=>inputs.map(input=>(input as HTMLInputElement).value)),
+      [snapshot.superagent!.registrations[0]!.project]);
+    await ownerChoices.first().check();
+    const sent=recorded().length;
+    await listener.getByRole('button',{name:'Save permissions',exact:true}).click();
+    for(let attempt=0;attempt<100&&recorded().length===sent;attempt++)await new Promise(resolve=>setTimeout(resolve,50));
+    assert.deepEqual(recorded().at(-1)?.ownerProjects,[snapshot.superagent!.registrations[0]!.project]);
     await section.getByRole('button',{name:'Pause schedule Daily check',exact:true}).click();
     await recordedAction('superagent-schedule-pause');
     assert.deepEqual(recorded().at(-1),{kind:'superagent-schedule-pause',name:'Daily check',paused:true});

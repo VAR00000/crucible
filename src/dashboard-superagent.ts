@@ -1,7 +1,10 @@
 import type {ActionRequest,ActionResult} from './dashboard-actions.ts';
 import type {DashboardView,Decided,GoalView,Need} from './dashboard-model.ts';
 import {removeSuperagent} from './superagent-install.ts';
-import type {SuperagentSnapshot} from './superagent-queue.ts';
+import {existsSync} from 'node:fs';
+import {join} from 'node:path';
+import {FactoryStore} from './store.ts';
+import {allProjects,type SuperagentSnapshot} from './superagent-queue.ts';
 import {WatchQueue} from './watch-queue.ts';
 import {dashboardBanner,isDashboardBannerSummary} from './watch-events.ts';
 
@@ -48,6 +51,19 @@ export function withSuperagentDashboard(view:DashboardView,superagent:Superagent
     recent:view.recent.map(attach),history:view.history.map(attach)};
 }
 
+/** Refuses a project the owner ticks that is not registered (any more), before anything is saved. */
+function assertRegisteredProjects(state:string,superagents:WatchQueue['superagents'],name:string,wanted:string[]){
+  const current=superagents.get(name).ownerProjects??[];
+  const named=wanted.filter(project=>project!==allProjects&&!current.includes(project));
+  if(!named.length)return;
+  const store=existsSync(join(state,'factory.sqlite'))?new FactoryStore(join(state,'factory.sqlite'),{readOnly:true}):undefined;
+  try{
+    const registered=new Set(store?.projects().map(project=>project.id));
+    const missing=named.find(project=>!registered.has(project));
+    if(missing!==undefined)throw Error(`No registered project has the id ${missing}.`);
+  }finally{store?.close();}
+}
+
 export function dashboardSuperagentAction(state:string,action:ActionRequest):ActionResult {
   const queue=new WatchQueue(state,{busyMs:750}),{superagents}=queue;
   try{
@@ -69,10 +85,18 @@ export function dashboardSuperagentAction(state:string,action:ActionRequest):Act
         if(typeof event!=='string')break;
         superagents.release(event);
         return {ok:true,message:'Claim released.'};
-      case 'superagent-permissions':
+      case 'superagent-permissions': {
+        const {ownerProjects}=action;
         if(typeof name!=='string'||!Array.isArray(grant)||!Array.isArray(revoke))break;
-        superagents.permissions(name,grant,revoke);
+        if(ownerProjects!==undefined&&(!Array.isArray(ownerProjects)||ownerProjects.some(item=>typeof item!=='string')))break;
+        // Owner authority is granted per project, so one click never hands over every project by accident (#828).
+        if([...grant,...revoke].includes('owner'))return {ok:false,message:'Choose the projects for owner authority.'};
+        if(ownerProjects){
+          assertRegisteredProjects(state,superagents,name,ownerProjects);
+          superagents.setPermissionsAndOwnerProjects(name,grant,revoke,ownerProjects);
+        }else superagents.permissions(name,grant,revoke);
         return {ok:true,message:'Superagent permissions saved.'};
+      }
       case 'superagent-limits':
         if(typeof name!=='string'||!limits||typeof limits!=='object'||Array.isArray(limits))break;
         superagents.setWakeLimits(name,limits);

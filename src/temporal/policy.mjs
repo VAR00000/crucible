@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {dirname,join} from 'node:path';
-import {GitDelivery} from '../git.ts';
+import {DeliveryPolicyChanged,GitDelivery} from '../git.ts';
 import {changeImpact} from '../change-impact.ts';
 import {LEGACY_PROJECT_FILE,loadProject,missingChecks,PROJECT_FILE,projectCheckInvocations,projectFileName,requiredProjectChecks} from '../project.ts';
 import {invocationTimeouts} from '../timeouts.ts';
@@ -14,6 +14,11 @@ export async function preparePolicy(author,candidate,base,project,verificationSl
     if(!project.checks.length&&!project.bootstrap)throw Error(missingChecks);
     const git=new GitDelivery();
     if(await git.candidate(author.cwd)!==candidate)throw Error('Candidate changed before policy capture');
+    if(project.delivery){
+      // Only a changed policy file is the Developer's to repair. A redirected branch or a Git failure stops here.
+      try{await git.checkDelivery(project,candidate);}
+      catch(error){if(error instanceof DeliveryPolicyChanged)return {repairRequired:true,finding:error.message};throw error;}
+    }
     let effective;
     if(project.bootstrap){
       const declared=await bootstrapChecks(git,author.cwd,candidate,project);
@@ -28,14 +33,18 @@ export async function preparePolicy(author,candidate,base,project,verificationSl
     const ciChecks=admitChecks==='contribution'?[]:project.ciChecks??[];
     if(ciChecks.length&&!required.length)throw Error('A CI check requires at least one local check');
     scheduled.reuseOnIntegration=required.map(check=>check.tier!=='full'&&!check.runOnIntegration);
-    const checkAdmission=admitChecks?{candidate,base,...(admitChecks==='target'?{target:{repo:project.repo,target:project.target}}:{})}:undefined;
+    // Keep the CAS and receipt base at the branch tip. Affected checks and coverage compare the full feature.
+    const delivery=admitChecks==='target'?project.delivery:undefined;
+    const target={repo:project.repo,target:project.target,...(delivery?{delivery}:{})};
+    const checkAdmission=admitChecks?{candidate,base,...(admitChecks==='target'?{target}:{})}:undefined;
+    const checkImpact=delivery&&delivery.base!==base?await changeImpact(git,author.cwd,delivery.base,candidate):impact;
     const checkOwner=effective===project?author:{...author,id:author.id+'-affected',directory:join(author.directory,'affected-checks')};
     const workspace=bindWorkspace&&admitChecks?(effective.cleanChecks===false?'developer':'clean'):undefined;
     // Check receipts use this logical path. Execution gets a fresh checkout beside it.
     const cwd=workspace==='clean'?join(process.env.HERDR_TEMPORAL_FACTORY_STATE??dirname(author.directory),'c',
       createHash('sha256').update(author.cwd).digest('hex').slice(0,24)):author.cwd;
     const checks=projectCheckInvocations({...checkOwner,cwd},required,timeouts.check,verificationSlot,checkAdmission,policyHash,project.repo,
-      [...new Set(impact.files.flatMap(file=>file.previousPath?[file.previousPath,file.path]:[file.path]))])
+      [...new Set(checkImpact.files.flatMap(file=>file.previousPath?[file.previousPath,file.path]:[file.path]))])
       .map(spec=>workspace?{...spec,checkWorkspace:workspace}:spec);
     const conflicts=await leftoverConflictMarkers(git,author.cwd,base,candidate);
     if(conflicts)return {checks,impact,policyHash,repairRequired:true,finding:`Candidate contains leftover Git conflict markers:\n${conflicts}`};

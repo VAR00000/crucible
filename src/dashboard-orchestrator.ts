@@ -57,19 +57,26 @@ export function orchestratorButton(running:string|undefined,missing:string[]):Or
 }
 
 /** The prerequisites an interactive start needs, checked in a child process so the dashboard never blocks; cached a minute. */
-const checked = new Map<string,{at:number;missing:Promise<string[]>}>();
+const checked = new Map<string,{at:number;missing:Promise<string[]>;result?:string[];}>();
+/** Render immediately. An explicit launch always waits for the current prerequisite check. */
+export function prerequisiteStatus(file:string|undefined):string[]{
+  void missingFor(file);
+  return checked.get(file??'')?.result??['Checking Orchestrator prerequisites.'];
+}
 export function missingFor(file:string|undefined):Promise<string[]> {
   const key = file ?? '';
   const cached = checked.get(key);
-  if (cached && Date.now()-cached.at<60_000) return cached.missing;
+  if (cached && (!cached.result||Date.now()-cached.at<60_000)) return cached.missing;
   const script = `const {missingPrerequisites}=await import(${JSON.stringify(new URL('./prerequisites.ts',import.meta.url).href)});
 const {readBackendConfiguration,projectBackendLayer}=await import(${JSON.stringify(new URL('./backend-config.ts',import.meta.url).href)});
 const file=${JSON.stringify(file??null)};
 console.log(JSON.stringify(missingPrerequisites(readBackendConfiguration(process.env.LOCALAPPDATA,file?projectBackendLayer(file):undefined))));`;
   const missing = exec(process.execPath,['--no-warnings','--input-type=module','-e',script],{windowsHide:true,timeout:45_000,cwd:factoryRoot})
     .then(({stdout})=>JSON.parse(stdout.trim().split('\n').at(-1)!) as string[])
-    .catch(()=>[] as string[]);
-  checked.set(key,{at:Date.now(),missing});
+    .catch(()=>['Could not check Orchestrator prerequisites. Run crucible doctor.']);
+  // Keep showing the last result while a stale one is rechecked.
+  checked.set(key,{at:Date.now(),missing,...(cached?.result?{result:cached.result}:{})});
+  void missing.then(result=>checked.set(key,{at:Date.now(),missing,result}));
   return missing;
 }
 
