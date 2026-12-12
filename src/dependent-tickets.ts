@@ -57,6 +57,14 @@ export function retainedPlan(state:string,intake:Intake):RetainedPlan|undefined{
   }
 }
 
+/**
+ * The project a goal was admitted with: its retained manifest, then its captured project, then the registered one.
+ * After an in-place target move, only the last one shows the new target.
+ */
+export function goalProject(store:FactoryStore,intake:Intake,state=stateLocation(store.filename)):Project{
+  return retainedGoalCapture(state,intake)?.project??intake.temporalProject??store.project(intake.project);
+}
+
 export function retainedGoalCapture(state:string,intake:Intake):{intake:Intake;project:Project}|undefined{
   const revision=intake.temporalAdmission?.revision??intake.temporalGoalManifest?.revision;
   if(revision===undefined||!Number.isSafeInteger(revision))return;
@@ -119,7 +127,8 @@ export function captureDependants(state:string,source:Intake,project:Project,bin
   }
   if(!report.receipts.some(receipt=>blockedRoots(report.receipts,receipt.key).includes(root.key)))return;
   const retained=retainedPlan(state,source);
-  if(!retained||retained.project&&!sameTarget(retained.project,project)||report.progressUnavailable)return unavailable();
+  if(retained?.project&&!sameTarget(retained.project,project))return problem(`The project moved to ${project.target} since this goal ran on ${retained.project.target}.`);
+  if(!retained||report.progressUnavailable)return unavailable();
   try{validatePlan(retained.plan,retained.brief.acceptance);}catch{return unavailable();}
   const title=plainText(retained.brief.outcome).replace(/\s+/g,' ').trim();
   const keys=new Set(report.receipts.map(receipt=>receipt.key));
@@ -173,7 +182,7 @@ export function dependentOffers(store:FactoryStore,intakes:Intake[],read:GoalRep
     if(!capture||!binding||receipt?.key!==binding.outcome||receipt.status!=='Delivered')continue;
     if('reason' in capture){offers.set(intake.id,capture);continue;}
     if(!sameTarget(capture.project,project)){
-      offers.set(intake.id,problem('The rerun used a different target from the original goal.'));continue;
+      offers.set(intake.id,problem(`The rerun ran on ${project.target}, not on ${capture.project.target} where the original goal ran; the project may have moved target.`));continue;
     }
     const retries=originRetries.get(capture.source.id)??[];
     retries.push({attempt,capture,binding,commit:deliveredCommit(binding,report?.progress?.find(child=>child.key===receipt.key))});

@@ -12,7 +12,8 @@ import {FactoryStore} from '../src/store.ts';
 import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
 import {WatchDelivery} from '../src/watch-delivery.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
-import {cliDouble} from './superagent-fixture.ts';
+import {cliDouble,insideClaudeCode} from './superagent-fixture.ts';
+import {randomUUID} from 'node:crypto';
 
 const log = '.crucible-run/admitted-commands.jsonl';
 const script = '.claude/crucible-guard.mjs';
@@ -373,24 +374,37 @@ test('a remote writer request reaches the connected chat once and accepts only m
   const queue=new WatchQueue(state,{autoOwnerWake:false,busyMs:750});
   const messages:{session:string;text:string}[]=[];
   t.mock.method(queue,'verifyHooks',async()=>true);
-  const delivery=new WatchDelivery(queue,{sendChat:async (session,text)=>{messages.push({session,text});return undefined;}});
+  const delivery=new WatchDelivery(queue,{lookupSessions:async()=>undefined,sendChat:async (session,text)=>{messages.push({session,text});return undefined;}});
   t.after(async()=>{
     try{await delivery.stop();}
     finally{queue.close();rmSync(state,{recursive:true,force:true});}
   });
 
   const token='sa_'+'a'.repeat(43),otherToken='sa_'+'b'.repeat(43);
-  const cli=cliDouble(state,{},token,state),other=cliDouble(state,{},otherToken,state);
+  const modules={'./superagent-chat.ts':`
+    export const claudeChatSessions=()=>async()=>undefined;
+    export const claudeChatSender=()=>async (session,text)=>{
+      if(text!=='Crucible: connection test')throw Error('Missing connection test');
+      if(!['connected-chat','unrelated-chat'].includes(session))return 'Claude Code session not found.';
+    };
+  `};
+  // The test may itself run inside Claude Code, so each chat connects from a stand-in Claude Code process with its own
+  // session ID, and the owner acts from another Claude Code session. Otherwise the owner would be refused (#772).
+  const chatEnv={CLAUDE_CODE_SESSION_ID:undefined};
+  const cli=cliDouble(state,modules,token,state,chatEnv),other=cliDouble(state,modules,otherToken,state,chatEnv);
+  const owner=cliDouble(state,modules,token,state,{CLAUDECODE:'1',CLAUDE_CODE_SESSION_ID:randomUUID()});
   queue.installSuperagent({...superagentDefaults,name:'writer-chat',credential:'fixture',tokenHash:hashSuperagentToken(token),tool:'claude'});
   queue.installSuperagent({...superagentDefaults,name:'other-chat',credential:'fixture',tokenHash:hashSuperagentToken(otherToken),tool:'claude'});
-  const run=(args:string[],name?:string)=>cli(args,name);
+  const run=(args:string[],name?:string)=>name?cli(args,name):owner(args);
   const ok=(result:ReturnType<typeof run>)=>assert.equal(result.status,0,result.stderr);
   const refused=(result:ReturnType<typeof run>,pattern:RegExp)=>{
     assert.equal(result.status,1,result.stdout);
     assert.match(result.stderr,pattern);
   };
-  ok(run(['superagent','connect','--session','connected-chat'],'writer-chat'));
-  ok(other(['superagent','connect','--session','unrelated-chat'],'other-chat'));
+  for(const result of insideClaudeCode(state,[
+    cliDouble(state,modules,token,state,{CLAUDE_CODE_SESSION_ID:randomUUID()}).command(['superagent','connect','--session','connected-chat'],'writer-chat'),
+    cliDouble(state,modules,otherToken,state,{CLAUDE_CODE_SESSION_ID:randomUUID()}).command(['superagent','connect','--session','unrelated-chat'],'other-chat')]))
+    ok(result as ReturnType<typeof run>);
   const input={project:'fixture',goal:'goal',ticket:'ticket-1',attempt:1,superagent:'writer-chat',runBranch:'runs/ticket-1',
     repositoryUrl:'file:///fixture/repository',brief:'Write the requested change.\nRun the captured checks.'};
   const request=queue.requestRemoteWriter(input);
@@ -417,10 +431,14 @@ test('a remote writer request reaches the connected chat once and accepts only m
   assert.equal(messages.length,1);
   assert.equal(messages[0]!.session,'connected-chat');
   assert.ok(messages[0]!.text.startsWith(`Crucible: remote-writer-request (event ${request.id})`));
-  for(const text of [input.runBranch,input.repositoryUrl,input.brief,
-    `crucible remote-run started ${request.id} --session <id> [--url <url>] --as writer-chat`,
-    `crucible remote-run finished ${request.id} --commit <sha> --as writer-chat`,
-    `crucible remote-run failed ${request.id} --reason <text> --as writer-chat`])assert.ok(messages[0]!.text.includes(text),text);
+  for(const text of [input.runBranch,input.repositoryUrl,`crucible remote-run brief ${request.id} --as writer-chat`])
+    assert.ok(messages[0]!.text.includes(text),text);
+  assert.ok(!messages[0]!.text.includes(input.brief),'The chat message leaves the brief to the brief command');
+  const briefOutput=run(['remote-run','brief',request.id],'writer-chat');
+  ok(briefOutput);
+  assert.equal(briefOutput.stdout,input.brief+'\n');
+  refused(other(['remote-run','brief',request.id],'other-chat'),/no remote writer request/i);
+  refused(run(['remote-run','brief',request.id]),/--as is required/);
 
   const sessionUrl='https://192.0.2.1/session';
   const start=['--session','cloud-session','--url',sessionUrl];

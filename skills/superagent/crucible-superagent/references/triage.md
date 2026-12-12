@@ -23,7 +23,7 @@ From `crucible superagent brief <event> --as <name> --json`:
 
 ## 3. Decide who answers
 
-When a separable part could ship independently and further repairs would delay it, get the owner's approval and run `crucible narrow --intake <intake-id> <outcome>` in the authorized owner context while repair is active. The next eligible rejection brings the request to triage, even below `triage.narrowingRounds`. Send any proposed acceptance deferral to the owner through this path. **Narrow as proposed** appears after independent clearance. The owner approves it for the current brief unless the project authorizes automatic application. Read the objection when review cannot clear it. At delivery, verify the **Narrowed** link and the final Verifier's evidence for each kept criterion on the delivered commit.
+When a separable part could ship independently and further repairs would delay it, bring the owner a narrowing recommendation while repair is active. Narrowing is an owner action outside the connected chat; the chat cannot run `crucible narrow`. The next eligible rejection brings the request to triage, even below `triage.narrowingRounds`. Send any proposed acceptance deferral to the owner through this path. **Narrow as proposed** appears after independent clearance. The owner approves it for the current brief unless the project authorizes automatic application. Read the objection when review cannot clear it. At delivery, verify the **Narrowed** link and the final Verifier's evidence for each kept criterion on the delivered commit.
 
 - Covered by documents, earlier owner answers, or it only *tightens or clarifies* without changing the product → you answer, and report it.
 - Changes what the product does or how it reads to users (style rules, what gets rejected, what gets shown) and nothing settles it → the human. Give your recommendation and the cost of waiting (which tickets are stuck behind it).
@@ -31,7 +31,9 @@ When a separable part could ship independently and further repairs would delay i
 
 ## 4. Choose an answer
 
-Select an offered ticket answer by ID and give the reason from the event evidence. Before using a proposed ruling, check its decidable rule, scope, residual risk and "Now refused" list. For a different ruling, recommend a bounded scope to the owner with the affected requirement, observable test and product consequences.
+Select an offered ticket answer by ID and give the reason from the event evidence. Before using a proposed ruling, check its decidable rule, scope, residual risk and "Now refused" list. For a different ruling, recommend a bounded scope to the owner with the affected requirement, observable test and product consequences. Once the owner states the ruling, answer the hold with `{"decision":"<the owner's ruling>","reason":"<evidence>"}` under the `amend` grant. Crucible records it and applies it as an amendment.
+
+When the Verifier keeps asking for a failing run that cannot exist, such as for a rule or invariant that already holds before the change or for a module that does not exist yet, recommend this ruling: a stub with the public interface that fails on its assertion is the failing run for new code, and a deliberate break of the finished code, shown failing and then passing, is the failing run for a rule that already holds.
 
 ## 5. After answering
 
@@ -42,6 +44,6 @@ Select an offered ticket answer by ID and give the reason from the event evidenc
 
 ## Timing rules of thumb
 
-- Step in at the **second** repeat of a class. Crucible does the same: a finding the Verifier marks as an undefined term goes to the Orchestrator for a ruling at once, repairs stop at the second rejection of one class at the same spot, and the proposed ruling reaches the owner as a plain three-line card with one recommended action. It is not applied without the owner unless `triage.autoApply` is on. Each extra round costs 15–30 minutes.
+- Step in at the **second** repeat of a class. Crucible does the same: a finding the Verifier marks as an undefined term goes to the Orchestrator for a ruling at once, repairs stop at the second rejection of one class at the same spot, and the proposed ruling reaches the owner as a plain three-line card with one recommended action. It is not applied without the owner unless `triage.autoApply` is on. Each extra round costs 15–30 minutes. Before anyone turns `triage.autoApply` on, check `crucible triage report`: it lists proposals that would have applied but the owner refused.
 - One ticket at nine rounds means the brief was wrong. Fix the *next* brief, not just this ticket.
 - A stuck ticket blocks its dependents. Always tell the human what is waiting behind a pending decision.
