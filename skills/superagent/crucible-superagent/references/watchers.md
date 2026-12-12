@@ -4,7 +4,7 @@
 
 1. Get the owner's choice of state directory, agent tool, and project or goal scope. After confirmation, set up the identity using the owner-authorized chat tools. Setup's Q14 creates a wait registration across all projects or adopts the existing `superagent` registration with its saved scope. For a new scoped identity, skip Q14 and use the install command with the owner's project ID. For a goal-only scope, replace `--project '<project id>'` with `--goal '<goal id>'`. Keep both flags if the owner chose both. Omit scope flags only with the owner's choice to listen across all projects.
 
-   For the owner's connected Claude Code chat, reuse `superagent` when setup installed it for this chat. If absent, use `crucible superagent install superagent --tool claude --project '<project id>' --state '<state directory>'`. Connect from the named chat as directed in [installation operations](../../crucible-operate/SKILL.md).
+   For the owner's connected chat, reuse `superagent` when setup installed it for this chat. If absent, use `crucible superagent install superagent --tool <tool> --project '<project id>' --state '<state directory>'`, where `<tool>` is the chat's CLI (`claude`, `codex` or `copilot`). Connect from the named chat as directed in [installation operations](../../crucible-operate/SKILL.md).
 
    For a launcher that starts a standing session, use
 
@@ -30,7 +30,7 @@
    crucible superagent heartbeat --as $env:CRUCIBLE_SUPERAGENT_NAME --json
    ```
 
-   Use the selected identity's name and check for `listening: true`. If using manual listening, run `crucible watch wait --name $env:CRUCIBLE_SUPERAGENT_NAME --as $env:CRUCIBLE_SUPERAGENT_NAME --timeout 120`. Keep one wait at a time and repeat it after an empty timeout. If the harness starts a new shell for each command, load the token from the file and reuse the session's UUID in that shell. In a Claude Code chat, leave `CRUCIBLE_SUPERAGENT_RUN` unset: Crucible uses one run for the whole chat. Never generate a new UUID per command, because a claim made under one run locks out the next until it expires. A separate listening session gets its own UUID. Automatic waking needs no harness background command.
+   Use the selected identity's name and check for `listening: true`. If using manual listening, run `crucible watch wait --name $env:CRUCIBLE_SUPERAGENT_NAME --as $env:CRUCIBLE_SUPERAGENT_NAME --timeout 120`. Keep one wait at a time and repeat it after an empty timeout. If the harness starts a new shell for each command, load the token from the file and reuse the session's UUID in that shell. In a Claude Code, Codex or Copilot CLI chat, leave `CRUCIBLE_SUPERAGENT_RUN` unset: Crucible uses one run for the whole chat. Never generate a new UUID per command, because a claim made under one run locks out the next until it expires. A separate listening session gets its own UUID. Automatic waking needs no harness background command.
 
 ## Handle each kind
 

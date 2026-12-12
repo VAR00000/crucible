@@ -245,7 +245,7 @@ function releaseFixture(t: TestContext,writeRelease?:(root:string,phase:'previou
     smoke:()=>{calls.push('smoke');assert.ok(existsSync(join(root,'dist','new')));},
     dashboard:async()=>{calls.push('dashboard');return 'http://127.0.0.1:8240/';},
   };
-  return {root,previous,next,calls,options,active,idle,processes,must};
+  return {root,previous,next,calls,options,active,idle,processes,must,git:(...args:string[])=>git(args)};
 }
 
 const restartAddress = '127.0.0.1:7311';
@@ -1082,6 +1082,7 @@ for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous',
         if (args[0] === 'ls-remote') return {ok: true, text: remote + '\t' + args.at(-2)};
         if (args[0] === 'fetch') return {ok: true, text: ''};
         if (args.includes('FETCH_HEAD^{commit}')) return {ok: true, text: remote};
+        if (args[0] === 'merge-base') return {ok: f.git(...args).status === 0, text: ''};
         return {ok: true, text: f.must(...args)};
       },
       activate: async (_profile, next, states, beforeStop, selection) => {

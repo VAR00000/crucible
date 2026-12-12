@@ -543,7 +543,7 @@ const fallbackPhase = {delivered:'delivered',running:'running',blocked:'blocked'
 /** A ticket's repairs per cause, never one summed count: "rejected by Verifier 2 · check failed 1". */
 export function repairLabel(outcome) {
   const kinds = outcome.repairKinds;
-  return kinds ? [['rejected by Verifier',kinds.verifier],['check failed',kinds.check],['merge',kinds.merge]].filter(([,count])=>count).map(([word,count])=>word+' '+count).join(' · ')
+  return kinds ? [['rejected by Verifier',kinds.verifier],['check failed',kinds.check],['merge',kinds.merge],['sent back before review',kinds.submission]].filter(([,count])=>count).map(([word,count])=>word+' '+count).join(' · ')
     : outcome.rounds ? outcome.rounds===1 ? '1 repair' : outcome.rounds+' repairs' : '';
 }
 /** What one node of the graph says: number, title, phase as icon and word, repair round, what it still waits for and how many runs it had. */

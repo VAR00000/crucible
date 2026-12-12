@@ -17,6 +17,8 @@ import {bundledNpmCli} from '../src/npm-cli.ts';
 import {Connection} from '@temporalio/client';
 import {dashboardCredentials, dashboardRecordFile, legacyDashboardCredentials} from '../src/dashboard-auth.ts';
 import {dashboardTask} from '../src/dashboard-task.ts';
+import {dashboardListeners} from '../src/dashboard-launch.ts';
+import {compareReleaseVersions} from '../src/release-version.ts';
 import {installer} from '../src/installer.ts';
 import {createInstallerSystem, type InstallerSystem} from '../src/installer-system.ts';
 import {readQuestions} from '../src/installer-questions.ts';
@@ -170,6 +172,8 @@ function fixture(t: TestContext, {setupSuperagent = false, version = installedVe
         writeFileSync(join(root, 'package.json'), JSON.stringify({name:'crucible',version}));
       }
       if (args[0] === 'branch') return {ok: true, text: 'main'};
+      // Only setup's channel check (HEAD on main) is an ancestor by default; update's target is no descendant unless a test says so.
+      if (args[0] === 'merge-base' && args[1] === '--is-ancestor' && args[2] !== 'HEAD') return {ok: false, text: ''};
       if (args[0] === 'fetch') fetched = true;
       if (args[0] === 'ls-remote') return {ok: true, text: (args.at(-2)==='refs/tags/v'+version&&!fetched?'a':'b').repeat(40)+'\t'+args.at(-2)};
       if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return {ok: false, text: ''};
@@ -1481,7 +1485,7 @@ test('setup reports failed prerequisites in a dry run', async t => {
 
 const expectedSetupModels = {
   codex: {default: testModel.modelId, developer: testModel.modelId, verifier: 'gpt-6.2-astra', rulingReview: 'gpt-6.2-astra'},
-  copilot: {default: 'gpt-6.1-sol', developer: testModel.modelId, verifier: 'gpt-6.2-astra', rulingReview: 'gpt-6.1-sol'},
+  copilot: {default: testModel.modelId, developer: testModel.modelId, verifier: 'gpt-6.2-astra', rulingReview: 'gpt-6.2-astra'},
   claude: {default: 'claude-sonnet-5-5', developer: 'claude-sonnet-5-5', verifier: 'claude-opus-5-5', rulingReview: 'claude-opus-5-5'},
 };
 
@@ -1497,7 +1501,8 @@ for (const cli of ['codex', 'copilot', 'claude'] as const) {
     assert.ok(output.includes(`PASS | orchestrator model and effort | ${cli} / ${expected.default} / medium`));
     assert.ok(output.includes(`PASS | triage model and effort | ${cli} / ${expected.default} / medium`));
     for (const role of ['developer', 'verifier', 'rulingReview'] as const) {
-      const effort = cli === 'claude' || role !== 'rulingReview' ? 'medium' : 'high';
+      // One effort policy by model line (#784): OpenAI reviewers at high, everything else at medium.
+      const effort = cli === 'claude' || role === 'developer' ? 'medium' : 'high';
       assert.ok(output.includes(`PASS | ${role} model and effort | ${cli} / ${expected[role]} / ${effort}`), output);
     }
     assert.doesNotMatch(output, /haiku/i);
@@ -1913,7 +1918,7 @@ for (const managed of [false, true]) for (const location of ['default state', 'n
   });
 }
 
-test('a downgrade without an installed changelog reports that there are no notes',async t=>{
+test('a downgrade to the other channel without an installed changelog reports that there are no notes',async t=>{
   const f = fixture(t);
   assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
   const changelog = join(f.root,'CHANGELOG.md');
@@ -1924,7 +1929,9 @@ test('a downgrade without an installed changelog reports that there are no notes
     rmSync(changelog);
     writeFileSync(join(f.root,'package.json'),JSON.stringify({name:'crucible',version:'4.5.5'}));
   };
-  assert.equal(await f.run(['update','v4.5.5']),0,f.output.join('\n'));
+  // A same-channel downgrade is refused (#871); returning to an older release switches channel.
+  assert.equal(await f.run(['update','v4.5.5-canary.20261201','--channel','canary']),0,f.output.join('\n'));
+  assert.match(f.output.join('\n'),/4\.5\.5-canary\.20261201 is older than the installed 4\.5\.6\. Returning to it restores the upgrade backup/);
   assert.match(f.output.at(-1)!,/No release notes for this version range/);
   assert.doesNotMatch(f.output.at(-1)!,/Old checkout instructions/);
 });
@@ -2003,6 +2010,134 @@ test('update advances an installed canary through a same-day sequence and the ne
     assert.equal(installed?.channel, 'canary');
     assert.ok(f.output.some(line=>line.startsWith('Installed Crucible '+version+' ')));
   }
+});
+
+// Public tags as `git ls-remote --tags <repository> refs/tags/v*` lists them; annotated tags add a peeled `^{}` line.
+function publishedTags(f: ReturnType<typeof fixture>, tags: Record<string, string>) {
+  const run = f.system.run!;
+  f.system.run = (...call) => {
+    const [command, args] = call;
+    if (command === 'git' && args[0] === 'ls-remote' && args[1] === '--tags' && args.at(-1) === 'refs/tags/v*') {
+      f.calls.push([command, ...args].join(' '));
+      return {ok: true, text: Object.entries(tags).flatMap(([tag, commit]) =>
+        ['f'.repeat(40)+'\trefs/tags/'+tag, commit+'\trefs/tags/'+tag+'^{}']).join('\n')};
+    }
+    return run(...call);
+  };
+}
+
+test('production scenario #871: an install recorded as 1.4.1 from a canary checkout updates to the next 1.4.1 canary', async t => {
+  // The owner's steps (2026-12-12, Windows 11 26220): setup from the 1.4.1-canary.20261211.5 commit recorded
+  // "1.4.1 stable"; `crucible update --channel canary` to 1.4.1-canary.20261212 then refused it as a downgrade.
+  const f = fixture(t, {version: '1.4.1'});
+  const installed = 'a'.repeat(40), next = 'b'.repeat(40);
+  const failTags = f.system.run!;
+  f.system.run = (...call) => call[0] === 'git' && call[1][0] === 'ls-remote' && call[1].at(-1) === 'refs/tags/v*'
+    ? {ok: false, text: ''} : failTags(...call);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  assert.deepEqual([readReleaseHistory(f.state).at(-1)?.version, readReleaseHistory(f.state).at(-1)?.channel], ['1.4.1', 'stable'],
+    'the record the released 1.4.1 canaries wrote');
+  f.system.run = failTags;
+  publishedTags(f, {'v1.4.0': '0'.repeat(40), 'v1.4.1-canary.20261211.5': installed, 'v1.4.1-canary.20261212': next});
+  const run = f.system.run!;
+  f.system.run = (...call) => {
+    const [command, args] = call;
+    if (command === 'git' && args[0] === 'merge-base' && args[1] === '--is-ancestor' && args[2] === installed && args[3] === next) {
+      f.calls.push([command, ...args].join(' '));
+      return {ok: true, text: ''};
+    }
+    return run(...call);
+  };
+  f.system.latestRelease = async channel => channel === 'canary' ? 'v1.4.1-canary.20261212' : 'v1.4.0';
+  let selection: Parameters<InstallerSystem['activate']>[4] | undefined;
+  f.system.activate = async (_profile, commit, _states, beforeStop, selected) => {
+    assert.equal(commit, next);
+    selection = selected;
+    await beforeStop();
+    f.calls.push('activate');
+  };
+  assert.equal(await f.run(['update', '--channel', 'canary']), 0, f.output.join('\n'));
+  assert.ok(selection);
+  assert.equal(selection.previousVersion, '1.4.1-canary.20261211.5');
+  // The rule every installed activator since 1.4.0 applies: a lower target version is a downgrade.
+  assert.ok(compareReleaseVersions(selection.version, selection.previousVersion!) > 0, 'the installed activator sees an upgrade');
+  assert.match(f.output.join('\n'), /1\.4\.1-canary\.20261212 contains the installed commit aaaaaaa, so this is an upgrade from 1\.4\.1-canary\.20261211\.5\./);
+  assert.deepEqual([readReleaseHistory(f.state).at(-1)?.version, readReleaseHistory(f.state).at(-1)?.updatedFrom],
+    ['1.4.1-canary.20261212', '1.4.1-canary.20261211.5']);
+});
+
+test('setup from a published canary commit records that canary, not the package.json core (#871)', async t => {
+  const f = fixture(t, {version: '1.4.1'});
+  publishedTags(f, {'v1.4.1-canary.20261211.4': 'c'.repeat(40), 'v1.4.1-canary.20261211.5': 'a'.repeat(40)});
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  assert.equal(readReleaseHistory(f.state).at(-1)?.version, '1.4.1-canary.20261211.5');
+});
+
+test('update refuses an older release on the same channel before stopping anything (#871)', async t => {
+  const f = fixture(t, {version: '4.6.0'});
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.system.linked = () => ({root: f.root, valid: true});
+  f.calls.length = 0;
+  assert.equal(await f.run(['update', 'v4.5.6']), 1, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /4\.5\.6 is older than the installed 4\.6\.0 on the same channel/);
+  assert.ok(!f.calls.includes('activate'));
+});
+
+test('production scenario #872: update names every blocker at once and changes nothing; the dry run proves the fix', async t => {
+  // The owner's steps: a running goal, then the dashboard port, then the version direction, each found only after the last fix.
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const before = readdirSync(f.state);
+  f.calls.length = 0;
+  f.output.length = 0;
+  f.system.linked = () => ({root: f.root, valid: true});
+  f.system.active = async () => [{workflowId: 'goal-26-tickets', state: f.state, title: 'Build the shop'}];
+  f.system.checkUpgradeDashboard = async () => { throw Error('Dashboard port 8240 is unavailable. listen EADDRINUSE: address already in use 127.0.0.1:8240'); };
+  f.system.freeDisk = () => 0n;
+  for (const dry of [true, false]) {
+    f.output.length = 0;
+    assert.equal(await f.run(['update', ...(dry ? ['--dry-run'] : [])]), 1, f.output.join('\n'));
+    const text = f.output.join('\n');
+    assert.match(text, /cannot start\. Nothing was changed; fix these first:/);
+    for (const blocker of [/Drain these goals[\s\S]*goal-26-tickets[\s\S]*a paused goal still counts/, /EADDRINUSE/, /free disk space/]) assert.match(text, blocker);
+  }
+  assert.ok(!f.calls.some(call => call === 'activate' || call.startsWith('git fetch ') || call === 'stop dashboard'));
+  assert.deepEqual(readdirSync(f.state), before);
+
+  f.system.active = async () => [];
+  f.system.checkUpgradeDashboard = async () => {};
+  f.system.freeDisk = () => 1n << 40n;
+  f.output.length = 0;
+  assert.equal(await f.run(['update', '--dry-run']), 0, f.output.join('\n'));
+  assert.match(f.output.at(-1)!, /Dry run: update 4\.5\.6 -> 4\.6\.0 \(stable\) passed every check/);
+  assert.ok(!f.calls.includes('activate'));
+  assert.deepEqual(readdirSync(f.state), before, 'the dry run makes no backups');
+  assert.equal(readReleaseHistory(f.state).at(-1)?.version, '4.5.6');
+
+  // A failed activation says the previous release is still installed and how to bring its services back.
+  f.system.activate = async (_profile, _commit, _states, beforeStop) => { await beforeStop(); throw Error('npm install failed. Registry unavailable.'); };
+  f.output.length = 0;
+  assert.equal(await f.run(['update']), 1);
+  assert.match(f.output.at(-1)!, /previous release is still installed.*crucible doctor --fix --install ".*" and then crucible dashboard --ensure/s);
+});
+
+test('an update run from a newer release lends the installed activator its own dashboard listener readers (#872)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const {activate: _fixtureActivate, ...overrides} = f.system;
+  let lent: unknown;
+  const system = createInstallerSystem(overrides, async () => ({
+    restartsWorkers: true, supportsBeforeStop: true, supportsReleaseSelection: true,
+    runningGoals: async () => [],
+    activate: async (_root, _commit, options) => {
+      lent = options.dashboardListeners;
+      assert.equal(typeof options.listenerCommand, 'function');
+      await options.beforeStop();
+    },
+  }));
+  f.system.activate = system.activate;
+  assert.equal(await f.run(['update', 'v4.6.0']), 0, f.output.join('\n'));
+  assert.equal(lent, dashboardListeners);
 });
 
 test('channel switches use released tags, announce before backing up, and persist the selected version', async t => {

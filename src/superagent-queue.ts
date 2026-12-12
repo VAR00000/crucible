@@ -218,7 +218,7 @@ export function initializeSuperagentSchema(db:DatabaseSync){
     CREATE TABLE IF NOT EXISTS watch_superagent_chat_replacements (
       id INTEGER PRIMARY KEY, name TEXT NOT NULL REFERENCES watch_superagent_chats(name) ON DELETE CASCADE,
       session TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0,
-      event_id TEXT, failure TEXT
+      event_id TEXT, failure TEXT, session_id TEXT
     );
     CREATE INDEX IF NOT EXISTS watch_chat_replacement_name ON watch_superagent_chat_replacements(name,id);
     CREATE TABLE IF NOT EXISTS watch_listeners (
@@ -269,13 +269,16 @@ export function initializeSuperagentSchema(db:DatabaseSync){
     db.exec('ALTER TABLE watch_superagent_chats ADD COLUMN last_delivery INTEGER');
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='session_id'").get())
     db.exec('ALTER TABLE watch_superagent_chats ADD COLUMN session_id TEXT');
-  // The chat's Claude Code process ("pid identity") when it connected from one; owner commands below it are refused.
+  // The chat's CLI processes ("pid identity") when it connected from one; owner commands below them are refused.
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='process'").get())
     db.exec('ALTER TABLE watch_superagent_chats ADD COLUMN process TEXT');
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chat_replacements') WHERE name='event_id'").get())
     db.exec('ALTER TABLE watch_superagent_chat_replacements ADD COLUMN event_id TEXT');
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chat_replacements') WHERE name='failure'").get())
     db.exec('ALTER TABLE watch_superagent_chat_replacements ADD COLUMN failure TEXT');
+  // Codex and Copilot CLI chats are addressed by session ID, so a replacement notice keeps the previous chat's ID (#779).
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chat_replacements') WHERE name='session_id'").get())
+    db.exec('ALTER TABLE watch_superagent_chat_replacements ADD COLUMN session_id TEXT');
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_waking') WHERE name='failures'").get())
     db.exec('ALTER TABLE watch_superagent_waking ADD COLUMN failures INTEGER NOT NULL DEFAULT 0');
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_listeners') WHERE name='resumed_at'").get())

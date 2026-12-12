@@ -50,6 +50,7 @@ interface Activation {
     restartWorker: (process: InstallationProcess) => Promise<void>;
     beforeStop: () => Promise<ReleaseBackup>;
     selection?: ReleaseSelection;
+    dashboardListeners?: typeof dashboardListeners; listenerCommand?: (pid: number) => string | null | undefined;
     print: (line: string) => void; npm: (args: string[], cwd: string) => void;
   }): Promise<void>;
 }
@@ -700,6 +701,9 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
         try {
           if (legacy) await beforeStop();
           await runtime.activate(root, target, {defaultState: state, states, dashboardPort: profile.answers.Q9.port,
+            // The installed activator may predate a fix in how this release finds its dashboard's listener (#863).
+            // Activators since 1.4.0 accept these readers, so an update run from the newer release uses its own (#872).
+            dashboardListeners, listenerCommand: pid => inspectWindowsProcesses(pid)[0]?.commandLine,
             inspect,
             stop: process => {
               const result = stopOwnedProcess(process.pid, process.identity);

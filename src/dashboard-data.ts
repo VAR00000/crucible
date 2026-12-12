@@ -49,7 +49,7 @@ import {suffixedArtifactDirectory} from './temporal-planning-artifact.ts';
 import {classifyCaseFindings,verdictFindings} from './findings-ledger.ts';
 import {briefCaseList,closedCaseBlock,verificationCaseList} from './closed-cases.ts';
 import {dispatchedIssueLocation,githubIssueBudget,readDispatchedGithubIssue,validateSourceArtifact} from './issues.ts';
-import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
+import {MERGE_CONFLICT_STAGE,SENT_BACK_STAGE,submissionRejection} from './loop-controller.ts';
 import {inScopeReports,suppliedAssignment,suppliedInvariants,type Invariant} from './invariant-verdict.ts';
 import {installedGit,windowsLongPathWarning} from './windows-long-paths.ts';
 import {openIntakeQuestion} from './intake-workflow.ts';
@@ -241,8 +241,9 @@ export function repairEvidence(directory:string):Omit<Repair,'round'|'at'>|undef
     const evidence = JSON.parse(input.slice(marker+'Repair evidence:\n'.length));
     const findings = (evidence?.verification?.findings ?? []).filter((item:unknown)=>typeof item==='string').map(trimFinding).slice(0,8);
     const check = findings.some((item:string)=>/^(Required check |Check failed after a passed review)/.test(item));
-    const merge = findings.some((item:string)=>/^Reconcile the candidate with the current target/.test(item));
-    return {cause:merge?'Merge':check?'Check':'Verifier',findings};
+    const merge = findings.some((item:string)=>/^Reconcile the candidate with the current target/.test(item)) || !!evidence?.verification?.reconciliation;
+    // A rejection recorded in the Developer's own directory came before any review: the Factory could not take the submission.
+    return {cause:merge?'Merge':check||evidence?.verification?.checkFailure?'Check':submissionRejection(evidence?.verification)?'Submission':'Verifier',findings};
   } catch {return;}
 }
 /** Long findings keep their start and the end of any command output, which is where failures show. */
@@ -453,7 +454,7 @@ export function timedEvents(native:string,events:NonNullable<Report['progress']>
     }
     const observedGuardDenials=guardEvents.filter(row=>row.observed===true&&
       (!event.invocation||row.invocation===event.invocation)).length;
-    const at = event.at ?? (['Submitted','Verified','Rejected',MERGE_CONFLICT_STAGE,'Unavailable','CheckPassed','CheckFailed','CheckSuperseded'].includes(event.stage) ? end :
+    const at = event.at ?? (['Submitted','Verified','Rejected',MERGE_CONFLICT_STAGE,SENT_BACK_STAGE,'Unavailable','CheckPassed','CheckFailed','CheckSuperseded'].includes(event.stage) ? end :
       event.stage==='Contribution integrated' ? closedAt :
       ['Delivered','Completed','Contributed'].includes(event.stage) ? closedAt ?? end : start);
     const progress=ciRunProgress(native,event);

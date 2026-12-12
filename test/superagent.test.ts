@@ -14,7 +14,7 @@ import {WatchQueue} from '../src/watch-queue.ts';
 import {installSuperagent} from '../src/superagent-install.ts';
 import {hashSuperagentToken} from '../src/superagent-queue.ts';
 import {chatSessionRun} from '../src/superagent-cli.ts';
-import {claudeCodeAncestors} from '../src/windows-job.ts';
+import {chatCliAncestors} from '../src/windows-job.ts';
 import {loadProject} from '../src/project.ts';
 import {FactoryStore} from '../src/store.ts';
 import {ensureTemporalRoute} from '../src/temporal-route.ts';
@@ -163,7 +163,7 @@ line({type:'result',is_error:false,result:'CRUCIBLE_MESSAGE_DELIVERED'});`);
     cliDouble(state,{},undefined,state,{...unmarked,CLAUDECODE:'1',CLAUDE_CODE_SESSION_ID:randomUUID()}).command(['intake','unused.json','unused.txt'])],{native:true});
   assert.match(stripped!.stderr,/would act as owner/);
   assert.doesNotMatch(other!.stderr,/would act as owner/);
-  assert.deepEqual({...JSON.parse(connected!.stdout),lastDelivery:undefined},{name:'superagent',session:'owner-chat',sessionId,lastDelivery:undefined});
+  assert.deepEqual({...JSON.parse(connected!.stdout),lastDelivery:undefined},{name:'superagent',tool:'claude',session:'owner-chat',sessionId,lastDelivery:undefined});
   assert.ok(!connected!.stdout.includes(token));
   const protectedConnect=cliDouble(state,{},undefined,state,{CRUCIBLE_SUPERAGENT_NAME:'other'})(
     ['superagent','connect','--session','replacement'],'superagent');
@@ -186,7 +186,8 @@ line({type:'result',is_error:false,result:'CRUCIBLE_MESSAGE_DELIVERED'});`);
   writeFileSync(decision,JSON.stringify({decision:'A stub counts as the failing run.',reason:'The owner ruled in the chat.'}));
   for(const args of [['amend','--intake','goal','0',randomUUID(),decision,'capture'],['pause','--intake','goal','0',randomUUID()],
     ['resume','--intake','goal','0',randomUUID()],['cancel','--intake','goal'],['narrow','--intake','goal','capture'],['delegate','goal','0'],
-    ['superagent','answer','event',decision],['superagent','permissions','superagent','--grant','amend'],['superagent','remove','superagent']]){
+    ['superagent','answer','event',decision],['superagent','permissions','superagent','--grant','amend'],['superagent','remove','superagent'],
+    ['env','check','staging','--yes']]){
     const refused=owner(args,{CLAUDE_CODE_SESSION_ID:sessionId});
     assert.equal(refused.status,1,args.join(' '));
     assert.match(refused.stderr,/without --as would act as owner, and a connected superagent chat cannot act as owner/,args.join(' '));
@@ -200,7 +201,7 @@ line({type:'result',is_error:false,result:'CRUCIBLE_MESSAGE_DELIVERED'});`);
   assert.equal(granted.status,0,granted.stderr);
   assert.ok(queue.superagents.get('superagent').permissions.includes('amend'));
   const refusals=queue.superagents.snapshot().log.filter(entry=>entry.superagent==='owner'&&entry.reason==='Refused in a connected superagent chat');
-  for(const action of ['intake','amend','pause','resume','cancel','narrow','delegate','superagent answer','superagent permissions','superagent remove'])
+  for(const action of ['intake','amend','pause','resume','cancel','narrow','delegate','superagent answer','superagent permissions','superagent remove','env check'])
     assert.ok(refusals.some(entry=>entry.action===action&&entry.result==='refused'),action);
   // A chat connected without its session ID cannot be told apart, so every Claude Code process is refused.
   // That holds for a new chat name and for reconnecting the same chat, which must drop the earlier ID.
@@ -215,7 +216,7 @@ line({type:'result',is_error:false,result:'CRUCIBLE_MESSAGE_DELIVERED'});`);
     }
   }
   // An owner terminal outside Claude Code still acts as owner. The suite can itself run inside a Claude Code session.
-  if(!claudeCodeAncestors(process.pid).length)assert.doesNotMatch(intake({}).stderr,/would act as owner/);
+  if(!chatCliAncestors(process.pid).length)assert.doesNotMatch(intake({}).stderr,/would act as owner/);
 });
 
 test('a project start grant fences branch switches before admission and pins the policy passed to Temporal',t=>{

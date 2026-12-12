@@ -12,8 +12,10 @@ import {superagentEnvironment} from './superagent-launcher.ts';
 export const chatSendBudgetMs=60_000;
 
 export type ClaudeSession={id:string;name:string};
+/** A chat session in any CLI's listing. Copilot CLI's listing has IDs only, so a stored name stays. */
+export type ChatSession={id:string;name?:string};
 /** Resolves to undefined when the listing cannot be read, so callers keep the stored name. */
-export type ClaudeSessionLookup=(signal:AbortSignal)=>Promise<ClaudeSession[]|undefined>;
+export type ClaudeSessionLookup=(signal:AbortSignal)=>Promise<ChatSession[]|undefined>;
 
 const idFields=['sessionId','session_id','id'],nameFields=['name','title','sessionName','session_name'];
 const text=(item:Record<string,unknown>,fields:string[])=>
@@ -51,7 +53,7 @@ export function claudeSessionLookup(env:NodeJS.ProcessEnv):ClaudeSessionLookup {
 }
 
 /** Finds a session by ID, or by a name that exactly one session has. */
-export function findClaudeSession(sessions:ClaudeSession[],key:string){
+export function findClaudeSession(sessions:ChatSession[],key:string){
   const named=sessions.filter(session=>session.name===key);
   return sessions.find(session=>session.id===key)??(named.length===1?named[0]:undefined);
 }
@@ -62,12 +64,12 @@ export type SessionTarget={session:string;sessionId?:string|null};
  * Returns the name to address now, or a failure when the recorded session ID is no longer known.
  * Without a recorded ID, or without a readable listing, the stored name is used unchanged.
  */
-export async function resolveClaudeSession(lookup:ClaudeSessionLookup,{session,sessionId}:SessionTarget,signal:AbortSignal):
-  Promise<{name:string}|{failure:string}> {
+export async function resolveClaudeSession(lookup:ClaudeSessionLookup,{session,sessionId}:SessionTarget,signal:AbortSignal,
+  tool='Claude Code'):Promise<{name:string}|{failure:string}> {
   if(!sessionId)return {name:session};
   let sessions;
   try {sessions=await lookup(signal);} catch {sessions=undefined;}
   if(!sessions)return {name:session};
   const found=sessions.find(item=>item.id===sessionId);
-  return found?{name:found.name}:{failure:`Claude Code session ${session} not found. Ask the superagent to reconnect its chat.`};
+  return found?{name:found.name??session}:{failure:`${tool} session ${session} not found. Ask the superagent to reconnect its chat.`};
 }

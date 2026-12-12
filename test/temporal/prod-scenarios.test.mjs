@@ -74,7 +74,7 @@ async function scenario(t){
   },token,state,{HERDR_TEMPORAL_ADDRESS:server.address,HERDR_TEMPORAL_NAMESPACE:server.namespace});
 
   // Scripted Orchestrator replies, one per planning turn; delivery roles wait until the scenario ends.
-  const replies=[],prompts=[],roles=[];
+  const replies=[],prompts=[],roles=[],deliver=[];
   const executeInvocation=async invocation=>{
     const context=Context.current();
     mkdirSync(invocation.directory,{recursive:true});
@@ -87,6 +87,11 @@ async function scenario(t){
       return {state:'completed',directory:invocation.directory,exitCode:0};
     }
     roles.push(invocation);
+    // The worker keeps each role's input beside its receipts, where the dashboard reads repair evidence.
+    if(invocation.stdin!==undefined)writeFileSync(join(invocation.directory,'stdin.txt'),invocation.stdin);
+    // A scenario can finish a delivery role itself; the others wait until the scenario ends.
+    const finished=deliver.shift()?.(invocation);
+    if(finished)return finished;
     while(!context.cancellationSignal.aborted){
       context.heartbeat({invocation:invocation.id,directory:invocation.directory});
       await delay(500,undefined,{signal:context.cancellationSignal}).catch(()=>{});
@@ -129,7 +134,7 @@ async function scenario(t){
   };
   const goalOf=(view,id)=>[...view.needsYou,...view.running,...view.drafts,...view.history].find(goal=>goal.id===id);
   return {state,store,queue,git,run,client:new Client({connection:server.connection,namespace:server.namespace}).workflow,worker,config,request,name,
-    replies,prompts,roles,poll,owner,superagent,planningEvent,decide,waitFor,goalOf};
+    replies,prompts,roles,deliver,poll,owner,superagent,planningEvent,decide,waitFor,goalOf};
 }
 
 /** Runs the scenario with the worker polling, then stops every goal it started, so the worker shuts down cleanly. */
@@ -325,5 +330,39 @@ test('prod scenario: a start grant keeps same-PR follow-ups on the selected feat
     assert.equal(s.store.project('sample').target,'main');
     const view=await s.poll();
     assert.ok(intakes.every(({id})=>view.running.some(goal=>goal.id===id)));
+  });
+});
+
+// Owner report (#869): the first Developer of "Set up project checks" left files outside its commit. The Factory sent the
+// attempt back before any review, and the dashboard showed round 1 as a bare Developer step: no duration, no reason, and
+// no sign why the Verifier never ran.
+test('prod scenario: an attempt sent back before review shows how long it ran and why it went to repair',{timeout:300_000},async t=>{
+  const s=await scenario(t);
+  await withWorker(s,async()=>{
+    const startedAt=new Date(Date.now()-5*60_000).toISOString();
+    s.deliver.push(invocation=>{
+      // The worker's own receipts, as a real Developer run leaves them, and a file the Developer never committed.
+      writeFileSync(join(invocation.directory,'started.json'),JSON.stringify({id:invocation.id,startedAt}));
+      writeFileSync(join(invocation.directory,'stdout.log'),JSON.stringify({message:'Configured the project checks.'}));
+      writeFileSync(join(invocation.cwd,'checks.log'),'local output');
+      writeFileSync(join(invocation.directory,'result.json'),JSON.stringify({id:invocation.id,completedAt:new Date().toISOString(),exitCode:0}));
+      return {state:'completed',directory:invocation.directory,exitCode:0};
+    });
+    s.replies.push({message:goAsk,notes:'Use JSON.',brief,ready:true,start:false,ownerPending:true});
+    await s.owner(['intake',s.config,s.request,'--json']);
+    const [plan]=s.store.intakes();
+    await s.owner(['delegate',plan.id,String(s.store.intake(plan.id).revision)]);
+    await s.waitFor('the repair Developer to start',()=>s.roles.length>1);
+    const ticket=await s.waitFor('the dashboard to show the repair',async()=>{
+      const goal=s.goalOf(await s.poll(),plan.id),item=goal?.outcomes[0];
+      return item?.pipeline.some(step=>step.name==='Repair 1'&&step.state==='current')?item:undefined;
+    });
+    const first=ticket.pipeline.find(step=>step.name==='Developer');
+    assert.equal(first.state,'failed',JSON.stringify(ticket.pipeline));
+    assert.match(first.note,/^sent back before review: Commit these files or add them to \.gitignore/);
+    assert.match(first.findings[0],/checks\.log/);
+    assert.ok(Date.parse(first.end)-Date.parse(first.at)>=4*60_000,JSON.stringify(first));
+    assert.ok(!ticket.pipeline.some(step=>step.name==='Verifier'&&step.state!=='todo'),'no review ran');
+    assert.deepEqual(ticket.repairKinds,{verifier:0,check:0,merge:0,submission:1});
   });
 });

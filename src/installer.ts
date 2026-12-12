@@ -25,6 +25,7 @@ import {parseTriageSettings} from './orchestrator-triage.ts';
 import {parseHoldSettings} from './owner-hold.ts';
 import {parseParallelism} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
+import {environmentDoctorRows,parseEnvironments} from './environments.ts';
 import {selectProject} from './project-selection.ts';
 import {repositoryState} from './startup.ts';
 import {factoryHome, stateOverride} from './state-home.ts';
@@ -36,7 +37,7 @@ import {windowsLongPathWarning} from './windows-long-paths.ts';
 import {activeRelease,checkReleaseLocations,formatVersion,moveLegacyReleaseBackups,packagedSourceCommit,readPackageVersion,readReleaseHistory,
   recordInstalledRelease,releaseBackupDirectory,releaseBackupPath,activatedReleaseDatabaseManifest,releaseDatabasePaths,releaseDatabaseSchema,type ReleaseBackup} from './release.ts';
 import {releaseRepository as publicRepository} from './public-releases.ts';
-import {releaseVersion,type ReleaseChannel} from './release-version.ts';
+import {compareReleaseVersions,releaseVersion,type ReleaseChannel} from './release-version.ts';
 import {inspectOwnerNotifications} from './owner-notifications.ts';
 import {inspectWatchSuperagents,inspectWatchQueue,WatchQueue} from './watch-queue.ts';
 import {checkSuperagentSkills,installSuperagent,refreshInstalledSuperagentSkills,skillUpdateMessage,superagentSkillSource} from './superagent-install.ts';
@@ -64,7 +65,7 @@ const ownerMarker = (state: string) => join(state, '.crucible-install-owner.json
 const help = [
   'Usage: crucible setup [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
   '       crucible doctor [--offline | [--deep] [--fix]] [--json]',
-  '       crucible update [<version>] [--channel canary|stable] [--check | --list-states] [--json] [--state <directory>]...',
+  '       crucible update [<version>] [--channel canary|stable] [--check | --dry-run | --list-states] [--json] [--state <directory>]...',
   '       crucible uninstall [--stop-only] [--state <directory>]...',
   'Use --install <checkout> to select a specific installation.',
 ].join('\n');
@@ -79,7 +80,7 @@ function options(args: string[]) {
   }});
   const [command, release, ...extra] = parsed.positionals;
   const allowed: Record<string, string[]> = {setup: ['yes', 'answers', 'dry-run', 'use-existing', 'separate'],
-    doctor: ['offline', 'deep', 'fix', 'json'], update: ['list-states', 'state', 'check', 'channel', 'json'], uninstall: ['stop-only', 'state']};
+    doctor: ['offline', 'deep', 'fix', 'json'], update: ['list-states', 'state', 'check', 'dry-run', 'channel', 'json'], uninstall: ['stop-only', 'state']};
   const channel = parsed.values.channel;
   const selectedChannel: ReleaseChannel|undefined = channel==='stable' || channel==='canary' ? channel : undefined;
   if (!command || !allowed[command] || extra.length || (release && command !== 'update') ||
@@ -87,7 +88,8 @@ function options(args: string[]) {
       (parsed.values.yes && parsed.values.answers) || (parsed.values.separate && parsed.values['use-existing']) ||
       (parsed.values.offline && (parsed.values.deep || parsed.values.fix)) ||
       (channel !== undefined && !selectedChannel) ||
-      (parsed.values['list-states'] && (release || channel || parsed.values.check)) || (release !== undefined && !releaseVersion(release)))
+      (parsed.values['list-states'] && (release || channel || parsed.values.check || parsed.values['dry-run'])) ||
+      (command === 'update' && parsed.values.check && parsed.values['dry-run']) || (release !== undefined && !releaseVersion(release)))
     throw Error(help);
   return {...parsed.values, command, release, channel:selectedChannel};
 }
@@ -110,6 +112,27 @@ function command(system: InstallerSystem, executable: string, args: string[], fi
   const result = system.run(executable, args, cwd, env);
   if (!result.ok) throw Error(fix);
   return result.text;
+}
+
+/**
+ * The published release whose tag names this commit, the highest when several do. A checkout installed from a canary
+ * tag carries only the next version's core in package.json (`1.4.1`), which sorts above every `1.4.1-canary.*`, so the
+ * tag, not package.json, says which release is installed (#871).
+ */
+function publishedVersionAt(system: InstallerSystem, root: string, commit: string): string|undefined {
+  const listed = system.run('git', ['ls-remote', '--tags', releaseRepository, 'refs/tags/v*'], root,
+    {GIT_TERMINAL_PROMPT:'0', GCM_INTERACTIVE:'Never'});
+  if (!listed.ok) return;
+  const commits = new Map<string,string>();
+  for (const line of listed.text.split(/\r?\n/)) {
+    const [id, name] = line.trim().split('\t');
+    if (!id || !name?.startsWith('refs/tags/')) continue;
+    const tag = name.slice('refs/tags/'.length).replace(/\^\{\}$/, '');
+    // An annotated tag lists its tag object first and the commit it names as `^{}`.
+    if (name.endsWith('^{}') || !commits.has(tag)) commits.set(tag, id);
+  }
+  return [...commits].flatMap(([tag, id]) => id === commit && releaseVersion(tag) ? [releaseVersion(tag)!.version] : [])
+    .sort((a, b) => compareReleaseVersions(b, a))[0];
 }
 
 function destination(system: InstallerSystem, opts: Options): Destination {
@@ -712,6 +735,12 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
       rows.push({...row('Contract coverage',true,summary,false),info:true});
     },undefined,false);
   }
+  if(projectFile)await check('Environments',async()=>{
+    const declared=readJson(projectFile).environments;
+    if(declared===undefined)return;
+    for(const entry of await environmentDoctorRows(parseEnvironments(declared),projectContext?.selection.repo??projectRoot.text,{offline:!!opts.offline,env:system.env}))
+      rows.push({...row(entry.name,entry.ok,entry.note,false),...(entry.warning?{warning:true}:{}),...(entry.info?{info:true}:{})});
+  },undefined,false);
   if (opts.offline) {
     rows.push(row('Runtime checks', false,
       'Temporal, agent sign-in and model support, workers, dashboards and command links require a provisioned installation.', false));
@@ -846,10 +875,11 @@ async function namedStates(profile: Installation, system: InstallerSystem, suppl
   return [...new Map(states.map(state => [pathKey(state), canonicalPath(state)])).values()];
 }
 
-async function refuseActive(system: InstallerSystem, profile: Installation, states: string[]) {
+async function refuseActive(system: InstallerSystem, profile: Installation, states: string[], forUpdate = false) {
   const active = await system.active(profile, states);
   if (active.length) throw Error('Drain these goals before continuing:\n' + active.map(goal =>
-    `${goal.title ? goal.title + ' ' : ''}${goal.workflowId} in ${goal.state}`).join('\n'));
+    `${goal.title ? goal.title + ' ' : ''}${goal.workflowId} in ${goal.state}`).join('\n') +
+    (forUpdate ? '\nLet them finish (crucible status shows them) or cancel them; a paused goal still counts. Nothing was changed.' : ''));
 }
 
 function checkBackupSpace(system: InstallerSystem, states: string[]): string[] {
@@ -953,30 +983,74 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
     report(plan, currentMessage);
     return 0;
   }
+  // Every check runs before anything changes, and all blockers are reported together with their fixes (#872).
+  const dryRun = !!opts['dry-run'];
+  const blockers: string[] = [];
+  const preflight = async (check: () => unknown) => {
+    try { await check(); }
+    catch (error) { blockers.push(errorDetail(error)); }
+  };
   let repairLink = false;
   if (!currentInPlace) {
-    await refuseActive(system, profile, states);
-    repairLink = !!checkUpdateCommandLinks(system, profile, !!(opts.install ?? system.env.CRUCIBLE_INSTALL_ROOT));
+    await preflight(() => refuseActive(system, profile, states, true));
+    await preflight(() => { repairLink = !!checkUpdateCommandLinks(system, profile, !!(opts.install ?? system.env.CRUCIBLE_INSTALL_ROOT)); });
   }
-  if (current && previousRelease?.commit === before) {
+  if (!blockers.length && current && previousRelease?.commit === before) {
+    if (dryRun) {
+      report(plan, `${currentMessage} The dry run found nothing to install.`);
+      return 0;
+    }
     if (opts.json) system.print = system.progress;
     await refreshUpdatedInstallation(system, profile, states, repairLink, channel);
     const running = `Already running ${formatVersion(version,before,previousRelease?.activatedAt)} (${channel}).`;
     report(plan, opts.release ? running : `${currentMessage}\n${running}`);
     return 0;
   }
-  await system.checkUpgradeDashboard(profile);
-  checkReleaseLocations(profile.root, states);
-  checkBackupSpace(system, states);
+  await preflight(() => system.checkUpgradeDashboard(profile));
+  await preflight(() => checkReleaseLocations(profile.root, states));
+  await preflight(() => checkBackupSpace(system, states));
+  if (!before) blockers.push('Could not read the installed commit.');
+  const refuse = () => {
+    if (!blockers.length) return;
+    const lines = [`Update ${transition} cannot start. Nothing was changed; fix these first:`, ...blockers.map(line => '- ' + line.replace(/\n/g, '\n  '))];
+    if (dryRun) {
+      report({...plan, status: 'blocked', blockers}, lines.join('\n'));
+      return 1;
+    }
+    throw Error(lines.join('\n'));
+  };
+  if (refuse()) return 1;
   if (!before) throw Error('Could not read the installed commit.');
   const expected = publishedCommit();
   if (opts.json) system.print = system.progress;
-  system.print(transition);
+  if (!dryRun) system.print(transition);
   command(system, 'git', ['fetch', '--no-tags', releaseRepository, ref],
     'Could not fetch the selected release. Check its name and access to the public repository.', profile.root, gitEnv);
   const next = command(system, 'git', ['rev-parse', '--verify', 'FETCH_HEAD^{commit}'],
     'Git did not resolve the fetched release. Retry with a published tag.', profile.root);
   if (next !== expected) throw Error(`The fetched commit changed while resolving ${tag}. Retry update.`);
+  // A target that contains the installed commit is an upgrade whatever the version labels say. An install from a
+  // canary tag recorded only package.json's core (`1.4.1`), which sorts above every `1.4.1-canary.*` (#871).
+  // The same commit under an older label, such as a canary checkout recorded as 1.4.1 stable, is no downgrade either.
+  let fromVersion = previousVersion;
+  const olderLabel = !!previousVersion && !!releaseVersion(previousVersion) && compareReleaseVersions(version, previousVersion) < 0;
+  const contains = olderLabel && (before === next || system.run('git', ['merge-base', '--is-ancestor', before, next], profile.root).ok);
+  if (olderLabel && contains) {
+    const published = publishedVersionAt(system, profile.root, before);
+    fromVersion = published && compareReleaseVersions(version, published) >= 0 ? published : undefined;
+    system.print(`${version} ${before === next ? 'is' : 'contains'} the installed commit ${before.slice(0, 7)}, so this is ${before === next ? 'no downgrade' : 'an upgrade'}` +
+      (published ? ` from ${published}.` : `. The installed version label ${previousVersion} came from an unreleased checkout.`));
+  } else if (olderLabel && channel === previousChannel)
+    blockers.push(`${version} is older than the installed ${previousVersion} on the same channel, and update only moves forward there. ` +
+      `Wait for a newer ${channel} release, or choose the other channel with --channel.`);
+  else if (olderLabel)
+    system.print(`${version} is older than the installed ${previousVersion}. Returning to it restores the upgrade backup; work done since the upgrade is lost.`);
+  if (refuse()) return 1;
+  if (dryRun) {
+    report({...plan, status: 'ready', commit: next}, `Dry run: update ${transition} (${channel}) passed every check. Run it without --dry-run to install. ` +
+      'Activation still closes on open Orchestrators and goal starts it cannot confirm.');
+    return 0;
+  }
   const backups: string[] = [];
   let databaseBackup: ReleaseBackup|undefined;
   let recorded = false;
@@ -1005,12 +1079,15 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
         return schema === undefined ? {path, present: false} : {path, present: true, schema};
       })};
       return databaseBackup;
-    }, {expectedHead:before, previousChannel, previousVersion, channel, version,
+    }, {expectedHead:before, previousChannel, ...(fromVersion ? {previousVersion: fromVersion} : {}), channel, version,
       confirmRestore: async prompt => {
         try { return confirm(await system.ask(prompt)); }
         catch (error) { throw Error(prompt + '\nOpen an interactive terminal to confirm the restore.', {cause: error}); }
       }}) === true;
   } catch (error) {
+    if (!activationNeedsRecovery(error))
+      error = Error(errorDetail(error) + `\nThe previous release is still installed. If its worker or dashboard is not running, run ` +
+        `crucible doctor --fix --install "${profile.root}" and then crucible dashboard --ensure.`, {cause: error});
     if (backups.length && activationNeedsRecovery(error))
       throw Error(`${(error as Error).message}\nDatabase backups retained for recovery:\n${backups.join('\n')}`, {cause: error});
     const remaining = backups.filter(file => {
@@ -1022,14 +1099,14 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
     throw error;
   }
   const release=recorded ? activeRelease(profile.state,profile.state) : recordInstalledRelease(profile.state,
-    {version,channel,updatedFrom:previousVersion,commit:next,databases:()=>activatedReleaseDatabaseManifest(profile.root,states,system.env),databaseBackup,
+    {version,channel,updatedFrom:fromVersion ?? previousVersion,commit:next,databases:()=>activatedReleaseDatabaseManifest(profile.root,states,system.env),databaseBackup,
       now:()=>new Date(),print:system.print,changes:prior=>{
     const log=system.run('git',['log','-10','--format=%s',(prior?.commit??before)+'..'+next],profile.root);
     return log.ok?log.text.split(/\r?\n/).filter(Boolean):[];
   }});
   await refreshUpdatedInstallation(system, profile, states, repairLink, release?.commit===next ? channel : undefined);
   const changes = system.run('git', ['diff', '--stat', before, next, '--'], profile.root);
-  const whatsNew = releaseNotes(readChangelog(profile.root)??[],version,previousVersion);
+  const whatsNew = releaseNotes(readChangelog(profile.root)??[],version,fromVersion);
   report({...plan,status:'updated',commit:next,backups,whatsNew},
     `Installed ${formatVersion(version,next,release?.activatedAt)} (${channel}).${changes.ok && changes.text ? '\n' + changes.text : ''}`+
     '\n\n'+formatWhatsNew(whatsNew));
@@ -1304,7 +1381,8 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
       }catch(error){system.print(`Superagent setup could not finish. ${(error as Error).message}`);}
     }
     finished('superagent skill');
-    const version=readPackageVersion(profile.root);
+    // A checkout at a published tag records that release, such as 1.4.1-canary.20261211.5, not package.json's core (#871).
+    const version=publishedVersionAt(system,profile.root,releaseCommit)??readPackageVersion(profile.root);
     const release=recordInstalledRelease(profile.state,{version,channel:profile.channel,commit:releaseCommit,now:()=>new Date(),
       databases:()=>activatedReleaseDatabaseManifest(profile.root,[profile.state,...knownInstallationStates(profile.root)],system.env),print:system.print,changes:()=>[]});
     const checked = await doctor(system, profile);

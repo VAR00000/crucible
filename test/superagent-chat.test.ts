@@ -48,7 +48,7 @@ test('the built-in Claude sender streams a 60 KB remote writer brief and verifie
   const brief='é'.repeat(30*1024-1)+'\r\n';
   assert.equal(Buffer.byteLength(brief),60*1024);
   const session='connected-chat';
-  const request=chatMessage({name:'writer',session,lease:'lease',generation:'generation',attempt:1,seq:1,
+  const request=chatMessage({name:'writer',tool:'claude',session,lease:'lease',generation:'generation',attempt:1,seq:1,
     event:{id:'fixture',time:new Date().toISOString(),kind:'remote-writer-request',project:'project',goal:'goal',ticket:'ticket',
       reason:'Write the ticket',remoteWriter:{brief,repositoryUrl:'https://example.test/repo',runBranch:'crucible/run/ticket'}}});
   const send=claudeChatSender({LOCALAPPDATA:root});
@@ -72,14 +72,14 @@ test('a banner event carries the dashboard warning text and key into the connect
       // Worker warnings can quote worker output, so they keep only their fixed reason.
       {reason:'The Factory worker is down.',detail:undefined,warningKey:dashboardBanner(worker).key},
     ]);
-    const text=chatMessage({name:'superagent',session:'chat',lease:'lease',generation:'generation',attempt:1,seq:1,event:banners[0]!});
+    const text=chatMessage({name:'superagent',tool:'claude',session:'chat',lease:'lease',generation:'generation',attempt:1,seq:1,event:banners[0]!});
     const lines=text.split('\n');
     assert.ok(lines.includes('Reason: The dashboard raised a warning.'),text);
     assert.ok(lines.includes(`Warning: ${line}`),text);
     assert.ok(lines.includes(`Warning key: ${dashboardBanner(line).key}`),text);
   }finally{queue.close();}
   const longBanner=dashboardBanner('Warning text. '.repeat(500)).event;
-  const longText=chatMessage({name:'superagent',session:'chat',lease:'lease',generation:'generation',attempt:1,seq:1,
+  const longText=chatMessage({name:'superagent',tool:'claude',session:'chat',lease:'lease',generation:'generation',attempt:1,seq:1,
     event:{...longBanner,id:'00000000-0000-4000-8000-000000000000',time:new Date().toISOString()}});
   assert.ok(Buffer.byteLength(longText)<chatMessageLimit,`${Buffer.byteLength(longText)} bytes`);
   assert.ok(longText.includes('\nWarning: Warning text. Warning text.'),longText);
@@ -303,7 +303,7 @@ test('a 26 KB remote writer request becomes a chat message under 1 KB that names
   assert.ok(Buffer.byteLength(brief)>26*1024);
   const long='x'.repeat(400),id='00000000-0000-4000-8000-000000000000',name='n'.repeat(80);
   for(const [project,ticket,runBranch,repositoryUrl] of [['fixture','ticket-1','crucible/run/ticket-1','https://example.test/repo'],[long,long,long,long]] as const){
-    const text=chatMessage({name,session:'chat',lease:'lease',generation:'generation',attempt:1,seq:1,
+    const text=chatMessage({name,tool:'claude',session:'chat',lease:'lease',generation:'generation',attempt:1,seq:1,
       event:{id,time:new Date().toISOString(),kind:'remote-writer-request',project,goal:long,ticket,reason:brief,
         remoteWriter:{brief,repositoryUrl,runBranch}}});
     assert.ok(Buffer.byteLength(text)<chatMessageLimit,`${Buffer.byteLength(text)} bytes`);
@@ -450,19 +450,19 @@ test('a reconnect keeps the chat\'s live Claude Code process and an owner comman
   // A reconnect from a detached process, or under a short-lived stand-in, records no process or another one.
   queue.connectSuperagentChat(actor,'chat',undefined,'fake-id',{ancestors:[],live:()=>true});
   queue.connectSuperagentChat(actor,'chat',undefined,'fake-id',{ancestors:[entry(stand)],live:item=>item===entry(chat)});
-  assert.equal(isConnectedSuperagentChat(state,'another-id',true,[chat]),true,'the chat itself, with a changed session ID');
-  assert.equal(isConnectedSuperagentChat(state,undefined,false,[stand,chat]),true,'below a stand-in, markers unset');
-  assert.equal(isConnectedSuperagentChat(state,'another-id',true,[other]),false,'another Claude Code chat with its own ID');
-  assert.equal(isConnectedSuperagentChat(state,undefined,true,[other]),true,'a Claude Code process with its session ID unset');
-  assert.equal(isConnectedSuperagentChat(state,undefined,false,[other]),true,'a Claude Code process with both markers unset');
-  assert.equal(isConnectedSuperagentChat(state,undefined,false,[]),false,'a terminal');
+  assert.equal(isConnectedSuperagentChat(state,['another-id'],true,[chat]),true,'the chat itself, with a changed session ID');
+  assert.equal(isConnectedSuperagentChat(state,[],false,[stand,chat]),true,'below a stand-in, markers unset');
+  assert.equal(isConnectedSuperagentChat(state,['another-id'],true,[other]),false,'another Claude Code chat with its own ID');
+  assert.equal(isConnectedSuperagentChat(state,[],true,[other]),true,'a Claude Code process with its session ID unset');
+  assert.equal(isConnectedSuperagentChat(state,[],false,[other]),true,'a Claude Code process with both markers unset');
+  assert.equal(isConnectedSuperagentChat(state,[],false,[]),false,'a terminal');
   // Connecting a new chat keeps the previous chat's process while it lives; that chat stays refused.
   const next={pid:400,identity:'4000'};
   queue.connectSuperagentChat(actor,'new-chat',undefined,'new-id',{ancestors:[entry(next)],live:()=>true});
-  assert.equal(isConnectedSuperagentChat(state,'chat-id-renewed',true,[chat]),true,'the previous chat');
-  assert.equal(isConnectedSuperagentChat(state,'another-id',true,[next]),true,'the new chat');
+  assert.equal(isConnectedSuperagentChat(state,['chat-id-renewed'],true,[chat]),true,'the previous chat');
+  assert.equal(isConnectedSuperagentChat(state,['another-id'],true,[next]),true,'the new chat');
   // Once the chat's process has exited, the next connection drops it.
   queue.connectSuperagentChat(actor,'new-chat',undefined,'new-id',{ancestors:[],live:item=>item!==entry(chat)});
-  assert.equal(isConnectedSuperagentChat(state,'another-id',true,[chat]),false);
-  assert.equal(isConnectedSuperagentChat(state,'another-id',true,[next]),true);
+  assert.equal(isConnectedSuperagentChat(state,['another-id'],true,[chat]),false);
+  assert.equal(isConnectedSuperagentChat(state,['another-id'],true,[next]),true);
 });

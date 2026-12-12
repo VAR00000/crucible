@@ -14,7 +14,7 @@ import {registerHooks,syncBuiltinESMExports} from 'node:module';
 import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {tmpdir} from 'node:os';
-import {dirname,join,relative} from 'node:path';
+import {basename,dirname,join,relative} from 'node:path';
 import {Connection,QueryNotRegisteredError,WorkflowNotFoundError,WorkflowClient} from '@temporalio/client';
 import {CostLedger,costBanners,costLedgerFile,normalizedCostState,type CostScope} from '../src/cost-budget.ts';
 import {GitDelivery} from '../src/git.ts';
@@ -23,7 +23,7 @@ import {FactoryStore,localLandingKey} from '../src/store.ts';
 import {WorkerSupervisor} from '../src/worker-supervision.ts';
 import {workerInstallation} from '../src/worker-ownership.ts';
 import {lastWorkerExit as readLastWorkerExit,recordSupervisedWorkerExit,workerEvents,workerLogger} from '../src/worker-log.ts';
-import {dashboardView,goalView,needOf,outcomeView,shortTitle,verdictView,type DashboardView,type GoalFacts,type NeedKind,type OutcomeFacts,type OutcomePhase,type OutcomeState,type TimedEvent} from '../src/dashboard-model.ts';
+import {dashboardView,goalView,needOf,outcomeView,shortTitle,verdictView,type DashboardView,type GoalFacts,type NeedKind,type OutcomeFacts,type OutcomePhase,type OutcomeState,type Repair,type TimedEvent} from '../src/dashboard-model.ts';
 import {DashboardData,readPriority,repairEvidence,runNotFound,runStartedAt,ticketLink,ticketRelatedSteps,timedEvents} from '../src/dashboard-data.ts';
 import {readProjectTrackerQueue} from '../src/dashboard-tracker.ts';
 import {readDashboardProject} from '../src/dashboard-project.ts';
@@ -5069,6 +5069,68 @@ test('check failures hand their output tail to the Developer and long output kee
   } finally {rmSync(directory,{recursive:true,force:true});}
 });
 
+test('a rejection in the Developer\'s own directory is a repair sent back before review, not a Verifier rejection (#869)',()=>{
+  const directory = mkdtempSync(join(tmpdir(),'hf-dashboard-repair-'));
+  try {
+    const finding = 'Commit these files or add them to .gitignore, then submit again: checks.log';
+    const input = (verification:Record<string,unknown>) => writeFileSync(join(directory,'stdin.txt'),'x\nRepair evidence:\n'+JSON.stringify({verification}));
+    for (const [verification,cause] of [
+      [{status:'rejected',directory:'C:\\s\\a\\developer',findings:[finding]},'Submission'],
+      [{status:'rejected',directory:'/s/a/developer-repair-2-resume-1',findings:[finding]},'Submission'],
+      [{status:'rejected',directory:'/s/a/verifier',findings:['Imported passwords get through.']},'Verifier'],
+      [{status:'rejected',directory:'/s/a/developer',checkFailure:{kind:'check'},findings:['Lint failed.']},'Check'],
+      [{status:'rejected',directory:'/s/a/developer-repair-1/reconcile-1',reconciliation:true,findings:['Resolve the merge.']},'Merge'],
+    ] as const) {
+      input(verification);
+      assert.equal(repairEvidence(directory)?.cause,cause,JSON.stringify(verification));
+    }
+  } finally {rmSync(directory,{recursive:true,force:true});}
+});
+
+test('an attempt sent back before review ends at the Developer with its reason and duration (#869)',()=>{
+  const finding = 'Commit these files or add them to .gitignore, then submit again: checks.log';
+  const repairs:Repair[] = [{round:1,cause:'Submission',findings:[finding]}];
+  const shapes:[string,TimedEvent[]][] = [
+    // As the owner saw it: the Developer's receipt has no end, and no stage recorded the send-back.
+    ['no stage',[event('Working',40),event('Working',17,'a/developer-repair-1')]],
+    // Workflows before #869 recorded it as a rejection in the Developer's own directory.
+    ['legacy rejection',[event('Working',40),event('Rejected',18),event('Working',17,'a/developer-repair-1')]],
+    ['sent back',[event('Working',40,'a/developer',{end:at(18)}),event('Submitted',18),event('Sent back',18,'a/developer',{detail:finding}),event('Working',17,'a/developer-repair-1')]],
+  ];
+  for (const [shape,events] of shapes) {
+    const view = goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('10','Set up project checks'),events,repairs})]}),NOW).outcomes[0]!;
+    const lanes = pipelineLanes(view);
+    assert.deepEqual(lanes.map(lane=>[lane.label,lane.steps.map(step=>[step.name,step.marker])]),[
+      ['Round 1 · initial attempt',[['Developer','failed']]],
+      ['Round 2 · repair 1',[['Repair','running'],['Verifier','unreached'],['Checks','unreached'],['Merged','unreached']]],
+    ],shape);
+    const first = lanes[0]!.steps[0]!;
+    assert.equal(first.reason,finding,shape);
+    assert.match(first.note!,/^sent back before review: Commit these files/,shape);
+    assert.ok(stepDuration(first,NOW),shape+': the first attempt shows how long it ran');
+    assert.deepEqual(view.repairKinds,{verifier:0,check:0,merge:0,submission:1},shape);
+    assert.ok(!view.reviews?.length,shape+': no review ran');
+  }
+  // A rejection the Runner records after a submission stays a Verifier rejection: the rebuttal the Verifier already rejected.
+  const rebuttal = 'The Verifier already reviewed your response and rejected this unchanged candidate again; change the candidate to resolve the finding.';
+  const again = goalView(goal({outcomes:[outcome({key:'a',events:[event('Working',40),event('Submitted',35),event('Verifying',34,'a/verifier'),
+    event('Rejected',30,'a/verifier'),event('Working',29,'a/developer-repair-1'),event('Submitted',25,'a/developer-repair-1'),
+    event('Rejected',25,'a/developer-repair-1'),event('Working',24,'a/developer-repair-2')],
+    repairs:[{round:1,cause:'Verifier',findings:['Imported passwords get through.']},{round:2,cause:'Verifier',findings:[rebuttal]}]})]}),NOW).outcomes[0]!;
+  assert.deepEqual(pipelineLanes(again).slice(0,2).map(lane=>lane.steps.map(step=>[step.name,step.marker])),
+    [[['Developer','passed'],['Verifier','failed']],[['Repair','passed'],['Verifier','failed']]]);
+  assert.equal(again.repairKinds?.submission,undefined);
+  // Before the repair starts, the current step says what happened.
+  const waiting = goalView(goal({outcomes:[outcome({key:'a',events:shapes[2]![1].slice(0,3)})]}),NOW).outcomes[0]!;
+  assert.equal(waiting.step,'Sent back before review; the Developer repairs its submission');
+  // A finished outcome's history rebuilds the same stage, while a Verifier rejection keeps its review.
+  const rebuilt = terminalEvents({checks:[],repairHistory:{attempts:[
+    {invocation:'dev',directory:'x/developer',kind:'verifier',verification:{status:'rejected',directory:'x/developer'}},
+    {invocation:'dev-repair-1',directory:'x/developer-repair-1',candidate:'c2',verification:{status:'rejected',directory:'x/verifier-repair-1'}}]}});
+  assert.deepEqual(rebuilt.map(item=>[item.stage,basename(item.directory)]),[['Working','developer'],['Submitted','developer'],['Sent back','developer'],
+    ['Working','developer-repair-1'],['Submitted','developer-repair-1'],['Verifying','verifier-repair-1'],['Rejected','verifier-repair-1']]);
+});
+
 test('ticket links, run start times and the read order of runs',()=>{
   assert.deepEqual(ticketLink({intake:'i',outcome:'o',title:'T',ticket:{tracker:'azure-devops',id:'42',url:'https://dev.azure.com/x/_workitems/edit/42'},
     settlement:{outcome:'Delivered',closed:true,at:'2026-11-27T10:00:00Z'}}),{
@@ -7646,8 +7708,10 @@ test('the project page keeps setup warnings visible until the owner records the 
     {name:'mutation',tier:'full',executable:'npm',args:['run','mutate']},
     {name:'remote',kind:'ci',provider:'github-actions',branchPrefix:'factory/ci',workflow:'verify.yml',
       export:{repository:'example/checks',base:'main',author:'Fixture <fixture@example.test>'}},
+    {name:'smoke',environment:'staging',executable:'tools/smoke.exe',args:['--tenant','opaque-tenant-value']},
   ];
-  writeFileSync(file,JSON.stringify({...config,bootstrap:undefined,target:'release',tracker:{type:'github',repo:'example/records'},checks,
+  const environments=[{name:'staging',purpose:'Shared staging tenant',level:'unattended',probe:{executable:'tools/probe.exe',args:[]}}];
+  writeFileSync(file,JSON.stringify({...config,bootstrap:undefined,target:'release',tracker:{type:'github',repo:'example/records'},checks,environments,
     backend:{default:{cli:'codex',model:testModel.modelId,reasoning:testModel.reasoningEffort},roles:{verifier:{cli:'claude',model:'claude-haiku-5-5',reasoning:'low'}}},
     parallelism:{maxParallelTickets:2,maxAgentsPerTicket:1,maxLocalJobs:3},concurrency:1,maxRepairRounds:4,
     autonomy:'conservative',triage:{autoApply:true,narrowingRounds:3},costBudgets:{projectDay:{tokens:1000},goal:{tokens:100}}}));
@@ -7659,11 +7723,11 @@ test('the project page keeps setup warnings visible until the owner records the 
   assert.deepEqual(second.setup.tracker,{type:'github',repo:'example/records'});
   assert.deepEqual(second.setup.roles.map(({backend,model})=>[backend,model]),[
     ['codex',testModel.modelId],['codex',testModel.modelId],['claude','claude-haiku-5-5']]);
-  assert.deepEqual(second.setup.checks.map(({name,stage})=>[name,stage]),[['unit','fast'],['mutation','full'],['remote','CI export']]);
-  assert.equal(/--api-key|opaque-check-value|opaque-env-value|verify\.yml|example\/checks/.test(JSON.stringify(second.setup)),false,
+  assert.deepEqual(second.setup.checks.map(({name,stage})=>[name,stage]),[['unit','fast'],['mutation','full'],['smoke','environment staging'],['remote','CI export']]);
+  assert.equal(/--api-key|opaque-check-value|opaque-env-value|opaque-tenant-value|verify\.yml|example\/checks/.test(JSON.stringify(second.setup)),false,
     'Setup must omit check arguments, environment values and CI workflow settings');
   assert.deepEqual(second.setup.checks,[{name:'unit',stage:'fast',executable:'node.exe'},
-    {name:'mutation',stage:'full',executable:'npm'},{name:'remote',stage:'CI export'}]);
+    {name:'mutation',stage:'full',executable:'npm'},{name:'smoke',stage:'environment staging',executable:'smoke.exe'},{name:'remote',stage:'CI export'}]);
   assert.deepEqual(second.setup.parallelism,{maxParallelTickets:2,maxAgentsPerTicket:1,maxLocalJobs:3});
   assert.equal(second.setup.concurrency,1);
   assert.equal(second.setup.maxRepairRounds,4);

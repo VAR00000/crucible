@@ -5,7 +5,7 @@ import {blockedRoots,clip,readableFinding,readableText,readFinding,ruleName,rule
 import {inScopeReports,omittedInvariants,suppliedAssignment,type Invariant,type OmittedInvariant} from './invariant-verdict.ts';
 import {classifyCaseFindings,ledgerNotes,verdictFindings,verdictLedger} from './findings-ledger.ts';
 import {briefCaseList,effectiveCaseList,type ClosedCase} from './closed-cases.ts';
-import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
+import {MERGE_CONFLICT_STAGE,SENT_BACK_STAGE} from './loop-controller.ts';
 import {sumCodebaseMemoryUsage,type CodebaseMemoryUsage} from './codebase-memory-usage.ts';
 import type {NarrowedTicket,OwnerRuleCard,TriageAutoApplyDecision} from './orchestrator-triage.ts';
 import type {Release} from './release.ts';
@@ -61,9 +61,10 @@ export interface InvariantResult {index:number; status:'held'|'violated'|'change
   scope?:string[]}
 /** A delivery's check time per tier in seconds, its budget warnings, flaky checks, and the project's recent deliveries. */
 export interface CheckTime {fast?:number; full?:number; over:string[]; flaky:string[]; at?:string; trend?:{fast?:number;full?:number}[]}
-export interface Repair {round:number; cause:'Verifier'|'Check'|'Merge'; at?:string; findings:string[]}
+/** Submission: the Factory sent the attempt back before any review or check (uncommitted work, a broken report, a check-policy finding). */
+export interface Repair {round:number; cause:'Verifier'|'Check'|'Merge'|'Submission'; at?:string; findings:string[]}
 /** A ticket's repair rounds by cause, so a multi-ticket goal never reads as one ticket in round N. */
-export interface RepairKinds {verifier:number; check:number; merge:number}
+export interface RepairKinds {verifier:number; check:number; merge:number; submission?:number}
 export interface Tail {role:string; text:string; at?:string; /** The raw shell command `text` describes, shown behind a details toggle. */ command?:string}
 export interface WorkerOutput {role:string; text?:string; retained:boolean}
 export interface OutcomeFacts {
@@ -593,7 +594,15 @@ function attemptTimeline(all:TimedEvent[][], repairs:Repair[], ciSteps:StepView[
     if(fallback)developer.note=[developer.note,'Local fallback. '+fallback].filter(Boolean).join(' · ');
     for (const step of [developer,verifier,checks,merged]) step.id = 'a'+index+'-'+step.name.split(' ')[0]!.toLowerCase();
     const failing = [checks,...ci,verifier].find(step=>step.state==='failed');
-    const handed = repairs.find(repair=>repair.round===attempt+1)?.findings ?? (last ? stopFindings : undefined);
+    const repair = repairs.find(item=>item.round===attempt+1);
+    const handed = repair?.findings ?? (last ? stopFindings : undefined);
+    const sentBack = developer.state==='failed' && /^sent back before review/.test(developer.note??'');
+    if (!failing && handed?.length && (sentBack || !last && repair?.cause==='Submission')) {
+      // The Factory sent this attempt back before any review or check ran: the Developer step ends it, with the reason.
+      const next = all[index+1]?.find(event=>valid(event.at))?.at;
+      Object.assign(developer,{state:'failed',neutral:undefined,end:developer.end??next,findings:handed.map(readableFinding),
+        note:'sent back before review: '+clip(readableFinding(handed[0]!),90)});
+    }
     if (failing && handed?.length) {
       // A rule is named by number and short title; what differs per round, the evidence, labels the step.
       const lead = handed.find(item=>!/^Stopped after/.test(item))??handed[0]!;
@@ -789,6 +798,16 @@ function deliverySteps(round:TimedEvent[], finished:'delivered'|'blocked'|undefi
   if (find(MERGE_CONFLICT_STAGE).length && developer.state==='done') developer.note = 'merge conflict with the target';
   // A new submission within the same round can trigger a fresh review and checks against a new base.
   const submittedEvents = round.slice(submitted ? round.lastIndexOf(submitted)+1 : 0);
+  // Sent back before any review. Workflows before #869 recorded a refused capture as a rejection in the Developer's own
+  // directory with no submission; after a submission that rejection can be the Runner's (a rebuttal rejected again).
+  const sentBack = submittedEvents.findLast(event=>event.stage===SENT_BACK_STAGE) ??
+    (submitted ? undefined : round.findLast(event=>event.stage==='Rejected'&&/^developer/.test(leaf(event.directory))));
+  if (sentBack) {
+    Object.assign(developer,{state:'failed',neutral:undefined,end:developer.end??sentBack.at,
+      note:'sent back before review'+(sentBack.detail?': '+clip(readableFinding(sentBack.detail),90):''),
+      ...(sentBack.detail?{findings:[readableFinding(sentBack.detail)]}:{})});
+    return [developer,{name:'Verifier',state:'todo'},checks,merged];
+  }
   const verifier = verifierStep(submittedEvents);
   const integrating = submittedEvents.find(event=>event.stage==='Integrating'), delivered = find('Delivered')[0];
   const checkEvents = round.filter(event=>event.check);
@@ -882,6 +901,7 @@ function currentStep(event:TimedEvent|undefined, round:number, target:string):{s
     case 'Verified': return {step:'Checks starting',since};
     case 'Rejected': return {step:'Verifier rejected; findings go to the Developer',since};
     case MERGE_CONFLICT_STAGE: return {step:'Merge conflict with the target; the Developer resolves it',since};
+    case SENT_BACK_STAGE: return {step:'Sent back before review; the Developer repairs its submission',since};
     case 'Unavailable': return {step:'No valid verdict; Factory is deciding the next step',since};
     case 'Integrating': return {step:`Integrating into ${target}`,since};
     case 'Waiting': return {step:'Waiting: '+(event.detail?shortTitle(event.detail,120):'a prerequisite'),since};
@@ -1026,8 +1046,10 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     return role?[[role,event.codebaseMemoryUsage!] as const]:[];
   }));
   const repairCount = Math.max(attempts(all)-1,facts.repairs.length);
+  const submission = facts.repairs.filter(repair=>repair.cause==='Submission').length;
   const repairKinds:RepairKinds = {verifier:facts.repairs.filter(repair=>repair.cause==='Verifier').length,
-    check:facts.repairs.filter(repair=>repair.cause==='Check').length,merge:facts.repairs.filter(repair=>repair.cause==='Merge').length};
+    check:facts.repairs.filter(repair=>repair.cause==='Check').length,merge:facts.repairs.filter(repair=>repair.cause==='Merge').length,
+    ...(submission?{submission}:{})};
   const rulingSteps = facts.events.flatMap((event,index):StepView[]=>{
     if (!['Triage','Reviewing ruling'].includes(event.stage)) return [];
     const following = facts.events[index+1];
@@ -1122,7 +1144,8 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   // Repairs per cause count the reviews that rejected, not the number in a directory name: a resume after an amendment reuses it.
   if (repairCount || hasContributionVerdict) Object.assign(base,{repairKinds:{verifier:Math.max(repairKinds.verifier,reviews.filter(review=>!review.pass&&review.by==='Verifier'&&!review.contribution).length)
     + related.filter(step=>step.contribution&&step.verdict?.pass===false).length,
-    check:Math.max(repairKinds.check,reviews.filter(review=>!review.pass&&review.by==='Checks').length),merge:repairKinds.merge}});
+    check:Math.max(repairKinds.check,reviews.filter(review=>!review.pass&&review.by==='Checks').length),merge:repairKinds.merge,
+    ...(repairKinds.submission?{submission:repairKinds.submission}:{})}});
   // The ticket's acceptance with the last verdict's result; a pass without per-criterion detail met every criterion.
   const lastVerdict = pipeline.findLast(step=>step.verdict&&!step.contribution)?.verdict;
   const narrowed = facts.receipt?.narrowed;

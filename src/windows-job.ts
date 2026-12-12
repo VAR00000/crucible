@@ -532,15 +532,15 @@ export function inSuperagentWake(pid:number){
 }
 
 /**
- * Live Claude Code processes above pid, nearest first. The walk follows live parents that are older than their child,
- * so a process detached from its parent has none.
+ * Live chat CLI processes (Claude Code, Codex, Copilot CLI) above pid, nearest first. The walk follows live parents that
+ * are older than their child, so a process detached from its parent has none.
  */
-export function claudeCodeAncestors(pid:number):{pid:number;identity:string}[]{
+export function chatCliAncestors(pid:number):{pid:number;identity:string}[]{
   if(process.platform!=='win32'&&process.platform!=='linux')return [];
-  const result=invoke(['claude-code-ancestors',String(pid)]);
+  const result=invoke(['chat-cli-ancestors',String(pid)]);
   if(result==='none')return [];
   const ancestors=result.split(',').map(item=>/^([1-9]\d*) ([1-9]\d*)$/.exec(item));
-  if(!ancestors.length||ancestors.some(match=>!match))throw Error('Could not establish Claude Code ancestry.');
+  if(!ancestors.length||ancestors.some(match=>!match))throw Error('Could not establish chat CLI ancestry.');
   return ancestors.map(match=>({pid:Number(match![1]),identity:match![2]!}));
 }
 

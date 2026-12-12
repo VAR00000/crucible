@@ -1,7 +1,9 @@
 import {createHash} from 'node:crypto';
 import {existsSync,readFileSync,realpathSync,statSync} from 'node:fs';
 import {isAbsolute,join,resolve} from 'node:path';
-import {claudeCodeAncestors,readLiveProcessIdentity} from './windows-job.ts';
+import {chatCliAncestors,readLiveProcessIdentity} from './windows-job.ts';
+import {chatSessionId,chatSessionIds,chatToolName} from './chat-cli.ts';
+import type {ChatSender} from './superagent-chat.ts';
 import {superagentText,readSuperagentDecision,runSuperagentDecision,SuperagentDecisionRefused} from './superagent-actions.ts';
 import {planningReplyShape,superagentBrief} from './superagent-brief.ts';
 import {installSuperagent,readSuperagentToken,removeSuperagent,replaceSuperagentSkill} from './superagent-install.ts';
@@ -39,7 +41,7 @@ async function chatInbound(env:NodeJS.ProcessEnv,accept:boolean){
 export type SuperagentInvocation={actor:SuperagentActor;token:string;scope:{project?:string;goal?:string};owner?:string};
 
 const grants:Readonly<Record<string,SuperagentPermission|'identity'>>={
-  status:'status','setup status':'status',conversation:'reports','watch wait':'watch','watch list':'watch','watch ack':'watch',run:'restart',recheck:'recheck',
+  status:'status','setup status':'status','env list':'status','env check':'status',conversation:'reports','watch wait':'watch','watch list':'watch','watch ack':'watch',run:'restart',recheck:'recheck',
   cancel:'cancel',discard:'discard',dismiss:'dismiss',pause:'pause',resume:'resume','notify escalate':'watch',
   submit:'start',intake:'start',land:'answer',
   'remote-run list':'watch','remote-run brief':'watch','remote-run started':'watch','remote-run finished':'watch','remote-run failed':'watch',
@@ -49,12 +51,13 @@ const grants:Readonly<Record<string,SuperagentPermission|'identity'>>={
 };
 
 /**
- * Claude Code starts a new shell for each command, so a run UUID chosen in one command is lost in the next.
- * Without an explicit run, a Claude Code chat uses one run derived from its session ID: its retries reuse its own claim,
+ * Chat CLIs start a new shell for each command, so a run UUID chosen in one command is lost in the next.
+ * Without an explicit run, a Claude Code, Codex or Copilot CLI chat uses one run derived from its session ID (chat-cli.ts): its retries reuse its own claim,
  * while another chat or an automatic wake (which sets CRUCIBLE_SUPERAGENT_RUN) stays fenced.
  */
-export function chatSessionRun(name:string,run:string|undefined,env:NodeJS.ProcessEnv=process.env){
-  const session=env.CLAUDE_CODE_SESSION_ID;
+export function chatSessionRun(name:string,run:string|undefined,env:NodeJS.ProcessEnv=process.env,tool?:SuperagentTool){
+  // A chat CLI started inside another's shell inherits the outer session's ID, so the identity's own CLI decides.
+  const session=tool?chatSessionId(tool,env):chatSessionIds(env)[0];
   if(run!==undefined||!session)return run;
   const hex=createHash('sha256').update(JSON.stringify(['crucible-superagent-run',name,session])).digest('hex');
   return `${hex.slice(0,8)}-${hex.slice(8,12)}-8${hex.slice(13,16)}-${(8|parseInt(hex[16]!,16)&3).toString(16)}${hex.slice(17,20)}-${hex.slice(20,32)}`;
@@ -141,7 +144,9 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
       const {credential,token_hash}=queue.superagents.credential(name);
       token=readSuperagentToken(state,credential,token_hash,process.env);
     }
-    const actor=queue.superagents.authenticate(state,name,token,chatSessionRun(name,run)),grant=Object.hasOwn(grants,command)?grants[command]:undefined;
+    let tool:SuperagentTool|undefined;
+    try{tool=queue.superagents.credential(name).tool;}catch{/* Authentication reports an unknown identity. */}
+    const actor=queue.superagents.authenticate(state,name,token,chatSessionRun(name,run,process.env,tool)),grant=Object.hasOwn(grants,command)?grants[command]:undefined;
     if(!stored)await queue.requirePrivateSuperagentQueue();
     queue.superagents.heartbeat(actor);
     if(input.some(value=>value.includes(token!)))queue.superagents.refuse(name,command,'Pass superagent credentials through the session environment only.');
@@ -361,42 +366,71 @@ export async function superagentCommand(command:string,state:string,root:string,
         break;
       }
       case 'connect': {
+        const tool=superagents.credential(actor!.name).tool,label=chatToolName[tool];
         const session=superagentText(fields.get('session'),'The session name',context?.token,256);
-        // Claude exposes the stable ID to its shell tools; otherwise the session listing supplies it.
-        // Claude Code renames sessions, so delivery resolves the ID to the current name before each send.
-        const sourceId=process.env.CLAUDE_CODE_SESSION_ID;
+        // Each CLI exposes the chat's stable ID to its shell tools (chat-cli.ts); otherwise Claude Code's listing supplies it.
+        // Claude Code renames sessions, so delivery resolves the ID to the current name before each send. Codex and
+        // Copilot CLI chats are addressed by the ID itself.
+        const sourceId=chatSessionId(tool);
         const ownId=sourceId?superagentText(sourceId,'The chat session ID',context?.token,256):undefined;
-        // Every Claude Code process above this command may be the chat. Owner commands below any of them are refused even
+        // Every chat CLI process above this command may be the chat. Owner commands below any of them are refused even
         // with the chat's markers unset or changed (#772). A connection from a terminal or a detached process adds none.
         let ancestors:string[]=[];
-        try{ancestors=claudeCodeAncestors(process.pid).map(item=>`${item.pid} ${item.identity}`);}
-        catch(error){console.error(`Could not record the chat's Claude Code process. ${(error as Error).message}`);}
+        try{ancestors=chatCliAncestors(process.pid).map(item=>`${item.pid} ${item.identity}`);}
+        catch(error){console.error(`Could not record the chat's ${label} process. ${(error as Error).message}`);}
         const live=(entry:string)=>{
           const [pid,identity]=entry.split(' ');
           try{return readLiveProcessIdentity(Number(pid))===identity;}catch{return true;}
         };
-        const {claudeChatSender,claudeChatSessions}=await import('./superagent-chat.ts');
         const {chatSendBudgetMs,findClaudeSession}=await import('./claude-sessions.ts');
-        const send=claudeChatSender(process.env);
-        const sessions=await claudeChatSessions(process.env)(AbortSignal.timeout(15_000)).catch(()=>undefined);
-        const found=sessions&&findClaudeSession(sessions,session);
-        let inbound:Awaited<ReturnType<typeof chatInbound>>;
-        // The send runs only after the connection is authorized. Accepting first means neither the connection test
-        // nor later sends wait for approval.
-        const result=await queue.verifySuperagentChat(actor!,found?.name??session,async name=>{
-          inbound=await chatInbound(process.env,fields.has('accept-messages'));
-          if(inbound?.changed)await delay(inboundReloadMs);
-          const failure=await send(name,'Crucible: connection test',AbortSignal.timeout(chatSendBudgetMs));
-          // A running chat reloads user settings shortly after the write and then releases the held test message too,
-          // so the chat may see the test twice.
-          if(failure!=='Message held by permission mode.'||!inbound?.changed)return failure;
-          await delay(inboundReloadMs*2);
-          return send(name,'Crucible: connection test',AbortSignal.timeout(chatSendBudgetMs));
-        },ownId??found?.id,{ancestors,live});
+        const test=(send:ChatSender,name:string,id?:string)=>send(name,'Crucible: connection test',AbortSignal.timeout(chatSendBudgetMs),id);
+        let inbound:Awaited<ReturnType<typeof chatInbound>>,extension:{path:string;changed:boolean}|undefined;
+        let found:{id:string;name?:string}|undefined,verify:(name:string)=>Promise<string|undefined>;
+        if(tool==='claude'){
+          const {claudeChatSender,claudeChatSessions}=await import('./superagent-chat.ts');
+          const send=claudeChatSender(process.env);
+          const sessions=await claudeChatSessions(process.env)(AbortSignal.timeout(15_000)).catch(()=>undefined);
+          found=sessions&&findClaudeSession(sessions,session);
+          // The send runs only after the connection is authorized. Accepting first means neither the connection test
+          // nor later sends wait for approval.
+          verify=async name=>{
+            inbound=await chatInbound(process.env,fields.has('accept-messages'));
+            if(inbound?.changed)await delay(inboundReloadMs);
+            const failure=await test(send,name);
+            // A running chat reloads user settings shortly after the write and then releases the held test message too,
+            // so the chat may see the test twice.
+            if(failure!=='Message held by permission mode.'||!inbound?.changed)return failure;
+            await delay(inboundReloadMs*2);
+            return test(send,name);
+          };
+        }else if(tool==='codex'){
+          const {codexChatSender}=await import('./codex-chat.ts');
+          const send=codexChatSender(process.env);
+          verify=name=>test(send,name,ownId);
+        }else{
+          // Copilot CLI loads the user-level extension that carries the messages when a session starts.
+          const {allowCopilotChat,copilotChatSender,copilotLiveSessions,copilotSessionPattern,installCopilotChatExtension}=await import('./copilot-chat.ts');
+          extension=installCopilotChatExtension(process.env);
+          // Copilot CLI session IDs are UUIDs; the inbox and liveness files use the lowercase form.
+          const send=copilotChatSender(process.env),id=(ownId??(copilotSessionPattern.test(session)?session:undefined))?.toLowerCase();
+          if(id)found={id};
+          verify=async name=>{
+            if(id){
+              // The extension carries messages only for a session marked as a connected chat; it notices within 2 s.
+              allowCopilotChat(process.env,id);
+              for(const deadline=Date.now()+6000;!copilotLiveSessions(process.env).includes(id)&&Date.now()<deadline;)await delay(200);
+            }
+            const failure=await test(send,name,id);
+            return failure&&/not running with the Crucible chat extension|has no session ID/.test(failure)?failure+
+              ` Crucible wrote the extension to ${extension!.path}. Restart this chat with copilot --experimental --resume ${id??'<session ID>'}, `+
+              'approve "Launch extension crucible-chat" (always allow it in any folder), then connect again.':failure;
+          };
+        }
+        const result=await queue.verifySuperagentChat(actor!,found?.name??session,verify,tool==='copilot'?found?.id:ownId??found?.id,{ancestors,live});
         const warning=inbound&&claudeInboundWarning(inbound);
-        print({...result,...(inbound?{inbound:inbound.state,...(inbound.changed?{inboundSettings:inbound.path}:{})}:{}),
-          ...(warning?{warning}:{})},
-          `Connected ${result.name} to Claude Code session ${result.session}`+
+        print({...result,tool,...(inbound?{inbound:inbound.state,...(inbound.changed?{inboundSettings:inbound.path}:{})}:{}),
+          ...(extension?{extension:extension.path}:{}),...(warning?{warning}:{})},
+          `Connected ${result.name} to ${label} session ${result.session}`+
           (result.sessionId?` (session ID ${result.sessionId}).`:'.')+
           (inbound?.changed?`\nSet crossSessionInbound to accept in ${inbound.path}, so Crucible messages arrive without approval.`:'')+
           (warning?'\n'+warning:''));

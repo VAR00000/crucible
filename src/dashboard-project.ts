@@ -134,6 +134,12 @@ function candidateDetails(check:Project['checks'][number]){
 }
 
 function checkDetails(check:Project['checks'][number]){
+  if(check.environment){
+    // The Runner launches an environment check through its wrapper; show the declared command's program instead.
+    let executable:string|undefined;
+    try{executable=(JSON.parse(check.args[1]??'') as {command?:{executable?:string}}).command?.executable;}catch{/* shown without it */}
+    return {name:check.name,stage:`environment ${check.environment}`,...(executable?{executable:win32.basename(executable)}:{})};
+  }
   return {name:check.name,stage:check.tier??'fast',executable:win32.basename(check.executable)};
 }
 

@@ -106,6 +106,7 @@ Use the full command, checkout and state paths recorded during setup.
 ```powershell
 & $CrucibleCommand update --install $CrucibleInstall --state $CrucibleState --list-states
 & $CrucibleCommand update --check --install $CrucibleInstall
+& $CrucibleCommand update --dry-run --install $CrucibleInstall --state $CrucibleState
 & $CrucibleCommand update --install $CrucibleInstall --state $CrucibleState
 ```
 
@@ -113,13 +114,13 @@ The release check uses `GH_TOKEN` or `GITHUB_TOKEN` when set to avoid GitHub's a
 
 An update or activation requires every goal to finish or be cancelled, including goals with tickets held for the owner. Workflows start and finish under the same version.
 
-List the states first and close their Orchestrators. Repeat `--state <directory>` for additional legacy states. Get authorization for the selected release. Update checks the dashboard credentials and port, command links, and available backup space before stopping services or making backups. It reports each SQLite backup and the installed release or rollback outcome. Backups remain available after a successful upgrade. After a verified rollback, update removes the backups from that attempt. If rollback fails, it reports the retained backup paths and any manual worker restart command.
+List the states first and close their Orchestrators. Repeat `--state <directory>` for additional legacy states. Get authorization for the selected release. Update checks running goals, the dashboard credentials and port, command links, available backup space and the release direction before stopping services or making backups, and names every blocker at once. `--dry-run` runs those checks, fetches the release and changes nothing else. Update stops and restarts its own worker and dashboard; do not stop them by hand, because the worker relaunches its dashboard. A release that contains the installed commit is always an upgrade, also when the install's recorded version came from a canary checkout (`1.4.1` before `1.4.1-canary.*`). It reports each SQLite backup and the installed release or rollback outcome. Backups remain available after a successful upgrade. After a verified rollback, update removes the backups from that attempt. If rollback fails, it reports the retained backup paths and any manual worker restart command.
 
 Use `--channel canary` to switch to the latest daily build. Use `--channel stable` to return to the last stable release. For an older stable release with no recorded schemas, update compares the databases with the backup made when leaving that release. If the schemas differ, update asks before restoring the backup. Restoring it discards database work done since the upgrade. To pin a published version, add its tag as the first argument after `update`.
 
 Read the release notes printed after updating or open **What's new** in the dashboard. Run `crucible whatsnew --json` for structured actions and `crucible doctor` for their check status. [Release channels](REFERENCE.md#release-channels)
 
-The installed release runs the upgrade. When upgrading from 1.1.0 in PowerShell 7, run the update from Windows PowerShell or Command Prompt, or clear `PSModulePath` for the update command. Releases from 1.1.1 onward can run the update from PowerShell 7 with its usual environment.
+The installed release runs the upgrade. When the installed release's own update fails before it changes anything, for example on its dashboard port, run the target release's updater once: `npx "github:VAR00000/crucible#<tag>" update --install $CrucibleInstall --state $CrucibleState`. It checks the dashboard port with its own code. If an update fails, the previous release stays installed; run `crucible doctor --fix --install $CrucibleInstall` and `crucible dashboard --ensure` if its worker or dashboard is not running. When upgrading from 1.1.0 in PowerShell 7, run the update from Windows PowerShell or Command Prompt, or clear `PSModulePath` for the update command. Releases from 1.1.1 onward can run the update from PowerShell 7 with its usual environment.
 
 On versions before 1.3.0, use the explicit published version tag for the first upgrade to this updater. Channel switches to a release before 1.3.0 restore that release's CLI and dashboard behavior.
 

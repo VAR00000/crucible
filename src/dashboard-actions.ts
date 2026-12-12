@@ -14,6 +14,7 @@ import {dependentOffers,type GoalReport,verifyDependentOffer} from './dependent-
 import {retainedTicketReports} from './ticket-verdict.ts';
 import {deliveryState} from './delivery-start.ts';
 import {workerApprovalWatchKey} from './watch-events.ts';
+import {chatMarkerVariables} from './chat-cli.ts';
 
 /**
  * The live invocation whose approval record holds this request, still pending and within its wait.
@@ -116,7 +117,7 @@ export async function runCli(state:string,args:string[]):Promise<void> {
     child.unref();
   } finally {closeSync(log);}
 }
-const inheritedMarkers=['CLAUDECODE','CLAUDE_CODE_SESSION_ID','CRUCIBLE_SUPERAGENT_TOKEN','CRUCIBLE_SUPERAGENT_RUN','CRUCIBLE_SUPERAGENT_NAME','CRUCIBLE_SUPERAGENT_SESSION'];
+const inheritedMarkers=[...chatMarkerVariables,'CRUCIBLE_SUPERAGENT_TOKEN','CRUCIBLE_SUPERAGENT_RUN','CRUCIBLE_SUPERAGENT_NAME','CRUCIBLE_SUPERAGENT_SESSION'];
 function ownerCommandEnvironment(env:NodeJS.ProcessEnv):NodeJS.ProcessEnv {
   const owner={...env};
   // Windows environment names are case-insensitive, so match them that way.

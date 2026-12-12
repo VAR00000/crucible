@@ -47,7 +47,8 @@ import type {LeaseCommand} from './lease-cli.ts';
 import type {SuperagentInvocation} from './superagent-cli.ts';
 import {SuperagentTokenPathError} from './superagent-queue.ts';
 import {assertSuperagentStartText,captureSuperagentStart,retainSuperagentStart,SuperagentStartRefused} from './superagent-start.ts';
-import {claudeCodeAncestors,inSuperagentWake} from './windows-job.ts';
+import {chatCliAncestors,inSuperagentWake} from './windows-job.ts';
+import {chatMarked,chatSessionIds} from './chat-cli.ts';
 import {redactCredentials,reportOutput} from './report-output.ts';
 
 interface CommandSyntax {
@@ -82,10 +83,12 @@ const commands: Record<string, CommandSyntax> = {
   discard: {usage: ' <intake-id>', operands: [1,1]},
   dismiss: {usage: ' <intake-id>', operands: [1,1]},
   land: {usage: ' <goal> (<base>..<tip> | --in-progress) [--outcome <key>]'+superagentUsage,operands:[1,2],options:['in-progress','outcome']},
-  dashboard: {usage: ' [--no-open | --origin <origin> | --revoke | --ensure [--json]]', options: ['no-open','origin','revoke','ensure','json']},
+  dashboard: {usage: ' [--no-open | --origin <origin> | --revoke | --ensure [--json] [--no-open]]', options: ['no-open','origin','revoke','ensure','json']},
   'project archive': {usage: ' <project-id>', operands: [1,1]},
   'project unarchive': {usage: ' <project-id>', operands: [1,1]},
   'contract check': {usage: ' [project] [--json]', operands: [0,1], options: ['json']},
+  'env list': {usage: ' [project] [--json]'+superagentUsage, operands: [0,1], options: ['json']},
+  'env check': {usage: ' <name> [project] [--yes] [--json]'+superagentUsage, operands: [1,2], options: ['yes','json']},
   'triage report': {usage: ' [--json]', options: ['json']},
   'architecture check': {usage: ' [directory] [--words <n>]', operands: [0,1], options: ['words']},
   open: {usage: ' <intake-id>', operands: [1,1]},
@@ -160,8 +163,8 @@ const commands: Record<string, CommandSyntax> = {
   setup: {usage: ' [--install <checkout>] [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
     options: ['install','yes','answers','dry-run','use-existing','separate'], installer: true},
   doctor: {usage: ' [--install <checkout>] [--offline | [--deep] [--fix]] [--json]', options: ['install','offline','deep','fix','json'], installer: true},
-  update: {usage: ' [<version>] [--channel canary|stable] [--check | --list-states] [--json] [--install <checkout>] [--state <directory>]...',
-    operands: [0,1], options: ['install','state','list-states','channel','check','json'], installer: true},
+  update: {usage: ' [<version>] [--channel canary|stable] [--check | --dry-run | --list-states] [--json] [--install <checkout>] [--state <directory>]...',
+    operands: [0,1], options: ['install','state','list-states','channel','check','dry-run','json'], installer: true},
   uninstall: {usage: ' [--install <checkout>] [--state <directory>]... [--stop-only]',
     options: ['install','state','stop-only'], installer: true},
   'skill-freshness-check': {usage: '', internal: true},
@@ -172,7 +175,7 @@ const valueOptions = new Set(['words','state','delivery-branch','internal-foregr
   'as','session','url','commit','tool','grant','revoke','cron','at','note','reason','event','outcome','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
   'launcher','launcher-cwd','report','min-lines','min-branches','baseline',...wakeLimitOptions]);
 const exclusiveOptions = [
-  ['plain','native'], permissions, ['private','public'], ['no-open','origin','revoke','ensure'],
+  ['plain','native'], permissions, ['private','public'], ['no-open','origin','revoke'], ['origin','revoke','ensure'],
   ['yes','answers'], ['use-existing','separate'], ['command','webhook'],['cron','at'],['owner-pid','stale'],
 ];
 
@@ -224,7 +227,7 @@ function parseCommandLine(input: string[]) {
   const setupAction='setup '+words.slice(0,2).join(' ');
   const actionWords=base==='setup'&&Object.hasOwn(commands,setupAction)?2:1;
   const child = base+' '+words.slice(0,actionWords).join(' ');
-  const grouped=['watch','project','contract','architecture','triage','notify','lease','superagent','schedule','remote-run'].includes(base??'');
+  const grouped=['watch','project','contract','env','architecture','triage','notify','lease','superagent','schedule','remote-run'].includes(base??'');
   const subcommand = (grouped||base==='setup')&&Object.hasOwn(commands,child);
   const name = subcommand ? child : base;
   if (subcommand) words.splice(0,actionWords);
@@ -425,13 +428,15 @@ try{
   state = resolve(explicitState ?? process.env.CRUCIBLE_DEFAULT_STATE ?? (humanStart
     ? await startupStateHome(process.env.LOCALAPPDATA!) : factoryHome(process.env.LOCALAPPDATA??'.')));
 }catch(error){console.error(error instanceof Error?error.message:String(error));process.exit(1);}
-if(ownerControlCommands.has(commandName)&&!asSuperagent){
+// --yes on an ask-first environment check is the owner's go, which a connected superagent chat cannot give (#615).
+const ownerGoCommand=commandName==='env check'&&options.has('yes');
+if((ownerControlCommands.has(commandName)||ownerGoCommand)&&!asSuperagent){
   // A connected superagent chat acts through its scoped identity. Goal control, hold answers and permission changes
   // without --as would act as owner, whatever the person typed in the chat (#767). The owner uses the dashboard or a
-  // terminal outside the connected chat. Claude Code marks its shell tools with CLAUDECODE and CLAUDE_CODE_SESSION_ID,
-  // which an agent can unset or change, so a live Claude Code ancestor counts too, and the chat's own Claude Code
-  // process, recorded at connect, is refused whatever the environment says (#772).
-  const sessionId=process.env.CLAUDE_CODE_SESSION_ID||undefined,marked=!!(sessionId||process.env.CLAUDECODE);
+  // terminal outside the connected chat. Claude Code, Codex and Copilot CLI mark their shell tools (chat-cli.ts),
+  // which an agent can unset or change, so a live chat CLI ancestor counts too, and the chat's own CLI process,
+  // recorded at connect, is refused whatever the environment says (#772, #779).
+  const sessionIds=chatSessionIds(),marked=chatMarked();
   try{
     // Intake resolves its state from the repository, as before. The others keep their state but are checked against both.
     const repository=explicitState===undefined?await repositoryState(process.cwd(),state).catch(error=>{if(marked&&commandName==='intake')throw error;return state;}):state;
@@ -441,12 +446,12 @@ if(ownerControlCommands.has(commandName)&&!asSuperagent){
     const connected=(...args:Parameters<typeof isConnectedSuperagentChat>)=>{
       try{return isConnectedSuperagentChat(...args);}catch(error){if(marked)throw error;return false;}
     };
-    if(states.some(item=>connected(item,sessionId))){
+    if(states.some(item=>connected(item,sessionIds))){
       let ancestors:{pid:number;identity:string}[]=[];
       // Without the helper only the markers decide, as before.
-      try{ancestors=claudeCodeAncestors(process.pid);}
-      catch(error){console.error(`Could not check for a Claude Code parent process. ${(error as Error).message} Run crucible doctor for details.`);}
-      if(states.some(item=>connected(item,sessionId,marked,ancestors)))
+      try{ancestors=chatCliAncestors(process.pid);}
+      catch(error){console.error(`Could not check for a chat CLI parent process. ${(error as Error).message} Run crucible doctor for details.`);}
+      if(states.some(item=>connected(item,sessionIds,marked,ancestors)))
         throw Error(commandName==='intake'?missingIntakeIdentity:ownerOnlyInChat(commandName));
     }
   }catch(error){
@@ -506,7 +511,7 @@ async function ownerWakeExit(code:number,retryState?:string){
 }
 if(asSuperagent||watcherCommand){
   try{
-    if(explicitState===undefined&&(watcherCommand||commandName==='setup status'||options.has('intake')||['status','conversation','discard','dismiss','notify','land'].includes(startupCommand)))
+    if(explicitState===undefined&&(watcherCommand||commandName==='setup status'||commandName.startsWith('env ')||options.has('intake')||['status','conversation','discard','dismiss','notify','land'].includes(startupCommand)))
       state=await repositoryState(process.cwd(),state);
     if(asSuperagent){
       const {authorizeSuperagent,queueSuperagentEscalation}=await import('./superagent-cli.ts');
@@ -581,7 +586,7 @@ if(commandName==='setup status'){
     if(explicitState===undefined&&!superagentContext)state=await repositoryState(selector&&existsSync(selector)
       ?resolve(/\.json$/i.test(selector)?join(selector,'..'):selector):process.cwd(),state);
     const status=await readSetupStatus(state,selector,{identity:superagentContext?.actor.name,registeredOnly:!!superagentContext,
-      verifyChecks:options.has('verify-checks'),sessionId:process.env.CLAUDE_CODE_SESSION_ID||undefined});
+      verifyChecks:options.has('verify-checks'),sessionIds:chatSessionIds()});
     if(jsonOutput&&status.repository.registered&&status.dashboard.projectPath){
       const {ensureDashboard}=await import('./dashboard-launch.ts');
       try{
@@ -693,6 +698,12 @@ if(!superagentContext&&explicitState===undefined&&((startupCommand==='chat'&&!ar
   ['status','conversation','watch','open','send','cleanup','dashboard','notify','project','discard','dismiss','land','backfill-acceptance','triage'].includes(startupCommand))){
   state=await repositoryState(process.cwd(),state);
 }
+if(commandName==='env list'||commandName==='env check'){
+  const {envCheck,envList}=await import('./env-cli.ts');
+  const context={identity:superagentContext?.actor.name,scopeProject:superagentContext?.scope.project,ownerGo:options.has('yes'),
+    discoverState:explicitState===undefined&&!superagentContext,goalOnly:!!superagentContext?.scope.goal&&!superagentContext.scope.project};
+  process.exit(commandName==='env list'?await envList(state,args[2],jsonOutput,context):await envCheck(state,args[2]!,args[3],jsonOutput,context));
+}
 if(commandName==='triage report'){
   // What automatic triage would have applied, next to the owner's answers (#593). Read-only.
   const {formatTriageDryRunReport,readTriageDryRun,triageDryRunReport}=await import('./triage-dry-run.ts');
@@ -723,8 +734,8 @@ if (installation && !superagentContext && ['chat', 'intake', 'submit'].includes(
 if(startupCommand==='send'){
   try{
     const [,intake,session,id,messageFile]=args as [string,string,string,string,string];
-    const {sendCodexForeground}=await import('./codex-foreground-send.ts');
-    const result=await sendCodexForeground(state,{intake,session,id,text:readFileSync(messageFile,'utf8')});
+    const {sendForeground}=await import('./foreground-send.ts');
+    const result=await sendForeground(state,{intake,session,id,text:readFileSync(messageFile,'utf8')});
     console.log(output().json(result));
     process.exit(result.status==='accepted'?0:result.status==='pending'?2:3);
   }catch(error){console.error(String(error));process.exit(1);}

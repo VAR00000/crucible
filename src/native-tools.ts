@@ -1,3 +1,4 @@
+import {environmentsLine} from './environments.ts';
 import {deliveryState} from './delivery-start.ts';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -338,6 +339,7 @@ async function call(name:string,args:any){
       sourceReadsPending:canReadSources&&!!sourceRoute&&!!pendingIssue(intake),turn:intake.native?.input?.id,glassboxReviews,
       ...(intake.lastError&&!intake.pending?{lastError:intake.lastError}:{}),
       architectureRules:architectureRulesLine(project),
+      ...(project.environments?.length?{environments:environmentsLine(project.environments)}:{}),
       intakeWorkflow:[workflow,intakeSteeringInstruction(intake,project,store)].filter(Boolean).join(' '),
       ...(()=>{const costBudget=planningBudgetLine(store,intake);return costBudget?{costBudget}:{};})(),
       ...(store.tickets(intake.id).length?{tickets:store.tickets(intake.id).map(ticketView)}:{}),

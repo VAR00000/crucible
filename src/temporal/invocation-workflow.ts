@@ -39,9 +39,9 @@ import type {CheckContention,SharedCheckOwner} from '../shared-check.ts';
 import {DEFAULT_CHECK_TIMEOUT_MS,DEFAULT_COMMAND_TIMEOUT_MS} from '../timeouts.ts';
 import type {StoppedTemporalPublication,UnlaunchedTemporalPublication} from '../repository-ownership.ts';
 import {CHECK_FIXTURE_PREREQUISITE,CRUCIBLE_GUARD_DENIED,PLANNING_ARCHITECTURE_CHANGED,PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED,checkFixtureResumeCondition,costBudgetHold,temporalErrorSignatures} from '../temporal-evidence-signatures.ts';
-import {DEFAULT_MAX_REPAIR_ROUNDS,eligibleNarrowing,LoopController,MERGE_CONFLICT_STAGE,nextLoopAction,type LoopAction,type RepairKinds} from '../loop-controller.ts';
+import {DEFAULT_MAX_REPAIR_ROUNDS,eligibleNarrowing,LoopController,MERGE_CONFLICT_STAGE,nextLoopAction,SENT_BACK_STAGE,submissionRejection,type LoopAction,type RepairKinds} from '../loop-controller.ts';
 import {finishTicket,startTicketAttempt,type TicketState} from './ticket-state.ts';
-import {busyCheckEndpoint,busyCheckOutput,legacyBusyCheckOutput} from '../check-resource-output.ts';
+import {busyCheckEndpoint,busyCheckOutput,ENVIRONMENT_UNAVAILABLE_EXIT,environmentUnavailableOutput,legacyBusyCheckOutput} from '../check-resource-output.ts';
 import {missingBuildStepHold,type BuildStepEvidence} from '../project-check-step.ts';
 import {artifactComponentStart,boundedPlanningResumeDirectory,suffixedArtifactDirectory} from '../temporal-planning-artifact.ts';
 import {correctPlanningReply,type PlanningReply} from '../planning-correction.ts';
@@ -1534,6 +1534,9 @@ function recordVerdict(run:TicketRun,outcome:InvocationOutcome,attemptPolicy:Pol
     observeStage(run,MERGE_CONFLICT_STAGE,run.owner,outcome.verification.candidate,outcome.verification.base,outcome.verification.findings[0]);
   else if(outcome.verification?.gateRejected)
     observeStage(run,'GateRejected',run.owner,outcome.verification.candidate,outcome.verification.base,outcome.verification.findings[0]);
+  // Sent back before any review: the Developer repairs its own submission, so it is no Verifier rejection either.
+  else if(submissionRejection(outcome.verification))
+    observeStage(run,SENT_BACK_STAGE,run.owner,outcome.verification!.candidate,outcome.verification!.base,outcome.verification!.findings[0]);
   else if(outcome.verification&&!outcome.verification.pass)
     observeStage(run,outcome.verification.status==='rejected'?'Rejected':'Unavailable',run.owner,outcome.verification.candidate,outcome.verification.base);
   const {delivery,verification}=outcome;
@@ -2341,7 +2344,8 @@ function isEnvironmentalCheckFailure(failed:Pick<CheckObservation,'state'|'exitC
     const output=finding.indexOf(marker);
     if(output<0)return false;
     const diagnostic=finding.slice(output+marker.length);
-    return busyCheckOutput(diagnostic)||busyCheckEndpoint(diagnostic);
+    return busyCheckOutput(diagnostic)||busyCheckEndpoint(diagnostic)||
+      failed.exitCode===ENVIRONMENT_UNAVAILABLE_EXIT&&environmentUnavailableOutput(diagnostic.replace(/\nThis check ran in a clean checkout of commit [^\n]+\.\s*$/,''));
   });
 }
 
@@ -2547,7 +2551,8 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
           const receipt=checks.at(-1)!;
           const gateEnvironment=!!loop&&checked.failureCode!==CHECK_FIXTURE_PREREQUISITE&&(
             receipt.contentionExhausted||checked.state==='unavailable'&&checked.exitCode===undefined&&!checked.failureCode||
-            !checked.failureCode&&!!checked.output&&(busyCheckOutput(checked.output)||busyCheckEndpoint(checked.output)));
+            !checked.failureCode&&!!checked.output&&(busyCheckOutput(checked.output)||busyCheckEndpoint(checked.output)||
+              checked.exitCode===ENVIRONMENT_UNAVAILABLE_EXIT&&environmentUnavailableOutput(checked.output)));
           if(gate&&checked.failureCode!=='OBSOLETE_CHECK_INPUT'&&!gateEnvironment){
             const exit=checked.exitCode??'unavailable';
             const buildHold=checked.buildSteps&&missingBuildStepHold(checked.buildSteps,check,selected.slice(0,position));

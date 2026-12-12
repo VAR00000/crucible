@@ -7,7 +7,12 @@ import type {ChatClaim} from './watch-queue.ts';
 /** The Claude Code session listing that the chat sender addresses; tests replace both together. */
 export const claudeChatSessions=claudeSessionLookup;
 
-export type ChatSender=(session:string,text:string,signal:AbortSignal)=>Promise<string|undefined>;
+/**
+ * Sends one message into a connected chat and resolves to a failure reason, or undefined once the CLI confirmed it.
+ * `session` is the chat's current name; `sessionId` its stable ID when known, which Codex and Copilot CLI address.
+ */
+export type ChatSender=(session:string,text:string,signal:AbortSignal,sessionId?:string)=>Promise<string|undefined>;
+export type {ClaudeSessionLookup as ChatSessionLookup} from './claude-sessions.ts';
 
 /** Chat messages stay short: long payloads such as a writer brief are fetched with a command. */
 export const chatMessageLimit=1024;

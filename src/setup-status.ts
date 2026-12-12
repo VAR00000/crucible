@@ -3,7 +3,7 @@ import {join} from 'node:path';
 import {DEFAULT_CHECK_BUDGET,parseCheckBudget} from './check-budget.ts';
 import {parseConfigurationJson} from './configuration-file-error.ts';
 import {projectContractStatus} from './contract-cli.ts';
-import {recommendCostBudgets,unpricedRoles} from './cost-budget.ts';
+import {priceSources,recommendCostBudgets,unpricedRoles} from './cost-budget.ts';
 import {factoryRoot} from './dashboard-launch.ts';
 import {readProjectSetup,registeredProjects} from './dashboard-project.ts';
 import {selectProject} from './project-selection.ts';
@@ -16,6 +16,8 @@ import {assertPrivateRemoteWriterOrigin} from './tracker.ts';
 import {startGrantFreshness} from './superagent-start.ts';
 import {readSuperagentSetup} from './watch-queue.ts';
 import {chatInboundWarning} from './claude-inbound.ts';
+import {chatToolName} from './chat-cli.ts';
+import type {SuperagentTool} from './superagent-queue.ts';
 
 type SetupState='done'|'missing'|'declined'|'failing';
 const item=(status:SetupState,reason:string)=>({status,reason});
@@ -31,12 +33,13 @@ function effectiveChecks(config:SetupConfiguration|undefined){
 }
 
 /**
- * Reads the project's setup. `sessionId` names the asking Claude Code chat; a chat stage connected to another session is
- * not done for it, because holds and events would never reach the chat the owner is using.
+ * Reads the project's setup. `sessionIds` name the asking chat (Claude Code, Codex or Copilot CLI, chat-cli.ts); a chat stage
+ * connected to another session is not done for it, because holds and events would never reach the chat the owner is using.
  */
-export async function readSetupStatus(state:string,selector?:string,{localAppData,identity,registeredOnly=false,verifyChecks=false,sessionId}:{
-  localAppData?:string;identity?:string;registeredOnly?:boolean;verifyChecks?:boolean;sessionId?:string;
+export async function readSetupStatus(state:string,selector?:string,{localAppData,identity,registeredOnly=false,verifyChecks=false,sessionIds=[]}:{
+  localAppData?:string;identity?:string;registeredOnly?:boolean;verifyChecks?:boolean;sessionIds?:string[];
 }={}){
+  const asking=sessionIds.length>0;
   let projects;
   try{projects=registeredProjects(state);}catch{/* Repository inspection is available without the project registry. */}
   const selection=selectProject(state,projects??[],selector,registeredOnly);
@@ -77,7 +80,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const agents=registrations&&await Promise.all(registrations.map(async({name,tool,paused,grants,startGrants})=>{
     const chatSession=chatSessions?.get(name);
     // A connection stored without its session ID cannot be ruled out, so it counts as this chat.
-    const elsewhere=!!(sessionId&&chatSession?.sessionId&&chatSession.sessionId!==sessionId);
+    const elsewhere=!!(asking&&chatSession?.sessionId&&!sessionIds.includes(chatSession.sessionId));
     // A grant whose pinned target, checks or worker permissions moved refuses the next intake, so it is reported as stale.
     const checked=await Promise.all(grants.map(async(grant,index)=>{
       const freshness=await startGrantFreshness(state,name,startGrants[index]!);
@@ -86,7 +89,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     }));
     // The session name addresses chat delivery, so setup status reports only whether it is the asking chat.
     return {name,tool,paused,grants:checked,chat:chats?chats.get(name)??'unused':'unknown',
-      ...(sessionId&&chatSession?{chatHere:!elsewhere}:{}),chatFailure:chatFailures?.get(name)};
+      ...(asking&&chatSession?{chatHere:!elsewhere}:{}),chatFailure:chatFailures?.get(name)};
   }));
   const connected=agents?.some(agent=>agent.chat==='connected');
   const connectedHere=agents?.filter(agent=>agent.chat==='connected'&&agent.chatHere!==false)??[];
@@ -113,7 +116,11 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const lastDelivery=deliveries.length?new Date(Math.max(...deliveries)).toISOString():null;
   const chatFailure=agents?.find(agent=>agent.chatFailure)?.chatFailure;
   // Only the asking chat's own Claude Code user settings decide whether it holds Crucible's messages.
-  const inboundWarning=sessionId&&connectedHere.some(agent=>agent.chatHere)?chatInboundWarning(process.env):undefined;
+  const inboundWarning=asking&&connectedHere.some(agent=>agent.chatHere&&agent.tool==='claude')?chatInboundWarning(process.env):undefined;
+  // Copilot CLI chats receive messages through the crucible-chat extension, which loads only in experimental mode (#779).
+  const copilotChat=agents?.some(agent=>agent.tool==='copilot')?' A Copilot CLI chat receives them through the crucible-chat '+
+    'extension that superagent connect installs; it needs experimental mode (copilot --experimental). Without it, use automatic '+
+    'waking (crucible superagent install <name> --tool copilot --launcher auto).':'';
   let remoteWriterStatus:ReturnType<typeof item>;
   if(!details.remoteWriters?.enabled)remoteWriterStatus=pending('remoteWriters','Remote writers are disabled for this project.');
   else if(!connected)remoteWriterStatus=item('missing','Remote writers need a connected superagent chat.'+
@@ -156,7 +163,8 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   // Every dollar amount is an estimate from reported token usage at list or configured prices, never a provider bill.
   const unpriced=[...new Set(unpricedRoles(roles,details.prices).map(role=>role.backend+' '+role.model))];
   const dollarLimits=Object.values(budgets).some(limit=>limit&&typeof limit==='object'&&'usd' in limit);
-  const pricing={estimated:true as const,unpriced};
+  const basis=priceSources(roles,details.prices);
+  const pricing={estimated:true as const,unpriced,basis};
   remoteWriterStatus=stage(remoteWriterStatus,'remoteWriters','remoteWriters');
   let contractCoverage;
   try{contractCoverage=projectContractStatus(state,selection);}
@@ -200,22 +208,23 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
       dollarLimits&&unpriced.length?item('missing','A dollar limit is set, but Crucible has no price for '+unpriced.join(', ')+
         ', so it cannot count that spend. Use a token limit, or add the model to costBudgets.prices.'):
       Object.keys(budgets).length?item('done','Spending limits are configured.'+
-        (dollarLimits?' Dollar spend is estimated from token usage at model prices.':'')):
+        (dollarLimits?' Dollar spend is estimated from token usage at '+(basis.join(', ')||'model prices')+
+          ', never a provider bill.':'')):
       pending('budgets',budgetsAvailable?'No spending limits are configured.':'Spending limits are unavailable.'),'budgets','costBudgets'),
       limits:budgets,recommendation:budgetRecommendation,pricing},
     superagent:{registration:stage(granted?item('done','A superagent is registered and may start work for this project.'):
       agents?.length?item('missing',noStartGrant):
       pending('registration',registrations?'No superagent is registered for this project.':'The superagent registry could not be read.'),'registration'),
-      chat:{...stage(connectedElsewhere?item('missing',`Holds and events for ${connectedElsewhere.name} go to another Claude Code chat, `+
+      chat:{...stage(connectedElsewhere?item('missing',`Holds and events for ${connectedElsewhere.name} go to another ${chatToolName[connectedElsewhere.tool as SuperagentTool]??connectedElsewhere.tool} chat, `+
           `not this one. To receive them here, run crucible superagent connect --session "<this session name>" --as ${connectedElsewhere.name} `+
           `--state ${JSON.stringify(state)}.`):
         connectedHere.length&&!connectedGranted?item('missing','The connected superagent chat cannot start work yet. '+noStartGrant):
         connectedHere.length?item('done','A registered superagent has a verified chat connection'+
           (connectedHere.some(agent=>agent.chatHere)?' to this chat.':'.')):
         registrations&&!chats?item('missing','Superagent chat connections could not be read.'):
-        chatFailure?item('missing','Chat delivery failed. '+chatFailure):
+        chatFailure?item('missing','Chat delivery failed. '+chatFailure+copilotChat):
         pending('chat',
-          registrations?'No registered superagent has a verified chat connection.':'Chat connection status is unavailable.'),'chat'),lastDelivery,
+          registrations?'No registered superagent has a verified chat connection.'+copilotChat:'Chat connection status is unavailable.'),'chat'),lastDelivery,
         ...(inboundWarning?{inboundWarning}:{})},
       agents:agents??[]},
     remoteWriters:{available:remoteWriterStatus.status==='done',...remoteWriterStatus},

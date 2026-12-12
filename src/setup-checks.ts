@@ -43,7 +43,8 @@ export function setupCheckResults(state:string,repo:string,file:string,checks:Ch
     checks.forEach((check,index)=>{
       const row=saved[index];
       if(row){results.push({...JSON.parse(String(row.result)) as CheckResult,name:check.name});return;}
-      if(!verify){missing.push(check.name);return;}
+      // An environment check reaches a real environment: setup never runs it; the Runner does at delivery (#615).
+      if(!verify||check.environment){missing.push(check.name);return;}
       const {executable,args,windowsVerbatimArguments}=commandLaunch(check.executable,check.args,repo,env!);
       const started=Date.now()-2000;
       const result=spawnSync(executable,args,{cwd:repo,env,stdio:'ignore',windowsHide:true,windowsVerbatimArguments,

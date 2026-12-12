@@ -67,15 +67,18 @@ export function cliDouble(state:string,modules:Record<string,string>,token:strin
 export interface FixtureCommand {args:string[];cwd:string;env:NodeJS.ProcessEnv}
 export interface FixtureResult {status:number|null;stdout:string;stderr:string}
 
+/** Each chat CLI's npm package layout, which its Node launcher runs, and its native executable name. */
+const chatPackages={claude:['@anthropic-ai','claude-code','cli.cjs'],codex:['@openai','codex','bin','codex.cjs'],copilot:['@github','copilot','npm-loader.cjs']};
+
 /**
- * Runs Node commands one after another under one stand-in Claude Code process: Node running a script from
- * node_modules/@anthropic-ai/claude-code, the npm package's layout. With `native`, the stand-in is a copy of Node named
- * claude(.exe), like the native install. Every command is a live descendant of that one process, like a chat's shell tools.
- * The stand-in itself runs detached from the test.
+ * Runs Node commands one after another under one stand-in chat CLI process (Claude Code by default, or Codex or Copilot
+ * CLI): Node running a script from the CLI's npm package under node_modules. With `native`, the stand-in is a copy of Node
+ * named claude, codex or copilot(.exe), like the native install. Every command is a live descendant of that one process,
+ * like a chat's shell tools. The stand-in itself runs detached from the test.
  */
-export function insideClaudeCode(root:string,commands:FixtureCommand[],{native=false}={}):FixtureResult[] {
-  const directory=mkdtempSync(join(root,'claude-code-')),plan=join(directory,'plan.json'),results=join(directory,'results.json');
-  const script=join(directory,'node_modules','@anthropic-ai','claude-code','cli.cjs');
+export function insideClaudeCode(root:string,commands:FixtureCommand[],{native=false,cli='claude'}:{native?:boolean;cli?:keyof typeof chatPackages}={}):FixtureResult[] {
+  const directory=mkdtempSync(join(root,`${cli}-chat-`)),plan=join(directory,'plan.json'),results=join(directory,'results.json');
+  const script=join(directory,'node_modules',...chatPackages[cli]);
   mkdirSync(join(script,'..'),{recursive:true});
   writeFileSync(script,`const {spawnSync}=require('node:child_process'),{readFileSync,writeFileSync}=require('node:fs');
 const [node,plan,results]=process.argv.slice(2);
@@ -89,7 +92,7 @@ require('node:fs').renameSync(results+'.partial',results);`);
     env:Object.fromEntries(Object.entries(env).filter((entry):entry is [string,string]=>entry[1]!==undefined))}))));
   let executable=process.execPath;
   if(native){
-    executable=join(directory,process.platform==='win32'?'claude.exe':'claude');
+    executable=join(directory,process.platform==='win32'?cli+'.exe':cli);
     copyFileSync(process.execPath,executable);
     chmodSync(executable,0o755);
   }
@@ -108,7 +111,7 @@ process.stdout.write(String(child.pid));`,executable,errors,process.execPath,pla
   const alive=()=>readLiveProcessIdentity(pid)!==undefined;
   // Wait for the stand-in to exit as well, so its directory can be removed on Windows.
   while(!existsSync(results)||alive()){
-    assert.ok(Date.now()<deadline,'The stand-in Claude Code process did not finish. '+(existsSync(errors)?readFileSync(errors,'utf8'):''));
+    assert.ok(Date.now()<deadline,'The stand-in chat CLI process did not finish. '+(existsSync(errors)?readFileSync(errors,'utf8'):''));
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,100);
   }
   assert.ok(existsSync(results),readFileSync(errors,'utf8'));

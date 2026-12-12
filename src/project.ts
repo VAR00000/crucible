@@ -17,6 +17,7 @@ import {parseHoldSettings,type HoldSettings} from './owner-hold.ts';
 import {parseCiCheck,type CiCheck} from './ci-check.ts';
 import {ConfigurationRuleError} from './configuration-file-error.ts';
 import type {CoverageSpec} from './coverage-check.ts';
+import {environmentCheckCli,environmentCheckSpec,parseEnvironments,type EnvironmentProfile} from './environments.ts';
 
 export interface CheckCommand {
   name: string;
@@ -34,11 +35,13 @@ export interface CheckCommand {
   tier?: CheckTier;
   mutation?: {maxSurvivors:number};
   coverage?: CoverageSpec;
+  /** The environment profile this check runs against, after the local checks pass (#615). */
+  environment?: string;
 }
 type CheckDeclaration=Omit<CheckCommand,'kind'> & {kind:'test'} |
   Omit<CheckCommand,'kind'|'executable'|'args'> & {kind:'affected'};
 const checkCommandKeys=new Set<keyof CheckCommand>(['name','kind','executable','args','timeoutMs','runOnIntegration',
-  'runOnContribution','crossBaseInputs','verificationClass','exclusive','tier']);
+  'runOnContribution','crossBaseInputs','verificationClass','exclusive','tier','environment']);
 
 export function requiredProjectChecks(project:Pick<Project,'checks'>,internalContribution:boolean):CheckCommand[]{
   return internalContribution?project.checks.filter(check=>check.runOnContribution!==false):project.checks;
@@ -92,6 +95,8 @@ export interface Project extends GitProject {
   holds?:HoldSettings;
   /** auto (default): the scheduler sizes itself from the machine; explicit caps bound it. */
   parallelism?:Parallelism;
+  /** How to reach the project's real environments (#615): never credentials, only tools, account labels and a probe. */
+  environments?:EnvironmentProfile[];
 }
 
 export const stallDefaults={ciMinutes:20,resourceMinutes:30,activityMinutes:45};
@@ -127,12 +132,15 @@ export function projectCheckInvocations(author: Pick<Invocation, 'id' | 'directo
     ...(check.mutation?{mutation:{...check.mutation,files:changedFiles}}:{}),
     ...(check.coverage?{coverage:{...check.coverage,files:changedFiles}}:{}),
     ...(verificationSlot ? { verificationSlot, ...shortCheckAdmission(check) } : {}),...(checkAdmission?{checkAdmission}:{}),
-    ...(check.exclusive&&repo?{exclusiveCheck:exclusiveCheckKey(repo,check.name)}:{}),
-    ...(repo?{sharedCheck:{key:exclusiveCheckKey(repo,check.name)}}:{}),
+    ...(check.exclusive&&repo?{exclusiveCheck:exclusiveCheckKey(repo,checkResource(check))}:{}),
+    ...(repo?{sharedCheck:{key:exclusiveCheckKey(repo,checkResource(check))}}:{}),
     ...(check.kind==='affected'?{affectedCheck:true as const}:{}),
     ...(policyHash&&checkAdmission?.target&&check.kind==='test'&&!check.runOnIntegration&&validCrossBaseInputs(check.crossBaseInputs)
       ?{crossBaseInputs:{...check.crossBaseInputs,policyHash}}:{}) }));
 }
+
+/** Checks against one environment profile share it, whatever their names (#615). */
+const checkResource=(check:Pick<CheckCommand,'name'|'environment'>)=>check.environment?'environment:'+check.environment.toLowerCase():check.name;
 
 /** The lock identity of an exclusive check: the project repository and the check's name. */
 export function exclusiveCheckKey(repo:string,name:string):string{
@@ -182,17 +190,36 @@ export const missingChecks='Declare at least one command under `checks` in the p
 
 export const bootstrapWithChecks='Remove `bootstrap` from the project config (crucible.json): it is only for a repository whose `checks` are still empty.';
 
+/**
+ * A check against an environment profile runs through the environment-check wrapper: it proves the connection with the
+ * profile's probe, then runs the declared command. It defaults to the full tier, runs one at a time (a shared environment)
+ * and skips internal contributions, like remote CI.
+ */
+function environmentCheck(check:Omit<CheckCommand,'kind'>&{kind:'test'},environments:EnvironmentProfile[]):CheckCommand{
+  if(check.crossBaseInputs!==undefined||check.verificationClass!==undefined)
+    throw new ConfigurationRuleError('An environment check cannot reuse results across bases or use a short verification class');
+  const spec=environmentCheckSpec(environments,check.environment,{executable:check.executable,args:check.args});
+  const {name,timeoutMs,runOnIntegration,tier,exclusive,runOnContribution}=check;
+  return {name,kind:'test',executable:process.execPath,args:[environmentCheckCli,JSON.stringify(spec)],environment:spec.environment,
+    tier:tier??'full',exclusive:exclusive??true,runOnContribution:runOnContribution??false,
+    ...(timeoutMs===undefined?{}:{timeoutMs}),...(runOnIntegration===undefined?{}:{runOnIntegration})};
+}
+
 /** Reads a project config or committed revision. Init can inspect empty checks for its setup report. */
-export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mutation?:unknown;coverage?:unknown},
+export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mutation?:unknown;coverage?:unknown;environments?:unknown},
   {allowEmptyChecks=false}: {allowEmptyChecks?:boolean} = {}){
   if (value.bootstrap !== undefined && value.bootstrap !== true) throw new ConfigurationRuleError('bootstrap must be true or absent');
   const declaredChecks=value.checks;
   if (!Array.isArray(declaredChecks) || !declaredChecks.length && !value.bootstrap && !allowEmptyChecks) throw new ConfigurationRuleError(missingChecks);
   if (value.bootstrap && declaredChecks.length) throw new ConfigurationRuleError(bootstrapWithChecks);
   const ciChecks:CiCheck[]=[];
+  let parsedEnvironments:EnvironmentProfile[]|undefined;
+  const environments=()=>parsedEnvironments??=value.environments===undefined?[]:parseEnvironments(value.environments);
   const checks:CheckCommand[]=declaredChecks.flatMap((declared:CheckDeclaration|CiCheck):CheckCommand[]=>{
     // An ordinary command is the default kind.
     const check=declared&&typeof declared==='object'&&!('kind' in declared)?{...(declared as object),kind:'test'} as CheckDeclaration:declared;
+    if(check&&typeof check==='object'&&'environment' in check&&check.kind!=='test')
+      throw new ConfigurationRuleError('Only a command check can name an environment');
     if(check?.kind==='ci'){ciChecks.push(parseCiCheck(check));return [];}
     if (!check || typeof check.name !== 'string'
       || (check.runOnIntegration !== undefined && typeof check.runOnIntegration !== 'boolean')
@@ -211,6 +238,7 @@ export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mut
     }
     if(check.kind!=='test'||typeof check.executable!=='string'||!Array.isArray(check.args)||
       check.args.some((arg:unknown)=>typeof arg!=='string'))throw new ConfigurationRuleError('Invalid project check command');
+    if(check.environment!==undefined)return [environmentCheck(check,environments())];
     return [Object.fromEntries(Object.entries(check).filter(([key])=>checkCommandKeys.has(key as keyof CheckCommand))) as unknown as CheckCommand];
   });
   if(ciChecks.length&&!checks.length)throw new ConfigurationRuleError('A CI check requires at least one local check');
@@ -231,6 +259,9 @@ export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mut
     const {executable,args,timeoutMs,...coverage}=parseCoverageSetting(value.coverage);
     if(declaredChecks.length||bootstrap)checks.push({name:'coverage',kind:'test',executable,args,...(timeoutMs===undefined?{}:{timeoutMs}),coverage});
   }
+  if(checks.length&&checks.every(check=>check.environment))throw new ConfigurationRuleError('An environment check requires at least one local check');
+  // Environment checks run after every local check passes, in their declared order.
+  checks.sort((a,b)=>Number(!!a.environment)-Number(!!b.environment));
   return {checks,ciChecks,bootstrap};
 }
 
@@ -322,6 +353,7 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
   if(value.costBudgets!==undefined)parseCostBudgets(value.costBudgets,'project');
   const timeBudget=value.checkBudget===undefined?undefined:parseCheckBudget(value.checkBudget);
   const permissions=value.permissions===undefined?undefined:parsePermissions(value.permissions);
+  const environments=value.environments===undefined?undefined:parseEnvironments(value.environments);
   const project = { id: value.id, configFile:resolve(filename), repo: resolve(dirname(filename), value.repo), target: value.target, checks,checkSource:'configured' as const,codebaseMemory:value.codebaseMemory,maxRepairRounds:value.maxRepairRounds,
     ...(deliveryBranches?{deliveryBranches}:{}),
     concurrency: value.concurrency, timeouts: value.timeouts, ...(bootstrap ? { bootstrap: true as const } : {}),
@@ -336,7 +368,8 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
       ...(value.review.allowPartialVerifiers===undefined?{}:{allowPartialVerifiers:value.review.allowPartialVerifiers as boolean}),
     }}:{}),
     ...(tracker?{tracker}:{}),...(architecture?{architecture}:{}),...(timeBudget?{checkBudget:timeBudget}:{}),...(permissions?{permissions}:{}),...(value.intake?{intake:{workflow:value.intake.workflow as IntakeWorkflow}}:{}),
-    ...(value.autonomy?{autonomy:value.autonomy as 'ask'|'conservative'}:{}),...(triage?{triage}:{}),...(holds?{holds}:{}),...(parallelism?{parallelism}:{}) };
+    ...(value.autonomy?{autonomy:value.autonomy as 'ask'|'conservative'}:{}),...(triage?{triage}:{}),...(holds?{holds}:{}),...(parallelism?{parallelism}:{}),
+    ...(environments?.length?{environments}:{}) };
   assertNotFactoryRepository(project.repo,undefined,false,state);
   const timeouts = invocationTimeouts(project);
   for (const check of project.checks) checkBudget(check, timeouts.check);

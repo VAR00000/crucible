@@ -79,13 +79,62 @@ const positive=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&
 const rate=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0;
 const roles=['orchestrator','developer','verifier','triage','rulingReview'];
 const providers=['codex','copilot','claude'];
-// OpenAI Standard short-context rates in USD per million tokens.
+// OpenAI Standard short-context rates in USD per million tokens for the current Codex models OpenAI lists;
+// older models need a costBudgets.prices entry.
 // https://developers.openai.com/api/docs/pricing
-const sol={input:2,output:10,cached:0.1,cacheCreation:2.5};
+const openAIRate=(input:number,output:number,cached:number,cacheCreation=input*1.25)=>({input,output,cached,cacheCreation});
+const sol=openAIRate(2,10,0.1);
+const astra=openAIRate(8,40,0.4);
 const openAIPrices:Record<string,Price>={
- 'gpt-6.1-sol':sol,
+ 'gpt-6.3-astra':astra,
+ 'gpt-6.2-astra':astra,
  'gpt-6.2-sol':sol,
- 'gpt-6.2-astra':{input:8,output:40,cached:0.4,cacheCreation:10},
+ 'gpt-6.1-sol':sol,
+ 'gpt-6.1-terra':openAIRate(1,5,0.05),
+};
+
+// GitHub Copilot bills usage in GitHub AI Credits (1 credit = USD 0.01) at its own per-model token rates, in USD per
+// million tokens below (short-context tier; Claude Haiku 5.5 at its long-prompt rate, as for Claude Code). Models
+// without a cache-write rate are billed at the input rate. Keys are Copilot model IDs with dots and spaces as dashes.
+// https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing
+const credits=(input:number,output:number,cached:number,cacheCreation=input)=>({input,output,cached,cacheCreation});
+const copilotPrices:Record<string,Price>={
+ 'gpt-6-2-astra':credits(8,40,0.4,10),
+ 'gpt-6-astra':credits(10,50,1,12.5),
+ 'gpt-6-2-sol':credits(2,10,0.1,2.5),
+ 'gpt-6-1-sol':credits(2,10,0.1,2.5),
+ 'gpt-6-sol':credits(2,10,0.2,2.5),
+ 'gpt-6-1-terra':credits(1,5,0.05,1.25),
+ 'gpt-5-6-sol':credits(4,20,0.4,5),
+ 'gpt-5-6-luna':credits(0.2,1.2,0.02,0.25),
+ 'gpt-5-3-codex':credits(1.75,14,0.175),
+ 'gpt-5-4-nano':credits(0.2,1.25,0.02),
+ 'claude-fable-5-2':credits(8,40,0.2,10),
+ 'claude-fable-5-1':credits(10,50,0.25,12.5),
+ 'claude-fable-5':credits(10,50,1,12.5),
+ 'claude-opus-5-5':credits(4,20,0.2,5),
+ 'claude-opus-4-8':credits(5,25,0.5,6.25),
+ 'claude-sonnet-5-5':credits(2,10,0.1,2.5),
+ 'claude-sonnet-5':credits(2,10,0.2,2.5),
+ 'claude-sonnet-4-6':credits(3,15,0.3,3.75),
+ 'claude-sonnet-4':credits(3,15,0.3,3.75),
+ 'claude-haiku-5-5':credits(0.5,2.5,0.05,0.625),
+ 'claude-haiku-4-5':credits(1,5,0.1,1.25),
+ 'gemini-4-argon':credits(4,20,0.2),
+ 'gemini-4-carbon':credits(4,20,0.2),
+ 'gemini-4-hydrogen':credits(1.5,7.5,0.075),
+ 'gemini-4-neon':credits(3,15,0.15),
+ 'mai-code-2':credits(1,5,0.05),
+ 'mai-code-2-flash':credits(0.1,0.5,0.01),
+ 'mai-code-1-1-flash':credits(0.2,1.2,0.02),
+ 'grok-4-5':credits(2,6,0.5),
+ 'grok-4-6':credits(2,6,0.5),
+ 'grok-4-7':credits(2,6,0.5),
+ 'kimi-k3':credits(3,15,0.3),
+};
+const copilotPrice=(model:string)=>{
+ const id=model.trim().toLowerCase().replace(/\s*\[1m\]$|-preview$/,'').replace(/[.\s]+/g,'-');
+ if(Object.hasOwn(copilotPrices,id))return copilotPrices[id];
 };
 
 // Anthropic API list rates in USD per million tokens; cache writes use the 5-minute rate (1.25x input).
@@ -124,8 +173,25 @@ function claudePrice(model:string){
 function modelPrice(prices:CostPolicy['prices'],provider:UsageProvider|'unknown',model:string){
  const models=provider==='unknown'?undefined:prices?.[provider];
  if(models&&Object.hasOwn(models,model))return models[model];
- if((provider==='codex'||provider==='copilot')&&Object.hasOwn(openAIPrices,model))return openAIPrices[model];
+ if(provider==='codex'&&Object.hasOwn(openAIPrices,model))return openAIPrices[model];
+ if(provider==='copilot')return copilotPrice(model);
  if(provider==='claude')return claudePrice(model);
+}
+
+/** What a bundled dollar estimate for each provider is based on, for setup status. */
+export const priceBasis:Record<UsageProvider,string>={
+ codex:'OpenAI API rates',
+ copilot:'GitHub Copilot AI Credit rates',
+ claude:'Anthropic API rates',
+};
+
+/** Whether Crucible bundles a price for a model, without configured overrides. */
+export const bundledPrice=(provider:UsageProvider,model:string)=>!!modelPrice(undefined,provider,model);
+
+/** The sources of the dollar estimates for these roles: configured prices or each provider's bundled rates. */
+export function priceSources(roles:readonly {backend:UsageProvider;model:string}[],prices:CostPolicy['prices']):string[]{
+ return [...new Set(roles.flatMap(({backend,model})=>prices?.[backend]&&Object.hasOwn(prices[backend]!,model)?['configured prices']:
+  bundledPrice(backend,model)?[priceBasis[backend]]:[]))];
 }
 
 /** Configured roles whose model has no bundled or configured price, so a dollar limit cannot count their spend. */

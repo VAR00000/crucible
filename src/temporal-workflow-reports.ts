@@ -8,7 +8,7 @@ import {readScopedInvocationArtifact} from './invocation-input.ts';
 import {join} from 'node:path';
 import type {CiReceipt} from './ci-check.ts';
 import type {TicketIntegrationStep} from './temporal/ticket-integration.ts';
-import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
+import {MERGE_CONFLICT_STAGE,SENT_BACK_STAGE,submissionRejection} from './loop-controller.ts';
 
 export interface TemporalLifecycleEvent {
  sequence:number;revision:number;stage:string;invocation:string;directory:string;candidate?:string;base?:string;policyHash?:string;detail?:string;
@@ -89,7 +89,7 @@ export function observeTemporalCheckStarts<T extends Pick<TemporalProgress,'even
 interface TerminalCheck {invocation:string;directory:string;state?:string;exitCode?:number;failure?:string;reusedFrom?:string;carriedFrom?:unknown;stage?:string;tier?:'fast'|'full';name?:string;mutation?:true;coverage?:true;checkWorkspace?:'clean'|'developer';
  contentionSuggestion?:string;
  verificationTiming?:{queuedAt?:string;startedAt?:string;runMs?:number}}
-interface TerminalVerification {status:string;directory?:string;gateRejected?:true;reviewedDirectory?:string}
+interface TerminalVerification {status:string;directory?:string;gateRejected?:true;reviewedDirectory?:string;findings?:string[];checkFailure?:unknown;reconciliation?:true}
 interface TerminalAttempt {invocation?:string;directory?:string;candidate?:string;kind?:string;gateFirst?:true;verification?:TerminalVerification;checks?:TerminalCheck[];
  ciChecks?:CiReceipt[];ciReview?:{status:'passed';directory:string};secondOpinion?:string}
 interface TerminalContribution {
@@ -126,6 +126,8 @@ export function terminalEvents(result:{directory?:string;gateFirst?:true;verific
     push('Verified',reviewed,detail);
    }
    else if(attempt.verification?.gateRejected)push('GateRejected',attempt.directory);
+   else if(verdict===attempt.verification&&attempt.kind!=='check'&&submissionRejection(attempt.verification))
+    push(SENT_BACK_STAGE,attempt.directory,attempt.verification?.findings?.[0]?{detail:attempt.verification.findings[0]}:{});
    else if(verdict){
     push('Verifying',verdict.directory);
     push(verdict.status==='passed'?'Verified':verdict.status==='rejected'?'Rejected':'Unavailable',verdict.directory,detail);
@@ -272,7 +274,7 @@ export async function collectTemporalWorkflowReports(store:FactoryStore,id:strin
      `outcome ${clean(progress.key)} ${event.stage}${event.candidate?' at '+clean(event.candidate):''}.`+
       (event.detail?' '+event.detail.replace(/[\p{Cc}\p{Cf}]/gu,' ').slice(0,1000):''),
      {outcome:progress.key,workflowId:progress.workflowId,childRunId:progress.runId,...event},
-     ['Rejected',MERGE_CONFLICT_STAGE,'Unavailable','Waiting','NeedsOwner','CheckContention'].includes(event.stage)?'warning':'info');
+     ['Rejected',MERGE_CONFLICT_STAGE,SENT_BACK_STAGE,'Unavailable','Waiting','NeedsOwner','CheckContention'].includes(event.stage)?'warning':'info');
    }
   }
   for(const receipt of snapshot.receipts){

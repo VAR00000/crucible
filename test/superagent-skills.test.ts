@@ -92,6 +92,12 @@ test('install and refresh ship the short skills and every router target',t=>{
   assert.match(setup,/"Tickets stay local\." or "No spending cap\.", not "Tracker: declined"/);
   assert.match(read('crucible-intake'),/intake\.workflow/);
   assert.match(read('crucible-intake'),/always.*--as <identity>/i);
+  // #865: after submitting, the agent reports and stops; Crucible messages the chat, `crucible status` is the one check.
+  assert.match(read('crucible'),/After you submit a request[^.]*stop\. Crucible messages this chat[^.]*do not poll the intake, worker terminals, Herdr Core or Temporal/);
+  assert.match(read('crucible'),/`crucible status`[^.]*is the one supported check/);
+  assert.match(read('crucible-intake'),/failed turn \(`Planning turn retained as intake <id>`\), retry that same intake/);
+  assert.match(read('crucible-operate'),/never kill Crucible processes by hand/);
+  assert.match(readFileSync(join(skills,'crucible-superagent','references','commands.md'),'utf8'),/crucible update --dry-run/);
   const defects=readFileSync(join(skills,'crucible-superagent','references','crucible-bugs.md'),'utf8');
   assert.ok(defects.includes('https://github.com/VAR00000/crucible/issues'));
   assert.match(defects,/owner explicitly asks[^.]*`gh issue create --repo VAR00000\/crucible`[^.]*neutral draft/i);

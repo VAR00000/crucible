@@ -131,6 +131,8 @@ const operands: Record<string, string[]> = {
   open: ['goal'],
   config: ['project.json'],
   'contract check': ['project.json'],
+  'env list': ['project.json'],
+  'env check': ['test', 'project.json'],
   'architecture check': ['repo'],
   'setup status': ['project.json','--verify-checks'],
   'setup checks add': ['Unit'],

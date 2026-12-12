@@ -278,7 +278,7 @@ test('setup status requires a connected chat and a confirmed private origin for 
   assert.equal((await status()).superagent.chat.status,'done');
   // Holds go to the connected session only, so another chat must not see the chat stage as done.
   queue.connectSuperagentChat(actor,'fixture-chat',Date.now(),'session-a');
-  const asking=(sessionId?:string)=>readSetupStatus(state,'remote-fixture',{localAppData:root,sessionId});
+  const asking=(sessionId?:string)=>readSetupStatus(state,'remote-fixture',{localAppData:root,sessionIds:sessionId?[sessionId]:[]});
   const other=await asking('session-b');
   assert.equal(other.superagent.chat.status,'missing');
   assert.match(other.superagent.chat.reason,/remote-listener go to another Claude Code chat.*superagent connect --session .* --as remote-listener/);
@@ -404,7 +404,7 @@ test('setup recommends dollar limits for Claude roles and refuses a dollar limit
   assert.equal(priced.status,'missing');
   // Opus 5.5 output at 20 USD per million tokens is the highest configured rate.
   assert.deepEqual(priced.recommendation,{goal:{usd:3,tokens:150_000},projectDay:{usd:10,tokens:500_000}});
-  assert.deepEqual(priced.pricing,{estimated:true,unpriced:[]});
+  assert.deepEqual(priced.pricing,{estimated:true,unpriced:[],basis:['Anthropic API rates']});
   const saved=run(['setup','budget','--goal','usd:2','--day','usd:5','--project',repo]);
   assert.equal(saved.status,0,saved.stderr||saved.stdout);
   assert.deepEqual(JSON.parse(readFileSync(file,'utf8')).costBudgets,{goal:{usd:2},projectDay:{usd:5}});

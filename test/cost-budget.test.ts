@@ -12,7 +12,7 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {runClaudeWorker} from '../src/claude-worker.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
-import {CostLedger,budgetStatus,costBanners,costLedgerFile,normalizedCostState,parseCostBudgets,readCostPolicy,recommendCostBudgets,unpricedRoles,type CostScope} from '../src/cost-budget.ts';
+import {CostLedger,budgetStatus,costBanners,costLedgerFile,normalizedCostState,parseCostBudgets,priceSources,readCostPolicy,recommendCostBudgets,unpricedRoles,type CostScope} from '../src/cost-budget.ts';
 import {ProviderUsage} from '../src/provider-usage.ts';
 import {CodexRoleEvents} from '../src/codex-role-events.ts';
 import {parseBackendLayer} from '../src/backend-config.ts';
@@ -240,6 +240,20 @@ test('Claude prices cover dated, long-context and alias model names, and setup c
  assert.deepEqual(unpricedRoles([...roles,unknown],undefined),[unknown]);
  assert.equal(recommendCostBudgets([...roles,unknown],undefined),undefined);
  assert.deepEqual(unpricedRoles([unknown],{claude:{'claude-unreleased-9':{input:1,output:2,cached:0}}}),[]);
+});
+
+test('Copilot is priced at its own AI Credit rates, including its Claude models, and Codex covers its catalog (#781)',()=>{
+ const copilot=(model:string)=>({backend:'copilot' as const,model});
+ // Copilot reports dotted IDs; display names with spaces resolve too.
+ assert.deepEqual(unpricedRoles([copilot('claude-opus-5.5'),copilot('Claude Sonnet 5.5'),copilot('gpt-6.2-astra'),
+  copilot('gemini-4-neon')],undefined),[]);
+ // GitHub does not offer GPT-6.3 Astra in Copilot, so it has no Copilot price; Codex prices it at the OpenAI rate.
+ assert.deepEqual(unpricedRoles([copilot('gpt-6.3-astra')],undefined),[copilot('gpt-6.3-astra')]);
+ assert.deepEqual(unpricedRoles([{backend:'codex' as const,model:'gpt-6.3-astra'},{backend:'codex' as const,model:'gpt-6.1-terra'}],undefined),[]);
+ // Claude Opus 5.5 through Copilot: 20 USD per million output tokens.
+ assert.deepEqual(recommendCostBudgets([copilot('claude-opus-5.5')],undefined),{goal:{usd:3,tokens:150_000},projectDay:{usd:10,tokens:500_000}});
+ assert.deepEqual(priceSources([copilot('claude-opus-5.5'),{backend:'claude' as const,model:'opus'},copilot('unknown-1')],{claude:{opus:{input:1,output:2,cached:0}}}),
+  ['GitHub Copilot AI Credit rates','configured prices']);
 });
 
 test('a dollar limit warns once a day about usage it cannot price instead of treating it as free',t=>{
