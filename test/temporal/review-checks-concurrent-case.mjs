@@ -25,7 +25,7 @@ async function review(id,author,verifier,base,project){
 // All first-pass Verifiers receive the passed candidate gate. Their findings still combine in one repair.
 export function reviewAndCheckCase(size,firstPassVerifiers){
 test(
-  `first-pass findings after the candidate gate combine into one repair (${size===1?'inline':`${firstPassVerifiers} compact verdicts`})`,{skip:herdrCoreSkip,timeout:240_000},async t=>{
+  `first-pass findings after the candidate gate combine into one repair (${size===1?'inline':`${firstPassVerifiers} compact verdicts`})`,{skip:herdrCoreSkip,timeout:240_000},async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-review-checks-')),repo=join(root,'repo'),git=new GitDelivery();
   mkdirSync(repo);
   const command=(...args)=>git.command(repo,...args);

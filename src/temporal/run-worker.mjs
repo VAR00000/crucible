@@ -1,3 +1,4 @@
+import '../local-app-data.ts';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { factoryTaskQueue } from './worker-queue.mjs';
@@ -10,7 +11,7 @@ import { errorStack } from '../dashboard-log.ts';
 import { codeIdentity } from '../dashboard-launch.ts';
 import { completeNativeLaunchEnvironment } from '../native-launch-environment.ts';
 
-if (process.platform !== 'win32') throw new Error('Factory worker ownership requires native Windows');
+if (process.platform !== 'win32' && process.platform !== 'linux') throw new Error('Factory worker ownership requires native Windows or Linux');
 const [state, intake, selectedAddress, selectedNamespace, mode] = process.argv.slice(2);
 if (!state || intake===undefined || (!intake && (!selectedAddress || !selectedNamespace)))
   throw new Error('Temporal worker needs the Factory state directory and an intake or explicit runtime');

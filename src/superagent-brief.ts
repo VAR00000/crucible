@@ -6,7 +6,11 @@ import {openIntakeQuestion} from './intake-workflow.ts';
 import {LESSONS_FILE} from './lessons.ts';
 import type {SuperagentActor,SuperagentQueue} from './superagent-queue.ts';
 import {FactoryStore} from './store.ts';
+import {holdsAdmittingStartGrant,ownsProject} from './superagent-start.ts';
 import {ownerNotice} from './watch-events.ts';
+
+/** Planning holds have no offered answers: the superagent writes its reply as a decision. */
+export const planningReplyShape='A planning question offers no answer ids. Write your reply as {"decision":"<reply, such as proceed or start>","reason":"<evidence>"} and use the answer command.';
 
 const quote=(arg:string)=>'"'+arg.replaceAll('"','\\"')+'"';
 
@@ -42,6 +46,11 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
     commands.push(`crucible superagent answer ${id} decision.json${suffix}`);
   if(actionable&&hold&&(holdType==='final-review'||current&&ticket?.needsOwner==='recheck'||pendingDecision?.action==='recheck')&&(!permissions||permissions.includes('recheck')))
     commands.push(`crucible superagent recheck ${id} --reason "<reason>"${suffix}`);
+  // A ruling the person types in the chat answers a ticket hold as {"decision":...} under the amend grant (#767).
+  const ruling=actionable&&hold&&holdType==='ticket'?(!permissions||permissions.includes('amend')
+    ?'For a ruling that is not an offered answer, write {"decision":"<the person\'s ruling>","reason":"<evidence>"} and use the answer command.'
+    :`A ruling that is not an offered answer needs the owner's amend grant: crucible superagent permissions ${quote(actor!.name)} --grant amend`)
+    :commands.some(command=>command.startsWith('crucible superagent answer '))&&holdType==='planning'?planningReplyShape:null;
   if(actor&&work&&work.handled==null&&!ownerNotice(event.kind)&&permissions?.includes('watch'))
     commands.push(`crucible superagent complete ${id} --reason "<reason>"${suffix}`);
   return {event,hold:hold??null,holdType:holdType??null,handled:work?.handled!=null,resolution,
@@ -51,10 +60,11 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
       holdClass:ticket.holdClass,acceptance:ticket.checklist}:null,
     reviews:ticket?.reviews??[],rulingReviews:ticket?.rulingSteps??[],findings:ticket?.findings??[],holdFindings:ticket?.holdFindings??[],proposal:proposal??null,
     whyNotApplied:current?ticket?.autoApply?.reason??proposal?.failedAnswer?.reason??proposal?.review?.objection??ticket?.reason??null:null,
-    waitingBehind,priorOwnerDecisions,steering,permissions,commands,pendingDecision,notes:actor?superagents.notes(actor.name):[]};
+    waitingBehind,priorOwnerDecisions,steering,permissions,commands,ruling,pendingDecision,notes:actor?superagents.notes(actor.name):[]};
 }
 
-export async function superagentBrief(state:string,superagents:SuperagentQueue,id:string,actor?:SuperagentActor){
+export async function superagentBrief(state:string,superagents:SuperagentQueue,id:string,actor?:SuperagentActor,
+  scope?:{project?:string;goal?:string}){
   const {event}=superagents.event(id,actor);
   const ui=process.env.HERDR_TEMPORAL_UI??'http://localhost:8233';
   if(!event.project||!existsSync(join(state,'factory.sqlite'))){
@@ -65,8 +75,10 @@ export async function superagentBrief(state:string,superagents:SuperagentQueue,i
   let steering:string[]=[],planningAnswer=false;
   try{
     const intake=event.goal?store.intakes(event.project).find(item=>item.id===event.goal):undefined;
+    // A settled plan waits for its go-ahead, which the start grant that admitted the request may give (#824).
     planningAnswer=!!intake&&!intake.dashboardDismissedAt&&(!!openIntakeQuestion(intake)||
-      !intake.temporalAdmission&&!intake.native&&!intake.ready&&!intake.pending);
+      !intake.temporalAdmission&&!intake.native&&!intake.pending&&(!intake.ready||
+        !!actor&&(holdsAdmittingStartGrant(store,superagents.get(actor.name).startGrants,actor,intake,scope)||ownsProject(superagents,actor.name,intake.project))));
     const project=intake?.temporalProject??store.projects().find(item=>item.id===event.project);
     if(project)steering=['ARCHITECTURE.md','CONTEXT.md','GLOSSARY.md','docs/adr',LESSONS_FILE]
       .map(path=>join(project.repo,path)).filter(path=>existsSync(path));

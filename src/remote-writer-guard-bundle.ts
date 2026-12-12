@@ -5,7 +5,7 @@ import {stripTypeScriptTypes} from 'node:module';
 const modules = [
   'remote-writer-guard', 'mvp-read-scope', 'mvp-read-shell', 'path-identity', 'project-git-environment',
   'windows-long-paths', 'helper-executable', 'engineering-skills', 'remove-owned-directory', 'windows-job',
-  'check-environment', 'temporal-fixture-path', 'workspace-tools', 'affected-checks',
+  'check-environment', 'temporal-fixture-path', 'workspace-tools', 'affected-checks', 'linux-job', 'linux-process-identity',
 ];
 const decisionModules = ['decision', 'contracts', 'delegation-state', 'control-protocol'];
 

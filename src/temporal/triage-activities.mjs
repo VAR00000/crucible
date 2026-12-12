@@ -17,6 +17,7 @@ import {commentTicketDecision,createRemainderTicket} from '../tickets.ts';
 import {readFindingsLedger,updateFindingsLedger} from './ledger-store.mjs';
 import {roleTurn} from './decision-role-turn.ts';
 import {remoteWriterFallbackFile} from '../remote-writer.ts';
+import {appendTriageDryRun} from '../triage-dry-run.ts';
 
 const read=(path,limit)=>{try{return readFileSync(path,'utf8').slice(0,limit);}catch{return '';}};
 const requirementLimit=8*1024*1024;
@@ -251,6 +252,11 @@ export async function recordTicketDecision(location,record){
     }finally{store.close();}
   }
   return readTicketDecisions(location);
+}
+
+/** The dry run's record of one owner hold: what automatic application would have done and what the owner answered. */
+export async function recordTriageDryRun(location,entry){
+  appendTriageDryRun(location.state,entry);
 }
 
 /** Keeps the decision's lookup start time across attempts and retains a confirmed binding. */
