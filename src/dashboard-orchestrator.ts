@@ -57,19 +57,32 @@ export function orchestratorButton(running:string|undefined,missing:string[]):Or
 }
 
 /** The prerequisites an interactive start needs, checked in a child process so the dashboard never blocks; cached a minute. */
-const checked = new Map<string,{at:number;missing:Promise<string[]>}>();
-export function missingFor(file:string|undefined):Promise<string[]> {
+const checked = new Map<string,{at:number;missing:Promise<string[]>;result?:string[];failed?:number;}>();
+/** Render immediately. An explicit launch always waits for the current prerequisite check. */
+export function prerequisiteStatus(file:string|undefined):string[]{
+  void missingFor(file);
+  return checked.get(file??'')?.result??['Checking Orchestrator prerequisites.'];
+}
+/** With retryFailed (an explicit launch), a failed probe is run again at once. */
+export function missingFor(file:string|undefined,retryFailed=false):Promise<string[]> {
   const key = file ?? '';
   const cached = checked.get(key);
-  if (cached && Date.now()-cached.at<60_000) return cached.missing;
+  // A failed probe says nothing about the machine: recheck it after a few seconds instead of a minute.
+  const fresh=cached?.failed?(retryFailed?-1:cached.failed*5_000):60_000;
+  if (cached && (!cached.result||Date.now()-cached.at<fresh)) return cached.missing;
   const script = `const {missingPrerequisites}=await import(${JSON.stringify(new URL('./prerequisites.ts',import.meta.url).href)});
 const {readBackendConfiguration,projectBackendLayer}=await import(${JSON.stringify(new URL('./backend-config.ts',import.meta.url).href)});
 const file=${JSON.stringify(file??null)};
 console.log(JSON.stringify(missingPrerequisites(readBackendConfiguration(process.env.LOCALAPPDATA,file?projectBackendLayer(file):undefined))));`;
+  let failed=false;
   const missing = exec(process.execPath,['--no-warnings','--input-type=module','-e',script],{windowsHide:true,timeout:45_000,cwd:factoryRoot})
     .then(({stdout})=>JSON.parse(stdout.trim().split('\n').at(-1)!) as string[])
-    .catch(()=>[] as string[]);
-  checked.set(key,{at:Date.now(),missing});
+    .catch(()=>{failed=true;return ['Could not check Orchestrator prerequisites. Run crucible doctor.'];});
+  // Keep showing the last result while a stale one is rechecked.
+  checked.set(key,{at:Date.now(),missing,...(cached?.result?{result:cached.result}:{})});
+  // Repeated failures back off: 5, 10, 20, 40 s, then once a minute.
+  const failures=Math.min((cached?.failed??0)*2||1,12);
+  void missing.then(result=>checked.set(key,{at:Date.now(),missing,result,...(failed?{failed:failures}:{})}));
   return missing;
 }
 
@@ -96,7 +109,7 @@ const starting = new Map<string,number>();
  * in a new space named after the project, from this checkout and this state. Never starts a second one.
  */
 export async function openProjectOrchestrator(state:string,projectId:string,herdr:Herdr=realHerdr,
-  check:(file:string|undefined)=>Promise<string[]>=missingFor):Promise<{ok:boolean;message:string;started?:boolean}> {
+  check:(file:string|undefined)=>Promise<string[]>=file=>missingFor(file,true)):Promise<{ok:boolean;message:string;started?:boolean}> {
   const store = new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
   try {
     const project = store.projects().find(item=>item.id===projectId);

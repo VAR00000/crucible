@@ -2,18 +2,26 @@ import {createHash,randomUUID} from 'node:crypto';
 import {promisify} from 'node:util';
 import {execFile} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
-import {copyFileSync,existsSync,mkdirSync,readdirSync,readFileSync,renameSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
+import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {isAbsolute,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {downloadFile,downloadVerifiedAsset,latestReleaseVersion,sha256File as sha256} from './github-release.ts';
 import type {CliBackend} from './backend-config.ts';
 import {processIdentity} from './process-identity.ts';
+import {linuxLocalAppData} from './local-app-data.ts';
 
 export const CODEBASE_MEMORY_SERVER='herdr_factory_codebase_memory_mcp';
 export const CODEBASE_MEMORY_TOOLS=['index_status','check_index_coverage','search_graph','trace_path','get_code_snippet','get_architecture','search_code'];
 export const CODEBASE_MEMORY_RELEASES='https://github.com/DeusData/codebase-memory-mcp/releases';
 const ARCHIVES={x64:'codebase-memory-mcp-windows-amd64.zip',arm64:'codebase-memory-mcp-windows-arm64.zip'} as const;
+const LINUX_ARCHIVES={x64:'codebase-memory-mcp-linux-amd64.tar.gz',arm64:'codebase-memory-mcp-linux-arm64.tar.gz'} as const;
+/** The release binary's file name on this platform. */
+export const codebaseMemoryBinary=()=>process.platform==='win32'?'codebase-memory-mcp.exe':'codebase-memory-mcp';
+/** The per-user application data root that holds installs: LOCALAPPDATA, which defaults to the XDG data home off Windows. */
+export function codebaseMemoryAppData(environment:NodeJS.ProcessEnv=process.env):string|undefined{
+ return environment.LOCALAPPDATA||(process.platform==='win32'?undefined:linuxLocalAppData(environment));
+}
 const run=promisify(execFile);
 /** The Windows bsdtar reads zip archives; a Git for Windows GNU tar earlier on PATH cannot. */
 export const windowsTar=()=>join(process.env.SystemRoot??String.raw`C:\Windows`,'System32','tar.exe');
@@ -29,7 +37,7 @@ export function codebaseMemoryCacheRoot(environment:NodeJS.ProcessEnv=process.en
 export function codebaseMemoryRuntimeRoot(environment:NodeJS.ProcessEnv=process.env):string{
  const home=environment.USERPROFILE||environment.HOME||homedir();
  const fallback=process.platform==='win32'?join(home,WINDOWS_PROFILE_DIRECTORY,'runtime')
-  :environment.LOCALAPPDATA||join(environment.USERPROFILE||homedir(),'AppData','Local');
+  :join(codebaseMemoryAppData(environment)!,'codebase-memory-mcp','runtime');
  return resolve(environment.CBM_RUNTIME_DIR||fallback);
 }
 
@@ -164,13 +172,13 @@ export function codebaseMemoryRuntimeStatus(event:{method:string;params?:unknown
 function installRoot(localAppData:string):string{return join(localAppData,'Programs','codebase-memory-mcp');}
 
 /** The recorded install, accepted only while its executable still has the recorded digest. */
-export async function installedCodebaseMemory(localAppData=process.env.LOCALAPPDATA,signal?:AbortSignal):Promise<CodebaseMemoryInstall|undefined>{
+export async function installedCodebaseMemory(localAppData=codebaseMemoryAppData(),signal?:AbortSignal):Promise<CodebaseMemoryInstall|undefined>{
  if(!localAppData||signal?.aborted)return;
  const root=installRoot(localAppData),candidates:CodebaseMemoryInstall[]=[];
  try{candidates.push(JSON.parse(readFileSync(join(root,'installed.json'),'utf8')) as CodebaseMemoryInstall);}catch{}
  // Installs made before versions were resolved left a sidecar next to each executable.
  try{for(const entry of readdirSync(root,{withFileTypes:true}))if(entry.isDirectory()){
-  const executable=join(root,entry.name,'codebase-memory-mcp.exe');
+  const executable=join(root,entry.name,codebaseMemoryBinary());
   try{const sidecar=JSON.parse(readFileSync(executable+'.herdr.json','utf8')) as {version:string;sha256:string};candidates.push({version:sidecar.version,executable,sha256:sidecar.sha256});}catch{}
  }}catch{}
  for(const install of candidates){
@@ -186,15 +194,16 @@ export async function installCodebaseMemory(localAppData:string,version?:string,
  if(!arch)throw Error('unsupported-Windows-architecture:'+process.arch);
  const releases=options.releases??CODEBASE_MEMORY_RELEASES,timeoutMs=options.downloadTimeoutMs??60000;
  const resolved=version??await latestReleaseVersion(releases,timeoutMs);
- const scratch=join(tmpdir(),'herdr-cbm-'+process.pid+'-'+Date.now()),unpacked=join(scratch,'unpacked');
+ const scratch=mkdtempSync(join(tmpdir(),'herdr-cbm-')),unpacked=join(scratch,'unpacked');
  try{
   mkdirSync(unpacked,{recursive:true});
-  const archive=await downloadVerifiedAsset(releases,resolved,ARCHIVES[arch],scratch,timeoutMs);
-  await run(windowsTar(),['-xf',archive.path,'-C',unpacked],{windowsHide:true,timeout:120000});
-  const binary=findBinary(unpacked);if(!binary)throw Error('release archive has no codebase-memory-mcp.exe');
+  const windows=process.platform==='win32';
+  const archive=await downloadVerifiedAsset(releases,resolved,(windows?ARCHIVES:LINUX_ARCHIVES)[arch],scratch,timeoutMs);
+  await run(windows?windowsTar():'tar',[windows?'-xf':'-xzf',archive.path,'-C',unpacked],{windowsHide:true,timeout:120000});
+  const binary=findBinary(unpacked);if(!binary)throw Error('release archive has no '+codebaseMemoryBinary());
   const reported=await run(binary,['--version'],{windowsHide:true,timeout:15000});
   if(!reported.stdout.includes(resolved))throw Error('executable does not report version '+resolved);
-  const target=join(installRoot(localAppData),resolved,'codebase-memory-mcp.exe');mkdirSync(join(target,'..'),{recursive:true});
+  const target=join(installRoot(localAppData),resolved,codebaseMemoryBinary());mkdirSync(join(target,'..'),{recursive:true});
   const staged=target+'.'+process.pid+'.tmp';copyFileSync(binary,staged);renameSync(staged,target);
   const install={version:resolved,executable:target,sha256:await sha256(target)};
   writeFileSync(target+'.herdr.json',JSON.stringify({owner:'herdr-factory',...install}));
@@ -205,7 +214,7 @@ export async function installCodebaseMemory(localAppData:string,version?:string,
 }
 
 /** Move the recorded install to the publisher's latest release. */
-export async function updateCodebaseMemory(localAppData=process.env.LOCALAPPDATA,options:CodebaseMemorySetupOptions={}):Promise<{status:'current'|'updated';version:string;previous?:string}>{
+export async function updateCodebaseMemory(localAppData=codebaseMemoryAppData(),options:CodebaseMemorySetupOptions={}):Promise<{status:'current'|'updated';version:string;previous?:string}>{
  if(!localAppData)throw Error('LOCALAPPDATA is unavailable');
  const current=await installedCodebaseMemory(localAppData),latest=await latestReleaseVersion(options.releases??CODEBASE_MEMORY_RELEASES,options.downloadTimeoutMs);
  if(current?.version===latest)return {status:'current',version:latest};
@@ -219,7 +228,7 @@ const hasExportedGraph=(workspace:string)=>existsSync(join(workspace,'.codebase-
 /** Prepare the recorded executable (installing the latest release when none exists) and Factory's runtime directory. */
 export async function prepareCodebaseMemory(cwd:string,enabled=true,options:CodebaseMemorySetupOptions={}):Promise<CodebaseMemoryStatus>{
  if(!enabled)return {status:'disabled',reason:'disabled-by-project',workspace:cwd};
- const localAppData=options.localAppData??process.env.LOCALAPPDATA;
+ const localAppData=options.localAppData??codebaseMemoryAppData();
  if(!localAppData)return {status:'degraded',reason:'LOCALAPPDATA is unavailable; use current-source investigation',workspace:cwd};
  // Indexing can rewrite an already-exported artifact. Preserve it and use direct source.
  if(hasExportedGraph(cwd))return {status:'degraded',reason:exportedGraphReason,workspace:cwd};
@@ -287,7 +296,7 @@ function findBinary(directory:string):string|undefined{
  for(const entry of readdirSync(directory,{withFileTypes:true})){
   const path=join(directory,entry.name);
   if(entry.isDirectory()){const nested=findBinary(path);if(nested)return nested;}
-  else if(entry.isFile()&&entry.name.toLowerCase()==='codebase-memory-mcp.exe')return path;
+  else if(entry.isFile()&&entry.name.toLowerCase()===codebaseMemoryBinary())return path;
  }
  return undefined;
 }

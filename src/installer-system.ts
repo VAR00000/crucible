@@ -27,12 +27,13 @@ import {checkReleaseLocations,legacyCheckoutStates,releaseDatabasePaths,type Rel
 import type {ReleaseChannel, ReleaseSelection} from './release-version.ts';
 import {stateOverride} from './state-home.ts';
 import {FactoryStore, TEMPORAL_WORKER_PROTOCOL} from './store.ts';
-import {inspectTestLeftovers,testScratchRegistries,type TestService} from './test-leftovers.ts';
+import {inspectTestLeftovers,type TestService} from './test-leftovers.ts';
+import {scratchRegistries} from './test-scratch.ts';
 import {checkWindowsJobHelper,stopOwnedProcess,windowsJobExecutable} from './windows-job.ts';
 import {installedGit} from './windows-long-paths.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 import {activationMarker, ownsWorker} from './worker-ownership.ts';
-import {factoryTaskQueue} from './worker-queue.ts';
+import {defaultHerdrCorePath} from './herdr-core-path.ts';
 
 export interface CommandResult {ok: boolean; text: string}
 export interface Health {root: string; state: string; pid: number; instance: string}
@@ -94,7 +95,11 @@ export interface InstallerSystem {
 }
 
 function npmPath(env: NodeJS.ProcessEnv): string {
-  return env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  if (env.npm_execpath) return env.npm_execpath;
+  // Windows puts npm beside node.exe; Linux and macOS installs put it under lib/ next to bin/.
+  const beside = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  if (process.platform === 'win32' || existsSync(beside)) return beside;
+  return join(dirname(dirname(process.execPath)), 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js');
 }
 
 function invoke(env: NodeJS.ProcessEnv, command: string, args: string[], cwd?: string, extra?: NodeJS.ProcessEnv): CommandResult {
@@ -106,7 +111,7 @@ function invoke(env: NodeJS.ProcessEnv, command: string, args: string[], cwd?: s
   }
   if (command === 'reg.exe' || command === 'where.exe') command = join(env.SystemRoot ?? 'C:/Windows', 'System32', command);
   if (command === 'hc') {
-    command = env.HERDR_CORE_PATH ?? join(env.LOCALAPPDATA ?? '', 'Programs', 'herdr-core', 'hc.exe');
+    command = env.HERDR_CORE_PATH ?? defaultHerdrCorePath(env);
   }
   const result = spawnSync(command, args, {cwd, env: {...env, ...extra}, windowsHide: true, encoding: 'utf8',
     timeout: command === process.execPath ? 360_000 : timeout,
@@ -616,7 +621,7 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
     },
     worker: inspectWorker,
     processes: checkout => inspectWindowsProcesses(undefined, checkout),
-    testLeftovers: report => inspectTestLeftovers(testScratchRegistries(env.TEMP||env.TMP,env.LOCALAPPDATA),report),
+    testLeftovers: report => inspectTestLeftovers(scratchRegistries(process.cwd(),env),report),
     checkoutUsers(profile) {
       const {users, uninspected} = checkoutProcesses(profile.root, system.processes(true));
       if (uninspected && !reportedIncompleteInspection) {

@@ -1,6 +1,6 @@
+import {checkRecordDirectory} from './check-records.ts';
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { StringDecoder } from 'node:string_decoder';
@@ -41,9 +41,7 @@ export function retainedBusyCheckOutput(directory:string):boolean{
 /** Record edges in both directions so the first process to exit leaves its overlap observable by the second. */
 export function observeSharedCheck(key:string,owner:SharedCheckOwner){
   if(!/^[a-f0-9]{64}$/.test(key))throw Error('Invalid shared check key');
-  const directory=join(tmpdir(),'herdr-factory-checks');
-  mkdirSync(directory,{recursive:true});
-  const path=join(directory,'overlap.sqlite'),token=randomUUID();
+  const path=join(checkRecordDirectory(),'overlap.sqlite'),token=randomUUID();
   const transact=<T>(fn:(database:DatabaseSync)=>T):T=>{
     const database=new DatabaseSync(path);
     try{
