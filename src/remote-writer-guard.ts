@@ -14,13 +14,39 @@ export const defaultRemoteWriterProtectedPaths = [
 ];
 const reserved = (file: string) => file.split(/[\\/]/).some(part => /^\.(?:claude|crucible-run)$/i.test(part));
 
+type ToolCall = {hook_event_name?: unknown; tool_name?: unknown; tool_input?: any; cwd?: unknown; copilot?: {args: Record<string, unknown>}};
+
+/** Copilot coding agent tools, named in Claude's terms so one guard decides for both. */
+const copilotTools: Record<string, string> = {
+  bash: 'Bash', create: 'Write', edit: 'Edit', str_replace_editor: 'Edit', view: 'Read', glob: 'Glob', grep: 'Grep',
+};
+/** Copilot tools that only report or plan. report_progress commits and pushes to the agent's own pull request branch. */
+const copilotReports = new Set(['report_progress', 'report_intent', 'think', 'update_todo']);
+
+/** Read Copilot's camelCase hook payload (toolName, toolArgs) as a Claude PreToolUse call. */
+export function remoteWriterToolCall(input: any): ToolCall {
+  if (!input || typeof input !== 'object' || input.hook_event_name !== undefined || typeof input.toolName !== 'string') return input;
+  let args = input.toolArgs;
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args); } catch { args = undefined; }
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) args = {};
+  const name = input.toolName as string;
+  if (copilotReports.has(name)) return {hook_event_name: 'PreToolUse', tool_name: 'TodoWrite', tool_input: {}, cwd: input.cwd, copilot: {args}};
+  // str_replace_editor views as well as edits; its command says which.
+  const tool = name === 'str_replace_editor' && args.command === 'view' ? 'Read' : copilotTools[name] ?? name;
+  const file = typeof args.path === 'string' ? {file_path: args.path} : {};
+  return {hook_event_name: 'PreToolUse', tool_name: tool, cwd: input.cwd, copilot: {args},
+    tool_input: tool === 'Bash' ? {command: args.command} : tool === 'Glob' || tool === 'Grep' ? args : tool === 'Read' ? file : {...args, ...file}};
+}
+
 export function runRemoteWriterGuard(root: string, branch: string, allowedPaths: string[] | null, checks: string[], protectedPaths: string[]) {
-  const {hook_event_name, tool_name, tool_input, cwd} = JSON.parse(readFileSync(0, 'utf8'));
+  const {hook_event_name, tool_name, tool_input, cwd, copilot} = remoteWriterToolCall(JSON.parse(readFileSync(0, 'utf8')));
   const scope = new ReadScope(root);
   if (hook_event_name !== 'PreToolUse' || typeof tool_name !== 'string' || !tool_input ||
     typeof tool_input !== 'object' || Array.isArray(tool_input) || typeof cwd !== 'string' || !isAbsolute(cwd) ||
     scope.target(root, cwd, 'workdir') !== scope.workspace) {
-    throw Error('Expected a Claude tool call in the assigned run worktree');
+    throw Error('Expected a Claude or Copilot tool call in the assigned run worktree');
   }
 
   const name = tool_name.toLowerCase();
@@ -78,6 +104,7 @@ export function runRemoteWriterGuard(root: string, branch: string, allowedPaths:
   if (searchRewrites.length) {
     let command = shell.command;
     for (const edit of searchRewrites.reverse()) command = command.slice(0, edit.start) + edit.command + command.slice(edit.end);
-    console.log(JSON.stringify({hookSpecificOutput: {hookEventName: 'PreToolUse', updatedInput: {...tool_input, [shell.commandKey]: command}}}));
+    console.log(JSON.stringify(copilot ? {permissionDecision: 'allow', modifiedArgs: {...copilot.args, command}} :
+      {hookSpecificOutput: {hookEventName: 'PreToolUse', updatedInput: {...tool_input, [shell.commandKey]: command}}}));
   }
 }

@@ -2,7 +2,7 @@ import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -21,6 +21,8 @@ import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import {admitDispatch,dispatchKind,releaseDispatch} from '../../src/temporal/dispatch-slots.mjs';
 import * as activities from '../../src/temporal/activities.mjs';
 import {readRemoteWriterRequests,WatchQueue} from '../../src/watch-queue.ts';
+import {remoteWriterPatchFile} from '../../src/remote-writer.ts';
+import {storeRemoteWriterPatch} from '../../src/remote-writer-cli.ts';
 import {acquireFixtureDispatchSlot,executeFixtureCommand,factoryWorkflows,service} from './service.mjs';
 import {stop,until,worker} from './recovery-worker.mjs';
 
@@ -108,7 +110,7 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
     return {id:spec.id,directory:spec.directory,address:'fixture:'+spec.id};
   });
   t.mock.method(HerdrAdapter.prototype,'observe',async handle=>observations.get(handle.id));
-  const make=async(name,enabled=true,review=false)=>{
+  const make=async(name,enabled=true,review=false,runner)=>{
     const id=randomUUID(),workspace=await git.create(project,id,join(root,'work-'+name),base);
     const author={id,directory:join(root,'dev-'+name),cwd:workspace.path,executable:process.execPath,args:['-e',''],
       stdin:'Commit there and never push. Read C:/local/instruction-bundle.\n\nAssignment:\n'+JSON.stringify({
@@ -117,7 +119,8 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
       })+"\n\nBefore returning the role's JSON result",timeoutMs:name==='timeout'?8_000:name==='late-finish'?250:invocationTimeouts(project).developer,
       mvpGit:{branch:workspace.branch,base},agent:{role:'developer',name},
       ...(enabled?{remoteWriter:{project:project.id,goal:name,ticket:`fixture/${name}`,ticketLabel:name,
-        maxConcurrent:project.remoteWriters.maxConcurrent,checks:['npm test','npm run check'],
+        maxConcurrent:project.remoteWriters.maxConcurrent,checks:['npm test','npm run check'],...(runner?{runner}:{}),
+        ...(runner==='codex'?{codexEnvironment:'env-fixture'}:{}),
         ...(name==='privacy-error'?{}:{tracker:project.tracker})}}:{})};
     const verifier={id:randomUUID(),directory:join(root,'verify-'+name),cwd:workspace.path,executable:process.execPath,
       args:['-e',`const fs=require('node:fs'),cp=require('node:child_process'),assert=require('node:assert/strict');
@@ -208,6 +211,31 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
       assert.match(readFileSync(order,'utf8'),/^check\r?\nverifier\r?\n/);
       assert.equal(requests('restart').length,1);
       assert.deepEqual(calls().at(0)?.args,['api','repos/acme/widgets','--hostname','github.com','--method','GET']);
+
+      // Copilot returns its pull request branch; Codex cloud returns a diff (#782).
+      const copilot=await (await make('copilot',true,false,'copilot')).start();
+      const copilotRequest=start(await awaitRequest('copilot'));
+      assert.equal(copilotRequest.runner,'copilot');
+      assert.match(copilotRequest.brief,/pull request branch/);
+      assert.match(await git.command(bare,'show',`refs/heads/${copilotRequest.runBranch}:.github/hooks/crucible-guard.json`),/preToolUse/);
+      const copilotCloud=await cloudCommit(copilotRequest);
+      await git.command(copilotCloud,'switch','-c','copilot/fix-fixture');
+      await git.command(copilotCloud,'push','origin','copilot/fix-fixture');
+      queue.reportRemoteWriter(copilotRequest.id,{state:'finished',branch:'copilot/fix-fixture'},actor);
+      assert.equal((await copilot.result()).exitCode,0);
+      assert.equal(await git.command(bare,'for-each-ref','--format=%(refname)','refs/heads/copilot','refs/heads/crucible'),'');
+      const codex=await (await make('codex',true,false,'codex')).start();
+      const codexRequest=start(await awaitRequest('codex'));
+      assert.deepEqual([codexRequest.runner,codexRequest.codexEnvironment],['codex','env-fixture']);
+      assert.match(codexRequest.brief,/git diff --binary/);
+      const codexCloud=await cloudCommit(codexRequest);
+      const message=join(root,'codex-message.md');
+      writeFileSync(message,'Done.\n\n```diff\n'+await git.command(codexCloud,'diff','--binary','HEAD^','HEAD')+'\n```\n');
+      const {sha256}=storeRemoteWriterPatch(state,codexRequest.id,message);
+      queue.reportRemoteWriter(codexRequest.id,{state:'finished',patchSha256:sha256},actor);
+      assert.equal((await codex.result()).exitCode,0);
+      assert.equal(await git.command(bare,'branch','--list',codexRequest.runBranch),'');
+      assert.equal(existsSync(remoteWriterPatchFile(state,codexRequest.id)),false);
 
       const disabled=await (await make('disabled',false)).start();
       assert.equal((await disabled.result()).exitCode,0);

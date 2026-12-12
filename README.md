@@ -4,7 +4,7 @@ Crucible is a local software factory. Give it a written request or links to exis
 
 ## Use it through your agent (recommended)
 
-A **superagent** is your own AI coding agent, such as Claude Code or Codex, running Crucible for you with the bundled skill. It drafts requests, answers routine holds within its grants and verifies deliveries. Crucible can wake its standing session for holds, warnings and scheduled reminders. You can give it a project-scoped `start` grant and override its hold answers. [Superagent permissions](docs/REFERENCE.md#operating-crucible)
+A **superagent** is your own AI coding agent, such as Claude Code, Codex or Copilot CLI, running Crucible for you with the bundled skill. It drafts requests, answers routine holds within its grants and verifies deliveries. Crucible can wake its standing session for holds, warnings and scheduled reminders. You can give it a project-scoped `start` grant and override its hold answers. [Superagent permissions](docs/REFERENCE.md#operating-crucible)
 
 Use Crucible through a superagent (recommended), through the dashboard on a phone or desktop, or directly through the CLI.
 
@@ -181,6 +181,10 @@ crucible dashboard
 
 `intake` prints the Orchestrator's reply and the next command. A settled request that authorizes implementation can start delivery immediately. For an interactive Orchestrator, run `crucible` in the project folder.
 
+### Deliver follow-ups to one pull request
+
+Keep the integration branch in `target`. Configure `"deliveryBranches": ["feature/*"]` and use `--delivery-branch feature/json` on each fresh `intake` or `submit` for that pull request. The branch stays local. [Branch rules and start grants](docs/REFERENCE.md#feature-branch-delivery)
+
 ## Operating Crucible
 
 | Dashboard view | What to look for |
@@ -221,7 +225,7 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 | Project | `repo` | Repository path relative to the config, or an absolute path. |
 | Project | `target` | Local branch that receives delivery. |
 | Project | `checks` | Required local commands and opt-in [remote CI checks](docs/REFERENCE.md#remote-ci-checks). |
-| Project | `remoteWriters` | Set `enabled: true` to authorize hosted Claude Developer turns using the private `origin` remote and a connected superagent chat. `maxConcurrent` defaults to 4. Turns fall back to local execution when no chat or slot is available. The Runner verifies returned work locally. |
+| Project | `remoteWriters` | Set `enabled: true` to authorize hosted Developer turns using the private `origin` remote and a connected superagent chat. `runner` picks the host: `claude` (Claude cloud session), `codex` (Codex cloud task) or `copilot` (Copilot coding agent); it defaults to the Developer role's CLI. `codexEnvironment` names the Codex cloud environment ID. `maxConcurrent` defaults to 4. Turns fall back to local execution when no chat or slot is available. Claude and Copilot writers run Crucible's guard as a hook; Codex cloud runs no repository hooks, so the Runner checks the returned diff against the ticket's write scope instead. The Runner verifies returned work locally. |
 | Project | `remoteWriterProtectedPaths` | Extra repository-relative files or directories remote writer results cannot change. Matches are case-insensitive. |
 | Project | `bootstrap` | Lets a new repository start with empty checks and declare them in its first delivery. |
 | Project | `backend` | Default and `roles` bindings for `orchestrator`, `developer`, `verifier`, `triage` and `rulingReview`. |
@@ -247,12 +251,14 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 
 ## Develop Crucible
 
-Crucible refuses its own repository, its worktrees and other clones as targets. Make Crucible changes directly in a separate worktree and follow the [repository instructions](AGENTS.md).
+Crucible refuses its own repository, its worktrees and other clones as targets. Make Crucible changes directly in a separate worktree and follow the [repository instructions](AGENTS.md). You can develop and test Crucible on Windows or Linux ([Linux development](docs/ENGINEERING.md#linux-development)); every change must still pass the Windows CI.
 
 | Command | What it runs |
 | --- | --- |
 | `npm run build` | Compiles TypeScript and builds the Windows job helper required by the test harness. |
-| `npm run check` | TypeScript checking for the main project. |
+| `npm run check` | TypeScript checking for the main project, the linter and the public scan. |
+| `npm run lint` | The linter alone ([Biome](https://biomejs.dev), configured in `biome.json`). |
+| `npm run coverage` | The full harness with coverage of `src/`; pass harness arguments after `--`. The report lands in `coverage/`. |
 | `npx tsc -p src/temporal/tsconfig.json --noEmit` | TypeScript checking for the Temporal runtime. |
 | `npm run test:fast` | Tests that need no Temporal server. |
 | `npm test` | The full harness, including Temporal scenarios and the Python helper test. |
@@ -273,7 +279,7 @@ The harness runs bounded pools and runs files that hold shared machine resources
 
 ## Known limits
 
-- Execution is single-machine and Windows-first.
+- Execution is single-machine. Native Windows is the only supported platform for production use; Linux is for developing Crucible only.
 - Temporal bounds goal history. Current slot waiting stays inside activities to avoid repeated workflow events. Very long goals have no automatic history rollover.
 - Delivery can update a checklist Crucible created in a tracker. Acceptance checkboxes on pre-existing issues stay as written.
 - The dashboard has no push notifications.

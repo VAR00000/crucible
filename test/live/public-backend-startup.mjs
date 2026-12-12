@@ -18,13 +18,14 @@ import {validateNativeFrontendHandover,handoverNativeFrontends} from '../../src/
 import {findCliExecutable} from '../../src/cli-runtime.ts';
 import {writeNativeTestPolicy,probeNativeTestPolicy} from './codex-test-policy.ts';
 import {writeGuardedPublicCodex,assertGuardedPublicCodex} from './codex-public-policy.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const guardedMode=process.argv.includes('--guarded'),modelCutover=process.argv.includes('--model-cutover');
 assert.ok(!guardedMode||!modelCutover,'The guarded public test permits only test model/Low; High metadata qualification is a separate zero-turn mode');
 const root=mkdtempSync(resolve('.factory/public-backend-startup-')),repo=join(root,'repo'),state=join(root,'state'),app=join(root,'appdata');
 const cli=resolve(process.argv.includes('--source')?'src/cli.ts':'dist/src/cli.js');assert.ok(existsSync(cli),'Build the factory before public startup qualification');
 for(const directory of [repo,state,join(app,'herdr-factory')])mkdirSync(directory,{recursive:true});
-const execute=promisify(execFile),core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe');
+const execute=promisify(execFile),core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
 const hc=async(...args)=>JSON.parse((await execute(core,args,{windowsHide:true,timeout:15000,maxBuffer:3*1024*1024})).stdout);
 const git=async(...args)=>(await execute('git',args,{cwd:repo,windowsHide:true,timeout:5000})).stdout.trim();
 const json=file=>JSON.parse(readFileSync(file,'utf8')),hash=file=>existsSync(file)?createHash('sha256').update(readFileSync(file)).digest('hex'):'absent';

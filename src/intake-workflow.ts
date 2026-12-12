@@ -1,5 +1,5 @@
 import {projectSteeringNotice} from './architecture.ts';
-import {captureDependants} from './dependent-tickets.ts';
+import {captureDependants,goalProject} from './dependent-tickets.ts';
 import {stateLocation} from './path-identity.ts';
 import type {IntakeWorkflow,Project} from './project.ts';
 import type {FactoryStore,Intake} from './store.ts';
@@ -70,8 +70,11 @@ export function runAgainTicket(message:string):string|undefined{
 export function retryOrigin(store:FactoryStore,value:string,project:Project,message:string,observed?:TemporalReportSnapshot):NonNullable<Intake['retryFrom']>{
   const [id,outcome]=/^([^/]+)\/(.+)$/.exec(value)?.slice(1)??[];
   if(!id||!outcome)throw Error('Run again needs the original goal and ticket.');
-  const original=store.intake(id),selected=intakeProject(store,original);
+  // The retained manifest first: a chat goal without a captured project keeps the target it ran on.
+  const original=store.intake(id),selected=goalProject(store,original);
   const bindings=store.tickets(id),binding=bindings.find(ticket=>ticket.outcome===outcome);
+  if(original.temporalAdmission?.runId&&selected.id===project.id&&(selected.repo!==project.repo||selected.target!==project.target))
+    throw Error(`The project moved to ${project.target} since this goal ran on ${selected.target}. Run again keeps a goal's target, so start a new request instead.`);
   if(!original.temporalAdmission?.runId||selected.id!==project.id||selected.repo!==project.repo||selected.target!==project.target||
     !binding?.ticket||binding.ticket.url!==runAgainTicket(message)||binding.settlement?.outcome==='Delivered')
     throw Error('Run again needs a stopped ticket from the same project and target.');

@@ -12,7 +12,7 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {runClaudeWorker} from '../src/claude-worker.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
-import {CostLedger,budgetStatus,costBanners,costLedgerFile,parseCostBudgets,readCostPolicy,type CostScope} from '../src/cost-budget.ts';
+import {CostLedger,budgetStatus,costBanners,costLedgerFile,parseCostBudgets,readCostPolicy,recommendCostBudgets,unpricedRoles,type CostScope} from '../src/cost-budget.ts';
 import {ProviderUsage} from '../src/provider-usage.ts';
 import {CodexRoleEvents} from '../src/codex-role-events.ts';
 import {parseBackendLayer} from '../src/backend-config.ts';
@@ -99,7 +99,7 @@ test('budget validation explains invalid limits, shares and prices',()=>{
  assert.throws(()=>loadProject('crucible.json',JSON.stringify({id:'sample',repo:'.',target:'main',checks:[],bootstrap:true,
   costBudgets:{goal:{tokens:0}}})),/goal.tokens must be a positive integer/);
  assert.equal(parseBackendLayer({version:1,costBudgets:{machineDay:{tokens:100}}},'global').costBudgets?.machineDay?.tokens,100);
- assert.throws(()=>parseBackendLayer({version:1,costBudgets:{machineDay:{usd:1}}},'global'),/requires model prices/);
+ assert.equal(parseBackendLayer({version:1,costBudgets:{machineDay:{usd:1}}},'global').costBudgets?.machineDay?.usd,1);
  assert.throws(()=>parseCostBudgets({machineDay:{tokens:10}},'project'),/machineDay/);
  assert.throws(()=>parseCostBudgets({roleShares:{verifier:1.5}},'global'),/roleShares.verifier/);
  assert.throws(()=>parseCostBudgets({prices:{codex:{model:{input:-1,output:1,cached:1}}}},'global'),/prices.codex.model.input/);
@@ -128,9 +128,10 @@ test('SQLite admission warns once, holds before dispatch, and rechecks from edit
  const start=()=>{const decision=admit('two');if(decision.admitted)starts++;return decision;};
  const held=start();
  assert.equal(held.admitted,false);
- assert.match(held.reason!,/100.*0.*unknown/i);
+ assert.match(held.reason!,/100 tokens recorded, 0 tokens left \(2 invocations still in flight\)/);
+ assert.doesNotMatch(held.reason!,/unknown/,'an admitted run that has not reported yet is not unknown usage');
  assert.equal(starts,0);
- assert.match(costBanners(ledger,state,at)[0]??'',/Goal goal is held.*unknown/);
+ assert.match(costBanners(ledger,state,at)[0]??'',/Goal goal is held.*still in flight/);
  config(500);
  assert.equal(start().admitted,false);
  assert.equal(admit('third').admitted,false);
@@ -140,7 +141,8 @@ test('SQLite admission warns once, holds before dispatch, and rechecks from edit
  const status=JSON.parse(JSON.stringify(budgetStatus(ledger,state,[{scope,policy:policy()}],at))) as ReturnType<typeof budgetStatus>;
  assert.equal(status.goals[0]?.spend.tokens,100);
  assert.equal(status.goals[0]?.tickets[0]?.repairs[0]?.spend.tokens,100);
- assert.equal(status.projects[0]?.spend.unknown,2);
+ assert.equal(status.projects[0]?.spend.unknown,0);
+ assert.equal(status.projects[0]?.spend.inFlight,3,'unreported, one and two are admitted and still running');
  assert.equal(status.goals[0]?.budgets.find(budget=>budget.role==='verifier')?.state,'open');
  assert.equal(ledger.notices(state,'2026-12-09T00:00:00Z').length,0);
 });
@@ -184,6 +186,85 @@ test('Claude usage missing cache creation contributes known spend and marks both
  assert.match(ledger.admit('next',scope,'claude',policy).reason!,/partly unknown usage.*partly unknown cost/);
 });
 
+
+test('a dollar goal limit warns and holds Claude workers from their reported token usage (#765)',t=>{
+ const state=mkdtempSync(join(tmpdir(),'crucible-claude-cost-'));
+ const ledger=new CostLedger(join(state,'spend.sqlite'));
+ t.after(()=>{ledger.close();rmSync(state,{recursive:true,force:true});});
+ const scope:CostScope={state,project:'sample',repository:'sample',goal:'goal',ticket:'ticket',role:'developer'};
+ const policy={goal:{usd:0.1}};
+ const at='2026-12-10T12:00:00Z';
+ // Claude Code print mode reports token usage and the model, but no cost under a subscription.
+ let samples:ReturnType<ProviderUsage['samples']>=[];
+ const usage=new ProviderUsage('claude',value=>{samples=value;});
+ usage.claude({type:'result',total_cost_usd:undefined,usage:{input_tokens:20_000,output_tokens:20_000,
+  cache_read_input_tokens:400_000,cache_creation_input_tokens:20_000},
+  modelUsage:{'claude-haiku-5-5':{inputTokens:20_000,outputTokens:20_000,cacheReadInputTokens:400_000,cacheCreationInputTokens:20_000}}},1);
+ assert.equal(ledger.admit('first',scope,'claude',policy,at).admitted,true);
+ ledger.observe('first',samples,policy,at,undefined,undefined,'claude');
+ const spend=budgetStatus(ledger,state,[{scope,policy}],at).goals[0]!.spend;
+ // 20k input at 0.5, 20k output at 2.5, 400k cache reads at 0.05 and 20k cache writes at 0.625 USD per million tokens.
+ assert.equal(Number(spend.usd.toFixed(6)),0.0925);
+ assert.deepEqual([spend.costStatus,spend.unknownCost,spend.unpriced],['complete',0,0]);
+ assert.match(costBanners(ledger,state,at).join(' '),/Goal goal budget reached 80% of its limit/);
+ assert.equal(ledger.admit('second',scope,'claude',policy,at).admitted,true);
+ ledger.observe('second',[{input:10_000,output:10_000,cached:0,cacheCreation:0,model:'claude-haiku-5-5-20261101'}],policy,at);
+ const held=ledger.admit('third',scope,'claude',policy,at);
+ assert.equal(held.admitted,false);
+ assert.match(held.reason!,/Goal goal budget reached its limit\. USD 0\.1225 estimated, USD 0 left/);
+});
+
+test('a Claude result with several models prices each model from its own breakdown (#765)',()=>{
+ let samples:ReturnType<ProviderUsage['samples']>=[];
+ const usage=new ProviderUsage('claude',value=>{samples=value;});
+ // The top-level totals cover the main loop only; the breakdown adds a Haiku background call.
+ usage.claude({type:'result',usage:{input_tokens:100,output_tokens:50,cache_read_input_tokens:1000,cache_creation_input_tokens:10},
+  modelUsage:{'claude-sonnet-5-5':{inputTokens:100,outputTokens:50,cacheReadInputTokens:1000,cacheCreationInputTokens:10},
+   'claude-haiku-5-5':{inputTokens:40,outputTokens:20,cacheReadInputTokens:0,cacheCreationInputTokens:0}}},1);
+ assert.deepEqual(samples.map(sample=>[sample.model,sample.input,sample.output]),[['claude-sonnet-5-5',100,50],['claude-haiku-5-5',40,20]]);
+ usage.claude({type:'result',usage:{input_tokens:100,output_tokens:50,cache_read_input_tokens:1000,cache_creation_input_tokens:10},
+  modelUsage:{'claude-sonnet-5-5':{inputTokens:100,outputTokens:50},'claude-haiku-5-5':{inputTokens:40,outputTokens:20}}},2);
+ assert.equal(samples.find(sample=>sample.input===100&&sample.model!=='claude-sonnet-5-5')?.model,'unknown',
+  'an incomplete breakdown keeps the totals');
+});
+
+test('Claude prices cover dated, long-context and alias model names, and setup can recommend dollar limits',()=>{
+ const roles=[{backend:'claude' as const,model:'sonnet'},{backend:'claude' as const,model:'claude-opus-5-5[1m]'},
+  {backend:'claude' as const,model:'claude-haiku-4-5-20251001'}];
+ assert.deepEqual(unpricedRoles(roles,undefined),[]);
+ // Opus 5.5 output at 20 USD per million tokens is the highest rate.
+ assert.deepEqual(recommendCostBudgets(roles,undefined),{goal:{usd:3,tokens:150_000},projectDay:{usd:10,tokens:500_000}});
+ const unknown={backend:'claude' as const,model:'claude-unreleased-9'};
+ assert.deepEqual(unpricedRoles([...roles,unknown],undefined),[unknown]);
+ assert.equal(recommendCostBudgets([...roles,unknown],undefined),undefined);
+ assert.deepEqual(unpricedRoles([unknown],{claude:{'claude-unreleased-9':{input:1,output:2,cached:0}}}),[]);
+});
+
+test('a dollar limit warns once a day about usage it cannot price instead of treating it as free',t=>{
+ const state=mkdtempSync(join(tmpdir(),'crucible-unpriced-cost-'));
+ const ledger=new CostLedger(join(state,'spend.sqlite'));
+ t.after(()=>{ledger.close();rmSync(state,{recursive:true,force:true});});
+ const scope:CostScope={state,project:'sample',repository:'sample',goal:'goal',role:'developer'};
+ const at='2026-12-10T12:00:00Z';
+ for(const policy of [{goal:{tokens:1_000_000}},{goal:{usd:2}}]){
+  // A running invocation has no usage yet; that is not unpriced usage.
+  assert.equal(ledger.admit('pending-'+Object.keys(policy.goal)[0],scope,'claude',policy,at).admitted,true);
+ }
+ assert.deepEqual(ledger.notices(state,at),[]);
+ const tokenPolicy={goal:{tokens:1_000_000}};
+ ledger.observe('pending-tokens',[{input:5,output:5,cached:0,cacheCreation:0,model:'claude-unreleased-9'}],tokenPolicy,at);
+ assert.deepEqual(ledger.notices(state,at),[],'a token limit counts the usage');
+ const policy={goal:{usd:2}};
+ ledger.observe('pending-usd',[{input:5,output:5,cached:0,cacheCreation:0,model:'claude-unreleased-9'}],policy,at);
+ ledger.observe('pending-usd',[{input:9,output:9,cached:0,cacheCreation:0,model:'claude-unreleased-9'},
+  {input:1,output:1,cached:0,cacheCreation:0,model:'claude-unreleased-10'}],policy,at);
+ assert.equal(ledger.admit('next',scope,'claude',policy,at).admitted,true);
+ const banners=costBanners(ledger,state,at);
+ assert.equal(banners.length,1);
+ assert.match(banners[0]!,/Goal goal budget has no price for claude-unreleased-9, claude-unreleased-10, so its dollar limit counts only priced usage\. Add costBudgets\.prices/);
+ const spend=budgetStatus(ledger,state,[{scope,policy}],at).goals[0]!.spend;
+ assert.deepEqual([spend.unpriced,spend.unpricedModels],[2,['claude-unreleased-9','claude-unreleased-10']]);
+});
 
 test('worker readmission waits for the owner and keeps spending on the same invocation',async t=>{
  const state=mkdtempSync(join(tmpdir(),'crucible-follow-up-cost-'));
@@ -260,4 +341,63 @@ test('worker follow-ups split usage at UTC midnight and enforce the new daily li
  controller.abort();
  await assert.rejects(waiting,{name:'AbortError'});
  cost.finish();
+});
+
+test('a run that ends without reported usage counts as usage unknown, apart from runs still in flight (#795)',t=>{
+ const state=mkdtempSync(join(tmpdir(),'crucible-unreported-cost-'));
+ const ledger=new CostLedger(join(state,'spend.sqlite'));
+ t.after(()=>{ledger.close();rmSync(state,{recursive:true,force:true});});
+ const at='2026-12-08T12:00:00Z',policy={goal:{tokens:100}};
+ const scope:CostScope={state,project:'sample',repository:'sample',goal:'goal',ticket:'ticket',role:'developer'};
+ const spend=()=>budgetStatus(ledger,state,[{scope,policy}],at).goals[0]!.spend;
+ for(const id of ['succeeded','failed','cancelled','running','reported'])assert.equal(ledger.admit(id,scope,'claude',policy,at).admitted,true);
+ assert.deepEqual([spend().inFlight,spend().unreported,spend().unknown,spend().usageStatus],[5,0,0,'complete'],'admitted runs are only in flight');
+ // The worker finishes every run, whatever its outcome, with the samples it saw.
+ for(const id of ['succeeded','failed','cancelled'])ledger.observe(id,[],policy,at,undefined,undefined,'claude',undefined,true);
+ ledger.observe('reported',[{input:10,output:5,cached:0,cacheCreation:0}],policy,at,undefined,undefined,'claude',undefined,true);
+ const ended=spend();
+ assert.equal(ended.inFlight,1,'only the running invocation is still in flight');
+ assert.equal(ended.unreported,3);
+ assert.equal(ended.unknown,3);
+ assert.equal(ended.tokens,15);
+ assert.equal(ended.usageStatus,'partly unknown');
+ ledger.record('foreground',scope,'codex',policy,at,[],undefined,undefined,true);
+ assert.equal(spend().unreported,4,'a foreground turn that ends without usage is unknown too');
+ ledger.finish('running');
+ assert.deepEqual([spend().inFlight,spend().unreported],[0,5]);
+ // Rows from before the run state was recorded keep counting as unknown, as they did.
+ // Close it before the test's cleanup: an open SQLite file cannot be removed on Windows.
+ const legacy=join(state,'legacy.sqlite'),old=new CostLedger(legacy);
+ old.admit('legacy',scope,'claude',policy,at);
+ const db=new DatabaseSync(legacy);
+ const document=JSON.parse(String(db.prepare('SELECT document FROM cost_usage').get()!.document));
+ delete document.run;
+ db.prepare('UPDATE cost_usage SET document=?').run(JSON.stringify(document));
+ db.close();
+ let legacySpend;
+ try{legacySpend=budgetStatus(old,state,[{scope,policy}],at).goals[0]!.spend;}finally{old.close();}
+ assert.deepEqual([legacySpend.inFlight,legacySpend.unknown],[0,1]);
+ // A hold names both kinds separately.
+ const tight={goal:{tokens:15}};
+ const held=ledger.admit('next',scope,'claude',tight,at);
+ assert.equal(held.admitted,false);
+ assert.match(held.reason!,/5 invocations finished with usage unknown/);
+ assert.doesNotMatch(held.reason!,/unknown usage across/,'runs without any usage are counted once');
+ // A stopped worker, a remote writer or a run split at UTC midnight ends every row of its invocation.
+ const next='2026-12-09T01:00:00Z';
+ const other={...scope,goal:'other-goal'};
+ assert.equal(ledger.admit('stopped',other,'claude',{},at).admitted,true);
+ const split=ledger.readmit('stopped',{},next);
+ assert.notEqual(split.id,'stopped','the new UTC day gets its own row');
+ const later=()=>budgetStatus(ledger,state,[{scope,policy:{}}],next).machine.spend;
+ assert.equal(later().inFlight,1);
+ ledger.finishInvocation('stopped');
+ assert.deepEqual([later().inFlight,later().unreported],[0,1]);
+ // Resuming it admits it again, and its next usage keeps it running until its worker finishes.
+ ledger.readmit('stopped',{},next);
+ assert.equal(later().inFlight,1);
+ ledger.observe(split.id,[{input:1,output:1,cached:0,cacheCreation:0}],{},next);
+ assert.equal(later().inFlight,1);
+ ledger.observe(split.id,[{input:1,output:1,cached:0,cacheCreation:0}],{},next,undefined,undefined,undefined,undefined,true);
+ assert.equal(later().inFlight,0);
 });
