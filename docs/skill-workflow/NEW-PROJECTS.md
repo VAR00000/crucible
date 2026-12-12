@@ -12,7 +12,7 @@ Initialize an empty target directory with `crucible init`. If it has no checks y
 
 > Help me decide how this inventory tool should handle shared access and offline updates. Keep this planning-only until we agree on the behavior.
 
-Start with `grill-with-docs` or `grilling`. If an external fact matters, use `research`. Ask for a `prototype` when a small experiment can resolve an open choice. When you're ready to build, state the outcome and scope. The Orchestrator can use `architecture` for structural decisions and `to-tickets` for independent outcomes. The runtime validates the plan before dispatch.
+Start with `grill-with-docs` or `grilling`. If an external fact matters, use `research`. Ask for a `prototype` when a small experiment can resolve an open choice. On a project without checks, Crucible puts its setup ticket first and the prototype runs after it. A prototype can never be the setup ticket, so a goal that would make it one is refused before it starts, and a goal already running blocks that ticket with the refusal instead of retrying. When you're ready to build, state the outcome and scope. The Orchestrator can use `architecture` for structural decisions and `to-tickets` for independent outcomes. The runtime validates the plan before dispatch.
 
 ## Bringing an existing repository into Crucible
 

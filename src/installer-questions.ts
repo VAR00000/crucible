@@ -7,7 +7,6 @@ import {parseDashboardConfig} from './dashboard-auth.ts';
 import {distributionRoot, type DashboardSettings, type InstallAnswers, type TemporalSettings} from './installation-profile.ts';
 import {parseParallelism} from './project.ts';
 import {parseTrackerConfig} from './tracker.ts';
-import {workerModelDefaults} from './copilot-session.ts';
 
 type QuestionId = keyof InstallAnswers;
 const questionIds: QuestionId[] = ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8', 'Q9', 'Q10', 'Q11', 'Q13', 'Q14', 'Q15'];
@@ -25,13 +24,27 @@ const roleNames: Record<Role,string> = {
   verifier: 'the person checking changes', triage: 'the person deciding what to do when work gets stuck',
   rulingReview: 'the person checking that decision',
 };
+// One rule for every CLI (#784): planning roles and the Developer get the CLI's general coding model, and the
+// Verifier and ruling review get its strongest review model. Each list must have a bundled price (src/cost-budget.ts).
 const claudeOpus = ['claude-opus-5-5', 'opus'];
-const codexReview = ['gpt-6.3-astra', 'gpt-6.2-astra'];
-const productModels: Record<CliBackend, {general: string[]; roles?: Partial<Record<Role, string[]>>}> = {
-  copilot: {general: ['gpt-6.1-sol']},
-  codex: {general: ['gpt-6.2-sol', 'gpt-6.1-sol'], roles: {verifier: codexReview, rulingReview: codexReview}},
-  claude: {general: ['claude-sonnet-5-5', 'sonnet', ...claudeOpus], roles: {developer: claudeOpus, rulingReview: claudeOpus}},
+const openAIReview = ['gpt-6.3-astra', 'gpt-6.2-astra'];
+const openAIGeneral = ['gpt-6.2-sol', 'gpt-6.1-sol'];
+export const productModels: Record<CliBackend, {general: string[]; review: string[]}> = {
+  // Copilot model IDs use dots; GitHub does not offer GPT-6.3 Astra in Copilot, but does offer Claude models.
+  copilot: {general: openAIGeneral, review: ['gpt-6.2-astra', 'claude-opus-5.5']},
+  codex: {general: openAIGeneral, review: openAIReview},
+  claude: {general: ['claude-sonnet-5-5', 'sonnet', ...claudeOpus], review: claudeOpus},
 };
+const reviewRoles: readonly Role[] = ['verifier', 'rulingReview'];
+const claudeModel = (id: string) => /claude|opus|sonnet|fable|haiku/i.test(id);
+/**
+ * The same effort policy on every CLI, by model line: Claude models start at medium; any other model starts at high
+ * in the Verifier and ruling-review roles and at medium elsewhere.
+ */
+export function recommendedEfforts(model: string, role: Role): string[] {
+  return !claudeModel(model) && reviewRoles.includes(role) ? ['high', 'xhigh', 'max', 'medium', 'low'] :
+    ['medium', 'high', 'xhigh', 'max', 'low'];
+}
 
 function yaml(text: string, label: string): unknown {
   try { return parse(text, {maxAliasCount: 0}); }
@@ -62,21 +75,19 @@ export function readAnswers(file: string, questions: Question[]): Partial<Record
   return values;
 }
 
-function preferred(cli: CliBackend, catalogs?: Catalogs, role: Role = 'orchestrator'): BackendBinding | undefined {
-  const {general, roles} = productModels[cli];
-  const worker = cli !== 'claude' && (role === 'developer' || role === 'verifier') ? workerModelDefaults[role] : undefined;
-  const preferences = [...(worker ? [worker.model] : []), ...roles?.[role] ?? [], ...general];
-  const efforts = role === 'orchestrator' || role === 'triage' ? ['medium', 'high', 'xhigh', 'max', 'low'] :
-    ['high', 'xhigh', 'max', 'medium', 'low'];
-  if (worker) efforts.unshift(worker.reasoning);
-  const reasoning = efforts[0]!;
-  if (!catalogs) return {cli, model: preferences[0]!, reasoning};
+export function preferred(cli: CliBackend, catalogs?: Catalogs, role: Role = 'orchestrator'): BackendBinding | undefined {
+  const {general, review} = productModels[cli];
+  const preferences = reviewRoles.includes(role) ? [...review, ...general] : general;
+  if (!catalogs) return {cli, model: preferences[0]!, reasoning: recommendedEfforts(preferences[0]!, role)[0]!};
   const catalog = catalogs[cli];
   if (!catalog.present || !catalog.signedIn) return;
-  const models = catalog.models.filter(model => model.reasoning.length && modelFamily({cli, model: model.id}) !== 'claude:haiku');
+  // Haiku is never recommended, on any CLI that offers it.
+  const models = catalog.models.filter(model => model.reasoning.length && !/haiku/i.test(model.id));
+  const fallback = (id: string) => recommendedEfforts(id, role)[0]!;
   const model = preferences.map(id => models.find(item => item.id === id)).find(Boolean) ??
-    models.find(item => item.reasoning.includes(reasoning)) ?? models[0];
-  if (model) return {cli, model: model.id, reasoning: efforts.find(effort => model.reasoning.includes(effort)) ?? model.reasoning[0]!};
+    models.find(item => item.reasoning.includes(fallback(item.id))) ?? models[0];
+  if (model) return {cli, model: model.id,
+    reasoning: recommendedEfforts(model.id, role).find(effort => model.reasoning.includes(effort)) ?? model.reasoning[0]!};
 }
 
 const explicitBinding = 'Choose a model and effort explicitly, or sign in to a tool with a recommended setup model.';

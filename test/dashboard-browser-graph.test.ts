@@ -123,13 +123,13 @@ test('a split request shows its tickets as a list or a graph, the choice stays o
   assert.deepEqual(layers.flat().sort(),['base','capture','coverage','docs','feed','fx','registry','report']);
   const node = (key:string) => graph.locator(`.graph-node[data-node="${key}"]`);
   assert.deepEqual(await graph.locator('.graph-node:has(.graph-now)').evaluateAll(items=>items.map(item=>(item as HTMLElement).dataset.node).sort()),['docs','registry'],'NOW marks the running tickets');
-  assert.match(await node('registry').innerText(),/◐\s*#41\s*↻3[\s\S]*Registry adapter[\s\S]*Repairing\s*Repair round 2/);
-  assert.match(await node('base').innerText(),/✓\s*#40\s*↻2[\s\S]*Delivered\s*rejected by Verifier 1/);
+  assert.match(await node('registry').innerText(),/◐\s*#41\s*↻ 3rd attempt[\s\S]*Registry adapter[\s\S]*Repairing\s*Repair round 2/);
+  assert.match(await node('base').innerText(),/✓\s*#40\s*↻ 2nd attempt[\s\S]*Delivered\s*rejected by Verifier 1/);
   assert.match(await node('fx').innerText(),/✕\s*#43[\s\S]*Needs you\s*rejected by Verifier 6/,'the repairs per cause count the reviews that rejected');
   assert.match(await node('coverage').innerText(),/○\s*#45[\s\S]*Not started\s*waits for #41$/);
   assert.match(await node('report').innerText(),/◌\s*#46[\s\S]*Not started\s*waits for #45, #43$/);
   assert.match(await node('capture').innerText(),/⏸︎?\s*#44[\s\S]*External wait/);
-  assert.match(await node('registry').getAttribute('aria-label') ?? '',/^#41 Registry adapter.*, Repairing, Repair round 2, 3 runs, running now$/);
+  assert.match(await node('registry').getAttribute('aria-label') ?? '',/^#41 Registry adapter.*, Repairing, Repair round 2, 3rd attempt \(earlier: Blocked: .+; Stopped: .+\), running now$/);
   const border = (key:string) => node(key).evaluate(item=>getComputedStyle(item).borderTopStyle+' '+getComputedStyle(item).borderTopWidth);
   const borders = await Promise.all(['base','docs','fx','coverage','capture'].map(border));
   assert.equal(new Set(borders).size,5,'border styles: '+borders.join(', '));
@@ -140,8 +140,15 @@ test('a split request shows its tickets as a list or a graph, the choice stays o
   assert.ok(edges.every(edge=>edge.length>20),'every arrow is drawn between its nodes');
   assert.deepEqual([...new Set(await hiddenArrows(graph))],[],'an arrow that skips a column runs between tickets, not behind one');
   const legend = await card.locator('.graph-legend').innerText();
-  for (const word of ['Delivered','Running','Repairing','Blocked, needs you','Not started, waits for a ticket','Not started','Waits outside the Factory','↻3: run 3 of the ticket','B waits for A']) assert.ok(legend.includes(word),word);
+  for (const word of ['Delivered','Running','Repairing','Blocked, needs you','Not started, waits for a ticket','Not started','Waits outside the Factory','↻ Attempts of the ticket','B waits for A']) assert.ok(legend.includes(word),word);
   assert.equal(await card.locator('.graph-legend').count(),1,'one legend');
+  // #684: tapping the badge says how the earlier attempts ended instead of opening the ticket.
+  await node('registry').locator('.graph-runs').click();
+  const attempts = card.locator('.graph-attempts');
+  assert.match(await attempts.innerText(),/Earlier attempts of #41[\s\S]*1st: Blocked · The Verifier rejected the adapter[\s\S]*2nd: Stopped/);
+  assert.equal(await card.locator('.graph').count(),1,'the badge does not open the ticket');
+  await attempts.getByRole('button',{name:'Close'}).click();
+  assert.equal(await card.locator('.graph-attempts').count(),0);
   await node('registry').click();
   assert.match(await card.locator('.desk-current').innerText(),/Developer repairing \(round 2\)/);
   assert.equal(await card.locator('.desk-lanes').count(),1,'the same pipeline as from the list');
@@ -204,7 +211,7 @@ test('on a phone a ticket pipeline connects only reached steps within a round an
     const ticket = (await detail(page,'Registry adapter')).locator('#desk-detail');
     const strip = ticket.locator('.desk-lanes');
     const groups = strip.locator('.desk-lane').filter({has:page.getByRole('heading',{name:/^Round/})});
-    assert.deepEqual(await groups.getByRole('heading').allTextContents(),['Round 1 · initial attempt','Round 2 · repair']);
+    assert.deepEqual(await groups.getByRole('heading').allTextContents(),['Round 1 · initial attempt','Round 2 · repair 1']);
     const steps = await groups.locator('.desk-step').evaluateAll(items=>items.map(item=>{
       const dot = item.querySelector('.desk-marker')!.getBoundingClientRect();
       return {name:item.querySelector('.desk-step-line strong')!.textContent,marker:item.getAttribute('data-marker'),
@@ -245,7 +252,7 @@ test('the Projects page draws every ticket of the selected project as one graph;
     // Every ticket once, with the run it was delivered or last ran in.
     const nodes = await graph.locator('.project-node').evaluateAll(items=>items.map(item=>(item as HTMLElement).dataset.node));
     assert.deepEqual([...nodes].sort(),['#14','#15','#16','#40','#41','#42','#43','#44','#45','#46','#47','#9'],'the request\'s tickets and the project\'s finished ones');
-    assert.match(await graph.locator('.project-node[data-node="#41"]').innerText(),/◐\s*#41\s*✕2\s*↻3[\s\S]*Registry adapter[\s\S]*Repairing\s*· round 2/);
+    assert.match(await graph.locator('.project-node[data-node="#41"]').innerText(),/◐\s*#41\s*✕2\s*↻ 3rd attempt[\s\S]*Registry adapter[\s\S]*Repairing\s*· round 2/);
     assert.equal(await graph.locator('.project-node:has(.graph-now)').count(),2,'NOW marks the running tickets');
     const borders = await Promise.all(['#40','#47','#43','#45','#44'].map(key=>graph.locator(`.project-node[data-node="${key}"]`).evaluate(item=>getComputedStyle(item).borderTopStyle+' '+getComputedStyle(item).borderTopWidth)));
     assert.equal(new Set(borders).size,5,'states read without colour: '+borders.join(', '));
@@ -362,11 +369,20 @@ for (const width of [390,1440]) {
         assert.equal(await counted.locator('path.project-edge').count(),1);
         const registry = counted.locator('.project-node[data-node="#41"]');
         assert.equal(await registry.locator('.node-rejected').innerText(),'✕2');
-        assert.equal(await registry.locator('.graph-runs').innerText(),'↻3');
-        assert.deepEqual(await legend(counted),['Delivered','Repairing','A → B: B waits for A','✕ Verifier rejections','↻ Ticket runs']);
+        assert.equal(await registry.locator('.graph-runs').innerText(),'↻ 3rd attempt');
+        assert.deepEqual(await legend(counted),['Delivered','Repairing','A → B: B waits for A','✕ Verifier rejections','↻ Attempts of the ticket; tap one for how the earlier ones ended']);
       });
       await t.test('the live badge and counters stay inside their nodes',async()=>{
         assert.deepEqual(await projectNodeTextOutside(counted.locator('.project-node')),[]);
+      });
+      await t.test('a tap on the attempt badge lists how each earlier attempt ended',async()=>{
+        await counted.locator('.project-node[data-node="#41"] .graph-runs').click();
+        const attempts = counted.locator('.graph-attempts');
+        assert.deepEqual((await attempts.locator('li').allInnerTexts()).map(text=>text.replace(/ · Deliver the Stage 2[^]*$/,'')),
+          ['1st: Blocked · The Verifier rejected the adapter; the run stopped for re-planning.','2nd: Stopped · The run was cancelled.']);
+        const box = (await attempts.boundingBox())!;
+        assert.ok(box.x>=0&&box.x+box.width<=width,'the list fits the width: '+JSON.stringify(box));
+        assert.equal(await counted.locator('#sheet[open], .desk-detail').count(),0,'the badge does not open the ticket');
       });
     } finally {await counted.close();}
   });
@@ -443,7 +459,7 @@ test('a ticket amended and resumed shows its repairs and holds in order',async t
       assert.ok(all.indexOf('Developer')<all.indexOf('Repair'));
       const rounds=await card.locator('.desk-lane h3').allInnerTexts();
       assert.deepEqual(rounds.filter(text=>/^Round /.test(text)),['Round 1 · initial attempt',
-        ...[2,3,4,5,6].map(round=>'Round '+round+' · repair')]);
+        ...[2,3,4,5,6].map(round=>'Round '+round+' · repair '+(round-1))]);
       assert.match(await card.locator('.desk-step',{hasText:'Waited for you'}).first().innerText(),/decided: re-planning/);
       assert.equal(await overflow(page),0);
       if (width===390) await shot(page,'resumed-phone');
@@ -606,7 +622,7 @@ test('on the project graph a wait reads without a tap, nodes carry no request nu
       // No bare request number; counters instead of a cut "rejected by V…"; the status word whole.
       const texts = await graph.locator('.project-node').allInnerTexts();
       assert.ok(texts.every(text=>!/\bR\d+\b/.test(text)),'no R-number on a node');
-      assert.match(await graph.locator('.project-node[data-node="#41"]').innerText(),/✕2[\s\S]*↻3/);
+      assert.match(await graph.locator('.project-node[data-node="#41"]').innerText(),/✕2[\s\S]*↻ 3rd attempt/);
       assert.ok(await graph.locator('.graph-state').evaluateAll(items=>items.every(item=>item.scrollWidth<=item.clientWidth+1)),'no status cut mid-word');
       // Fit: every node wholly inside the view.
       await page.locator('.zoom-tools button',{hasText:'Fit'}).click();

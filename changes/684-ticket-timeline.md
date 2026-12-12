@@ -1,0 +1,4 @@
+- The ticket pipeline explains every step. A step cut short while the ticket kept running now says why ("Stopped: your ruling arrived", "Stopped: the ticket waited for your decision", "Superseded by repair 2") and carries the ruling that stopped it, instead of a neutral dot.
+- The pipeline has one lane per attempt ("Round 3 · repair 2"). Triage, ruling review, the owner's decision and a Re-check stay in the attempt they belong to; the separate Ruling, After your decision and Re-check lanes are gone.
+- Worker activity describes shell commands in plain words (Running tests, Git diff, Reading src/a.ts) with worktree-relative paths, for Codex journal commands and Claude or Copilot commands without a description. The command as run is behind a Command toggle.
+- The graph's ↻ badge reads "3rd attempt" and counts only runs that worked on the ticket; cancelled or never-started runs no longer count. Tapping it lists how each earlier attempt ended.

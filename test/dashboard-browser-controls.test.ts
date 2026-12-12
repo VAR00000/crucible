@@ -539,7 +539,7 @@ test('round 2: a three-round phone ticket shows its stopped repairs and ruling p
     assert.equal(await sheet.locator('.desk-chip').first().innerText(),'Ruling review');
     const flow = sheet.getByLabel('Pipeline',{exact:true});
     const names = (marker:string) => flow.locator(`[data-marker="${marker}"] .desk-step-line strong`).allTextContents();
-    assert.deepEqual(await flow.getByRole('heading').allTextContents(),['Round 1 · initial attempt','Round 2 · repair','Round 3 · repair','Ruling']);
+    assert.deepEqual(await flow.getByRole('heading').allTextContents(),['Round 1 · initial attempt','Round 2 · repair 1','Round 3 · repair 2']);
     assert.ok((await names('neutral')).some(name=>name.startsWith('Orchestrator triage')));
     assert.ok((await names('failed')).some(name=>name.startsWith('Checks')));
     assert.ok((await names('unreached')).some(name=>name.startsWith('Waiting for you')));
