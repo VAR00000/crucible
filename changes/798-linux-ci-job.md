@@ -1,0 +1,1 @@
+- Releases (pushes to `next` and `canary`) also run the full test suite, including the Herdr Core tests, on Linux in 8 shards. The result is informational; Windows CI stays the required check.
