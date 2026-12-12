@@ -6,7 +6,7 @@ import {dirname} from 'node:path';
 import {promisify} from 'node:util';
 import {setImmediate as nextTurn,setTimeout as delay} from 'node:timers/promises';
 import {GitDelivery} from './git.ts';
-import {ciBranch,parseCiCheck,type CiExportResult,type CiExportScope,type CiDestination,type CiInspection,type CiJobEvidence,type CiReceipt,type CiRequest,type CiRun} from './ci-check.ts';
+import {ciBranch,parseCiCheck,type CiExportResult,type CiExportScope,type CiDestination,type CiInspection,type CiJobEvidence,type CiRequest,type CiRun} from './ci-check.ts';
 import {buildCiExport,ciGit,inCiExportScratch,scanCiExport} from './ci-export.ts';
 import {ciExportLockWait,withCiExportLock,type ExportLock} from './ci-export-lock.ts';
 import {samePath} from './path-identity.ts';
@@ -195,7 +195,7 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
       try{
         const interrupted=Promise.withResolvers<never>();
         // Give a cancelled provider read one turn to return evidence it already collected.
-        using listener=addAbortListener(signal,()=>{void nextTurn().then(()=>interrupted.reject(signal.reason));});
+        using _listener=addAbortListener(signal,()=>{void nextTurn().then(()=>interrupted.reject(signal.reason));});
         const inspection=Promise.resolve().then(()=>{signal.throwIfAborted();return provider.inspect(query,run,signal);});
         observation=await Promise.race([inspection,interrupted.promise]);
       }

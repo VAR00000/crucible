@@ -22,6 +22,7 @@ import * as activities from '../../src/temporal/activities.mjs';
 import { delegateTemporalIntake } from '../../src/temporal/delegate-intake.mjs';
 import { assertPairedCodeOnlyReview, observeRoutedCopilotMetadata } from './routed-copilot-admission.mjs';
 import {service,factoryWorkflows} from './service.mjs';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 assert.equal(process.platform, 'win32');
 const [mode, ...extra] = process.argv.slice(2);
@@ -39,7 +40,7 @@ for (const path of [scratch, executable, temporal]) assert.ok(path && isAbsolute
 const root = mkdtempSync(join(scratch, 'p428-'));
 console.log('EVIDENCE', root);
 const repo = join(root, 'repo');
-const core = process.env.HERDR_CORE_PATH ?? join(process.env.LOCALAPPDATA, 'Programs', 'herdr-core', 'hc.exe');
+const core = process.env.HERDR_CORE_PATH ?? defaultHerdrCorePath();
 const run = promisify(execFile);
 const temp = join(root, 'temp');
 mkdirSync(temp);
