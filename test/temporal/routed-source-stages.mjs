@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { readInvocationInput } from '../../src/invocation-input.ts';
 import { nativeDelegationSystemMessage } from '../../src/native-delegation-policy.ts';
-import { roleResult } from '../../src/role-result.ts';
 import { routedReviewAxes } from '../live/copilot-routed-prompt.ts';
 import { verifyNativeView } from './routed-copilot-admission.mjs';
 

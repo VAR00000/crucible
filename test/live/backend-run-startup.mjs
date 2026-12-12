@@ -8,6 +8,7 @@ import {join,resolve} from 'node:path';
 import {homedir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {FactoryStore} from '../../src/store.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const root=mkdtempSync(resolve('.factory/backend-run-startup-')),repo=join(root,'repo'),state=join(root,'state'),app=join(root,'appdata');
 for(const directory of [repo,state,join(app,'herdr-factory')])mkdirSync(directory,{recursive:true});
@@ -22,7 +23,7 @@ try{
  await git('init','-b','main');await git('config','user.name','Factory Proof');await git('config','user.email','factory@example.invalid');
  writeFileSync(join(repo,'README.md'),'Backend startup metadata proof.\n');await git('add','.');await git('commit','-m','baseline');const base=await git('rev-parse','HEAD');
  writeFileSync(join(root,'baseline.json'),JSON.stringify({head:base,providerConfigHash:before}));
- const cli=resolve('src/cli.ts'),env={...process.env,LOCALAPPDATA:app,HERDR_CORE_PATH:process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe'),HERDR_FACTORY_AUTO_UPDATE:'0'};
+ const cli=resolve('src/cli.ts'),env={...process.env,LOCALAPPDATA:app,HERDR_CORE_PATH:process.env.HERDR_CORE_PATH??defaultHerdrCorePath(),HERDR_FACTORY_AUTO_UPDATE:'0'};
  const run=async args=>{
   const result=await execute(process.execPath,[cli,'run',...args,'--once','--state',state],{cwd:repo,env,windowsHide:true,timeout:30000});
   return {stdout:result.stdout,stderr:result.stderr};
