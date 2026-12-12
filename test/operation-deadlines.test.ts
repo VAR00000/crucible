@@ -1,15 +1,11 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { join, } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
-import { GitDelivery } from '../src/git.ts';
-import { FactoryStore } from '../src/store.ts';
 import { HerdrAdapter, INVOCATION_DEADLINE } from '../src/herdr.ts';
 
 import { processIdentity } from '../src/process-identity.ts';

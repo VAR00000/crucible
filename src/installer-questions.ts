@@ -30,7 +30,7 @@ const codexReview = ['gpt-6.3-astra', 'gpt-6.2-astra'];
 const productModels: Record<CliBackend, {general: string[]; roles?: Partial<Record<Role, string[]>>}> = {
   copilot: {general: ['gpt-6.1-sol']},
   codex: {general: ['gpt-6.2-sol', 'gpt-6.1-sol'], roles: {verifier: codexReview, rulingReview: codexReview}},
-  claude: {general: ['claude-sonnet-5-5', 'sonnet', ...claudeOpus], roles: {developer: claudeOpus, rulingReview: claudeOpus}},
+  claude: {general: ['claude-sonnet-5-5', 'sonnet', ...claudeOpus], roles: {verifier: claudeOpus, rulingReview: claudeOpus}},
 };
 
 function yaml(text: string, label: string): unknown {
@@ -66,7 +66,7 @@ function preferred(cli: CliBackend, catalogs?: Catalogs, role: Role = 'orchestra
   const {general, roles} = productModels[cli];
   const worker = cli !== 'claude' && (role === 'developer' || role === 'verifier') ? workerModelDefaults[role] : undefined;
   const preferences = [...(worker ? [worker.model] : []), ...roles?.[role] ?? [], ...general];
-  const efforts = role === 'orchestrator' || role === 'triage' ? ['medium', 'high', 'xhigh', 'max', 'low'] :
+  const efforts = cli === 'claude' || role === 'orchestrator' || role === 'triage' ? ['medium', 'high', 'xhigh', 'max', 'low'] :
     ['high', 'xhigh', 'max', 'medium', 'low'];
   if (worker) efforts.unshift(worker.reasoning);
   const reasoning = efforts[0]!;
