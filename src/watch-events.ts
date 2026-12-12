@@ -130,6 +130,17 @@ const goalReasons:Readonly<Record<GoalResult,string>>={
   delivered:'Goal delivered.',completed:'Goal run completed.',superseded:'Goal superseded.',blocked:'Goal blocked.',cancelled:'Goal cancelled.',terminated:'Goal terminated.',failed:'Goal failed.','timed-out':'Goal timed out.'
 };
 
+// A retained goal can appear on thousands of detector ticks. Its result can change,
+// but its current and pre-migration event identities depend only on the run.
+const endingKeys=new WeakMap<GoalView,{run:string;key:string;legacyKeys:string[]}>();
+function endingIdentity(goal:GoalView,run:string){
+  const cached=endingKeys.get(goal);
+  if(cached?.run===run)return cached;
+  const entry={run,key:identity(run,'end'),legacyKeys:Object.keys(goalReasons).map(result=>identity(run,'end',result))};
+  endingKeys.set(goal,entry);
+  return entry;
+}
+
 /** Use the dashboard's state and identifiers. Questions, command lines, titles, and diagnostics never become wake text. */
 export function watchObservation(view?:DashboardView,problem?:string,stalls?:ReadonlyMap<string,StallGoal>):WatchObservation {
   const observation:WatchObservation={time:view?.at??new Date().toISOString(),complete:!!view,active:[],uncertain:[],candidates:[]};
@@ -220,9 +231,11 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
       candidates.push({key:identity(run,'ci-failed',outcome.key),event:goalEvent('progress','Ticket stopped after a remote CI failure.',outcome.ticket?.label),
         stable:true,history:true,occurredAt:outcome.since??goal.endedAt});
     }
-    if(goal.result)candidates.push({key:identity(run,'end'),legacyKeys:Object.keys(goalReasons).map(result=>identity(run,'end',result)),
-      event:{...goalEvent('goal-ended',goalReasons[goal.result]),state:goal.result},
-      stable:true,history:true,occurredAt:goal.endedAt});
+    if(goal.result){
+      const {key,legacyKeys}=endingIdentity(goal,run);
+      candidates.push({key,legacyKeys,event:{...goalEvent('goal-ended',goalReasons[goal.result]),state:goal.result},
+        stable:true,history:true,occurredAt:goal.endedAt});
+    }
   }
   return observation;
 }

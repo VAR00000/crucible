@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {activitySummary,ago,checkResults,clock,duration,figure,filtered,goalStatus,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
+import {activitySummary,ago,checkResults,clock,duration,figure,filtered,goalStatus,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,queueRow,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
 import {dashboardView,goalView,type Approval,type DashboardView,type GoalFacts,type GoalView,type Need,type NeedKind,type OutcomeFacts,type OutcomeView} from '../src/dashboard-model.ts';
 import {deliveredDetailFacts,fixtureStates} from './dashboard-fixtures.ts';
 import {outcomeStatus,ownerCases,pipelineLanes,queueGroups,ticketStatusItem} from '../tools/dashboard/view.js';
@@ -53,11 +53,34 @@ test('a project summary counts only the current goals and tickets',()=>{
   assert.equal(activitySummary(checking!.tail!,checking!.role),'reviewing');
   assert.equal(activitySummary(handedOff!.tail!,handedOff!.role),'submitted candidate d26c6c4');
   assert.equal(activitySummary({role:'Runner',text:'Running npm test'}),'running checks');
+  assert.equal(activitySummary({role:'Developer',text:'Running tests',command:'npm test'}),'running checks','a described test run');
+  assert.equal(activitySummary({role:'Developer',text:'Running rg -n limit tests/integration'}),'working on the ticket');
   assert.equal(projectBlocks(fixtureStates(now)['two-holds']!,now)[0]!.line,'1 goal · 1 ticket in progress · 2 need you');
 });
 
 const goal = (id:string,project:string,extra:Partial<GoalView>={}):GoalView => ({id,project,projectName:project.toUpperCase(),title:id,tickets:[],
   state:'delivered',step:'Delivered',rounds:0,pipeline:[],outcomes:[],active:false,needsYou:false,actions:[],endedAt:before(30),...extra});
+
+// #677: a goal's own row in a ticket list says it is a goal, with its tickets' titles, never the planning sentence.
+test('a goal row in a ticket list is labelled Goal and titled by its tickets',()=>{
+  const outcome = (key:string,extra:Partial<OutcomeView>):OutcomeView => ({key,title:key,state:'queued',step:'',rounds:0,pipeline:[],repairs:[],...extra});
+  const planning='Deliver a source-verified draft architecture record for Crucible and remove proven unreferenced legacy files on builder/integration under existing tracker issues #14 and #16';
+  const split=goal('g','builder',{title:planning,state:'running',active:true,step:'Queued: machine limit',outcomes:[
+    outcome('a',{ticket:{label:'#14',url:'',title:''},title:'Draft the architecture record',state:'queued',phase:'not-started'}),
+    outcome('b',{ticket:{label:'#16',url:'',title:''},title:'Remove unreferenced legacy files',state:'queued',phase:'not-started'})]});
+  const row=queueRow(split);
+  assert.deepEqual([row.ticket,row.title,row.activity],['Goal','Draft the architecture record · Remove unreferenced legacy files','0 of 2 delivered']);
+  const single=goal('s','builder',{title:planning,outcomes:[outcome('a',{ticket:{label:'#14',url:'',title:''},title:'Draft the architecture record',state:'delivered'})]});
+  assert.deepEqual([queueRow(single).ticket,queueRow(single).title],['#14','Draft the architecture record']);
+  const unplanned=queueRow(goal('p','builder',{title:planning+'.\nMore detail.',state:'stopped'}));
+  assert.equal(unplanned.ticket,'Goal');
+  assert.ok(unplanned.title.length<=80&&!unplanned.title.includes('\n'),unplanned.title);
+  assert.equal(queueRow(goal('d','builder',{title:'Add a CSV export',draft:true})).ticket,'Draft');
+  assert.equal(queueRow(goal('t','builder',{title:planning,state:'planning',tickets:[{label:'#14',url:'',title:''}]})).ticket,'#14');
+  // A waiting goal whose one ticket is queued shows the ticket's own status in its detail.
+  const queuedOne=goal('w','builder',{state:'waiting',active:true,outcomes:[outcome('a',{state:'queued',phase:'not-started'})]});
+  assert.equal(ticketStatusItem(queuedOne),queuedOne.outcomes[0]);
+});
 
 test('a removed ticket keeps suggestions that can still act on the goal',()=>{
   const actions = ['reply','approve','decline','dismiss','open'] as const;
@@ -274,7 +297,8 @@ test('pipeline lanes group repairs, keep proposals neutral, and name the current
     {name:'Repair 2',state:'done'}, {name:'Orchestrator triage',state:'done',note:'proposed: a rule'},
     {name:'Ruling review',state:'done'}, {name:'Waited for you',state:'waiting',owner:true}, {name:'Merged',state:'todo'}
   ]});
-  assert.deepEqual(lanes.map(lane=>lane.label),['Round 1 · initial attempt','Round 2 · repair','Round 3 · repair','Ruling']);
+  // #684: no separate Ruling lane; triage, ruling review and the owner step belong to the attempt they followed.
+  assert.deepEqual(lanes.map(lane=>[lane.label,lane.steps.length]),[['Round 1 · initial attempt',2],['Round 2 · repair 1',2],['Round 3 · repair 2',5]]);
   const steps = lanes.flatMap(lane=>lane.steps);
   assert.deepEqual(steps.map(step=>step.marker),['passed','failed','passed','failed','passed','neutral','passed','owner','unreached']);
   assert.equal(steps.find(step=>step.name==='Verifier')?.reason,'Imported passwords get through.');
@@ -338,15 +362,15 @@ test('a partial dashboard snapshot keeps the project usable and marks unavailabl
   await t.test('unknown hold kind',()=>assert.equal(ownerCases(split)[1]?.content.summary,'Details unavailable'));
 });
 
-test('checks resumed after a hold have their own lane in the same round',()=>{
-  for (const [decision,label] of [['Re-check','Re-check'],['Use the proposed rule','After your decision']]) {
+test('checks resumed after a hold stay in the attempt they belong to',()=>{
+  for (const decision of ['Re-check','Use the proposed rule']) {
     const lanes = pipelineLanes({step:'Delivered',state:'delivered',pipeline:[
       {name:'Developer',state:'done'}, {name:'Checks',state:'failed',note:'Check failed'},
       {name:'Waited for you',state:'done',owner:true,note:'decided: '+decision},
       {name:'Checks',state:'done'}, {name:'Merged',state:'done'}
     ]});
     assert.deepEqual(lanes.map(lane=>[lane.label,lane.steps.map(step=>step.name)]),[
-      ['Round 1 · initial attempt',['Developer','Checks']],['Ruling',['Waited for you']],[label,['Checks','Merged']]
+      ['Round 1 · initial attempt',['Developer','Checks','Waited for you','Checks','Merged']]
     ]);
   }
 });
@@ -627,6 +651,10 @@ test('the main page reads one row per live ticket, one figure per request and on
   const verifying = liveRows(goal('v','testbed',{state:'running',active:true,step:'Verifier reviewing',outcomes:[outcome('o',{state:'running',phase:'running',step:'Verifier reviewing'})]}));
   assert.deepEqual([verifying[0]!.role,verifying[0]!.doing],['Verifier','reviewing']);
   assert.equal(figure(split,now),'1 of 3 delivered · 1 waiting for #26');
+  // #677: a goal whose tickets all wait for a slot says so with the count.
+  const queued = goal('q','ledger-lab',{state:'waiting',active:true,step:'Queued: machine limit',
+    outcomes:['a','b','c'].map(key=>outcome(key,{state:'queued',phase:'not-started',step:'Queued: machine limit'}))});
+  assert.equal(figure(queued,now),'0 of 3 delivered · 3 queued');
   assert.equal(figure(goal('d','x',{rounds:2,outcomes:[outcome('o',{state:'delivered',rounds:2})],endedAt:before(5)}),now),'after 2 repairs · 5 min ago');
   assert.equal(figure(goal('b','x',{state:'blocked',outcomes:[outcome('o',{state:'blocked',rounds:3})]}),now),'blocked after 3 repairs');
   assert.equal(figure(goal('q','x',{state:'question',actions:['reply']}),now),'waits for your answer');

@@ -42,6 +42,11 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
   if (initialDelivery.kind === 'idle' || initialDelivery.kind === 'queued' || initialDelivery.kind === 'ended' && !initialDelivery.admission) {
     store.assertContinuationScope(initial);
     assertTemporalIssueSources(initial.sources, 'goal delegation');
+    // One rule for every plan approved before an in-place target move, bootstrap or not: it was planned against the old
+    // target, so it is planned again instead of starting there or following the move unseen.
+    const registered=store.project(initial.project),captured=initial.temporalProject;
+    if(captured&&!initial.temporalAdmission&&!initial.temporalGoalManifest&&(captured.repo!==registered.repo||(captured.delivery?.integration??captured.target)!==registered.target))
+      throw new Error(`The project moved to ${registered.target} after this plan was approved for ${captured.delivery?.integration??captured.target}. Start work again to plan it on the new target.`);
     const project=intakeProject(store,initial);
     const missing = missingCaseTicket(project,initial,initial.caseHold?.key) ?? missingCaseTicket(project,initial);
     if (dispatchAsIs && (!missing || !initial.caseHold || !matchesCaseIdentity(missing,initial.caseHold.key))) {

@@ -1,0 +1,4 @@
+- A feature branch that is behind the integration branch no longer needs a merge before the next request on the same pull request or Run again. Crucible captures the commit where the branch forked and asks for a merge only when the integration branch changed a policy file (project file, architecture rules, `ARCHITECTURE.md`, coverage baselines) since then.
+- A request refused after Crucible created its delivery branch removes that branch again, as long as nothing was committed to it.
+- Delivery branches are checked against the registered project's `deliveryBranches`, which an owner's project file or a start grant records, instead of the copy a submission supplies.
+- A failed Orchestrator prerequisite probe is rechecked after 5 s (backing off to a minute while it keeps failing) instead of a minute, and Open Orchestrator rechecks it at once.

@@ -40,7 +40,7 @@ export interface TemporalReportSnapshot {
  /** Live shared integration reports, keyed to the lead ticket for watcher observations. */
  integrationProgress?:TemporalProgress[];
  aggregateFinding?:string;
- aggregateUnavailable?:string;aggregateFindings?:string[];aggregateContractCoverage?:string;aggregateHold?:FinalReviewHold;
+ aggregateUnavailable?:string;aggregateFindings?:string[];aggregateContractCoverage?:string;aggregateConformance?:string[];aggregateHold?:FinalReviewHold;
  ticketChecks?:Record<string,TicketNeedCheck[]>;
  ticketHolds?:Record<string,TicketSupersessionHold>;
  progressUnavailable?:boolean;

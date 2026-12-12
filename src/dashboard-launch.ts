@@ -7,12 +7,13 @@ import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {checkCredentialPath,dashboardCredentials,dashboardPreview,dashboardRecordFile,legacyDashboardCredentials} from './dashboard-auth.ts';
+import {dashboardNodeOptions} from './dashboard-runtime.ts';
 import {herdrCoreExecutable} from './herdr-view.ts';
 import {linuxListeners} from './linux-listeners.ts';
 import type {TemporalSettings} from './installation-profile.ts';
 import type {InstallerSystem} from './installer-system.ts';
 import {processIdentity} from './process-identity.ts';
-import {stopOwnedProcess} from './windows-job.ts';
+import {stopOwnedProcess,withWindowsJobExecutable} from './windows-job.ts';
 import {FactoryStore} from './store.ts';
 import {activationInProgress,lockInstallationStartup,ownsWorker} from './worker-ownership.ts';
 
@@ -46,18 +47,48 @@ const key = (path:string) => {
   return process.platform==='win32' ? full.toLowerCase() : full;
 };
 interface ServerRecord {port:number;pid:number;processIdentity:string;identity:string;root:string;instance:string;state?:string}
-interface Listener {port:number;pid:number;address:string}
+export interface Listener {port:number;pid:number;address:string}
+/** Listening sockets from `netstat -ano` text. A TCP listener has no remote address; this also works with localized state labels. */
+export function netstatListeners(output:string):Listener[] {
+  return output.split(/\r?\n/).flatMap(line=>{
+    const fields=/^\s*TCP\s+(\S+):(\d+)\s+(?:0\.0\.0\.0|\[::\]):0\s+\S+\s+(\d+)\s*$/.exec(line);
+    return fields?[{address:fields[1]!,port:Number(fields[2]),pid:Number(fields[3])}]:[];
+  });
+}
+
+/** Sockets from the Windows helper's `tcp-listeners` lines ("address port pid"). */
+export function helperListeners(output:string):Listener[] {
+  return output.split(/\r?\n/).flatMap(line=>{
+    const fields=/^(\S+) (\d+) (\d+)$/.exec(line.trim());
+    return fields?[{address:fields[1]!,port:Number(fields[2]),pid:Number(fields[3])}]:[];
+  });
+}
+
+/** Both readings together, each socket once: either source alone can miss a socket the other reports. */
+export function mergeListeners(...sources:(Listener[]|undefined)[]):Listener[] {
+  const seen=new Map<string,Listener>();
+  for(const item of sources.flatMap(source=>source??[]))seen.set(item.address+' '+item.port+' '+item.pid,item);
+  return [...seen.values()];
+}
+
+/**
+ * Some Windows builds (26220, #863) report listener states that netstat cannot name, and netstat then omits those
+ * sockets, including the dashboard's. The helper reads the kernel's TCP table directly and keeps every socket with no
+ * remote end; netstat stays as a second reading for an installed helper that predates that command.
+ */
 export function dashboardListeners():Listener[] {
   if(process.platform==='linux')return linuxListeners();
   const executable=join(process.env.SystemRoot??'C:/Windows','System32','netstat.exe');
   if(!isAbsolute(executable))throw Error('The Windows netstat executable path must be absolute.');
-  const output=execFileSync(executable,['-ano'],
-    {encoding:'utf8',windowsHide:true,timeout:5000});
-  return output.split(/\r?\n/).flatMap(line=>{
-    // A TCP listener has no remote address; this also works with localized state labels.
-    const fields=/^\s*TCP\s+(\S+):(\d+)\s+(?:0\.0\.0\.0|\[::\]):0\s+\S+\s+(\d+)\s*$/.exec(line);
-    return fields?[{address:fields[1]!,port:Number(fields[2]),pid:Number(fields[3])}]:[];
-  });
+  let table:Listener[]|undefined;
+  try{
+    table=helperListeners(withWindowsJobExecutable(path=>execFileSync(path,['tcp-listeners'],
+      {encoding:'utf8',windowsHide:true,timeout:10_000,stdio:['ignore','pipe','pipe']})));
+  }catch{/* An installed helper built before this command; netstat alone decides. */}
+  let netstat:Listener[]|undefined;
+  try{netstat=netstatListeners(execFileSync(executable,['-ano'],{encoding:'utf8',windowsHide:true,timeout:5000}));}
+  catch(error){if(!table)throw error;}
+  return mergeListeners(table,netstat);
 }
 
 export function readDashboardRecord(directory:string):ServerRecord|undefined {
@@ -140,7 +171,7 @@ function ownsListener(directory:string,record:ServerRecord,sockets:Listener[],ro
 }
 
 function launch(state:string,port:number,instance:string) {
-  const args = ['--no-warnings',entry,'--state',state,'--port',String(port),'--launch-id',instance];
+  const args = [...dashboardNodeOptions,'--no-warnings',entry,'--state',state,'--port',String(port),'--launch-id',instance];
   // A detached child still inherits the Herdr terminal's Windows Job Object; Herdr Core gives it its own lifetime.
   const core = process.platform==='win32' && process.env.HC_TERMINAL_ID ? herdrCoreExecutable() : undefined;
   const command = core ?? process.execPath;
@@ -156,7 +187,7 @@ export interface DashboardPreviewReady {port:number;instance:string;link:string}
 /** A preview binds a fresh port and reports readiness over its own child process channel. */
 export async function startDashboardPreview(state:string,origin?:string) {
   if(!existsSync(join(state,'factory.sqlite')))throw Error('No Factory state found at '+state);
-  const args=['--no-warnings',entry,'--state',state,'--port','0',...(origin?['--origin',origin]:[])];
+  const args=[...dashboardNodeOptions,'--no-warnings',entry,'--state',state,'--port','0',...(origin?['--origin',origin]:[])];
   const child=spawn(process.execPath,args,{cwd:factoryRoot,env:{...process.env,HF_DASHBOARD_PREVIEW:'1'},
     detached:true,stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});
   const exited=new AbortController();
@@ -324,18 +355,31 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
     }
     const instance=randomUUID(),{child,viaCore}=launch(state,port,instance);
     if(!force&&!restart&&!startOnly)return result(port,instance,true);
-    const deadline=Date.now()+8000;
+    // A fresh checkout on a machine with on-access scanning can take well over 8 s to load (#863).
+    const deadline=Date.now()+30_000;
+    let started:ServerRecord|undefined;
     while(Date.now()<deadline){
       const record=readStateDashboardRecord(directory,state);
       if(record?.port===port&&record.instance===instance&&record.identity===identity
         &&(viaCore||record.pid===child.pid)){
+        started=record;
         const sockets=dashboardListeners();
         if(expectedOwner(record.pid,sockets)&&ownsListener(directory,record,sockets))return result(port,instance,true);
       }
       if(child.exitCode!==null&&(!viaCore||child.exitCode!==0))break;
-      await delay(100);
+      await delay(250);
     }
-    throw Error('The dashboard could not verify ownership of its listener.');
+    // Stop the dashboard this call started, so a retry finds its port free instead of failing with EADDRINUSE.
+    // A Herdr Core launch has no child to kill: a record written just after the deadline still names this instance.
+    let cleanup='';
+    try{
+      const late=readStateDashboardRecord(directory,state);
+      started??=late?.instance===instance&&late.port===port&&late.identity===identity?late:undefined;
+      if(started)stopOwnedProcess(started.pid,started.processIdentity);
+      else if(!viaCore&&child.exitCode===null)child.kill();
+    }catch(error){cleanup=` Stopping the new dashboard also failed: ${(error as Error).message}`;}
+    throw Error('The dashboard could not verify ownership of its listener. '+
+      `Run crucible doctor to see what holds port ${port}, then run crucible dashboard --ensure.`+cleanup);
   } catch(error) {if(force||restart||startOnly)throw error;}
   return;
 }

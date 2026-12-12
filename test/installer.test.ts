@@ -251,6 +251,37 @@ test('setup consumes YAML answers, builds and links a fresh installation, and re
   assert.deepEqual(readReleaseHistory(f.state), [release]);
 });
 
+test('production scenario #863: setup finishes autostart and the superagent skill when the dashboard fails, and a rerun completes it', async t => {
+  // The owner's steps on Windows build 26220: setup --answers, the dashboard starts but its listener cannot be verified.
+  const f = fixture(t, {setupSuperagent: true});
+  const failure = 'The dashboard could not verify ownership of its listener. Run crucible doctor to see what holds port 8240, then run crucible dashboard --ensure.';
+  const start = f.system.startDashboard!;
+  f.system.startDashboard = async () => { f.calls.push('dashboard failed'); throw Error(failure); };
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 1, f.output.join('\n'));
+  const text = f.output.join('\n');
+  assert.match(text, /Dashboard could not start\. The dashboard could not verify ownership.*Setup continues with its remaining steps/);
+  // Doctor may also report the dashboard; either way setup ends naming the dashboard error.
+  assert.match(text, /Setup finished every step except the dashboard\.|The dashboard did not start: The dashboard could not verify ownership/);
+  assert.equal(f.tasks.size, 1, 'autostart is registered without a running dashboard');
+  assert.ok(existsSync(join(f.base, '.agents', 'skills', superagentSkill, 'SKILL.md')), 'the superagent skill is installed');
+
+  f.system.startDashboard = start;
+  f.output.length = 0;
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+  assert.ok(f.calls.includes('dashboard'), 'the rerun starts the dashboard');
+  assert.match(f.output.join('\n'), /Release channel: stable\. To follow canary releases, run crucible update --channel canary\./);
+  assert.equal(f.tasks.size, 1);
+});
+
+test('setup run from a canary ref records the canary channel for doctor and updates (#864)', async t => {
+  const f = fixture(t);
+  f.missing.add('git merge-base --is-ancestor HEAD origin/main');
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /Release channel: canary\. Updates follow canary releases\./);
+  assert.equal(JSON.parse(readFileSync(installationFile(f.root), 'utf8')).channel, 'canary');
+  assert.equal(readReleaseHistory(f.state)[0]?.channel, 'canary');
+});
+
 test('default setup adopts a scoped 1.4.0 watcher and backs up a modified skill before replacing it',async t=>{
   const f=fixture(t,{setupSuperagent:true,version:'1.4.0'});
   writeFileSync(f.answerFile,'Q4: {cli: claude, model: claude-haiku-5-5, reasoning: low}\nQ14: false\n');
@@ -1295,8 +1326,14 @@ test('doctor fails a running state with no listening superagent and passes after
   assert.match((await doctor(1)).note,/Goals are running/);
   queue.superagents.heartbeat({name:'lookout'});
   assert.match((await doctor(0)).note,/1 of 1 listening/);
-  queue.superagents.pause('lookout',true);
-  assert.match((await doctor(1)).note,/Goals are running/);
+  queue.superagents.pause('lookout',true,Date.now(),'helper');
+  const paused=await doctor(1);
+  assert.match(paused.note,/Goals are running/);
+  // Doctor names who paused each listener, in text and JSON (#691).
+  assert.match(paused.note,/lookout paused by helper at \d{4}-/);
+  assert.deepEqual(paused.paused.map(({name,by}:{name:string;by:string})=>({name,by})),[{name:'lookout',by:'helper'}]);
+  queue.superagents.pause('lookout',false);
+  assert.equal((await doctor(0)).paused,undefined);
 });
 
 test('doctor shows the newer version and honors the installation opt-out',async t=>{

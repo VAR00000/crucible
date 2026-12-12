@@ -12,9 +12,11 @@ import type {Release} from './release.ts';
 import type {ReleaseChannel} from './release-version.ts';
 import type {WhatsNew} from './changelog.ts';
 import {finalReviewCouldNotRun,type FinalReviewHold} from './final-review.ts';
+import {conformanceNotes} from './review-obligations.ts';
 import type {MachineLease} from './machine-leases.ts';
 import type {SuperagentAction,SuperagentSnapshot} from './superagent-queue.ts';
 import type {RemoteWriterRequest} from './remote-writer.ts';
+import type {SpendTotal} from './cost-budget.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
 import {CRUCIBLE_GUARD_DENIED} from './temporal-evidence-signatures.ts';
 import {missingProjectCheckStep} from './project-check-step.ts';
@@ -62,7 +64,7 @@ export interface CheckTime {fast?:number; full?:number; over:string[]; flaky:str
 export interface Repair {round:number; cause:'Verifier'|'Check'|'Merge'; at?:string; findings:string[]}
 /** A ticket's repair rounds by cause, so a multi-ticket goal never reads as one ticket in round N. */
 export interface RepairKinds {verifier:number; check:number; merge:number}
-export interface Tail {role:string; text:string; at?:string}
+export interface Tail {role:string; text:string; at?:string; /** The raw shell command `text` describes, shown behind a details toggle. */ command?:string}
 export interface WorkerOutput {role:string; text?:string; retained:boolean}
 export interface OutcomeFacts {
   mutation?:'not configured';
@@ -182,6 +184,8 @@ export interface GoalFacts {
   aggregateUnavailable?:string;
   aggregateFindings?:string[];
   aggregateContractCoverage?:string;
+  /** A passed stage's conformance findings with the follow-up ticket each became (#562). */
+  aggregateConformance?:string[];
   aggregateHold?:FinalReviewHold;
   historyMissing?:boolean;
   workerRecovery?:{reason:string;command:string};
@@ -200,6 +204,10 @@ export interface TriageTurnView {
 }
 export interface StepView {name:string; state:StepState; at?:string; end?:string; note?:string;
   stopReason?:string;
+  /** The ruling whose arrival stopped this step while the ticket kept running. */
+  stoppedBy?:string;
+  /** An earlier step cut short while the ticket went on, not how the run ended. */
+  interrupted?:true;
   /** Anchor for links to this step, its verdict, and what a failure handed to the Developer. */
   id?:string; verdict?:Verdict; findings?:string[];
   checkRuns?:CheckRunView[];
@@ -238,6 +246,8 @@ export interface OutcomeView {
   handLandingNotice?:string;
   stale?:true;
   replacement?:string;
+  /** Recorded agent spend of this ticket and of each repair round; dollars are estimated from tokens (#619). */
+  spend?:TicketSpend;
   codebaseMemoryUsage?:CodebaseMemoryUsage;
   codebaseMemoryUsageByRole?:Record<string,CodebaseMemoryUsage>;
   observedGuardDenials?:number;
@@ -303,10 +313,15 @@ export interface OutcomeView {
   /** One word for a graph: what the ticket is doing, without parsing text. */
   phase?:OutcomePhase;
 }
+export interface TicketSpend {spend:SpendTotal; repairs:{round:number;spend:SpendTotal}[]}
+/** Recorded spend by goal id: the goal's total and, by outcome key, each ticket's. */
+export type GoalSpendMap = Record<string,{spend:SpendTotal;tickets:({ticket:string}&TicketSpend)[]}>;
 export type GoalState = 'planning'|'question'|'running'|'waiting'|'blocked'|'delivered'|'finished'|'stopped'|'unknown';
 export type GoalResult = 'delivered'|'completed'|'superseded'|'blocked'|'cancelled'|'terminated'|'failed'|'timed-out';
 export interface GoalView {
   superagentAnswer?:SuperagentAction;
+  /** Recorded agent spend of the whole goal, planning turns included (#619). */
+  spend?:SpendTotal;
   id:string; project:string; projectName:string; title:string; tickets:TicketLink[]; state:GoalState;
   release?:string;
   step:string; since?:string; rounds:number; pipeline:StepView[]; outcomes:OutcomeView[];
@@ -536,7 +551,7 @@ export function verdictView(raw:Record<string,unknown>|undefined, rejected=false
   const review = (Array.isArray(listedFindings) ? listedFindings : []).filter((item):item is {classification?:unknown;summary:string}=>
     !!item && typeof item==='object' && typeof (item as {summary?:unknown}).summary==='string');
   const followUps = [...notes.map(note=>'Note: '+note),...strings(raw.followUps),...evidence.filter(item=>FOLLOW.test(item)).map(item=>item.replace(FOLLOW,'')),
-    ...review.filter(item=>item.classification==='FOLLOW-UP'&&item.summary).map(item=>item.summary!)];
+    ...review.filter(item=>item.classification==='FOLLOW-UP'&&item.summary).map(item=>item.summary!),...conformanceNotes(raw.conformance)];
   const details = evidence.filter(item=>METHOD.test(item));
   const listed = Array.isArray(raw.criteria) ? raw.criteria as unknown[] : [];
   const structured = listed.length>0 && listed.every(item=>!!item && typeof item==='object' && typeof (item as {met?:unknown}).met==='boolean');
@@ -605,6 +620,25 @@ function attemptTimeline(all:TimedEvent[][], repairs:Repair[], ciSteps:StepView[
       note:(next?'decided: ':'waits for ')+kind});
   }
   return [...steps.filter(step=>step.state!=='todo'),...steps.filter(step=>step.state==='todo')];
+}
+/**
+ * Why an earlier step that never finished ended while the ticket went on: the ticket went to the owner, a ruling arrived
+ * before the next attempt started, or that next attempt itself.
+ */
+function interruption(step:StepView, pipeline:StepView[], decided:Decided[]=[]):Pick<StepView,'stopReason'|'end'|'stoppedBy'>|undefined {
+  // A contribution ends with its own result, never because the ticket moved on.
+  if (step.contribution) return;
+  const index = pipeline.indexOf(step);
+  const next = pipeline.slice(index+1).find(other=>other.state!=='todo'&&(other.name==='Developer'||/^Repair \d+$/.test(other.name)));
+  const hold = pipeline.slice(index+1,next?pipeline.indexOf(next):undefined).find(other=>other.owner&&other.at&&step.at&&other.at>=step.at);
+  if (hold) return {stopReason:hold.state==='waiting'?'Stopped: the ticket waits for your decision':'Stopped: the ticket waited for your decision',...(hold.at?{end:hold.at}:{})};
+  const ruling = step.at ? decided.find(item=>item.at>=step.at!&&(!next?.at||item.at<=next.at)) : undefined;
+  if (ruling) {
+    const who = ruling.superagent ? ruling.superagent+"'s" : ruling.by==='owner' ? 'your' : "the Orchestrator's";
+    return {stopReason:'Stopped: '+who+' ruling arrived',end:ruling.at,stoppedBy:ruling.id};
+  }
+  if (next) return {stopReason:'Superseded by '+(next.name==='Developer'?'a new attempt':next.name.toLowerCase()),...(next.at?{end:next.at}:{})};
+  return;
 }
 const ordinal = (value:number) => value+(['th','st','nd','rd'][value%100>10&&value%100<14?0:value%10]??'th');
 
@@ -1037,6 +1071,14 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   if (confirmed&&observedDelivery&&!merge) timeline.at(-1)?.push({stage:'Delivered',directory:'',at:goal.closedAt});
   const pipeline = (receipt==='Superseded'?ciSteps:attemptTimeline(timeline,facts.repairs,ciSteps,confirmed?'delivered':blocked?'blocked':undefined,facts.stop?.findings,rules))
     .filter(step=>!verifiedTarget||step.name!=='Developer'&&step.name!=='Merged');
+  // A finished owner hold names what was decided: the first line of the decision taken during the hold (#677).
+  for(const step of pipeline)if(step.owner&&step.note==='decided: a decision'){
+    const at=(value?:string)=>Date.parse(value??'');
+    const taken=facts.decided?.filter(item=>item.status==='active'&&at(item.at)>=at(step.at)&&(!step.end||at(item.at)<=at(step.end)))
+      .sort((a,b)=>Number(b.by==='owner')-Number(a.by==='owner'))[0];
+    const line=(taken?.title||taken?.text)?.split(/\r?\n/).find(text=>text.trim())?.trim();
+    step.note=line?'decided: '+clip(line,90):'answered';
+  }
   const scope=ticketCheckStep(facts);
   if(scope)pipeline.unshift(scope);
   const closeFailure=facts.trackerCloseFailure;
@@ -1057,11 +1099,14 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     if (step.state!=='current') continue;
     const active=step===newest||step.id?.startsWith('ci-')||step.id?.startsWith(activeDelivery)||related.some(item=>item.id===step.id&&item.name===step.name);
     if(active&&running&&!facts.cancelled&&!needs)continue;
-    if(active&&!handLanding&&!confirmed&&!running&&stopReason){
-      Object.assign(step,{state:'stopped',end:goal.closedAt,stopReason});
+    if(active&&!handLanding&&!confirmed&&!running&&(stopReason||receipt!=='Delivered')){
+      Object.assign(step,{state:'stopped',end:goal.closedAt,stopReason:stopReason??'Stopped: the run ended before this step finished'});
       continue;
     }
-    Object.assign(step,{state:'done',neutral:true});
+    const interrupted=interruption(step,pipeline,facts.decided);
+    if(interrupted)Object.assign(step,{state:'stopped',interrupted:true,...interrupted});
+    else if(needs&&running)Object.assign(step,{state:'stopped',interrupted:true,stopReason:'Stopped: the ticket waits for your decision'});
+    else Object.assign(step,{state:'done',neutral:true});
   }
   const lastFailure=pipeline.findLast(step=>step.state==='failed');
   if(lastFailure&&stopReason&&!lastFailure.verdict&&!lastFailure.findings?.length)lastFailure.stopReason=stopReason;
@@ -1407,7 +1452,8 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
       review?.verdict ? (review.verdict.pass?'whole goal passed':'whole goal rejected')
       : live?.pass!==undefined?(live.pass?'whole goal passed':live.summary||'whole goal rejected'):live?'the Verifier reviews all tickets together':'whole goal, after the last ticket')),
     ...(reviewFindings?.length?{findings:reviewFindings}:{}),
-    ...(review?.verdict?{verdict:review.verdict}:{})}];
+    ...(review?.verdict?{verdict:goal.aggregateConformance?.length?{...review.verdict,
+      followUps:[...review.verdict.followUps.filter(item=>!item.startsWith('Conformance (')),...goal.aggregateConformance]}:review.verdict}:{})}];
   const finalReview:GoalView['finalReview'] = !single && goal.aggregateReview ? {
     state:aggregateWaiting?'waiting':!goal.aggregateReview.end?'running':goal.aggregateReview.pass===undefined?'unavailable':goal.aggregateReview.pass?'passed':'rejected',at:goal.aggregateReview.at,
     ...(goal.aggregateReview.end?{end:goal.aggregateReview.end}:{}),...(goal.aggregateReview.summary?{summary:goal.aggregateReview.summary}:{}),
@@ -1425,7 +1471,9 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
       goal.aggregateHold?'Final review waiting for Re-check':single ? single.step : owed ? owed.step : live.length ? live.map(named).join(' · ')
       : waiting[0]?.step ?? lead?.step ?? (outcomes.length>1&&completed===outcomes.length?'Final review of the whole goal':'Starting');
     const since = single?.since ?? latest(...live.map(outcome=>outcome.since)) ?? finalReview?.at ?? goal.startedAt;
-    const state:GoalState = goal.aggregateHold||!live.length && waiting.length ? 'waiting' : 'running';
+    // Running only while a ticket is worked; queued or held tickets alone make the goal wait (#677).
+    const idle = outcomes.some(outcome=>outcome.state==='queued'||outcome.state==='held');
+    const state:GoalState = goal.aggregateHold||!live.length && (waiting.length||idle) ? 'waiting' : 'running';
     // A worker waiting on the owner needs them even while other tickets keep running.
     const asking = owed ?? waiting.find(outcome=>outcome.approval||/terminal prompt/.test(outcome.step));
     const attention = blocked[0] ?? asking ?? (state==='waiting' ? waiting.find(outcome=>outcome.phase!=='paused'&&
@@ -1707,8 +1755,16 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
 /** The page: what runs now, what needs the owner, and finished work newest first. */
 export function dashboardView(all:GoalView[], context:{at:string;state:string;build:string;release?:Release|null;versionLabel?:string;temporalUi:string;health:Health;
   projects:DashboardView['projects'];whatsNew?:DashboardView['whatsNew'];machineLeases?:DashboardView['machineLeases'];machineLeasesUnavailable?:boolean;budgetBanners?:string[];
-  remoteWriterRequests?:RemoteWriterRequest[]}):DashboardView {
+  remoteWriterRequests?:RemoteWriterRequest[];spend?:GoalSpendMap}):DashboardView {
   const goals = all.filter(goal=>!goal.hidden);
+  for (const goal of goals) {
+    const recorded = context.spend?.[goal.id];
+    if (recorded) goal.spend = recorded.spend; else delete goal.spend;
+    for (const outcome of goal.outcomes) {
+      const ticket = recorded?.tickets.find(item=>item.ticket===outcome.key);
+      if (ticket) outcome.spend = {spend:ticket.spend,repairs:ticket.repairs}; else delete outcome.spend;
+    }
+  }
   const banners:string[] = [...(context.budgetBanners??[])];
   const activity = all.some(goal=>goal.active);
   if (context.health.source) banners.push(context.health.source);

@@ -113,7 +113,7 @@ test('an idle native foreground sees the prior goal advance through verification
             const fs=require('node:fs'), assert=require('node:assert/strict');
             for(const path of ['handoff.md','follow-up.md'])assert.equal(fs.readFileSync(path,'utf8'),'Verified handoff');
             console.log(JSON.stringify({candidate:${JSON.stringify(prepared.candidate)},pass:true,findings:[],
-              evidence:['Read both files'],goalEvidence:['Both approved documents are present in the assembled candidate']}));`] } };
+              evidence:['Read both files'],goalEvidence:['Both approved documents are present in the assembled candidate'],conformance:[]}));`] } };
         },
         async executeInvocation(invocation){
           if(invocation.agent?.task?.startsWith('Keep the separate scheduler goal open\n')){

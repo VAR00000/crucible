@@ -10,6 +10,7 @@ import { assignmentWait, evidenceStrings, type GoalOutcomeReceipt } from '../ass
 import { backendAgentCommand } from '../backend-command.ts';
 import { optionalProjectContract, readContractCoverage } from '../contract-coverage.ts';
 import { contractFile, parseProjectContract } from '../project-contract.ts';
+import { conformanceFindings, conformanceGuidance, fileConformanceTickets, securitySection, securitySectionFindings, type ConformanceFinding, type FiledConformance } from '../review-obligations.ts';
 import { withoutCaseBlocks } from '../closed-cases.ts';
 import type { BoundedFinalReviewRead } from '../final-review.ts';
 import type { GoalReview } from '../goal-review.ts';
@@ -986,9 +987,15 @@ export async function prepareAggregateGoalReview(
   const contractGuidance = contractCoverage
     ? '\nUse goalReview.contractCoverage. List each missing invariant in findings. Report pending coverage as informational goalEvidence.'
     : '';
+  // A planned goal's final review closes its stage: it is also the conformance review (#562), and a required security
+  // review needs its security section here too (#576).
+  const securityReview = intake.brief?.security?.review==='required' ? intake.brief.security : undefined;
+  const securityGuidance = securityReview
+    ? '\nPlanning required a security review against these signals: '+JSON.stringify(securityReview.signals)+` (deployment: ${securityReview.deployment}). `+securitySection
+    : '';
   const captured = new Set(reviewSources.filter(source => source.status==='read'));
   const sources = captured.size ? [...intakeSources??[], ...captured] : intakeSources;
-  const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance + ticketGuidance + supersessionGuidance + cancellationGuidance + contractGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
+  const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance + ticketGuidance + supersessionGuidance + cancellationGuidance + contractGuidance + conformanceGuidance + securityGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
     timeoutMs: invocationTimeouts(project).verifier, instructions, codebaseMemory: project.codebaseMemory,
     ...(sources?.length ? { temporalIssueSources: sources } : {}),
     ...(command.backend || command.nativeCopilot ? { modelObservation: 1 } : {}),
@@ -999,18 +1006,20 @@ export async function prepareAggregateGoalReview(
   )??[]} : undefined;
   return { invocation:retainInput ? retainInvocationInput(prepared) : prepared, candidate, target, fingerprint, repairOutcome: unpublished?.key,
     ...(contractReport ? {contractReport} : {}),
+    obligations: {conformance: true as const, ...(securityReview ? {security: securityReview} : {})},
     ...(delivered ? {delivered} : {}),
     ...(finalReview ? {ownerResponseTimeoutMs: Math.round(resolveOwnerTimeoutHours(process.env.LOCALAPPDATA, project.holds) * MILLISECONDS_PER_HOUR)} : {}) };
 }
 
-export type AggregateReviewBinding = Pick<Awaited<ReturnType<typeof prepareAggregateGoalReview>>, 'candidate' | 'target' | 'fingerprint' | 'repairOutcome' | 'delivered' | 'contractReport'> & {
+export type AggregateReviewBinding = Pick<Awaited<ReturnType<typeof prepareAggregateGoalReview>>, 'candidate' | 'target' | 'fingerprint' | 'repairOutcome' | 'delivered' | 'contractReport'> &
+  Partial<Pick<Awaited<ReturnType<typeof prepareAggregateGoalReview>>, 'obligations'>> & {
   invocation: Pick<Invocation, 'id' | 'cwd' | 'directory'>;
 };
 
 export async function readAggregateGoalReview(manifest: GoalManifest, prepared: AggregateReviewBinding,
   directory: string): Promise<BoundedFinalReviewRead> {
   const { project, route } = readGoal(manifest);
-  const { candidate, target, fingerprint, invocation, repairOutcome, delivered, contractReport } = prepared;
+  const { candidate, target, fingerprint, invocation, repairOutcome, delivered, contractReport, obligations } = prepared;
   const location = { candidate, fingerprint, directory };
   const invalid = {...location, status:'invalid' as const};
   try {
@@ -1033,11 +1042,31 @@ export async function readAggregateGoalReview(manifest: GoalManifest, prepared: 
     const goalEvidence = evidenceStrings(result.goalEvidence) ? result.goalEvidence : [];
     const hasEvidence = evidenceStrings(result.evidence) && goalEvidence.length > 0;
     if (result.pass ? !hasEvidence || result.findings.length > 0 : !result.findings.length) return invalid;
+    // Reviews prepared before these obligations keep their original contract.
+    const conformance = obligations?.conformance ? conformanceFindings(result.conformance) : [];
+    if (result.pass && !conformance) {
+      return {...invalid, reason:'The final review passed without its conformance review: a top-level "conformance" array is required.'};
+    }
+    const security = result.pass ? securitySectionFindings(obligations?.security, result) : [];
+    if (security.length) return {...invalid, reason:security[0]!};
     const findings = [...(result.findings as string[])];
     for (const finding of contractReport?.findings ?? []) if (!findings.includes(finding)) findings.push(finding);
     const pass = result.pass && !findings.length;
     const repairable = !pass && !!repairOutcome && result.repairOutcome === repairOutcome;
+    // A passing stage's conformance findings become follow-up tickets in fileStageConformance, after this read.
     return { ...location, pass, repairable, status: pass ? 'passed' : 'rejected', findings, evidence: goalEvidence,
-      ...(contractReport ? {contractCoverage:contractReport.summary} : {}) };
+      ...(contractReport ? {contractCoverage:contractReport.summary} : {}),
+      ...(pass && conformance?.length ? {conformance} : {}) };
   } catch { return invalid; }
+}
+
+/**
+ * Files a passed stage's conformance findings as follow-up tickets (#562). Its own activity, after the verdict is recorded,
+ * so a slow tracker never costs the verdict; the receipt beside the verdict and each ticket's marker make a retry find
+ * the tickets already filed. Never throws.
+ */
+export async function fileStageConformance(manifest: GoalManifest, directory: string,
+  findings: ConformanceFinding[]): Promise<FiledConformance[]> {
+  const { project, intake } = readGoal(manifest);
+  return fileConformanceTickets(project, intake.id, directory, findings);
 }

@@ -32,6 +32,10 @@ Q10: false
 Q11: local
 ```
 
+Setup installs the release that the tag or ref names. A canary ref (`#canary` or a current canary tag) installs that canary and records the canary channel, so `update` keeps following canary builds. A commit on the stable release branch records stable. The hand-over prints the channel.
+
+If setup stops partway, it names the steps it did not finish. Fix the reported problem and run setup again with the same answers: it keeps the finished steps and completes the rest. A dashboard that cannot start does not stop setup. Autostart and the superagent skill are still installed, setup exits 1 with the dashboard error, and `crucible dashboard --ensure` starts the dashboard once the problem is fixed.
+
 `--dry-run` previews filesystem, service and other planned changes. Updating config requires explicit approval in a real run and reports a timestamped backup next to the file. `--use-existing` authorizes a clean, idle `main` checkout. Run ordinary setup again to inspect current settings. Startup keeps a running Temporal deployment in place. If setup encounters an unverified listener, ask the human whether to switch to it or choose different ports.
 
 Use `--separate` for a builder that needs to work on a Crucible clone. Factory clones are refused by default. Set `selfTarget` to one absolute clone path in the builder's own state `config.json` to allow that clone. The builder's running checkout and its linked worktrees are always refused as projects.

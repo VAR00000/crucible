@@ -70,9 +70,9 @@ export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified lo
         const assert=require('node:assert/strict');
         const context=JSON.parse(fs.readFileSync(0,'utf8').split('Verification candidate:\n')[1]);
         assert.equal(context.genericQualityReview,undefined,'A plain verdict needs no policy fingerprint');
-        assert.equal(context.checks.length,0,'The code review precedes final project checks');
-        assert.deepEqual(context.plannedChecks.map(check=>check.timeoutMs),
-          ${contribution}?[]:${receiptRace}?[4500000,9000]:[4500000,4500000]);
+        assert.equal(context.deterministicGate,true,'The deterministic project checks precede the code review');
+        assert.deepEqual(context.checks.map(check=>[check.exitCode,check.execution.timeoutMs]),
+          ${contribution}?[]:${receiptRace}?[[0,4500000],[0,9000]]:[[0,4500000],[0,4500000]]);
       `:''}
       console.log(JSON.stringify(verdict));`]};
   const review={invocation:reviewer,base,project,deliver:!contribution,sourceContribution:contribution};

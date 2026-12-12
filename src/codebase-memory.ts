@@ -2,7 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {promisify} from 'node:util';
 import {execFile} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
-import {copyFileSync,existsSync,mkdirSync,readdirSync,readFileSync,renameSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
+import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {isAbsolute,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -194,7 +194,7 @@ export async function installCodebaseMemory(localAppData:string,version?:string,
  if(!arch)throw Error('unsupported-Windows-architecture:'+process.arch);
  const releases=options.releases??CODEBASE_MEMORY_RELEASES,timeoutMs=options.downloadTimeoutMs??60000;
  const resolved=version??await latestReleaseVersion(releases,timeoutMs);
- const scratch=join(tmpdir(),'herdr-cbm-'+process.pid+'-'+Date.now()),unpacked=join(scratch,'unpacked');
+ const scratch=mkdtempSync(join(tmpdir(),'herdr-cbm-')),unpacked=join(scratch,'unpacked');
  try{
   mkdirSync(unpacked,{recursive:true});
   const windows=process.platform==='win32';

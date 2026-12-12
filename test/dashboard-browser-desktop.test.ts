@@ -579,7 +579,7 @@ for (const [width,height] of [[1280,800],[1920,1080]] as const) {
       const card = ruling.locator('xpath=..');
       await card.getByRole('button',{name:'View ticket'}).click();
       const detail = page.locator('#desk-detail'), pipeline = detail.locator('.desk-lanes');
-      assert.deepEqual(await pipeline.getByRole('heading').allInnerTexts(),['Round 1 · initial attempt','Round 2 · repair','Round 3 · repair','Ruling']);
+      assert.deepEqual(await pipeline.getByRole('heading').allInnerTexts(),['Round 1 · initial attempt','Round 2 · repair 1','Round 3 · repair 2']);
       const rejected = pipeline.locator('[data-marker=failed]');
       assert.equal(await rejected.count(),4);
       assert.ok((await rejected.locator('summary').allInnerTexts()).every(reason=>reason.trim().length>12));

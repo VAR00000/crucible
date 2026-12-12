@@ -8,7 +8,7 @@ import {compareReleaseVersions,releaseVersion} from '../src/release-version.ts';
 import {hasSmokeDelivery,recordReleaseSmoke} from '../src/release-smoke.ts';
 import {defaultStateDirectory} from '../src/state-home.ts';
 import {createPublicScan, isPublishedPath, loadPublicDenylist, parsePublishExclusions, publishExcludeFile, reportHits} from './public-scan.mjs';
-import {requestFile, requestPrefix, requestWorkflow} from './canary-release.mjs';
+import {passedOnTree, requestFile, requestPrefix, requestWorkflow, unmarkedTree} from './canary-release.mjs';
 
 const main = 'refs/heads/main';
 const nextRef = 'refs/heads/next';
@@ -493,7 +493,7 @@ function publish(settings, scratch, createScratch, report) {
     function verifyCandidate(candidate, subject) {
       if (!holdsReleaseTree(history,candidate,entries)) return false;
       verifyMarkerChain(source,history,candidate,false);
-      try { requireStagedCi(candidate,subject,false); }
+      try { requireStagedCi(candidate,subject,false,false); }
       catch (error) { ciError ??= error; return false; }
       return true;
     }
@@ -539,7 +539,8 @@ function publish(settings, scratch, createScratch, report) {
     if (!settings.json) print('Verified '+name+' for '+targetCommit+'.');
     return runInfo;
   }
-  function requireStagedCi(staged, subject = 'staged commit', wait = settings.wait) {
+  // Stable promotion keeps the exact-commit rule; only a canary may reuse a passed run on the same tree (#819).
+  function requireStagedCi(staged, subject = 'staged commit', wait = settings.wait, reuse = canary) {
     const list = () => {
       const listed = run('gh',['run','list',...repo,'--workflow','ci.yml','--commit',staged,'--limit','100',
         '--json','databaseId,event,headBranch,headSha,status,conclusion,url'],publicRoot,{write:true});
@@ -551,6 +552,15 @@ function publish(settings, scratch, createScratch, report) {
     const pending = info => info.status !== 'completed';
     let runs = list();
     if (settings.dryRun) return null;
+    if (reuse && !runs.some(success)) {
+      // A CI export of the same private commit already tested these bytes and workflow files (#819).
+      const reused = sameTreeRun(staged);
+      if (reused) {
+        if (!settings.json) print('Verified CI run '+reused.databaseId+' ('+reused.url+') for '+subject+' '+staged+
+          ': it passed on commit '+reused.headSha+', which holds the same tree without the PUBLISHED marker.');
+        return reused;
+      }
+    }
     const waiting = runs.find(pending);
     if (wait && waiting && !runs.some(success)) {
       print('Waiting for CI run '+waiting.databaseId+' ('+waiting.url+') for '+subject+' '+staged+'.');
@@ -568,6 +578,28 @@ function publish(settings, scratch, createScratch, report) {
     const retry = pending(info) ? ' Retry with --wait to watch the run.' : ' Retry after CI succeeds.';
     throw Object.assign(Error('CI run '+info.databaseId+' ('+info.url+') for '+subject+' '+staged+' is '+state+'.'+retry),
       {ciRun:info});
+  }
+  // The newest passed CI (ci.yml) push run whose commit holds the staged tree without its PUBLISHED marker.
+  function sameTreeRun(staged) {
+    const tree = unmarkedTree((args, {input} = {}) => history(args, {write: true, input}), staged);
+    const listed = run('gh',['api',...api('actions/workflows/ci.yml/runs?event=push&status=success&per_page=100')],
+      publicRoot,{allowFailure:true});
+    let runs = [];
+    try { runs = JSON.parse(listed ?? '{}').workflow_runs ?? []; } catch {}
+    const found = runs.find(info => passedOnTree(info, tree));
+    return found && {databaseId:found.id,event:found.event,headBranch:found.head_branch,headSha:found.head_sha,
+      status:found.status,conclusion:found.conclusion,url:found.html_url,reused:true};
+  }
+  function ciNote(ciRun) {
+    if (!ciRun?.reused) return '';
+    const note = '\n\nCI: run '+ciRun.url+' passed on commit '+ciRun.headSha+
+      ', which holds this release tree without the PUBLISHED marker.';
+    const hits = scan.scanText('release-notes', note);
+    if (hits.length) {
+      reportHits(hits);
+      throw Error('Public scan rejected the release notes.');
+    }
+    return note;
   }
   function verifiedReleaseNotes(markdown, pending) {
     const summary = settings.message ?? ('Crucible '+version+(canary ? ' canary (pre-release of '+version+')' : ''));
@@ -593,6 +625,7 @@ function publish(settings, scratch, createScratch, report) {
     if (planned && planned.tag !== tag) throw Error('The canary slot changed on origin. Retry with --tag.');
     const tagRef = tagPrefix+tag, title = 'Crucible '+tag.slice(1);
     const ciRun = staged ? requireStagedCi(merged) : requireMergedCi(merged);
+    const releaseBody = notes+ciNote(ciRun);
     if (!exists) {
       git(['-c', 'tag.gpgSign=false', 'tag', '--annotate', '--message', title, tag, merged], {write: true, overrides: identity});
       git(['push', '--no-follow-tags', '--recurse-submodules=no',
@@ -605,7 +638,7 @@ function publish(settings, scratch, createScratch, report) {
     else if (!waitFor(()=>run('gh',['api',...api('git/ref/tags/'+tag),'--jq','.ref'],publicRoot,{allowFailure:true})
         ?.trim() === tagRef))
       throw Error('GitHub did not report tag '+tag+' within two minutes.');
-    run('gh',['api',...api('releases'),'-X','POST','-f','tag_name='+tag,'-f','name='+title,'-f','body='+notes,
+    run('gh',['api',...api('releases'),'-X','POST','-f','tag_name='+tag,'-f','name='+title,'-f','body='+releaseBody,
       '-F','prerelease='+canary,'-f','make_latest='+!canary,'--jq','.html_url'],publicRoot,{write:true});
     if (!settings.dryRun) report.publishedTag = tag;
     return {status:settings.dryRun?'planned':'released',tag,commit:merged,branch:publicBranch,channel:settings.channel,ciRun};
@@ -628,8 +661,8 @@ function publish(settings, scratch, createScratch, report) {
     const branch = requestPrefix+tag, branchRef = 'refs/heads/'+branch;
     const release = canary ? 'prerelease' : 'release';
     // requestedAt makes every request a new commit, so pushing it again always starts the workflow.
-    const body = JSON.stringify({version:1, channel:settings.channel, tag, commit, title, notes,
-      requestedAt:new Date().toISOString()}, null, 2)+'\n';
+    const body = JSON.stringify({version:1, channel:settings.channel, tag, commit, title, notes:notes+ciNote(ciRun),
+      ...(ciRun?.reused ? {ciRun:ciRun.databaseId} : {}), requestedAt:new Date().toISOString()}, null, 2)+'\n';
     const pending = remoteTip(branchRef);
     if (pending && !settings.dryRun) {
       fetchHistory(branchRef);

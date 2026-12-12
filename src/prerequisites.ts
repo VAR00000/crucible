@@ -44,7 +44,9 @@ export function missingPrerequisites(configuration: BackendConfiguration | undef
     const auth = tools.run(executable, ['auth', 'status', '--json']);
     let loggedIn: unknown;
     try { loggedIn = JSON.parse(auth.stdout).loggedIn; } catch { /* reported below */ }
-    if (loggedIn !== true) problems.push('The claude CLI is not signed in; run claude auth login, then run crucible again.');
+    if (loggedIn === false) problems.push('The claude CLI is not signed in; run claude auth login, then run crucible again.');
+    else if (auth.error || auth.status !== 0 || loggedIn !== true)
+      problems.push('Could not verify Claude sign-in. Run claude auth status --json and resolve the error before restarting Crucible.');
   }
   return problems;
 }

@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {dashboardNodeOptions} from '../src/dashboard-runtime.ts';
 import assert from 'node:assert/strict';
 import childProcess,{execFile,spawn} from 'node:child_process';
 import {existsSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
@@ -383,7 +384,7 @@ test('harness startup reports escaped test services of a killed controller and p
  const state=join(tmp,'dashboard-state');
  mkdirSync(state);writeFileSync(join(state,'factory.sqlite'),'fixture state');
  const leftovers=[launch(core,[],bound),launch(core,[],bound),
-  launch(process.execPath,[dashboard,'--state',state,'--port','0'],bound),launch(temporal,['server','start-dev'],bound)];
+  launch(process.execPath,[...dashboardNodeOptions,'--no-warnings',dashboard,'--state',state,'--port','0'],bound),launch(temporal,['server','start-dev'],bound)];
  const unrelated=[launch(process.execPath,[dashboard,'--state',state,'--port','0'],{...bound,HERDR_FACTORY_CHECK_OWNER:undefined}),
   launch(process.execPath,[dashboard,'--state',state,'--port','8240'],bound),launch(process.execPath,[worker,'--state',state],bound),
   launch(core,[],{...bound,HC_SESSION:'owner-session'}),launch(temporal,['server','start-dev'],{...bound,TEMP:root})];

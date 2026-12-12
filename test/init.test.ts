@@ -453,3 +453,45 @@ test('init offers lint and coverage for an existing repository but saves neither
   assert.equal(config.coverage,undefined);
   assert.ok(!config.checks.some((check:{name:string})=>check.name==='lint'));
 });
+
+test('production scenario #864: a new project on an existing GitHub repository registers at init and resolves by ID',async t=>{
+  // The owner's steps: a repository already pushed to GitHub, `init --github owner/name --yes`, then `setup status <id>`
+  // and a start grant for that ID. Init used to run `gh repo create` (which failed on the existing name) before registering.
+  const {root,env,git}=scratch(t),repo=join(root,'catto'),state=join(root,'state'),output:string[]=[];
+  git(root,'init','-q','-b','main','catto');
+  git(repo,'remote','add','origin','https://github.com/acme/Catto.git');
+  writeFileSync(join(repo,'README.md'),'Catto\n');
+  git(repo,'add','README.md');git(repo,'commit','-q','-m','Start');
+  const spawn=childProcess.spawnSync;
+  const mock=t.mock.method(childProcess,'spawnSync',(command:string,args:string[],options:SpawnSyncOptionsWithStringEncoding)=>{
+    if(command==='gh')assert.fail('init must not create a repository that origin already names');
+    return spawn(command,args,{...options,env:{...options.env,...env}});
+  });
+  syncBuiltinESMExports();
+  try{
+    await initCommand([repo,'--github','acme/catto','--yes'],root,undefined,false,state,{print:line=>output.push(line)});
+  }finally{mock.mock.restore();syncBuiltinESMExports();}
+  assert.match(output.join('\n'),/origin already points at the GitHub repository acme\/Catto; init created no repository/);
+  assert.deepEqual(JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8')).tracker,{type:'github',repo:'acme/Catto'});
+  const {FactoryStore}=await import('../src/store.ts');
+  const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+  try{assert.deepEqual(store.projects().map(project=>project.id),['catto']);}finally{store.close();}
+  t.mock.method(process,'cwd',()=>repo);
+  const {readSetupStatus}=await import('../src/setup-status.ts');
+  const status=await readSetupStatus(state,'catto',{localAppData:root});
+  assert.equal(status.repository.status,'done');
+  assert.equal(status.notice,undefined);
+  const unknown=await readSetupStatus(state,'kitten',{localAppData:root});
+  assert.match(unknown.notice??'',/No registered project has the ID kitten.*crucible init registers/);
+});
+
+test('init --github refuses an origin that names another repository before writing anything (#864)',async t=>{
+  const {root,env,git}=scratch(t),repo=join(root,'tool');
+  git(root,'init','-q','-b','main','tool');
+  git(repo,'remote','add','origin','https://github.com/acme/tool.git');
+  await assert.rejects(initRepository({directory:repo,env,github:{repository:'acme/other'}}),
+    /origin already points at https:\/\/github\.com\/acme\/tool\.git\. Omit --github/);
+  assert.equal(existsSync(join(repo,'crucible.json')),false);
+  const plan=await initRepository({directory:repo,env,github:{},dryRun:true});
+  assert.equal(plan.plan?.github,undefined,'a matching origin plans no repository creation');
+});

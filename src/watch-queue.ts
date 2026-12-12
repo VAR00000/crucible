@@ -758,8 +758,15 @@ export class WatchQueue {
       const uncertainStalls=new Set(observation.uncertainStalls);
       const currentStalls=observation.complete&&(!previous?.stallsAt||Date.parse(observation.time)>=Date.parse(previous.stallsAt));
       const open=new Set<string>();
-      const seen=this.db.prepare('SELECT seq FROM watch_seen WHERE key=?');
+      // Check the stored result before redacting a replacement. Redaction reads the intake
+      // credentials, so doing it for every retained ending made each tick quadratic.
+      const priorEvent=`SELECT s.seq,json_extract(e.body,'$.state') AS state
+        FROM watch_seen s LEFT JOIN watch_events e ON e.seq=s.seq`;
+      const seen=this.db.prepare(priorEvent+' WHERE s.key=?');
+      const legacy=this.db.prepare(priorEvent+` WHERE s.seq IS NOT NULL
+        AND s.key IN (SELECT value FROM json_each(?)) ORDER BY s.seq LIMIT 1`);
       const mark=this.db.prepare('INSERT OR REPLACE INTO watch_seen(key,seq) VALUES (?,?)');
+      let hasSeen=!!this.db.prepare('SELECT 1 FROM watch_seen LIMIT 1').get();
       for(const candidate of observation.candidates) {
         if(candidate.event.kind==='stalled'&&!currentStalls)continue;
         const hold=ownerNotice(candidate.event.kind);
@@ -773,10 +780,9 @@ export class WatchQueue {
           holds.delete(candidate.key);
         }
         let fresh=candidate.event.kind==='stalled'?!holds.has(candidate.key):!edges.has(candidate.key)&&!oldEdges.has(candidate.key);
-        let prior=candidate.stable?seen.get(candidate.key):undefined;
+        let prior=candidate.stable&&hasSeen?seen.get(candidate.key):undefined;
         if(!prior&&candidate.legacyKeys){
-          prior=this.db.prepare(`SELECT seq FROM watch_seen WHERE seq IS NOT NULL
-            AND key IN (SELECT value FROM json_each(?)) ORDER BY seq LIMIT 1`).get(JSON.stringify(candidate.legacyKeys));
+          if(hasSeen)prior=legacy.get(JSON.stringify(candidate.legacyKeys));
           if(prior?.seq!=null)mark.run(candidate.key,prior.seq);
           if(candidate.legacyKeys.some(key=>oldEdges.has(key)))fresh=false;
         }
@@ -791,12 +797,12 @@ export class WatchQueue {
         if(hold)open.add(candidate.key);
         if(fresh||hold&&!holds.has(candidate.key)) {
           const seq=this.emit(candidate,observation.time,!fresh);
-          if(candidate.stable)mark.run(candidate.key,seq);
+          if(candidate.stable){mark.run(candidate.key,seq);hasSeen=true;}
           if(hold)this.db.prepare('INSERT OR REPLACE INTO watch_open_holds VALUES (?,?)').run(candidate.key,seq);
         }else if(hold&&candidate.holdType)this.db.prepare(`UPDATE watch_events SET hold_type=?,outcome=?,hold=coalesce(hold,?)
           WHERE seq=(SELECT seq FROM watch_open_holds WHERE key=?) AND hold_type IS NULL`)
           .run(candidate.holdType,candidate.outcome??null,candidate.hold??null,candidate.key);
-        else if(candidate.event.kind==='goal-ended'&&candidate.event.state&&prior?.seq!=null){
+        else if(candidate.event.kind==='goal-ended'&&candidate.event.state&&prior?.seq!=null&&prior.state!==candidate.event.state){
           const {state,reason}=candidate.event;
           this.db.prepare(`UPDATE watch_events SET body=json_set(body,'$.state',?,'$.reason',?)
             WHERE seq=? AND kind='goal-ended' AND json_extract(body,'$.state') IS NOT ?`)
@@ -903,7 +909,8 @@ export class WatchQueue {
       else{
         this.db.prepare('DELETE FROM watch_superagent_waking WHERE name=?').run(name);
         this.db.prepare('DELETE FROM watch_superagents WHERE name=?').run(name);
-        this.db.prepare('UPDATE watch_listeners SET paused=? WHERE name=?').run(credential.adopted_pause,name);
+        // The restored pause predates the identity, so it reads as the owner's (#691).
+        this.db.prepare('UPDATE watch_listeners SET paused=?,paused_by=NULL,paused_at=NULL WHERE name=?').run(credential.adopted_pause,name);
       }
       return credential;
     });

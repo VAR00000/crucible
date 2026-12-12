@@ -97,6 +97,24 @@ test('every project uses its checks with a conflict-marker Git sanity check; whi
  }finally{f.store.close();}
 });
 
+test('feature delivery sends policy-file changes to repair and stops on a redirected branch',async()=>{
+ const f=await fixture();try{
+  const base=await f.git.command(f.repo,'rev-parse','HEAD');
+  const delivery={branch:'feature/x',integration:'main',base,head:base,policyFiles:['ARCHITECTURE.md']};
+  const project:Project={id:'p',repo:f.repo,target:'feature/x',deliveryBranches:['feature/*'],delivery,
+    checks:[{name:'tests',kind:'test',executable:process.execPath,args:['--test']}]};
+  const author={id:'author',directory:join(f.root,'author'),cwd:f.repo};
+  writeFileSync(join(f.repo,'ARCHITECTURE.md'),'# Changed rules\n');await f.git.command(f.repo,'add','.');await f.git.command(f.repo,'commit','-m','rules');
+  const changed=await f.git.command(f.repo,'rev-parse','HEAD');
+  const policy=await preparePolicy(author,changed,base,project,true,'workspace');
+  assert.equal(policy.repairRequired,true);assert.match(policy.finding??'',/ARCHITECTURE\.md/);
+  const side=await f.git.command(f.repo,'commit-tree',base+'^{tree}','-p',base,'-m','side');
+  const redirected=await preparePolicy(author,changed,base,{...project,delivery:{...delivery,head:side}},true,'workspace');
+  assert.notEqual(redirected.repairRequired,true,'the Developer cannot repair a redirected branch');
+  assert.match(redirected.finding??'',/Project policy is unresolved: .*redirected or rewritten/);
+ }finally{f.store.close();}
+});
+
 test('project policy defaults to a separate check workspace and an explicit opt-out keeps the Developer cwd',async()=>{
  const f=await fixture();try{
   const base=await f.git.command(f.repo,'rev-parse','HEAD');

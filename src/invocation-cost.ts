@@ -2,7 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {existsSync,readFileSync,statSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {dirname,join} from 'node:path';
-import {budgetStatus,CostLedger,costLedgerFile,mergeCostPolicy,normalizedCostState,readBudgetFile,readCostLedger,readCostPolicy,hasCostLimits,type CostScope,type CostWake} from './cost-budget.ts';
+import {budgetStatus,CostLedger,costLedgerFile,mergeCostPolicy,normalizedCostState,plannedSpend,readBudgetFile,readCostLedger,readCostPolicy,hasCostLimits,type CostScope,type CostWake} from './cost-budget.ts';
 import {globalConfigFile} from './state-home.ts';
 import {canonicalPath} from './path-identity.ts';
 import {projectFileCandidates,type Project} from './project.ts';
@@ -22,7 +22,7 @@ const globalPolicy=()=>readBudgetFile(globalFile(),'global');
 const policyFor=(projectFile?:string)=>readCostPolicy(projectFile,globalFile());
 const costProjectFile=(project:Project,intake?:Intake)=>intake?.projectConfigFile??project.configFile??projectFileCandidates(project.repo).find(existsSync);
 
-function invocationScope(store:FactoryStore,intake:Intake,role:CostScope['role'],ticket?:string,repair?:number):CostScope{
+function invocationScope(store:Pick<FactoryStore,'project'|'filename'>,intake:Intake,role:CostScope['role'],ticket?:string,repair?:number):CostScope{
  const project=intake.temporalProject??store.project(intake.project);
  const repository=canonicalPath(project.repo);
  return {state:normalizedCostState(dirname(store.filename)),project:project.id,repository,goal:intake.id,role,ticket,repair};
@@ -162,6 +162,48 @@ export function invocationSpendReport(state:string,store?:FactoryStore,visible?:
  const report=readCostLedger(state,ledger=>budgetStatus(ledger,identity,items,undefined,global))??budgetStatus(undefined,identity,items,undefined,global);
  if(restricted)return {...report,machine:undefined,goals:report.goals.map(goal=>({...goal,budgets:goal.budgets.filter(item=>item.scope!=='machine')}))};
  return report;
+}
+
+const plainAmount=(unit:'tokens'|'usd',value:number)=>unit==='usd'?'USD '+Number(value.toFixed(2)):Math.round(value).toLocaleString('en-US')+' tokens';
+const amounts=(limit:{tokens?:number;usd?:number})=>
+ (['tokens','usd'] as const).filter(unit=>limit[unit]!==undefined).map(unit=>plainAmount(unit,limit[unit]!)).join(' and ');
+
+/**
+ * One line for the Orchestrator's planning turn when a cost budget applies: the limits, the spend so far and what to do when a
+ * plan probably needs more (#619). Without a limit there is no line.
+ */
+/** The cost policy that applies to a goal: its project file over the global config. */
+export function goalCostPolicy(store:Pick<FactoryStore,'project'>,intake:Intake){
+ return policyFor(costProjectFile(intake.temporalProject??store.project(intake.project),intake));
+}
+
+export function planningBudgetLine(store:Pick<FactoryStore,'project'|'filename'>,intake:Intake,at=new Date().toISOString()):string|undefined{
+ // The line informs planning; an unreadable budget file or a busy ledger never fails the planning turn.
+ let policy:ReturnType<typeof policyFor>;
+ try{policy=goalCostPolicy(store,intake);}catch{return;}
+ if(!hasCostLimits(policy))return;
+ const scope=invocationScope(store,intake,'orchestrator'),state=dirname(store.filename);
+ let spent:ReturnType<typeof plannedSpend>|undefined;
+ try{
+  spent=readCostLedger(state,ledger=>plannedSpend(ledger,scope.state,intake.id,scope.repository,policy.prices,at))??
+   plannedSpend(undefined,scope.state,intake.id,scope.repository,policy.prices,at);
+ }catch{spent=undefined;}
+ const used=(limit:{tokens?:number;usd?:number},total:NonNullable<typeof spent>['goal']|undefined)=>{
+  if(!total)return 'an unavailable amount';
+  const units=(['tokens','usd'] as const).filter(unit=>limit[unit]!==undefined);
+  const known=units.filter(unit=>(unit==='usd'?total.costStatus:total.usageStatus)!=='unknown'||!total[unit]);
+  const shown=amounts(Object.fromEntries(known.map(unit=>[unit,total[unit]])));
+  const unknown=units.filter(unit=>!known.includes(unit)).map(unit=>unit==='usd'?'unknown dollars':'unknown tokens');
+  return [shown,...unknown].filter(Boolean).join(' and ');
+ };
+ const lines=[
+  ...(policy.goal?[`this goal may spend ${amounts(policy.goal)}; it has used ${used(policy.goal,spent?.goal)} so far.`]:[]),
+  ...(policy.projectDay?[`This project may spend ${amounts(policy.projectDay)} per UTC day; ${used(policy.projectDay,spent?.projectDay)} used today.`]:[]),
+  ...(policy.machineDay?[`This machine may spend ${amounts(policy.machineDay)} per UTC day; ${used(policy.machineDay,spent?.machineDay)} used today.`]:[]),
+  ...(policy.goal?.usd!==undefined||policy.projectDay?.usd!==undefined||policy.machineDay?.usd!==undefined?['Dollar amounts are estimated from tokens.']:[]),
+ ];
+ return 'Cost budget: '+lines.join(' ')+' Plan within what is left. When the plan probably needs more, say so in your reply with a rough '+
+  'estimate and offer a smaller first ticket or a higher limit; at the limit Crucible holds the goal for the owner.';
 }
 
 /** Save observed samples as they arrive so an interrupted turn still contributes its evidence. */

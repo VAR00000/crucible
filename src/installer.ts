@@ -93,7 +93,7 @@ function options(args: string[]) {
 }
 
 interface Destination {root: string; state: string; config: string; prefix: string}
-interface Row {name: string; ok: boolean; note: string; required: boolean; info?: true; warning?: true; availableVersion?:string;check?:string}
+interface Row {name: string; ok: boolean; note: string; required: boolean; info?: true; warning?: true; availableVersion?:string;check?:string;paused?:{name:string;by:string;at:string|null}[]}
 const row = (name: string, ok: boolean, note: string, required = true): Row => ({name, ok, note, required});
 const errorDetail = (error:unknown):string => error instanceof Error ? error.message||error.name : String(error);
 const failedCheck = (name:string,error:unknown,required=true):Row =>
@@ -413,6 +413,15 @@ function refuseCheckoutUsers(system: InstallerSystem, profile: Installation) {
   if (users.length) throw Error(`Setup cannot build in ${profile.root} while it is in use. Drain its goals and use update, or choose a separate checkout.\n${users.join('\n')}`);
 }
 
+/**
+ * Setup run from a canary ref (npx "github:...#canary" setup) installs that canary's commit. Its channel is recorded
+ * so doctor shows it and update follows canary releases (#864); a commit on the release branch stays on stable.
+ */
+function clonedChannel(system: InstallerSystem, root: string): ReleaseChannel {
+  if (system.run('git', ['merge-base', '--is-ancestor', 'HEAD', 'origin/' + INSTALL_BRANCH], root).ok) return 'stable';
+  return system.run('git', ['merge-base', '--is-ancestor', 'HEAD', 'origin/canary'], root).ok ? 'canary' : 'stable';
+}
+
 function provisionCheckout(system: InstallerSystem, profile: Installation, reuse: boolean) {
   const {root} = profile;
   if (!reuse) {
@@ -669,10 +678,14 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     }
     const required=superagents.length>0&&activeGoals,ok=!required||listening>0;
     superagentHealth={configured:superagents.length,listening,activeGoals};
-    rows.push({...row('Superagent listeners',ok,!superagents.length?'No superagents configured.':listening
+    // Who paused each listener, so the owner sees a pause another superagent made (#691).
+    const paused=superagents.flatMap(({name,pause})=>pause?[{name,by:pause.by,at:pause.at}]:[]);
+    const pauses=paused.map(item=>` ${item.name} paused by ${item.by}${item.at?` at ${item.at}`:''}.`).join('');
+    rows.push({...row('Superagent listeners',ok,(!superagents.length?'No superagents configured.':listening
       ?`${listening} of ${superagents.length} listening.`:activeGoals
         ?'Goals are running. Resume a superagent listener or send a heartbeat. See the Superagent page.'
-        :'No superagents listening. No active goals were found.',required),check:'superagent-listeners',warning:superagents.length>0&&!listening||undefined});
+        :'No superagents listening. No active goals were found.')+pauses+(paused.length?' Resume with crucible superagent resume <name>.':''),required),
+      check:'superagent-listeners',...(paused.length?{paused}:{}),warning:superagents.length>0&&!listening||undefined});
   }catch(error){rows.push({...failedCheck('Superagent listeners',error,false),check:'superagent-listeners'});}
   rows.push({...superagentSkillRow(system,profile,!!opts.fix),check:'superagent-skill'});
   const projectRoot = await check('Project Git checkout',()=>system.run('git',['rev-parse','--show-toplevel']),{ok:false,text:''});
@@ -1216,6 +1229,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
   const releaseCommit=previous
     ? command(system,'git',['rev-parse','HEAD'],'Check the release checkout and rerun setup.',profile.root)
     : provisionCheckout(system,profile,checkout);
+  if (!previous && !checkout) profile = {...profile, channel: clonedChannel(system, profile.root)};
   profile = {...profile, answers: {...profile.answers, Q13: null, Q14: false}};
   if (answers.Q3.mode === 'bundled' && !profile.temporalProject)
     profile.temporalProject = 'crucible-temporal-' + randomBytes(8).toString('hex');
@@ -1247,54 +1261,88 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     if (previous && !relink) throw Error('Command links changed during setup. Run setup again to authorize relinking.');
     await system.link(profile);
   }
-  if (await startTemporal(system, profile)) {
-    profile.temporalStarted = true;
-    saveProfile(profile);
-  }
-  if (!matchesDashboard(health, profile)) {
-    if (await system.portBusy(answers.Q9.port)) throw Error('The dashboard port became occupied. Choose another port or free it.');
-    profile.dashboardInstance = (await system.startDashboard(profile)).instance;
-    saveProfile(profile);
-  }
-  for (const state of autostartStates(profile)) {
-    try {
-      if (answers.Q15 || installationStateTask(profile, state))
-        profile = configureDashboardTask(system, profile, !!answers.Q15, true, state).profile;
-    } catch (error) { system.print((error as Error).message); }
-  }
-  const source = superagentSkillSource(profile.root);
-  if (answers.Q14) {
-    try{
-      const queue=new WatchQueue(profile.state,{busyMs:750}),name='superagent';
+  // What is still to do, so a setup that stops names it; rerunning setup with the same answers finishes it (#864).
+  const remaining = ['Temporal', 'dashboard', ...(answers.Q15 ? ['dashboard autostart'] : []),
+    ...(answers.Q14 ? ['superagent skill'] : []), 'doctor', ...(answers.Q13 ? ['first project'] : [])];
+  const finished = (step: string) => { const index = remaining.indexOf(step); if (index >= 0) remaining.splice(index, 1); };
+  let dashboardFailure: string | undefined;
+  try {
+    if (await startTemporal(system, profile)) {
+      profile.temporalStarted = true;
+      saveProfile(profile);
+    }
+    finished('Temporal');
+    if (!matchesDashboard(health, profile)) {
+      // A dashboard failure leaves the rest of setup to finish: autostart and the superagent skill do not need it (#863).
+      try {
+        if (await system.portBusy(answers.Q9.port)) throw Error('The dashboard port became occupied. Choose another port or free it.');
+        profile.dashboardInstance = (await system.startDashboard(profile)).instance;
+        saveProfile(profile);
+      } catch (error) {
+        dashboardFailure = (error as Error).message;
+        system.print(`Dashboard could not start. ${dashboardFailure} Setup continues with its remaining steps.`);
+      }
+    }
+    finished('dashboard');
+    for (const state of autostartStates(profile)) {
+      try {
+        if (answers.Q15 || installationStateTask(profile, state))
+          profile = configureDashboardTask(system, profile, !!answers.Q15, true, state).profile;
+      } catch (error) { system.print((error as Error).message); }
+    }
+    finished('dashboard autostart');
+    const source = superagentSkillSource(profile.root);
+    if (answers.Q14) {
       try{
-        await queue.requirePrivateSuperagentQueue();
-        const installed=installSuperagent(queue,profile.state,profile.root,{...superagentDefaults,name,tool:answers.Q4.cli},system.env,true);
-        system.print(`${installed.adopted?'Adopted existing':'Installed'} superagent ${name} (${installed.tool}).\nSkill ${installed.skill}\nToken file ${installed.tokenFile}`+
-          (installed.backups?.map(path=>`\nSkill backup ${path}`).join('')??''));
-      }finally{queue.close();}
-    }catch(error){system.print(`Superagent setup could not finish. ${(error as Error).message}`);}
+        const queue=new WatchQueue(profile.state,{busyMs:750}),name='superagent';
+        try{
+          await queue.requirePrivateSuperagentQueue();
+          const installed=installSuperagent(queue,profile.state,profile.root,{...superagentDefaults,name,tool:answers.Q4.cli},system.env,true);
+          system.print(`${installed.adopted?'Adopted existing':'Installed'} superagent ${name} (${installed.tool}).\nSkill ${installed.skill}\nToken file ${installed.tokenFile}`+
+            (installed.backups?.map(path=>`\nSkill backup ${path}`).join('')??''));
+        }finally{queue.close();}
+      }catch(error){system.print(`Superagent setup could not finish. ${(error as Error).message}`);}
+    }
+    finished('superagent skill');
+    const version=readPackageVersion(profile.root);
+    const release=recordInstalledRelease(profile.state,{version,channel:profile.channel,commit:releaseCommit,now:()=>new Date(),
+      databases:()=>activatedReleaseDatabaseManifest(profile.root,[profile.state,...knownInstallationStates(profile.root)],system.env),print:system.print,changes:()=>[]});
+    const checked = await doctor(system, profile);
+    if (checked) {
+      system.print(`Setup stopped before it finished: ${remaining.join(', ')}. `+
+        (dashboardFailure ? `The dashboard did not start: ${dashboardFailure} ` : '')+
+        'Fix what doctor reports, then run setup again with the same answers. It keeps the finished steps and completes the rest.');
+      return checked;
+    }
+    finished('doctor');
+    if (answers.Q13) {
+      if (!existsSync(answers.Q13)) throw Error('Choose an existing repository directory for the first project.');
+      const root = command(system, 'git', ['rev-parse', '--show-toplevel'], 'Run setup again with the path to an existing Git repository.', answers.Q13);
+      if (!root || !samePath(root, answers.Q13)) throw Error('Choose the top-level folder of the first Git repository.');
+      await system.initProject(profile, answers.Q13,
+        interactive&&process.stdin.isTTY&&process.stdout.isTTY?question=>system.ask(question):undefined);
+      system.print('First-start checklist\n• Checks install their own dependencies and need no outside service.\n' +
+        '• Set exclusive: true on a check that owns a port.\n• Give checks realistic time budgets.\n' +
+        `• Keep secrets in git-ignored local files.\n• Open the target repository and run & "${join(profile.prefix, 'crucible.cmd')}" to describe your first request.`);
+    }
+    finished('first project');
+    system.print(`${formatVersion(version,releaseCommit,release?.activatedAt)} in ${profile.root}\nState: ${profile.state}\nConfiguration: ${profile.config}\n` +
+      `Command: ${join(profile.prefix, 'crucible.cmd')}\nDashboard: http://127.0.0.1:${answers.Q9.port}/\n` +
+      `Use the command shown above for dashboard, update and uninstall. Select this checkout with --install "${profile.root}" for update and uninstall.\n` +
+      `Superagent skill: ${source}`);
+    system.print(profile.channel === 'canary' ? 'Release channel: canary. Updates follow canary releases.' :
+      'Release channel: stable. To follow canary releases, run crucible update --channel canary.');
+    if (answers.Q9.origin) system.print(`To enable the selected access, run tailscale serve --bg http://127.0.0.1:${answers.Q9.port} and verify it serves ${answers.Q9.origin}.`);
+    if (answers.Q9.open && profile.dashboardInstance && !dashboardFailure) system.openDashboard(profile);
+  } catch (error) {
+    if (remaining.length) system.print(`Setup stopped before it finished: ${remaining.join(', ')}. `+
+      'Fix the problem below, then run setup again with the same answers. It keeps the finished steps and completes the rest.');
+    throw error;
   }
-  const version=readPackageVersion(profile.root);
-  const release=recordInstalledRelease(profile.state,{version,commit:releaseCommit,now:()=>new Date(),
-    databases:()=>activatedReleaseDatabaseManifest(profile.root,[profile.state,...knownInstallationStates(profile.root)],system.env),print:system.print,changes:()=>[]});
-  const checked = await doctor(system, profile);
-  if (checked) return checked;
-  if (answers.Q13) {
-    if (!existsSync(answers.Q13)) throw Error('Choose an existing repository directory for the first project.');
-    const root = command(system, 'git', ['rev-parse', '--show-toplevel'], 'Run setup again with the path to an existing Git repository.', answers.Q13);
-    if (!root || !samePath(root, answers.Q13)) throw Error('Choose the top-level folder of the first Git repository.');
-    await system.initProject(profile, answers.Q13,
-      interactive&&process.stdin.isTTY&&process.stdout.isTTY?question=>system.ask(question):undefined);
-    system.print('First-start checklist\n• Checks install their own dependencies and need no outside service.\n' +
-      '• Set exclusive: true on a check that owns a port.\n• Give checks realistic time budgets.\n' +
-      `• Keep secrets in git-ignored local files.\n• Open the target repository and run & "${join(profile.prefix, 'crucible.cmd')}" to describe your first request.`);
+  if (dashboardFailure) {
+    system.print(`Setup finished every step except the dashboard. ${dashboardFailure}`);
+    return 1;
   }
-  system.print(`${formatVersion(version,releaseCommit,release?.activatedAt)} in ${profile.root}\nState: ${profile.state}\nConfiguration: ${profile.config}\n` +
-    `Command: ${join(profile.prefix, 'crucible.cmd')}\nDashboard: http://127.0.0.1:${answers.Q9.port}/\n` +
-    `Use the command shown above for dashboard, update and uninstall. Select this checkout with --install "${profile.root}" for update and uninstall.\n` +
-    `Superagent skill: ${source}`);
-  if (answers.Q9.origin) system.print(`To enable the selected access, run tailscale serve --bg http://127.0.0.1:${answers.Q9.port} and verify it serves ${answers.Q9.origin}.`);
-  if (answers.Q9.open && profile.dashboardInstance) system.openDashboard(profile);
   return 0;
 }
 

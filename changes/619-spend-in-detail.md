@@ -1,0 +1,3 @@
+- The dashboard's ticket detail shows a **Spend** section: the ticket's recorded spend and each repair round's, so an expensive repair loop shows before its round cap; a goal's detail shows the whole goal and each ticket. Dollars are marked estimated, with usage-unknown runs and runs in flight named.
+- With a cost budget set, the Orchestrator's planning turn (and the interactive Orchestrator's context) names the limit and the spend so far, plans within what is left and says when a plan probably needs more.
+- The superagent skills have a cost budgets page: where spend shows, what happens at 80 % and at the limit, and the owner's two ways out of a budget hold (raise the limit and Re-check, or stop).

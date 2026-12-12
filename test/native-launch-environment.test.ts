@@ -16,7 +16,7 @@ import {retainedCheckEnvironment} from '../src/check-receipt.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {inspectWorkerJob} from '../src/windows-job.ts';
 import {stateTaskQueue} from '../src/worker-queue.ts';
-import {nativeChildEnvironment,nativeLaunchEnvironment,nativeLaunchFingerprint,nativeLaunchMismatch,nativeProbeEnvironment,restoreTemporalNativeEnvironment,temporalNativeEnvironment,writeNativeLaunch} from '../src/native-launch-environment.ts';
+import {completeNativeLaunchEnvironment,hasCompleteNativeLaunchEnvironment,nativeChildEnvironment,nativeLaunchEnvironment,nativeLaunchFingerprint,nativeLaunchIdentity,nativeLaunchMismatch,nativeProbeEnvironment,restoreTemporalNativeEnvironment,temporalNativeEnvironment,writeNativeLaunch} from '../src/native-launch-environment.ts';
 
 test('native worker launches carry experimental read enforcement and clear a stale setting',()=>{
  const enforce={CRUCIBLE_READ_GUARD:'enforce'};
@@ -229,6 +229,35 @@ test('only opted-in machine leases change the native environment fingerprint',()
  assert.notEqual(nativeLaunchFingerprint(enabled),nativeLaunchFingerprint({}));
  assert.equal(temporalNativeEnvironment(disabled).CRUCIBLE_MACHINE_LEASES,null);
  assert.equal(temporalNativeEnvironment(enabled).CRUCIBLE_MACHINE_LEASES,'1');
+});
+
+test('the verification slot setting reaches Core-launched checks and keeps older launch records valid (#789)',()=>{
+ const slots={HERDR_FACTORY_VERIFICATION_SLOTS:'2'};
+ assert.equal(nativeChildEnvironment(slots).HERDR_FACTORY_VERIFICATION_SLOTS,'2');
+ assert.equal(temporalNativeEnvironment(slots).HERDR_FACTORY_VERIFICATION_SLOTS,'2');
+ // A CLI shell without the setting still matches a Runner that sets it, in both directions.
+ assert.equal(nativeLaunchFingerprint(slots),nativeLaunchFingerprint({}));
+ assert.equal(nativeLaunchMismatch(nativeLaunchIdentity(slots),{}),undefined);
+ assert.equal(nativeLaunchMismatch(nativeLaunchIdentity({}),slots),undefined);
+ // A worker recorded before the setting was transported keeps the value it inherits on restart.
+ const older=nativeLaunchEnvironment({});
+ assert.equal(nativeChildEnvironment({HERDR_FACTORY_VERIFICATION_SLOTS:'3'},older).HERDR_FACTORY_VERIFICATION_SLOTS,'3');
+ assert.equal(nativeChildEnvironment({HERDR_FACTORY_VERIFICATION_SLOTS:'3'},nativeLaunchEnvironment(slots)).HERDR_FACTORY_VERIFICATION_SLOTS,'2');
+ const root=mkdtempSync(join(tmpdir(),'hf-slots-')),entry=join(root,'entry.mjs');
+ try{
+  const file=writeNativeLaunch(join(root,'launch.mjs'),entry,[],slots);
+  assert.match(readFileSync(file,'utf8'),/"HERDR_FACTORY_VERIFICATION_SLOTS":"2"/);
+  // An invocation launched before the setting was transported recovers under a Runner that now sets it.
+  const before=writeNativeLaunch(join(root,'before.mjs'),entry,[],{});
+  assert.equal(writeNativeLaunch(before,entry,[],slots),before);
+  assert.throws(()=>writeNativeLaunch(file,entry,[],{HERDR_FACTORY_VERIFICATION_SLOTS:'3'}),/Retained native launch environment changed/);
+ }finally{rmSync(root,{recursive:true,force:true});}
+ const recorded=completeNativeLaunchEnvironment({});
+ assert.equal(hasCompleteNativeLaunchEnvironment(recorded),true);
+ delete recorded.HERDR_FACTORY_VERIFICATION_SLOTS;
+ assert.equal(hasCompleteNativeLaunchEnvironment(recorded),true,'a worker recorded before the setting existed still restarts');
+ delete recorded.PATH;
+ assert.equal(hasCompleteNativeLaunchEnvironment(recorded),false);
 });
 
 test('a retained worker restart restores the installation state and filters captured environment keys',()=>{

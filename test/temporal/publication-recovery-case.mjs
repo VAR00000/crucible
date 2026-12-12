@@ -128,7 +128,8 @@ test(`an unfinished Git publication handles ${mode} without replaying an effect`
   };
   const publicationLocation=temporalPublicationProcess(owner);
   let first,second,third,workflow,server;
-  const resultWithin=()=>server.connection.withDeadline(Date.now()+60_000,()=>workflow.result());
+  // Cancellation cleanup restarts workers; a busy hosted Windows runner needs more than a minute (#818).
+  const resultWithin=()=>server.connection.withDeadline(Date.now()+(process.env.GITHUB_ACTIONS==='true'&&process.platform==='win32'?150_000:60_000),()=>workflow.result());
   try{
     server=await (postgres?.start()??(serviceReplacement?privateTemporalService(root):startTemporal()));
     first=worker('first');

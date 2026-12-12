@@ -39,3 +39,18 @@ test('each missing prerequisite is one actionable sentence',()=>{
 test('an external Temporal address needs no Docker',()=>{
   assert.deepEqual(missingPrerequisites(configuration,{...env,HERDR_TEMPORAL_ADDRESS:'temporal.example:7233'},tools({docker:'missing'})),[]);
 });
+
+test('Claude requires a successful status command and an explicit signed-in result',()=>{
+  for(const auth of [
+    {status:1,stdout:'{"loggedIn":true}'},
+    {status:null,stdout:'{"loggedIn":true}',error:Object.assign(Error('timeout'),{code:'ETIMEDOUT'})},
+    {status:0,stdout:'{"loggedIn":"true"}'},
+    {status:0,stdout:'invalid json'},
+  ]){
+    const machine=tools(),run=machine.run;
+    machine.run=(command,args)=>command==='claude.exe'?auth:run(command,args);
+    assert.deepEqual(missingPrerequisites(configuration,env,machine),[
+      'Could not verify Claude sign-in. Run claude auth status --json and resolve the error before restarting Crucible.',
+    ]);
+  }
+});

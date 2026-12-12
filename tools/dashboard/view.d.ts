@@ -62,8 +62,14 @@ export function graphLayers(outcomes:OutcomeView[]):{layers:string[][];edges:{fr
 export function wrapLayers(layers:string[][],max:number,edges?:{from:string;to:string}[]):{layer:number;keys:string[]}[];
 export function repairLabel(outcome:Pick<OutcomeView,'rounds'|'repairKinds'>):string;
 export const PHASES:Record<string,{icon:string;word:string}>;
-export function graphNode(outcome:OutcomeView,goal:{outcomes:OutcomeView[]},runs?:Map<string,number>):{key:string;label:string;title:string;phase:string;
-  icon:string;word:string;now:boolean;round:string;detail:string;runs:number};
+/** How an earlier attempt of a ticket ended: its end state, one line why, and the request that ran it. */
+export interface AttemptEnd {word:string;reason:string;at?:string;request?:string}
+export function graphNode(outcome:OutcomeView,goal:{outcomes:OutcomeView[]},runs?:Map<string,number>,earlier?:Map<string,AttemptEnd[]>):{key:string;label:string;title:string;phase:string;
+  icon:string;word:string;now:boolean;round:string;detail:string;runs:number;earlier:AttemptEnd[]};
+export function workedOn(outcome:Pick<ProjectGraphOutcome,'phase'|'state'|'pipeline'|'rounds'>|undefined):boolean;
+export function attemptEnd(outcome:ProjectGraphOutcome,goal?:GoalView):AttemptEnd;
+export function attemptLabel(count:number):string;
+export function ticketAttempts(view:Shown,goal:GoalView):Map<string,AttemptEnd[]>;
 export function ticketRuns(view:Shown,goal:GoalView):Map<string,number>;
 export function phaseOf(outcome:Pick<ProjectGraphOutcome,'phase'|'state'>):string;
 export function working(outcome:OutcomeView):boolean;
@@ -75,6 +81,8 @@ export function activitySummary(activity:NonNullable<GoalView['tail']>,currentRo
 export function figure(goal:GoalView,now?:number,ticketsShown?:boolean):string;
 type ProjectGraphOutcome = Omit<OutcomeView,'phase'>&{phase?:OutcomeView['phase']|'open'|'tracker-queued'};
 export interface ProjectTicket {key:string;outcome:ProjectGraphOutcome;goal?:GoalView;runs:number;deps:string[];request?:string;
+  /** How each earlier run that worked on the ticket ended, oldest first. */
+  earlier?:AttemptEnd[];
   /** The prerequisites it still waits for, by their latest state. */
   waitsFor?:string[]}
 export function projectTickets(view:Shown,project:string,trackerQueue?:ProjectTrackerQueue):{tickets:ProjectTicket[];requests:{goal:GoalView;tag:string;tickets:ProjectTicket[]}[]};

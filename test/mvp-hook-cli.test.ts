@@ -277,6 +277,30 @@ test('Developer shell recognition covers scoped check, Git, edit, patch and redi
  }),[]);
 });
 
+// #761: the POSIX rows of the PowerShell-only recognition test run on every platform.
+test('Developer shell recognition covers scoped check and Git forms on every platform',()=>{
+ const fixture=developerWorktree(),{cwd,git}=fixture;
+ git(cwd,'commit','-m','candidate');
+ writeLocalCheckFixtures(cwd);
+ for(const command of [
+  'npm test','npm run test','npm test README.md',
+  'node --test README.md','npx vitest','npx vitest run README.md',
+  'git add README.md && git commit -m "Update fixture"',
+  'git add -- README.md; git commit -m "Update fixture"; git status --short;',
+  'git commit --amend -m "Update fixture" -m "Describe the update"',
+  `git -C '${cwd}' commit -m "Update fixture"`,
+ ])assert.equal(observeCall(fixture,'exec_command',{command},'codex',true),'',command);
+});
+
+test('a quoted option value joined to its option is one argument on every platform',
+ {todo:process.platform!=='win32'&&'Linux guard gap (#761): the Bash reader refuses --name="a b" as unbalanced'},()=>{
+ const fixture=developerWorktree(),{cwd,git}=fixture;
+ git(cwd,'commit','-m','candidate');
+ writeLocalCheckFixtures(cwd);
+ for(const command of ['npm test -- --test-name-pattern="fixture case"','node --test --test-name-pattern="fixture case" README.md'])
+  assert.equal(observeCall(fixture,'exec_command',{command},'codex',true),'',command);
+});
+
 test('Developer shell recognition preserves outside, state and ambiguous refusals',()=>{
  const fixture=developerWorktree(),{cwd,root,repo,policy}=fixture,change=readMvpHookPolicy(policy);
  const state=join(root,'state');
@@ -544,8 +568,23 @@ test('Developer test runners use the assigned package and newly guarded writes f
   process.env.PATH=repo;
   assert.equal(evaluate('vitest run','.'),false);
   process.env.PATH=join(cwd,'node_modules','.bin');
-  // A bare vitest resolves to its Windows command shim; off Windows the guard refuses it.
-  assert.equal(evaluate('vitest run','.'),process.platform==='win32');
+  // A bare vitest resolves to its Windows command shim. Off Windows the guard still refuses the POSIX shim (#761).
+  if(process.platform==='win32')assert.equal(evaluate('vitest run','.'),true); // Off Windows: see the todo test below (#761).
+ }finally{
+  if(path===undefined)delete process.env.PATH;
+  else process.env.PATH=path;
+ }
+});
+
+test('off Windows a bare vitest resolves to the assigned package shim',
+ {todo:process.platform!=='win32'&&'Linux guard gap (#761): a bare POSIX vitest shim is refused'},()=>{
+ const fixture=developerWorktree(),{cwd,policy}=fixture,change=readMvpHookPolicy(policy);
+ writeLocalCheckFixtures(cwd);
+ const path=process.env.PATH;
+ try{
+  process.env.PATH=join(cwd,'node_modules','.bin');
+  assert.equal(evaluateMvpHook(change,'codex',{cwd,hook_event_name:'PreToolUse',tool_name:'exec_command',
+   tool_input:{command:'vitest run',workdir:'.'}},policy).allowed,true);
  }finally{
   if(path===undefined)delete process.env.PATH;
   else process.env.PATH=path;

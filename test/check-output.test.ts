@@ -43,20 +43,21 @@ async function checkFixture(t:TestContext,scripts:Record<string,string>,output:s
   await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','project');
   const workspace=await git.create(project,'fixture',join(root,'work'));
   const [install,testCheck,build,compile]=projectCheckInvocations({id:'fixture',directory:join(root,'checks'),cwd:workspace.path},
-    [...project.checks,command('Build','run','build'),command('Compile','run','compile','--if-present')],30_000)
+    [...project.checks,command('Build','run','build'),command('Compile','run','compile','--if-present')],90_000)
     .map(spec=>({...spec,checkWorkspace:'clean' as const})) as [Invocation,Invocation,Invocation,Invocation];
   const context={info:{workflowType:'invocationProof'},cancellationSignal:t.signal,heartbeat(){}};
   t.mock.method(Context,'current',()=>context);
   let exitCode:number|null;
   t.mock.method(HerdrAdapter.prototype,'launch',async(spec:Invocation)=>{
     mkdirSync(spec.directory,{recursive:true});
+    // npm in a clean checkout can take over 15 s on a hosted Windows runner (#818); keep the check's own budget.
     const result=launchFixtureSync(spec.executable,spec.args,{
-      cwd:spec.cwd,timeout:15_000,env:{...process.env,npm_config_cache:join(root,'npm-cache'),npm_config_userconfig:join(root,'user.npmrc'),
+      cwd:spec.cwd,timeout:spec.timeoutMs,env:{...process.env,npm_config_cache:join(root,'npm-cache'),npm_config_userconfig:join(root,'user.npmrc'),
         npm_config_globalconfig:join(root,'global.npmrc'),npm_config_update_notifier:'false'},
     });
     exitCode=result.status;
     writeFileSync(join(spec.directory,'stdout.log'),result.stdout);
-    writeFileSync(join(spec.directory,'stderr.log'),result.stderr);
+    writeFileSync(join(spec.directory,'stderr.log'),result.stderr+(result.status===null?result.diagnostic:''));
     return {id:spec.id,directory:spec.directory,address:'fixture'};
   });
   t.mock.method(HerdrAdapter.prototype,'observe',()=>({state:'completed',exitCode}));

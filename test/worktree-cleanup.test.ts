@@ -514,3 +514,26 @@ test('cleanup keeps a checkout while a retained invocation can still write to it
  await assert.rejects(adapter.removeDetachedWorktree(repo,check.path,check.owner,state),/invocation/);
  assert.ok(existsSync(check.path));
 });
+
+// #814: a goal from before an in-place target move, or a feature-branch goal, delivered to a branch other than today's target.
+test('cleanup reclaims work delivered to the goal\'s own branch, also after that branch was merged and deleted',async t=>{
+ const {repo,state,assignment}=fixture(t);
+ const moved=assignment('moved'),feature=assignment('feature'),gone=assignment('gone');
+ git(repo,'branch','dev');
+ git(repo,'branch','old','factory/moved');
+ git(repo,'branch','feature/x','factory/feature');
+ git(repo,'checkout','-q','-b','feature/y','factory/gone');
+ git(repo,'checkout','-q','main');
+ git(repo,'merge','-q','--no-ff','-m','merge y','feature/y');
+ git(repo,'branch','-D','feature/y');
+ const targets:Record<string,string[]>={moved:['old'],feature:['feature/x','main'],gone:['feature/y','main']};
+ const results=Object.fromEntries((await cleanupFactoryWorktrees({repo,target:'dev',state,goal:async(_intake:string,id:string)=>({
+  active:false,cancelled:false,settledAt:0,delivered:true,targets:targets[id]!,
+ })})).map(item=>[item.id,item]));
+ assert.equal(results.moved?.status,'removed',results.moved?.reason??"");
+ assert.match(results.moved?.reason??'',/commits are on old/);
+ assert.equal(results.feature?.status,'removed',results.feature?.reason??"");
+ assert.equal(results.gone?.status,'removed',results.gone?.reason??"");
+ assert.match(results.gone?.reason??'',/commits are on main/);
+ for(const work of [moved,feature,gone])assert.equal(existsSync(work),false,work);
+});

@@ -159,7 +159,7 @@ function controlledAnswer(invocation, base, aggregateGoal) {
   }
   const prefix = '\n\nVerification candidate:\n';
   const verdict = { candidate: base, pass: true, findings: [], evidence: ['Read the same captured documentation revision'] };
-  if (task === aggregateGoal) return { ...verdict, goalEvidence: ['Both assessment outcomes have independent evidence'] };
+  if (task === aggregateGoal) return { ...verdict, goalEvidence: ['Both assessment outcomes have independent evidence'], conformance: [] };
   const { result } = JSON.parse(input.split(prefix).at(-1));
   assert.ok(result.summary.trim());
   return { ...verdict, resultFingerprint: result.fingerprint };

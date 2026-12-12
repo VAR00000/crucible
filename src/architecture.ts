@@ -9,16 +9,20 @@ import {LESSONS_FILE,readLessons} from './lessons.ts';
 import {canonicalPath} from './path-identity.ts';
 import {factoryHome} from './state-home.ts';
 
-/** crucible.json `architecture`: `rules` names the project's house-rules file instead of .factory/architecture.md. */
-export interface ArchitectureSettings {rules?:string}
+/**
+ * crucible.json `architecture`: `rules` names the project's house-rules file instead of .factory/architecture.md; `words` is the
+ * word budget of ARCHITECTURE.md that `crucible architecture check` enforces (default 500).
+ */
+export interface ArchitectureSettings {rules?:string;words?:number}
 export type ArchitectureRuleSnapshot=readonly (readonly [path:string,sha256:string])[];
 
 export function parseArchitectureSettings(value:unknown):ArchitectureSettings{
   const item=value as Record<string,unknown>;
-  if(!item||typeof item!=='object'||Array.isArray(item)||Object.keys(item).some(key=>key!=='rules')
-    ||typeof item.rules!=='string'||!item.rules.trim())
-    throw Error('architecture must be {"rules":"<path to a house-rules Markdown file>"}');
-  return {rules:item.rules};
+  if(!item||typeof item!=='object'||Array.isArray(item)||!Object.keys(item).length||Object.keys(item).some(key=>key!=='rules'&&key!=='words')
+    ||item.rules!==undefined&&(typeof item.rules!=='string'||!item.rules.trim())
+    ||item.words!==undefined&&(!Number.isSafeInteger(item.words)||(item.words as number)<1))
+    throw Error('architecture must be {"rules":"<path to a house-rules Markdown file>","words":500} with at least one of them');
+  return {...(item.rules!==undefined?{rules:item.rules as string}:{}),...(item.words!==undefined?{words:item.words as number}:{})};
 }
 
 /** The owner's standing architecture preferences that exist: the project's file, then the user's. */
@@ -225,6 +229,9 @@ export function scopeVerifierArchitecture(input:string,cwd:string,base:string,ca
   const assignment=suppliedAssignment(input),architecture=assignment?.architecture as RecordedArchitecture|undefined;
   const {invariants}=suppliedInvariants(assignment);
   if(!architecture||architecture.outOfScope||!invariants.some(item=>item.scope))return input;
+  // A follow-up still has to satisfy the invariants touched by the whole branch.
+  const integrationBase=(assignment?.target as {integrationBase?:unknown}|undefined)?.integrationBase;
+  if(typeof integrationBase==='string'&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(integrationBase))base=integrationBase;
   let narrowed;
   try{narrowed=scopeInvariants(invariants,readAffectedPaths(cwd,base,candidate),paths=>pathTypesAt(cwd,base,paths));}
   catch{return input;}

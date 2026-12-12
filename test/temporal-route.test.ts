@@ -19,3 +19,14 @@ test('a repository without a route is routed to Temporal at first startup and ke
  ensureTemporalRoute(store,{id:'p',repo,target:'main',checks:[]});
  assert.deepEqual(store.temporalRouteForRepository(repo),route,'an existing route is never replaced');
 });
+
+test('store-only intake before Git setup tolerates a mount boundary but still rejects a broken Git pointer',t=>{
+ const root=mkdtempSync(join(tmpdir(),'hf-before-git-'));
+ const store=new FactoryStore(join(root,'factory.sqlite'));t.after(()=>store.close());
+ store.registerProject({id:'p',repo:root,target:'main',checks:[]});
+ const accept=()=>store.accept({project:'p',outcome:'Draft',acceptance:['Record intake'],dependencies:[]});
+ assert.ok(accept().id);
+ writeFileSync(join(root,'.git'),'gitdir: ./missing\n');
+ assert.throws(accept,/not a git repository|invalid gitfile|gitfile does not point to a valid repository/i);
+ assert.equal(store.list('p').length,1);
+});

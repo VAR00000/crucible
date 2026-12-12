@@ -138,7 +138,17 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
             assert.equal(evidence.checks[0].failureCode,'INVOCATION_DEADLINE');
             assert.match(evidence.verification.findings[0],/budget 3500 ms/);
             const pid=Number(fs.readFileSync(${JSON.stringify(join(root,'check-pid'))},'utf8'));
-            assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
+            // A killed check left to a container init that never reaps it stays a zombie on Linux; it no longer runs.
+            const ended=()=>{
+              try{process.kill(pid,0);}catch(error){if(error.code==='ESRCH')return true;throw error;}
+              if(process.platform!=='linux')return false;
+              let stat;
+              try{stat=fs.readFileSync('/proc/'+pid+'/stat','utf8');}catch(error){if(error.code==='ENOENT')return true;throw error;}
+              // Only an orphan counts: a zombie still parented by its check supervisor would be a reaping leak.
+              const [,state,parent]=/\) (\S) (\d+) /.exec(stat)??[];
+              return /[ZX]/.test(state??'')&&parent==='1';
+            };
+            assert.ok(ended(),'the timed-out check was stopped');
           }else if(${executableRepair}){
             assert.equal(evidence.checks.at(-1).failureCode,'ENOENT');
           }else{assert.deepEqual(evidence.verification.evidence,['Observed completed, exit code 1']);
@@ -320,22 +330,24 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
             report=await workflow.query('workflowReports').catch(()=>undefined);
             if(!report?.needs)await setTimeout(200);
           }
-          assert.equal(report?.needs?.kind,'recheck',JSON.stringify(report?.events.slice(-4)));
+          assert.equal(report?.needs?.kind,'recheck',JSON.stringify({needs:report?.needs,events:report?.events.slice(-8).map(({stage,detail,invocation})=>({stage,detail,invocation}))}));
           assert.match(report.needs.reason,/factory-fixture-check/);
-          assert.equal(readFileSync(join(root,'reviews'),'utf8'),'review\n');
+          // A failed gate stops before independent review (#748), so the Verifier has not run.
+          assert.equal(existsSync(join(root,'reviews')),false);
           await Worker.runReplayHistory({...await factoryWorkflows()},await workflow.fetchHistory(),id);
         }finally{await workflow.cancel();}
         return;
       }
       if(delayedRecovery){
         const until=Date.now()+120000;
-        let waiting;
+        let waiting,report;
         while(!waiting&&Date.now()<until){
-          const report=await workflow.query('workflowReports');
+          report=await workflow.query('workflowReports');
           waiting=report.events.find(event=>event.stage==='Waiting'&&event.detail?.includes('Watching its execution environment'));
           if(!waiting)await setTimeout(250);
         }
-        assert.ok(waiting,'Diagnosed timeout must stay live until its environment changes');
+        assert.ok(waiting,'Diagnosed timeout must stay live until its environment changes: '+
+          JSON.stringify({needs:report?.needs,events:report?.events.slice(-6).map(({stage,detail,invocation})=>({stage,detail,invocation}))}));
         // The workflow must complete a second probe without re-running the check.
         await unchangedPoll.promise;
         assert.equal(readFileSync(join(root,'checks'),'utf8'),'check\n');

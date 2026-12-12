@@ -535,6 +535,126 @@ test('the owner starting a settled plan resolves the planning event a superagent
   assert.ok(log.some(entry=>entry.superagent==='owner'&&entry.event===event&&entry.action==='start'&&entry.result==='handled'),JSON.stringify(log));
 });
 
+// #828 item 6 (#824 review): only the admitting grant, unchanged, under its own credential and in scope, starts a plan.
+test('planning start refuses a stale grant, another credential and a scoped watcher',async t=>{
+  const f=startFixture(t);
+  const grant=f.grant();
+  const {holdsAdmittingStartGrant}=await import('../src/superagent-start.ts');
+  const credential=f.queue.superagents.credential(f.name).credential;
+  const actor={name:f.name,run:randomUUID(),credential};
+  const root=f.store.createIntake(f.original.id,'Use JSON.',{project:loadProject(f.config),backend:null,
+    superagent:{name:f.name,credential,checksHash:grant.checksHash,permissionsHash:grant.permissionsHash}});
+  const asked=f.store.updateIntake(root.id,root.revision,{pending:false,
+    temporalAdmission:{...root.temporalAdmission,runId:'planning-run'} as Intake['temporalAdmission'],
+    messages:[...root.messages,{role:'assistant',content:'Suggested route: none. Reply proceed.',ownerPending:true}]});
+  const plan=f.store.continueIntakePlanning(root.id,asked.revision,'proceed',loadProject(f.config),null);
+  const starts=(grants=[grant],who:typeof actor=actor,scope?:{project?:string;goal?:string})=>
+    holdsAdmittingStartGrant(f.store,grants,who,plan,scope);
+  assert.equal(starts(),true,'the admitting grant starts its own continuation');
+  assert.equal(starts([{...grant,permissionsHash:'0'.repeat(64)}]),false,'re-approved worker permissions');
+  assert.equal(starts([{...grant,checksHash:'0'.repeat(64)}]),false,'re-approved checks');
+  assert.equal(starts([]),false,'revoked grant');
+  assert.equal(starts(undefined,{...actor,credential:randomUUID()}),false,'reinstalled identity');
+  assert.equal(starts(undefined,{name:'other',run:actor.run,credential}),false,'another identity');
+  assert.equal(starts(undefined,actor,{project:f.original.id}),true,'a watcher scoped to the project');
+  assert.equal(starts(undefined,actor,{project:'elsewhere'}),false,'a watcher scoped to another project');
+  assert.equal(starts(undefined,actor,{project:f.original.id,goal:plan.id}),false,'a watcher scoped to one goal');
+  // The brief offers the start only when the answer would count, so it follows the listener's scope too.
+  const settled=f.store.updateIntake(plan.id,f.store.intake(plan.id).revision,{pending:false,ready:true,start:false,
+    brief:{outcome:'Use JSON.',acceptance:['The response is JSON.'],dependencies:[]},
+    messages:[...f.store.intake(plan.id).messages,{role:'assistant',content:'Plan settled. Reply "start" to start it.',ownerPending:true}]});
+  const index=settled.messages.length-1;
+  f.queue.observe({time:new Date().toISOString(),complete:true,active:[settled.id],uncertain:[],candidates:[{key:'settled',stable:true,
+    holdType:'planning',hold:planningWatchHold(settled.id,index,settled.messages[index]!.content),
+    event:{kind:'needs-owner',project:settled.project,goal:settled.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
+  const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===settled.id)!.event.id;
+  const {superagentBrief}=await import('../src/superagent-brief.ts');
+  const offers=async(scope?:{project?:string;goal?:string})=>(await superagentBrief(f.state,f.queue.superagents,event,actor,scope))
+    .commands.some(command=>command.startsWith('crucible superagent answer '+event));
+  assert.equal(await offers(),true);
+  assert.equal(await offers({project:f.original.id}),true);
+  assert.equal(await offers({project:f.original.id,goal:root.id}),false);
+});
+
+// #828 item 6: answering a planning event of a conversation the owner dismissed says so.
+test('a superagent answer to a dismissed planning conversation says it was dismissed',t=>{
+  const f=startFixture(t);
+  f.grant();
+  const admitted=f.run(f.intake,f.name);
+  assert.equal(admitted.status,0,admitted.stderr);
+  const request=f.store.intakes()[0]!;
+  const route=f.store.updateIntake(request.id,request.revision,{pending:false,
+    temporalAdmission:{...request.temporalAdmission,runId:'planning-run'} as Intake['temporalAdmission'],
+    messages:[...request.messages,{role:'assistant',content:'Suggested route: none (direct ticket). Reply proceed, skip, or name another route.',ownerPending:true}]});
+  const index=route.messages.length-1;
+  f.queue.observe({time:new Date().toISOString(),complete:true,active:[route.id],uncertain:[],candidates:[{key:'route',stable:true,holdType:'planning',
+    hold:planningWatchHold(route.id,index,route.messages[index]!.content),
+    event:{kind:'needs-owner',project:route.project,goal:route.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
+  const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===route.id)!.event.id;
+  assert.equal(f.run(['superagent','claim',event],f.name).status,0);
+  f.store.updateIntake(route.id,route.revision,{dashboardDismissedAt:new Date().toISOString()});
+  const file=join(f.state,'proceed.json');
+  writeFileSync(file,JSON.stringify({decision:'proceed',reason:'The person asked for it.'}));
+  const answered=f.run(['superagent','answer',event,file,'--json'],f.name);
+  assert.equal(answered.status,1,answered.stdout);
+  assert.match(answered.stderr,/The owner dismissed this planning conversation/);
+});
+
+// #828 item 3: the owner's own `superagent answer`, without --as, starts a settled plan, as `crucible delegate` would.
+test('the owner answering a settled plan\'s event without --as starts it',t=>{
+  const f=startFixture(t);
+  // The owner's first request opens the project's Temporal route.
+  const opened=f.run(f.intake);
+  assert.equal(opened.status,0,opened.stderr);
+  const draft=f.store.createIntake(f.original.id,'Use YAML.',{project:loadProject(f.config),backend:null});
+  const plan=f.store.updateIntake(draft.id,draft.revision,{pending:false,ready:true,start:false,
+    brief:{outcome:'Use YAML.',acceptance:['The response is YAML.'],dependencies:[]},
+    messages:[...draft.messages,{role:'assistant',content:'Plan settled. Reply "start" to start it.',ownerPending:true}]});
+  const index=plan.messages.length-1;
+  f.queue.observe({time:new Date().toISOString(),complete:true,active:[plan.id],uncertain:[],candidates:[{key:'settled',stable:true,
+    holdType:'planning',hold:planningWatchHold(plan.id,index,plan.messages[index]!.content),
+    event:{kind:'needs-owner',project:plan.project,goal:plan.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
+  const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===plan.id)!.event.id;
+  const file=join(f.state,'start.json');
+  writeFileSync(file,JSON.stringify({decision:'start',reason:'Go.'}));
+  writeFileSync(f.turn,JSON.stringify({ready:true,start:true,deliveryStartAt:Date.now(),brief:{outcome:'Use YAML.',acceptance:['The response is YAML.'],dependencies:[]}}));
+  const answered=f.run(['superagent','answer',event,file,'--json']);
+  assert.equal(answered.status,0,answered.stderr);
+  const go=f.store.intake(plan.id).messages.at(-1)!;
+  assert.deepEqual([go.content,go.superagentDecision,typeof go.superagentStart],['start',undefined,'string']);
+  assert.deepEqual(readFileSync(f.delegations,'utf8').trim().split('\n').at(-1),plan.id,'the owner\'s answer admits the settled plan');
+  const log=f.queue.superagents.log();
+  assert.ok(log.some(row=>row.superagent==='owner'&&row.event===event&&row.result==='handled'),JSON.stringify(log.slice(0,5)));
+});
+
+// #828: an identity acting with delegated owner authority is named in the audit, not the owner.
+test('a settled plan started with delegated owner authority is attributed to the identity',t=>{
+  const f=startFixture(t);
+  const granted=f.run(['superagent','permissions',f.name,'--grant','owner','--project','sample']);
+  assert.equal(granted.status,0,granted.stderr);
+  const draft=f.store.createIntake(f.original.id,'Use YAML.',{project:loadProject(f.config),backend:null});
+  const plan=f.store.updateIntake(draft.id,draft.revision,{pending:false,ready:true,start:false,
+    brief:{outcome:'Use YAML.',acceptance:['The response is YAML.'],dependencies:[]},
+    messages:[...draft.messages,{role:'assistant',content:'Plan settled. Reply "start" to start it.',ownerPending:true}]});
+  const index=plan.messages.length-1;
+  f.queue.observe({time:new Date().toISOString(),complete:true,active:[plan.id],uncertain:[],candidates:[{key:'settled',stable:true,
+    holdType:'planning',hold:planningWatchHold(plan.id,index,plan.messages[index]!.content),
+    event:{kind:'needs-owner',project:plan.project,goal:plan.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
+  const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===plan.id)!.event.id;
+  assert.equal(f.run(['superagent','claim',event],f.name).status,0);
+  const started=f.run(['delegate',plan.id,String(plan.revision)],f.name);
+  assert.equal(started.status,0,started.stderr);
+  const settled=JSON.parse(f.run(['superagent','brief',event,'--json'],f.name).stdout);
+  assert.equal(settled.handled,true);
+  assert.equal(settled.resolution.actor,f.name);
+  const log=f.queue.superagents.log();
+  assert.ok(log.some(row=>row.superagent===f.name&&row.authority==='owner'&&row.event===event&&row.action==='start'&&row.result==='handled'),
+    JSON.stringify(log.slice(0,6)));
+  assert.ok(log.some(row=>row.superagent===f.name&&row.authority==='owner'&&row.action==='delegate'&&row.result==='requested'));
+  assert.ok(!log.some(row=>row.superagent==='owner'&&(row.action==='delegate'||row.event===event)),JSON.stringify(log.slice(0,6)));
+  assert.match(f.run(['superagent','log']).stdout,new RegExp(`${f.name} as owner start \\(handled\\) ${event}`));
+});
+
 // #826 (public #37 comment): the owner can delegate owner authority to a named identity, per project or for every project.
 test('owner authority delegated to a superagent runs goal commands under --as, inside its projects only',t=>{
   const f=startFixture(t);
@@ -598,4 +718,137 @@ test('owner authority delegated to a superagent runs goal commands under --as, i
   assert.equal(permissions('--revoke','owner').includes('owner'),false);
   assert.equal(f.queue.superagents.get(f.name).ownerProjects,undefined);
   f.refuse(['project','archive','sample'],/Missing permission 'owner'/);
+});
+
+test('feature delivery follows an approved branch across intake, submit and publication without moving main',async t=>{
+  const f=startFixture(t,{deliveryBranches:['feature/*','VR/*']});
+  f.git('add','crucible.json');
+  f.git('commit','-m','Approve delivery namespaces');
+  const grant=f.grant();
+  const {GitDelivery}=await import('../src/git.ts');
+  const git=new GitDelivery(),main=f.store.project('sample'),base=await git.target(main);
+  const admit=(command:string[],branch:string)=>{
+    const result=f.run([...command,'--delivery-branch',branch],f.name);
+    assert.equal(result.status,0,result.stderr);
+    return f.store.intakes().at(-1)!.temporalProject!;
+  };
+  const first=admit(f.intake,'feature/json');
+  const id=f.store.intakes()[0]!.id;
+  const redirect=f.run([...f.intake,id,'--delivery-branch','feature/swap']);
+  assert.equal(redirect.status,1);
+  assert.match(redirect.stderr,/only on a fresh request/);
+  const reply=f.run([...f.intake,id]);
+  assert.equal(reply.status,0,reply.stderr);
+  assert.deepEqual(f.store.intake(id).temporalProject,first);
+  assert.equal(first.target,'feature/json');
+  assert.equal(await git.target(first),base);
+  assert.deepEqual(first.checks,main.checks);
+  assert.equal(await git.command(f.repo,'branch','--show-current'),'main');
+  f.git('switch','-c','candidate');
+  writeFileSync(join(f.repo,'result.txt'),'JSON');
+  f.git('add','result.txt');
+  f.git('commit','-m','First implementation');
+  const candidate=await git.command(f.repo,'rev-parse','HEAD');
+  f.git('switch','main');
+  f.git('symbolic-ref','refs/heads/main','refs/heads/feature/json');
+  await assert.rejects(git.target(first),/direct branch|symbolic/i);
+  f.git('update-ref','--no-deref','refs/heads/main',base);
+  await git.publish(first,candidate,base);
+  const second=admit(f.submit,'feature/json');
+  assert.equal(await git.target(second),candidate);
+  assert.equal(f.store.project('sample').target,'main');
+  assert.equal(await git.target(main),base);
+  assert.deepEqual(f.queue.superagents.get(f.name).startGrants,[grant]);
+  const normal=f.run(f.submit,f.name);
+  assert.equal(normal.status,0,normal.stderr);
+  assert.equal(f.store.intakes().at(-1)!.temporalProject?.target,'main');
+  f.git('branch','-f','feature/json','main');
+  await assert.rejects(git.target(second),/rewritten|descend/);
+});
+
+test('feature delivery refuses unapproved, stale, redirected, divergent and policy-changing branches',t=>{
+  const f=startFixture(t,{deliveryBranches:['feature/*']});
+  f.git('branch','feature/old');
+  f.git('add','crucible.json');
+  f.git('commit','-m','Approval base');
+  f.git('symbolic-ref','refs/heads/feature/alias','refs/heads/main');
+  f.git('symbolic-ref','refs/heads/feature/dangling','refs/heads/missing');
+  f.git('switch','-c','feature/policy');
+  writeFileSync(join(f.repo,'ARCHITECTURE.md'),'Changed invariants');
+  f.git('add','ARCHITECTURE.md');
+  f.git('commit','-m','Different policy');
+  f.git('switch','main');
+  f.grant();
+  const reject=(branch:string,reason:RegExp)=>f.refuse([...f.submit,'--delivery-branch',branch],reason);
+  for(const branch of ['main','VR/x','feature/../main','feature/x.lock','feature/@{1}','feature/-x'])
+    reject(branch,/delivery branch/i);
+  reject('feature/alias',/symbolic|direct branch/i);
+  reject('feature/dangling',/symbolic|direct branch/i);
+  reject('feature/old',/main changed crucible\.json since feature\/old forked from it\. Merge main into feature\/old/);
+  reject('feature/policy',/ARCHITECTURE.md/);
+  f.configure({deliveryBranches:['feature/*','new/*']});
+  reject('new/test',/worker permissions changed/i);
+  assert.equal(existsSync(join(f.repo,'.git','refs','heads','new','test')),false);
+  assert.deepEqual(f.store.intakes(),[]);
+  for(const pattern of ['*','factory/*','refs/*','feature*','../*','feature/../*'])
+    assert.throws(()=>loadProject(f.config,JSON.stringify({...f.original,deliveryBranches:[pattern]})),/deliveryBranches/);
+});
+
+// #843: a same-PR follow-up or Run again needs no merge of main when main changed no policy file since the fork.
+test('feature delivery keeps a branch behind the integration tip at its fork point',async t=>{
+  const f=startFixture(t,{deliveryBranches:['feature/*']});
+  f.git('add','crucible.json');
+  f.git('commit','-m','Approval base');
+  f.git('branch','feature/behind');
+  writeFileSync(join(f.repo,'other.txt'),'unrelated');
+  f.git('add','other.txt');
+  f.git('commit','-m','Main moves on');
+  f.grant();
+  const {GitDelivery}=await import('../src/git.ts');
+  const git=new GitDelivery(),fork=(await git.command(f.repo,'rev-parse','feature/behind')).trim();
+  const result=f.run([...f.submit,'--delivery-branch','feature/behind'],f.name);
+  assert.equal(result.status,0,result.stderr);
+  const admitted=f.store.intakes().at(-1)!.temporalProject!;
+  assert.equal(admitted.target,'feature/behind');
+  assert.equal(admitted.delivery?.base,fork,'the captured base is the fork point, not the moved integration tip');
+  assert.equal(await git.target(admitted),fork);
+  writeFileSync(join(f.repo,'ARCHITECTURE.md'),'New invariants');
+  f.git('add','ARCHITECTURE.md');
+  f.git('commit','-m','Main changes policy');
+  f.refuse([...f.submit,'--delivery-branch','feature/behind'],/main changed ARCHITECTURE\.md since feature\/behind forked from it\. Merge main into feature\/behind/);
+});
+
+test('a refused request removes the delivery branch it created, and the store trusts only the registered prefixes',async t=>{
+  const f=startFixture(t,{deliveryBranches:['feature/*']});
+  f.git('add','crucible.json');
+  f.git('commit','-m','Approval base');
+  const {GitDelivery}=await import('../src/git.ts');
+  const {deliveryProject,discardCreatedDelivery,retainCreatedDelivery}=await import('../src/delivery-branch.ts');
+  const git=new GitDelivery(),project=loadProject(f.config);
+  const created=await deliveryProject(f.store,project,'feature/refused');
+  assert.ok(await git.featureHead(f.repo,'feature/refused'));
+  await discardCreatedDelivery(f.store,created);
+  assert.equal(await git.featureHead(f.repo,'feature/refused'),undefined,'an unused new branch is removed');
+  const kept=await deliveryProject(f.store,project,'feature/kept');
+  retainCreatedDelivery(kept);
+  await discardCreatedDelivery(f.store,kept);
+  assert.ok(await git.featureHead(f.repo,'feature/kept'),'a branch an intake retained stays');
+  const moved=await deliveryProject(f.store,project,'feature/moved');
+  f.git('switch','feature/moved');
+  writeFileSync(join(f.repo,'work.txt'),'owner work');
+  f.git('add','work.txt');
+  f.git('commit','-m','Owner work');
+  f.git('switch','main');
+  await discardCreatedDelivery(f.store,moved);
+  assert.ok(await git.featureHead(f.repo,'feature/moved'),'a branch that moved since it was created stays');
+  const existing=await deliveryProject(f.store,project,'feature/kept');
+  await discardCreatedDelivery(f.store,existing);
+  assert.ok(await git.featureHead(f.repo,'feature/kept'),'an existing branch is never removed');
+  const forged={...kept,target:'other/x',deliveryBranches:['feature/*','other/*'],delivery:{...kept.delivery!,branch:'other/x'}};
+  assert.throws(()=>f.store.createIntake('sample','Use JSON.',{project:forged}),/does not match its registered repository and target/);
+  assert.equal(f.store.createIntake('sample','Use JSON.',{project:kept}).temporalProject?.target,'feature/kept');
+  const shared=await deliveryProject(f.store,project,'feature/shared');
+  f.store.createIntake('sample','Use JSON.',{project:shared});
+  await discardCreatedDelivery(f.store,shared);
+  assert.ok(await git.featureHead(f.repo,'feature/shared'),'a branch an intake records stays even if this request fails');
 });

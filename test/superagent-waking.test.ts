@@ -168,7 +168,7 @@ if(trace){
 function fixture(t:TestContext){
   const state=mkdtempSync(join(requireHookFixtureRoot(),'crucible-superagent-wake-'));
   const home=mkdtempSync(join(tmpdir(),'crucible-superagent-home-'));
-  const profile={LOCALAPPDATA:home,USERPROFILE:home};
+  const profile={LOCALAPPDATA:home,USERPROFILE:home,CODEX_HOME:join(home,'.codex')};
   const script=join(state,'agent-double.mjs'),preload=join(state,'workflow-double.mjs'),receipt=join(state,'decision-receipt.json');
   const skill=join(home,'.agents','skills','crucible-superagent','SKILL.md');
   writeFileSync(script,launcherSource);

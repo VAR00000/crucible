@@ -78,6 +78,7 @@ public static class FactoryProcessJob {
             if (args.Length == 2 && args[0] == "in-superagent-wake") { Console.WriteLine(SuperagentWakeMembership(int.Parse(args[1]))); return 0; }
             if (args.Length == 2 && args[0] == "claude-code-ancestors") { Console.WriteLine(ClaudeCodeAncestors(int.Parse(args[1]))); return 0; }
             if (args.Length == 1 && args[0] == "scope") { Console.WriteLine(LocalJobScope()); return 0; }
+            if (args.Length == 1 && args[0] == "tcp-listeners") { WriteTcpListeners(); return 0; }
             if (args.Length == 4 && args[0] == "attach") Attach(int.Parse(args[1]), long.Parse(args[2]), args[3]);
             else if (args.Length == 3 && args[0] == "inspect") Console.WriteLine(Inspect(args[1], bool.Parse(args[2])));
             else if (args.Length == 2 && args[0] == "identity") {
@@ -89,6 +90,60 @@ public static class FactoryProcessJob {
             else throw new ArgumentException("Invalid worker job command");
             return 0;
         } catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+    }
+
+    [DllImport("iphlpapi.dll")]
+    static extern uint GetExtendedTcpTable(IntPtr table, ref int size, bool sorted, int family, int tableClass, uint reserved);
+
+    // Every TCP socket with no remote end, as "address port pid" lines, read from the kernel's table (#863).
+    // Some Windows builds report listener states that netstat cannot name, and netstat then leaves those sockets out,
+    // so a socket counts here whatever state Windows reports for it.
+    static void WriteTcpListeners() {
+        foreach (int family in new[] {2, 23}) {
+            IntPtr table = IntPtr.Zero;
+            try {
+                int size = 0;
+                uint result = 122;
+                for (int attempt = 0; attempt < 8 && result == 122; attempt++) {
+                    if (table != IntPtr.Zero) { Marshal.FreeHGlobal(table); table = IntPtr.Zero; }
+                    if (size > 0) table = Marshal.AllocHGlobal(size);
+                    result = GetExtendedTcpTable(table, ref size, false, family, 5, 0);
+                }
+                if (result != 0) {
+                    // A machine without IPv6 has no IPv6 table; the IPv4 table must always be readable.
+                    if (family == 23) continue;
+                    throw new Win32Exception((int)result);
+                }
+                int count = Marshal.ReadInt32(table);
+                int rowSize = family == 2 ? 24 : 56;
+                for (int index = 0; index < count; index++) {
+                    IntPtr row = IntPtr.Add(table, 4 + index * rowSize);
+                    byte[] local = new byte[family == 2 ? 4 : 16], remote = new byte[local.Length];
+                    int localPort, remotePort, pid;
+                    if (family == 2) {
+                        Marshal.Copy(IntPtr.Add(row, 4), local, 0, 4);
+                        localPort = NetworkPort(row, 8);
+                        Marshal.Copy(IntPtr.Add(row, 12), remote, 0, 4);
+                        remotePort = NetworkPort(row, 16);
+                        pid = Marshal.ReadInt32(row, 20);
+                    } else {
+                        Marshal.Copy(row, local, 0, 16);
+                        localPort = NetworkPort(row, 20);
+                        Marshal.Copy(IntPtr.Add(row, 24), remote, 0, 16);
+                        remotePort = NetworkPort(row, 44);
+                        pid = Marshal.ReadInt32(row, 52);
+                    }
+                    if (remotePort != 0 || Array.Exists(remote, value => value != 0)) continue;
+                    string address = new System.Net.IPAddress(local).ToString();
+                    Console.WriteLine((family == 2 ? address : "[" + address + "]") + " " + localPort + " " + pid);
+                }
+            } finally { if (table != IntPtr.Zero) Marshal.FreeHGlobal(table); }
+        }
+    }
+
+    // A port sits in network byte order in the low two bytes of its field.
+    static int NetworkPort(IntPtr row, int offset) {
+        return Marshal.ReadByte(row, offset) << 8 | Marshal.ReadByte(row, offset + 1);
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

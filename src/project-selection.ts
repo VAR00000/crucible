@@ -15,8 +15,21 @@ export function selectProject(state: string, projects: Project[], argument?: str
   if (selected) return {repo: selected.repo, file: projectFile(state, selected), registered: selected, found: true};
   if (registeredOnly) throw Error('Select a registered project by ID.');
 
-  const path = resolve(argument ?? '.');
-  const stat = statSync(path, {throwIfNoEntry: false});
+  let path = resolve(argument ?? '.');
+  let stat = statSync(path, {throwIfNoEntry: false});
+  // An ID that is not registered yet resolves to the current repository when its project file has that ID (#864).
+  // Any other bare name keeps reading as a directory (init can create it), and the caller says it matched no project.
+  let unresolved: string | undefined;
+  if (argument && !stat && !/[\\/]|\.json$/i.test(argument)) {
+    const here = localProjectGit(process.cwd(), 'rev-parse', '--show-toplevel') ?? process.cwd();
+    const file = repositoryProjectFile(here);
+    let id: unknown;
+    try { id = file && JSON.parse(readFileSync(file, 'utf8'))?.id; } catch {/* An unreadable file names no project. */}
+    if (id === argument) {
+      path = here;
+      stat = statSync(path, {throwIfNoEntry: false});
+    } else unresolved = argument;
+  }
   const explicitFile = stat?.isFile() || (argument && /\.json$/i.test(argument)) ? path : undefined;
   const start = explicitFile ? dirname(explicitFile) : path;
   const root = localProjectGit(start, 'rev-parse', '--show-toplevel');
@@ -31,7 +44,7 @@ export function selectProject(state: string, projects: Project[], argument?: str
         return {repo: identity.repo, file, registered: projects.find(project => sameProject(project, identity)), found};
       }
     } catch {/* The report reading the file diagnoses malformed configuration. */}
-    return {repo, file, found};
+    return {repo, file, found, unresolved};
   }
 
   let matching = projects.filter(project => samePath(project.repo, repo));
@@ -41,5 +54,5 @@ export function selectProject(state: string, projects: Project[], argument?: str
     if (matching.length !== 1) throw Error('More than one registered project uses this repository. Provide a project ID.');
   }
   const [registered] = matching;
-  return {repo, file: registered && projectFile(state, registered), registered, found};
+  return {repo, file: registered && projectFile(state, registered), registered, found, unresolved};
 }

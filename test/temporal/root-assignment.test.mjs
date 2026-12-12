@@ -424,7 +424,7 @@ test('root preparation captures both qualified roles and preserves the reserved 
   const verdict = { candidate: aggregate.candidate, pass: true, findings: [], evidence: ['Observed structure'] };
   writeFileSync(verdictPath, JSON.stringify(verdict));
   assert.equal((await readAggregateGoalReview(manifest, aggregate, aggregate.invocation.directory)).status, 'invalid');
-  writeFileSync(verdictPath, JSON.stringify({ ...verdict, goalEvidence: ['Both criteria are independently checked'] }));
+  writeFileSync(verdictPath, JSON.stringify({ ...verdict, goalEvidence: ['Both criteria are independently checked'], conformance: [] }));
   assert.equal((await readAggregateGoalReview(manifest, aggregate, aggregate.invocation.directory)).pass, true);
   await git.command(repo, 'commit', '--allow-empty', '-m', 'new target');
   assert.equal((await readAggregateGoalReview(manifest, aggregate, aggregate.invocation.directory)).status, 'invalid');
@@ -441,7 +441,7 @@ test('root preparation captures both qualified roles and preserves the reserved 
   assert.equal(bound.target, targetBeforePublication);
   assert.equal(await git.target(project), targetBeforePublication);
   mkdirSync(bound.invocation.directory, { recursive: true });
-  writeFileSync(join(bound.invocation.directory, 'stdout.log'), JSON.stringify({ ...verdict, candidate, goalEvidence: ['Verified final draft'] }));
+  writeFileSync(join(bound.invocation.directory, 'stdout.log'), JSON.stringify({ ...verdict, candidate, goalEvidence: ['Verified final draft'], conformance: [] }));
   assert.equal((await readAggregateGoalReview(manifest, bound, bound.invocation.directory)).pass, true);
   const rejected = { ...verdict, candidate, pass: false, findings: ['Missing cross-outcome check'], goalEvidence: ['Observed failure'] };
   const aggregateOutput = join(bound.invocation.directory, 'stdout.log');

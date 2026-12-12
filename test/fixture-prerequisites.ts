@@ -1,37 +1,39 @@
 import './require-harness.ts';
 import {spawnSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {once} from 'node:events';
 import {existsSync} from 'node:fs';
+import {createServer} from 'node:net';
 import {delimiter,join} from 'node:path';
 import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
 
 const hosted = process.env.GITHUB_ACTIONS === 'true';
 const core = process.env.HERDR_CORE_PATH ?? defaultHerdrCorePath();
-// The harness installs Herdr Core on hosted CI (src/herdr-core-fixture.ts), so a missing one there is an error, not a skip.
-if (!existsSync(core) && (hosted || process.env.CRUCIBLE_REQUIRE_HERDR_CORE === '1'))
-  throw Error(`Herdr Core is required for this test run but is missing at ${core}`);
-export const herdrCoreSkip = !existsSync(core) && `Herdr Core CLI is missing at ${core}`;
+const required=hosted||process.env.CRUCIBLE_REQUIRE_HERDR_CORE==='1';
+if(!existsSync(core)&&required)throw Error(`Herdr Core is required for this test run but is missing at ${core}`);
+
+// A present CLI cannot launch Core if this sandbox forbids binding its Unix socket.
+// Probe only the harness's private runtime directory. A broken CLI or a server failure still fails the test.
+async function socketUnavailable():Promise<string|false>{
+  if(process.platform!=='linux'||!process.env.XDG_RUNTIME_DIR)return false;
+  const server=createServer();
+  try{
+    server.listen(join(process.env.XDG_RUNTIME_DIR,randomUUID()+'.sock'));
+    await once(server,'listening');
+    return false;
+  }catch(error){
+    const code=(error as NodeJS.ErrnoException).code;
+    if(code!=='EPERM'&&code!=='EAFNOSUPPORT')throw error;
+    if(required)throw Error('Herdr Core is required for this test run but cannot bind a Unix socket ('+code+')',{cause:error});
+    return `Herdr Core needs a Unix socket but the runtime rejected listen (${code})`;
+  }finally{
+    if(server.listening)await new Promise<void>(resolve=>server.close(()=>resolve()));
+  }
+}
+export const herdrCoreSkip=!existsSync(core)?`Herdr Core CLI is missing at ${core}`:await socketUnavailable();
 
 // Herdr Core tests that failed once CI started running them (#755). Each names its follow-up issue; remove the entry with the fix.
-export const knownHerdrCoreFailures:Record<string,{reason:string;platform?:NodeJS.Platform}> = {
-  'check stages with moved target': {reason: 'Integration reuses the unit receipt on the moved target (#788)'},
-  'check stages with moved at publication': {reason: 'Integration reuses the unit receipt on the moved target (#788)'},
-  ...Object.fromEntries(['project-checks', 'project-checks-contribution', 'project-checks-race', 'project-checks-policy-change']
-    .map(kind => [`Temporal reconciles ${kind} verified local delivery`, {reason: 'Project-check delivery no longer matches its test (#788)'}])),
-  ...Object.fromEntries(['runner peer', 'hung peer', 'retry limit', 'pattern alone', 'assertion with peer']
-    .map(mode => [`contention handles ${mode}`, {reason: 'Check contention is never suspected (#789)'}])),
-  'a second-rejection hold survives exclusive full-check contention without an extra repair':
-    {reason: 'Exclusive full-check contention hangs (#789)'},
-  ...Object.fromEntries(['missing-check-launcher', 'legacy-check-launcher'].map(mode =>
-    [`Temporal ${mode} retains completed contributions and fresh worker sessions`,
-      {platform: 'win32', reason: 'Check-launcher repair never reports its recheck (#790)'}])),
-  ...Object.fromEntries(['the dashboard restarts a killed worker, adopts the in-flight writer and completes the same goal',
-    'repeated worker launch failures reach the restart limit and appear in the dashboard banner'].map(name =>
-    [name, {platform: 'win32', reason: 'An unlabelled Herdr Core terminal remains at cleanup (#791)'}])),
-  'Temporal deadline-check-repair retains completed contributions and fresh worker sessions':
-    {platform: 'linux', reason: 'Fails under parallel load on Linux (#790)'},
-  'Temporal deadline-delayed-recovery retains completed contributions and fresh worker sessions':
-    {reason: 'The diagnosed timeout does not stay live (#790)'},
-};
+export const knownHerdrCoreFailures:Record<string,{reason:string;platform?:NodeJS.Platform}> = {};
 
 /** The skip for a Herdr Core test: Herdr Core is missing, or the test is a known failure with a follow-up issue. */
 export function herdrCoreTestSkip(name:string):string|false {

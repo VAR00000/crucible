@@ -74,6 +74,12 @@ export async function writeSetupSettings(state:string,selector:string|undefined,
       decline.add(stage);
       break;
     }
+    case 'setup intake': {
+      const workflow=args[0]!;
+      if(!['suggest','auto','skip'].includes(workflow))throw Error('Choose the intake workflow suggest, auto or skip.');
+      config.intake={workflow};
+      break;
+    }
     case 'setup tracker none':
       config.tracker={type:'none'};
       decline.delete('tracker');

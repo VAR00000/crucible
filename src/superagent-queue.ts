@@ -11,7 +11,7 @@ import {matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,type
 
 export const defaultSuperagentPermissions=['status','reports','watch','answer','recheck','restart','note'] as const;
 // amend: answer a ticket hold with a free-text ruling from the person, applied as an assignment amendment (#767).
-export const superagentPermissions=[...defaultSuperagentPermissions,'amend','cancel','discard','dismiss','pause','resume','schedule','start','owner'] as const;
+export const superagentPermissions=[...defaultSuperagentPermissions,'amend','cancel','discard','dismiss','pause','resume','manage','schedule','start','owner'] as const;
 /** An owner grant for every project, rather than for named projects. */
 export const allProjects='*';
 export type SuperagentPermission=typeof superagentPermissions[number];
@@ -27,9 +27,13 @@ export type SuperagentInstall={name:string;tool:SuperagentTool;tokenHash:string;
 type Waking={limits:WakeLimits;session:string|null;pausedReason:string|null;cooldownUntil:string|null;
   run?:{event:string;started:string;deadline:string}};
 export type SuperagentIdentity={name:string;tool:SuperagentTool;createdBy:'owner';createdAt:string;
-  permissions:SuperagentPermission[];startGrants?:ProjectStartGrant[];ownerProjects?:string[];listening:boolean;lastHeartbeat:string|null;adopted?:true;waking?:Waking}&Limits;
+  permissions:SuperagentPermission[];startGrants?:ProjectStartGrant[];ownerProjects?:string[];listening:boolean;lastHeartbeat:string|null;adopted?:true;waking?:Waking;
+  /** Who paused this superagent's listener (`owner` or an identity's name) and when; absent while it listens. */
+  pause?:SuperagentPause}&Limits;
+export type SuperagentPause={by:string;at:string|null};
+/** `authority:'owner'` marks an action an identity took with the owner authority the owner delegated to it (#828). */
 export type SuperagentAction={id:number;time:string;superagent:string;event:string|null;action:string;decision:string|null;reason:string|null;
-  result:string;goal?:string;outcome?:string};
+  result:string;goal?:string;outcome?:string;authority?:'owner'};
 export type SuperagentRegistration={name:string;project?:string;goal?:string;events:WatchKind[];method:'wait'|'command'|'webhook'|'superagent';paused:boolean;
   lastEvent:string|null;lastWake:string|null;lastWakeResult:string|null;
   chat?:{session:string;failure:string|null;replacementFailures?:{session:string;reason:string}[]};superagent?:SuperagentIdentity};
@@ -49,7 +53,8 @@ export class SuperagentPickupExpired extends Error {
 export type Decision={action:'answer'|'recheck';decision:string;reason:string;answer?:string};
 
 type Row={name:string;tool:SuperagentTool;created:number;token_hash:string;credential:string;skill:string|null;skill_digest:string|null;
-  heartbeat:number|null;permissions:string;start_grants?:string;owner_projects?:string;pickup:number;handling:number;lease:number;listening:number;adopted_pause:number|null};
+  heartbeat:number|null;permissions:string;start_grants?:string;owner_projects?:string;pickup:number;handling:number;lease:number;listening:number;adopted_pause:number|null;
+  paused?:number|null;paused_by?:string|null;paused_at?:string|null};
 type Work={seq:number;claim_name:string|null;claim_run:string|null;claimed:number|null;lease_until:number|null;handling_due:number|null;
   handled:number|null;escalated:number|null;escalation:string|null;intent:string|null;intent_by:string|null;attempt:string|null;applied:number|null;
   resolution:string|null;displaced_claim:string|null;warning_handled_at:number|null};
@@ -275,6 +280,9 @@ export function initializeSuperagentSchema(db:DatabaseSync){
     db.exec('ALTER TABLE watch_superagent_waking ADD COLUMN failures INTEGER NOT NULL DEFAULT 0');
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_listeners') WHERE name='resumed_at'").get())
     db.exec('ALTER TABLE watch_listeners ADD COLUMN resumed_at TEXT');
+  // Before #691 only the owner could pause a listener, so an older pause reads as the owner's.
+  for(const column of ['paused_by','paused_at'])if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_listeners') WHERE name=?").get(column))
+    db.exec(`ALTER TABLE watch_listeners ADD COLUMN ${column} TEXT`);
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagents') WHERE name='adopted_pause'").get()){
     // Registrations created for an identity use its exact creation time.
     db.exec(`ALTER TABLE watch_superagents ADD COLUMN adopted_pause INTEGER;
@@ -321,7 +329,8 @@ export function initializeSuperagentSchema(db:DatabaseSync){
     db.exec(`ALTER TABLE watch_superagent_work ADD COLUMN ${column} TEXT`);
 }
 
-function identity(row:Row,now:number,paused=false):SuperagentIdentity {
+function identity(row:Row,now:number):SuperagentIdentity {
+  const paused=!!row.paused;
   const permissions:SuperagentPermission[]=(JSON.parse(row.permissions) as SuperagentPermission[])
     .filter(permission=>permission!=='start'&&permission!=='owner'&&superagentPermissions.includes(permission));
   const startGrants=JSON.parse(row.start_grants??'[]') as ProjectStartGrant[];
@@ -331,14 +340,20 @@ function identity(row:Row,now:number,paused=false):SuperagentIdentity {
   return {name:row.name,tool:row.tool,createdBy:'owner',createdAt:iso(row.created),permissions,
     ...(startGrants.length?{startGrants}:{}),...(ownerProjects.length?{ownerProjects}:{}),
     ...(row.adopted_pause!=null?{adopted:true}:{}),
+    ...(paused?{pause:{by:row.paused_by??'owner',at:row.paused_at??null}}:{}),
     listening:!paused&&row.heartbeat!==null&&now>=row.heartbeat&&now-row.heartbeat<row.listening,lastHeartbeat:time(row.heartbeat),
     pickupMs:row.pickup,handlingMs:row.handling,leaseMs:row.lease,listeningMs:row.listening};
 }
 
 export function inspectSuperagents(db:DatabaseSync,now=Date.now()){
   if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_superagents'").get())return [];
-  return db.prepare('SELECT o.*,l.paused FROM watch_superagents o LEFT JOIN watch_listeners l USING(name) ORDER BY o.name').all()
-    .map(row=>identity(row as unknown as Row,now,!!row.paused));
+  return db.prepare(`SELECT o.*,${listenerColumns(db)} FROM watch_superagents o LEFT JOIN watch_listeners l USING(name) ORDER BY o.name`).all()
+    .map(row=>identity(row as unknown as Row,now));
+}
+
+/** Read-only inspection can meet a queue from before #691, whose listener rows lack who paused them. */
+function listenerColumns(db:DatabaseSync){
+  return db.prepare("SELECT 1 FROM pragma_table_info('watch_listeners') WHERE name='paused_by'").get()?'l.paused,l.paused_by,l.paused_at':'l.paused';
 }
 
 export class SuperagentQueue {
@@ -361,7 +376,8 @@ export class SuperagentQueue {
   }
 
   credential(name:string){
-    const row=this.db.prepare('SELECT * FROM watch_superagents WHERE name=?').get(name) as Row|undefined;
+    const row=this.db.prepare(`SELECT o.*,${listenerColumns(this.db)} FROM watch_superagents o LEFT JOIN watch_listeners l USING(name)
+      WHERE o.name=?`).get(name) as Row|undefined;
     if(!row)throw Error('No superagent is installed with that name.');
     return row;
   }
@@ -396,7 +412,7 @@ export class SuperagentQueue {
   hasSuperagents(){return !!this.db.prepare('SELECT 1 FROM watch_superagents LIMIT 1').get();}
 
   get(name:string,now=Date.now()):SuperagentIdentity {
-    const view=identity(this.credential(name),now,this.paused(name));
+    const view=identity(this.credential(name),now);
     const waking=this.waking(name,now);
     return waking?{...view,waking}:view;
   }
@@ -430,10 +446,32 @@ export class SuperagentQueue {
     if([...grant,...revoke].some(p=>!superagentPermissions.includes(p)))
       throw Error('Choose permissions from '+superagentPermissions.join(', ')+'.');
     const grantStart=grant.includes('start')&&!revoke.includes('start'),changeStart=grantStart||revoke.includes('start');
-    const grantOwner=grant.includes('owner')&&!revoke.includes('owner'),changeOwner=grantOwner||revoke.includes('owner');
     if(changeStart&&!start?.project)throw Error('Choose --project <id> when changing the start grant.');
     if(grantStart&&start?.snapshot?.project!==start?.project)throw Error('The start grant needs the approved project configuration.');
+    return this.transact(()=>this.applyPermissions(name,grant,revoke,start,now));
+  }
+
+  /**
+   * Changes permissions and sets owner authority to exactly these projects (`*` for every project) in one transaction,
+   * so a refused project leaves everything as it was (#828, dashboard).
+   */
+  setPermissionsAndOwnerProjects(name:string,grant:SuperagentPermission[],revoke:SuperagentPermission[],projects:string[],now=Date.now()){
+    if([...grant,...revoke].some(p=>p==='start'||p==='owner'||!superagentPermissions.includes(p)))
+      throw Error('Choose permissions from '+superagentPermissions.filter(p=>p!=='start'&&p!=='owner').join(', ')+'.');
     return this.transact(()=>{
+      this.applyPermissions(name,grant,revoke,undefined,now);
+      const current=identity(this.credential(name),now).ownerProjects??[],wanted=[...new Set(projects)];
+      for(const project of wanted.filter(item=>!current.includes(item)))this.applyPermissions(name,['owner'],[],{project},now);
+      for(const project of current.filter(item=>!wanted.includes(item)))this.applyPermissions(name,[],['owner'],{project},now);
+      return identity(this.credential(name),now).permissions;
+    });
+  }
+
+  private applyPermissions(name:string,grant:SuperagentPermission[],revoke:SuperagentPermission[],
+    start:{project:string;snapshot?:ProjectStartGrant}|undefined,now:number):SuperagentPermission[]{
+    const grantStart=grant.includes('start')&&!revoke.includes('start'),changeStart=grantStart||revoke.includes('start');
+    const grantOwner=grant.includes('owner')&&!revoke.includes('owner'),changeOwner=grantOwner||revoke.includes('owner');
+    {
       const current=identity(this.credential(name),now);
       if(!grant.length&&!revoke.length)return current.permissions;
       const next=[...new Set([...current.permissions,...grant])].filter(permission=>permission!=='start'&&permission!=='owner'&&!revoke.includes(permission));
@@ -450,7 +488,8 @@ export class SuperagentQueue {
           ownerProjects=[...ownerProjects,project??allProjects];
         }
         this.db.prepare('UPDATE watch_superagents SET owner_projects=? WHERE name=?').run(JSON.stringify(ownerProjects),name);
-        this.append({superagent:'owner',action:grantOwner?'grant owner':'revoke owner',reason:`${name} · ${project??'all projects'}`,
+        this.append({superagent:'owner',action:grantOwner?'grant owner':'revoke owner',
+          reason:`${name} · ${project===undefined||project===allProjects?'all projects':project}`,
           decision:ownerProjects.map(item=>item===allProjects?'all projects':item).join(', ')||'none',result:'ok'},now);
       }
       let startGrants=current.startGrants??[];
@@ -470,7 +509,7 @@ export class SuperagentQueue {
       if([...grant,...revoke].some(permission=>permission!=='start'&&permission!=='owner'))
         this.append({superagent:'owner',action:'change superagent permissions',reason:name,decision:next.join(', '),result:'ok'},now);
       return [...next,...startGrants.length?['start' as const]:[],...ownerProjects.length?['owner' as const]:[]];
-    });
+    }
   }
 
   require(name:string,permission:SuperagentPermission,action:string=permission,event?:string,now=Date.now()){
@@ -485,11 +524,16 @@ export class SuperagentQueue {
 
   paused(name:string){return !!this.db.prepare('SELECT paused FROM watch_listeners WHERE name=?').get(name)?.paused;}
 
-  pause(name:string,paused:boolean,now=Date.now()){
+  /**
+   * Pauses or resumes a listener. `by` is who asked: `owner` (terminal or dashboard) or the superagent identity holding `manage`.
+   * Only the owner's resume also lifts a wake safety stop (run too long, launcher failures); a superagent cannot lift its own.
+   * Returns false when the listener was already in that state.
+   */
+  pause(name:string,paused:boolean,now=Date.now(),by='owner'){
     return this.transact(()=>{
       if(!this.db.prepare('SELECT 1 FROM watch_registrations WHERE name=?').get(name))throw Error('No watcher is registered with that name.');
-      const autoPaused=this.wakeConfig(name)?.paused_reason;
-      if(this.paused(name)===paused&&(paused||!autoPaused))return;
+      const owner=by==='owner',autoPaused=owner&&this.wakeConfig(name)?.paused_reason;
+      if(this.paused(name)===paused&&(paused||!autoPaused))return false;
       if(!paused){
         this.db.prepare("UPDATE watch_registrations SET history_through=(SELECT value FROM watch_meta WHERE key='tail') WHERE name=?").run(name);
         this.db.prepare(`INSERT OR IGNORE INTO watch_priority_reads(name,seq)
@@ -499,15 +543,17 @@ export class SuperagentQueue {
           AND seq IN (SELECT seq FROM watch_events WHERE kind='goal-ended')`).run(name);
       }
       this.settleRegistration(name,now);
-      this.db.prepare(`INSERT INTO watch_listeners(name,paused,resumed_at) VALUES (?,?,?)
-        ON CONFLICT(name) DO UPDATE SET paused=excluded.paused,resumed_at=coalesce(excluded.resumed_at,resumed_at)`)
-        .run(name,Number(paused),paused?null:iso(now));
+      this.db.prepare(`INSERT INTO watch_listeners(name,paused,resumed_at,paused_by,paused_at) VALUES (?,?,?,?,?)
+        ON CONFLICT(name) DO UPDATE SET paused=excluded.paused,resumed_at=coalesce(excluded.resumed_at,resumed_at),
+          paused_by=excluded.paused_by,paused_at=excluded.paused_at`)
+        .run(name,Number(paused),paused?null:iso(now),paused?by:null,paused?iso(now):null);
       if(this.isSuperagent(name)){
         if(paused)this.recordPauseBoundary(name);
         else this.refreshOffers(name,now+this.credential(name).pickup);
       }
-      if(!paused)this.db.prepare('UPDATE watch_superagent_waking SET paused_reason=NULL,failures=0 WHERE name=?').run(name);
-      this.append({superagent:'owner',action:paused?'pause watcher':'resume watcher',reason:name,result:'ok'},now);
+      if(!paused&&owner)this.db.prepare('UPDATE watch_superagent_waking SET paused_reason=NULL,failures=0 WHERE name=?').run(name);
+      this.append({superagent:by,action:paused?'pause watcher':'resume watcher',reason:name,result:'ok'},now);
+      return true;
     });
   }
 
@@ -995,16 +1041,19 @@ export class SuperagentQueue {
     });
   }
 
-  private recordOwnerOverride(event:string,work:Work|undefined,now:number){
+  /** Who an owner action is logged under: the owner, or the identity the owner delegated its authority to (#828). */
+  private static ownerActor(by:string){return by==='owner'?{superagent:'owner'}:{superagent:by,authority:'owner' as const};}
+
+  private recordOwnerOverride(event:string,work:Work|undefined,now:number,by='owner'){
     const name=work?.claim_name??work?.intent_by;
     if(!name||name==='owner')return;
     this.abandonClaim(event,now);
-    this.append({superagent:'owner',event,action:work?.claim_name?'override claim':'override decision',reason:name,result:'ok'},now);
+    if(name!==by)this.append({...SuperagentQueue.ownerActor(by),event,action:work?.claim_name?'override claim':'override decision',reason:name,result:'ok'},now);
   }
 
-  private fenceForOwner(id:string,seq:number,work:Work|undefined,now:number){
+  private fenceForOwner(id:string,seq:number,work:Work|undefined,now:number,by='owner'){
     const claimant=this.liveClaim(work,now)?.claim_name;
-    this.recordOwnerOverride(id,work,now);
+    this.recordOwnerOverride(id,work,now,by);
     const until=now+superagentDefaults.leaseMs;
     this.db.prepare('INSERT OR IGNORE INTO watch_superagent_work(seq) VALUES (?)').run(seq);
     this.db.prepare(`UPDATE watch_superagent_work SET claim_name='owner',claim_run=NULL,claimed=?,lease_until=?,handling_name='owner',
@@ -1017,26 +1066,30 @@ export class SuperagentQueue {
       .run(goal,outcome??'',id);
   }
 
-  takeOver(id:string,now=Date.now()){
+  /** The owner takes a hold over. `by` names the identity acting with delegated owner authority, for the audit. */
+  takeOver(id:string,now=Date.now(),by='owner'){
     this.withWork(id,undefined,now,({seq,work})=>{
-      if(work)this.fenceForOwner(id,seq,work,now);
+      if(work)this.fenceForOwner(id,seq,work,now,by);
     });
   }
 
-  ownerAnswered(id:string,action:string,decision:string|undefined,reason:string|undefined,now=Date.now()){
+  ownerAnswered(id:string,action:string,decision:string|undefined,reason:string|undefined,now=Date.now(),by='owner'){
     return this.withWork(id,undefined,now,({seq,work,event,outcome})=>{
-      const prior=this.db.prepare(`SELECT 1 FROM watch_superagent_log WHERE superagent='owner' AND json_extract(body,'$.event')=?
+      const prior=this.db.prepare(`SELECT 1 FROM watch_superagent_log WHERE superagent IN ('owner',?) AND json_extract(body,'$.event')=?
         AND json_extract(body,'$.action')=? AND json_extract(body,'$.decision') IS ? AND json_extract(body,'$.result')='handled'`)
-        .get(id,action,decision??null);
-      this.recordOwnerOverride(id,work,now);
+        .get(by,id,action,decision??null);
+      this.recordOwnerOverride(id,work,now,by);
       if(work?.claim_name)this.clearClaim(seq);
       this.db.prepare(`INSERT INTO watch_superagent_work(seq,handled) VALUES (?,?)
         ON CONFLICT(seq) DO UPDATE SET handled=excluded.handled,intent=NULL,intent_by=NULL,attempt=NULL,applied=NULL`).run(seq,now);
       closeHandledWatchWarning(this.db,id,now,true);
       if(event.goal)this.clearSuperagentAnswer(event.goal,outcome,id);
       if(!prior){
-        const record=this.append({superagent:'owner',event:id,action,decision,reason,goal:event.goal??undefined,outcome,result:'handled'},now);
+        const record=this.append({...SuperagentQueue.ownerActor(by),event:id,action,decision,reason,goal:event.goal??undefined,outcome,result:'handled'},now);
         this.recordResolution(seq,event,work,record,now);
+        // The dashboard names the identity that decided with delegated owner authority, as it does for a superagent's answer.
+        if(by!=='owner'&&event.goal)
+          this.db.prepare('INSERT OR REPLACE INTO watch_superagent_answers VALUES (?,?,?)').run(event.goal,outcome??'',JSON.stringify(record));
       }
     });
   }

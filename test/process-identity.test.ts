@@ -2,6 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync,spawn} from 'node:child_process';
 import {once} from 'node:events';
+import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {processIdentity} from '../src/process-identity.ts';
 
@@ -19,17 +20,22 @@ test('native identity matches retained Windows ticks and distinguishes a termina
   }finally{if(child.exitCode===null&&child.signalCode===null){const exited=once(child,'exit');child.kill();await exited;}}
 });
 
-test('Linux identity is the process start time in epoch centiseconds and distinguishes a terminated process',
+test('Linux identity is the boot plus the process start time and distinguishes a terminated process',
   {skip:process.platform!=='linux'&&'Linux process identity'},async()=>{
-  const before=Math.floor(Date.now()/10);
+  // #761: keyed on the kernel boot_id, not the wall-clock boot time that moves when the clock is stepped.
+  const bootId=readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim().replaceAll('-','');
+  const prefix=BigInt('0x'+bootId.slice(0,12))*10n**15n;
+  const uptime=BigInt(Math.floor(Number(readFileSync('/proc/uptime','utf8').split(' ')[0])*100));
   const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
   try{
     assert.ok(child.pid);
     const identity=processIdentity(child.pid);
     assert.match(identity??'',/^[1-9]\d+$/);
     assert.equal(processIdentity(child.pid),identity);
-    // Boot time has one-second resolution, so allow it on either side of the spawn.
-    assert.ok(Math.abs(Number(identity)-before)<300,`${identity} is not near ${before}`);
+    const started=BigInt(identity!)-prefix;
+    assert.ok(started>=0n&&started<10n**15n,'the identity carries this boot\'s prefix');
+    assert.ok(started<=uptime+100n&&uptime-started<300n,`start ${started} is not near uptime ${uptime}`);
+    assert.ok(BigInt(identity!)>BigInt(processIdentity(process.pid)!),'a child orders after its parent');
     assert.notEqual(processIdentity(process.pid),identity);
     const exited=once(child,'exit');child.kill();await exited;
     assert.equal(processIdentity(child.pid),undefined);

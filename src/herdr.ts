@@ -208,7 +208,8 @@ export class HerdrAdapter {
   constructor(executable?: string, environment: NodeJS.ProcessEnv = process.env) {
     this.environment = environment;
     this.executable = executable ?? process.env.HERDR_CORE_PATH ??
-      (process.platform === 'win32' ? defaultHerdrCorePath() : 'hc');
+      // Off Windows the installer's path comes first too; a PATH lookup is the fallback for other layouts.
+      (process.platform === 'win32' || existsSync(defaultHerdrCorePath()) ? defaultHerdrCorePath() : 'hc');
   }
 
   private async command(args: string[]): Promise<Record<string, unknown>> {

@@ -7,11 +7,19 @@ import {spawn} from 'node:child_process';
 
 const fail=message=>{throw new Error(message);};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** The same identity src/linux-process-identity.ts reports: boot time plus start time, in centiseconds. */
+/** The same identity src/linux-process-identity.ts reports: a boot_id prefix plus the start time in ticks. */
 function identity(pid){
- const btime=/^btime (\d+)$/m.exec(readFileSync('/proc/stat','utf8'))?.[1]??fail('Could not establish process identity');
+ let prefix;
+ try{
+  const id=readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim().replaceAll('-','');
+  if(/^[0-9a-f]{32}$/i.test(id))prefix=BigInt('0x'+id.slice(0,12))*10n**15n;
+ }catch{/* Older kernels. */}
+ if(prefix===undefined){
+  const btime=/^btime (\d+)$/m.exec(readFileSync('/proc/stat','utf8'))?.[1]??fail('Could not establish process identity');
+  prefix=BigInt(btime)*100n;
+ }
  const stat=readFileSync(`/proc/${pid}/stat`,'utf8'),started=stat.slice(stat.lastIndexOf(')')+2).split(' ')[19];
- return String(BigInt(btime)*100n+BigInt(started));
+ return String(prefix+BigInt(started));
 }
 
 async function main(args){

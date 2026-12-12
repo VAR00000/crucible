@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { FactoryStore } from './store.ts';
 import { GitDelivery } from './git.ts';
+import {deliveryProject,discardCreatedDelivery,retainCreatedDelivery} from './delivery-branch.ts';
 import { loadProject, projectFileName, type Project } from './project.ts';
 import {samePath} from './path-identity.ts';
 import { attachOrchestrator, callerCoreTerminal, chat } from './chat.ts';
@@ -68,11 +69,11 @@ const commands: Record<string, CommandSyntax> = {
     operands: [0,2], options: ['plain','native','internal-foreground',...permissions]},
   init: {usage: ' [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private | --public] [--force] [--yes] [--dry-run] [--json]'+permissionUsage,
     operands: [0,1], options: ['id','check','backend-cli','model','reasoning','github','private','public','force','yes','dry-run','json',...permissions]},
-  intake: {usage: ' <project.json> <message.txt> [intake-id] [--json]'+permissionUsage+superagentUsage, operands: [2,3], options: ['json','retry-from','retry-report',...permissions]},
+  intake: {usage: ' <project.json> <message.txt> [intake-id] [--delivery-branch <branch>] [--json]'+permissionUsage+superagentUsage, operands: [2,3], options: ['json','retry-from','retry-report','delivery-branch',...permissions]},
   send: {usage: ' <intake-id> <session-id> <request-uuid> <message.txt>', operands: [4,4]},
   conversation: {usage: ' [intake-id]'+superagentUsage, operands: [0,1]},
   delegate: {usage: ' <intake-id> <revision> [--dispatch-as-is]'+permissionUsage, operands: [2,2], options: [...permissions,'dispatch-as-is']},
-  submit: {usage: ' <project.json> <brief.json>'+permissionUsage+superagentUsage, operands: [2,2], options: permissions},
+  submit: {usage: ' <project.json> <brief.json> [--delivery-branch <branch>]'+permissionUsage+superagentUsage, operands: [2,2], options: ['delivery-branch',...permissions]},
   status: {usage: ' [--intake <intake-id> [outcome]]'+superagentUsage, operands: [0,1], options: ['intake','json']},
   'backfill-acceptance': {usage: ' [--apply]', options: ['apply']},
   version: {usage: ' [--json]', options: ['json']},
@@ -85,6 +86,8 @@ const commands: Record<string, CommandSyntax> = {
   'project archive': {usage: ' <project-id>', operands: [1,1]},
   'project unarchive': {usage: ' <project-id>', operands: [1,1]},
   'contract check': {usage: ' [project] [--json]', operands: [0,1], options: ['json']},
+  'triage report': {usage: ' [--json]', options: ['json']},
+  'architecture check': {usage: ' [directory] [--words <n>]', operands: [0,1], options: ['words']},
   open: {usage: ' <intake-id>', operands: [1,1]},
   config: {usage: ' [project.json] [--json]'+permissionUsage, operands: [0,1], options: ['json',...permissions]},
   cleanup: {usage: ' [--scratch | <project.json>]', options: ['scratch'], operands: [0,1]},
@@ -134,6 +137,8 @@ const commands: Record<string, CommandSyntax> = {
   'superagent recheck': {usage:' <event> --reason <text>'+superagentUsage+jsonUsage,operands:[1,1],requires:'reason',options:['reason','json']},
   'superagent limits': {usage:' <name>'+wakeLimitUsage+jsonUsage,operands:[1,1],options:[...wakeLimitOptions,'json']},
   'superagent reset-session': {usage:' <name>'+jsonUsage,operands:[1,1],options:['json']},
+  'superagent pause': {usage:' <name>'+superagentUsage+jsonUsage,operands:[1,1],options:['json']},
+  'superagent resume': {usage:' <name>'+superagentUsage+jsonUsage,operands:[1,1],options:['json']},
   'remote-run list': {usage:' --as <name>',operands:[0,0],requires:'as'},
   'remote-run brief': {usage:' <request-id> --as <name>',operands:[1,1],requires:'as'},
   'remote-run started': {usage:' <request-id> --session <id> [--url <url>] --as <name>',operands:[1,1],requires:'as',options:['session','url']},
@@ -150,6 +155,7 @@ const commands: Record<string, CommandSyntax> = {
   'setup budget': {usage:' [--goal <tokens|usd:amount>] [--day <tokens|usd:amount>] [--project <project>]',options:['goal','day','project']},
   'setup decline': {usage:' <stage> [--project <project>]',operands:[1,1],options:['project']},
   'setup tracker none': {usage:' [--project <project>]',options:['project']},
+  'setup intake': {usage:' <suggest|auto|skip> [--project <project>]',operands:[1,1],options:['project']},
   'setup status': {usage:' [<project>] [--verify-checks]'+jsonUsage,operands:[0,1],options:['json','verify-checks']},
   setup: {usage: ' [--install <checkout>] [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
     options: ['install','yes','answers','dry-run','use-existing','separate'], installer: true},
@@ -160,7 +166,7 @@ const commands: Record<string, CommandSyntax> = {
     options: ['install','state','stop-only'], installer: true},
   'skill-freshness-check': {usage: '', internal: true},
 };
-const valueOptions = new Set(['state','internal-foreground','id','check','backend-cli','model','reasoning','origin','intake','retry-from','retry-report',
+const valueOptions = new Set(['words','state','delivery-branch','internal-foreground','id','check','backend-cli','model','reasoning','origin','intake','retry-from','retry-report',
   'name','project','goal','day','events','wake','command','webhook','secret-file','timeout','install','answers','channel','since',
   'kind','max-wait','max-duration','owner-pid',
   'as','session','url','commit','tool','grant','revoke','cron','at','note','reason','event','outcome','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
@@ -218,7 +224,7 @@ function parseCommandLine(input: string[]) {
   const setupAction='setup '+words.slice(0,2).join(' ');
   const actionWords=base==='setup'&&Object.hasOwn(commands,setupAction)?2:1;
   const child = base+' '+words.slice(0,actionWords).join(' ');
-  const grouped=['watch','project','contract','notify','lease','superagent','schedule','remote-run'].includes(base??'');
+  const grouped=['watch','project','contract','architecture','triage','notify','lease','superagent','schedule','remote-run'].includes(base??'');
   const subcommand = (grouped||base==='setup')&&Object.hasOwn(commands,child);
   const name = subcommand ? child : base;
   if (subcommand) words.splice(0,actionWords);
@@ -332,12 +338,17 @@ function parseCommandLine(input: string[]) {
 const input = process.argv.slice(2);
 const {args,options,spec,command:commandName,watcher,lease,commandArgs,foregroundLaunch,flags} = parseCommandLine(input);
 const startupCommand = args[0]!;
+// A project check: it reads only the repository, before any Factory state or startup work.
+if(commandName==='architecture check'){
+  const {architectureCheck}=await import('./architecture-budget.ts');
+  process.exit(architectureCheck(args[2],options.get('words')));
+}
 const asSuperagent=options.get('as'),superagentToken=process.env.CRUCIBLE_SUPERAGENT_TOKEN,superagentRun=process.env.CRUCIBLE_SUPERAGENT_RUN;
 const missingIntakeIdentity='Intake without --as would act as owner. Use --as <name> for the scoped superagent identity or ask the owner to run this command.';
 /** Owner commands that a connected superagent chat may not run without --as: goal and hold control and permission changes. */
 const ownerControlCommands=new Set(['intake','submit','delegate','send','amend','pause','resume','cancel','retry','narrow','recheck','run','discard','dismiss','land',
   'superagent answer','superagent recheck','superagent permissions','superagent remove','superagent limits','superagent reset-session',
-  'schedule add','schedule remove','watch register','watch unregister','remote-run cancel-request','project archive','project unarchive','promote-lesson']);
+  'superagent pause','superagent resume','schedule add','schedule remove','watch register','watch unregister','remote-run cancel-request','project archive','project unarchive','promote-lesson']);
 const ownerOnlyInChat=(command:string)=>`${command[0]!.toUpperCase()+command.slice(1)} without --as would act as owner, and a connected superagent chat `+
   'cannot act as owner, even when the person approves it in the chat. Use --as <name> for the scoped superagent identity; it runs owner goal commands only '+
   'with owner authority the owner delegated to it (crucible superagent permissions <name> --grant owner, from their own terminal or the dashboard). For a ruling on a held ticket, '+
@@ -392,7 +403,7 @@ if(startupCommand==='cleanup'&&options.has('scratch')&&!asSuperagent){
 const stateOption = options.get('state');
 const explicitState = stateOption ?? stateOverride();
 const previewDashboard = startupCommand==='dashboard'&&dashboardPreview();
-const readOnly = previewDashboard||['status','version','--version','whatsnew','config','conversation','watch','backfill-acceptance'].includes(startupCommand);
+const readOnly = previewDashboard||['status','version','--version','whatsnew','config','conversation','watch','backfill-acceptance','triage'].includes(startupCommand);
 let installation: Installation | undefined;
 try {
   installation = readInstallation(distributionRoot);
@@ -443,7 +454,7 @@ if(ownerControlCommands.has(commandName)&&!asSuperagent){
     console.error(message);
     if(message===ownerOnlyInChat(commandName)||message===missingIntakeIdentity){
       const {auditSuperagentCommand}=await import('./superagent-actions.ts');
-      auditSuperagentCommand(state,'owner',commandName,undefined,'Refused in a connected superagent chat');
+      auditSuperagentCommand(state,'owner',commandName,undefined,'Refused in a connected superagent chat','refused');
     }
     process.exit(1);
   }
@@ -452,6 +463,8 @@ const jsonOutput = options.has('json');
 const output=()=>reportOutput(state);
 const root = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../' : '../../', import.meta.url));
 let superagentContext:SuperagentInvocation|undefined,delegatedOwner:SuperagentInvocation|undefined;
+/** Who the audit names for an owner action: the identity acting with delegated owner authority, else the owner (#828). */
+const ownerActor=()=>delegatedOwner?.actor.name??'owner';
 /**
  * Checks every file a delegated owner command names for credentials, as the handlers will read them: the raw text and,
  * for JSON, the decoded text, so an escaped token (\uXXXX) is caught too, and without NULs (UTF-16 text read as UTF-8).
@@ -595,7 +608,8 @@ if(commandName.startsWith('setup ')){
       ?resolve(/\.json$/i.test(selector)?join(selector,'..'):selector):process.cwd(),state);
     const {writeSetupSettings}=await import('./setup-settings.ts');
     const file=await writeSetupSettings(state,selector,commandName,args.slice(commandName.split(' ').length),options,commandArgs);
-    writeFileSync(1,output().text('Saved project setup in '+file)+'\n');
+    // Unlike init, setup commands leave the edit uncommitted, so the owner reviews it with their other changes (#864).
+    writeFileSync(1,output().text('Saved project setup in '+file+'. The change is not committed; commit it once you approve it.')+'\n');
   }catch(error){
     writeFileSync(2,output().text((error as Error).message)+'\n');
     process.exitCode=1;
@@ -676,8 +690,15 @@ try{
   }
 }catch(error){console.error(String(error));process.exit(1);}
 if(!superagentContext&&explicitState===undefined&&((startupCommand==='chat'&&!args[1])||temporalIntakeCommand||
-  ['status','conversation','watch','open','send','cleanup','dashboard','notify','project','discard','dismiss','land','backfill-acceptance'].includes(startupCommand))){
+  ['status','conversation','watch','open','send','cleanup','dashboard','notify','project','discard','dismiss','land','backfill-acceptance','triage'].includes(startupCommand))){
   state=await repositoryState(process.cwd(),state);
+}
+if(commandName==='triage report'){
+  // What automatic triage would have applied, next to the owner's answers (#593). Read-only.
+  const {formatTriageDryRunReport,readTriageDryRun,triageDryRunReport}=await import('./triage-dry-run.ts');
+  const report=triageDryRunReport(readTriageDryRun(join(state,'factory.sqlite')));
+  console.log(jsonOutput?output().json(report,2):output().text(formatTriageDryRunReport(report)));
+  process.exit(0);
 }
 if(commandName==='contract check'){
   const {contractCheck}=await import('./contract-cli.ts');
@@ -740,7 +761,11 @@ if(!superagentContext&&!readOnly&&((['chat','intake','submit','delegate'].includ
 let releaseForeground: (() => void) | undefined;
 try {
   const command = startupCommand;
-  if(!superagentContext&&['status','conversation','run','pause','resume','cancel','discard','dismiss','submit','delegate'].includes(command)){
+  const branch=options.get('delivery-branch');
+  const caller=superagentContext??delegatedOwner;
+  if(branch&&caller)assertSuperagentStartText(state,caller.token,branch);
+  // A delegated identity's request is already logged under its own name when it is authorized (#828).
+  if(!superagentContext&&!delegatedOwner&&['status','conversation','run','pause','resume','cancel','discard','dismiss','submit','delegate'].includes(command)){
     const {auditSuperagentCommand}=await import('./superagent-actions.ts');
     auditSuperagentCommand(state,'owner',command,undefined,undefined,'requested');
   }
@@ -912,7 +937,11 @@ try {
       if(!retried)throw Error('A retry report needs the original Run again goal and ticket.');
       try{report=JSON.parse(readFileSync(reportFile,'utf8'));}catch{/* The retained report may still be available. */}
     }
-    const retryFrom = retried ? retryOrigin(store,retried,project,message,report) : undefined;
+    if(branch&&(previous||retried))throw Error('Choose a delivery branch only on a fresh request. Replies and retries keep their branch.');
+    const retryId=retried?.match(/^([^/]+)\/(.+)$/)?.[1];
+    const prior=(previous??(retryId?store.intake(retryId):undefined))?.temporalProject;
+    const retainedProject=prior?.delivery?await deliveryProject(store,project,undefined,prior,!!retried):project;
+    const retryFrom = retried ? retryOrigin(store,retried,retainedProject,message,report) : undefined;
     if (previous && previous.project !== project.id) throw new Error('Conversation belongs to another project');
     if (previous?.dashboardDismissedAt) throw Error('This conversation has been closed. Start a new intake.');
     if (previous?.projectConfigFile && previous.projectConfigFile.toLowerCase() !== project.configFile?.toLowerCase())
@@ -941,15 +970,19 @@ try {
       }
       if (previous && store.intake(previous.id).revision !== previous.revision) throw new Error('Stale intake revision');
       const {recordOwnerHold}=await import('./superagent-actions.ts');
-      const ownerReply=previous&&(continuing||!previous.pending)?recordOwnerHold(state,previous.id,undefined,undefined,'planning'):undefined;
+      const ownerReply=previous&&(continuing||!previous.pending)?recordOwnerHold(state,previous.id,undefined,undefined,'planning',ownerActor()):undefined;
+      const selected=branch?await deliveryProject(store,project,branch):retainedProject;
       let intake = previous;
       if (!intake) {
-        intake = start ? retainSuperagentStart(store,state,start,message)
-          : store.createIntake(project.id, message, { backend: backend ?? null, project, retryFrom });
+        try{
+          intake = start ? retainSuperagentStart(store,state,{...start,project:selected},message)
+            : store.createIntake(project.id, message, { backend: backend ?? null, project:selected, retryFrom });
+        }catch(error){await discardCreatedDelivery(store,selected);throw error;}
+        retainCreatedDelivery(selected);
       } else if (continuing) {
-        intake = store.continueIntakePlanning(intake.id,intake.revision,message,project,backend??null);
+        intake = store.continueIntakePlanning(intake.id,intake.revision,message,selected,backend??null);
       } else if (!intake.pending) {
-        intake = store.requestIntakeMessage(intake.id, message, { revision: intake.revision, backend: backend ?? null, project });
+        intake = store.requestIntakeMessage(intake.id, message, { revision: intake.revision, backend: backend ?? null, project:selected });
       } else if (!intake.temporalProject || (intake.temporalBackend === undefined && !intake.temporalTurnInvocation)) {
         intake = store.updateIntake(intake.id, intake.revision, {
           temporalProject: intake.temporalProject ?? project,
@@ -1013,7 +1046,7 @@ try {
       delegateSelectedTemporalIntake(store,state,args[1]!,revision,yoloFlag,dispatchAsIs,ownerStart);
     // The owner's start (dashboard or terminal) answers the plan's planning hold (#38).
     const {ownerStartsPlan}=await import('./superagent-actions.ts');
-    console.log(output().json(superagentContext?await delegate(false):await ownerStartsPlan(state,store,args[1]!,dispatchAsIs,delegate),2));
+    console.log(output().json(superagentContext?await delegate(false):await ownerStartsPlan(state,store,args[1]!,dispatchAsIs,delegate,ownerActor()),2));
   } else if (temporalIntakeCommand) {
     const intake = options.get('intake')!;
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
@@ -1086,7 +1119,7 @@ try {
         }finally{queue.close();}
       }else{
         const {recordOwnerHold}=await import('./superagent-actions.ts');
-        const record=recordOwnerHold(state,intake,outcome,undefined,outcome?'ticket':'final-review');
+        const record=recordOwnerHold(state,intake,outcome,undefined,outcome?'ticket':'final-review',ownerActor());
         const result=await requestTemporalRecheck(store,intake,address,outcome);
         console.log(output().json({...result,intake,outcome},2));
         if(result.status==='not-applicable'){
@@ -1104,7 +1137,7 @@ try {
         ? { kind: 'amend' as const, expectedRevision, updateId, instruction: readFileSync(args[5]!, 'utf8'), outcome: args[6] }
         : { kind: command as 'pause'|'resume', expectedRevision, updateId, outcome: args[5] };
       const {recordOwnerHold}=await import('./superagent-actions.ts');
-      const record=control.kind==='amend'?recordOwnerHold(state,intake,control.outcome,undefined,'ticket'):undefined;
+      const record=control.kind==='amend'?recordOwnerHold(state,intake,control.outcome,undefined,'ticket',ownerActor()):undefined;
       console.log(output().json(await requestTemporalControl(store,intake,address,control),2));
       if(control.kind==='amend')record?.('amend',control.instruction,undefined);
     }
@@ -1183,15 +1216,20 @@ try {
     ensureTemporalRoute(store, project);
     {
       if (dependencies.length) throw new Error('Temporal submissions need a brief without legacy job dependencies');
-      await new GitDelivery().target(project);
-      if (!store.temporalRouteForRepository(project.repo)) throw new Error('The Temporal repository route changed during submission');
-      const capturedBrief={outcome:brief.outcome,acceptance:brief.acceptance,dependencies,effect:brief.effect};
-      const intake = start ? retainSuperagentStart(store,state,start,brief.outcome,capturedBrief)
-        : store.createIntake(project.id,brief.outcome,{brief:capturedBrief,project});
+      const selected=await deliveryProject(store,project,branch);
+      let intake;
+      try{
+        await new GitDelivery().target(selected);
+        if (!store.temporalRouteForRepository(project.repo)) throw new Error('The Temporal repository route changed during submission');
+        const capturedBrief={outcome:brief.outcome,acceptance:brief.acceptance,dependencies,effect:brief.effect};
+        intake = start ? retainSuperagentStart(store,state,{...start,project:selected},brief.outcome,capturedBrief)
+          : store.createIntake(project.id,brief.outcome,{brief:capturedBrief,project:selected});
+      }catch(error){await discardCreatedDelivery(store,selected);throw error;}
+      retainCreatedDelivery(selected);
       const { delegateSelectedTemporalIntake } = await import('./temporal-delegation.ts');
       try {
         const receipt = await delegateSelectedTemporalIntake(store, state, intake.id, intake.revision, yoloFlag);
-        console.log(output().json({intake:intake.id,...receipt},2));
+        console.log(output().json({intake:intake.id,...(selected.delivery?{deliveryBranch:selected.target}:{}),...receipt},2));
       } catch (error) {
         const retained = store.intake(intake.id);
         console.error(`Submission retained as intake ${retained.id}, revision ${retained.revision}.`);
@@ -1208,7 +1246,7 @@ try {
     const message=auditError(error,audited.token);
     const {auditSuperagentCommand}=await import('./superagent-actions.ts');
     auditSuperagentCommand(state,audited.actor.name,commandName,options.get('event'),message,
-      error instanceof SuperagentStartRefused?'refused':'failed');
+      error instanceof SuperagentStartRefused?'refused':'failed',delegatedOwner?'owner':undefined);
     console.error(output().text(message));
   }else console.error(redactCredentials(String(error)));
   process.exitCode = 1;

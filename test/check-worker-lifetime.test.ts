@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {checkRecordPath} from '../src/check-records.ts';
 import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
@@ -110,7 +111,7 @@ test('stopping a check also contains its Core-created worker and preserves an un
   while((!existsSync(marker)||!existsSync(join(root,'worker','child.json'))||!existsSync(join(root,'unrelated','child.json')))&&Date.now()<deadline)await delay(20);
   assert.ok(existsSync(marker),'The check must launch its actual Core worker');handle=JSON.parse(readFileSync(marker,'utf8'));
   assert.ok(existsSync(join(root,'worker','child.json')));assert.ok(existsSync(join(root,'unrelated','child.json')));
-  owner=readFileSync(join(tmpdir(),'herdr-factory-checks',checkWorkspaceKey(workspace)+'.owner'),'utf8').trim().split(/\r?\n/);
+  owner=readFileSync(checkRecordPath(checkWorkspaceKey(workspace)+'.owner'),'utf8').trim().split(/\r?\n/);
   assert.equal(processIdentity(Number(owner[1])),owner[2]);assert.ok(inspectWorkerJob(handle!.id)>0);
   inspectWorkerJob(owner[0]!,true);
   const stopped=Date.now()+3000;while(inspectWorkerJob(handle!.id)>0&&Date.now()<stopped)await delay(20);
@@ -118,7 +119,7 @@ test('stopping a check also contains its Core-created worker and preserves an un
   assert.ok(inspectWorkerJob(unrelated.id)>0,'The independent Core worker must remain alive');
  }finally{
   if(!handle&&existsSync(marker))handle=JSON.parse(readFileSync(marker,'utf8'));
-  const ownerFile=join(tmpdir(),'herdr-factory-checks',checkWorkspaceKey(workspace)+'.owner');
+  const ownerFile=checkRecordPath(checkWorkspaceKey(workspace)+'.owner');
   if(!owner&&existsSync(ownerFile))owner=readFileSync(ownerFile,'utf8').trim().split(/\r?\n/);
   if(owner&&inspectWorkerJob(owner[0]!)>0)inspectWorkerJob(owner[0]!,true);
   if(handle)await adapter.stop(handle);

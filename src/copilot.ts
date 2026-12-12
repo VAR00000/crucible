@@ -6,6 +6,7 @@ import { invocationTimeouts } from './timeouts.ts';
 import {copilotSessionArgs} from './copilot-session.ts';
 import {engineeringGuidance,engineeringMethods,instructionRoot,nativeSkillRoot,rolePromptsDirectory,withPlanningCases} from './engineering-skills.ts';
 import {intakeSteeringInstruction,routeSuggestion} from './intake-workflow.ts';
+import {planningBudgetLine} from './invocation-cost.ts';
 import {architectureRules,architectureRulesLine,recordedArchitecture} from './architecture.ts';
 import {readLessons} from './lessons.ts';
 import {hasMvpReviewPolicy,type MvpReviewBinding} from './mvp-verdict.ts';
@@ -16,6 +17,7 @@ import {ROLE_ASSIGNMENT} from './invariant-verdict.ts';
 import {requiredProjectChecks} from './project.ts';
 import {issueReviewSource,roleIssueFiles} from './issues.ts';
 import {prototypeDelivery} from './prototype-delivery.ts';
+import {securityAssignment} from './review-obligations.ts';
 
 const roleAssignment=ROLE_ASSIGNMENT;
 const roleEvidence='\n\nBefore returning the role\'s JSON result, complete its evidence array with the name and supplied revision of each method actually applied, and the observed action/result that substantiates that use. Report unexecuted guidance as supplied only. This provenance accompanies the behavioral and quality evidence; it cannot substitute for it.';
@@ -75,6 +77,7 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
     ...(()=>{const lessons=readLessons(job.workspace?.path);return lessons?{projectLessons:{...lessons,rule:'Lessons from earlier tickets of this project. Read them in full and apply the ones that touch this change.'}}:{};})(),
     ...(job.changesDecision?.length?{changesDecision:job.changesDecision}:{}),
     ...(job.prototype?{prototype:{rule:prototypeDelivery,artifactDirectory:job.artifactDirectory}}:{}),
+    ...(job.securityReview?{securityReview:securityAssignment(job.securityReview,role)}:{}),
     ...(job.seededDocuments?{agreedDocuments:{...job.seededDocuments,rule:role==='verifier'
       ?`The factory committed these files verbatim at ${job.seededDocuments.commit} with the text agreed at intake. Compare each at the candidate with that commit (git diff ${job.seededDocuments.commit} <candidate> -- <path>); a removed or reworded agreed rule, formula or decision that the acceptance does not ask to change is a finding.`
       :`The factory already committed these files at ${job.seededDocuments.commit} with the text agreed at intake. Build on them; do not shorten, rewrite or re-create them. Change them only where the acceptance requires it.`}}:{}),
@@ -82,7 +85,7 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
       candidate:job.candidate??job.workspace!.base,base:job.workspace!.base,
       briefRevision:job.briefRevision??1,policyHash:job.verificationPolicy??''
     }}:{}),
-    target: { repository: project.repo, branch: project.target },
+    target: { repository: project.repo, branch: project.target, ...(project.delivery?{integration:project.delivery.integration,integrationBase:project.delivery.base}:{}) },
     dependencies: job.dependencies,
     relatedOutcomes: relatedJobs.filter(item => item.id !== job.id).map(item => ({ id: item.id, outcome: item.outcome,
       acceptance: item.acceptance, phase: item.phase, dependencies: item.dependencies, deliveredCommit: item.deliveredCommit,
@@ -190,7 +193,8 @@ export const copilotIntakeCommand: IntakeCommand = (intake, project, job, jobs =
   const planning=withPlanningCases(readFileSync(contract,'utf8').trimEnd(),snapshot);
   return { ...policy, ...(approvedRules?{planningArchitectureRules:{files:approvedRules,settings:project.architecture}}:{}),
     executable: process.env.COPILOT_EXECUTABLE ?? 'copilot.exe', stdin: `${planning}\n\nThis turn:\n`
-      + [routeSuggestion(intake, project).line, intakeSteeringInstruction(intake, project, store), architectureRulesLine(project,undefined,rules)].filter(Boolean).join(' ')
+      + [routeSuggestion(intake, project).line, intakeSteeringInstruction(intake, project, store), architectureRulesLine(project,undefined,rules),
+        store ? planningBudgetLine(store, intake) : undefined].filter(Boolean).join(' ')
       + (readLessons(project.repo) ? ` Project lessons (read in full): ${join(project.repo,'.factory','lessons.md')}.` : '')
       + sourceInstructions
       + `\n\nPinned methods:\n${skills.prompt}\nContext:\n${JSON.stringify({ project, intake }, null, 2)}`,

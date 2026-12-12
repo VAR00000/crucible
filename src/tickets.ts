@@ -1,5 +1,6 @@
 import {formatCaseBlock,omitCaseBlocks,withoutCaseBlocks} from './closed-cases.ts';
 import type {FactoryStore,Intake,PlannedOutcome,TicketSpec} from './store.ts';
+import {goalProject} from './dependent-tickets.ts';
 import {bootstrapAcceptance,type Project} from './project.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {randomUUID} from 'node:crypto';
@@ -52,7 +53,7 @@ interface Options {env?:NodeJS.ProcessEnv}
 interface SettlementOptions extends Options {capturedProject?:Project;canSettle?:()=>boolean;satisfactionAction?:'observe'|'close';failedClose?:'retry'|'replace'}
 
 const noTracker='No tracker is configured or inferable from the origin remote; the brief stays local.';
-const project=(store:FactoryStore,intake:Intake):Project=>intake.temporalProject??store.project(intake.project);
+const project=(store:FactoryStore,intake:Intake):Project=>goalProject(store,intake);
 function trackerFor(store:FactoryStore,intake:Intake,options:Options):Tracker|undefined{
   const selected=project(store,intake);
   return openTracker(projectTracker(selected),selected.repo,options.env??process.env);

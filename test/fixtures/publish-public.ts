@@ -33,6 +33,8 @@ if [ "$1" = api ]; then
     */releases/tags/*)
       prerelease=true; if [ -f "$FAKE_GH_LOG.stable-release" ]; then prerelease=false; fi
       printf '{"tagName":"%s","isDraft":false,"isPrerelease":%s,"publishedAt":"2024-01-01T00:00:00Z"}\\n' "\${2##*/releases/tags/}" "$prerelease" ;;
+    */actions/workflows/ci.yml/runs*)
+      if [ -f "$FAKE_GH_LOG.ci-history" ]; then cat "$FAKE_GH_LOG.ci-history"; else printf '{"workflow_runs":[]}\\n'; fi ;;
     */actions/runs*)
       if [ -f "$FAKE_GH_LOG.workflow-runs" ]; then cat "$FAKE_GH_LOG.workflow-runs"; else printf '[]\\n'; fi ;;
     */releases)
@@ -136,6 +138,10 @@ class FakeGh {
         Console.WriteLine("{\\"tagName\\":\\"" + args[1].Substring(releaseAt + "/releases/tags/".Length) +
           "\\",\\"isDraft\\":false,\\"isPrerelease\\":" + (File.Exists(log + ".stable-release") ? "false" : "true") +
           ",\\"publishedAt\\":\\"2024-01-01T00:00:00Z\\"}");
+        return 0;
+      }
+      if (args[1].Contains("/actions/workflows/ci.yml/runs")) {
+        Console.WriteLine(File.Exists(log + ".ci-history") ? File.ReadAllText(log + ".ci-history") : "{\\"workflow_runs\\":[]}");
         return 0;
       }
       if (args[1].Contains("/actions/runs")) {

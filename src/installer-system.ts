@@ -95,7 +95,11 @@ export interface InstallerSystem {
 }
 
 function npmPath(env: NodeJS.ProcessEnv): string {
-  return env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  if (env.npm_execpath) return env.npm_execpath;
+  // Windows puts npm beside node.exe; Linux and macOS installs put it under lib/ next to bin/.
+  const beside = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  if (process.platform === 'win32' || existsSync(beside)) return beside;
+  return join(dirname(dirname(process.execPath)), 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js');
 }
 
 function invoke(env: NodeJS.ProcessEnv, command: string, args: string[], cwd?: string, extra?: NodeJS.ProcessEnv): CommandResult {

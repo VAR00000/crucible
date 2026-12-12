@@ -58,8 +58,7 @@ test('every generated worker pane name fits the Herdr name rules',()=>{
   assert.equal(workerPaneName(states[0]!),names[0]);
 });
 
-test('a copied main-era worker record cannot fence the original worker',async t=>{
-  if(process.platform!=='win32') return t.skip('Windows process identity is required');
+test('a copied main-era worker record cannot fence the original worker',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-worker-copy-')), state=join(root,'state'), copy=join(root,'copy');
   mkdirSync(state);mkdirSync(copy);
   const file=join(state,'factory.sqlite'), database=join(copy,'factory.sqlite');
@@ -93,8 +92,7 @@ test('a copied main-era worker record cannot fence the original worker',async t=
   }
 });
 
-test('an activation marker stops blocking worker start after its owner dies',async t=>{
-  if(process.platform!=='win32') return t.skip('Windows process identity is required');
+test('an activation marker stops blocking worker start after its owner dies',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-dead-activation-'));
   const marker=join(root,'.factory','activate.lock');
   const child=spawn(process.execPath,['--input-type=module','-e',`
@@ -175,8 +173,7 @@ test('a startup refused by the old activation marker does not pause recovery of 
   }finally{store.close();}
 });
 
-test('read-only commands and foreign checkout or state cannot replace a live worker', async t=>{
-  if(process.platform!=='win32') return t.skip('Windows process identity is required');
+test('read-only commands and foreign checkout or state cannot replace a live worker', async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-worker-guard-'));
   const state=join(root,'state'), other=join(root,'other'), foreign=join(root,'foreign');
   for(const path of [state,other,foreign])mkdirSync(path);
@@ -185,7 +182,7 @@ test('read-only commands and foreign checkout or state cannot replace a live wor
   const child=spawn(process.execPath,['--input-type=module','-e',`
     import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
     const store=new FactoryStore(${JSON.stringify(file)});
-    store.claimRunner({address:'127.0.0.1:1',namespace:'default',taskQueue:'fixture',identity:'fixture'},${JSON.stringify(foreign.toLowerCase())});
+    store.claimRunner({address:'127.0.0.1:1',namespace:'default',taskQueue:'fixture',identity:'fixture'},${JSON.stringify(canonicalPath(foreign))});
     console.log('ready');setInterval(()=>{},1000);
   `],{env:{...environment,PATH:root},windowsHide:true,stdio:['ignore','pipe','inherit']});
   const exited=once(child,'exit');
@@ -334,8 +331,7 @@ test('the checkout-wide startup gate excludes activation while a worker claims a
   activation.close();
 });
 
-for(const retained of [true,false])test(`an externally killed worker has one exit record ${retained?'with its owner row':'after releasing its owner row'}`,async t=>{
-  if(process.platform!=='win32') return t.skip('Windows process identity is required');
+for(const retained of [true,false])test(`an externally killed worker has one exit record ${retained?'with its owner row':'after releasing its owner row'}`,async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-worker-exit-'));
   const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});
   const exited=once(child,'exit');

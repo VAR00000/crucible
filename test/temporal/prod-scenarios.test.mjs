@@ -15,9 +15,9 @@ import {formatCaseBlock} from '../../src/closed-cases.ts';
 import {DashboardData} from '../../src/dashboard-data.ts';
 import {loadProject} from '../../src/project.ts';
 import {FactoryStore} from '../../src/store.ts';
-import {hashSuperagentToken} from '../../src/superagent-queue.ts';
+import {hashSuperagentToken,superagentDefaults} from '../../src/superagent-queue.ts';
 import {watchObservation} from '../../src/watch-events.ts';
-import {cliDouble,fixture,fixtureGit,limits} from '../superagent-fixture.ts';
+import {cliDouble,fixture,fixtureGit} from '../superagent-fixture.ts';
 import {factoryWorkflows,service} from './service.mjs';
 
 /*
@@ -49,7 +49,9 @@ async function scenario(t){
   closers.push(()=>connection.close());
   const taskQueue='prod-scenario-'+randomUUID(),binding={address:server.address,namespace:server.namespace,taskQueue};
   const config=join(repo,'crucible.json'),request=join(state,'request.txt');
-  writeFileSync(config,JSON.stringify({id:'sample',repo:'.',target:'main',checks:[{name:'check',executable:process.execPath,args:['-v']}]}));
+  // Up to three Developers wait for teardown. Auto capacity on a small runner would queue a follow-up forever.
+  writeFileSync(config,JSON.stringify({id:'sample',repo:'.',target:'main',parallelism:{maxParallelTickets:3},
+    checks:[{name:'check',executable:process.execPath,args:['-v']}]}));
   git('add','crucible.json');
   git('commit','-m','Configure Crucible');
   writeFileSync(request,'Use JSON.');
@@ -60,7 +62,8 @@ async function scenario(t){
   assert.deepEqual(store.fenceDrainedRepository(project.repo,taskQueue),[]);
   assert.deepEqual(store.selectTemporalRoute(project.repo,taskQueue),[]);
   const token='sa_'+randomBytes(32).toString('base64url'),name='lookout';
-  queue.installSuperagent({name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits});
+  // The short leases in the queue unit tests can expire while a real CLI process starts under coverage.
+  queue.installSuperagent({name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...superagentDefaults});
   // The CLI runs as installed.
   const run=cliDouble(state,{
     './backend-model-inspection.ts':`export async function inspectBackendModels(){ throw Error('Unexpected provider probe'); }`,
@@ -289,5 +292,38 @@ test('prod scenario: moving a project with a running goal to a new target keeps 
     const view=await s.poll();
     assert.deepEqual([first.id,second.id].map(id=>view.running.some(goal=>goal.id===id)),[true,true],
       JSON.stringify(view.needsYou.map(goal=>[goal.id,goal.step])));
+  });
+});
+
+test('prod scenario: a start grant keeps same-PR follow-ups on the selected feature branch',{timeout:300_000},async t=>{
+  const s=await scenario(t);
+  await withWorker(s,async()=>{
+    writeFileSync(s.config,JSON.stringify({...JSON.parse(readFileSync(s.config,'utf8')),deliveryBranches:['feature/*']}));
+    s.git('commit','-am','Approve feature branches');
+    await s.owner(['superagent','permissions',s.name,'--grant','start','--project','sample']);
+    const branch=['--delivery-branch','feature/json'];
+    s.replies.push({message:'Starting: Use JSON.',notes:'Use JSON.',brief,ready:true,start:true,ownerPending:false});
+    await s.superagent(['intake',s.config,s.request,'--json',...branch]);
+    await s.waitFor('the first Developer to start',()=>s.roles.length>0);
+    const file=join(s.state,'follow-up.json');
+    writeFileSync(file,JSON.stringify({...brief,outcome:'Keep JSON on the same branch.\n\n'+formatCaseBlock(cases)}));
+    await s.superagent(['submit',s.config,file,...branch]);
+    await s.waitFor('the follow-up Developer to start',()=>s.roles.length>1);
+    const direct=await s.owner(['submit',s.config,file,...branch]);
+    assert.equal(JSON.parse(direct.stdout).deliveryBranch,'feature/json');
+    await s.waitFor('the owner follow-up to start',()=>s.roles.length>2);
+    const intakes=s.store.intakes();
+    assert.equal(intakes.length,3);
+    for(const goal of intakes){
+      assert.ok(goal.temporalAdmission?.runId);
+      assert.equal(goal.temporalProject.target,'feature/json');
+      assert.equal(goal.temporalProject.delivery.integration,'main');
+      const manifest=JSON.parse(readFileSync(goal.temporalGoalManifest.path,'utf8'));
+      assert.equal(manifest.project.target,'feature/json');
+      assert.deepEqual(manifest.project.checks,s.store.project('sample').checks);
+    }
+    assert.equal(s.store.project('sample').target,'main');
+    const view=await s.poll();
+    assert.ok(intakes.every(({id})=>view.running.some(goal=>goal.id===id)));
   });
 });

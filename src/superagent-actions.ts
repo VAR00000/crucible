@@ -73,28 +73,34 @@ function existingQueue<T>(state:string,use:(queue:WatchQueue)=>T):T|undefined {
   try{return use(queue);}finally{queue.close();}
 }
 
-export function auditSuperagentCommand(state:string,superagent:string,action:string,event:string|undefined,reason:string|undefined,result='failed'){
+export function auditSuperagentCommand(state:string,superagent:string,action:string,event:string|undefined,reason:string|undefined,result='failed',
+  authority?:'owner'){
   try{
     existingQueue(state,queue=>{
-      if(superagent!=='owner'||queue.superagents.hasSuperagents())queue.superagents.record({superagent,event,action,reason,result});
+      if(superagent!=='owner'||queue.superagents.hasSuperagents())
+        queue.superagents.record({superagent,event,action,reason,result,...authority?{authority}:{}});
     });
   }catch{if(superagent!=='owner')console.error('Could not record a superagent action in the watcher queue.');}
 }
 
-/** Capture the event before submitting an owner action, so a detector refresh cannot hide the overridden claim. */
-export function recordOwnerHold(state:string,goal:string,outcome:string|undefined,hold:string|undefined,type?:WatchCandidate['holdType']){
+/**
+ * Capture the event before submitting an owner action, so a detector refresh cannot hide the overridden claim.
+ * `by` names the identity acting with owner authority the owner delegated to it; the audit attributes the action to it (#828).
+ */
+export function recordOwnerHold(state:string,goal:string,outcome:string|undefined,hold:string|undefined,type?:WatchCandidate['holdType'],by='owner'){
   let event:string|undefined;
   try{event=existingQueue(state,queue=>{
     const id=queue.superagents.ownerEvent(goal,outcome,hold,type);
-    if(id)queue.superagents.takeOver(id);
+    if(id)queue.superagents.takeOver(id,undefined,by);
     return id;
   });}
   catch{/* Existing owner commands still run when the watcher is unavailable. */}
   return (action:string,decision?:string,reason?:string)=>{
     try{
       existingQueue(state,queue=>{
-        if(event)queue.superagents.ownerAnswered(event,action,decision,reason);
-        else if(queue.superagents.hasSuperagents())queue.superagents.record({superagent:'owner',action,decision,reason,goal,outcome,result:'ok'});
+        if(event)queue.superagents.ownerAnswered(event,action,decision,reason,undefined,by);
+        else if(by!=='owner'||queue.superagents.hasSuperagents())
+          queue.superagents.record({superagent:by,action,decision,reason,goal,outcome,result:'ok',...by==='owner'?{}:{authority:'owner' as const}});
       });
     }catch{console.error('Could not record the owner’s action in the watcher queue.');}
   };
@@ -116,7 +122,7 @@ export function recordWorkerApproval(state:string,goal:string,key:string,action:
  * for every superagent event raised for it (#38). A refused start leaves the hold and its claim alone.
  */
 export async function ownerStartsPlan<T>(state:string,store:FactoryStore,id:string,dispatchAsIs:boolean,
-  start:(ownerStart:boolean)=>Promise<T>):Promise<T>{
+  start:(ownerStart:boolean)=>Promise<T>,by='owner'):Promise<T>{
   const before=store.intake(id);
   const waiting=!before.temporalAdmission&&!before.start&&!before.deliveryStartFailure;
   let started:T|undefined;
@@ -125,7 +131,7 @@ export async function ownerStartsPlan<T>(state:string,store:FactoryStore,id:stri
     const asked=before.messages.at(-1),reply=store.intake(id).messages[before.messages.length-1];
     const answered=started!==undefined?!(started&&typeof started==='object'&&'caseHold' in started):
       asked?.role==='assistant'&&asked.ownerPending!==false&&reply?.ownerPending===false;
-    if(waiting&&answered)recordOwnerHold(state,id,undefined,undefined,'planning')(dispatchAsIs?'dispatch-as-is':'start',
+    if(waiting&&answered)recordOwnerHold(state,id,undefined,undefined,'planning',by)(dispatchAsIs?'dispatch-as-is':'start',
       dispatchAsIs?'Dispatch as is.':'Start delivery of the settled plan.');
   }
 }

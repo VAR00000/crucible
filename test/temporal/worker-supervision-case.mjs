@@ -19,6 +19,7 @@ import {FactoryStore} from '../../src/store.ts';
 import {processIdentity} from '../../src/process-identity.ts';
 import {temporalFixtureCli} from '../../src/temporal-fixture-path.ts';
 import {workerEvents} from '../../src/worker-log.ts';
+import {checkWatchQueueLocation} from '../../src/watch-security.ts';
 import {stopOwnedProcess} from '../../src/windows-job.ts';
 import {startRoutedGoal} from '../../src/temporal/assignment-client.ts';
 import {factoryTaskQueue} from '../../src/temporal/worker-queue.mjs';
@@ -140,7 +141,10 @@ test(name,{skip:herdrCoreTestSkip(name),timeout:170_000},async t=>{
     assert.equal(stopOwnedProcess(original.pid,original.identity),'stopped');
     assert.equal(processIdentity(child.childPid),child.childIdentity);
     const status=await cli('status','--intake',intake.id);
-    assert.match(status.stderr,/^No worker is running for this state/m);
+    // Diagnostics for a runner that still looks alive right after its kill.
+    if(!/^No worker is running for this state/m.test(status.stderr))
+      assert.fail(status.stderr+JSON.stringify({original,owner:store.runnerOwner(),alive:store.runnerIsAlive(),
+        identity:processIdentity(original.pid),events:workerEvents(state).slice(-8)}));
     const recorded=JSON.parse(status.stdout);
     assert.equal(recorded.runId,originalRun);
     assert.equal(recorded.status,'RUNNING');
@@ -191,6 +195,14 @@ test(name,{skip:herdrCoreTestSkip(name),timeout:170_000},async t=>{
       assert.equal(readFileSync(markers.started,'utf8'),'one writer');
       assert.equal(readFileSync(join(repo,'README.md'),'utf8'),'recovered');
       assert.ok(workerEvents(state).some(event=>event.event==='exit'&&event.pid===original.pid));
+      // Stopping the dashboard before it observes the ending would leave the goal shown as running (suite consistency audit).
+      await until(()=>{
+        const queue=join(checkWatchQueueLocation(state),'watcher','queue.sqlite');
+        if(!existsSync(queue))return true;
+        using database=new DatabaseSync(queue,{readOnly:true});
+        const document=database.prepare('SELECT document FROM watch_checkpoint WHERE id=1').get()?.document;
+        return !document||!JSON.parse(String(document)).active?.includes(intake.id);
+      },'The dashboard did not observe the delivered goal end');
     }
     passed=true;
   }finally{
@@ -201,10 +213,18 @@ test(name,{skip:herdrCoreTestSkip(name),timeout:170_000},async t=>{
         const {terminals}=await core('ls','--all');
         for(const terminal of terminals){
           const detail=await core('get',terminal.address);
-          assert.ok(detail.labels?.['factory-state']===state || detail.labels?.['factory-invocation'],JSON.stringify(detail));
-          if(detail.state==='live')await core('kill',terminal.address);
-          await until(async()=>(await core('get',terminal.address)).state==='finished','An owned terminal did not stop',10_000);
-          await core('rm',terminal.address);
+          // On Windows the dashboard's supervision relaunches the state's own dashboard as a labelled Core terminal (src/dashboard-launch.ts).
+          const ownDashboard=!!detail.labels?.['factory-dashboard']&&detail.argv?.includes(state);
+          assert.ok(detail.labels?.['factory-state']===state || detail.labels?.['factory-invocation'] || ownDashboard,JSON.stringify(detail));
+          // A terminal started with --rm (the dashboard) is gone once it stops.
+          const removed=error=>/"kind":"not_found"/.test(String(error?.stderr??error?.message??error));
+          const stopped=async()=>{
+            try{return (await core('get',terminal.address)).state==='finished';}
+            catch(error){if(removed(error))return 'removed';throw error;}
+          };
+          if(detail.state==='live')await core('kill',terminal.address).catch(error=>{if(!removed(error))throw error;});
+          await until(stopped,'An owned terminal did not stop',10_000);
+          await core('rm',terminal.address).catch(error=>{if(!removed(error))throw error;});
         }
       }
     }finally{

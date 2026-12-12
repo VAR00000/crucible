@@ -11,7 +11,7 @@ import { claimInvocationStartup, invocationStartupDecision } from './invocation-
 import { assertTemporalIssueSources } from './issues.ts';
 import { processIdentity } from './process-identity.ts';
 import { DEFAULT_COMMAND_TIMEOUT_MS } from './timeouts.ts';
-import {checkEnvironment,checkInputFiles,failedCheckInputs} from './check-environment.ts';
+import {checkComparisonBase,checkEnvironment,checkInputFiles,failedCheckInputs} from './check-environment.ts';
 import {CHECK_FIXTURE_PREREQUISITE} from './temporal-evidence-signatures.ts';
 import {observeSharedCheck,retainedBusyCheckOutput,type CheckContention} from './shared-check.ts';
 import {runCodexWorker} from './codex-worker.ts';
@@ -357,7 +357,7 @@ try{
   ...(invocation.nativeCopilot?{stdio:'inherit',env:copilotForegroundEnv(process.env,Boolean(process.stdout.isTTY))}:
     {stdio:[input??'ignore',invocation.agent?'pipe':stdout,invocation.agent?'pipe':stderr],
       ...(invocation.checkAdmission||invocation.mutation?{env:{...process.env,
-        ...(invocation.checkAdmission?{HERDR_CHECK_BASE:invocation.checkAdmission.base,
+        ...(invocation.checkAdmission?{HERDR_CHECK_BASE:checkComparisonBase(invocation.checkAdmission),
           HERDR_CHECK_CANDIDATE:invocation.checkAdmission.candidate}:{}),
         ...(invocation.mutation?{HERDR_MUTATION_FILES:JSON.stringify(invocation.mutation.files)}:{})}}:{})}),
 });}catch(error){
@@ -450,7 +450,7 @@ child.once('close', async (exitCode, signal) => {
   }
   if(invocation.coverage&&exitCode===0&&!failure){
     const {files,...spec}=invocation.coverage;
-    const measured=evaluateCoverage(invocation.cwd,spec,files,{base:invocation.checkAdmission?.base,since:coverageSince});
+    const measured=evaluateCoverage(invocation.cwd,spec,files,{base:invocation.checkAdmission?checkComparisonBase(invocation.checkAdmission):undefined,since:coverageSince});
     // The Verifier reads the retained summary beside the check's logs.
     if(measured.summary)writeFileSync(join(invocation.directory,'coverage.json'),JSON.stringify(measured.summary,null,2)+'\n');
     failure=measured.failure;

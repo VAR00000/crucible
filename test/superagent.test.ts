@@ -201,7 +201,7 @@ line({type:'result',is_error:false,result:'CRUCIBLE_MESSAGE_DELIVERED'});`);
   assert.ok(queue.superagents.get('superagent').permissions.includes('amend'));
   const refusals=queue.superagents.snapshot().log.filter(entry=>entry.superagent==='owner'&&entry.reason==='Refused in a connected superagent chat');
   for(const action of ['intake','amend','pause','resume','cancel','narrow','delegate','superagent answer','superagent permissions','superagent remove'])
-    assert.ok(refusals.some(entry=>entry.action===action),action);
+    assert.ok(refusals.some(entry=>entry.action===action&&entry.result==='refused'),action);
   // A chat connected without its session ID cannot be told apart, so every Claude Code process is refused.
   // That holds for a new chat name and for reconnecting the same chat, which must drop the earlier ID.
   for(const session of ['owner-chat','unidentified-chat']){
@@ -647,7 +647,7 @@ test('superagent CLI protects and revokes identity, denies missing grants, and n
       return next(specifier,context);
     }});`);
   const run=(args:string[],superagent?:{token:string;run:string})=>spawnSync(process.execPath,['--no-warnings','--import',pathToFileURL(preload).href,cli,...args,'--state',state],{
-    cwd:state,encoding:'utf8',env:{...process.env,LOCALAPPDATA:home,USERPROFILE:home,CRUCIBLE_SUPERAGENT_TOKEN:superagent?.token,
+    cwd:state,encoding:'utf8',env:{...process.env,LOCALAPPDATA:home,USERPROFILE:home,CODEX_HOME:join(home,'.codex'),CRUCIBLE_SUPERAGENT_TOKEN:superagent?.token,
       CRUCIBLE_SUPERAGENT_RUN:superagent?.run,HF_DASHBOARD_PREVIEW:undefined,HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1'},windowsHide:true,
   });
   const result=run(['superagent','install','lookout','--tool','codex','--daily-check','--json']);
@@ -724,7 +724,7 @@ test('superagent install preserves a customised skill by default and registers w
   const skill=join(home,'.agents','skills','crucible-superagent');
   const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
   const run=(...args:string[])=>spawnSync(process.execPath,['--no-warnings',cli,'superagent',...args,'--state',state],{
-    cwd:state,encoding:'utf8',env:{...process.env,LOCALAPPDATA:home,USERPROFILE:home},windowsHide:true,
+    cwd:state,encoding:'utf8',env:{...process.env,LOCALAPPDATA:home,USERPROFILE:home,CODEX_HOME:join(home,'.codex')},windowsHide:true,
   });
   const install=(name:string,...flags:string[])=>run('install',name,'--tool','codex','--json',...flags);
   const first=install('first');
@@ -755,7 +755,7 @@ test('the owner can replace an unrecorded skill with a sibling backup before reg
   writeFileSync(join(skill,'SKILL.md'),'Owner copy');
   const refresh=()=>{
     const result=spawnSync(process.execPath,['--no-warnings',cli,'superagent','refresh-skill','--tool','claude','--state',state,'--json'],{
-      cwd:home,encoding:'utf8',env:{...process.env,LOCALAPPDATA:home,USERPROFILE:home,CLAUDE_CONFIG_DIR:claude},windowsHide:true,
+      cwd:home,encoding:'utf8',env:{...process.env,LOCALAPPDATA:home,USERPROFILE:home,CODEX_HOME:join(home,'.codex'),CLAUDE_CONFIG_DIR:claude},windowsHide:true,
     });
     assert.equal(result.status,0,result.stderr);
     return JSON.parse(result.stdout);
@@ -1154,4 +1154,67 @@ test('bounded notes and audit retain complete decisions on the answered ticket',
     assert.deepEqual(reader.superagents.log(actor.name),[]);
     assert.deepEqual(reader.superagents.notes(actor.name),[]);
   }finally{reader.close();}
+});
+
+test('the owner and a superagent with manage pause and resume a listener, others are refused, and the log names who did it (#691)',t=>{
+  const {state,queue}=fixture(t,requireHookFixtureRoot()),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  const home=watchState(t);
+  const run=(args:string[],token?:string)=>spawnSync(process.execPath,['--no-warnings',cli,...args,'--state',state],{
+    cwd:state,encoding:'utf8',env:{...process.env,LOCALAPPDATA:home,USERPROFILE:home,CODEX_HOME:join(home,'.codex'),CRUCIBLE_SUPERAGENT_TOKEN:token,CRUCIBLE_SUPERAGENT_RUN:undefined,
+      CLAUDECODE:undefined,CLAUDE_CODE_SESSION_ID:undefined,HF_DASHBOARD_PREVIEW:undefined},windowsHide:true});
+  const installed=(name:string)=>{
+    const result=run(['superagent','install',name,'--tool','codex','--json']);
+    assert.equal(result.status,0,result.stderr);
+    return readFileSync(JSON.parse(result.stdout).tokenFile,'utf8').trim();
+  };
+  installed('lookout');
+  const helper=installed('helper');
+  assert.ok(!queue.superagents.get('helper').permissions.includes('manage'),'manage is off by default');
+
+  const paused=run(['superagent','pause','lookout','--json']);
+  assert.equal(paused.status,0,paused.stderr);
+  assert.deepEqual((({name,paused,pausedBy})=>({name,paused,pausedBy}))(JSON.parse(paused.stdout)),{name:'lookout',paused:true,pausedBy:'owner'});
+  assert.equal(queue.superagents.paused('lookout'),true);
+  assert.equal(queue.superagents.get('lookout').pause?.by,'owner');
+  assert.match(run(['superagent','pause','lookout']).stdout,/lookout is already paused/);
+  const unknown=run(['superagent','resume','ghost']);
+  assert.equal(unknown.status,1);
+  assert.match(unknown.stderr,/ghost/);
+
+  const refused=run(['superagent','resume','lookout','--as','helper'],helper);
+  assert.equal(refused.status,1);
+  assert.match(refused.stderr,/Missing permission 'manage'.*--grant manage/s);
+  assert.equal(queue.superagents.paused('lookout'),true,'a refused resume leaves the listener paused');
+
+  assert.equal(run(['superagent','permissions','helper','--grant','manage']).status,0);
+  const resumed=run(['superagent','resume','lookout','--as','helper','--json'],helper);
+  assert.equal(resumed.status,0,resumed.stderr);
+  assert.equal(JSON.parse(resumed.stdout).paused,false);
+  assert.equal(queue.superagents.paused('lookout'),false);
+  assert.equal(queue.superagents.get('lookout').pause,undefined);
+
+  const self=run(['superagent','pause','helper','--as','helper'],helper);
+  assert.equal(self.status,0,self.stderr);
+  assert.match(self.stdout,/Paused helper/);
+  assert.equal(queue.superagents.get('helper').pause?.by,'helper');
+  assert.equal(run(['superagent','resume','helper','--as','helper'],helper).status,0,'a paused identity can resume itself');
+  assert.equal(queue.superagents.paused('helper'),false);
+
+  const log=queue.superagents.log().filter(entry=>entry.action==='pause watcher'||entry.action==='resume watcher')
+    .map(entry=>[entry.superagent,entry.action,entry.reason]);
+  assert.deepEqual(log.reverse(),[['owner','pause watcher','lookout'],['helper','resume watcher','lookout'],
+    ['helper','pause watcher','helper'],['helper','resume watcher','helper']]);
+});
+
+test('a superagent resume leaves a wake safety stop for the owner to lift (#691 review)',t=>{
+  const {state,queue}=fixture(t);
+  queue.installSuperagent({name:'lookout',tool:'codex',tokenHash:hashSuperagentToken('lookout'),credential:randomUUID(),...limits,
+    launcher:{executable:process.execPath,args:[],cwd:state,protocol:true}},start);
+  const db=new DatabaseSync(join(state,'watcher','queue.sqlite'));
+  try{db.prepare("UPDATE watch_superagent_waking SET paused_reason='The superagent exceeded its maximum run duration and was stopped.',failures=3 WHERE name='lookout'").run();}
+  finally{db.close();}
+  assert.equal(queue.superagents.pause('lookout',false,start+1,'helper'),false);
+  assert.match(queue.superagents.get('lookout',start+1).waking?.pausedReason??'',/maximum run duration/);
+  assert.equal(queue.superagents.pause('lookout',false,start+2),true);
+  assert.equal(queue.superagents.get('lookout',start+2).waking?.pausedReason,null);
 });

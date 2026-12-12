@@ -159,6 +159,34 @@ test('Claude installs the routing rules without replacing personal memory',t=>{
   assert.equal(readFileSync(memory,'utf8'),'Personal instructions\n');
 });
 
+test('Codex and Copilot get the same standing instructions as Claude Code, and an old Claude block is refreshed (#780)',t=>{
+  const home=mkdtempSync(join(tmpdir(),'hf-cli-rules-')),state=join(home,'state');
+  const env={USERPROFILE:home,LOCALAPPDATA:home,CODEX_HOME:join(home,'codex'),COPILOT_HOME:join(home,'copilot'),CLAUDE_CONFIG_DIR:join(home,'claude')};
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(home,{recursive:true,force:true});});
+  const files={codex:join(home,'codex','AGENTS.md'),copilot:join(home,'copilot','copilot-instructions.md'),claude:join(home,'claude','CLAUDE.md')};
+  mkdirSync(join(home,'copilot'),{recursive:true});
+  writeFileSync(files.copilot,'Personal Copilot instructions\n');
+  mkdirSync(join(home,'claude'),{recursive:true});
+  const legacy='Mine\n\n<!-- Crucible superagent -->\nLoad the crucible router for project requests. Never edit product code or tests in a project repository. '+
+    'Route changes through Crucible intake. Apply only approved setup changes to crucible.json, ARCHITECTURE.md and ADRs.\n<!-- End Crucible superagent -->\n';
+  writeFileSync(files.claude,legacy);
+  for(const tool of ['codex','copilot','claude'] as const){
+    installSuperagent(queue,state,root,{name:tool+'-agent',tool,...limits},env);
+    const rules=readFileSync(files[tool],'utf8');
+    assert.match(rules,/never edit product code or tests/i,tool);
+    // Crucible's own workers on that CLI read the same file, so the block steps aside for them.
+    assert.match(rules,/a session Crucible launched with a role or task assignment ignores them/,tool);
+    assert.equal(rules.split('<!-- Crucible superagent -->').length,2,tool);
+  }
+  assert.match(readFileSync(files.copilot,'utf8'),/^Personal Copilot instructions/);
+  assert.match(readFileSync(files.claude,'utf8'),/^Mine\n/);
+  for(const tool of ['codex','copilot','claude'] as const)removeSuperagent(queue,state,tool+'-agent',env);
+  assert.equal(existsSync(files.codex),false);
+  assert.equal(readFileSync(files.copilot,'utf8'),'Personal Copilot instructions\n');
+  assert.equal(readFileSync(files.claude,'utf8'),'Mine');
+});
+
 test('reinstalling the same scoped identity refreshes the skill and preserves its credential',t=>{
   const home=mkdtempSync(join(tmpdir(),'hf-skill-refresh-')),state=join(home,'state');
   const env={USERPROFILE:home,LOCALAPPDATA:home},queue=new WatchQueue(state,{autoOwnerWake:false});

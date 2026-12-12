@@ -1,11 +1,12 @@
 import {costAdmission,executeWithCostRecheck,waitForCostRecheck} from './cost-admission.ts';
 import type {CostAdmission} from '../invocation-cost.ts';
-import type {AggregateOutcomeEvidence,AggregateReviewBinding,AggregateReviewOutcome,prepareAggregateGoalReview,readAggregateGoalReview} from './goal-preparation.ts';
+import type {AggregateOutcomeEvidence,AggregateReviewBinding,AggregateReviewOutcome,fileStageConformance,prepareAggregateGoalReview,readAggregateGoalReview} from './goal-preparation.ts';
 import type {IssueRequest,IssueSource} from '../issues.ts';
 import {admissionActivityOptions} from './admission-activity-options.ts';
 import {ActivityFailure,ApplicationFailure,CancellationScope,ChildWorkflowFailure,TimeoutFailure,condition,defineQuery,defineSignal,defineUpdate,executeChild,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,sleep,startChild,upsertMemo,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
 import type {Invocation,VerificationTiming} from '../herdr.ts';
 import type {Project} from '../project.ts';
+import type {TriageDryRunAnswer,TriageDryRunEntry} from '../triage-dry-run.ts';
 import {checkLocation,checkQueueInvocation,checksForStage,inCheckCheckout,type CheckCheckout} from '../check-stages.ts';
 import {ticketCheckExecutionOptions,type TicketCriterionEvidence} from '../ticket-need.ts';
 import {fileScopeImpact,type ChangeImpact} from '../change-impact.ts';
@@ -141,6 +142,7 @@ const assessment=proxyActivities<{
   recordTicketDecision(location:LedgerLocation,record:DecisionRecord):Promise<DecisionRecord[]>;
   bindSplitRemainder(location:LedgerLocation,request:{decision:string;remainder:Remainder;requireBoundTicket?:true;retryUnconfirmed?:true}):Promise<{url:string}|{local:true}|{unconfirmed:string}>;
   revokeTicketDecision(location:LedgerLocation,decision:string):Promise<{view:LedgerView;decisions:DecisionRecord[]}>;
+  recordTriageDryRun(location:LedgerLocation,entry:TriageDryRunEntry):Promise<void>;
   readTicketDecisions(location:LedgerLocation):Promise<DecisionRecord[]>;
   announceBlockedTicket(location:LedgerLocation,notice:string,reason:string):Promise<void>;
   acquireDispatchSlot(invocation:Invocation,owner:string,workflowId:string):Promise<{admitted:boolean;reason?:string}>;
@@ -158,6 +160,10 @@ const resumeAssessment=proxyActivities<Pick<typeof assessment,'prepareResume'>>(
 const decisionActivities=proxyActivities<Pick<typeof assessment,
   'prepareOrchestratorTriage'|'readOrchestratorTriage'|'prepareRulingReview'|'readRulingReview'|'bindSplitRemainder'|'recordTicketDecision'|
   'readTicketDecisions'|'readAssignments'|'acquireDispatchSlot'|'releaseDispatchSlot'>>({...assessmentOptions,retry:{maximumAttempts:1}});
+// A dry-run record is measurement only: it never holds the ticket up for long and its failure changes nothing.
+const dryRunRecorder=proxyActivities<Pick<typeof assessment,'recordTriageDryRun'>>({
+  ...assessmentOptions,scheduleToCloseTimeout:'1 minute',cancellationType:'TRY_CANCEL',retry:{...assessmentOptions.retry,maximumAttempts:3},
+});
 const narrowingFiling=proxyActivities<Pick<typeof assessment,'bindSplitRemainder'>>({
   ...assessmentOptions,retry:{...assessmentOptions.retry,maximumAttempts:3},
 });
@@ -411,6 +417,8 @@ export interface TicketRun {
   holdSequence:number;
   heldClass:string|undefined;
   pendingAnswer:HoldAnswer|undefined;
+  /** Whether the latest amendment came from a superagent, for the triage dry-run record. */
+  superagentAmendment?:boolean;
   revokedAsk:DecisionRecord|undefined;
   revokedHeld:DecisionRecord|undefined;
   splitDecisions:WeakMap<Split, string>;
@@ -681,6 +689,7 @@ function prepareTicket(invocation:Invocation,children:Contribution[],review:Revi
   if(run.goalOutcome)setHandler(holdResumeGranted,()=>{run.slotGranted=true;});
   setHandler(amendInstruction,instruction=>{
     if(typeof instruction!=='string'||!instruction.trim())return;
+    run.superagentAmendment=false;
     if(run.integrationPending)return condition(()=>!run.integrationPending).then(()=>{
       if(run.ticketIntegration?.state!=='delivered')amend(run,instruction);
     });
@@ -689,6 +698,7 @@ function prepareTicket(invocation:Invocation,children:Contribution[],review:Revi
   setHandler(amendAssignment,request=>{
     const submit=()=>{
       const replacesAnswer=!!run.pendingAnswer?.superagent;
+      run.superagentAmendment=!!request.superagent;
       if(replacesAnswer){
         run.pendingAnswer={instruction:request.instruction};
         run.controlRevision++;
@@ -1914,11 +1924,34 @@ function publishOwnerHold(run:TicketRun,current:OwnerHold,deadline?:number){
   if(current.autoApply)upsertMemo({triageAutoApply:{hold:current.id,...current.autoApply}});
 }
 
+/**
+ * The triage dry run (#593): with automatic application off, a hold that carries the would-apply decision records it
+ * next to the owner's actual answer, so the false-clear rate is measured before triage.autoApply is turned on.
+ */
+function recordDryRun(run:TicketRun,hold:OwnerHold,answer:TriageDryRunAnswer):Promise<void>|undefined{
+  // Decided synchronously, so holds without a dry run (and pre-patch replays) add no await before their next command.
+  if(!hold.autoApply||!hold.id||!run.ledgerLocation||!patched('triage-dry-run-answer'))return;
+  return writeDryRun(run.ledgerLocation,{...hold,id:hold.id,autoApply:hold.autoApply},answer);
+}
+
+async function writeDryRun(location:LedgerLocation,hold:OwnerHold&{id:string;autoApply:TriageAutoApplyDecision},answer:TriageDryRunAnswer){
+  const {workflowId,runId}=workflowInfo();
+  const proposal=hold.ask?.suggestions.find(item=>item.decision)?.decision?.kind;
+  const entry:TriageDryRunEntry={id:`${workflowId}/${runId}/${hold.id}`,at:new Date().toISOString(),intake:location.intake,ticket:location.key,
+    hold:hold.id,proposal:proposal??'question',wouldApply:hold.autoApply.wouldApply,reason:hold.autoApply.reason,
+    ...(hold.class?{class:hold.class}:{}),answer};
+  try{await CancellationScope.nonCancellable(()=>dryRunRecorder.recordTriageDryRun(location,entry));}
+  catch(error){if(!(error instanceof ActivityFailure))throw error;}
+}
+
 /** Waits for the owner: a Re-check request returns; an answer is applied and ends this step like an amendment. */
 async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:number):Promise<'recheck'|'expired'>{
   const previous=run.ticketState;
   captureOwnerNarrowing(run);
   let current:OwnerHold={...carryNarrowing(run,hold),id:`H${++run.holdSequence}`};
+  const amendmentsAtStart=run.amendments.instructions.length;
+  let recorded=false;
+  const settle=(answer:TriageDryRunAnswer)=>{recorded=true;return recordDryRun(run,current,answer);};
   publishOwnerHold(run,current,deadline);
   await yieldSlot(run);
   try{
@@ -1927,7 +1960,11 @@ async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:number):Prom
       if(deadline===undefined)await assessment.announceBlockedTicket(run.ledgerLocation,notice,current.reason);
       else{
         const remaining=deadline-Date.now();
-        if(remaining<=0)return 'expired';
+        if(remaining<=0){
+          const recording=settle({kind:'expired'});
+          if(recording!==undefined)await recording;
+          return 'expired';
+        }
         try{await CancellationScope.withTimeout(remaining,()=>blockedNotice.announceBlockedTicket(run.ledgerLocation!,notice,current.reason));}
         catch(error){
           if(CancellationScope.current().consideredCancelled)throw error;
@@ -1937,12 +1974,16 @@ async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:number):Prom
     for(;;){
       const ready=()=>run.recheckRequests>run.recheckHandled||!!run.pendingAnswer||run.goalManaged&&run.inherited.paused;
       if(deadline===undefined)await condition(ready);
-      else if(!ready()&&(Date.now()>=deadline||!await condition(ready,deadline-Date.now())))return 'expired';
+      else if(!ready()&&(Date.now()>=deadline||!await condition(ready,deadline-Date.now()))){
+        {const recording=settle({kind:'expired'});if(recording!==undefined)await recording;}
+        return 'expired';
+      }
       if(run.pendingAnswer){
         const submitted:HoldAnswer=run.pendingAnswer;
         if('instruction' in submitted){
           run.pendingAnswer=undefined;
           amend(run,submitted.instruction);
+          {const recording=settle({kind:'instruction',by:'owner'});if(recording!==undefined)await recording;}
           return await CancellationScope.current().cancelRequested;
         }
         const chosen=current.ask?.suggestions.find(item=>item.id===submitted.answer);
@@ -1970,12 +2011,24 @@ async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:number):Prom
             recording.resolve(retry);
           }
         }
+        {const recording=settle({kind:chosen.decision?'proposal':'other',by:submitted.superagent?'superagent':'owner',answer:chosen.id,label:chosen.label});if(recording!==undefined)await recording;}
         return await CancellationScope.current().cancelRequested;
       }
-      if(run.recheckRequests>run.recheckHandled){await regainSlot(run);return 'recheck';}
+      if(run.recheckRequests>run.recheckHandled){
+        await regainSlot(run);
+        {const recording=settle({kind:'recheck'});if(recording!==undefined)await recording;}
+        return 'recheck';
+      }
       await waitForInheritedResume(run);
     }
-  }finally{run.ownerNeed=undefined;run.ticketState=previous;}
+  }finally{
+    run.ownerNeed=undefined;run.ticketState=previous;
+    // An amendment the owner typed while the hold waited ends it through the step's cancellation.
+    if(!recorded&&run.amendments.instructions.length>amendmentsAtStart){
+      const recording=recordDryRun(run,current,{kind:'instruction',by:run.superagentAmendment?'superagent':'owner'});
+      if(recording!==undefined)await recording;
+    }
+  }
 }
 
 function revokedDecisionHold(run:TicketRun,record:DecisionRecord){
@@ -3626,10 +3679,13 @@ const boundedFinalReviewActivities=proxyActivities<{
   readAggregateGoalReview:typeof readAggregateGoalReview;
 }>({startToCloseTimeout:'5 minutes',scheduleToCloseTimeout:'5 minutes',cancellationType:'WAIT_CANCELLATION_COMPLETED',retry:{maximumAttempts:1}});
 
+const stageConformanceActivities=proxyActivities<{fileStageConformance:typeof fileStageConformance}>({
+  startToCloseTimeout:'15 minutes',retry:{maximumAttempts:3}});
+
 function aggregateReviewBinding(prepared: Awaited<ReturnType<typeof prepareAggregateGoalReview>>): AggregateReviewBinding {
-  const { invocation, candidate, target, fingerprint, repairOutcome, delivered, contractReport } = prepared;
+  const { invocation, candidate, target, fingerprint, repairOutcome, delivered, contractReport, obligations } = prepared;
   return { invocation: invocationLocation(invocation), candidate, target, fingerprint, repairOutcome,
-    ...(delivered?{delivered}:{}), ...(contractReport?{contractReport}:{}) };
+    ...(delivered?{delivered}:{}), ...(contractReport?{contractReport}:{}), ...(obligations?{obligations}:{}) };
 }
 
 type ReviewWait=Pick<AssignmentWait,'reason'|'resumeCondition'>;
@@ -3702,7 +3758,7 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
         if(boundary)await boundary();
         const result=await boundedFinalReviewActivities.readAggregateGoalReview(manifest,aggregateReviewBinding(prepared),observed.directory);
         if('waiting' in result||'pass' in result)return result;
-        failureReason=noVerdict;
+        failureReason=result.reason??noVerdict;
       }catch(error){
         if(CancellationScope.current().consideredCancelled||isCancellation(error))throw error;
         failureReason=underlyingFailureMessage(error);
@@ -3719,6 +3775,13 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
       await stop();
       if(CancellationScope.current().consideredCancelled)throw error;
       failureReason=isCancellation(error)?'The final review reached its 20-minute limit.':underlyingFailureMessage(error);
+    }
+    // A passed stage files its conformance findings as follow-up tickets (#562), outside the review's time window;
+    // only verdicts that carry findings reach the activity.
+    if(result&&'pass' in result&&result.pass&&result.conformance?.length&&result.directory&&patched('stage-conformance-tickets')){
+      const findings=result.conformance;
+      const filed=await stageConformanceActivities.fileStageConformance(manifest,result.directory,findings as never).catch(()=>findings);
+      return {...result,conformance:filed};
     }
     if(result&&!('waiting' in result))return result;
     const wait:AssignmentWait=result?.waiting??{kind:'external',reason:failureReason,

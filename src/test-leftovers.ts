@@ -1,3 +1,4 @@
+import {dashboardOptionCount} from './dashboard-runtime.ts';
 import {lstatSync,readFileSync,readdirSync,realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
@@ -21,7 +22,7 @@ interface TestJobEvidence {
 function validProcess(process:{pid?:unknown;identity?:unknown}):process is WorkerProcessIdentity {
   const {pid,identity}=process;
   return typeof pid==='number'&&Number.isInteger(pid)&&pid>0&&pid<=0x7fffffff&&
-    typeof identity==='string'&&/^[1-9]\d{0,17}$/.test(identity);
+    typeof identity==='string'&&/^[1-9]\d{0,31}$/.test(identity);
 }
 
 // Other harness controllers may have already reclaimed a listed path.
@@ -158,7 +159,7 @@ function option(args:string[],name:string,equals=false):string|undefined {
 const dashboardEntry=/(^|[/\\])src[/\\]dashboard\.(?:ts|js)$/i;
 function dashboardPort(args:string[],root:string):number|undefined {
   if(!args.some(arg=>dashboardEntry.test(arg)))return;
-  let entry=0;
+  let entry=dashboardOptionCount(args);
   while(args[entry]?.startsWith('-')){
     const flag=args[entry++];
     if(flag==='--no-warnings')continue;

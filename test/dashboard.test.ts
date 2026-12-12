@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {checkRecordDirectory} from '../src/check-records.ts';
 import {testModel} from '../src/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import {assertCaseDispatch,caseTickets} from '../src/case-dispatch.ts';
@@ -39,7 +40,7 @@ import {terminalEvents} from '../src/temporal-workflow-reports.ts';
 import {codexLog} from '../src/dashboard-activity.ts';
 import {windowsLongPathWarning} from '../src/windows-long-paths.ts';
 import {checkRuns,checkTiming} from '../src/check-budget.ts';
-import {checkResults,dashboardTickets,figure,goalStatus,graphNode,liveRows,nowBoard,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,projectGraphLayout,projectTickets,releaseFooter,staleness,stepDuration,ticketFindings,trackerLinks} from '../tools/dashboard/view.js';
+import {attemptLabel,checkResults,dashboardTickets,ticketAttempts,ticketRuns,figure,goalStatus,graphNode,liveRows,nowBoard,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,projectGraphLayout,projectTickets,releaseFooter,staleness,stepDuration,ticketFindings,trackerLinks} from '../tools/dashboard/view.js';
 import {dashboardWarnings,superagentWarnings} from '../tools/dashboard/superagent-view.js';
 import {contractCheckRecord,projectPage,projectStats} from '../tools/dashboard/project-view.js';
 import {addGateSetup,openTickets,settleObservedTickets,settleTicket} from '../src/tickets.ts';
@@ -158,6 +159,43 @@ test('dashboard data includes remote writer requests and refreshes their state a
   assert.equal(expired.state,'cancelled');
   assert.equal(expired.reason,reason);
   assert.deepEqual((await read()).remoteWriterRequests,[expired,failed,cancelled].map(item=>({...item,provider:'Claude cloud'})));
+});
+
+// #619: the detail panels show recorded spend per goal, per ticket and per repair round.
+test('the dashboard carries recorded spend per goal, ticket and repair round',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-spend-'));
+  const {repo}=fixtureGit(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  store.registerProject({id:'fixture',repo,target:'main',checks:[]});
+  const intake=store.createIntake('fixture','Deliver the export');
+  const scope={state:normalizedCostState(state),project:'fixture',repository:repo,goal:intake.id,role:'developer' as const};
+  const ledger=new CostLedger(costLedgerFile(state));
+  const now=new Date().toISOString();
+  try{
+    ledger.record(randomUUID(),{...scope,role:'orchestrator'},'claude',{},now,[{input:100,output:20,cached:0,cacheCreation:0,model:'claude-sonnet-5-5'}],undefined,undefined,true);
+    ledger.record(randomUUID(),{...scope,ticket:'outcome'},'claude',{},now,[{input:1000,output:200,cached:0,cacheCreation:0,model:'claude-sonnet-5-5'}],undefined,undefined,true);
+    ledger.record(randomUUID(),{...scope,ticket:'outcome',repair:1},'claude',{},now,[{input:400,output:100,cached:0,cacheCreation:0,model:'claude-sonnet-5-5'}],undefined,undefined,true);
+    ledger.record(randomUUID(),{...scope,ticket:'outcome',repair:2},'claude',{},now,[]);
+  }finally{ledger.close();}
+  const data=new DashboardData(state,context.temporalUi,'',()=>undefined);
+  data.observeTemporal=async()=>{};
+  const spend=data.spendByGoal(store,store.intakes(),Date.now());
+  const recorded=spend?.[intake.id];
+  assert.equal(recorded?.spend.tokens,1820);
+  assert.equal(recorded?.spend.inFlight,1,'the running repair has not reported yet');
+  const ticket=recorded?.tickets.find(item=>item.ticket==='outcome');
+  assert.equal(ticket?.spend.tokens,1700);
+  assert.deepEqual(ticket?.repairs.map(({round,spend})=>[round,spend.tokens,spend.inFlight]),[[1,500,0],[2,0,1]]);
+  assert.ok(ticket!.spend.usd>0,'dollars are estimated from list prices');
+  // The view model hands the same numbers to the goal and its ticket.
+  const view=dashboardView([goalView(goal({id:intake.id,outcomes:[outcome({key:'outcome',events:[event('Working',2)]})]}),NOW)],{...context,spend});
+  const shown=view.running[0]!;
+  assert.equal(shown.spend?.tokens,1820);
+  assert.deepEqual(shown.outcomes[0]!.spend?.repairs.map(item=>item.round),[1,2]);
+  const none=dashboardView([goalView(goal({id:'other',outcomes:[outcome({key:'outcome',events:[event('Working',2)]})]}),NOW)],{...context,spend});
+  assert.equal(none.running[0]!.spend,undefined);
+  assert.equal(none.running[0]!.outcomes[0]!.spend,undefined);
 });
 
 test('the worker recovers stalled delegation on its route and the dashboard offers one way back',async t=>{
@@ -936,8 +974,7 @@ test('the dashboard stall collector binds current provider, process and goal evi
   delete report.workPending;
   const check=randomUUID(),holder=randomUUID(),identity=processIdentity(process.pid)!;
   const key=createHash('sha256').update(check).digest('hex');
-  const ownerDirectory=join(tmpdir(),'herdr-factory-checks');
-  mkdirSync(ownerDirectory,{recursive:true});
+  const ownerDirectory=checkRecordDirectory();
   const lock=join(ownerDirectory,`exclusive-${key}.owner`);
   t.after(()=>rmSync(lock,{force:true}));
   writeFileSync(lock,`${holder}\n${process.pid}\n${identity}\n`);
@@ -1444,11 +1481,87 @@ test('superagent dashboard controls share watcher state with the CLI',async t=>{
   assert.deepEqual(readSuperagentSnapshot(state,[],now+2000),snapshot);
   assert.equal(snapshot.events[0]?.status,'pending');
   assert.equal(snapshot.registrations[0]?.paused,true);
+  assert.equal(snapshot.registrations[0]?.superagent?.pause?.by,'owner');
+  // The Superagent page names who paused the listener: the owner here, an identity holding manage otherwise (#691).
+  const {renderSuperagentPage}=await import(new URL('../tools/dashboard/superagent-view.js',import.meta.url).href);
+  const rendered=(view:typeof snapshot)=>{
+    let contents:unknown[]=[];
+    renderSuperagentPage({dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelectorAll:()=>[],
+      replaceChildren:(...children:unknown[])=>{contents=children;}},view,false,{},
+    {h:(_tag:string,_attrs:unknown,...children:unknown[])=>children,kept:(_key:string,_attrs:unknown,...children:unknown[])=>children});
+    return contents.flat(Infinity).filter(value=>typeof value==='string');
+  };
+  assert.ok(rendered(snapshot).includes('Paused by owner'));
+  queue.superagents.pause('lookout',false,now+1500);
+  queue.superagents.pause('lookout',true,now+1500,'helper');
+  assert.ok(rendered(queue.superagents.snapshot(now+2000)).includes('Paused by helper'));
+  queue.superagents.pause('lookout',false,now+1500);
+  queue.superagents.pause('lookout',true,now+1500);
   assert.equal(snapshot.registrations[0]?.method,'superagent');
   assert.equal(snapshot.registrations[0]?.superagent?.waking?.limits.runsPerDay,4);
   assert.equal(snapshot.registrations[0]?.superagent?.permissions.includes('answer'),false);
   assert.equal(snapshot.registrations[0]?.superagent?.permissions.includes('cancel'),true);
   assert.equal(snapshot.schedules[0]?.paused,true);
+});
+
+// #828: a decision taken with delegated owner authority is shown as that identity's, not the owner's.
+test('the dashboard attributes a delegated owner decision to the identity',async t=>{
+  const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
+  const {recordOwnerHold}=await import('../src/superagent-actions.ts');
+  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-delegated-')),queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const now=Date.now(),view=structuredClone(fixtureStates(now)['phone-hold-after-replan']!);
+  const goal=view.needsYou[0]!,outcome=goal.outcomes[0]!;
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('lookout'),...superagentDefaults},now);
+  queue.observe({time:new Date(now).toISOString(),complete:true,active:[goal.id],uncertain:[],candidates:[{
+    key:'hold',stable:true,hold:'H2',outcome:outcome.key,holdType:'ticket',
+    event:{kind:'needs-owner',goal:goal.id,project:goal.project,ticket:'#42',reason:'A ticket needs an owner decision.'},
+  }]});
+  recordOwnerHold(state,goal.id,outcome.key,'H2','ticket','lookout')('amend','Use XML.','The person asked for XML.');
+  const answer=withSuperagentDashboard(view,queue.superagents.snapshot(Date.now(),[goal.id])).needsYou[0]?.outcomes[0]?.superagentAnswer;
+  assert.deepEqual([answer?.superagent,answer?.authority,answer?.decision],['lookout','owner','Use XML.']);
+});
+
+// #828: the dashboard grants owner authority per project, never every project with one checkbox.
+test('the Superagent page grants and revokes owner authority per project',async t=>{
+  const {dashboardSuperagentAction}=await import('../src/dashboard-superagent.ts');
+  const {superagentDefaults,hashSuperagentToken}=await import('../src/superagent-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-owner-')),queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  try{
+    for(const id of ['sample','other'])
+      store.registerProject({id,repo:join(state,id),target:'main',configFile:join(state,id,'crucible.json'),checks:[]});
+  }finally{store.close();}
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('test credential'),...superagentDefaults});
+  const set=(ownerProjects:string[],grant:string[]=[])=>dashboardSuperagentAction(state,
+    {kind:'superagent-permissions',name:'lookout',grant:grant as never,revoke:[],ownerProjects});
+  const owned=()=>queue.superagents.get('lookout').ownerProjects;
+  assert.deepEqual(set([],['owner']),{ok:false,message:'Choose the projects for owner authority.'});
+  assert.equal(owned(),undefined);
+  assert.equal(set(['missing']).message,'No registered project has the id missing.');
+  assert.equal(owned(),undefined);
+  assert.equal(set(['sample']).ok,true);
+  assert.deepEqual(owned(),['sample']);
+  assert.ok(queue.superagents.get('lookout').permissions.includes('owner'));
+  assert.equal(set(['other','*']).ok,true);
+  assert.deepEqual(owned(),['other','*']);
+  assert.equal(set(['other']).ok,true);
+  assert.deepEqual(owned(),['other']);
+  assert.equal(set([]).ok,true);
+  assert.equal(owned(),undefined);
+  // Nothing is saved when one ticked project is refused: neither the other permissions nor the owner projects.
+  assert.equal(set(['sample','missing'],['cancel']).message,'No registered project has the id missing.');
+  assert.equal(queue.superagents.get('lookout').permissions.includes('cancel'),false);
+  queue.installSuperagent({name:'scoped',project:'sample',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('scoped credential'),...superagentDefaults});
+  const scoped=(ownerProjects:string[])=>dashboardSuperagentAction(state,{kind:'superagent-permissions',name:'scoped',grant:['cancel'],revoke:[],ownerProjects});
+  assert.equal(scoped(['sample']).ok,true);
+  assert.match(scoped(['other']).message,/Owner authority must stay inside this superagent’s scope/);
+  assert.deepEqual(queue.superagents.get('scoped').ownerProjects,['sample'],'a refused swap keeps the project it had');
+  const audit=queue.superagents.log().filter(row=>row.action==='grant owner'||row.action==='revoke owner').map(row=>`${row.action} ${row.reason}`);
+  assert.deepEqual(audit.reverse(),['grant owner lookout · sample','grant owner lookout · other','grant owner lookout · all projects',
+    'revoke owner lookout · sample','revoke owner lookout · all projects','revoke owner lookout · other','grant owner scoped · sample']);
 });
 
 test('the Superagent page snapshot exposes a project start grant and its audit',async t=>{
@@ -1654,6 +1767,35 @@ test('the project graph joins tracker issues to the newest retained run by issue
   ]);
   assert.deepEqual(tickets.slice(-2).map(entry=>entry.deps),[[tickets[0]!.key],[tickets[4]!.key]]);
   assert.equal(old.outcomes[1]!.phase,'delivered');
+});
+
+test('684 the attempt badge counts only runs that worked on the ticket and says how each earlier one ended',()=>{
+  const ref={label:'#41',url:'https://github.com/acme/widgets/issues/41',identity:'github:acme/widgets#41',title:'Registry adapter'};
+  const base=goalView(goal(),NOW);
+  const run=(id:string,minutes:number,outcome:Record<string,unknown>,status:Record<string,unknown>={})=>({...base,...status,id,title:'Request '+id,startedAt:at(minutes),tickets:[ref],
+    outcomes:[{key:'registry',title:'Registry adapter',ticket:ref,rounds:0,repairs:[],...outcome}]});
+  const worked=[{name:'Developer',state:'done',at:at(1)},{name:'Verifier',state:'failed',at:at(1)}];
+  const unstarted=[{id:'ticket-need',name:'Still needed?',state:'done',at:at(1)},{name:'Developer',state:'todo'},{name:'Merged',state:'todo'}];
+  const blocked=run('blocked',50,{phase:'blocked',state:'blocked',step:'Blocked',reason:'The Verifier rejected the adapter three times.',pipeline:worked});
+  const cancelled=run('cancelled',40,{phase:'stopped',state:'stopped',step:'Cancelled',pipeline:unstarted},{state:'stopped'});
+  const waiting=run('waiting',35,{phase:'waits-for-ticket',state:'held',step:'Not started: waits for #40',pipeline:[]});
+  const stopped=run('stopped',30,{phase:'stopped',state:'stopped',step:'Stopped',reason:'You stopped the run.',pipeline:[{name:'Developer',state:'stopped',at:at(30)}]},{state:'stopped'});
+  const current=run('current',10,{phase:'repairing',state:'running',step:'Developer repairing',rounds:1,pipeline:worked});
+  // Outcome fixtures carry only the fields the badge reads.
+  const view={running:[current],needsYou:[],history:[stopped,waiting,cancelled,blocked]} as unknown as DashboardView;
+  const shown=view.running[0]!;
+  assert.equal(ticketRuns(view,shown).get('#41'),3,'the cancelled and the waiting run never worked on the ticket');
+  assert.deepEqual(ticketAttempts(view,shown).get('#41')?.map(item=>[item.word,item.reason,item.request]),[
+    ['Blocked','The Verifier rejected the adapter three times.','Request blocked'],['Stopped','You stopped the run.','Request stopped']]);
+  const {tickets}=projectTickets(view,base.project);
+  assert.deepEqual(tickets.map(entry=>[entry.goal?.id,entry.runs,entry.earlier?.map(item=>item.word)]),[['current',3,['Blocked','Stopped']]]);
+  // A newest run that never started the ticket is the node but no attempt of its own.
+  const later={...run('later',5,{phase:'stopped',state:'stopped',step:'Cancelled',pipeline:unstarted},{state:'stopped'})};
+  const after={running:[],needsYou:[],history:[later,stopped,cancelled,blocked]} as unknown as DashboardView;
+  assert.deepEqual(projectTickets(after,base.project).tickets.map(entry=>[entry.goal?.id,entry.runs]),[['later',2]]);
+  assert.equal(ticketRuns(after,after.history[0]!).get('#41'),2);
+  assert.deepEqual([1,2,3,4,11,12,13,21,22].map(attemptLabel),
+    ['1st attempt','2nd attempt','3rd attempt','4th attempt','11th attempt','12th attempt','13th attempt','21st attempt','22nd attempt']);
 });
 
 test('the project graph draws every resolved dependency in retained tracker cycles',()=>{
@@ -2403,6 +2545,18 @@ test('a retained hold message cannot offer Re-check after the workflow clears it
   assert.ok(!needOf(current)?.suggestions.some(item=>item.action==='recheck'));
 });
 
+// #677: a finished owner hold names what was decided, not a placeholder.
+test('a finished owner hold step names the decision the owner took',()=>{
+  const decision={id:'D-00000002',kind:'rule',title:'Accept alternate evidence\nThe retained fixture stands in for the live service.',
+    text:'Use the retained fixture as evidence.',at:at(4),by:'owner',status:'active'} as const;
+  const events=[event('Working',10),event('NeedsOwner',6,'a/developer',{detail:'The Verifier and the Developer disagree.'}),
+    event('Working',2,'a/developer-resume-1')];
+  const decided=goalView(goal({outcomes:[outcome({ticket:ticket('19'),events,decided:[decision]})]}),NOW).outcomes[0]!;
+  assert.deepEqual(decided.pipeline.filter(step=>step.owner).map(step=>step.note),['decided: Accept alternate evidence']);
+  const unrecorded=goalView(goal({outcomes:[outcome({ticket:ticket('19'),events})]}),NOW).outcomes[0]!;
+  assert.deepEqual(unrecorded.pipeline.filter(step=>step.owner).map(step=>step.note),['answered']);
+});
+
 test('an answered owner hold shows as waiting and keeps the answer without asking again',()=>{
   const decision={id:'D-00000001',kind:'rule',title:'Accept alternate evidence',text:'Use the retained fixture as evidence.',
     at:at(2),by:'owner',status:'active'} as const;
@@ -2855,8 +3009,8 @@ test('the dashboard confirms every delivery commit across the target and a separ
     progress:[{key:'outcome',workflowId:'goal/outcome',runId:ticketRun,revision:0,controlRevision:0,paused:false,
       events:[{stage,sequence:1,revision:0,invocation:'fixture',directory:data.artifactRoot(intake.id),candidate:sha,base:recordedBase,at:at(1)}]}]}});
   report('Submitted',base);
-  const read=async()=> {
-    const snapshot=dashboardView([goalView(await data.goalFacts(store,store.intake(intake.id),'fixture'),NOW)],context);
+  const read=async(selected=store.intake(intake.id))=> {
+    const snapshot=dashboardView([goalView(await data.goalFacts(store,selected,'fixture'),NOW)],context);
     return {goal:snapshot.history[0]!,ticket:dashboardTickets(snapshot)[0]!};
   };
   assert.equal((await read()).goal.state,'delivered');
@@ -2893,6 +3047,18 @@ test('the dashboard confirms every delivery commit across the target and a separ
   const hand=await read();
   assert.deepEqual([hand.goal.state,hand.ticket.bucket],['delivered','delivered']);
   assert.match(hand.ticket.outcome.headline!,/landed by hand/);
+  const branch='feature/report';
+  const scoped={...store.intake(intake.id),temporalProject:{...project,target:branch,deliveryBranches:['feature/*'],
+    delivery:{branch,integration:project.target,base,head:base,policyFiles:['ARCHITECTURE.md']}}};
+  await git.command(repo,'branch',branch,base);
+  assert.equal((await read(scoped)).goal.step,'Delivery not confirmed','installation main cannot confirm a scoped branch');
+  await git.command(repo,'update-ref','refs/heads/'+branch,candidate,base);
+  assert.equal((await read(scoped)).goal.state,'delivered');
+  const integrated=await git.target(project);
+  await git.command(repo,'update-ref','-d','refs/heads/'+branch,candidate);
+  await git.command(repo,'update-ref','refs/heads/'+project.target,candidate,integrated);
+  assert.equal((await read(scoped)).goal.state,'delivered','merging the feature into the integration branch and deleting it keeps the delivery');
+  await git.command(repo,'update-ref','refs/heads/'+project.target,integrated,candidate);
   const stopped=store.createIntake('p','Stopped delivery');
   const cancelled=store.createIntake('p','Cancelled delivery');
   const running=store.createIntake('p','Running delivery');
@@ -3085,6 +3251,10 @@ test('the dashboard shows the outcome at repository admission and the sibling wa
     ['third','queued','Waiting to start',undefined],
   ]);
   assert.equal(view.needsYou,false);
+  // #677: a goal runs only while a ticket is worked; all tickets queued is a wait, named by the first ticket's wait.
+  assert.deepEqual([view.state,view.step],['waiting','Queued: machine limit']);
+  const working = goalView(goal({outcomes:[outcome({key:'first',events:[event('Working',2)]}),outcome({key:'second',queued:'machine limit'})]}),NOW);
+  assert.equal(working.state,'running');
 });
 
 test('a repair round counts, keeps what the Developer received and shows the repairing Developer',()=>{
@@ -4358,6 +4528,91 @@ test('the watcher reads planning artifacts and a late goal report on the next re
   await t.test('a report completing after refresh still reaches the watcher',()=>assert.ok(after.includes(goal.id)));
 });
 
+test('dashboard reuses decoded intakes only while their complete SQLite documents match',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-dashboard-intake-reuse-'));
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  store.registerProject({id:'p',repo:root,target:'main',checks:[]});
+  const first=store.createIntake('p','first'),second=store.createIntake('p','second');
+  const cache=new Map<string,typeof first>();
+  const [a,b]=store.intakes(undefined,cache);
+  assert.equal(cache.size,2);
+  assert.equal(store.intakes('p',cache)[0],a);
+  store.updateIntake(second.id,second.revision,{notes:'changed'});
+  const [same,changed]=store.intakes(undefined,cache);
+  assert.equal(same,a);
+  assert.notEqual(changed,b);
+  assert.equal(changed?.notes,'changed');
+  assert.equal(cache.size,2);
+  assert.notEqual(store.intake(first.id),a,'uncached reads stay independent');
+});
+
+test('unchanged watcher endings do not rescan the intake database for every goal',t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-endings-'));
+  new FactoryStore(join(state,'factory.sqlite')).close();
+  const queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const time=new Date().toISOString();
+  const candidates:WatchCandidate[]=Array.from({length:8},(_,i)=>({
+    key:'end-'+i,stable:true,history:true,occurredAt:time,
+    event:{kind:'goal-ended',project:'p',goal:'g-'+i,ticket:null,state:'completed',reason:'Goal run completed.'},
+  }));
+  const tick=()=>queue.observe({time,complete:true,active:[],uncertain:[],candidates});
+  tick();
+  const prepare=t.mock.method(DatabaseSync.prototype,'prepare');
+  tick();
+  tick();
+  const scans=()=>prepare.mock.calls.filter(call=>call.arguments[0].includes('FROM intakes')).length;
+  assert.equal(scans(),0);
+  Object.assign(candidates[0]!.event,{state:'delivered',reason:'Goal delivered.'});
+  tick();
+  assert.equal(scans(),1,'redact only the changed ending');
+  using db=new DatabaseSync(join(state,'watcher','queue.sqlite'),{readOnly:true});
+  const rows=db.prepare("SELECT body FROM watch_events WHERE kind='goal-ended' ORDER BY seq").all();
+  assert.equal(rows.length,candidates.length);
+  const changed=JSON.parse(String(rows[0]!.body));
+  assert.equal(changed.state,'delivered');
+  assert.equal(changed.reason,'Goal delivered.');
+});
+
+test('dashboard profiler measures an isolated state copy without changing the source',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-dashboard-profile-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const state=join(root,'source'),profiles=join(root,'profiles');
+  mkdirSync(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  try{
+    store.registerProject({id:'p',repo:root,target:'main',checks:[]});
+    store.createIntake('p','Private draft');
+  }finally{store.close();}
+  const contents=()=>readdirSync(state,{recursive:true,encoding:'utf8'}).sort().map(name=>{
+    const file=join(state,name);
+    return [name,fs.statSync(file).isFile()?readFileSync(file):null];
+  });
+  const before=contents();
+  for(const mode of ['idle','client']){
+    const result=spawnSync(process.execPath,['scripts/profile-dashboard.mjs',mode,'--profile','--state='+state,profiles,'1500'],
+      {encoding:'utf8',timeout:35_000,windowsHide:true});
+    assert.ifError(result.error);
+    assert.equal(result.status,0,result.stderr);
+    const report=JSON.parse(result.stdout);
+    assert.equal(report.mode,mode);
+    assert.ok(report.peakAtMs>0&&report.peakAtMs<=report.elapsed);
+    assert.deepEqual(report.nodeOptions,['--single-threaded-gc','--optimize-for-size','--no-memory-reducer']);
+    assert.equal(JSON.parse(readFileSync('package.json','utf8')).scripts.dashboard,
+      ['node',...report.nodeOptions,'src/dashboard.ts'].join(' '));
+    assert.equal(report.fixture.intakes,1);
+    assert.equal(report.fixture.projectCount,1);
+    assert.equal(report.polls>0,mode==='client');
+    assert.ok(report.profiled>0);
+    assert.ok(existsSync(report.profilePath));
+    assert.equal(report.pass,undefined);
+    for(const key of ['assembly','sqlite','temporal','tracker','serialization','watcher','fileWatching'])
+      assert.ok(Number.isFinite(report.inclusiveMs[key]),key);
+    assert.deepEqual(contents(),before);
+  }
+});
+
 test('dashboard polling reuses history and snapshots while the watcher observes without a client',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-refresh-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
@@ -4463,6 +4718,15 @@ test('dashboard polling reuses history and snapshots while the watcher observes 
       assert.equal(after.details,steady.details+1);
       assert.equal(after.historyReads,1);
     });
+    await t.test('idle ticks do not reopen unchanged history after the reconciliation deadline',async()=>{
+      const aged=await command({offset:80_000});
+      const later=await command({offset:145_000});
+      assert.equal(later.observations,after.observations+2);
+      assert.equal(later.details,after.details);
+      assert.equal(aged.historyReads,1);
+      assert.equal(later.historyReads,1);
+      assert.deepEqual(tracker.calls(),[]);
+    });
     await t.test('the tracker route keeps the published project scope across watcher-only refreshes',async()=>{
       const read=(id:string)=>fetch('http://127.0.0.1:'+port+'/api/project-tracker?project='+id,{signal:AbortSignal.timeout(10_000)});
       const response=await read('p');
@@ -4479,22 +4743,30 @@ test('dashboard polling reuses history and snapshots while the watcher observes 
       assert.ok(JSON.stringify(returned.snapshot).includes('A changed planning input'));
     });
     change('Planning changed again');
-    await command();
-    const refreshed=await poll();
+    // The Orchestrator prerequisite check runs in a child process. Let its first result land so it
+    // cannot change the snapshot during the freshness checks below.
+    let refreshed;
+    for(const started=performance.now();;){
+      await command();
+      refreshed=await poll();
+      if(refreshed.snapshot.projects.every(project=>project.orchestrator?.reason!=='Checking Orchestrator prerequisites.'))break;
+      assert.ok(performance.now()-started<60_000,'the prerequisite check finishes');
+      await new Promise(resolve=>setTimeout(resolve,200));
+    }
     await t.test('the next watcher cycle updates an actively polling client',()=>{
       assert.ok(refreshed.snapshot.running.some(goal=>goal.id===request.id&&goal.title==='Planning changed again'));
     });
     await t.test('freshness advances independently of an unchanged snapshot and stops on failure',async()=>{
       const readTime=(result:Awaited<ReturnType<typeof poll>>)=>result.refreshedAt??result.snapshot.at;
       let current=refreshed;
-      for(let offset=25_000;offset<=55_000;offset+=5_000){
+      for(let offset=150_000;offset<=180_000;offset+=5_000){
         await command({offset});
         current=await poll();
       }
       assert.equal(current.snapshot.at,refreshed.snapshot.at);
       const currentTime=Date.parse(refreshed.snapshot.at)+35_000;
       assert.equal(staleness(readTime(current),currentTime),'');
-      await command({offset:90_000,fail:true});
+      await command({offset:215_000,fail:true});
       const failure=await poll();
       assert.equal(readTime(failure),readTime(current));
       assert.match(staleness(readTime(failure),currentTime+35_000),/has not refreshed/);
@@ -4506,7 +4778,7 @@ test('dashboard polling reuses history and snapshots while the watcher observes 
   }
 });
 
-test('the watcher refreshes an aged history in bounded batches without dropping visible deliveries',async t=>{
+test('a returning viewer resumes bounded history refresh without dropping visible deliveries',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-history-'));
   const data=new DashboardData(state,'http://localhost:8233/','',()=>undefined);
   t.after(()=>{data.close();rmSync(state,{recursive:true,force:true});});
@@ -4534,23 +4806,25 @@ test('the watcher refreshes an aged history in bounded batches without dropping 
   data.goalFacts=(db,intake,...args)=>{reads.push(intake.id);return read(db,intake,...args);};
   const at=Date.now();
   const clock=t.mock.method(Date,'now',()=>at);
-  const refresh=async()=>{
-    const view=await data.refresh(undefined,undefined,{mode:'observe'});
+  const refresh=async(mode:'observe'|'publish'|'both'='both')=>{
+    const view=await data.refresh(undefined,undefined,{mode});
     assert.equal(view.history.length,count);
     assert.ok(view.history.every(goal=>goal.result==='delivered'));
     return view;
   };
-  const first=await refresh();
+  const first=await refresh('observe');
   assert.equal(reads.splice(0).length,count);
-  assert.equal(await refresh(),first);
+  assert.equal(await refresh('observe'),first);
   assert.deepEqual(reads,[]);
   clock.mock.mockImplementation(()=>at+60_001);
-  assert.equal(await refresh(),first);
+  assert.equal(await refresh('observe'),first);
+  assert.deepEqual(reads,[]);
+  const published=await refresh('publish');
   assert.equal(reads.length,8);
   // The first batch can be eligible again before the next refresh after downtime.
   clock.mock.mockImplementation(()=>at+120_002);
   await t.test('overdue early records do not take a second turn ahead of untouched records',async()=>{
-    assert.equal(await refresh(),first);
+    assert.equal(await refresh(),published);
     assert.equal(reads.length,count);
     assert.equal(new Set(reads).size,count);
   });
@@ -5586,7 +5860,7 @@ test('a pending request in a delegated team member is found, answered from the d
     assert.deepEqual(only!.approval,{invocation:'member',thread:'t',requestId:0,method:'item/commandExecution/requestApproval',role:'Developer',
       command,cwd:member,reason:'Fetch PyPI metadata',at:at(2),until:deadline});
     assert.equal(facts.permission,'mixed');
-    assert.equal(only!.tail?.text,'Running python -c "print(1)"','the newest worker activity, not the lead\'s hour-old final message');
+    assert.deepEqual([only!.tail?.text,only!.tail?.command],['Running a command','python -c "print(1)"'],'the newest worker activity, not the lead\'s hour-old final message');
     const view = goalView(facts);
     assert.equal(view.needsYou,true);
     assert.deepEqual(view.actions.slice(0,2),['approve','decline']);
@@ -5683,7 +5957,7 @@ test('a Codex worker\'s tail follows its retained event journal, not the final m
       progress:[{key:'outcome',workflowId:'goal/outcome',runId:'child',revision:0,controlRevision:0,paused:false,
         events:[{stage:'Working',sequence:1,revision:0,invocation:'developer',directory:developer}]}]}});
     const [only] = (await data.goalFacts(store,intake,'testbed')).outcomes;
-    assert.deepEqual([only!.tail?.role,only!.tail?.text],['Developer','Running uv run pytest -q']);
+    assert.deepEqual([only!.tail?.role,only!.tail?.text,only!.tail?.command],['Developer','Running tests','uv run pytest -q']);
     assert.ok(Date.parse(only!.tail!.at!)>Date.now()-60_000,'the tail is timed by the journal\'s last write');
     const usage={graphCalls:3,shellReads:12,nativeReads:1,graphToShellRatio:0.25};
     writeFileSync(join(developer,'result.json'),JSON.stringify({id:'developer',exitCode:0,codebaseMemoryUsage:usage}));
@@ -5733,7 +6007,8 @@ const codexBurst = JSON.stringify({method:'item/commandExecution/outputDelta',
 test('the Codex journal catches up over multiple refreshes without skipping activity inside output bursts',()=>{
   const directory = mkdtempSync(join(tmpdir(),'hf-codex-burst-'));
   const journal = join(directory,'codex-events.jsonl');
-  const tail = () => codexLog(directory)?.now;
+  // The raw command identifies which record the reader is on; the description alone would read the same for all of them.
+  const tail = () => {const log = codexLog(directory);return log?.command ? 'Running '+log.command : log?.now;};
   const catchUp = (previous:string,next:string) => {
     for(let refresh=0;refresh<32;refresh++){
       const activity=tail();
@@ -5757,7 +6032,8 @@ test('the Codex journal catches up over multiple refreshes without skipping acti
 test('the Codex journal joins partial UTF-8 records and restarts after truncation or replacement',()=>{
   const directory = mkdtempSync(join(tmpdir(),'hf-codex-replace-'));
   const journal = join(directory,'codex-events.jsonl');
-  const tail = () => codexLog(directory)?.now;
+  // The raw command identifies which record the reader is on; the description alone would read the same for all of them.
+  const tail = () => {const log = codexLog(directory);return log?.command ? 'Running '+log.command : log?.now;};
   try {
     const command = Buffer.from(codexCommand('echo café'));
     const split = command.indexOf(0xc3)+1;
@@ -6199,8 +6475,9 @@ test('Re-check in the Developer checkout ends the hold without a new Developer a
   const hold = steps.find(step=>step.owner)!;
   assert.deepEqual([hold.at,hold.end,hold.note],[at(40),at(20),'decided: Re-check'],'the Re-check ends the hold; nothing ticks after delivery');
   assert.ok(steps.every(step=>step.state!=='waiting'&&step.state!=='current'));
-  const resumed = pipelineLanes(view.outcomes[0]!).at(-1);
-  assert.deepEqual([resumed?.label,resumed?.steps.map(step=>step.name)],['Re-check',['Checks','Merged']]);
+  // The re-check belongs to the attempt it re-checked; the owner step says it was a Re-check.
+  assert.deepEqual(pipelineLanes(view.outcomes[0]!).map(lane=>[lane.label,lane.steps.map(step=>step.name)]),
+    [['Round 1 · initial attempt',['Developer','Verifier','Checks','Waited for you','Checks','Merged']]]);
 });
 
 test('rebuilt attempts follow what each invocation left: a submission, an ended run without a result, a pass the Factory rejected',async()=>{
@@ -7868,6 +8145,36 @@ test('706 the timeline marks parallel workers, explains a stop, and attaches rul
   assert.equal(repair?.reason,'The owner cancelled the run.');
 });
 
+test('684 a ticket with two owner rulings and an interrupted repair explains every step, in order, in one attempt numbering',()=>{
+  const verdict={pass:false,summary:'Rejected: missing test',points:['missing test'],findings:['missing test']};
+  const events=[event('Working',60),event('Submitted',55),event('Verifying',54,'a/verifier'),event('Rejected',52,'a/verifier',{verdict} as Partial<TimedEvent>),
+    event('Triage',50,'a/orchestrator'),event('Reviewing ruling',48,'a/orchestrator'),event('NeedsOwner',46,'a/orchestrator',{detail:'decision'}),
+    event('Working',44,'a/developer-repair-1'),event('Working',38,'a/developer-repair-2')];
+  const ruling=(id:string,minutes:number,title:string)=>({id,kind:'rule' as const,title,text:title+'\nWhy: the owner said so.',at:at(minutes),by:'owner' as const,status:'active' as const});
+  const decided=[ruling('first',45,'Docs need no test'),ruling('second',39,'Keep the public API')];
+  const item=outcomeView(outcome({events,decided}),{status:'RUNNING',target:'main'},new Map(),new Set());
+  const lanes=pipelineLanes(item);
+  assert.deepEqual(lanes.map(lane=>[lane.label,lane.steps.map(step=>step.name)]),[
+    ['Round 1 · initial attempt',['Developer','Verifier','Orchestrator triage','Ruling review','Waited for you']],
+    ['Round 2 · repair 1',['Repair']],
+    ['Round 3 · repair 2',['Repair','Verifier','Checks','Merged']],
+  ]);
+  const steps=lanes.flatMap(lane=>lane.steps);
+  const interrupted=steps.find(step=>step.marker==='stopped')!;
+  assert.equal(interrupted.reason,'Stopped: your ruling arrived');
+  assert.equal(steps.filter(step=>step.marker==='neutral'&&!step.reason&&!['Orchestrator triage','Ruling review'].includes(step.name)).length,0,
+    'no step is a neutral dot without a reason');
+  assert.deepEqual(steps.flatMap(step=>(step.decisions??[]).map(decision=>decision.id)),['first','second'],'the rulings appear in the order they arrived');
+  // A run that ended without delivering puts its status on its own last step, not on a step an earlier attempt cut short.
+  const ended=outcomeView(outcome({events:[event('Working',60),event('Submitted',58),event('Verifying',55,'a/verifier'),event('Working',40,'a/developer-repair-1')]}),
+    {status:'COMPLETED',target:'main',closedAt:at(1)},new Map(),new Set());
+  assert.deepEqual(pipelineLanes(ended).flatMap(lane=>lane.steps).filter(step=>step.marker==='stopped').map(step=>[step.name,step.reason,!!step.current]),
+    [['Verifier','Superseded by repair 1',false],['Repair','Stopped: the run ended before this step finished',true]]);
+  // Without a ruling in between, the newer attempt is what ended the older one.
+  const superseded=outcomeView(outcome({events,decided:[decided[0]!]}),{status:'RUNNING',target:'main'},new Map(),new Set());
+  assert.equal(pipelineLanes(superseded).flatMap(lane=>lane.steps).find(step=>step.marker==='stopped')?.reason,'Superseded by repair 2');
+});
+
 test('706 the superagent brief waits for the selected running goal phase',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-brief-phase-'));
   const {repo}=fixtureGit(state);
@@ -8491,4 +8798,44 @@ spawn(process.execPath,['--no-warnings',...process.argv.slice(1)],{detached:true
   output=read();
   assert.ok(output.trim(),'the delegate command wrote its result');
   assert.doesNotMatch(output,/would act as owner|in a superagent session/,'the owner key authorized the dashboard action');
+});
+
+test('dashboard process inventory recognizes the launch options during rollback and rejects other owners',async()=>{
+  const {installationProcesses}=await import('../src/installation-processes.ts');
+  const {dashboardNodeOptions}=await import('../src/dashboard-runtime.ts');
+  const {inspectActivationPort}=await import('../src/activation-preflight.ts');
+  const root=join(tmpdir(),'installed factory'),state=join(tmpdir(),'factory state'),port=18240;
+  const entry=join(root,'src','dashboard.ts'),options=dashboardNodeOptions.join(' ');
+  const row=(pid:number,file=entry,flags=options,extra='')=>({pid,created:'1234560',
+    commandLine:`"node.exe" ${flags} --no-warnings "${file}" --state "${state}" --port ${port} ${extra}`});
+  const rows=[row(10),row(11,join(root,'dist','src','dashboard.js')),row(12,entry,''),
+    row(13,join(root,'src','cli.ts')),row(14,join(tmpdir(),'foreign','src','dashboard.ts')),
+    row(15,entry,options,'--fixture fake.json'),row(16,entry,options+' --inspect'),row(17),
+    row(18,entry,dashboardNodeOptions.slice(1).join(' '))];
+  const inspect=()=>installationProcesses(root,rows,{defaultState:root,identity:pid=>pid===17?'1239999':'1234567'});
+  const listen=(pid:number)=>inspectActivationPort(port,inspect,{
+    listeners:()=>[{port,pid,address:'127.0.0.1'}],listenerCommand:()=>undefined});
+  assert.deepEqual((await listen(10)).map(p=>[p.pid,p.kind,p.state]),[10,11,12].map(pid=>[pid,'dashboard',state]));
+  for(const pid of [13,14,15,16,17,18])await assert.rejects(listen(pid),/checkout could not be verified/);
+});
+
+test('the final review of a stage lists its conformance findings with its follow-ups',()=>{
+  const view=verdictView({pass:true,summary:'The stage passed.',findings:[],evidence:['Observed both tickets'],followUps:['Rename the flag'],
+    conformance:[{kind:'vacuous-check',summary:'The order test passes on any input.',acceptance:'The order test fails on reversed rows'}]});
+  assert.deepEqual(view?.followUps,['Rename the flag','Conformance (vacuous-check): The order test passes on any input.']);
+  assert.deepEqual(verdictView({pass:true,findings:[],evidence:['Observed'],conformance:[{kind:'style',summary:'x',acceptance:'y'}]})?.followUps,[]);
+});
+
+test('the final review step shows what became of each conformance finding the stage filed',()=>{
+  const verdict=verdictView({pass:true,summary:'The stage passed.',findings:[],evidence:['Observed both tickets'],followUps:['Rename the flag'],
+    conformance:[{kind:'drift',summary:'ARCHITECTURE.md names the old importer.',acceptance:'It names the feed importer'}]})!;
+  const aggregateConformance=['Conformance (drift): ARCHITECTURE.md names the old importer. Ticket: https://github.com/example/reports/issues/51',
+    'Conformance (scaling-risk): The sync reads every feed. Filing failed: tracker refused'];
+  const facts=goal({title:'Deliver the export and archive',status:'COMPLETED',closedAt:at(1),aggregatePassed:true,aggregateConformance,
+    tickets:[ticket('8'),ticket('9')],outcomes:[
+      outcome({key:'export',receipt:{status:'Delivered'},finalReview:{at:at(3),end:at(2),verdict}}),
+      outcome({key:'archive',receipt:{status:'Delivered'}})]});
+  const step=(facts:GoalFacts)=>goalView(facts,NOW).pipeline.find(item=>item.id==='final-review')?.verdict?.followUps;
+  assert.deepEqual(step(facts),['Rename the flag',...aggregateConformance]);
+  assert.deepEqual(step({...facts,aggregateConformance:undefined}),['Rename the flag','Conformance (drift): ARCHITECTURE.md names the old importer.']);
 });

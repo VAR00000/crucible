@@ -1,0 +1,3 @@
+- The dashboard skips repeated credential scans for unchanged goal endings and defers routine history reads while nobody is viewing it. The watcher still checks live work, stalled work and unconfirmed deliveries. The first returning poll resumes history reconciliation.
+- The dashboard can show goals while the Orchestrator startup checks are still running. A new Orchestrator waits for those checks.
+- Dashboard launches and previews favor a smaller heap and avoid extra garbage collection while idle. The profiler uses the same settings and reports when CPU usage peaked. Rollback and test cleanup recognize the new launch options.

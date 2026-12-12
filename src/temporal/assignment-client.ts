@@ -49,8 +49,10 @@ export async function startRoutedAssignment(
   const [owner, children, review, ...remainder] = args;
   const current = store.intake(intake);
   const project = intakeProject(store, current);
-  if (!current.temporalAdmission?.startIssued && !current.temporalAdmission?.runId && project.planning?.requireCaseBlock !== false) {
-    assertCaseDispatch(project, current);
+  const starting = !current.temporalAdmission?.startIssued && !current.temporalAdmission?.runId;
+  // Also without required case lists: an open contract ambiguity holds its ticket.
+  if (starting) assertCaseDispatch(project, current);
+  if (starting && project.planning?.requireCaseBlock !== false) {
     const supplied = suppliedAssignment(owner.stdin);
     const cases = briefCaseList(supplied ?? {});
     const suppliedBrief = typeof supplied?.outcome === 'string' && Array.isArray(supplied.acceptance) &&

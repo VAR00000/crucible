@@ -12,14 +12,16 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {runClaudeWorker} from '../src/claude-worker.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
-import {CostLedger,budgetStatus,costBanners,costLedgerFile,parseCostBudgets,readCostPolicy,recommendCostBudgets,unpricedRoles,type CostScope} from '../src/cost-budget.ts';
+import {CostLedger,budgetStatus,costBanners,costLedgerFile,normalizedCostState,parseCostBudgets,readCostPolicy,recommendCostBudgets,unpricedRoles,type CostScope} from '../src/cost-budget.ts';
 import {ProviderUsage} from '../src/provider-usage.ts';
 import {CodexRoleEvents} from '../src/codex-role-events.ts';
 import {parseBackendLayer} from '../src/backend-config.ts';
-import {costBindingFile,costInvocationId,invocationCost,invocationSpendReport,workerUsage} from '../src/invocation-cost.ts';
+import {costBindingFile,costInvocationId,invocationCost,invocationSpendReport,planningBudgetLine,workerUsage} from '../src/invocation-cost.ts';
 import type {Invocation} from '../src/herdr.ts';
 import {loadProject} from '../src/project.ts';
 import {FactoryStore} from '../src/store.ts';
+import {copilotIntakeCommand} from '../src/copilot.ts';
+import {canonicalPath} from '../src/path-identity.ts';
 
 test('unlimited invocation admission and worker dispatch leave SQLite alone and usage is recorded',async t=>{
  const state=mkdtempSync(join(tmpdir(),'crucible-unlimited-cost-'));
@@ -400,4 +402,35 @@ test('a run that ends without reported usage counts as usage unknown, apart from
  assert.equal(later().inFlight,1);
  ledger.observe(split.id,[{input:1,output:1,cached:0,cacheCreation:0}],{},next,undefined,undefined,undefined,undefined,true);
  assert.equal(later().inFlight,0);
+});
+
+// #619: the Orchestrator plans within the goal budget, so its planning turn names the budget and the spend so far.
+test('a planning turn names the goal budget, the spend so far and what to do when a plan probably exceeds it',t=>{
+ const root=mkdtempSync(join(tmpdir(),'hf-planning-budget-')),store=new FactoryStore(join(root,'factory.sqlite'));
+ const projectFile=join(root,'crucible.json'),config=process.env.CRUCIBLE_CONFIG;
+ process.env.CRUCIBLE_CONFIG=join(root,'global.json');
+ t.after(()=>{
+  if(config===undefined)delete process.env.CRUCIBLE_CONFIG;else process.env.CRUCIBLE_CONFIG=config;
+  store.close();rmSync(root,{recursive:true,force:true});
+ });
+ writeFileSync(projectFile,JSON.stringify({}));
+ store.registerProject({id:'sample',repo:root,target:'main',checks:[],configFile:projectFile});
+ const intake=store.createIntake('sample','Add an export');
+ assert.equal(planningBudgetLine(store,intake),undefined,'no budget, no line');
+ writeFileSync(projectFile,JSON.stringify({costBudgets:{goal:{tokens:2_000_000,usd:20},projectDay:{usd:50}}}));
+ const scope={state:normalizedCostState(root),project:'sample',repository:canonicalPath(root),goal:intake.id,role:'orchestrator' as const};
+ const ledger=new CostLedger(costLedgerFile(root));
+ try{ledger.record(randomUUID(),scope,'claude',{},new Date().toISOString(),[{input:100_000,output:20_000,cached:0,cacheCreation:0,model:'claude-sonnet-5-5'}],undefined,undefined,true);}
+ finally{ledger.close();}
+ const line=planningBudgetLine(store,intake)!;
+ assert.match(line,/^Cost budget: this goal may spend 2,000,000 tokens and USD 20; it has used 120,000 tokens and USD 0\.4 so far\./);
+ assert.match(line,/This project may spend USD 50 per UTC day; USD 0\.4 used today\. Dollar amounts are estimated from tokens\./);
+ assert.match(line,/Plan within what is left\. When the plan probably needs more, say so in your reply/);
+ // A broken budget file never fails the planning turn; it only drops the line.
+ writeFileSync(projectFile,'{"costBudgets":');
+ assert.equal(planningBudgetLine(store,intake),undefined);
+ writeFileSync(projectFile,JSON.stringify({costBudgets:{goal:{tokens:2_000_000,usd:20},projectDay:{usd:50}}}));
+ // The planning turn of every backend carries it under "This turn".
+ const turn=copilotIntakeCommand(intake,store.project('sample'),undefined,undefined,store).stdin!;
+ assert.ok(turn.split('\n\nPinned methods:')[0]!.includes(line));
 });

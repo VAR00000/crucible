@@ -58,8 +58,8 @@ function fixture(t: TestContext) {
     if (method === 'DELETE') { run(bare, 'update-ref', '-d', 'refs/'+path.slice('git/refs/'.length)); return; }
     throw Error('Unexpected GitHub call '+method+' '+path);
   };
-  const git = (args: string[], {allowFailure = false} = {}) => {
-    try { return execFileSync('git', args, {cwd: work, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}); }
+  const git = (args: string[], {allowFailure = false, input}: {allowFailure?: boolean, input?: string} = {}) => {
+    try { return execFileSync('git', args, {cwd: work, encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe']}); }
     catch (error) { if (allowFailure) return undefined; throw error; }
   };
   const publish = (sha: string, branch = 'release-request/'+tag) =>
@@ -174,3 +174,42 @@ for (const [name, prepare, message] of stableRefusals) {
     assert.equal(run(f.bare, 'show-ref'), before);
   });
 }
+
+test('a canary request may name a passed CI run on the same tree without the PUBLISHED marker (#819)', t => {
+  const f = fixture(t);
+  const rows = f.git(['ls-tree', f.staged])!.split('\n').filter(row => row && !row.endsWith('\tPUBLISHED'));
+  const tree = execFileSync('git', ['mktree'], {cwd: f.work, input: rows.join('\n')+'\n', encoding: 'utf8'}).trim();
+  const reused: Record<string, unknown> = {id: 730, html_url: 'https://example.test/runs/730', head_sha: 'c'.repeat(40),
+    path: '.github/workflows/ci.yml', event: 'push', status: 'completed', conclusion: 'success', head_commit: {tree_id: tree}};
+  f.state.ci = [];
+  const github = f.github;
+  const publish = (sha: string) => publishRequest({git: f.git, request: sha, branch: 'release-request/'+tag, log: () => {},
+    github: (method: string, path: string, fields?: Record<string, unknown>) =>
+      path === 'actions/runs/730' ? reused : path === 'actions/runs/731' ? undefined : github(method, path, fields)});
+
+  assert.throws(() => publish(f.request()), /No successful CI/);
+  for (const change of [{head_commit: {tree_id: f.git(['rev-parse', f.staged+'^{tree}'])!.trim()}}, {event: 'pull_request'},
+    {conclusion: 'failure'}, {status: 'in_progress', conclusion: null}, {path: '.github/workflows/other.yml'}]) {
+    const saved = {...reused};
+    Object.assign(reused, change);
+    assert.throws(() => publish(f.request({ciRun: 730})), /CI run 730 is not a successful/);
+    for (const key of Object.keys(reused)) delete reused[key];
+    Object.assign(reused, saved);
+  }
+  for (const ciRun of ['x', 0, 1.5, null]) assert.throws(() => publish(f.request({ciRun})), /positive run id/);
+  assert.throws(() => publish(f.request({ciRun: 731})), /CI run 731 is not a successful/);
+  // A named run is checked even when another run on the exact commit passed: it is what the notes cite.
+  f.state.ci = [{id: 7, html_url: 'https://example.test/runs/7', head_sha: f.staged, path: '.github/workflows/ci.yml',
+    event: 'push', status: 'completed', conclusion: 'success'}];
+  reused.conclusion = 'failure';
+  assert.throws(() => publish(f.request({ciRun: 730})), /CI run 730 is not a successful/);
+  reused.conclusion = 'success';
+  assert.deepEqual(publish(f.request({ciRun: 730})), {tag, commit: f.staged});
+  assert.equal(run(f.bare, 'rev-parse', tag+'^{commit}'), f.staged);
+});
+
+test('a stable request may not name a reused CI run (#819)', t => {
+  const f = stableFixture(t);
+  assert.throws(() => publishRequest({git: f.git, github: f.github, request: f.request({ciRun: 730}),
+    branch: 'release-request/'+f.stable, log: () => {}}), /only for a canary/);
+});

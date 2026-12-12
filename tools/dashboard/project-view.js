@@ -1,9 +1,8 @@
-import {dashboardGoals,dashboardTickets,duration,queueRow} from './view.js';
+import {dashboardGoals,dashboardTickets,duration,queueRow,spendAmount,spendText} from './view.js';
 
 const day = 86_400_000;
 const number = new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
-const usd = new Intl.NumberFormat(undefined,{style:'currency',currency:'USD',maximumFractionDigits:4});
-const amount = (unit,value) => unit==='usd'?usd.format(value):number.format(value)+' tokens';
+const amount = spendAmount;
 const limits = limit => ['tokens','usd'].filter(unit=>limit?.[unit]!==undefined).map(unit=>amount(unit,limit[unit])).join(' / ');
 const median = values => {
   const sorted = values.toSorted((a,b)=>a-b), upper = Math.floor(sorted.length/2);
@@ -75,20 +74,7 @@ function spendMetrics(details, snapshot, days) {
         tickets.set(workKey(ticket),ticket);
       }
     }
-    const value=['tokens','usd'].map(unit=>{
-      const status=unit==='usd'?total.costStatus:total.usageStatus;
-      // Dollar spend is always estimated from token usage at model prices; say so, and name models without a price.
-      const notes=[...(unit==='usd'?['estimated']:[]),...(status==='partly unknown'?['partly unknown']:[]),
-        ...(unit==='usd'&&total.unpricedModels?.length?['no price for '+total.unpricedModels.join(', ')]:[])];
-      const usage=status==='unknown'||!hasRecords?'Unknown'+(unit==='usd'&&total.unpricedModels?.length?' (no price for '+total.unpricedModels.join(', ')+')':''):
-        amount(unit,total[unit])+(notes.length?' ('+notes.join(', ')+')':'');
-      return cap?.[unit]!==undefined?usage+' of '+amount(unit,cap[unit]):usage;
-    }).join(' / ');
-    // A finished run the provider reported nothing for is "usage unknown"; a run still in flight has not reported yet.
-    const runs=count=>count+' run'+(count===1?'':'s');
-    const pending=[...(total.unreported?[runs(total.unreported)+' usage unknown']:[]),...(total.inFlight?[runs(total.inFlight)+' in flight']:[])];
-    const shown=pending.length?value+' · '+pending.join(', '):value;
-    return {id,label,value:shown,tickets:[...tickets.values()]};
+    return {id,label,value:spendText(total,cap,hasRecords),tickets:[...tickets.values()]};
   };
   return [
     metric('period-spend','Spend in the last '+days+' UTC days',spend[days]),

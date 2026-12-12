@@ -43,7 +43,7 @@ const grants:Readonly<Record<string,SuperagentPermission|'identity'>>={
   cancel:'cancel',discard:'discard',dismiss:'dismiss',pause:'pause',resume:'resume','notify escalate':'watch',
   submit:'start',intake:'start',land:'answer',
   'remote-run list':'watch','remote-run brief':'watch','remote-run started':'watch','remote-run finished':'watch','remote-run failed':'watch',
-  'superagent list':'identity','superagent heartbeat':'identity','superagent brief':'reports','superagent log':'reports','superagent note':'note',
+  'superagent list':'identity','superagent heartbeat':'identity','superagent pause':'manage','superagent resume':'manage','superagent brief':'reports','superagent log':'reports','superagent note':'note',
   'superagent connect':'watch','superagent claim':'watch','superagent release':'watch','superagent complete':'watch','superagent answer':'answer','superagent recheck':'recheck',
   'schedule list':'watch','schedule add':'schedule','schedule remove':'schedule',
 };
@@ -153,7 +153,7 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
     const ownerProject=delegatedOwner(state,queue,name,command,positional,fields),asOwner=()=>ownerProject!==undefined;
     const delegated=()=>{
       queue.superagents.record({superagent:name,event,action:command,reason:`Project ${ownerProject===allProjects?'(all projects)':ownerProject}`,
-        decision:'As owner',result:'requested'});
+        decision:'As owner',result:'requested',authority:'owner'});
       const watcher=queue.list().find(item=>item.name===name)!;
       return {actor,token:token!,scope:{project:watcher.project,goal:watcher.goal},owner:ownerProject!} satisfies SuperagentInvocation;
     };
@@ -241,7 +241,6 @@ function launcherOptions(fields:Fields,tool:SuperagentTool,args:string[]):Supera
   if(selected===undefined)return;
   const cwd=fields.get('launcher-cwd')??process.cwd(),protocol=fields.has('launcher-protocol');
   if(process.platform!=='win32')throw Error('Automatic superagent waking requires native Windows.');
-  if(tool==='copilot'&&!protocol)throw Error('Use --launcher-protocol for a session-aware Copilot launcher.');
   if(selected==='auto'&&protocol)throw Error('Pass the absolute executable for a session-aware launcher.');
   const executable=selected==='auto'?findCliExecutable(tool):selected;
   const local=(path:string)=>isAbsolute(path)&&!path.startsWith('\\\\')&&!path.startsWith('//');
@@ -270,10 +269,11 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
     message.superagentDecision===key||message.superagentStart===key);
   let intake=containsDecision(parent)?parent:store.intakes(parent.project).find(item=>item.continuationOf===id&&containsDecision(item));
   if(!intake){
+    if(parent.dashboardDismissedAt)throw new SuperagentDecisionRefused('The owner dismissed this planning conversation. It needs no answer.');
     const continuing=!!openIntakeQuestion(parent),question=parent.messages.at(-1),start=canStart(parent);
     if(!continuing&&(parent.temporalAdmission||parent.native||parent.job||parent.jobs?.length)||!store.temporalRouteForIntake(id))
       throw new SuperagentDecisionRefused('This planning conversation needs a reply from its owner terminal.');
-    if(decision.answer!==undefined||!continuing&&parent.pending||parent.dashboardDismissedAt||question?.role!=='assistant'||
+    if(decision.answer!==undefined||!continuing&&parent.pending||question?.role!=='assistant'||
       question.ownerPending===false||!hold||planningWatchHold(id,parent.messages.length-1,question.content)!==hold)
       throw new SuperagentDecisionRefused('The planning question changed. Read a fresh brief before answering.');
     // A settled plan waits for the go-ahead. The start grant that admitted the request gives it, like the owner (#824).
@@ -441,6 +441,16 @@ export async function superagentCommand(command:string,state:string,root:string,
         print(limits,'Wake limits for '+name+' '+JSON.stringify(limits));
         break;
       }
+      case 'pause':
+      case 'resume': {
+        // The owner, or an identity holding `manage`, pauses any superagent's listener, its own included (#691).
+        if(!superagents.isSuperagent(name))throw Error(`No superagent is installed with the name ${name}. Run crucible superagent list for the installed names.`);
+        const paused=command==='pause',by=actor?.name??'owner',changed=superagents.pause(name,paused,Date.now(),by);
+        const pause=superagents.get(name).pause;
+        print({name,paused,changed,...(pause?{pausedBy:pause.by,pausedAt:pause.at}:{})},
+          !changed?`${name} is already ${paused?'paused':'not paused'}.`:paused?`Paused ${name}. Resume it with crucible superagent resume ${name}.`:`Resumed ${name}.`);
+        break;
+      }
       case 'reset-session':
         superagents.resetSession(name);
         print({name,session:null},'Reset the standing session for '+name+'.');
@@ -457,7 +467,7 @@ export async function superagentCommand(command:string,state:string,root:string,
       case 'log': {
         if(actor)superagents.record({superagent:actor.name,action:'log',result:'ok'});
         const log=superagents.log(actor?.name);
-        print(log,log.map(row=>`${row.time} ${row.superagent} ${row.action} (${row.result})${row.event?' '+row.event:''}`+
+        print(log,log.map(row=>`${row.time} ${row.superagent}${row.authority?' as owner':''} ${row.action} (${row.result})${row.event?' '+row.event:''}`+
           (row.decision?`\n${row.decision}`:'')+(row.reason?`\nReason ${row.reason}`:'')).join('\n')||'No superagent actions recorded.');
         break;
       }
@@ -480,7 +490,7 @@ export async function superagentCommand(command:string,state:string,root:string,
         break;
       }
       case 'brief': {
-        const brief=await superagentBrief(state,superagents,name,actor);
+        const brief=await superagentBrief(state,superagents,name,actor,context?.scope);
         if(actor)superagents.record({superagent:actor.name,action:'brief',event:name,result:'ok'});
         print(brief,`${brief.event.reason} (${name})\n${output.json(brief,2)}`);
         break;
@@ -495,7 +505,7 @@ export async function superagentCommand(command:string,state:string,root:string,
         const prior=actor||target.work?.intent_by==='owner'?
           target.work?.applied!=null&&target.work.intent?JSON.parse(target.work.intent) as Decision:superagents.pendingDecision(target.work):null;
         const chosen=input.answer===undefined?input.decision:prior?.answer===input.answer?prior?.decision:
-          (await superagentBrief(state,superagents,name,actor)).proposal?.suggestions.find(answer=>answer.id===input.answer)?.amendment;
+          (await superagentBrief(state,superagents,name,actor,context?.scope)).proposal?.suggestions.find(answer=>answer.id===input.answer)?.amendment;
         if(chosen===undefined){
           superagents.assertNotResolvedByAnother(superagents.event(name,actor).resolution,actor);
           if(target.holdType==='planning')throw Error(planningReplyShape);

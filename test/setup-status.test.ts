@@ -539,6 +539,11 @@ test('setup commands validate and write portable project settings',t=>{
   const local=apply('tracker','none');
   assert.deepEqual(local.tracker,{type:'none'});
   assert.deepEqual(local.setup.declined,['decisions']);
+  // #864: intake.workflow has its own command, and every setup command says it left the edit uncommitted.
+  assert.deepEqual(apply('intake','auto').intake,{workflow:'auto'});
+  const saved=run(['setup','intake','skip','--project',repo]);
+  assert.match(saved.stdout,/not committed; commit it once you approve it/);
+  assert.notEqual(run(['setup','intake','sometimes','--project',repo]).status,0);
   assert.doesNotThrow(()=>loadProject(file));
   const before=readFileSync(file,'utf8');
   assert.notEqual(run(['setup','budget','--day','0','--project',repo]).status,0);

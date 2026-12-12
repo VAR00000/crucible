@@ -9,9 +9,10 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {asyncLocalStorage,type Context} from '@temporalio/activity';
 import {defaultPayloadConverter} from '@temporalio/client';
-import {captureGoalManifest,prepareAggregateGoalReview,prepareGoalOutcome,readAggregateGoalReview,type AggregateOutcomeEvidence} from '../src/temporal/goal-preparation.ts';
+import {captureGoalManifest,fileStageConformance,prepareAggregateGoalReview,prepareGoalOutcome,readAggregateGoalReview,type AggregateOutcomeEvidence} from '../src/temporal/goal-preparation.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
 import {finalReviewReport} from '../src/final-review.ts';
+import type {ConformanceFinding} from '../src/review-obligations.ts';
 import {GitDelivery} from '../src/git.ts';
 import {assertTemporalIssueSources,captureGithubIssue,githubIssueArgs,githubIssueBudget} from '../src/issues.ts';
 import {suppliedAssignment} from '../src/invariant-verdict.ts';
@@ -82,7 +83,7 @@ ambiguities: []
     const directory=prepared.invocation.directory;
     mkdirSync(directory);
     writeFileSync(join(directory,'stdout.log'),JSON.stringify({
-      candidate,pass:true,findings:[],evidence:['Observed the selected outcomes'],goalEvidence:['The selected outcomes work together'],
+      candidate,pass:true,findings:[],evidence:['Observed the selected outcomes'],goalEvidence:['The selected outcomes work together'],conformance:[],
     }));
     const result=await readAggregateGoalReview(manifest,prepared,directory);
     assert.ok('pass' in result);
@@ -174,7 +175,7 @@ ambiguities: []
   ]);
   mkdirSync(review.invocation.directory,{recursive:true});
   writeFileSync(join(review.invocation.directory,'stdout.log'),JSON.stringify({
-    candidate,pass:true,findings:[],evidence:['Observed the outcome'],goalEvidence:['Observed the goal'],
+    candidate,pass:true,findings:[],evidence:['Observed the outcome'],goalEvidence:['Observed the goal'],conformance:[],
   }));
   const result=await readAggregateGoalReview(manifest,review,review.invocation.directory);
   assert.ok('pass' in result);
@@ -461,7 +462,7 @@ process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comm
   const rejected=await read();
   assert.ok('pass' in rejected && !rejected.pass);
   assert.deepEqual(finalReviewReport(rejected),{aggregate:false,aggregateFindings:['The export is missing its header.']});
-  reply({candidate,pass:true,findings:[],evidence:['Observed the export'],goalEvidence:['The archive contains that export'],waiting});
+  reply({candidate,pass:true,findings:[],evidence:['Observed the export'],goalEvidence:['The archive contains that export'],conformance:[],waiting});
   assert.equal((await read() as {pass?:boolean}).pass,true);
   reply({candidate,pass:false,findings:[],waiting});
   assert.deepEqual(await read(),{status:'invalid',candidate,fingerprint:first.fingerprint,directory});
@@ -497,7 +498,7 @@ process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comm
     assert.equal(await git.candidate(prepared.invocation.cwd),delivered);
     mkdirSync(prepared.invocation.directory);
     writeFileSync(join(prepared.invocation.directory,'stdout.log'),JSON.stringify({
-      candidate:delivered,pass:true,findings:[],evidence:['Observed the export'],goalEvidence:['The archive contains that export'],
+      candidate:delivered,pass:true,findings:[],evidence:['Observed the export'],goalEvidence:['The archive contains that export'],conformance:[],
     }));
     const verdict=await readAggregateGoalReview(manifest,prepared,prepared.invocation.directory);
     assert.ok('pass' in verdict && verdict.pass);
@@ -610,4 +611,65 @@ test('an old completed final review with a synthesized failure projects as unava
   assert.deepEqual(finalReviewReport({...base,evidence:['An observed check failed.']}),{aggregate:false,aggregateFindings:[finding]});
   assert.deepEqual(finalReviewReport({pass:false,finding:'Aggregate review needs every outcome delivered'}),
     {aggregateUnavailable:'Aggregate review needs every outcome delivered'});
+});
+
+test('the final review of a stage needs its conformance review and a required security section; conformance findings stay as follow-ups without a tracker',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-stage-conformance-'));
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  const repo=join(root,'repo');
+  mkdirSync(repo);
+  const git=new GitDelivery();
+  await git.command(repo,'init','-b','main');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-m','Stage delivered');
+  const project={id:'fixture',repo,target:'main',checks:[],tracker:{type:'none' as const}};
+  const candidate=await git.target(project);
+  const acceptance=['Import the feed','Report totals'];
+  const security={signals:[{kind:'untrusted-input' as const,where:'feed text reaches the summarising model'}],deployment:'private' as const,
+    review:'required' as const,reason:'Feed text is untrusted'};
+  const brief={outcome:'Import and report the feed',acceptance,dependencies:[],security};
+  const intake=store.createIntake(project.id,brief.outcome,{project,brief});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const keys=['feed','report'];
+  const ready=store.updateIntake(intake.id,intake.revision,{instructions:captureInstructions(root),plan:keys.map((key,index)=>({
+    key,outcome:caseOutcome(key,acceptance[index]!),acceptance:[acceptance[index]!],covers:[index],dependencies:[],
+  }))});
+  const manifest=await captureGoalManifest(store,ready.id,ready.revision,join(root,'native',intake.id,'artifacts','temporal-'+ready.revision));
+  const receipts=keys.map((key):AggregateOutcomeEvidence=>({key,status:'Delivered',workflowId:key,evidenceDirectory:join(root,key),
+    candidate,briefRevision:1,deliveredCommits:[candidate]}));
+  const review=await prepareAggregateGoalReview(manifest,receipts,'stage-review');
+  assert.match(review.invocation.stdin!,/also its conformance review/);
+  assert.match(review.invocation.stdin!,/security review against these signals: \[\{"kind":"untrusted-input"/);
+  assert.deepEqual(review.obligations,{conformance:true,security});
+  const directory=review.invocation.directory;
+  mkdirSync(directory);
+  const read=async (verdict:Record<string,unknown>)=>{
+    writeFileSync(join(directory,'stdout.log'),JSON.stringify({candidate,pass:true,findings:[],evidence:['Observed both outcomes'],
+      goalEvidence:['The feed is imported and reported'],...verdict}));
+    return readAggregateGoalReview(manifest,review,directory);
+  };
+  const section={security:{summary:'Feed text reaches the model only as quoted data',
+    signals:[{kind:'untrusted-input',evidence:'summarise.ts wraps feed text as data; no tool access'}]}};
+  const invalid={candidate,fingerprint:review.fingerprint,directory,status:'invalid'};
+  const noSecurity='The independent Verifier passed without the required security section for untrusted-input.';
+  assert.deepEqual(await read({...section}),{...invalid,reason:'The final review passed without its conformance review: a top-level "conformance" array is required.'});
+  assert.deepEqual(await read({conformance:[]}),{...invalid,reason:noSecurity});
+  assert.deepEqual(await read({conformance:[],security:{summary:'Checked',signals:[]}}),{...invalid,reason:noSecurity});
+  const drift={kind:'drift',summary:'ARCHITECTURE.md still names the retired CSV importer.',acceptance:'ARCHITECTURE.md names the feed importer'};
+  const passed=await read({...section,conformance:[drift]});
+  assert.ok('pass' in passed&&passed.pass);
+  // The read only reports the findings; filing them is a separate activity, after the verdict.
+  assert.deepEqual(passed.conformance,[drift]);
+  const filed=await fileStageConformance(manifest,directory,[drift as ConformanceFinding]);
+  assert.deepEqual(filed,[{...drift,local:true}]);
+  assert.deepEqual(await fileStageConformance(manifest,directory,[drift as ConformanceFinding]),filed);
+  assert.deepEqual(finalReviewReport({...passed,conformance:filed} as never).aggregateConformance,
+    ['Conformance (drift): ARCHITECTURE.md still names the retired CSV importer. Kept as a local follow-up: no tracker.']);
+  // Older preparations kept their contract: no conformance or security section is needed.
+  const {obligations:_,...legacy}=review;
+  const old=await readAggregateGoalReview(manifest,legacy,directory);
+  assert.ok('pass' in old&&old.pass);
+  writeFileSync(join(directory,'stdout.log'),JSON.stringify({candidate,pass:true,findings:[],evidence:['Observed'],goalEvidence:['Observed']}));
+  assert.ok('pass' in await readAggregateGoalReview(manifest,legacy,directory));
 });

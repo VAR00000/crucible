@@ -26,8 +26,10 @@ function commonDirectory(repo: string, allowUninitialized = false): string | und
   } catch (error) {
     const failure = error as { status?: number; stderr?: string };
     // Store-only intake may precede Git setup. Other lookup failures still block admission.
-    if (allowUninitialized && failure.status === 128 &&
-        failure.stderr?.trim() === 'fatal: not a git repository (or any of the parent directories): .git') {
+    const diagnostic=failure.stderr?.trim();
+    if (allowUninitialized && failure.status === 128 && diagnostic && (
+        diagnostic === 'fatal: not a git repository (or any of the parent directories): .git' ||
+        /^fatal: not a git repository \(or any parent up to mount point [^\r\n]+\)\r?\nStopping at filesystem boundary \(GIT_DISCOVERY_ACROSS_FILESYSTEM not set\)\.$/.test(diagnostic))) {
       return undefined;
     }
     throw error;

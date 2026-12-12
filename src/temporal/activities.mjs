@@ -31,6 +31,7 @@ import {RoleFormatError,roleResult} from '../role-result.ts';
 import {assignmentWait,} from '../assignment-result.ts';
 import {validateMvpReview} from '../mvp-verdict.ts';
 import {invariantFindings,isArchitectureRecord,suppliedAssignment,suppliedInvariants} from '../invariant-verdict.ts';
+import {planningRequiresSecurity,securitySectionFindings} from '../review-obligations.ts';
 import {prototypeFindings} from '../prototype-delivery.ts';
 import {exceedsInlineSourceVerdict,namesCandidate,readRetainedSourceVerdict,retainedSourceEvidence,retainedSourceFindings,sourceVerdict} from '../source-verdict.ts';
 import {processIdentity} from '../process-identity.ts';
@@ -81,7 +82,7 @@ export async function removeCheckWorkspace(project,path,owner){
 }
 export {prepareSourceVerification} from './contribution-input.mjs';
 export {readAssignments,prepareAssignments} from './assignments.mjs';
-export {readGoalPlan,readGoalConcurrency,acquireGoalSlot,releaseGoalSlot,goalSlotYielded,prepareGoalOutcome,prepareGoalIntegration,prepareAggregateGoalReview,readAggregateGoalReview} from './goal-preparation.ts';
+export {readGoalPlan,readGoalConcurrency,acquireGoalSlot,releaseGoalSlot,goalSlotYielded,prepareGoalOutcome,prepareGoalIntegration,prepareAggregateGoalReview,readAggregateGoalReview,fileStageConformance} from './goal-preparation.ts';
 export {prepareGoalTicketCheck,readGoalTicketCheck,recordGoalTicketChecks,removeGoalTicketProbe,settleSatisfiedGoalTicket,settleSupersededGoalTicket} from './goal-preparation.ts';
 
 export const sharedChecksRunning=owners=>owners.some(sharedCheckActive);
@@ -339,6 +340,9 @@ async function readBoundVerification(invocation,candidate,base,sourceMvp,compact
     if(contribution&&[raw.base,raw.mvpReview?.binding?.base].some(reported=>reported!==undefined&&!namesCandidate(reported,base)))
       return rejected(['Independent verdict names a different contribution base']);
     const input=retainedVerificationInput(invocation);
+    // A pass counts only with the security section planning required for this goal (#576).
+    const security=securitySectionFindings(suppliedAssignment(input)?.securityReview,raw);
+    if(security.length&&verifierFindings(raw).length===0)return rejected(security);
     const {verdict:result,notes}=classifyCaseFindings(raw,input);
     const findings=verifierFindings(result);
     const checkSuggestions=verificationCandidateContext(input)?.deterministicGate&&Array.isArray(raw.checkSuggestions)
@@ -490,7 +494,7 @@ function publicationInvocation(owner,project,candidate,base,database,retry=0){
   // Retained publication manifests and reservations compare the full launch arguments.
   return {...identity,cwd:project.repo,
     executable:process.execPath,timeoutMs:300000,args:[fileURLToPath(new URL('./publication-worker.mjs',import.meta.url)),
-      JSON.stringify({database,invocation:owner.id,publication:identity.id,project:{repo:project.repo,target:project.target},candidate,base})]};
+      JSON.stringify({database,invocation:owner.id,publication:identity.id,project:{repo:project.repo,target:project.target,delivery:project.delivery},candidate,base})]};
 }
 
 function retainedPublicationInvocation(owner,project,candidate,base,database,publication){
@@ -1621,11 +1625,15 @@ export async function stopInvocation(scheduled,holdRecoveredVerifier=false){
   }finally{globalThis.clearInterval(heartbeat);}
 }
 
-export {acquireDispatchSlot,releaseDispatchSlot,bindSplitRemainder,prepareOrchestratorTriage,prepareRulingReview,readOrchestratorTriage,readRulingReview,readTicketDecisions,recordTicketDecision,revokeTicketDecision} from './triage-activities.mjs';
+export {acquireDispatchSlot,releaseDispatchSlot,bindSplitRemainder,prepareOrchestratorTriage,prepareRulingReview,readOrchestratorTriage,readRulingReview,readTicketDecisions,recordTicketDecision,recordTriageDryRun,revokeTicketDecision} from './triage-activities.mjs';
 import {readFindingsLedger,updateFindingsLedger} from './ledger-store.mjs';
 
 export function retainIntakeIssue(issue, invocation, directory, outcome) {
   return retainIssue(issue, invocation, directory, outcome, { retainDigest: true });
+}
+
+function plannerInstructions(directory) {
+  try { return JSON.parse(readFileSync(join(directory, 'invocation.json'), 'utf8')).instructions; } catch { return undefined; }
 }
 
 export async function retainIntakeReply(directory) {
@@ -1638,7 +1646,7 @@ export async function retainIntakeReply(directory) {
   let reply;
   try {
     if (result.action != null || result.actions?.length) throw Error('A planning turn cannot change assignment controls');
-    reply = validateIntakeReply(result, false, { version: 3 });
+    reply = validateIntakeReply(result, false, { version: 3, security: planningRequiresSecurity(plannerInstructions(directory)) });
   } catch (error) {
     return { finding: String(error.message ?? error), correction: true };
   }

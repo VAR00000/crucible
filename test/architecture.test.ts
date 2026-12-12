@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
@@ -76,7 +76,10 @@ test('architecture drafts a one-page entry point and reviews the design before s
     /Detail belongs in decision records and tickets/,
     /commits them verbatim before the foundation Developer starts/,
   ])assert.match(skill,rule);
-  assert.doesNotMatch(skill,/word budget[^\r\n]*fast check/);
+  // The word budget is a project check, and check scripts enforce their own time budgets (#562).
+  assert.match(skill,/word budget[^\r\n]*`fast` check `crucible architecture check`/);
+  assert.match(skill,/per-revision receipt \(warm fresh-worktree durations, peak memory, budget left\) and fails on an overrun/);
+  assert.match(skill,/one growth estimate/);
 });
 
 test('house rules come from the project file (or architecture.rules) and the user file, when present',()=>{
@@ -388,4 +391,20 @@ test('the architecture skill asks for as few reviewed rules as needed and docume
   assert.match(readFileSync(resolve('skills/superagent/crucible-intake/SKILL.md'),'utf8'),/`scope:` line on each rule that governs only some paths/);
   const reference=readFileSync(resolve('docs/REFERENCE.md'),'utf8');
   assert.match(reference,/### Architecture invariants[\s\S]*An invariant without `scope:` is global/);
+});
+
+test('feature delivery scopes invariants from integration across earlier commits and the follow-up',async t=>{
+  const {scopeVerifierArchitecture}=await import('../src/architecture.ts');
+  const {suppliedAssignment,suppliedInvariants}=await import('../src/invariant-verdict.ts');
+  const {root,repo,write,commit,base}=scopedRepo('hf-architecture-branch-',scopedArchitecture,
+    {'src/ledger/a.ts':'a','src/billing/a.ts':'a','migrations/001.sql':'a','src/reports/b.ts':'b'});
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const first=commit(()=>write('src/ledger/a.ts','first'));
+  const next=commit(()=>write('src/reports/b.ts','next'));
+  const indexes=(target:object)=>{
+    const input=ROLE_ASSIGNMENT_TEXT+JSON.stringify({role:'verifier',target,architecture:recordedArchitecture(repo)})+ROLE_EVIDENCE_TEXT;
+    return suppliedInvariants(suppliedAssignment(scopeVerifierArchitecture(input,repo,first,next))).invariants.map(item=>item.index);
+  };
+  assert.deepEqual(indexes({branch:'main'}),[1,3,4]);
+  assert.deepEqual(indexes({branch:'feature/a',integration:'main',integrationBase:base}),[1,2,3,4]);
 });

@@ -1,0 +1,3 @@
+- `crucible triage report [--json]` measures the triage dry run: while `triage.autoApply` is off, every proposed rule, split or narrowing records whether Crucible would have applied it, next to the owner's actual answer, and the report gives the false-clear rate.
+- Triage refuses a proposal whose text claims who settled it, contains invisible or bidirectional formatting characters the requirements don't use, or lists anything but line numbers in `amendsAcceptance`. A ruling review whose conflicts, overrules, cases or citations cannot be read no longer clears.
+- The ruling reviewer receives the proposed amendment inside a fence it cannot close, marked as text under review.

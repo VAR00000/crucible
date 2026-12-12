@@ -42,11 +42,11 @@ interface BudgetState {
  scope:ScopeKind;
  role?:CostRole;
  limits:Limit;
- spend:Spend;
+ spend:SpendTotal;
  remaining:Limit;
  state:'open'|'warning'|'held';
 }
-interface Spend {
+export interface SpendTotal {
  tokens:number;
  input:number;
  output:number;
@@ -221,8 +221,8 @@ export function normalizedCostState(state:string):string{
  return process.platform==='win32'?identity.toLowerCase():identity;
 }
 
-function spend(rows:UsageRow[],prices:CostPolicy['prices']):Spend{
- const total:Spend={tokens:0,input:0,output:0,cached:0,cacheCreation:0,unknown:0,unreported:0,inFlight:0,usd:0,unknownCost:0,unpriced:0,unpricedModels:[],usageStatus:'complete',costStatus:'complete'};
+function spend(rows:UsageRow[],prices:CostPolicy['prices']):SpendTotal{
+ const total:SpendTotal={tokens:0,input:0,output:0,cached:0,cacheCreation:0,unknown:0,unreported:0,inFlight:0,usd:0,unknownCost:0,unpriced:0,unpricedModels:[],usageStatus:'complete',costStatus:'complete'};
  let knownUsage=false,knownCost=false;
  for(const row of rows){
   const running=row.run==='admitted';
@@ -266,7 +266,7 @@ function spend(rows:UsageRow[],prices:CostPolicy['prices']):Spend{
  return total;
 }
 
-function assess(scope:ScopeKind,limits:Limit,usage:Spend,role?:CostRole):BudgetState{
+function assess(scope:ScopeKind,limits:Limit,usage:SpendTotal,role?:CostRole):BudgetState{
  const remaining:Limit={};
  let fraction=0;
  for(const unit of ['tokens','usd'] as const){
@@ -483,8 +483,7 @@ export function budgetStatus(ledger:CostLedger|undefined,state:string,items:{sco
   for(const row of rows)if(row.ticket&&!tracked.has(row.ticket))tracked.set(row.ticket,undefined);
   const tickets=[...tracked].map(([ticket,tracker])=>{
    const entries=rows.filter(row=>row.ticket===ticket);
-   const repairs=[...new Set(entries.flatMap(row=>row.repair===undefined?[]:[row.repair]))].sort((a,b)=>a-b)
-    .map(round=>({round,spend:spend(entries.filter(row=>row.repair===round),policy.prices)}));
+   const repairs=repairRounds(entries,policy.prices);
    return {ticket,tracker,spend:spend(entries,policy.prices),repairs};
   });
   const budgets=evaluateBudgets(scope,policy,rows,daily);
@@ -511,6 +510,27 @@ function evaluateBudgets(scope:CostScope,policy:CostPolicy,goal:UsageRow[],daily
  if(policy.projectDay)results.push(assess('project',policy.projectDay,spend(daily.filter(row=>row.repository===scope.repository),policy.prices)));
  if(policy.machineDay)results.push(assess('machine',policy.machineDay,spend(daily,policy.prices)));
  return results;
+}
+
+function repairRounds(entries:UsageRow[],prices:CostPolicy['prices']){
+ return [...new Set(entries.flatMap(row=>row.repair===undefined?[]:[row.repair]))].sort((a,b)=>a-b)
+  .map(round=>({round,spend:spend(entries.filter(row=>row.repair===round),prices)}));
+}
+
+/** One goal's recorded spend, each ticket's and each repair round's; undefined when nothing was recorded. */
+export function goalSpendBreakdown(ledger:CostLedger,state:string,goal:string,prices:CostPolicy['prices']){
+ const rows=ledger.goalRows(state,goal);
+ if(!rows.length)return;
+ const tickets=[...Map.groupBy(rows.filter(row=>row.ticket!==undefined),row=>row.ticket!)]
+  .map(([ticket,entries])=>({ticket,spend:spend(entries,prices),repairs:repairRounds(entries,prices)}));
+ return {spend:spend(rows,prices),tickets};
+}
+
+/** Spend so far against each kind of limit: the whole goal, the project's UTC day and the machine's UTC day. */
+export function plannedSpend(ledger:CostLedger|undefined,state:string,goal:string,repository:string,prices:CostPolicy['prices'],at=now()){
+ const daily=ledger?.dailyRows(at)??[];
+ return {goal:spend(ledger?.goalRows(state,goal)??[],prices),projectDay:spend(daily.filter(row=>row.repository===repository),prices),
+  machineDay:spend(daily,prices)};
 }
 
 export function costBanners(ledger:CostLedger,state:string,at=now(),projects:readonly string[]=[]):string[]{

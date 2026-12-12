@@ -28,7 +28,7 @@ export function readRequest(git, request, branch) {
   let parsed;
   try { parsed = JSON.parse(git(['show', request+':'+requestFile])); }
   catch { throw Error(requestFile+' is not valid JSON.'); }
-  const {version, channel, tag, commit, title, notes} = parsed ?? {};
+  const {version, channel, tag, commit, title, notes, ciRun} = parsed ?? {};
   if (version !== 1 || !['canary', 'stable'].includes(channel))
     throw Error(requestFile+' must request version 1 of a canary or stable release.');
   if (commit !== released) throw Error(requestFile+' must name its parent commit '+released+'.');
@@ -39,18 +39,44 @@ export function readRequest(git, request, branch) {
   if (branch !== requestPrefix+tag) throw Error('The request branch must be '+requestPrefix+tag+'.');
   if (title !== 'Crucible '+tag.slice(1)) throw Error('The release title must be Crucible '+tag.slice(1)+'.');
   if (typeof notes !== 'string' || !notes.trim()) throw Error('The release notes must not be empty.');
+  if (ciRun !== undefined && (channel !== 'canary' || !Number.isSafeInteger(ciRun) || ciRun <= 0))
+    throw Error(requestFile+' may name a reused CI run only for a canary, as a positive run id.');
   const marker = git(['show', released+':PUBLISHED']).trim();
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64}) \d{4}-\d{2}-\d{2}$/.test(marker)) throw Error('The released commit has no PUBLISHED marker.');
   const packageVersion = JSON.parse(git(['show', released+':package.json'])).version;
   if (release.core !== packageVersion) throw Error('The tag '+tag+' does not match package.json version '+packageVersion+'.');
-  return {released, channel, tag, title, notes};
+  return {released, channel, tag, title, notes, ciRun};
+}
+
+/**
+ * The tree of `commit` without its root PUBLISHED marker. A CI export of the same private commit holds exactly
+ * this tree, so a passed run on it tested the same bytes and the same workflow files (#819).
+ */
+export function unmarkedTree(git, commit) {
+  const rows = git(['ls-tree', '-z', commit]).split('\0')
+    .filter(row => row && row.slice(row.indexOf('\t') + 1) !== 'PUBLISHED');
+  return git(['mktree', '-z', '--missing'], {input: rows.map(row => row + '\0').join('')}).trim();
+}
+
+/** Whether a workflow run is a passed CI (ci.yml) push run whose commit holds `tree`. */
+export function passedOnTree(run, tree) {
+  return run?.path?.split('@')[0] === ciWorkflow && run.event === 'push' && run.status === 'completed' &&
+    run.conclusion === 'success' && typeof tree === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tree) &&
+    run.head_commit?.tree_id === tree;
 }
 
 /**
  * Returns a successful CI (ci.yml) run for the exact commit: a push or dispatch run for a staged canary,
- * the push run on main for a stable release.
+ * the push run on main for a stable release. A canary request may instead name `ciRun`, a passed push run on
+ * the staged tree without its PUBLISHED marker, which the publisher reused instead of waiting for a new run.
  */
-export function greenCi(github, commit, channel = 'canary') {
+export function greenCi(github, commit, channel = 'canary', {git, ciRun} = {}) {
+  // A named run is the evidence the release notes cite, so check that run rather than any other.
+  if (channel === 'canary' && ciRun !== undefined) {
+    const reused = git && github('GET', 'actions/runs/'+ciRun, undefined, {allowMissing: true});
+    if (reused && passedOnTree(reused, unmarkedTree(git, commit))) return reused;
+    throw Error('CI run '+ciRun+' is not a successful CI (ci.yml) push run on the tree of the released commit '+commit+'.');
+  }
   const runs = github('GET', 'actions/runs?head_sha='+commit+'&per_page=100')?.workflow_runs ?? [];
   const green = runs.find(run => run.head_sha === commit && run.path?.split('@')[0] === ciWorkflow &&
     (channel === 'canary' ? ['push', 'workflow_dispatch'].includes(run.event) : run.event === 'push' && run.head_branch === 'main') &&
@@ -61,10 +87,10 @@ export function greenCi(github, commit, channel = 'canary') {
 }
 
 export function publishRequest({git, github, request, branch, log = console.log}) {
-  const {released, channel, tag, title, notes} = readRequest(git, request, branch);
+  const {released, channel, tag, title, notes, ciRun} = readRequest(git, request, branch);
   const canaryRelease = channel === 'canary';
-  const ci = greenCi(github, released, channel);
-  log('Verified CI run '+ci.id+' ('+ci.html_url+') for '+released+'.');
+  const ci = greenCi(github, released, channel, {git, ciRun});
+  log('Verified CI run '+ci.id+' ('+ci.html_url+') for '+released+(ci.head_sha === released ? '' : ', which passed on the same tree')+'.');
   const source = canaryRelease ? 'next' : 'main';
   git(['fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/'+source+':refs/remotes/origin/'+source]);
   const ancestor = (older, newer) => git(['merge-base', '--is-ancestor', older, newer], {allowFailure: true}) !== undefined;
@@ -110,8 +136,8 @@ export function publishRequest({git, github, request, branch, log = console.log}
 function cli() {
   const {GITHUB_REPOSITORY: repository, GITHUB_SHA: request, RELEASE_BRANCH: branch} = process.env;
   if (!repository || !request || !branch) throw Error('GITHUB_REPOSITORY, GITHUB_SHA and RELEASE_BRANCH are required.');
-  const git = (args, {allowFailure = false} = {}) => {
-    try { return execFileSync('git', args, {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}); }
+  const git = (args, {allowFailure = false, input} = {}) => {
+    try { return execFileSync('git', args, {encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe']}); }
     catch (error) {
       if (allowFailure) return undefined;
       throw Error('git '+args[0]+' failed. '+(error.stderr?.toString().trim() || error.message));

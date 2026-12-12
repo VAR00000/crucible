@@ -63,7 +63,8 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
     waitingBehind,priorOwnerDecisions,steering,permissions,commands,ruling,pendingDecision,notes:actor?superagents.notes(actor.name):[]};
 }
 
-export async function superagentBrief(state:string,superagents:SuperagentQueue,id:string,actor?:SuperagentActor){
+export async function superagentBrief(state:string,superagents:SuperagentQueue,id:string,actor?:SuperagentActor,
+  scope?:{project?:string;goal?:string}){
   const {event}=superagents.event(id,actor);
   const ui=process.env.HERDR_TEMPORAL_UI??'http://localhost:8233';
   if(!event.project||!existsSync(join(state,'factory.sqlite'))){
@@ -77,7 +78,7 @@ export async function superagentBrief(state:string,superagents:SuperagentQueue,i
     // A settled plan waits for its go-ahead, which the start grant that admitted the request may give (#824).
     planningAnswer=!!intake&&!intake.dashboardDismissedAt&&(!!openIntakeQuestion(intake)||
       !intake.temporalAdmission&&!intake.native&&!intake.pending&&(!intake.ready||
-        !!actor&&(holdsAdmittingStartGrant(store,superagents.get(actor.name).startGrants,actor,intake)||ownsProject(superagents,actor.name,intake.project))));
+        !!actor&&(holdsAdmittingStartGrant(store,superagents.get(actor.name).startGrants,actor,intake,scope)||ownsProject(superagents,actor.name,intake.project))));
     const project=intake?.temporalProject??store.projects().find(item=>item.id===event.project);
     if(project)steering=['ARCHITECTURE.md','CONTEXT.md','GLOSSARY.md','docs/adr',LESSONS_FILE]
       .map(path=>join(project.repo,path)).filter(path=>existsSync(path));

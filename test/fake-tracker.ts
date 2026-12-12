@@ -136,7 +136,8 @@ if(tool==='gh'){
   const shim=(name:string)=>{
     if(process.platform!=='win32'){
       const path=join(root,name);
-      writeFileSync(path,`#!/bin/sh\nexec '${process.execPath}' '${script}' ${name} "$@"\n`,{mode:0o755});
+      const quoted=(value:string)=>`'${value.replaceAll("'","'\\''")}'`;
+      writeFileSync(path,`#!/bin/sh\nexec ${quoted(process.execPath)} ${quoted(script)} ${name} "$@"\n`,{mode:0o755});
       return path;
     }
     const path=join(root,name+'.cmd');writeFileSync(path,`@"${process.execPath}" "${script}" ${name} %*\r\n`);return path;

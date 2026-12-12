@@ -181,6 +181,10 @@ crucible dashboard
 
 `intake` prints the Orchestrator's reply and the next command. A settled request that authorizes implementation can start delivery immediately. For an interactive Orchestrator, run `crucible` in the project folder.
 
+### Deliver follow-ups to one pull request
+
+Keep the integration branch in `target`. Configure `"deliveryBranches": ["feature/*"]` and use `--delivery-branch feature/json` on each fresh `intake` or `submit` for that pull request. The branch stays local. [Branch rules and start grants](docs/REFERENCE.md#feature-branch-delivery)
+
 ## Operating Crucible
 
 | Dashboard view | What to look for |

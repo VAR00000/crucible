@@ -133,8 +133,21 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
   }
   const target = top?.ok ? git(repo, 'symbolic-ref', '--quiet', '--short', 'HEAD') : {ok:true,out:'main'};
   if (!target.ok) throw Error('HEAD is detached; check out the branch the Factory should deliver to, then run init again.');
-  const tracker = options.github ? {type: 'github' as const} : options.defaults?.tracker ??
-    trackerFromRemote(top?.ok ? git(repo, 'remote', 'get-url', 'origin').out : undefined);
+  const origin = top?.ok ? git(repo, 'remote', 'get-url', 'origin') : undefined;
+  const remoteTracker = trackerFromRemote(origin?.ok ? origin.out : undefined);
+  // --github creates a repository. An origin that already names that GitHub repository is used as it is (#864).
+  let createGithub = !!options.github;
+  if (options.github && origin?.ok) {
+    const existing = remoteTracker.type === 'github' ? remoteTracker.repo : undefined;
+    const wanted = options.github.repository;
+    if (!existing || wanted && wanted.toLowerCase() !== existing.toLowerCase())
+      throw Error(`origin already points at ${origin.out}. Omit --github to keep that remote as the tracker, `+
+        'or remove origin before init creates a new GitHub repository.');
+    createGithub = false;
+    messages.push(`origin already points at the GitHub repository ${existing}; init created no repository.`);
+  }
+  const tracker = createGithub ? {type: 'github' as const} : options.github ? remoteTracker :
+    options.defaults?.tracker ?? remoteTracker;
   const listing=existsSync(repo)?await projectSetupFiles(repo,env,!!top?.ok):{files:[]};
   const existingCode=listing.files===undefined||hasProjectCode(listing.files);
   let checks: CheckEntry[] = explicit ?? [];
@@ -170,7 +183,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     const previous=top?.ok?git(repo,'show','HEAD:'+configFile):undefined;
     const commitFiles=written.filter(path=>path!==configFile||!previous?.ok||previous.raw!==contents);
     const plan={target:target.out,commitFiles,permissions:{yolo:options.yolo??true},initializeGit:!top?.ok,
-      ...(options.github?{github:options.github}:{})};
+      ...(options.github&&createGithub?{github:options.github}:{})};
     return {repo,file,changed:false,bootstrap,messages,findings,plan,suggestions};
   }
   mkdirSync(repo, {recursive: true});
@@ -189,7 +202,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
   if (bootstrap) messages.push('Bootstrap: no checks yet. The setup ticket declares the project checks in crucible.json before feature work starts.');
   messages.push(...projectCheckWarnings(file,config));
 
-  if (options.github) {
+  if (options.github && createGithub) {
     const gh = spawnSync('gh', githubCreateArgs(config.id, options.github),
       {cwd: repo, env: projectGitEnvironment(env), encoding: 'utf8', windowsHide: true});
     if (gh.error || gh.status !== 0) throw Error(`gh repo create failed: ${gh.error?.message ?? (gh.stderr || gh.stdout).trim()}`);

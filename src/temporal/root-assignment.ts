@@ -105,6 +105,7 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
       acceptance: planned.covers.map(index => ({index, text: brief.acceptance[index]!}))}} : {}),
     ticketSource: root.ticketSource,
     ...(seeded ? { seededDocuments: seeded } : {}),
+    ...(brief.security ? { securityReview: brief.security } : {}),
   };
   const commandForRole = backendAgentCommand(root.backend?.configuration, root.backend?.commands ?? {}, root.backend?.admitted, root.backend?.frozenPermissions);
   const deadlines = invocationTimeouts(project);

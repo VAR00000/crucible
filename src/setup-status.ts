@@ -99,7 +99,9 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const current=(agent:NonNullable<typeof agents>[number])=>agent.grants.some(usable);
   const granted=agents?.some(current);
   const connectedGranted=connectedHere.some(current);
-  const stale=agents?.flatMap(agent=>agent.grants.flatMap(grant=>usable(grant)?[]:[{name:agent.name,...grant}]))[0];
+  // The asking chat's own identity comes first, so its stage names the grant it would use.
+  const stale=[...connectedHere,...(agents??[]).filter(agent=>!connectedHere.includes(agent))]
+    .flatMap(agent=>agent.grants.flatMap(grant=>usable(grant)?[]:[{name:agent.name,...grant}]))[0];
   const staleGrant=!stale?undefined:'changes' in stale
     ?`The start grant for ${stale.name} is stale: ${stale.changes.join(', ')}. The next intake will be refused. ${stale.fix}`
     :`The start grant for ${stale.name} cannot be checked, so the next intake will be refused: ${'unverified' in stale?stale.unverified:''}`;
@@ -162,7 +164,11 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const readyWithDefaults=!!(git&&target&&!uncommitted&&!problem&&!checksProblem&&!trackerProblem&&!modelsProblem&&
     !roleProblems.length&&!permissionsProblem&&!budgetsProblem&&(!details.remoteWriters?.enabled||remoteWriterStatus.status==='done')&&
     (checks.length||candidates.length)&&readiness.some(finding=>finding.kind==='architecture'&&finding.ready));
+  // A bare name that is neither a registered ID, the current repository's ID nor a directory (#864).
+  const notice=selection.unresolved&&!registered&&!details.identity?`No registered project has the ID ${selection.unresolved}, `+
+    'and no directory has that name. crucible init registers a project; until then, pass its repository directory.':undefined;
   return {
+    ...(notice?{notice}:{}),
     project:id??null,state,readyWithDefaults,
     repository:{...stage(repositoryStatus,'repository','id','repo','target'),
       state:containsCode===undefined?'unknown':containsCode?'existing code':git&&!file&&!registered?'plain git':'empty',
@@ -227,6 +233,7 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
   const detail='detail' in contractCoverage?contractCoverage.detail:undefined;
   const line=(label:string,value:{status:SetupState;reason:string})=>label+' ['+value.status+'] '+value.reason;
   return [
+    ...('notice' in status&&status.notice?[status.notice]:[]),
     'State '+status.state,
     line('Repository ('+repository.state+')',repository),
     '  '+repository.path+(repository.target?' · '+repository.target:''),

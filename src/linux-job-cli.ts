@@ -1,12 +1,13 @@
+import {checkRecordDirectory} from './check-records.ts';
 import {spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {closeSync,existsSync,lstatSync,readlinkSync,mkdirSync,openSync,readFileSync,readdirSync,renameSync,rmdirSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
-import {hostname,tmpdir} from 'node:os';
+import {hostname} from 'node:os';
 import {basename,dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {attachJob,inspectJob,jobMembers,jobMembership,keepJob,kernelName,linuxJobDirectory,lockAnyUntilExit,
   processExited,unlock,waitForExit,type ProcessRef} from './linux-job.ts';
-import {linuxProcessEnded,linuxProcessIdentity,listLinuxProcesses,readLinuxProcess} from './linux-process-identity.ts';
+import {linuxProcessEnded,linuxProcessStartedAt,linuxProcessIdentity,listLinuxProcesses,readLinuxProcess} from './linux-process-identity.ts';
 
 /*
  * Linux development implementation of the scripts/windows-job.cs command surface. Short commands run
@@ -296,7 +297,7 @@ function holdVerificationSlot(args:string[],short:boolean){
 
 // ---- Exclusive and serialized checks ----
 
-const checkDirectory=()=>{const directory=join(tmpdir(),'herdr-factory-checks');mkdirSync(directory,{recursive:true});return directory;};
+const checkDirectory=checkRecordDirectory;
 function exclusiveRecord(key:string){
   if(!/^[a-f0-9]{64}$/.test(key))throw Error('Invalid exclusive check key');
   return join(checkDirectory(),`exclusive-${key}.owner`);
@@ -459,7 +460,7 @@ function observeWorkerExit(owner:ProcessRef,receipt:string){
     if(sample!==undefined)peak=Math.max(peak??0,sample);
     if(waitForExit(owner,250))break;
   }
-  const uptime=Math.max(0,Date.now()-Number(owner.identity)*10);
+  const uptime=Math.max(0,Date.now()-linuxProcessStartedAt(owner.identity));
   writeFileSync(receipt,`${owner.pid}|${owner.identity}\n|${peak??''}|${uptime}\n`);
 }
 

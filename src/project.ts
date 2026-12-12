@@ -45,6 +45,8 @@ export function requiredProjectChecks(project:Pick<Project,'checks'>,internalCon
 }
 
 export interface Project extends GitProject {
+  /** Prefixes authorized for per-request local delivery, each ending in /*. */
+  deliveryBranches?:string[];
   id: string;
   configFile?: string;
   targetSource?: 'checkout';
@@ -309,6 +311,10 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
   const value = JSON.parse(text);
   if (!value || typeof value.id !== 'string' || !value.id.trim()
     || typeof value.repo !== 'string' || typeof value.target !== 'string') throw new ConfigurationRuleError('Invalid project configuration');
+  const deliveryBranches:unknown=value.deliveryBranches;
+  if(deliveryBranches!==undefined&&(!Array.isArray(deliveryBranches)||deliveryBranches.some(pattern=>
+    typeof pattern!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_-]*\/\*$/.test(pattern)||/^(factory|crucible|refs|HEAD)\//i.test(pattern))))
+    throw new ConfigurationRuleError('deliveryBranches must be an array of branch prefixes such as ["feature/*","VR/*"].');
   const {checks,ciChecks,bootstrap}=parseProjectChecks(value,{allowEmptyChecks});
   const {parallelism,planning,architecture,holds,stall,remoteWriters,protectedPaths}=parseProjectOptions(value);
   const tracker=value.tracker===undefined?undefined:parseTrackerConfig(value.tracker);
@@ -317,6 +323,7 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
   const timeBudget=value.checkBudget===undefined?undefined:parseCheckBudget(value.checkBudget);
   const permissions=value.permissions===undefined?undefined:parsePermissions(value.permissions);
   const project = { id: value.id, configFile:resolve(filename), repo: resolve(dirname(filename), value.repo), target: value.target, checks,checkSource:'configured' as const,codebaseMemory:value.codebaseMemory,maxRepairRounds:value.maxRepairRounds,
+    ...(deliveryBranches?{deliveryBranches}:{}),
     concurrency: value.concurrency, timeouts: value.timeouts, ...(bootstrap ? { bootstrap: true as const } : {}),
     ...(ciChecks.length?{ciChecks}:{}),
     ...(remoteWriters===undefined?{}:{remoteWriters:{enabled:remoteWriters.enabled??false,maxConcurrent:remoteWriters.maxConcurrent??4}}),

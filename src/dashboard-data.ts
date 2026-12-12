@@ -1,4 +1,5 @@
-import {costBanners,normalizedCostState,readCostLedger} from './cost-budget.ts';
+import {costBanners,goalSpendBreakdown,normalizedCostState,readCostLedger,type CostPolicy} from './cost-budget.ts';
+import {goalCostPolicy} from './invocation-cost.ts';
 import {caseTickets,matchesCaseIdentity} from './case-dispatch.ts';
 import {withoutCaseBlocks} from './closed-cases.ts';
 import {createHash} from 'node:crypto';
@@ -32,9 +33,9 @@ import {ticketDecisions,ticketLedgerName} from './ticket-verdict.ts';
 import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
 import type {IntegratedDelivery} from './temporal/ticket-integration.ts';
 import {projectFile} from './dashboard-actions.ts';
-import {capacityProblem,fileProject,liveOrchestrator,missingFor,orchestratorButton} from './dashboard-orchestrator.ts';
+import {capacityProblem,fileProject,liveOrchestrator,prerequisiteStatus,orchestratorButton} from './dashboard-orchestrator.ts';
 import {checkRuns,checkTiming} from './check-budget.ts';
-import {currentEvidence,dashboardView,goalView,goalViewExpiry,markSuperseded,shortTitle,verdictView,type CheckTime,type DashboardView,type GoalFacts,type GoalView,type Health,type OutcomeFacts,type Repair,type StepView,type TicketLink,type TimedEvent,type TriageTurnView} from './dashboard-model.ts';
+import {currentEvidence,dashboardView,goalView,goalViewExpiry,markSuperseded,shortTitle,verdictView,type CheckTime,type DashboardView,type GoalFacts,type GoalSpendMap,type GoalView,type Health,type OutcomeFacts,type Repair,type StepView,type TicketLink,type TimedEvent,type TriageTurnView} from './dashboard-model.ts';
 import {lastWorkerExit,readWorkerLog,workerLogger} from './worker-log.ts';
 import {workerStartCommand,type WorkerSupervisor} from './worker-supervision.ts';
 import {liveWorkerModel} from './native-worker-model.ts';
@@ -174,12 +175,16 @@ async function deliveryMatch(project:Parameters<GitDelivery['target']>[0],instal
   const {repo}=project;
   const commitId=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
   if(!commitId.test(candidate))return 'missing';
-  const branches=await Promise.all([project,{repo:install,target:'main'}].map(branch=>
+  // A feature delivery counts on its branch or, once merged and possibly deleted, on its integration branch.
+  // These are plain ref reads: admission checks guard delivery, not later confirmation.
+  const targets=project.delivery?[{repo,target:project.target},{repo,target:project.delivery.integration}]
+    :[project,{repo:install,target:'main'}];
+  const branches=await Promise.all(targets.map(branch=>
     git.target(branch,{refOnly:true}).catch(()=>undefined)));
   const heads=[...new Set(branches.filter(head=>head!==undefined))];
   if(!heads.length)return 'missing';
   // Read the installation's objects alongside the project's objects without fetching or writing either repository.
-  const objects=branches[1]&&!samePath(repo,install)?await git.command(install,'rev-parse','--path-format=absolute','--git-path','objects')
+  const objects=!project.delivery&&branches[1]&&!samePath(repo,install)?await git.command(install,'rev-parse','--path-format=absolute','--git-path','objects')
     .catch(()=>undefined):undefined;
   const reader=objects?new GitDelivery(objects):git;
   const read=(...args:string[])=>reader.command(repo,'--no-lazy-fetch','--no-replace-objects',...args);
@@ -608,7 +613,7 @@ export function aggregateReview(native:string,revision?:number):NonNullable<Goal
         ...(typeof raw?.repairOutcome==='string'?{sendsBack:raw.repairOutcome}:{})};
     }
   }
-  if (newest && !newest.end) {const live = latestActivity([newest.directory],newest.directory);if (live?.now) newest.tail = {role:'Verifier',text:live.now,at:live.at};}
+  if (newest && !newest.end) {const live = latestActivity([newest.directory],newest.directory);if (live?.now) newest.tail = {role:'Verifier',text:live.now,at:live.at,...(live.command?{command:live.command}:{})};}
   return newest;
 }
 export function earlierInvocations(native:string,events:TimedEvent[],repo?:string):TimedEvent[] {
@@ -667,6 +672,7 @@ export function readPriority(run:string|undefined,reports:Map<string,Sample<Repo
 export class DashboardData {
   sampledAt?:string;
   stallObservations:ReadonlyMap<string,StallGoal>=new Map();
+  private readonly decodedIntakes=new Map<string,Intake>();
   private readonly history=new Map<string,{inputs:unknown[];facts:GoalFacts;checkedAt:number;ledgers:string[];ledgerRevision:number}>();
   private readonly artifactVersions=new Map<string,number>();
   private artifactEpoch=0;
@@ -686,10 +692,10 @@ export class DashboardData {
   /** Temporal reports no pause time; the first refresh that saw a run paused stands in for it. */
   readonly pausedSince = new Map<string,string>();
   /** The last ten distinct activities of each live ticket, kept across refreshes for the detail's scrolling tail. */
-  readonly activity = new Map<string,{role:string;text:string;at?:string}[]>();
-  remember(key:string,tail:{role:string;text:string;at?:string}|undefined) {
+  readonly activity = new Map<string,{role:string;text:string;at?:string;command?:string}[]>();
+  remember(key:string,tail:{role:string;text:string;at?:string;command?:string}|undefined) {
     const list = this.activity.get(key) ?? [];
-    if (tail && list.at(-1)?.text!==tail.text) {list.push(tail);if (list.length>10) list.shift();this.activity.set(key,list);}
+    if (tail && (list.at(-1)?.text!==tail.text||list.at(-1)?.command!==tail.command)) {list.push(tail);if (list.length>10) list.shift();this.activity.set(key,list);}
     if (this.activity.size>400) this.activity.delete(this.activity.keys().next().value!);
     return [...list];
   }
@@ -709,6 +715,37 @@ export class DashboardData {
   private readonly version=readPackageVersion();
   private fallbackVersionLabel?:string;
   private guardSummary?:{release:string;expires:number;line?:string};
+  private readonly spendCache=new Map<string,{expires:number;value:GoalSpendMap[string]|undefined}>();
+  /**
+   * Recorded agent spend per goal, ticket and repair round (#619), as `crucible status --json` reports it. Each goal is read
+   * again at most every 10 s, with one ledger connection per refresh and one policy read per project file.
+   */
+  spendByGoal(store:FactoryStore,intakes:Intake[],sampled:number):GoalSpendMap|undefined{
+    const stale=intakes.filter(intake=>(this.spendCache.get(intake.id)?.expires??0)<=sampled);
+    if(stale.length)try{
+      const identity=normalizedCostState(this.state),prices=new Map<string,CostPolicy['prices']>();
+      const priced=(intake:Intake)=>{
+        const key=intake.projectConfigFile??intake.project;
+        if(!prices.has(key)){
+          try{prices.set(key,goalCostPolicy(store,intake).prices);}catch{prices.set(key,undefined);}
+        }
+        return prices.get(key);
+      };
+      readCostLedger(this.state,ledger=>{
+        for(const intake of stale){
+          const report=goalSpendBreakdown(ledger,identity,intake.id,priced(intake));
+          this.spendCache.set(intake.id,{expires:sampled+10_000,value:report});
+        }
+      });
+      for(const intake of stale)if(!this.spendCache.has(intake.id)||(this.spendCache.get(intake.id)!.expires<=sampled))
+        this.spendCache.set(intake.id,{expires:sampled+10_000,value:undefined});
+    }catch{return;}
+    const value=Object.fromEntries(intakes.flatMap(intake=>{
+      const recorded=this.spendCache.get(intake.id)?.value;
+      return recorded?[[intake.id,recorded]]:[];
+    }));
+    return Object.keys(value).length?value:undefined;
+  }
   readonly longPathWarning:string|undefined;
   /** A preview of a copied state reads, read-only, the live state its workflows name: the Temporal route its repositories record
    * and the invocation artifacts (receipts with every step's start and end) under that state's paths. */
@@ -739,6 +776,7 @@ export class DashboardData {
   }
 
   close(){
+    this.decodedIntakes.clear();
     for(const listener of this.listeners.values())listener.close();
     this.listeners.clear();
   }
@@ -746,14 +784,15 @@ export class DashboardData {
   private watchArtifacts(root:string){
     if(this.listeners.has(root))return;
     try{
-      const listener=watch(root,{recursive:true,persistent:false},(_event,file)=>{
+      const artifactChanged=(_event:string,file:string|null)=>{
         const [area,id]=file?.split(/[\\/]/)??[];
         if(area==='native'&&id){
           this.artifactVersions.set(id,(this.artifactVersions.get(id)??0)+1);
         }else if(area==='ledgers'&&root===this.state&&id&&/^[a-f0-9]{32}\.json$/.test(id)){
           this.ledgerVersions.set(id,++this.ledgerRevision);
         }else if(area==='native')this.artifactEpoch++;
-      });
+      };
+      const listener=watch(root,{recursive:true,persistent:false},artifactChanged);
       this.listeners.set(root,listener);
       listener.on('error',()=>{
         listener.close();
@@ -763,7 +802,7 @@ export class DashboardData {
   }
 
   private readFacts(store:FactoryStore,intakes:Intake[],projects:ReturnType<FactoryStore['projects']>,names:Map<string,string>,
-    bindings:ReadonlyMap<string,TicketBinding[]>,reuse:boolean,at:number){
+    bindings:ReadonlyMap<string,TicketBinding[]>,reuse:boolean,at:number,watchOnly:boolean){
     const landings=new Map([...new Set(intakes.map(intake=>intake.project))].map(project=>[project,store.ticketLandings(project)]));
     if(!reuse)return Promise.all(intakes.map(intake=>this.goalFacts(store,intake,names.get(intake.project)??intake.project,bindings.get(intake.id)??[],landings.get(intake.project))));
     this.watchArtifacts(this.state);
@@ -775,8 +814,12 @@ export class DashboardData {
     // Reconcile Git and other inputs outside the watched state, and recover from missed file events.
     // Visit the least recently refreshed records first, including after a long gap between refreshes.
     const due=new Set<string>();
+    // With no viewer, keep observing live inputs and unconfirmed deliveries. Defer the
+    // rolling detail refresh until a poll, unless file notifications are unavailable.
+    const deferHistory=watchOnly&&this.listeners.has(this.state)&&(!this.routeState||this.listeners.has(this.routeState));
     for(const [id,cached] of this.history){
-      if(at-cached.checkedAt>=60_000)due.add(id);
+      if(at-cached.checkedAt<60_000)continue;
+      if(!deferHistory||cached.facts.outcomes.some(outcome=>outcome.deliveryMatch==='missing'))due.add(id);
       if(due.size===8)break;
     }
     // Events received while reading facts stay newer than this pass.
@@ -935,7 +978,8 @@ export class DashboardData {
     if (this.routeState) Object.assign(store as unknown as {repositories:RepositoryOwnership},{repositories:new RepositoryOwnership(join(this.routeState,'factory.sqlite'))});
     try {
       const projects = store.projects().filter(project=>!options.project||project.id===options.project);
-      let intakes = store.intakes(options.project);
+      const decoded=reuse&&options.project===undefined?this.decodedIntakes:undefined;
+      let intakes = store.intakes(options.project,decoded);
       const owner = store.runnerOwner();
       if(observe){
         const bindings = new Map<string,Pick<TemporalAdmission,'address'|'namespace'|'taskQueue'>>();
@@ -960,7 +1004,7 @@ export class DashboardData {
                 await reconcileTemporalPlanningTurn(workflow,writer,id);
             }catch(error){workerLogger(this.state)('observation-error',{detail:String(error)});}
           }:undefined);
-          if(writer)intakes=store.intakes(options.project);
+          if(writer)intakes=store.intakes(options.project,decoded);
         }finally{writer?.close();}
       }
       const running = this.health.value?.runs ?? new Set<string>();
@@ -1046,7 +1090,7 @@ export class DashboardData {
       const names = new Map(projects.map(project=>[project.id,basename(project.repo)||project.id]));
       const sampled=Date.now();
       const bindings=store.dashboardTickets();
-      const facts=await this.readFacts(store,intakes,projects,names,bindings,reuse,sampled);
+      const facts=await this.readFacts(store,intakes,projects,names,bindings,reuse,sampled,watchOnly);
       const goals=await this.classify(store,intakes,facts,bindings,reuse,sampled);
       const archived=watchOnly?[]:archivedProjects(this.state);
       const release=watchOnly?undefined:installationRelease(this.state);
@@ -1068,7 +1112,8 @@ export class DashboardData {
         budgetBanners=readCostLedger(this.state,ledger=>costBanners(ledger,normalizedCostState(this.state),new Date(sampled).toISOString(),
           projects.map(project=>canonicalPath(project.repo))))??[];
       }catch{budgetBanners=['Agent spend is unavailable.'];}
-      const context={budgetBanners,state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
+      const spend=options.copiedState?undefined:this.spendByGoal(store,intakes,sampled);
+      const context={budgetBanners,...(spend?{spend}:{}),state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
         remoteWriterRequests:readRemoteWriterRequests(this.state,{project:options.project,goal:options.intake},{copiedState:options.copiedState}),
         machineLeases,machineLeasesUnavailable:leasesEnabled&&!machineLeases,
         whatsNew:watchOnly?undefined:pendingWhatsNew(this.state,release??null),
@@ -1081,7 +1126,8 @@ export class DashboardData {
           const summary={id:project.id,name:names.get(project.id)!,canStart:!!file,...(warnings.length?{warnings}:{})};
           if(options.readOnly)return summary;
           const capacity = capacityProblem(fileProject(file) ?? project);
-          const button = orchestratorButton(await liveOrchestrator(store,project.id,undefined,intakes).catch(()=>undefined),capacity?[capacity]:await missingFor(file));
+          const running=await liveOrchestrator(store,project.id,undefined,intakes).catch(()=>undefined);
+          const button=orchestratorButton(running,running?[]:capacity?[capacity]:prerequisiteStatus(file));
           // The scheduler's last decision for this project, while it is recent.
           const scheduled = readParallelism(this.state,project.id), fresh = scheduled && Date.now()-Date.parse(scheduled.at)<10*60_000;
           return {...summary,orchestrator:{state:button.state,...(button.state==='blocked'?{reason:button.reason}:{})},
@@ -1263,7 +1309,7 @@ export class DashboardData {
       // A ticket with a team: every live contributor besides the lead gets its own line.
       const team = workers.length>1 ? workers.filter(directory=>directory!==last?.directory).map(directory=>{
         const activity = latestActivity([directory],directory);
-        return {name:contributionName(directory)??basename(directory),...(activity?.now?{tail:{role:activity.role,text:activity.now,at:activity.at}}:{})};
+        return {name:contributionName(directory)??basename(directory),...(activity?.now?{tail:{role:activity.role,text:activity.now,at:activity.at,...(activity.command?{command:activity.command}:{})}}:{})};
       }) : [];
       const delivered = manualLanding?.commit??events.findLast(event=>event.stage==='Delivered')?.candidate??binding?.settlement?.commit;
       const stop = child?.stop;
@@ -1325,7 +1371,7 @@ export class DashboardData {
         ...(decided?.length?{decided}:{}),
         ...(stop?{stop:{findings:stop.verification?.findings?.map(trimFinding).slice(0,8),failure:stop.failure??stop.checkFailure??stop.deliveryFailure,
           status:stop.verification?.status,resumeCondition:stop.verification?.resumeCondition}}:{}),
-        repairs,...(verdict?{verdict}:{}),...(live?.now?{tail:{role:live.role,text:live.now,at:live.at},activity:this.remember(intake.id+'/'+key,{role:live.role,text:live.now,at:live.at})}:{}),
+        repairs,...(verdict?{verdict}:{}),...(live?.now?{tail:{role:live.role,text:live.now,at:live.at,...(live.command?{command:live.command}:{})},activity:this.remember(intake.id+'/'+key,{role:live.role,text:live.now,at:live.at,...(live.command?{command:live.command}:{})})}:{}),
         ...(asking?{approval:asking}:{}),...(prompt?{prompt}:{}),
         ...(delivered&&project?{commit:await this.commitLink(project.repo,delivered,ticket)}:{}),
         mergedCommit:verifiedMerge,deliveryMatch:match,deliveredAt:observedMerge?.at??settlement?.at,retainedCi,earlierCi,deliveryCi,
@@ -1383,7 +1429,7 @@ export class DashboardData {
       paused,...(paused&&admission?.runId?{pausedAt:this.pausedSince.get(admission.runId)}:{}),
       ended,unavailable:endpointUnavailable||sample?.unavailable,
       ...(unavailableReason?{unavailableReason}:{}),aggregatePassed:aggregateUnavailable?undefined:report?.aggregate,
-      aggregateUnavailable,aggregateContractCoverage:report?.aggregateContractCoverage,aggregateFindings:(report?.aggregateFindings??(recordedFinding?[recordedFinding]:retainedFindings))?.map(trimFinding),
+      aggregateUnavailable,aggregateContractCoverage:report?.aggregateContractCoverage,aggregateConformance:report?.aggregateConformance,aggregateFindings:(report?.aggregateFindings??(recordedFinding?[recordedFinding]:retainedFindings))?.map(trimFinding),
       aggregateHold:report?.aggregateHold,
       historyMissing:!!admission?.runId && !endpointUnavailable && this.missing.has(admission.runId) && !this.health.value?.runs.has(admission.runId),
       temporal:admission?.runId?temporal(admission.workflowId,admission.runId):undefined,
@@ -1450,10 +1496,10 @@ function terminalPrompt(directory:string):OutcomeFacts['prompt'] {
   return status?.state==='blocked' ? {role:roleOf(directory),kind:status.kind??'prompt',...(validTime(status.at)?{at:status.at}:{})} : undefined;
 }
 /** The newest thing any live worker of the ticket did: Claude and Copilot write stdout.log as they go; Codex writes it per turn, so its event journal leads. */
-function latestActivity(directories:string[],fallback:string):{now?:string;at?:string;role:string}|undefined {
+function latestActivity(directories:string[],fallback:string):{now?:string;at?:string;command?:string;role:string}|undefined {
   const newest = (list:string[]) => list.flatMap(directory=>{
     return [codexLog(directory),roleLog(directory)]
-      .flatMap(item=>item?.now?[{now:item.now,at:item.at,role:roleOf(directory)}]:[]);
+      .flatMap(item=>item?.now?[{now:item.now,at:item.at,...(item.command?{command:item.command}:{}),role:roleOf(directory)}]:[]);
   }).sort((a,b)=>(Date.parse(b.at??'')||0)-(Date.parse(a.at??'')||0))[0];
   const log = roleLog(fallback);
   return newest(directories) ?? newest([fallback]) ?? (log ? {...log,role:roleOf(fallback)} : undefined);

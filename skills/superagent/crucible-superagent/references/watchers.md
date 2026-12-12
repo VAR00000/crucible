@@ -12,7 +12,7 @@
    crucible superagent install lookout --tool codex --project '<project id>' --state '<state directory>' --launcher auto --launcher-cwd '<working directory>' --daily-check -- --skip-git-repo-check
    ```
 
-   For Claude Code, use `--tool claude` and omit the final `-- --skip-git-repo-check`. Choose a working directory the owner trusts. `--launcher auto` resolves and records the native executable during install. The owner can supply an absolute local executable, any fixed arguments after `--`, and the harness permissions needed to run scoped Crucible commands. For Copilot, use the manual listener or the owner's session-aware launcher with `--launcher <absolute executable> --launcher-protocol`.
+   For Claude Code, use `--tool claude` and omit the final `-- --skip-git-repo-check`. Choose a working directory the owner trusts. `--launcher auto` resolves and records the native executable during install. The owner can supply an absolute local executable, any fixed arguments after `--`, and the harness permissions needed to run scoped Crucible commands. For Copilot, use `--tool copilot --launcher auto` and pass its tool permissions (for example `-- --allow-all-tools`); another harness can use `--launcher <absolute executable> --launcher-protocol`.
 
 2. Verify the setup with `crucible superagent list --state '<state directory>' --json`, `crucible watch list --state '<state directory>'`, and the **Watcher detector** row in `crucible doctor`. Open the **Superagent** page. Confirm the registration, wake method, scope, and next run of any reminder. If the detector is offline, diagnose it using [commands and evidence](commands.md).
 
@@ -65,7 +65,9 @@ Cron uses five UTC fields. The dashboard fires each reminder and shows its next 
 
 ## Read the Superagent page
 
-Check the detector heartbeat and each listener's last heartbeat, event and wake result. Open an event to see its scope, status and claim holder. Open a ticket's **Superagent decision** to see who answered, what they wrote and why. The owner signs in to pause or resume a listener or schedule, release a claim, change permissions or limits, reset a standing session, or remove an identity.
+Check the detector heartbeat and each listener's last heartbeat, event and wake result. Open an event to see its scope, status and claim holder. Open a ticket's **Superagent decision** to see who answered, what they wrote and why. The owner signs in to pause or resume a listener or schedule, release a claim, change permissions or limits, reset a standing session, or remove an identity. A paused listener shows who paused it.
+
+To pause or resume a listener yourself, run `crucible superagent pause <name> --as $env:CRUCIBLE_SUPERAGENT_NAME` or `crucible superagent resume <name> --as $env:CRUCIBLE_SUPERAGENT_NAME`. It needs the `manage` permission, which is off by default. Without it, report the refusal and its grant command to the owner; the owner can also pause or resume from the page. The action log records who paused or resumed each listener.
 
 ## Notify the owner's phone
 

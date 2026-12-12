@@ -127,6 +127,9 @@ async function captureStartPolicy(store:FactoryStore,state:string,registered:Pro
 export async function grantProjectStart(state:string,id:string,name:string):Promise<{grant:ProjectStartGrant;register?:()=>string}> {
   const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
   try{
+    if(!store.projects().some(project=>project.id===id))
+      throw Error(`Project ${id} is not registered in this Crucible state yet. crucible init <repository> registers it (#864); `+
+        'then grant start.');
     const registered=store.project(id),file=registeredFile(registered);
     if(!file)throw Error(`Project ${id} needs a project file with configured checks before granting start.`);
     let captured;

@@ -31,7 +31,13 @@ function worktreeFilesystemFailure(error:unknown,guarded:boolean):boolean{
     // Git reports READ_GITFILE_ERR_OPEN_FAILED when the native sharing guard holds the backlink.
     (guarded&&/validation failed, cannot remove working tree: .*\/\.git' is not a \.git file, error code 3\b/i.test(detail));
 }
-export interface GitProject { repo: string; target: string }
+/** A feature branch changed a policy file that only the integration branch may change. */
+export class DeliveryPolicyChanged extends Error {}
+export interface GitProject {
+  repo:string; target:string;
+  /** A request-scoped local branch, bound to its approved policy and original tip. */
+  delivery?:{branch:string;integration:string;base:string;head:string;policyFiles:string[]};
+}
 export interface Workspace { path: string; branch: string; base: string; missingToolsAtSetup?: string[] }
 export function factoryWorkspaceBranch(id: string): string {
   if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('Invalid workspace job identity');
@@ -80,7 +86,82 @@ export class GitDelivery {
     return stdout;
   }
 
+  async featureHead(repo:string,branch:string):Promise<string|undefined>{
+    const ref='refs/heads/'+branch;
+    await this.command(repo,'check-ref-format',ref);
+    const refs=await this.command(repo,'for-each-ref','--ignore-case','--format=%(refname) %(objectname) %(symref)',ref);
+    const matches=refs.split('\n').filter(line=>line.split(' ')[0]!.toLowerCase()===ref.toLowerCase());
+    if(!matches.length){
+      // for-each-ref omits symbolic refs whose destination does not exist.
+      try{await this.command(repo,'symbolic-ref','--quiet','--no-recurse',ref);}
+      catch(error){if((error as {code?:number}).code===1)return;throw error;}
+      throw Error('Choose a direct branch. Symbolic aliases are refused.');
+    }
+    const [name,sha,symbolic]=matches[0]!.split(' ');
+    if(matches.length!==1||name!==ref||symbolic||!sha)throw Error('Choose an exact, direct branch. Symbolic and case aliases are refused.');
+    return sha;
+  }
+
+  async createFeature(repo:string,branch:string,integration:string,base:string){
+    await this.command(repo,'check-ref-format','refs/heads/'+integration);
+    await this.command(repo,'check-ref-format','refs/heads/'+branch);
+    await this.refTransaction(repo,'crucible: create delivery branch',async send=>{
+      await send(`verify refs/heads/${integration} ${base}\noption no-deref\ncreate refs/heads/${branch} ${base}\nprepare`,'prepare: ok');
+      await send('commit','commit: ok');
+    });
+  }
+
+  /** Deletes a delivery branch only while it still points at the given commit. */
+  async discardFeature(repo:string,branch:string,expected:string){
+    await this.command(repo,'check-ref-format','refs/heads/'+branch);
+    await this.refTransaction(repo,'crucible: discard unused delivery branch',async send=>{
+      await send(`option no-deref\ndelete refs/heads/${branch} ${expected}\nprepare`,'prepare: ok');
+      await send('commit','commit: ok');
+    });
+  }
+
+  /** The newest commit of the integration branch that the feature branch contains. */
+  async forkPoint(repo:string,integration:string,feature:string):Promise<string|undefined>{
+    let fork:string;
+    try{
+      // Same hardening as hasCommitAncestor: no replacement refs, grafts or commit-graph cache can move the fork.
+      const {stdout}=await execute(installedGit(repo),['--no-lazy-fetch','--no-replace-objects','-c','core.commitGraph=false',
+        'merge-base',integration,feature],{cwd:repo,windowsHide:true,timeout:60000,env:this.environment({GIT_GRAFT_FILE:devNull})});
+      fork=stdout.trim();
+    }catch(error){if((error as {code?:number}).code===1)return;throw error;}
+    if(!await this.hasCommitAncestor(repo,fork,integration,{strict:true})||!await this.hasCommitAncestor(repo,fork,feature,{strict:true}))
+      throw Error('Could not prove where the delivery branch forked from the integration branch.');
+    return fork;
+  }
+
+  /** Policy files that differ between two commits. */
+  async changedPolicyFiles(repo:string,from:string,to:string,files:string[]):Promise<string[]>{
+    const changed=await this.command(repo,'--no-lazy-fetch','--no-replace-objects','--literal-pathspecs',
+      'diff','--no-ext-diff','--no-textconv','--no-renames','--name-only',from,to,'--',...files);
+    return changed.split('\n').map(line=>line.trim()).filter(Boolean);
+  }
+
+  async checkDelivery(project:GitProject,tip:string){
+    const scope=project.delivery;
+    if(!scope)return;
+    if(scope.branch!==project.target||scope.integration.toLowerCase()===project.target.toLowerCase()||
+      !await this.hasCommitAncestor(project.repo,scope.head,tip,{strict:true}))
+      throw Error('The delivery branch was redirected or rewritten after admission.');
+    if(tip===scope.base)return;
+    const changed=await this.command(project.repo,'--no-lazy-fetch','--no-replace-objects','--literal-pathspecs',
+      'diff','--no-ext-diff','--no-textconv','--no-renames','--name-only',scope.base,tip,'--',...scope.policyFiles);
+    if(changed)throw new DeliveryPolicyChanged('Delivery branch policy differs from '+scope.integration+': '+changed);
+  }
+
   async target(project: GitProject, { refOnly = false } = {}): Promise<string> {
+    if(project.delivery){
+      const [tip,integration]=await Promise.all([this.featureHead(project.repo,project.target),
+        this.featureHead(project.repo,project.delivery.integration)]);
+      if(!integration)throw Error('The approved integration branch is missing.');
+      if(!tip)throw Error('The admitted delivery branch is missing.');
+      await this.checkDelivery(project,tip);
+      return tip;
+    }
     if (project.target.startsWith('-')) throw new Error('Invalid target branch');
     await this.command(project.repo, 'check-ref-format', '--branch', project.target);
     return this.command(project.repo, 'rev-parse', '--verify', `refs/heads/${project.target}${refOnly ? '' : '^{commit}'}`);
@@ -774,11 +855,12 @@ export class GitDelivery {
     if (actual === candidate) return;
     if (actual !== base) throw new Error('Target moved: owner must reconcile and reverify');
     await this.command(project.repo, 'merge-base', '--is-ancestor', base, candidate);
+    await this.checkDelivery(project,candidate);
     const path=await this.checkedOutTarget(project);
     if (path) {
       await this.publishCheckedOut(path, project.target, candidate, base);
     } else {
-      await this.command(project.repo, 'update-ref', `refs/heads/${project.target}`, candidate, base);
+      await this.command(project.repo, 'update-ref', ...(project.delivery?['--no-deref']:[]), `refs/heads/${project.target}`, candidate, base);
     }
     if (await this.target(project) !== candidate) throw new Error('Target changed during integration');
   }

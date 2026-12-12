@@ -98,7 +98,7 @@ test(`contention handles ${mode}`,{skip:herdrCoreTestSkip(`contention handles ${
             assert.equal(checkAttempts().length,mode==='hung peer'?1:3,'at most two retries and no retry while a peer stays active');
           }else{
             assert.doesNotMatch(result.verification.findings[0],/contention/i);
-            assert.equal(checkAttempts().length,2,'only the ordinary post-review check and its re-run execute');
+            assert.equal(checkAttempts().length,1,'the gate check runs once, with no contention retry');
             const report=await second.query('workflowReports');
             assert.equal(report.events.some(event=>event.stage==='CheckContention'||
               event.stage==='Waiting'&&event.detail?.includes('concurrent run')),false);

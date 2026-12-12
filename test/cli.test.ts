@@ -131,11 +131,13 @@ const operands: Record<string, string[]> = {
   open: ['goal'],
   config: ['project.json'],
   'contract check': ['project.json'],
+  'architecture check': ['repo'],
   'setup status': ['project.json','--verify-checks'],
   'setup checks add': ['Unit'],
   'setup budget': ['--goal', '1000', '--day', 'usd:2'],
   'setup decline': ['budgets'],
   'setup tracker none': [],
+  'setup intake': ['auto'],
   cleanup: ['project.json'],
   release: ['project.json'],
   'promote-lesson': ['project.json', '1'],
@@ -167,6 +169,8 @@ const operands: Record<string, string[]> = {
   'superagent recheck': ['event','--reason','checked'],
   'superagent limits': ['fixture','--runs-per-day','4'],
   'superagent reset-session': ['fixture'],
+  'superagent pause': ['fixture'],
+  'superagent resume': ['fixture'],
   'remote-run list': ['--as','fixture'],
   'remote-run brief': ['request','--as','fixture'],
   'remote-run started': ['request','--session','cloud-session','--as','fixture'],
@@ -348,7 +352,7 @@ test('CLI preflights help and malformed arguments for every command in its usage
     .filter(command => !['--help', 'help', '-h'].includes(command)))];
   assert.ok(commands.includes('dashboard') && commands.includes('watch ack') && commands.includes('--version'));
   assert.ok(commands.includes('contract check') && commands.includes('setup status'));
-  for(const name of ['setup checks add','setup budget','setup decline','setup tracker none'])assert.ok(commands.includes(name));
+  for(const name of ['setup checks add','setup budget','setup decline','setup tracker none','setup intake'])assert.ok(commands.includes(name));
   await run(['setup','checks','add','Unit'],'error','Usage: crucible setup checks add');
   await run(['setup','checks','add','Unit','extra','--','node'],'error','Usage: crucible setup checks add');
   for (const action of ['list','brief','started','finished','failed','cancel-request']) assert.ok(commands.includes('remote-run '+action));

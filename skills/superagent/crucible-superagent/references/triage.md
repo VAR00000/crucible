@@ -44,6 +44,6 @@ When the Verifier keeps asking for a failing run that cannot exist, such as for 
 
 ## Timing rules of thumb
 
-- Step in at the **second** repeat of a class. Crucible does the same: a finding the Verifier marks as an undefined term goes to the Orchestrator for a ruling at once, repairs stop at the second rejection of one class at the same spot, and the proposed ruling reaches the owner as a plain three-line card with one recommended action. It is not applied without the owner unless `triage.autoApply` is on. Each extra round costs 15–30 minutes.
+- Step in at the **second** repeat of a class. Crucible does the same: a finding the Verifier marks as an undefined term goes to the Orchestrator for a ruling at once, repairs stop at the second rejection of one class at the same spot, and the proposed ruling reaches the owner as a plain three-line card with one recommended action. It is not applied without the owner unless `triage.autoApply` is on. Each extra round costs 15–30 minutes. Before anyone turns `triage.autoApply` on, check `crucible triage report`: it lists proposals that would have applied but the owner refused.
 - One ticket at nine rounds means the brief was wrong. Fix the *next* brief, not just this ticket.
 - A stuck ticket blocks its dependents. Always tell the human what is waiting behind a pending decision.

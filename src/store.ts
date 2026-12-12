@@ -181,7 +181,9 @@ export interface Intake {
     superagentStart?:string }[];
   notes: string;
   sources?: IssueSource[];
-  brief?: Omit<Brief, 'project' | 'context'> & { ticket?: TicketSpec; documents?: AgreedDocument[]; inputs?: InputForm[] };
+  brief?: Omit<Brief, 'project' | 'context'> & { ticket?: TicketSpec; documents?: AgreedDocument[]; inputs?: InputForm[];
+    /** The planning security pass for the whole goal (#576). */
+    security?: import('./review-obligations.ts').SecurityReview };
   plan?: PlannedOutcome[];
   jobs?: string[];
   glassboxFollowups?:{review:string;revision:number;job:string}[];
@@ -290,6 +292,8 @@ export interface Job extends Brief {
   supersedes?: string;
   /** The agreed documents the factory committed before the Developer started. */
   seededDocuments?: { commit: string; paths: string[] };
+  /** The goal's planning security pass; a required review needs a security section in the Verifier's pass. */
+  securityReview?: import('./review-obligations.ts').SecurityReview;
   goalReview?: GoalReview;
   goal?: { intake: string; key: string; outcome: string; acceptance: string[] | {index: number; text: string}[]; covers: number[] };
   ticketSource?: RetainedIssue;
@@ -505,13 +509,13 @@ export class FactoryStore {
   createIntake(project: string, message: string, temporal?: { brief?: NonNullable<Intake['brief']>; backend?: Intake['temporalBackend'];
     project?: Project; projectConfigFile?: string; retryFrom?: Intake['retryFrom']; instructions?: InstructionSnapshot;
     planningArchitectureRules?: Intake['planningArchitectureRules']; superagent?: Intake['superagent'];
-    continuation?:Pick<Intake,'plan'|'notes'|'sources'|'continuedDependantsOf'> }): Intake {
+    continuation?:Pick<Intake,'plan'|'notes'|'sources'|'continuedDependantsOf'> },retainedDelivery?:Project['delivery']): Intake {
     if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
     const explicit=temporal?.project;
     if(explicit){
       if(explicit.id!==project)throw Error('Submission project does not match its registered repository and target');
-      this.database.prepare('INSERT OR IGNORE INTO projects VALUES (?, ?)').run(project, JSON.stringify(explicit));
-      this.assertTemporalProject(project, explicit);
+      if(!explicit.delivery)this.database.prepare('INSERT OR IGNORE INTO projects VALUES (?, ?)').run(project, JSON.stringify(explicit));
+      this.assertTemporalProject(project, explicit, retainedDelivery);
     }else this.project(project);
     const foregrounds=temporal?.brief?this.nativeFrontends(project).filter(item=>item.native?.owner?.terminal&&!item.native.owner.retiring):[];
     const projectConfigFile=temporal?.projectConfigFile??explicit?.configFile;
@@ -545,7 +549,7 @@ export class FactoryStore {
       const intake=this.createIntake(rerun.project,`Continue dependent tickets after ${rerun.id} delivered.`,{
         project,brief,backend:rerun.temporalBackend,projectConfigFile:rerun.projectConfigFile,
         continuation:{continuedDependantsOf:source,plan,notes,sources},
-      });
+      },this.intake(source).temporalProject?.delivery);
       for(const binding of tickets){
         const {settlement:_settlement,answerableNotice:_notice,ciEvidence:_ci,...ticket}=binding;
         this.claimTicket({...ticket,intake:intake.id});
@@ -560,7 +564,7 @@ export class FactoryStore {
     try {
       const parent=this.intake(id);
       if(parent.revision!==revision)throw Error('Stale intake revision');
-      this.assertTemporalProject(parent.project,project);
+      this.assertTemporalProject(parent.project,project,parent.temporalProject?.delivery);
       if(!message.trim()||!openIntakeQuestion(parent))throw Error('This goal has no unanswered planning question. Start separate work with crucible intake <project.json> <message.txt>.');
       const existing=this.intakes(parent.project).find(item=>item.continuationOf===id&&!item.dashboardDismissedAt);
       if(existing){
@@ -649,9 +653,14 @@ export class FactoryStore {
     const held=this.automaticRecoverySourceHold(source.id);if(held)throw Error(held);
   }
 
-  private assertTemporalProject(id: string, supplied: Project): void {
+  /** A delivery branch must be allowed by the registered project, unless it is the one this intake already holds. */
+  private assertTemporalProject(id: string, supplied: Project, retained?: Project['delivery']): void {
     const registered = this.project(id);
-    if (supplied.id !== id || supplied.repo !== registered.repo || supplied.target !== registered.target) {
+    const scope=supplied.delivery;
+    const approved=!scope||retained&&isDeepStrictEqual(scope,retained)||
+      registered.deliveryBranches?.some(pattern=>scope.branch.startsWith(pattern.slice(0,-1)));
+    if (supplied.id !== id || supplied.repo !== registered.repo || (scope?.integration??supplied.target)!==registered.target||
+        scope&&(scope.branch!==supplied.target||!approved)) {
       throw new Error('Submission project does not match its registered repository and target');
     }
   }
@@ -957,10 +966,25 @@ export class FactoryStore {
     return JSON.parse(String(row.document)) as Intake;
   }
 
-  intakes(project?: string): Intake[] {
-    return this.database.prepare('SELECT document FROM intakes ORDER BY rowid').all()
-      .map(row => JSON.parse(String(row.document)) as Intake)
-      .filter(item => project === undefined || item.project === project);
+  intakes(project?: string, decoded?:Map<string,Intake>): Intake[] {
+    // The dashboard treats these records as immutable. Compare complete documents so
+    // writes that preserve an intake revision are still visible on the next poll.
+    const result:Intake[]=[];
+    const stale=decoded&&new Set(decoded.keys());
+    let remaining=16*1024*1024; // Bound retained JSON in code units, even with large transcripts.
+    for(const row of this.database.prepare('SELECT document FROM intakes ORDER BY rowid').all()){
+      const document=String(row.document);
+      const item=decoded?.get(document)??JSON.parse(document) as Intake;
+      if(project!==undefined&&item.project!==project)continue;
+      result.push(item);
+      if(decoded&&document.length<=remaining){
+        stale!.delete(document);
+        decoded.set(document,item);
+        remaining-=document.length;
+      }
+    }
+    if(stale)for(const document of stale)decoded!.delete(document);
+    return result;
   }
 
   recentTemporalEvidenceIntakes(project:string){
@@ -987,7 +1011,9 @@ export class FactoryStore {
       if (changes.temporalBackend?.admitted && current.temporalAdmission) throw new Error('The admitted Temporal backend is retained');
       if (changes.temporalProject) {
         if (current.temporalAdmission) throw new Error('The admitted Temporal project is retained');
-        this.assertTemporalProject(current.project, changes.temporalProject);
+        if(!isDeepStrictEqual(current.temporalProject?.delivery,changes.temporalProject.delivery))
+          throw Error('An existing intake cannot change its delivery branch.');
+        this.assertTemporalProject(current.project, changes.temporalProject, current.temporalProject?.delivery);
       }
       if (changes.pending && changes.messages?.at(-1)?.role === 'user') this.assertRetainedAssignmentRoute(current);
       if (current.job && (changes.brief !== undefined || changes.plan !== undefined || changes.ready === true)) {
@@ -1433,6 +1459,24 @@ export class FactoryStore {
       }
     }
     this.database.prepare('INSERT OR REPLACE INTO projects VALUES (?, ?)').run(project.id, JSON.stringify(project));
+  }
+
+  /**
+   * Records the delivery branch prefixes of an approved project file (the owner's file or a start grant's capture)
+   * on the registered project. The submission guard trusts only this registered list.
+   */
+  approveDeliveryBranches(id:string,deliveryBranches:string[]):void{
+    const registered=this.project(id);
+    if(JSON.stringify(registered.deliveryBranches??[])===JSON.stringify(deliveryBranches))return;
+    this.database.prepare('UPDATE projects SET document=? WHERE id=?').run(JSON.stringify({...registered,deliveryBranches}),id);
+  }
+
+  /** Whether any intake records this delivery branch of the repository. */
+  deliveryBranchInUse(repo:string,branch:string):boolean{
+    return this.database.prepare('SELECT document FROM intakes').all().some(row=>{
+      const delivery=(JSON.parse(String(row.document)) as Intake).temporalProject;
+      return delivery?.delivery?.branch===branch&&delivery.repo===repo;
+    });
   }
 
   projects(): Project[] {

@@ -1,7 +1,7 @@
 import {spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
-import {chmodSync,closeSync,linkSync,lstatSync,mkdirSync,openSync,readFileSync,renameSync,unlinkSync,writeFileSync,writeSync} from 'node:fs';
-import {join} from 'node:path';
+import {chmodSync,linkSync,lstatSync,mkdirSync,readdirSync,readFileSync,renameSync,unlinkSync,writeFileSync} from 'node:fs';
+import {basename,dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {linuxProcessEnded,linuxProcessIdentity,listLinuxProcesses,readLinuxProcess,type LinuxProcess} from './linux-process-identity.ts';
 
@@ -49,12 +49,26 @@ const alive=(ref:ProcessRef,table?:Map<number,LinuxProcess>)=>{
   return !linuxProcessEnded(entry)&&entry!.identity===ref.identity;
 };
 
+/**
+ * Create a file that holds its whole content the moment it appears: a holder killed while writing leaves only
+ * an unlinked staging file, never an empty record that blocks the name. Throws EEXIST when the name is taken.
+ */
+function createComplete(path:string,content:string){
+  // The staging name carries its writer, so a sweep can remove one left by a killed writer.
+  const staging=`${path}.${process.pid}-${linuxProcessIdentity(process.pid)}-${randomUUID()}.new`;
+  writeFileSync(staging,content,{mode:0o600});
+  try{linkSync(staging,path);}finally{try{unlinkSync(staging);}catch{/* Already gone. */}}
+}
+
 function readJob(name:string):JobRecord|undefined {
-  try{return JSON.parse(readFileSync(jobPath(name),'utf8')) as JobRecord;}
-  catch(error){
-    if((error as NodeJS.ErrnoException).code==='ENOENT')return;
-    if(error instanceof SyntaxError){sleep(scanMs);return readJob(name);} // A concurrent replace is in flight.
-    throw error;
+  // Records are replaced by rename, so a parse failure is a damaged file, not a write in progress. Retry briefly.
+  for(let attempt=0;;attempt++){
+    try{return JSON.parse(readFileSync(jobPath(name),'utf8')) as JobRecord;}
+    catch(error){
+      if((error as NodeJS.ErrnoException).code==='ENOENT')return;
+      if(!(error instanceof SyntaxError)||attempt>=40)throw error;
+      sleep(scanMs);
+    }
   }
 }
 function writeJob(record:JobRecord){
@@ -129,8 +143,7 @@ export function attachJob(pid:number,identity:string,name:string):void {
   const path=jobPath(name),record:JobRecord={version:1,name:kernelName(name),root:{pid,identity},members:[]};
   for(;;){
     try{
-      const fd=openSync(path,'wx',0o600);
-      try{writeSync(fd,JSON.stringify(record));}finally{closeSync(fd);}
+      createComplete(path,JSON.stringify(record));
       break;
     }catch(error){
       if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;
@@ -196,8 +209,7 @@ export function tryLock(name:string,owner=selfRef()):boolean {
   const path=lockPath(name),content=`${owner.pid} ${owner.identity}`;
   for(;;){
     try{
-      const fd=openSync(path,'wx',0o600);
-      try{writeSync(fd,content);}finally{closeSync(fd);}
+      createComplete(path,content);
       return true;
     }catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
     const current=readLock(path);
@@ -205,12 +217,45 @@ export function tryLock(name:string,owner=selfRef()):boolean {
     if(current===content)return true;
     const holder=lockHolder(current);
     if(holder&&alive(holder))return false;
-    if(!holder&&current===''){sleep(5);if(readLock(path)==='')continue;} // A new holder is still writing.
-    // Abandoned: move it aside, and restore it if another waiter replaced it first.
-    const aside=`${path}.${randomUUID()}`;
-    try{renameSync(path,aside);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw error;}
-    if(readLock(aside)!==current){try{linkSync(aside,path);}catch{/* Someone else holds it now. */}}
-    unlinkSync(aside);
+    // Abandoned (or an empty file from an older version): remove it, one waiter at a time.
+    // While another waiter takes it over, report busy so callers keep polling their other locks and owners.
+    if(!removeAbandoned(path,current,owner))return false;
+  }
+}
+
+/**
+ * Takeovers are serialized by a takeover file naming its holder, and the abandoned file is removed only while it
+ * still holds the content that was found abandoned. A live holder's file can therefore never be removed, and at
+ * most one waiter creates the next one. A takeover file whose holder died is removed by the next waiter; no clock
+ * is involved, so a stepped clock cannot expire a live takeover. Returns false while another waiter takes over.
+ */
+function removeAbandoned(path:string,abandoned:string,owner:ProcessRef):boolean{
+  const takeover=`${path}.takeover`,mine=`${owner.pid} ${owner.identity}`;
+  try{createComplete(takeover,mine);}
+  catch(error){
+    if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;
+    const current=readLock(takeover);
+    const holder=current&&lockHolder(current);
+    if(current!==undefined&&!(holder&&alive(holder))){
+      // A waiter died mid-takeover: clear its marker if it is still the one we read.
+      if(readLock(takeover)===current)try{unlinkSync(takeover);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+      sweepStaging(path);
+      return true;
+    }
+    return current===undefined;
+  }
+  try{if(readLock(path)===abandoned)unlinkSync(path);}
+  catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+  finally{if(readLock(takeover)===mine)try{unlinkSync(takeover);}catch{/* Already gone. */}}
+  return true;
+}
+
+/** Remove staging files of this name whose writer has exited. */
+function sweepStaging(path:string){
+  const directory=dirname(path),prefix=basename(path)+'.';
+  for(const name of readdirSync(directory)){
+    const match=new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}(\\d+)-(\\d+)-[0-9a-f-]{36}\\.new$`).exec(name);
+    if(match&&!alive({pid:Number(match[1]),identity:match[2]!}))try{unlinkSync(join(directory,name));}catch{/* Already gone. */}
   }
 }
 

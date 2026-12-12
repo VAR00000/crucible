@@ -202,6 +202,49 @@ jobs:
           path: ${{ runner.temp }}/crucible-upgrade.log
           overwrite: true
 
+  linux:
+    # Herdr Core tests on Linux, where Claude develops Crucible (#798). Windows stays the required result: this job is
+    # not in ci's needs. It runs only for releases (pushes to next and canary) and on dispatch, so the 8 extra runners
+    # never compete with CI candidate runs under GitHub Free's 20-job limit.
+    if: github.repository == 'VAR00000/crucible' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/next' || github.ref == 'refs/heads/canary')
+    runs-on: ubuntu-latest
+    # Informational: a failed shard must not fail the run that the release publisher waits for.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        linux-shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '>=24.12.0 <25'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Prepare the Temporal CLI
+        env:
+          HERDR_TEMPORAL_CLI_VERSION: '1.10.0'
+        run: npm run update -- temporal-cli
+      - name: Prepare Herdr Core
+        run: npm run update -- herdr-core
+      - name: Prepare the Playwright browser
+        run: npx --no-install playwright-core install --with-deps chromium
+      - name: Run full suite shard on Linux
+        id: tests
+        env:
+          CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY: ${{ runner.temp }}/crucible-leases
+          SUITE_SHARD: ${{ matrix.linux-shard }}/${{ strategy.job-total }}
+        run: node test/run-tests.ts --shard "$SUITE_SHARD"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: linux-suite-failures-${{ matrix.linux-shard }}
+          path: /tmp/herdr-factory-tests/reports/full-suite-shard-*-latest.log
+          overwrite: true
+
   ci:
     name: ci
     # The coverage merge runs here instead of in its own job, so the run waits for one runner after the shards, not two.

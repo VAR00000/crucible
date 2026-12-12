@@ -22,7 +22,8 @@ import { acquireDispatchSlotWithSample } from '../../src/temporal/triage-activit
 import { GB } from '../../src/parallelism.ts';
 
 const execute = promisify(execFile);
-const fixtureReadinessTimeoutMs = 60_000;
+// A dev server restarted on a busy hosted Windows runner can take over a minute to serve (#818).
+const fixtureReadinessTimeoutMs = process.env.GITHUB_ACTIONS === 'true' && process.platform === 'win32' ? 150_000 : 60_000;
 
 /** Use the fixture repository's real dispatch slots with headroom for its controlled Node processes. */
 export function acquireFixtureDispatchSlot(invocation, owner, workflowId, wait) {

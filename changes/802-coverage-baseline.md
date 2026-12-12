@@ -1,0 +1,1 @@
+- Windows CI now enforces the coverage ratchet: `coverage-baseline.json` records lines 89% and branches 83.5% of `src/`, and a drop of more than 0.5 points fails the `ci` job.

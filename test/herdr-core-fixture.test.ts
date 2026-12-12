@@ -65,3 +65,25 @@ test('every known Herdr Core failure skip names its follow-up issue',async()=>{
  }
  assert.equal(herdrCoreTestSkip('an unlisted test'),herdrCoreSkip);
 });
+
+test('only an optional Linux Core fixture can skip a denied Unix socket', {skip: process.platform!=='linux'},t=>{
+ const root=checkout(t),probe=join(root,'socket-probe.mjs');
+ writeFileSync(probe,`import {Server} from 'node:net';
+   Server.prototype.listen=function(){
+     process.nextTick(()=>this.emit('error',Object.assign(Error('bind failed'),{code:process.argv[2]})));
+     return this;
+   };
+   const {herdrCoreSkip}=await import(${JSON.stringify(new URL('./fixture-prerequisites.ts',import.meta.url).href)});
+   console.log(herdrCoreSkip);`);
+ const run=(code:string,env:NodeJS.ProcessEnv={})=>spawnSync(process.execPath,[probe,code],{cwd:repository,encoding:'utf8',
+   env:{...process.env,HERDR_CORE_PATH:process.execPath,GITHUB_ACTIONS:'false',CRUCIBLE_REQUIRE_HERDR_CORE:'0',XDG_RUNTIME_DIR:root,...env}});
+ const optional=run('EPERM');
+ assert.equal(optional.status,0,optional.stderr);
+ assert.match(optional.stdout,/Unix socket.*EPERM/);
+ for(const env of [{GITHUB_ACTIONS:'true'},{CRUCIBLE_REQUIRE_HERDR_CORE:'1'}]){
+   const required=run('EPERM',env);
+   assert.notEqual(required.status,0);
+   assert.match(required.stderr,/Herdr Core is required.*cannot bind a Unix socket/);
+ }
+ assert.notEqual(run('EADDRINUSE').status,0);
+});

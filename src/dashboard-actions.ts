@@ -46,6 +46,8 @@ export interface ActionRequest {kind:string; intake?:string; text?:string; proje
   releaseId?:string;
   offer?:string;
   name?:string; event?:string; paused?:boolean; grant?:import('./superagent-queue.ts').SuperagentPermission[]; revoke?:import('./superagent-queue.ts').SuperagentPermission[];
+  /** The projects a superagent holds owner authority for after the change; `*` is every project. */
+  ownerProjects?:string[];
   limits?:Partial<import('./superagent-queue.ts').WakeLimits>;
   /** The goal outcome a Re-check addresses. */
   outcome?:string;
