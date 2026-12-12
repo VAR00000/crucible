@@ -11,6 +11,7 @@ import { setTimeout } from 'node:timers/promises';
 import { Client } from '@temporalio/client';
 import { DefaultLogger, NativeConnection, Runtime, Worker } from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
+import { captureInstructions } from '../../src/engineering-skills.ts';
 import { GitDelivery } from '../../src/git.ts';
 import { HerdrAdapter } from '../../src/herdr.ts';
 import * as activities from '../../src/temporal/activities.mjs';
@@ -69,6 +70,8 @@ test('a paused native source assignment reopens its stopped session after Tempor
   const directory = join(root, 'author'), journal = join(home, 'session-state', id, 'events.jsonl');
   const owner = { id, directory, cwd: workspace.path, executable: process.execPath, args: [script],
     stdin: 'Complete the documentation.', nativeCopilot: true, codebaseMemory: false, timeoutMs: 60_000,
+    // A native role guard needs the captured instructions (mvp-native-hooks.ts).
+    instructions: captureInstructions(root),
     agent: { role: 'developer', name: 'Native source fixture' } };
   writeFileSync(script, String.raw`
     const fs = require('node:fs'), path = require('node:path'), git = require('node:child_process');
