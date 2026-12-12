@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {join,} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
@@ -12,6 +12,7 @@ import {promisify} from 'node:util';
 import {FactoryStore} from '../src/store.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {inspectWorkerJob} from '../src/windows-job.ts';
+import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
 
 test('foreground startup failure stops its real owned process without waiting for an unstarted Runner',{skip: herdrCoreSkip},async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-front-no-runner-')),state=join(root,'state'),home=join(root,'home');
@@ -24,7 +25,7 @@ test('foreground startup failure stops its real owned process without waiting fo
  const intake=store.createIntake(project.id,'Model-free startup cleanup check');
  const policy={executable:process.execPath,sha256:createHash('sha256').update(readFileSync(process.execPath)).digest('hex'),home,app:root,
   policyRoot:root,files:[],userSettings:{files:[]}};
- const execute=promisify(execFile),core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!,'Programs/herdr-core/hc.exe');
+ const execute=promisify(execFile),core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
  let owner:{pid:number;identity:string;job:string}|undefined,waits=0;
  const hc=async(...args:string[])=>{
   if(args[0]==='run'){

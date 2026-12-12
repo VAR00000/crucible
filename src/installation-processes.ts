@@ -1,3 +1,4 @@
+import {dashboardOptionCount} from './dashboard-runtime.ts';
 import {spawnSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {basename, dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
@@ -218,9 +219,12 @@ export function installationProcesses(root: string, rows: ProcessRow[], {default
   for (const row of rows) {
     const words = commandWords(row.commandLine ?? '');
     if (!['node.exe', 'node'].includes(basename(words.shift() ?? '').toLowerCase())) continue;
+    const dashboardOptions=dashboardOptionCount(words);
+    if (dashboardOptions) words.splice(0,dashboardOptions);
     while (['--no-warnings', '--disable-warning=ExperimentalWarning'].includes(words[0]!)) words.shift();
     const entry = words.shift();
     if (!entry || !isAbsolute(entry)) continue;
+    if (dashboardOptions && !matchesEntry(entry,'dashboard')) continue;
     const launcher = launcherKind(entry);
     const launch = launcher ? readLaunch(entry, read) : undefined;
     if (launcher && !launch) continue;
