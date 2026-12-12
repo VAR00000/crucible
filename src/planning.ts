@@ -1,6 +1,9 @@
 import {withoutCaseBlocks} from './closed-cases.ts';
 import {posix} from 'node:path';
 import {factoryObligation,factoryObligationFinding} from './factory-obligation.ts';
+import {validPrototype} from './prototype-delivery.ts';
+import {contractFile,parseProjectContract} from './project-contract.ts';
+import {validSecurity} from './review-obligations.ts';
 import type { AgreedDocument,InputForm,Intake,PlannedOutcome,TeamSlice,TicketSpec } from './store.ts';
 
 /** A current status answer has no execution or goal-setting effects. */
@@ -27,7 +30,7 @@ export type IntakeReply={
 /**
  * Use the recorded validation version when reading a retained reply. Version 3 accepts the current submission shapes.
  */
-export function validateIntakeReply(result:Record<string,unknown>,active:boolean,{version=3}:{version?:1|2|3}={}):IntakeReply{
+export function validateIntakeReply(result:Record<string,unknown>,active:boolean,{version=3,security:securityRequired=false}:{version?:1|2|3;security?:boolean}={}):IntakeReply{
   if(typeof result.message!=='string'||!result.message.trim()||typeof result.notes!=='string'||typeof result.ready!=='boolean')
     throw Error('Intake needs a message, retained notes and readiness');
   const {message,notes,ready}=result;
@@ -45,13 +48,18 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
   // Every assignment is a change assignment that may end with an empty diff; a legacy effect is ignored.
   const ticket=validTicket(returnedBrief?.ticket);
   const documents=validDocuments(returnedBrief?.documents),changesDecision=validChangesDecision(returnedBrief?.changesDecision);
-  const briefInputs=validInputs(returnedBrief?.inputs);
-  const brief=returnedBrief?{outcome:returnedBrief.outcome,acceptance:returnedBrief.acceptance,dependencies:returnedBrief.dependencies,...(ticket?{ticket}:{}),...(documents?{documents}:{}),...(changesDecision?{changesDecision}:{}),...(briefInputs?{inputs:briefInputs}:{})}:undefined;
+  const briefInputs=validInputs(returnedBrief?.inputs),prototype=validPrototype(returnedBrief?.prototype,returnedBrief),security=validSecurity(returnedBrief?.security);
+  const brief=returnedBrief?{outcome:returnedBrief.outcome,acceptance:returnedBrief.acceptance,dependencies:returnedBrief.dependencies,...(ticket?{ticket}:{}),...(documents?{documents}:{}),...(changesDecision?{changesDecision}:{}),...(prototype?{prototype}:{}),...(briefInputs?{inputs:briefInputs}:{}),...(security?{security}:{})}:undefined;
   const caseQuestion=version===3&&typeof result.caseQuestion==='string'&&!ready?result.caseQuestion:undefined;
   if((ready||caseQuestion)&&(!brief||typeof brief.outcome!=='string'||!brief.outcome.trim()
     ||!Array.isArray(brief.acceptance)||!brief.acceptance.length||brief.acceptance.some(item=>typeof item!=='string'||!item.trim())
     ||!Array.isArray(brief.dependencies)||brief.dependencies.some(item=>typeof item!=='string')))
     throw Error('Settled intake needs an outcome, acceptance and dependencies');
+  // A planner told to record the security pass must record it on a settled brief (#576).
+  if(ready&&securityRequired&&!security)
+    throw Error('A settled brief needs brief.security: {signals:[{kind,where}],deployment,review,reason}, with review "required" or "not-required" and the reason');
+  // A plan's tickets carry their own prototype flag; a brief-level one would be ignored and its code delivered.
+  if(prototype&&plan!==undefined)throw Error('With a plan, set prototype:true on the prototype ticket, not on the brief');
   // Keys first, so the plan's own shape is judged before the reasons of its dependencies.
   const keyed=Array.isArray(plan)?plan.map(item=>item&&Array.isArray(item.dependencies)?{...item,
     dependencies:(item.dependencies as unknown[]).map(entry=>dependencyKey(entry,version===3)) as string[]}:item):plan;
@@ -59,7 +67,7 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
     validatePlan(keyed,brief?.acceptance??[]);
     for(const item of keyed){
       if(Object.hasOwn(item,'gateSetup'))throw Error('Crucible assigns the project check setup ticket.');
-      validTicket(item.ticket);validDocuments(item.documents);validChangesDecision(item.changesDecision);
+      validTicket(item.ticket);validDocuments(item.documents);validChangesDecision(item.changesDecision);validPrototype(item.prototype,item);
       if(version===2)validTeam(item.team);
     }
   }
@@ -203,6 +211,8 @@ export function validDocuments(value:unknown):AgreedDocument[]|undefined{
     return false;
   })||value.reduce((size:number,item:AgreedDocument)=>size+item.content.length,0)>512*1024)
     throw Error('documents needs [{path, content}] with distinct relative repository paths and their complete agreed text');
+  // An agreed project contract must load as the factory reads it; its open ambiguities gate dispatch.
+  for(const item of value as AgreedDocument[])if(item.path.replaceAll('\\','/').toLowerCase()===contractFile)parseProjectContract(item.content);
   return value as AgreedDocument[];
 }
 

@@ -1,7 +1,7 @@
+import {environmentsLine} from './environments.ts';
 import {deliveryState} from './delivery-start.ts';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {randomUUID} from 'node:crypto';
 import {publicationEvidence} from './publication-evidence.ts';
 import {publicationReadback} from './publication-readback.ts';
 import {GitDelivery} from './git.ts';
@@ -21,6 +21,7 @@ import {modelSelection,type CopilotRole} from './copilot-session.ts';
 import type {BackendBinding,BackendConfiguration} from './backend-config.ts';
 import {nextIssue,temporalIssueSourceViews} from './issues.ts';
 import {applyCasePlanning} from './case-dispatch.ts';
+import {planningRequiresSecurity,securitySignalKinds} from './review-obligations.ts';
 import {validateIntakeReply,isInformationalReply} from './planning.ts';
 import {MAX_PLAN_REFUSALS,MISSING_PLAN_RESULT,planShapes,planningCorrection,planningFailure} from './planning-correction.ts';
 import {intakeProject,intakeSteeringInstruction,routeSuggestion} from './intake-workflow.ts';
@@ -57,6 +58,11 @@ const inputFormsSchema={type:'array',items:{type:'object',required:['input','acc
   properties:{input:nonBlankText,accepted:nonBlankText,otherwise:nonBlankText}},
   description:`${planShapes.inputs} is required only if the ticket parses or validates external input. State the accepted format and treatment of other input.`};
 
+const securitySchema={type:'object',required:['signals','deployment','review','reason'],
+  properties:{signals:{type:'array',items:{type:'object',required:['kind','where'],properties:{kind:{enum:[...securitySignalKinds]},where:nonBlankText}}},
+    deployment:{enum:['public','private','local']},review:{enum:['required','not-required']},reason:nonBlankText},
+  description:'The security-signals pass for the goal: each detected signal and where, the deployment, and whether reviews need a security section, with the reason.'};
+
 export const planSchema={type:'array',minItems:1,
   description:'Optional decomposition into independently verifiable outcomes. Each key and outcome must be unique. Cover every brief criterion. Dependencies must name keys in the same plan and must be acyclic.',
   items:{type:'object',required:['key','outcome','acceptance','dependencies','covers'],properties:{
@@ -66,6 +72,7 @@ export const planSchema={type:'array',minItems:1,
     dependencies:{type:'array',items:{type:'object',required:['on','reason'],properties:{on:nonBlankText,reason:nonBlankText}},
       description:`${planShapes.dependencies}. Name the concrete prerequisite or shared files. Use [] for independent tickets.`},
     inputs:inputFormsSchema,
+    prototype:{type:'boolean',description:'true only for a throwaway prototype ticket: its code stays in the artifact directory and the target gets at most a decision note under docs/prototypes/.'},
     team:{type:'array',maxItems:3,items:{type:'object',required:['slice','files','acceptance'],properties:{slice:nonBlankText,
       files:{type:'array',minItems:1,items:nonBlankText},acceptance:{type:'array',minItems:1,items:nonBlankText}}},
       description:`${planShapes.team}. Optional disjoint slices for the ticket's Developer to delegate and integrate.`},
@@ -98,6 +105,7 @@ const answerDiscoverySchema={...answerArgumentSchema,properties:{...answerArgume
         acceptance:{type:'array',items:{type:'string'},description:settledBriefFields.acceptance.description},
         dependencies:settledBriefFields.dependencies,
         inputs:inputFormsSchema,
+        security:securitySchema,
         plan:planSchema,
       },
       examples:[briefExample],
@@ -199,7 +207,7 @@ function refusePlan(intake:ReturnType<FactoryStore['intake']>,reason:string,retu
   return failure??nativeCorrection(refusals);
 }
 function validatePlanningAnswer(intake:ReturnType<FactoryStore['intake']>,result:Record<string,unknown>){
-  try{return validateIntakeReply(result,false);}
+  try{return validateIntakeReply(result,false,{security:planningRequiresSecurity(intake.native?.suppliedInstructions)});}
   catch(error){throw Error(refusePlan(intake,error instanceof Error?error.message:String(error),true));}
 }
 function continuePlanning(intake:ReturnType<FactoryStore['intake']>){
@@ -330,6 +338,7 @@ async function call(name:string,args:any){
       sourceReadsPending:canReadSources&&!!sourceRoute&&!!pendingIssue(intake),turn:intake.native?.input?.id,glassboxReviews,
       ...(intake.lastError&&!intake.pending?{lastError:intake.lastError}:{}),
       architectureRules:architectureRulesLine(project),
+      ...(project.environments?.length?{environments:environmentsLine(project.environments)}:{}),
       intakeWorkflow:[workflow,intakeSteeringInstruction(intake,project,store)].filter(Boolean).join(' '),
       ...(store.tickets(intake.id).length?{tickets:store.tickets(intake.id).map(ticketView)}:{}),
       ...(observed.inputReadFailure?{inputReadError:String(observed.inputReadFailure)}:{}),
