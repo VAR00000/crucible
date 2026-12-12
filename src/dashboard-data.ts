@@ -1,4 +1,5 @@
-import {costBanners,normalizedCostState,readCostLedger} from './cost-budget.ts';
+import {costBanners,goalSpendBreakdown,normalizedCostState,readCostLedger,type CostPolicy} from './cost-budget.ts';
+import {goalCostPolicy} from './invocation-cost.ts';
 import {caseTickets,matchesCaseIdentity} from './case-dispatch.ts';
 import {withoutCaseBlocks} from './closed-cases.ts';
 import {createHash} from 'node:crypto';
@@ -21,7 +22,7 @@ import {roleResult} from './role-result.ts';
 import {guardDenials,guardDenialsByRelease} from './mvp-guard-denial.ts';
 import {readableText} from './outcome-text.ts';
 import {approvalPresentation,readApprovalAnswer,type NativeApprovalView} from './native-command-approvals.ts';
-import {FactoryStore,type Intake,type TemporalAdmission,type TicketLanding} from './store.ts';
+import {FactoryStore,localLandingKey,type Intake,type TemporalAdmission,type TicketLanding} from './store.ts';
 import {readRemoteWriterRequests} from './watch-queue.ts';
 import {remoteWriterFallbackFile} from './remote-writer.ts';
 import {RepositoryOwnership} from './repository-ownership.ts';
@@ -32,9 +33,9 @@ import {ticketDecisions,ticketLedgerName} from './ticket-verdict.ts';
 import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
 import type {IntegratedDelivery} from './temporal/ticket-integration.ts';
 import {projectFile} from './dashboard-actions.ts';
-import {capacityProblem,fileProject,liveOrchestrator,missingFor,orchestratorButton} from './dashboard-orchestrator.ts';
+import {capacityProblem,fileProject,liveOrchestrator,prerequisiteStatus,orchestratorButton} from './dashboard-orchestrator.ts';
 import {checkRuns,checkTiming} from './check-budget.ts';
-import {currentEvidence,dashboardView,goalView,goalViewExpiry,markSuperseded,shortTitle,verdictView,type CheckTime,type DashboardView,type GoalFacts,type GoalView,type Health,type OutcomeFacts,type Repair,type StepView,type TicketLink,type TimedEvent,type TriageTurnView} from './dashboard-model.ts';
+import {currentEvidence,dashboardView,goalView,goalViewExpiry,markSuperseded,shortTitle,verdictView,type CheckTime,type DashboardView,type GoalFacts,type GoalSpendMap,type GoalView,type Health,type OutcomeFacts,type Repair,type StepView,type TicketLink,type TimedEvent,type TriageTurnView} from './dashboard-model.ts';
 import {lastWorkerExit,readWorkerLog,workerLogger} from './worker-log.ts';
 import {workerStartCommand,type WorkerSupervisor} from './worker-supervision.ts';
 import {liveWorkerModel} from './native-worker-model.ts';
@@ -49,7 +50,7 @@ import {classifyCaseFindings,verdictFindings} from './findings-ledger.ts';
 import {briefCaseList,closedCaseBlock,verificationCaseList} from './closed-cases.ts';
 import {dispatchedIssueLocation,githubIssueBudget,readDispatchedGithubIssue,validateSourceArtifact} from './issues.ts';
 import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
-import {suppliedAssignment,suppliedInvariants,type Invariant} from './invariant-verdict.ts';
+import {inScopeReports,suppliedAssignment,suppliedInvariants,type Invariant} from './invariant-verdict.ts';
 import {installedGit,windowsLongPathWarning} from './windows-long-paths.ts';
 import {openIntakeQuestion} from './intake-workflow.ts';
 import {dependentOffers,retainedGoalCapture,retainedPlan,settledRetryReport,verifyDependentOffer} from './dependent-tickets.ts';
@@ -74,7 +75,8 @@ export function temporalWorkflowUrl(ui:string,namespace:string,workflowId:string
 const run = promisify(execFile);
 const now = () => new Date().toISOString();
 const validTime = (value?:string):value is string => typeof value==='string' && Number.isFinite(Date.parse(value));
-interface Sample<T> {value?:T; at?:string; unavailable?:boolean}
+interface Sample<T> {value?:T; at?:string; unavailable?:boolean; /** Why the last read failed, for a goal shown as unknown. */ reason?:string}
+const firstLine = (error:unknown) => (error instanceof Error?error.message:String(error)).split(/\r?\n/,1)[0]!.trim()||'no error message';
 type Report = TemporalReportSnapshot;
 
 function json<T>(path:string):T|undefined {
@@ -167,17 +169,22 @@ function retainedReviewScope(native:string,directory:string|undefined,candidate:
   }catch{return;}
 }
 
+const heldChangesCache=new Map<string,boolean>();
 async function deliveryMatch(project:Parameters<GitDelivery['target']>[0],install:string,candidate:string,base:string|undefined,
   retained:readonly string[]|undefined,alreadySatisfied:boolean,git:GitDelivery):Promise<NonNullable<OutcomeFacts['deliveryMatch']>>{
   const {repo}=project;
   const commitId=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
   if(!commitId.test(candidate))return 'missing';
-  const branches=await Promise.all([project,{repo:install,target:'main'}].map(branch=>
+  // A feature delivery counts on its branch or, once merged and possibly deleted, on its integration branch.
+  // These are plain ref reads: admission checks guard delivery, not later confirmation.
+  const targets=project.delivery?[{repo,target:project.target},{repo,target:project.delivery.integration}]
+    :[project,{repo:install,target:'main'}];
+  const branches=await Promise.all(targets.map(branch=>
     git.target(branch,{refOnly:true}).catch(()=>undefined)));
   const heads=[...new Set(branches.filter(head=>head!==undefined))];
   if(!heads.length)return 'missing';
   // Read the installation's objects alongside the project's objects without fetching or writing either repository.
-  const objects=branches[1]&&!samePath(repo,install)?await git.command(install,'rev-parse','--path-format=absolute','--git-path','objects')
+  const objects=!project.delivery&&branches[1]&&!samePath(repo,install)?await git.command(install,'rev-parse','--path-format=absolute','--git-path','objects')
     .catch(()=>undefined):undefined;
   const reader=objects?new GitDelivery(objects):git;
   const read=(...args:string[])=>reader.command(repo,'--no-lazy-fetch','--no-replace-objects',...args);
@@ -191,15 +198,30 @@ async function deliveryMatch(project:Parameters<GitDelivery['target']>[0],instal
     const distinct=[...new Set(commits)];
     if(!from)for(const sha of distinct)if(!await reader.hasCommitAncestor(repo,sha,candidate))return 'missing';
     if(await onBranch(candidate))return 'exact';
+    let picked=true;
     for(const sha of distinct){
       if(sha!==candidate&&await onBranch(sha))continue;
       // A root has no limit commit for git cherry. Read the actual parent header from the object.
       const header=(await read('cat-file','commit',sha)).split('\n\n',1)[0]!;
       const parent=/^parent ([a-f0-9]+)$/m.exec(header)?.[1];
       const patches=await Promise.all(heads.map(head=>read('cherry',head,sha,...(parent?[parent]:[])).catch(()=>'')));
-      if(!patches.some(patch=>patch===`- ${sha}`))return 'missing';
+      if(!patches.some(patch=>patch===`- ${sha}`)){picked=false;break;}
     }
-    return 'patch';
+    if(picked)return 'patch';
+    // A squash merge lands the whole range, or several goals' ranges, as one new commit that matches no single
+    // delivered commit. A target commit holds the delivery when merging the candidate into it changes nothing.
+    for(const head of heads){
+      // The answer depends only on these immutable commits and the objects they reach, so it is kept per head.
+      const key=JSON.stringify([repo,objects,candidate,head]);
+      let held=heldChangesCache.get(key);
+      if(held===undefined){
+        held=await reader.heldChanges(repo,candidate,head);
+        if(heldChangesCache.size>=4096)heldChangesCache.delete(heldChangesCache.keys().next().value!);
+        heldChangesCache.set(key,held);
+      }
+      if(held)return 'squash';
+    }
+    return 'missing';
   }catch{/* The retained object or its commit range is unavailable. */}
   return 'missing';
 }
@@ -236,7 +258,7 @@ const roleOf = (directory:string) => {
   const name = basename(directory);
   if (/-triage-\d+$/.test(name)) return 'Orchestrator';
   if (/^(verifier|developer|check)(?:-|$)/.test(name) || /-ruling-review-\d+$/.test(name)) {
-    return contributionName(directory) ?? (/^verifier|-ruling-review-\d+$/.test(name)?'Verifier':/^developer/.test(name)?'Developer':'Runner');
+    return contributionName(directory) ?? (/^verifier/.test(name)||/-ruling-review-\d+$/.test(name)?'Verifier':/^developer/.test(name)?'Developer':'Runner');
   }
   const role = json<{agent?:{role?:string}}>(join(directory,'invocation.json'))?.agent?.role;
   return role ? role[0]!.toUpperCase()+role.slice(1) : 'Worker';
@@ -348,8 +370,12 @@ function invocationStarted(native:string,directory:string) {
   return admitted?.id===started.id&&validTime(admitted.startedAt)?{...started,startedAt:admitted.startedAt}:started;
 }
 
-const hasBrokenInvariant = (raw:Record<string,unknown>) => Array.isArray(raw.invariants) && raw.invariants.some(item=>
-  !!item&&typeof item==='object'&&['violated','changed'].includes((item as {status?:unknown}).status as string));
+/** A reported invariant broke the review; reports on invariants the ticket left out of scope are ignored, as the Factory ignores them. */
+const hasBrokenInvariant = (raw:Record<string,unknown>,input?:string) => {
+  const reported = inScopeReports(raw.invariants,suppliedAssignment(input));
+  return Array.isArray(reported) && reported.some(item=>
+    !!item&&typeof item==='object'&&['violated','changed'].includes((item as {status?:unknown}).status as string));
+};
 
 /** Count a recorded individual pass while the workflow is still collecting the other reviews. */
 function recordedReviewPass(native:string,event:Pick<TimedEvent,'directory'|'candidate'>):boolean {
@@ -357,7 +383,7 @@ function recordedReviewPass(native:string,event:Pick<TimedEvent,'directory'|'can
   if(!raw)return false;
   const {verdict}=classifyCaseFindings(raw,retainedReviewInput(native,event.directory));
   return verdict.pass===true && !verdict.waiting && (!event.candidate||namesCandidate(verdict.candidate,event.candidate)) &&
-    !verdictFindings(verdict.findings).length && !hasBrokenInvariant(verdict);
+    !verdictFindings(verdict.findings).length && !hasBrokenInvariant(verdict,retainedReviewInput(native,event.directory));
 }
 
 function triageTurn(result:{exitCode?:number;failure?:string;failureCode?:string}|undefined,raw?:Record<string,unknown>):TriageTurnView {
@@ -541,7 +567,7 @@ export function ticketRelatedSteps(native:string,events:TimedEvent[],active:stri
       return [{id,name:'Orchestrator triage',state:end?'done':'current',at,end,note,...(triage?{triage}:{})}];
     }
     const contribution = contributionName(directory)??'Helper '+basename(dirname(directory));
-    const verdict = typeof raw?.pass==='boolean' ? readVerdict(native,directory,!raw.pass||hasBrokenInvariant(raw),repo) : undefined;
+    const verdict = typeof raw?.pass==='boolean' ? readVerdict(native,directory,!raw.pass||hasBrokenInvariant(raw,retainedReviewInput(native,directory)),repo) : undefined;
     return [{id,name:contribution+' · Verifier',contribution,state:!end?'current':verdict?.pass?'done':'failed',at,end,verdict,
       note:verdict?(verdict.pass?'passed: ':'rejected: ')+verdict.summary:end?'no valid verdict':undefined}];
   });
@@ -587,7 +613,7 @@ export function aggregateReview(native:string,revision?:number):NonNullable<Goal
         ...(typeof raw?.repairOutcome==='string'?{sendsBack:raw.repairOutcome}:{})};
     }
   }
-  if (newest && !newest.end) {const live = latestActivity([newest.directory],newest.directory);if (live?.now) newest.tail = {role:'Verifier',text:live.now,at:live.at};}
+  if (newest && !newest.end) {const live = latestActivity([newest.directory],newest.directory);if (live?.now) newest.tail = {role:'Verifier',text:live.now,at:live.at,...(live.command?{command:live.command}:{})};}
   return newest;
 }
 export function earlierInvocations(native:string,events:TimedEvent[],repo?:string):TimedEvent[] {
@@ -617,7 +643,7 @@ export function earlierInvocations(native:string,events:TimedEvent[],repo?:strin
     // The run ended but left no readable verdict: say so, never a pass.
     if (typeof raw?.pass!=='boolean') return [{stage:'Verifying',directory,at:started.startedAt,...usage},{stage:'Unavailable',directory,at:done}];
     // The Factory enforces invariants itself: a raw pass with a broken invariant was a rejection.
-    const passed = raw.pass && !hasBrokenInvariant(raw);
+    const passed = raw.pass && !hasBrokenInvariant(raw,retainedReviewInput(native,directory));
     const verdict = readVerdict(native,directory,!passed,repo);
     return [{stage:'Verifying',directory,at:started.startedAt,...usage},{stage:passed?'Verified':'Rejected',directory,at:done,...(verdict?{verdict}:{})}];
   });
@@ -646,6 +672,7 @@ export function readPriority(run:string|undefined,reports:Map<string,Sample<Repo
 export class DashboardData {
   sampledAt?:string;
   stallObservations:ReadonlyMap<string,StallGoal>=new Map();
+  private readonly decodedIntakes=new Map<string,Intake>();
   private readonly history=new Map<string,{inputs:unknown[];facts:GoalFacts;checkedAt:number;ledgers:string[];ledgerRevision:number}>();
   private readonly artifactVersions=new Map<string,number>();
   private artifactEpoch=0;
@@ -665,10 +692,10 @@ export class DashboardData {
   /** Temporal reports no pause time; the first refresh that saw a run paused stands in for it. */
   readonly pausedSince = new Map<string,string>();
   /** The last ten distinct activities of each live ticket, kept across refreshes for the detail's scrolling tail. */
-  readonly activity = new Map<string,{role:string;text:string;at?:string}[]>();
-  remember(key:string,tail:{role:string;text:string;at?:string}|undefined) {
+  readonly activity = new Map<string,{role:string;text:string;at?:string;command?:string}[]>();
+  remember(key:string,tail:{role:string;text:string;at?:string;command?:string}|undefined) {
     const list = this.activity.get(key) ?? [];
-    if (tail && list.at(-1)?.text!==tail.text) {list.push(tail);if (list.length>10) list.shift();this.activity.set(key,list);}
+    if (tail && (list.at(-1)?.text!==tail.text||list.at(-1)?.command!==tail.command)) {list.push(tail);if (list.length>10) list.shift();this.activity.set(key,list);}
     if (this.activity.size>400) this.activity.delete(this.activity.keys().next().value!);
     return [...list];
   }
@@ -688,6 +715,37 @@ export class DashboardData {
   private readonly version=readPackageVersion();
   private fallbackVersionLabel?:string;
   private guardSummary?:{release:string;expires:number;line?:string};
+  private readonly spendCache=new Map<string,{expires:number;value:GoalSpendMap[string]|undefined}>();
+  /**
+   * Recorded agent spend per goal, ticket and repair round (#619), as `crucible status --json` reports it. Each goal is read
+   * again at most every 10 s, with one ledger connection per refresh and one policy read per project file.
+   */
+  spendByGoal(store:FactoryStore,intakes:Intake[],sampled:number):GoalSpendMap|undefined{
+    const stale=intakes.filter(intake=>(this.spendCache.get(intake.id)?.expires??0)<=sampled);
+    if(stale.length)try{
+      const identity=normalizedCostState(this.state),prices=new Map<string,CostPolicy['prices']>();
+      const priced=(intake:Intake)=>{
+        const key=intake.projectConfigFile??intake.project;
+        if(!prices.has(key)){
+          try{prices.set(key,goalCostPolicy(store,intake).prices);}catch{prices.set(key,undefined);}
+        }
+        return prices.get(key);
+      };
+      readCostLedger(this.state,ledger=>{
+        for(const intake of stale){
+          const report=goalSpendBreakdown(ledger,identity,intake.id,priced(intake));
+          this.spendCache.set(intake.id,{expires:sampled+10_000,value:report});
+        }
+      });
+      for(const intake of stale)if(!this.spendCache.has(intake.id)||(this.spendCache.get(intake.id)!.expires<=sampled))
+        this.spendCache.set(intake.id,{expires:sampled+10_000,value:undefined});
+    }catch{return;}
+    const value=Object.fromEntries(intakes.flatMap(intake=>{
+      const recorded=this.spendCache.get(intake.id)?.value;
+      return recorded?[[intake.id,recorded]]:[];
+    }));
+    return Object.keys(value).length?value:undefined;
+  }
   readonly longPathWarning:string|undefined;
   /** A preview of a copied state reads, read-only, the live state its workflows name: the Temporal route its repositories record
    * and the invocation artifacts (receipts with every step's start and end) under that state's paths. */
@@ -718,6 +776,7 @@ export class DashboardData {
   }
 
   close(){
+    this.decodedIntakes.clear();
     for(const listener of this.listeners.values())listener.close();
     this.listeners.clear();
   }
@@ -725,14 +784,15 @@ export class DashboardData {
   private watchArtifacts(root:string){
     if(this.listeners.has(root))return;
     try{
-      const listener=watch(root,{recursive:true,persistent:false},(_event,file)=>{
+      const artifactChanged=(_event:string,file:string|null)=>{
         const [area,id]=file?.split(/[\\/]/)??[];
         if(area==='native'&&id){
           this.artifactVersions.set(id,(this.artifactVersions.get(id)??0)+1);
         }else if(area==='ledgers'&&root===this.state&&id&&/^[a-f0-9]{32}\.json$/.test(id)){
           this.ledgerVersions.set(id,++this.ledgerRevision);
         }else if(area==='native')this.artifactEpoch++;
-      });
+      };
+      const listener=watch(root,{recursive:true,persistent:false},artifactChanged);
       this.listeners.set(root,listener);
       listener.on('error',()=>{
         listener.close();
@@ -742,7 +802,7 @@ export class DashboardData {
   }
 
   private readFacts(store:FactoryStore,intakes:Intake[],projects:ReturnType<FactoryStore['projects']>,names:Map<string,string>,
-    bindings:ReadonlyMap<string,TicketBinding[]>,reuse:boolean,at:number){
+    bindings:ReadonlyMap<string,TicketBinding[]>,reuse:boolean,at:number,watchOnly:boolean){
     const landings=new Map([...new Set(intakes.map(intake=>intake.project))].map(project=>[project,store.ticketLandings(project)]));
     if(!reuse)return Promise.all(intakes.map(intake=>this.goalFacts(store,intake,names.get(intake.project)??intake.project,bindings.get(intake.id)??[],landings.get(intake.project))));
     this.watchArtifacts(this.state);
@@ -754,8 +814,12 @@ export class DashboardData {
     // Reconcile Git and other inputs outside the watched state, and recover from missed file events.
     // Visit the least recently refreshed records first, including after a long gap between refreshes.
     const due=new Set<string>();
+    // With no viewer, keep observing live inputs and unconfirmed deliveries. Defer the
+    // rolling detail refresh until a poll, unless file notifications are unavailable.
+    const deferHistory=watchOnly&&this.listeners.has(this.state)&&(!this.routeState||this.listeners.has(this.routeState));
     for(const [id,cached] of this.history){
-      if(at-cached.checkedAt>=60_000)due.add(id);
+      if(at-cached.checkedAt<60_000)continue;
+      if(!deferHistory||cached.facts.outcomes.some(outcome=>outcome.deliveryMatch==='missing'))due.add(id);
       if(due.size===8)break;
     }
     // Events received while reading facts stay newer than this pass.
@@ -765,10 +829,11 @@ export class DashboardData {
       const report=admission?.runId?this.reports.get(admission.runId):undefined;
       const tickets=bindings.get(id)??[],cached=this.history.get(id);
       const project=byProject.get(intake.project);
-      const inputs=[intake,project,deliveryState(intake,project,at,report?.value),tickets,report?.value,report?.unavailable,
+      const inputs=[intake,project,deliveryState(intake,project,at,report?.value),tickets,report?.value,report?.unavailable,report?.reason,
         binding&&this.bindingUnavailable(binding),admission?.runId&&this.missing.has(admission.runId),
         turnsOf(intake).map(turn=>this.turnEnds.get(turn.runId!)),this.artifactEpoch,this.artifactVersions.get(id),
-        tickets.map(item=>item.ticket&&landings.get(intake.project)?.get(item.ticket.url))];
+        tickets.map(item=>item.ticket&&landings.get(intake.project)?.get(item.ticket.url)),
+        [...landings.get(intake.project)?.entries()??[]].filter(([key])=>key.startsWith(localLandingKey(id,'')))];
       const live=intake.pending||report?.value?.status==='RUNNING';
       const unchanged=cached&&isDeepStrictEqual(inputs,cached.inputs)&&
         (cached.ledgerRevision===ledgerRevision||!cached.ledgers.some(name=>(this.ledgerVersions.get(name)??0)>cached.ledgerRevision));
@@ -913,7 +978,8 @@ export class DashboardData {
     if (this.routeState) Object.assign(store as unknown as {repositories:RepositoryOwnership},{repositories:new RepositoryOwnership(join(this.routeState,'factory.sqlite'))});
     try {
       const projects = store.projects().filter(project=>!options.project||project.id===options.project);
-      let intakes = store.intakes(options.project);
+      const decoded=reuse&&options.project===undefined?this.decodedIntakes:undefined;
+      let intakes = store.intakes(options.project,decoded);
       const owner = store.runnerOwner();
       if(observe){
         const bindings = new Map<string,Pick<TemporalAdmission,'address'|'namespace'|'taskQueue'>>();
@@ -938,7 +1004,7 @@ export class DashboardData {
                 await reconcileTemporalPlanningTurn(workflow,writer,id);
             }catch(error){workerLogger(this.state)('observation-error',{detail:String(error)});}
           }:undefined);
-          if(writer)intakes=store.intakes(options.project);
+          if(writer)intakes=store.intakes(options.project,decoded);
         }finally{writer?.close();}
       }
       const running = this.health.value?.runs ?? new Set<string>();
@@ -977,7 +1043,12 @@ export class DashboardData {
         !this.reading.has(admission.runId)&&readPriority(admission.runId,this.reports,running,this.missing)>0)
         .sort((a,b)=>readPriority(b.temporalAdmission?.runId,this.reports,running,this.missing)-readPriority(a.temporalAdmission?.runId,this.reports,running,this.missing)||
           lastRead(a.temporalAdmission?.runId).localeCompare(lastRead(b.temporalAdmission?.runId))):[];
-      const reader=toRead.length?await import('./temporal-assignment-status.ts').catch(()=>undefined):undefined;
+      let readerProblem:string|undefined;
+      const reader=toRead.length?await import('./temporal-assignment-status.ts').catch(error=>{readerProblem=firstLine(error);return undefined;}):undefined;
+      if(readerProblem)for(const intake of toRead.slice(0,12)){
+        const runId=intake.temporalAdmission!.runId!;
+        this.reports.set(runId,{...this.reports.get(runId),at:now(),unavailable:true,reason:`The workflow reader could not load: ${readerProblem}`});
+      }
       const reads = reader?toRead.slice(0,12).map(async intake=>{
         const runId = intake.temporalAdmission!.runId!;
         if(this.reading.has(runId))return;
@@ -986,7 +1057,8 @@ export class DashboardData {
           const address = intake.temporalAdmission!.address??this.runtime.address;
           const value = await reader.inspectTemporalGoalReports(store,intake.id,address,'dashboard');
           const prior = this.reports.get(runId)?.value;
-          if (value.runId!==runId) this.reports.set(runId,{...this.reports.get(runId),at:now(),unavailable:true});
+          if (value.runId!==runId) this.reports.set(runId,{...this.reports.get(runId),at:now(),unavailable:true,
+            reason:`Workflow run ${runId} was not found; Temporal answered with ${value.runId?'run '+value.runId:'no run'}.`});
           else {
             if(options.watchStalls)this.pendingStallReports.set(runId,value);
             const progress = value.progressUnavailable && prior?.progress?.length ?
@@ -999,8 +1071,10 @@ export class DashboardData {
             this.missing.delete(runId);
           }
         } catch (error) {
-          if (runNotFound(error)) this.missing.set(runId,Date.now());
-          this.reports.set(runId,{...this.reports.get(runId),at:now(),unavailable:true});
+          const missing=runNotFound(error);
+          if (missing) this.missing.set(runId,Date.now());
+          this.reports.set(runId,{...this.reports.get(runId),at:now(),unavailable:true,
+            reason:missing?`Workflow run ${runId} was not found in Temporal.`:`Reading workflow run ${runId} failed: ${firstLine(error)}`});
         } finally {this.reading.delete(runId);}
       }):[];
       // A run without a live worker can take many seconds to answer; it lands in a later refresh instead of holding this one.
@@ -1016,7 +1090,7 @@ export class DashboardData {
       const names = new Map(projects.map(project=>[project.id,basename(project.repo)||project.id]));
       const sampled=Date.now();
       const bindings=store.dashboardTickets();
-      const facts=await this.readFacts(store,intakes,projects,names,bindings,reuse,sampled);
+      const facts=await this.readFacts(store,intakes,projects,names,bindings,reuse,sampled,watchOnly);
       const goals=await this.classify(store,intakes,facts,bindings,reuse,sampled);
       const archived=watchOnly?[]:archivedProjects(this.state);
       const release=watchOnly?undefined:installationRelease(this.state);
@@ -1038,7 +1112,8 @@ export class DashboardData {
         budgetBanners=readCostLedger(this.state,ledger=>costBanners(ledger,normalizedCostState(this.state),new Date(sampled).toISOString(),
           projects.map(project=>canonicalPath(project.repo))))??[];
       }catch{budgetBanners=['Agent spend is unavailable.'];}
-      const context={budgetBanners,state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
+      const spend=options.copiedState?undefined:this.spendByGoal(store,intakes,sampled);
+      const context={budgetBanners,...(spend?{spend}:{}),state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
         remoteWriterRequests:readRemoteWriterRequests(this.state,{project:options.project,goal:options.intake},{copiedState:options.copiedState}),
         machineLeases,machineLeasesUnavailable:leasesEnabled&&!machineLeases,
         whatsNew:watchOnly?undefined:pendingWhatsNew(this.state,release??null),
@@ -1051,7 +1126,8 @@ export class DashboardData {
           const summary={id:project.id,name:names.get(project.id)!,canStart:!!file,...(warnings.length?{warnings}:{})};
           if(options.readOnly)return summary;
           const capacity = capacityProblem(fileProject(file) ?? project);
-          const button = orchestratorButton(await liveOrchestrator(store,project.id,undefined,intakes).catch(()=>undefined),capacity?[capacity]:await missingFor(file));
+          const running=await liveOrchestrator(store,project.id,undefined,intakes).catch(()=>undefined);
+          const button=orchestratorButton(running,running?[]:capacity?[capacity]:prerequisiteStatus(file));
           // The scheduler's last decision for this project, while it is recent.
           const scheduled = readParallelism(this.state,project.id), fresh = scheduled && Date.now()-Date.parse(scheduled.at)<10*60_000;
           return {...summary,orchestrator:{state:button.state,...(button.state==='blocked'?{reason:button.reason}:{})},
@@ -1136,6 +1212,9 @@ export class DashboardData {
       if (paused && !this.pausedSince.has(admission.runId)) this.pausedSince.set(admission.runId,now());
       if (!paused) this.pausedSince.delete(admission.runId);
     }
+    // Why an admitted goal has no workflow status: the endpoint, the run, or the read error, so it never looks like 'Starting'.
+    const unavailableReason = report?.status ? undefined : endpointUnavailable ? `Temporal at ${binding!.address??this.runtime.address} is unreachable.`
+      : sample?.reason ?? (admission?.runId ? `The workflow for run ${admission.runId} has not been read yet.` : undefined);
     const ended = report?.status==='RUNNING' && !!this.health.value && !endpointUnavailable && !this.health.value.runs.has(admission!.runId!);
     const launched:string[] = [];
     const outcomes:OutcomeFacts[] = await Promise.all(keys.map(async key=>{
@@ -1148,7 +1227,7 @@ export class DashboardData {
       const ticketHold = report?.ticketHolds&&Object.hasOwn(report.ticketHolds,key)?report.ticketHolds[key]:undefined;
       const liveChecks = report?.ticketChecks&&Object.hasOwn(report.ticketChecks,key)?report.ticketChecks[key]:undefined;
       const ticket = ticketLink(binding);
-      const manualLanding=ticket&&landings.get(ticket.url);
+      const manualLanding=landings.get(ticket?ticket.url:localLandingKey(intake.id,key));
       const reported = child ? timedEvents(native,child.events,report?.closedAt,project?.repo) : [];
       const deliveryEvents = reported.filter(event=>event.stage!=='Contribution integrated');
       const contributionEvents = reported.filter(event=>event.stage==='Contribution integrated');
@@ -1230,7 +1309,7 @@ export class DashboardData {
       // A ticket with a team: every live contributor besides the lead gets its own line.
       const team = workers.length>1 ? workers.filter(directory=>directory!==last?.directory).map(directory=>{
         const activity = latestActivity([directory],directory);
-        return {name:contributionName(directory)??basename(directory),...(activity?.now?{tail:{role:activity.role,text:activity.now,at:activity.at}}:{})};
+        return {name:contributionName(directory)??basename(directory),...(activity?.now?{tail:{role:activity.role,text:activity.now,at:activity.at,...(activity.command?{command:activity.command}:{})}}:{})};
       }) : [];
       const delivered = manualLanding?.commit??events.findLast(event=>event.stage==='Delivered')?.candidate??binding?.settlement?.commit;
       const stop = child?.stop;
@@ -1245,7 +1324,8 @@ export class DashboardData {
       const finalReview = aggregate ? {...(reviewDirectory?(times=>times)({at:invocationStarted(native,reviewDirectory)?.startedAt,
         end:json<{completedAt?:string}>(join(reviewDirectory,'result.json'))?.completedAt}):{}),
         verdict:(reviewDirectory?(()=>{try {const raw = roleResult(reviewDirectory);
-          return verdictView(raw,false,Array.isArray(raw.invariants)&&raw.invariants.length?reviewedInvariants(reviewDirectory,typeof raw.candidate==='string'?raw.candidate:undefined,project?.repo):[]);} catch {return undefined;}})():undefined)
+          return verdictView(raw,false,Array.isArray(raw.invariants)&&raw.invariants.length?reviewedInvariants(reviewDirectory,typeof raw.candidate==='string'?raw.candidate:undefined,project?.repo):[],
+            retainedReviewInput(native,reviewDirectory));} catch {return undefined;}})():undefined)
           ?? {pass:aggregate.pass,summary:aggregate.pass?'Passed: the delivered tickets together meet the goal.'
             :aggregate.findings?.[0]??'The final review rejected the goal.',points:aggregate.findings?.map(detail=>readableText(detail))??[],followUps:[],details:[]}} : undefined;
       const decided=child?.decided?.length?child.decided:ticketDecisions(this.state,binding?.ticket?.url??intake.id+'/'+key)?.filter(decision=>
@@ -1273,6 +1353,8 @@ export class DashboardData {
         ...(binding?.checkSuggestions?.length?{checkSuggestions:binding.checkSuggestions}:{}),
         ...(project&&!project.checks.some(check=>check.mutation)&&!events.some(event=>event.check?.mutation)
           ?{mutation:'not configured' as const}:{}),
+        ...(project&&!project.checks.some(check=>check.coverage)&&!events.some(event=>event.check?.coverage)
+          ?{coverage:'not configured' as const}:{}),
         ...(closeFailure&&binding?.settlement?{trackerCloseFailure:{reason:closeFailure,at:binding.settlement.at,
           satisfied:binding.settlement.alreadySatisfied===true||binding.settlement.outcome==='Delivered'}}:{}),
         workerActive:workers.length>0,
@@ -1289,7 +1371,7 @@ export class DashboardData {
         ...(decided?.length?{decided}:{}),
         ...(stop?{stop:{findings:stop.verification?.findings?.map(trimFinding).slice(0,8),failure:stop.failure??stop.checkFailure??stop.deliveryFailure,
           status:stop.verification?.status,resumeCondition:stop.verification?.resumeCondition}}:{}),
-        repairs,...(verdict?{verdict}:{}),...(live?.now?{tail:{role:live.role,text:live.now,at:live.at},activity:this.remember(intake.id+'/'+key,{role:live.role,text:live.now,at:live.at})}:{}),
+        repairs,...(verdict?{verdict}:{}),...(live?.now?{tail:{role:live.role,text:live.now,at:live.at,...(live.command?{command:live.command}:{})},activity:this.remember(intake.id+'/'+key,{role:live.role,text:live.now,at:live.at,...(live.command?{command:live.command}:{})})}:{}),
         ...(asking?{approval:asking}:{}),...(prompt?{prompt}:{}),
         ...(delivered&&project?{commit:await this.commitLink(project.repo,delivered,ticket)}:{}),
         mergedCommit:verifiedMerge,deliveryMatch:match,deliveredAt:observedMerge?.at??settlement?.at,retainedCi,earlierCi,deliveryCi,
@@ -1345,8 +1427,9 @@ export class DashboardData {
         : (capturedProject??(!admission?project:undefined))?.ciChecks?.map(check=>check.name),
       startedAt:report?.startedAt??runStartedAt(admission?.runId),closedAt:report?.closedAt,
       paused,...(paused&&admission?.runId?{pausedAt:this.pausedSince.get(admission.runId)}:{}),
-      ended,unavailable:endpointUnavailable||sample?.unavailable,aggregatePassed:aggregateUnavailable?undefined:report?.aggregate,
-      aggregateUnavailable,aggregateContractCoverage:report?.aggregateContractCoverage,aggregateFindings:(report?.aggregateFindings??(recordedFinding?[recordedFinding]:retainedFindings))?.map(trimFinding),
+      ended,unavailable:endpointUnavailable||sample?.unavailable,
+      ...(unavailableReason?{unavailableReason}:{}),aggregatePassed:aggregateUnavailable?undefined:report?.aggregate,
+      aggregateUnavailable,aggregateContractCoverage:report?.aggregateContractCoverage,aggregateConformance:report?.aggregateConformance,aggregateFindings:(report?.aggregateFindings??(recordedFinding?[recordedFinding]:retainedFindings))?.map(trimFinding),
       aggregateHold:report?.aggregateHold,
       historyMissing:!!admission?.runId && !endpointUnavailable && this.missing.has(admission.runId) && !this.health.value?.runs.has(admission.runId),
       temporal:admission?.runId?temporal(admission.workflowId,admission.runId):undefined,
@@ -1383,7 +1466,6 @@ export function invocationDirectories(root:string, marker='invocation.json'):str
   return found;
 }
 type Approval = NonNullable<OutcomeFacts['approval']>;
-const powershellScript = (command:string) => /^"[^"]*powershell(?:\.exe)?"\s+-Command\s+(['"])([\s\S]*)\1$/i.exec(command)?.[2]?.replace(/\\"/g,'"') ?? command;
 /** A live model worker's launch mode from its retained manifest and any backend rebinding: sandboxed only for Codex without --yolo. */
 export function launchedMode(directory:string):'yolo'|'sandboxed'|undefined {
   const spec = json<{backend?:{cli?:string};args?:string[];backendCommand?:{args?:string[]};nativeCopilot?:boolean}>(join(directory,'invocation.json'));
@@ -1414,10 +1496,10 @@ function terminalPrompt(directory:string):OutcomeFacts['prompt'] {
   return status?.state==='blocked' ? {role:roleOf(directory),kind:status.kind??'prompt',...(validTime(status.at)?{at:status.at}:{})} : undefined;
 }
 /** The newest thing any live worker of the ticket did: Claude and Copilot write stdout.log as they go; Codex writes it per turn, so its event journal leads. */
-function latestActivity(directories:string[],fallback:string):{now?:string;at?:string;role:string}|undefined {
+function latestActivity(directories:string[],fallback:string):{now?:string;at?:string;command?:string;role:string}|undefined {
   const newest = (list:string[]) => list.flatMap(directory=>{
     return [codexLog(directory),roleLog(directory)]
-      .flatMap(item=>item?.now?[{now:item.now,at:item.at,role:roleOf(directory)}]:[]);
+      .flatMap(item=>item?.now?[{now:item.now,at:item.at,...(item.command?{command:item.command}:{}),role:roleOf(directory)}]:[]);
   }).sort((a,b)=>(Date.parse(b.at??'')||0)-(Date.parse(a.at??'')||0))[0];
   const log = roleLog(fallback);
   return newest(directories) ?? newest([fallback]) ?? (log ? {...log,role:roleOf(fallback)} : undefined);

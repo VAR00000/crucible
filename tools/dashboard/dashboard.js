@@ -1,4 +1,4 @@
-import {ago,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,goalActionState,goalStatus,goalWideActions,graphLayers,graphNode,isLong,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,PHASES,projectBlocks,projectGraphLayout,projectTicketReason,releaseFooter,richText,since,splitProgress,stepDuration,ticketFindings,ticketLabel,ticketRuns,trackerLabelOf,withEarlier,workerOutput,working,wrapLayers} from '/view.js';
+import {ago,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,goalActionState,goalStatus,goalWideActions,graphLayers,graphNode,isLong,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,PHASES,projectBlocks,projectGraphLayout,projectTicketReason,releaseFooter,richText,since,splitProgress,stepDuration,ticketFindings,ticketLabel,attemptLabel,ticketAttempts,ticketRuns,trackerLabelOf,withEarlier,workerOutput,working,wrapLayers} from '/view.js';
 import {desktopDashboard} from '/desktop.js';
 import {contractCheckRecord} from '/project-view.js';
 import {notificationSettings} from '/notifications.js';
@@ -170,9 +170,17 @@ function replaceKeepingScroll(container, nodes) {
     if (position) node.scrollTo(...position);
   }
 }
-/** The invariants the last review judged, broken first, each named by number and title; a row opens to its evidence and rule. */
-function invariantList(list, at, owner) {
-  if (!list?.length) return null;
+/** Scoped invariants the ticket left out, each by number, title and scope. */
+function outOfScopeLine(omitted) {
+  if (!omitted?.length) return null;
+  return h('p',{class:'muted invariant-out-of-scope',title:'These rules apply only to the listed paths. This ticket changes none of them, so its review did not check them.'},
+    omitted.length+' out of scope for this ticket: '+omitted.map(item=>item.index+(item.title?' '+item.title:'')+' ('+item.scope.join(', ')+')').join('; '));
+}
+/** The invariants the last review judged, broken first, each named by number and title; a row opens to its evidence, rule and scope. */
+function invariantList(list, at, owner, omitted) {
+  const skipped = outOfScopeLine(omitted);
+  if (!list?.length) return skipped ? h('div',{class:'acceptance invariants'},h('p',{class:'who'},'Architecture invariants'),
+    h('p',{class:'muted'},'No invariant applies to this ticket\'s changes.'),skipped) : null;
   const rows = h('ul',{class:'invariant-rows'},list.map(item=>h('li',{class:INVARIANT[item.status][2]},
     kept(owner+':inv'+item.index,{class:'invariant'},
       h('summary',null,h('span',{class:'mark','aria-hidden':'true'},INVARIANT[item.status][0]),
@@ -181,14 +189,15 @@ function invariantList(list, at, owner) {
       h('div',{class:'invariant-body'},
         h('p',{class:'evidence'},h('strong',null,'Evidence: '),item.evidence??h('span',{class:'muted'},'the Verifier gave none.')),
         item.rule?h('p',{class:'invariant-rule'},h('strong',null,'Rule: '),item.rule)
-          :h('p',{class:'muted'},'The rule text this review received was not retained.'))))));
+          :h('p',{class:'muted'},'The rule text this review received was not retained.'),
+        item.scope?h('p',{class:'invariant-scope'},h('strong',null,'Scope: '),item.scope.join(', ')):null)))));
   const collapsed = list.length>4 && list.every(item=>item.status==='held');
   const who = h('p',{class:'who',title:'The recorded architecture rules (ARCHITECTURE.md). The Factory rejects any violated one, and any changed one the ticket did not set out to change.'},'Architecture invariants'+(collapsed?'':asOf(at)));
   // All held: one line that opens to the list.
   if (collapsed)
     return h('div',{class:'acceptance invariants'},who,kept(owner+':invariants',{class:'invariant-all'},
-      h('summary',null,'All '+list.length+' invariants held ✓'+(at?' (as of the last review '+clock(at)+')':'')),rows));
-  return h('div',{class:'acceptance invariants'},who,rows);
+      h('summary',null,'All '+list.length+' invariants held ✓'+(at?' (as of the last review '+clock(at)+')':'')),rows),skipped);
+  return h('div',{class:'acceptance invariants'},who,rows,skipped);
 }
 function checkTimeLine(time, showTime) {
   if (!time) return null;
@@ -521,8 +530,8 @@ const graphFlow = layers => innerWidth<=640 || layers.length*236>Math.min(innerW
 function ticketGraph(goal) {
   const {layers,edges} = graphLayers(goal.outcomes);
   const flow = graphFlow(layers);
-  const runs = ticketRuns(view,goal);
-  const nodes = new Map(goal.outcomes.map(outcome=>[outcome.key,graphNode(outcome,goal,runs)]));
+  const runs = ticketRuns(view,goal), earlier = ticketAttempts(view,goal);
+  const nodes = new Map(goal.outcomes.map(outcome=>[outcome.key,graphNode(outcome,goal,runs,earlier)]));
   const rows = flow==='down' ? wrapLayers(layers,3,edges) : layers.map((keys,layer)=>({layer,keys}));
   const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
   svg.setAttribute('class','graph-edges');svg.setAttribute('aria-hidden','true');
@@ -531,15 +540,40 @@ function ticketGraph(goal) {
       row.keys.map(key=>graphButton(goal,nodes.get(key))))));
   box.edges = edges.map(edge=>({...edge,met:nodes.get(edge.from).phase==='delivered'}));
   edgeWatch?.observe(box);
-  return h('div',{class:'graph-view'},box,graphLegend([...nodes.values()],edges));
+  const shown = [...nodes.values()].find(node=>openAttempts===goal.id+'~'+node.key);
+  return h('div',{class:'graph-view'},box,shown?attemptsList(shown.label,shown.earlier):null,graphLegend([...nodes.values()],edges));
+}
+/** The node whose "3rd attempt" badge was tapped; its earlier attempts show below the graph. */
+let openAttempts = '';
+const attemptsSaid = (runs, earlier) => runs>1 ? attemptLabel(runs)+(earlier.length?' (earlier: '+earlier.map(item=>item.word+(item.reason?': '+item.reason:'')).join('; ')+')':'') : '';
+const attemptsBadge = (id, runs) => h('span',{class:'graph-runs','data-runs':id,title:'Tap for the earlier attempts'},'↻ '+attemptLabel(runs));
+/** How each earlier attempt of a ticket ended: end state and one line why, oldest first. */
+function attemptsList(label, earlier) {
+  const day = at => at ? new Date(at).toLocaleDateString('en-GB',{day:'numeric',month:'short'}) : '';
+  return h('section',{class:'graph-attempts','aria-label':'Earlier attempts of '+label},
+    h('header',null,h('strong',null,'Earlier attempts of '+label),
+      h('button',{type:'button',class:'text-button',onclick:()=>{openAttempts='';desktop.invalidate?.();render();}},'Close')),
+    h('ol',null,earlier.map((item,index)=>h('li',null,h('span',{class:'attempt-number'},attemptLabel(index+1).replace(/ attempt$/,'')+': '),
+      h('strong',null,item.word),item.reason?' · '+item.reason:'',
+      item.request||item.at?h('span',{class:'muted'},' · '+[item.request,day(item.at)].filter(Boolean).join(', ')):null))));
+}
+/** A tap on the badge lists the earlier attempts instead of opening the ticket. */
+function tappedAttempts(event, id) {
+  if (!event.target.closest?.('[data-runs]')) return false;
+  event.stopPropagation();
+  openAttempts = openAttempts===id ? '' : id;
+  desktop.invalidate?.();
+  render();
+  return true;
 }
 function graphButton(goal, node) {
-  const said = [node.label+' '+node.title,node.word,node.detail,node.round,node.runs>1?node.runs+' runs':'',node.now?'running now':''].filter(Boolean).join(', ');
+  const said = [node.label+' '+node.title,node.word,node.detail,node.round,attemptsSaid(node.runs,node.earlier),node.now?'running now':''].filter(Boolean).join(', ');
+  const id = goal.id+'~'+node.key;
   return h('button',{type:'button',class:'graph-node '+node.phase+(node.now?' current':''),'data-goal':goal.id,'data-node':node.key,
-    'aria-label':said,title:said,onclick:()=>openSheet({detail:goal.id,ticket:node.key})},
+    'aria-label':said,title:said,onclick:event=>tappedAttempts(event,id)||openSheet({detail:goal.id,ticket:node.key})},
     node.now?h('span',{class:'graph-now','aria-hidden':'true'},'NOW'):null,
     h('span',{class:'graph-top','aria-hidden':'true'},h('span',{class:'graph-icon'},node.icon),h('span',{class:'graph-label'},node.label),
-      node.runs>1?h('span',{class:'graph-runs'},'↻'+node.runs):null),
+      node.runs>1?attemptsBadge(id,node.runs):null),
     h('span',{class:'graph-title','aria-hidden':'true'},node.title),
     h('span',{class:'graph-state','aria-hidden':'true'},node.word),
     node.detail?h('span',{class:'graph-wait','aria-hidden':'true'},node.detail):null,
@@ -551,7 +585,7 @@ function graphLegend(nodes, edges) {
   return h('ul',{class:'graph-legend','aria-label':'Legend'},
     Object.keys(PHASES).filter(phase=>shown.has(phase)).map(phase=>h('li',{class:'legend-item '+phase},
       h('span',{class:'legend-swatch','aria-hidden':'true'},PHASES[phase].icon),LEGEND[phase])),
-    nodes.some(node=>node.runs>1)?h('li',null,(most=>'↻'+most+': run '+most+' of the ticket')(Math.max(...nodes.map(node=>node.runs)))):null,
+    nodes.some(node=>node.runs>1)?h('li',null,'↻ Attempts of the ticket; tap one for how the earlier ones ended'):null,
     edges.length?h('li',null,'A → B: B waits for A'):null);
 }
 /** Arrows follow the nodes wherever the layout puts them, and again whenever the graph changes size. */
@@ -760,12 +794,15 @@ function activityBlock(item) {
   const contributors = item?.team?.filter(member=>member.tail) ?? [];
   if (!latest&&!contributors.length) return null;
   const description = latest&&activityKind(latest.text);
+  // A shell command reads as its plain description first; the command as run sits behind a toggle.
+  const command = entry => entry.command ? h('details',{class:'activity-command'},h('summary',null,'Command'),h('code',null,entry.command)) : null;
   return h('section',{class:'activity','aria-label':'What the worker is doing'},
     description?h('p',{class:'activity-latest'},h('strong',null,latest.role),' ',description.kind?h('span',{class:'tail-kind'},description.kind):null,' ',
-      h(description.code?'code':'span',null,description.rest),latest.at?h('span',{class:'muted'},' · ',live(latest.at,'',' ago')):null):null,
+      h(description.code&&!latest.command?'code':'span',null,description.rest),latest.at?h('span',{class:'muted'},' · ',live(latest.at,'',' ago')):null):null,
+    description?command(latest):null,
     h('ol',{class:'activity-list','aria-label':'Recent activity'},
-      list.slice().reverse().map(entry=>h('li',null,entry.at?h('span',{class:'activity-at'},clock(entry.at)):null,' ',h('span',null,entry.text))),
-      contributors.map(member=>h('li',null,h('strong',null,member.name),' · ',member.tail.text))));
+      list.slice().reverse().map(entry=>h('li',entry.command?{title:entry.command}:null,entry.at?h('span',{class:'activity-at'},clock(entry.at)):null,' ',h('span',null,entry.text))),
+      contributors.map(member=>h('li',member.tail.command?{title:member.tail.command}:null,h('strong',null,member.name),' · ',member.tail.text))));
 }
 const ARCHIVED_KEY = 'hf-show-archived';
 let showArchived = (()=>{try {return sessionStorage.getItem(ARCHIVED_KEY)==='1';} catch {return false;}})();
@@ -866,7 +903,7 @@ function renderSheet() {
     setSheetTitle(goal.projectName+' · '+(outcome ? ticketLabel(outcome) : goal.title),scoped.title);
     reconcile($('sheet-body'),[{...goal,ticketKey,needKey}],item=>'detail:'+item.id+':'+(item.ticketKey??''),
       ()=>desktop.detail(goal,outcome,{scoped,cases,card,checkProof}),
-      '|'+activeTab+'|'+requestView+(requestView==='graph'?'|'+innerWidth:'')+'|'+JSON.stringify(checkProof));
+      '|'+activeTab+'|'+requestView+(requestView==='graph'?'|'+innerWidth+'|'+openAttempts:'')+'|'+JSON.stringify(checkProof));
   } else if (queued) {
     setSheetTitle(queued.ticket+' · '+queued.title,queued.title);
     reconcile($('sheet-body'),[queued],item=>item.id,()=>desktop.queuedDetail(queued));
@@ -1021,9 +1058,10 @@ function graphPanel(block, tickets, portrait, selected, requests=[], trackerNote
     const title = entry.outcome.title?.trim(), name = names.get(entry.key).trim();
     const label = title?.startsWith(name) && !/^[\p{L}\p{M}\p{N}_]/u.test(title.slice(name.length)) ? '' : name;
     const said = [label,title,shown.graphWord,why,round?'repair '+round:'',rejected?'rejected by the Verifier '+(rejected===1?'once':rejected+' times'):'',
-      entry.runs>1?'ran '+entry.runs+' times':'',live?'running now':'',request?'from the request '+request.goal.title:''].filter(Boolean).join(', ');
+      attemptsSaid(entry.runs,entry.earlier??[]),live?'running now':'',request?'from the request '+request.goal.title:''].filter(Boolean).join(', ');
     const id = entry.goal ? entry.goal.id+'~'+entry.outcome.key : undefined;
     const attrs = entry.goal ? {type:'button','aria-pressed':String(selected===id),'data-detail':id,onclick:event=>{
+      if (tappedAttempts(event,id)) return;
       const pan = event.target.closest?.('[data-pan]');
       if (pan) {event.stopPropagation();event.currentTarget.closest('.graph-panel')?.querySelector('.graph-viewport')?.panTo?.(pan.dataset.pan);return;}
       openSheet({detail:entry.goal.id,ticket:entry.outcome.key});
@@ -1034,7 +1072,7 @@ function graphPanel(block, tickets, portrait, selected, requests=[], trackerNote
       h('span',{class:'graph-top','aria-hidden':'true'},h('span',{class:'graph-icon'},shown.graphIcon),
         label?h('span',{class:'graph-label'},label):null,
         rejected||entry.runs>1||live?h('span',{class:'node-counters'},
-          rejected?h('span',{class:'node-rejected'},'✕'+rejected):null,entry.runs>1?h('span',{class:'graph-runs'},'↻'+entry.runs):null,
+          rejected?h('span',{class:'node-rejected'},'✕'+rejected):null,entry.runs>1?attemptsBadge(id,entry.runs):null,
           live?h('span',{class:'graph-now'},'NOW'):null):null),
       title?h('span',{class:'node-title','aria-hidden':'true'},title):null,
       h('span',{class:'node-foot','aria-hidden':'true'},h('span',{class:'graph-state'},shown.graphWord),round?h('span',{class:'graph-round'},' · '+round):null),
@@ -1072,12 +1110,14 @@ function graphPanel(block, tickets, portrait, selected, requests=[], trackerNote
     group.querySelector('.project-edge.blocking')?h('li',{class:'legend-blocking'},h('span',{class:'legend-swatch','aria-hidden':'true'},'⇢'),
       'Amber dashed arrow: what a waiting ticket still waits for'):null,
     nodes.some(node=>node.querySelector('.node-rejected'))?h('li',null,'✕ Verifier rejections'):null,
-    nodes.some(node=>node.querySelector('.graph-runs'))?h('li',null,'↻ Ticket runs'):null,
+    nodes.some(node=>node.querySelector('.graph-runs'))?h('li',null,'↻ Attempts of the ticket; tap one for how the earlier ones ended'):null,
     captions.length?h('li',null,'A caption above a ticket: the request it came from'):null);
   const listeners = new AbortController();
   queueMicrotask(()=>panZoom(viewport,canvas,size,key,portrait,full,bar,fit,listeners.signal));
   const highlightNode = highlight(viewport,nodes.find(node=>node.dataset.detail===selected)?.dataset.node);
-  const panel = h('div',{class:'graph-panel'+(full?' full':'')+' desk-graph'},bar,viewport,full?null:legend);
+  const attempts = tickets.find(entry=>entry.goal&&openAttempts===entry.goal.id+'~'+entry.outcome.key&&entry.runs>1);
+  const panel = h('div',{class:'graph-panel'+(full?' full':'')+' desk-graph'},bar,viewport,
+    attempts?attemptsList(names.get(attempts.key)??attempts.key,attempts.earlier??[]):null,full?null:legend);
   panel.dispose = ()=>listeners.abort();
   panel.selectDetail = id=>{
     if (selected===id) return;
@@ -1123,22 +1163,25 @@ function highlight(viewport, chosen) {
   return key=>{chosen=key;set(key);};
 }
 /** Drag to pan, two fingers to pinch, Ctrl+wheel or the buttons to zoom; a drag never counts as a tap, and only the canvas moves. */
+const READABLE_SCALE = .75;
 function panZoom(viewport, canvas, size, key, portrait, full, bar, fitButton, signal) {
   if (!viewport.isConnected) return;
   const box = () => viewport.getBoundingClientRect();
   const MARGIN = 12;
   const fitWidth = () => Math.min(1,(box().width-2*MARGIN)/size.w);
+  // Upright on a phone the graph opens with readable node text and pans; Fit still shows every node (#677).
+  const opening = () => portrait&&!full ? Math.max(fitWidth(),READABLE_SCALE) : fitWidth();
   const fit = () => Math.min(1,(box().width-2*MARGIN)/size.w,(box().height-2*MARGIN)/size.h);
   const fitted = () => {const s = fit(), {width,height:tall} = box();return {s,x:Math.max(MARGIN,(width-size.w*s)/2),y:Math.max(MARGIN,(tall-size.h*s)/2)};};
   const height = full ? innerHeight-bar.getBoundingClientRect().height-16
-    : portrait ? Math.min(size.h*fitWidth()+2*MARGIN,innerHeight*.68) : innerHeight-box().top-16-(innerWidth>=1000?40:0);
+    : portrait ? Math.min(size.h*opening()+2*MARGIN,innerHeight*.68) : innerHeight-box().top-16-(innerWidth>=1000?40:0);
   viewport.style.height = Math.max(portrait?260:220,Math.round(height))+'px';
   let state = views.get(key);
   if (!state) {
     const initial = fitted();
-    if (!portrait && initial.s<fitWidth()) {
-      initial.s = fitWidth();
-      initial.x = (box().width-size.w*initial.s)/2;
+    if ((!portrait||!full) && initial.s<opening()) {
+      initial.s = opening();
+      initial.x = Math.max(MARGIN,(box().width-size.w*initial.s)/2);
       initial.y = MARGIN;
     }
     views.set(key,state=initial);
@@ -1276,7 +1319,8 @@ function render() {
   if (!shared) desktop.unmount();
   if (PAGE==='whats-new') renderWhatsNew();
   else if(PAGE==='superagent')renderSuperagentPage($('superagent-page'),view.superagent,superagentOwner,
-    {decision:query().get('decision'),event:query().get('event')},{h,act,kept,actionAttrs,actionKey});
+    {decision:query().get('decision'),event:query().get('event')},{h,act,kept,actionAttrs,actionKey,
+      projects:(view.projects??[]).map(project=>project.id)});
   else {
     const blocks = projectBlocks(view,Date.now(),showArchived);
     if (PAGE==='home') section ??= 'now';

@@ -293,8 +293,8 @@ export function outcomeCase(goal, outcome, cases=ownerCases(goal)) {
 export function ticketStatusItem(goal, outcome) {
   if (outcome) return outcome;
   const single = list(goal.outcomes).length===1 ? goal.outcomes[0] : undefined;
-  return single && !goal.draft && !['question','stopped'].includes(goal.state) &&
-    (goal.state!=='waiting'||single.state==='waiting') ? single : goal;
+  return single && !goal.draft && !['question','stopped'].includes(goal.state) && !(goal.state==='unknown'&&goal.reason) &&
+    (goal.state!=='waiting'||['waiting','queued','held'].includes(single.state)) ? single : goal;
 }
 
 export const pipelineMarkers = {passed:['✓','Passed'],failed:['×','Rejected or failed'],running:['','Running'],owner:['!','Waiting for you'],
@@ -329,6 +329,7 @@ export function checkResults(item) {
     return `${run.name} (${where}) · ${run.result}`+(Number.isFinite(run.runMs)?' in '+checkSeconds(run.runMs/1000):'');
   });
   if(item.mutation)lines.push('mutation: '+item.mutation);
+  if(item.coverage)lines.push('coverage: '+item.coverage);
   return {lines,...(total?{total}:{})};
 }
 
@@ -382,7 +383,7 @@ export function pipelineLanes(item={}, card) {
       (value.label==='Preparing a ruling' ? reached.findLast(step=>step.name==='Orchestrator triage'&&step.triage) : undefined)
     : isDelivered ? reached.findLast(step=>['Merged','Final review'].includes(step.name)&&step.state==='done')
     : item.state==='blocked' ? reached.findLast(step=>step.state==='failed')
-    : item.state==='stopped' ? reached.findLast(step=>step.state==='stopped'||step.state==='failed') : undefined;
+    : item.state==='stopped' ? reached.findLast(step=>!step.interrupted&&(step.state==='stopped'||step.state==='failed')) : undefined;
   if (!current&&/^CI (passed|failed|unavailable)$/.test(item.step??''))
     current = reached.findLast(step=>step.id?.startsWith('ci-')&&step.state!=='current');
   if (!current) {
@@ -407,21 +408,16 @@ export function pipelineLanes(item={}, card) {
       [...list(step.findings),...list(step.verdict?.points),...list(step.verdict?.findings)].some(finding=>findings.includes(finding.trim())));
     const hold=steps.findLast(step=>step.owner&&step.at<=decision.at&&(!step.end||decision.at<=step.end));
     const ruling=steps.findLast(step=>step.name==='Orchestrator triage'&&step.at<=decision.at&&(!step.end||decision.at<=step.end));
-    const affectedStep=affected??hold??ruling;
+    const stopped=steps.find(step=>step.stoppedBy===decision.id);
+    const affectedStep=stopped??affected??hold??ruling;
     if(affectedStep)decisions.set(affectedStep,[...decisions.get(affectedStep)??[],decision]);
   }
   const lanes = [];
   let lane;
   for (const step of steps) {
+    // One lane per attempt: its triage, ruling review, the owner's decision and what ran after it belong to that attempt.
     const repair = /^Repair (\d+)$/.exec(step.name);
-    const ruling = /^(Orchestrator triage|Ruling review|Waited for you|Waiting for you)$/.test(step.name);
-    let label = lane?.label ?? '';
-    if (step.name==='Developer'||repair) label = repair?'Round '+(Number(repair[1])+1)+' · repair':'Round 1 · initial attempt';
-    else if (ruling) label = 'Ruling';
-    else if (lane?.steps.at(-1)?.owner && lane.steps.at(-1).state==='done') {
-      label = /re-?check/i.test(lane.steps.at(-1).note??'')?'Re-check':'After your decision';
-    }
-    else if (rulingInProgress && lane?.label==='Ruling' && step.state==='todo') label = '';
+    const label = step.name==='Developer'||repair ? repair?'Round '+(Number(repair[1])+1)+' · repair '+repair[1]:'Round 1 · initial attempt' : lane?.label ?? '';
     if (!lane||label!==lane.label) {lane = {label,steps:[]};lanes.push(lane);}
     const proposal = step.name==='Orchestrator triage'||/^(proposed:|prepared a proposal\b)/i.test(step.note??'');
     const marker = step.state==='todo'?'unreached':step.state==='failed'?'failed':step.state==='stopped'?'stopped'
@@ -551,7 +547,7 @@ export function repairLabel(outcome) {
     : outcome.rounds ? outcome.rounds===1 ? '1 repair' : outcome.rounds+' repairs' : '';
 }
 /** What one node of the graph says: number, title, phase as icon and word, repair round, what it still waits for and how many runs it had. */
-export function graphNode(outcome, goal, runs=new Map()) {
+export function graphNode(outcome, goal, runs=new Map(), earlier=new Map()) {
   const phase = phaseOf(outcome);
   const byKey = new Map(list(goal.outcomes).map(item=>[item.key,item]));
   const label = ticketLabel(outcome);
@@ -560,15 +556,53 @@ export function graphNode(outcome, goal, runs=new Map()) {
   const round = live && outcome.rounds ? 'Repair round '+outcome.rounds : repairLabel(outcome);
   const value = outcomeStatus(outcome,outcomeCase(goal,outcome));
   return {key:outcome.key,label,title:outcome.title,phase,icon:value.graphIcon,word:value.graphWord,now:live,round,
-    detail:['waits-for-ticket','not-started'].includes(phase)&&open.length ? 'waits for '+open.join(', ') : '',runs:runs.get(label) ?? 1};
+    detail:['waits-for-ticket','not-started'].includes(phase)&&open.length ? 'waits for '+open.join(', ') : '',runs:runs.get(label) ?? 1,
+    earlier:earlier.get(label) ?? []};
 }
 
-/** Runs of each ticket of a goal: this run and every earlier goal of the same project that carried the ticket. */
-export function ticketRuns(view, goal) {
+/** Steps that mean the ticket itself was worked on: an agent turn or a check, not the pre-start "Still needed?" check or a tracker close. */
+const workStep = step => !!step?.state && step.state!=='todo' && step.id!=='ticket-need' && !/tracker close failed$/i.test(step.name??'');
+/** Whether a run actually worked on the ticket. A run listing it that never started it (also a cancelled one) is no attempt. */
+export function workedOn(outcome) {
+  if (!outcome) return false;
+  if (outcome.rounds>0 || list(outcome.pipeline).some(workStep)) return true;
+  // Older records without a pipeline: their phase still says whether the ticket ran.
+  return !list(outcome.pipeline).length && !['not-started','waits-for-ticket','tracker-queued','open','stopped'].includes(phaseOf(outcome));
+}
+/** How an earlier attempt ended, in one line: its end state and why. */
+export function attemptEnd(outcome, goal) {
+  const shown = outcomeStatus(outcome,goal?outcomeCase(goal,outcome):undefined);
+  // How the run ended, not a step an earlier attempt of it cut short.
+  const last = phaseOf(outcome)!=='delivered' && list(outcome.pipeline).findLast(step=>!step.interrupted&&(step.state==='failed'||step.state==='stopped'));
+  const stepWhy = last && failureReason(last,outcome);
+  const why = text(outcome.reason,stepWhy&&stepWhy!=='No reason was recorded for this step.'?stepWhy:undefined,outcome.headline,outcome.step!==shown.graphWord?outcome.step:undefined);
+  // An earlier run is over: what once needed the owner ended blocked.
+  return {word:shown.graphWord.replace(/,?\s*needs you$/i,'').trim()||'Blocked',reason:why?why.split(/\r?\n/,1)[0]:'',at:goal?.startedAt,request:goal?.title};
+}
+/** "3rd attempt": the badge on a ticket that earlier runs already worked on. */
+export const attemptLabel = count => (count%100>10&&count%100<14?count+'th':count+(['th','st','nd','rd'][count%10]??'th'))+' attempt';
+/** The earlier runs of each ticket of a goal that actually worked on it, oldest first, with how each ended. */
+export function ticketAttempts(view, goal) {
   const start = Date.parse(goal.startedAt??'');
-  const goals = new Map(dashboardGoals(view).map(item=>[item.id,item]));
-  const earlier = [...goals.values()].filter(item=>item.id!==goal.id && item.project===goal.project && Date.parse(item.startedAt??'')<start);
-  return new Map(trackerLabels(goal).map(label=>[label,1+earlier.filter(item=>trackerLabels(item).includes(label)).length]));
+  const earlier = dashboardGoals(view).filter(item=>item.id!==goal.id && item.project===goal.project && Date.parse(item.startedAt??'')<start)
+    .sort((a,b)=>Date.parse(a.startedAt??'')-Date.parse(b.startedAt??''));
+  return new Map(trackerLabels(goal).map(label=>[label,earlier.flatMap(item=>{
+    if (!trackerLabels(item).includes(label)) return [];
+    const outcome = list(item.outcomes).find(entry=>trackerLabelOf(entry)===label) ??
+      (list(item.outcomes).length===1 ? item.outcomes[0] : undefined);
+    // A goal kept without its outcomes still counts, as before; one whose outcome never started does not.
+    if (outcome && !workedOn(outcome)) return [];
+    return [outcome ? attemptEnd(outcome,item) : {word:item.state==='delivered'?'Delivered':'Ended',reason:'',at:item.startedAt,request:item.title}];
+  })]));
+}
+/** Runs of each ticket of a goal: this run and every earlier goal of the same project that worked on the ticket. */
+export function ticketRuns(view, goal) {
+  // This run counts unless its own outcome for the ticket never started; a goal kept without outcomes counts, as before.
+  const own = label => {
+    const outcome = list(goal.outcomes).find(item=>trackerLabelOf(item)===label) ?? (list(goal.outcomes).length===1 ? goal.outcomes[0] : undefined);
+    return !outcome || workedOn(outcome) ? 1 : 0;
+  };
+  return new Map([...ticketAttempts(view,goal)].map(([label,earlier])=>[label,own(label)+earlier.length]));
 }
 
 // ---------- the main page: live rows, one figure per request, one block per project ----------
@@ -625,7 +659,7 @@ export function activitySummary(activity, currentRole='') {
   const verdict = /^Returned a (passing|rejecting) verdict\b/i.exec(event);
   if (verdict) return 'returned a '+verdict[1].toLowerCase()+' verdict';
   if (activity.role==='Verifier') return 'reviewing';
-  if (activity.role==='Runner' || currentRole==='Checks' || /^(?:Running|Ran|Testing) .*\b(?:test|pytest|vitest|jest|check)\b/i.test(event))
+  if (activity.role==='Runner' || currentRole==='Checks' || /^(?:Running|Ran|Testing) (?:tests\b|.*\b(?:test|pytest|vitest|jest|check)\b)/i.test(event))
     return 'running checks';
   if (/^(Said|Says|Replied):/i.test(activity.text)) return 'shared an update';
   if (/^(?:Editing|Edited|Writing|Wrote)\b/i.test(event)) return 'editing files';
@@ -670,18 +704,51 @@ export function liveRows(goal) {
       role:member.tail?.role??'Developer',doing:'contributing',since:lead.since,tail:member.tail,sub:true}))];
   });
 }
+const spendNumber = new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
+const spendUsd = new Intl.NumberFormat(undefined,{style:'currency',currency:'USD',maximumFractionDigits:4});
+export const spendAmount = (unit,value) => unit==='usd'?spendUsd.format(value):spendNumber.format(value)+' tokens';
+/**
+ * Recorded spend in one line: tokens / dollars. Dollars are always estimated from token usage at model prices; a model
+ * without a price is named. A finished run without usage is "usage unknown"; a run still going is "in flight".
+ */
+export function spendText(total, cap, hasRecords=true) {
+  const value=['tokens','usd'].map(unit=>{
+    const status=unit==='usd'?total.costStatus:total.usageStatus;
+    const notes=[...(unit==='usd'?['estimated']:[]),...(status==='partly unknown'?['partly unknown']:[]),
+      ...(unit==='usd'&&total.unpricedModels?.length?['no price for '+total.unpricedModels.join(', ')]:[])];
+    const usage=status==='unknown'||!hasRecords?'Unknown'+(unit==='usd'&&total.unpricedModels?.length?' (no price for '+total.unpricedModels.join(', ')+')':''):
+      spendAmount(unit,total[unit])+(notes.length?' ('+notes.join(', ')+')':'');
+    return cap?.[unit]!==undefined?usage+' of '+spendAmount(unit,cap[unit]):usage;
+  }).join(' / ');
+  const runs=count=>count+' run'+(count===1?'':'s');
+  const pending=[...(total.unreported?[runs(total.unreported)+' usage unknown']:[]),...(total.inFlight?[runs(total.inFlight)+' in flight']:[])];
+  return pending.length?value+' · '+pending.join(', '):value;
+}
+
+/** A goal's own row: one ticket stands for it; otherwise it is labelled Goal and named by its tickets, never the planning sentence (#677). */
+export function goalRowLabel(goal) {
+  const outcomes = list(goal.outcomes), single = outcomes.length===1 ? outcomes[0] : undefined;
+  const titles = [...new Set(outcomes.map(item=>text(item.title,trackerLabelOf(item))).filter(Boolean))];
+  const line = (text(goal.title)??'').split(/\r?\n/)[0].trim();
+  const title = titles.length ? titles.slice(0,3).join(' · ')+(titles.length>3?' · +'+(titles.length-3)+' more':'')
+    : line.length>80 ? line.slice(0,79).replace(/\s+\S*$/,'')+'…' : line;
+  const tracked = list(goal.tickets).length===1 ? text(goal.tickets[0]?.label) : undefined;
+  return {ticket:single&&trackerLabelOf(single)||(!outcomes.length&&tracked)||(goal.draft?'Draft':'Goal'),title};
+}
+
 export function queueRow(goal, outcome, live) {
   const item = outcome ?? goal;
   const card = goal.draft ? undefined : outcome ? outcomeCase(goal,outcome) : primaryOwnerCase(ownerCases(goal));
   const chip = live?.value ?? (outcome?outcomeStatus(outcome,card):goalStatus(goal,card));
   const ticketIdentity = trackerLabelOf(outcome) ?? outcome?.key;
-  const ticket = live?.ticket ?? ticketLabel(outcome);
+  const own = outcome ? undefined : goalRowLabel(goal);
+  const ticket = live?.ticket || (own?.ticket ?? ticketLabel(outcome));
   const startedAt = outcome?.pipeline?.find(step=>step.name==='Developer')?.at ?? goal.startedAt;
   const tail = live?.tail ?? item.tail;
   const activity = !outcome&&!live&&goal.outcomes.length>1 ? figure(goal,Date.now(),true)
     : tail ? tail.role+' '+activitySummary(tail,live?.role) : chip.headlineText ?? chip.stepStatus;
   return {id:goal.id+'/'+(outcome?.key??'')+(live?.sub?'/'+live.title:''),goal,outcome,chip,ticket,ticketIdentity,startedAt,
-    project:goal.project,projectName:goal.projectName,currentStep:item.step,title:live?.title??(outcome ? outcome.title||ticket : goal.title),status:chip.rowStatus,
+    project:goal.project,projectName:goal.projectName,currentStep:item.step,title:live?.title??(outcome ? outcome.title||ticket : own.title),status:chip.rowStatus,
     role:live?.role??'',doing:live?.doing,since:live?.since,activity,updated:live?.tail?.at??item.tail?.at??goal.endedAt??item.since??goal.since??goal.startedAt,
     running:outcome ? outcome.state==='running' : goal.state==='running'||(!!live&&goal.state==='planning'),
     active:outcome ? working(outcome) : goal.state==='planning'||!!live?.tail,
@@ -724,7 +791,7 @@ function nowRows(snapshot,blocks,trackers,now) {
     const item=goal.openPlanningQuestion&&card.content.kind==='question'?undefined:outcome;
     if(item?.state==='stopped')continue;
     const row=queueRow(goal,item);
-    add({...row,ticket:row.ticket||(goal.tickets.length===1?goal.tickets[0].label:''),title:item?.title??goal.title},'needs');
+    add({...row,title:item?.title??row.title},'needs');
   }
   const live=new Map();
   for(const block of blocks)for(const goal of block.running){
@@ -804,7 +871,8 @@ export function figure(goal, now=Date.now(), ticketsShown=false) {
     const waits = outcomes.filter(item=>phaseOf(item)==='waits-for-ticket');
     const blockers = [...new Set(waits.flatMap(item=>(item.dependsOn??[]).map(key=>outcomes.find(other=>other.key===key))
       .filter(other=>other && other.state!=='delivered').map(ticketLabel)))];
-    return tally+(waits.length?' · '+waits.length+' waiting for '+(blockers.join(', ')||'a ticket'):'');
+    const queued = outcomes.filter(item=>item.state==='queued'&&phaseOf(item)==='not-started').length;
+    return tally+(queued?' · '+queued+' queued':'')+(waits.length?' · '+waits.length+' waiting for '+(blockers.join(', ')||'a ticket'):'');
   }
   if (outcomes.length>1 && goal.state!=='planning') return tally;
   if (goal.state==='planning') return 'planning';
@@ -825,7 +893,8 @@ export function projectTickets(view, project, trackerQueue) {
   const add = (identity,outcome,goal) => {
     const label = trackerLabelOf(outcome) || identity;
     const key = byKey.has(label) ? identity : label;
-    const entry = {key,outcome,goal,runs:goal?1:0,deps:[]};
+    // The newest run is the node; it is an attempt only once it worked on the ticket.
+    const entry = {key,outcome,goal,runs:goal&&workedOn(outcome)?1:0,deps:[]};
     byIdentity.set(identity,entry);
     byKey.set(key,entry);
     return entry;
@@ -833,7 +902,7 @@ export function projectTickets(view, project, trackerQueue) {
   for (const goal of goals) for (const outcome of goal.outcomes) {
     const identity = identityIn(goal,outcome), entry = byIdentity.get(identity);
     if (!entry) add(identity,outcome,goal);
-    else entry.runs++;
+    else if (workedOn(outcome)) {entry.runs++;entry.earlier = [attemptEnd(outcome,goal),...entry.earlier??[]];}
   }
   const retained = [...byIdentity.values()];
   for (const entry of retained) entry.deps = list(entry.outcome.dependsOn).flatMap(key=>{

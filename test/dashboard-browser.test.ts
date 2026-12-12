@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {writeFileSync} from 'node:fs';
 import {base,browser,detail,fixture,fixtureLink,fromMore,nextDashboardPoll,now,open,overflow,recorded,recordedAction,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
+import type {Locator} from 'playwright-core';
 
 for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`,async t=>{
   if (skip()) return t.skip(skip() as string);
@@ -12,6 +13,11 @@ for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`
       version:'1.4.0',changes:['Fixture release notes.'],actions:[],
     }],
   }};
+  // #619: recorded spend of the ticket and of each repair round shows in its detail.
+  const spent = (tokens:number,usd:number,inFlight=0) => ({tokens,input:tokens,output:0,cached:0,cacheCreation:0,unknown:0,unreported:0,inFlight,usd,
+    unknownCost:0,unpriced:0,unpricedModels:[],usageStatus:'complete' as const,costStatus:'complete' as const});
+  const reviewed = [...snapshot.running,...snapshot.needsYou].flatMap(goal=>goal.outcomes).find(item=>item.ticket?.label==='#8')!;
+  reviewed.spend = {spend:spent(52_000,0.31),repairs:[{round:1,spend:spent(12_000,0.07)},{round:2,spend:spent(0,0,1)}]};
   const page = await open('desktop-review',{width,height:phone?844:900,mobile:phone,snapshot});
   try {
     const header = page.getByRole('navigation',{name:'Pages'});
@@ -51,6 +57,9 @@ for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`
       for (const control of [...await tabs.getByRole('tab').all(),page.getByRole('button',{name:'Close',exact:true})])
         assert.ok((await control.boundingBox())!.height>=44);
     }
+    const spend = page.getByRole('list',{name:'Spend'});
+    assert.deepEqual((await spend.getByRole('listitem').allInnerTexts()).map(line=>line.replace(/\s+/g,' ')),[
+      'This ticket · 52,000 tokens / $0.31 (estimated)','Repair 1 · 12,000 tokens / $0.07 (estimated)','Repair 2 · 0 tokens / $0.00 (estimated) · 1 run in flight']);
     if (width!==360) await shot(page,`dashboard-${width}-detail`);
     await tabs.getByRole('tab',{name:'Event history'}).click();
     assert.equal(await page.getByRole('tabpanel',{name:'Event history'}).isVisible(),true);
@@ -627,11 +636,31 @@ test('a multi-ticket goal shows a line per live ticket and, opened, each ticket 
   await page.close();
 });
 
+/** #684: the latest shell command reads as plain words first; the command as run is behind a Command toggle. */
+async function activityCommand(body:Locator) {
+  const activity = body.locator('.activity').first();
+  assert.match(await activity.locator('.activity-latest').innerText(),/^Developer\s+running\s+tests\b/);
+  const command = activity.locator('details.activity-command');
+  assert.equal(await command.locator('code').isVisible(),false,'the raw command waits behind the toggle');
+  await command.locator('summary').click();
+  assert.equal(await command.locator('code').innerText(),'npm test -- test/summary.test.js');
+}
+
+test('on a phone the latest shell command reads as plain words with the command behind a toggle',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('repair',{width:390,height:844,mobile:true});
+  try {
+    await activityCommand(await detail(page,'Summary statistics'));
+    assert.equal(await overflow(page),0);
+  } finally {await page.close();}
+});
+
 test('repair, blocked and provider-limit states say what happened and what comes next',async t=>{
   if (skip()) return t.skip(skip() as string);
   let page = await open('repair');
   let body = await detail(page,'Summary statistics');
   assert.match(await body.locator('article').innerText(),/Developer repairing \(round 1\)[\s\S]*Verifier[\s\S]*Repair/);
+  await activityCommand(body);
   await body.getByRole('tab',{name:'Evidence'}).click();
   assert.match(await body.locator('.story-item.failed').innerText(),/Rejected by the Factory: architecture invariant 1 violated/);
   await shot(page,'repair-wide');
