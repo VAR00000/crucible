@@ -382,9 +382,11 @@ test('the project graph fits a phone held upright with a rotate hint, and fills 
       const graphHint = page.locator('.graph-hint');
       await graphHint.filter({hasText:hint}).waitFor();
       assert.equal(await graphHint.innerText(),hint);
-      const fitted = await page.evaluate(()=>{const canvas = document.querySelector('.graph-canvas')!.getBoundingClientRect(), view = document.querySelector('.graph-viewport')!.getBoundingClientRect();
-        return canvas.width<=view.width+1;});
-      assert.equal(fitted,true,'the first view fits the whole graph, upright and on its side');
+      const [fitted,scale] = await page.evaluate(()=>{const node = document.querySelector<HTMLElement>('.graph-canvas')!, canvas = node.getBoundingClientRect(), view = document.querySelector('.graph-viewport')!.getBoundingClientRect();
+        return [canvas.width<=view.width+1,Number(/scale\(([\d.]+)\)/.exec(node.style.transform)?.[1])];});
+      // On its side the first view fits the width; upright it opens with readable node text and pans (#677).
+      if (height>width) assert.ok(fitted||scale>=0.75,`${width}x${height} opens at scale ${scale}`);
+      else assert.equal(fitted,true,'the first view fits the whole graph on its side');
       assert.equal(await overflow(page),0,`${width}x${height} overflows`);
       for (const box of await page.locator('.zoom-tools button').evaluateAll(items=>items.map(item=>item.getBoundingClientRect().height))) assert.ok(box>=44);
       assert.equal(await page.locator('#graph-full').isVisible(),true,'Full page is offered, also upright');

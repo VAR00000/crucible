@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {BackendConfiguration} from '../src/backend-config.ts';
 import {missingPrerequisites,type PrerequisiteProbe} from '../src/prerequisites.ts';
+import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
 
 const claude={cli:'claude',model:'claude-sonnet-5-5',reasoning:'medium'} as const;
 const configuration={roles:{orchestrator:claude,developer:claude,verifier:claude}} as unknown as BackendConfiguration;
@@ -13,7 +14,7 @@ function tools(overrides:{core?:boolean;coreRunning?:boolean;docker?:'ok'|'down'
     exists:()=>core,
     find:cli=>{if(claude==='missing')throw Error(`${cli} CLI is unavailable`);return 'claude.exe';},
     run:(executable,args)=>{
-      if(executable.endsWith('hc.exe'))return {status:coreRunning?0:1,stdout:''};
+      if(executable===defaultHerdrCorePath(env))return {status:coreRunning?0:1,stdout:''};
       if(executable==='docker')return docker==='missing'?{status:null,stdout:'',error:Object.assign(Error('spawn docker ENOENT'),{code:'ENOENT'})}
         :{status:docker==='ok'?0:1,stdout:''};
       assert.deepEqual(args,['auth','status','--json']);
@@ -28,7 +29,7 @@ test('a ready machine has no missing prerequisites',()=>{
 
 test('each missing prerequisite is one actionable sentence',()=>{
   assert.deepEqual(missingPrerequisites(configuration,env,tools({coreRunning:false})),['Herdr Core is not running; start the Herdr app, then run crucible again.']);
-  assert.match(missingPrerequisites(configuration,env,tools({core:false}))[0]!,/^Herdr Core is not installed \(expected local-app-data.+hc\.exe\); install Herdr/);
+  assert.ok(missingPrerequisites(configuration,env,tools({core:false}))[0]!.startsWith(`Herdr Core is not installed (expected ${defaultHerdrCorePath(env)}); install Herdr`));
   assert.deepEqual(missingPrerequisites(configuration,env,tools({docker:'down'})),['Docker is not running; start Docker Desktop (it runs the local Temporal server), then run crucible again.']);
   assert.match(missingPrerequisites(configuration,env,tools({docker:'missing'}))[0]!,/^Docker is not installed or not on PATH/);
   assert.deepEqual(missingPrerequisites(configuration,env,tools({claude:'missing'})),['The configured claude CLI is not installed or not on PATH; install it, then run crucible again.']);
@@ -37,4 +38,19 @@ test('each missing prerequisite is one actionable sentence',()=>{
 
 test('an external Temporal address needs no Docker',()=>{
   assert.deepEqual(missingPrerequisites(configuration,{...env,HERDR_TEMPORAL_ADDRESS:'temporal.example:7233'},tools({docker:'missing'})),[]);
+});
+
+test('Claude requires a successful status command and an explicit signed-in result',()=>{
+  for(const auth of [
+    {status:1,stdout:'{"loggedIn":true}'},
+    {status:null,stdout:'{"loggedIn":true}',error:Object.assign(Error('timeout'),{code:'ETIMEDOUT'})},
+    {status:0,stdout:'{"loggedIn":"true"}'},
+    {status:0,stdout:'invalid json'},
+  ]){
+    const machine=tools(),run=machine.run;
+    machine.run=(command,args)=>command==='claude.exe'?auth:run(command,args);
+    assert.deepEqual(missingPrerequisites(configuration,env,machine),[
+      'Could not verify Claude sign-in. Run claude auth status --json and resolve the error before restarting Crucible.',
+    ]);
+  }
 });

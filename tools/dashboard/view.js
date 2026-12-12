@@ -293,8 +293,8 @@ export function outcomeCase(goal, outcome, cases=ownerCases(goal)) {
 export function ticketStatusItem(goal, outcome) {
   if (outcome) return outcome;
   const single = list(goal.outcomes).length===1 ? goal.outcomes[0] : undefined;
-  return single && !goal.draft && !['question','stopped'].includes(goal.state) &&
-    (goal.state!=='waiting'||single.state==='waiting') ? single : goal;
+  return single && !goal.draft && !['question','stopped'].includes(goal.state) && !(goal.state==='unknown'&&goal.reason) &&
+    (goal.state!=='waiting'||['waiting','queued','held'].includes(single.state)) ? single : goal;
 }
 
 export const pipelineMarkers = {passed:['✓','Passed'],failed:['×','Rejected or failed'],running:['','Running'],owner:['!','Waiting for you'],
@@ -329,6 +329,7 @@ export function checkResults(item) {
     return `${run.name} (${where}) · ${run.result}`+(Number.isFinite(run.runMs)?' in '+checkSeconds(run.runMs/1000):'');
   });
   if(item.mutation)lines.push('mutation: '+item.mutation);
+  if(item.coverage)lines.push('coverage: '+item.coverage);
   return {lines,...(total?{total}:{})};
 }
 
@@ -670,18 +671,51 @@ export function liveRows(goal) {
       role:member.tail?.role??'Developer',doing:'contributing',since:lead.since,tail:member.tail,sub:true}))];
   });
 }
+const spendNumber = new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
+const spendUsd = new Intl.NumberFormat(undefined,{style:'currency',currency:'USD',maximumFractionDigits:4});
+export const spendAmount = (unit,value) => unit==='usd'?spendUsd.format(value):spendNumber.format(value)+' tokens';
+/**
+ * Recorded spend in one line: tokens / dollars. Dollars are always estimated from token usage at model prices; a model
+ * without a price is named. A finished run without usage is "usage unknown"; a run still going is "in flight".
+ */
+export function spendText(total, cap, hasRecords=true) {
+  const value=['tokens','usd'].map(unit=>{
+    const status=unit==='usd'?total.costStatus:total.usageStatus;
+    const notes=[...(unit==='usd'?['estimated']:[]),...(status==='partly unknown'?['partly unknown']:[]),
+      ...(unit==='usd'&&total.unpricedModels?.length?['no price for '+total.unpricedModels.join(', ')]:[])];
+    const usage=status==='unknown'||!hasRecords?'Unknown'+(unit==='usd'&&total.unpricedModels?.length?' (no price for '+total.unpricedModels.join(', ')+')':''):
+      spendAmount(unit,total[unit])+(notes.length?' ('+notes.join(', ')+')':'');
+    return cap?.[unit]!==undefined?usage+' of '+spendAmount(unit,cap[unit]):usage;
+  }).join(' / ');
+  const runs=count=>count+' run'+(count===1?'':'s');
+  const pending=[...(total.unreported?[runs(total.unreported)+' usage unknown']:[]),...(total.inFlight?[runs(total.inFlight)+' in flight']:[])];
+  return pending.length?value+' · '+pending.join(', '):value;
+}
+
+/** A goal's own row: one ticket stands for it; otherwise it is labelled Goal and named by its tickets, never the planning sentence (#677). */
+export function goalRowLabel(goal) {
+  const outcomes = list(goal.outcomes), single = outcomes.length===1 ? outcomes[0] : undefined;
+  const titles = [...new Set(outcomes.map(item=>text(item.title,trackerLabelOf(item))).filter(Boolean))];
+  const line = (text(goal.title)??'').split(/\r?\n/)[0].trim();
+  const title = titles.length ? titles.slice(0,3).join(' · ')+(titles.length>3?' · +'+(titles.length-3)+' more':'')
+    : line.length>80 ? line.slice(0,79).replace(/\s+\S*$/,'')+'…' : line;
+  const tracked = list(goal.tickets).length===1 ? text(goal.tickets[0]?.label) : undefined;
+  return {ticket:single&&trackerLabelOf(single)||(!outcomes.length&&tracked)||(goal.draft?'Draft':'Goal'),title};
+}
+
 export function queueRow(goal, outcome, live) {
   const item = outcome ?? goal;
   const card = goal.draft ? undefined : outcome ? outcomeCase(goal,outcome) : primaryOwnerCase(ownerCases(goal));
   const chip = live?.value ?? (outcome?outcomeStatus(outcome,card):goalStatus(goal,card));
   const ticketIdentity = trackerLabelOf(outcome) ?? outcome?.key;
-  const ticket = live?.ticket ?? ticketLabel(outcome);
+  const own = outcome ? undefined : goalRowLabel(goal);
+  const ticket = live?.ticket || (own?.ticket ?? ticketLabel(outcome));
   const startedAt = outcome?.pipeline?.find(step=>step.name==='Developer')?.at ?? goal.startedAt;
   const tail = live?.tail ?? item.tail;
   const activity = !outcome&&!live&&goal.outcomes.length>1 ? figure(goal,Date.now(),true)
     : tail ? tail.role+' '+activitySummary(tail,live?.role) : chip.headlineText ?? chip.stepStatus;
   return {id:goal.id+'/'+(outcome?.key??'')+(live?.sub?'/'+live.title:''),goal,outcome,chip,ticket,ticketIdentity,startedAt,
-    project:goal.project,projectName:goal.projectName,currentStep:item.step,title:live?.title??(outcome ? outcome.title||ticket : goal.title),status:chip.rowStatus,
+    project:goal.project,projectName:goal.projectName,currentStep:item.step,title:live?.title??(outcome ? outcome.title||ticket : own.title),status:chip.rowStatus,
     role:live?.role??'',doing:live?.doing,since:live?.since,activity,updated:live?.tail?.at??item.tail?.at??goal.endedAt??item.since??goal.since??goal.startedAt,
     running:outcome ? outcome.state==='running' : goal.state==='running'||(!!live&&goal.state==='planning'),
     active:outcome ? working(outcome) : goal.state==='planning'||!!live?.tail,
@@ -724,7 +758,7 @@ function nowRows(snapshot,blocks,trackers,now) {
     const item=goal.openPlanningQuestion&&card.content.kind==='question'?undefined:outcome;
     if(item?.state==='stopped')continue;
     const row=queueRow(goal,item);
-    add({...row,ticket:row.ticket||(goal.tickets.length===1?goal.tickets[0].label:''),title:item?.title??goal.title},'needs');
+    add({...row,title:item?.title??row.title},'needs');
   }
   const live=new Map();
   for(const block of blocks)for(const goal of block.running){
@@ -804,7 +838,8 @@ export function figure(goal, now=Date.now(), ticketsShown=false) {
     const waits = outcomes.filter(item=>phaseOf(item)==='waits-for-ticket');
     const blockers = [...new Set(waits.flatMap(item=>(item.dependsOn??[]).map(key=>outcomes.find(other=>other.key===key))
       .filter(other=>other && other.state!=='delivered').map(ticketLabel)))];
-    return tally+(waits.length?' · '+waits.length+' waiting for '+(blockers.join(', ')||'a ticket'):'');
+    const queued = outcomes.filter(item=>item.state==='queued'&&phaseOf(item)==='not-started').length;
+    return tally+(queued?' · '+queued+' queued':'')+(waits.length?' · '+waits.length+' waiting for '+(blockers.join(', ')||'a ticket'):'');
   }
   if (outcomes.length>1 && goal.state!=='planning') return tally;
   if (goal.state==='planning') return 'planning';

@@ -1,0 +1,26 @@
+# Cost budgets and budget holds
+
+Crucible records what every agent turn spends and attributes it to the goal, ticket, role, repair round, project and UTC day. Dollar amounts are always estimates from reported tokens at list prices, never a bill. Budgets are optional limits in `costBudgets`: per goal (`goal`), per project per UTC day (`projectDay`) and per machine per UTC day (`machineDay`, global file only), in tokens, dollars or both. `roleShares` gives a role a fraction of the goal limit.
+
+## Where the owner sees spend
+
+- The ticket detail's **Spend** section: the ticket's spend and each repair round's, so an expensive loop shows before its round cap. A goal's detail shows the whole goal and each ticket.
+- The Project page: spend over 7 or 30 days, today against the project and machine limits, and each goal against its limit.
+- `crucible status --json` → `cost`: the same numbers per goal, ticket and repair round.
+
+Each total names runs that finished with **usage unknown** (the provider reported nothing, so the real spend is higher) and runs still **in flight** (not reported yet).
+
+## Planning within a budget
+
+With a limit set, the Orchestrator's planning turn names the limit and the spend so far. It plans within what is left and says in its reply when a plan probably needs more, offering a smaller first ticket or a higher limit. Pass that warning to the owner before the goal starts.
+
+## At 80 % and at the limit
+
+At 80 % of a limit the dashboard shows a warning and watchers get a banner event. At the limit no new agent turn starts in that scope; running turns finish, and the goal is held for the owner with the spend so far and the reason.
+
+When you report a budget hold, name the recorded spend, the usage-unknown runs and the in-flight runs, and offer the owner two ways out:
+
+1. **Raise the limit and Re-check.** The owner raises the limit (`crucible setup budget --goal <limit> --day <limit>`, or `costBudgets` in `crucible.json`), then presses **Re-check** on the ticket or runs `crucible recheck --intake <goal>`. The held work resumes.
+2. **Stop.** The owner cancels the goal; delivered tickets stay delivered.
+
+Never raise a limit yourself, and never re-check a budget hold without the owner's new limit: the same limit holds again at once.

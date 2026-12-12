@@ -5,10 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {activitySummary,ago,checkResults,clock,duration,figure,filtered,goalStatus,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
+import {activitySummary,ago,checkResults,clock,duration,figure,filtered,goalStatus,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,queueRow,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
 import {dashboardView,goalView,type Approval,type DashboardView,type GoalFacts,type GoalView,type Need,type NeedKind,type OutcomeFacts,type OutcomeView} from '../src/dashboard-model.ts';
 import {deliveredDetailFacts,fixtureStates} from './dashboard-fixtures.ts';
-import {outcomeStatus,ownerCases,pipelineLanes,queueGroups} from '../tools/dashboard/view.js';
+import {outcomeStatus,ownerCases,pipelineLanes,queueGroups,ticketStatusItem} from '../tools/dashboard/view.js';
 
 test('the shared What’s new page renders each release as an article with its changes and actions',()=>{
   class Element {
@@ -58,6 +58,27 @@ test('a project summary counts only the current goals and tickets',()=>{
 
 const goal = (id:string,project:string,extra:Partial<GoalView>={}):GoalView => ({id,project,projectName:project.toUpperCase(),title:id,tickets:[],
   state:'delivered',step:'Delivered',rounds:0,pipeline:[],outcomes:[],active:false,needsYou:false,actions:[],endedAt:before(30),...extra});
+
+// #677: a goal's own row in a ticket list says it is a goal, with its tickets' titles, never the planning sentence.
+test('a goal row in a ticket list is labelled Goal and titled by its tickets',()=>{
+  const outcome = (key:string,extra:Partial<OutcomeView>):OutcomeView => ({key,title:key,state:'queued',step:'',rounds:0,pipeline:[],repairs:[],...extra});
+  const planning='Deliver a source-verified draft architecture record for Crucible and remove proven unreferenced legacy files on builder/integration under existing tracker issues #14 and #16';
+  const split=goal('g','builder',{title:planning,state:'running',active:true,step:'Queued: machine limit',outcomes:[
+    outcome('a',{ticket:{label:'#14',url:'',title:''},title:'Draft the architecture record',state:'queued',phase:'not-started'}),
+    outcome('b',{ticket:{label:'#16',url:'',title:''},title:'Remove unreferenced legacy files',state:'queued',phase:'not-started'})]});
+  const row=queueRow(split);
+  assert.deepEqual([row.ticket,row.title,row.activity],['Goal','Draft the architecture record · Remove unreferenced legacy files','0 of 2 delivered']);
+  const single=goal('s','builder',{title:planning,outcomes:[outcome('a',{ticket:{label:'#14',url:'',title:''},title:'Draft the architecture record',state:'delivered'})]});
+  assert.deepEqual([queueRow(single).ticket,queueRow(single).title],['#14','Draft the architecture record']);
+  const unplanned=queueRow(goal('p','builder',{title:planning+'.\nMore detail.',state:'stopped'}));
+  assert.equal(unplanned.ticket,'Goal');
+  assert.ok(unplanned.title.length<=80&&!unplanned.title.includes('\n'),unplanned.title);
+  assert.equal(queueRow(goal('d','builder',{title:'Add a CSV export',draft:true})).ticket,'Draft');
+  assert.equal(queueRow(goal('t','builder',{title:planning,state:'planning',tickets:[{label:'#14',url:'',title:''}]})).ticket,'#14');
+  // A waiting goal whose one ticket is queued shows the ticket's own status in its detail.
+  const queuedOne=goal('w','builder',{state:'waiting',active:true,outcomes:[outcome('a',{state:'queued',phase:'not-started'})]});
+  assert.equal(ticketStatusItem(queuedOne),queuedOne.outcomes[0]);
+});
 
 test('a removed ticket keeps suggestions that can still act on the goal',()=>{
   const actions = ['reply','approve','decline','dismiss','open'] as const;
@@ -119,7 +140,7 @@ test('the shared detail view reads the delivery and its retained evidence',async
   });
   await t.test('runs are labelled separately and their total uses unrounded times',()=>{
     assert.deepEqual(checkResults(ticket!),{
-      lines:['npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s','mutation: not configured'],total:'47 s',
+      lines:['npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s','mutation: not configured','coverage: not configured'],total:'47 s',
     });
   });
   await t.test('a passed review can have a finding or follow-up',()=>{
@@ -627,6 +648,10 @@ test('the main page reads one row per live ticket, one figure per request and on
   const verifying = liveRows(goal('v','testbed',{state:'running',active:true,step:'Verifier reviewing',outcomes:[outcome('o',{state:'running',phase:'running',step:'Verifier reviewing'})]}));
   assert.deepEqual([verifying[0]!.role,verifying[0]!.doing],['Verifier','reviewing']);
   assert.equal(figure(split,now),'1 of 3 delivered · 1 waiting for #26');
+  // #677: a goal whose tickets all wait for a slot says so with the count.
+  const queued = goal('q','ledger-lab',{state:'waiting',active:true,step:'Queued: machine limit',
+    outcomes:['a','b','c'].map(key=>outcome(key,{state:'queued',phase:'not-started',step:'Queued: machine limit'}))});
+  assert.equal(figure(queued,now),'0 of 3 delivered · 3 queued');
   assert.equal(figure(goal('d','x',{rounds:2,outcomes:[outcome('o',{state:'delivered',rounds:2})],endedAt:before(5)}),now),'after 2 repairs · 5 min ago');
   assert.equal(figure(goal('b','x',{state:'blocked',outcomes:[outcome('o',{state:'blocked',rounds:3})]}),now),'blocked after 3 repairs');
   assert.equal(figure(goal('q','x',{state:'question',actions:['reply']}),now),'waits for your answer');
@@ -714,4 +739,16 @@ test('a team ticket shows each live contributor on its own sub-row with its own 
   const rows = liveRows(goal('t','ledger-lab',{state:'running',active:true,step:'Developer working',outcomes:[lead]}));
   assert.deepEqual(rows.map(row=>[row.title,row.sub??false,row.tail?.text]),
     [['Parse Feed dates',false,'integrating slices'],['↳ developer-tests',true,'Running pytest tests/test_feed.py'],['↳ developer-docs',true,undefined]]);
+});
+
+test('694 an unknown goal shows its own status and reason, not its single ticket',()=>{
+  const outcome={key:'outcome',title:'Work',state:'queued',step:'Queued',rounds:0,pipeline:[]} as unknown as OutcomeView;
+  const goal={id:'g',state:'unknown',step:'Status unavailable',reason:'Temporal at 127.0.0.1:7233 is unreachable.',pipeline:[],outcomes:[outcome]} as unknown as GoalView;
+  const item=ticketStatusItem(goal);
+  assert.equal(item,goal);
+  assert.equal(goalStatus(goal).stepStatus,'Status unavailable');
+  const notes=pipelineLanes(item).flatMap(group=>group.steps).map(step=>step.note);
+  assert.ok(notes.includes('Temporal at 127.0.0.1:7233 is unreachable.'),JSON.stringify(notes));
+  // A goal that is merely starting still shows its single ticket.
+  assert.equal(ticketStatusItem({...goal,step:'Starting',reason:undefined} as unknown as GoalView),outcome);
 });

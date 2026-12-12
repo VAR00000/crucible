@@ -337,8 +337,10 @@ test('History lists the newest run and its earlier attempts, each still openable
   if (skip()) return t.skip(skip() as string);
   const page = await open('reruns');
   await tab(page,'History');
-  const runs = page.locator('.desk-ticket',{hasText:'Deliver the Stage 2 data path'});
+  // Each run is a goal row named by its tickets (#677).
+  const runs = page.locator('.desk-ticket',{hasText:'Dataset foundation · Registry adapter'});
   assert.equal(await runs.count(),3);
+  for (const run of await runs.all()) assert.equal(await run.locator('.desk-ticket-number').innerText(),'Goal');
   for (const run of await runs.all()) {
     await run.click();
     await page.locator('#desk-detail').waitFor();

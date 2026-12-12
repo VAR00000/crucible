@@ -31,6 +31,10 @@ interface UsageRow extends CostScope {
  usage:TokenSample[]|'unknown';
  model:string;
  effort:string;
+ /** 'admitted' until the invocation ends, then 'finished'. Rows written before #795 have neither and count as finished. */
+ run?:'admitted'|'finished';
+ /** The invocation's first row id; rows split at UTC midnight share it, so stopping the invocation ends all of them. */
+ invocation?:string;
 }
 interface UsageStart {scope:CostScope;provider:UsageProvider;at:string}
 type ScopeKind='machine'|'project'|'goal'|'role';
@@ -38,23 +42,33 @@ interface BudgetState {
  scope:ScopeKind;
  role?:CostRole;
  limits:Limit;
- spend:Spend;
+ spend:SpendTotal;
  remaining:Limit;
  state:'open'|'warning'|'held';
 }
-interface Spend {
+export interface SpendTotal {
  tokens:number;
  input:number;
  output:number;
  cached:number;
  cacheCreation:number;
+ /** Invocations whose usage is incomplete; finished runs without any reported usage are among them. */
  unknown:number;
+ /** Finished invocations whose provider reported no usage at all ("usage unknown"). */
+ unreported:number;
+ /** Admitted invocations that have not ended yet; their usage is not unknown, only not reported yet. */
+ inFlight:number;
  usd:number;
  unknownCost:number;
+ /** Invocations with reported usage for a model without a price. A dollar limit cannot count them. */
+ unpriced:number;
+ unpricedModels:string[];
  usageStatus:'complete'|'unknown'|'partly unknown';
  costStatus:'complete'|'unknown'|'partly unknown';
 }
-interface Notice {key:string;day:string;state:string;scope:ScopeKind;project:string;repository:string;goal:string;role?:CostRole}
+/** A threshold notice marks 80% of a limit; an unpriced notice marks usage that a dollar limit cannot count. */
+interface Notice {key:string;day:string;state:string;scope:ScopeKind;project:string;repository:string;goal:string;role?:CostRole;
+ kind?:'unpriced';models?:string[]}
 export interface CostWake {workflowId:string;runId:string;invocationId:string}
 interface Hold {id:string;scope:CostScope;day:string;reason:string;recheck:number;wake?:CostWake;budgets:ScopeKind[]}
 type Admission={admitted:boolean;reason?:string};
@@ -65,6 +79,69 @@ const positive=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&
 const rate=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0;
 const roles=['orchestrator','developer','verifier','triage','rulingReview'];
 const providers=['codex','copilot','claude'];
+// OpenAI Standard short-context rates in USD per million tokens.
+// https://developers.openai.com/api/docs/pricing
+const sol={input:2,output:10,cached:0.1,cacheCreation:2.5};
+const openAIPrices:Record<string,Price>={
+ 'gpt-6.1-sol':sol,
+ 'gpt-6.2-sol':sol,
+ 'gpt-6.2-astra':{input:8,output:40,cached:0.4,cacheCreation:10},
+};
+
+// Anthropic API list rates in USD per million tokens; cache writes use the 5-minute rate (1.25x input).
+// Claude Haiku 5.5 uses its long-prompt rate, so an estimate never falls below the short-prompt bill.
+// Claude Code reports token usage but often no price (for example under a subscription), so spend is always estimated from tokens.
+// https://platform.claude.com/docs/en/about-claude/pricing
+const claudeRate=(input:number,output:number,cached:number)=>({input,output,cached,cacheCreation:input*1.25});
+const claudePrices:Record<string,Price>={
+ 'claude-fable-5-2':claudeRate(8,40,0.2),
+ 'claude-mythos-5-2':claudeRate(8,40,0.2),
+ 'claude-fable-5-1':claudeRate(10,50,0.25),
+ 'claude-mythos-5-1':claudeRate(10,50,0.25),
+ 'claude-fable-5':claudeRate(10,50,1),
+ 'claude-mythos-5':claudeRate(10,50,1),
+ 'claude-opus-5-5':claudeRate(4,20,0.2),
+ 'claude-opus-5':claudeRate(5,25,0.5),
+ 'claude-opus-4-8':claudeRate(5,25,0.5),
+ 'claude-opus-4-7':claudeRate(5,25,0.5),
+ 'claude-opus-4-6':claudeRate(5,25,0.5),
+ 'claude-sonnet-5-5':claudeRate(2,10,0.1),
+ 'claude-sonnet-5':claudeRate(2,10,0.2),
+ 'claude-sonnet-4-6':claudeRate(3,15,0.3),
+ 'claude-haiku-5-5':claudeRate(0.5,2.5,0.05),
+ 'claude-haiku-4-5':claudeRate(1,5,0.1),
+};
+// Claude Code accepts family aliases, which select the current model of that family.
+const claudeAliases:Record<string,string>={fable:'claude-fable-5-2',opus:'claude-opus-5-5',sonnet:'claude-sonnet-5-5',haiku:'claude-haiku-5-5'};
+
+/** Reported Claude IDs can carry a snapshot date or a context-window suffix, such as claude-haiku-4-5-20251001 or claude-opus-5-5[1m]. */
+function claudePrice(model:string){
+ const name=model.trim().toLowerCase().replace(/\[1m\]$/,'').replace(/-\d{8}$/,'');
+ const id=Object.hasOwn(claudeAliases,name)?claudeAliases[name]!:name;
+ if(Object.hasOwn(claudePrices,id))return claudePrices[id];
+}
+
+function modelPrice(prices:CostPolicy['prices'],provider:UsageProvider|'unknown',model:string){
+ const models=provider==='unknown'?undefined:prices?.[provider];
+ if(models&&Object.hasOwn(models,model))return models[model];
+ if((provider==='codex'||provider==='copilot')&&Object.hasOwn(openAIPrices,model))return openAIPrices[model];
+ if(provider==='claude')return claudePrice(model);
+}
+
+/** Configured roles whose model has no bundled or configured price, so a dollar limit cannot count their spend. */
+export function unpricedRoles<T extends {backend:UsageProvider;model:string}>(roles:readonly T[],prices:CostPolicy['prices']):T[]{
+ return roles.filter(({backend,model})=>!modelPrice(prices,backend,model));
+}
+
+export function recommendCostBudgets(roles:readonly {backend:UsageProvider;model:string}[],prices:CostPolicy['prices']){
+ const rates=roles.map(({backend,model})=>modelPrice(prices,backend,model));
+ if(!rates.length||rates.some(price=>!price))return;
+ // Show a conservative token equivalent using the highest rate among configured roles.
+ const perMillion=Math.max(...rates.flatMap(price=>Object.values(price!)));
+ if(!perMillion)return;
+ const limit=(usd:number)=>({usd,tokens:Math.max(1,Math.min(Number.MAX_SAFE_INTEGER,Math.floor(usd*1_000_000/perMillion)))});
+ return {goal:limit(3),projectDay:limit(10)};
+}
 
 function object(value:unknown,field:string,keys?:readonly string[]):Record<string,unknown>{
  if(!value||typeof value!=='object'||Array.isArray(value))throw Error(field+' must be an object');
@@ -127,9 +204,6 @@ export function readCostPolicy(projectFile?:string,globalFile?:string):CostPolic
 export function mergeCostPolicy(global:CostPolicy,project:CostPolicy):CostPolicy{
  const policy={...global,...project};
  if(Object.keys(policy.roleShares??{}).length&&!policy.goal)throw Error('costBudgets.roleShares requires a goal budget');
- if([policy.goal,policy.projectDay,policy.machineDay].some(limit=>limit?.usd!==undefined)&&
-    !Object.values(policy.prices??{}).some(models=>Object.keys(models).length))
-  throw Error('A USD cost budget requires model prices in the global costBudgets.prices table');
  return policy;
 }
 
@@ -147,11 +221,15 @@ export function normalizedCostState(state:string):string{
  return process.platform==='win32'?identity.toLowerCase():identity;
 }
 
-function spend(rows:UsageRow[],prices:CostPolicy['prices']):Spend{
- const total:Spend={tokens:0,input:0,output:0,cached:0,cacheCreation:0,unknown:0,usd:0,unknownCost:0,usageStatus:'complete',costStatus:'complete'};
+function spend(rows:UsageRow[],prices:CostPolicy['prices']):SpendTotal{
+ const total:SpendTotal={tokens:0,input:0,output:0,cached:0,cacheCreation:0,unknown:0,unreported:0,inFlight:0,usd:0,unknownCost:0,unpriced:0,unpricedModels:[],usageStatus:'complete',costStatus:'complete'};
  let knownUsage=false,knownCost=false;
  for(const row of rows){
-  let unknown=row.usage==='unknown',unknownCost=unknown;
+  const running=row.run==='admitted';
+  total.inFlight+=Number(running);
+  // A running invocation without usage yet is pending, not unknown.
+  let unknown=row.usage==='unknown'&&!running,unknownCost=unknown,unpriced=false;
+  total.unreported+=Number(unknown);
   for(const {input,output,cached,cacheCreation,model} of row.usage==='unknown'?[]:row.usage){
    total.input+=input??0;total.output+=output??0;total.cached+=cached??0;total.cacheCreation+=cacheCreation??0;
    // Codex input includes cached reads. The other providers report separate input and cache counters.
@@ -160,9 +238,16 @@ function spend(rows:UsageRow[],prices:CostPolicy['prices']):Spend{
    const missingCreation=(row.provider==='claude'||row.provider==='copilot')&&cacheCreation===undefined;
    knownUsage ||= [input,output,cached,cacheCreation].some(count=>count!==undefined);
    unknown ||= input===undefined||output===undefined||cached===undefined||missingCreation;
-   const name=model??row.model,models=row.provider==='unknown'?undefined:prices?.[row.provider];
-   const price=name!=='unknown'&&models&&Object.hasOwn(models,name)?models[name]:undefined;
-   if(!price){unknownCost=true;continue;}
+   const name=model??row.model;
+   const price=name!=='unknown'?modelPrice(prices,row.provider,name):undefined;
+   if(!price){
+    unknownCost=true;
+    if([input,output,cached,cacheCreation].some(count=>count!==undefined)){
+     unpriced=true;
+     if(name!=='unknown'&&!total.unpricedModels.includes(name))total.unpricedModels.push(name);
+    }
+    continue;
+   }
    const paidInput=inclusive?(input!==undefined&&cached!==undefined&&input>=cached?input-cached:undefined):input;
    const creationCost=cacheCreation===undefined?(missingCreation?undefined:0):
     cacheCreation===0?0:price.cacheCreation===undefined?undefined:cacheCreation*price.cacheCreation;
@@ -174,13 +259,14 @@ function spend(rows:UsageRow[],prices:CostPolicy['prices']):Spend{
   }
   total.unknown+=Number(unknown);
   total.unknownCost+=Number(unknownCost);
+  total.unpriced+=Number(unpriced);
  }
  if(total.unknown)total.usageStatus=knownUsage?'partly unknown':'unknown';
  if(total.unknownCost)total.costStatus=knownCost?'partly unknown':'unknown';
  return total;
 }
 
-function assess(scope:ScopeKind,limits:Limit,usage:Spend,role?:CostRole):BudgetState{
+function assess(scope:ScopeKind,limits:Limit,usage:SpendTotal,role?:CostRole):BudgetState{
  const remaining:Limit={};
  let fraction=0;
  for(const unit of ['tokens','usd'] as const){
@@ -202,16 +288,22 @@ function budgetLabel(budget:Pick<BudgetState,'scope'|'role'>,scope:CostScope):st
  }
 }
 
+const invocations=(count:number)=>count+' invocation'+(count===1?'':'s');
+
 function holdReason(scope:CostScope,budgets:BudgetState[]):string{
  const lines=budgets.map(budget=>{
   const parts=[];
   for(const unit of ['tokens','usd'] as const){
    if(budget.limits[unit]===undefined)continue;
    const format=(value:number)=>unit==='usd'?'USD '+Number(value.toPrecision(8)):value+' tokens';
-   const unknown=unit==='tokens'?budget.spend.unknown:budget.spend.unknownCost;
-   parts.push(format(budget.spend[unit])+' recorded, '+format(budget.remaining[unit]!)+' left'+
-    (unknown?' ('+(unit==='tokens'?budget.spend.usageStatus:budget.spend.costStatus)+' '+
-     (unit==='usd'?'cost':'usage')+' across '+unknown+' invocation'+(unknown===1?'':'s')+')':''));
+   // Runs without any usage are named once below; this note counts the partly reported ones.
+   const unknown=(unit==='tokens'?budget.spend.unknown:budget.spend.unknownCost)-budget.spend.unreported;
+   const notes=[...(unknown>0?[(unit==='tokens'?budget.spend.usageStatus:budget.spend.costStatus)+' '+
+     (unit==='usd'?'cost':'usage')+' across '+invocations(unknown)]:[]),
+    ...(budget.spend.unreported?[invocations(budget.spend.unreported)+' finished with usage unknown']:[]),
+    ...(budget.spend.inFlight?[invocations(budget.spend.inFlight)+' still in flight']:[])];
+   parts.push(format(budget.spend[unit])+(unit==='usd'?' estimated':' recorded')+', '+format(budget.remaining[unit]!)+' left'+
+    (notes.length?' ('+notes.join('; ')+')':''));
   }
   return budgetLabel(budget,scope)+' reached its limit. '+parts.join('. ')+'.';
  });
@@ -274,12 +366,16 @@ export class CostLedger {
  private warn(scope:CostScope,budgets:BudgetState[],at:string){
   const day=utcDay(at);
   for(const budget of budgets){
-   if(budget.state==='open')continue;
    const subject=budget.scope==='machine'?[]:budget.scope==='project'?[scope.repository]:[scope.state,scope.goal,budget.role];
-   const key=hash(day,budget.scope,...subject);
-   const notice:Notice={key,day,state:scope.state,scope:budget.scope,role:budget.role,goal:scope.goal,
-    project:scope.project,repository:scope.repository};
-   this.db.prepare('INSERT OR IGNORE INTO cost_notices VALUES (?,?,?)').run(key,day,JSON.stringify(notice));
+   // An unpriced notice keeps its first appearance but names every model found that day.
+   const notice=(key:string,extra:Partial<Notice>={})=>this.db.prepare('INSERT INTO cost_notices VALUES (?,?,?) ON CONFLICT(key) DO '+
+    (extra.kind==='unpriced'?'UPDATE SET document=excluded.document':'NOTHING'))
+    .run(key,day,JSON.stringify({key,day,state:scope.state,scope:budget.scope,role:budget.role,goal:scope.goal,
+     project:scope.project,repository:scope.repository,...extra} satisfies Notice));
+   // Unpriced usage must never read as unlimited spend: say so once, while the dollar limit keeps counting priced usage.
+   if(budget.limits.usd!==undefined&&budget.spend.unpriced)
+    notice(hash(day,'unpriced',budget.scope,...subject),{kind:'unpriced',models:budget.spend.unpricedModels});
+   if(budget.state!=='open')notice(hash(day,budget.scope,...subject));
   }
  }
  admit(id:string,scope:CostScope,provider:UsageRow['provider'],policy:CostPolicy,at=now(),enforce=true,wake?:CostWake,holdId=id):Admission{
@@ -300,8 +396,10 @@ export class CostLedger {
     return {admitted:false,reason};
    }
    this.db.prepare('DELETE FROM cost_holds WHERE id=?').run(holdId);
-   const row:UsageRow={...scope,day,provider,usage:'unknown',model:'unknown',effort:'unknown'};
-   this.db.prepare('INSERT OR IGNORE INTO cost_usage VALUES (?,?,?,?,?)').run(id,day,scope.state,scope.goal,JSON.stringify(row));
+   const row:UsageRow={...scope,day,provider,usage:'unknown',model:'unknown',effort:'unknown',run:'admitted',invocation:holdId};
+   // A readmitted (resumed) invocation is running again.
+   this.db.prepare("INSERT INTO cost_usage VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET document=json_set(document,'$.run','admitted')")
+    .run(id,day,scope.state,scope.goal,JSON.stringify(row));
    return {admitted:true};
   });
  }
@@ -309,33 +407,44 @@ export class CostLedger {
   const retained=this.db.prepare('SELECT document FROM cost_usage WHERE id=?').get(id);
   if(retained)return JSON.parse(String(retained.document)) as UsageRow;
   if(!start)throw Error('Usage has no admitted invocation');
-  return {...start.scope,day:utcDay(start.at),provider:start.provider,usage:'unknown',model:'unknown',effort:'unknown'};
+  return {...start.scope,day:utcDay(start.at),provider:start.provider,usage:'unknown',model:'unknown',effort:'unknown',run:'admitted',invocation:id};
  }
  readmit(id:string,policy:CostPolicy,at=now(),start?:UsageStart):Admission&{id:string}{
   const {day,provider,usage,model,effort,...scope}=this.usageRow(id,start);
   const today=utcDay(at),usageId=day===today?id:hash(id,today);
   return {...this.admit(usageId,scope,provider,policy,at,hasCostLimits(policy),undefined,id),id:usageId};
  }
- record(id:string,scope:CostScope,provider:UsageProvider,policy:CostPolicy,at:string,samples:TokenSample[],model?:string,effort?:string){
+ /** `finished` marks the turn ended: without samples it then counts as usage unknown instead of in flight. */
+ record(id:string,scope:CostScope,provider:UsageProvider,policy:CostPolicy,at:string,samples:TokenSample[],model?:string,effort?:string,finished=false){
   this.transaction(()=>{
    const day=utcDay(at),row:UsageRow={...scope,day,provider,usage:samples.length?samples:'unknown',
-    model:model??'unknown',effort:effort??'unknown'};
+    model:model??'unknown',effort:effort??'unknown',run:finished?'finished':'admitted'};
    this.db.prepare('INSERT INTO cost_usage VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document')
     .run(id,day,scope.state,scope.goal,JSON.stringify(row));
    this.warn(row,this.budgets(row,policy,at),at);
   });
  }
- observe(id:string,samples:TokenSample[],policy:CostPolicy,_at=now(),model?:string,effort?:string,provider?:UsageProvider,start?:UsageStart){
+ observe(id:string,samples:TokenSample[],policy:CostPolicy,_at=now(),model?:string,effort?:string,provider?:UsageProvider,start?:UsageStart,finished=false){
   return this.transaction(()=>{
    const previous=this.usageRow(id,start);
    if(provider&&provider!==previous.provider&&previous.usage!=='unknown')throw Error('Invocation usage changed provider');
    const row:UsageRow={...previous,provider:provider??previous.provider,usage:samples.length?samples:'unknown',
-    model:model??'unknown',effort:effort??'unknown'};
+    // Usage arriving means the invocation runs (again, after a resume); legacy rows keep no run state.
+    model:model??'unknown',effort:effort??'unknown',...(finished?{run:'finished' as const}:previous.run?{run:'admitted' as const}:{})};
    this.db.prepare('INSERT INTO cost_usage VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document')
     .run(id,row.day,row.state,row.goal,JSON.stringify(row));
    this.warn(row,this.budgets(row,policy,row.day),row.day);
    return row.day;
   });
+ }
+ /** Ends an admitted row whose invocation moved its usage to a new UTC day's row. */
+ finish(id:string){
+  this.db.prepare("UPDATE cost_usage SET document=json_set(document,'$.run','finished') WHERE id=? AND json_extract(document,'$.run')='admitted'").run(id);
+ }
+ /** Ends every admitted row of an invocation that stopped without its worker finishing it (stop, remote writer, wait). */
+ finishInvocation(invocation:string){
+  this.db.prepare("UPDATE cost_usage SET document=json_set(document,'$.run','finished') WHERE (id=? OR json_extract(document,'$.invocation')=?) "+
+   "AND json_extract(document,'$.run')='admitted'").run(invocation,invocation);
  }
  recheckHolds(state:string,goal:string,ticket?:string):Hold[]{
   const query=ticket===undefined?'':' AND ticket=?';
@@ -374,8 +483,7 @@ export function budgetStatus(ledger:CostLedger|undefined,state:string,items:{sco
   for(const row of rows)if(row.ticket&&!tracked.has(row.ticket))tracked.set(row.ticket,undefined);
   const tickets=[...tracked].map(([ticket,tracker])=>{
    const entries=rows.filter(row=>row.ticket===ticket);
-   const repairs=[...new Set(entries.flatMap(row=>row.repair===undefined?[]:[row.repair]))].sort((a,b)=>a-b)
-    .map(round=>({round,spend:spend(entries.filter(row=>row.repair===round),policy.prices)}));
+   const repairs=repairRounds(entries,policy.prices);
    return {ticket,tracker,spend:spend(entries,policy.prices),repairs};
   });
   const budgets=evaluateBudgets(scope,policy,rows,daily);
@@ -404,11 +512,35 @@ function evaluateBudgets(scope:CostScope,policy:CostPolicy,goal:UsageRow[],daily
  return results;
 }
 
+function repairRounds(entries:UsageRow[],prices:CostPolicy['prices']){
+ return [...new Set(entries.flatMap(row=>row.repair===undefined?[]:[row.repair]))].sort((a,b)=>a-b)
+  .map(round=>({round,spend:spend(entries.filter(row=>row.repair===round),prices)}));
+}
+
+/** One goal's recorded spend, each ticket's and each repair round's; undefined when nothing was recorded. */
+export function goalSpendBreakdown(ledger:CostLedger,state:string,goal:string,prices:CostPolicy['prices']){
+ const rows=ledger.goalRows(state,goal);
+ if(!rows.length)return;
+ const tickets=[...Map.groupBy(rows.filter(row=>row.ticket!==undefined),row=>row.ticket!)]
+  .map(([ticket,entries])=>({ticket,spend:spend(entries,prices),repairs:repairRounds(entries,prices)}));
+ return {spend:spend(rows,prices),tickets};
+}
+
+/** Spend so far against each kind of limit: the whole goal, the project's UTC day and the machine's UTC day. */
+export function plannedSpend(ledger:CostLedger|undefined,state:string,goal:string,repository:string,prices:CostPolicy['prices'],at=now()){
+ const daily=ledger?.dailyRows(at)??[];
+ return {goal:spend(ledger?.goalRows(state,goal)??[],prices),projectDay:spend(daily.filter(row=>row.repository===repository),prices),
+  machineDay:spend(daily,prices)};
+}
+
 export function costBanners(ledger:CostLedger,state:string,at=now(),projects:readonly string[]=[]):string[]{
  const notices=ledger.notices(state,at,projects),holds=ledger.holds(state);
  const represented=new Set<Hold>();
  const banners=notices.map(notice=>{
   const label=budgetLabel(notice,{...notice,repository:'',role:notice.role??'orchestrator'});
+  if(notice.kind==='unpriced')return 'Cost budget ['+notice.day+'/'+notice.key+'] '+label+' has no price for '+
+   (notice.models?.length?notice.models.join(', '):'some reported usage')+', so its dollar limit counts only priced usage. '+
+   'Add costBudgets.prices for the model or set a token limit.';
   const matching=holds.filter(hold=>hold.budgets.includes(notice.scope)&&(notice.scope==='machine'||
    (notice.scope==='project'?hold.scope.repository===notice.repository:hold.scope.goal===notice.goal&&
     (notice.scope!=='role'||hold.scope.role===notice.role))));

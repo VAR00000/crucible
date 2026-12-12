@@ -19,10 +19,11 @@ import {codexInputObserver} from '../../src/codex-input.ts';
 import {codexInstructionObserver} from '../../src/codex-instructions.ts';
 import {collectCodexRole} from '../../src/codex-worker.ts';
 import {CodexRoleEvents} from '../../src/codex-role-events.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const owned=process.argv.includes('--owned'),root=owned?resolve(process.argv[3]):mkdtempSync(resolve('.factory/codex-guidance-refresh-'));
 const run=promisify(execFile),json=file=>JSON.parse(readFileSync(file,'utf8')),hash=bytes=>createHash('sha256').update(bytes).digest('hex');
-const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe');
+const core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
 const hc=async(...args)=>JSON.parse((await run(core,args,{windowsHide:true,timeout:15000,maxBuffer:3*1024*1024})).stdout);
 const record=(name,value)=>writeFileSync(join(root,name+'.json'),JSON.stringify(value,null,2));
 

@@ -1,0 +1,5 @@
+- A goal's own row in the ticket lists is labelled **Goal** (a draft **Draft**) and named by its tickets' titles, never the Orchestrator's planning sentence.
+- A goal shows Running only while one of its tickets is worked; with every remaining ticket queued or held it waits, named by that wait, and its row counts the queued tickets ("0 of 3 delivered · 3 queued").
+- A finished owner hold step in a ticket's pipeline names the decision taken instead of "decided: a decision".
+- The project graph opens at a readable size on a phone held upright; **Fit** still shows every node.
+- The Superagent page keeps the same side margins as the other pages on a phone, and a superagent with automatic waking shows **Wakes automatically** instead of a grey "Not listening"; one that cannot be woken shows in red.

@@ -12,6 +12,11 @@ for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`
       version:'1.4.0',changes:['Fixture release notes.'],actions:[],
     }],
   }};
+  // #619: recorded spend of the ticket and of each repair round shows in its detail.
+  const spent = (tokens:number,usd:number,inFlight=0) => ({tokens,input:tokens,output:0,cached:0,cacheCreation:0,unknown:0,unreported:0,inFlight,usd,
+    unknownCost:0,unpriced:0,unpricedModels:[],usageStatus:'complete' as const,costStatus:'complete' as const});
+  const reviewed = [...snapshot.running,...snapshot.needsYou].flatMap(goal=>goal.outcomes).find(item=>item.ticket?.label==='#8')!;
+  reviewed.spend = {spend:spent(52_000,0.31),repairs:[{round:1,spend:spent(12_000,0.07)},{round:2,spend:spent(0,0,1)}]};
   const page = await open('desktop-review',{width,height:phone?844:900,mobile:phone,snapshot});
   try {
     const header = page.getByRole('navigation',{name:'Pages'});
@@ -51,6 +56,9 @@ for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`
       for (const control of [...await tabs.getByRole('tab').all(),page.getByRole('button',{name:'Close',exact:true})])
         assert.ok((await control.boundingBox())!.height>=44);
     }
+    const spend = page.getByRole('list',{name:'Spend'});
+    assert.deepEqual((await spend.getByRole('listitem').allInnerTexts()).map(line=>line.replace(/\s+/g,' ')),[
+      'This ticket · 52,000 tokens / $0.31 (estimated)','Repair 1 · 12,000 tokens / $0.07 (estimated)','Repair 2 · 0 tokens / $0.00 (estimated) · 1 run in flight']);
     if (width!==360) await shot(page,`dashboard-${width}-detail`);
     await tabs.getByRole('tab',{name:'Event history'}).click();
     assert.equal(await page.getByRole('tabpanel',{name:'Event history'}).isVisible(),true);

@@ -170,9 +170,17 @@ function replaceKeepingScroll(container, nodes) {
     if (position) node.scrollTo(...position);
   }
 }
-/** The invariants the last review judged, broken first, each named by number and title; a row opens to its evidence and rule. */
-function invariantList(list, at, owner) {
-  if (!list?.length) return null;
+/** Scoped invariants the ticket left out, each by number, title and scope. */
+function outOfScopeLine(omitted) {
+  if (!omitted?.length) return null;
+  return h('p',{class:'muted invariant-out-of-scope',title:'These rules apply only to the listed paths. This ticket changes none of them, so its review did not check them.'},
+    omitted.length+' out of scope for this ticket: '+omitted.map(item=>item.index+(item.title?' '+item.title:'')+' ('+item.scope.join(', ')+')').join('; '));
+}
+/** The invariants the last review judged, broken first, each named by number and title; a row opens to its evidence, rule and scope. */
+function invariantList(list, at, owner, omitted) {
+  const skipped = outOfScopeLine(omitted);
+  if (!list?.length) return skipped ? h('div',{class:'acceptance invariants'},h('p',{class:'who'},'Architecture invariants'),
+    h('p',{class:'muted'},'No invariant applies to this ticket\'s changes.'),skipped) : null;
   const rows = h('ul',{class:'invariant-rows'},list.map(item=>h('li',{class:INVARIANT[item.status][2]},
     kept(owner+':inv'+item.index,{class:'invariant'},
       h('summary',null,h('span',{class:'mark','aria-hidden':'true'},INVARIANT[item.status][0]),
@@ -181,14 +189,15 @@ function invariantList(list, at, owner) {
       h('div',{class:'invariant-body'},
         h('p',{class:'evidence'},h('strong',null,'Evidence: '),item.evidence??h('span',{class:'muted'},'the Verifier gave none.')),
         item.rule?h('p',{class:'invariant-rule'},h('strong',null,'Rule: '),item.rule)
-          :h('p',{class:'muted'},'The rule text this review received was not retained.'))))));
+          :h('p',{class:'muted'},'The rule text this review received was not retained.'),
+        item.scope?h('p',{class:'invariant-scope'},h('strong',null,'Scope: '),item.scope.join(', ')):null)))));
   const collapsed = list.length>4 && list.every(item=>item.status==='held');
   const who = h('p',{class:'who',title:'The recorded architecture rules (ARCHITECTURE.md). The Factory rejects any violated one, and any changed one the ticket did not set out to change.'},'Architecture invariants'+(collapsed?'':asOf(at)));
   // All held: one line that opens to the list.
   if (collapsed)
     return h('div',{class:'acceptance invariants'},who,kept(owner+':invariants',{class:'invariant-all'},
-      h('summary',null,'All '+list.length+' invariants held ✓'+(at?' (as of the last review '+clock(at)+')':'')),rows));
-  return h('div',{class:'acceptance invariants'},who,rows);
+      h('summary',null,'All '+list.length+' invariants held ✓'+(at?' (as of the last review '+clock(at)+')':'')),rows),skipped);
+  return h('div',{class:'acceptance invariants'},who,rows,skipped);
 }
 function checkTimeLine(time, showTime) {
   if (!time) return null;
@@ -1123,22 +1132,25 @@ function highlight(viewport, chosen) {
   return key=>{chosen=key;set(key);};
 }
 /** Drag to pan, two fingers to pinch, Ctrl+wheel or the buttons to zoom; a drag never counts as a tap, and only the canvas moves. */
+const READABLE_SCALE = .75;
 function panZoom(viewport, canvas, size, key, portrait, full, bar, fitButton, signal) {
   if (!viewport.isConnected) return;
   const box = () => viewport.getBoundingClientRect();
   const MARGIN = 12;
   const fitWidth = () => Math.min(1,(box().width-2*MARGIN)/size.w);
+  // Upright on a phone the graph opens with readable node text and pans; Fit still shows every node (#677).
+  const opening = () => portrait&&!full ? Math.max(fitWidth(),READABLE_SCALE) : fitWidth();
   const fit = () => Math.min(1,(box().width-2*MARGIN)/size.w,(box().height-2*MARGIN)/size.h);
   const fitted = () => {const s = fit(), {width,height:tall} = box();return {s,x:Math.max(MARGIN,(width-size.w*s)/2),y:Math.max(MARGIN,(tall-size.h*s)/2)};};
   const height = full ? innerHeight-bar.getBoundingClientRect().height-16
-    : portrait ? Math.min(size.h*fitWidth()+2*MARGIN,innerHeight*.68) : innerHeight-box().top-16-(innerWidth>=1000?40:0);
+    : portrait ? Math.min(size.h*opening()+2*MARGIN,innerHeight*.68) : innerHeight-box().top-16-(innerWidth>=1000?40:0);
   viewport.style.height = Math.max(portrait?260:220,Math.round(height))+'px';
   let state = views.get(key);
   if (!state) {
     const initial = fitted();
-    if (!portrait && initial.s<fitWidth()) {
-      initial.s = fitWidth();
-      initial.x = (box().width-size.w*initial.s)/2;
+    if ((!portrait||!full) && initial.s<opening()) {
+      initial.s = opening();
+      initial.x = Math.max(MARGIN,(box().width-size.w*initial.s)/2);
       initial.y = MARGIN;
     }
     views.set(key,state=initial);
@@ -1276,7 +1288,8 @@ function render() {
   if (!shared) desktop.unmount();
   if (PAGE==='whats-new') renderWhatsNew();
   else if(PAGE==='superagent')renderSuperagentPage($('superagent-page'),view.superagent,superagentOwner,
-    {decision:query().get('decision'),event:query().get('event')},{h,act,kept,actionAttrs,actionKey});
+    {decision:query().get('decision'),event:query().get('event')},{h,act,kept,actionAttrs,actionKey,
+      projects:(view.projects??[]).map(project=>project.id)});
   else {
     const blocks = projectBlocks(view,Date.now(),showArchived);
     if (PAGE==='home') section ??= 'now';

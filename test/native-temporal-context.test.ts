@@ -530,6 +530,10 @@ test('the native context offers the route suggestion only on the first turn of a
       const next = JSON.parse((await context.handler({})).textResultForLlm).intakeWorkflow;
       assert.match(next, /no route suggestion on this turn/);
       assert.doesNotMatch(next, /Missing steering documents/);
+      // #619: with a goal budget the native Orchestrator sees it, as the planning turn does.
+      assert.equal(JSON.parse((await context.handler({})).textResultForLlm).costBudget, undefined);
+      writeFileSync(join(root, 'crucible.json'), JSON.stringify({ costBudgets: { goal: { tokens: 50_000 } } }));
+      assert.match(JSON.parse((await context.handler({})).textResultForLlm).costBudget, /^Cost budget: this goal may spend 50,000 tokens; it has used 0 tokens so far\./);
     } finally { factory.close(); }
   } finally {
     store.close();

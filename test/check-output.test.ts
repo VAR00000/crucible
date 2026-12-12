@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {dirname,join} from 'node:path';
+import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {Context} from '@temporalio/activity';
 import {failedCheckOutput} from '../src/check-output.ts';
@@ -11,6 +11,7 @@ import {HerdrAdapter,type Invocation} from '../src/herdr.ts';
 import {projectCheckInvocations} from '../src/project.ts';
 import {missingBuildStepHold} from '../src/project-check-step.ts';
 import {launchFixtureSync} from './fixture-process.ts';
+import {bundledNpmCli} from '../src/npm-cli.ts';
 
 test('a failed check hands the end of its own output to the repair',t=>{
   const directory=mkdtempSync(join(tmpdir(),'hf-check-output-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
@@ -28,7 +29,7 @@ async function checkFixture(t:TestContext,scripts:Record<string,string>,output:s
   const root=mkdtempSync(join(tmpdir(),'hf-missing-step-')),repo=join(root,'repo'),git=new GitDelivery();
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   mkdirSync(repo);
-  const npm=join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+  const npm=bundledNpmCli();
   const command=(name:string,...args:string[])=>({name,kind:'test' as const,executable:process.execPath,args:[npm,...args]});
   const project={id:'fixture',repo,target:'main',checks:[command('Install','ci','--offline','--ignore-scripts'),command('Tests','test')]};
   writeFileSync(join(repo,'package.json'),JSON.stringify({
@@ -42,20 +43,21 @@ async function checkFixture(t:TestContext,scripts:Record<string,string>,output:s
   await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','project');
   const workspace=await git.create(project,'fixture',join(root,'work'));
   const [install,testCheck,build,compile]=projectCheckInvocations({id:'fixture',directory:join(root,'checks'),cwd:workspace.path},
-    [...project.checks,command('Build','run','build'),command('Compile','run','compile','--if-present')],30_000)
+    [...project.checks,command('Build','run','build'),command('Compile','run','compile','--if-present')],90_000)
     .map(spec=>({...spec,checkWorkspace:'clean' as const})) as [Invocation,Invocation,Invocation,Invocation];
   const context={info:{workflowType:'invocationProof'},cancellationSignal:t.signal,heartbeat(){}};
   t.mock.method(Context,'current',()=>context);
   let exitCode:number|null;
   t.mock.method(HerdrAdapter.prototype,'launch',async(spec:Invocation)=>{
     mkdirSync(spec.directory,{recursive:true});
+    // npm in a clean checkout can take over 15 s on a hosted Windows runner (#818); keep the check's own budget.
     const result=launchFixtureSync(spec.executable,spec.args,{
-      cwd:spec.cwd,timeout:15_000,env:{...process.env,npm_config_cache:join(root,'npm-cache'),npm_config_userconfig:join(root,'user.npmrc'),
+      cwd:spec.cwd,timeout:spec.timeoutMs,env:{...process.env,npm_config_cache:join(root,'npm-cache'),npm_config_userconfig:join(root,'user.npmrc'),
         npm_config_globalconfig:join(root,'global.npmrc'),npm_config_update_notifier:'false'},
     });
     exitCode=result.status;
     writeFileSync(join(spec.directory,'stdout.log'),result.stdout);
-    writeFileSync(join(spec.directory,'stderr.log'),result.stderr);
+    writeFileSync(join(spec.directory,'stderr.log'),result.stderr+(result.status===null?result.diagnostic:''));
     return {id:spec.id,directory:spec.directory,address:'fixture'};
   });
   t.mock.method(HerdrAdapter.prototype,'observe',()=>({state:'completed',exitCode}));

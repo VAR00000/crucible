@@ -11,6 +11,7 @@ import {isNativeSessionUuid} from './native-model.ts';
 import type {NativeBinding} from './native-tools.ts';
 import {processIdentity} from './process-identity.ts';
 import {FactoryStore} from './store.ts';
+import {defaultHerdrCorePath} from './herdr-core-path.ts';
 
 interface SendRequest {intake:string;session:string;id:string;text:string}
 interface Attempt {intake:string;sha256:string;boundary:CodexGoalCursor}
@@ -31,7 +32,7 @@ const goalOnHold='The native goal is on hold.';
 const nativeStateUnavailable='Native approval and pause state is unavailable.';
 
 async function readForegroundScreen(terminal:string):Promise<string|undefined>{
- const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!,'Programs','herdr-core','hc.exe');
+ const core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
  const {stdout}=await execute(core,['read','--json',terminal],{windowsHide:true,timeout:3000,maxBuffer:2*1024*1024});
  const screen=JSON.parse(stdout);
  if(screen.complete===true&&screen.how==='screen'&&typeof screen.text==='string')return screen.text;

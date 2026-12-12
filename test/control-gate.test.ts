@@ -11,7 +11,7 @@ import {controlGateSource} from './live/control-gate-source.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {launchContainedProcess,inspectWorkerJob} from '../src/windows-job.ts';
 
-test('a controlled witness survives a Windows heartbeat sharing hold and resumes publication',async()=>{
+test('a controlled witness survives a Windows heartbeat sharing hold and resumes publication',{skip:process.platform!=='win32'&&'Only Windows sharing modes can hold a file against replacement'},async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-control-sharing-')),ready=join(root,'ready.json'),beat=join(root,'heartbeat.json');
  const held=join(root,'held'),release=join(root,'release'),source=join(root,'hold.cs'),executable=join(root,'hold.exe');
  writeFileSync(source,'using System;using System.IO;using System.Threading;class Hold{static void Main(string[] a){while(!File.Exists(a[0]))Thread.Sleep(5);using(var f=new FileStream(a[0],FileMode.Open,FileAccess.Read,FileShare.ReadWrite)){File.WriteAllText(a[1],"held");while(!File.Exists(a[2]))Thread.Sleep(10);}}}');

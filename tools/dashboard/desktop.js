@@ -1,4 +1,4 @@
-import {ago,checkSeconds,clock,goalStatus,nowBoard,outcomeCase,outcomeStatus,phaseOf,pipelineLanes,pipelineMarkers as markers,projectTickets,queueGroups,queueRow,splitProgress,stepDuration,ticketLabel,ticketStatusItem,trackerLinks} from './view.js';
+import {ago,checkSeconds,clock,goalStatus,nowBoard,outcomeCase,outcomeStatus,phaseOf,pipelineLanes,pipelineMarkers as markers,projectTickets,queueGroups,queueRow,spendText,splitProgress,stepDuration,ticketLabel,ticketStatusItem,trackerLinks} from './view.js';
 import {superagentDecisionLink} from './superagent-view.js';
 import {contractCheckRecord,projectPage} from './project-view.js';
 
@@ -653,7 +653,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,tab,setTab})
           item.next&&item.state!=='delivered'?h('p',null,h('strong',null,'Next: '),item.next):null,
           reviewList({...item,pipeline:evidenceSteps},owner),
           item.reviews?.length?story(evidenceSteps.filter(step=>!reviewAnchors.has(step.id)),owner):null,
-          acceptanceList(item.checklist,item.reviewedAt),invariantList(item.invariants,item.reviewedAt,owner),
+          acceptanceList(item.checklist,item.reviewedAt),invariantList(item.invariants,item.reviewedAt,owner,item.invariantsOutOfScope),
           item.verdict?h('p',null,item.verdict):null,
           memoryUsageLine(item.codebaseMemoryUsage),
           conversation(goal),!goal.active?withEarlier(goal).earlier?.map(earlier=>button('Earlier run · '+earlier.title,()=>open(earlier))):null,
@@ -666,6 +666,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,tab,setTab})
           item.team?.map(member=>h('p',{class:'desk-team-line'},h('strong',null,member.name),member.tail?' · '+member.tail.text:null)),
           workers.length?h('ul',{class:'desk-models','aria-label':'Live worker models'},workers.map(worker=>h('li',null,
             (worker.name??worker.role)+' · '+worker.model+' ('+worker.cli+(worker.reasoning?', '+worker.reasoning:'')+')'))):null),
+        context('Spend',spendBlock(h,goal,item===goal||!outcome&&goal.outcomes.length>1?undefined:item)),
         context('Findings',findingsBlock(item,true)),
         item.caseList?.length?context('Closed case list',h('ul',{'aria-label':'Closed case list'},
           item.caseList.map(item=>h('li',null,h('code',null,item.id),' · '+item.text)))):null,
@@ -675,6 +676,16 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,tab,setTab})
         context('Dependencies',dependencies.length?h('ul',null,dependencies.map(ticket=>h('li',null,
           button([...new Set([ticketLabel(ticket),ticket.title])].join(' '),()=>open(goal,ticket)))))
           : h('p',{class:'muted'},item.after?.length?item.after.join(', '):'No prerequisites.')))));
+}
+
+/** Recorded agent spend: the ticket and each repair round, or the goal and each ticket; dollars are estimated (#619). */
+function spendBlock(h, goal, ticket) {
+  const line = (label, spend) => h('li',null,h('span',{class:'muted'},label+' · '),spendText(spend));
+  if (ticket) return ticket.spend ? h('ul',{class:'desk-spend','aria-label':'Spend'},line('This ticket',ticket.spend.spend),
+    ...ticket.spend.repairs.map(({round,spend})=>line('Repair '+round,spend))) : h('p',{class:'muted'},'No spend recorded for this ticket.');
+  const tickets = goal.outcomes.filter(item=>item.spend);
+  return goal.spend ? h('ul',{class:'desk-spend','aria-label':'Spend'},line('Whole goal',goal.spend),
+    ...tickets.map(item=>line(ticketLabel(item),item.spend.spend))) : h('p',{class:'muted'},'No spend recorded for this goal.');
 }
 
 function eventHistory({h},item) {
