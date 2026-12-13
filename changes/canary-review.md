@@ -1,0 +1,1 @@
+- Project limits follow linked worktrees; when several projects share one repository, the tightest of their caps applies. Busy reservations queue work, slot releases retry a busy reservation store, and timed-out checks have a bounded recovery window. Historical CI keeps the policy recorded for its delivery.

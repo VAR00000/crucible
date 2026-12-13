@@ -3191,11 +3191,21 @@ test('39 a squash merge of one or several goals confirms their delivery without 
   assert.equal((await read())[0]!.state,'delivered');
 });
 
+test('a completed goal without tickets never claims a delivery',()=>{
+  const view=goalView(goal({status:'COMPLETED',outcomes:[]}),NOW);
+  assert.deepEqual([view.state,view.result,view.step],['stopped','completed','Delivery not confirmed']);
+});
+
 test('a candidate-less legacy delivery is labeled unverified and only counts after workflow completion',()=>{
   const facts=outcome({ticket:ticket('41'),receipt:{status:'Delivered'},events:[event('Delivered',1)]});
   for(const ciChecks of [undefined,[]])for(const status of ['RUNNING','FAILED','COMPLETED']){
     const view=goalView(goal({status,ciChecks,outcomes:[facts]}),NOW);
     assert.equal(view.outcomes[0]?.step,'Delivered (not verified)');
+    if(status==='COMPLETED'){
+      // The goal keeps the ticket's unverified label and still counts as delivered once the run completed.
+      assert.equal(view.step,'Delivered (not verified)');
+      assert.equal(watchObservation(dashboardView([view],context)).candidates.find(c=>c.event.kind==='goal-ended')?.event.state,'delivered');
+    }
     assert.equal(outcomeStatus(view.outcomes[0]!).rowStatus,'Delivered (not verified)');
     assert.notEqual(view.outcomes[0]?.pipeline.find(step=>step.name==='Merged')?.state,'done');
     assert.equal(dashboardTickets(dashboardView([view],context))[0]?.bucket==='delivered',status==='COMPLETED');
@@ -3558,6 +3568,14 @@ test('goal facts read the planning policy and ticket labels from the same retain
       assert.equal((await read()).state,'stopped',JSON.stringify(mismatch));
     }
     writeReview(scope);
+    const priorHash='b'.repeat(64);
+    writeReview({...scope,policyHash:priorHash});
+    writeFileSync(join(ciDir,'ci-evidence.json'),JSON.stringify({...receipt,policyHash:priorHash}));
+    writeFileSync(join(secondDirectory,'ci-evidence.json'),JSON.stringify({...secondReceipt,policyHash:priorHash}));
+    assert.equal((await read()).state,'delivered','retained Runner policy survives a helper upgrade');
+    writeReview(scope);
+    writeFileSync(join(ciDir,'ci-evidence.json'),JSON.stringify(receipt));
+    writeFileSync(join(secondDirectory,'ci-evidence.json'),JSON.stringify(secondReceipt));
     const later=await commit('Later target delivery');
     assert.equal((await read()).state,'delivered','delivery is recovered through target ancestry');
     await git.command(repo,'update-ref','refs/heads/main',base,later);

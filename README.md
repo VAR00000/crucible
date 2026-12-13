@@ -187,6 +187,8 @@ Keep the integration branch in `target`. Configure `"deliveryBranches": ["featur
 
 ## Operating Crucible
 
+Project limits follow linked worktrees; projects sharing a repository share its tightest caps. A busy reservation queues work. After a timed-out check exhausts its recovery window, restore the environment and use **Re-check** on the existing ticket.
+
 | Dashboard view | What to look for |
 | --- | --- |
 | **Now** | Running and waiting tickets grouped by project, with the current role, recent activity and ticket details. Look under **History** for finished work and **Drafts** for intake drafts. |

@@ -1249,7 +1249,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   }
   if (!running) {
     return {...base,state:'stopped',step:goal.status==='RUNNING'?'Run ended; refreshing':
-      facts.deliveryMatch==='missing'||facts.deliveryMatch===undefined&&landedCandidate?'Delivery not confirmed':'Not delivered',pipeline};
+      facts.deliveryMatch==='missing'||landedCandidate?'Delivery not confirmed':'Not delivered',pipeline};
   }
   const waitingToStart = !facts.events.length && !facts.started && !needs;
   if (facts.paused || (goal.paused && !waitingToStart)) return hold(), {...base,state:'waiting',step:facts.pausing||goal.paused==='pausing'?'Pausing':'Paused',pipeline,
@@ -1540,7 +1540,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
         active:false,needsYou:fresh,reason:line,headline:line,actions:fresh?['dismiss']:[]};
     }
     const report = outcomes.length>0&&outcomes.every(outcome=>outcome.step==='Report ready');
-    if (report||completed<outcomes.length) return {...base,state:report?'finished':'stopped',result:'completed',step:report?'Report ready':'Delivery not confirmed',since:ended,endedAt:ended,rounds,pipeline,
+    if (report||!outcomes.length||completed<outcomes.length) return {...base,state:report?'finished':'stopped',result:'completed',step:report?'Report ready':'Delivery not confirmed',since:ended,endedAt:ended,rounds,pipeline,
       active:false,needsYou:false,actions:[],...(goal.dependentContinuationProblem?{reason:goal.dependentContinuationProblem}:{})};
     const deliveryNote = [outcomes.length<=1?unavailableReview:undefined,goal.dependentContinuationProblem].filter(Boolean).join(' ');
     const continuation=goal.dependentContinuation;

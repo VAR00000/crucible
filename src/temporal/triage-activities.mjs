@@ -1,6 +1,6 @@
 // The Orchestrator's triage of a stopped ticket: building its turn and the independent ruling review, reading
 // their answers, and the ticket's decision records (kept with its findings ledger across reruns).
-import {existsSync,readFileSync,readdirSync,statSync} from 'node:fs';
+import {existsSync,readFileSync,readdirSync,realpathSync,statSync} from 'node:fs';
 import {isAbsolute,join,relative,resolve} from 'node:path';
 import {ApplicationFailure} from '@temporalio/activity';
 import {architectureRules} from '../architecture.ts';
@@ -293,6 +293,29 @@ export async function revokeTicketDecision(location,decision){
 }
 
 /** Admits one invocation at its start against the project's parallelism and the machine. */
+// The shared git directory of an invocation's checkout, so linked worktrees share their repository's caps.
+// A directory that does not resolve has no repository slot store: it takes the machine-wide admission below,
+// as before, rather than failing admission or release on every retry and holding the ticket forever.
+async function dispatchRepository(invocation){
+  try{
+    return realpathSync.native(await new GitDelivery().command(invocation.cwd,'rev-parse','--path-format=absolute','--git-common-dir'));
+  }catch{return undefined;}
+}
+
+/**
+ * Projects registered for one repository share its reservation store, so the tightest cap of any of them applies.
+ * A new target needs a new project identity, which leaves several projects on one repository.
+ */
+export function strictestParallelism(list){
+  const caps=list.filter(item=>item&&typeof item==='object');
+  if(!caps.length)return list.find(item=>item!==undefined);
+  const merged={};
+  for(const item of caps)for(const [key,value] of Object.entries(item)){
+    if(typeof value==='number')merged[key]=merged[key]===undefined?value:Math.min(merged[key],value);
+  }
+  return merged;
+}
+
 export async function acquireDispatchSlot(invocation,owner,workflowId,wait){
   return acquireDispatchSlotWithSample(invocation,owner,workflowId,wait);
 }
@@ -301,11 +324,23 @@ export async function acquireDispatchSlotWithSample(invocation,owner,workflowId,
   const {admitDispatch,dispatchTicket}=await import('./dispatch-slots.mjs');
   const {Context}=await import('@temporalio/activity');
   let parallelism;
-  try{
-    const state=process.env.HERDR_TEMPORAL_FACTORY_STATE;
-    if(state){const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
-      try{parallelism=store.projects().find(project=>invocation.cwd.toLowerCase().startsWith(project.repo.toLowerCase()))?.parallelism;}finally{store.close();}}
-  }catch{/* Auto. */}
+  const stateRoot=process.env.HERDR_TEMPORAL_FACTORY_STATE;
+  const repository=await dispatchRepository(invocation);
+  if(repository&&stateRoot&&existsSync(join(stateRoot,'factory.sqlite'))){
+    const store=new FactoryStore(join(stateRoot,'factory.sqlite'),{readOnly:true});
+    let projects;
+    try{projects=store.projects();}finally{store.close();}
+    const matches=[];
+    for(const project of projects){
+      const path=join(project.repo,'.git');
+      try{
+        if(!existsSync(path))continue;
+        const common=statSync(path).isDirectory()?realpathSync.native(path):await dispatchRepository({cwd:project.repo});
+        if(common===repository)matches.push(project);
+      }catch{/* A moved or broken project checkout cannot own this worktree. */}
+    }
+    parallelism=strictestParallelism(matches.map(project=>project.parallelism));
+  }
   let client;try{client=Context.current().client;}catch{/* Outside a worker. */}
   const stale=client?async other=>{
     try{const {status}=await client.workflow.getHandle(other.slice(0,other.lastIndexOf('/'))).describe();return status.name!=='RUNNING';}catch{return false;}
@@ -319,7 +354,11 @@ export async function acquireDispatchSlotWithSample(invocation,owner,workflowId,
     }catch{/* An unavailable remote admission still needs ordinary local admission. */}
     try{
       return await admitDispatch({...request,kind:invocation.checkName!==undefined||invocation.checkTier?'local':'agent',sample:sample?.()});
-    }catch{
+    }catch(error){
+      if(repository){
+        if(/database is (?:locked|busy)/i.test(error.message))return {admitted:false,reason:'queued: repository reservation busy'};
+        throw error;
+      }
       if(!machineLeasesEnabled())return {admitted:true};
       // Some direct invocations have no repository slot store. The native wrapper still takes a machine reservation.
       const {MachineLeases}=await import('../machine-leases.ts');
@@ -334,11 +373,21 @@ export async function acquireDispatchSlotWithSample(invocation,owner,workflowId,
   return {admitted:true};
 }
 
+const releaseBusyAttempts=3;
+
 export async function releaseDispatchSlot(invocation,owner){
   const {releaseDispatch}=await import('./dispatch-slots.mjs');
-  try{await releaseDispatch({repo:invocation.cwd,owner});}
+  // A busy reservation store is retried here: decision turns run this activity only once.
+  for(let attempt=1;;attempt++)try{await releaseDispatch({repo:invocation.cwd,owner});return;}
   catch(error){
+    if(attempt<releaseBusyAttempts&&/database is (?:locked|busy)/i.test(String(error?.message))){
+      await new Promise(done=>setTimeout(done,500*attempt));
+      continue;
+    }
     // The fallback reuses this owner. Temporal must retry the release before the next admission.
     if(invocation.remoteWriter&&existsSync(join(invocation.directory,remoteWriterFallbackFile)))throw error;
+    // A repository slot store must release before the next admission.
+    if(await dispatchRepository(invocation))throw error;
+    return;
   }
 }

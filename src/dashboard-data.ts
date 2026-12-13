@@ -1266,10 +1266,12 @@ export class DashboardData {
               !!delivered?.verifiedCandidate&&delivered.deliveredCommit===landed||
               other.settlement?.outcome==='Delivered'&&!!other.settlement.verifiedCandidate&&other.settlement.commit===landed;
           }):binding?[binding]:[];
-          const effective=receipt?.satisfaction||settlement?.alreadySatisfied?capturedProject:
-            await affectedChecksForCandidate(capturedProject,capturedProject.repo,base,candidate,git);
-          const policyHash=verificationPolicyHash(effective);
-          const recordedPolicy=joint?.policyHash??observedMerge?.policyHash??(!observedMerge?review?.policyHash:undefined);
+          // Only a bound Runner record can establish a historical policy. Never adopt a CI receipt's own hash.
+          const recordedPolicy=joint?.policyHash??observedMerge?.policyHash??
+            (landed&&review?.base===base&&(!member||member===landed)?review.policyHash:undefined);
+          const policyHash=landed&&recordedPolicy?recordedPolicy:verificationPolicyHash(
+            receipt?.satisfaction||settlement?.alreadySatisfied?capturedProject:
+              await affectedChecksForCandidate(capturedProject,capturedProject.repo,base,candidate,git));
           if(!recordedPolicy||recordedPolicy===policyHash){
             const retained=retainedCiEvents(native,sources,capturedProject.ciChecks,candidate,base,policyHash);
             retainedCi=currentCiReceipts(retained,deliveryEvents,currentAttempt);

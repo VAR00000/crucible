@@ -289,6 +289,10 @@ While `triage.autoApply` is off, Crucible runs a dry run: each rule, split or na
 
 A proposal is refused before review when its text claims who settled it (for example "Settled by the owner" or "Owner:"), when it contains invisible or bidirectional formatting characters the requirements don't use, or when `amendsAcceptance` holds anything but acceptance line numbers. A reviewer answer clears only when every entry of its `conflicts`, `overrules`, `cases` and `citations` lists can be read.
 
+When a timed-out check returns the same candidate after repair, the Runner watches for changed inputs for up to one more check timeout. If inputs stay unchanged it asks for Re-check and yields ticket capacity. Project limits apply across linked worktrees. When several projects share one repository, the tightest of their caps applies. A busy repository reservation queues new starts until admission succeeds.
+
+Historical CI uses the policy recorded for that delivery where available. Fresh check reuse still requires the current policy. A legacy delivery without a candidate shows as Delivered (not verified) on both the ticket and its goal.
+
 A missing prerequisite in a candidate check goes back to the Developer even if it is restored during the wait. The wait uses the check's configured timeout, or the default check timeout when the command has no deadline. A check that ran and failed after a passed review can run once more on the same candidate and base before it goes back to the Developer. Repeated failure on unchanged source can leave the ticket held for **Re-check**. Restore the prerequisite, then choose **Re-check** to rerun the recorded command on the retained candidate. **Run again** starts a new request for a ticket whose run has stopped.
 
 `holds.ownerTimeoutHours` defaults to 168 hours (seven days) and can be set in the global `config.json` or overridden in the project `crucible.json`. When the owner hold expires, the outcome ends Blocked with its blocker and dependent reasons preserved, and Crucible comments on the tracker ticket with instructions for starting another attempt.

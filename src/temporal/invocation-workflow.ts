@@ -40,7 +40,7 @@ import {DEFAULT_CHECK_TIMEOUT_MS,DEFAULT_COMMAND_TIMEOUT_MS} from '../timeouts.t
 import type {StoppedTemporalPublication,UnlaunchedTemporalPublication} from '../repository-ownership.ts';
 import {CHECK_FIXTURE_PREREQUISITE,CRUCIBLE_GUARD_DENIED,PLANNING_ARCHITECTURE_CHANGED,PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED,checkFixtureResumeCondition,costBudgetHold,temporalErrorSignatures} from '../temporal-evidence-signatures.ts';
 import {DEFAULT_MAX_REPAIR_ROUNDS,eligibleNarrowing,LoopController,MERGE_CONFLICT_STAGE,nextLoopAction,SENT_BACK_STAGE,submissionRejection,type LoopAction,type RepairKinds} from '../loop-controller.ts';
-import {finishTicket,startTicketAttempt,type TicketState} from './ticket-state.ts';
+import {recoveryDelay,finishTicket,startTicketAttempt,type TicketState} from './ticket-state.ts';
 import {busyCheckEndpoint,busyCheckOutput,ENVIRONMENT_UNAVAILABLE_EXIT,environmentUnavailableOutput,legacyBusyCheckOutput} from '../check-resource-output.ts';
 import {missingBuildStepHold,type BuildStepEvidence} from '../project-check-step.ts';
 import {artifactComponentStart,boundedPlanningResumeDirectory,suffixedArtifactDirectory} from '../temporal-planning-artifact.ts';
@@ -1504,13 +1504,14 @@ function observeAttemptPhase(run:TicketRun,phase:AttemptPhase,holder?:string){
   run.ticketState={phase};
 }
 
-function observeStage(run:TicketRun,stage:string,spec:Invocation,candidate?:string,base?:string,detail?:string,check?:TemporalLifecycleEvent['check'],at?:string,ci?:TemporalLifecycleEvent['ci']){
+function observeStage(run:TicketRun,stage:string,spec:Invocation,candidate?:string,base?:string,detail?:string,check?:TemporalLifecycleEvent['check'],at?:string,ci?:TemporalLifecycleEvent['ci'],deliveryPolicy?:string){
   if(stage==='Checking'||stage==='Waiting for CI')observeAttemptPhase(run,'checking');
   if(stage==='Verifying')observeAttemptPhase(run,'reviewing');
   run.activeRecoveredVerifier=stage==='Verifying'&&spec.agent?.role==='verifier'&&
     spec.directory.length-artifactComponentStart(spec.directory)>255?spec:undefined;
   run.lifecycle.push({sequence:++run.lifecycleSequence,revision:run.amendments.applied,stage,
     invocation:spec.id,directory:spec.directory,...(candidate?{candidate}:{}),...(base?{base}:{}),...(detail?{detail}:{}),
+    ...(deliveryPolicy?{policyHash:deliveryPolicy}:{}),
     ...(check?{check}:{}),...(ci?{ci}:{}),...(at?{at}:check||ci?{at:new Date().toISOString()}:{})});
   if(run.lifecycle.length>20)run.lifecycle.shift();
 }
@@ -1523,7 +1524,8 @@ function blockedAssignmentOutcome(run:TicketRun,result:InvocationOutcome):Invoca
 
 function recordVerdict(run:TicketRun,outcome:InvocationOutcome,attemptPolicy:Policy|undefined,recordedSupersededAttempt:boolean){
   const needsRepair=run.review?.repair&&outcome.verification?.status==='rejected'&&!outcome.verification.outsideContribution;
-  if(outcome.delivery?.status==='delivered')observeStage(run,'Delivered',run.owner,outcome.delivery.commit,outcome.verification?.base);
+  if(outcome.delivery?.status==='delivered')observeStage(run,'Delivered',run.owner,outcome.delivery.commit,outcome.delivery.base??outcome.verification?.base,
+    undefined,undefined,undefined,undefined,outcome.delivery.policyHash);
   else if(outcome.assignment?.phase==='Contributed')observeStage(run,'Contributed',run.owner,outcome.assignment.candidate,outcome.assignment.base,
     outcome.assignment.integrated?'Already integrated in the lead head':undefined);
   else if(outcome.assignment?.phase==='Completed')observeStage(run,'Completed',run.owner,outcome.verification?.candidate,outcome.verification?.base);
@@ -3014,8 +3016,12 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
           observeStage?.('Waiting',failed.spec,candidate,review.base,
             'Required check timed out. Watching its execution environment for a correction before retrying.',failed.progress);
           let delayMs=1000;
+          const until=patched('bounded-deadline-recovery-v1')
+            ?Date.now()+(next.timeoutMs||DEFAULT_CHECK_TIMEOUT_MS):Infinity;
           while(!changed){
-            await sleep(delayMs);
+            const delay=recoveryDelay(Date.now(),until,delayMs);
+            if(!delay)break;
+            await sleep(delay);
             if(boundary)await boundary();
             if(review.concurrentDelivery&&review.project){
               const target=await assessment.readDeliveryBase(review.project);
