@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
@@ -10,6 +10,7 @@ import {captureInstructions,engineeringGuidance,engineeringMethods,installNative
 import {copilotCommand,copilotIntakeCommand} from '../src/copilot.ts';
 import {FactoryStore} from '../src/store.ts';
 import {loadProject} from '../src/project.ts';
+import {projectSetupFindings} from '../src/project-setup-findings.ts';
 import {ROLE_ASSIGNMENT as ROLE_ASSIGNMENT_TEXT,ROLE_EVIDENCE as ROLE_EVIDENCE_TEXT} from '../src/invariant-verdict.ts';
 
 
@@ -48,7 +49,7 @@ test('the generic method understands first, answers the stack questions from pri
   // The planning contract is the one copy; the native Orchestrator receives its sections.
   const intake=readFileSync(resolve('prompts/roles/planning.md'),'utf8');
   assert.match(intake,/keep the invariant and adjust the request, or change the decision/);
-  assert.match(intake,/`changesDecision:\[<invariant number>\]`/);assert.match(intake,/a bare proceed on a scope line does not/);
+  assert.match(intake,/`changesDecision:\[<invariant number or ID>\]`/);assert.match(intake,/a bare proceed on a scope line does not/);
 });
 
 test('architecture models cross-run state before tickets and designs the simplest stage first',()=>{
@@ -407,4 +408,119 @@ test('feature delivery scopes invariants from integration across earlier commits
   };
   assert.deepEqual(indexes({branch:'main'}),[1,3,4]);
   assert.deepEqual(indexes({branch:'feature/a',integration:'main',integrationBase:base}),[1,2,3,4]);
+});
+
+test('modular invariants retain identity across moves and coexist with numbered rules',t=>{
+  const root=mkdtempSync(join(tmpdir(),'modular-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const dir=join(root,'docs/invariants');
+  mkdirSync(dir,{recursive:true});
+  const body='## LEDGER-001\nAppend only.\nscope: src/ledger/\ncheck: ledger (fast)\n';
+  writeFileSync(join(dir,'ledger.md'),body);
+  const first=recordedArchitecture(root)?.invariants?.[0];
+  assert.ok(first);
+  assert.deepEqual(first.scope,['src/ledger/']);
+  assert.match(first.rule,/LEDGER-001.*Append only.*check: ledger/);
+  writeFileSync(join(root,'ARCHITECTURE.md'),'## Invariants\n1. Keep this.');
+  rmSync(join(dir,'ledger.md'));
+  writeFileSync(join(dir,'other.md'),'## API-002\nKeep APIs.\n'+body);
+  const items=recordedArchitecture(root)!.invariants!;
+  assert.equal(items.length,3);
+  assert.deepEqual(items[0],{index:1,rule:'Keep this.'});
+  assert.equal(items.find(i=>i.rule.includes('LEDGER-001'))?.index,first.index);
+  // An invalid rule file keeps the numbered rules and reports why the named ones are missing, so a repair ticket still runs.
+  writeFileSync(join(dir,'duplicate.md'),body);
+  let broken=recordedArchitecture(root)!;
+  assert.match(broken.moduleError!,/duplicate.*LEDGER-001/i);
+  assert.deepEqual(broken.invariants,[{index:1,rule:'Keep this.'}]);
+  assert.ok(broken.warnings?.some(line=>/docs\/invariants\/ could not be read.*LEDGER-001/i.test(line)));
+  writeFileSync(join(dir,'duplicate.md'),'## BAD-001\nscope: src/');
+  broken=recordedArchitecture(root)!;
+  assert.match(broken.moduleError!,/empty.*BAD-001/i);
+  const files={error:undefined,files:['src/a.ts','ARCHITECTURE.md']} as unknown as Parameters<typeof projectSetupFindings>[1];
+  const findings=projectSetupFindings({repo:root,checks:[]} as unknown as Parameters<typeof projectSetupFindings>[0],files,{includeReady:true});
+  assert.ok(findings.some(item=>item.kind==='architecture'&&/could not be read.*BAD-001/.test(item.line)));
+  assert.ok(findings.some(item=>item.ready&&/found in ARCHITECTURE\.md\./.test(item.line)));
+  rmSync(join(dir,'duplicate.md'));
+  // A `##` line in fenced code belongs to its rule.
+  writeFileSync(join(dir,'fenced.md'),'# Docs\n## DOCS-001\nShow headings like this:\n```markdown\n## Usage\n```\nKeep them.\n');
+  const fenced=recordedArchitecture(root)!;
+  assert.equal(fenced.moduleError,undefined);
+  assert.match(fenced.invariants!.find(item=>item.id==='DOCS-001')!.rule,/## Usage.*Keep them\./);
+});
+
+test('a linked docs folder without named rules still loads the numbered rules',{skip:process.platform==='win32'&&'symlinks need privileges on Windows'},t=>{
+  const root=mkdtempSync(join(tmpdir(),'modular-link-')),shared=mkdtempSync(join(tmpdir(),'modular-shared-'));
+  t.after(()=>{rmSync(root,{recursive:true,force:true});rmSync(shared,{recursive:true,force:true});});
+  writeFileSync(join(root,'ARCHITECTURE.md'),'## Invariants\n1. Keep this.');
+  symlinkSync(shared,join(root,'docs'),'dir');
+  const plain=recordedArchitecture(root)!;
+  assert.deepEqual(plain.invariants,[{index:1,rule:'Keep this.'}]);
+  assert.equal(plain.moduleError,undefined);
+  mkdirSync(join(shared,'invariants'));
+  writeFileSync(join(shared,'invariants/a.md'),'## LINK-001\nLinked.');
+  assert.match(recordedArchitecture(root)!.moduleError!,/through a link: docs/);
+});
+
+test('an outcome can change a named rule by its ID',async()=>{
+  const {validChangesDecision}=await import('../src/planning.ts');
+  const {namedInvariantIndex}=await import('../src/architecture.ts');
+  assert.deepEqual(validChangesDecision(['LEDGER-001',2,'LEDGER-001']),[namedInvariantIndex('LEDGER-001'),2]);
+  assert.throws(()=>validChangesDecision(['ledger one']),/IDs of named rules/);
+});
+
+test('committed invariant modules preserve source, scope, excerpts and verdict obligations',async t=>{
+  const {committedInvariants,invariantExcerpt,scopeVerifierArchitecture,projectSteeringNotice}=await import('../src/architecture.ts');
+  const {suppliedAssignment,suppliedInvariants,omittedInvariants,isArchitectureRecord,invariantFindings}=await import('../src/invariant-verdict.ts');
+  const source='docs/invariants/accounts.md';
+  const {root,repo,write,commit,base}=scopedRepo('modules-','# Map',{
+    [source]:'## LEDGER-001\n'+'Append only. '.repeat(80)+'\nscope: ledger/\n## API-002\nKeep APIs.\nscope: api/',
+    'ledger/a':'a','api/b':'b'});
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const architecture=recordedArchitecture(repo)!;
+  assert.doesNotMatch(projectSteeringNotice(repo)??'',/inactive/);
+  const candidate=commit(()=>write('ledger/a','c'));
+  write(source,'## OTHER-003\nUncommitted.');
+  assert.deepEqual(invariantExcerpt(committedInvariants(repo,base)),architecture.invariants);
+  const input=ROLE_ASSIGNMENT_TEXT+JSON.stringify({architecture})+ROLE_EVIDENCE_TEXT;
+  const assignment=suppliedAssignment(scopeVerifierArchitecture(input,repo,base,candidate));
+  const {invariants}=suppliedInvariants(assignment);
+  assert.deepEqual(invariants.map(i=>i.id),['LEDGER-001']);
+  assert.ok(invariants[0]!.rule.includes(source));
+  assert.equal(omittedInvariants(assignment)[0]?.id,'API-002');
+  assert.equal(isArchitectureRecord(source),true);
+  assert.equal(invariantFindings(invariants,[],{changesDecision:[],recordChanged:false}).length,1);
+});
+
+test('a mistaken scope on a named rule names its file and ID',async()=>{
+  const {scopeInvariants}=await import('../src/architecture.ts');
+  const {warnings}=scopeInvariants([{index:3,rule:'**Three** x',scope:['nope/']},
+    {index:99,id:'LEDGER-001',source:'docs/invariants/ledger.md',rule:'**LEDGER-001** y',scope:['src/ledgr/']}],['a.ts'],()=>new Map());
+  assert.match(warnings[0]!,/^ARCHITECTURE\.md invariant 3, docs\/invariants\/ledger\.md LEDGER-001 scope names a path/);
+});
+
+test('a Verifier that reports a named rule by its ID still answers for it',async()=>{
+  const {invariantFindings}=await import('../src/invariant-verdict.ts');
+  const {namedInvariantIndex}=await import('../src/architecture.ts');
+  const index=namedInvariantIndex('LEDGER-001'),rules=[{index,id:'LEDGER-001',source:'docs/invariants/l.md',rule:'**LEDGER-001** x'}];
+  assert.deepEqual(invariantFindings(rules,[{index:'LEDGER-001',status:'held',evidence:'e'}],{changesDecision:[],recordChanged:false}),[]);
+  assert.deepEqual(invariantFindings(rules,[{id:'LEDGER-001',status:'held',evidence:'e'}],{changesDecision:[],recordChanged:false}),[]);
+  assert.equal(invariantFindings(rules,[{index:'OTHER-001',status:'held'}],{changesDecision:[],recordChanged:false}).length,1);
+});
+
+test('a nested fence with an info string stays inside its rule, and a committed bad module keeps the numbered rules',t=>{
+  const root=mkdtempSync(join(tmpdir(),'modular-fence-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(join(root,'docs/invariants'),{recursive:true});
+  writeFileSync(join(root,'ARCHITECTURE.md'),'## Invariants\n1. Keep this.');
+  writeFileSync(join(root,'docs/invariants/a.md'),'## DOCS-001\nExample:\n````markdown\n```js\n## Usage\n```\n````\nDone.\n');
+  const loaded=recordedArchitecture(root)!;
+  assert.equal(loaded.moduleError,undefined);
+  assert.equal(loaded.invariants!.length,2);
+  const git=(...args:string[])=>execFileSync('git',['-c','user.name=t','-c','user.email=t@example.invalid',...args],{cwd:root,encoding:'utf8'}).trim();
+  git('init','-q');
+  writeFileSync(join(root,'docs/invariants/b.md'),'## DOCS-001\nDuplicate.\n');
+  git('add','-A');git('commit','-qm','base');
+  return import('../src/architecture.ts').then(({committedInvariants})=>
+    assert.deepEqual(committedInvariants(root,git('rev-parse','HEAD')),[{index:1,rule:'Keep this.'}]));
 });

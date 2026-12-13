@@ -764,7 +764,25 @@ For npm test commands, `herdrFactoryCheckInputs` in `package.json` can bind tool
 
 ### Architecture invariants
 
-The Developer and Verifier receive the numbered rules under `## Invariants` in the target's root `ARCHITECTURE.md`. The Verifier reports each supplied rule as `held`, `violated` or `changed`. A missing report or a violation rejects the ticket.
+The Developer and Verifier receive numbered rules under `## Invariants` in the target's root `ARCHITECTURE.md` and named rules in `docs/invariants/*.md`. Both formats can coexist. Only the root overview counts toward the architecture word budget.
+
+For example, put these rules in `docs/invariants/ledger.md`:
+
+```markdown
+## LEDGER-001
+
+Never overwrite a posted entry.
+scope: src/ledger/, src/billing/
+check: ledger append test (fast)
+
+## LEDGER-002
+
+Record the author of every adjustment.
+```
+
+Use regular Markdown files directly in that directory. Each file may start with one level-one title. Start every rule with a level-two heading containing only its unique uppercase ID ending in a hyphen and digits. Keep that ID when editing or moving a rule. Fenced code inside a rule stays part of it. An invalid heading, empty rule, duplicate ID or a linked `docs/invariants` directory stops every named rule from loading: the numbered rules still apply, and the Developer, Verifier and setup findings show the error until it is fixed. Reserve the directory for rules. A named rule carries its ID, source path and a stable numeric index derived from its ID (one plus the first six SHA-256 bytes as a big-endian integer). Verdicts use that supplied index; `changesDecision` takes the index or the ID itself (`["LEDGER-001"]`). A collision counts as a duplicate. Existing numbered rules keep their numbers.
+
+The Verifier reports each supplied rule as `held`, `violated` or `changed`. A missing report or a violation rejects the ticket.
 
 An invariant can apply to part of the repository. Put a `scope:` line of its own under the rule. List repository paths separated by commas, using the [affected check](#project-owned-affected-checks) path rules: a directory ends in `/` (`dir/**` means the same), and any other path names one exact file.
 

@@ -109,9 +109,13 @@ export function projectSetupFindings(project:SetupConfiguration,listing:SetupFil
   if(!existing&&!includeReady)return missing;
   const {repo}=project, findings:ProjectSetupFinding[]=[];
   const architecture=recordedArchitecture(repo);
+  if(architecture?.moduleError)findings.push({kind:'architecture',
+    line:`The named invariants in docs/invariants/ could not be read, so the Verifier checks none of them: ${architecture.moduleError}`});
   if(architecture?.invariants?.length){
-    if(includeReady)findings.push({kind:'architecture',line:'Readable architecture invariants found in ARCHITECTURE.md.',ready:true});
-  }else if(existing||includeReady){
+    const places=[...(architecture.invariants.some(item=>!item.id)?['ARCHITECTURE.md']:[]),...(architecture.invariants.some(item=>item.id)?['docs/invariants/']:[])];
+    if(includeReady)findings.push({kind:'architecture',line:`Readable architecture invariants found in ${places.join(' and ')}.`,ready:true});
+  }else if(architecture?.moduleError){/* Reported above. */}
+  else if(existing||includeReady){
     const root='ARCHITECTURE.md';
     let hasRoot=false;
     try{lstatSync(join(repo,root));hasRoot=true;}catch(error){hasRoot=(error as NodeJS.ErrnoException).code!=='ENOENT';}

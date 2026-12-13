@@ -8,7 +8,7 @@ import type {CiCheck,CiReceipt,CiRunProgress} from './ci-check.ts';
 import {readParallelism} from './machine-probe.ts';
 import {MachineLeases,type MachineLeaseSnapshot} from './machine-leases.ts';
 import {machineLeasesEnabled} from './machine-lease-settings.ts';
-import {execFile,execFileSync} from 'node:child_process';
+import {execFile} from 'node:child_process';
 import {projectGitEnvironment} from './project-git-environment.ts';
 import {GitDelivery} from './git.ts';
 import {affectedChecksForCandidate} from './startup.ts';
@@ -40,7 +40,7 @@ import {lastWorkerExit,readWorkerLog,workerLogger} from './worker-log.ts';
 import {workerStartCommand,type WorkerSupervisor} from './worker-supervision.ts';
 import {liveWorkerModel} from './native-worker-model.ts';
 import {archivedProjects} from './dashboard-archive.ts';
-import {documentInvariants,invariantExcerpt} from './architecture.ts';
+import {committedInvariants,invariantExcerpt} from './architecture.ts';
 import {loadProject} from './project.ts';
 import {projectSetupFindings,projectSetupFiles} from './project-setup-findings.ts';
 import type {Invocation} from './herdr.ts';
@@ -297,10 +297,8 @@ export function reviewedInvariants(directory:string,candidate?:string,repo?:stri
   if (!repo || !candidate || !/^[0-9a-f]{7,64}$/i.test(candidate)) return [];
   const key = repo+'\0'+candidate;
   if (!committed.has(key)) {
-    let document = '';
-    try {document = execFileSync(installedGit(repo),['-C',repo,'show',candidate+':ARCHITECTURE.md'],{env:projectGitEnvironment(),encoding:'utf8',windowsHide:true,timeout:5000,stdio:['ignore','pipe','ignore'],maxBuffer:4*1024*1024});}
-    catch {/* No such commit or no architecture document there. */}
-    committed.set(key,invariantExcerpt(documentInvariants(document).invariants));
+    try {committed.set(key,invariantExcerpt(committedInvariants(repo,candidate)));}
+    catch {return [];}
   }
   return committed.get(key)!;
 }

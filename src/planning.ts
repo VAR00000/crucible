@@ -1,4 +1,5 @@
 import {withoutCaseBlocks} from './closed-cases.ts';
+import {NAMED_INVARIANT_ID,namedInvariantIndex} from './architecture.ts';
 import {posix} from 'node:path';
 import {factoryObligation,factoryObligationFinding} from './factory-obligation.ts';
 import {validPrototype} from './prototype-delivery.ts';
@@ -189,12 +190,15 @@ export function validInputs(value:unknown):InputForm[]|undefined{
   });
 }
 
-/** The recorded invariants (their numbers in ARCHITECTURE.md) an outcome explicitly changes. */
+/**
+ * The recorded invariants an outcome explicitly changes: numbers in ARCHITECTURE.md, or IDs of named rules in
+ * docs/invariants (such as "LEDGER-001"), stored as the named rule's verdict number.
+ */
 export function validChangesDecision(value:unknown):number[]|undefined{
   if(value===undefined||value===null||Array.isArray(value)&&!value.length)return;
-  if(!Array.isArray(value)||value.some(item=>!Number.isSafeInteger(item)||item<1))
-    throw Error('changesDecision needs the numbers of the recorded invariants the outcome changes, for example [2]');
-  return [...new Set(value as number[])];
+  if(!Array.isArray(value)||value.some(item=>typeof item==='string'?!NAMED_INVARIANT_ID.test(item.trim()):!Number.isSafeInteger(item)||item<1))
+    throw Error('changesDecision needs the numbers of the recorded invariants the outcome changes, or the IDs of named rules, for example [2] or ["LEDGER-001"]');
+  return [...new Set(value.map(item=>typeof item==='string'?namedInvariantIndex(item.trim()):item as number))];
 }
 
 /** Agreed documents: relative paths inside the repository with their complete text. */

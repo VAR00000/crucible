@@ -194,7 +194,7 @@ test('Verifier guidance applies one rejection bar while reviewing recurring caus
     /Apply the caller's rejection and output rules/,
     /compare every supplied prior finding[^\r\n]*identify the round compared/,
   ])assert.match(review,rule);
-  assert.match(review,/For standalone review, read the applicable architecture document and ADRs\./);
+  assert.match(review,/For standalone review, read the applicable architecture document, `docs\/invariants\/\*\.md` and ADRs\./);
   assert.match(review,/A broken recorded invariant or decision or a removed, weakened or bypassed invariant check blocks the candidate in standalone review\./);
   assert.match(review,/A decision change requires explicit authorization and an updated record\./);
   const adaptation=readFileSync(resolve('prompts/roles/engineering-verifier.md'),'utf8');

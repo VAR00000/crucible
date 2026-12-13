@@ -60,7 +60,7 @@ Suppose a project adds an import command. The Orchestrator and owner agree on th
 3. **Verifier finding.** The first candidate skips duplicates in the CLI adapter. The Verifier traces the production callers and finds that a second entry point, scheduled import, writes the same batch twice. It reports invariant 1 as `violated`, cites the write path and explains how a repeat adds a duplicate. The runtime rejects the verdict for delivery and feeds the finding back to the Developer.
 4. **Repair and recheck.** The Developer moves the replay rule to the shared write path and adds a regression for the scheduled entry point. The Verifier traces both callers on the repaired commit and reports invariant 1 as `held` with evidence. Delivery still requires the configured checks to pass.
 
-Both roles get numbered rules in assignment JSON and a path to the complete Markdown. Long inlined rules are shortened and point to the full text. The runtime accepts numbered records in `ARCHITECTURE.md` and enforces the Verifier's report for each rule it supplied. The [architecture and invariants reference](ENGINEERING.md#architecture-and-invariants) describes the supported forms and the authorization required to change a rule.
+Both roles get numbered rules in assignment JSON and a path to the complete Markdown. Long inlined rules are shortened and point to the full text. The runtime accepts numbered records in `ARCHITECTURE.md` and named rules in `docs/invariants/*.md` and enforces the Verifier's report for each rule it supplied. The [architecture and invariants reference](ENGINEERING.md#architecture-and-invariants) describes the supported forms and the authorization required to change a rule.
 
 ## More examples
 

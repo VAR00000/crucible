@@ -44,7 +44,7 @@ function validPaths(paths:unknown):paths is string[]{
   return Array.isArray(paths)&&paths.every(validRepositoryPath);
 }
 
-const repositoryGit=(cwd:string)=>(args:string[],input?:string)=>execFileSync('git',['--no-replace-objects',...args],
+export const repositoryGit=(cwd:string,executable='git')=>(args:string[],input?:string)=>execFileSync(executable,['--no-replace-objects',...args],
   {cwd,input,env:projectGitEnvironment(),encoding:'utf8',windowsHide:true,timeout:5000,stdio:['pipe','pipe','ignore'],maxBuffer:16*1024*1024});
 
 /** The object type of each repository path at a commit: `tree`, `blob`, or undefined when the path does not exist there. */
