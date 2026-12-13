@@ -278,6 +278,79 @@ test('production scenario #863: setup finishes autostart and the superagent skil
   assert.equal(f.tasks.size, 1);
 });
 
+test('setup asks owner authority with the superagent, grants it before any chat connects, and ends with every decision and its source (#867)', async t => {
+  const f = fixture(t, {setupSuperagent: true});
+  writeFileSync(f.answerFile, readFileSync(f.answerFile, 'utf8') + 'Q16: all\n');
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+  const text = f.output.join('\n');
+  assert.match(text, /Granted superagent owner authority for every project\./);
+  const queue = new WatchQueue(f.state);
+  try { assert.deepEqual(queue.superagents.get('superagent').ownerProjects, ['*']); }
+  finally { queue.close(); }
+  assert.match(text, /^Setup decisions/m);
+  assert.match(text, /^Q8 .* 2 · answers file$/m);
+  assert.match(text, /^Q16 .* all · answers file$/m);
+  assert.match(text, /^Q7 .* auto · default$/m);
+  assert.match(text, /^Defaults applied without an answer: .*Q7.*Run setup again to answer them/m);
+});
+
+test('setup refuses to grant owner authority from inside a connected superagent chat, and keeps the answer unfinished (#867)', async t => {
+  const f = fixture(t, {setupSuperagent: true});
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+  const queue = new WatchQueue(f.state);
+  try {
+    const actor = {name: 'superagent', credential: queue.superagents.credential('superagent').credential};
+    queue.connectSuperagentChat(actor, 'owner-chat', Date.now(), 'chat-1');
+  } finally { queue.close(); }
+  // The chat runs setup itself with an answers file that grants owner authority.
+  Object.assign(f.env, {CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'chat-1'});
+  writeFileSync(f.answerFile, readFileSync(f.answerFile, 'utf8') + 'Q16: all\n');
+  f.output.length = 0;
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 1, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /Owner authority was not granted\. A connected superagent chat cannot grant owner authority/);
+  assert.match(f.output.join('\n'), /Setup stopped before it finished: owner authority\./);
+  const after = new WatchQueue(f.state);
+  try { assert.equal(after.superagents.get('superagent').ownerProjects, undefined); }
+  finally { after.close(); }
+  assert.deepEqual(readInstallation(f.root)!.unfinished, {steps: ['owner authority'], answers: {Q14: true, Q16: 'all'}});
+});
+
+test('setup asks owner authority interactively and defaults to deciding it per project (#867)', async t => {
+  const g = fixture(t, {setupSuperagent: true});
+  assert.equal(await g.run(['setup', '--dry-run']), 0, g.output.join('\n'));
+  const prompt = g.questions.find(question => question.startsWith('Q16'));
+  assert.ok(prompt, g.questions.map(question => question.split('\n')[0]).join('\n'));
+  assert.match(prompt, /cancel, pause, resume and re-plan.*cannot grant it to itself/s);
+  assert.match(prompt, /Default: ask/);
+  assert.match(g.output.join('\n'), /^Q16 .* ask · asked$/m);
+});
+
+test('a setup that stops records its unfinished steps and answers, and the next setup resumes them instead of skipping (#867)', async t => {
+  const f = fixture(t);
+  const project = join(f.base, 'first-project'), base = readFileSync(f.answerFile, 'utf8');
+  writeFileSync(f.answerFile, base + `Q13: ${JSON.stringify(project)}\n`);
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 1, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /Setup stopped before it finished: first project\./);
+  const stopped = readInstallation(f.root)!;
+  assert.deepEqual(stopped.unfinished?.steps, ['first project']);
+  assert.ok(stopped.unfinished?.answers.Q13 && samePath(stopped.unfinished.answers.Q13, project));
+
+  // Default answers do not drop the first project: the rerun applies the answer the stopped setup never applied.
+  f.output.length = 0;
+  assert.equal(await f.run(['setup', '--yes']), 1, f.output.join('\n'));
+  let text = f.output.join('\n');
+  assert.match(text, /The last setup stopped before it finished: first project\. This run finishes them\./);
+  assert.match(text, /^Q13 .* · stopped setup$/m);
+  assert.match(text, /Choose an existing repository directory for the first project\./);
+
+  // Once the owner answers it, the record is cleared.
+  writeFileSync(f.answerFile, base + 'Q13: skip\n');
+  f.output.length = 0;
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /^Q13 .* skip \/ local only · answers file$/m);
+  assert.equal(readInstallation(f.root)!.unfinished, undefined);
+});
+
 test('setup run from a canary ref records the canary channel for doctor and updates (#864)', async t => {
   const f = fixture(t);
   f.missing.add('git merge-base --is-ancestor HEAD origin/main');

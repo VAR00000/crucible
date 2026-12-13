@@ -16,7 +16,7 @@ import {dashboardTask, type DashboardTaskResult} from './dashboard-task.ts';
 import {canonicalPath, distributionRoot, inside, installationFile, installationStateTask, knownInstallationStates, pathKey, readInstallation, registerInstallation,
   samePath, temporalAddressKey,
   type Installation, type InstallAnswers, type ProjectDefaults} from './installation-profile.ts';
-import {collectAnswers, effectiveRoles, readAnswers, readQuestions, type Catalogs} from './installer-questions.ts';
+import {collectAnswers, decisionSummary, effectiveRoles, readAnswers, readQuestions, type AnswerSources, type Catalogs} from './installer-questions.ts';
 import {activationNeedsRecovery, checkUpdateCommandLinks, commandLinksMatch, createInstallerSystem, existingShims, firstCommand,
   readJson, repairMovedCommandLink, stateWritable, temporalComposeArgs, temporalComposeEnvironment,
   temporalPasswordFile, type CarryOver, type Goal, type Health, type InstallerSystem} from './installer-system.ts';
@@ -40,7 +40,9 @@ import {releaseRepository as publicRepository} from './public-releases.ts';
 import {compareReleaseVersions,releaseVersion,type ReleaseChannel} from './release-version.ts';
 import {describeOpen} from './update-carry-over.ts';
 import {inspectOwnerNotifications} from './owner-notifications.ts';
-import {inspectWatchSuperagents,inspectWatchQueue,WatchQueue} from './watch-queue.ts';
+import {inspectWatchSuperagents,inspectWatchQueue,isConnectedSuperagentChat,WatchQueue} from './watch-queue.ts';
+import {chatMarked,chatSessionIds} from './chat-cli.ts';
+import {chatCliAncestors} from './windows-job.ts';
 import {checkSuperagentSkills,installSuperagent,refreshInstalledSuperagentSkills,skillUpdateMessage,superagentSkillSource} from './superagent-install.ts';
 import {nativeOwnerTokens,reportOutput} from './report-output.ts';
 import {superagentDefaults} from './superagent-queue.ts';
@@ -1208,6 +1210,16 @@ async function uninstall(system: InstallerSystem, profile: Installation, opts: O
   return 0;
 }
 
+/** Whether setup runs inside a connected superagent chat, by the same markers and chat CLI ancestry as the CLI's owner check (#772). */
+function setupFromConnectedChat(system: InstallerSystem, state: string): boolean {
+  const sessionIds = chatSessionIds(system.env), marked = chatMarked(system.env);
+  if (!isConnectedSuperagentChat(state, sessionIds)) return false;
+  let ancestors: {pid: number; identity: string}[] = [];
+  try { ancestors = chatCliAncestors(process.pid); }
+  catch { if (!marked) return true; }
+  return isConnectedSuperagentChat(state, sessionIds, marked, ancestors);
+}
+
 async function setup(system: InstallerSystem, paths: Destination, opts: Options): Promise<number> {
   const dry = !!opts['dry-run'];
   const interactive = !opts.yes && !opts.answers;
@@ -1261,11 +1273,16 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     return 1;
   }
   const old = previous ? savedConfig(previous) : {};
+  // A setup that stopped resumes: its unfinished steps run again with the answers they still need (#867).
+  if (previous?.unfinished?.steps.length)
+    system.print(`The last setup stopped before it finished: ${previous.unfinished.steps.join(', ')}. This run finishes them.`);
+  const sources: AnswerSources = {};
   const collected = await collectAnswers(questions, supplied, {
-    current: previous ? applyCurrent(old, previous.answers) : undefined,
+    current: previous ? applyCurrent(old, previous.answers) : undefined, resume: previous?.unfinished?.answers,
     roots: [...defaultPaths],
-    catalogs: found, ask: interactive ? system.ask : undefined, print: system.print, separate,
+    catalogs: found, ask: interactive ? system.ask : undefined, print: system.print, separate, sources,
   });
+  const summary = () => decisionSummary(questions, answers, sources).forEach(line => system.print(line));
   const answers: InstallAnswers = {...collected, Q4: collected.Q4 ?? placeholder.answers.Q4,
     Q6: collected.Q6 ?? placeholder.answers.Q6};
   let profile: Installation = {...paths, version: 1, channel:'stable', ...previous, root: canonicalPath(answers.Q1), state: canonicalPath(answers.Q2), answers};
@@ -1327,7 +1344,9 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     if (answers.Q9.open) system.print('Would open the dashboard in the browser.');
     if (answers.Q13) system.print(`Would initialize ${answers.Q13} with detected checks.`);
     if (answers.Q14) system.print(`Would copy the superagent skill and register its identity for ${answers.Q4.cli}.`);
+    if (answers.Q14 && answers.Q16 === 'all') system.print('Would grant the superagent owner authority for every project.');
     system.print('Would run doctor and print the installation hand-over.');
+    summary();
     return 0;
   }
   if (!next) throw Error('Setup needs a backend and worker permissions.');
@@ -1342,6 +1361,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     : provisionCheckout(system,profile,checkout);
   if (!previous && !checkout) profile = {...profile, channel: clonedChannel(system, profile.root)};
   profile = {...profile, answers: {...profile.answers, Q13: null, Q14: false}};
+  delete profile.answers.Q16;
   if (answers.Q3.mode === 'bundled' && !profile.temporalProject)
     profile.temporalProject = 'crucible-temporal-' + randomBytes(8).toString('hex');
   if (!previous) saveProfile(profile, true);
@@ -1372,10 +1392,23 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     if (previous && !relink) throw Error('Command links changed during setup. Run setup again to authorize relinking.');
     await system.link(profile);
   }
-  // What is still to do, so a setup that stops names it; rerunning setup with the same answers finishes it (#864).
+  // What is still to do, so a setup that stops names it; rerunning setup finishes it with the answers it saved (#864, #867).
   const remaining = ['Temporal', 'dashboard', ...(answers.Q15 ? ['dashboard autostart'] : []),
-    ...(answers.Q14 ? ['superagent skill'] : []), 'doctor', ...(answers.Q13 ? ['first project'] : [])];
+    ...(answers.Q14 ? ['superagent skill'] : []), ...(answers.Q14 && answers.Q16 === 'all' ? ['owner authority'] : []),
+    'doctor', ...(answers.Q13 ? ['first project'] : [])];
   const finished = (step: string) => { const index = remaining.indexOf(step); if (index >= 0) remaining.splice(index, 1); };
+  // Records where setup stopped, so the next run resumes there with the answers it never applied (#867).
+  const stopped = () => {
+    // Only answers whose step has not run, and only real choices: a later default run must not re-apply a finished grant.
+    const unapplied = {
+      ...(answers.Q13 && remaining.includes('first project') ? {Q13: answers.Q13} : {}),
+      ...(answers.Q14 && remaining.includes('superagent skill') ? {Q14: true} : {}),
+      ...(answers.Q16 === 'all' && remaining.includes('owner authority') ? {Q14: true, Q16: 'all' as const} : {}),
+    };
+    try { saveProfile({...profile, unfinished: {steps: [...remaining], answers: unapplied}}); }
+    catch (error) { system.print(`Could not record where setup stopped. ${(error as Error).message}`); }
+    summary();
+  };
   let dashboardFailure: string | undefined;
   // A started dashboard records a missing release itself, from package.json alone, unless the release lock exists.
   // Setup holds it until it has recorded the published release (#871), so a canary install never shows 1.4.1 (#875).
@@ -1420,6 +1453,19 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
           const installed=installSuperagent(queue,profile.state,profile.root,{...superagentDefaults,name,tool:answers.Q4.cli},system.env,true);
           system.print(`${installed.adopted?'Adopted existing':'Installed'} superagent ${name} (${installed.tool}).\nSkill ${installed.skill}\nToken file ${installed.tokenFile}`+
             (installed.backups?.map(path=>`\nSkill backup ${path}`).join('')??''));
+          // Granted here, in the owner's terminal, before any chat connects: a connected chat cannot grant it (#867).
+          if(answers.Q16==='all'){
+            try{
+              // Setup runs before the connected-chat refusal in the CLI, so it refuses a chat here: a connected chat
+              // must never grant itself owner authority (#767, #867).
+              if(setupFromConnectedChat(system,profile.state))
+                throw Error('A connected superagent chat cannot grant owner authority, even through setup.');
+              queue.superagents.permissions(name,['owner'],[]);
+              system.print(`Granted ${name} owner authority for every project.`);
+              finished('owner authority');
+            }catch(error){system.print(`Owner authority was not granted. ${(error as Error).message} `+
+              `Grant it from your own terminal with crucible superagent permissions ${name} --grant owner [--project <id>].`);}
+          }
         }finally{queue.close();}
       }catch(error){system.print(`Superagent setup could not finish. ${(error as Error).message}`);}
     }
@@ -1431,9 +1477,10 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
       databases:()=>activatedReleaseDatabaseManifest(profile.root,[profile.state,...knownInstallationStates(profile.root)],system.env),print:system.print,changes:()=>[]});
     const checked = await doctor(system, profile);
     if (checked) {
+      stopped();
       system.print(`Setup stopped before it finished: ${remaining.join(', ')}. `+
         (dashboardFailure ? `The dashboard did not start: ${dashboardFailure} ` : '')+
-        'Fix what doctor reports, then run setup again with the same answers. It keeps the finished steps and completes the rest.');
+        'Fix what doctor reports, then run setup again. It keeps the finished steps and completes the rest with the answers it has not applied yet.');
       return checked;
     }
     finished('doctor');
@@ -1448,6 +1495,13 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
         `• Keep secrets in git-ignored local files.\n• Open the target repository and run & "${join(profile.prefix, 'crucible.cmd')}" to describe your first request.`);
     }
     finished('first project');
+    if (remaining.length) {
+      // An explicit answer that could not be applied keeps setup unfinished, so the next run applies it (#867).
+      stopped();
+      system.print(`Setup stopped before it finished: ${remaining.join(', ')}. Fix the problem above, then run setup again.`);
+      return 1;
+    }
+    if (profile.unfinished) { delete profile.unfinished; saveProfile(profile); }
     system.print(`${formatVersion(version,releaseCommit,release?.activatedAt)} in ${profile.root}\nState: ${profile.state}\nConfiguration: ${profile.config}\n` +
       `Command: ${join(profile.prefix, 'crucible.cmd')}\nDashboard: http://127.0.0.1:${answers.Q9.port}/\n` +
       `Use the command shown above for dashboard, update and uninstall. Select this checkout with --install "${profile.root}" for update and uninstall.\n` +
@@ -1456,10 +1510,14 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
       'Release channel: stable. To follow canary releases, run crucible update --channel canary.');
     if (answers.Q9.origin) system.print(`To enable the selected access, run tailscale serve --bg http://127.0.0.1:${answers.Q9.port} and verify it serves ${answers.Q9.origin}.`);
     if (answers.Q9.open && profile.dashboardInstance && !dashboardFailure) system.openDashboard(profile);
+    summary();
   } catch (error) {
     releaseHold();
-    if (remaining.length) system.print(`Setup stopped before it finished: ${remaining.join(', ')}. `+
-      'Fix the problem below, then run setup again with the same answers. It keeps the finished steps and completes the rest.');
+    if (remaining.length) {
+      stopped();
+      system.print(`Setup stopped before it finished: ${remaining.join(', ')}. `+
+        'Fix the problem below, then run setup again. It keeps the finished steps and completes the rest.');
+    }
     throw error;
   }
   if (dashboardFailure) {

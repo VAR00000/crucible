@@ -8,6 +8,10 @@ import {fileURLToPath} from 'node:url';
 import {readSetupStatus} from '../src/setup-status.ts';
 import {installSuperagent,removeSuperagent,replaceSuperagentSkill} from '../src/superagent-install.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
+import type {GoalResult,GoalState,OutcomeState} from '../src/dashboard-model.ts';
+import {superagentPermissions} from '../src/superagent-queue.ts';
+import {remoteWriterKinds,watchKinds} from '../src/watch-events.ts';
+import {goalStatus,outcomeStatus,PHASES} from '../tools/dashboard/view.js';
 const limits={pickupMs:10_000,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000};
 
 const root=fileURLToPath(new URL('../',import.meta.url));
@@ -95,7 +99,7 @@ test('install and refresh ship the short skills and every router target',t=>{
   // #865: after submitting, the agent reports and stops; Crucible messages the chat, `crucible status` is the one check.
   assert.match(read('crucible'),/After you submit a request[^.]*stop\. Crucible messages this chat[^.]*do not poll the intake, worker terminals, Herdr Core or Temporal/);
   assert.match(read('crucible'),/`crucible status`[^.]*is the one supported check/);
-  assert.match(read('crucible-intake'),/failed turn \(`Planning turn retained as intake <id>`\), retry that same intake/);
+  assert.match(read('crucible-intake'),/turn failed \(the reply starts with `The planning turn failed:` and the command exits non-zero\), retry the intake named by `Planning turn retained as intake <id>`/);
   assert.match(read('crucible-operate'),/never kill Crucible processes by hand/);
   assert.match(readFileSync(join(skills,'crucible-superagent','references','commands.md'),'utf8'),/crucible update --dry-run/);
   const defects=readFileSync(join(skills,'crucible-superagent','references','crucible-bugs.md'),'utf8');
@@ -220,4 +224,69 @@ test('intake routes keep glossary terms, give a refactor brief, link sources and
   assert.match(intake,/Submit approved independent work in the same turn/);
   assert.match(intake,/needs code that a running goal has not landed, record it in Crucible now[^.]*without starting[^.]*delegate the settled draft/);
   assert.match(intake,/Never keep approved work only in the chat/);
+});
+
+// #868: the superagent explains every dashboard and status word from its glossary instead of investigating.
+test('the glossary defines every dashboard status, goal result, status value, event kind and superagent permission',()=>{
+  const glossary=readFileSync(join(root,'skills','superagent','crucible-superagent','references','glossary.md'),'utf8');
+  assert.match(readFileSync(join(root,'skills','superagent','crucible','SKILL.md'),'utf8'),
+    /\[glossary\]\(\.\.\/crucible-superagent\/references\/glossary\.md\); don't investigate to answer a terminology question/);
+  const section=(heading:string)=>{
+    const start=glossary.indexOf('\n## '+heading+'\n');
+    assert.ok(start>=0,heading);
+    const end=glossary.indexOf('\n## ',start+1);
+    return glossary.slice(start,end<0?undefined:end);
+  };
+  const tableRows=(text:string)=>[...text.matchAll(/^\| (.+?) \| (.+?) \|/gm)].slice(2).map(([,first,second]):[string,string]=>[first!,second!]);
+  const rows=tableRows(section('Dashboard status words'));
+  const labels=new Set(rows.flatMap(([label])=>label.split(' / ')));
+  // Typed maps: a new GoalState, OutcomeState or GoalResult fails to compile until it is listed here and defined.
+  const goalStates={planning:0,question:0,running:0,waiting:0,blocked:0,delivered:0,finished:0,stopped:0,unknown:0} satisfies Record<GoalState,0>;
+  const outcomeStates={running:0,waiting:0,queued:0,held:0,blocked:0,delivered:0,stopped:0} satisfies Record<OutcomeState,0>;
+  const results={delivered:0,completed:0,superseded:0,blocked:0,cancelled:0,terminated:0,failed:0,'timed-out':0} satisfies Record<GoalResult,0>;
+  const known=new Set([...Object.keys(goalStates),...Object.keys(outcomeStates)]);
+  const states=new Set<string>();
+  for(const [label,cell] of rows)for(const state of cell.startsWith('(')?[]:cell.split(/, (?!.*\))/).map(value=>value.replace(/, \(.*$/,''))){
+    assert.ok(known.has(state),label+': unknown state '+state);
+    states.add(state);
+  }
+  for(const state of known)assert.ok(states.has(state),'state '+state);
+  const shown=new Set<string>();
+  // Every state and step the dashboard can hand the view, also ones its types don't name yet.
+  const goalLabel=goalStatus as (item:object,card?:object)=>{label:string},outcomeLabel=outcomeStatus as (item:object)=>{label:string};
+  for(const state of Object.keys(goalStates))shown.add(goalLabel({state,step:''}).label);
+  for(const state of Object.keys(outcomeStates))shown.add(outcomeLabel({key:'t',state,step:''}).label);
+  for(const [phase,{word}] of Object.entries(PHASES)){
+    shown.add(word);
+    shown.add(outcomeLabel({key:'t',state:'running',phase,step:''}).label);
+  }
+  for(const [item,card] of [
+    [{state:'stopped',step:'Cancelled'}],[{state:'delivered',step:'Superseded'}],[{state:'stopped',step:'Report ready'}],
+    [{state:'delivered',step:'Delivered (not verified)'}],[{state:'delivered',step:'Delivered (landed by hand)'}],
+    [{state:'waiting',step:'Waiting for provider limit'}],[{state:'waiting',step:'Paused'}],[{state:'question',step:'',draft:true}],
+    [{state:'question',step:'',actions:['start']}],[{state:'running',step:'',needsYou:true}],[{state:'waiting',step:'',needsOwner:true}],
+    [{state:'queued',step:'',inProgressElsewhere:true}],[{state:'blocked',step:'Crucible fault'}],
+    [{state:'running',step:'Reviewing ruling'}],[{state:'running',step:'Orchestrator triage'}],
+    [{state:'waiting',step:''},{attention:true,answered:true,content:{kind:'question'}}],
+    [{state:'waiting',step:''},{attention:true,content:{kind:'question'}}],
+  ] as [object,object?][])shown.add(goalLabel(item,card).label);
+  // Every literal a status appearance ({label,icon}) or a queue chip can show, ternary branches included, so a new
+  // label in the view fails here even without a variant above. Literals that are compared against are not labels.
+  const view=readFileSync(join(root,'tools','dashboard','view.js'),'utf8');
+  const expressions=[...view.matchAll(/\{label:(.+?),icon:/g),...view.matchAll(/chip:[^{}]*\{[^}]*?label:(.+?),tone:/g)].map(match=>match[1]!);
+  const literals=expressions.flatMap(expression=>[...expression.matchAll(/(===|\()?'([^']+)'/g)].filter(([,compared])=>!compared).map(([,,text])=>text!));
+  assert.ok(literals.length>=25,'view labels found: '+literals.length);
+  for(const label of literals)shown.add(label);
+  for(const label of shown)assert.ok(labels.has(label),'label '+label);
+  const firstColumn=(heading:string)=>new Set(tableRows(section(heading)).flatMap(([first])=>[...first.matchAll(/`([^`]+)`/g)].map(match=>match[1]!)));
+  const events=firstColumn('Event kinds'),permissions=firstColumn('Superagent permissions');
+  for(const kind of [...watchKinds,...remoteWriterKinds])assert.ok(events.has(kind),'event '+kind);
+  for(const permission of superagentPermissions)assert.ok(permissions.has(permission),'permission '+permission);
+  const status=section('Goal results and `crucible status`');
+  // Temporal's execution statuses plus every status Crucible reports itself when there is no readable run.
+  const reported=readFileSync(join(root,'src','temporal-assignment-status.ts'),'utf8');
+  const statuses=[...reported.matchAll(/status: ?'([A-Z_]+)' as const/g)].map(match=>match[1]!);
+  assert.ok(statuses.includes('START_NOT_ISSUED')&&statuses.includes('HISTORY_UNAVAILABLE'),statuses.join(', '));
+  for(const word of [...Object.keys(results),'RUNNING','COMPLETED','CANCELLED','TERMINATED','FAILED','TIMED_OUT',...statuses])assert.ok(status.includes('`'+word+'`'),word);
+  assert.match(status,/already delivered stay closed[^\n]*comment saying Crucible cancelled it and stays open/);
 });

@@ -9,7 +9,7 @@ import {loadProject,parseCoverageSetting,PROJECT_FILE} from './project.ts';
 import {selectProject} from './project-selection.ts';
 import {samePath} from './path-identity.ts';
 
-const declineStages=['remote','checks','architecture','decisions','tracker','models','budgets','registration','chat','remoteWriters'];
+const declineStages=['remote','checks','architecture','decisions','tracker','models','budgets','registration','owner','chat','remoteWriters'];
 
 function budgetLimit(value:string){
   if(/^usd:\d+(?:\.\d+)?$/.test(value))return {usd:Number(value.slice(4))};

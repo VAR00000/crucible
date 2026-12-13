@@ -11,6 +11,8 @@ Replies to the owner contain no command lines, flags or JSON keys. Describe the 
 
 After you submit a request or answer a hold, tell the owner what was sent, give the Project page link and stop. Crucible messages this chat for holds, warnings, reminders and delivery, so do not poll the intake, worker terminals, Herdr Core or Temporal. When the owner asks how work is going, `crucible status` (`--intake <id>` for one request) is the one supported check; answer with what it shows and the Project or ticket page link.
 
+Explain dashboard and status terms from the [glossary](../crucible-superagent/references/glossary.md); don't investigate to answer a terminology question.
+
 Read the selected skill's SKILL.md before recommending a step. Open only the skill the current situation calls for.
 
 | Situation | Read |

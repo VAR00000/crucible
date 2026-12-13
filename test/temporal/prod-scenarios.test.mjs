@@ -266,6 +266,47 @@ test('prod scenario: the owner starts a plan the superagent was asked about, and
   });
 });
 
+// #867, as the owner saw it on a fresh install: setup never asked whether the superagent may act as owner, so it could not
+// cancel a goal for them once its chat was connected. Setup status now asks before the chat connects, and the yes applies.
+test('prod scenario: setup asks owner authority before the chat connects, and the superagent then cancels a goal as owner',{timeout:300_000},async t=>{
+  const s=await scenario(t);
+  await withWorker(s,async()=>{
+    await s.owner(['superagent','permissions',s.name,'--grant','start','--project','sample']);
+    const setup=async()=>JSON.parse((await s.owner(['setup','status','sample','--json'])).stdout).superagent;
+    let status=await setup();
+    assert.equal(status.owner.status,'missing',JSON.stringify(status));
+    assert.match(status.owner.reason,/^Before connecting the chat, ask the owner whether lookout should act as them.*--grant owner --project sample/);
+    assert.match(status.chat.reason,/Settle owner authority first/);
+
+    // A running goal the owner later wants cancelled.
+    s.replies.push({message:goAsk,notes:'Use JSON.',brief,ready:true,start:false,ownerPending:true});
+    await s.owner(['intake',s.config,s.request,'--json']);
+    const [plan]=s.store.intakes();
+    await s.owner(['delegate',plan.id,String(s.store.intake(plan.id).revision)]);
+    await s.waitFor('the Developer to start',()=>s.roles.length>0);
+    await s.waitFor('the dashboard to show the goal running',async()=>(await s.poll()).running.some(goal=>goal.id===plan.id));
+
+    // Without owner authority the superagent's cancel is refused, as the owner saw.
+    const refused=await s.run.async(['cancel','--intake',plan.id],s.name);
+    assert.notEqual(refused.status,0,refused.stdout);
+    assert.match(refused.stderr,/Missing permission 'cancel'/,refused.stderr);
+
+    // The owner's yes to the setup question, applied from their terminal before the chat connects.
+    await s.owner(['superagent','permissions',s.name,'--grant','owner','--project','sample']);
+    status=await setup();
+    assert.equal(status.owner.status,'done');
+    assert.match(status.owner.reason,/lookout may act as owner for this project/);
+    await s.superagent(['cancel','--intake',plan.id]);
+    const view=await s.waitFor('the dashboard to show the goal ended',async()=>{
+      const polled=await s.poll();
+      return polled.running.some(goal=>goal.id===plan.id)?undefined:polled;
+    });
+    assert.ok(!view.needsYou.some(goal=>goal.id===plan.id));
+    assert.ok(s.queue.superagents.log().some(row=>row.superagent===s.name&&row.authority==='owner'&&row.action==='cancel'),
+      JSON.stringify(s.queue.superagents.log().slice(0,6)));
+  });
+});
+
 // Public #34: the owner moves a project with a running goal to a new target branch. The superagent's start grant goes
 // stale and says why, one re-grant moves the project in place, the running goal keeps its target, and new work starts.
 test('prod scenario: moving a project with a running goal to a new target keeps the superagent working after one re-grant',{timeout:300_000},async t=>{

@@ -9,7 +9,7 @@ import {parseParallelism} from './project.ts';
 import {parseTrackerConfig} from './tracker.ts';
 
 type QuestionId = keyof InstallAnswers;
-const questionIds: QuestionId[] = ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8', 'Q9', 'Q10', 'Q11', 'Q13', 'Q14', 'Q15'];
+const questionIds: QuestionId[] = ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8', 'Q9', 'Q10', 'Q11', 'Q13', 'Q14', 'Q15', 'Q16'];
 type Role = typeof BACKEND_ROLES[number];
 interface Question {id: QuestionId; ask: string; explain: string; default: unknown; default_explain: string; input: string}
 export interface Catalog {
@@ -171,43 +171,59 @@ const show = (value: unknown) => value === undefined ? 'choose a signed-in tool'
   value === null ? 'skip / local only' : typeof value === 'string' ? value : JSON.stringify(value);
 
 type CollectedAnswers = Omit<InstallAnswers, 'Q4' | 'Q6'> & Partial<Pick<InstallAnswers, 'Q4' | 'Q6'>>;
+/** Where each setup decision came from, for the closing summary (#867). */
+export type AnswerSource = 'asked' | 'answers file' | 'kept' | 'stopped setup' | 'default';
+export type AnswerSources = Partial<Record<QuestionId, AnswerSource>>;
 
 export async function collectAnswers(questions: Question[], supplied: Partial<Record<QuestionId, unknown>>, {
-  current, roots, catalogs, ask, print, separate,
+  current, resume, roots, catalogs, ask, print, separate, sources = {},
 }: {
   current?: Partial<InstallAnswers>; roots: [string, string]; catalogs?: Catalogs; separate: boolean;
+  /** Answers a stopped setup never applied; they replace the defaults so the next run finishes them (#867). */
+  resume?: Partial<Pick<InstallAnswers, 'Q13' | 'Q14' | 'Q16'>>;
   ask?: (question: string) => Promise<string>; print: (line: string) => void;
+  /** Filled with the source of each answer. */
+  sources?: AnswerSources;
 }): Promise<CollectedAnswers> {
   const result = {} as CollectedAnswers;
+  const note = (id: QuestionId, source: AnswerSource) => { if (sources[id] !== 'asked') sources[id] = source; };
   let selectedBackend: BackendBinding | undefined;
   let recommendRoles = false;
   const candidates = catalogs ? backendOrder.flatMap(cli => preferred(cli, catalogs) ?? []) : [];
   const pick = async <T>(question: Question, fallback: unknown, read: (value: unknown) => T,
-    explicit = supplied[question.id], label = question.ask): Promise<T> => {
+    explicit = supplied[question.id], label = question.ask, origin: AnswerSource = 'default'): Promise<T> => {
     const prompt = `${question.id}  ${label}\n${question.explain}\nEnter ${question.input}\n${question.default_explain}\nDefault: ${show(fallback)}`;
     if (explicit !== undefined || !ask) {
       try {
         const answer = read(explicit === undefined ? fallback : explicit);
         const displayed = answer === undefined ? question.id === 'Q5' ? 'inherit' : 'determined during setup' : show(answer);
         print(`${question.id}  ${label}  ${displayed}`);
+        note(question.id, explicit === undefined ? origin : 'answers file');
         return answer;
       } catch (error) { throw Error(`${question.id} ${(error as Error).message}`); }
     }
     for (;;) {
       const input = (await ask(prompt)).trim();
-      try { return read(input ? yaml(input, question.id) : fallback); }
+      try {
+        const answer = read(input ? yaml(input, question.id) : fallback);
+        note(question.id, 'asked');
+        return answer;
+      }
       catch (error) { print(`${question.id} ${(error as Error).message}`); }
     }
   };
   for (const q of questions) {
     const saved = current?.[q.id];
+    const kept: AnswerSource = saved === undefined ? 'default' : 'kept';
+    const resumed = (id: 'Q13' | 'Q14' | 'Q16') => resume?.[id] === undefined
+      ? {fallback: q.default, origin: 'default' as const} : {fallback: resume[id], origin: 'stopped setup' as const};
     switch (q.id) {
-      case 'Q1': result.Q1 = await pick(q, saved ?? roots[0], path); break;
-      case 'Q2': result.Q2 = await pick(q, saved ?? roots[1], path); break;
+      case 'Q1': result.Q1 = await pick(q, saved ?? roots[0], path, undefined, undefined, kept); break;
+      case 'Q2': result.Q2 = await pick(q, saved ?? roots[1], path, undefined, undefined, kept); break;
       case 'Q3': {
         const defaults = {...q.default as TemporalSettings};
         if (separate) { defaults.port! += 1; defaults.uiPort! += 1; }
-        result.Q3 = await pick(q, saved ?? defaults, value => temporal(value, defaults));
+        result.Q3 = await pick(q, saved ?? defaults, value => temporal(value, defaults), undefined, undefined, kept);
         break;
       }
       case 'Q4': {
@@ -221,7 +237,7 @@ export async function collectAnswers(questions: Question[], supplied: Partial<Re
           recommendRoles = typeof value === 'string' || (value !== current?.Q4 && value === candidates[0]);
           if (catalogs || supplied.Q4 !== undefined || value !== fallback) selectedBackend = binding;
           return binding;
-        }, supplied.Q4, q.ask + hint);
+        }, supplied.Q4, q.ask + hint, fallback && fallback === current?.Q4 ? 'kept' : 'default');
         break;
       }
       case 'Q5': {
@@ -238,7 +254,8 @@ export async function collectAnswers(questions: Question[], supplied: Partial<Re
           const fallback = recommended && !sameBackendBinding(recommended, inherited as BackendBinding | undefined) ? recommended : 'inherit';
           const binding = await pick(q, current?.Q5?.[role] ?? fallback,
             value => value === 'inherit' || value === null ? undefined : backend(value, catalogs, role),
-            overrides ? (overrides[role] ?? 'inherit') : undefined, q.ask.replace('{role}', roleNames[role]) + hint);
+            overrides ? (overrides[role] ?? 'inherit') : undefined, q.ask.replace('{role}', roleNames[role]) + hint,
+            current?.Q5?.[role] ? 'kept' : 'default');
           if (binding) result.Q5[role] = binding;
         }
         break;
@@ -253,32 +270,66 @@ export async function collectAnswers(questions: Question[], supplied: Partial<Re
           const accepted = flag(value);
           if (!accepted && unattended) throw Error('Choose unattended or select Codex for every role.');
           return accepted;
-        });
+        }, undefined, undefined, current?.Q6 === true ? 'kept' : 'default');
         break;
       }
-      case 'Q7': result.Q7 = await pick(q, saved ?? q.default, parseParallelism); break;
+      case 'Q7': result.Q7 = await pick(q, saved ?? q.default, parseParallelism, undefined, undefined, kept); break;
       case 'Q8': result.Q8 = await pick(q, saved ?? q.default, value => {
         if (value !== 1 && value !== 2 && value !== 3) throw Error('Enter 1, 2 or 3.');
         return value;
-      }); break;
+      }, undefined, undefined, kept); break;
       case 'Q9': {
         const defaults = {...q.default as DashboardSettings};
         if (separate) defaults.port += 1;
-        result.Q9 = await pick(q, saved ?? defaults, value => dashboard(value, defaults));
+        result.Q9 = await pick(q, saved ?? defaults, value => dashboard(value, defaults), undefined, undefined, kept);
         break;
       }
-      case 'Q10': result.Q10 = await pick(q, saved ?? q.default, flag); break;
+      case 'Q10': result.Q10 = await pick(q, saved ?? q.default, flag, undefined, undefined, kept); break;
       case 'Q11': result.Q11 = await pick(q, saved ?? q.default, value => {
         if (value === 'local' || value === null) return null;
         const tracker = parseTrackerConfig({type: 'github', repo: value});
         if (tracker.type !== 'github' || !tracker.repo) throw Error('Enter local or a GitHub repository as owner/name.');
         return tracker.repo;
-      }); break;
-      case 'Q13': result.Q13 = await pick(q, q.default, value => value === null || value === 'skip' ? null : path(value)); break;
-      case 'Q14': result.Q14 = await pick(q, q.default, flag, supplied.Q14,
-        q.ask.replace('{tool}', result.Q4?.cli ?? 'the selected agent tool')); break;
-      case 'Q15': result.Q15 = await pick(q, saved ?? q.default, flag); break;
+      }, undefined, undefined, kept); break;
+      case 'Q13': {
+        const {fallback, origin} = resumed('Q13');
+        result.Q13 = await pick(q, fallback, value => value === null || value === 'skip' ? null : path(value), undefined, undefined, origin);
+        break;
+      }
+      case 'Q14': {
+        const {fallback, origin} = resumed('Q14');
+        result.Q14 = await pick(q, fallback, flag, supplied.Q14,
+          q.ask.replace('{tool}', result.Q4?.cli ?? 'the selected agent tool'), origin);
+        break;
+      }
+      case 'Q15': result.Q15 = await pick(q, saved ?? q.default, flag, undefined, undefined, kept); break;
+      case 'Q16': {
+        // Owner authority is asked before any chat connects, because a connected chat cannot grant it to itself (#867).
+        if (!result.Q14) { result.Q16 = 'ask'; break; }
+        const {fallback, origin} = resumed('Q16');
+        result.Q16 = await pick(q, fallback, value => {
+          if (value === 'all' || value === 'ask') return value;
+          throw Error('Enter all or ask.');
+        }, undefined, undefined, origin);
+        break;
+      }
     }
   }
   return result;
+}
+
+/**
+ * The closing summary of an installation interview: every decision, its value and where it came from, so the owner sees
+ * what they agreed to and which answers no one gave (#867).
+ */
+export function decisionSummary(questions: Question[], answers: Partial<InstallAnswers>, sources: AnswerSources): string[] {
+  const value = (id: QuestionId) => {
+    const answer = answers[id];
+    if (id === 'Q5') return answer && Object.keys(answer).length ? show(answer) : 'inherit';
+    return answer === undefined ? 'determined during setup' : show(answer);
+  };
+  const lines = questions.flatMap(q => sources[q.id] ? [`${q.id}  ${q.ask.replace(/\{(?:role|tool)\}/g, '…')}  ${value(q.id)} · ${sources[q.id]}`] : []);
+  const defaults = questions.filter(q => sources[q.id] === 'default').map(q => q.id);
+  return ['Setup decisions (asked, answers file, kept from the current installation, stopped setup, or default)', ...lines,
+    ...(defaults.length ? [`Defaults applied without an answer: ${defaults.join(', ')}. Run setup again to answer them, or add them to the answers file.`] : [])];
 }

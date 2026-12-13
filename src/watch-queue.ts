@@ -10,7 +10,7 @@ import {applyRemoteWriterReport,remoteWriterRunners,type RemoteWriterInput,type 
 import {initializeWatchDatabase,initializeWatchSchema} from './watch-schema.ts';
 import {matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
-import {closeHandledWatchWarning,confirmedObservation,containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentEventOpen,superagentName,SuperagentQueue,unreadBanner,unreadWatchEvent,
+import {allProjects,closeHandledWatchWarning,confirmedObservation,containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentEventOpen,superagentName,SuperagentQueue,unreadBanner,unreadWatchEvent,
   type SuperagentActor,type SuperagentInstall,type SuperagentTool,type WakeOwner,type WakeResult,type WakeRun} from './superagent-queue.ts';
 import {chatToolName} from './chat-cli.ts';
 
@@ -100,9 +100,13 @@ export function readSuperagentSetup(state:string,project:string|undefined,goals:
         .all({$project:project??null,$goals:JSON.stringify(goals),$identity:identity??null})
         .map(row=>{
           const name=String(row.name);
-          const startGrants=(queue.get(name).startGrants??[]).filter(grant=>grant.project===project);
+          const identity=queue.get(name);
+          const startGrants=(identity.startGrants??[]).filter(grant=>grant.project===project);
           const grants=startGrants.map(({project})=>({project,permission:'start' as const}));
-          return {name,tool:String(row.tool),paused:!!row.paused,grants,startGrants};
+          // Owner authority for this project, or for every project (`*`), decides the setup owner stage (#867).
+          const ownerProjects=identity.ownerProjects??[];
+          const owner=ownerProjects.includes(allProjects)?'all' as const:project!==undefined&&ownerProjects.includes(project)?'project' as const:undefined;
+          return {name,tool:String(row.tool),paused:!!row.paused,grants,startGrants,...(owner?{owner}:{})};
         });
     }catch{/* Chat data can still be read from its own table. */}
     let chats,chatFailures,chatDeliveries,chatSessions;

@@ -47,7 +47,7 @@ test('setup status distinguishes empty, existing code without checks, ready and 
 
   const result=run('--json');
   assert.equal(result.status,0,result.stderr||result.stdout);
-  const {readSetupStatus}=await import('../src/setup-status.ts');
+  const {readSetupStatus,formatSetupStatus}=await import('../src/setup-status.ts');
   const read=(project?:string)=>readSetupStatus(state,project,{localAppData});
   const empty=await read();
   assert.equal(empty.repository.state,'empty');
@@ -142,12 +142,26 @@ test('setup status distinguishes empty, existing code without checks, ready and 
     const credential=randomUUID();
     queue.installSuperagent({name:'listener',project:'sample',tool:'claude',credential,tokenHash:'fixture',...superagentDefaults});
     const actor={name:'listener',credential};
+    // Owner authority is asked before the chat connects, because a connected chat cannot grant it to itself (#867).
+    const beforeChat=await read('sample');
+    assert.equal(beforeChat.superagent.owner.status,'missing');
+    assert.match(beforeChat.superagent.owner.reason,/^Before connecting the chat, ask the owner whether listener should act as them.*superagent permissions listener --grant owner --project sample/);
+    assert.match(beforeChat.superagent.chat.reason,/Settle owner authority first/);
     queue.connectSuperagentChat(actor,'opaque-session');
     assert.equal((await read('sample')).superagent.chat.status,'missing');
     queue.connectSuperagentChat(actor,'opaque-session',Date.parse('2026-12-08T12:00:00Z'));
     assert.equal((await read('sample')).superagent.chat.status,'missing','the chat needs a start grant');
     // Setup status reads only the granted project; the snapshot's other fields belong to start admission.
     queue.superagents.permissions('listener',['start'],[],{project:'sample',snapshot:{project:'sample'} as ProjectStartGrant});
+    const connected=await read('sample');
+    assert.equal(connected.superagent.owner.status,'missing');
+    assert.match(connected.superagent.owner.reason,/listener is connected but cannot act as owner.*in their own terminal.*dashboard Superagent page.*crucible setup decline owner/);
+    queue.superagents.permissions('listener',['owner'],[],{project:'sample'});
+    const owner=await read('sample');
+    assert.equal(owner.superagent.owner.status,'done');
+    assert.match(owner.superagent.owner.reason,/listener may act as owner for this project/);
+    assert.equal(owner.superagent.agents[0]?.owner,'project');
+    assert.match(formatSetupStatus(owner),/Superagent owner authority \[done\].*\n(?:.*\n)*  listener · claude · chat connected.* · owner for this project/);
   }finally{queue.close();}
   const {checks:loadedChecks}=loadProject(file);
   recordSetupCheckResults(state,repo,file,loadedChecks,invocationTimeouts(JSON.parse(committedConfig)).check,

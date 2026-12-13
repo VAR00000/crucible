@@ -114,6 +114,7 @@ The superagent and the owner know what Crucible does only from its prose ([invar
 
 - the role prompts (`prompts/roles/`) and worker skills (`skills/worker/`) whose agents use or check it;
 - the superagent skills and references (`skills/superagent/`) that set it up, explain it or act on it;
+- the superagent [glossary](../skills/superagent/crucible-superagent/references/glossary.md) for every new or changed dashboard label, goal state or result, `crucible status` value, event kind or superagent permission;
 - the owner documentation: `README.md` where it changes how Crucible is used, `docs/REFERENCE.md` for settings, syntax and behavior, and a changelog fragment in `changes/`.
 
 Search the prose for the feature's terms before opening the pull request, and fix every place that is now wrong or silent. Keep prompt budgets: shorten other wording rather than drop the update. Review checks this list and rejects a behavior change whose prose is missing or stale.

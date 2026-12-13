@@ -78,7 +78,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   let superagentSetup;
   try{superagentSetup=readSuperagentSetup(state,id,goals,identity);}catch{/* Project settings stay available if the watcher database cannot be opened. */}
   const {registrations,chats,chatFailures,chatDeliveries,chatSessions}=superagentSetup??{};
-  const agents=registrations&&await Promise.all(registrations.map(async({name,tool,paused,grants,startGrants})=>{
+  const agents=registrations&&await Promise.all(registrations.map(async({name,tool,paused,grants,startGrants,owner})=>{
     const chatSession=chatSessions?.get(name);
     // A connection stored without its session ID cannot be ruled out, so it counts as this chat.
     const elsewhere=!!(asking&&chatSession?.sessionId&&!sessionIds.includes(chatSession.sessionId));
@@ -89,7 +89,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
         :{...grant,unverified:freshness.unverified,...(freshness.deferred?{deferred:true}:{})};
     }));
     // The session name addresses chat delivery, so setup status reports only whether it is the asking chat.
-    return {name,tool,paused,grants:checked,chat:chats?chats.get(name)??'unused':'unknown',
+    return {name,tool,paused,grants:checked,...(owner?{owner}:{}),chat:chats?chats.get(name)??'unused':'unknown',
       ...(asking&&chatSession?{chatHere:!elsewhere}:{}),chatFailure:chatFailures?.get(name)};
   }));
   const connected=agents?.some(agent=>agent.chat==='connected');
@@ -110,6 +110,23 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     ?`The start grant for ${stale.name} is stale: ${stale.changes.join(', ')}. The next intake will be refused. ${stale.fix}`
     :`The start grant for ${stale.name} cannot be checked, so the next intake will be refused: ${'unverified' in stale?stale.unverified:''}`;
   const noStartGrant=staleGrant??`Grant start with crucible superagent permissions <identity> --grant start --project ${id??'<project>'}.`;
+  // Owner authority is its own interview question, asked before the chat connects: a connected chat cannot grant it (#867).
+  // The asking chat's own identity decides, once there is one: another identity's authority does not reach this chat.
+  const own=connectedHere.length?connectedHere:agents?.filter(agent=>agent.chatHere)??[];
+  const ownerIdentity=(own[0]??agents?.[0])?.name??'<identity>';
+  const holder=(own.length?own:agents??[]).find(agent=>agent.owner);
+  const ownerScope=` --grant owner --project ${id??'<project>'}`;
+  const ownerStatus=holder?item('done',`${holder.name} may act as owner for ${holder.owner==='all'?'every project':'this project'}.`):
+    declined.includes('owner')?item('declined','The owner chose not to let a superagent act as owner. '+
+      'Goal and hold control stay with the owner in the dashboard or their own terminal.'):
+    !agents?.length?item('missing','Register a superagent first, then ask whether it should act as owner.'):
+    connectedHere.length?item('missing',`${ownerIdentity} is connected but cannot act as owner, and a connected chat cannot grant that to `+
+      'itself. Ask the owner whether it should act as them (cancel, pause, resume and re-plan goals, answer holds). On yes, the owner runs '+
+      `crucible superagent permissions ${ownerIdentity}${ownerScope} in their own terminal (omit --project for every project) `+
+      'or grants it on the dashboard Superagent page. On no, run crucible setup decline owner.'):
+    item('missing',`Before connecting the chat, ask the owner whether ${ownerIdentity} should act as them (cancel, pause, resume and `+
+      're-plan goals, answer holds) for this project or every project; a connected chat cannot grant this later. On yes, run '+
+      `crucible superagent permissions ${ownerIdentity}${ownerScope} (omit --project for every project). On no, run crucible setup decline owner.`);
   const deliveries=agents?.flatMap(({name})=>{
     const time=chatDeliveries?.get(name);
     return time===undefined?[]:[time];
@@ -218,6 +235,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     superagent:{registration:stage(granted?item('done','A superagent is registered and may start work for this project.'):
       agents?.length?item('missing',noStartGrant):
       pending('registration',registrations?'No superagent is registered for this project.':'The superagent registry could not be read.'),'registration'),
+      owner:stage(ownerStatus,'owner'),
       chat:{...stage(connectedElsewhere?item('missing',`Holds and events for ${connectedElsewhere.name} go to another ${chatToolName[connectedElsewhere.tool as SuperagentTool]??connectedElsewhere.tool} chat, `+
           `not this one. To receive them here, run crucible superagent connect --session "<this session name>" --as ${connectedElsewhere.name} `+
           `--state ${JSON.stringify(state)}.`):
@@ -227,7 +245,9 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
         registrations&&!chats?item('missing','Superagent chat connections could not be read.'):
         chatFailure?item('missing','Chat delivery failed. '+chatFailure+copilotChat):
         pending('chat',
-          registrations?'No registered superagent has a verified chat connection.'+copilotChat:'Chat connection status is unavailable.'),'chat'),lastDelivery,
+          registrations?'No registered superagent has a verified chat connection.'+
+            (ownerStatus.status==='missing'?' Settle owner authority first: a connected chat cannot grant it.':'')+copilotChat
+            :'Chat connection status is unavailable.'),'chat'),lastDelivery,
         ...(inboundWarning?{inboundWarning}:{})},
       agents:agents??[]},
     remoteWriters:{available:remoteWriterStatus.status==='done',...remoteWriterStatus},
@@ -268,11 +288,11 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
     line('Budgets',budgets),...(Object.keys(budgets.limits).length?['  '+JSON.stringify(budgets.limits)]:[]),
     ...(budgets.recommendation?['  Recommended limits (estimated from model prices) · '+JSON.stringify(budgets.recommendation)]:[]),
     ...(budgets.pricing.unpriced.length?['  No price for '+budgets.pricing.unpriced.join(', ')+'; use token limits']:[]),
-    line('Superagent registration',superagent.registration),line('Superagent chat',superagent.chat),
+    line('Superagent registration',superagent.registration),line('Superagent owner authority',superagent.owner),line('Superagent chat',superagent.chat),
     ...(superagent.chat.lastDelivery?['  Last successful delivery '+superagent.chat.lastDelivery]:[]),
     ...(superagent.chat.inboundWarning?['  '+superagent.chat.inboundWarning]:[]),
     ...superagent.agents.map(agent=>'  '+agent.name+' · '+agent.tool+' · chat '+agent.chat+
-      (agent.chatHere===false?' (another chat)':agent.chatHere?' (this chat)':'')+(agent.paused?' · paused':'')+
+      (agent.chatHere===false?' (another chat)':agent.chatHere?' (this chat)':'')+(agent.owner?' · owner for '+(agent.owner==='all'?'every project':'this project'):'')+(agent.paused?' · paused':'')+
       (agent.chatFailure?' · '+agent.chatFailure:'')+
       agent.grants.map(grant=>' · '+grant.permission+' for '+grant.project+('changes' in grant?' (stale: '+grant.changes.join(', ')+')':'unverified' in grant?' (not verified: '+grant.unverified+')':'')).join('')),
     line('Remote writers',remoteWriters),'Intake workflow '+status.intakeWorkflow,'Skills '+status.skills,
