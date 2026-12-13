@@ -1,5 +1,5 @@
 import {randomBytes, randomUUID} from 'node:crypto';
-import {constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {dirname, isAbsolute, join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {backup, DatabaseSync} from 'node:sqlite';
@@ -35,7 +35,7 @@ import {ciBranch} from './ci-check.ts';
 import {parseTrackerConfig} from './tracker.ts';
 import {windowsLongPathWarning} from './windows-long-paths.ts';
 import {activeRelease,checkReleaseLocations,formatVersion,moveLegacyReleaseBackups,packagedSourceCommit,readPackageVersion,readReleaseHistory,
-  recordInstalledRelease,releaseBackupDirectory,releaseBackupPath,activatedReleaseDatabaseManifest,releaseDatabasePaths,releaseDatabaseSchema,type ReleaseBackup} from './release.ts';
+  recordInstalledRelease,releaseLock,releaseBackupDirectory,releaseBackupPath,activatedReleaseDatabaseManifest,releaseDatabasePaths,releaseDatabaseSchema,type ReleaseBackup} from './release.ts';
 import {releaseRepository as publicRepository} from './public-releases.ts';
 import {compareReleaseVersions,releaseVersion,type ReleaseChannel} from './release-version.ts';
 import {describeOpen} from './update-carry-over.ts';
@@ -1377,7 +1377,16 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     ...(answers.Q14 ? ['superagent skill'] : []), 'doctor', ...(answers.Q13 ? ['first project'] : [])];
   const finished = (step: string) => { const index = remaining.indexOf(step); if (index >= 0) remaining.splice(index, 1); };
   let dashboardFailure: string | undefined;
+  // A started dashboard records a missing release itself, from package.json alone, unless the release lock exists.
+  // Setup holds it until it has recorded the published release (#871), so a canary install never shows 1.4.1 (#875).
+  let holdsReleaseLock = false;
+  const releaseHold = () => {
+    if (!holdsReleaseLock) return;
+    holdsReleaseLock = false;
+    try { rmdirSync(releaseLock(profile.state)); } catch { /* recordInstalledRelease reports a lock it cannot take. */ }
+  };
   try {
+    try { mkdirSync(releaseLock(profile.state)); holdsReleaseLock = true; } catch { /* Someone else records the release. */ }
     if (await startTemporal(system, profile)) {
       profile.temporalStarted = true;
       saveProfile(profile);
@@ -1417,6 +1426,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     finished('superagent skill');
     // A checkout at a published tag records that release, such as 1.4.1-canary.20261211.5, not package.json's core (#871).
     const version=publishedVersionAt(system,profile.root,releaseCommit)??readPackageVersion(profile.root);
+    releaseHold();
     const release=recordInstalledRelease(profile.state,{version,channel:profile.channel,commit:releaseCommit,now:()=>new Date(),
       databases:()=>activatedReleaseDatabaseManifest(profile.root,[profile.state,...knownInstallationStates(profile.root)],system.env),print:system.print,changes:()=>[]});
     const checked = await doctor(system, profile);
@@ -1447,6 +1457,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     if (answers.Q9.origin) system.print(`To enable the selected access, run tailscale serve --bg http://127.0.0.1:${answers.Q9.port} and verify it serves ${answers.Q9.origin}.`);
     if (answers.Q9.open && profile.dashboardInstance && !dashboardFailure) system.openDashboard(profile);
   } catch (error) {
+    releaseHold();
     if (remaining.length) system.print(`Setup stopped before it finished: ${remaining.join(', ')}. `+
       'Fix the problem below, then run setup again with the same answers. It keeps the finished steps and completes the rest.');
     throw error;

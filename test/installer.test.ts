@@ -31,7 +31,7 @@ import {rememberState} from '../src/startup.ts';
 import {githubActionsCi} from '../src/github-actions-ci.ts';
 import {remoteCi} from '../src/remote-ci.ts';
 import type {CiBranchCleanup} from '../src/ci-check.ts';
-import {readReleaseHistory} from '../src/release.ts';
+import {readReleaseHistory, releaseLock} from '../src/release.ts';
 import {dailyReleaseNotice, latestPublishedRelease} from '../src/public-releases.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 import {installSuperagent,removeSuperagent,superagentSkillLocation,superagentSkillSource} from '../src/superagent-install.ts';
@@ -2070,8 +2070,14 @@ test('production scenario #871: an install recorded as 1.4.1 from a canary check
 test('setup from a published canary commit records that canary, not the package.json core (#871)', async t => {
   const f = fixture(t, {version: '1.4.1'});
   publishedTags(f, {'v1.4.1-canary.20261211.4': 'c'.repeat(40), 'v1.4.1-canary.20261211.5': 'a'.repeat(40)});
+  // A started dashboard records a missing release from package.json alone unless the release lock exists (#875 found the race).
+  const start = f.system.startDashboard!;
+  let lockedForDashboard: boolean | undefined;
+  f.system.startDashboard = async profile => { lockedForDashboard = existsSync(releaseLock(f.state)); return start(profile); };
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
   assert.equal(readReleaseHistory(f.state).at(-1)?.version, '1.4.1-canary.20261211.5');
+  assert.equal(lockedForDashboard, true);
+  assert.ok(!existsSync(releaseLock(f.state)), 'Setup releases the lock once it has recorded the release');
 });
 
 test('update refuses an older release on the same channel before stopping anything (#871)', async t => {

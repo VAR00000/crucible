@@ -185,7 +185,10 @@ function installation(root, checkout, remote) {
     for (const name of ['crucible.cmd','herdr-factory.cmd']) assert.ok(existsSync(join(prefix, name)), name);
     const text = cli(['version', '--json'], true);
     const actual = JSON.parse(text);
-    assert.equal(actual.version, version);
+    // Released setups before #875 can record package.json's core when their dashboard records the release first.
+    const versions = [version].flat();
+    assert.ok(versions.includes(actual.version), `Expected version ${versions.join(' or ')}, got ${actual.version}`);
+    if (actual.version !== versions[0]) console.log(`NOTE | Recorded ${actual.version}, not ${versions[0]}: that release's setup let its dashboard record the release first.`);
     assert.equal(actual.commit, expected);
     assert.equal(actual.channel, channel);
     console.log(text);
@@ -327,8 +330,9 @@ async function exerciseCanary(scratch, canaryTag, candidate, published) {
     at.env.CRUCIBLE_UPGRADE_SOURCE = source;
     try { await runStableSetup(() => at.fixture('setup', 'canary setup', '--answers', answers)); }
     finally { delete at.env.CRUCIBLE_UPGRADE_SOURCE; }
-    // Setup records the published canary, not package.json's core (#871).
-    const before = await at.verify(canaryTag.slice(1), canaryCommit, 'canary');
+    // Published setups race their own dashboard for the first release record (fixed with #875), so the predecessor may
+    // record its package.json core; the update below must still treat the candidate as an upgrade (#871).
+    const before = await at.verify([canaryTag.slice(1), readPackageVersion(source)], canaryCommit, 'canary');
     console.log('Update '+canaryTag+' to '+candidate.tag+' with its own command');
     const dryRun = at.cli(['update', candidate.tag, '--dry-run', '--json', '--install', checkout], true, 'canary update dry run');
     assert.equal(JSON.parse(dryRun.slice(dryRun.search(/^\{/m))).status, 'ready', dryRun);

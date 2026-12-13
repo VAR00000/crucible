@@ -1,0 +1,1 @@
+- A fresh setup now records the published canary it installed before its dashboard may record the release. The dashboard could record it first, from package.json alone, so a canary install showed `1.4.1` instead of its canary version (found by the upgrade-path CI, #875).
