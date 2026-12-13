@@ -1,0 +1,1 @@
+- The dashboard has a refreshed look on desktop and phones (the "Ember" design): warmer accent colour, larger metric cards with coloured section markers, rounded status chips and softer surfaces. On phones, ticket titles in Now wrap in full instead of being cut off, with status and time on their own line beneath. All controls and behaviour are unchanged.

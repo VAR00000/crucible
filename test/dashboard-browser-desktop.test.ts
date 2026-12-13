@@ -288,7 +288,10 @@ for (const width of [390,1440]) {
       const row = page.getByRole('button',{name:new RegExp(title)});
       const rowTitle = row.locator('strong');
       assert.equal(await row.getAttribute('title'),title);
-      assert.ok(await rowTitle.evaluate(node=>node.scrollWidth>node.clientWidth));
+      if(desktop)assert.ok(await rowTitle.evaluate(node=>node.scrollWidth>node.clientWidth));
+      else assert.ok(await rowTitle.evaluate(node=>node.scrollWidth<=node.clientWidth+1&&
+        node.clientHeight>=2*parseFloat(getComputedStyle(node).lineHeight)&&node.scrollHeight<=node.clientHeight+1),
+        'the phone row wraps a long title without clipping it');
       assert.equal(await overflow(page),0);
       await row.click();
       const body = page.locator('#sheet-body');
