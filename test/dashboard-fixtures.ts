@@ -160,7 +160,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
         criteria:acceptance.map(()=>({met:true})),findings:[],evidence:['Read src/summary.js'],
         invariants:[{index:1,status:'violated',evidence:'src/summary.js:42 divides float euros'},{index:6,status:'held',evidence:'roundHalfAway in money.js'}]},true)!}),event('Working',3.8,'w/developer-repair-1')],
       repairs:[{round:1,cause:'Verifier',at:at(3.8),findings:['Finding 1 (invariant 1, integer cents): src/summary.js:42 computes the mean as amounts.reduce((a,b)=>a+b,0)/amounts.length on floating-point euros. ARCHITECTURE.md requires integer cents; the acceptance does not change that decision and ARCHITECTURE.md is not updated.']}],
-      tail:{role:'Developer',text:'Running npm test -- test/summary.test.js',at:at(0.1)}})]});
+      tail:{role:'Developer',text:'Running tests',command:'npm test -- test/summary.test.js',at:at(0.1)}})]});
   const multiOutcomes = [
     outcome({key:'foundation',title:'Foundation: ARCHITECTURE.md, ADR 0002, Category type',ticket:ticket('20','Foundation',true),events:[event('Working',40),event('Submitted',31),event('Verified',27,'w/verifier'),event('Delivered',25)],receipt:{status:'Delivered'},commit:{sha:'ab12cd34ef'}}),
     outcome({key:'budgets',title:'Budgets file parser',ticket:ticket('21','Budgets file parser'),dependencies:['foundation'],
@@ -355,8 +355,12 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
   ];
   const graphGoal = goal({id:'g7',title:'Deliver the Stage 2 data path with explicit evidence',tickets:graphOutcomes.map(item=>item.ticket!),startedAt:at(160),ticketsAt:at(158),
     turns:[{at:at(165),end:at(160.5)}],route:'architecture, then to-tickets',outcomes:graphOutcomes});
-  const graphEarlier = (id:string,keys:string[],minutes:number) => {const outcomes = graphOutcomes.filter(item=>keys.includes(item.key)).map(item=>({...item,events:[],receipt:undefined,repairs:[]}));
-    return goal({id,title:'Deliver the Stage 2 data path with explicit evidence',tickets:outcomes.map(item=>item.ticket!),status:'CANCELLED',startedAt:at(minutes),closedAt:at(minutes-20),
+  // Earlier runs of the same tickets. A run that worked on a ticket counts as an attempt; one cancelled before it started does not (#684).
+  const graphEarlier = (id:string,keys:string[],minutes:number,ended?:'blocked'|'cancelled') => {const outcomes = graphOutcomes.filter(item=>keys.includes(item.key)).map(item=>({...item,repairs:[],
+      events:ended?[event('Working',minutes-2,id+'/'+item.key+'/developer'),...ended==='blocked'?[event('Submitted',minutes-8,id+'/'+item.key+'/developer'),
+        event('Rejected',minutes-10,id+'/'+item.key+'/verifier',{verdict:verdicts[0]})]:[]]:[],
+      receipt:ended==='blocked'?{status:'Blocked' as const,reason:'The Verifier rejected the adapter; the run stopped for re-planning.'}:undefined}));
+    return goal({id,title:'Deliver the Stage 2 data path with explicit evidence',tickets:outcomes.map(item=>item.ticket!),status:ended==='blocked'?'COMPLETED':'CANCELLED',superseded:true,startedAt:at(minutes),closedAt:at(minutes-20),
       ticketsAt:at(minutes),turns:[{at:at(minutes+5),end:at(minutes+0.5)}],outcomes});};
   // A ticket after review with either every invariant held or two violations.
   const heldEvidence = ['adapter.py:88 is still the only publisher of EUR equity.','money.py keeps Decimal throughout; no float literal in the diff.',
@@ -488,7 +492,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
     reruns:dashboardView(views([{...splitBlocked,superseded:true},splitPartly,earlierCancelled,earlierBlocked,...history]),context()),
     orchestrator:dashboardView(views([asking,teamed,...history]),context([{id:'fixture-toolkit',name:'fixture-toolkit',canStart:true,orchestrator:{state:'open'},
       parallelism:'Parallelism auto: 3 agents, 1 check running (CPU 41%)'},{id:'rust-workbench',name:'rust-workbench',canStart:false,archived:true}])),
-    'split-graph':dashboardView(views([graphGoal,graphEarlier('g7-old2',['registry'],300),graphEarlier('g7-old1',['base','registry'],400),...history]),context()),
+    'split-graph':dashboardView(views([graphGoal,graphEarlier('g7-old3',['registry'],250),graphEarlier('g7-old2',['registry'],300,'cancelled'),graphEarlier('g7-old1',['base','registry'],400,'blocked'),...history]),context()),
   };
 }
 

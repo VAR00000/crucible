@@ -1,21 +1,24 @@
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
+import {homedir} from 'node:os';
 import {randomUUID} from 'node:crypto';
-import {closeSync,existsSync,linkSync,openSync,readFileSync,realpathSync,unlinkSync,writeFileSync,writeSync} from 'node:fs';
+import {closeSync,existsSync,linkSync,mkdirSync,openSync,readdirSync,readFileSync,realpathSync,rmSync,unlinkSync,writeFileSync,writeSync} from 'node:fs';
 import {join,relative,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {attachWorkerJob,workerJobMembership} from '../src/windows-job.ts';
 import {processIdentity} from '../src/process-identity.ts';
-import {testScratchRegistries} from '../src/test-leftovers.ts';
-import {createSuiteScratch,finishSuiteScratch,reapStoppedSuites,reportBytes} from './suite-scratch.ts';
+import {worktreeTestScratch} from '../src/test-leftovers.ts';
+import {assertScratchRegistryPath,formatScratchCleanup,pruneTestScratch,scratchRegistries} from '../src/test-scratch.ts';
+import {createSuiteScratch,finishSuiteScratch,reportBytes} from './suite-scratch.ts';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 import {checkLocalDependencies} from './verification-setup.ts';
+import {prepareHerdrCore} from '../src/herdr-core-fixture.ts';
 import {isTemporalScenario,parseSuiteShard,runFullSuite,suiteFiles} from './full-suite.ts';
 import {verificationSlotPreload} from './verification-slot-fixture.ts';
 import {testLeaseAdmitted,testLeaseKind,withTestLease} from './test-lease.ts';
 
-if(process.platform!=='win32')throw Error('Test scratch containment requires native Windows');
+if(process.platform!=='win32'&&process.platform!=='linux')throw Error('Test scratch containment requires native Windows or Linux');
 const options=process.argv.slice(2),fast=options.includes('--fast'),affected=options[0]==='--affected';
 const args=(affected?options.slice(1):options).filter(arg=>arg!=='--fast');
 const root=realpathSync.native(fileURLToPath(new URL('../',import.meta.url)));
@@ -42,21 +45,26 @@ for(let n=0;n<args.length;n++){
 const atRoot=realpathSync.native(process.cwd()).toLowerCase()===root.toLowerCase();
 const full=!files.length&&!filtered&&atRoot;
 if(shard&&(!full||affected))throw Error('--shard requires a suite run from the repository root without file or test-name arguments');
-const registries=testScratchRegistries(),base=registries[0]!;
-const reap=async()=>{for(const registry of registries)await reapStoppedSuites(registry);};
+const registries=scratchRegistries(root);
+const base=process.env.CRUCIBLE_TEST_SCRATCH_WORKTREE==='1'?worktreeTestScratch(root):registries[0]!;
+const reap=()=>pruneTestScratch(registries);
 if(options[0]==='--reap'){
  if(options.length!==1)throw Error('Use --reap without test arguments');
- await reap();
+ console.log(formatScratchCleanup(await reap()));
 }else{
  const manifests=['package.json','package-lock.json'].map(name=>join(root,name));
  const before=manifests.map(file=>readFileSync(file));
  try{
   // Borrowed dependencies make executable receipts resolve into another checkout.
   await checkLocalDependencies(root);
+  // Hosted CI installs the pinned Herdr Core (or fails), so its tests run instead of skipping.
+  const herdrCore=await prepareHerdrCore(root);
+  if(herdrCore)process.env.HERDR_CORE_PATH=herdrCore;
   if(affected&&(!files.length||args[0]!=='--'))throw Error('Expected --affected -- followed by test files');
   process.exitCode=await withTestLease(testLeaseKind(atRoot&&!files.length,files.map(file=>resolve(file))),async suiteLease=>{
    if(suiteLease&&process.env.HERDR_FACTORY_TEST_SUITE_LEASE&&process.connected)process.send?.(testLeaseAdmitted);
-   await reap();
+   const reclaimed=await reap();
+   if(reclaimed.removed.length)console.log(formatScratchCleanup(reclaimed));
    if(affected||full)return runFullSuite(root,{fast,passThrough:affected?[]:args,selectedFiles:affected?files:undefined,
     shard,suiteLease,retryFailed:retryFailed||undefined});
    const focusedFiles=files.length?files.map(file=>relative(root,resolve(file)).replaceAll('\\','/')):suiteFiles(root,true);
@@ -75,13 +83,21 @@ if(options[0]==='--reap'){
 }
 
 async function runFocused():Promise<number>{
+await assertScratchRegistryPath(base);
 const run=createSuiteScratch(base),gate=join(run.root,'start');
+// Herdr Core puts its Unix sockets under XDG_RUNTIME_DIR, or else under XDG_STATE_HOME, which is too
+// deep in the scratch tree for the 107-byte socket path limit. Give each run a short private one.
+const coreRuntime=process.platform==='win32'?undefined:join('/tmp','hc-'+run.id.slice(0,8));
+if(coreRuntime)mkdirSync(coreRuntime,{mode:0o700});
 // Factory commands under test never start a dashboard for their scratch state.
 const env:NodeJS.ProcessEnv={...process.env,TEMP:run.temporary,TMP:run.temporary,TMPDIR:run.temporary,
  SWC_NATIVE_BINDING_CACHE:join(run.temporary,'swc-cache'),HERDR_FACTORY_DASHBOARD:'off',
+ CRUCIBLE_TEST_SCRATCH_WORKTREE:'0',
  CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(run.temporary,'machine-leases'),
  HC_SESSION:`factory-test-${run.id}`,HC_SETTLE_MS:'0',XDG_STATE_HOME:join(run.temporary,'core-state'),
- XDG_CONFIG_HOME:join(run.temporary,'core-config')};
+ XDG_CONFIG_HOME:join(run.temporary,'core-config'),
+ // Off Windows, per-user installs such as Codebase Memory live under the XDG data home.
+ ...(process.platform==='win32'?{}:{XDG_DATA_HOME:join(run.temporary,'data-home'),XDG_RUNTIME_DIR:coreRuntime})};
 for(const name of ['NODE_TEST_CONTEXT','HERDR_FACTORY_TEST_HARNESS','HC_SOCKET','HC_TERMINAL_ID','SSH_CONNECTION','SSH_CLIENT','SSH_TTY',
  'CRUCIBLE_LEASE_ID','HERDR_FACTORY_TEST_SUITE_LEASE'])delete env[name];
 const inheritedPreload=env.HERDR_FACTORY_TEST_VERIFICATION_PRELOAD;
@@ -141,6 +157,15 @@ try{
 }finally{
  process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);
  closeSync(log);
+ if(coreRuntime){
+  // Herdr Core servers run outside the worker's process group; stop each one this run started.
+  const sockets=join(coreRuntime,'herdr-core'),core=env.HERDR_CORE_PATH??join(homedir(),'.local','bin','herdr-core');
+  for(const name of existsSync(sockets)?readdirSync(sockets):[]){
+   if(!name.endsWith('.sock')||name.includes('.holder.'))continue;
+   spawnSync(core,['server','stop'],{env:{...env,HC_SESSION:name.slice(0,-'.sock'.length)},stdio:'ignore',timeout:15_000});
+  }
+  rmSync(coreRuntime,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+ }
  await finishSuiteScratch(base,run.id,code!==0);
 }
 return code;

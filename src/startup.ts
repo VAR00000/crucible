@@ -10,6 +10,7 @@ import type {FactoryStore,Intake} from './store.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {liveCoreTerminal} from './chat.ts';
 import {assertNotFactoryRepository} from './self-target.ts';
+import {bundledNpmCli} from './npm-cli.ts';
 
 const installation=fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'../':'../../',import.meta.url));
 
@@ -19,11 +20,27 @@ const projectId=(key:string)=>'repo-'+createHash('sha256').update(key).digest('h
 const legacyNodeCheckReason='Node project commands are detected from package.json; advanced language metrics are unavailable without a configured collector';
 const checkFingerprint=(checks:CheckCommand[])=>createHash('sha256').update(JSON.stringify(checks)).digest('hex');
 
-function nodeCheckPolicy(repo:string,portable=false):Pick<Project,'checks'|'inferredChecks'>{
+// Files that `node --test` runs by default, outside node_modules.
+const nodeTestFile=/^(?!(?:.*\/)?node_modules\/)(?:.*\/)?(?:test\/.*\.[cm]?js|[^/]*[.\-_]test\.[cm]?js|test-[^/]*\.[cm]?js|test\.[cm]?js)$/;
+const usesNodeTest=/\bfrom\s*['"]node:test['"]|\brequire\(\s*['"]node:test['"]\s*\)|\bimport\(\s*['"]node:test['"]\s*\)/;
+
+/** Node's built-in runner, when the repository's default test files use it. */
+function nodeTestRunner(repo:string,files:string[],portable:boolean):CheckCommand|undefined{
+  const usesRunner=files.filter(file=>nodeTestFile.test(file)).slice(0,50).some(file=>{
+    try{return usesNodeTest.test(readFileSync(join(repo,file),'utf8'));}catch{return false;}
+  });
+  return usesRunner?command('node --test',portable?'node':process.execPath,['--test']):undefined;
+}
+
+function nodeCheckPolicy(repo:string,files:string[],portable=false):Pick<Project,'checks'|'inferredChecks'>{
   const manifest=JSON.parse(readFileSync(join(repo,'package.json'),'utf8'));
   if(manifest.packageManager&&!/^npm@/.test(manifest.packageManager)||!manifest.packageManager&&['pnpm-lock.yaml','yarn.lock','bun.lock','bun.lockb'].some(file=>existsSync(join(repo,file))))
     throw Error('Configure explicit project commands for the pinned package manager');
-  if(typeof manifest.scripts?.test!=='string'||!manifest.scripts.test.trim())throw Error('Node startup requires a test script or explicit project checks');
+  if(typeof manifest.scripts?.test!=='string'||!manifest.scripts.test.trim()){
+    const runner=nodeTestRunner(repo,files,portable);
+    if(runner)return {checks:[runner]};
+    throw Error('Node startup requires a test script or explicit project checks');
+  }
   const checks=nodeChecks(manifest,portable);
   return {checks,inferredChecks:{source:'npm-scripts',fingerprint:checkFingerprint(checks)}};
 }
@@ -68,7 +85,7 @@ export function refreshInferredNodeChecks(project:Project,store:FactoryStore):Pr
   // Temporal assignments retain their captured project. Legacy Runner jobs
   // read it live, so their existing or paused contracts must settle first.
   if(store.list(project.id).some(job=>!['Delivered','Completed','Contributed','Cancelled'].includes(job.phase)))return project;
-  return {...project,...nodeCheckPolicy(project.repo)};
+  return {...project,...nodeCheckPolicy(project.repo,[])};
 }
 
 const projectFiles=projectFileCandidates;
@@ -79,7 +96,7 @@ function nodeChecks(manifest: { scripts: Record<string,string>; herdrFactoryCros
   const shortChecks=manifest.herdrFactoryShortChecks;
   if(shortChecks!==undefined&&(!Array.isArray(shortChecks)||shortChecks.some(name=>!names.includes(name))))
     throw Error('herdrFactoryShortChecks must list detected npm check scripts');
-  const npm=portable?undefined:[process.env.npm_execpath,join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js')].find(path=>path&&path.endsWith('npm-cli.js')&&existsSync(path));
+  const npm=portable?undefined:[process.env.npm_execpath,bundledNpmCli()].find(path=>path&&path.endsWith('npm-cli.js')&&existsSync(path));
   if(!npm&&!portable)throw Error('Cannot locate npm CLI; configure explicit project commands');
   return names.map(name=>{
     const crossBaseInputs=manifest.herdrFactoryCrossBaseInputs?.[name];
@@ -215,7 +232,7 @@ export function inferChecks(repo:string,files:string[],{portable=false}={}):Pick
   if(files.includes('package.json')){
     if(files.some(file=>!auxiliary.test(file)&&(file.endsWith('.csproj')||/(^|\/)(?:pyproject\.toml|setup\.py)$/.test(file))))
       throw Error('Mixed primary project manifests need explicit commands; declare them under `checks` in crucible.json.');
-    return nodeCheckPolicy(repo,portable);
+    return nodeCheckPolicy(repo,files,portable);
   }
   if(root.has('Cargo.toml'))return {checks:[command('cargo test','cargo',['test'])]};
   if(root.has('go.mod'))return {checks:[command('go test','go',['test','./...'])]};
@@ -237,6 +254,8 @@ export function inferChecks(repo:string,files:string[],{portable=false}={}):Pick
   for(const makefile of ['Makefile','makefile','GNUmakefile'].filter(name=>root.has(name))){
     if(/^test\s*:/m.test(readFileSync(join(repo,makefile),'utf8')))return {checks:[command('make test','make',['test'])]};
   }
+  const runner=nodeTestRunner(repo,files,portable);
+  if(runner)return {checks:[runner]};
   throw Error(inferenceFailure);
 }
 

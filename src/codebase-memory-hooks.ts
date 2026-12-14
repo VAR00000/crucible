@@ -44,7 +44,8 @@ export function recordCodebaseMemoryUsage(directory:string,input:Record<string,u
 export function isCodebaseMemoryCommitTool(input:Record<string,unknown>):boolean{
  const command=nativeHookToolCall(input)?.command;
  return !!command&&shellParts(command).some(part=>
-  /^(?:"[^"]*[\\/])?git(?:\.exe)?"?\s+(?:-(?:C|c)\s+(?:"[^"]+"|'[^']+'|\S+)\s+)*commit(?:\s|$)/i.test(part));
+  // One way to read each option (-c matches -C under /i; bare values cannot start with a quote), so failing is linear.
+  /^(?:"[^"]*[\\/])?git(?:\.exe)?"?\s+(?:-c\s+(?:"[^"]+"|'[^']+'|[^\s"']\S*)\s+)*commit(?:\s|$)/i.test(part));
 }
 
 function previouslyIndexedHead(directory:string):string|undefined{

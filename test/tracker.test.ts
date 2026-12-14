@@ -5,7 +5,7 @@ import {mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {openTracker,parseTrackerConfig,projectTracker,trackerFromRemote} from '../src/tracker.ts';
+import {existingOutcomeTicket,openTracker,parseTrackerConfig,projectTracker,requestedIssueLine,requestedIssueNotice,resolveRequestedIssue,trackerFromRemote,trackerLinkHint} from '../src/tracker.ts';
 import {loadProject} from '../src/project.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
@@ -181,4 +181,66 @@ test('a missing, signed-out or failing tracker CLI returns one clear sentence in
   const other=await openTracker({type:'github'},root,{...env,FAKE_TRACKER_FAIL:'HTTP 422: Validation Failed'})!.create({title:'t',body:'b'});
   assert.deepEqual(other,{ok:false,reason:'gh issue create failed: HTTP 422: Validation Failed'});
   assert.equal(openTracker({type:'none'},root,env),undefined);
+});
+
+function repoWithRemote(remote?:string){
+  const repo=mkdtempSync(join(tmpdir(),'hf-tracker-issue-'));
+  execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'ignore',windowsHide:true});
+  if(remote)execFileSync('git',['remote','add','origin',remote],{cwd:repo,windowsHide:true});
+  return repo;
+}
+
+test('a request names an existing item: bound through the tracker, or kept as a link when the project has no tracker (public #47)',()=>{
+  const azure='https://dev.azure.com/acme/Shop/_git/widgets';
+  const bound=repoWithRemote(azure);
+  assert.deepEqual(resolveRequestedIssue({repo:bound},'123'),
+    {url:'https://dev.azure.com/acme/Shop/_workitems/edit/123',id:'123',tracker:'azure-devops'});
+  assert.deepEqual(resolveRequestedIssue({repo:bound},'AB#123'),resolveRequestedIssue({repo:bound},'123'));
+  assert.throws(()=>resolveRequestedIssue({repo:bound},'not an item'),/not a azure-devops issue or work item/);
+  const github=repoWithRemote('https://github.com/acme/widgets.git');
+  assert.deepEqual(resolveRequestedIssue({repo:github},'#7'),{url:'https://github.com/acme/widgets/issues/7',id:'7',tracker:'github'});
+  // Another repository's issue is not this project's: binding it would comment on and close it.
+  assert.throws(()=>resolveRequestedIssue({repo:github},'https://github.com/other/repo/issues/7'),/not a github issue or work item of this project/);
+  assert.throws(()=>resolveRequestedIssue({repo:bound},'https://dev.azure.com/other/Shop/_workitems/edit/5'),/not a azure-devops issue or work item of this project/);
+
+  // The owner's report: tracker "none" on a repository whose remote is Azure DevOps.
+  const project={repo:bound,tracker:{type:'none'} as const};
+  const link='https://dev.azure.com/acme/Shop/_workitems/edit/123#comments';
+  assert.deepEqual(resolveRequestedIssue(project,link),{url:'https://dev.azure.com/acme/Shop/_workitems/edit/123'});
+  assert.throws(()=>resolveRequestedIssue(project,'123'),/full https URL.*azure-devops.*"tracker"/s);
+  assert.throws(()=>resolveRequestedIssue(project,'http://tracker.example/items/1'),/full https URL/);
+  assert.throws(()=>resolveRequestedIssue(project,'https://'+'user:secret'+'@tracker.example/items/1'),/full https URL/);
+  assert.throws(()=>resolveRequestedIssue({repo:repoWithRemote(),tracker:{type:'none'}},'12'),/full https URL/);
+});
+
+test('a project with tracker none on a repository whose remote has a tracker says the request is not linked and how to configure it',()=>{
+  const repo=repoWithRemote('https://dev.azure.com/acme/Shop/_git/widgets');
+  const hint=trackerLinkHint({repo,tracker:{type:'none'}})!;
+  assert.match(hint,/supports azure-devops/);
+  assert.match(hint,/not linked/);
+  assert.match(hint,/"type":"azure-devops","organization":"https:\/\/dev\.azure\.com\/acme","project":"Shop"/);
+  assert.match(hint,/--issue/);
+  assert.equal(trackerLinkHint({repo}),undefined,'an inferred tracker needs no hint');
+  assert.equal(trackerLinkHint({repo:repoWithRemote('https://gitlab.example.com/a/b.git'),tracker:{type:'none'}}),undefined);
+  assert.match(requestedIssueNotice({repo,tracker:{type:'none'}},{url:'https://x.example/1'})!,/external link.*no comments or state changes.*not linked/s);
+  const notice=requestedIssueNotice({repo},{url:'https://dev.azure.com/acme/Shop/_workitems/edit/5',id:'5',tracker:'azure-devops'})!;
+  assert.match(notice,/binds the existing work item/);
+  assert.match(notice,/several outcomes.*link/s,'a plan with several outcomes keeps the item as a link, and the notice says so');
+  // The request text tells the Orchestrator which item it plans, and whether it may name it as a ticket.
+  assert.match(requestedIssueLine({url:'https://github.com/acme/widgets/issues/7',id:'7',tracker:'github'}),/^Existing issue named for this request: https:\/\/github\.com\/acme\/widgets\/issues\/7\. .*`ticket:\{ref\}`/);
+  assert.match(requestedIssueLine({url:'https://x.example/1'}),/^Existing work item named for this request: https:\/\/x\.example\/1 \(a link only.*never use it as a ticket `ref`\)\.$/);
+});
+
+test('the named item binds the goal\'s one outcome and no other',()=>{
+  const tracker=openTracker({type:'github',repo:'acme/widgets'},mkdtempSync(join(tmpdir(),'hf-tracker-bind-')))!;
+  const requestedIssue={url:'https://github.com/acme/widgets/issues/7',id:'7',tracker:'github' as const};
+  const base={messages:[{role:'user' as const,content:'Do it'}],requestedIssue};
+  assert.equal(existingOutcomeTicket(base,{key:'outcome'},tracker),requestedIssue.url);
+  assert.equal(existingOutcomeTicket(base,{key:'outcome',ticket:{ref:'#9'}},tracker),'#9','an explicit ref of the brief wins');
+  const item=(key:string,extra={})=>({key,outcome:key,acceptance:[],dependencies:[],covers:[],...extra});
+  assert.equal(existingOutcomeTicket({...base,plan:[item('a')]},{key:'a'},tracker),requestedIssue.url);
+  assert.equal(existingOutcomeTicket({...base,plan:[item('setup',{gateSetup:true}),item('a')]},{key:'a'},tracker),requestedIssue.url);
+  assert.equal(existingOutcomeTicket({...base,plan:[item('a'),item('b')]},{key:'a'},tracker),undefined);
+  const other={...requestedIssue,tracker:'azure-devops' as const};
+  assert.equal(existingOutcomeTicket({...base,requestedIssue:other},{key:'outcome'},tracker),undefined);
 });

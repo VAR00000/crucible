@@ -16,7 +16,7 @@ Use `grill-with-docs` to settle behavior and `to-spec` if the choices need a com
 
 ## UI or state-model uncertainty
 
-Ask for a `prototype` to answer one question, such as what happens when the owner switches projects during editing. State whether the request ends at evaluation or authorizes production changes. A production ticket still needs defined acceptance and its required checks.
+Ask for a `prototype` to answer one question, such as what happens when the owner switches projects during editing. State whether the request ends at evaluation or authorizes production changes. An evaluation is a `prototype:true` ticket: its code stays in the Developer's artifact directory and the target gets at most a decision note under `docs/prototypes/`. A production ticket still needs defined acceptance and its required checks.
 
 ## An external fact blocks the feature
 

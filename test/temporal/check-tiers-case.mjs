@@ -1,4 +1,4 @@
-import {herdrCoreSkip} from '../fixture-prerequisites.ts';
+import {herdrCoreTestSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
@@ -17,7 +17,7 @@ import {executeFixtureCommand,factoryWorkflows,sharedTemporalService} from './se
 const startTemporal=sharedTemporalService();
 
 export function checkTierCase(mode){
-test('check stages with '+mode,{skip:mode!=='final repair round'&&herdrCoreSkip,timeout:90_000},async t=>{
+test('check stages with '+mode,{skip:mode!=='final repair round'&&herdrCoreTestSkip('check stages with '+mode),timeout:90_000},async t=>{
     const root=mkdtempSync(join(tmpdir(),'hf-tiers-')),repo=join(root,'repo'),git=new GitDelivery();
     mkdirSync(repo);
     const command=(...args)=>git.command(repo,...args);
@@ -154,8 +154,11 @@ test('check stages with '+mode,{skip:mode!=='final repair round'&&herdrCoreSkip,
       assert.ok(moved);
       assert.deepEqual(executed.map(([name,,input])=>[name,input]),[['system','original'],['unit','original'],
         ...(mode==='moved at publication'?[['system','original']]:[]),['system','updated'],['unit','updated'],['system','updated']]);
-      assert.ok(executed.slice(-2).every(([,commit])=>commit===tip));
-      assert.equal(integrationRuns.length,2);
+      assert.ok(executed.slice(-3).every(([,commit])=>commit===tip));
+      // The candidate gates rerun on the moved tip; integration reruns only the full check and reuses the fast receipt of the same commit.
+      assert.deepEqual(candidateRuns.map(check=>[check.tier,check.candidate]),[['full',tip],['fast',tip]]);
+      assert.deepEqual(integrationRuns.map(check=>check.invocation),[candidateRuns[0].invocation+'-integration']);
+      assert.deepEqual(result.integrationChecks.filter(check=>check.reusedFrom).map(check=>[check.reusedFrom,check.candidate]),[[candidateRuns[1].invocation,tip]]);
     }else{
       assert.deepEqual(executed.map(([name])=>name),mode==='integration repair'?['system','unit','system','system','system','unit','system']:['system','unit','system']);
       assert.equal(candidateRuns.length,2);assert.match(candidateRuns[1].invocation,/-check-1$/);

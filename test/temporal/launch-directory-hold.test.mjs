@@ -21,7 +21,7 @@ Runtime.install({ logger: new DefaultLogger('ERROR') });
 const workflowsPath = fileURLToPath(new URL('../../src/temporal/workflows.ts', import.meta.url));
 
 test('Windows holds a proven launch directory failure on the exact Activity until repair or cancellation',
-  { skip: herdrCoreSkip || process.platform !== 'win32' }, async t => {
+  { skip: herdrCoreSkip || (process.platform !== 'win32' && 'Launch directory failures come from Windows path length limits') }, async t => {
     const root = mkdtempSync(join(tmpdir(), 'hf-launch-hold-')), queue = randomUUID();
     const server = await service(root), connection = await NativeConnection.connect({ address: server.address });
     const client = new Client({ connection: server.connection, namespace: server.namespace });

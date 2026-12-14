@@ -12,6 +12,22 @@ import {suppliedAssignment} from '../../src/invariant-verdict.ts';
 import {serializedCheckShell} from '../../src/serialized-check.ts';
 import {prepareAssignments} from '../../src/temporal/assignments.mjs';
 
+test('a contribution to a throwaway prototype keeps the prototype rule and its own artifact grant',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-team-prototype-')),repo=join(root,'repo');mkdirSync(repo);
+  const git=new GitDelivery();await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Factory Proof');await git.command(repo,'config','user.email','proof@example.invalid');
+  writeFileSync(join(repo,'README.md'),'Contract\n');await git.command(repo,'add','.');await git.command(repo,'commit','-m','baseline');
+  const project={id:'p',repo,target:'main',checks:[]},base=await git.target(project),instructions=captureInstructions(root);
+  try{
+    const [child]=await prepareAssignments({id:randomUUID(),cwd:repo,instructions},
+      {id:'owner',owner:'owner',outcome:'Try streaming',acceptance:['Decision recorded'],project,directory:join(root,'team'),effect:'change',rolePolicy:1,prototype:true},
+      {base,assignments:[{key:'bench',outcome:'Benchmark a generator',acceptance:['Timings reported']}]},
+      [{job:randomUUID(),author:randomUUID(),verifier:randomUUID()}]);
+    assert.match(suppliedAssignment(child.invocation.stdin)?.prototype?.rule??'',/Throwaway prototype/);
+    assert.ok(suppliedAssignment(child.review.invocation.stdin)?.prototype,'the contributor\'s Verifier gate applies too');
+    assert.ok(child.invocation.mvpArtifactDirectory?.endsWith('artifacts'));
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
+
 for(const configured of [false,true])test(`contribution preparation preserves full briefs, native names and ${configured?'configured':'default'} role deadlines`,async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-team-name-')),repo=join(root,'repo');mkdirSync(repo);
   const git=new GitDelivery();await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Factory Proof');await git.command(repo,'config','user.email','proof@example.invalid');

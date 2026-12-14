@@ -1,9 +1,11 @@
 import {execFileSync} from 'node:child_process';
 import {isAbsolute,join} from 'node:path';
+import {linuxProcessIdentity} from './linux-process-identity.ts';
 import {readProcessIdentity} from './windows-job.ts';
 
-/** Read actual Windows process creation time; a reused PID is a different owner. */
+/** Read actual process creation time; a reused PID is a different owner. */
 export function processIdentity(pid: number, remainingMs?:()=>number): string | undefined {
+  if(process.platform==='linux')return linuxProcessIdentity(pid);
   try {return readProcessIdentity(pid,remainingMs);}
   catch(error) {
     if(process.platform!=='win32'||!Number.isSafeInteger(pid)||pid<=0||pid>0x7fffffff)throw error;

@@ -172,7 +172,7 @@ export function serveCodebaseMemory(options:Options):void {
   return result;
  };
  const recover=(failed:ReturnType<typeof connect>)=>{
-  if(recovering)return recovering;
+  if(recovering!==undefined)return recovering;
   if(stopped||unavailable||failed!==active)return;
   if(restarted){disable('replacement transport closed');return;}
   restarted=true;

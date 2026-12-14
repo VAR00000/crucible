@@ -270,8 +270,10 @@ export async function activate(root, target, {
   if (selection && selection.expectedHead !== previous) throw Error('The installed release changed during update. Retry update.');
   const next = checked(git(['rev-parse', '--verify', '--end-of-options', target + '^{commit}']), 'git rev-parse target');
   const switching = selection && selection.previousChannel !== selection.channel;
+  const ancestry = git(['merge-base', '--is-ancestor', previous, next]);
+  // A target that contains the installed commit is never a downgrade, whatever the version labels say (#871).
   const goingBack = selection?.previousVersion && releaseVersion(selection.previousVersion) &&
-    compareReleaseVersions(selection.version, selection.previousVersion) < 0;
+    compareReleaseVersions(selection.version, selection.previousVersion) < 0 && ancestry.status !== 0;
   const rollbackDiagnostics = new Set();
   const printRollback = line => {
     if (!rollbackDiagnostics.has(line)) {
@@ -280,7 +282,6 @@ export async function activate(root, target, {
     }
   };
   if ((switching || goingBack) && force) throw Error('Drain running goals and close Orchestrators before switching or downgrading.');
-  const ancestry = git(['merge-base', '--is-ancestor', previous, next]);
   const changingHistory = ancestry.status === 1 && switching;
   if (ancestry.status === 1 && !changingHistory) throw Error('The target is not a fast-forward from main.');
   if (!changingHistory) checked(ancestry, 'git merge-base');

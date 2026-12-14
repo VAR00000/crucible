@@ -94,15 +94,15 @@ export class ProviderUsage {
    for(const key of this.reported.keys())if(key.startsWith(prefix))this.reported.delete(key);
    const amounts=sample(usage.input_tokens,usage.output_tokens,usage.cache_read_input_tokens,usage.cache_creation_input_tokens,
     models.length===1?models[0]:models.length?'unknown':undefined);
-   // Multi-model results can only use prices if the provider apportioned the same totals across models.
+   // Claude Code's per-model breakdown also covers background and subagent calls that the top-level totals can leave out,
+   // so a complete breakdown is priced per model; otherwise the totals stand.
    const byModel=models.map(model=>{
     const value=row.modelUsage[model];
     return sample(value?.inputTokens,value?.outputTokens,value?.cacheReadInputTokens,value?.cacheCreationInputTokens,model);
    });
-   const agrees=byModel.length>1&&(['input','output','cached','cacheCreation'] as const).every(field=>
-    amounts[field]!==undefined&&byModel.every(value=>value[field]!==undefined)&&
-    byModel.reduce((sum,value)=>sum+value[field]!,0)===amounts[field]);
-   if(agrees){
+   const complete=byModel.length>1&&byModel.every(value=>
+    (['input','output','cached','cacheCreation'] as const).every(field=>value[field]!==undefined));
+   if(complete){
     for(const entry of byModel)this.reported.set(prefix+entry.model,entry);
     this.changed(this.samples());
    }else this.record(prefix,amounts);

@@ -147,6 +147,10 @@ function nativeWatchArgs(state:string,operation:ReadOperation):string[]|undefine
   return ['watch-acl',state,full?'full':'queue'];
 }
 
+export function nativeReportParses(output:string){
+  try {JSON.parse(output);return true;} catch {return false;}
+}
+
 function verifyWindowsAccess(state:string,operation:Exclude<ReadOperation,'check'>) {
   let output:string|undefined;
   try {
@@ -156,6 +160,9 @@ function verifyWindowsAccess(state:string,operation:Exclude<ReadOperation,'check
     if(error instanceof WindowsJobBuildError)throw error;
     // Use the PowerShell check if native metadata is unavailable.
   }
+  // Activation can leave the native helper unreadable for a moment (cut short or replaced mid-run). That says nothing about
+  // ownership, so it is treated like an unavailable helper and the PowerShell reference check decides.
+  if(output!==undefined&&!nativeReportParses(output))output=undefined;
   const verified=output===undefined?undefined:verifiedWindowsAccess(state,output,operation);
   if(verified===true)return;
   runWindowsAcl(state,operation);
@@ -352,6 +359,7 @@ export async function inspectHookSecurity(state:string):Promise<string|undefined
     if(error instanceof WindowsJobBuildError)return error.message;
     // Use the PowerShell check if native metadata is unavailable.
   }
+  if(output!==undefined&&!nativeReportParses(output))output=undefined;
   let verified:boolean|'create'|undefined;
   try {if(output!==undefined)verified=verifiedWindowsAccess(state,output,'check');}
   catch(error) {return (error as Error).message;}

@@ -17,6 +17,16 @@ export interface RepairKinds {verifier:number;check:number;merge:number}
 export const DEFAULT_MAX_REPAIR_ROUNDS=5;
 /** The lifecycle stage of an attempt that ended in a merge conflict with the moved target: no review ran, so it is no rejection. */
 export const MERGE_CONFLICT_STAGE='Merge conflict';
+/**
+ * The lifecycle stage of an attempt the Factory sent back before any review or check: its candidate could not be captured
+ * (uncommitted or untracked work, a missing base), its report broke the assignment contract, or its check policy needs repair.
+ */
+export const SENT_BACK_STAGE='Sent back';
+/** A rejection recorded in the Developer's own directory, with no check, gate or merge behind it, came before any review. */
+export function submissionRejection(verification:{status?:string;directory?:string;checkFailure?:unknown;gateRejected?:unknown;reconciliation?:unknown}|undefined):boolean{
+  const leaf=verification?.directory?.replace(/[\\/]+$/,'').split(/[\\/]/).at(-1)??'';
+  return verification?.status==='rejected'&&/^developer(?:-|$)/.test(leaf)&&!verification.checkFailure&&!verification.gateRejected&&!verification.reconciliation;
+}
 type RepairCause=keyof RepairKinds;
 
 type LoopInputs=

@@ -7,3 +7,5 @@ Collect meaningful output and actual terminal results; aggregate unchanged statu
 When the scheduler queues or pauses a ticket for machine capacity, monitor that ticket's existing run until admission resumes.
 
 Resume the existing workflow from its observed result. Required checks, independent verification and delivery evidence still determine completion. Waiting guidance creates no new execution authority, elapsed assignment deadline, retry, duplicate run or automatic restart.
+
+After a check timeout, follow the existing ticket through its bounded recovery window. Respect its Re-check hold.

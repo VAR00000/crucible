@@ -12,10 +12,9 @@ import {formatCaseBlock} from '../src/closed-cases.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
 import {loadProject} from '../src/project.ts';
 import {shellSegments} from '../src/mvp-hook.ts';
-import {recordReleaseSmoke} from '../src/release-smoke.ts';
+import {recordReleaseSmoke,smokeAgents} from '../src/release-smoke.ts';
 import {redactCredentials} from '../src/report-output.ts';
-import {defaultStateDirectory} from '../src/state-home.ts';
-import {testModel} from '../src/test-model.ts';
+import {defaultStateDirectory,globalConfigFile} from '../src/state-home.ts';
 import {FactoryStore} from '../src/store.ts';
 import {inspectTemporalGoalReceipts, requestTemporalControl} from '../src/temporal-assignment-status.ts';
 import {delegateSelectedTemporalIntake} from '../src/temporal-delegation.ts';
@@ -41,11 +40,7 @@ let store, id, settled = false;
 try {
   const backend = readBackendConfiguration(process.env.LOCALAPPDATA);
   if (!backend) throw Error('Configure each smoke role explicitly.');
-  for (const [role,{cli,model,reasoning}] of Object.entries(backend.roles)) {
-    if (model!==(cli==='claude'?'claude-haiku-5-5':testModel.modelId) || reasoning!==testModel.reasoningEffort)
-      throw Error(`The isolated smoke profile for ${role} must use the approved low-effort model.`);
-    entry.agents[role] = `${cli}/${model}/${reasoning}`;
-  }
+  entry.agents = smokeAgents(backend.roles,globalConfigFile(process.env.LOCALAPPDATA));
   Object.assign(process.env,{HC_SESSION:`crucible-release-smoke-${randomUUID()}`,XDG_STATE_HOME:join(scratch,'core-state'),
     XDG_CONFIG_HOME:join(scratch,'core-config'),HERDR_FACTORY_DASHBOARD:'off'});
   for (const name of ['HC_SOCKET','HC_TERMINAL_ID']) delete process.env[name];

@@ -162,7 +162,7 @@ test('a plan gets one ticket per outcome in dependency order, linking prerequisi
   try{
     const intake=settledIntake(store,{brief:{outcome:'Export and email reports',acceptance:['CSV export works','Report email attaches the CSV'],dependencies:[]},
       plan:[{key:'email',outcome:'Email the report with the CSV attached',acceptance:['Email attaches CSV'],covers:[1],dependencies:['export'],changesDecision:[2]},
-        {key:'export',outcome:'Export the report as CSV',acceptance:['CSV has totals'],covers:[0],dependencies:[]}]});
+        {key:'export',outcome:'Export the report as CSV',acceptance:['CSV has totals'],covers:[0],dependencies:[],prototype:true}]});
     const {tickets}=await openTickets(store,intake.id,{env});
     assert.deepEqual(tickets.map(item=>[item.outcome,item.ticket?.url]),
       [['export','https://github.com/acme/widgets/issues/41'],['email','https://github.com/acme/widgets/issues/42']]);
@@ -170,6 +170,9 @@ test('a plan gets one ticket per outcome in dependency order, linking prerequisi
     assert.match(calls()[1]!.stdin,/Depends on: https:\/\/github\.com\/acme\/widgets\/issues\/41/);
     assert.match(calls()[1]!.stdin,/Changes recorded architecture decision: invariant 2\./,'a decision change is visible on its ticket');
     assert.doesNotMatch(calls()[0]!.stdin,/Changes recorded architecture decision/);
+    assert.match(calls()[0]!.stdin,/Throwaway prototype: build and run the prototype only in the assignment's artifactDirectory/,
+      'a prototype ticket says its code stays off the target');
+    assert.doesNotMatch(calls()[1]!.stdin,/Throwaway prototype/);
   }finally{store.close();}
 });
 

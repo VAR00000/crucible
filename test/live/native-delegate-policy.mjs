@@ -15,6 +15,7 @@ import {writeNativeLaunch} from '../../src/native-launch-environment.ts';
 import {captureInstructions} from '../../src/engineering-skills.ts';
 import {nativeModelPlugin,retainedNativeModel} from '../../src/native-worker-model.ts';
 import {requestWorkerModelRead} from '../../src/worker-model-observation.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const parentFlag=process.argv.indexOf('--proof-parent');
 const proofParent=parentFlag<0?resolve('.factory'):process.argv[parentFlag+1];
@@ -53,7 +54,7 @@ const explicitPolicy=process.argv.includes('--explicit-policy');
 const policyArgs=installed&&!explicitPolicy?[]:['--plugin-dir',taskPolicy];
 const observeWorker=process.argv.includes('--worker-observer');
 const observerArgs=observeWorker?['--plugin-dir',nativeModelPlugin(root,id,captureInstructions(root))]:[];
-const herdrCore=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe');
+const herdrCore=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
 writeFileSync(join(plugin,'plugin.json'),JSON.stringify({$schema:'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',name:'policy',version:'0.1.0'}));
 writeFileSync(join(entry,'extension.mjs'),`
   import {joinSession} from '@github/copilot-sdk/extension';

@@ -1,7 +1,10 @@
+import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {lstatSync,readdirSync,realpathSync,rmdirSync,unlinkSync} from 'node:fs';
 import {dirname,isAbsolute,join,relative,resolve,sep,toNamespacedPath} from 'node:path';
 import {canonicalPath,samePath} from './path-identity.ts';
+import {projectGitEnvironment} from './project-git-environment.ts';
+import {installedGit} from './windows-long-paths.ts';
 import {removeWindowsDirectory,removeWindowsDirectorySync,windowsCleanupCommand,withWindowsCleanupGuard} from './windows-job.ts';
 
 const identityOf=(entry:ReturnType<typeof entryAt>)=>entry&&`${entry.dev}:${entry.ino}:${entry.birthtimeNs}`;
@@ -80,6 +83,8 @@ export async function withCheckoutRemovalLock<T>(state:string,path:string,action
  localLocks.add(location);
  try{
   return await action(async(identity,registration)=>{
+   assertPlainAncestors(state,location);
+   if(registration)checkCheckoutRegistration(registration.repo,registration.record);
    if(registration?.manifest)return removePortable(location,identity,registration.manifest);
    if(ownedDirectoryIdentity(location)!==identity)throw Error('Cleanup directory changed ownership');
    rmdirSync(location);
@@ -92,6 +97,38 @@ export async function withCheckoutRemovalLock<T>(state:string,path:string,action
 export async function guardedWindowsWorktreeRemove(state:string,path:string,identity:string,repo:string,registeredPath:string,locked:boolean):Promise<void>{
  const location=ownedLocation(state,path);
  await windowsCleanupCommand([...directoryCommand('guarded-worktree-remove',state,location,identity),repo,registeredPath,String(locked)]);
+}
+
+/**
+ * The portable counterpart of the native helper's traversal: the state boundary and every directory below it on the way
+ * to the target must be plain directories, so a link swapped in above the target cannot redirect the removal.
+ */
+function assertPlainAncestors(state:string,location:string):void{
+ const boundary=realpathSync.native(state),child=relative(boundary,location);
+ if(!contained(child))throw Error('Cleanup is outside its bound directory');
+ let current=boundary;
+ for(const part of [''].concat(child.split(sep).slice(0,-1))){
+  current=part?join(current,part):current;
+  const entry=entryAt(current);
+  if(!entry?.isDirectory())throw Error(`Cleanup directory changed ownership or is a reparse point: ${current}`);
+ }
+}
+
+/** As the native helper does, delete a checkout only while Git still holds exactly the registration that was verified. */
+function checkCheckoutRegistration(repo:string,expected:string[]):void{
+ let output:string;
+ try{
+  output=execFileSync(installedGit(repo),['worktree','list','--porcelain','-z'],
+   {cwd:repo,encoding:'utf8',env:projectGitEnvironment(),timeout:60000,stdio:['ignore','pipe','pipe']});
+ }catch(error){throw Error('Cannot verify Git worktree registration: '+(error as Error).message);}
+ const path=expected[0]!,wanted=expected.join('\0');
+ for(const record of output.split('\0\0').filter(Boolean)){
+  if(!record.startsWith(path+'\0')&&record!==path)continue;
+  if(record===wanted)return;
+  if(record.split('\0').some(field=>field==='locked'||field.startsWith('locked ')))throw Error('Worktree registration is locked');
+  break;
+ }
+ throw Error(changedDuringCleanup+': Git registration changed');
 }
 
 function removePortable(path:string,expected:string,manifest?:Map<string,string>):number{
@@ -122,7 +159,9 @@ export async function removeOwnedDirectory(state:string,path:string,expectedIden
  if(expectedIdentity!==undefined&&expectedIdentity!==identity)throw Error('Cleanup directory changed ownership');
  if(!identity)return 0;
  const location=ownedLocation(state,path);
- return process.platform==='win32'?removeWindowsDirectory(directoryCommand('remove-directory',state,location,identity)):removePortable(location,identity);
+ if(process.platform==='win32')return removeWindowsDirectory(directoryCommand('remove-directory',state,location,identity));
+ assertPlainAncestors(state,location);
+ return removePortable(location,identity);
 }
 
 /** Synchronous cleanup for the instruction snapshot publisher's small staging tree. */
@@ -131,5 +170,5 @@ export function removeOwnedDirectorySync(state:string,path:string):void{
  if(!identity)return;
  const location=ownedLocation(state,path);
  if(process.platform==='win32')removeWindowsDirectorySync(directoryCommand('remove-directory',state,location,identity));
- else removePortable(location,identity);
+ else{assertPlainAncestors(state,location);removePortable(location,identity);}
 }

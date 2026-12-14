@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import type {TicketBinding} from './tickets.ts';
 import {randomUUID} from 'node:crypto';
-import {closeSync,existsSync,mkdirSync,openSync,readdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {closeSync,existsSync,mkdirSync,openSync,readFileSync,writeFileSync} from 'node:fs';
 import {isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {FactoryStore} from './store.ts';
 import {factoryRoot} from './dashboard-launch.ts';
@@ -14,6 +14,7 @@ import {dependentOffers,type GoalReport,verifyDependentOffer} from './dependent-
 import {retainedTicketReports} from './ticket-verdict.ts';
 import {deliveryState} from './delivery-start.ts';
 import {workerApprovalWatchKey} from './watch-events.ts';
+import {chatMarkerVariables} from './chat-cli.ts';
 
 /**
  * The live invocation whose approval record holds this request, still pending and within its wait.
@@ -43,10 +44,17 @@ export function pendingRequestDirectory(state:string,intake:string,invocation:st
 
 /** What the page can ask for. Every action goes through the same path as the CLI or the Orchestrator. */
 export interface ActionRequest {kind:string; intake?:string; text?:string; project?:string; revision?:number;
+  /** An existing tracker item (URL or id) a Start work request names. */
+  issue?:string;
+  /** The goal and ticket a Start work request came from (`start-request`); `goal` is also a superagent's watch scope (`superagent-scope`). */
+  goal?:string; ticket?:string;
   releaseId?:string;
   offer?:string;
   name?:string; event?:string; paused?:boolean; grant?:import('./superagent-queue.ts').SuperagentPermission[]; revoke?:import('./superagent-queue.ts').SuperagentPermission[];
+  /** The projects a superagent holds owner authority for after the change; `*` is every project. */
+  ownerProjects?:string[];
   limits?:Partial<import('./superagent-queue.ts').WakeLimits>;
+  events?:string[];
   /** The goal outcome a Re-check addresses. */
   outcome?:string;
   /** The worker request an approve or decline answers. */
@@ -97,18 +105,29 @@ export function projectFile(state:string,project:{id:string;repo:string;configFi
   return repositoryProjectFile(project.repo);
 }
 
-/** Runs a factory command detached, as the human would from a terminal; its output goes to a log beside the state. */
-async function runCli(state:string,args:string[]):Promise<void> {
+/**
+ * Runs a factory command detached, as the human would from a terminal; its output goes to a log beside the state.
+ * The dashboard's owner key already authorized the action, so the command drops the Claude Code and superagent markers
+ * the dashboard inherited from whatever started it, such as the connected chat during chat-only onboarding (#835).
+ */
+export async function runCli(state:string,args:string[]):Promise<void> {
   const directory = join(state,'dashboard','actions');
   mkdirSync(directory,{recursive:true});
   const id = new Date().toISOString().replace(/[:.]/g,'-')+'-'+args[0];
   const log = openSync(join(directory,id+'.log'),'a');
   try {
     const child = spawn(process.execPath,['--no-warnings',join(factoryRoot,'src','cli.ts'),...args,...(args[0]==='intake'?['--json']:[]),'--state',state],
-      {cwd:factoryRoot,detached:true,stdio:['ignore',log,log],windowsHide:true});
+      {cwd:factoryRoot,env:ownerCommandEnvironment(process.env),detached:true,stdio:['ignore',log,log],windowsHide:true});
     await once(child,'spawn');
     child.unref();
   } finally {closeSync(log);}
+}
+const inheritedMarkers=[...chatMarkerVariables,'CRUCIBLE_SUPERAGENT_TOKEN','CRUCIBLE_SUPERAGENT_RUN','CRUCIBLE_SUPERAGENT_NAME','CRUCIBLE_SUPERAGENT_SESSION'];
+function ownerCommandEnvironment(env:NodeJS.ProcessEnv):NodeJS.ProcessEnv {
+  const owner={...env};
+  // Windows environment names are case-insensitive, so match them that way.
+  for (const name of Object.keys(owner)) if (inheritedMarkers.includes(name.toUpperCase())) delete owner[name];
+  return owner;
 }
 function message(state:string,text:string,extension='txt'):string {
   const directory = join(state,'dashboard','actions');
@@ -154,7 +173,16 @@ export async function performAction(state:string,request:ActionRequest,options:{
       if (!project) return {ok:false,message:'Choose a project.'};
       const file = projectFile(state,project);
       if (!file) return {ok:false,message:`No project file is known for ${project.id}; start it once with crucible chat or intake.`};
-      await launch(['intake',file,message(state,text)]);
+      const issue = typeof request.issue==='string' ? request.issue.trim() : '';
+      // The CLI runs detached, so refuse here what it would refuse; the resolved URL or id never reads as an option.
+      let named:string|undefined;
+      if (issue) {
+        try {
+          const {resolveRequestedIssue}=await import('./tracker.ts');
+          named=resolveRequestedIssue(project,issue).url;
+        } catch (error) {return {ok:false,message:error instanceof Error?error.message:String(error)};}
+      }
+      await launch(['intake',file,message(state,text),...(named?['--issue',named]:[])]);
       // New work on an archived project brings it back.
       (await import('./dashboard-archive.ts')).setArchived(state,project.id,false);
       return {ok:true,message:'Sent to the Orchestrator. Its answer appears here in a moment.'};

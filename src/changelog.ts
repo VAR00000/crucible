@@ -67,3 +67,33 @@ export function formatWhatsNew(notes:WhatsNew):string {
     ...(actions.length ? actions.map(item=>'- '+item.text) : ['Nothing to do']),
   ].join('\n')).join('\n\n');
 }
+
+/** A pending change's entry lives in its own `changes/<name>.md`, so parallel branches never edit the same CHANGELOG.md lines. */
+export const changelogFragmentDirectory='changes';
+export const isChangelogFragment=(path:string)=>/^changes\/[^/]+\.md$/.test(path)&&path!=='changes/README.md';
+
+/** Joins fragment files, in path order, into one list of entries. Each fragment holds one or more `- ` items. */
+export function changelogFragments(fragments:{path:string;text:string}[]):string{
+  return fragments.toSorted((a,b)=>a.path<b.path?-1:a.path>b.path?1:0).map(({path,text})=>{
+    const body=text.replaceAll('\r\n','\n').trim();
+    if(!body.startsWith('- '))throw Error(path+' must hold changelog entries that start with "- ".');
+    return body;
+  }).join('\n');
+}
+
+/** Moves the fragment entries to the top of the `## <version>` section, creating it under the title if it is missing. */
+export function foldChangelog(markdown:string,version:string,entries:string):string{
+  if(!entries)return markdown;
+  const text=markdown.replaceAll('\r\n','\n'),heading=new RegExp('^## '+version.replaceAll('.','\\.')+'[ \\t]*$','m');
+  const found=heading.exec(text);
+  if(found){
+    let head=text.slice(0,found.index+found[0].length),rest=text.slice(head.length).replace(/^\n+/,'');
+    // A section already in the stable layout takes the entries under its "What changed" heading.
+    const changed=/^### What changed[ \t]*\n+/.exec(rest);
+    if(changed){head+='\n\n'+changed[0].trimEnd();rest=rest.slice(changed[0].length);}
+    return head+'\n\n'+entries+'\n'+(rest.startsWith('- ')?'':'\n')+rest;
+  }
+  const first=text.search(/^## /m);
+  const section='## '+version+'\n\n'+entries+'\n\n';
+  return first<0?text.trimEnd()+'\n\n'+section.trimEnd()+'\n':text.slice(0,first)+section+text.slice(first);
+}

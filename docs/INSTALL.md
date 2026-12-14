@@ -7,9 +7,9 @@
    ```powershell
    npx "github:VAR00000/crucible#v1.1.0" setup
    ```
-2. Read each question, its explanation and its current default aloud. Relay the human's answer. The installer shows the accepted forms. If setup detects an existing installation, ask the human to choose an update or a separate installation. A separate installation prints its own command path. Q14 defaults to copying the skill for the selected tool and registering the local `superagent` identity. [Question list](install-questions.yaml)
+2. Setup is an interview: ask the human every question, one at a time, with its explanation and current default. Relay the human's answer. The installer shows the accepted forms. If setup detects an existing installation, ask the human to choose an update or a separate installation. A separate installation prints its own command path. Q14 defaults to copying the skill for the selected tool and registering the local `superagent` identity. Q16 asks whether that superagent may act as the owner for every project; a connected chat cannot grant this to itself later, so ask it now. Its default `ask` leaves the decision to each project's setup. When you run setup with an answers file, put every answer the human gave in it. Setup ends with **Setup decisions**, listing each answer and its source (asked, answers file, kept, stopped setup or default); read the defaults line to the human and rerun setup for any they want to change. [Question list](install-questions.yaml)
 3. Expect the release, checkout, state, command and dashboard address at hand-over. Set `$CrucibleCommand`, `$CrucibleInstall` and `$CrucibleState` to the full paths printed by setup. Run `& $CrucibleCommand doctor --install $CrucibleInstall`. Expect exit 0 and PASS for required rows. Apply the printed fixes with the human and rerun. `doctor` reads the worker's ownership record and the dashboard's health endpoint. It verifies normalized Windows paths and reports the installed version, last worker exit, watcher registrations and detector health. Use `--fix` with permission to start a missing worker for a state that already has an intake route. Ask before `--deep`, which sends one small prompt per configured role.
-4. If the human wants you to be their superagent, follow the installed skill. Check **Superagent skill**, **Superagent listeners** and **Watcher detector** in doctor. Automatic waking uses a protected launcher chosen by the owner at install. Open the **Superagent** page to check the listener and its first reminder. [Superagent setup](../skills/superagent/crucible-superagent/references/watchers.md#install-and-start) · [Dashboard sign-in](REFERENCE.md#dashboard-sign-in)
+4. If the human wants you to be their superagent, continue the interview with the installed skill's project setup (`crucible-setup`): it asks each project decision, including owner authority before it connects the chat. Check **Superagent skill**, **Superagent listeners** and **Watcher detector** in doctor. Automatic waking uses a protected launcher chosen by the owner at install. Open the **Superagent** page to check the listener and its first reminder. [Superagent setup](../skills/superagent/crucible-superagent/references/watchers.md#install-and-start) · [Dashboard sign-in](REFERENCE.md#dashboard-sign-in)
 
 | Prerequisite | Check and fix |
 | --- | --- |
@@ -22,7 +22,7 @@
 | GitHub tickets | Run `gh auth status --hostname github.com`. For GitHub issue binding, install [GitHub CLI](https://cli.github.com/) and sign in with `gh auth login --hostname github.com`. |
 | TCP ports | Setup checks the chosen ports. The defaults are 7233 for Temporal, 8233 for its web UI and 8240 for the dashboard. Ask the owner of any competing listener to free its port or select different ports. |
 
-Use `setup --yes` for current defaults. To supply answers, create a YAML mapping keyed by question ID and run `setup --answers <file>`. Omitted answers use the displayed defaults. For example, on a machine with signed-in Codex:
+Use `setup --yes` for current defaults. To supply answers, create a YAML mapping keyed by question ID and run `setup --answers <file>`. Omitted answers use the displayed defaults, and the closing **Setup decisions** summary names each one as a default. For example, on a machine with signed-in Codex:
 
 ```yaml
 Q4: codex
@@ -31,6 +31,10 @@ Q8: 2
 Q10: false
 Q11: local
 ```
+
+Setup installs the release that the tag or ref names. A canary ref (`#canary` or a current canary tag) installs that canary and records the canary channel, so `update` keeps following canary builds. A commit on the stable release branch records stable. The hand-over prints the channel.
+
+If setup stops partway, it names the steps it did not finish and records them with the answers they still need (the first project, the superagent and its owner authority). Fix the reported problem and run setup again: it keeps the finished steps, offers the recorded answers as defaults (source `stopped setup`) and completes the rest. A dashboard that cannot start does not stop setup. Autostart and the superagent skill are still installed, setup exits 1 with the dashboard error, and `crucible dashboard --ensure` starts the dashboard once the problem is fixed.
 
 `--dry-run` previews filesystem, service and other planned changes. Updating config requires explicit approval in a real run and reports a timestamped backup next to the file. `--use-existing` authorizes a clean, idle `main` checkout. Run ordinary setup again to inspect current settings. Startup keeps a running Temporal deployment in place. If setup encounters an unverified listener, ask the human whether to switch to it or choose different ports.
 
@@ -102,20 +106,21 @@ Use the full command, checkout and state paths recorded during setup.
 ```powershell
 & $CrucibleCommand update --install $CrucibleInstall --state $CrucibleState --list-states
 & $CrucibleCommand update --check --install $CrucibleInstall
+& $CrucibleCommand update --dry-run --install $CrucibleInstall --state $CrucibleState
 & $CrucibleCommand update --install $CrucibleInstall --state $CrucibleState
 ```
 
 The release check uses `GH_TOKEN` or `GITHUB_TOKEN` when set to avoid GitHub's anonymous rate limit.
 
-An update or activation requires every goal to finish or be cancelled, including goals with tickets held for the owner. Workflows start and finish under the same version.
+An update keeps running and paused goals, including goals with tickets held for the owner, when the new release can take them over. It lists every open workflow of each goal and its tickets, checks out the release and replays each workflow history on that release's workflow code, then checks again just before it stops the worker. The new release's worker continues each goal where it stopped; a role that was running starts again, as after any worker restart. A step that may run only once and is running at that moment would fail instead, so update waits up to five minutes for such steps to finish and otherwise asks you to run it again later. Replay checks the workflow code; it does not check changed inputs of individual steps, which the release notes name. A release that changes the worker protocol, or a history that does not replay, is a blocker: let those goals finish or cancel them. Returning to an older release that restores the database also requires every goal to finish or be cancelled. `--dry-run` runs the replay too, in a temporary checkout of the release with its dependencies. A direct activation (`npm run activate`) still requires every goal to finish or be cancelled.
 
-List the states first and close their Orchestrators. Repeat `--state <directory>` for additional legacy states. Get authorization for the selected release. Update checks the dashboard credentials and port, command links, and available backup space before stopping services or making backups. It reports each SQLite backup and the installed release or rollback outcome. Backups remain available after a successful upgrade. After a verified rollback, update removes the backups from that attempt. If rollback fails, it reports the retained backup paths and any manual worker restart command.
+List the states first and close their Orchestrators. Repeat `--state <directory>` for additional legacy states. Get authorization for the selected release. Update checks running goals, the dashboard credentials and port, command links, available backup space and the release direction before stopping services or making backups, and names every blocker at once. `--dry-run` runs those checks, fetches the release and changes nothing in the installation. Update stops and restarts its own worker and dashboard; do not stop them by hand, because the worker relaunches its dashboard. A release that contains the installed commit is always an upgrade, also when the install's recorded version came from a canary checkout (`1.4.1` before `1.4.1-canary.*`). It reports each SQLite backup and the installed release or rollback outcome. Backups remain available after a successful upgrade. After a verified rollback, update removes the backups from that attempt. If rollback fails, it reports the retained backup paths and any manual worker restart command.
 
 Use `--channel canary` to switch to the latest daily build. Use `--channel stable` to return to the last stable release. For an older stable release with no recorded schemas, update compares the databases with the backup made when leaving that release. If the schemas differ, update asks before restoring the backup. Restoring it discards database work done since the upgrade. To pin a published version, add its tag as the first argument after `update`.
 
 Read the release notes printed after updating or open **What's new** in the dashboard. Run `crucible whatsnew --json` for structured actions and `crucible doctor` for their check status. [Release channels](REFERENCE.md#release-channels)
 
-The installed release runs the upgrade. When upgrading from 1.1.0 in PowerShell 7, run the update from Windows PowerShell or Command Prompt, or clear `PSModulePath` for the update command. Releases from 1.1.1 onward can run the update from PowerShell 7 with its usual environment.
+The installed release runs the upgrade. When the installed release's own update fails before it changes anything, for example on its dashboard port, run the target release's updater once: `npx "github:VAR00000/crucible#<tag>" update --install $CrucibleInstall --state $CrucibleState`. It checks the dashboard port with its own code. If an update fails, the previous release stays installed; run `crucible doctor --fix --install $CrucibleInstall` and `crucible dashboard --ensure` if its worker or dashboard is not running. When upgrading from 1.1.0 in PowerShell 7, run the update from Windows PowerShell or Command Prompt, or clear `PSModulePath` for the update command. Releases from 1.1.1 onward can run the update from PowerShell 7 with its usual environment.
 
 On versions before 1.3.0, use the explicit published version tag for the first upgrade to this updater. Channel switches to a release before 1.3.0 restore that release's CLI and dashboard behavior.
 
@@ -135,6 +140,7 @@ Drain goals and close the selected state's Herdr worker terminal. The example re
 
 | Result | Next step |
 | --- | --- |
+| Docker start at boot warning | Docker Desktop starts only when someone signs in, so bundled Temporal and the dashboard stay down after an unattended reboot. Run [Docker Engine in WSL2](#docker-engine-in-wsl2) as a service that starts at boot, or run `temporal server start-dev` as a service and select it as an existing Temporal server in Q3. |
 | Docker engine unavailable | Start Docker Desktop on a supported Windows client or start [Docker Engine in WSL2](#docker-engine-in-wsl2) and check `DOCKER_HOST`. Run `docker info` before setup. If you have an existing Temporal server, select it in Q3. |
 | A port is occupied | Run `Get-NetTCPConnection -State Listen -LocalPort <port>`. Identify the owning PID before discussing shutdown. Choose another port for an independent install. |
 | CLI installed but sign-in failed | Use the provider's login command and rerun setup. Copilot also needs its installed SDK available for the metadata probe. |

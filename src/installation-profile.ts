@@ -45,6 +45,8 @@ export interface InstallAnswers {
   Q13: string | null;
   Q14: boolean;
   Q15?: boolean;
+  /** Owner authority for the installed superagent: `all` grants it for every project, `ask` leaves it to project setup (#867). */
+  Q16?: 'all' | 'ask';
 }
 
 export interface ProjectDefaults {
@@ -68,6 +70,13 @@ export interface Installation {
   channel?: ReleaseChannel;
   checkForUpdates?: boolean;
   dashboardTask?: DashboardTask;
+  /** A setup that stopped: its unfinished steps and the answers they still need, so the next setup resumes them (#867). */
+  unfinished?: UnfinishedSetup;
+}
+
+export interface UnfinishedSetup {
+  steps: string[];
+  answers: Partial<Pick<InstallAnswers, 'Q13' | 'Q14' | 'Q16'>>;
 }
 
 /** Resolve the nearest existing parent too, so junction aliases compare before a destination exists. */
@@ -164,6 +173,10 @@ export function readInstallation(root: string, {acceptMoved = false} = {}): Inst
   }
   // Profiles written by the previous installer can carry a redundant release commit.
   delete value.release;
+  // A malformed record of a stopped setup only loses the resume hint, never the installation.
+  if (value.unfinished !== undefined && (!Array.isArray(value.unfinished?.steps) ||
+      value.unfinished.steps.some(step => typeof step !== 'string') || typeof value.unfinished.answers !== 'object' || !value.unfinished.answers))
+    delete value.unfinished;
   return value;
 }
 

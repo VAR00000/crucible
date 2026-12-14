@@ -7,8 +7,6 @@ import {join} from 'node:path';
 import {FactoryStore} from '../src/store.ts';
 import {openNativeFactory} from '../src/native-tools.ts';
 import {processIdentity} from '../src/process-identity.ts';
-import {GitDelivery} from '../src/git.ts';
-import {HerdrAdapter} from '../src/herdr.ts';
 
 function fixture(){
  const root=mkdtempSync(join(tmpdir(),'hf-clear-goal-')),database=join(root,'factory.sqlite'),store=new FactoryStore(database);

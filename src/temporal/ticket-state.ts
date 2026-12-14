@@ -37,3 +37,8 @@ export function finishTicket(state:TicketState,outcome:Pick<InvocationOutcome,'s
     return {phase:'completed'};
   return {phase:'blocked'};
 }
+
+/** Zero returns the unchanged candidate to the normal Re-check hold. */
+export function recoveryDelay(now:number,until:number,backoff:number):number{
+  return Math.max(0,Math.min(backoff,until-now));
+}

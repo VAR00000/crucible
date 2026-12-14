@@ -20,14 +20,15 @@ type OwnerDispatch=GoalDispatch|{engine:'temporal';caseHold:CaseHold};
 
 /** Tickets are bound before dispatch; a tracker problem is reported in `ticketNotice` and never stops delivery. */
 export function delegateSelectedTemporalIntake(store:FactoryStore,state:string,intake:string,revision:number,yolo?:boolean):Promise<GoalDispatch>;
-export function delegateSelectedTemporalIntake(store:FactoryStore,state:string,intake:string,revision:number,yolo:boolean|undefined,dispatchAsIs:boolean):Promise<OwnerDispatch>;
-export async function delegateSelectedTemporalIntake(store: FactoryStore, state: string, intake: string, revision: number, yolo?:boolean, dispatchAsIs?:boolean) {
+export function delegateSelectedTemporalIntake(store:FactoryStore,state:string,intake:string,revision:number,yolo:boolean|undefined,dispatchAsIs:boolean,ownerStart?:boolean):Promise<OwnerDispatch>;
+/** `ownerStart`: the owner starts a plan that waited for the go, which answers its planning question. */
+export async function delegateSelectedTemporalIntake(store: FactoryStore, state: string, intake: string, revision: number, yolo?:boolean, dispatchAsIs?:boolean, ownerStart?:boolean) {
   assertIntakeTarget(store, intake);
   const runtime = await import(new URL('src/temporal/delegate-intake.mjs', factoryRoot).href) as {
-    delegateTemporalIntake(store: FactoryStore, state: string, intake: string, revision: number, ensureWorker?:undefined, client?:undefined, yolo?:boolean, dispatchAsIs?:boolean):
+    delegateTemporalIntake(store: FactoryStore, state: string, intake: string, revision: number, ensureWorker?:undefined, client?:undefined, yolo?:boolean, dispatchAsIs?:boolean, ownerStart?:boolean):
       Promise<OwnerDispatch>;
   };
-  return runtime.delegateTemporalIntake(store, state, intake, revision, undefined, undefined, yolo, dispatchAsIs);
+  return runtime.delegateTemporalIntake(store, state, intake, revision, undefined, undefined, yolo, dispatchAsIs, ownerStart);
 }
 
 export async function restoreTemporalWorker(store: FactoryStore, state: string, intake: string): Promise<boolean> {

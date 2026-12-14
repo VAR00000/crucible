@@ -7,9 +7,9 @@ import {join} from 'node:path';
 import {codexLog,describeTool,replyProse,roleLog} from '../src/dashboard-activity.ts';
 
 test('tool requests read as plain actions with worktree-relative paths',()=>{
-  assert.equal(describeTool({name:'Bash',arguments:{command:'npm test -- test/a.test.ts\nsecond line'}}),'Running npm test -- test/a.test.ts');
+  assert.equal(describeTool({name:'Bash',arguments:{command:'npm test -- test/a.test.ts\nsecond line'}}),'Running tests');
   assert.equal(describeTool({name:'Bash',arguments:{command:'git status',description:'Show working tree status'}}),'Show working tree status');
-  assert.equal(describeTool({name:'Bash',arguments:{command:'cd "c:/users/me/worktrees/id/work" && git diff --stat'}}),'Running git diff --stat');
+  assert.equal(describeTool({name:'Bash',arguments:{command:'cd "c:/users/me/worktrees/id/work" && git diff --stat'}}),'Git diff');
   assert.equal(describeTool({name:'Edit',arguments:{file_path:'c:\\users\\me\\worktrees\\id\\work\\src\\store.ts'}}),'Editing src/store.ts');
   assert.equal(describeTool({name:'Read',arguments:{file_path:'/a/b/c/d.ts'}}),'Reading b/c/d.ts');
   assert.equal(describeTool({name:'Grep',arguments:{pattern:'roleResult'}}),'Searching for roleResult');
@@ -38,7 +38,8 @@ test('the role log reports the latest action and final summary, and rereads only
       'not json\n'+
       line({type:'assistant.message',agentId:'sub',data:{content:'Subagent chatter',toolRequests:[]}}));
     const first=roleLog(directory)!;
-    assert.equal(first.now,'Running npm run check');
+    assert.equal(first.now,'Checking the build');
+    assert.equal(first.command,'npm run check');
     assert.equal(first.final,undefined);
     assert.ok(first.at);
     appendFileSync(log,line({type:'assistant.message',data:{content:'Checks pass.\n{"candidate":"abc","pass":true,"findings":[],"evidence":["ok"]}',toolRequests:[]}}));
@@ -58,11 +59,11 @@ test('stdout and the Codex journal retain substantive work across a skill announ
   writeFileSync(stdout,reply('The failing test pins the scope to one ticket.')+reply(noise));
   writeFileSync(journal,record({type:'commandExecution',command:'npm test'})+record({type:'agentMessage',text:noise}));
   assert.equal(roleLog(directory)?.now,'Said: The failing test pins the scope to one ticket.');
-  assert.match(codexLog(directory)?.now??'',/npm test/);
+  assert.deepEqual([codexLog(directory)?.now,codexLog(directory)?.command],['Running tests','npm test']);
   appendFileSync(stdout,reply(noise+' The third test reproduces the issue.'));
   appendFileSync(journal,record({type:'commandExecution',command:'npm test',exitCode:1}));
   assert.equal(roleLog(directory)?.now,'Said: The third test reproduces the issue.');
-  assert.equal(codexLog(directory)?.now,'Ran npm test · exit 1');
+  assert.equal(codexLog(directory)?.now,'Ran tests · exit 1');
 });
 
 test('a long Codex command stays the tail after its output pushes item/started beyond one read window, and growth is read incrementally',async()=>{
@@ -73,13 +74,13 @@ test('a long Codex command stays the tail after its output pushes item/started b
   try{
     const journal=join(directory,'codex-events.jsonl'),delta=JSON.stringify({method:'item/commandExecution/outputDelta',params:{threadId:'t',itemId:'b',delta:'x'.repeat(900)}})+'\n';
     writeFileSync(journal,JSON.stringify({method:'item/started',params:{threadId:'t',item:{type:'commandExecution',command:'npm run build'}}})+'\n');
-    assert.equal(codexLog(directory)?.now,'Running npm run build');
+    assert.equal(codexLog(directory)?.now,'Building');
     // More than 512 KiB of output arrives over several refreshes, the last line half written.
-    for(let refresh=0;refresh<3;refresh++){appendFileSync(journal,delta.repeat(250));assert.equal(codexLog(directory)?.now,'Running npm run build',`refresh ${refresh}`);}
+    for(let refresh=0;refresh<3;refresh++){appendFileSync(journal,delta.repeat(250));assert.equal(codexLog(directory)?.now,'Building',`refresh ${refresh}`);}
     appendFileSync(journal,delta.repeat(700)+'{"method":"item/started","params":{"threadId":"t","item":{"type":"commandExe');
-    assert.equal(codexLog(directory)?.now,'Running npm run build','one large delta-only read keeps the activity');
+    assert.equal(codexLog(directory)?.now,'Building','one large delta-only read keeps the activity');
     appendFileSync(journal,'cution","command":"npm test"}}}\n');
-    assert.equal(codexLog(directory)?.now,'Running npm test','the partial line completes on the next read');
+    assert.equal(codexLog(directory)?.now,'Running tests','the partial line completes on the next read');
   }finally{rmSync(directory,{recursive:true,force:true});}
 });
 
@@ -89,7 +90,7 @@ test('an unterminated journal record is never kept beyond its cap, and the next 
   try{
     const journal=join(directory,'codex-events.jsonl');
     writeFileSync(journal,JSON.stringify({method:'item/started',params:{threadId:'t',item:{type:'commandExecution',command:'npm run build'}}})+'\n');
-    assert.equal(codexLog(directory)?.now,'Running npm run build');
+    assert.equal(codexLog(directory)?.now,'Building');
     // A record that never ends grows over many refreshes.
     for(let refresh=0;refresh<12;refresh++){
       appendFileSync(journal,(refresh?'':'{"method":"item/commandExecution/outputDelta","params":{"delta":"')+'y'.repeat(200_000));
@@ -97,7 +98,7 @@ test('an unterminated journal record is never kept beyond its cap, and the next 
       assert.ok(journalPartialBytes(directory)<=JOURNAL_PARTIAL_LIMIT,`refresh ${refresh}: ${journalPartialBytes(directory)} bytes kept`);
     }
     appendFileSync(journal,'"}}\n'+JSON.stringify({method:'item/started',params:{threadId:'t',item:{type:'commandExecution',command:'npm test'}}})+'\n');
-    for(let refresh=0;refresh<8&&codexLog(directory)?.now!=='Running npm test';refresh++);
-    assert.equal(codexLog(directory)?.now,'Running npm test','the record after the dropped one reads');
+    for(let refresh=0;refresh<8&&codexLog(directory)?.now!=='Running tests';refresh++);
+    assert.equal(codexLog(directory)?.now,'Running tests','the record after the dropped one reads');
   }finally{rmSync(directory,{recursive:true,force:true});}
 });

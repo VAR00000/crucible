@@ -446,6 +446,26 @@ test('round 2: held Ctrl+Enter posts Start work once',async t=>{
   } finally {release();await page.close();}
 });
 
+test('Start work sends the Existing work item field with the request (public #47)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('desktop',{width:1440});
+  try {
+    await page.getByRole('button',{name:'Start work',exact:true}).click();
+    await page.locator('#start-text').fill('Deliver work item 123');
+    await page.getByLabel('Existing work item').fill('  https://dev.azure.com/acme/Shop/_workitems/edit/123 ');
+    await page.getByRole('button',{name:'Send to the Orchestrator'}).click();
+    await recordedAction('new');
+    assert.deepEqual(recorded().map(({kind,text,issue})=>({kind,text,issue})),
+      [{kind:'new',text:'Deliver work item 123',issue:'https://dev.azure.com/acme/Shop/_workitems/edit/123'}]);
+    await page.getByRole('button',{name:'Start work',exact:true}).click();
+    await page.locator('#start-text').fill('Something else');
+    assert.equal(await page.getByLabel('Existing work item').inputValue(),'','a new request starts without the earlier item');
+    await page.getByRole('button',{name:'Send to the Orchestrator'}).click();
+    for (let attempt=0; attempt<100 && recorded().length<2; attempt++) await new Promise(resolve=>setTimeout(resolve,50));
+    assert.equal(recorded().at(-1)?.issue,undefined,'an empty field sends no item');
+  } finally {await page.close();}
+});
+
 test('round 2: Pause stays disabled across detail tabs through the refresh',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('desktop',{width:1440});
@@ -539,7 +559,7 @@ test('round 2: a three-round phone ticket shows its stopped repairs and ruling p
     assert.equal(await sheet.locator('.desk-chip').first().innerText(),'Ruling review');
     const flow = sheet.getByLabel('Pipeline',{exact:true});
     const names = (marker:string) => flow.locator(`[data-marker="${marker}"] .desk-step-line strong`).allTextContents();
-    assert.deepEqual(await flow.getByRole('heading').allTextContents(),['Round 1 · initial attempt','Round 2 · repair','Round 3 · repair','Ruling']);
+    assert.deepEqual(await flow.getByRole('heading').allTextContents(),['Round 1 · initial attempt','Round 2 · repair 1','Round 3 · repair 2']);
     assert.ok((await names('neutral')).some(name=>name.startsWith('Orchestrator triage')));
     assert.ok((await names('failed')).some(name=>name.startsWith('Checks')));
     assert.ok((await names('unreached')).some(name=>name.startsWith('Waiting for you')));

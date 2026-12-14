@@ -1,6 +1,6 @@
-import {ActivityFailure,CancellationScope,ChildWorkflowFailure,condition,defineQuery,defineUpdate,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,TimeoutFailure,
+import {ActivityFailure,ApplicationFailure,CancellationScope,ChildWorkflowFailure,condition,defineQuery,defineUpdate,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,TimeoutFailure,
   sleep,startChild,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
-import {CRUCIBLE_GUARD_DENIED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../temporal-evidence-signatures.ts';
+import {CRUCIBLE_GUARD_DENIED,PROTOTYPE_BOOTSTRAP_REFUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../temporal-evidence-signatures.ts';
 import type {GoalRoleInvocationIds} from '../native-model.ts';
 import type {GoalOutcomeReceipt} from '../assignment-result.ts';
 import {specificFinding} from './outcome-reason.ts';
@@ -422,7 +422,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
         error instanceof Error?(error.cause instanceof Error?error.cause.message:error.message):String(error);
     }finally{
       try{
-        if(deadline){timer.cancel();await deadline;}
+        if(deadline!==undefined){timer.cancel();await deadline;}
         // A timeout leaves the Git effect uncertain. Only a completed settlement can release the tickets.
         while(!delivery){
           try{
@@ -489,7 +489,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   const scheduled=new Map<string,Promise<GoalOutcomeReceipt>>();
   const dispatch=(item:GoalOutcome):Promise<GoalOutcomeReceipt>=>{
     const existing=scheduled.get(item.key);
-    if(existing)return existing;
+    if(existing!==undefined)return existing;
     const work=(async():Promise<GoalOutcomeReceipt>=>{
       // Register the plan in order before following dependencies, including forward references.
       await Promise.resolve();
@@ -663,9 +663,17 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
         try{
           if(!prepared){
             const identity=uuid4(),roles={developer:uuid4(),verifier:uuid4()};
-            prepared=scope?.decision
-              ?await prepareOutcome(identity,roles,{...scope.check,applied:true})
-              :await prepareOutcome(identity,roles);
+            try{
+              prepared=scope?.decision
+                ?await prepareOutcome(identity,roles,{...scope.check,applied:true})
+                :await prepareOutcome(identity,roles);
+            }catch(error){
+              // A refusal is final: block this ticket (and its dependents) with the refusal rather than failing the goal.
+              const refusal=error instanceof ActivityFailure&&error.cause instanceof ApplicationFailure&&
+                error.cause.type===PROTOTYPE_BOOTSTRAP_REFUSED?error.cause.message:undefined;
+              if(!refusal||CancellationScope.current().consideredCancelled)throw error;
+              return settle({key:item.key,status:'Blocked',reason:refusal.slice(0,2000)});
+            }
           }
           if(stopped())return stopped()!;
           if(scope?.decision&&prepared[2]?.base!==scope.check.commit){
@@ -735,7 +743,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
               const blocked=dependencies.some(receipt=>receipt.status==='Blocked')||evidence.size!==plan.length-1;
               try{await (await child).signal(goalPrerequisites,blocked?{blocked:true}:{aggregate:{manifest,key:item.key,
                 outcomes:plan.filter(other=>other!==item).map(other=>evidence.get(other.key)!)}});}
-              catch(error){await completion;}
+              catch{await completion;}
             }
           }
           result=await completion;

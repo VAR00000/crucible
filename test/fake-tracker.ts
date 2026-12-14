@@ -133,7 +133,15 @@ if(tool==='gh'){
   }else process.stdout.write(JSON.stringify(item));
 }
 `);
-  const shim=(name:string)=>{const path=join(root,name+'.cmd');writeFileSync(path,`@"${process.execPath}" "${script}" ${name} %*\r\n`);return path;};
+  const shim=(name:string)=>{
+    if(process.platform!=='win32'){
+      const path=join(root,name);
+      const quoted=(value:string)=>`'${value.replaceAll("'","'\\''")}'`;
+      writeFileSync(path,`#!/bin/sh\nexec ${quoted(process.execPath)} ${quoted(script)} ${name} "$@"\n`,{mode:0o755});
+      return path;
+    }
+    const path=join(root,name+'.cmd');writeFileSync(path,`@"${process.execPath}" "${script}" ${name} %*\r\n`);return path;
+  };
   const env={...process.env,GH_EXECUTABLE:shim('gh'),AZ_EXECUTABLE:shim('az'),FAKE_TRACKER_LOG:log};
   const calls=()=>existsSync(log)?readFileSync(log,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line) as
     {tool:string;args:string[];stdin:string;patch?:{op:string;path:string;value:unknown}[]}):[];

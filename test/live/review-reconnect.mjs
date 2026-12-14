@@ -9,6 +9,7 @@ import {FactoryStore} from '../../dist/src/store.js';
 import {GitDelivery} from '../../dist/src/git.js';
 import {verifiedResult} from '../../dist/src/assignment-result.js';
 import {assertTestPreferences,assertTestModelTree,requireTestModelSupport,installTestDelegatePolicy} from './model-policy.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 assert.ok(process.argv[2],'Supply a completed autonomous-review fixture directory');
 const root=resolve(process.argv[2]),control=JSON.parse(readFileSync(join(root,'control.json'),'utf8'));
@@ -18,7 +19,7 @@ const project=JSON.parse(readFileSync(join(root,'project.json'),'utf8'));
 assertTestPreferences(project.modelPreferences);assertTestModelTree(root);
 await requireTestModelSupport();
 const store=new FactoryStore(join(control.state,'factory.sqlite')),git=new GitDelivery();
-const run=promisify(execFile),hc=async(...args)=>JSON.parse((await run(join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe'),args,
+const run=promisify(execFile),hc=async(...args)=>JSON.parse((await run(defaultHerdrCorePath(),args,
   {windowsHide:true,timeout:15000,maxBuffer:4*1024*1024})).stdout);
 const current=()=>store.intake(control.intake);
 const jobs=()=>store.conversationAssignments(current());

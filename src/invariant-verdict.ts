@@ -3,7 +3,10 @@
  * The factory supplies each invariant with its index, the Verifier reports every one as
  * held, violated or changed, and the factory (not the model) decides what that means.
  */
-export interface Invariant {index:number;rule:string}
+/** `scope`: the repository paths the rule applies to (directories end in `/`); without one it applies to every ticket. */
+export interface Invariant {index:number;id?:string;source?:string;rule:string;scope?:string[]}
+/** A scoped invariant left out of a ticket because none of its changed paths is in the scope: number, title and scope only. */
+export interface OmittedInvariant {index:number;id?:string;source?:string;title?:string;scope:string[]}
 export type InvariantStatus='held'|'violated'|'changed';
 export interface InvariantReport {index:number;status:InvariantStatus;evidence:string}
 
@@ -39,8 +42,14 @@ export function suppliedAssignment(input:string|undefined):Record<string,unknown
 export function withAssignmentAcceptance(input:string,acceptance:string[]):string{
   const task=suppliedAssignment(input);
   if(!task)throw Error('The retained role input has no assignment');
-  const end=input.lastIndexOf(ROLE_EVIDENCE),start=input.lastIndexOf(ROLE_ASSIGNMENT,end)+ROLE_ASSIGNMENT.length;
-  return input.slice(0,start)+JSON.stringify({...task,acceptance},null,2)+input.slice(end);
+  return withAssignment(input,{...task,acceptance});
+}
+
+/** The retained role input with its assignment JSON replaced. */
+export function withAssignment(input:string,task:Record<string,unknown>):string{
+  const end=input.lastIndexOf(ROLE_EVIDENCE),start=end<0?-1:input.lastIndexOf(ROLE_ASSIGNMENT,end);
+  if(start<0)throw Error('The retained role input has no assignment');
+  return input.slice(0,start+ROLE_ASSIGNMENT.length)+JSON.stringify(task,null,2)+input.slice(end);
 }
 
 /** The invariants supplied in an assignment's `architecture`, and the decisions its ticket explicitly changes. */
@@ -53,18 +62,42 @@ export function suppliedInvariants(assignment:Record<string,unknown>|undefined):
   return {invariants,changesDecision,...(typeof reference==='string'?{reference}:{})};
 }
 
+/** Whether a role input supplies a scoped invariant: only then does verification narrow the list to the candidate. */
+export const suppliesScopedInvariants=(input:string|undefined)=>suppliedInvariants(suppliedAssignment(input)).invariants.some(item=>item.scope);
+
+/** The scoped invariants an assignment's `architecture` left out of the ticket; empty for unscoped or older assignments. */
+export function omittedInvariants(assignment:Record<string,unknown>|undefined):OmittedInvariant[]{
+  const omitted=(assignment?.architecture as {outOfScope?:{invariants?:unknown}}|undefined)?.outOfScope?.invariants;
+  return Array.isArray(omitted)?omitted.filter((item):item is OmittedInvariant=>!!item&&Number.isSafeInteger(item.index)&&
+    Array.isArray(item.scope)&&item.scope.every((path:unknown)=>typeof path==='string')):[];
+}
+
+/** A verdict's invariant reports without those on invariants the ticket left out of scope: the Factory ignores those. */
+export function inScopeReports(reported:unknown,assignment:Record<string,unknown>|undefined):unknown{
+  const left=omittedInvariants(assignment),omitted=new Set(left.map(item=>item.index));
+  return omitted.size&&Array.isArray(reported)?reported.filter(item=>!item||typeof item!=='object'||!omitted.has(reportedIndex(item,left)!)):reported;
+}
+
 const STATUSES=new Set(['held','violated','changed']);
-function reports(value:unknown):Map<number,InvariantReport>{
+/** A reported invariant's number: the supplied index, or a named rule reported by its ID (as `index` or `id`). */
+function reportedIndex(item:{index?:unknown;id?:unknown},known:readonly {index:number;id?:string}[]):number|undefined{
+  if(Number.isSafeInteger(item.index))return item.index as number;
+  const ids=[item.index,item.id].filter((value):value is string=>typeof value==='string').map(value=>value.trim());
+  return known.find(rule=>rule.id&&ids.includes(rule.id))?.index;
+}
+function reports(value:unknown,known:readonly Invariant[]=[]):Map<number,InvariantReport>{
   const map=new Map<number,InvariantReport>();
   if(!Array.isArray(value))return map;
-  for(const item of value)if(item&&typeof item==='object'&&Number.isSafeInteger(item.index)&&STATUSES.has(item.status))
-    map.set(item.index,{index:item.index,status:item.status,evidence:typeof item.evidence==='string'?item.evidence.trim():''});
+  for(const item of value){
+    const index=item&&typeof item==='object'?reportedIndex(item,known):undefined;
+    if(index!==undefined&&STATUSES.has(item.status))map.set(index,{index,status:item.status,evidence:typeof item.evidence==='string'?item.evidence.trim():''});
+  }
   return map;
 }
 
 /** Supplied invariants the verdict does not account for. */
 export function missingInvariants(invariants:readonly Invariant[],reported:unknown):number[]{
-  const given=reports(reported);
+  const given=reports(reported,invariants);
   return invariants.filter(item=>!given.has(item.index)).map(item=>item.index);
 }
 
@@ -111,7 +144,7 @@ export function criteriaReminder(verdict:Record<string,unknown>|undefined,input:
 export function invariantFindings(invariants:readonly Invariant[],reported:unknown,
   options:{changesDecision:readonly number[];recordChanged:boolean}):string[]{
   if(!invariants.length)return [];
-  const given=reports(reported),findings:string[]=[];
+  const given=reports(reported,invariants),findings:string[]=[];
   const missing=invariants.filter(item=>!given.has(item.index)).map(item=>item.index);
   for(const invariant of invariants){
     const report=given.get(invariant.index);if(!report)continue;
@@ -120,11 +153,11 @@ export function invariantFindings(invariants:readonly Invariant[],reported:unkno
     else if(report.status==='changed'&&!options.changesDecision.includes(invariant.index))
       findings.push(`${quoted} is changed, but this ticket does not change that decision. Keep the invariant; changing it needs a ticket that names it.${evidence}`);
     else if(report.status==='changed'&&!options.recordChanged)
-      findings.push(`${quoted} is changed by this ticket, but the candidate does not update ARCHITECTURE.md or docs/adr to record the new decision.${evidence}`);
+      findings.push(`${quoted} is changed by this ticket, but the candidate does not update ARCHITECTURE.md or docs/adr or docs/invariants to record the new decision.${evidence}`);
   }
   if(missing.length)findings.push(`The independent verdict does not report architecture invariant${missing.length>1?'s':''} ${missing.join(', ')} as held, violated or changed.`);
   return findings;
 }
 
 /** Whether a changed path is the architecture record. */
-export const isArchitectureRecord=(path:string)=>/^architecture\.md$/i.test(path)||/^docs\/adr\//i.test(path.replaceAll('\\','/'));
+export const isArchitectureRecord=(path:string)=>/^architecture\.md$/i.test(path)||/^docs\/(?:adr\/|invariants\/[^/]+\.md$)/i.test(path.replaceAll('\\','/'));

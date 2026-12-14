@@ -13,8 +13,6 @@ import {openNativeFactory} from '../src/native-tools.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {openCodexModelConnection} from '../src/codex-model-connection.ts';
 import type {CodexConnection} from '../src/codex-connection.ts';
-import {HerdrAdapter} from '../src/herdr.ts';
-import {GitDelivery} from '../src/git.ts';
 
 for(const stage of ['connect','read'])test(`retirement during native model ${stage} prevents a setter RPC`,async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-retired-model-')),store=new FactoryStore(join(root,'factory.sqlite'));

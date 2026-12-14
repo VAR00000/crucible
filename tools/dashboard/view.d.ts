@@ -24,6 +24,8 @@ export function ticketLabel(outcome?:Partial<OutcomeView>):string;
 export function trackerLabelOf(outcome?:Partial<OutcomeView>):string|undefined;
 export function trackerLinks(goal:GoalView,outcome?:OutcomeView):(TicketLink&{text:string})[];
 export function stepIcon(state:string):string;
+export const STATUS_HINTS:Readonly<Record<string,string>>;
+export function statusHint(label:string):string|undefined;
 export const goalWideActions:ReadonlySet<string>;
 export interface OwnerCase {
   key:string; goal:GoalView; outcome?:OutcomeView; ticketKey?:string; title:string; trackerLabel?:string; label:string; notice?:string;
@@ -50,7 +52,7 @@ export function queueRow(goal:GoalView,outcome?:OutcomeView,live?:LiveRow):Queue
 export interface NowRow extends QueueRow {goal?:GoalView;bucket:ReturnType<typeof dashboardTickets>[number]['bucket'];chip:Pick<DisplayStatus,'label'|'tone'>}
 export function nowBoard(snapshot:DashboardView,blocks:ProjectBlock[],trackers?:Map<string,ProjectTrackerQueue|undefined>,now?:number):
   {id:string;label:string;glyph:string;tone:string;rows:NowRow[];count:number}[];
-export function queueGroups<T extends QueueRow>(rows:T[],projects:string[],options?:{search?:string;project?:string;status?:string;sort?:'running'|'ticket'|'title'|'status'|'role'|'activity'|'updated';descending?:boolean}):{id:string;rows:T[]}[];
+export function queueGroups<T extends QueueRow>(rows:T[],projects:string[],options?:{search?:string;project?:string;status?:string;sort?:'running'|'ticket'|'project'|'title'|'status'|'role'|'activity'|'updated';descending?:boolean}):{id:string;rows:T[]}[];
 export function richText(text:string|undefined):{text:string;bold?:boolean}[];
 export function isLong(text:string|undefined):boolean;
 type Shown = Pick<DashboardView,'running'|'needsYou'|'history'>&{drafts?:GoalView[];recent?:GoalView[]};
@@ -62,8 +64,14 @@ export function graphLayers(outcomes:OutcomeView[]):{layers:string[][];edges:{fr
 export function wrapLayers(layers:string[][],max:number,edges?:{from:string;to:string}[]):{layer:number;keys:string[]}[];
 export function repairLabel(outcome:Pick<OutcomeView,'rounds'|'repairKinds'>):string;
 export const PHASES:Record<string,{icon:string;word:string}>;
-export function graphNode(outcome:OutcomeView,goal:{outcomes:OutcomeView[]},runs?:Map<string,number>):{key:string;label:string;title:string;phase:string;
-  icon:string;word:string;now:boolean;round:string;detail:string;runs:number};
+/** How an earlier attempt of a ticket ended: its end state, one line why, and the request that ran it. */
+export interface AttemptEnd {word:string;reason:string;at?:string;request?:string}
+export function graphNode(outcome:OutcomeView,goal:{outcomes:OutcomeView[]},runs?:Map<string,number>,earlier?:Map<string,AttemptEnd[]>):{key:string;label:string;title:string;phase:string;
+  icon:string;word:string;now:boolean;round:string;detail:string;runs:number;earlier:AttemptEnd[]};
+export function workedOn(outcome:Pick<ProjectGraphOutcome,'phase'|'state'|'pipeline'|'rounds'>|undefined):boolean;
+export function attemptEnd(outcome:ProjectGraphOutcome,goal?:GoalView):AttemptEnd;
+export function attemptLabel(count:number):string;
+export function ticketAttempts(view:Shown,goal:GoalView):Map<string,AttemptEnd[]>;
 export function ticketRuns(view:Shown,goal:GoalView):Map<string,number>;
 export function phaseOf(outcome:Pick<ProjectGraphOutcome,'phase'|'state'>):string;
 export function working(outcome:OutcomeView):boolean;
@@ -75,6 +83,8 @@ export function activitySummary(activity:NonNullable<GoalView['tail']>,currentRo
 export function figure(goal:GoalView,now?:number,ticketsShown?:boolean):string;
 type ProjectGraphOutcome = Omit<OutcomeView,'phase'>&{phase?:OutcomeView['phase']|'open'|'tracker-queued'};
 export interface ProjectTicket {key:string;outcome:ProjectGraphOutcome;goal?:GoalView;runs:number;deps:string[];request?:string;
+  /** How each earlier run that worked on the ticket ended, oldest first. */
+  earlier?:AttemptEnd[];
   /** The prerequisites it still waits for, by their latest state. */
   waitsFor?:string[]}
 export function projectTickets(view:Shown,project:string,trackerQueue?:ProjectTrackerQueue):{tickets:ProjectTicket[];requests:{goal:GoalView;tag:string;tickets:ProjectTicket[]}[]};

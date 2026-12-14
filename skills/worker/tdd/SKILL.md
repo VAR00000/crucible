@@ -13,6 +13,8 @@ Test behavior through the interface its caller uses. Choose routine test seams y
 
 Keep tests fast and deterministic: unit tests by default; stand-ins at boundaries instead of real network, servers, sleeps or wall-clock waits; an integration test only where a seam needs it, in the project's full-tier checks; no test that depends on timing or ordering.
 
+For CLI prerequisites, test the exit status and the response together. Keep live sign-in checks separate from isolated fixtures.
+
 Use the project's glossary and relevant design decisions. Prefer real temporary dependencies where practical and limit mocks to system boundaries. Expected values come from acceptance, a known example or another independent source, never a copy of the implementation. Tests must detect the behavioral failure and survive internal refactoring. When replacing tests, preserve the required behavioral coverage.
 
 For behavioral examples or boundary mocking choices, read `tests.md` or `mocking.md` beside the captured/registered TDD skill. In the Crucible checkout, read them under `skills/third-party/matt-pocock/tdd/`.
@@ -27,6 +29,6 @@ Fix the class when a finding exposes a wider defect. A second finding of the sam
 
 ## Keep evidence truthful and work bounded
 
-RED evidence can be produced at any time. Run the regression on the commit before the fix (or with only the fix reverted). Retain the exact commands, failing output with that commit and passing output on the candidate in existing invocation artifacts. If the test passes without its fix, fix the test. Preserve and check the baseline for behavior already satisfied. Label other deliberate fault injection as test-sensitivity evidence.
+RED evidence can be produced at any time. Run the regression on the commit before the fix (or with only the fix reverted). Retain the exact commands, failing output with that commit and passing output on the candidate in existing invocation artifacts. If the test passes without its fix, fix the test. Preserve and check the baseline for behavior already satisfied. When the subject does not exist before the change, show RED with a stub that has the public interface and fails on its assertion, not with a missing-module or import failure. When a rule or invariant already holds before the change, show RED by deliberately breaking the finished code, observing the check fail, and restoring it; label it as the failing run for that rule. Label other deliberate fault injection as test-sensitivity evidence.
 
 Scope tests and type checking to the affected behavior. Reuse valid evidence for unchanged behavior. Add a regression when it establishes acceptance, reproduces an observed defect or protects a material affected contract; each extra test needs that purpose. Configuration, documentation and instruction changes use the smallest check that establishes their actual behavior, without manufacturing a production defect.

@@ -34,6 +34,16 @@ test('init writes the tracker inferred from the origin remote and the default in
   assert.deepEqual(loadProject(join(repo,'crucible.json')).tracker,config.tracker);
 });
 
+test('init JSON dry-run reports commits and permissions before creating anything',async t=>{
+  const {root}=scratch(t),repo=join(root,'new-repo'),state=join(root,'state'),lines:string[]=[];
+  await initCommand([repo,'--dry-run'],root,undefined,true,state,{print:line=>lines.push(line)});
+  assert.deepEqual(JSON.parse(lines[0]!).plan,{
+    target:'main',commitFiles:['crucible.json','AGENTS.md'],permissions:{yolo:true},initializeGit:true,
+  });
+  assert.equal(existsSync(repo),false);
+  assert.equal(existsSync(state),false);
+});
+
 test('init turns a missing directory into a committed bootstrap repository and is idempotent',async t=>{
   const {root,env,git}=scratch(t);
   const repo=join(root,'my-tool');
@@ -50,6 +60,7 @@ test('init turns a missing directory into a committed bootstrap repository and i
   assert.equal(project.bootstrap,true);
   assert.deepEqual(project.checks,[]);
   const agents=readFileSync(join(repo,'AGENTS.md'),'utf8').trim().split('\n');
+  assert.equal(agents[0],'For Crucible workers (Developer, Verifier). A chat superagent does not implement; it hands requests to Crucible.');
   assert.ok(agents.length>=5&&agents.length<=10,agents.join('\n'));
   assert.equal(git(repo,'status','--porcelain'),'');
 
@@ -423,4 +434,64 @@ test('init offers each finding and saves only the requested Orchestrator draft f
   assert.equal(git(repo,'rev-parse','HEAD'),head);
   assert.equal(git(repo,'status','--porcelain'),'');
   assert.equal(JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8')).tracker,undefined);
+});
+
+test('init offers lint and coverage for an existing repository but saves neither without a yes (#758)',async t=>{
+  const {root,env,git}=scratch(t);
+  const repo=join(root,'go-tool'),state=join(root,'state');
+  git(root,'init','-q','-b','main','go-tool');
+  writeFileSync(join(repo,'go.mod'),'module example.com/tool\n');
+  writeFileSync(join(repo,'main.go'),'package main\n');
+  git(repo,'add','-A');git(repo,'commit','-qm','code');
+  const lines:string[]=[];
+  await initCommand([repo,'--dry-run'],root,undefined,true,state,{print:line=>lines.push(line)});
+  assert.deepEqual(JSON.parse(lines[0]!).suggestions.map((item:{kind:string;tool:string;installed:boolean})=>[item.kind,item.tool,item.installed]),
+    [['lint','go vet',true],['coverage','go test -cover',true]]);
+  const result=await initRepository({directory:repo,env,yes:true});
+  assert.ok(result.messages.some(message=>/^Optional lint and coverage checks: lint with go vet \(go vet \.\/\.\.\.\); coverage with go test -cover \(go test -coverprofile=coverage\.out \.\/\.\.\., report coverage\.out\)\..*crucible setup coverage/.test(message)),result.messages.join('\n'));
+  const config=JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8'));
+  assert.equal(config.coverage,undefined);
+  assert.ok(!config.checks.some((check:{name:string})=>check.name==='lint'));
+});
+
+test('production scenario #864: a new project on an existing GitHub repository registers at init and resolves by ID',async t=>{
+  // The owner's steps: a repository already pushed to GitHub, `init --github owner/name --yes`, then `setup status <id>`
+  // and a start grant for that ID. Init used to run `gh repo create` (which failed on the existing name) before registering.
+  const {root,env,git}=scratch(t),repo=join(root,'catto'),state=join(root,'state'),output:string[]=[];
+  git(root,'init','-q','-b','main','catto');
+  git(repo,'remote','add','origin','https://github.com/acme/Catto.git');
+  writeFileSync(join(repo,'README.md'),'Catto\n');
+  git(repo,'add','README.md');git(repo,'commit','-q','-m','Start');
+  const spawn=childProcess.spawnSync;
+  const mock=t.mock.method(childProcess,'spawnSync',(command:string,args:string[],options:SpawnSyncOptionsWithStringEncoding)=>{
+    if(command==='gh')assert.fail('init must not create a repository that origin already names');
+    return spawn(command,args,{...options,env:{...options.env,...env}});
+  });
+  syncBuiltinESMExports();
+  try{
+    await initCommand([repo,'--github','acme/catto','--yes'],root,undefined,false,state,{print:line=>output.push(line)});
+  }finally{mock.mock.restore();syncBuiltinESMExports();}
+  assert.match(output.join('\n'),/origin already points at the GitHub repository acme\/Catto; init created no repository/);
+  assert.deepEqual(JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8')).tracker,{type:'github',repo:'acme/Catto'});
+  const {FactoryStore}=await import('../src/store.ts');
+  const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+  try{assert.deepEqual(store.projects().map(project=>project.id),['catto']);}finally{store.close();}
+  t.mock.method(process,'cwd',()=>repo);
+  const {readSetupStatus}=await import('../src/setup-status.ts');
+  const status=await readSetupStatus(state,'catto',{localAppData:root});
+  assert.equal(status.repository.status,'done');
+  assert.equal(status.notice,undefined);
+  const unknown=await readSetupStatus(state,'kitten',{localAppData:root});
+  assert.match(unknown.notice??'',/No registered project has the ID kitten.*crucible init registers/);
+});
+
+test('init --github refuses an origin that names another repository before writing anything (#864)',async t=>{
+  const {root,env,git}=scratch(t),repo=join(root,'tool');
+  git(root,'init','-q','-b','main','tool');
+  git(repo,'remote','add','origin','https://github.com/acme/tool.git');
+  await assert.rejects(initRepository({directory:repo,env,github:{repository:'acme/other'}}),
+    /origin already points at https:\/\/github\.com\/acme\/tool\.git\. Omit --github/);
+  assert.equal(existsSync(join(repo,'crucible.json')),false);
+  const plan=await initRepository({directory:repo,env,github:{},dryRun:true});
+  assert.equal(plan.plan?.github,undefined,'a matching origin plans no repository creation');
 });

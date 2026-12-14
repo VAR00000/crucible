@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {checkRecordPath} from '../src/check-records.ts';
 import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
@@ -17,8 +18,9 @@ import {nativeLaunchFingerprint,writeNativeLaunch} from '../src/native-launch-en
 import {claimFixtureController,prepareFixtureController} from './live/fixture-controller.ts';
 import {FactoryStore} from '../src/store.ts';
 import {assertRunnerNativeEnvironment} from '../src/chat.ts';
+import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
 
-const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!,'Programs','herdr-core','hc.exe');
+const core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
 const coreSkip=herdrCoreSkip||(process.platform!=='win32'?'Requires native Windows':!existsSync(core)&&`Herdr Core CLI is missing at ${core}`);
 
 const wait=async(done:()=>boolean)=>{const end=Date.now()+10000;while(!done()&&Date.now()<end)await delay(20);assert.ok(done());};
@@ -56,7 +58,8 @@ test('an externally created worker follows normal check completion and watcher l
   await wait(()=>processIdentity(worker!.child.pid!)!==worker!.identity);
   assert.equal(JSON.parse(readFileSync(join(worker.directory,'result.json'),'utf8')).exitCode,0);
   const firstWatcher=JSON.parse(readFileSync(join(worker.directory,'check-owner.json'),'utf8'));
-  assert.notEqual(processIdentity(firstWatcher.pid),firstWatcher.identity);assert.ok(inspectWorkerJob(worker.id)<=0);
+  // The watcher exits after its worker; off Windows no Job Object closes them together.
+  await wait(()=>processIdentity(firstWatcher.pid)!==firstWatcher.identity);assert.ok(inspectWorkerJob(worker.id)<=0);
   assert.equal(processIdentity(f.pid),f.created,'Normal worker completion must preserve its check owner');
   worker=externalWorker(f,f.owner);await wait(()=>existsSync(join(worker!.directory,'child.json')));
   const watcher=JSON.parse(readFileSync(join(worker.directory,'check-owner.json'),'utf8'));
@@ -108,7 +111,7 @@ test('stopping a check also contains its Core-created worker and preserves an un
   while((!existsSync(marker)||!existsSync(join(root,'worker','child.json'))||!existsSync(join(root,'unrelated','child.json')))&&Date.now()<deadline)await delay(20);
   assert.ok(existsSync(marker),'The check must launch its actual Core worker');handle=JSON.parse(readFileSync(marker,'utf8'));
   assert.ok(existsSync(join(root,'worker','child.json')));assert.ok(existsSync(join(root,'unrelated','child.json')));
-  owner=readFileSync(join(tmpdir(),'herdr-factory-checks',checkWorkspaceKey(workspace)+'.owner'),'utf8').trim().split(/\r?\n/);
+  owner=readFileSync(checkRecordPath(checkWorkspaceKey(workspace)+'.owner'),'utf8').trim().split(/\r?\n/);
   assert.equal(processIdentity(Number(owner[1])),owner[2]);assert.ok(inspectWorkerJob(handle!.id)>0);
   inspectWorkerJob(owner[0]!,true);
   const stopped=Date.now()+3000;while(inspectWorkerJob(handle!.id)>0&&Date.now()<stopped)await delay(20);
@@ -116,7 +119,7 @@ test('stopping a check also contains its Core-created worker and preserves an un
   assert.ok(inspectWorkerJob(unrelated.id)>0,'The independent Core worker must remain alive');
  }finally{
   if(!handle&&existsSync(marker))handle=JSON.parse(readFileSync(marker,'utf8'));
-  const ownerFile=join(tmpdir(),'herdr-factory-checks',checkWorkspaceKey(workspace)+'.owner');
+  const ownerFile=checkRecordPath(checkWorkspaceKey(workspace)+'.owner');
   if(!owner&&existsSync(ownerFile))owner=readFileSync(ownerFile,'utf8').trim().split(/\r?\n/);
   if(owner&&inspectWorkerJob(owner[0]!)>0)inspectWorkerJob(owner[0]!,true);
   if(handle)await adapter.stop(handle);

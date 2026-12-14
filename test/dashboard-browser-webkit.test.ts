@@ -69,18 +69,21 @@ test('Now fits an iPhone in WebKit and the shared dashboard pages satisfy CSP',a
     assert.equal(await remaining.count(),0);
     const row=sections.nth(1).locator('[data-desk-row]').first();
     const geometry=await sections.locator('[data-desk-row]').evaluateAll(nodes=>nodes.map(node=>{
-      const box=node.getBoundingClientRect();
+      const title=node.querySelector<HTMLElement>('.desk-ticket strong')!;
+      const button=node.querySelector('.desk-ticket')!.getBoundingClientRect();
       const cells=[...node.querySelectorAll('td')].filter(cell=>getComputedStyle(cell).display!=='none');
-      const title=node.querySelector('.desk-ticket strong')!;
-      return {height:box.height,centers:cells.map(cell=>{const rect=cell.getBoundingClientRect();return rect.top+rect.height/2;}),
-        wrap:getComputedStyle(title).whiteSpace,ellipsis:getComputedStyle(title).textOverflow};
+      const [ticket,status,time]=cells.map(cell=>cell.getBoundingClientRect());
+      return {count:cells.length,target:button.height,wrap:getComputedStyle(title).whiteSpace,
+        fits:title.scrollWidth<=title.clientWidth+1&&title.scrollHeight<=title.clientHeight+1,
+        below:ticket!.bottom<=Math.min(status!.top,time!.top),separate:status!.right<=time!.left,
+        aligned:Math.abs(status!.top+status!.height/2-time!.top-time!.height/2)<2};
     }));
     assert.ok(geometry.length>4);
-    for (const item of geometry){
-      assert.ok(item.height>=44&&item.height<=48);
-      assert.equal(item.centers.length,3);
-      assert.ok(Math.max(...item.centers)-Math.min(...item.centers)<2);
-      assert.deepEqual([item.wrap,item.ellipsis],['nowrap','ellipsis']);
+    for(const item of geometry){
+      assert.equal(item.count,3);
+      assert.ok(item.target>=44);
+      assert.equal(item.wrap,'normal');
+      assert.ok(item.fits&&item.below&&item.separate&&item.aligned,JSON.stringify(item));
     }
     await row.locator('.desk-ticket').tap();
     await page.locator('#sheet:not([hidden])').waitFor();

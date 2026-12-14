@@ -144,8 +144,9 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
   const starting = !prompt?.superagentDecision && (start || goAhead);
   const changes = {
     pending: false, ready, start: starting, deliveryStartAt: starting ? Date.now() : undefined, notes, brief, plan, caseHold, caseAnswers, lastError: undefined,
+    // A go-ahead starts a plan the reply still held for it; the owner already answered that question (#38).
     messages: [...latest.messages, { role: 'assistant', content: message,
-      ...(ownerPending!==undefined?{ownerPending}:{}) }],
+      ...(starting && !start && goAhead ? {ownerPending:false} : ownerPending!==undefined?{ownerPending}:{}) }],
   } satisfies Partial<Intake>;
   try {
     return store.updateIntake(id, latest.revision, changes);

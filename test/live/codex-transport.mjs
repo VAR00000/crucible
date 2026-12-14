@@ -24,6 +24,7 @@ import {observeCodexWorkerModel} from '../../src/codex-worker-model.ts';
 import {codexSessionModels} from '../../src/codex-model.ts';
 import {retainedNativeModel} from '../../src/native-worker-model.ts';
 import {requestWorkerModelRead} from '../../src/worker-model-observation.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const run=promisify(execFile),id=randomUUID(),identity=processIdentity(process.pid);
 assert.ok(identity);attachWorkerJob(id,process.pid,identity);
@@ -254,7 +255,7 @@ try{
    {cwd:repo,stdio:'inherit',windowsHide:true,env:{...process.env,HERDR_FACTORY_CODEX_TRANSPORT_TOKEN:token}});
   ownership.tui={pid:ui.pid,identity:processIdentity(ui.pid)};writeFileSync(join(root,'ownership.json'),JSON.stringify(ownership));
   const uiExit=new Promise((resolve,reject)=>{ui.once('error',reject);ui.once('close',resolve);});
-  const hc=join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe'),until=Date.now()+12_000;
+  const hc=defaultHerdrCorePath(),until=Date.now()+12_000;
   let statusRequested=false;
   const expectedStatus={version:'0.166.0',modelName:selected.displayName,reasoning:'low',session:thread,cwd:repo};
   while(Date.now()<until){

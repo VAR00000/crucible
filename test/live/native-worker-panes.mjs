@@ -12,6 +12,7 @@ import {herdrApp,openInvocationView,openWorkerView} from '../../src/herdr-view.t
 import {processIdentity} from '../../src/process-identity.ts';
 import {inspectWorkerJob} from '../../src/windows-job.ts';
 import {roleInvocationPolicy} from '../../src/role-invocation-policy.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const root=mkdtempSync(resolve('.factory/worker-panes-')),store=new FactoryStore(join(root,'factory.sqlite')),adapter=new HerdrAdapter();
 const before=await herdrApp('status');let space;
@@ -20,7 +21,7 @@ const foregroundJob=randomUUID();
 try{
   await new GitDelivery().command(root,'init','-b','main');
   const project={id:'fixture',repo:root,target:'main',checks:[]};
-  const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe');
+  const core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
   const foreground=join(root,'foreground.mjs');
   writeFileSync(foreground,`import {observeCodexPaneStatus,reportFactoryPane} from ${JSON.stringify(new URL('../../src/terminal-appearance.ts',import.meta.url).href)};
     import {attachWorkerJob} from ${JSON.stringify(new URL('../../src/windows-job.ts',import.meta.url).href)};

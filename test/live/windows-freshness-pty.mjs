@@ -16,7 +16,7 @@ assert.equal(process.platform,'win32','Herdr PTY lifetime evidence requires nati
 const install=fileURLToPath(new URL('../../',import.meta.url));
 const root=mkdtempSync(join(tmpdir(),'hf6pty-')),repo=join(root,'repo'),state=join(root,'state'),app=join(root,'app');
 const release=join(root,'release'),started=join(root,'started'),preload=join(root,'preload.mjs'),projectFile=join(root,'project.json');
-const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe');
+const core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
 const coreEnv={...process.env,HC_SESSION:'hf-6-pty-'+randomUUID().slice(0,8),XDG_STATE_HOME:join(root,'core-state'),XDG_CONFIG_HOME:join(root,'core-config')};
 for(const path of [repo,state,app])mkdirSync(path);
 const git=(...args)=>execFileSync('git',args,{cwd:repo,stdio:'ignore',windowsHide:true});
@@ -46,6 +46,7 @@ coreEnv.NODE_OPTIONS='--import='+pathToFileURL(preload).href;
 writeFileSync(loader,`
 import childProcess from 'node:child_process';
 import {syncBuiltinESMExports} from 'node:module';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 Object.assign(process.env,${JSON.stringify({LOCALAPPDATA:app,HERDR_CORE_PATH:core,HERDR_FACTORY_AUTO_UPDATE:'0',NODE_OPTIONS:'--import='+pathToFileURL(preload).href})});
 const spawn=childProcess.spawn;
 childProcess.spawn=(command,args,options)=>{

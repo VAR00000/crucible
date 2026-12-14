@@ -10,7 +10,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import type {BackendSelection} from '../src/backend-config.ts';
-import {codebaseMemoryProjectId} from '../src/codebase-memory.ts';
+import {codebaseMemoryAppData,codebaseMemoryProjectId} from '../src/codebase-memory.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
 import {GitDelivery} from '../src/git.ts';
 import type {Invocation} from '../src/herdr.ts';
@@ -231,7 +231,7 @@ test('planning and dispatch reach a decision from bounded pinned evidence in a l
     instructions:captureInstructions(state)});
   bindTickets(indexedIntake.id,indexedCases,200);
   const indexedManifest=await captureGoalManifest(store,indexedIntake.id,indexedIntake.revision,join(state,'indexed-artifacts'),backend);
-  const install=join(process.env.LOCALAPPDATA!,'Programs','codebase-memory-mcp'),indexCalls=join(root,'index-calls');
+  const install=join(codebaseMemoryAppData()!,'Programs','codebase-memory-mcp'),indexCalls=join(root,'index-calls');
   mkdirSync(install,{recursive:true});
   writeFileSync(join(install,'installed.json'),JSON.stringify({version:'0.12.1',executable:process.execPath,
     sha256:createHash('sha256').update(readFileSync(process.execPath)).digest('hex')}));

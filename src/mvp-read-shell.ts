@@ -3,7 +3,7 @@ import {projectGitEnvironment} from './project-git-environment.ts';
 import {lstatSync,readFileSync} from 'node:fs';
 import {basename,dirname,isAbsolute,relative,resolve} from 'node:path';
 import {insidePath,samePath} from './path-identity.ts';
-import {checkReadGlob,ReadScopeError,type ReadScope} from './mvp-read-scope.ts';
+import {checkReadGlob,ReadScopeError,writeTargetInside,type ReadScope} from './mvp-read-scope.ts';
 import {installedGit} from './windows-long-paths.ts';
 import {windowsShellTool} from './check-environment.ts';
 import {pathDirectories} from './helper-executable.ts';
@@ -34,7 +34,8 @@ export function shellReadInput(scope:ReadScope,args:Record<string,unknown>,allow
 
 export type ShellToken={value:string;quoted:boolean;comma?:true};
 type Token=ShellToken;
-type Segment={tokens:Token[];piped:boolean;start:number;end:number};
+type Redirect={target?:Token};
+type Segment={tokens:Token[];piped:boolean;start:number;end:number;redirects?:Redirect[]};
 type PackageFileWrites={changed:boolean;onDenial?:(error:ReadScopeError)=>void};
 export class EarlierPackageWriteError extends ReadScopeError {
  constructor(){super(undefined,'an npm check or test with no earlier package file writes in the same chain');}
@@ -47,7 +48,21 @@ export class ProjectCheckExecutionError extends ReadScopeError {
 }
 export const isPackageFile=(path:string)=>/^(?:package\.json|package-lock\.json|\.npmrc)$/i.test(basename(path));
 const shellToken=/'[^']*'|"[^"]*"|&&|\|\||[;|,]|[0-9]+,[0-9]+p(?=\s|$)|[^\s'"&,;|]+/g;
+// Output redirections: a stream merge such as 2>&1, or an operator whose target follows.
+const changeToken=/'[^']*'|"[^"]*"|&&|\|\||[;|,]|[0-9]+,[0-9]+p(?=\s|$)|(?:[1-6*&])?>>?(?:&[1-6])?|[^\s'"&,;|<>]+|[^\s'"&,;|]+/g;
+const redirection=/^(?:[1-6*&])?>>?(?:&[1-6])?$/;
 const operator=/^(?:&&|\|\||;|\|)$/;
+const nullDevice=/^(?:\/dev\/null|\$null)$/i;
+/**
+ * An unquoted $null discards output in PowerShell and is an empty (failing) target in Bash. /dev/null is a null
+ * device in Bash, but Windows PowerShell resolves it from the drive root, so on Windows it counts only when
+ * that root has no dev directory to write into.
+ */
+function isNullTarget(cwd:string,target:Token){
+ if(target.quoted||!nullDevice.test(target.value))return false;
+ if(target.value.toLowerCase()==='$null'||process.platform!=='win32')return true;
+ return !lstatSync(dirname(resolve(cwd,target.value)),{throwIfNoEntry:false});
+}
 
 function tokenize(script:string,change:boolean):Segment[]{
  // Interpret comments, redirection and expansion in their quote context.
@@ -58,18 +73,38 @@ function tokenize(script:string,change:boolean):Segment[]{
   return unexpected(forbidden);
  const segments:Segment[]=[];
  let segment:Segment={tokens:[],piped:false,start:0,end:script.length},end=0,previousDelimiter=true;
- for(const match of script.matchAll(shellToken)){
+ // A file redirection names its target in the next word, which may follow the operator directly.
+ let pendingRedirect:Redirect|undefined;
+ for(const match of script.matchAll(change?changeToken:shellToken)){
   const raw=match[0],offset=match.index!,quoted=/^["']/.test(raw);
   const delimiter=operator.test(raw)||raw===',';
-  if(script.slice(end,offset).trim()||offset===end&&!delimiter&&!previousDelimiter)
+  const attachedTarget=pendingRedirect&&offset===end;
+  if(script.slice(end,offset).trim()||offset===end&&!delimiter&&!previousDelimiter&&!attachedTarget)
    return unexpected('separate shell arguments with balanced quotes');
   end=offset+raw.length;previousDelimiter=delimiter;
+  if(pendingRedirect){
+   if(delimiter||redirection.test(raw))return unexpected('a literal target for each output redirection');
+   const value=quoted?raw.slice(1,-1):raw;
+   if(!(quoted?raw.startsWith("'")||!/[$\x60\u201c-\u201f]/.test(value):nullDevice.test(value)||!/[$\x60!#*?[\]{}()<>~%^@\u2018-\u201f]/.test(value))||
+    !value||/^[-~]/.test(value)||/[\r\n]/.test(value))
+    return unexpected('a literal target for each output redirection');
+   pendingRedirect.target={value,quoted};pendingRedirect=undefined;continue;
+  }
   if(operator.test(raw)){
    if(!segment.tokens.length)return unexpected('a known command on each side of a shell operator');
    segment.end=offset;segments.push(segment);
    if(change&&raw===';'&&!script.slice(end).trim())return segments;
    segment={tokens:[],piped:raw==='|',start:end,end:script.length};continue;
   }
+  if(change&&redirection.test(raw)){
+   if(!segment.tokens.length)return unexpected('a command before each output redirection');
+   const redirect:Redirect={};
+   (segment.redirects??=[]).push(redirect);
+   // A stream merge such as 2>&1 writes no file; any other operator takes the next word as its target.
+   if(!/&[1-6]$/.test(raw))pendingRedirect=redirect;
+   previousDelimiter=true;continue;
+  }
+  if(segment.redirects?.length)return unexpected('output redirections after the command arguments');
   const value=quoted?raw.slice(1,-1):raw;
   if(!quoted&&(/[><\x60$!#\u2018-\u201f]/.test(value)||!change&&/[%^]/.test(value)||value.startsWith('@')||value==='--%')||
    (raw.startsWith('"')? /[$\x60\u201c-\u201f]/.test(value):quoted&&/[\u2018-\u201b]/.test(value)))
@@ -78,7 +113,7 @@ function tokenize(script:string,change:boolean):Segment[]{
    return unexpected('literal shell arguments with unambiguous quoting');
   segment.tokens.push({value,quoted,...(raw===','?{comma:true as const}:{})});
  }
- if(script.slice(end).trim()||!segment.tokens.length)return unexpected('a complete shell command');
+ if(script.slice(end).trim()||!segment.tokens.length||pendingRedirect)return unexpected('a complete shell command');
  segments.push(segment);
  return segments;
 }
@@ -89,6 +124,49 @@ function checkPaths(scope:ReadScope,cwd:string,paths:Token[],kind?:'literal'|'tr
    throw new ReadScopeError(token.value,'must be a literal shell path without expansion or ambiguous operands');
   scope.target(cwd,token.value,kind,ignoreGitMetadata);
  }
+}
+
+/** A Developer file write through the shell: a literal path inside the assigned worktree, outside Git metadata. */
+function worktreeWrite(scope:ReadScope,cwd:string,token:Token,powershell:boolean,packageFiles?:PackageFileWrites){
+ // Off Windows a PowerShell host treats a backslash as a separator, which the POSIX path checks would not.
+ if(token.comma||(!powershell&&!token.quoted||process.platform!=='win32')&&token.value.includes('\\')||/[*?[\]]/.test(token.value))
+  return unexpected('a literal write target in the assigned worktree');
+ const target=scope.target(cwd,token.value,'git-path');
+ if(!writeTargetInside(scope.assignedCwd,cwd,token.value))
+  throw new ReadScopeError(token.value,'must name a write target inside the assigned worktree');
+ if(packageFiles&&(isPackageFile(token.value)||isPackageFile(target)))packageFiles.changed=true;
+}
+
+/** Move-Item and Copy-Item between literal worktree paths. */
+function powershellCopyOrMove(scope:ReadScope,cwd:string,name:string,tokens:Token[],packageFiles?:PackageFileWrites){
+ const move=name==='move-item';
+ let source:Token|undefined,destination:Token|undefined,literal=false;
+ for(let index=0;index<tokens.length;index++){
+  const token=tokens[index]!,option=token.quoted?undefined:token.value.toLowerCase();
+  if(option==='-force')continue;
+  if(option==='-path'||option==='-literalpath'||option==='-destination'){
+   const value=tokens[++index];
+   if(!value||!value.quoted&&value.value.startsWith('-'))return unexpected('a literal path after '+token.value);
+   if(option==='-destination'){
+    if(destination)return unexpected('one '+name+' destination');
+    destination=value;
+   }else{
+    if(source)return unexpected('one '+name+' source');
+    source=value;literal=option==='-literalpath';
+   }
+   continue;
+  }
+  if(option?.startsWith('-'))return unexpected('a supported '+name+' option instead of '+JSON.stringify(token.value));
+  if(!source)source=token;
+  else if(!destination)destination=token;
+  else return unexpected('one '+name+' source and destination');
+ }
+ if(!source||!destination)return unexpected('a literal '+name+' source and destination');
+ if(!literal&&/[*?[\]]/.test(source.value))return unexpected('a literal '+name+' source without wildcards');
+ if(move)worktreeWrite(scope,cwd,source,true,packageFiles);
+ else checkPaths(scope,cwd,[source],'literal',literal);
+ worktreeWrite(scope,cwd,destination,true,packageFiles);
+ return 'write' as const;
 }
 
 function powershellRead(scope:ReadScope,cwd:string,name:string,tokens:Token[]){
@@ -431,7 +509,7 @@ function gitChange(scope:ReadScope,cwd:string,operation:string|undefined,tokens:
 }
 
 function gitCommand(scope:ReadScope,cwd:string,tokens:Token[],change:boolean,binding?:GitReadBinding,
- packageFiles?:PackageFileWrites):'read'|'write'{
+ packageFiles?:PackageFileWrites,fileWrites=false,powershell=false):'read'|'write'{
  if(gitRedirects.some(name=>process.env[name]))return unexpected('Git without repository, index or object store overrides');
  if(tokens[0]?.value==='-C'){
   const location=tokens[1];
@@ -450,6 +528,16 @@ function gitCommand(scope:ReadScope,cwd:string,tokens:Token[],change:boolean,bin
  const noLazyFetch=pinned&&tokens[0]?.value==='--no-lazy-fetch';
  if(noLazyFetch)tokens=tokens.slice(1);
  const operation=tokens.shift()?.value;
+ // git diff --output writes the diff to one literal file, which must be inside the worktree.
+ let output:Token|undefined;
+ const outputIndex=tokens.findIndex(token=>/^--output(?:=|$)/.test(token.value));
+ const optionsEnd=tokens.findIndex(token=>token.value==='--');
+ if(fileWrites&&!pinned&&operation==='diff'&&outputIndex!==-1&&(optionsEnd===-1||outputIndex<optionsEnd)){
+  const option=tokens[outputIndex]!,attached=option.value.startsWith('--output=');
+  output=attached?{value:option.value.slice('--output='.length),quoted:option.quoted}:tokens[outputIndex+1];
+  if(!output?.value||output.comma)return unexpected('a literal git diff --output target');
+  tokens=tokens.filter((_,index)=>index!==outputIndex&&(attached||index!==outputIndex+1));
+ }
  const values=tokens.map(token=>token.value);
  const separator=values.indexOf('--');
  const flags=separator===-1?values:values.slice(0,separator);
@@ -530,6 +618,10 @@ function gitCommand(scope:ReadScope,cwd:string,tokens:Token[],change:boolean,bin
    return unexpected('Git HEAD at the pinned target commit');
   history(usesHead&&!terms.length?['HEAD']:terms);
   if(display&&(operation!=='log'||flags.some(value=>diffDisplay.has(value))))checkGitDiffPrograms(git,flags);
+  if(output){
+   worktreeWrite(scope,cwd,output,powershell,packageFiles);
+   return 'write';
+  }
   return 'read';
  }
  return unexpected('a supported Git operation and literal path arguments');
@@ -630,9 +722,30 @@ const isBareVitest=(program:string)=>/^vitest(?:\.cmd)?$/i.test(program);
 const isVitestRun=(program:string,operation?:string)=>
  operation==='run'&&(isBareVitest(program)||directVitest.test(program));
 const unsafeShimArgument=/[%!&|<>()^"\r\n]/;
+// npm test, or npm run of check, lint, test or a test:<name> variant; the script must exist in the worktree manifest.
 const npmCheckScript=([operation,script]:readonly string[])=>
  operation==='test'?'test':/^(?:run|run-script)$/.test(operation??'')&&
- ['test','check','lint'].includes(script??'')?script:undefined;
+ (['test','check','lint'].includes(script??'')||/^test:[\w.:-]+$/.test(script??''))?script:undefined;
+const testNamePattern=/^(?:--test-name-pattern|-t|--testNamePattern)$/;
+
+/** npm passes its arguments to the script intact when no cmd.exe shim stands between the shell and npm. */
+function npmArgumentsReachScript(){
+ if(process.platform!=='win32')return true;
+ // PowerShell runs npm.ps1 and Bash runs the npm shell script, which both start Node directly; only cmd.exe runs npm.cmd.
+ for(const directory of pathDirectories(process.env.PATH)){
+  const present=(name:string)=>lstatSync(resolve(directory,name),{throwIfNoEntry:false})?.isFile()===true;
+  if(!['npm','npm.cmd','npm.ps1'].some(present))continue;
+  return present('npm.ps1')&&present('npm');
+ }
+ return false;
+}
+
+/** A quoted test name pattern may hold a | alternation, the one shim metacharacter it needs. */
+const safeShimPattern=(args:readonly Token[],index:number,npm:boolean)=>{
+ const token=args[index]!,value=token.value;
+ const pattern=testNamePattern.test(args[index-1]?.value??'')?value:/^--test-name-pattern=(.*)$/s.exec(value)?.[1];
+ return npm&&token.quoted&&pattern!==undefined&&!unsafeShimArgument.test(pattern.replaceAll('|',''))&&npmArgumentsReachScript();
+};
 type ConfiguredChecks=readonly {executable:string;args:string[]}[];
 const configuredCheckMatches=(checks:ConfiguredChecks,program:string,args:readonly string[])=>
  checks.some(check=>program===check.executable&&args.length===check.args.length&&
@@ -666,7 +779,7 @@ function projectCheck(scope:ReadScope,cwd:string,program:string,args:Token[],pac
  const prettier=/^(?:\.\/)?node_modules\/\.bin\/prettier(?:\.cmd)?$/i.test(program)&&operation?.value==='--write';
  if(remote&&vitest||!allowFixers&&(eslint||prettier))return;
  // On Windows the package and formatter shims pass through cmd.exe.
- if((npm||vitest||prettier)&&args.some(arg=>unsafeShimArgument.test(arg.value)))
+ if((npm||vitest||prettier)&&args.some((arg,index)=>unsafeShimArgument.test(arg.value)&&!safeShimPattern(args,index,npm)))
   return unexpected('literal arguments for a Windows command shim');
  if(eslint||prettier){
   const tool=scope.target(cwd,eslint?operation.value:program,'git-path');
@@ -734,6 +847,8 @@ function projectCheck(scope:ReadScope,cwd:string,program:string,args:Token[],pac
    continue;
   }
   if(/^--test-name-pattern=.+$/.test(value)||!node&&/^--testNamePattern=.+$/.test(value))continue;
+  // A script flag without a value, such as --dry-run; any value follows as a worktree path.
+  if(npm&&!token.quoted&&/^--?[a-z][a-z0-9-]*$/i.test(value))continue;
   checkPaths(scope,npm?dir:cwd,[token],'git-path');
  }
  return 'check' as const;
@@ -747,7 +862,7 @@ type ProjectChecks='remote'|{
 };
 
 function checkShellSegment(scope:ReadScope,cwd:string,{tokens,piped}:Segment,powershell:boolean,canWrite:boolean,git?:GitReadBinding,
- projectChecks?:ProjectChecks,packageFiles?:PackageFileWrites,rewrite?:RewriteSearch){
+ projectChecks?:ProjectChecks,packageFiles?:PackageFileWrites,rewrite?:RewriteSearch,fileWrites=false){
   const command=tokens[0]!,args=tokens.slice(1),name=command.value;
   const cmdlet=/^(?:get-content|get-childitem|get-item|test-path|select-string)$/i.test(name);
   if(command.quoted||!powershell&&!cmdlet&&args.some(token=>!token.quoted&&token.value.includes('\\')))
@@ -761,7 +876,8 @@ function checkShellSegment(scope:ReadScope,cwd:string,{tokens,piped}:Segment,pow
   }
   if(name==='find'&&rewrite)return findReader(scope,cwd,args,rewrite);
   if(cmdlet)return powershellRead(scope,cwd,name.toLowerCase(),args);
-  if(/^git(?:\.exe)?$/i.test(name))return gitCommand(scope,cwd,args,canWrite,git,packageFiles);
+  if(fileWrites&&/^(?:move-item|copy-item)$/i.test(name))return powershellCopyOrMove(scope,cwd,name.toLowerCase(),args,packageFiles);
+  if(/^git(?:\.exe)?$/i.test(name))return gitCommand(scope,cwd,args,canWrite,git,packageFiles,fileWrites,powershell);
  if(projectChecks){
   const check=projectCheck(scope,cwd,name,args,packageFiles,undefined,
    projectChecks!=='remote'&&projectChecks.allowFixers,projectChecks==='remote');
@@ -809,7 +925,17 @@ export function checkShellRead(scope:ReadScope,cwd:string,script:string,powershe
    return 'read';
  }
  const packageFiles=projectChecks?{changed:false,onDenial:observe?.onDenial}:undefined;
- let write=false;
+ // Developer file writes through the shell (redirections, Move-Item, Copy-Item, git diff --output) stay inside the worktree.
+ const fileWrites=canWrite&&!!localChecks?.allowFixers;
+ let write=false,fileWrite=false;
+ // A later command in the chain may read a worktree file that an earlier redirection creates.
+ const created=new Set<string>();
+ const chainScope:ReadScope=Object.create(scope);
+ chainScope.target=(base,path,kind,ignoreGitMetadata)=>{
+  if(kind!=='workdir'&&kind!=='tree'&&created.has(resolve(base,path))&&!lstatSync(resolve(base,path),{throwIfNoEntry:false}))
+   return scope.target(base,path,'git-path');
+  return scope.target(base,path,kind,ignoreGitMetadata);
+ };
  for(const [index,segment] of segments.entries()){
   const feedsPipeline=segments[index+1]?.piped===true;
   const [program,...args]=segment.tokens;
@@ -826,7 +952,15 @@ export function checkShellRead(scope:ReadScope,cwd:string,script:string,powershe
     searchRewrites.push({start,end,command:transform(script.slice(start,end))});
    });
    const checks=feedsPipeline&&projectChecks==='remote'||localChecks&&!localChecks.allowExecution?undefined:projectChecks;
-   if(checkShellSegment(scope,cwd,segment,powershell,canWrite,git,checks,packageFiles,rewrite)!=='write')continue;
+   const redirects=(segment.redirects??[]).flatMap(({target})=>target&&!isNullTarget(cwd,target)?[target]:[]);
+   if(redirects.length&&(!fileWrites||feedsPipeline))return unexpected('output redirection only to a null device');
+   const outcome=checkShellSegment(chainScope,cwd,segment,powershell,canWrite,git,checks,packageFiles,rewrite,fileWrites);
+   for(const target of redirects){
+    worktreeWrite(scope,cwd,target,powershell,packageFiles);
+    created.add(resolve(cwd,target.value));
+   }
+   if(redirects.length)fileWrite=true;
+   if(outcome!=='write')continue;
   }catch(error){
    const command=script.slice(segment.start,segment.end);
    const changesDirectory=/^(?:cd|chdir|set-location|pushd|push-location|popd|pop-location)\b/i.test(command.trim());
@@ -843,12 +977,16 @@ export function checkShellRead(scope:ReadScope,cwd:string,script:string,powershe
   write=true;
  }
  if(!observe&&write&&segments.some(segment=>segment.piped))return unexpected('Git writes outside shell pipelines');
- return write?'write':'read';
+ return write||fileWrite?'write':'read';
 }
 
 /** Preserve explicit write refusals and npm execution refusals in observe mode. */
 export function enforcedShellScope(script:string,isWrite:(command:string)=>boolean,configured:ConfiguredChecks=[]):'write'|'execute'|undefined{
- const streams=script.replace(/'[^']*'|"[^"]*"|(?:[1-6]|\*)?>&[1-6](?=\s|$|[;|])/g,token=>token.startsWith("'")||token.startsWith('"')?token:'');
+ // Stream merges and redirections to a null device write no file (on Windows only $null: see isNullTarget).
+ const streams=script.replace(process.platform==='win32'?
+  /'[^']*'|"[^"]*"|(?:[1-6]|\*)?>&[1-6](?=\s|$|[;|])|(?:[1-6*&])?>>?[ \t]*\$null(?=\s|$|[;|&])/gi:
+  /'[^']*'|"[^"]*"|(?:[1-6]|\*)?>&[1-6](?=\s|$|[;|])|(?:[1-6*&])?>>?[ \t]*(?:\$null|\/dev\/null)(?=\s|$|[;|&])/gi,
+  token=>token.startsWith("'")||token.startsWith('"')?token:'');
  const commands=streams.match(/(?:'[^']*'|"[^"]*"|[^'";|&\r\n])+/g)??[];
  let execution=false;
  const write=commands.some(command=>{

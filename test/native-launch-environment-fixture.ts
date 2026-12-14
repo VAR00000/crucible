@@ -17,9 +17,10 @@ import {nativeLaunchEnvironment,nativeLaunchFingerprint,writeNativeLaunch} from 
 import {rememberState} from '../src/startup.ts';
 import {canonicalPath} from '../src/path-identity.ts';
 import {workerInstallation} from '../src/worker-ownership.ts';
+import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
 
 const execute=promisify(execFile);
-export const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA!,'Programs/herdr-core/hc.exe');
+export const core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
 export const hc=async(...args:string[])=>JSON.parse((await execute(core,args,{windowsHide:true,timeout:10000})).stdout);
 export async function until(predicate:()=>Promise<boolean>|boolean){
  const end=Date.now()+60_000;

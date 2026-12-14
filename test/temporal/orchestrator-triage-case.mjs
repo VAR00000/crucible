@@ -57,7 +57,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   term='dated item',finding='A new pubDate corner is accepted',className=mechanism,roundFindings,oversizedAdr=false,missingRules,
   autoApply=true,exclusiveFull=false,trackedGoal=false,narrowingRounds,bindRemainder=activities.bindSplitRemainder,
   recordDecision=activities.recordTicketDecision,prepareResume=activities.prepareResume,executeCheck=activities.executeInvocation,
-  seedTicket,seedLedger,passingCriteria,contributionFinding,unchangedDuringRepair=false,
+  seedTicket,seedLedger,passingCriteria,contributionFinding,unchangedDuringRepair=false,pollMs=200,
   environmentalCheck=false,recordRejection=activities.recordFindingsRejection,maxRepairRounds=5,
   checkTimeoutMs,sharedChecksRunning=activities.sharedChecksRunning,changedFailedCheckInputs=activities.changedFailedCheckInputs}={}){
   const root=mkdtempSync(join(tmpdir(),'hf-triage-')),repo=join(root,'repo'),git=new GitDelivery();
@@ -94,6 +94,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   }
   const base=await git.target(project),id=randomUUID(),workspace=await git.create(project,id,join(root,'owner'));
   const inputs=join(root,'developer-inputs.jsonl');
+  const contributorInputs=join(root,'contributor-inputs.jsonl');
   const common="const fs=require('node:fs'),git=(...args)=>require('node:child_process').execFileSync('git',args,{encoding:'utf8'}).trim();";
   const role=(name,script)=>({id:id+'-'+name,directory:join(root,name),cwd:workspace.path,executable:process.execPath,args:['-e',common+script],timeoutMs:120000});
   const author=role('developer',`const input=fs.readFileSync(0,'utf8');fs.appendFileSync(${JSON.stringify(inputs)},JSON.stringify(input)+'\\n');
@@ -131,9 +132,10 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
       ...(contributionFinding.checkTier?{checks:project.checks.map(check=>({...check,tier:contributionFinding.checkTier}))}:{})};
     const child=await git.create(childProject,randomUUID(),join(root,'contribution'));
     const invocation={...role('contributor',`
+      fs.appendFileSync(${JSON.stringify(contributorInputs)},JSON.stringify(fs.readFileSync(0,'utf8'))+'\\n');
       fs.appendFileSync('helper.txt','helper\\n');
       git('add','helper.txt');git('commit','-m','Update helper');
-      console.log(JSON.stringify({candidate:git('rev-parse','HEAD')}));`),cwd:child.path};
+      console.log(JSON.stringify({candidate:git('rev-parse','HEAD')}));`),cwd:child.path,stdin:'Update the helper.'};
     const childVerifier={...role('contribution-verifier',`
       const pass=${!!contributionFinding.pass}||fs.readFileSync(0,'utf8').includes(${JSON.stringify(passWhen)});
       console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass,
@@ -299,12 +301,13 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   pollingWorker=await createFactoryWorker({...workerOptions,...await factoryWorkflows()});
   polling=pollingWorker.runUntil(async()=>{
     let sibling;
+    // The drive starts the sibling once the gates it must not block have run.
+    const holdExclusiveCheck=async()=>{
+      sibling=await client.workflow.start('invocationProof',{workflowId:id+'-sibling',taskQueue:id,args:[holder]});
+      for(let attempt=0;attempt<200&&!existsSync(holderReady);attempt++)await delay(100);
+      assert.ok(existsSync(holderReady),'the sibling acquired the exclusive full-check lock');
+    };
     try{
-      if(holder){
-        sibling=await client.workflow.start('invocationProof',{workflowId:id+'-sibling',taskQueue:id,args:[holder]});
-        for(let attempt=0;attempt<200&&!existsSync(holderReady);attempt++)await delay(100);
-        assert.ok(existsSync(holderReady),'the sibling acquired the exclusive full-check lock');
-      }
       if(trackedGoal){
         goal=await client.workflow.start('goalWorkflow',{workflowId:goalId,taskQueue:id,args:[manifest],memo:{assignmentFingerprint:admission.fingerprint}});
         const store=new FactoryStore(route.state);
@@ -313,13 +316,14 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
       }
       handle??=await client.workflow.start('invocationProof',{workflowId:id,taskQueue:id,args:[author,children,reviewSpec]});
       const ended=(goal??handle).result().then(value=>({value}),error=>({error}));
-      for(let attempt=0;attempt<2000;attempt++){
+      // Bounded by time so a fast poll gets as long as the default one.
+      for(const deadline=Date.now()+400_000;Date.now()<deadline;){
         let reports;
         try{reports=await handle.query('workflowReports');}catch{/* Starting. */}
         if(reports)seen.push(reports);
         if(reports&&drive&&await server.connection.withAbortSignal(t.signal,
-          ()=>drive(handle,reports,root,{prepareAttempts,triages,ended,intake,address:server.address})))continue;
-        const done=await Promise.race([ended,delay(200).then(()=>undefined)]);
+          ()=>drive(handle,reports,root,{prepareAttempts,triages,ended,intake,address:server.address,...(holder?{holdExclusiveCheck}:{})})))continue;
+        const done=await Promise.race([ended,delay(pollMs).then(()=>undefined)]);
         if(done){
           if('error' in done)throw done.error;
           if(sibling){
@@ -348,7 +352,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     }finally{store.close();}
   }
   const lines=file=>existsSync(file)?readFileSync(file,'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line)):[];
-  return {result,triages,reviews,seen,developer:lines(inputs),verifier:lines(verifierInputs),root,launched,prepareAttempts,remainderBindings,
+  return {result,triages,reviews,seen,developer:lines(inputs),verifier:lines(verifierInputs),contributor:lines(contributorInputs),root,launched,prepareAttempts,remainderBindings,
     trackerCalls:tracker?.calls(),deliveryBriefs,checkSuggestions};
 }
 

@@ -1,5 +1,5 @@
 import {randomBytes, randomUUID} from 'node:crypto';
-import {constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {dirname, isAbsolute, join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {backup, DatabaseSync} from 'node:sqlite';
@@ -16,15 +16,16 @@ import {dashboardTask, type DashboardTaskResult} from './dashboard-task.ts';
 import {canonicalPath, distributionRoot, inside, installationFile, installationStateTask, knownInstallationStates, pathKey, readInstallation, registerInstallation,
   samePath, temporalAddressKey,
   type Installation, type InstallAnswers, type ProjectDefaults} from './installation-profile.ts';
-import {collectAnswers, effectiveRoles, readAnswers, readQuestions, type Catalogs} from './installer-questions.ts';
+import {collectAnswers, decisionSummary, effectiveRoles, readAnswers, readQuestions, type AnswerSources, type Catalogs} from './installer-questions.ts';
 import {activationNeedsRecovery, checkUpdateCommandLinks, commandLinksMatch, createInstallerSystem, existingShims, firstCommand,
   readJson, repairMovedCommandLink, stateWritable, temporalComposeArgs, temporalComposeEnvironment,
-  temporalPasswordFile, type Health, type InstallerSystem} from './installer-system.ts';
+  temporalPasswordFile, type CarryOver, type Goal, type Health, type InstallerSystem} from './installer-system.ts';
 import {parsePermissions} from './permissions.ts';
 import {parseTriageSettings} from './orchestrator-triage.ts';
 import {parseHoldSettings} from './owner-hold.ts';
 import {parseParallelism} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
+import {environmentDoctorRows,parseEnvironments} from './environments.ts';
 import {selectProject} from './project-selection.ts';
 import {repositoryState} from './startup.ts';
 import {factoryHome, stateOverride} from './state-home.ts';
@@ -34,11 +35,14 @@ import {ciBranch} from './ci-check.ts';
 import {parseTrackerConfig} from './tracker.ts';
 import {windowsLongPathWarning} from './windows-long-paths.ts';
 import {activeRelease,checkReleaseLocations,formatVersion,moveLegacyReleaseBackups,packagedSourceCommit,readPackageVersion,readReleaseHistory,
-  recordInstalledRelease,releaseBackupDirectory,releaseBackupPath,activatedReleaseDatabaseManifest,releaseDatabasePaths,releaseDatabaseSchema,type ReleaseBackup} from './release.ts';
+  recordInstalledRelease,releaseLock,releaseBackupDirectory,releaseBackupPath,activatedReleaseDatabaseManifest,releaseDatabasePaths,releaseDatabaseSchema,type ReleaseBackup} from './release.ts';
 import {releaseRepository as publicRepository} from './public-releases.ts';
-import {releaseVersion,type ReleaseChannel} from './release-version.ts';
+import {compareReleaseVersions,releaseVersion,type ReleaseChannel} from './release-version.ts';
+import {describeOpen} from './update-carry-over.ts';
 import {inspectOwnerNotifications} from './owner-notifications.ts';
-import {inspectWatchSuperagents,inspectWatchQueue,WatchQueue} from './watch-queue.ts';
+import {inspectWatchSuperagents,inspectWatchQueue,isConnectedSuperagentChat,WatchQueue} from './watch-queue.ts';
+import {chatMarked,chatSessionIds} from './chat-cli.ts';
+import {chatCliAncestors} from './windows-job.ts';
 import {checkSuperagentSkills,installSuperagent,refreshInstalledSuperagentSkills,skillUpdateMessage,superagentSkillSource} from './superagent-install.ts';
 import {nativeOwnerTokens,reportOutput} from './report-output.ts';
 import {superagentDefaults} from './superagent-queue.ts';
@@ -49,6 +53,7 @@ import {machineLeasesEnabled} from './machine-lease-settings.ts';
 import {readGuardMode} from './mvp-read-guard-mode.ts';
 import {guardDenialsByRelease} from './mvp-guard-denial.ts';
 import {describeTestServices} from './test-leftovers.ts';
+import {formatDiskBytes,scratchDiskWarning,scratchRegistries,scratchTemp,testScratchBytes} from './test-scratch.ts';
 
 const manifest = JSON.parse(readFileSync(join(distributionRoot, 'package.json'), 'utf8'));
 const releaseRepository = publicRepository();
@@ -63,7 +68,7 @@ const ownerMarker = (state: string) => join(state, '.crucible-install-owner.json
 const help = [
   'Usage: crucible setup [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
   '       crucible doctor [--offline | [--deep] [--fix]] [--json]',
-  '       crucible update [<version>] [--channel canary|stable] [--check | --list-states] [--json] [--state <directory>]...',
+  '       crucible update [<version>] [--channel canary|stable] [--check | --dry-run | --list-states] [--json] [--state <directory>]...',
   '       crucible uninstall [--stop-only] [--state <directory>]...',
   'Use --install <checkout> to select a specific installation.',
 ].join('\n');
@@ -78,7 +83,7 @@ function options(args: string[]) {
   }});
   const [command, release, ...extra] = parsed.positionals;
   const allowed: Record<string, string[]> = {setup: ['yes', 'answers', 'dry-run', 'use-existing', 'separate'],
-    doctor: ['offline', 'deep', 'fix', 'json'], update: ['list-states', 'state', 'check', 'channel', 'json'], uninstall: ['stop-only', 'state']};
+    doctor: ['offline', 'deep', 'fix', 'json'], update: ['list-states', 'state', 'check', 'dry-run', 'channel', 'json'], uninstall: ['stop-only', 'state']};
   const channel = parsed.values.channel;
   const selectedChannel: ReleaseChannel|undefined = channel==='stable' || channel==='canary' ? channel : undefined;
   if (!command || !allowed[command] || extra.length || (release && command !== 'update') ||
@@ -86,13 +91,14 @@ function options(args: string[]) {
       (parsed.values.yes && parsed.values.answers) || (parsed.values.separate && parsed.values['use-existing']) ||
       (parsed.values.offline && (parsed.values.deep || parsed.values.fix)) ||
       (channel !== undefined && !selectedChannel) ||
-      (parsed.values['list-states'] && (release || channel || parsed.values.check)) || (release !== undefined && !releaseVersion(release)))
+      (parsed.values['list-states'] && (release || channel || parsed.values.check || parsed.values['dry-run'])) ||
+      (command === 'update' && parsed.values.check && parsed.values['dry-run']) || (release !== undefined && !releaseVersion(release)))
     throw Error(help);
   return {...parsed.values, command, release, channel:selectedChannel};
 }
 
 interface Destination {root: string; state: string; config: string; prefix: string}
-interface Row {name: string; ok: boolean; note: string; required: boolean; info?: true; warning?: true; availableVersion?:string;check?:string}
+interface Row {name: string; ok: boolean; note: string; required: boolean; info?: true; warning?: true; availableVersion?:string;check?:string;paused?:{name:string;by:string;at:string|null}[]}
 const row = (name: string, ok: boolean, note: string, required = true): Row => ({name, ok, note, required});
 const errorDetail = (error:unknown):string => error instanceof Error ? error.message||error.name : String(error);
 const failedCheck = (name:string,error:unknown,required=true):Row =>
@@ -109,6 +115,27 @@ function command(system: InstallerSystem, executable: string, args: string[], fi
   const result = system.run(executable, args, cwd, env);
   if (!result.ok) throw Error(fix);
   return result.text;
+}
+
+/**
+ * The published release whose tag names this commit, the highest when several do. A checkout installed from a canary
+ * tag carries only the next version's core in package.json (`1.4.1`), which sorts above every `1.4.1-canary.*`, so the
+ * tag, not package.json, says which release is installed (#871).
+ */
+function publishedVersionAt(system: InstallerSystem, root: string, commit: string): string|undefined {
+  const listed = system.run('git', ['ls-remote', '--tags', releaseRepository, 'refs/tags/v*'], root,
+    {GIT_TERMINAL_PROMPT:'0', GCM_INTERACTIVE:'Never'});
+  if (!listed.ok) return;
+  const commits = new Map<string,string>();
+  for (const line of listed.text.split(/\r?\n/)) {
+    const [id, name] = line.trim().split('\t');
+    if (!id || !name?.startsWith('refs/tags/')) continue;
+    const tag = name.slice('refs/tags/'.length).replace(/\^\{\}$/, '');
+    // An annotated tag lists its tag object first and the commit it names as `^{}`.
+    if (name.endsWith('^{}') || !commits.has(tag)) commits.set(tag, id);
+  }
+  return [...commits].flatMap(([tag, id]) => id === commit && releaseVersion(tag) ? [releaseVersion(tag)!.version] : [])
+    .sort((a, b) => compareReleaseVersions(b, a))[0];
 }
 
 function destination(system: InstallerSystem, opts: Options): Destination {
@@ -215,6 +242,7 @@ function baseRows(system: InstallerSystem, profile: Installation, bundled = prof
   const compose=probe('Docker Compose',()=>system.run('docker',['compose','version']).ok,'Compose is available.',
     'Install Docker Compose v2 for the Windows CLI with support for inline configs.'+temporalAlternative,bundled);
   const engine=probe('Docker engine',()=>system.run('docker',['info']).ok,'Running.',dockerEngineFix+temporalAlternative,bundled);
+  const unattended=bundled&&engine.ok&&system.platform==='win32'?dockerDesktopRow(system):undefined;
   const hc=probe('Herdr',()=>system.run('hc',['--version']).ok,'Installed.',
     'Install Herdr Core and reopen the terminal. Set HERDR_CORE_PATH if installed elsewhere.');
   const running=probe('Herdr connection',()=>hc.ok&&system.run('hc',['ls','--json']).ok,'Running.',
@@ -223,8 +251,23 @@ function baseRows(system: InstallerSystem, profile: Installation, bundled = prof
   const ghAuth=probe('GitHub sign-in',()=>gh.ok&&system.run('gh',['auth','status','--hostname','github.com']).ok,
     'Signed in.','Run gh auth login --hostname github.com.',!!profile.answers.Q11);
   return [...base,
-    docker,compose,engine,hc,running,gh,ghAuth,
+    docker,compose,engine,...(unattended?[unattended]:[]),hc,running,gh,ghAuth,
   ];
+}
+
+export const dockerDesktopSignIn = 'Docker Desktop starts only when you sign in to Windows, so after an unattended reboot ' +
+  'the bundled Temporal server, and with it the dashboard, stays down until someone signs in. Run Docker Engine as a service that ' +
+  'starts at boot (for example Docker Engine in WSL2), or run the local Temporal binary (temporal server start-dev) as a ' +
+  'service and choose it as an existing Temporal server in setup.';
+
+/** Bundled Temporal on Docker Desktop does not survive an unattended reboot. Inform; it is not a failure. */
+function dockerDesktopRow(system: InstallerSystem): Row | undefined {
+  let desktop: boolean;
+  try {
+    const info = system.run('docker', ['info', '--format', '{{.OperatingSystem}}']);
+    desktop = info.ok && /docker desktop/i.test(info.text);
+  } catch { return; }
+  return desktop ? {...row('Docker start at boot', false, dockerDesktopSignIn, false), warning: true} : undefined;
 }
 
 const matchesDashboard = (health: Health | undefined, profile: Installation) => !!health &&
@@ -349,7 +392,8 @@ function inspectAutostart(system: InstallerSystem, profile: Installation, fix: b
   if (status === 'mismatch') return {status, name, required: repair,
     note: `${name} points to another installation or state, or has different task settings.`};
   return {status, name, required: repair, note: profile.answers.Q15 === false ? 'Disabled in setup.' :
-    managed ? 'Missing. Run crucible doctor --fix to register it.' : 'Missing. Use setup to register the installation and its task.'};
+    managed ? `Missing. Run crucible doctor --fix --install "${profile.root}" to register it.` :
+      'Missing. Use setup to register the installation and its task.'};
 }
 
 function configDiff(before: unknown, after: unknown, path = ''): string[] {
@@ -393,6 +437,15 @@ const taskFix = 'Check network access to the public repository and Git for Windo
 function refuseCheckoutUsers(system: InstallerSystem, profile: Installation) {
   const users = system.checkoutUsers(profile);
   if (users.length) throw Error(`Setup cannot build in ${profile.root} while it is in use. Drain its goals and use update, or choose a separate checkout.\n${users.join('\n')}`);
+}
+
+/**
+ * Setup run from a canary ref (npx "github:...#canary" setup) installs that canary's commit. Its channel is recorded
+ * so doctor shows it and update follows canary releases (#864); a commit on the release branch stays on stable.
+ */
+function clonedChannel(system: InstallerSystem, root: string): ReleaseChannel {
+  if (system.run('git', ['merge-base', '--is-ancestor', 'HEAD', 'origin/' + INSTALL_BRANCH], root).ok) return 'stable';
+  return system.run('git', ['merge-base', '--is-ancestor', 'HEAD', 'origin/canary'], root).ok ? 'canary' : 'stable';
 }
 
 function provisionCheckout(system: InstallerSystem, profile: Installation, reuse: boolean) {
@@ -604,6 +657,26 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   }catch(error){
     rows.push({...row('Leftover test services',false,`Could not inspect test services. ${(error as Error).message}`,false),warning:true});
   }
+  const cleanupCommand='Run crucible cleanup --scratch to free eligible test scratch.';
+  await check('Test scratch',async()=>{
+    const notes:string[]=[];
+    const bytes=await testScratchBytes(scratchRegistries(process.cwd(),system.env),note=>notes.push(note));
+    const detail=`${formatDiskBytes(bytes)} in test scratch. ${cleanupCommand}`;
+    rows.push(notes.length
+      ? {...row('Test scratch',false,`At least ${detail} Some scratch could not be measured. ${notes.join(' ')}`,false),warning:true}
+      : {...row('Test scratch',true,detail,false),info:true});
+  },undefined,false);
+  const diskWarning=await check('Disk warning threshold',()=>scratchDiskWarning(system.env),5_000_000_000n,false);
+  for(const [name,path] of [['State volume',profile.state],['Temp volume',scratchTemp(system.env)]] as const){
+    await check(name,()=>{
+      let existing=resolve(path);
+      while(!existsSync(existing)&&dirname(existing)!==existing)existing=dirname(existing);
+      const available=system.freeDisk(existing),low=available<diskWarning;
+      const detail=`${formatDiskBytes(available)} free for ${path}.`;
+      rows.push(low ? {...row(name,false,`${detail} Below ${formatDiskBytes(diskWarning)}. ${cleanupCommand}`,false),warning:true}
+        : {...row(name,true,detail,false),info:true});
+    },undefined,false);
+  }
   let notifications:ReturnType<typeof inspectOwnerNotifications>|null=null;
   let notificationError:string|undefined;
   try{notifications=inspectOwnerNotifications(credentials);}catch(error){notificationError=String(error);}
@@ -631,10 +704,14 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     }
     const required=superagents.length>0&&activeGoals,ok=!required||listening>0;
     superagentHealth={configured:superagents.length,listening,activeGoals};
-    rows.push({...row('Superagent listeners',ok,!superagents.length?'No superagents configured.':listening
+    // Who paused each listener, so the owner sees a pause another superagent made (#691).
+    const paused=superagents.flatMap(({name,pause})=>pause?[{name,by:pause.by,at:pause.at}]:[]);
+    const pauses=paused.map(item=>` ${item.name} paused by ${item.by}${item.at?` at ${item.at}`:''}.`).join('');
+    rows.push({...row('Superagent listeners',ok,(!superagents.length?'No superagents configured.':listening
       ?`${listening} of ${superagents.length} listening.`:activeGoals
         ?'Goals are running. Resume a superagent listener or send a heartbeat. See the Superagent page.'
-        :'No superagents listening. No active goals were found.',required),check:'superagent-listeners',warning:superagents.length>0&&!listening||undefined});
+        :'No superagents listening. No active goals were found.')+pauses+(paused.length?' Resume with crucible superagent resume <name>.':''),required),
+      check:'superagent-listeners',...(paused.length?{paused}:{}),warning:superagents.length>0&&!listening||undefined});
   }catch(error){rows.push({...failedCheck('Superagent listeners',error,false),check:'superagent-listeners'});}
   rows.push({...superagentSkillRow(system,profile,!!opts.fix),check:'superagent-skill'});
   const projectRoot = await check('Project Git checkout',()=>system.run('git',['rev-parse','--show-toplevel']),{ok:false,text:''});
@@ -661,6 +738,12 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
       rows.push({...row('Contract coverage',true,summary,false),info:true});
     },undefined,false);
   }
+  if(projectFile)await check('Environments',async()=>{
+    const declared=readJson(projectFile).environments;
+    if(declared===undefined)return;
+    for(const entry of await environmentDoctorRows(parseEnvironments(declared),projectContext?.selection.repo??projectRoot.text,{offline:!!opts.offline,env:system.env}))
+      rows.push({...row(entry.name,entry.ok,entry.note,false),...(entry.warning?{warning:true}:{}),...(entry.info?{info:true}:{})});
+  },undefined,false);
   if (opts.offline) {
     rows.push(row('Runtime checks', false,
       'Temporal, agent sign-in and model support, workers, dashboards and command links require a provisioned installation.', false));
@@ -902,30 +985,102 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
     report(plan, currentMessage);
     return 0;
   }
+  // Every check runs before anything changes, and all blockers are reported together with their fixes (#872).
+  const dryRun = !!opts['dry-run'];
+  const blockers: string[] = [];
+  const preflight = async (check: () => unknown) => {
+    try { await check(); }
+    catch (error) { blockers.push(errorDetail(error)); }
+  };
   let repairLink = false;
+  let open: Goal[] = [];
   if (!currentInPlace) {
-    await refuseActive(system, profile, states);
-    repairLink = !!checkUpdateCommandLinks(system, profile, !!(opts.install ?? system.env.CRUCIBLE_INSTALL_ROOT));
+    await preflight(async () => { open = await system.active(profile, states); });
+    await preflight(() => { repairLink = !!checkUpdateCommandLinks(system, profile, !!(opts.install ?? system.env.CRUCIBLE_INSTALL_ROOT)); });
   }
-  if (current && previousRelease?.commit === before) {
+  if (!blockers.length && current && previousRelease?.commit === before) {
+    if (dryRun) {
+      report(plan, `${currentMessage} The dry run found nothing to install.`);
+      return 0;
+    }
     if (opts.json) system.print = system.progress;
     await refreshUpdatedInstallation(system, profile, states, repairLink, channel);
     const running = `Already running ${formatVersion(version,before,previousRelease?.activatedAt)} (${channel}).`;
     report(plan, opts.release ? running : `${currentMessage}\n${running}`);
     return 0;
   }
-  await system.checkUpgradeDashboard(profile);
-  checkReleaseLocations(profile.root, states);
-  checkBackupSpace(system, states);
+  await preflight(() => system.checkUpgradeDashboard(profile));
+  await preflight(() => checkReleaseLocations(profile.root, states));
+  await preflight(() => checkBackupSpace(system, states));
+  if (!before) blockers.push('Could not read the installed commit.');
+  let notedOpen = false;
+  const refuse = () => {
+    if (!blockers.length) return;
+    // Running goals are no blocker by themselves (#870); name them so the owner knows the check is still to come.
+    if (open.length && !notedOpen && !blockers.some(line => line.startsWith('Drain these goals'))) {
+      notedOpen = true;
+      (opts.json ? system.progress : system.print)(`Running goals: ${open.map(goal => goal.title ?? goal.workflowId).join(', ')}. ` +
+        'Once the blockers below are fixed, update checks that they continue on the new release.');
+    }
+    const lines = [`Update ${transition} cannot start. Nothing was changed; fix these first:`, ...blockers.map(line => '- ' + line.replace(/\n/g, '\n  '))];
+    if (dryRun) {
+      report({...plan, status: 'blocked', blockers}, lines.join('\n'));
+      return 1;
+    }
+    throw Error(lines.join('\n'));
+  };
+  if (refuse()) return 1;
   if (!before) throw Error('Could not read the installed commit.');
   const expected = publishedCommit();
   if (opts.json) system.print = system.progress;
-  system.print(transition);
+  if (!dryRun) system.print(transition);
   command(system, 'git', ['fetch', '--no-tags', releaseRepository, ref],
     'Could not fetch the selected release. Check its name and access to the public repository.', profile.root, gitEnv);
   const next = command(system, 'git', ['rev-parse', '--verify', 'FETCH_HEAD^{commit}'],
     'Git did not resolve the fetched release. Retry with a published tag.', profile.root);
   if (next !== expected) throw Error(`The fetched commit changed while resolving ${tag}. Retry update.`);
+  // A target that contains the installed commit is an upgrade whatever the version labels say. An install from a
+  // canary tag recorded only package.json's core (`1.4.1`), which sorts above every `1.4.1-canary.*` (#871).
+  // The same commit under an older label, such as a canary checkout recorded as 1.4.1 stable, is no downgrade either.
+  let fromVersion = previousVersion;
+  const olderLabel = !!previousVersion && !!releaseVersion(previousVersion) && compareReleaseVersions(version, previousVersion) < 0;
+  const contains = olderLabel && (before === next || system.run('git', ['merge-base', '--is-ancestor', before, next], profile.root).ok);
+  if (olderLabel && contains) {
+    const published = publishedVersionAt(system, profile.root, before);
+    fromVersion = published && compareReleaseVersions(version, published) >= 0 ? published : undefined;
+    system.print(`${version} ${before === next ? 'is' : 'contains'} the installed commit ${before.slice(0, 7)}, so this is ${before === next ? 'no downgrade' : 'an upgrade'}` +
+      (published ? ` from ${published}.` : `. The installed version label ${previousVersion} came from an unreleased checkout.`));
+  } else if (olderLabel && channel === previousChannel)
+    blockers.push(`${version} is older than the installed ${previousVersion} on the same channel, and update only moves forward there. ` +
+      `Wait for a newer ${channel} release, or choose the other channel with --channel.`);
+  else if (olderLabel)
+    system.print(`${version} is older than the installed ${previousVersion}. Returning to it restores the upgrade backup; work done since the upgrade is lost.`);
+  // Running goals move to the release when every open workflow's history replays on its code (#870).
+  let carry: CarryOver | undefined;
+  // A return that restores the upgrade backup puts the database back to before running goals existed: they must finish first.
+  const restoring = olderLabel && !contains;
+  if (open.length && !blockers.length && restoring)
+    blockers.push('Drain these goals before continuing:\n' + open.map(goal => `${goal.title ? goal.title + ' ' : ''}${goal.workflowId} in ${goal.state}`).join('\n') +
+      `\nReturning to ${version} restores the database from before the upgrade, so running goals cannot move to it. Let them finish or cancel them.`);
+  if (open.length && !blockers.length) {
+    try {
+      carry = await system.carryOver(profile, states, next, version);
+      if (carry.workflows.length) system.print(`Running goals continue on ${version}: ${describeOpen(carry.workflows)} ` +
+        `(${carry.workflows.length} workflow${carry.workflows.length === 1 ? '' : 's'} replayed on its code). A role that is running when the worker stops starts again; steps that may run only once are awaited first.`);
+    } catch (error) {
+      blockers.push('Drain these goals before continuing:\n' + open.map(goal =>
+        `${goal.title ? goal.title + ' ' : ''}${goal.workflowId} in ${goal.state}`).join('\n') +
+        `\n${errorDetail(error)} Let them finish (crucible status shows them) or cancel them. Nothing was changed.`);
+    }
+  }
+  try {
+  if (refuse()) return 1;
+  if (dryRun) {
+    report({...plan, status: 'ready', commit: next, ...(carry ? {carriedWorkflows: carry.workflows.length} : {})},
+      `Dry run: update ${transition} (${channel}) passed every check. Run it without --dry-run to install. ` +
+      'Activation still closes on open Orchestrators and goal starts it cannot confirm.');
+    return 0;
+  }
   const backups: string[] = [];
   let databaseBackup: ReleaseBackup|undefined;
   let recorded = false;
@@ -953,13 +1108,18 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
         const schema = schemas.get(path);
         return schema === undefined ? {path, present: false} : {path, present: true, schema};
       })};
+      // Checked again last, just before the worker stops: a goal that moved on since the preflight must still replay.
+      if (carry) await carry.verify();
       return databaseBackup;
-    }, {expectedHead:before, previousChannel, previousVersion, channel, version,
+    }, {expectedHead:before, previousChannel, ...(fromVersion ? {previousVersion: fromVersion} : {}), channel, version,
       confirmRestore: async prompt => {
         try { return confirm(await system.ask(prompt)); }
         catch (error) { throw Error(prompt + '\nOpen an interactive terminal to confirm the restore.', {cause: error}); }
-      }}) === true;
+      }}, carry?.workflows) === true;
   } catch (error) {
+    if (!activationNeedsRecovery(error))
+      error = Error(errorDetail(error) + `\nThe previous release is still installed. If its worker or dashboard is not running, run ` +
+        `crucible doctor --fix --install "${profile.root}" and then crucible dashboard --ensure.`, {cause: error});
     if (backups.length && activationNeedsRecovery(error))
       throw Error(`${(error as Error).message}\nDatabase backups retained for recovery:\n${backups.join('\n')}`, {cause: error});
     const remaining = backups.filter(file => {
@@ -971,18 +1131,22 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
     throw error;
   }
   const release=recorded ? activeRelease(profile.state,profile.state) : recordInstalledRelease(profile.state,
-    {version,channel,updatedFrom:previousVersion,commit:next,databases:()=>activatedReleaseDatabaseManifest(profile.root,states,system.env),databaseBackup,
+    {version,channel,updatedFrom:fromVersion ?? previousVersion,commit:next,databases:()=>activatedReleaseDatabaseManifest(profile.root,states,system.env),databaseBackup,
       now:()=>new Date(),print:system.print,changes:prior=>{
     const log=system.run('git',['log','-10','--format=%s',(prior?.commit??before)+'..'+next],profile.root);
     return log.ok?log.text.split(/\r?\n/).filter(Boolean):[];
   }});
   await refreshUpdatedInstallation(system, profile, states, repairLink, release?.commit===next ? channel : undefined);
   const changes = system.run('git', ['diff', '--stat', before, next, '--'], profile.root);
-  const whatsNew = releaseNotes(readChangelog(profile.root)??[],version,previousVersion);
+  const whatsNew = releaseNotes(readChangelog(profile.root)??[],version,fromVersion);
   report({...plan,status:'updated',commit:next,backups,whatsNew},
     `Installed ${formatVersion(version,next,release?.activatedAt)} (${channel}).${changes.ok && changes.text ? '\n' + changes.text : ''}`+
     '\n\n'+formatWhatsNew(whatsNew));
   return 0;
+  } finally {
+    try { await carry?.close(); }
+    catch (error) { system.print(`Warning: update cleanup failed. ${errorDetail(error)}`); }
+  }
 }
 
 async function uninstall(system: InstallerSystem, profile: Installation, opts: Options): Promise<number> {
@@ -1046,6 +1210,16 @@ async function uninstall(system: InstallerSystem, profile: Installation, opts: O
   return 0;
 }
 
+/** Whether setup runs inside a connected superagent chat, by the same markers and chat CLI ancestry as the CLI's owner check (#772). */
+function setupFromConnectedChat(system: InstallerSystem, state: string): boolean {
+  const sessionIds = chatSessionIds(system.env), marked = chatMarked(system.env);
+  if (!isConnectedSuperagentChat(state, sessionIds)) return false;
+  let ancestors: {pid: number; identity: string}[] = [];
+  try { ancestors = chatCliAncestors(process.pid); }
+  catch { if (!marked) return true; }
+  return isConnectedSuperagentChat(state, sessionIds, marked, ancestors);
+}
+
 async function setup(system: InstallerSystem, paths: Destination, opts: Options): Promise<number> {
   const dry = !!opts['dry-run'];
   const interactive = !opts.yes && !opts.answers;
@@ -1099,11 +1273,16 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     return 1;
   }
   const old = previous ? savedConfig(previous) : {};
+  // A setup that stopped resumes: its unfinished steps run again with the answers they still need (#867).
+  if (previous?.unfinished?.steps.length)
+    system.print(`The last setup stopped before it finished: ${previous.unfinished.steps.join(', ')}. This run finishes them.`);
+  const sources: AnswerSources = {};
   const collected = await collectAnswers(questions, supplied, {
-    current: previous ? applyCurrent(old, previous.answers) : undefined,
+    current: previous ? applyCurrent(old, previous.answers) : undefined, resume: previous?.unfinished?.answers,
     roots: [...defaultPaths],
-    catalogs: found, ask: interactive ? system.ask : undefined, print: system.print, separate,
+    catalogs: found, ask: interactive ? system.ask : undefined, print: system.print, separate, sources,
   });
+  const summary = () => decisionSummary(questions, answers, sources).forEach(line => system.print(line));
   const answers: InstallAnswers = {...collected, Q4: collected.Q4 ?? placeholder.answers.Q4,
     Q6: collected.Q6 ?? placeholder.answers.Q6};
   let profile: Installation = {...paths, version: 1, channel:'stable', ...previous, root: canonicalPath(answers.Q1), state: canonicalPath(answers.Q2), answers};
@@ -1165,7 +1344,9 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     if (answers.Q9.open) system.print('Would open the dashboard in the browser.');
     if (answers.Q13) system.print(`Would initialize ${answers.Q13} with detected checks.`);
     if (answers.Q14) system.print(`Would copy the superagent skill and register its identity for ${answers.Q4.cli}.`);
+    if (answers.Q14 && answers.Q16 === 'all') system.print('Would grant the superagent owner authority for every project.');
     system.print('Would run doctor and print the installation hand-over.');
+    summary();
     return 0;
   }
   if (!next) throw Error('Setup needs a backend and worker permissions.');
@@ -1178,7 +1359,9 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
   const releaseCommit=previous
     ? command(system,'git',['rev-parse','HEAD'],'Check the release checkout and rerun setup.',profile.root)
     : provisionCheckout(system,profile,checkout);
+  if (!previous && !checkout) profile = {...profile, channel: clonedChannel(system, profile.root)};
   profile = {...profile, answers: {...profile.answers, Q13: null, Q14: false}};
+  delete profile.answers.Q16;
   if (answers.Q3.mode === 'bundled' && !profile.temporalProject)
     profile.temporalProject = 'crucible-temporal-' + randomBytes(8).toString('hex');
   if (!previous) saveProfile(profile, true);
@@ -1209,54 +1392,138 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     if (previous && !relink) throw Error('Command links changed during setup. Run setup again to authorize relinking.');
     await system.link(profile);
   }
-  if (await startTemporal(system, profile)) {
-    profile.temporalStarted = true;
-    saveProfile(profile);
-  }
-  if (!matchesDashboard(health, profile)) {
-    if (await system.portBusy(answers.Q9.port)) throw Error('The dashboard port became occupied. Choose another port or free it.');
-    profile.dashboardInstance = (await system.startDashboard(profile)).instance;
-    saveProfile(profile);
-  }
-  for (const state of autostartStates(profile)) {
-    try {
-      if (answers.Q15 || installationStateTask(profile, state))
-        profile = configureDashboardTask(system, profile, !!answers.Q15, true, state).profile;
-    } catch (error) { system.print((error as Error).message); }
-  }
-  const source = superagentSkillSource(profile.root);
-  if (answers.Q14) {
-    try{
-      const queue=new WatchQueue(profile.state,{busyMs:750}),name='superagent';
+  // What is still to do, so a setup that stops names it; rerunning setup finishes it with the answers it saved (#864, #867).
+  const remaining = ['Temporal', 'dashboard', ...(answers.Q15 ? ['dashboard autostart'] : []),
+    ...(answers.Q14 ? ['superagent skill'] : []), ...(answers.Q14 && answers.Q16 === 'all' ? ['owner authority'] : []),
+    'doctor', ...(answers.Q13 ? ['first project'] : [])];
+  const finished = (step: string) => { const index = remaining.indexOf(step); if (index >= 0) remaining.splice(index, 1); };
+  // Records where setup stopped, so the next run resumes there with the answers it never applied (#867).
+  const stopped = () => {
+    // Only answers whose step has not run, and only real choices: a later default run must not re-apply a finished grant.
+    const unapplied = {
+      ...(answers.Q13 && remaining.includes('first project') ? {Q13: answers.Q13} : {}),
+      ...(answers.Q14 && remaining.includes('superagent skill') ? {Q14: true} : {}),
+      ...(answers.Q16 === 'all' && remaining.includes('owner authority') ? {Q14: true, Q16: 'all' as const} : {}),
+    };
+    try { saveProfile({...profile, unfinished: {steps: [...remaining], answers: unapplied}}); }
+    catch (error) { system.print(`Could not record where setup stopped. ${(error as Error).message}`); }
+    summary();
+  };
+  let dashboardFailure: string | undefined;
+  // A started dashboard records a missing release itself, from package.json alone, unless the release lock exists.
+  // Setup holds it until it has recorded the published release (#871), so a canary install never shows 1.4.1 (#875).
+  let holdsReleaseLock = false;
+  const releaseHold = () => {
+    if (!holdsReleaseLock) return;
+    holdsReleaseLock = false;
+    try { rmdirSync(releaseLock(profile.state)); } catch { /* recordInstalledRelease reports a lock it cannot take. */ }
+  };
+  try {
+    try { mkdirSync(releaseLock(profile.state)); holdsReleaseLock = true; } catch { /* Someone else records the release. */ }
+    if (await startTemporal(system, profile)) {
+      profile.temporalStarted = true;
+      saveProfile(profile);
+    }
+    finished('Temporal');
+    if (!matchesDashboard(health, profile)) {
+      // A dashboard failure leaves the rest of setup to finish: autostart and the superagent skill do not need it (#863).
+      try {
+        if (await system.portBusy(answers.Q9.port)) throw Error('The dashboard port became occupied. Choose another port or free it.');
+        profile.dashboardInstance = (await system.startDashboard(profile)).instance;
+        saveProfile(profile);
+      } catch (error) {
+        dashboardFailure = (error as Error).message;
+        system.print(`Dashboard could not start. ${dashboardFailure} Setup continues with its remaining steps.`);
+      }
+    }
+    finished('dashboard');
+    for (const state of autostartStates(profile)) {
+      try {
+        if (answers.Q15 || installationStateTask(profile, state))
+          profile = configureDashboardTask(system, profile, !!answers.Q15, true, state).profile;
+      } catch (error) { system.print((error as Error).message); }
+    }
+    finished('dashboard autostart');
+    const source = superagentSkillSource(profile.root);
+    if (answers.Q14) {
       try{
-        await queue.requirePrivateSuperagentQueue();
-        const installed=installSuperagent(queue,profile.state,profile.root,{...superagentDefaults,name,tool:answers.Q4.cli},system.env,true);
-        system.print(`${installed.adopted?'Adopted existing':'Installed'} superagent ${name} (${installed.tool}).\nSkill ${installed.skill}\nToken file ${installed.tokenFile}`+
-          (installed.backups?.map(path=>`\nSkill backup ${path}`).join('')??''));
-      }finally{queue.close();}
-    }catch(error){system.print(`Superagent setup could not finish. ${(error as Error).message}`);}
+        const queue=new WatchQueue(profile.state,{busyMs:750}),name='superagent';
+        try{
+          await queue.requirePrivateSuperagentQueue();
+          const installed=installSuperagent(queue,profile.state,profile.root,{...superagentDefaults,name,tool:answers.Q4.cli},system.env,true);
+          system.print(`${installed.adopted?'Adopted existing':'Installed'} superagent ${name} (${installed.tool}).\nSkill ${installed.skill}\nToken file ${installed.tokenFile}`+
+            (installed.backups?.map(path=>`\nSkill backup ${path}`).join('')??''));
+          // Granted here, in the owner's terminal, before any chat connects: a connected chat cannot grant it (#867).
+          if(answers.Q16==='all'){
+            try{
+              // Setup runs before the connected-chat refusal in the CLI, so it refuses a chat here: a connected chat
+              // must never grant itself owner authority (#767, #867).
+              if(setupFromConnectedChat(system,profile.state))
+                throw Error('A connected superagent chat cannot grant owner authority, even through setup.');
+              queue.superagents.permissions(name,['owner'],[]);
+              system.print(`Granted ${name} owner authority for every project.`);
+              finished('owner authority');
+            }catch(error){system.print(`Owner authority was not granted. ${(error as Error).message} `+
+              `Grant it from your own terminal with crucible superagent permissions ${name} --grant owner [--project <id>].`);}
+          }
+        }finally{queue.close();}
+      }catch(error){system.print(`Superagent setup could not finish. ${(error as Error).message}`);}
+    }
+    finished('superagent skill');
+    // A checkout at a published tag records that release, such as 1.4.1-canary.20261211.5, not package.json's core (#871).
+    const version=publishedVersionAt(system,profile.root,releaseCommit)??readPackageVersion(profile.root);
+    releaseHold();
+    const release=recordInstalledRelease(profile.state,{version,channel:profile.channel,commit:releaseCommit,now:()=>new Date(),
+      databases:()=>activatedReleaseDatabaseManifest(profile.root,[profile.state,...knownInstallationStates(profile.root)],system.env),print:system.print,changes:()=>[]});
+    const checked = await doctor(system, profile);
+    if (checked) {
+      stopped();
+      system.print(`Setup stopped before it finished: ${remaining.join(', ')}. `+
+        (dashboardFailure ? `The dashboard did not start: ${dashboardFailure} ` : '')+
+        'Fix what doctor reports, then run setup again. It keeps the finished steps and completes the rest with the answers it has not applied yet.');
+      return checked;
+    }
+    finished('doctor');
+    if (answers.Q13) {
+      if (!existsSync(answers.Q13)) throw Error('Choose an existing repository directory for the first project.');
+      const root = command(system, 'git', ['rev-parse', '--show-toplevel'], 'Run setup again with the path to an existing Git repository.', answers.Q13);
+      if (!root || !samePath(root, answers.Q13)) throw Error('Choose the top-level folder of the first Git repository.');
+      await system.initProject(profile, answers.Q13,
+        interactive&&process.stdin.isTTY&&process.stdout.isTTY?question=>system.ask(question):undefined);
+      system.print('First-start checklist\n• Checks install their own dependencies and need no outside service.\n' +
+        '• Set exclusive: true on a check that owns a port.\n• Give checks realistic time budgets.\n' +
+        `• Keep secrets in git-ignored local files.\n• Open the target repository and run & "${join(profile.prefix, 'crucible.cmd')}" to describe your first request.`);
+    }
+    finished('first project');
+    if (remaining.length) {
+      // An explicit answer that could not be applied keeps setup unfinished, so the next run applies it (#867).
+      stopped();
+      system.print(`Setup stopped before it finished: ${remaining.join(', ')}. Fix the problem above, then run setup again.`);
+      return 1;
+    }
+    if (profile.unfinished) { delete profile.unfinished; saveProfile(profile); }
+    system.print(`${formatVersion(version,releaseCommit,release?.activatedAt)} in ${profile.root}\nState: ${profile.state}\nConfiguration: ${profile.config}\n` +
+      `Command: ${join(profile.prefix, 'crucible.cmd')}\nDashboard: http://127.0.0.1:${answers.Q9.port}/\n` +
+      `Use the command shown above for dashboard, update and uninstall. Select this checkout with --install "${profile.root}" for update and uninstall.\n` +
+      `Superagent skill: ${source}`);
+    system.print(profile.channel === 'canary' ? 'Release channel: canary. Updates follow canary releases.' :
+      'Release channel: stable. To follow canary releases, run crucible update --channel canary.');
+    if (answers.Q9.origin) system.print(`To enable the selected access, run tailscale serve --bg http://127.0.0.1:${answers.Q9.port} and verify it serves ${answers.Q9.origin}.`);
+    if (answers.Q9.open && profile.dashboardInstance && !dashboardFailure) system.openDashboard(profile);
+    summary();
+  } catch (error) {
+    releaseHold();
+    if (remaining.length) {
+      stopped();
+      system.print(`Setup stopped before it finished: ${remaining.join(', ')}. `+
+        'Fix the problem below, then run setup again. It keeps the finished steps and completes the rest.');
+    }
+    throw error;
   }
-  const version=readPackageVersion(profile.root);
-  const release=recordInstalledRelease(profile.state,{version,commit:releaseCommit,now:()=>new Date(),
-    databases:()=>activatedReleaseDatabaseManifest(profile.root,[profile.state,...knownInstallationStates(profile.root)],system.env),print:system.print,changes:()=>[]});
-  const checked = await doctor(system, profile);
-  if (checked) return checked;
-  if (answers.Q13) {
-    if (!existsSync(answers.Q13)) throw Error('Choose an existing repository directory for the first project.');
-    const root = command(system, 'git', ['rev-parse', '--show-toplevel'], 'Run setup again with the path to an existing Git repository.', answers.Q13);
-    if (!root || !samePath(root, answers.Q13)) throw Error('Choose the top-level folder of the first Git repository.');
-    await system.initProject(profile, answers.Q13,
-      interactive&&process.stdin.isTTY&&process.stdout.isTTY?question=>system.ask(question):undefined);
-    system.print('First-start checklist\n• Checks install their own dependencies and need no outside service.\n' +
-      '• Set exclusive: true on a check that owns a port.\n• Give checks realistic time budgets.\n' +
-      `• Keep secrets in git-ignored local files.\n• Open the target repository and run & "${join(profile.prefix, 'crucible.cmd')}" to describe your first request.`);
+  if (dashboardFailure) {
+    system.print(`Setup finished every step except the dashboard. ${dashboardFailure}`);
+    return 1;
   }
-  system.print(`${formatVersion(version,releaseCommit,release?.activatedAt)} in ${profile.root}\nState: ${profile.state}\nConfiguration: ${profile.config}\n` +
-    `Command: ${join(profile.prefix, 'crucible.cmd')}\nDashboard: http://127.0.0.1:${answers.Q9.port}/\n` +
-    `Use the command shown above for dashboard, update and uninstall. Select this checkout with --install "${profile.root}" for update and uninstall.\n` +
-    `Superagent skill: ${source}`);
-  if (answers.Q9.origin) system.print(`To enable the selected access, run tailscale serve --bg http://127.0.0.1:${answers.Q9.port} and verify it serves ${answers.Q9.origin}.`);
-  if (answers.Q9.open && profile.dashboardInstance) system.openDashboard(profile);
   return 0;
 }
 

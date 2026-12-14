@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {collectAnswers, readQuestions} from '../src/installer-questions.ts';
+import {bundledPrice} from '../src/cost-budget.ts';
+import {collectAnswers, decisionSummary, preferred, productModels, readQuestions} from '../src/installer-questions.ts';
 
 test('setup asks one superagent question for the selected tool and defaults to yes', async () => {
   const prompts: string[] = [];
@@ -15,4 +16,67 @@ test('setup asks one superagent question for the selected tool and defaults to y
     'Q14  Set up a superagent for claude: copy its skill and register its identity?',
   ]);
   assert.equal(answers.Q14, true);
+});
+
+test('setup recommends every role on every CLI by one rule, and every recommended model has a bundled price (#781, #784)', () => {
+  const roles = ['orchestrator', 'developer', 'verifier', 'triage', 'rulingReview'] as const;
+  for (const cli of ['codex', 'copilot', 'claude'] as const) {
+    for (const id of [...productModels[cli].general, ...productModels[cli].review])
+      assert.ok(bundledPrice(cli, id), `${cli} ${id} has no bundled price`);
+    for (const role of roles) {
+      const binding = preferred(cli, undefined, role);
+      assert.ok(binding && bundledPrice(cli, binding.model), `${cli} ${role}`);
+      const review = role === 'verifier' || role === 'rulingReview';
+      assert.equal(binding.model, (review ? productModels[cli].review : productModels[cli].general)[0]);
+      assert.equal(binding.reasoning, review && cli !== 'claude' ? 'high' : 'medium', `${cli} ${role}`);
+    }
+  }
+  // Copilot's reviewers match Codex's: its strongest review model at high, never the general model.
+  const efforts = ['low', 'medium', 'high'];
+  const catalog = (ids: string[]) => ({present: true, signedIn: true, models: ids.map(id => ({id, reasoning: efforts}))});
+  const off = {present: false, signedIn: false, models: []};
+  const copilot = (ids: string[]) => ({copilot: catalog(ids), codex: off, claude: off});
+  assert.deepEqual(preferred('copilot', copilot(['gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra', 'claude-opus-5.5']), 'rulingReview'),
+    {cli: 'copilot', model: 'gpt-6.2-astra', reasoning: 'high'});
+  // The same model gets the same effort on every CLI: Claude Opus reviews at medium, also through Copilot.
+  assert.deepEqual(preferred('copilot', copilot(['gpt-6.1-sol', 'claude-opus-5.5']), 'verifier'),
+    {cli: 'copilot', model: 'claude-opus-5.5', reasoning: 'medium'});
+  assert.deepEqual(preferred('copilot', copilot(['gpt-6.1-sol', 'claude-haiku-5.5']), 'developer'),
+    {cli: 'copilot', model: 'gpt-6.1-sol', reasoning: 'medium'});
+});
+
+test('the interview records where each answer came from and resumes a stopped setup\'s unapplied answers (#867)', async () => {
+  const questions = readQuestions();
+  const sources = {};
+  const prompts: string[] = [];
+  const project = join(tmpdir(), 'first-project');
+  const answers = await collectAnswers(questions, {Q4: {cli: 'claude', model: 'haiku', reasoning: 'low'}, Q8: 2}, {
+    roots: [join(tmpdir(), 'checkout'), join(tmpdir(), 'state')], separate: false, sources,
+    current: {Q10: true}, resume: {Q13: project, Q14: true, Q16: 'all'},
+    ask: async prompt => { prompts.push(prompt); return prompt.startsWith('Q7') ? '{maxParallelTickets: 2}' : ''; }, print: () => {},
+  });
+  assert.equal(answers.Q13, project);
+  assert.equal(answers.Q16, 'all');
+  assert.match(prompts.find(prompt => prompt.startsWith('Q16'))!, /Default: all/);
+  assert.deepEqual(sources, {Q1: 'asked', Q2: 'asked', Q3: 'asked', Q4: 'answers file', Q5: 'asked', Q6: 'asked', Q7: 'asked',
+    Q8: 'answers file', Q9: 'asked', Q10: 'asked', Q11: 'asked', Q13: 'asked', Q14: 'asked', Q15: 'asked', Q16: 'asked'});
+
+  // Without a terminal, nothing is asked: the summary names every default so none is applied silently.
+  const unattended = {};
+  const collected = await collectAnswers(questions, {Q4: {cli: 'claude', model: 'haiku', reasoning: 'low'}, Q16: 'all'}, {
+    roots: [join(tmpdir(), 'checkout'), join(tmpdir(), 'state')], separate: false, sources: unattended,
+    current: {Q10: true}, resume: {Q13: project}, print: () => {},
+  });
+  assert.equal(collected.Q16, 'all');
+  const summary = decisionSummary(questions, collected, unattended);
+  assert.match(summary.join('\n'), /^Q10 .* true · kept$/m);
+  assert.match(summary.join('\n'), /^Q13 .* · stopped setup$/m);
+  assert.match(summary.join('\n'), /^Q16 .* all · answers file$/m);
+  assert.match(summary.at(-1)!, /^Defaults applied without an answer: Q1, Q2, Q3, Q5, Q6, Q7, Q8, Q9, Q11, Q14, Q15\./);
+
+  // Owner authority is only asked with a superagent.
+  const none = await collectAnswers(questions, {Q4: {cli: 'claude', model: 'haiku', reasoning: 'low'}, Q14: false, Q16: 'all'}, {
+    roots: [join(tmpdir(), 'checkout'), join(tmpdir(), 'state')], separate: false, print: () => {},
+  });
+  assert.equal(none.Q16, 'ask');
 });

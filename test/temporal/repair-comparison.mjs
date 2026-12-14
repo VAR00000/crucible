@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Client, defaultPayloadConverter } from '@temporalio/client';
 import { NativeConnection } from '@temporalio/worker';
@@ -22,10 +21,11 @@ import { herdrCoreSkip } from '../fixture-prerequisites.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import { processConsoleTurn } from '../../src/temporal/console-turn.mjs';
 import {service,factoryWorkflows} from './service.mjs';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 function isolateCore(t) {
   const core = process.env.HERDR_CORE_PATH ?? (process.platform === 'win32'
-    ? join(process.env.LOCALAPPDATA, 'Programs', 'herdr-core', 'hc.exe') : 'hc');
+    ? defaultHerdrCorePath() : 'hc');
   const coreState = mkdtempSync(join(tmpdir(), 'hf-repair-comparison-core-'));
   const savedEnvironment = process.env;
   process.env = { ...savedEnvironment, HC_SESSION: `factory-test-${randomUUID()}`, HC_SETTLE_MS: '0',

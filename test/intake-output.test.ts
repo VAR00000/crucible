@@ -39,3 +39,10 @@ test('a failed planning turn reports its error, never the previous turn\'s quest
   const answered={...document,messages:[...document.messages,{role:'assistant',content:'CSV it is.'}]};
   assert.equal(failedTurn(answered),undefined);assert.match(intakeReplyText(answered,'f'),/^CSV it is\./);
 });
+
+test('the intake reply says whether the request is linked to a tracker item (public #47)',()=>{
+ const document={id:'goal-1',revision:1,ready:false,messages:[{role:'assistant',content:'Which route?'}],next:'crucible intake <project.json> <reply.txt> goal-1',
+  trackerNotice:'The request is not linked. Set "tracker" in crucible.json or name the item with --issue <https URL>.'};
+ assert.match(intakeReplyText(document,'reply.json'),/Which route\?\n\nThe request is not linked\. Set "tracker" in crucible\.json or name the item with --issue/);
+ assert.doesNotMatch(intakeReplyText({...document,trackerNotice:undefined},'reply.json'),/not linked/);
+});

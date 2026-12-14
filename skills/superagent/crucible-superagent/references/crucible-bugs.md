@@ -1,6 +1,6 @@
 # Reporting Crucible defects
 
-Prepare the report while you have the evidence and give it to the owner. The owner decides whether to file it or add it to an existing issue.
+Prepare the report while you have the evidence. Crucible defects belong in the [public issue tracker](https://github.com/VAR00000/crucible/issues).
 
 ## The test
 
@@ -42,7 +42,7 @@ Seen <date time UTC>, release <version and commit>, on <operating system>.
 
 - One defect class per issue. Evidence you measured yourself.
 - The title says what is wrong, not what to build.
-- Give the owner the draft, its priority, and any known issue it matches.
+- When the owner explicitly asks you to file a defect, file it with `gh issue create --repo VAR00000/crucible` using the neutral draft, free of private project names, paths, and history. Otherwise give the owner the draft, its priority, and any known issue it matches.
 
 Priority to suggest: (1) stops unattended runs, (2) loses or misreports work, (3) speed, (4) cosmetics.
 

@@ -1,5 +1,4 @@
 import {readFileSync} from 'node:fs';
-import {join} from 'node:path';
 import {globalConfigFile} from './state-home.ts';
 
 /**

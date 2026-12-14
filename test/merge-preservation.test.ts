@@ -10,7 +10,6 @@ import {promisify} from 'node:util';
 import {test} from 'node:test';
 import {GitDelivery} from '../src/git.ts';
 import {FactoryStore} from '../src/store.ts';
-import {HerdrAdapter,type Invocation,type Handle,type Observation} from '../src/herdr.ts';
 import {mergeReviewRequirement,validMergePreservation,type MergeReviewRequest} from '../src/merge-preservation.ts';
 import {verificationPolicyHash} from '../src/verification-policy.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
@@ -20,11 +19,6 @@ import type {TicketIntegrationMember} from '../src/temporal/ticket-integration.t
 import {asyncLocalStorage,type Context} from '@temporalio/activity';
 
 const execute=promisify(execFile);
-class Commands extends HerdrAdapter{
- override async launch(spec:Invocation):Promise<Handle>{mkdirSync(spec.directory,{recursive:true});const result=await execute(spec.executable,spec.args,{cwd:spec.cwd,windowsHide:true,timeout:15000});writeFileSync(join(spec.directory,'stdout.log'),result.stdout);return {id:spec.id,address:'completed-tool-process',directory:spec.directory};}
- override async observe(_handle:Handle):Promise<Observation>{return {state:'completed',exitCode:0};}
- override async stop(_handle:Handle):Promise<void>{}
-}
 const program=(vat:boolean,stage:boolean)=>`const flags={vat:${vat},stage:${stage}}; console.log(process.argv[2]==='--stage-workbook'?(flags.stage?'staged':'missing-stage'):(flags.vat?'mapped':'missing-vat'));\n`;
 const report=(request:MergeReviewRequest)=>({fingerprint:request.fingerprint,comparisons:request.merges.flatMap(merge=>merge.parents.map(parent=>({merge:merge.commit,parent:parent.commit,paths:parent.paths,evidence:['Fixture author claims parent behavior preserved; independently check this claim'],checks:['Existing VAT check returned mapped']})))});
 async function fixture(documentation=true){
