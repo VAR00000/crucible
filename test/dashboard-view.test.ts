@@ -388,6 +388,15 @@ test('queue filtering and sorting retain project groups and do not mutate rows',
   assert.deepEqual(rows.map(row=>row.id),['one','two','three','four']);
 });
 
+test('queue sorting by project orders the project groups by name and keeps rows newest first',()=>{
+  const row = (id:string,project:string,projectName:string,updated:string) => ({id,project,projectName,ticket:'#'+id,title:id,status:'Running',role:'',activity:'',updated});
+  const rows = [row('one','a','Zeta',before(3)),row('two','b','Alpha',before(2)),row('three','a','Zeta',before(1)),row('four','c','mid',before(4))];
+  const order = (descending:boolean) => queueGroups(rows,['a','b','c'],{sort:'project',descending}).map(group=>[group.id,group.rows.map(item=>item.id)]);
+  assert.deepEqual(order(false),[['b',['two']],['c',['four']],['a',['three','one']]]);
+  assert.deepEqual(order(true),[['a',['three','one']],['c',['four']],['b',['two']]]);
+  assert.deepEqual(queueGroups(rows,['a','b','c'],{search:'zeta',sort:'project'}).map(group=>group.id),['a']);
+});
+
 test('default Now order uses running state, start time, ticket number and row identity',()=>{
   const row = {project:'a',title:'Report',status:'Running',role:'Developer',activity:'Editing',running:true};
   const rows = [

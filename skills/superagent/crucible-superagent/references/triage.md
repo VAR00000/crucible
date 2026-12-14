@@ -31,7 +31,7 @@ When a separable part could ship independently and further repairs would delay i
 
 ## 4. Choose an answer
 
-Select an offered ticket answer by ID and give the reason from the event evidence. Before using a proposed ruling, check its decidable rule, scope, residual risk and "Now refused" list. For a different ruling, recommend a bounded scope to the owner with the affected requirement, observable test and product consequences. Once the owner states the ruling, answer the hold with `{"decision":"<the owner's ruling>","reason":"<evidence>"}` under the `amend` grant. Crucible records it and applies it as an amendment.
+Select an offered ticket answer by ID and give the reason from the event evidence. Before using a proposed ruling, check its decidable rule, scope, residual risk and "Now refused" list. For a different ruling, recommend a bounded scope to the owner with the affected requirement, observable test and product consequences. Once the owner states the ruling, answer the hold with `{"decision":"<the owner's ruling>","reason":"<evidence>"}` under the `amend` grant. Crucible records it and applies it as an amendment. A goal ticket takes the ruling only under owner authority over its project; otherwise the brief's `ruling` line says to escalate it to the owner.
 
 When the Verifier keeps asking for a failing run that cannot exist, such as for a rule or invariant that already holds before the change or for a module that does not exist yet, recommend this ruling: a stub with the public interface that fails on its assertion is the failing run for new code, and a deliberate break of the finished code, shown failing and then passing, is the failing run for a rule that already holds.
 

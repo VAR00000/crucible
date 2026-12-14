@@ -3,13 +3,20 @@ import {desktopDashboard} from '/desktop.js';
 import {contractCheckRecord} from '/project-view.js';
 import {notificationSettings} from '/notifications.js';
 import {machineLeaseRow} from '/view.js';
-import {dashboardWarnings,superagentDecisionLink,renderSuperagentPage} from '/superagent-view.js';
+import {dashboardWarnings,superagentDecisionLink,renderSuperagentPage,startRoute} from '/superagent-view.js';
 
 const $ = id => document.getElementById(id);
 // Cookie domains ignore ports. This second value stays in browser storage for this exact origin.
 const ownerProof=location.hash.match(/^#owner=([A-Za-z0-9_-]{43})$/)?.[1];
 if (ownerProof) history.replaceState(history.state,'',location.pathname+location.search);
 if (ownerProof) try {localStorage.setItem('hf-owner-origin',ownerProof);} catch {/* This page still has the proof. */}
+// A sign-in link opens the main page; it returns to the page the owner was sent to before signing in (#41).
+if (ownerProof && location.pathname==='/') try {
+  const back = JSON.parse(localStorage.getItem('hf-return')??'null');
+  localStorage.removeItem('hf-return');
+  if (back && Date.now()-back.at<30*60_000 && /^\/(superagent|projects|project|whats-new)(\?[^#]*)?$/.test(back.url??''))
+    history.replaceState(history.state,'',back.url);
+} catch {/* The main page is still fine. */}
 function ownerHeaders() {
   let proof=ownerProof;
   try {proof=localStorage.getItem('hf-owner-origin')??proof;} catch {/* Storage may be disabled. */}
@@ -396,7 +403,7 @@ function suggestionItem(goal, card, suggestion) {
   switch (kind) {
     case 'answer': return {...display,run:()=>openSheet({...ownerTarget(card),focus:'reply'})};
     case 'review': return {...display,run:()=>openSheet({...ownerTarget(card),ticket:outcome??approvalRequester(goal)?.key,focus:'approval'})};
-    case 'compose': return {...display,run:()=>openSheet({start:goal.project,text:suggestion.text??''})};
+    case 'compose': return {...display,run:()=>openSheet({start:goal.project,text:suggestion.text??'',source:{goal:goal.id,ticket:card.outcome?ticketLabel(card.outcome):undefined}})};
     case 'reply': return actionItem(goal,kind,{text:suggestion.text},display);
     case 'recheck': return actionItem(goal,kind,{outcome:suggestion.outcome??outcome??(goal.aggregateHold?undefined:goal.recheck),
       hold:suggestion.hold},display);
@@ -497,7 +504,7 @@ function memoryUsageLine(usage) {
 function guardObservationLine(count) {
   return count?h('p',{class:'muted'},'Guard would have blocked '+count+' '+(count===1?'command':'commands')):null;
 }
-const LEGEND = {delivered:'Delivered',open:'Open again','tracker-queued':'Queued',running:'Running',repairing:'Repairing','in-progress':'In progress between worker steps',
+const LEGEND = {delivered:'Delivered',open:'Open again','tracker-queued':'Queued',running:'Running (an AI agent works)',repairing:'Repairing','in-progress':'In progress (no agent: Crucible runs a check or merge)',
   blocked:'Blocked, needs you','needs-owner':'Needs you for a Re-check or decision','waits-for-ticket':'Not started, waits for a ticket',
   'not-started':'Not started','external-wait':'Waits outside the Factory',paused:'Paused',stopped:'Stopped'};
 /** One compact legend per graph, naming only what this graph shows. */
@@ -707,13 +714,13 @@ function leave(names) {
   setHash(params,false);
 }
 /** The open Start work: where it was opened, the project chosen in it and the draft, kept across any redraw. */
-let composed = {project:'',chosen:'',text:''}, focusAfter = '', opener;
+let composed = {project:'',chosen:'',text:'',issue:''}, focusAfter = '', opener;
 /** Opens the sheet on retained work, a queued tracker ticket or the Start work form. */
 function openSheet(target) {
   if ($('sheet').hidden) opener = document.activeElement;
   const params = hashParams();
   for (const name of ['detail','ticket','need','tracker','start','check']) params.delete(name);
-  if (target.start!==undefined) {composed = {project:target.start,chosen:target.start,text:target.text??''};params.set('start',target.start||'-');}
+  if (target.start!==undefined) {composed = {project:target.start,chosen:target.start,text:target.text??'',issue:'',source:target.source};params.set('start',target.start||'-');}
   else if (target.tracker) params.set('tracker',target.tracker);
   else {
     params.set('detail',target.detail);
@@ -819,36 +826,68 @@ function findGoal(id) {
   const all = dashboardGoals(view);
   return all.find(goal=>goal.id===id);
 }
-function startForm(project, text) {
+function startForm(project, text, named='') {
   const projects = view.projects;
   const select = h('select',{id:'start-project',name:'project',required:true},projects.map(item=>{
     const option = new Option(item.name+(item.canStart?'':' (start once from the CLI)'),item.id);option.selected = item.id===project;return option;}));
   const area = h('textarea',{id:'start-text',name:'text',rows:5,required:true,'data-keep':'start-text',value:text,
     placeholder:'Describe what you want built or fixed. The Orchestrator suggests a route and asks what it needs.',
     onkeydown:event=>submitShortcut(event,form)});
+  const issue = h('input',{id:'start-issue',name:'issue',type:'text',placeholder:'Work item URL or id (optional)','data-keep':'start-issue',value:named});
   const hint = h('p',{class:'hint',id:'start-hint'});
+  const source = composed.source, sourceNote = source?.goal ? h('p',{class:'hint',id:'start-source'},
+    'Written from '+(source.ticket?'ticket '+source.ticket+' of ':'')+'goal '+source.goal+'. The request carries it.') : null;
+  // A project with a connected superagent holding its start grant sends there first; the owner can still go direct (#41).
+  let refused;
+  const route = () => refused ? {fallback:refused.name,reason:refused.reason} : startRoute(view.superagent,select.value);
+  const direct = h('button',{type:'button',class:'secondary',id:'start-direct'},'Send to the Orchestrator directly');
+  const send = h('button',{type:'submit',class:'primary'},'Send to the Orchestrator');
   const explain = () => {
-    const chosen = projects.find(item=>item.id===select.value);
+    const chosen = projects.find(item=>item.id===select.value), via = route();
+    const to = via?.superagent;
+    send.textContent = to ? 'Send to '+to : 'Send to the Orchestrator';
+    send.dataset.actionKey = actionKey(undefined,to?'start-request':'new',{project:select.value});
+    send.disabled = inFlight.has(send.dataset.actionKey);
+    direct.dataset.actionKey = actionKey(undefined,'new',{project:select.value});
+    direct.hidden = !to;
     hint.textContent = !projects.length ? 'No project is registered yet: run crucible init in a repository.' :
-      chosen?.canStart===false ? 'This project has no known project file yet; start it once with crucible chat or intake.' : 'The Orchestrator answers under Needs you. Ctrl+Enter sends.';
+      chosen?.canStart===false ? 'This project has no known project file yet; start it once with crucible chat or intake.' :
+      to ? to+' shapes the request, then starts the goal for the Orchestrator. Ctrl+Enter sends.' :
+      via?.reason ? via.reason+': sending to the Orchestrator directly. The Orchestrator answers under Needs you. Ctrl+Enter sends.' :
+      'The Orchestrator answers under Needs you. Ctrl+Enter sends.';
   };
-  select.addEventListener('change',explain);explain();
-  const send = h('button',{type:'submit',class:'primary',...actionAttrs(actionKey(undefined,'new',{}))},'Send to the Orchestrator');
-  const form = h('form',{id:'start-form',class:'start',onsubmit:async event=>{
-    event.preventDefault();
+  select.addEventListener('change',()=>{refused = undefined;explain();});explain();
+  const finish = (value,project,draft) => {
+    outgoing.push({text:value,project,at:Date.now()});
+    if (composed===draft && hashParams().has('start') && draft.text.trim()===value && (draft.chosen||project)===project) {
+      composed = {project:'',chosen:'',text:'',issue:''};
+      closeSheet();
+    }
+  };
+  const submit = async (kind) => {
     const value = area.value.trim();
     if (!value) {area.focus();return;}
-    const project = select.value, draft = composed;
-    if (await act(undefined,'new',{project,text:value})) {
-      outgoing.push({text:value,project,at:Date.now()});
-      if (composed===draft && hashParams().has('start') && draft.text.trim()===value && (draft.chosen||project)===project) {
-        composed = {project:'',chosen:'',text:''};
-        closeSheet();
-      }
+    const project = select.value, draft = composed, to = route()?.superagent, named = issue.value.trim()||undefined;
+    if (kind==='new' || !to) {
+      if (await act(undefined,'new',{project,text:value,issue:named})) finish(value,project,draft);
+      return;
     }
-  }},h('label',{class:'field'},h('span',null,'Project'),select),h('label',{class:'field'},h('span',null,'Goal for the Orchestrator'),area),
-    h('div',{class:'action-bar'},h('div',{class:'action-primary'},send,hint)));
+    if (await act(undefined,'start-request',{project,name:to,text:value,issue:named,goal:source?.goal,ticket:source?.ticket})) {
+      // The superagent answers through its chat, so the Orchestrator's own arrival is not awaited here.
+      if (composed===draft && hashParams().has('start')) {composed = {project:'',chosen:'',text:'',issue:''};closeSheet();}
+    } else {
+      // Say why, and make the direct send the one button, with the same text.
+      refused = {name:to,reason:to+' could not take the request'};
+      explain();
+    }
+  };
+  direct.addEventListener('click',()=>void submit('new'));
+  const form = h('form',{id:'start-form',class:'start',onsubmit:event=>{event.preventDefault();void submit('start-request');}},
+    h('label',{class:'field'},h('span',null,'Project'),select),h('label',{class:'field'},h('span',null,'Goal for the Orchestrator'),area),
+    h('label',{class:'field'},h('span',null,'Existing work item'),issue),
+    sourceNote,h('div',{class:'action-bar'},h('div',{class:'action-primary'},send,direct,hint)));
   area.addEventListener('input',()=>{composed.text = area.value;});
+  issue.addEventListener('input',()=>{composed.issue = issue.value;});
   select.addEventListener('change',()=>{composed.chosen = select.value;});
   return form;
 }
@@ -910,7 +949,7 @@ function renderSheet() {
   } else {
     setSheetTitle('Start work');
     const project = start==='-' ? (view.projects[0]?.id ?? '') : start;
-    reconcile($('sheet-body'),[{id:'start:'+project}],item=>item.id,()=>(composed.project||'-')===start ? startForm(composed.chosen||project,composed.text) : startForm(project,''));
+    reconcile($('sheet-body'),[{id:'start:'+project}],item=>item.id,()=>(composed.project||'-')===start ? startForm(composed.chosen||project,composed.text,composed.issue) : startForm(project,''));
   }
   if (changedTarget || focusAfter) {
     if (changedTarget) $('sheet-body').scrollTop = 0;
@@ -1346,7 +1385,14 @@ function renderMachineLeases() {
 }
 function banners() {
   dashboardWarnings($('banners'),h,view,{problem,offline,refreshedAt,
-    handle:superagentOwner?event=>act(undefined,'superagent-handle-warning',{event}):undefined});
+    handle:superagentOwner?event=>act(undefined,'superagent-handle-warning',{event}):undefined,
+    direct:superagentOwner?sendDirect:undefined});
+}
+/** A start-request nobody picked up: the same text goes to the Orchestrator and the warning closes (#41). */
+async function sendDirect(request, warning) {
+  if (!await act(undefined,'new',{project:request.project,text:request.startRequest.text,issue:request.startRequest.issue})) return;
+  outgoing.push({text:request.startRequest.text,project:request.project,at:Date.now()});
+  await act(undefined,'superagent-handle-warning',{event:warning.id});
 }
 function tick() {
   for (const element of document.querySelectorAll('[data-since]')) {
@@ -1371,6 +1417,7 @@ function signedOut(result) {
   box.hidden = !out;
   if (out) {
     notifications.setOwner(false);
+    if (location.pathname!=='/') try {localStorage.setItem('hf-return',JSON.stringify({url:location.pathname+location.search,at:Date.now()}));} catch {/* Storage may be disabled. */}
     if (view) ownerEpoch++;
     view = undefined;
     superagentOwner = false;
@@ -1379,7 +1426,7 @@ function signedOut(result) {
     for (const id of ['desktop','superagent-page','whats-new-page']) $(id).hidden = true;
     pending.clear();replies.clear();outgoing.length = 0;
     opened.clear();expanded.clear();views.clear();
-    composed = {project:'',chosen:'',text:''};focusAfter = '';
+    composed = {project:'',chosen:'',text:'',issue:''};focusAfter = '';
     $('state').textContent = '';$('updated').removeAttribute('title');renderMachineLeases();
     $('toast').classList.remove('show','actionable');$('toast').replaceChildren();
     const sheet = $('sheet');

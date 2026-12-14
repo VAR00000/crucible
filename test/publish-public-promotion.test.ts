@@ -56,8 +56,9 @@ test('a same-day canary keeps its sequence when tagged after midnight', t => {
   const calls = readFileSync(f.log,'utf8').replaceAll('\r','');
   assert.ok(calls.includes('-f\nhead=release/canary/20261231.2\n-f\ntitle=Crucible '+sequenced.slice(1)+'\n-F\nbody=@'),calls);
   assert.ok(calls.includes('api\nrepos/{owner}/{repo}/releases\n-X\nPOST\n-f\ntag_name='+sequenced+'\n-f\nname=Crucible '+sequenced.slice(1)+
-    '\n-f\nbody=Ready for canary\n\nSame-day canary: '+reason+'\n\n## Changelog\n\n'+
-    changelogSection+'\n-F\nprerelease=true\n-f\nmake_latest=false\n'),calls);
+    '\n-f\nbody=Ready for canary\n\nSame-day canary: '+reason+'\n\n## Changes since the previous canary\n\n'+
+    'No changelog entries since the previous canary.\n\n<details>\n<summary>All changes in 5.4.3 so far</summary>\n\n'+
+    changelogSection+'\n\n</details>\n-F\nprerelease=true\n-f\nmake_latest=false\n'),calls);
 });
 
 test('a protected canary merges its checked pull request without pushing to canary', t => {

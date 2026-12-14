@@ -19,9 +19,10 @@ export function fixture(t:TestContext,root=tmpdir()){
 }
 
 export function cliDouble(state:string,modules:Record<string,string>,token:string|undefined,checkedQueue?:string,env:NodeJS.ProcessEnv={}){
-  const preload=join(state,'cli-double.mjs'),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
-  const urls=Object.fromEntries(Object.entries(modules).map(([name,code])=>[name,'data:text/javascript,'+encodeURIComponent(code)]));
   const run=randomUUID();
+  // Each double has its own preload, so a second double for the same state does not replace the first one's imports.
+  const preload=join(state,`cli-double-${run}.mjs`),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  const urls=Object.fromEntries(Object.entries(modules).map(([name,code])=>[name,'data:text/javascript,'+encodeURIComponent(code)]));
   // The CLI can use a fixed scratch queue for its ACL probe and still check credentials and grants.
   const queueFixture=checkedQueue?`import {WatchQueue} from ${JSON.stringify(new URL('../src/watch-queue.ts',import.meta.url).href)};
     WatchQueue.prototype.requirePrivateSuperagentQueue=async function(){

@@ -8,7 +8,8 @@ import {openReadOnlyDatabase} from './sqlite-read-only.ts';
 import {FactoryStore} from './store.ts';
 import {applyRemoteWriterReport,remoteWriterRunners,type RemoteWriterInput,type RemoteWriterReport,type RemoteWriterRequest} from './remote-writer.ts';
 import {initializeWatchDatabase,initializeWatchSchema} from './watch-schema.ts';
-import {matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
+import {unknownListItem} from './option-list.ts';
+import {chatSessionMissing,chatUnreachableLine,matchesWatchKind,ownerNotice,startRequestLimit,ownerNoticeKinds,remoteWriterChatKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
 import {allProjects,closeHandledWatchWarning,confirmedObservation,containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentEventOpen,superagentName,SuperagentQueue,unreadBanner,unreadWatchEvent,
   type SuperagentActor,type SuperagentInstall,type SuperagentTool,type WakeOwner,type WakeResult,type WakeRun} from './superagent-queue.ts';
@@ -114,17 +115,17 @@ export function readSuperagentSetup(state:string,project:string|undefined,goals:
       const exists=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_superagent_chats'").get();
       const column=(name:string)=>exists&&db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name=?").get(name);
       const rows=exists?db.prepare('SELECT name,failure,session,'+(column('last_delivery')?'last_delivery':'NULL AS last_delivery')+','+
-        (column('session_id')?'session_id':'NULL AS session_id')+' FROM watch_superagent_chats').all():[];
+        (column('session_id')?'session_id':'NULL AS session_id')+','+(column('process')?'process':'NULL AS process')+' FROM watch_superagent_chats').all():[];
       chats=new Map(rows.map(row=>[String(row.name),row.failure!==null?'unreachable' as const:
         row.last_delivery===null?'unverified' as const:'connected' as const]));
       chatFailures=new Map(rows.flatMap(row=>typeof row.failure==='string'?[[String(row.name),row.failure] as const]:[]));
       chatDeliveries=new Map(rows.flatMap(row=>typeof row.last_delivery==='number'?[[String(row.name),row.last_delivery] as const]:[]));
       chatSessions=new Map(rows.map(row=>[String(row.name),{session:String(row.session),
-        sessionId:typeof row.session_id==='string'?row.session_id:undefined}]));
+        sessionId:typeof row.session_id==='string'?row.session_id:undefined,process:typeof row.process==='string'?row.process:undefined}]));
     }catch{/* Registration data stays available if the chat table is unreadable. */}
     return {registrations,chats,chatFailures,chatDeliveries,chatSessions};
   })??{registrations:[],chats:new Map<string,'connected'|'unreachable'>(),chatFailures:new Map<string,string>(),chatDeliveries:new Map<string,number>(),
-    chatSessions:new Map<string,{session:string;sessionId?:string}>()};
+    chatSessions:new Map<string,{session:string;sessionId?:string;process?:string}>()};
 }
 
 /**
@@ -137,21 +138,52 @@ export function readSuperagentSetup(state:string,project:string|undefined,goals:
 /** Chat CLI processes ("pid identity") above a connect command, and which recorded ones are still alive. */
 export interface ChatProcesses {ancestors:string[];live?:(entry:string)=>boolean}
 
+/**
+ * How a recorded chat connection matches the asking command, the one rule behind both the owner-only guard and `setup status` (#42):
+ * - `process`: the chat's recorded CLI process is above the command. A /clear starts a new session ID in the same process, so a cleared
+ *   conversation matches here, and the guard cannot tell it from a chat that changed its markers.
+ * - `session`: the command's session ID is the chat's recorded one.
+ * - `unrecorded`: the connection stored no session ID, so it cannot be ruled out.
+ * - `unidentified`: the command runs in a chat CLI but names no session ID, so any chat may be it.
+ */
+export type ChatMatch='process'|'session'|'unrecorded'|'unidentified';
+export interface RecordedChat{session_id?:string|null;process?:string|null}
+
+export function chatMatch(chat:RecordedChat,sessionIds:string[],marked:boolean,ancestors:{pid:number;identity:string}[]):ChatMatch|undefined{
+  const processes=new Set(ancestors.map(item=>`${item.pid} ${item.identity}`));
+  if(chat.process?.split(',').some(entry=>processes.has(entry)))return 'process';
+  if(!marked&&!ancestors.length)return undefined;
+  // A chat CLI process without a session ID may be the chat with its ID unset.
+  if(!sessionIds.length)return 'unidentified';
+  if(chat.session_id===null||chat.session_id===undefined||chat.session_id==='')return 'unrecorded';
+  return sessionIds.includes(chat.session_id)?'session':undefined;
+}
+
 export function isConnectedSuperagentChat(state:string,sessionIds:string[],marked=true,ancestors?:{pid:number;identity:string}[]):boolean{
   return readSuperagentQueue(state,false,(_queue,legacy,db)=>{
     if(legacy||!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_superagent_chats'").get())return false;
     const column=(name:string)=>!!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name=?").get(name);
-    const chats=db.prepare(`SELECT ${column('session_id')?'session_id':"'' AS session_id"},${column('process')?'process':'NULL AS process'}
-      FROM watch_superagent_chats`).all() as {session_id:string|null;process:string|null}[];
+    const chats=db.prepare(`SELECT name,${column('session_id')?'session_id':"'' AS session_id"},${column('process')?'process':'NULL AS process'}
+      FROM watch_superagent_chats`).all() as {name:string;session_id:string|null;process:string|null}[];
     if(!chats.length)return false;
     if(!ancestors)return true;
-    const processes=new Set(ancestors.map(item=>`${item.pid} ${item.identity}`));
-    if(chats.some(chat=>chat.process?.split(',').some(entry=>processes.has(entry))))return true;
-    if(!marked&&!ancestors.length)return false;
-    // A chat CLI process without a session ID may be the chat with its ID unset.
-    if(!sessionIds.length)return true;
-    return chats.some(chat=>chat.session_id===null||chat.session_id===''||sessionIds.includes(chat.session_id));
+    return chats.some(chat=>chatMatch(chat,sessionIds,marked,ancestors)!==undefined);
   })??false;
+}
+
+/** The first connected chat identity that makes the owner-only guard refuse this command, with how it matched (#42). */
+export function connectedChatBlocking(state:string,sessionIds:string[],marked:boolean,ancestors:{pid:number;identity:string}[]):{name:string;match:ChatMatch}|undefined{
+  return readSuperagentQueue(state,false,(_queue,legacy,db)=>{
+    if(legacy||!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_superagent_chats'").get())return undefined;
+    const column=(name:string)=>!!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name=?").get(name);
+    const chats=db.prepare(`SELECT name,${column('session_id')?'session_id':"'' AS session_id"},${column('process')?'process':'NULL AS process'}
+      FROM watch_superagent_chats ORDER BY name`).all() as {name:string;session_id:string|null;process:string|null}[];
+    for(const chat of chats){
+      const match=chatMatch(chat,sessionIds,marked,ancestors);
+      if(match)return {name:chat.name,match};
+    }
+    return undefined;
+  })??undefined;
 }
 
 export function readRemoteWriterRequests(state:string,scope:Partial<Pick<RemoteWriterInput,'project'|'goal'|'superagent'|'ticket'|'attempt'>>={},
@@ -183,6 +215,7 @@ export function connectedRemoteWriterChat(state:string,project:string,goal:strin
     return row?String(row.name):undefined;
   }finally{db.close();}
 }
+const endedPrefix='goal-ended:';
 const retentionAge=7*24*60*60_000,retentionCount=256,maxLogBytes=256*1024;
 export const detectorOffline='Watcher events cannot arrive until the dashboard is running.';
 export class WatchDetectorOffline extends Error {
@@ -282,7 +315,8 @@ export function selectWatchItem(db:DatabaseSync,{feed,bindings,open,collapse=tru
 function registration(input:WatchRegistration):Registration {
   if(!watchName.test(input.name))throw Error('Watcher names must be 1–80 letters, digits, dots, underscores or hyphens and start with a letter or digit.');
   const events=[...new Set(input.events??watchKinds.filter(kind=>kind!=='progress'))];
-  if(!events.length||events.some(kind=>!watchKinds.includes(kind)))throw Error('Choose watcher events from '+watchKinds.join(', ')+'.');
+  const unknown=unknownListItem(events,watchKinds);
+  if(!events.length||unknown!==undefined)throw Error((unknown===undefined?'':`Unknown watcher event "${unknown}". `)+'Choose watcher events from '+watchKinds.join(', ')+'.');
   const item:Registration={name:input.name,project:input.project,goal:input.goal,events:withEscalations(events),wake:input.wake??{method:'wait'}};
   if(containsSuperagentToken(JSON.stringify(item)))throw Error('Remove the superagent credential from the watcher registration.');
   return item;
@@ -662,6 +696,7 @@ export class WatchQueue {
         WHERE r.created>? AND 'goal-ended' IN (SELECT value FROM json_each(r.document,'$.events'))
           AND (json_extract(r.document,'$.project') IS NULL OR json_extract(r.document,'$.project')=e.project)
           AND (json_extract(r.document,'$.goal') IS NULL OR json_extract(r.document,'$.goal')=e.goal)`).run(seq,occurredAt);
+      if(event.kind==='goal-ended'&&event.goal)this.superagents.resumeDeferredForGoal(event.goal,Date.parse(time));
       this.superagents.observeEvent(seq,{...candidate,event},Date.parse(time),ownerNotice(event.kind)&&this.detectorRunning());
       if(ownerNotice(event.kind))this.recordOwnerWake(event.id,event.id);
       if(event.kind==='escalation'&&event.relatedEvent){
@@ -791,6 +826,9 @@ export class WatchQueue {
           if(prior?.seq!=null)mark.run(candidate.key,prior.seq);
           if(candidate.legacyKeys.some(key=>oldEdges.has(key)))fresh=false;
         }
+        // A delivered ending already reported is not reported again when its identity or retained row is gone, as after an
+        // activation. Only a real change of the goal's final state, such as Stopped to Delivered, emits again.
+        if(fresh&&candidate.event.kind==='goal-ended'&&goal&&candidate.event.state&&this.endedState(goal)===candidate.event.state)fresh=false;
         if(candidate.stable) {
           const wasActive=goal&&previous?.active.includes(goal);
           const withinRetention=!candidate.occurredAt||candidate.occurredAt>=cutoff;
@@ -802,6 +840,7 @@ export class WatchQueue {
         if(hold)open.add(candidate.key);
         if(fresh||hold&&!holds.has(candidate.key)) {
           const seq=this.emit(candidate,observation.time,!fresh);
+          if(fresh&&candidate.event.kind==='goal-ended'&&goal&&candidate.event.state)this.setMeta(endedPrefix+goal,candidate.event.state);
           if(candidate.stable){mark.run(candidate.key,seq);hasSeen=true;}
           if(hold)this.db.prepare('INSERT OR REPLACE INTO watch_open_holds VALUES (?,?)').run(candidate.key,seq);
         }else if(hold&&candidate.holdType)this.db.prepare(`UPDATE watch_events SET hold_type=?,outcome=?,hold=coalesce(hold,?)
@@ -812,6 +851,7 @@ export class WatchQueue {
           this.db.prepare(`UPDATE watch_events SET body=json_set(body,'$.state',?,'$.reason',?)
             WHERE seq=? AND kind='goal-ended' AND json_extract(body,'$.state') IS NOT ?`)
             .run(state,this.output.text(reason),prior.seq,state);
+          if(goal)this.setMeta(endedPrefix+goal,state);
         }
       }
       for(const [key,{seq,goal,kind,outcome,stallCase}] of holds) {
@@ -831,6 +871,7 @@ export class WatchQueue {
         const details=observation.goals?.[goal]??previous?.details?.[goal];
         this.emit({key:goal,event:{kind:'goal-ended',goal,project:details?.project??null,ticket:details?.ticket??null,
           state:'unknown',reason:'Goal ended with unknown state.'}},observation.time);
+        this.setMeta(endedPrefix+goal,'unknown');
       }
       if(previous?.active.length&&!active.size) {
         this.emit({key:'idle',event:{kind:'idle',project:null,goal:null,ticket:null,reason:'No active goals remain.'}},observation.time);
@@ -906,6 +947,50 @@ export class WatchQueue {
     });
   }
 
+  /**
+   * Changes where an installed identity listens, in place: its token, grants, connected chat, cursor and history stay.
+   * `null` clears the project or goal. Owner and start grants must fit the new scope, so a narrowing never leaves authority outside it.
+   */
+  changeSuperagentScope(name:string,change:{project?:string|null;goal?:string|null;events?:WatchKind[]},now=Date.now()){
+    return this.transaction(()=>{
+      const row=this.row(name);
+      if(!row||!this.superagents.isSuperagent(name))
+        throw Error(`No superagent is installed with the name ${name}. Run crucible superagent list for the installed names.`);
+      const current=JSON.parse(row.document) as Registration;
+      const next=registration({name,project:change.project===undefined?current.project:change.project??undefined,
+        goal:change.goal===undefined?current.goal:change.goal??undefined,events:change.events??current.events,wake:current.wake as WatchWake});
+      const identity=this.superagents.get(name,now);
+      const outside=[...(identity.ownerProjects??[]).filter(project=>next.goal||next.project&&project!==next.project),
+        ...(identity.startGrants??[]).map(grant=>grant.project).filter(project=>next.goal||next.project&&project!==next.project)];
+      if(outside.length)
+        throw Error(`Authority outside the new scope remains: ${[...new Set(outside)].map(item=>item==='*'?'all projects':item).join(', ')}. `+
+          `Revoke it first with crucible superagent permissions ${name} --revoke owner|start [--project <id>].`);
+      const document=JSON.stringify(next);
+      if(document===row.document)return next;
+      this.db.prepare('UPDATE watch_registrations SET document=? WHERE name=?').run(document,name);
+      // Unhandled events outside the new scope leave the identity: its queued and offered copies and its claims, so another identity can answer them.
+      const bindings={$name:name,$events:JSON.stringify(next.events),$project:next.project??null,$goal:next.goal??null};
+      // A NULL recipient makes the scope test NULL rather than false for an event outside it.
+      const inScope=eventScope('$name','$events','$project','$goal'),outsideOf=(scope:string)=>`NOT coalesce(${scope},0)`;
+      const leaving=this.db.prepare(`SELECT e.seq FROM watch_events e WHERE ${outsideOf(inScope)} AND (
+          EXISTS (SELECT 1 FROM watch_pending_holds p WHERE p.name=$name AND p.seq=e.seq)
+          OR EXISTS (SELECT 1 FROM watch_superagent_deliveries d LEFT JOIN watch_superagent_work w USING(seq)
+            WHERE d.name=$name AND d.seq=e.seq AND w.handled IS NULL)
+          OR EXISTS (SELECT 1 FROM watch_superagent_work w WHERE w.seq=e.seq AND w.claim_name=$name))`).all(bindings).map(row=>Number(row.seq));
+      this.superagents.leaveEvents(name,leaving,now);
+      // Open holds the change brings into scope are offered now, also those the identity read past while they were outside it.
+      const widened=this.db.prepare(`INSERT OR IGNORE INTO watch_pending_holds(name,seq)
+        SELECT $name,e.seq FROM watch_open_holds h JOIN watch_events e ON h.seq=e.seq
+        WHERE ${inScope} AND ${outsideOf(eventScope('$name','$oldEvents','$oldProject','$oldGoal'))} AND ${openSuperagentEvent}
+          AND NOT EXISTS (SELECT 1 FROM watch_acknowledged a WHERE a.name=$name AND a.seq=e.seq) RETURNING seq`)
+        .all({...bindings,$oldEvents:JSON.stringify(current.events),$oldProject:current.project??null,$oldGoal:current.goal??null}).map(row=>Number(row.seq));
+      this.superagents.offerHolds(name,widened,now);
+      const scope=(item:Registration)=>`project ${item.project??'all'}, goal ${item.goal??'any'}, events ${item.events.join(',')}`;
+      this.superagents.append({superagent:'owner',action:'change scope',reason:name,decision:`${scope(current)} -> ${scope(next)}`,result:'ok'},now);
+      return next;
+    });
+  }
+
   removeSuperagent(name:string){
     return this.transaction(()=>{
       const credential=this.superagents.credential(name);
@@ -927,7 +1012,8 @@ export class WatchQueue {
       const changes=this.db.prepare(`INSERT OR IGNORE INTO watch_registrations
         (name,token,document,created,cursor,progress_cursor,history_through) VALUES (?,?,?,?,?,?,?)`)
         .run(item.name,token,JSON.stringify(item),created,tail,tail,tail).changes;
-      if(!changes&&!implicit)throw Error('A watcher named '+item.name+' is already registered.');
+      if(!changes&&!implicit)throw Error('A watcher named '+item.name+' is already registered.'+
+        (this.superagents.isSuperagent(item.name)?` It belongs to a superagent identity: change its scope with crucible superagent scope ${item.name} [--project <id>] [--goal <id>] [--events <a,b>].`:''));
       if(changes&&item.wake.method!=='wait')this.clearHookWarning();
       if(changes&&item.events.some(ownerNotice))this.db.prepare(`
         INSERT INTO watch_pending_holds(name,seq)
@@ -947,7 +1033,7 @@ export class WatchQueue {
 
   unregister(name:string) {
     return this.transaction(()=>{
-      if(this.superagents.isSuperagent(name))throw Error('Use crucible superagent remove to remove the identity first.');
+      if(this.superagents.isSuperagent(name))throw Error('Use crucible superagent remove to remove the identity, or crucible superagent scope to change where it listens.');
       return !!this.db.prepare('DELETE FROM watch_registrations WHERE name=?').run(name).changes;
     });
   }
@@ -1254,7 +1340,7 @@ export class WatchQueue {
       const matches=match.all(project??null,project??null,goal??null,goal??null,id,id);
       if(matches.length>1)throw Error('That hold ID is shared by several tickets. Use its watcher event ID.');
       const event=matches[0];
-      if(!event)return false;
+      if(!event)return this.acknowledgeEscalation(name,id,project,goal);
       this.superagents.settleDeadlines(Number(event.seq),Date.now());
       const saved=this.db.prepare('INSERT OR IGNORE INTO watch_acknowledged VALUES (?,?)').run(name,Number(event.seq));
       this.db.prepare('UPDATE watch_events SET acknowledged=1 WHERE seq=?').run(Number(event.seq));
@@ -1263,6 +1349,27 @@ export class WatchQueue {
       if(saved.changes)this.audit('acknowledged',{name,id:event.id});
       return true;
     });
+  }
+
+  /**
+   * A registration acknowledges an escalation it received, for itself only (#46): it is not delivered to that registration or its
+   * chat again. The owner's escalation and the hold it names stay open until the owner marks it handled or the hold closes.
+   * It must be inside the registration's project and goal and be one the registration listens for.
+   */
+  private acknowledgeEscalation(name:string,id:string,project:string|undefined,goal:string|undefined){
+    const escalation=this.db.prepare(`SELECT e.seq FROM watch_events e JOIN watch_registrations r ON r.name=?
+      WHERE e.id=? AND e.kind='escalation' AND (e.recipient=r.name OR e.recipient IS NULL
+        AND 'escalation' IN (SELECT value FROM json_each(r.document,'$.events'))
+        AND (? IS NULL OR e.project=?) AND (? IS NULL OR e.goal=?))`).get(name,id,project??null,project??null,goal??null,goal??null);
+    if(!escalation)return false;
+    const seq=Number(escalation.seq);
+    this.db.prepare(`INSERT OR IGNORE INTO watch_priority_reads(name,seq) SELECT name,? FROM watch_registrations
+      WHERE name=? AND cursor<?`).run(seq,name,seq);
+    this.db.prepare(`INSERT OR IGNORE INTO watch_superagent_chat_sent(name,seq)
+      SELECT name,? FROM watch_superagent_chats WHERE name=?`).run(seq,name);
+    this.db.prepare('DELETE FROM watch_pending_holds WHERE name=? AND seq=?').run(name,seq);
+    this.audit('acknowledged',{name,id});
+    return true;
   }
 
   claim(name:string,now:number,leaseMs:number):WatchClaim|undefined {
@@ -1372,6 +1479,7 @@ export class WatchQueue {
     const chatProcess=[...new Set([...ancestors,...kept])].join(',')||null;
     const id=sessionId??null;
     const result={name,session,...(id?{sessionId:id}:{})};
+    this.retargetPendingChatSends(name,session,id);
     if(current&&(id&&current.session_id?current.session_id===id:current.session===session)){
       if(lastDelivery!==undefined)this.db.prepare(`UPDATE watch_superagent_chats SET last_delivery=?,failure=NULL,
         attempts=0,retry_at=0 WHERE name=?`).run(lastDelivery,name);
@@ -1387,6 +1495,17 @@ export class WatchQueue {
     if(current)this.db.prepare('INSERT INTO watch_superagent_chat_replacements(name,session,session_id,event_id) VALUES (?,?,?,?)')
       .run(name,current.session,current.session_id,current.generation);
     return result;
+  }
+
+  /**
+   * A connection that names the chat a queued notice was for retargets it. The notice only tells an earlier chat that it was
+   * replaced, so it is dropped when that chat is the one now connected, whatever name it has now. Events always follow the
+   * connection's current name, and a missed pick-up window restarts once the chat is reachable again.
+   */
+  private retargetPendingChatSends(name:string,session:string,sessionId:string|null){
+    this.db.prepare('DELETE FROM watch_superagent_chat_replacements WHERE name=? AND session=?').run(name,session);
+    if(sessionId)this.db.prepare('DELETE FROM watch_superagent_chat_replacements WHERE name=? AND session_id=?').run(name,sessionId);
+    if(this.chatConnection(name)?.failure)this.superagents.restartPickups(name,Date.now());
   }
 
   requestRemoteWriter(input:RemoteWriterInput,now=Date.now()):RemoteWriterRequest {
@@ -1411,6 +1530,36 @@ export class WatchQueue {
         reason,remoteWriter:{runBranch,repositoryUrl,brief,...(input.runner?{runner}:{}),...(input.model?{model:input.model}:{}),
           ...(input.codexEnvironment?{codexEnvironment:input.codexEnvironment}:{})}}},request.createdAt,false,request.id);
       return request;
+    });
+  }
+
+  /**
+   * Queues the owner's Start work text for a connected superagent chat that holds the start grant for the project.
+   * The event goes through the same claim, pick-up deadline and escalation as any other event (#41).
+   */
+  requestStart(input:{superagent:string;project:string;text:string;goal?:string;ticket?:string;issue?:string},now=Date.now()):WatchEvent{
+    return this.change(()=>{
+      const {superagent,project,goal,ticket,issue}=input,text=input.text.trim();
+      if(!text)throw Error('Describe the goal first.');
+      if(text.length>startRequestLimit)throw Error(`Keep the request under ${startRequestLimit} characters.`);
+      if([goal,ticket].some(value=>value!==undefined&&(typeof value!=='string'||value.length>200)))throw Error('Name the source goal and ticket by their IDs.');
+      // Only the URL the dashboard resolved against the project's tracker reaches the chat's intake command as --issue.
+      if(issue!==undefined&&(typeof issue!=='string'||issue.length>2000||!/^https:\/\/\S+$/.test(issue)))
+        throw Error('Name the existing work item by its resolved https URL.');
+      if(containsSuperagentToken(text)||issue&&containsSuperagentToken(issue))throw Error('Remove the credential from the request before sending it.');
+      const row=this.row(superagent);
+      const registration=row?JSON.parse(row.document) as Registration:undefined;
+      const granted=!!registration&&!!this.superagents.get(superagent,now).startGrants?.some(grant=>grant.project===project);
+      if(!granted)
+        throw Error(`${superagent} holds no start grant for ${project}.`);
+      if(registration.project&&registration.project!==project||registration.goal)throw Error(`${superagent} does not watch ${project}.`);
+      if(this.superagents.paused(superagent))throw Error(`${superagent} is paused.`);
+      if(!this.chatConnection(superagent))throw Error(`${superagent} has no connected chat.`);
+      const id=randomUUID();
+      this.emit({key:id,recipient:superagent,event:{kind:'start-request',project,goal:null,ticket:null,
+        reason:'The owner asks to start work: '+text.replace(/\s+/g,' ').slice(0,120),
+        startRequest:{text,...(goal?{goal}:{}),...(ticket?{ticket}:{}),...(issue?{issue}:{})}}},new Date(now).toISOString(),false,id);
+      return JSON.parse(String(this.db.prepare('SELECT body FROM watch_events WHERE id=?').get(id)!.body));
     });
   }
 
@@ -1441,6 +1590,18 @@ export class WatchQueue {
       }
       return next;
     });
+  }
+
+  /** The warning lines for chats whose session cannot be found, which the detector and the dashboard both show. */
+  chatUnreachableLines():string[]{
+    return (this.db.prepare('SELECT name,failure FROM watch_superagent_chats WHERE failure IS NOT NULL ORDER BY name').all() as
+      {name:string;failure:string}[]).filter(row=>chatSessionMissing(row.failure)).map(row=>chatUnreachableLine(row.name,row.failure));
+  }
+
+  /** The final state last reported for a goal, kept after the event is pruned. Events from before this record count too. */
+  private endedState(goal:string){
+    return this.meta(endedPrefix+goal)??(this.db.prepare(`SELECT json_extract(body,'$.state') AS state FROM watch_events
+      WHERE kind='goal-ended' AND goal=? ORDER BY seq DESC LIMIT 1`).get(goal)?.state as string|undefined);
   }
 
   private chatConnection(name:string){
@@ -1497,7 +1658,9 @@ export class WatchQueue {
       if(!failure&&!('replacement' in claim)&&reached!==chat.session&&chat.generation===claim.generation)
         this.db.prepare('UPDATE watch_superagent_chats SET session=? WHERE name=?').run(reached,claim.name);
       if('replacement' in claim){
-        if(failure)this.db.prepare('UPDATE watch_superagent_chat_replacements SET failure=?,attempts=?,retry_at=? WHERE id=?')
+        // A replaced chat that no longer exists, or was renamed so its old name is gone, has nobody to tell. Retrying that name
+        // forever would leave a notice that is no watcher event, so the owner could neither claim nor complete it.
+        if(failure&&!/ not found\./.test(failure))this.db.prepare('UPDATE watch_superagent_chat_replacements SET failure=?,attempts=?,retry_at=? WHERE id=?')
           .run(reason,claim.attempt,retryAt,claim.replacement);
         else this.db.prepare('DELETE FROM watch_superagent_chat_replacements WHERE id=?').run(claim.replacement);
       }else{
@@ -1507,6 +1670,8 @@ export class WatchQueue {
           const cursor=claim.event.kind==='progress'?'progress_cursor':'cursor';
           this.db.prepare(`UPDATE watch_superagent_chats SET ${cursor}=max(${cursor},?) WHERE name=?`).run(claim.seq,claim.name);
         }
+        // A chat that could not be found missed its pick-up windows through no fault of its own, so they restart once it is reached.
+        if(!failure&&chatSessionMissing(chat.failure))this.superagents.restartPickups(claim.name,now);
         if(chat.generation===claim.generation)this.db.prepare(`UPDATE watch_superagent_chats SET failure=?,attempts=?,retry_at=?,
           last_delivery=coalesce(?,last_delivery) WHERE name=?`).run(reason,failure?claim.attempt:0,failure?retryAt:0,failure?null:now,claim.name);
       }

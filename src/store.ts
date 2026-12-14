@@ -166,6 +166,8 @@ export interface Intake {
   temporalTurnHistory?: TemporalAdmission[];
   temporalTurnInvocation?: Invocation;
   temporalTurnIssue?: IssueRequest;
+  /** An existing tracker item the request named (`--issue`): bound as the goal's ticket, or kept as a link when the project has no tracker. */
+  requestedIssue?: import('./tracker.ts').RequestedIssue;
   cleared?:{previous:string;input:string;historyThrough:number};
   instructions?:InstructionSnapshot;
   /** The superagent identity (name and credential generation) whose start grant admitted this request. */
@@ -508,7 +510,7 @@ export class FactoryStore {
 
   createIntake(project: string, message: string, temporal?: { brief?: NonNullable<Intake['brief']>; backend?: Intake['temporalBackend'];
     project?: Project; projectConfigFile?: string; retryFrom?: Intake['retryFrom']; instructions?: InstructionSnapshot;
-    planningArchitectureRules?: Intake['planningArchitectureRules']; superagent?: Intake['superagent'];
+    planningArchitectureRules?: Intake['planningArchitectureRules']; superagent?: Intake['superagent']; requestedIssue?: Intake['requestedIssue'];
     continuation?:Pick<Intake,'plan'|'notes'|'sources'|'continuedDependantsOf'> },retainedDelivery?:Project['delivery']): Intake {
     if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
     const explicit=temporal?.project;
@@ -525,6 +527,7 @@ export class FactoryStore {
       ...(temporal?.instructions?{instructions:temporal.instructions}:{}),
       ...(temporal?.planningArchitectureRules?{planningArchitectureRules:temporal.planningArchitectureRules}:{}),
       ...(temporal?.superagent?{superagent:temporal.superagent}:{}),
+      ...(temporal?.requestedIssue?{requestedIssue:temporal.requestedIssue}:{}),
       ...(projectConfigFile?{projectConfigFile}:{}),
       ...(foregrounds.length===1?{temporalForeground:foregrounds[0]!.id}:{}),
       ...(temporal ? { brief: temporal.brief, temporalBackend: temporal.backend, ...(explicit?{temporalProject:explicit}:{}), ...temporal.continuation } : {}) };

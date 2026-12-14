@@ -3,7 +3,7 @@ import {join} from 'node:path';
 
 interface IntakeReplyDocument {
  id:string;revision:number;ready:boolean;next:string;lastError?:string;
- continuationOf?:string;
+ continuationOf?:string;trackerNotice?:string;
  status?:{status:string};
  messages:{role:string;content:string}[];
  started?:{tickets?:{outcome:string;url?:string}[];ticketNotice?:string};
@@ -36,6 +36,7 @@ export function intakeReplyText(document:IntakeReplyDocument,file:string):string
  const reply=turnReply(document)??'(The Orchestrator sent no message.)';
  const lines=[reply,''];
  if(link)lines.push(link);
+ if(document.trackerNotice)lines.push(document.trackerNotice);
  if(document.status)lines.push(`Goal is ${document.status.status}.`);
  if(document.started?.ticketNotice)lines.push(document.started.ticketNotice);
  for(const ticket of document.started?.tickets??[])if(ticket.url)lines.push(`Ticket for ${ticket.outcome}: ${ticket.url}`);

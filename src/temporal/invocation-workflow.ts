@@ -1,3 +1,4 @@
+import {holdTakesRuling,offeredAnswersOnly} from '../hold-ruling.ts';
 import {costAdmission,executeWithCostRecheck,waitForCostRecheck} from './cost-admission.ts';
 import type {CostAdmission} from '../invocation-cost.ts';
 import type {AggregateOutcomeEvidence,AggregateReviewBinding,AggregateReviewOutcome,fileStageConformance,prepareAggregateGoalReview,readAggregateGoalReview} from './goal-preparation.ts';
@@ -592,7 +593,7 @@ function prepareTicket(invocation:Invocation,children:Contribution[],review:Revi
   setHandler(defineQuery('workflowReports'),()=>({revision:run.amendments.applied,controlRevision:run.controlRevision,
     paused:run.explicitPause||run.inherited.paused||run.control.phase!=='Running',events:run.lifecycle,invocation:run.activeView,
     ...(run.control.phase==='Pausing'?{pausing:true as const}:{}),
-    ...(run.ownerNeed?{needs:run.ownerNeed}:{}),...(run.decisions.length?{decided:run.decisions}:{}),...(run.ticketIntegration?{ticketIntegration:run.ticketIntegration}:{})}));
+    ...(run.ownerNeed?{needs:holdTakesRuling(run.scopedNarrowing)?run.ownerNeed:{...run.ownerNeed,rulingRefused:true as const}}:{}),...(run.decisions.length?{decided:run.decisions}:{}),...(run.ticketIntegration?{ticketIntegration:run.ticketIntegration}:{})}));
   if(run.goalManaged)setHandler(acknowledgeGoalPause,async ack=>{
     if(!run.inherited.paused||ack.revision!==run.inherited.revision||!run.nestedChildren.has(ack.workflowId))return;
     run.nestedHeld.add(ack.workflowId);
@@ -713,7 +714,7 @@ function prepareTicket(invocation:Invocation,children:Contribution[],review:Revi
     }
     if(request.expectedRevision!==run.controlRevision)throw staleControlRevision(run.controlRevision);
     if(run.integrationPending)throw new Error('The ticket is settling its integration. Retry the amendment after delivery or fallback.');
-    if(run.scopedNarrowing&&request.superagent)throw new Error('Choose an offered answer for this ticket.');
+    if(request.superagent&&!holdTakesRuling(run.scopedNarrowing))throw new Error(offeredAnswersOnly);
     const blockedByAnswer=run.pendingAnswer&&(request.superagent||!run.pendingAnswer.superagent&&!run.pendingAnswer.recording);
     if(request.hold!==undefined&&(run.ownerNeed?.id!==request.hold||blockedByAnswer||run.recheckRequests>run.recheckHandled||run.amendments.instructions.length>run.amendments.applied))
       throw new Error('That hold is no longer waiting for an amendment.');

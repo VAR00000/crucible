@@ -10,10 +10,11 @@ import {parseConfigurationJson} from './configuration-file-error.ts';
 import {containsDashboardOwnerKey} from './dashboard-auth.ts';
 import {captureInstructions} from './engineering-skills.ts';
 import {canonicalPath,samePath} from './path-identity.ts';
+import {localProjectGit} from './project-setup-findings.ts';
 import type {Project} from './project.ts';
 import {nativeOwnerTokens} from './report-output.ts';
 import {FactoryStore,type Intake} from './store.ts';
-import {allProjects,type SuperagentActor,type SuperagentQueue} from './superagent-queue.ts';
+import {allProjects,containsSuperagentToken,type SuperagentActor,type SuperagentQueue} from './superagent-queue.ts';
 import {invocationTimeouts} from './timeouts.ts';
 import {projectTracker} from './tracker.ts';
 import {containsRegisteredSuperagentToken,WatchQueue} from './watch-queue.ts';
@@ -24,6 +25,12 @@ export interface ProjectStartGrant {
   target:string;
   checksHash:string;
   permissionsHash:string;
+  /** Set when the project was a bootstrap repository (no checks yet) at approval: its own setup ticket may then declare them (#42). */
+  bootstrap?:true;
+  /** Hash of the check settings other than the commands (clean checks, timeout, budget), so a carry-over cannot hide a changed policy. */
+  checksSettings?:string;
+  /** Earlier checks hashes this grant replaced by carrying bootstrap checks over; goals admitted under them stay admitted. */
+  carried?:string[];
 }
 
 type ProjectAdmission=ReturnType<typeof readProjectAdmission>;
@@ -44,6 +51,7 @@ function snapshot({project,permissions}:ProjectAdmission,backend:BackendSelectio
   const roles=configuration?{...configuration.roles,...triageBindings(configuration)}:undefined;
   return {project:id,repo:canonicalPath(repo),target,
     checksHash:contentHash({checks,bootstrap,cleanChecks:cleanChecks!==false,timeout:check,checkBudget}),
+    checksSettings:contentHash({cleanChecks:cleanChecks!==false,timeout:check,checkBudget}),...(bootstrap?{bootstrap:true as const}:{}),
     permissionsHash:contentHash({configFile:canonicalPath(configFile!),policy,roleTimeouts,rules,yolo,network,approvalWaitMinutes,roles,commands})};
 }
 
@@ -86,7 +94,7 @@ export class ProjectRegistrationMoved extends Error {
 function moveGuidance(store:FactoryStore,state:string,name:string,{registered,changes}:ProjectRegistrationMoved,file?:string):string{
   if(changes.every(change=>change.startsWith('target ')))
     return `After reviewing the project configuration, the owner can move project ${registered.id} to the new target and `+
-      `re-approve with ${approvalCommand(state,name,registered.id)}`;
+      `re-approve with one click on ${dashboardApprovalUrl}, or with ${approvalCommand(state,name,registered.id)}`;
   const owner=file&&projectFileId(file);
   if(owner&&owner!==registered.id&&store.projects().some(project=>project.id===owner))
     return `The project file now belongs to project ${owner}. The owner can revoke start for ${registered.id} with `+
@@ -157,14 +165,40 @@ export async function grantProjectStart(state:string,id:string,name:string):Prom
 }
 
 /** Names each pinned field of a start grant that differs from the captured policy, as `target old -> new`, `checks`. */
-function grantChanges(grant:ProjectStartGrant,captured:ProjectStartGrant):string[]{
+function grantChanges(grant:ProjectStartGrant,captured:ProjectStartGrant,carried=false):string[]{
   return [
     ...grant.repo!==captured.repo?[`repository ${grant.repo} -> ${captured.repo}`]:[],
     ...grant.target!==captured.target?[`target ${grant.target} -> ${captured.target}`]:[],
-    ...grant.checksHash!==captured.checksHash?['checks']:[],
+    ...grant.checksHash!==captured.checksHash&&!carried?['checks']:[],
     ...grant.permissionsHash!==captured.permissionsHash?['worker permissions']:[],
   ];
 }
+
+/**
+ * Whether the grant's only checks change is the bootstrap carry-over (#42): the grant was approved while the project was a bootstrap
+ * repository, the project no longer is one, the check settings besides the commands, the repository, target and worker permissions
+ * are unchanged (a carry-over stores the captured grant whole, so it must never replace any of them), the project's own setup ticket
+ * (the Crucible-assigned `gateSetup` ticket of one of its goals) was delivered, so the declared checks passed independent verification, and the project file is exactly the file that
+ * delivery committed. Any other change to the checks, such as an edit after the delivery, still makes the grant stale, and so does
+ * any later change to the file. The next start capture replaces the stored grant once (`carryStartGrant`).
+ */
+export function carriesBootstrapChecks(store:FactoryStore,grant:ProjectStartGrant,captured:ProjectStartGrant):boolean{
+  if(!grant.bootstrap||captured.bootstrap||grant.checksHash===captured.checksHash)return false;
+  if(!grant.checksSettings||grant.checksSettings!==captured.checksSettings)return false;
+  // Only the checks carry over: the caller stores the captured grant whole, so every other pinned field must already match.
+  if(grant.project!==captured.project||grant.repo!==captured.repo||grant.target!==captured.target||grant.permissionsHash!==captured.permissionsHash)return false;
+  try{
+    const registered=store.project(grant.project),file=registeredFile(registered);
+    if(!file)return false;
+    const commits=store.intakes(grant.project).flatMap(intake=>(intake.plan??[]).filter(item=>item.gateSetup).flatMap(item=>
+      store.tickets(intake.id).filter(binding=>binding.outcome===item.key&&binding.settlement?.outcome==='Delivered'&&!binding.settlement.pending)
+        .map(binding=>binding.settlement!.commit??binding.settlement!.deliveredCommits?.at(-1))));
+    const path=relative(registered.repo,file).replaceAll('\\','/'),current=readFileSync(file,'utf8').trim();
+    return commits.some(commit=>!!commit&&localProjectGit(registered.repo,'show',`${commit}:${path}`)===current);
+  }catch{return false;}
+}
+
+export const dashboardApprovalUrl='the dashboard Superagent page (/superagent; crucible dashboard opens it)';
 
 export type StartGrantFreshness={changes:string[];fix:string}|{unverified:string;deferred?:true}|undefined;
 
@@ -184,8 +218,10 @@ export async function startGrantFreshness(state:string,name:string,grant:Project
       return grantInspection(configuration,...rest);
     };
     try{
-      const changes=grantChanges(grant,(await captureStartPolicy(store,state,registered,file,{inspect})).grant);
-      return changes.length?{changes,fix:`After reviewing the project configuration, the owner can re-approve with ${approvalCommand(state,name,grant.project)}`}:undefined;
+      const captured=(await captureStartPolicy(store,state,registered,file,{inspect})).grant;
+      const changes=grantChanges(grant,captured,carriesBootstrapChecks(store,grant,captured));
+      return changes.length?{changes,fix:`After reviewing the project configuration, the owner can re-approve with one click on ${dashboardApprovalUrl}, `+
+        `or with ${approvalCommand(state,name,grant.project)}`}:undefined;
     }catch(error){
       if(error instanceof ProjectRegistrationMoved)return {changes:error.changes,fix:moveGuidance(store,state,name,error,file)};
       throw error;
@@ -198,9 +234,14 @@ export async function startGrantFreshness(state:string,name:string,grant:Project
 
 export class SuperagentStartRefused extends Error {}
 
+/** Whether text holds a superagent token or an owner credential, which must never reach a superagent's request or chat. */
+export function containsStartCredential(state:string,text:string):boolean{
+  return containsSuperagentToken(text)||containsRegisteredSuperagentToken(state,text)||
+    nativeOwnerTokens(state).some(owner=>text.includes(owner))||containsDashboardOwnerKey(state,text);
+}
+
 export function assertSuperagentStartText(state:string,token:string,text:string):void{
-  if(text.includes(token)||containsRegisteredSuperagentToken(state,text)||
-    nativeOwnerTokens(state).some(owner=>text.includes(owner))||containsDashboardOwnerKey(state,text))
+  if(text.includes(token)||containsStartCredential(state,text))
     throw new SuperagentStartRefused('Remove the credential from the request or brief before retrying.');
 }
 
@@ -214,7 +255,7 @@ function requireStartGrant(queue:WatchQueue,state:string,actor:SuperagentActor,p
   if(scope.goal||scope.project&&scope.project!==project)
     throw new SuperagentStartRefused(`Project ${project} is outside this superagent’s start scope.`);
   const grant=queue.superagents.get(actor.name).startGrants?.find(item=>item.project===project);
-  if(!grant)throw new SuperagentStartRefused(`Missing permission 'start' for project ${project}. The owner can run ${approvalCommand(state,actor.name,project)}`);
+  if(!grant)throw new SuperagentStartRefused(`Missing permission 'start' for project ${project}. The owner can grant it with one click on ${dashboardApprovalUrl}, or run ${approvalCommand(state,actor.name,project)}`);
   return grant;
 }
 
@@ -223,7 +264,7 @@ function assertStartGrant(queue:WatchQueue,state:string,actor:SuperagentActor,ca
   const changes=grantChanges(grant,captured);
   if(changes.length)throw new SuperagentStartRefused(
     `${changes.join(' and ')} changed for project ${captured.project}. After reviewing the project configuration, `+
-    `the owner can re-approve with ${approvalCommand(state,actor.name,captured.project)}`);
+    `the owner can re-approve with one click on ${dashboardApprovalUrl}, or with ${approvalCommand(state,actor.name,captured.project)}`);
 }
 
 function projectFileId(file:string):string|undefined{
@@ -262,8 +303,11 @@ export async function captureSuperagentStart(store:FactoryStore,state:string,act
       if(error instanceof ProjectRegistrationMoved)
         throw new SuperagentStartRefused(`${error.message} ${moveGuidance(store,state,actor.name,error,filename)}`);
       throw new SuperagentStartRefused(`Cannot verify the project configuration and worker permissions. ${error instanceof Error?error.message:String(error)} `+
-        `The owner can review the configuration and re-approve with ${approvalCommand(state,actor.name,project.id)}`);
+        `The owner can review the configuration and re-approve with one click on ${dashboardApprovalUrl}, or with ${approvalCommand(state,actor.name,project.id)}`);
     }
+    // Checks that the project's own delivered setup ticket declared carry the grant over once (#42); anything else stays stale.
+    const stored=queue.superagents.get(actor.name).startGrants?.find(item=>item.project===project.id);
+    if(stored&&carriesBootstrapChecks(store,stored,captured.grant))queue.superagents.carryStartGrant(actor.name,stored,captured.grant);
     assertStartGrant(queue,state,actor,captured.grant);
     return {...captured,actor};
   }finally{queue.close();}
@@ -284,7 +328,7 @@ export function retrySuperagentStart(state:string,captured:Awaited<ReturnType<ty
 }
 
 export function retainSuperagentStart(store:FactoryStore,state:string,captured:Awaited<ReturnType<typeof captureSuperagentStart>>,
-  message:string,brief?:NonNullable<Intake['brief']>):Intake{
+  message:string,brief?:NonNullable<Intake['brief']>,requestedIssue?:Intake['requestedIssue']):Intake{
   const {actor,project,grant,instructions,backend,rules}=captured;
   const queue=new WatchQueue(state,{busyMs:750});
   try{
@@ -292,7 +336,7 @@ export function retainSuperagentStart(store:FactoryStore,state:string,captured:A
     assertStartGrant(queue,state,actor,grant);
     if(!store.temporalRouteForRepository(project.repo))throw Error('The Temporal repository route changed during admission');
     const intake=store.createIntake(project.id,message,{project,brief,instructions,backend:{...backend,frozenPermissions:true},
-      planningArchitectureRules:rules,...(actor.credential?{superagent:{name:actor.name,credential:actor.credential,
+      planningArchitectureRules:rules,...(requestedIssue?{requestedIssue}:{}),...(actor.credential?{superagent:{name:actor.name,credential:actor.credential,
         checksHash:grant.checksHash,permissionsHash:grant.permissionsHash}}:{})});
     queue.superagents.record({superagent:actor.name,action:brief?'submit':'intake',goal:intake.id,reason:`Project ${project.id}`,
       decision:`Checks ${grant.checksHash}\nWorker permissions ${grant.permissionsHash}`,result:'admitted'});
@@ -311,7 +355,7 @@ export function holdsAdmittingStartGrant(store:FactoryStore,grants:ProjectStartG
   for(const seen=new Set([root.id]);root.continuationOf&&!seen.has(root.continuationOf);seen.add(root.id))root=store.intake(root.continuationOf);
   const admitted=root.superagent,grant=grants?.find(item=>item.project===intake.project);
   return root.project===intake.project&&admitted?.name===actor.name&&admitted.credential===actor.credential&&
-    grant?.checksHash===admitted.checksHash&&grant.permissionsHash===admitted.permissionsHash;
+    (grant?.checksHash===admitted.checksHash||!!grant?.carried?.includes(admitted.checksHash))&&grant?.permissionsHash===admitted.permissionsHash;
 }
 
 /** Whether owner authority the owner delegated to this identity covers a project (#826). */

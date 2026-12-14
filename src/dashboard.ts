@@ -17,7 +17,7 @@ import {WorkerSupervisor} from './worker-supervision.ts';
 import {watchObservation,type WatchObservation} from './watch-events.ts';
 import {readSuperagentSnapshot,watchBusy,WatchQueue} from './watch-queue.ts';
 import {WatchDelivery} from './watch-delivery.ts';
-import {dashboardSuperagentAction,withSuperagentDashboard} from './dashboard-superagent.ts';
+import {dashboardStartRequest,dashboardSuperagentAction,dashboardSuperagentStartGrant,withSuperagentDashboard} from './dashboard-superagent.ts';
 import {nativeOwnerTokens,reportOutput} from './report-output.ts';
 import {readPackageVersion,recordStartedRelease} from './release.ts';
 import {dailyReleaseNotice} from './public-releases.ts';
@@ -146,7 +146,10 @@ function advanceWatch(view?:DashboardView,problem?:string) {
   };
   try {
     if(view||problem){
-      const observation=watchObservation(view&&data?.sampledAt?{...view,at:data.sampledAt}:view,problem,data?.stallObservations);
+      // A chat whose session cannot be found is one warning for the chat, not an escalation for each event it missed.
+      const chatLines=view&&watcher?watcher.queue.chatUnreachableLines():[];
+      const observed=chatLines.length&&view?{...view,banners:[...view.banners,...chatLines]}:view;
+      const observation=watchObservation(observed&&data?.sampledAt?{...observed,at:data.sampledAt}:observed,problem,data?.stallObservations);
       if(pendingObservations.length===maxPendingObservations){
         pendingObservations.shift();
         watcherOverflow=true;
@@ -297,13 +300,14 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
   const tailscale = tailscaleOwner(request,addressed,config);
   const session = sessions.isOwner(request,cookieName,addressed,url.pathname.startsWith('/api/'));
   const owner = tailscale || session;
-  if (request.method==='GET' && url.pathname==='/' && url.searchParams.has('bootstrap')) {
+  // The sign-in link works on any page, so it lands where it was opened with its query kept (#41).
+  if (request.method==='GET' && ['/','/superagent','/projects','/project','/whats-new'].includes(url.pathname) && url.searchParams.has('bootstrap')) {
     const token=url.searchParams.get('bootstrap')!;
     url.searchParams.delete('bootstrap');
     const exchanged=request.headers.origin===undefined||request.headers.origin===addressed ? sessions.exchange(token,addressed) : undefined;
     // A used or expired link lands on the signed-out page, which says how to get a new one.
     if (!exchanged) url.searchParams.set('signin','expired');
-    response.writeHead(303,{Location:'/'+url.search+(exchanged?'#owner='+exchanged.proof:''),
+    response.writeHead(303,{Location:url.pathname+url.search+(exchanged?'#owner='+exchanged.proof:''),
       ...(exchanged?{'Set-Cookie':sessionCookie(cookieName,exchanged.credential,secure)}:{})}).end();
     return;
   }
@@ -359,7 +363,9 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
       else if (fixture) {
         appendFileSync(fixture+'.actions.jsonl',JSON.stringify(action)+'\n');
         result = {ok:true,message:'Done (fixture).'};
-      } else if(action.kind.startsWith('superagent-')) result=dashboardSuperagentAction(state,action);
+      } else if(action.kind==='superagent-start-grant') result=await dashboardSuperagentStartGrant(state,action);
+      else if(action.kind==='start-request') result=await dashboardStartRequest(state,action);
+      else if(action.kind.startsWith('superagent-')) result=dashboardSuperagentAction(state,action);
       else result = await performAction(state,action,{active:runId=>data!.activeInvocations(runId),
         report:runId=>data!.reports.get(runId)?.value,
         busy:project=>{

@@ -103,6 +103,17 @@ function baseStatus(item, needsYou) {
   })[item.state] ?? {label:'Unknown',icon:'·',tone:'quiet'};
 }
 
+/**
+ * Running and In progress are different on purpose: Running means an AI agent works on the ticket now;
+ * In progress means no agent works right now while Crucible's own code runs a step (a check, a merge) or starts the next one.
+ */
+export const STATUS_HINTS = {
+  Running:'An AI agent (Developer, Verifier or Orchestrator) is working on it now.',
+  Repairing:'An AI agent (the Developer) is fixing a rejection or a failed check.',
+  'In progress':'No AI agent is working right now: Crucible itself runs a step (a check or a merge) or is starting the next one.',
+};
+export const statusHint = label => STATUS_HINTS[label];
+
 export const stepIcon = state => ({done:'✓',current:'●',failed:'✕',stopped:'■',waiting:'⏸',todo:''})[state] ?? '';
 
 /** Project grouping is fixed. Now defaults to running work ordered by its original start. */
@@ -130,6 +141,12 @@ export function queueGroups(rows, projects, {search='',project='',status='',sort
   };
   const compareColumn = sort==='updated' ? compareUpdated : (a,b) => compareText(sortText(a),sortText(b));
   const compare = sort==='running' ? compareRunning : (a,b)=>(descending?-1:1)*compareColumn(a,b);
+  if (sort==='project') {
+    // Rows sit in one group per project, so sorting by project orders the groups by name; rows inside keep newest first.
+    const nameOf = items => items[0]?.projectName ?? items[0]?.project;
+    return [...groups].filter(([,items])=>items.length).sort(([,a],[,b])=>(descending?-1:1)*compareText(nameOf(a),nameOf(b)))
+      .map(([id,items])=>({id,rows:items.sort((a,b)=>compareUpdated(b,a)||(a.id<b.id?-1:a.id>b.id?1:0))}));
+  }
   return [...groups].flatMap(([id,items])=>items.length ? [{id,rows:items.sort(compare)}] : []);
 }
 
@@ -267,7 +284,7 @@ export function ownerCases(goal={}) {
       raw.summary,ruleSummary.join('\n')) : undefined);
     const reply = (kind==='question'||!!raw.question)&&(!removed||list(goal.actions).includes('reply'))&&
       (!!question||controls.some(item=>item.action==='answer'));
-    const attention = (raw.attention??goal.needsYou??false) || (goal.draft===true&&kind==='question');
+    const attention = (raw.attention??goal.needsYou??false) || (goal.draft===true&&kind==='question'&&raw.deferred!==true);
     const shown = ruleCard ? [...ruleSummary,ruleSummary.join('\n')] : [summary];
     const presentation = {attention,answered,content:{kind}};
     const status = outcome ? outcomeStatus(outcome,presentation) : goalStatus(goal,presentation);
@@ -695,7 +712,8 @@ export function liveRows(goal) {
     const phase = phaseOf(outcome);
     const owner = phase==='needs-owner';
     const card = outcomeCase(goal,outcome,cases), value = outcomeStatus(outcome,card);
-    const lead = {goal,outcome,ownerCase:card,ticket:ticketLabel(outcome),title:outcome.title||outcome.key,phase,value,
+    // The ticket column holds only a tracker label; an untracked ticket shows its title once, in the title column.
+    const lead = {goal,outcome,ownerCase:card,ticket:trackerLabelOf(outcome)??'',title:outcome.title||outcome.key,phase,value,
       role:owner?'':roleOf(outcome.step),doing:owner?value.stepStatus:doing({...outcome,phase},outcome.step),
       since:outcome.since??goal.since,tail:owner?undefined:outcome.tail??(outcomes.length===1?goal.tail:undefined),
       ...(outcome.decided?{decided:outcome.decided}:{})};
@@ -742,13 +760,13 @@ export function queueRow(goal, outcome, live) {
   const chip = live?.value ?? (outcome?outcomeStatus(outcome,card):goalStatus(goal,card));
   const ticketIdentity = trackerLabelOf(outcome) ?? outcome?.key;
   const own = outcome ? undefined : goalRowLabel(goal);
-  const ticket = live?.ticket || (own?.ticket ?? ticketLabel(outcome));
+  const ticket = live?.ticket || (own?.ticket ?? trackerLabelOf(outcome) ?? '');
   const startedAt = outcome?.pipeline?.find(step=>step.name==='Developer')?.at ?? goal.startedAt;
   const tail = live?.tail ?? item.tail;
   const activity = !outcome&&!live&&goal.outcomes.length>1 ? figure(goal,Date.now(),true)
     : tail ? tail.role+' '+activitySummary(tail,live?.role) : chip.headlineText ?? chip.stepStatus;
   return {id:goal.id+'/'+(outcome?.key??'')+(live?.sub?'/'+live.title:''),goal,outcome,chip,ticket,ticketIdentity,startedAt,
-    project:goal.project,projectName:goal.projectName,currentStep:item.step,title:live?.title??(outcome ? outcome.title||ticket : own.title),status:chip.rowStatus,
+    project:goal.project,projectName:goal.projectName,currentStep:item.step,title:live?.title??(outcome ? outcome.title||ticketLabel(outcome) : own.title),status:chip.rowStatus,
     role:live?.role??'',doing:live?.doing,since:live?.since,activity,updated:live?.tail?.at??item.tail?.at??goal.endedAt??item.since??goal.since??goal.startedAt,
     running:outcome ? outcome.state==='running' : goal.state==='running'||(!!live&&goal.state==='planning'),
     active:outcome ? working(outcome) : goal.state==='planning'||!!live?.tail,

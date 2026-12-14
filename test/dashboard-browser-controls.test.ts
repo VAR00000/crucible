@@ -446,6 +446,26 @@ test('round 2: held Ctrl+Enter posts Start work once',async t=>{
   } finally {release();await page.close();}
 });
 
+test('Start work sends the Existing work item field with the request (public #47)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('desktop',{width:1440});
+  try {
+    await page.getByRole('button',{name:'Start work',exact:true}).click();
+    await page.locator('#start-text').fill('Deliver work item 123');
+    await page.getByLabel('Existing work item').fill('  https://dev.azure.com/acme/Shop/_workitems/edit/123 ');
+    await page.getByRole('button',{name:'Send to the Orchestrator'}).click();
+    await recordedAction('new');
+    assert.deepEqual(recorded().map(({kind,text,issue})=>({kind,text,issue})),
+      [{kind:'new',text:'Deliver work item 123',issue:'https://dev.azure.com/acme/Shop/_workitems/edit/123'}]);
+    await page.getByRole('button',{name:'Start work',exact:true}).click();
+    await page.locator('#start-text').fill('Something else');
+    assert.equal(await page.getByLabel('Existing work item').inputValue(),'','a new request starts without the earlier item');
+    await page.getByRole('button',{name:'Send to the Orchestrator'}).click();
+    for (let attempt=0; attempt<100 && recorded().length<2; attempt++) await new Promise(resolve=>setTimeout(resolve,50));
+    assert.equal(recorded().at(-1)?.issue,undefined,'an empty field sends no item');
+  } finally {await page.close();}
+});
+
 test('round 2: Pause stays disabled across detail tabs through the refresh',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('desktop',{width:1440});

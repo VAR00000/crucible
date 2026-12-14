@@ -1,6 +1,7 @@
 import {deliveryState} from '../delivery-start.ts';
 import { assertCaseDispatch } from '../case-dispatch.ts';
 import {ticketAdmission} from '../machine-probe.ts';
+import type {MachineSample} from '../parallelism.ts';
 import { ApplicationFailure, Context } from '@temporalio/activity';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -345,7 +346,12 @@ export async function readGoalConcurrency(manifest:GoalManifest):Promise<number|
   return concurrency;
 }
 
-export async function acquireGoalSlot(manifest:GoalManifest,owner:string,_wait:true):Promise<boolean>{
+export async function acquireGoalSlot(manifest:GoalManifest,owner:string,wait:true):Promise<boolean>{
+  return acquireGoalSlotWithSample(manifest,owner,wait);
+}
+
+/** Goal admission against a given machine sample; tests on a shared host pass a fixed one, as for dispatch slots. */
+export async function acquireGoalSlotWithSample(manifest:GoalManifest,owner:string,_wait:true,sample?:()=>MachineSample):Promise<boolean>{
   const {project,route}=readGoal(manifest);
   const ctx=Context.current();
   const {workflowExecution:execution,activityId,attempt:retry}=ctx.info;
@@ -354,7 +360,7 @@ export async function acquireGoalSlot(manifest:GoalManifest,owner:string,_wait:t
   // The Workflow SDK generates numeric Activity IDs in schedule order; retries retain the ID.
   const attempt=`${activityId.padStart(16,'0')}:${String(retry).padStart(10,'0')}`;
   try{
-    return await waitForActivityAdmission(()=>admitGoalSlot(project,route,owner,{attempt,signal:ctx.cancellationSignal}));
+    return await waitForActivityAdmission(()=>admitGoalSlot(project,route,owner,{attempt,signal:ctx.cancellationSignal},sample));
   }catch(error){
     // Termination cannot run the goal's normal release.
     if(ctx.cancellationSignal.reason?.message==='NOT_FOUND')await releaseSourceSlot(project,route,owner,attempt);
@@ -382,7 +388,8 @@ export async function goalSlotYielded():Promise<void>{
  * The machine decides how many tickets run at once (parallelism "auto" by default); a queued ticket says so on the dashboard.
  * A ticket waiting for the owner runs nothing, so it counts neither against the machine nor against an explicit concurrency.
  */
-export async function admitGoalSlot(project:Project,route:GoalInput['route']|undefined,owner:string,waiter?:Pick<SourceSlotWaiter,'attempt'|'signal'>):Promise<boolean>{
+export async function admitGoalSlot(project:Project,route:GoalInput['route']|undefined,owner:string,waiter?:Pick<SourceSlotWaiter,'attempt'|'signal'>,
+  sample?:()=>MachineSample):Promise<boolean>{
   const {client,info:{workflowExecution,workflowNamespace:namespace}}=Context.current();
   if(!workflowExecution)throw ApplicationFailure.nonRetryable('Goal admission needs its Temporal run');
   const address=temporalWorkerAddress(client.workflow.connection);
@@ -398,7 +405,7 @@ export async function admitGoalSlot(project:Project,route:GoalInput['route']|und
     const held=await heldTickets(client,granted.filter(slot=>slot.address===address&&slot.namespace===namespace));
     const active=granted.length-held;
     const {limit,resumeLimit,stepDown,report}=ticketAdmission(project.parallelism,{tickets:active,agents:active,local:0},queued,
-      route?.state?{state:stateLocation(route.state),project:project.id}:undefined);
+      route?.state?{state:stateLocation(route.state),project:project.id}:undefined,sample?.());
     return {held,limit:held+limit,...(resumeLimit===undefined?{}:{resumeLimit:held+resumeLimit,stepDown,report})};
   },{...waiter,execution,client:client.workflow,isLive:async execution=>{
     if(waiter&&execution.workflowId===workflowExecution.workflowId&&execution.runId===workflowExecution.runId)return true;
@@ -950,6 +957,13 @@ export async function prepareAggregateGoalReview(
     await git.command(project.repo, 'merge-base', '--is-ancestor', outcome.candidate, candidate);
     if(outcome.commit!==outcome.candidate)await git.command(project.repo,'merge-base','--is-ancestor',outcome.commit,candidate);
   }
+  // A goal that began in a bootstrap repository keeps its empty checks on the goal's project; the setup ticket declared the real ones.
+  let reviewProject:Project=project;
+  if (project.bootstrap && intake.plan.some(item=>item.gateSetup)) {
+    const configured=await bootstrapChecks(git,project.repo,candidate,project);
+    if (typeof configured==='string') throw ApplicationFailure.nonRetryable(configured);
+    reviewProject=configured;
+  }
   const workspace = await git.create(project, identity, join(directory, 'work'), candidate);
   if (await git.candidate(workspace.path) !== candidate) throw ApplicationFailure.nonRetryable('Aggregate review worktree changed');
   const reviewedOutcomes = bindings.map(item => {
@@ -980,9 +994,9 @@ export async function prepareAggregateGoalReview(
     ...parentEvidence,...supersessionEvidence,...cancellationEvidence,...contractEvidence };
   const instructions = intake.instructions!;
   const job: Job = { id: identity, project: project.id, ...original, dependencies: [], phase: 'Verifying', revision: 0,
-    generation: 1, candidate, workspace, instructions, goalReview, sources: intakeSources, context: intake.notes };
+    generation: 1, candidate, workspace: {...workspace, base: target}, instructions, goalReview, sources: intakeSources, context: intake.notes };
   const commandForRole = backendAgentCommand(goal.backend?.configuration, goal.backend?.commands ?? {}, goal.backend?.admitted, goal.backend?.frozenPermissions);
-  const command = commandForRole('verifier', job, project);
+  const command = commandForRole('verifier', job, reviewProject);
   const repairGuidance = unpublished
     ? '\nIf concrete findings can be repaired within the current final outcome, include repairOutcome equal to ' + JSON.stringify(unpublished.key)
       + ' in the verdict. Omit it when the finding needs work outside that outcome.'
@@ -1004,10 +1018,10 @@ export async function prepareAggregateGoalReview(
   const captured = new Set(reviewSources.filter(source => source.status==='read'));
   const sources = captured.size ? [...intakeSources??[], ...captured] : intakeSources;
   const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance + ticketGuidance + supersessionGuidance + cancellationGuidance + contractGuidance + conformanceGuidance + securityGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
-    timeoutMs: invocationTimeouts(project).verifier, instructions, codebaseMemory: project.codebaseMemory,
+    timeoutMs: invocationTimeouts(reviewProject).verifier, instructions, codebaseMemory: reviewProject.codebaseMemory,
     ...(sources?.length ? { temporalIssueSources: sources } : {}),
     ...(command.backend || command.nativeCopilot ? { modelObservation: 1 } : {}),
-    ...roleInvocationPolicy('verifier', job, project, goal.parent) };
+    ...roleInvocationPolicy('verifier', job, reviewProject, goal.parent) };
   const prepared = supplyTemporalEvidenceReader(invocation,evidenceReader(goal));
   const contractReport=contractCoverage ? {summary:contractCoverage.summary, findings:contractCoverage.invariants?.flatMap(
     item=>item.status==='missing'?[item.id+': '+item.detail]:[],
@@ -1031,25 +1045,39 @@ export async function readAggregateGoalReview(manifest: GoalManifest, prepared: 
   const location = { candidate, fingerprint, directory };
   const invalid = {...location, status:'invalid' as const};
   try {
-    if (directory !== invocation.directory || !isDeepStrictEqual(new RepositoryOwnership(route.state).selectedTemporalRoute(project.repo), route)) {
-      return invalid;
+    if (directory !== invocation.directory) {
+      return {...invalid, reason:'The final review verdict belongs to another review attempt.'};
+    }
+    if (!isDeepStrictEqual(new RepositoryOwnership(route.state).selectedTemporalRoute(project.repo), route)) {
+      return {...invalid, reason:'The repository is no longer routed to this goal.'};
     }
     const git = new GitDelivery();
-    if (!await matchesAggregateTarget(git,project,target,delivered) || await git.candidate(invocation.cwd) !== candidate) {
-      return invalid;
+    if (!await matchesAggregateTarget(git,project,target,delivered)) {
+      return {...invalid, reason:delivered?'The delivered commit is no longer on the target branch.':'The target branch moved during the final review.'};
+    }
+    if (await git.candidate(invocation.cwd) !== candidate) {
+      return {...invalid, reason:'The final review worktree no longer holds the candidate '+candidate.slice(0,12)+'.'};
     }
     const result = roleResult(directory);
     const external = (result.waiting as {kind?: string} | undefined)?.kind === 'external';
     if (external && !Object.hasOwn(result, 'pass')) {
       return {...location, waiting: assignmentWait(result.waiting, [])};
     }
-    if (!namesCandidate(result.candidate, candidate) || typeof result.pass !== 'boolean' || !Array.isArray(result.findings) ||
+    if (!namesCandidate(result.candidate, candidate)) {
+      return {...invalid, reason:'The final review did not name the reviewed candidate '+candidate.slice(0,12)+' in its verdict.'};
+    }
+    if (typeof result.pass !== 'boolean' || !Array.isArray(result.findings) ||
         result.findings.some(item => typeof item !== 'string' || !item.trim())) {
-      return invalid;
+      return {...invalid, reason:'The final review verdict needs a boolean "pass" and a "findings" array of nonempty strings.'};
     }
     const goalEvidence = evidenceStrings(result.goalEvidence) ? result.goalEvidence : [];
     const hasEvidence = evidenceStrings(result.evidence) && goalEvidence.length > 0;
-    if (result.pass ? !hasEvidence || result.findings.length > 0 : !result.findings.length) return invalid;
+    if (result.pass && !hasEvidence) {
+      return {...invalid, reason:'The final review passed without observed evidence: nonempty "evidence" and "goalEvidence" arrays are required.'};
+    }
+    if (result.pass ? result.findings.length > 0 : !result.findings.length) {
+      return {...invalid, reason:result.pass?'The final review passed but listed findings.':'The final review rejected the goal without a finding.'};
+    }
     // Reviews prepared before these obligations keep their original contract.
     const conformance = obligations?.conformance ? conformanceFindings(result.conformance) : [];
     if (result.pass && !conformance) {
@@ -1065,7 +1093,9 @@ export async function readAggregateGoalReview(manifest: GoalManifest, prepared: 
     return { ...location, pass, repairable, status: pass ? 'passed' : 'rejected', findings, evidence: goalEvidence,
       ...(contractReport ? {contractCoverage:contractReport.summary} : {}),
       ...(pass && conformance?.length ? {conformance} : {}) };
-  } catch { return invalid; }
+  } catch (error) {
+    return {...invalid, reason:'The final review verdict could not be read: '+(error instanceof Error?error.message:String(error)).split(/\r?\n/,1)[0]};
+  }
 }
 
 /**

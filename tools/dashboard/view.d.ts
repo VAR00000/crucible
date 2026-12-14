@@ -24,6 +24,8 @@ export function ticketLabel(outcome?:Partial<OutcomeView>):string;
 export function trackerLabelOf(outcome?:Partial<OutcomeView>):string|undefined;
 export function trackerLinks(goal:GoalView,outcome?:OutcomeView):(TicketLink&{text:string})[];
 export function stepIcon(state:string):string;
+export const STATUS_HINTS:Readonly<Record<string,string>>;
+export function statusHint(label:string):string|undefined;
 export const goalWideActions:ReadonlySet<string>;
 export interface OwnerCase {
   key:string; goal:GoalView; outcome?:OutcomeView; ticketKey?:string; title:string; trackerLabel?:string; label:string; notice?:string;
@@ -50,7 +52,7 @@ export function queueRow(goal:GoalView,outcome?:OutcomeView,live?:LiveRow):Queue
 export interface NowRow extends QueueRow {goal?:GoalView;bucket:ReturnType<typeof dashboardTickets>[number]['bucket'];chip:Pick<DisplayStatus,'label'|'tone'>}
 export function nowBoard(snapshot:DashboardView,blocks:ProjectBlock[],trackers?:Map<string,ProjectTrackerQueue|undefined>,now?:number):
   {id:string;label:string;glyph:string;tone:string;rows:NowRow[];count:number}[];
-export function queueGroups<T extends QueueRow>(rows:T[],projects:string[],options?:{search?:string;project?:string;status?:string;sort?:'running'|'ticket'|'title'|'status'|'role'|'activity'|'updated';descending?:boolean}):{id:string;rows:T[]}[];
+export function queueGroups<T extends QueueRow>(rows:T[],projects:string[],options?:{search?:string;project?:string;status?:string;sort?:'running'|'ticket'|'project'|'title'|'status'|'role'|'activity'|'updated';descending?:boolean}):{id:string;rows:T[]}[];
 export function richText(text:string|undefined):{text:string;bold?:boolean}[];
 export function isLong(text:string|undefined):boolean;
 type Shown = Pick<DashboardView,'running'|'needsYou'|'history'>&{drafts?:GoalView[];recent?:GoalView[]};

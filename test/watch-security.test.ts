@@ -9,7 +9,7 @@ import {test,type TestContext} from 'node:test';
 import {pathToFileURL} from 'node:url';
 import {checkDashboardCredentials,ownerKey} from '../src/dashboard-auth.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
-import {checkHookSecurity,checkWatchQueueLocation,inspectHookSecurity} from '../src/watch-security.ts';
+import {checkHookSecurity,checkWatchQueueLocation,inspectHookSecurity,nativeReportParses} from '../src/watch-security.ts';
 import {windowsJobExecutable} from '../src/windows-job.ts';
 import {administrators,database,hold,readWatchAcls,snapshot,watchAcl,watchHookState,watchState} from './watch-fixtures.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
@@ -192,4 +192,30 @@ test('the unelevated dashboard can reuse credentials owned by Administrators in 
     owner=trustedInstaller;
     assert.throws(()=>checkDashboardCredentials(directory),/accessible only to your Windows account/i);
   } finally {credentials.mock.restore();syncBuiltinESMExports();}
+});
+
+test('a cut-short native ACL report falls back to the PowerShell check in hook delivery and registration',windows,async t=>{
+  const state=watchHookState(t);
+  assert.ok(state);
+  new WatchQueue(state).close();
+  const run=childProcess.execFile,runSync=childProcess.execFileSync;
+  const cut=(stdout:string)=>stdout.slice(0,Math.floor(stdout.length/2));
+  const seam=t.mock.method(childProcess,'execFile',(command:string,args:string[],options:ExecFileOptionsWithStringEncoding,
+    callback:(error:ExecException|null,stdout:string,stderr:string)=>void)=>run(command,args,options,(error,stdout,stderr)=>
+    callback(error,!error&&args[0]==='watch-acl'?cut(stdout):stdout,stderr)));
+  const seamSync=t.mock.method(childProcess,'execFileSync',(command:string,args:string[],options:ExecFileSyncOptionsWithStringEncoding)=>{
+    const stdout=runSync(command,args,options);
+    return args[0]==='watch-acl'?cut(stdout):stdout;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(await inspectHookSecurity(state),undefined);
+    assert.equal(checkHookSecurity(state),undefined);
+  } finally {seam.mock.restore();seamSync.mock.restore();syncBuiltinESMExports();}
+});
+
+test('an unreadable native ACL report is treated as an unavailable helper, not as an ownership problem',()=>{
+  assert.equal(nativeReportParses(''),false);
+  assert.equal(nativeReportParses('{"User":"S-1-5-21-1'),false);
+  assert.equal(nativeReportParses('{"User":"S-1-5-21-1-2","Ancestors":[],"Files":[]}'),true);
 });

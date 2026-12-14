@@ -13,9 +13,9 @@ import {localProjectGit,uncommittedProjectFile} from './project-setup-findings.t
 import {setupCheckResults} from './setup-checks.ts';
 import {FactoryStore} from './store.ts';
 import {invocationTimeouts} from './timeouts.ts';
-import {assertPrivateRemoteWriterOrigin} from './tracker.ts';
+import {assertPrivateRemoteWriterOrigin,trackerLinkHint} from './tracker.ts';
 import {startGrantFreshness} from './superagent-start.ts';
-import {readSuperagentSetup} from './watch-queue.ts';
+import {chatMatch,readSuperagentSetup} from './watch-queue.ts';
 import {chatInboundWarning} from './claude-inbound.ts';
 import {chatToolName} from './chat-cli.ts';
 import type {SuperagentTool} from './superagent-queue.ts';
@@ -37,10 +37,13 @@ function effectiveChecks(config:SetupConfiguration|undefined){
  * Reads the project's setup. `sessionIds` name the asking chat (Claude Code, Codex or Copilot CLI, chat-cli.ts); a chat stage
  * connected to another session is not done for it, because holds and events would never reach the chat the owner is using.
  */
-export async function readSetupStatus(state:string,selector?:string,{localAppData,identity,registeredOnly=false,verifyChecks=false,sessionIds=[]}:{
+export async function readSetupStatus(state:string,selector?:string,{localAppData,identity,registeredOnly=false,verifyChecks=false,sessionIds=[],marked=sessionIds.length>0,ancestors=[]}:{
   localAppData?:string;identity?:string;registeredOnly?:boolean;verifyChecks?:boolean;sessionIds?:string[];
+  /** Whether a chat CLI marked the command's shell, and the live chat CLI processes above it: the owner-only guard's inputs (#42). */
+  marked?:boolean;ancestors?:{pid:number;identity:string}[];
 }={}){
-  const asking=sessionIds.length>0;
+  // A marked shell without a session ID is asking too: the owner-only guard counts it as a connected chat (`unidentified`).
+  const asking=sessionIds.length>0||marked||ancestors.length>0;
   let projects;
   try{projects=registeredProjects(state);}catch{/* Repository inspection is available without the project registry. */}
   const selection=selectProject(state,projects??[],selector,registeredOnly);
@@ -67,7 +70,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const unreadable=(section:string,reason:string)=>item('missing',section+' could not be read. '+reason);
   const trackerStatus=stage(configurationUnavailable?item('missing','Tracker settings are unavailable.'):
     trackerProblem?unreadable('Tracker settings',trackerProblem):
-    trackerDeclined?item('declined','The owner chose to keep tickets local.'):
+    trackerDeclined?item('declined','The owner chose to keep tickets local.'+(()=>{const hint=trackerLinkHint({repo:path,tracker:{type:'none'}});return hint?' '+hint:'';})()):
     tracker.type!=='none'?item('done','A tracker binding is available.'):
       pending('tracker','No tracker binding was found.'),'tracker','tracker');
   let goals:string[]=[];
@@ -80,8 +83,10 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const {registrations,chats,chatFailures,chatDeliveries,chatSessions}=superagentSetup??{};
   const agents=registrations&&await Promise.all(registrations.map(async({name,tool,paused,grants,startGrants,owner})=>{
     const chatSession=chatSessions?.get(name);
-    // A connection stored without its session ID cannot be ruled out, so it counts as this chat.
-    const elsewhere=!!(asking&&chatSession?.sessionId&&!sessionIds.includes(chatSession.sessionId));
+    // The same rule as the owner-only guard (chatMatch), so the two cannot disagree: a connection whose recorded CLI process is above
+    // this command is this chat even after /clear changed the session ID, and one stored without a session ID cannot be ruled out.
+    const matched=asking&&chatSession?chatMatch({session_id:chatSession.sessionId,process:chatSession.process},sessionIds,marked,ancestors):undefined;
+    const elsewhere=!!(asking&&chatSession&&!matched);
     // A grant whose pinned target, checks or worker permissions moved refuses the next intake, so it is reported as stale.
     const checked=await Promise.all(grants.map(async(grant,index)=>{
       const freshness=await startGrantFreshness(state,name,startGrants[index]!);
@@ -90,7 +95,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     }));
     // The session name addresses chat delivery, so setup status reports only whether it is the asking chat.
     return {name,tool,paused,grants:checked,...(owner?{owner}:{}),chat:chats?chats.get(name)??'unused':'unknown',
-      ...(asking&&chatSession?{chatHere:!elsewhere}:{}),chatFailure:chatFailures?.get(name)};
+      ...(asking&&chatSession?{chatHere:!elsewhere,...(matched?{chatMatch:matched}:{})}:{}),chatFailure:chatFailures?.get(name)};
   }));
   const connected=agents?.some(agent=>agent.chat==='connected');
   const connectedHere=agents?.filter(agent=>agent.chat==='connected'&&agent.chatHere!==false)??[];
@@ -254,7 +259,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     intakeWorkflow:details.intakeWorkflow,
     // Installed superagent skills read route methods from here instead of searching for the installation.
     skills:join(factoryRoot,'skills'),
-    dashboard:{projectPath:dashboardPath??null,url:null as string|null,reason:(registered&&dashboardPath
+    dashboard:{projectPath:dashboardPath??null,url:null as string|null,superagentPath:'/superagent',superagentUrl:null as string|null,reason:(registered&&dashboardPath
       ?'The dashboard address could not be verified.':'Register the project to open its dashboard page.') as string|null},
     ...(problem?{problem}:{}),
   };

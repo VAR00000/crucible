@@ -25,7 +25,10 @@ import type {TicketNeedCheck,TicketSupersessionHold} from './ticket-need.ts';
 import type {TicketIntegrationStep} from './temporal/ticket-integration.ts';
 import {deliveryNotStartedYet,type deliveryStartProblem} from './delivery-start.ts';
 
-export interface TicketLink {label:string; url:string; title:string; closed?:boolean; identity?:string}
+export interface TicketLink {label:string; url:string; title:string; closed?:boolean; identity?:string; /** A link the owner named; Crucible never writes to it. */ external?:true;
+  /** The item a request named that no ticket binding carries: shown, but neither a filed ticket nor one that can run again. */ requested?:true}
+/** The goal's ticket bindings, without a requested item that only links. */
+const boundTickets=(goal:Pick<GoalFacts,'tickets'>)=>goal.tickets.filter(ticket=>!ticket.requested);
 /** One lifecycle event of an outcome, with times read from its invocation receipts where the event itself has none. */
 export interface TimedEvent {
   stage:string; directory:string; at?:string; end?:string; detail?:string; candidate?:string; base?:string; policyHash?:string; resumeAt?:string;
@@ -98,7 +101,7 @@ export interface OutcomeFacts {
     blockedBy?:string[]};
   paused?:boolean; pausing?:boolean; activityWait?:string;
   /** The workflow's owner request. Null means the workflow reports no open hold. */
-  needs?:{kind:'recheck'|'decision'|'replan'; reason:string; id?:string; ask?:OwnerAsk; class?:string; findings?:string[]; autoApply?:TriageAutoApplyDecision; resumeCondition?:string; publication?:true}|null;
+  needs?:{kind:'recheck'|'decision'|'replan'; reason:string; id?:string; ask?:OwnerAsk; class?:string; findings?:string[]; autoApply?:TriageAutoApplyDecision; resumeCondition?:string; publication?:true; rulingRefused?:true}|null;
   /** An owner hold confirmed by the latest parent read. */
   parentHold?:Pick<TicketSupersessionHold,'kind'|'id'>;
   /** Ready to start but held by the machine's parallelism limit. */
@@ -269,6 +272,8 @@ export interface OutcomeView {
   resumingAfterHold?:true;
   need?:Need;
   holdClass?:string;
+  /** The hold takes only its offered answers and Re-check from a scoped superagent; only the owner gives it a free-form ruling (public #45). */
+  rulingRefused?:true;
   holdFindings?:string[];
   /** The Orchestrator's question while the ticket waits for the owner. */
   ask?:OwnerAsk;
@@ -322,6 +327,8 @@ export type GoalState = 'planning'|'question'|'running'|'waiting'|'blocked'|'del
 export type GoalResult = 'delivered'|'completed'|'superseded'|'blocked'|'cancelled'|'terminated'|'failed'|'timed-out';
 export interface GoalView {
   superagentAnswer?:SuperagentAction;
+  /** The superagent request that started this goal from Start work (#41). */
+  startRequest?:{superagent:string;event:string};
   /** Recorded agent spend of the whole goal, planning turns included (#619). */
   spend?:SpendTotal;
   id:string; project:string; projectName:string; title:string; tickets:TicketLink[]; state:GoalState;
@@ -387,6 +394,8 @@ export interface Need {
   answered?:boolean;
   /** This need belongs to the owner, including a submitted answer awaiting acknowledgement. */
   attention?:boolean;
+  /** A superagent parked this plan behind another goal or a time (#46): the owner can still answer it, but it does not ask them. */
+  deferred?:true;
   question?:string;
   /** What happened, in one plain sentence. */
   summary:string;
@@ -1183,6 +1192,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
       reason:needs.reason,needsOwner:needs.kind,...(needs.ask?{ask:needs.ask}:{}),...(needs.id?{hold:needs.id}:{}),
       ...(needs.publication?{publicationHold:true}:needs.resumeCondition?{finalReviewResumeCondition:needs.resumeCondition}:{}),
       ...(needs.autoApply?{autoApply:needs.autoApply}:{}),
+      ...(needs.rulingRefused?{rulingRefused:true as const}:{}),
       ...(needs.class?{holdClass:needs.class}:{}),...(needs.findings?.length?{holdFindings:needs.findings}:{}),
       next:missingStep?needs.reason.slice(missingProjectCheckStep.length+2):replacement?'Choose whether to close this ticket or run its original acceptance.':waitingForRunner?'Choose Re-check when a CI runner is available.':
         needs.publication?needs.resumeCondition:repositoryWait?'Once the blocking goal ends, choose Re-check to retry publication.':
@@ -1319,8 +1329,9 @@ function planningStep(goal:GoalFacts):StepView {
 }
 
 function ticketStep(goal:GoalFacts):StepView {
-  const name = goal.tickets.length>1 ? 'Tickets filed' : 'Ticket filed';
-  if (goal.tickets.length) return {name,state:'done',at:goal.ticketsAt,note:goal.tickets.map(ticket=>ticket.label).join(' ')};
+  const tickets = boundTickets(goal);
+  const name = tickets.length>1 ? 'Tickets filed' : 'Ticket filed';
+  if (tickets.length) return {name,state:'done',at:goal.ticketsAt,note:tickets.map(ticket=>ticket.label).join(' ')};
   if (goal.admitted) return {name,state:'done',note:'no tracker; brief kept local'};
   return {name,state:'todo'};
 }
@@ -1360,9 +1371,10 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     if (outcome.step==='Crucible fault'&&outcome.ticket&&!goal.dismissed&&!goal.superseded) outcome.canRetry=true;
     outcome.phase = outcome.step==='Superseded' ? 'not-started' : outcome.state==='delivered' ? 'delivered' : outcome.state==='blocked' ? 'blocked' : outcome.state==='held' ? 'not-started'
       : outcome.state==='queued' ? (facts.dependencies.length ? 'waits-for-ticket' : 'not-started')
+      // Running means an AI agent works; Orchestrator triage and ruling review run as activities, not tracked worker views.
       // A ticket waiting for the owner's Re-check or decision waits inside the Factory, on you, not outside it.
       : outcome.state==='waiting' ? (outcome.needsOwner ? 'needs-owner' : /^Paus/.test(outcome.step) ? 'paused' : 'external-wait')
-      : outcome.state==='running' ? (facts.workerActive===false ? 'in-progress' : /^Developer repairing/.test(outcome.step) ? 'repairing' : 'running') : 'stopped';
+      : outcome.state==='running' ? (facts.workerActive===false&&!/^(Orchestrator triage|Reviewing ruling)/.test(outcome.step) ? 'in-progress' : /^Developer repairing/.test(outcome.step) ? 'repairing' : 'running') : 'stopped';
   }
   // A held ticket names the ticket that actually stopped, through prerequisites that never started either.
   const label = (key:string) => goal.outcomes.find(item=>item.key===key)?.ticket?.label ?? goal.outcomes.find(item=>item.key===key)?.title ?? key;
@@ -1529,7 +1541,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
         (held.length?' '+held.join(' and ')+' did not start.':'');
       return {...base,state:'blocked',result:'blocked',step:single?first.step:'Blocked at '+at,since:ended,endedAt:ended,rounds,pipeline,
         active:false,needsYou:fresh,reason:single?first.reason:line,next:goal.superseded?'A later run took over this ticket.':first.next,headline:line,
-        actions:fresh?[...(goal.tickets.length?['retry' as const]:[]),'dismiss']:[]};
+        actions:fresh?[...(boundTickets(goal).length?['retry' as const]:[]),'dismiss']:[]};
     }
     if (reviewFailure) {
       const fresh = !goal.superseded && !goal.dismissed && (!valid(ended) || now-Date.parse(ended)<BLOCKED_WINDOW);

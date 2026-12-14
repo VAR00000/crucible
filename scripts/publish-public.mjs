@@ -246,6 +246,27 @@ function changelogSection(markdown, version, fragments = '') {
   throw Error('CHANGELOG.md needs a section for '+version+' before creating a release.');
 }
 
+// Changelog items: a '- ' line and the indented lines that continue it. A blank line or heading ends an item.
+function changelogItems(text) {
+  const items = [];
+  let open = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith('- ')) { items.push(line.trimEnd()); open = true; }
+    else if (open && /^\s+\S/.test(line)) items[items.length-1] += '\n'+line.trimEnd();
+    else open = false;
+  }
+  return items;
+}
+
+// A canary lists the entries added since the previous canary first; the version's full list follows, folded.
+function canaryChangelog(full, previous, version) {
+  if (previous === undefined) return '## Changelog\n\n'+full;
+  const known = new Set(changelogItems(previous));
+  const added = changelogItems(full).filter(item => !known.has(item));
+  return '## Changes since the previous canary\n\n'+(added.join('\n') || 'No changelog entries since the previous canary.')+
+    '\n\n<details>\n<summary>All changes in '+version+' so far</summary>\n\n'+full+'\n\n</details>';
+}
+
 function holdsReleaseTree(git, merged, entries) {
   const published = treeEntries(git, merged);
   return published.find(entry => entry.path === marker)?.mode === '100644' &&
@@ -611,11 +632,19 @@ function publish(settings, scratch, createScratch, report) {
     }
     return note;
   }
-  function verifiedReleaseNotes(markdown, pending) {
+  // The previous canary's entries for this version, read from its public commit. Without one, or when it cannot be
+  // read, the notes list the full section.
+  function previousCanaryEntries(git, previous) {
+    if (!canary || !previous || previous.startsWith('<')) return;
+    try {
+      return changelogSection(git(['show', previous+':CHANGELOG.md']), version, committedFragments(git, previous)) || undefined;
+    } catch { return; }
+  }
+  function verifiedReleaseNotes(markdown, pending, previous, git = target) {
     const summary = settings.message ?? ('Crucible '+version+(canary ? ' canary (pre-release of '+version+')' : ''));
     const capability = Array.isArray(crucibleReleaseCapabilities) && crucibleReleaseCapabilities.includes(sequenceCapability)
       ? '\n'+sequenceMarker : '';
-    const notes = [summary+capability, urgentNote, sequenceNote, smokeNote, '## Changelog\n\n'+changelogSection(markdown, version, pending)]
+    const notes = [summary+capability, urgentNote, sequenceNote, smokeNote, canaryChangelog(changelogSection(markdown, version, pending), previousCanaryEntries(git, previous), version)]
       .filter(Boolean).join('\n\n');
     const noteHits = scan.scanText('release-notes', notes);
     if (noteHits.length) {
@@ -624,13 +653,30 @@ function publish(settings, scratch, createScratch, report) {
     }
     return notes;
   }
+  // The newest released canary of this version that the released commit follows. A staged commit that was never
+  // released does not count, and the first canary of a version has none.
+  function previousCanaryOf(git, commit) {
+    if (!canary || commit.startsWith('<')) return;
+    try {
+      const pattern = tagPrefix+'v'+version+'-canary.*';
+      const released = new Map();
+      for (const line of target(['ls-remote','--tags','origin',pattern,pattern+'^{}']).trim().split(/\r?\n/)) {
+        const [id, ref] = line.split('\t');
+        if (id && ref) released.set(ref.replace(/\^\{\}$/,''), ref.endsWith('^{}') ? id : released.get(ref) ?? id);
+      }
+      const commits = new Set([...released.values()].filter(id => id !== commit));
+      if (!commits.size) return;
+      return git(['rev-list','--max-count=1000',commit]).trim().split(/\r?\n/).find(id => commits.has(id));
+    } catch { return; }
+  }
   function committedFragments(read, commit) {
     return changelogFragments(read(['ls-tree', '-z', '--name-only', commit, '--', 'changes/']).split('\0')
       .filter(isChangelogFragment).map(path=>({path,text:read(['show', commit+':'+path])})));
   }
   function publishTag(git, merged, date, {read = git, staged = false, advance = false, planned} = {}) {
     const markdown = merged === '<merged-commit>' ? changelog : read(['show', merged+':CHANGELOG.md']);
-    const notes = verifiedReleaseNotes(markdown, merged === '<merged-commit>' ? fragments : committedFragments(read, merged));
+    const notes = verifiedReleaseNotes(markdown, merged === '<merged-commit>' ? fragments : committedFragments(read, merged),
+      previousCanaryOf(read, merged), read);
     const {tag,exists} = settings.dryRun && planned ? planned : selectTag(date,settings.tag?merged:undefined);
     if (planned && planned.tag !== tag) throw Error('The canary slot changed on origin. Retry with --tag.');
     if (!exists) requireReleaseSequence(tag);
@@ -664,7 +710,7 @@ function publish(settings, scratch, createScratch, report) {
     return Array.isArray(capabilities) && capabilities.includes(stableRequestCapability);
   };
   function requestTag(commit, date, {git = read, planned} = {}) {
-    const notes = verifiedReleaseNotes(git(['show', commit+':CHANGELOG.md']), committedFragments(git, commit));
+    const notes = verifiedReleaseNotes(git(['show', commit+':CHANGELOG.md']), committedFragments(git, commit), previousCanaryOf(git, commit), git);
     const {tag,exists} = settings.dryRun && planned ? planned : selectTag(date, settings.tag ? commit : undefined);
     if (planned && planned.tag !== tag) throw Error('The release tag slot changed on origin. Retry with --tag.');
     if (!exists) requireReleaseSequence(tag);

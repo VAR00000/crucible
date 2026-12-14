@@ -5,15 +5,21 @@ import type {RemoteWriterInput} from './remote-writer.ts';
 
 export const wakeKinds=['needs-owner','stalled','banner','goal-ended','idle','escalation'] as const;
 export type WakeKind=typeof wakeKinds[number];
-export const watchKinds=[...wakeKinds,'progress','scheduled','hold-resolved'] as const;
+export const watchKinds=[...wakeKinds,'progress','scheduled','hold-resolved','start-request'] as const;
 export type WatchKind=typeof watchKinds[number];
 export const remoteWriterKinds=['remote-writer-request','remote-writer-cancelled'] as const;
 export const remoteWriterChatKinds="('"+remoteWriterKinds.join("','")+"')";
 type EventKind=WatchKind|typeof remoteWriterKinds[number];
+/**
+ * An owner's request to start work, queued for the connected superagent; `issue` is the resolved URL of the existing work item
+ * it names (public #47), and `intake` is the goal it started once completed (#41).
+ */
+export type StartRequest={text:string;goal?:string;ticket?:string;issue?:string;intake?:string};
+export const startRequestLimit=20_000;
 export type EventResolution={actor:string;at:string;decision:string};
 type EventDetails={kind:EventKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';
   schedule?:string;note?:string;detail?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
-  remoteWriter?:Pick<RemoteWriterInput,'runBranch'|'repositoryUrl'|'brief'|'runner'|'model'|'codexEnvironment'>;remoteWriterSession?:string};
+  startRequest?:StartRequest;remoteWriter?:Pick<RemoteWriterInput,'runBranch'|'repositoryUrl'|'brief'|'runner'|'model'|'codexEnvironment'>;remoteWriterSession?:string};
 export type WatchEvent={id:string;time:string;collapsed?:number}&EventDetails;
 
 export const ownerNotice=(kind:EventKind)=>kind==='needs-owner'||kind==='stalled';
@@ -59,7 +65,13 @@ export interface WatchObservation {
 
 const identity=(...values:unknown[])=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
 const bannerReasons={generic:'The dashboard raised a warning.',temporal:'Temporal is unreachable.',
-  'worker-recovery':'The Factory worker cannot restart.','worker-down':'The Factory worker is down.'};
+  'worker-recovery':'The Factory worker cannot restart.','worker-down':'The Factory worker is down.',
+  'chat-unreachable':'A superagent chat is unreachable.'};
+/** A chat send that failed because its session no longer answers, even after resolving the recorded session ID. */
+export const chatSessionMissing=(failure?:string|null)=>!!failure&&/ not found\./.test(failure);
+/** One warning for the whole chat instead of one pick-up escalation per undelivered event. */
+export const chatUnreachableLine=(name:string,failure:string)=>
+  `Superagent ${name} chat is unreachable. ${failure} Reconnect it from the chat with: crucible superagent connect --session "<current name>" --as ${name}`;
 export const isDashboardBannerSummary=(reason:string)=>Object.values(bannerReasons).includes(reason);
 export const workerApprovalWatchKey=(run:string,invocation:string,thread:string,requestId:string|number)=>
   identity(run,'approval',invocation,thread,requestId);
@@ -116,6 +128,12 @@ export function dashboardBanner(line:string):WatchCandidate {
     return {key:warningKey,stable:true,event:{kind:'banner',project:null,goal:null,ticket:null,reason:budget[2]!,warningKey,detail:bannerDetail(line)}};
   }
   let condition:keyof typeof bannerReasons='generic';
+  const chat=/^Superagent (\S+) chat is unreachable\. /.exec(line);
+  if(chat){
+    const warningKey='chat-unreachable:'+chat[1];
+    return {key:warningKey,event:{kind:'banner',project:null,goal:null,ticket:null,reason:bannerReasons['chat-unreachable'],
+      warningKey,detail:bannerDetail(line)}};
+  }
   if(line.startsWith('Temporal is not reachable')) condition='temporal';
   else if(line.startsWith('No Factory worker is running for this state. ')) {
     const advice=line.slice('No Factory worker is running for this state. '.length);

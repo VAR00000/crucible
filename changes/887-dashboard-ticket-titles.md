@@ -1,0 +1,2 @@
+- The dashboard shows a ticket without a tracker issue by its title once. It no longer repeats the title in the ticket number column in code font, which pushed the real title off the row.
+- The **Running** and **In progress** chips explain themselves on hover, and the graph legend and glossary say the same: Running means an AI agent is working on the ticket; In progress means no agent is working right now while Crucible itself runs a step such as a check or a merge.

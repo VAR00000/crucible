@@ -60,7 +60,7 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   assert.equal(JSON.parse(result.stdout).skills,fileURLToPath(new URL('../skills',import.meta.url)));
   assert.equal(empty.skills,fileURLToPath(new URL('../skills',import.meta.url)));
   assert.match(run().stdout,/^Skills .*skills$/m);
-  assert.deepEqual(JSON.parse(result.stdout).dashboard,{projectPath:null,url:null,
+  assert.deepEqual(JSON.parse(result.stdout).dashboard,{projectPath:null,url:null,superagentPath:'/superagent',superagentUrl:null,
     reason:'Register the project to open its dashboard page.'});
   assert.match(run().stdout,/Repository.*missing/i);
 
@@ -227,7 +227,7 @@ test('setup status explains an occupied dashboard port without linking to the ot
   const occupied=run('on');
   assert.equal(occupied.status,0,occupied.stderr);
   const status=JSON.parse(occupied.stdout);
-  assert.deepEqual(status.dashboard,{projectPath:'/project?project=sample',url:null,
+  assert.deepEqual(status.dashboard,{projectPath:'/project?project=sample',url:null,superagentPath:'/superagent',superagentUrl:null,
     reason:`Dashboard port ${port} is already occupied.`});
   const disabled=run('off');
   assert.equal(disabled.status,0,disabled.stderr);
@@ -320,6 +320,11 @@ test('setup status requires a connected chat and a confirmed private origin for 
     else process.env.CLAUDE_CONFIG_DIR=claudeConfig;
   }
   assert.equal((await asking()).superagent.chat.status,'done','a caller outside Claude Code cannot be told apart');
+  // A marked chat shell without a session ID is refused by the owner-only guard (unidentified), so setup status counts it as this chat too (#42).
+  const unidentified=await readSetupStatus(state,'remote-fixture',{localAppData:root,sessionIds:[],marked:true});
+  const agent=unidentified.superagent.agents.find(item=>item.name===actor.name);
+  assert.equal(agent?.chatHere,true);
+  assert.equal(agent?.chatMatch,'unidentified');
   queue.connectSuperagentChat(actor,'fixture-chat',Date.now());
   assert.equal((await asking('session-b')).superagent.chat.status,'done','a chat connected without its ID cannot be ruled out');
   assert.equal((await read()).available,false);
@@ -608,4 +613,24 @@ test('setup offers lint and coverage, saves coverage with setup coverage and ver
   const passing=status('--verify-checks').checks;
   assert.deepEqual(passing.results.find((result:{name:string})=>result.name==='coverage'),{name:'coverage',exitCode:0});
   assert.match(passing.reason,/Commit "crucible.json"/);
+});
+
+test('setup status says a request is not linked when the remote has a tracker but the project keeps tickets local (public #47)',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-setup-tracker-hint-')),state=join(root,'state'),repo=join(root,'sample');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(repo);
+  const git=(...args:string[])=>execFileSync('git',['-C',repo,...args],{stdio:'pipe'});
+  git('init','-b','main');
+  git('remote','add','origin','https://dev.azure.com/acme/Shop/_git/sample');
+  writeFileSync(join(repo,'crucible.json'),JSON.stringify({id:'sample',repo:'.',target:'main',tracker:{type:'none'},checks:[]}));
+  git('add','crucible.json');
+  git('-c','user.name=t','-c','user.email=t@example.com','commit','-m','Configure Crucible');
+  t.mock.method(process,'cwd',()=>repo);
+  useGlobalConfig(t,join(root,'global.json'));
+  const {readSetupStatus,formatSetupStatus}=await import('../src/setup-status.ts');
+  const status=await readSetupStatus(state,undefined,{localAppData:root});
+  assert.equal(status.repository.tracker.status,'declined');
+  assert.match(status.repository.tracker.reason,/remote supports azure-devops.*not linked.*"tracker".*--issue/s);
+  assert.match(formatSetupStatus(status),/Tracker \(none\) \[declined\].*not linked/);
+  assert.ok(status.readiness.some(finding=>finding.kind==='tracker'&&/not linked/.test(finding.reason)),JSON.stringify(status.readiness));
 });

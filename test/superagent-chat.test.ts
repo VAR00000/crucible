@@ -466,3 +466,120 @@ test('a reconnect keeps the chat\'s live Claude Code process and an owner comman
   assert.equal(isConnectedSuperagentChat(state,['another-id'],true,[chat]),false);
   assert.equal(isConnectedSuperagentChat(state,['another-id'],true,[next]),true);
 });
+
+/** A connected chat on a fake sender and listing, so a rename is a change of what the listing and the sender accept. */
+function renameFixture(t:import('node:test').TestContext,{listing,accepts}:{listing:()=>{id:string;name?:string;names?:string[]}[]|undefined;accepts:()=>string[]}){
+  const state=mkdtempSync(join(tmpdir(),'hf-chat-rename-'));
+  const actor={name:'lookout'};
+  let now=Date.now();
+  const sent:string[]=[];
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.mock.method(queue,'verifyHooks',async()=>true);
+  const delivery=new WatchDelivery(queue,{now:()=>now,retryMs:100,lookupSessions:async()=>listing(),
+    sendChat:async session=>{sent.push(session);return accepts().includes(session)?undefined:`Claude Code session ${session} not found.`;}});
+  t.after(async()=>{await delivery.stop();queue.close();rmSync(state,{recursive:true,force:true});});
+  queue.installSuperagent({...superagentDefaults,name:actor.name,credential:'fixture',tokenHash:hashSuperagentToken('sa_'+'d'.repeat(43)),
+    tool:'claude',project:'fixture',events:['banner']},now);
+  const emit=(reason:string)=>queue.observe({time:new Date(++now).toISOString(),complete:true,active:[],uncertain:[],candidates:[{
+    key:reason,event:{kind:'banner',project:'fixture',goal:'goal',ticket:'ticket',reason},
+  }]});
+  const log=()=>readFileSync(join(state,'watcher.log'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  return {queue,delivery,actor,emit,sent,log,tick:(ms:number)=>{now+=ms;return now;},now:()=>now};
+}
+
+test('a chat renamed under its session ID is reached under the current name, with one retry when the listing lags',async t=>{
+  let current='Old name';
+  // The listing's first name field lags the rename; its title field already has the new name.
+  const f=renameFixture(t,{listing:()=>parseClaudeSessions(JSON.stringify([{id:'short',sessionId:'stable-id',name:'Old name',
+    title:current}])),accepts:()=>[current]});
+  f.queue.connectSuperagentChat(f.actor,'Old name',undefined,'stable-id');
+  current='New name';
+  f.emit('after rename');
+  await f.delivery.pump();
+  assert.deepEqual(f.sent,['Old name','New name']);
+  const records=f.log().filter(record=>String(record.event).startsWith('chat-'));
+  assert.deepEqual(records.map(({event,session})=>({event,session})),[{event:'chat-delivered',session:'New name'}]);
+  assert.equal(f.queue.chatUnreachableLines().length,0);
+  const registration=f.queue.superagents.registrations()[0]!;
+  assert.deepEqual({session:registration.chat!.session,failure:registration.chat!.failure},{session:'New name',failure:null});
+  // The next event goes straight to the stored current name, without a retry.
+  f.emit('second');
+  f.tick(1000);
+  await f.delivery.pump();
+  assert.deepEqual(f.sent.slice(2),['New name']);
+});
+
+test('a listing that already names the renamed chat sends once under the new name',async t=>{
+  const f=renameFixture(t,{listing:()=>[{id:'stable-id',name:'New name'}],accepts:()=>['New name']});
+  f.queue.connectSuperagentChat(f.actor,'Old name',undefined,'stable-id');
+  f.emit('after rename');
+  await f.delivery.pump();
+  assert.deepEqual(f.sent,['New name']);
+  assert.equal(f.queue.superagents.registrations()[0]!.chat!.session,'New name');
+});
+
+test('a session the listing no longer knows raises one chat-unreachable banner with the reconnect command and no pick-up escalation',async t=>{
+  const f=renameFixture(t,{listing:()=>[{id:'other-id',name:'Other chat'}],accepts:()=>[]});
+  f.queue.connectSuperagentChat(f.actor,'Old name',undefined,'unknown-id');
+  for(const reason of ['one','two','three'])f.emit(reason);
+  for(let attempt=0;attempt<4;attempt++){await f.delivery.pump();f.tick(60*60_000);}
+  assert.equal(f.sent.length,0,'The unresolved session is never addressed by its old name');
+  const lines=f.queue.chatUnreachableLines();
+  assert.equal(lines.length,1);
+  assert.match(lines[0]!,/Claude Code session Old name not found\./);
+  assert.ok(lines[0]!.includes('crucible superagent connect --session "<current name>" --as lookout'));
+  // The detector turns the line into exactly one banner, however many events missed their pick-up deadline.
+  const view={time:new Date(f.now()).toISOString(),complete:true,active:[],uncertain:[],candidates:[dashboardBanner(lines[0]!)]};
+  f.queue.observe(view);
+  f.queue.observe({...view,time:new Date(f.tick(1000)).toISOString()});
+  f.queue.tickSuperagent(f.tick(24*60*60_000));
+  const events=f.queue.superagents.snapshot(f.now()).events.map(item=>item.event);
+  assert.equal(events.filter(event=>event.kind==='banner'&&event.warningKey==='chat-unreachable:lookout').length,1);
+  assert.equal(events.filter(event=>event.kind==='escalation').length,0,'Pick-up deadlines fold into the banner');
+});
+
+test('connecting again retargets a notice queued for the chat under its old name',async t=>{
+  const f=renameFixture(t,{listing:()=>undefined,accepts:()=>['Third renamed']});
+  // The earlier connection recorded no ID, so the reconnect looks like a different chat and queues a replacement notice.
+  f.queue.connectSuperagentChat(f.actor,'Old name');
+  f.queue.connectSuperagentChat(f.actor,'Third name',undefined,'third-id');
+  f.queue.connectSuperagentChat(f.actor,'Third renamed',undefined,'third-id');
+  await f.delivery.pump();
+  assert.ok(!f.sent.includes('Third name'),'No notice is sent to the name the connected chat has left');
+  // The notice for a chat that is gone is dropped after one refusal, not retried against the old name for ever.
+  for(let attempt=0;attempt<4;attempt++){f.tick(60*60_000);await f.delivery.pump();}
+  assert.equal(f.sent.filter(session=>session==='Old name').length,1);
+  assert.equal(f.queue.chatRoute(f.actor.name,f.now()),'connected');
+});
+
+test('a chat that becomes reachable again without a reconnect gets a fresh pick-up window instead of a burst of escalations',async t=>{
+  let listing=[{id:'other-id',name:'Other chat'}];
+  const f=renameFixture(t,{listing:()=>listing,accepts:()=>['New name']});
+  f.queue.connectSuperagentChat(f.actor,'Old name',undefined,'stable-id');
+  for(const reason of ['one','two','three'])f.emit(reason);
+  await f.delivery.pump();
+  assert.equal(f.queue.chatUnreachableLines().length,1);
+  f.queue.tickSuperagent(f.tick(60*60_000));
+  const escalations=()=>f.queue.superagents.snapshot(f.now()).events.filter(item=>item.event.kind==='escalation').length;
+  assert.equal(escalations(),0);
+  // Claude Code lists the session again under its new name, so the next attempt reaches it without the owner reconnecting.
+  listing=[{id:'stable-id',name:'New name'}];
+  await f.delivery.pump();
+  assert.ok(f.sent.includes('New name'));
+  assert.equal(f.queue.chatUnreachableLines().length,0);
+  f.queue.tickSuperagent(f.tick(1000));
+  assert.equal(escalations(),0,'Events the chat could not receive get a new pick-up window once it is reachable');
+});
+
+test('an unreachable chat does not hide a missed pick-up by another superagent that got the same event',async t=>{
+  const f=renameFixture(t,{listing:()=>[{id:'other-id',name:'Other chat'}],accepts:()=>[]});
+  f.queue.installSuperagent({...superagentDefaults,pickupMs:superagentDefaults.pickupMs*2,name:'helper',credential:'helper',
+    tokenHash:hashSuperagentToken('sa_'+'e'.repeat(43)),tool:'claude',project:'fixture',events:['banner']},f.now());
+  f.queue.connectSuperagentChat(f.actor,'Old name',undefined,'unknown-id');
+  f.emit('shared');
+  await f.delivery.pump();
+  assert.equal(f.queue.chatUnreachableLines().length,1);
+  f.queue.tickSuperagent(f.tick(60*60_000));
+  const escalations=f.queue.superagents.snapshot(f.now()).events.map(item=>item.event).filter(event=>event.kind==='escalation');
+  assert.deepEqual(escalations.map(event=>event.superagent),['helper']);
+});

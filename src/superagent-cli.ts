@@ -1,3 +1,4 @@
+import {offeredAnswersOnly} from './hold-ruling.ts';
 import {createHash} from 'node:crypto';
 import {existsSync,readFileSync,realpathSync,statSync} from 'node:fs';
 import {isAbsolute,join,resolve} from 'node:path';
@@ -12,6 +13,7 @@ import {readSuperagentChatCommand} from './backend-config.ts';
 import {acceptClaudeInbound,claudeInboundWarning,readClaudeInbound} from './claude-inbound.ts';
 import {setTimeout as delay} from 'node:timers/promises';
 import {intakeProject,openIntakeQuestion} from './intake-workflow.ts';
+import {splitList,unknownListItem} from './option-list.ts';
 import {reportOutput} from './report-output.ts';
 import {grantProjectStart,holdsAdmittingStartGrant,ownsProject,registeredProjectFor,startGrantFreshness,type ProjectStartGrant} from './superagent-start.ts';
 import {allProjects,containsSuperagentToken,superagentDefaults,superagentNotInstalled,superagentPermissions,superagentTokenFile,type Decision,type SuperagentActor,
@@ -23,6 +25,22 @@ import {planningWatchHold,type WatchKind} from './watch-events.ts';
 import {WatchQueue} from './watch-queue.ts';
 
 type Fields=ReadonlyMap<string,string>;
+
+/**
+ * A start-request completes with an intake this identity admitted under its start grant in the request's project, so the
+ * dashboard never attributes the owner's or another superagent's goal to the request.
+ */
+function assertStartedIntake(state:string,project:string|null|undefined,intake:string,actor:SuperagentActor,owner:boolean){
+  const file=join(state,'factory.sqlite');
+  const store=existsSync(file)?new FactoryStore(file,{readOnly:true}):undefined;
+  try{
+    const found=store?.intakes().find(item=>item.id===intake);
+    if(!found||project&&found.project!==project)throw Error(`No intake ${intake} exists for this request's project. Start it with crucible intake first.`);
+    // Owner authority for the project starts requests as the owner, so those carry no superagent identity.
+    if(!owner&&(found.superagent?.name!==actor.name||actor.credential&&found.superagent.credential!==actor.credential))
+      throw Error(`Intake ${intake} was not started by ${actor.name}. Complete with the intake your crucible intake --as ${actor.name} started.`);
+  }finally{store?.close();}
+}
 
 /** Gives a running chat time to reload changed user settings before the connection test. */
 const inboundReloadMs=1500;
@@ -46,7 +64,7 @@ const grants:Readonly<Record<string,SuperagentPermission|'identity'>>={
   submit:'start',intake:'start',land:'answer',
   'remote-run list':'watch','remote-run brief':'watch','remote-run started':'watch','remote-run finished':'watch','remote-run failed':'watch',
   'superagent list':'identity','superagent heartbeat':'identity','superagent pause':'manage','superagent resume':'manage','superagent brief':'reports','superagent log':'reports','superagent note':'note',
-  'superagent connect':'watch','superagent claim':'watch','superagent release':'watch','superagent complete':'watch','superagent answer':'answer','superagent recheck':'recheck',
+  'superagent connect':'watch','superagent claim':'watch','superagent release':'watch','superagent complete':'watch','superagent defer':'watch','superagent answer':'answer','superagent recheck':'recheck',
   'schedule list':'watch','schedule add':'schedule','schedule remove':'schedule',
 };
 
@@ -150,10 +168,10 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
     if(!stored)await queue.requirePrivateSuperagentQueue();
     queue.superagents.heartbeat(actor);
     if(input.some(value=>value.includes(token!)))queue.superagents.refuse(name,command,'Pass superagent credentials through the session environment only.');
-    const event=['superagent brief','superagent claim','superagent release','superagent answer','superagent complete','superagent recheck','watch ack','notify escalate'].includes(command)
+    const event=['superagent brief','superagent claim','superagent release','superagent answer','superagent complete','superagent defer','superagent recheck','watch ack','notify escalate'].includes(command)
       ?operands[0]:fields.get('event');
     // Only the owner, in their own terminal or the dashboard, changes owner authority. A delegated identity cannot pass it on.
-    if(command==='superagent permissions'&&[fields.get('grant'),fields.get('revoke')].some(list=>list?.split(',').some(item=>item.trim()==='owner')))
+    if(command==='superagent permissions'&&[fields.get('grant'),fields.get('revoke')].some(list=>splitList(list).includes('owner')))
       queue.superagents.refuse(name,command,'Only the owner can grant or revoke owner authority, in their own terminal or the dashboard.',event);
     const ownerProject=delegatedOwner(state,queue,name,command,positional,fields),asOwner=()=>ownerProject!==undefined;
     const delegated=()=>{
@@ -260,9 +278,9 @@ function launcherOptions(fields:Fields,tool:SuperagentTool,args:string[]):Supera
 const ownerScope=(projects:string[]|undefined)=>projects?.map(project=>`owner for ${project===allProjects?'all projects':project}`)??[];
 
 function permissionList(value:string|undefined){
-  const names=value?.split(',').map(name=>name.trim())??[];
-  if(names.some(name=>!superagentPermissions.includes(name as SuperagentPermission)))
-    throw Error('Choose permissions from '+superagentPermissions.join(', ')+'.');
+  const names=splitList(value),unknown=unknownListItem(names,superagentPermissions);
+  if(unknown!==undefined||value!==undefined&&!names.length)
+    throw Error((unknown===undefined?'':`Unknown permission "${unknown}". `)+`Choose permissions from ${superagentPermissions.join(', ')}.`);
   return names as SuperagentPermission[];
 }
 
@@ -306,6 +324,11 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
   }
 }
 
+/** Whether a superagent's free-form ticket ruling applies under owner authority the owner delegated over the event's project. */
+function ownerRuling(superagents:WatchQueue['superagents'],actor:SuperagentActor|undefined,project:string|null|undefined){
+  return !!actor&&!!project&&ownsProject(superagents,actor.name,project);
+}
+
 export async function respondToSuperagentEvent(queue:WatchQueue,state:string,id:string,context:SuperagentInvocation|undefined,decision:Decision){
   const actor=context?.actor;
   return runSuperagentDecision(queue.superagents,id,actor,decision,async(key,input,target,fence)=>{
@@ -326,7 +349,11 @@ export async function respondToSuperagentEvent(queue:WatchQueue,state:string,id:
         input.action==='recheck'&&holdType!=='ticket'&&holdType!=='final-review')
         throw new SuperagentDecisionRefused('This event has no matching ticket or final review hold for that action.');
       const {requestTemporalSuperagentDecision}=await import('./temporal-assignment-status.ts');
-      await requestTemporalSuperagentDecision(store,event.goal,process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233',outcome,hold,key,input,!!actor,fence);
+      // A goal ticket takes a free-form ruling from the owner only. Delegated owner authority over the project gives it as the owner's (public #45).
+      const asOwner=input.action==='answer'&&input.answer===undefined&&holdType==='ticket'&&ownerRuling(queue.superagents,actor,event.project);
+      if(asOwner)queue.superagents.record({superagent:actor!.name,event:id,action:'superagent answer',reason:`Project ${event.project}`,
+        decision:'As owner',result:'requested',authority:'owner'});
+      await requestTemporalSuperagentDecision(store,event.goal,process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233',outcome,hold,key,input,!!actor&&!asOwner,fence);
     }finally{store.close();}
   });
 }
@@ -345,7 +372,7 @@ export async function superagentCommand(command:string,state:string,root:string,
     return;
   }
   const queue=new WatchQueue(state,{busyMs:750}),{superagents}=queue,actor=context?.actor,name=args[0]!;
-  const event=['brief','claim','release','complete','answer','recheck'].includes(command)?name:undefined;
+  const event=['brief','claim','release','complete','defer','answer','recheck'].includes(command)?name:undefined;
   try{
     if(actor)superagents.assertActor(actor);
     switch(command){
@@ -354,7 +381,7 @@ export async function superagentCommand(command:string,state:string,root:string,
         const launcher=launcherOptions(fields,tool,launcherArgs);
         await queue.requirePrivateSuperagentQueue();
         const result=installSuperagent(queue,state,root,{name,tool,project:fields.get('project'),goal:fields.get('goal'),
-          events:fields.get('events')?.split(',') as WatchKind[]|undefined,
+          events:fields.has('events')?splitList(fields.get('events')) as WatchKind[]:undefined,
           pickupMs:seconds(fields,'pickup-seconds',superagentDefaults.pickupMs),handlingMs:seconds(fields,'handling-seconds',superagentDefaults.handlingMs),
           listeningMs:seconds(fields,'listening-seconds',superagentDefaults.listeningMs),leaseMs:seconds(fields,'lease-seconds',superagentDefaults.leaseMs),
           dailyCheck:fields.has('daily-check'),keepSkill:fields.has('keep-skill'),launcher,wakeLimits:wakeLimitOptions(fields)});
@@ -485,6 +512,19 @@ export async function superagentCommand(command:string,state:string,root:string,
           !changed?`${name} is already ${paused?'paused':'not paused'}.`:paused?`Paused ${name}. Resume it with crucible superagent resume ${name}.`:`Resumed ${name}.`);
         break;
       }
+      case 'scope': {
+        // Narrow or widen where the identity listens. Its token, grants, connected chat and history stay.
+        if(fields.has('project')&&fields.has('all-projects')||fields.has('goal')&&fields.has('any-goal'))
+          throw Error('Pass --project or --all-projects, and --goal or --any-goal, not both.');
+        if(!['project','all-projects','goal','any-goal','events'].some(flag=>fields.has(flag)))
+          throw Error('Choose --project <id> or --all-projects, --goal <id> or --any-goal, or --events <a,b>.');
+        const scope=queue.changeSuperagentScope(name,{...fields.has('project')?{project:fields.get('project')}:fields.has('all-projects')?{project:null}:{},
+          ...fields.has('goal')?{goal:fields.get('goal')}:fields.has('any-goal')?{goal:null}:{},
+          ...fields.has('events')?{events:fields.get('events')!.split(',') as WatchKind[]}:{}});
+        print({name,project:scope.project??null,goal:scope.goal??null,events:scope.events},
+          `${name} now listens for ${scope.project??'all projects'}${scope.goal?`, goal ${scope.goal}`:''}: ${scope.events.join(', ')}.`);
+        break;
+      }
       case 'reset-session':
         superagents.resetSession(name);
         print({name,session:null},'Reset the standing session for '+name+'.');
@@ -515,9 +555,28 @@ export async function superagentCommand(command:string,state:string,root:string,
         print({event:name,status:'released'},`Released ${name}.`);
         break;
       case 'complete':
-        superagents.complete(name,actor!,superagentText(fields.get('reason'),'The reason',context?.token));
+        {
+          const intake=fields.get('intake');
+          if(intake!==undefined){
+            const {project}=superagents.event(name,actor).event;
+            assertStartedIntake(state,project,intake,actor!,!!project&&ownsProject(superagents,actor!.name,project));
+          }
+          superagents.complete(name,actor!,superagentText(fields.get('reason'),'The reason',context?.token),undefined,intake);
+        }
         print({event:name,status:'handled'},`Handled ${name}.`);
         break;
+      case 'defer': {
+        // A time without a zone is read in the host's local zone, so require one.
+        const until=fields.get('until'),at=until===undefined?undefined:
+          /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/i.test(until)?Date.parse(until):Number.NaN;
+        if(at!==undefined&&!Number.isFinite(at))
+          throw Error('Use --until with a date, time and time zone, such as 2026-01-31T09:00:00Z or 2026-01-31T10:00:00+01:00.');
+        const deferred=superagents.defer(name,actor!,{reason:superagentText(fields.get('reason'),'The reason',context?.token),
+          goal:fields.get('until-goal'),until:at});
+        print({event:name,status:'deferred',...deferred},`Deferred ${name} ${deferred.until?'until '+deferred.until:'until goal '+deferred.goal+' ends'}. `+
+          'It stays visible to the owner, who can answer it at any time.');
+        break;
+      }
       case 'note': {
         const note=superagents.note(actor!.name,superagentText(name,'The note',context?.token));
         print(note,`Saved note at ${note.time}.`);
@@ -533,9 +592,14 @@ export async function superagentCommand(command:string,state:string,root:string,
         const input=readSuperagentDecision(args[1]!,context?.token);
         const target=superagents.event(name,actor);
         superagents.assertNotResolvedByAnother(target.resolution,actor);
-        // A ruling that is not an offered answer amends the ticket's assignment. It needs the owner's scoped grant.
-        if(actor&&input.decision!==undefined&&target.holdType==='ticket')superagents.require(actor.name,'amend','superagent answer',name);
+        // A ruling that is not an offered answer amends the ticket's assignment. It needs the owner's scoped grant, or owner
+        // authority the owner delegated over the project, under which it applies as the owner's (public #45).
+        const ruling=!!actor&&input.decision!==undefined&&target.holdType==='ticket';
+        if(ruling&&!ownerRuling(superagents,actor,target.event.project))superagents.require(actor!.name,'amend','superagent answer',name);
         if(actor&&target.work?.applied==null)superagents.assertClaim(name,actor,undefined,true);
+        // The brief offers the same rulings the hold accepts; a stale one is refused here, before anything is recorded.
+        if(ruling&&(await superagentBrief(state,superagents,name,actor,context?.scope)).rulingRefused)
+          throw Error(offeredAnswersOnly+' A ruling that is not an offered answer needs the owner: escalate it with crucible notify escalate.');
         const prior=actor||target.work?.intent_by==='owner'?
           target.work?.applied!=null&&target.work.intent?JSON.parse(target.work.intent) as Decision:superagents.pendingDecision(target.work):null;
         const chosen=input.answer===undefined?input.decision:prior?.answer===input.answer?prior?.decision:

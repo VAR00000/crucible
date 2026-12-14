@@ -335,6 +335,108 @@ test('a stale start grant names changed checks and worker permissions',t=>{
   f.refuse(f.intake,/checks and worker permissions changed/);
 });
 
+/** Commits the project file on the fixture's target and returns the commit, as a delivered ticket's settlement records it. */
+function commitProjectFile(f:ReturnType<typeof startFixture>,message:string){
+  f.git('add','crucible.json');
+  f.git('commit','--allow-empty','-m',message);
+  return spawnSync('git',['rev-parse','HEAD'],{cwd:f.repo,encoding:'utf8'}).stdout.trim();
+}
+
+test('checks declared by the project\'s own delivered setup ticket carry a bootstrap start grant over; other check changes stay stale (#42)',async t=>{
+  const f=startFixture(t,{checks:[],bootstrap:true});
+  const approved=f.grant();
+  assert.equal(approved.bootstrap,true);
+  const declared=[{name:'check',executable:process.execPath,args:['-v']}];
+  const registration=()=>JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout).superagent.registration;
+  // The setup ticket's edit is on the project file, but no setup ticket of this project was delivered yet.
+  f.configure({checks:declared,bootstrap:undefined});
+  const delivered=commitProjectFile(f,'Declare checks');
+  assert.equal(registration().status,'missing');
+  assert.match(registration().reason,/stale: checks/);
+  assert.match(registration().reason,/Superagent page.*or with crucible superagent permissions lookout --grant start/s);
+  f.refuse(f.intake,/checks changed.*Superagent page/s);
+  // A ticket that is not the Crucible-assigned setup ticket, or not delivered, does not count.
+  const goal=f.store.createIntake(f.original.id,'Set up the project.');
+  const setupItem={key:'gate-setup',gateSetup:true as const,outcome:'Set up project checks',acceptance:[],covers:[],dependencies:[]};
+  f.store.updateIntake(goal.id,goal.revision,{plan:[{...setupItem,gateSetup:undefined},{...setupItem,key:'feature',gateSetup:undefined}] as never});
+  assert.equal(registration().status,'missing');
+  f.store.updateIntake(goal.id,f.store.intake(goal.id).revision,{plan:[setupItem]});
+  const binding={intake:goal.id,outcome:'gate-setup',title:'Set up project checks',reason:'local'};
+  f.store.claimTicket({...binding,settlement:{outcome:'Blocked',reason:'x',commit:delivered,closed:true,at:new Date().toISOString()}} as never);
+  assert.equal(registration().status,'missing');
+  f.store.saveTicket({...binding,settlement:{outcome:'Delivered',commit:delivered,closed:true,at:new Date().toISOString()}} as never);
+  // The grant now holds: setup status reports it current.
+  assert.equal(registration().status,'done');
+  assert.equal(JSON.parse(f.run(['superagent','list','--json']).stdout)[0].startGrants[0].stale,undefined);
+  // The project file must be exactly the delivered one: any later edit makes the grant stale, even before the next request.
+  f.configure({checks:[{...declared[0]!,args:['--help']}],bootstrap:undefined});
+  assert.match(registration().reason,/stale: checks/);
+  f.configure({checks:declared,bootstrap:undefined});
+  assert.equal(registration().status,'done');
+  // The next start capture stores the carried grant once (the CLI's intake and submit go through it).
+  const {captureSuperagentStart}=await import('../src/superagent-start.ts');
+  const localAppData=process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA=f.state;
+  try{
+    const actor={name:f.name,credential:f.queue.superagents.credential(f.name).credential};
+    const captured=await captureSuperagentStart(f.store,f.state,actor,f.config);
+    assert.equal(captured.grant.bootstrap,undefined);
+  }finally{if(localAppData===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=localAppData;}
+  const carried=f.queue.superagents.get(f.name).startGrants![0]!;
+  assert.equal(carried.bootstrap,undefined);
+  assert.deepEqual(carried.carried,[approved.checksHash]);
+  assert.notEqual(carried.checksHash,approved.checksHash);
+  assert.ok(f.queue.superagents.snapshot().log.some(entry=>entry.action==='carry start grant'));
+  // The carry-over is spent: any later checks change makes the grant stale again, with the owner's dashboard fix.
+  f.configure({checks:[{...declared[0]!,args:['--help']}],bootstrap:undefined});
+  commitProjectFile(f,'Change checks');
+  assert.match(registration().reason,/stale: checks/);
+  f.refuse(f.intake,/checks changed/);
+});
+
+test('a bootstrap start grant stays stale when the carry-over also changes other check settings or worker permissions (#42)',t=>{
+  const f=startFixture(t,{checks:[],bootstrap:true});
+  f.grant();
+  const goal=f.store.createIntake(f.original.id,'Set up the project.');
+  f.store.updateIntake(goal.id,goal.revision,{plan:[{key:'gate-setup',gateSetup:true,outcome:'Set up',acceptance:[],covers:[],dependencies:[]}]});
+  const declared=[{name:'check',executable:process.execPath,args:['-v']}];
+  const changes=(settings:Record<string,unknown>)=>{
+    f.configure({checks:declared,bootstrap:undefined,...settings});
+    const commit=commitProjectFile(f,'Declare checks '+JSON.stringify(settings));
+    const settlement={outcome:'Delivered',commit,closed:true,at:new Date().toISOString()};
+    const binding={intake:goal.id,outcome:'gate-setup',title:'Set up',reason:'local',settlement};
+    if(!f.store.claimTicket(binding as never))f.store.saveTicket(binding as never);
+    return JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout).superagent.agents[0].grants[0].changes;
+  };
+  assert.deepEqual(changes({cleanChecks:false}),['checks']);
+  // The checks do not carry over with a changed worker policy, so both are stale.
+  assert.deepEqual(changes({concurrency:1}),['checks','worker permissions']);
+  assert.equal(changes({}),undefined);
+});
+
+test('a bootstrap carry-over never stores a grant whose worker permissions also changed (#42)',async t=>{
+  const f=startFixture(t,{checks:[],bootstrap:true});
+  const approved=f.grant();
+  const goal=f.store.createIntake(f.original.id,'Set up the project.');
+  f.store.updateIntake(goal.id,goal.revision,{plan:[{key:'gate-setup',gateSetup:true,outcome:'Set up',acceptance:[],covers:[],dependencies:[]}]});
+  // The delivered setup ticket declared the checks and also loosened the worker policy in the same project file.
+  f.configure({checks:[{name:'check',executable:process.execPath,args:['-v']}],bootstrap:undefined,concurrency:1});
+  const commit=commitProjectFile(f,'Declare checks and change permissions');
+  f.store.claimTicket({intake:goal.id,outcome:'gate-setup',title:'Set up',reason:'local',
+    settlement:{outcome:'Delivered',commit,closed:true,at:new Date().toISOString()}} as never);
+  const {captureSuperagentStart}=await import('../src/superagent-start.ts');
+  const localAppData=process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA=f.state;
+  try{
+    const actor={name:f.name,credential:f.queue.superagents.credential(f.name).credential};
+    await assert.rejects(captureSuperagentStart(f.store,f.state,actor,f.config),/worker permissions changed/);
+  }finally{if(localAppData===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=localAppData;}
+  // The stored grant is the owner's approval, unchanged, and nothing was carried.
+  assert.deepEqual(f.queue.superagents.get(f.name).startGrants![0],approved);
+  assert.ok(!f.queue.superagents.snapshot().log.some(entry=>entry.action==='carry start grant'));
+  f.refuse(f.intake,/worker permissions changed/);
+});
+
 test('a project with goals moves to a new target in place after one owner re-approval',t=>{
   const f=startFixture(t);
   f.git('branch','dev');

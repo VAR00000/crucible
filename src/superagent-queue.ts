@@ -7,7 +7,7 @@ import type {reportOutput} from './report-output.ts';
 import {firstScheduleTime,nextCronTime,type SuperagentSchedule,type ScheduleInput} from './superagent-schedule.ts';
 import type {ProjectStartGrant} from './superagent-start.ts';
 import {stateIdentity} from './state-home.ts';
-import {matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,type EventResolution,type WatchCandidate,type WatchEvent,type WatchKind} from './watch-events.ts';
+import {chatSessionMissing,matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,type EventResolution,type WatchCandidate,type WatchEvent,type WatchKind} from './watch-events.ts';
 
 export const defaultSuperagentPermissions=['status','reports','watch','answer','recheck','restart','note'] as const;
 // amend: answer a ticket hold with a free-text ruling from the person, applied as an assignment amendment (#767).
@@ -42,7 +42,10 @@ export type SuperagentEventView={event:WatchEvent;status:'pending'|'claimed'|'ha
   escalationOpen?:false;
   handledBy?:string;handledAt?:string;
   claim?:{name:string;since:string;until:string};escalatedAt?:string;escalation?:string;
-  claimedHold?:{type:NonNullable<WatchCandidate['holdType']>;id?:string;outcome?:string}};
+  claimedHold?:{type:NonNullable<WatchCandidate['holdType']>;id?:string;outcome?:string};
+  /** A superagent parked this hold on purpose: it does not escalate until `goal` ends or `until` passes (#46). */
+  deferred?:{by:string;since:string;reason:string;goal?:string;until?:string;
+    hold?:{type:NonNullable<WatchCandidate['holdType']>;id?:string;outcome?:string}}};
 export type SuperagentSnapshot={detectorHeartbeat:string|null;registrations:SuperagentRegistration[];schedules:SuperagentSchedule[];
   events:SuperagentEventView[];log:SuperagentAction[];answers?:SuperagentAction[];permissions?:readonly SuperagentPermission[]};
 export type SuperagentEscalation=(event:WatchEvent,superagent:string,reason:string,now:number)=>void;
@@ -57,7 +60,8 @@ type Row={name:string;tool:SuperagentTool;created:number;token_hash:string;crede
   paused?:number|null;paused_by?:string|null;paused_at?:string|null};
 type Work={seq:number;claim_name:string|null;claim_run:string|null;claimed:number|null;lease_until:number|null;handling_due:number|null;
   handled:number|null;escalated:number|null;escalation:string|null;intent:string|null;intent_by:string|null;attempt:string|null;applied:number|null;
-  resolution:string|null;displaced_claim:string|null;warning_handled_at:number|null};
+  resolution:string|null;displaced_claim:string|null;warning_handled_at:number|null;
+  deferred_at:number|null;deferred_by:string|null;deferred_reason:string|null;deferred_goal:string|null;deferred_until:number|null};
 
 const warningHandledDecision='Warning marked handled.';
 type EventRow={seq:number;body:string;hold:string|null;outcome:string|null;hold_type:WatchCandidate['holdType']|null;recipient:string|null};
@@ -127,6 +131,7 @@ const openEscalationSource=(legacy=false)=>`json_extract(e.body,'$.relatedEvent'
 
 // These predicates apply to superagents' automatic wakes, wait reads and hold replay.
 export const superagentEventOpen=(name='$name')=>`${unresolvedEvent('e')}
+  AND NOT EXISTS (SELECT 1 FROM watch_superagent_work d WHERE d.seq=e.seq AND d.deferred_at IS NOT NULL)
   AND (e.kind IN ${ownerNoticeKinds} AND EXISTS (SELECT 1 FROM watch_open_holds h WHERE h.seq=e.seq)
     OR e.kind NOT IN ${ownerNoticeKinds} AND e.replay_only=0 AND e.seq>(
       SELECT resume_after FROM watch_superagents WHERE name=${name}
@@ -328,6 +333,10 @@ export function initializeSuperagentSchema(db:DatabaseSync){
   }
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_work') WHERE name='warning_handled_at'").get())
     db.exec('ALTER TABLE watch_superagent_work ADD COLUMN warning_handled_at INTEGER');
+  // A deferred hold waits on purpose for a goal to end or a time to pass, so its deadlines do not escalate (#46).
+  for(const [column,type] of ([['deferred_at','INTEGER'],['deferred_by','TEXT'],['deferred_reason','TEXT'],['deferred_goal','TEXT'],['deferred_until','INTEGER']] as [string,string][]))
+    if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_work') WHERE name=?").get(column))
+      db.exec(`ALTER TABLE watch_superagent_work ADD COLUMN ${column} ${type}`);
   for(const column of ['resolution','displaced_claim'])if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_work') WHERE name=?").get(column))
     db.exec(`ALTER TABLE watch_superagent_work ADD COLUMN ${column} TEXT`);
 }
@@ -446,12 +455,34 @@ export class SuperagentQueue {
 
   permissions(name:string,grant:SuperagentPermission[],revoke:SuperagentPermission[],
     start?:{project:string;snapshot?:ProjectStartGrant},now=Date.now()):SuperagentPermission[]{
-    if([...grant,...revoke].some(p=>!superagentPermissions.includes(p)))
-      throw Error('Choose permissions from '+superagentPermissions.join(', ')+'.');
+    const unknown=[...grant,...revoke].find(p=>!superagentPermissions.includes(p));
+    if(unknown!==undefined)
+      throw Error(`Unknown permission "${unknown}". Choose permissions from ${superagentPermissions.join(', ')}.`);
     const grantStart=grant.includes('start')&&!revoke.includes('start'),changeStart=grantStart||revoke.includes('start');
     if(changeStart&&!start?.project)throw Error('Choose --project <id> when changing the start grant.');
     if(grantStart&&start?.snapshot?.project!==start?.project)throw Error('The start grant needs the approved project configuration.');
     return this.transact(()=>this.applyPermissions(name,grant,revoke,start,now));
+  }
+
+  /**
+   * Replaces a project's start grant with its current approved snapshot, only while the stored grant is still `previous`, when the
+   * only change is the bootstrap checks carried over from the project's own delivered setup ticket (#42). The replaced checks hash
+   * stays in `carried`, so a goal admitted under it still counts as admitted by this grant.
+   */
+  carryStartGrant(name:string,previous:ProjectStartGrant,next:ProjectStartGrant,now=Date.now()):boolean{
+    return this.transact(()=>{
+      const grants=identity(this.credential(name),now).startGrants??[];
+      const current=grants.find(item=>item.project===previous.project);
+      if(!current||current.checksHash!==previous.checksHash||current.permissionsHash!==previous.permissionsHash||!current.bootstrap)return false;
+      // Only the checks move: a grant whose repository, target or worker permissions differ is never replaced here.
+      if(next.project!==current.project||next.repo!==current.repo||next.target!==current.target||next.permissionsHash!==current.permissionsHash)return false;
+      const carried={...next,carried:[...new Set([...current.carried??[],current.checksHash])]};
+      this.db.prepare('UPDATE watch_superagents SET start_grants=? WHERE name=?')
+        .run(JSON.stringify(grants.map(item=>item===current?carried:item)),name);
+      this.append({superagent:name,action:'carry start grant',reason:`${name} · ${previous.project}`,
+        decision:`Checks ${previous.checksHash} -> ${next.checksHash}: the project's own delivered setup ticket declared them`,result:'ok'},now);
+      return true;
+    });
   }
 
   /**
@@ -740,6 +771,23 @@ export class SuperagentQueue {
     this.db.prepare('INSERT OR IGNORE INTO watch_superagent_deliveries(seq,name,pickup) VALUES (?,?,?)').run(seq,name,pickup);
   }
 
+  /** Drops this identity's queued and offered copies of events, and releases its claims on them, inside the caller's transaction. */
+  leaveEvents(name:string,seqs:number[],now:number){
+    for(const seq of seqs){
+      const row=this.db.prepare('SELECT e.id,w.claim_name FROM watch_events e LEFT JOIN watch_superagent_work w USING(seq) WHERE e.seq=?').get(seq);
+      if(row?.claim_name===name)this.abandonClaim(String(row.id),now,true);
+      this.db.prepare('DELETE FROM watch_pending_holds WHERE name=? AND seq=?').run(name,seq);
+      this.db.prepare(`DELETE FROM watch_superagent_deliveries WHERE name=? AND seq=?
+        AND NOT EXISTS (SELECT 1 FROM watch_superagent_work w WHERE w.seq=? AND w.handled IS NOT NULL)`).run(name,seq,seq);
+    }
+  }
+
+  /** Enrols this identity for open holds newly in its scope, inside the caller's transaction, so it can claim them. */
+  offerHolds(name:string,seqs:number[],now:number){
+    const pickup=now+this.credential(name).pickup;
+    for(const seq of seqs)this.enrol(seq,name,pickup);
+  }
+
   private recordPauseBoundary(name:string){
     this.db.prepare("UPDATE watch_superagents SET resume_after=(SELECT value FROM watch_meta WHERE key='tail') WHERE name=?").run(name);
   }
@@ -937,10 +985,11 @@ export class SuperagentQueue {
         return {name:actor.name,since:iso(current.claimed!),until:iso(current.lease_until!)};
       }
       if(work.claim_name)this.abandonClaim(id,now,true);
+      if(work.deferred_at!=null)this.append({superagent:actor.name,event:id,action:'override deferral',reason:work.deferred_by??undefined,result:'ok'},now);
       const row=this.credential(actor.name);
       const until=now+Math.min(row.lease,row.handling);
-      this.db.prepare(`UPDATE watch_superagent_work SET claim_name=?,claim_run=?,claimed=?,lease_until=?,handling_due=?,handling_name=?,attempt=NULL,displaced_claim=NULL
-        WHERE seq=?`).run(actor.name,run,now,until,now+row.handling,actor.name,seq);
+      this.db.prepare(`UPDATE watch_superagent_work SET claim_name=?,claim_run=?,claimed=?,lease_until=?,handling_due=?,handling_name=?,attempt=NULL,displaced_claim=NULL,
+        deferred_at=NULL,deferred_by=NULL,deferred_reason=NULL,deferred_goal=NULL,deferred_until=NULL WHERE seq=?`).run(actor.name,run,now,until,now+row.handling,actor.name,seq);
       this.append({superagent:actor.name,event:id,action:'claim',result:'ok'},now);
       return {name:actor.name,since:iso(now),until:iso(until)};
     });
@@ -1097,14 +1146,18 @@ export class SuperagentQueue {
     });
   }
 
-  complete(id:string,actor:SuperagentActor,reason:string,now=Date.now()){
+  complete(id:string,actor:SuperagentActor,reason:string,now=Date.now(),intake?:string){
     return this.withWork(id,actor,now,({seq,event,work,resolution})=>{
+      if(intake!==undefined&&(event.kind!=='start-request'||!/^[A-Za-z0-9_-]{1,80}$/.test(intake)))
+        throw Error('Only a start-request completes with the ID of the intake it started.');
       this.assertNotResolvedByAnother(resolution,actor);
       this.requireClaim(work,actor,now);
       if(event.kind==='stalled')throw Error('The watcher closes a stall when work progresses.');
       if(event.kind==='needs-owner')throw Error('An owner hold is completed through its decision or by the owner.');
       if(work?.handled!=null)throw Error('This event was already handled.');
       this.db.prepare('UPDATE watch_superagent_work SET handled=? WHERE seq=?').run(now,seq);
+      // The dashboard links the request to the goal it started through the event's own record.
+      if(intake!==undefined)this.db.prepare(`UPDATE watch_events SET body=json_set(body,'$.startRequest.intake',?) WHERE seq=?`).run(intake,seq);
       closeHandledWatchWarning(this.db,id,now,true);
       this.clearClaim(seq);
       const record=this.append({superagent:actor.name,event:id,action:'complete',reason,result:'handled'},now);
@@ -1161,12 +1214,16 @@ export class SuperagentQueue {
       this.db.prepare(`INSERT INTO watch_superagent_work(seq,warning_handled_at)
         SELECT seq,? FROM watch_events WHERE id=? ON CONFLICT(seq) DO UPDATE SET warning_handled_at=excluded.warning_handled_at
         WHERE warning_handled_at IS NULL`).run(now,source);
+      // The owner dealt with a missed Start work request (sent it directly, or dropped it): a late pick-up must not start it twice.
+      this.db.prepare(`UPDATE watch_superagent_work SET handled=?,claim_name=NULL,claim_run=NULL,lease_until=NULL
+        WHERE handled IS NULL AND seq=(SELECT seq FROM watch_events WHERE id=? AND kind='start-request')`).run(now,source);
       this.append({superagent:'owner',event:id,action:'mark warning handled',result:'handled'},now);
       return true;
     });
   }
 
-  private append(input:ActionInput,now:number):SuperagentAction {
+  /** Appends to the action log inside the caller's transaction. */
+  append(input:ActionInput,now:number):SuperagentAction {
     const record={...input,event:input.event??null,decision:input.decision??null,reason:input.reason??null,time:iso(now)};
     let body=this.output.json(record);
     if(Buffer.byteLength(body)>retentionBytes){
@@ -1269,16 +1326,95 @@ export class SuperagentQueue {
         (SELECT d.name FROM watch_superagent_deliveries d LEFT JOIN watch_listeners l USING(name)
           WHERE d.seq=w.seq AND coalesce(l.paused,0)=0 ORDER BY d.pickup,d.name LIMIT 1) AS recipient
         FROM watch_superagent_work w JOIN watch_events e USING(seq)
-        WHERE w.seq=? AND w.handled IS NULL AND w.escalated IS NULL AND e.acknowledged=0`).get(seq);
+        WHERE w.seq=? AND w.handled IS NULL AND w.escalated IS NULL AND e.acknowledged=0 AND w.deferred_at IS NULL`).get(seq);
+      if(this.resumeDeferred(seq,now,undefined))return;
       const due=row?.handling_due??row?.owner_pickup_due??row?.pickup;
       if(!row||due==null||Number(due)>now)return;
       const event=JSON.parse(String(row.body)) as WatchEvent;
       if(row.handling_due==null&&this.closeAtPickup?.(event,now))return;
-      this.markEscalated(seq,event,String(row.handling_name??row.recipient??'owner'),
+      let recipient=row.recipient;
+      // The chat banner already tells the owner that every event for this chat is stuck, so each one is not escalated too.
+      // The pick-up window restarts when the chat is reachable again. Another recipient that missed its own window still escalates.
+      if(row.handling_due==null&&row.owner_pickup_due==null&&this.chatUnreachable(String(row.recipient??''))){
+        recipient=(this.db.prepare(`SELECT d.name,c.failure FROM watch_superagent_deliveries d LEFT JOIN watch_listeners l USING(name)
+          LEFT JOIN watch_superagent_chats c USING(name) WHERE d.seq=? AND coalesce(l.paused,0)=0 AND d.pickup<=? ORDER BY d.pickup,d.name`)
+          .all(seq,now) as {name:string;failure:string|null}[]).find(other=>!chatSessionMissing(other.failure))?.name;
+        if(!recipient)return;
+      }
+      this.markEscalated(seq,event,String(row.handling_name??recipient??'owner'),
         row.handling_due==null?pickupMissed:'Handling deadline missed.',now);
     };
     if(this.db.isTransaction)settle();
     else this.transact(settle);
+  }
+
+  /** Gives a superagent's undelivered events a full pick-up window from now, once its chat can receive them again. */
+  restartPickups(name:string,now:number){
+    this.db.prepare(`UPDATE watch_superagent_deliveries SET pickup=max(pickup,?+(SELECT o.pickup FROM watch_superagents o WHERE o.name=?))
+      WHERE name=? AND seq IN (SELECT seq FROM watch_superagent_work WHERE handled IS NULL AND escalated IS NULL)`).run(now,name,name);
+  }
+
+  private chatUnreachable(name:string){
+    const chat=this.db.prepare('SELECT failure FROM watch_superagent_chats WHERE name=?').get(name);
+    return chatSessionMissing(chat?.failure as string|undefined);
+  }
+
+  /** The hold returns as a normal event once its goal ended (`goal`) or its time passed (no goal): fresh deadlines, offered again. */
+  resumeDeferred(seq:number,now:number,goal:string|undefined){
+    const work=this.work(seq);
+    if(!work||work.deferred_at==null||work.handled!=null)return false;
+    if(goal===undefined?work.deferred_until==null||work.deferred_until>now:work.deferred_goal!==goal)return false;
+    const event=this.db.prepare('SELECT id,body FROM watch_events WHERE seq=?').get(seq)!;
+    this.db.prepare(`UPDATE watch_superagent_work SET deferred_at=NULL,deferred_by=NULL,deferred_reason=NULL,deferred_goal=NULL,deferred_until=NULL,
+      handling_due=NULL WHERE seq=?`).run(seq);
+    this.db.prepare(`UPDATE watch_superagent_deliveries SET replay=1,offered_run=NULL,
+      pickup=?+(SELECT pickup FROM watch_superagents o WHERE o.name=watch_superagent_deliveries.name) WHERE seq=?`).run(now,seq);
+    this.db.prepare(`UPDATE watch_events SET owner_pickup_due=(SELECT min(pickup) FROM watch_superagent_deliveries WHERE seq=watch_events.seq)
+      WHERE seq=? AND owner_pickup_due IS NOT NULL AND owner_escalation IS NULL`).run(seq);
+    this.db.prepare(`INSERT OR IGNORE INTO watch_pending_holds(name,seq) SELECT name,seq FROM watch_superagent_deliveries WHERE seq=?`).run(seq);
+    const reason=goal===undefined?'The deferral time passed.':`Goal ${goal} ended.`;
+    this.append({superagent:'system',event:String(event.id),action:'resume deferred hold',reason:work.deferred_reason??undefined,
+      decision:reason,result:'ok'},now);
+    return true;
+  }
+
+  /** A goal ended: every hold deferred until it returns. */
+  resumeDeferredForGoal(goal:string,now:number){
+    for(const row of this.db.prepare('SELECT seq FROM watch_superagent_work WHERE deferred_goal=? AND handled IS NULL').all(goal))
+      this.resumeDeferred(Number(row.seq),now,goal);
+  }
+
+  /**
+   * Parks a claimed owner hold on purpose until another goal ends or a time passes. The identity needs the same claim it needs to
+   * answer or escalate the hold; the owner still sees the hold and can answer it at any time. A new claim ends the deferral.
+   */
+  defer(id:string,actor:SuperagentActor,input:{reason:string;goal?:string;until?:number},now=Date.now()){
+    return this.withWork(id,actor,now,({seq,event,work})=>{
+      if(!ownerNotice(event.kind)||work?.handled!=null)throw Error('Choose an open owner hold to defer.');
+      if(work?.escalated!=null)throw Error('This hold was already escalated to the owner. The owner decides it.');
+      this.requireClaim(work,actor,now);
+      if(work?.attempt)throw Error('Wait for the submitted decision before deferring this hold.');
+      if((input.goal===undefined)===(input.until===undefined))throw Error('Choose a goal to wait for or a time, not both.');
+      if(input.until!==undefined&&input.until<=now)throw Error('Use a time in the future.');
+      if(input.goal!==undefined){
+        // Only the end of a goal the watcher follows as running returns the hold. A typo or an ended goal would park it for good.
+        if(input.goal===event.goal)throw Error('A hold cannot wait for its own goal to end. Use --until <time>.');
+        const checkpoint=this.db.prepare('SELECT document FROM watch_checkpoint WHERE id=1').get();
+        const {active=[],details={}}=checkpoint?JSON.parse(String(checkpoint.document)) as
+          {active?:string[];details?:Record<string,{project?:string|null}>}:{};
+        const ended=this.db.prepare("SELECT 1 FROM watch_events WHERE kind='goal-ended' AND goal=?").get(input.goal);
+        // A project-scoped identity waits only for goals of its project, and learns nothing about other projects' goals.
+        const scope=JSON.parse(String(this.db.prepare('SELECT document FROM watch_registrations WHERE name=?').get(actor.name)?.document??'{}'));
+        if(!active.includes(input.goal)||ended||scope.project&&details[input.goal]?.project!==scope.project)
+          throw Error(`Goal ${input.goal} is not running, so its end would never return this hold. Check the goal ID, or use --until <time>.`);
+      }
+      this.clearClaim(seq);
+      this.db.prepare(`UPDATE watch_superagent_work SET deferred_at=?,deferred_by=?,deferred_reason=?,deferred_goal=?,deferred_until=?,
+        handling_due=NULL,intent=NULL,intent_by=NULL WHERE seq=?`).run(now,actor.name,input.reason,input.goal??null,input.until??null,seq);
+      this.append({superagent:actor.name,event:id,action:'defer',reason:input.reason,
+        decision:input.goal!==undefined?`Until goal ${input.goal} ends.`:`Until ${iso(input.until!)}.`,result:'ok'},now);
+      return {goal:input.goal,until:input.until!==undefined?iso(input.until):undefined};
+    });
   }
 
   settleRegistration(name:string,now:number){
@@ -1416,6 +1552,11 @@ export class SuperagentQueue {
         ...(claim&&claim.claim_name!=='owner'&&work.handled==null&&row.open_hold&&row.hold_type?
           {claimedHold:{type:row.hold_type as NonNullable<WatchCandidate['holdType']>,
             id:row.hold==null?undefined:String(row.hold),outcome:row.outcome==null?undefined:String(row.outcome)}}:{}),
+        ...(work.deferred_at!=null&&work.handled==null&&work.escalated==null?{deferred:{by:work.deferred_by!,since:iso(work.deferred_at),
+          reason:work.deferred_reason!,...(work.deferred_goal?{goal:work.deferred_goal}:{}),
+          ...(work.deferred_until!=null?{until:iso(work.deferred_until)}:{}),
+          ...(row.open_hold&&row.hold_type?{hold:{type:row.hold_type as NonNullable<WatchCandidate['holdType']>,
+            id:row.hold==null?undefined:String(row.hold),outcome:row.outcome==null?undefined:String(row.outcome)}}:{})}}:{}),
         ...(work.escalated!=null?{escalatedAt:iso(work.escalated),escalation:work.escalation!}:{})};
     });
     const answers=legacy?[]:this.db.prepare('SELECT body FROM watch_superagent_answers WHERE goal IN (SELECT value FROM json_each(?))').all(JSON.stringify(goals))

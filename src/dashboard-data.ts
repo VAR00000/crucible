@@ -103,6 +103,14 @@ export function ticketLink(binding:TicketBinding|undefined):TicketLink|undefined
     ...(binding.settlement?.closed?{closed:true}:{})};
 }
 
+/** The item a request named, shown as a link until a ticket binding carries it (a project with no tracker keeps it as a link only). */
+export function requestedIssueLink(issue:Intake['requestedIssue'],bindings:TicketBinding[]):TicketLink|undefined {
+  if (!issue||bindings.some(({ticket})=>ticket&&(ticket.url===issue.url||issue.id!==undefined&&ticket.tracker===issue.tracker&&ticket.id===issue.id))) return;
+  const tail=issue.id??new URL(issue.url).pathname.split('/').filter(Boolean).at(-1)??'';
+  const label=issue.tracker==='github'?'#'+issue.id:issue.tracker==='azure-devops'?'AB#'+issue.id:/^\d+$/.test(tail)?'#'+tail:new URL(issue.url).hostname;
+  return {label,url:issue.url,title:'Requested item'+(issue.tracker?'':' (link only)'),...(issue.tracker?{}:{external:true as const}),requested:true};
+}
+
 /** Fill gaps in the workflow window with terminal receipts from the same delivery scope. */
 type RetainedCiEvent = TimedEvent & {identity:string;at:string};
 function retainedCiEvents(native:string,bindings:TicketBinding[],checks:CiCheck[],candidate:string,base:string,policyHash:string):RetainedCiEvent[] {
@@ -1236,6 +1244,8 @@ export class DashboardData {
     const delivery=deliveryState(intake,project,Date.now(),report);
     const messages = intake.messages ?? [], scopedMessages=messages.slice(intake.continuationMessageIndex??0);
     const tickets = bindings.map(ticketLink).filter((item):item is TicketLink=>!!item);
+    const requested = requestedIssueLink(intake.requestedIssue,bindings);
+    if (requested) tickets.push(requested);
     const native = this.artifactRoot(intake.id);
     const lastSpeaker = messages.at(-1)?.role;
     const reply = [...messages].reverse().find(message=>message.role==='assistant')?.content;

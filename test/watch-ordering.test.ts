@@ -62,3 +62,27 @@ test('progress uses each watcher’s ending delivery and the observation order',
     assert.deepEqual(drain('resumed'),['Before.','Same observation.','Goal already ended. After.']);
   }finally{queue.close();}
 });
+
+test('an activation does not report an ending again unless the goal\'s final state changed',t=>{
+  const queue=new WatchQueue(watchState(t),{autoOwnerWake:false});
+  try{
+    queue.register({name:'reader',events:['goal-ended']});
+    const base=Date.now();
+    const iso=(offset:number)=>new Date(base+offset).toISOString();
+    const ending=(key:string,state:'delivered'|'failed',at:number):WatchCandidate=>({key,stable:true,history:true,occurredAt:iso(at),
+      event:{kind:'goal-ended',project:'p',goal:'g1',ticket:null,reason:state==='delivered'?'Goal delivered.':'Goal failed.',state}});
+    const observe=(candidate:WatchCandidate[],offset:number)=>queue.observe({...snapshot([]),time:iso(offset),candidates:candidate});
+    const ended=()=>queue.wakeEventsAfter(0).events.filter(event=>event.kind==='goal-ended');
+    observe([],0);
+    observe([ending('end-1','delivered',100)],200);
+    assert.equal(ended().length,1);
+    // The activation sees the same delivered goal under a changed identity, and its earlier event and dedupe records are gone.
+    observe([],300);
+    observe([ending('end-after-activation','delivered',100)],400);
+    assert.equal(ended().length,1,'The delivered ending was already reported');
+    // A real change of state is reported once.
+    observe([],500);
+    observe([ending('end-after-fix','failed',100)],600);
+    assert.deepEqual(ended().map(event=>event.reason),['Goal delivered.','Goal failed.']);
+  }finally{queue.close();}
+});

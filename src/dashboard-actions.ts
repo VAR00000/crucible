@@ -44,12 +44,17 @@ export function pendingRequestDirectory(state:string,intake:string,invocation:st
 
 /** What the page can ask for. Every action goes through the same path as the CLI or the Orchestrator. */
 export interface ActionRequest {kind:string; intake?:string; text?:string; project?:string; revision?:number;
+  /** An existing tracker item (URL or id) a Start work request names. */
+  issue?:string;
+  /** The goal and ticket a Start work request came from (`start-request`); `goal` is also a superagent's watch scope (`superagent-scope`). */
+  goal?:string; ticket?:string;
   releaseId?:string;
   offer?:string;
   name?:string; event?:string; paused?:boolean; grant?:import('./superagent-queue.ts').SuperagentPermission[]; revoke?:import('./superagent-queue.ts').SuperagentPermission[];
   /** The projects a superagent holds owner authority for after the change; `*` is every project. */
   ownerProjects?:string[];
   limits?:Partial<import('./superagent-queue.ts').WakeLimits>;
+  events?:string[];
   /** The goal outcome a Re-check addresses. */
   outcome?:string;
   /** The worker request an approve or decline answers. */
@@ -168,7 +173,16 @@ export async function performAction(state:string,request:ActionRequest,options:{
       if (!project) return {ok:false,message:'Choose a project.'};
       const file = projectFile(state,project);
       if (!file) return {ok:false,message:`No project file is known for ${project.id}; start it once with crucible chat or intake.`};
-      await launch(['intake',file,message(state,text)]);
+      const issue = typeof request.issue==='string' ? request.issue.trim() : '';
+      // The CLI runs detached, so refuse here what it would refuse; the resolved URL or id never reads as an option.
+      let named:string|undefined;
+      if (issue) {
+        try {
+          const {resolveRequestedIssue}=await import('./tracker.ts');
+          named=resolveRequestedIssue(project,issue).url;
+        } catch (error) {return {ok:false,message:error instanceof Error?error.message:String(error)};}
+      }
+      await launch(['intake',file,message(state,text),...(named?['--issue',named]:[])]);
       // New work on an archived project brings it back.
       (await import('./dashboard-archive.ts')).setArchived(state,project.id,false);
       return {ok:true,message:'Sent to the Orchestrator. Its answer appears here in a moment.'};

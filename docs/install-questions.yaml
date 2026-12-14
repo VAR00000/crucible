@@ -89,7 +89,7 @@
   default: true
   default_explain: Copy the skill for the selected agent tool and register a local identity named superagent.
   input: true to set up the superagent or false to skip.
-  change: Use crucible superagent install or crucible superagent remove.
+  change: Use crucible superagent install or crucible superagent remove, and crucible superagent scope to change its project or goal.
 - id: Q15
   ask: Should Windows start the Crucible dashboard automatically?
   explain: A task for this Windows account checks the dashboard at sign-in, at boot where permitted, and every five minutes.

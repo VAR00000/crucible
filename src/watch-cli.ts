@@ -6,6 +6,7 @@ import {repositoryState} from './startup.ts';
 import type {WatchEvent,WatchKind} from './watch-events.ts';
 import {copyLegacyWatchQueue,WatchDetectorOffline,WatchQueue,type WatchWake} from './watch-queue.ts';
 import {prepareHookRegistration} from './watch-security.ts';
+import {splitList} from './option-list.ts';
 import {reportOutput} from './report-output.ts';
 import type {SuperagentActor} from './superagent-queue.ts';
 
@@ -64,7 +65,7 @@ export async function watchCommand(command:WatchCommand,fields:ReadonlyMap<strin
       throw Error('Use --as with the installed superagent’s credential to read or acknowledge that registration.');
     switch(command) {
       case 'register': {
-        const events=fields.get('events')?.split(',') as WatchKind[]|undefined;
+        const events=fields.has('events')?splitList(fields.get('events')) as WatchKind[]:undefined;
         queue.register({name:name!,project:fields.get('project'),goal:fields.get('goal'),events,wake});
         break;
       }

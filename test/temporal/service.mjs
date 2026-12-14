@@ -19,16 +19,24 @@ import { executeFixture } from '../fixture-process.ts';
 import { Context } from '@temporalio/activity';
 import { createFactoryWorker } from '../../src/temporal/create-worker.mjs';
 import { acquireDispatchSlotWithSample } from '../../src/temporal/triage-activities.mjs';
+import { acquireGoalSlotWithSample } from '../../src/temporal/goal-preparation.ts';
 import { GB } from '../../src/parallelism.ts';
 
 const execute = promisify(execFile);
 // A dev server restarted on a busy hosted Windows runner can take over a minute to serve (#818).
 const fixtureReadinessTimeoutMs = process.env.GITHUB_ACTIONS === 'true' && process.platform === 'win32' ? 150_000 : 60_000;
 
+/** A machine with headroom: the shared test host's own load must not hold a fixture's admission. */
+const fixtureMachine = () => ({ cores: 4, totalMemory: 16 * GB, freeMemory: 10 * GB, cpu: 0.2, at: Date.now() });
+
 /** Use the fixture repository's real dispatch slots with headroom for its controlled Node processes. */
 export function acquireFixtureDispatchSlot(invocation, owner, workflowId, wait) {
-  return acquireDispatchSlotWithSample(invocation, owner, workflowId, wait,
-    () => ({ cores: 4, totalMemory: 16 * GB, freeMemory: 10 * GB, cpu: 0.2, at: Date.now() }));
+  return acquireDispatchSlotWithSample(invocation, owner, workflowId, wait, fixtureMachine);
+}
+
+/** Use the real goal admission and source slots on a machine with headroom. */
+export function acquireFixtureGoalSlot(manifest, owner, wait) {
+  return acquireGoalSlotWithSample(manifest, owner, wait, fixtureMachine);
 }
 
 /** Execute a fixture's short Node commands and retain the receipts read by the real assessment activities. */

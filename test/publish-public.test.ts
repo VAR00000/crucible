@@ -431,6 +431,32 @@ test('canary notes include changelog fragments and stable refuses them until fol
   assert.ok(calls.includes('## Changelog\n\n- The first fragment.\n- Its second entry.\n- The second fragment.\n- A folded change.\n-F\n'),calls);
 });
 
+test('a later canary lists only the entries added since the previous canary, with the full list folded', t => {
+  const f = fixture(t);
+  f.prepareHotfix();
+  f.put('CHANGELOG.md','# Changelog\n\n## '+version+'\n\n- A folded change.\n\n## 5.4.2\n\n'+changelogSection+'\n');
+  f.put('changes/1-first.md','- The first fragment.\n  It continues here.\n');
+  const first = f.publish(f.commit('Publish the first canary'),'--channel','canary','--merge');
+  assert.equal(first.status,0,first.stderr);
+  assert.ok(readFileSync(f.log,'utf8').replaceAll('\r','').includes('## Changelog\n\n- The first fragment.\n  It continues here.\n- A folded change.\n-F\n'));
+  f.put('changes/2-second.md','- The second fragment.\n');
+  const second = f.publish(f.commit('Publish the second canary'),'--channel','canary','--merge');
+  assert.equal(second.status,0,second.stderr);
+  assert.ok(readFileSync(f.log,'utf8').replaceAll('\r','').includes('## Changes since the previous canary\n\n- The second fragment.\n\n'+
+    '<details>\n<summary>All changes in '+version+' so far</summary>\n\n'+
+    '- The first fragment.\n  It continues here.\n- The second fragment.\n- A folded change.\n\n</details>\n-F\n'),
+    readFileSync(f.log,'utf8'));
+  // A canary commit without a tag was never released: the next canary still lists its entries. Point the second
+  // tag at the first canary, which keeps the tag sequence and leaves the second canary commit untagged.
+  const tags = git(f.bare,'tag','--list','*-canary.*').split(/\r?\n/).sort();
+  git(f.bare,'tag','-f',tags.at(-1)!,tags[0]+'^{commit}');
+  f.put('changes/3-third.md','- The third fragment.\n');
+  const third = f.publish(f.commit('Publish the third canary'),'--channel','canary','--merge');
+  assert.equal(third.status,0,third.stderr);
+  assert.ok(readFileSync(f.log,'utf8').replaceAll('\r','').includes('## Changes since the previous canary\n\n- The second fragment.\n'+
+    '- The third fragment.\n\n<details>'),readFileSync(f.log,'utf8'));
+});
+
 test('canary notes accept fragments when the version section is still empty', t => {
   const f = fixture(t);
   f.prepareHotfix();

@@ -337,7 +337,7 @@ export function installSuperagent(queue:WatchQueue,state:string,root:string,inpu
   if(existing&&queue.superagents.isSuperagent(input.name)){
     const {tool,credential}=queue.superagents.credential(input.name);
     if(!adopt&&(tool!==input.tool||existing.project!==input.project||existing.goal!==input.goal))
-      throw Error('A superagent with that name is already registered with a different tool or scope.');
+      throw Error('A superagent with that name is already registered with a different tool or scope. Change its scope in place with crucible superagent scope '+input.name+'.');
     if(input.keepSkill)return {...queue.superagents.get(input.name),registration:input.name,
       tokenFile:superagentTokenFile(state,credential,env),adopted:true};
     return refreshSuperagentSkill(queue,state,root,input.name,env);

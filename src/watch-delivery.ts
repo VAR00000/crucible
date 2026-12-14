@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process';
 import {createHmac} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
-import {chatSendBudgetMs,claudeSessionLookup,resolveClaudeSession,type ClaudeSessionLookup} from './claude-sessions.ts';
+import {chatSendBudgetMs,claudeSessionLookup,resolveClaudeSession,retryClaudeSession,type ClaudeSessionLookup} from './claude-sessions.ts';
 import {chatMessage,claudeChatSender,type ChatSender} from './superagent-chat.ts';
 import {codexChatSender,codexChatSessions} from './codex-chat.ts';
 import {copilotChatSender,copilotChatSessions} from './copilot-chat.ts';
@@ -145,7 +145,17 @@ export class WatchDelivery {
       const target=await resolveClaudeSession(transport.lookup,claim,signal,chatToolName[claim.tool]);
       if('failure' in target)failure=target.failure;
       else if(signal.aborted)failure='Chat send timed out or stopped.';
-      else {reached=target.name;failure=await transport.send(reached,chatMessage(claim),signal,claim.sessionId??undefined);}
+      else {
+        reached=target.name;
+        const text=chatMessage(claim),tried=[reached];
+        failure=await transport.send(reached,text,signal,claim.sessionId??undefined);
+        // A renamed session refuses the old name. Read the listing again and retry once under the name it answers to now.
+        if(failure&&/ not found\./.test(failure)&&!signal.aborted){
+          const next=await retryClaudeSession(transport.lookup,claim,tried,signal,chatToolName[claim.tool]);
+          if(next&&'failure' in next)failure=next.failure;
+          else if(next&&!signal.aborted){reached=next.name;failure=await transport.send(reached,text,signal,claim.sessionId??undefined);}
+        }
+      }
     }
     catch {failure='Chat send command could not start.';}
     const retryAt=this.now()+this.retryMs*2**Math.min(claim.attempt-1,4);

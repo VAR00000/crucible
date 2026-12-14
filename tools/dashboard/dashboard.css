@@ -503,3 +503,5 @@ html.boot-failed .boot-status { color:var(--blocked); font-weight:600; }
 .sheet-panel { overscroll-behavior:contain; will-change:transform; }
 .sheet-backdrop { touch-action:none; }
 html.sheet-open, html.sheet-open body { overflow:hidden; overscroll-behavior:none; }
+.superagent-items > li.superagent-selected { outline:2px solid var(--accent-0,currentColor); outline-offset:2px; border-radius:6px; }
+.superagent-decision:focus { outline:2px solid var(--accent-0,currentColor); }

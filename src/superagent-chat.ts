@@ -50,6 +50,16 @@ export function chatMessage(claim:ChatClaim) {
       session?`Hosted session: ${session}\nStop this hosted session.`:
         'Stop any hosted session you launched for this request, including a launch still in progress.'].join('\n');
   }
+  if(kind==='start-request'&&claim.event.startRequest){
+    const {text,goal:sourceGoal,ticket:sourceTicket,issue}=claim.event.startRequest;
+    // The brief carries the whole request; the message stays short.
+    return [...lines.slice(0,2),`Request: ${clip(text.replace(/\s+/g,' '),360)}`,
+      ...sourceGoal?[`From goal: ${clip(sourceGoal.replace(/\s+/g,' '),60)}${sourceTicket?` (ticket ${clip(sourceTicket.replace(/\s+/g,' '),60)})`:''}`]:[],
+      ...issue?[`Existing work item: ${clip(issue,300)} (pass --issue with it to crucible intake)`]:[],
+      `crucible superagent brief ${id} --as ${claim.name}`,
+      'Follow the crucible-intake skill: claim, run crucible intake with the request (or ask the owner), then',
+      `crucible superagent complete ${id} --intake <id> --reason "<result>" --as ${claim.name}`].join('\n');
+  }
   if(kind==='hold-resolved'&&resolution){
     lines.push(`Resolved event: ${relatedEvent}`,`Resolved by ${resolution.actor} at ${resolution.at}`,`Decision: ${clip(resolution.decision,300)}`);
     if(note)lines.push(clip(note,300));

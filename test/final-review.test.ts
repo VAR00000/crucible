@@ -457,7 +457,8 @@ process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comm
   assert.deepEqual(held.waiting,{...waiting,conflicts:[]});
   reply({message:'I could not produce a verdict.'});
   const malformed=await read();
-  assert.deepEqual(malformed,{status:'invalid',candidate,fingerprint:first.fingerprint,directory});
+  assert.deepEqual(malformed,{status:'invalid',candidate,fingerprint:first.fingerprint,directory,
+    reason:'The final review did not name the reviewed candidate '+candidate.slice(0,12)+' in its verdict.'});
   reply({candidate,pass:false,findings:['The export is missing its header.'],waiting});
   const rejected=await read();
   assert.ok('pass' in rejected && !rejected.pass);
@@ -465,7 +466,10 @@ process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comm
   reply({candidate,pass:true,findings:[],evidence:['Observed the export'],goalEvidence:['The archive contains that export'],conformance:[],waiting});
   assert.equal((await read() as {pass?:boolean}).pass,true);
   reply({candidate,pass:false,findings:[],waiting});
-  assert.deepEqual(await read(),{status:'invalid',candidate,fingerprint:first.fingerprint,directory});
+  assert.deepEqual(await read(),{status:'invalid',candidate,fingerprint:first.fingerprint,directory,
+    reason:'The final review rejected the goal without a finding.'});
+  reply({candidate,pass:true,findings:[],evidence:['Observed the export'],conformance:[]});
+  assert.match((await read() as {reason?:string}).reason!,/passed without observed evidence/);
 
   writeFileSync(edition,'fail');
   const failed=await captureGithubIssue(sources[0]!.url,'failed',join(root,'failed'),repo);
@@ -672,4 +676,54 @@ test('the final review of a stage needs its conformance review and a required se
   assert.ok('pass' in old&&old.pass);
   writeFileSync(join(directory,'stdout.log'),JSON.stringify({candidate,pass:true,findings:[],evidence:['Observed'],goalEvidence:['Observed']}));
   assert.ok('pass' in await readAggregateGoalReview(manifest,legacy,directory));
+});
+
+// Public #45: a goal that began in a bootstrap repository keeps its empty `checks` on the goal's project, so the final
+// review's assignment carried an empty checks list and its Verifier could not name any check result.
+test('the final review of a bootstrap goal carries the checks the setup ticket declared, against the target as its base',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-bootstrap-final-review-'));
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  const repo=join(root,'repo');
+  mkdirSync(repo);
+  const git=new GitDelivery(),identity=['-c','user.name=Fixture','-c','user.email=fixture@example.invalid'];
+  await git.command(repo,'init','-b','main');
+  writeFileSync(join(repo,'crucible.json'),JSON.stringify({id:'fixture',repo:'.',target:'main',
+    checks:[{name:'lint',executable:'node',args:['-v']},{name:'tests',executable:'node',args:['-v']}]}));
+  await git.command(repo,'add','crucible.json');
+  await git.command(repo,...identity,'commit','-m','Set up project checks');
+  const project={id:'fixture',repo,target:'main',checks:[],bootstrap:true as const,tracker:{type:'none' as const}};
+  const base=await git.target(project);
+  writeFileSync(join(repo,'feature.txt'),'feature');
+  await git.command(repo,'add','feature.txt');
+  await git.command(repo,...identity,'commit','-m','Last ticket');
+  const candidate=await git.command(repo,'rev-parse','HEAD');
+  await git.command(repo,'reset','--hard',base);
+  const acceptance=['Set up checks','Add the feature'];
+  const brief={outcome:'Add the feature',acceptance,dependencies:[]};
+  const intake=store.createIntake(project.id,brief.outcome,{project,brief});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const keys=['gate-setup','feature'];
+  const ready=store.updateIntake(intake.id,intake.revision,{instructions:captureInstructions(root),plan:keys.map((key,index)=>({
+    key,...(index===0?{gateSetup:true as const}:{}),outcome:caseOutcome(key,acceptance[index]!),acceptance:[acceptance[index]!],covers:[index],
+    dependencies:index?[keys[0]!]:[],
+  }))});
+  const manifest=await captureGoalManifest(store,ready.id,ready.revision,join(root,'native',intake.id,'artifacts','temporal-'+ready.revision));
+  const receipts:AggregateOutcomeEvidence[]=[
+    {key:'gate-setup',status:'Delivered',workflowId:'gate-setup',evidenceDirectory:join(root,'gate-setup'),candidate:base,briefRevision:1,deliveredCommits:[base]},
+    {key:'feature',status:'Verified',workflowId:'feature',evidenceDirectory:join(root,'feature'),candidate,briefRevision:1},
+  ];
+  const review=await prepareAggregateGoalReview(manifest,receipts,'bootstrap-review',{key:'feature',base,candidate},true,undefined,{});
+  const task=suppliedAssignment(readInvocationInput(review.invocation)) as {checks?:{name:string}[];base?:string;candidate?:string}|undefined;
+  assert.deepEqual(task?.checks?.map(check=>check.name),['lint','tests']);
+  assert.equal(task?.candidate,candidate);
+  assert.equal(task?.base,base,'the reviewer diffs the candidate against the target, not against itself');
+  // Every unusable read names its cause, so a repeated hold says why.
+  const directory=review.invocation.directory;
+  mkdirSync(directory,{recursive:true});
+  writeFileSync(join(directory,'stdout.log'),JSON.stringify({candidate,pass:true,findings:[],evidence:['Observed'],goalEvidence:['Observed'],conformance:[]}));
+  assert.match((await readAggregateGoalReview(manifest,review,join(root,'elsewhere')) as {reason?:string}).reason??'',/another review/);
+  await git.command(review.invocation.cwd,...identity,'commit','--allow-empty','-m','Moved');
+  assert.match((await readAggregateGoalReview(manifest,review,directory) as {reason?:string}).reason??'',/worktree no longer holds the candidate/);
 });

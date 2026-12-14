@@ -32,7 +32,7 @@ for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`
     assert.deepEqual((await tiles.allInnerTexts()).map(label=>label.replace(/\s+\d+$/,'')),['Needs you','Running','Up next','Delivered in the last 24 hours']);
     const start = page.getByRole('button',{name:'Start work',exact:true});
     const row = page.locator('[data-desk-row]',{has:page.getByRole('button',{name:/#8 Add --version/})});
-    assert.equal(await row.locator('td').count(),5);
+    assert.equal(await row.locator('td').count(),6);
     const ticket = row.locator('.desk-ticket');
     if (phone) {
       assert.equal(await row.locator('.desk-field-label').count(),0);

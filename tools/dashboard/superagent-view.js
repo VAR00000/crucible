@@ -9,9 +9,37 @@ const localWarnings=new WeakMap();
 const limitFields=[['minIntervalMs','Minimum interval (seconds)',1000,86400],['runsPerHour','Runs per hour',1,3600],
   ['runsPerDay','Runs per day',1,86400],['maxRunMs','Maximum duration (seconds)',1000,86400]];
 
+/** The goal a superagent started from an owner's Start work request, linked back to the request (#41). */
+export function superagentRequestLink(h,request){
+  return request?h('p',{class:'superagent-attribution'},'Requested through ',h('strong',null,request.superagent),' · ',
+    h('a',{href:'/superagent?event='+encodeURIComponent(request.event)},'Start request')):null;
+}
+
+/** A link key that outlives log trimming: the event and the action, falling back to the row id for rows without an event. */
+export const decisionKey=row=>row.event?row.event+':'+row.action:String(row.id);
 export function superagentDecisionLink(h,answer){
   return answer?h('p',{class:'superagent-attribution'},'Answered by ',h('strong',null,answer.superagent),answer.authority?' as owner ':' ',
-    h('a',{href:'/superagent?decision='+encodeURIComponent(answer.id)},'Superagent decision')):null;
+    h('a',{href:'/superagent?decision='+encodeURIComponent(decisionKey(answer))},'Superagent decision')):null;
+}
+/** The newest row for a link key (`event:action`) or a plain row id, from the answers and the log. */
+export function findDecision(rows,key){
+  if(!key)return undefined;
+  return rows.filter(row=>String(row.id)===key||decisionKey(row)===key).sort((a,b)=>b.id-a.id)[0];
+}
+
+/**
+ * Where Start work goes for a project: `{superagent}` when a connected superagent holds its start grant, `{fallback,reason}` when one
+ * holds it but cannot take the request now (the composer says why), nothing without a start grant (#41).
+ */
+export function startRoute(snapshot,project){
+  const holders=(snapshot?.registrations??[]).filter(row=>row.superagent?.startGrants?.some(grant=>grant.project===project)&&
+    (!row.project||row.project===project)&&!row.goal);
+  const ready=holders.find(row=>!row.paused&&!row.superagent.pause&&row.chat&&!row.chat.failure);
+  if(ready)return {superagent:ready.name};
+  const row=holders[0];
+  if(!row)return undefined;
+  const reason=row.paused||row.superagent.pause?row.name+' is paused':row.chat?.failure?row.name+' is unreachable':row.name+' has no connected chat';
+  return {fallback:row.name,reason};
 }
 
 export function superagentWarningEvents(snapshot){
@@ -22,15 +50,22 @@ export function superagentWarningEvents(snapshot){
     .map(row=>row.event);
 }
 
-function warningRow(h,event,message,handle,now,time=event.time){
+function warningRow(h,event,message,handle,now,time=event.time,direct=undefined){
   return h('p',{class:'banner superagent-warning'},
     h('time',{dateTime:time,title:time},clock(time,now)),' ',
     message??(event.kind==='escalation'
       ? 'Superagent escalation'+(event.superagent?' for '+event.superagent:'')+' · '+event.reason
       : 'Superagent event unhandled: '+event.reason),' ',
     h('a',{href:'/superagent?event='+encodeURIComponent(event.id)},'View event'+(event.ticket?' '+event.ticket:'')),
+    direct?h('button',{type:'button',class:'desk-link',onclick:direct},'Send to the Orchestrator directly'):null,
     handle?h('button',{type:'button',class:'desk-link',onclick:()=>handle(event.id)},'Mark handled'):null);
 }
+
+/** A missed start-request's text, for the direct send the owner is offered; the escalation names its request. */
+const startOf=(rows,event)=>{
+  const source=event.startRequest?event:rows.get(event.relatedEvent)?.event;
+  return source?.startRequest?source:undefined;
+};
 
 export function superagentWarnings(h,snapshot){
   return superagentWarningEvents(snapshot).map(event=>warningRow(h,event));
@@ -51,7 +86,7 @@ function saveWarnings(mount,state){
 }
 
 export function dashboardWarnings(mount,h,view,options){
-  const {problem,offline,refreshedAt,handle,now=Date.now()}=options;
+  const {problem,offline,refreshedAt,handle,direct,now=Date.now()}=options;
   const snapshot=view?.superagent;
   const rows=new Map((snapshot?.events??[]).map(row=>[row.event.id,row]));
   const events=new Map(superagentWarningEvents(snapshot).map(event=>[event.id,{event}]));
@@ -125,13 +160,14 @@ export function dashboardWarnings(mount,h,view,options){
     dashboardWarnings(mount,h,view,options);
   };
   const warnings=[...events.values()];
-  const key=JSON.stringify([shown.map(([message,time])=>[message,time,clock(time,now)]),!!handle,
+  const key=JSON.stringify([shown.map(([message,time])=>[message,time,clock(time,now)]),!!handle,!!direct,
     warnings.map(row=>[row,clock(row.time??row.event.time,now)])]);
   if(mount.dataset.key===key)return;
   mount.dataset.key=key;
   const expanded=mount.querySelector('details')?.open??false;
   const items=[...warnings.map(({event,message,time})=>warningRow(h,event,message,handle??(()=>
-    dismiss(message??event.id,message===undefined?{eventId:event.id,time:event.time}:undefined)),now,time)),
+    dismiss(message??event.id,message===undefined?{eventId:event.id,time:event.time}:undefined)),now,time,
+    direct&&startOf(rows,event)?()=>direct(startOf(rows,event),event):undefined)),
     ...shown.map(([message,time])=>h('p',{class:'banner'},h('time',{dateTime:time,title:time},clock(time,now)),
       ' ',h('span',{class:'warning-message'},message),
       h('button',{type:'button',class:'desk-link',onclick:()=>dismiss(message)},'Mark handled')))];
@@ -195,6 +231,17 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
       h('button',{type:'submit',class:'secondary'},'Save permissions'));
     return kept('superagent-permissions:'+name,null,h('summary',null,'Change permissions'),form);
   };
+  // Start is granted per project, and a stale grant is re-approved by granting it again from the project as it is now (#42).
+  const startEditor=(name,grants,{project,goal})=>{
+    if(!owner||goal)return null;
+    const approved=new Set(grants.map(grant=>grant.project));
+    const choices=(project?[project]:projects).filter(item=>!approved.has(item));
+    return h('div',{class:'superagent-start-grants'},
+      grants.map(grant=>command('Re-approve start for '+grant.project,'superagent-start-grant',{name,project:grant.project},
+        `Approve the current checks and worker permissions of ${grant.project} for ${name}?`)),
+      choices.map(item=>command('Grant start for '+item,'superagent-start-grant',{name,project:item},
+        `Let ${name} start work in ${item} with its current checks and worker permissions?`)));
+  };
   const limitEditor=(name,limits)=>{
     if(!owner)return null;
     const draft=limitDrafts.get(name);
@@ -213,13 +260,13 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
   const listeners=registrations.map(entry=>{
     const {name,superagent,paused}=entry;
     const waking=superagent?.waking,resume=paused||!!waking?.pausedReason;
-    const chatConnected=!!entry.chat&&!entry.chat.failure&&!paused;
+    const chatConnected=!!entry.chat&&!entry.chat.failure&&!paused,chatUnreachable=!!entry.chat?.failure&&!paused;
     // Automatic waking covers holds without a listening session; only a superagent that cannot be woken is a warning (#677).
     const wakes=!!waking&&!paused&&!waking.pausedReason,stuck=!!waking&&!wakes;
-    const status=paused?'Paused':chatConnected?'Chat connected':superagent?(superagent.listening?'Listening':
+    const status=paused?'Paused':chatConnected?'Chat connected':chatUnreachable?'Chat unreachable':superagent?(superagent.listening?'Listening':
       waking?.run&&wakes?'Awake':wakes?'Wakes automatically':stuck?'Cannot be woken':'Not listening'):'Registered';
     return h('li',null,title(name,status,
-      chatConnected||superagent?.listening||wakes?'listening':stuck?'unhandled':resume||superagent?'quiet':''),
+      chatConnected||superagent?.listening||wakes?'listening':stuck||chatUnreachable?'unhandled':resume||superagent?'quiet':''),
       data([['Tool and wake method',[superagent?.tool,entry.method].filter(Boolean).join(' · ')],
         ['Scope',[entry.project,entry.goal].filter(Boolean).join(' / ')||'All goals'],['Events',entry.events.join(', ')],
         ['Last event',entry.lastEvent?h('a',{href:'/superagent?event='+encodeURIComponent(entry.lastEvent)},entry.lastEvent):'None'],
@@ -237,12 +284,14 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
         ]:[])]),
       paused&&superagent?h('p',{class:'muted'},'Paused by '+(superagent.pause?.by??'owner'),
         superagent.pause?.at?[' · ',date(h,superagent.pause.at)]:null):null,
-      entry.chat?.failure?h('p',{class:'superagent-escalated'},'chat unreachable: '+entry.chat.failure):null,
+      entry.chat?.failure?h('p',{class:'superagent-escalated'},'chat unreachable: '+entry.chat.failure+(/ not found\./.test(entry.chat.failure)?
+        ' Reconnect it from the chat with: crucible superagent connect --session "<current name>" --as '+name:'')):null,
       entry.chat?.replacementFailures?.map(({session,reason})=>h('p',{class:'superagent-escalated'},
         'Previous chat '+session+' unreachable: '+reason)),
       waking?.pausedReason?h('p',{class:'superagent-escalated'},waking.pausedReason):null,
       superagent?permissionEditor(name,superagent.permissions.filter(permission=>permission!=='start'&&permission!=='owner'),
         superagent.ownerProjects??[],entry):null,
+      superagent?startEditor(name,superagent.startGrants??[],entry):null,
       waking?limitEditor(name,waking.limits):null,
       owner?h('div',{class:'superagent-controls'},command((resume?'Resume ':'Pause ')+name,'superagent-pause',{name,paused:!resume}),
         waking?command('Reset standing session','superagent-reset-session',{name}):null,
@@ -259,6 +308,10 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
     h('p',null,event.reason),event.note?h('p',null,event.note):null,
     data([['Event',h('code',null,event.id)],['Detected',date(h,event.time)],
       ...(event.relatedEvent?[['Related event',h('a',{href:'/superagent?event='+encodeURIComponent(event.relatedEvent)},event.relatedEvent)]]:[]),
+      ...(event.startRequest?[['Request',event.startRequest.text],
+        ...(event.startRequest.goal?[['Asked from',[event.startRequest.goal,event.startRequest.ticket].filter(Boolean).join(' / ')]]:[]),
+        ...(event.startRequest.issue?[['Existing work item',h('a',{href:event.startRequest.issue,target:'_blank',rel:'noopener noreferrer'},event.startRequest.issue)]]:[]),
+        ...(event.startRequest.intake?[['Started goal',h('a',{href:'/#detail='+encodeURIComponent(event.startRequest.intake)},event.startRequest.intake)]]:[])]:[]),
       ...(event.project||event.goal||event.ticket?[['Scope',[event.project,event.goal,event.ticket].filter(Boolean).join(' / ')]]:[]),
       ...(names.length?[['Listeners',names.join(', ')]]:[])]),
     claim?h('p',null,'Claimed by '+claim.name,' since ',date(h,claim.since),' · lease until ',date(h,claim.until)):null,
@@ -270,16 +323,34 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
     data([['Actor',row.superagent+(row.authority?' (as owner)':'')],['Result',row.result],['Time',date(h,row.time)],
       ...(row.event?[['Event',h('a',{href:'/superagent?event='+encodeURIComponent(row.event)},row.event)]]:[]),
       ...(row.reason?[['Reason',row.reason]]:[])]));
-  const selected=[...log,...answers].find(row=>String(row.id)===selection.decision);
+  const selected=findDecision([...log,...answers],selection.decision);
+  const inLog=selected&&log.find(row=>row.id===selected.id);
   const event=events.find(row=>row.event.id===selection.event);
+  const decisionCard=selection.decision?h('section',{class:'card superagent-selected superagent-decision',id:'superagent-decision',tabindex:'-1',
+    'aria-label':'Superagent decision'},h('h3',null,'Superagent decision'),
+    selected?[actionDetails(selected),h('p',{class:'superagent-decision-links'},
+      selected.event?h('a',{href:'/superagent?event='+encodeURIComponent(selected.event)},'Event '+selected.event):null,
+      selected.event&&selected.goal?' · ':null,
+      selected.goal?h('a',{href:'/#detail='+encodeURIComponent(selected.goal)+(selected.outcome?'&ticket='+encodeURIComponent(selected.outcome):'')},'Goal '+selected.goal):null)]
+    :h('p',null,'Decision '+selection.decision+' is not in the recent action log.')):null;
   page.replaceChildren(...[
     h('header',{class:'superagent-heading'},h('h2',{id:'superagent-title',tabindex:'-1'},'Superagent'),clockLine()),
-    selected?h('section',{class:'card superagent-selected','aria-label':'Superagent decision'},h('h3',null,'Superagent decision'),actionDetails(selected)):null,
+    decisionCard,
     event?block('Selected event',[eventRow(event)],''):null,
     h('div',{class:'superagent-grid'},h('div',null,block('Listeners',listeners,'No watcher registrations.'),block('Schedules',scheduleRows,'No schedules.')),
       h('div',null,block('Events',events.filter(row=>row!==event).map(eventRow),'No events.'),
-        block('Action log',log.map(row=>h('li',null,kept('superagent-log:'+row.id,null,
+        block('Action log',log.map(row=>h('li',inLog?.id===row.id?{class:'superagent-selected','data-selected':'true'}:null,kept('superagent-log:'+row.id,
+          inLog?.id===row.id?{open:true}:null,
           h('summary',null,row.superagent+(row.authority?' (as owner)':'')+' · '+row.action+' · ',date(h,row.time)),actionDetails(row)))),'No actions recorded.'))),
   ].filter(Boolean));
+  // A new link target comes into view once; later live refreshes keep the owner's scroll position.
+  const target=JSON.stringify([selection.decision,selection.event]);
+  if(selection.decision||selection.event){
+    if(page.dataset.target!==target&&!page.hidden){
+      page.dataset.target=target;
+      const card=page.querySelector('#superagent-decision')??page.querySelector('.superagent-selected');
+      card?.focus({preventScroll:true});card?.scrollIntoView({block:'start'});
+    }
+  }else delete page.dataset.target;
   if(focus)[...page.querySelectorAll('[data-superagent-focus]')].find(item=>item.dataset.superagentFocus===focus)?.focus({preventScroll:true});
 }

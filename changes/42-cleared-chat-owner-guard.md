@@ -1,0 +1,4 @@
+- After `/clear` in a chat window, `crucible setup status` now agrees with the owner-only guard: the same window is `chatHere: true` with the match kind (`chatMatch`), through one shared rule. The guard still treats a cleared conversation as the connected chat.
+- An owner-only refusal from a connected chat names the identity and why the window counts as connected (session ID or process ancestry, including after `/clear`) and points to the dashboard Superagent page.
+- The dashboard Superagent page grants a per-project `start` and re-approves a stale one with one click. The stale `fix` text and start refusals link to that page, with the CLI command as the alternative.
+- A start grant approved while a project was a bootstrap repository is no longer stale only because the project's own delivered setup ticket declared its checks; any other checks change still makes it stale.

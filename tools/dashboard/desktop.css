@@ -150,6 +150,7 @@ button.desk-filter-toggle, .desk-filter-chips { display: none; }
 .desk-queue-total { margin-left: auto; white-space: nowrap; font-size: 12px; }
 .desk-table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; }
 .desk-col-ticket { width: 38%; }
+.desk-col-project { width: clamp(88px, 10vw, 150px); }
 .desk-col-status { width: 134px; }
 .desk-col-role { width: clamp(112px, 12vw, 188px); }
 .desk-col-updated { width: 104px; }
@@ -178,7 +179,7 @@ button.desk-sort { width: 100%; min-height: 38px; display: flex; gap: 5px; align
 .desk-ticket strong { font-size: 13.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; }
 .desk-contributor .desk-ticket strong { color: var(--soft); font-weight: 400; }
 .desk-ticket-number { color: var(--muted); font: 12px/1.4 var(--desk-mono); white-space: nowrap; }
-.desk-table .desk-ticket-number { flex: none; min-width: 36px; }
+.desk-table .desk-ticket-number { flex: none; min-width: 36px; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; }
 .desk-table time { font: 11px/1.45 var(--desk-mono); color: var(--muted); }
 .desk-chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; white-space: nowrap; border-radius: 20px;
@@ -325,6 +326,7 @@ html.graph-full .desk-graph-section > header { display: none; }
 .desk-detail-links { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
 @media (min-width: 1024px) and (max-width: 1150px) {
   .desk-col-ticket { width: 35%; }
+  .desk-col-project { width: 84px; }
   .desk-col-status { width: 126px; }
   .desk-col-role { width: 98px; }
   .desk-col-updated { width: 84px; }
@@ -546,3 +548,22 @@ button.primary { box-shadow:inset 0 1px 0 #ffffff35,0 2px 5px #0002; }
   .desk-queue .desk-cell-value { white-space:normal; overflow-wrap:anywhere; }
   .desk-detail-heading { padding-block:16px; }
 }
+
+/* Resizable columns: a wide table scrolls inside its frame instead of clipping. */
+.desk-table-wrap, .now-table-wrap { overflow-x:auto; }
+.desk-table thead th { position:relative; }
+.desk-resize { position:absolute; top:0; right:-4px; bottom:0; z-index:1; width:9px; cursor:col-resize; touch-action:none; }
+.desk-resize::after { content:""; position:absolute; top:9px; bottom:9px; left:4px; width:1px; background:var(--line-strong); }
+.desk-resize:is(:hover,:focus-visible,:active)::after { width:2px; left:3px; background:var(--lilac); }
+.desk-resize:focus-visible { outline:none; }
+.desk-cell-project .desk-cell-value { color:var(--soft); }
+.now-filters { margin-bottom:16px; border:1px solid var(--line); border-radius:var(--desk-radius); }
+@media (max-width:1023px) {
+  .desk-resize { display:none; }
+  .now-filters { display:flex; flex-direction:column; align-items:stretch; }
+  .desk-queue .desk-cell-project { display:none; }
+  .now-board .desk-cell-project { grid-column:1 / -1; }
+  .now-board .desk-cell-project .desk-field-label { display:none; }
+  .now-board .desk-cell-project .desk-cell-value { font-size:15px; color:var(--muted); }
+}
+.desk-table thead th:last-child .desk-resize { right:0; }

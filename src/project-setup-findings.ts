@@ -6,7 +6,7 @@ import {recordedArchitecture} from './architecture.ts';
 import {insidePath} from './path-identity.ts';
 import {missingChecks,type Project} from './project.ts';
 import {projectGitEnvironment} from './project-git-environment.ts';
-import {parseTrackerConfig,projectTracker} from './tracker.ts';
+import {parseTrackerConfig,projectTracker,trackerLinkHint} from './tracker.ts';
 import {installedGit} from './windows-long-paths.ts';
 
 export interface DraftableSetupFinding {
@@ -134,7 +134,7 @@ export function projectSetupFindings(project:SetupConfiguration,listing:SetupFil
   else if(includeReady)findings.push({kind:'checks',line:project.checks.length?'Check commands are configured.':'No check commands are configured.',
     ...(project.checks.length?{ready:true as const}:{})});
   if(projectTracker(project).type==='none') findings.push({kind:'tracker',
-    line:'No issue tracker is configured. Crucible keeps tickets local.'});
+    line:'No issue tracker is configured. Crucible keeps tickets local.'+(()=>{const hint=trackerLinkHint(project);return hint?' '+hint:'';})()});
   else if(includeReady)findings.push({kind:'tracker',line:'An issue tracker is configured.',ready:true});
   return findings;
 }

@@ -191,11 +191,11 @@ Project limits follow linked worktrees; projects sharing a repository share its 
 
 | Dashboard view | What to look for |
 | --- | --- |
-| **Now** | Running and waiting tickets grouped by project, with the current role, recent activity and ticket details. Look under **History** for finished work and **Drafts** for intake drafts. |
+| **Now** | Running and waiting tickets with their project, current role, recent activity and ticket details; filter by project, status or text, and resize columns (the view survives a refresh). Look under **History** for finished work and **Drafts** for intake drafts. |
 | **Needs you** | A question, permission request or stopped ticket with its reason and available actions. |
 | **Projects** | The dependency graph across a project's tickets. Tap a node for its pipeline, review findings and available actions. |
 
-Open **More** on a project and choose **Start work** to send a new request. In a ticket, you can answer a hold or approval, override an applied decision where offered, or use **Re-check** to rerun a failed check on the held candidate. **Pause**, **Resume** and **Cancel** control unfinished goals. The project menu can archive an idle project. **Show archived** lets you bring it back.
+Open **More** on a project and choose **Start work** to send a new request. With a connected superagent that holds the project's `start` grant, it goes to the superagent first (**Send to <superagent>**), and **Send to the Orchestrator directly** skips it. In a ticket, you can answer a hold or approval, override an applied decision where offered, or use **Re-check** to rerun a failed check on the held candidate. **Pause**, **Resume** and **Cancel** control unfinished goals. The project menu can archive an idle project. **Show archived** lets you bring it back.
 
 The dashboard normally listens at `http://127.0.0.1:8240`. `crucible dashboard` opens a one-use owner link. On a phone, use Tailscale Serve on the host and allow your login under `dashboard.tailscaleUsers` with the matching HTTPS origin. See [dashboard sign-in](docs/REFERENCE.md#dashboard-sign-in) for setup and revocation.
 
