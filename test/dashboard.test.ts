@@ -3191,6 +3191,69 @@ test('39 a squash merge of one or several goals confirms their delivery without 
   assert.equal((await read())[0]!.state,'delivered');
 });
 
+test('39 a stacked goal that rewrote the first goal\'s lines confirms both goals squashed into one commit',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-stacked-squash-')),git=new GitDelivery(),repo=join(state,'repo');
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const data=new DashboardData(state,context.temporalUi,'',undefined,repo);
+  t.after(()=>{data.close();store.close();rmSync(state,{recursive:true,force:true});});
+  mkdirSync(repo);
+  const identity=['-c','user.name=Fixture','-c','user.email=fixture@example.test'];
+  await git.command(repo,'init','-b','main');
+  const commit=async (path:string,contents:string)=>{
+    writeFileSync(join(repo,path),contents);
+    await git.command(repo,'add',path);
+    await git.command(repo,...identity,'commit','-m',path);
+    return git.command(repo,'rev-parse','HEAD');
+  };
+  const base=await commit('shared.txt','one\ntwo\nthree\n');
+  await git.command(repo,'switch','-c','stack');
+  // Goal A changes line one; goal B, stacked on A, rewrites that same line.
+  const first=await commit('shared.txt','one changed by goal A\ntwo\nthree\n');
+  const second=await commit('shared.txt','one rewritten by goal B\ntwo\nthree changed by goal B\n');
+  await git.command(repo,'switch','main');
+  const project={id:'p',repo,target:'main',checks:[],ciChecks:[]};
+  store.registerProject(project);
+  const goal=(name:string,from:string,candidate:string)=>{
+    const intake=store.createIntake('p',name,{project});
+    const runId=randomUUID();
+    store.updateIntake(intake.id,intake.revision,{pending:false,brief:{outcome:name,acceptance:['The change is on main'],dependencies:[]},
+      temporalAdmission:{workflowId:runId,runId,taskQueue:'fixture',namespace:'fixture',fingerprint:'fixture',revision:0}});
+    data.reports.set(runId,{value:{runId,status:'COMPLETED',closedAt:at(1),
+      receipts:[{key:'outcome',status:'Delivered',deliveredCommit:candidate,deliveredCommits:[candidate]}],
+      progress:[{key:'outcome',workflowId:runId+'/outcome',runId:randomUUID(),revision:0,controlRevision:0,paused:false,
+        events:[{stage:'Delivered',sequence:1,revision:0,invocation:'fixture',directory:data.artifactRoot(intake.id),candidate,base:from,at:at(1)}]}]}});
+    return intake.id;
+  };
+  const goals=[goal('Goal A',base,first),goal('Goal B',first,second)];
+  const read=async()=>Promise.all(goals.map(async id=>goalView(await data.goalFacts(store,store.intake(id),'fixture'),NOW).outcomes[0]!));
+  await commit('main.txt','target moved before the merge');
+  const moved=await git.command(repo,'rev-parse','HEAD');
+  // One pull request for the stack, squash-merged: the target holds B's tree, and merging A alone conflicts.
+  await git.command(repo,...identity,'merge','--squash',second);
+  await git.command(repo,...identity,'commit','-m','Squash the stack');
+  const merged=await git.command(repo,'merge-tree','--write-tree','HEAD',first).then(()=>true,()=>false);
+  assert.equal(merged,false,'the fixture reproduces the conflicting trial merge of goal A');
+  let views=await read();
+  assert.deepEqual(views.map(item=>item.state),['delivered','delivered']);
+  assert.match(views[0]!.headline??'',/^Delivered to main \(squash-merged\)/);
+  // A held delivery that does not descend from A confirms nothing for A.
+  await git.command(repo,'reset','--hard',moved);
+  await git.command(repo,'switch','-c','sibling',base);
+  const sibling=await commit('shared.txt','one rewritten by a sibling\ntwo\nthree\n');
+  await git.command(repo,'switch','main');
+  goals.push(goal('Sibling',base,sibling));
+  await git.command(repo,...identity,'merge','--squash',sibling);
+  await git.command(repo,...identity,'commit','-m','Squash the sibling');
+  views=await read();
+  assert.deepEqual(views.map(item=>item.state==='delivered'),[false,false,true]);
+  goals.pop();
+  // A descendant that is not on the target confirms nothing: B squashed without its first line leaves A unconfirmed.
+  await git.command(repo,'reset','--hard',moved);
+  await commit('shared.txt','one\ntwo\nthree changed by goal B\n');
+  views=await read();
+  assert.deepEqual(views.map(item=>item.step),['Delivery not confirmed','Delivery not confirmed']);
+});
+
 test('a completed goal without tickets never claims a delivery',()=>{
   const view=goalView(goal({status:'COMPLETED',outcomes:[]}),NOW);
   assert.deepEqual([view.state,view.result,view.step],['stopped','completed','Delivery not confirmed']);

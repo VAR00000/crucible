@@ -170,8 +170,10 @@ function retainedReviewScope(native:string,directory:string|undefined,candidate:
 }
 
 const heldChangesCache=new Map<string,boolean>();
+const descendsCache=new Map<string,boolean>();
 async function deliveryMatch(project:Parameters<GitDelivery['target']>[0],install:string,candidate:string,base:string|undefined,
-  retained:readonly string[]|undefined,alreadySatisfied:boolean,git:GitDelivery):Promise<NonNullable<OutcomeFacts['deliveryMatch']>>{
+  retained:readonly string[]|undefined,alreadySatisfied:boolean,git:GitDelivery,
+  stacked:()=>readonly string[]=()=>[]):Promise<NonNullable<OutcomeFacts['deliveryMatch']>>{
   const {repo}=project;
   const commitId=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
   if(!commitId.test(candidate))return 'missing';
@@ -210,16 +212,32 @@ async function deliveryMatch(project:Parameters<GitDelivery['target']>[0],instal
     if(picked)return 'patch';
     // A squash merge lands the whole range, or several goals' ranges, as one new commit that matches no single
     // delivered commit. A target commit holds the delivery when merging the candidate into it changes nothing.
-    for(const head of heads){
+    const holds=async (sha:string,head:string)=>{
       // The answer depends only on these immutable commits and the objects they reach, so it is kept per head.
-      const key=JSON.stringify([repo,objects,candidate,head]);
+      const key=JSON.stringify([repo,objects,sha,head]);
       let held=heldChangesCache.get(key);
       if(held===undefined){
-        held=await reader.heldChanges(repo,candidate,head);
+        held=await reader.heldChanges(repo,sha,head);
         if(heldChangesCache.size>=4096)heldChangesCache.delete(heldChangesCache.keys().next().value!);
         heldChangesCache.set(key,held);
       }
-      if(held)return 'squash';
+      return held;
+    };
+    for(const head of heads)if(await holds(candidate,head))return 'squash';
+    // A stacked delivery that later rewrote this candidate's lines makes the trial merge conflict, although the
+    // squash holds this candidate's range too. Another delivered candidate that descends from this one and is itself
+    // held on the target confirms it, as reaching a target that holds a descendant confirms an exact delivery.
+    // The pool lists the newest goals first, so a recent stack stays within the bound on a project with a long history.
+    for(const later of [...new Set(stacked())].filter(sha=>sha!==candidate&&commitId.test(sha)).slice(0,64)){
+      const key=JSON.stringify([repo,objects,candidate,later]);
+      let descends=descendsCache.get(key);
+      if(descends===undefined){
+        descends=await reader.hasCommitAncestor(repo,candidate,later);
+        if(descendsCache.size>=4096)descendsCache.delete(descendsCache.keys().next().value!);
+        descendsCache.set(key,descends);
+      }
+      if(!descends)continue;
+      for(const head of heads)if(await holds(later,head))return 'squash';
     }
     return 'missing';
   }catch{/* The retained object or its commit range is unavailable. */}
@@ -803,7 +821,8 @@ export class DashboardData {
   private readFacts(store:FactoryStore,intakes:Intake[],projects:ReturnType<FactoryStore['projects']>,names:Map<string,string>,
     bindings:ReadonlyMap<string,TicketBinding[]>,reuse:boolean,at:number,watchOnly:boolean){
     const landings=new Map([...new Set(intakes.map(intake=>intake.project))].map(project=>[project,store.ticketLandings(project)]));
-    if(!reuse)return Promise.all(intakes.map(intake=>this.goalFacts(store,intake,names.get(intake.project)??intake.project,bindings.get(intake.id)??[],landings.get(intake.project))));
+    const stacked=this.deliveredPools(store,intakes,bindings);
+    if(!reuse)return Promise.all(intakes.map(intake=>this.goalFacts(store,intake,names.get(intake.project)??intake.project,bindings.get(intake.id)??[],landings.get(intake.project),stacked)));
     this.watchArtifacts(this.state);
     if(this.routeState)this.watchArtifacts(this.routeState);
     const byProject=new Map(projects.map(project=>[project.id,project]));
@@ -840,7 +859,7 @@ export class DashboardData {
         cached.ledgerRevision=ledgerRevision;
         return cached.facts;
       }
-      const result=await this.goalFacts(store,intake,names.get(intake.project)??intake.project,tickets,landings.get(intake.project));
+      const result=await this.goalFacts(store,intake,names.get(intake.project)??intake.project,tickets,landings.get(intake.project),stacked);
       const facts=cached&&isDeepStrictEqual(result,cached.facts)?cached.facts:result;
       const ledgers=facts.outcomes.map(({key})=>ticketLedgerName(tickets.find(ticket=>ticket.outcome===key)?.ticket?.url??id+'/'+key));
       this.history.delete(id);
@@ -1176,8 +1195,36 @@ export class DashboardData {
     } finally {store.close();}
   }
 
+  /**
+   * Every candidate that a goal of the project reports or settled as delivered, newest goal first, for stacked squash
+   * deliveries. One refresh pass reads each project's pool once.
+   */
+  private deliveredPools(store:FactoryStore,intakes?:readonly Intake[],ticketBatch?:ReadonlyMap<string,TicketBinding[]>):(project:string)=>string[]{
+    const pools=new Map<string,string[]>();
+    return project=>{
+      let pool=pools.get(project);
+      if(!pool)pools.set(project,pool=this.deliveredCandidates(store,intakes?intakes.filter(intake=>intake.project===project):store.intakes(project),ticketBatch));
+      return pool;
+    };
+  }
+
+  private deliveredCandidates(store:FactoryStore,intakes:readonly Intake[],ticketBatch?:ReadonlyMap<string,TicketBinding[]>):string[]{
+    const delivered=new Set<string>();
+    // Intakes come oldest first.
+    for(const intake of [...intakes].reverse()){
+      const bindings=ticketBatch?.get(intake.id)??store.tickets(intake.id),runId=intake.temporalAdmission?.runId;
+      const report=(runId?this.reports.get(runId)?.value:undefined)??settledRetryReport(intake,bindings);
+      for(const receipt of report?.receipts??[])if(receipt.status==='Delivered'&&receipt.deliveredCommit)delivered.add(receipt.deliveredCommit);
+      for(const child of report?.progress??[])for(const event of child.events)
+        if(event.stage==='Delivered'&&event.candidate)delivered.add(event.candidate);
+      for(const binding of bindings)if(binding.settlement?.outcome==='Delivered'&&binding.settlement.commit)delivered.add(binding.settlement.commit);
+    }
+    return [...delivered];
+  }
+
   async goalFacts(store:FactoryStore,intake:Intake,projectName:string,bindings=store.tickets(intake.id),
-    landings:ReadonlyMap<string,TicketLanding>=store.ticketLandings(intake.project)):Promise<GoalFacts> {
+    landings:ReadonlyMap<string,TicketLanding>=store.ticketLandings(intake.project),
+    stacked:(project:string)=>string[]=this.deliveredPools(store)):Promise<GoalFacts> {
     const admission = intake.temporalAdmission;
     const binding = admission ?? intake.temporalTurn;
     const endpointUnavailable = !!binding && this.bindingUnavailable(binding);
@@ -1240,7 +1287,7 @@ export class DashboardData {
       const review=retainedReviewScope(native,receipt?.evidenceDirectory??settlement?.evidenceDirectory,member??deliveredCandidate);
       const recordedBase=observedMerge?.base??review?.base??currentAttempt.findLast(event=>event.candidate===deliveredCandidate&&event.base)?.base;
       const match=deliveredCandidate?project?await deliveryMatch(project,this.install,deliveredCandidate,recordedBase,receipt?.deliveredCommits??settlement?.deliveredCommits,
-        !!receipt?.satisfaction||settlement?.alreadySatisfied===true,git):'missing':undefined;
+        !!receipt?.satisfaction||settlement?.alreadySatisfied===true,git,()=>stacked(intake.project)):'missing':undefined;
       const verifiedMerge=match==='missing'?undefined:mergedCommit;
       let retainedCi:TimedEvent[]|undefined;
       let earlierCi:TimedEvent[]|undefined;

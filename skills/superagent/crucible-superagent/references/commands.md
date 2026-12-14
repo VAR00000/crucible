@@ -26,7 +26,7 @@ If the grant is missing, stale or the configuration changed, report what changed
 
 Use `crucible status --intake <id> --as <name> --json` and the dashboard's ticket details. Read `crucible conversation <id> --as <name>` for the scoped planning history. The delivery commit must be on the requested target branch, the bound ticket must report the same outcome, and required checks and reviews must have passed for that candidate. Use retained Runner reports for check results. Give the owner a pass or the defects, with evidence paths. The owner handles publication.
 
-A squash merge of the delivered range counts as delivered, also when several goals were squashed into one commit; the dashboard says **Delivered to <target> (squash-merged)**. When a delivery still shows **Delivery not confirmed** although its change is on the target, record the landing with `crucible land <goal> <base>..<tip> [--outcome <key>] --as <name>`; it also works for local tickets without a tracker.
+A squash merge of the delivered range counts as delivered, also when several goals were squashed into one commit, including stacked goals where a later goal rewrote an earlier goal's lines; the dashboard says **Delivered to <target> (squash-merged)**. When a delivery still shows **Delivery not confirmed** although its change is on the target, record the landing with `crucible land <goal> <base>..<tip> [--outcome <key>] --as <name>`; it also works for local tickets without a tracker.
 
 If a final review is waiting on evidence, read the resume condition in the event brief. Use its Re-check command when the evidence is available. Report an unavailable review or a rejection with its recorded findings.
 
