@@ -145,10 +145,15 @@ export function trackerFromRemote(remote:string|undefined):TrackerConfig{
 }
 
 /** The existing tracker issue a brief will bind, including an issue read during single-ticket intake. */
-export function existingOutcomeTicket(intake:Pick<Intake,'plan'|'sources'|'messages'|'continuationOf'|'continuationMessageIndex'>,
-  outcome:{ticket?:TicketSpec},tracker:Tracker):string|undefined {
+export function existingOutcomeTicket(intake:Pick<Intake,'plan'|'sources'|'messages'|'continuationOf'|'continuationMessageIndex'|'requestedIssue'>,
+  outcome:{key?:string;ticket?:TicketSpec},tracker:Tracker):string|undefined {
   const explicit=outcome.ticket?.ref;
-  if(explicit||intake.plan)return explicit;
+  if(explicit)return explicit;
+  // The item the request named binds the goal's one outcome (a plan counts once its setup ticket is set aside).
+  const requested=intake.requestedIssue?.tracker===tracker.config.type?intake.requestedIssue.url:undefined;
+  const only=intake.plan?.filter(item=>!item.gateSetup);
+  if(requested&&(!intake.plan||only?.length===1&&only[0]!.key===outcome.key))return requested;
+  if(intake.plan)return explicit;
   return rerunOutcomeRef(intake)??intake.sources?.find(entry=>
     entry.message>=(intake.continuationMessageIndex??0)&&(!intake.continuationOf||intake.continuationMessageIndex!==undefined)&&
     entry.status==='read'&&tracker.parseRef(entry.url))?.url;
@@ -163,6 +168,53 @@ export function projectTracker(project:{repo:string;tracker?:TrackerConfig}):Tra
   if(configured&&(configured.type!=='github'||configured.repo))return configured;
   const inferred=trackerFromRemote(originRemote(project.repo));
   return !configured||inferred.type==='github'?inferred:configured;
+}
+
+/** An existing item a request names (`--issue`): bound to the tracker's own item, or kept as a plain link when the project has no tracker. */
+export interface RequestedIssue {url:string; id?:string; tracker?:TicketRef['tracker']}
+
+/** Resolves `--issue` against the project's tracker. With no tracker only a full https URL is kept, as a link. */
+export function resolveRequestedIssue(project:{repo:string;tracker?:TrackerConfig},value:string,env:NodeJS.ProcessEnv=process.env):RequestedIssue{
+  const text=value.trim();
+  if(!text)throw Error('--issue needs an issue or work item URL, or its id.');
+  const tracker=openTracker(projectTracker(project),project.repo,env);
+  if(tracker){
+    // Only this project's item: another repository's issue would get Crucible's comments and close.
+    const parsed=tracker.parseRef(text),ref=parsed&&validatedTicketRef(tracker,parsed);
+    if(!ref)throw Error(`${JSON.stringify(text)} is not a ${tracker.config.type} issue or work item of this project. Give its URL or id.`);
+    return {url:ref.url,id:ref.id,tracker:ref.tracker};
+  }
+  let url:URL|undefined;
+  try{url=new URL(text);}catch{/* A bare id is not a link. */}
+  if(!url||url.protocol!=='https:'||url.username||url.password)
+    throw Error(`This project has no issue tracker (tracker "none"), so --issue needs the item's full https URL (without credentials) to record a link. ${trackerLinkHint(project)??'Set "tracker" in crucible.json to bind items by id.'}`);
+  url.hash='';
+  return {url:url.href};
+}
+
+/** The line a fresh request adds for the Orchestrator, so it plans the named item's work (and can name it as an outcome's ticket). */
+export function requestedIssueLine(issue:RequestedIssue):string{
+  return `Existing ${issue.tracker==='github'?'issue':'work item'} named for this request: ${issue.url}`+(issue.tracker
+    ?'. A goal with one outcome binds it; in a plan with several, set `ticket:{ref}` to this URL on the outcome it covers.'
+    :' (a link only: this project has no tracker, so never use it as a ticket `ref`).');
+}
+
+/** What a fresh request tells the owner about its tracker link. */
+export function requestedIssueNotice(project:{repo:string;tracker?:TrackerConfig},issue:RequestedIssue|undefined):string|undefined{
+  if(issue?.tracker)return `The goal binds the existing ${issue.tracker==='github'?'issue':'work item'} ${issue.url} to its outcome. `+
+    'If the plan has several outcomes and none names it, the goal shows it as a link only.';
+  if(issue)return `${issue.url} is recorded as an external link on the goal. Crucible only stores and shows it: no comments or state changes. ${trackerLinkHint(project)??''}`.trim();
+  return trackerLinkHint(project);
+}
+
+/** When the project keeps tickets local although its repository remote has a tracker, the request is not linked: say so and how to fix it. */
+export function trackerLinkHint(project:{repo:string;tracker?:TrackerConfig}):string|undefined{
+  if(projectTracker(project).type!=='none')return;
+  const remote=trackerFromRemote(originRemote(project.repo));
+  if(remote.type==='none')return;
+  const example=remote.type==='github'?`{"type":"github","repo":"${remote.repo}"}`:`{"type":"azure-devops","organization":"${remote.organization}","project":"${remote.project}"}`;
+  return `The repository's remote supports ${remote.type}, but this project's tracker is "none", so the request is not linked to a ${remote.type==='github'?'GitHub issue':'work item'} on its own. `+
+    `Set "tracker": ${example} in crucible.json to bind items, or name an existing item with --issue <https URL> to store a link only.`;
 }
 
 function originRemote(repo:string):string|undefined{

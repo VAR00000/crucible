@@ -89,7 +89,7 @@
   default: true
   default_explain: Copy the skill for the selected agent tool and register a local identity named superagent.
   input: true to set up the superagent or false to skip.
-  change: Use crucible superagent install or crucible superagent remove.
+  change: Use crucible superagent install or crucible superagent remove, and crucible superagent scope to change its project or goal.
 - id: Q15
   ask: Should Windows start the Crucible dashboard automatically?
   explain: A task for this Windows account checks the dashboard at sign-in, at boot where permitted, and every five minutes.
@@ -97,3 +97,10 @@
   default_explain: Enable autostart for a fresh installation.
   input: true to enable the task or false to disable it.
   change: Run setup to change this choice. Doctor --fix can enable autostart on existing installations.
+- id: Q16
+  ask: Should the superagent act as you for every project?
+  explain: Owner authority lets it run goal and hold commands as you, such as cancel, pause, resume and re-plan. A connected chat cannot grant it to itself later.
+  default: ask
+  default_explain: Grant nothing now; project setup asks this for each project before it connects a chat. Answer all if the superagent is meant to act as you.
+  input: all to grant owner authority for every project, or ask to decide per project.
+  change: Run crucible superagent permissions superagent --grant owner [--project <id>] or --revoke owner from your own terminal.

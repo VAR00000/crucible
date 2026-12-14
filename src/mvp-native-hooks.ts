@@ -1,5 +1,5 @@
 import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
-import {isAbsolute,join,resolve} from 'node:path';
+import {isAbsolute,join,} from 'node:path';
 import {samePath} from './path-identity.ts';
 import {fileURLToPath} from 'node:url';
 import type {Invocation} from './herdr.ts';
@@ -22,7 +22,7 @@ type HookEntry<T>={matcher:string;hooks:T[]}[];
 type HookCommand={type:'command';command:string;timeout:number};
 type HookSet<T>=Record<'PreToolUse',HookEntry<T>>&Partial<Record<Exclude<MvpHookEvent,'PreToolUse'>,HookEntry<T>>>;
 export interface PreparedMvpHooks {
- plugin:string;policy:string;command:string;codexHooks:HookSet<HookCommand&{commandWindows:string}>&{state?:Record<string,{trusted_hash:string}>};
+ plugin:string;policy:string;command:string;codexHooks:HookSet<HookCommand&{commandWindows?:string}>&{state?:Record<string,{trusted_hash:string}>};
  claudeHooks:ClaudeHooks;
 }
 export interface ClaudeHooks {hooks:HookSet<HookCommand>}
@@ -86,10 +86,12 @@ export function prepareMvpHooks(invocation:Invocation):PreparedMvpHooks|undefine
  const prepareCodex=()=>{
   if(codex)return codex;
   const quote=(arg:string)=>'"'+arg.replaceAll('"','\\"')+'"';
-  const command=[process.execPath,script,'codex',policyPath].map(quote).join(' '),commandWindows=windowsMvpCommand(process.execPath,[script,'codex',policyPath],
-   process.platform==='win32'?join(root,'windows-transport.ps1'):undefined,Boolean(codebaseMemory));
-  const handler={type:'command' as const,command,commandWindows,timeout:15};
-  return codex={command:process.platform==='win32'?commandWindows:command,codexHooks:{PreToolUse:[{matcher:'.*',hooks:[handler]}],
+  // Codex runs commandWindows only on Windows; elsewhere the plain command is the whole transport.
+  const windows=process.platform==='win32';
+  const command=[process.execPath,script,'codex',policyPath].map(quote).join(' '),commandWindows=windows?windowsMvpCommand(process.execPath,[script,'codex',policyPath],
+   join(root,'windows-transport.ps1'),Boolean(codebaseMemory)):undefined;
+  const handler={type:'command' as const,command,...(commandWindows?{commandWindows}:{}),timeout:15};
+  return codex={command:commandWindows??command,codexHooks:{PreToolUse:[{matcher:'.*',hooks:[handler]}],
    ...(codebaseMemory?{
     SessionStart:[{matcher:CODEBASE_MEMORY_SESSION_MATCHER,hooks:[handler]}],
     SubagentStart:[{matcher:'.*',hooks:[handler]}],

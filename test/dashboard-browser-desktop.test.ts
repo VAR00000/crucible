@@ -248,6 +248,134 @@ for (const width of [390,1440]) {
   });
 }
 
+test('Now grids show the project, filter by project and text, resize columns and keep the view across a refresh',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const idle = states.idle!;
+  const startedAt = new Date(now-60_000).toISOString();
+  const longTitle = 'Reconcile the monthly ledger exports with the archived invoice batches before the audit window closes';
+  const goal = (id:string,project:string,projectName:string,title:string):DashboardView['running'][number] => ({
+    id,project,projectName,title:id,tickets:[],state:'running',step:'Working',rounds:0,pipeline:[],active:true,needsYou:false,actions:[],startedAt,
+    outcomes:[{key:id+'-t',title,state:'running',phase:'in-progress',step:'Check 1 of 2',rounds:0,pipeline:[],repairs:[],
+      ticket:{label:'#7',url:'https://github.com/example/'+project+'/issues/7',title}}],
+  });
+  const first = goal('First goal','tile-fixture','Tile fixture',longTitle), second = goal('Second goal','other','Other project','Validate invoices');
+  const snapshot = {...idle,running:[first,second],needsYou:[],history:[],
+    projects:[{id:'tile-fixture',name:'Tile fixture',canStart:true},{id:'other',name:'Other project',canStart:true}]};
+  const page = await open('idle',{snapshot,width:1440,path:'/#running'});
+  try {
+    const running = page.locator('#now-running');
+    const rows = running.locator('[data-desk-row]');
+    const project = page.getByLabel('Filter by project');
+    const search = page.getByRole('searchbox',{name:'Search tickets'});
+    assert.equal(await running.getByRole('columnheader',{name:'Project'}).count(),1);
+    assert.deepEqual((await running.locator('.desk-cell-project .desk-cell-value').allInnerTexts()).sort(),['Other project','Tile fixture']);
+    assert.deepEqual(await running.locator('.desk-ticket-number').allInnerTexts(),['#7','#7']);
+    assert.equal(await running.locator('.desk-ticket',{hasText:'Reconcile'}).getAttribute('title'),longTitle,'a truncated title keeps its full text');
+    await project.selectOption('other');
+    assert.deepEqual(await rows.locator('.desk-ticket strong').allInnerTexts(),['Validate invoices']);
+    await project.selectOption('');
+    await search.fill('ledger');
+    assert.deepEqual(await rows.locator('.desk-ticket strong').allInnerTexts(),[longTitle]);
+    await search.fill('');
+    await project.selectOption('tile-fixture');
+    const header = running.getByRole('columnheader',{name:'Ticket'});
+    const before = (await header.boundingBox())!.width;
+    const handle = header.getByRole('separator',{name:'Resize Ticket column'});
+    const box = (await handle.boundingBox())!;
+    await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+    await page.mouse.down();
+    await page.mouse.move(box.x+box.width/2-120,box.y+box.height/2,{steps:4});
+    await page.mouse.up();
+    const narrowed = (await header.boundingBox())!.width;
+    assert.ok(Math.abs(narrowed-(before-120))<4,`dragging narrows the column by the distance moved (${before} to ${narrowed})`);
+    await page.reload();
+    await page.locator('#now-running').waitFor();
+    assert.equal(await project.inputValue(),'tile-fixture');
+    assert.deepEqual(await rows.locator('.desk-ticket strong').allInnerTexts(),[longTitle]);
+    assert.ok(Math.abs((await running.getByRole('columnheader',{name:'Ticket'}).boundingBox())!.width-narrowed)<4,'the dragged width survives a refresh');
+  } finally {await page.close();}
+});
+
+test('Now filters by status, keeps filtering fresh snapshots, and its resize handles stay inside the grid',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const idle = states.idle!;
+  const startedAt = new Date(now-60_000).toISOString();
+  const goal = (id:string,title:string,state:'running'|'queued'):DashboardView['running'][number] => ({
+    id,project:'tile-fixture',projectName:'Tile fixture',title:id,tickets:[],state:'running',step:'Working',rounds:0,pipeline:[],active:true,needsYou:false,actions:[],startedAt,
+    outcomes:[{key:id+'-t',title,state,phase:state==='running'?'in-progress':'not-started',step:state==='running'?'Check 1 of 2':'Queued',rounds:0,pipeline:[],repairs:[],
+      ticket:{label:'#'+id.length,url:'https://github.com/example/tile-fixture/issues/'+id.length,title}}],
+  });
+  const snapshot = (goals:DashboardView['running']) => ({...idle,running:goals,needsYou:[],history:[],
+    projects:[{id:'tile-fixture',name:'Tile fixture',canStart:true}]});
+  const first = goal('First','Validate invoices','running'), second = goal('Second goal','Archive receipts','queued');
+  const page = await open('idle',{snapshot:snapshot([first,second]),width:1440,path:'/#running'});
+  try {
+    const titles = () => page.locator('.now-board [data-desk-row] .desk-ticket strong').allInnerTexts();
+    const status = page.locator('.now-filters').getByLabel('Filter by status');
+    const options = await status.locator('option').allInnerTexts();
+    assert.ok(['All statuses','In progress','Queued'].every(label=>options.includes(label)),options.join());
+    await status.selectOption('Queued');
+    assert.ok((await titles()).includes('Archive receipts'));
+    assert.ok(!(await titles()).includes('Validate invoices'),'a status filter hides rows with another status');
+    assert.deepEqual([...new Set(await page.locator('.now-board [data-desk-row] .desk-cell-status').allInnerTexts())],['Queued']);
+    await status.selectOption('');
+    for (const wrap of await page.locator('.now-table-wrap').all())
+      assert.ok(await wrap.evaluate(node=>node.scrollWidth<=node.clientWidth),'the last resize handle never makes the grid scroll sideways');
+    const header = page.locator('#now-running').getByRole('columnheader',{name:'Ticket'});
+    const before = (await header.boundingBox())!.width;
+    const box = (await header.getByRole('separator').boundingBox())!;
+    await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+    await page.mouse.down({button:'right'});
+    await page.mouse.move(box.x+box.width/2-120,box.y+box.height/2,{steps:4});
+    await page.mouse.up({button:'right'});
+    await page.keyboard.press('Escape');
+    assert.ok(Math.abs((await header.boundingBox())!.width-before)<2,'a right-click never resizes a column');
+    const search = page.getByRole('searchbox',{name:'Search tickets'});
+    await search.fill('ledger');
+    assert.deepEqual(await titles(),[]);
+    writeFileSync(fixture,JSON.stringify(snapshot([first,second,goal('Third goal x','Reconcile the ledger','running')])));
+    await nextDashboardPoll(page);
+    assert.deepEqual(await titles(),['Reconcile the ledger']);
+    await search.fill('ledger ');
+    assert.deepEqual(await titles(),['Reconcile the ledger'],'typing after a snapshot update filters the new snapshot');
+    await search.fill('');
+    await status.selectOption('Queued');
+    await page.reload();
+    await page.locator('#now-running').waitFor();
+    assert.equal(await status.inputValue(),'Queued','the status filter survives a refresh');
+    assert.ok(!(await titles()).includes('Validate invoices'));
+  } finally {await page.close();}
+});
+
+test('History grid sorts by project and keeps its filters and sort across a refresh',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('idle',{width:1440,path:'/#history'});
+  try {
+    const queue = page.getByRole('region',{name:'Ticket queue'});
+    const grid = queue.getByRole('table',{name:'Tickets'});
+    const headers = await grid.getByRole('columnheader').allInnerTexts();
+    assert.ok(headers.some(text=>text.startsWith('Project')),'the grid has a Project column');
+    const sort = grid.getByRole('columnheader',{name:'Project',exact:true});
+    await sort.getByRole('button').click();
+    assert.equal(await sort.getAttribute('aria-sort'),'ascending');
+    const groups = () => grid.getByRole('rowheader').locator('strong').allInnerTexts();
+    const ascending = await groups();
+    assert.deepEqual(ascending,[...ascending].sort((a,b)=>a.localeCompare(b)));
+    await sort.getByRole('button').click();
+    assert.equal(await sort.getAttribute('aria-sort'),'descending');
+    assert.deepEqual(await groups(),[...ascending].reverse());
+    await queue.getByLabel('Filter by project').selectOption('fixture-toolkit');
+    await queue.getByLabel('Search tickets',{exact:true}).fill('Median');
+    await page.reload();
+    await tab(page,'History');
+    await queue.waitFor();
+    assert.equal(await queue.getByLabel('Filter by project').inputValue(),'fixture-toolkit');
+    assert.equal(await queue.getByLabel('Search tickets',{exact:true}).inputValue(),'Median');
+    assert.equal(await queue.getByRole('columnheader',{name:'Project',exact:true}).getAttribute('aria-sort'),'descending');
+    assert.deepEqual(await queue.locator('.desk-ticket strong').allInnerTexts(),['Add Median expense line to text report summary']);
+  } finally {await page.close();}
+});
+
 for(const width of [390,1440]) {
   test(`machine leases share a readable row at ${width}px`,async t=>{
     const unavailable=skip();
@@ -288,7 +416,10 @@ for (const width of [390,1440]) {
       const row = page.getByRole('button',{name:new RegExp(title)});
       const rowTitle = row.locator('strong');
       assert.equal(await row.getAttribute('title'),title);
-      assert.ok(await rowTitle.evaluate(node=>node.scrollWidth>node.clientWidth));
+      if(desktop)assert.ok(await rowTitle.evaluate(node=>node.scrollWidth>node.clientWidth));
+      else assert.ok(await rowTitle.evaluate(node=>node.scrollWidth<=node.clientWidth+1&&
+        node.clientHeight>=2*parseFloat(getComputedStyle(node).lineHeight)&&node.scrollHeight<=node.clientHeight+1),
+        'the phone row wraps a long title without clipping it');
       assert.equal(await overflow(page),0);
       await row.click();
       const body = page.locator('#sheet-body');
@@ -407,7 +538,7 @@ for (const width of [1440,390]) {
       await t.test('check results have one row per run followed by the total',async()=>{
         const results = panel.locator('.check-results');
         assert.deepEqual(await results.locator('li').allInnerTexts(),[
-          'npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s','mutation: not configured',
+          'npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s','mutation: not configured','coverage: not configured',
         ]);
         assert.match(await results.innerText(),/Total check time: 47 s$/);
       });
@@ -579,7 +710,7 @@ for (const [width,height] of [[1280,800],[1920,1080]] as const) {
       const card = ruling.locator('xpath=..');
       await card.getByRole('button',{name:'View ticket'}).click();
       const detail = page.locator('#desk-detail'), pipeline = detail.locator('.desk-lanes');
-      assert.deepEqual(await pipeline.getByRole('heading').allInnerTexts(),['Round 1 · initial attempt','Round 2 · repair','Round 3 · repair','Ruling']);
+      assert.deepEqual(await pipeline.getByRole('heading').allInnerTexts(),['Round 1 · initial attempt','Round 2 · repair 1','Round 3 · repair 2']);
       const rejected = pipeline.locator('[data-marker=failed]');
       assert.equal(await rejected.count(),4);
       assert.ok((await rejected.locator('summary').allInnerTexts()).every(reason=>reason.trim().length>12));

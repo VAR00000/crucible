@@ -18,6 +18,11 @@ export function superagentDashboardSnapshot(view:DashboardView,now:number) {
       {name:'backup',method:'wait',events:['needs-owner'],paused:false,lastEvent:null,lastWake:null,lastWakeResult:null,
         superagent:{name:'backup',tool:'claude',createdBy:'owner',createdAt:time,permissions:['watch'],listening:false,lastHeartbeat:null,
           pickupMs:600_000,handlingMs:3_600_000,leaseMs:120_000,listeningMs:120_000}},
+      // Automatic waking covers holds without a listening session (#677).
+      {name:'sentinel',method:'superagent',events:['needs-owner'],paused:false,lastEvent:null,lastWake:null,lastWakeResult:null,
+        superagent:{name:'sentinel',tool:'claude',createdBy:'owner',createdAt:time,permissions:['watch'],listening:false,lastHeartbeat:null,
+          pickupMs:600_000,handlingMs:3_600_000,leaseMs:120_000,listeningMs:120_000,
+          waking:{limits:{minIntervalMs:60_000,runsPerHour:6,runsPerDay:24,maxRunMs:900_000},session:null,pausedReason:null,cooldownUntil:null}}},
     ],
     schedules:[{name:'Daily check',registration:'lookout',cron:'0 9 * * *',paused:false,nextRun:time,lastRun:time}],
     events:[{event:{...event,id:'event-unhandled'},status:'unhandled',escalatedAt:time,escalation:'Pick-up deadline missed.',registrations:['lookout']},

@@ -2,7 +2,7 @@ import './require-harness.ts';
 import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdtempSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {claudeCatalogFrom,CLAUDE_MODELS} from '../src/claude-catalog.ts';
@@ -43,4 +43,18 @@ test('Claude is accepted for every role and invalid Claude selections fail befor
  assert.throws(()=>validateBackendModels({...workers,roles:{...workers.roles,developer:{cli:'claude',model:'opus',reasoning:'low'}}},[copilot,{...claude,authenticated:false,models:[]}]),/authentication is unavailable/);
  validateBackendModels({...workers,roles:{...workers.roles,orchestrator:{cli:'claude',model:'opus',reasoning:'low'}}},[copilot,claude]);
  validateBackendModels({version:1,roles:{orchestrator:workers.roles.developer,developer:workers.roles.developer,verifier:workers.roles.verifier}},[claude]);
+});
+
+test('Claude catalog rejects a failed login probe even if stdout claims success',async t=>{
+ const directory=mkdtempSync(join(tmpdir(),'hf-claude-auth-')),script=join(directory,'probe.mjs');
+ t.after(()=>rmSync(directory,{recursive:true,force:true}));
+ writeFileSync(script,`if(process.argv[3]==='--version')console.log('2.1.332 (Claude Code)');
+   else {console.log(JSON.stringify({loggedIn:process.argv[2]==='true'}));process.exitCode=1;}`);
+ const command=(loggedIn:boolean)=>({executable:process.execPath,args:[script,String(loggedIn)]});
+ await assert.rejects(collectClaudeCatalog(command(true),10_000),/Claude authentication status command failed/);
+ assert.equal((await collectClaudeCatalog(command(false),10_000)).authenticated,false);
+ const silent=join(directory,'silent.mjs');
+ writeFileSync(silent,`if(process.argv[2]==='--version')console.log('2.1.332 (Claude Code)');else {console.error('status unavailable');process.exitCode=3;}`);
+ await assert.rejects(collectClaudeCatalog({executable:process.execPath,args:[silent]},10_000),
+  (error:Error)=>/Claude authentication status command failed/.test(error.message)&&/status unavailable/.test(String((error.cause as {stderr?:string})?.stderr)));
 });

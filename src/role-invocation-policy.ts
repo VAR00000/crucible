@@ -8,7 +8,7 @@ import { factoryPaneTitle } from './terminal-appearance.ts';
 
 export function roleInvocationPolicy(
   role: 'developer'|'verifier', job: Pick<Job,'id'|'outcome'|'effect'|'instructions'|'workspace'|'artifactDirectory'|'assignment'>
-    & Partial<Pick<Job,'generation'|'phase'|'control'|'pausedBy'|'candidate'|'development'>>,
+    & Partial<Pick<Job,'prototype'|'generation'|'phase'|'control'|'pausedBy'|'candidate'|'development'>>,
   project: Project, parent?: string,
 ): Pick<Invocation,'agent'|'mvpMode'|'mvpChecks'|'mvpArtifactDirectory'|'mvpGit'|'routineApproval'> {
   const routineApproval=role==='developer'&&job.workspace&&job.generation
@@ -23,6 +23,8 @@ export function roleInvocationPolicy(
     ...(job.workspace?{mvpGit:{branch:job.workspace.branch,base:job.workspace.base,target:project.target}}:{}),
     ...(hasMvpReviewPolicy(job.instructions) ? {
       mvpMode: role === 'verifier' ? 'review' : 'change',
+      // A prototype Developer may write its throwaway code only to the artifact directory, outside the worktree.
+      ...(role==='developer'&&job.prototype&&job.artifactDirectory?{mvpArtifactDirectory:job.artifactDirectory}:{}),
       mvpChecks: role==='verifier'?[]:requiredProjectChecks(project,!!job.assignment)
         .map(check => serializedCheckShell(job.workspace!.path,check,project.repo)),
     } : {}),

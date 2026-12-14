@@ -5,7 +5,7 @@ import {stripTypeScriptTypes} from 'node:module';
 const modules = [
   'remote-writer-guard', 'mvp-read-scope', 'mvp-read-shell', 'path-identity', 'project-git-environment',
   'windows-long-paths', 'helper-executable', 'engineering-skills', 'remove-owned-directory', 'windows-job',
-  'check-environment', 'temporal-fixture-path', 'workspace-tools', 'affected-checks',
+  'check-environment', 'temporal-fixture-path', 'workspace-tools', 'affected-checks', 'linux-job', 'linux-process-identity',
 ];
 const decisionModules = ['decision', 'contracts', 'delegation-state', 'control-protocol'];
 
@@ -51,6 +51,8 @@ try {
   runRemoteWriterGuard(fileURLToPath(new URL('../', import.meta.url)), ...${JSON.stringify([branch, allowedPaths, checks, protectedPaths])});
 } catch (error) {
   console.error(String(error));
+  // Copilot reads the decision from stdout; Claude Code reads stderr with exit code 2. Either way the call is denied.
+  console.log(JSON.stringify({permissionDecision: 'deny', permissionDecisionReason: String(error)}));
   process.exitCode = 2;
 }
 `;

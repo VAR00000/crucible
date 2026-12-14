@@ -1,5 +1,5 @@
 import {projectSteeringNotice} from './architecture.ts';
-import {captureDependants} from './dependent-tickets.ts';
+import {captureDependants,goalProject} from './dependent-tickets.ts';
 import {stateLocation} from './path-identity.ts';
 import type {IntakeWorkflow,Project} from './project.ts';
 import type {FactoryStore,Intake} from './store.ts';
@@ -20,12 +20,13 @@ export interface RouteSuggestion {workflow:IntakeWorkflow;due:boolean;line:strin
  * Whether this turn may carry the one route suggestion: the first human message of an undelegated request that neither
  * opts out nor names a route. `pending` is a captured human message not yet recorded in the intake.
  */
-export function routeSuggestion(intake:Pick<Intake,'messages'|'job'|'jobs'|'temporalAdmission'>,project:Pick<Project,'intake'>,pending?:string):RouteSuggestion{
+export function routeSuggestion(intake:Pick<Intake,'messages'|'job'|'jobs'|'temporalAdmission'>,project:Pick<Project,'intake'|'environments'>,pending?:string):RouteSuggestion{
   const human=[...intake.messages.filter(message=>message.role==='user').map(message=>message.content),...(pending?[pending]:[])];
   const undelegated=!intake.job&&!intake.jobs?.length&&!intake.temporalAdmission;
   const workflow=undelegated&&skipConfirmation.test(human.at(-1)??'')?'skip':project.intake?.workflow??'suggest';
   const request=human[0]??'';
-  const named=intakeRoutes.some(route=>new RegExp(`(?<![\\w-])${route}(?![\\w-])`,'i').test(request));
+  // The investigation route exists only for a project with environment profiles (#615).
+  const named=[...intakeRoutes,...(project.environments?.length?['investigation']:[])].some(route=>new RegExp(`(?<![\\w-])${route}(?![\\w-])`,'i').test(request));
   const due=workflow!=='skip'&&human.length===1&&undelegated&&!optOut.test(request)&&!named;
   const line=!due?`intakeWorkflow: ${workflow}; no route suggestion on this turn${workflow==='skip'?'; settle the ticket without a suggestion or scope line, asking only a question that blocks it':''}.`
     :workflow==='auto'?'intakeWorkflow: auto; if this is new work, run its most appropriate route now without asking which one.'
@@ -70,8 +71,11 @@ export function runAgainTicket(message:string):string|undefined{
 export function retryOrigin(store:FactoryStore,value:string,project:Project,message:string,observed?:TemporalReportSnapshot):NonNullable<Intake['retryFrom']>{
   const [id,outcome]=/^([^/]+)\/(.+)$/.exec(value)?.slice(1)??[];
   if(!id||!outcome)throw Error('Run again needs the original goal and ticket.');
-  const original=store.intake(id),selected=intakeProject(store,original);
+  // The retained manifest first: a chat goal without a captured project keeps the target it ran on.
+  const original=store.intake(id),selected=goalProject(store,original);
   const bindings=store.tickets(id),binding=bindings.find(ticket=>ticket.outcome===outcome);
+  if(original.temporalAdmission?.runId&&selected.id===project.id&&(selected.repo!==project.repo||selected.target!==project.target))
+    throw Error(`The project moved to ${project.target} since this goal ran on ${selected.target}. Run again keeps a goal's target, so start a new request instead.`);
   if(!original.temporalAdmission?.runId||selected.id!==project.id||selected.repo!==project.repo||selected.target!==project.target||
     !binding?.ticket||binding.ticket.url!==runAgainTicket(message)||binding.settlement?.outcome==='Delivered')
     throw Error('Run again needs a stopped ticket from the same project and target.');

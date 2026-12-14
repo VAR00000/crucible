@@ -12,6 +12,7 @@ import {nativeAgentPrompt} from '../../src/engineering-skills.ts';
 import {codexInstructionObserver,codexInstructionBoundary} from '../../src/codex-instructions.ts';
 import {processIdentity} from '../../src/process-identity.ts';
 import {inspectWorkerJob} from '../../src/windows-job.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const original=resolve(process.argv[2]),root=mkdtempSync(resolve('.factory/codex-guidance-replay-'));
 const json=file=>JSON.parse(readFileSync(file,'utf8')),hash=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -67,7 +68,7 @@ try{
  for(const process of stopped)assert.notEqual(processIdentity(process.pid),process.identity);assert.equal(inspectWorkerJob(originalOwner.job),-1);
  const terminal=json(join(original,'terminal.json'));assert.equal(terminal.state,'finished');assert.equal(terminal.exit_code,1);
  assert.equal(terminal.labels['factory-guidance-refresh'],original);
- const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe');let absent;
+ const core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();let absent;
  try{absent=JSON.parse(execFileSync(core,['get','--json',terminal.address],{encoding:'utf8',windowsHide:true,timeout:5000,stdio:'pipe'}));}
  catch(error){assert.equal(error.status,3);absent=JSON.parse(error.stderr);}assert.equal(absent.error?.kind,'not_found');
  assert.equal(hash(readFileSync(dbFile)),dbHash);assert.ok(readFileSync(retained.native.codexSession.path).equals(bytes));

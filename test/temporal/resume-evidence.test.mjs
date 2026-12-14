@@ -48,9 +48,11 @@ async function proveResumeDispatch(root,invocation,binding){
       assert.equal(result.state,'completed');
       assert.deepEqual(result.execution.nativeResume,binding);
       const history=await run.fetchHistory();
+      const developerRead=invocation.agent?.role==='developer'?['readModelRetryWorktree']:[];
       assert.deepEqual(history.events.flatMap(event=>event.activityTaskScheduledEventAttributes?.activityType?.name??[]),
-        ['acquireDispatchSlot','executeInvocation','releaseDispatchSlot','prepareResume',
-          'acquireDispatchSlot','executeInvocation','releaseDispatchSlot']);
+        // A Developer turn reads its worktree first, so a model retry can tell whether the turn changed it.
+        ['acquireDispatchSlot',...developerRead,'executeInvocation','releaseDispatchSlot','prepareResume',
+          'acquireDispatchSlot',...developerRead,'executeInvocation','releaseDispatchSlot']);
       await Worker.runReplayHistory({workflowsPath},history,workflowId);
     });
   }finally{

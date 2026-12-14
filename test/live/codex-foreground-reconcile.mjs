@@ -2,7 +2,7 @@ import {testModel} from '../../src/test-model.ts';
 // Reconcile retained native observations after a fixture observation window.
 // Never starts a model turn; it resumes only an already-completed captured turn.
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync,readdirSync,existsSync} from 'node:fs';
+import {readFileSync,writeFileSync,existsSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -11,9 +11,10 @@ import {FactoryStore} from '../../src/store.ts';
 import {processIdentity} from '../../src/process-identity.ts';
 import {inspectWorkerJob} from '../../src/windows-job.ts';
 import {nativeDiscussionEvidence} from './codex-foreground-evidence.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const root=resolve(process.argv[2]),json=file=>JSON.parse(readFileSync(file,'utf8')),state=join(root,'state');
-const store=new FactoryStore(join(state,'factory.sqlite')),run=promisify(execFile),core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe');
+const store=new FactoryStore(join(state,'factory.sqlite')),run=promisify(execFile),core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
 const hc=async(...args)=>JSON.parse((await run(core,args,{windowsHide:true,timeout:15000,maxBuffer:3*1024*1024})).stdout);
 const initial=store.intakes().at(-1),thread=initial.native?.session,directory=join(state,'native',initial.id),eventsFile=join(directory,'codex-events.jsonl');
 const events=()=>readFileSync(eventsFile,'utf8').trim().split('\n').map(JSON.parse);

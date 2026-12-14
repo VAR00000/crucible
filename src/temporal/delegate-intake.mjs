@@ -13,9 +13,22 @@ import { reconcileRoutedGoal, startRoutedGoal } from './assignment-client.ts';
 import { ensureTemporalWorker } from './worker-startup.mjs';
 import { GitDelivery } from '../git.ts';
 import { bootstrapChecks } from './policy.mjs';
+import { prototypeBootstrapRefusal, refusesPrototypeOnBootstrap } from '../prototype-delivery.ts';
 import { temporalConnectTimeout, temporalRpc, temporalWorkflowTimeout } from '../temporal-rpc.ts';
 
-export async function delegateTemporalIntake(store, state, id, revision, ensureWorker = ensureTemporalWorker, providedClient, yolo, dispatchAsIs = false) {
+/** A settled plan that never started and waits for the owner's go. */
+function waitsForGo(intake) {
+  return !intake.temporalAdmission && !intake.start && !intake.deliveryStartFailure;
+}
+
+/** The messages with the settled plan's go-ahead question marked answered, or undefined when nothing is pending. */
+function answeredGoAhead(messages) {
+  const last = messages.at(-1);
+  if (last?.role !== 'assistant' || last.ownerPending === false) return;
+  return [...messages.slice(0,-1), {...last, ownerPending:false}];
+}
+
+export async function delegateTemporalIntake(store, state, id, revision, ensureWorker = ensureTemporalWorker, providedClient, yolo, dispatchAsIs = false, ownerStart = false) {
   let initial = store.intake(id);
   const route = store.temporalRouteForIntake(id);
   if (!route || initial.revision !== revision || initial.pending || (!initial.ready && !initial.caseHold) || initial.dashboardDismissedAt ||
@@ -29,6 +42,11 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
   if (initialDelivery.kind === 'idle' || initialDelivery.kind === 'queued' || initialDelivery.kind === 'ended' && !initialDelivery.admission) {
     store.assertContinuationScope(initial);
     assertTemporalIssueSources(initial.sources, 'goal delegation');
+    // One rule for every plan approved before an in-place target move, bootstrap or not: it was planned against the old
+    // target, so it is planned again instead of starting there or following the move unseen.
+    const registered=store.project(initial.project),captured=initial.temporalProject;
+    if(captured&&!initial.temporalAdmission&&!initial.temporalGoalManifest&&(captured.repo!==registered.repo||(captured.delivery?.integration??captured.target)!==registered.target))
+      throw new Error(`The project moved to ${registered.target} after this plan was approved for ${captured.delivery?.integration??captured.target}. Start work again to plan it on the new target.`);
     const project=intakeProject(store,initial);
     const missing = missingCaseTicket(project,initial,initial.caseHold?.key) ?? missingCaseTicket(project,initial);
     if (dispatchAsIs && (!missing || !initial.caseHold || !matchesCaseIdentity(missing,initial.caseHold.key))) {
@@ -57,9 +75,13 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
   } else if (dispatchAsIs) throw new Error('This goal already has an issued dispatch');
   if (!initial.ready) throw new Error('Delegate only a current settled intake');
   // The instructions are pinned when the settled plan is approved, even if worker startup then fails.
+  // The owner starting a plan that waited for the go answers its question, so it is not open once delivery runs (#38).
+  // Automatic starts and retries after a failed start keep a question the Orchestrator left open while starting.
+  const answered = ownerStart && waitsForGo(initial) && answeredGoAhead(initial.messages);
   const approvedRevision = initial.temporalAdmission && initial.instructions ? revision : store.updateIntake(id, revision, {
     instructions: initial.instructions ?? captureInstructions(state),
     ...(!initial.temporalAdmission?{start:true,deliveryStartAt:Date.now(),deliveryStartFailure:undefined,deliveryStartWasIssued:undefined}:{}),
+    ...(answered?{messages:answered}:{}),
   }).revision;
   const worker = await ensureWorker(store, state, id);
   const assertCurrent = expected => {
@@ -97,6 +119,8 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
       else if(approved.temporalProject)approved=store.updateIntake(id,approved.revision,{temporalProject:configured});
       else store.registerProject(configured);
     }
+    // The same refusal preparation gives, before any tracker ticket opens or the goal starts.
+    if(refusesPrototypeOnBootstrap(approved,approved.temporalProject??store.project(approved.project)))throw Error(prototypeBootstrapRefusal);
   }
   const opened = await openTickets(store, id);
   const dispatch = async client => {

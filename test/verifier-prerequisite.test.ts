@@ -1,48 +1,12 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { GitDelivery } from '../src/git.ts';
-import { HerdrAdapter, INVOCATION_DEADLINE, readInvocationResult, type Handle, type Invocation, type Observation } from '../src/herdr.ts';
-import { verificationPolicyHash } from '../src/verification-policy.ts';
 import { readRecoveryEvidence, recoveryEvidence } from '../src/recovery-evidence.ts';
-import { FactoryStore, type Job } from '../src/store.ts';
-import { serializedCheck } from '../src/serialized-check.ts';
-import { checkInputFiles, failedCheckInputs } from '../src/check-environment.ts';
-import { CHECK_FIXTURE_PREREQUISITE } from '../src/temporal-evidence-signatures.ts';
-import {lockFixtureFile} from './fixture-file-lock.ts';
-import {temporalFixtureCli} from '../src/temporal-fixture-path.ts';
-import { copilotCommand } from '../src/copilot.ts';
+import { type Job } from '../src/store.ts';
 
-class FixtureStore extends FactoryStore {}
-
-class CompletedVerifier extends HerdrAdapter {
-  readonly launches: Invocation[] = [];
-  override async launch(spec: Invocation): Promise<Handle> {
-    this.launches.push(spec);
-    if(spec.checkAdmission){
-      mkdirSync(spec.directory,{recursive:true});
-      writeFileSync(join(spec.directory,'invocation.json'),JSON.stringify(spec));
-      writeFileSync(join(spec.directory,'started.json'),JSON.stringify({id:spec.id,checkEnvironment:this.checkEnvironmentFingerprint}));
-      const checkInputs=checkInputFiles(spec);
-      const exitCode=this.runCheck?.(spec)??0;
-      writeFileSync(join(spec.directory,'result.json'),JSON.stringify({id:spec.id,exitCode,checkInputs}));
-    }
-    return { id: spec.id, address: 'fixture', directory: spec.directory };
-  }
-
-  override async observe(handle: Handle): Promise<Observation> {
-    const path=join(handle.directory,'result.json');
-    return {state:'completed',exitCode:existsSync(path)?JSON.parse(readFileSync(path,'utf8')).exitCode:0};
-  }
-
-  checkEnvironmentFingerprint = 'a'.repeat(64);
-  runCheck?: (spec: Invocation) => number | void;
-  override async checkEnvironment(): Promise<string> { return this.checkEnvironmentFingerprint; }
-}
 
 test('recovery shortcuts point to the author of the current candidate and brief', t => {
   const root = mkdtempSync(join(tmpdir(), 'hf-verifier-report-'));

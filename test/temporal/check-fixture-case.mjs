@@ -1,4 +1,4 @@
-import {herdrCoreSkip} from '../fixture-prerequisites.ts';
+import {herdrCoreTestSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import { lockFixtureFile } from '../fixture-file-lock.ts';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,11 +17,12 @@ import { factoryWorkflows, privateCheckRuntime, sharedTemporalService } from './
 import { FactoryStore } from '../../src/store.ts';
 import { relayCodexReports } from '../../src/codex-reports.ts';
 import { observeTemporalCheckStarts } from '../../src/temporal-workflow-reports.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const startTemporal = sharedTemporalService();
 
 export function checkFixtureCase(scenario){
-test(scenario==='deadline'
+const name=scenario==='deadline'
   ? 'Temporal returns a missing fixture and a later check deadline to the Developer'
   : scenario==='live'
   ? 'Temporal reports live Windows checks before independent review without admitting a model turn'
@@ -29,8 +30,10 @@ test(scenario==='deadline'
   ? 'Temporal check fixture drains a cancelled queued Windows check before teardown'
   : scenario==='exhausted'
   ? 'Temporal returns an unrestored fixture failure to the Developer within the check timeout'
-  : 'Temporal waits for '+(scenario==='locked'?'an unreadable fixture':'tools selected by the admitted delivery command')+' and returns the failure before checking again', { skip: herdrCoreSkip, timeout: 180_000 }, async t => {
+  : 'Temporal waits for '+(scenario==='locked'?'an unreadable fixture':'tools selected by the admitted delivery command')+' and returns the failure before checking again';
+test(name, { skip: herdrCoreTestSkip(name), timeout: 180_000 }, async t => {
   const locked=scenario==='locked', exhausted=scenario==='exhausted';
+  if(locked&&process.platform!=='win32')return t.skip('Requires Windows file locking');
   const timedOut=scenario==='deadline';
   const live = scenario === 'live', queued = scenario === 'queued' || live;
   const retain = process.env.HERDR_ORDINARY_DELIVERY_EVIDENCE;
@@ -98,7 +101,8 @@ test(scenario==='deadline'
       testPathPrefix: 'test/temporal/', environment: 'TEMPORAL_CLI', delivery: true }] }));
   await git.command(repo, 'add', '.');
   await git.command(repo, 'commit', '-m', 'baseline');
-  const npm = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  // Windows Node keeps npm beside node.exe; POSIX Node keeps it under lib.
+  const npm = join(dirname(process.execPath), ...(process.platform === 'win32' ? [] : ['..', 'lib']), 'node_modules', 'npm', 'bin', 'npm-cli.js');
   const releases = [join(root, 'pass-check'), join(root, 'fail-check')];
   const heldCheck = (index, exitCode) => ({ executable: process.execPath, args: ['-e',
     `const fs=require('node:fs');const interval=setInterval(()=>{if(fs.existsSync(${JSON.stringify(releases[index])})){clearInterval(interval);process.exitCode=${exitCode};}},25);`] });
@@ -142,7 +146,7 @@ test(scenario==='deadline'
   if (queued) {
     // Hold every long verification slot that Core-launched checks see: Herdr Core's own environment can set
     // HERDR_FACTORY_VERIFICATION_SLOTS, and the default depends on the processor count.
-    const probe = await new Promise((resolve, reject) => execFile(process.env.HERDR_CORE_PATH ?? join(process.env.LOCALAPPDATA, 'Programs', 'herdr-core', 'hc.exe'),
+    const probe = await new Promise((resolve, reject) => execFile(process.env.HERDR_CORE_PATH ?? defaultHerdrCorePath(),
       ['exec', process.execPath, '--input-type=module', '-e',
         `import {longVerificationSlots} from ${JSON.stringify(pathToFileURL(join(root, 'runtime', 'src', 'windows-job.ts')).href)};console.log(longVerificationSlots());`],
       { windowsHide: true, timeout: 30_000 }, (error, stdout) => error ? reject(error) : resolve(stdout)));
@@ -357,7 +361,10 @@ test(scenario==='deadline'
   assert.equal(result.repairs,1);
   assert.equal(launches.filter(id => id.startsWith(verifier.id)).length, 1);
   assert.equal(launches.filter(id => id.startsWith(owner.id + '-check-')).length, 2);
-  assert.ok(!launches.some(id=>id.includes('-fixture-')));
+  // The first failure goes to the Developer without an in-place fixture retry. The unchanged candidate then
+  // reruns only the failed check, beside its original artifact (candidate-fixture-retry-artifact).
+  assert.ok(!launches.some(id=>id.startsWith(owner.id+'-check-')&&id.includes('-fixture-')),launches.join('\n'));
+  assert.deepEqual(launches.filter(id=>id.includes('-fixture-')).map(id=>id.replace(/-fixture-[^]*$/,'')),[owner.id+'-repair-1-check-1']);
   assert.deepEqual(result.integrationChecks.map(check => check.reusedFrom), result.checks.map(check => check.invocation));
   assert.match(suite, /^temporal version \d+\.\d+\.\d+[^\n]+\r?\n$/);
 });

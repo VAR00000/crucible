@@ -1,5 +1,5 @@
 import {readdirSync, statSync} from 'node:fs';
-import {basename, dirname, join, relative, sep} from 'node:path';
+import {basename, join, relative, sep} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import type {CiCheck, CiReceipt} from './ci-check.ts';
 import {readInvocationResult} from './herdr.ts';

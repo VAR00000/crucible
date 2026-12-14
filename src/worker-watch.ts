@@ -5,7 +5,7 @@ import type {FactoryStore} from './store.ts';
 import {factoryPaneTitle,reportFactoryPane,tint} from './terminal-appearance.ts';
 
 export async function watchWorker(store:FactoryStore,id:string,once=false):Promise<void>{
-  let revision=-1,directory='',phase='',model='';
+  let revision=-1,directory='',model='';
   const offsets=new Map<string,number>();
   console.log(tint('Watch only · send instructions through the main Orchestrator conversation · Ctrl+C closes this view.','muted'));
   do{
@@ -25,7 +25,7 @@ export async function watchWorker(store:FactoryStore,id:string,once=false):Promi
       reportFactoryPane(label,status,name,job.outcome);
       if(job.phase==='Waiting')console.log(tint('The orchestrator retains this problem. Send questions or corrections in the main conversation.','warning'));
       if(role)console.log(tint(`Activity: ${role}${directory?' · '+directory:''}`,'muted'));
-      revision=job.revision;phase=job.phase;
+      revision=job.revision;
     }
     for(const name of ['stdout.log','stderr.log']){
       const file=join(directory,name);if(!directory||!existsSync(file))continue;

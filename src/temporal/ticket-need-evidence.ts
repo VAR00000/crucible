@@ -79,8 +79,9 @@ const quotedPath=(text:string)=>{
 const exportListStart='^[[:space:]]*export([[:space:]]+type)?[[:space:]]*(\\{|/\\*|//|$)';
 const exportListLine=/^\s*export\b(?:\s+type\b)?\s*(?:\{|\/\*|\/\/|$)/;
 
-function namedExportExcerpt(text:string,label:string,keywords:string[]){
-  const lists=/^[^\S\n]*export\b(?:\s+type\b)?\s*\{((?:\/\*[^]*?\*\/|\/\/[^\n]*|[^{}\/]|\/(?![*/]))*)\}/gm;
+export function namedExportExcerpt(text:string,label:string,keywords:string[]){
+  // Each character has one reading (block comments end at their first */, line comments run to the line end), so a list without a closing brace fails in linear time.
+  const lists=/^[^\S\n]*export\b(?:\s+type\b)?\s*\{((?:\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/[^\n]*(?![^\n])|[^{}\/]|\/(?![*/]))*)\}/gm;
   let best:{score:number;excerpt?:string}|undefined;
   for(const list of text.matchAll(lists)){
     const body=list[1]!.replace(/\/\*[^]*?\*\/|\/\/[^\n]*/g,' ');

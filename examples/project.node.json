@@ -1,0 +1,23 @@
+{
+  "id": "my-node-project",
+  "repo": ".",
+  "target": "main",
+  "checks": [
+    {
+      "name": "npm run test",
+      "executable": "npm",
+      "args": ["run", "test"]
+    },
+    {
+      "name": "lint",
+      "executable": "npx",
+      "args": ["biome", "lint"]
+    }
+  ],
+  "coverage": {
+    "executable": "npx",
+    "args": ["c8", "--reporter=lcovonly", "npm", "test"],
+    "report": "coverage/lcov.info",
+    "baseline": "coverage-baseline.json"
+  }
+}

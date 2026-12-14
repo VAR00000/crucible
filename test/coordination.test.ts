@@ -1,13 +1,10 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
 import { FactoryStore } from '../src/store.ts';
-import { GitDelivery } from '../src/git.ts';
-import { HerdrAdapter } from '../src/herdr.ts';
 
 
 test('internal coordination cannot cancel work or resume an explicitly paused sibling', () => {

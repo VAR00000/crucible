@@ -238,7 +238,7 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
   return denied('Write tool must supply a supported file target in the assigned worktree');
  if(analysis.mutability==='write'&&analysis.affectedPaths?.length){
   if(!analysis.affectedPaths.every(file=>writeTargetInside(cwd,cwd,file)
-   ||policy.mode==='review'&&!!policy.artifactDirectory&&writeTargetInside(policy.artifactDirectory,cwd,file)))
+   ||policy.mode!=='answer'&&!!policy.artifactDirectory&&writeTargetInside(policy.artifactDirectory,cwd,file)))
    return denied('Write target is outside the assigned workspace and artifact directory or names protected Git metadata');
  }
  // Result authors may create reports in their explicitly assigned artifact directory.
@@ -247,6 +247,9 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
   const artifact=policy.artifactDirectory;
   if(analysis.affectedPaths.every(file=>writeTargetInside(artifact,cwd,file)))analysis.mutability='read';
  }
+ // A prototype Developer's throwaway code lives in its assigned artifact directory and never reaches the candidate.
+ if(policy.mode==='change'&&policy.artifactDirectory&&analysis.mutability==='write'&&!shellWrite&&analysis.affectedPaths?.length
+  &&analysis.affectedPaths.every(file=>writeTargetInside(policy.artifactDirectory!,cwd,file)))return allow();
  const state=freshState();
  const contract={...state.contract,mode:policy.mode,level:'guard',source:'factory',
   hashPolicy:'allow',dependencyPolicy:policy.mode==='change'?'allow':'deny',

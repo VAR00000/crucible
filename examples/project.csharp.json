@@ -1,25 +1,24 @@
 {
   "id": "my-csharp-project",
-  "repo": "C:/work/my-csharp-project",
-  "target": "delivery",
+  "repo": ".",
+  "target": "main",
   "checks": [
     {
       "name": "tests",
-      "kind": "test",
       "executable": "dotnet",
       "args": ["test", "tests/MyProject.Tests/MyProject.Tests.csproj", "--nologo"]
+    },
+    {
+      "name": "lint",
+      "executable": "dotnet",
+      "args": ["format", "MyProject.sln", "--verify-no-changes"]
     }
   ],
-  "quality": {
-    "language": "csharp",
-    "python": "C:/work/crucible/.tools/python-quality/Scripts/python.exe",
-    "duplication": "C:/work/crucible/.tools/jscpd/jscpd.exe",
-    "sources": ["src/MyProject"],
-    "tests": ["tests/MyProject.Tests"],
-    "project": "src/MyProject/MyProject.csproj",
-    "testProjects": ["tests/MyProject.Tests/MyProject.Tests.csproj"],
-    "dotnet": "dotnet",
-    "stryker": "C:/work/crucible/.tools/dotnet/dotnet-stryker.exe",
-    "reportgenerator": "C:/work/crucible/.tools/dotnet/reportgenerator.exe"
+  "coverage": {
+    "executable": "dotnet",
+    "args": ["test", "tests/MyProject.Tests/MyProject.Tests.csproj", "--nologo", "--collect", "XPlat Code Coverage", "--results-directory", "TestResults/crucible-coverage"],
+    "report": "TestResults/crucible-coverage/*/coverage.cobertura.xml",
+    "minLines": 70,
+    "minBranches": 60
   }
 }

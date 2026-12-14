@@ -795,6 +795,8 @@ test('the first notification store is added beside the 1.4.0 credentials and sta
 test('opening an incompatible notification database fails without rewriting its tables',t=>{
   const state=watchState(t),directory=dashboardCredentials(state,state),file=dashboardNotificationsFile(directory);
   ownerKey(directory);
+  // Off Windows the directory ACL is not inherited, so create the database private like the store does.
+  writeFileSync(file,'',{mode:0o600});
   const db=new DatabaseSync(file);
   try{
     db.exec(`CREATE TABLE push_events (device TEXT, event TEXT, kind TEXT, at INTEGER, claimed INTEGER);

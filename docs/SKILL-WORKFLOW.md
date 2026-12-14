@@ -8,11 +8,11 @@ Set `intake.workflow` in `crucible.json`.
 
 | Value | What happens |
 | --- | --- |
-| `suggest` (default) | On the first eligible turn for undelegated work, the Orchestrator suggests one route and waits. For a clear small feature or ordinary docs edit, it can confirm scope in one line instead. Reply `proceed`, `skip` or name a different route. Correct the scope if needed. |
+| `suggest` (default) | On the first eligible turn for undelegated work, the Orchestrator suggests one route and waits. For a small feature or docs edit that leaves a choice open, it can confirm scope in one line instead. A closed request that names what to add and where starts without a question. Reply `proceed`, `skip` or name a different route. Correct the scope if needed. |
 | `auto` | The Orchestrator picks and runs the route without asking which to use. It can still ask questions needed to settle the work. |
 | `skip` | The Orchestrator goes straight to the ticket without a route suggestion or scope line. It asks only a question that blocks settlement. |
 
-Naming a supported route in the first request suppresses the suggestion. So do `skip`, `just do it` and `no route`. A question or a trivial fix with the exact change stated can go directly to an answer or ticket. Follow-ups, status, controls and repairs stay in the existing conversation. The runtime sets whether a suggestion is due. The Orchestrator chooses the method and carries it out using the captured prompts. [Route selection code](../src/intake-workflow.ts) · [Intake role guidance](../prompts/roles/engineering-intake.md)
+Naming a supported route in the first request suppresses the suggestion. So do `skip`, `just do it` and `no route`. A question, a trivial fix with the exact change stated, or a small feature that names what to add and where goes directly to an answer or ticket. Follow-ups, status, controls and repairs stay in the existing conversation. The runtime sets whether a suggestion is due. The Orchestrator chooses the method and carries it out using the captured prompts. [Route selection code](../src/intake-workflow.ts) · [Intake role guidance](../prompts/roles/engineering-intake.md)
 
 ## Follow the route
 
@@ -28,7 +28,7 @@ The Orchestrator reads the request, any linked issue snapshots and relevant repo
 | `to-spec` | Synthesize the settled conversation and repository facts. Use the project's language and decisions. Identify the public interfaces to test through and write the spec. | A PRD-style spec with the problem, solution, user stories, implementation decisions, testing decisions and out-of-scope items. |
 | `to-tickets` | Read the spec, issue or conversation. Draft independently verifiable slices and name concrete dependencies. Settle any open question about scope or dependencies. Put each outcome and its acceptance in the plan. | A ticket plan with observable acceptance and blocking edges, or one brief when the work stays cohesive. |
 | `research` | Define the factual gap. Inspect primary sources and compare the relevant evidence. Carry the conclusion back to the decision it affects. | Cited findings. Native intake can save a Markdown research artifact for substantial investigations. |
-| `prototype` | Name one design question. Try a throwaway UI or model of the behavior. Review what it showed and record the choice. | A prototype finding and a chosen design. Native intake keeps exploratory artifacts outside active source worktrees. |
+| `prototype` | Name one design question. Try a throwaway UI or model of the behavior. Review what it showed and record the choice. | A prototype finding and a chosen design. The ticket is marked `prototype:true`: the Developer builds the prototype in its artifact directory, outside the worktree, and the Runner rejects a candidate that changes anything but decision notes under `docs/prototypes/`. |
 | `diagnosing-bugs` | Build a repeatable feedback loop, reproduce and narrow the symptom, test hypotheses, and identify the cause. Specify the regression evidence for the repair. | A reproduction, root cause, expected behavior and regression-test requirement. |
 | `codebase-design` | Inspect the affected module and its callers. Compare interfaces and where tests can exercise behavior. Decide what to change and what behavior to retain. | A scoped module design or refactor brief. |
 | `improve-codebase-architecture` | Survey the relevant modules and ADRs. Present supported improvements, then use `grilling` and `codebase-design` to explore the selected option. | An architecture survey and, if selected for implementation, a scoped refactor with behavior to preserve. |
@@ -60,7 +60,7 @@ Suppose a project adds an import command. The Orchestrator and owner agree on th
 3. **Verifier finding.** The first candidate skips duplicates in the CLI adapter. The Verifier traces the production callers and finds that a second entry point, scheduled import, writes the same batch twice. It reports invariant 1 as `violated`, cites the write path and explains how a repeat adds a duplicate. The runtime rejects the verdict for delivery and feeds the finding back to the Developer.
 4. **Repair and recheck.** The Developer moves the replay rule to the shared write path and adds a regression for the scheduled entry point. The Verifier traces both callers on the repaired commit and reports invariant 1 as `held` with evidence. Delivery still requires the configured checks to pass.
 
-Both roles get numbered rules in assignment JSON and a path to the complete Markdown. Long inlined rules are shortened and point to the full text. The runtime accepts numbered records in `ARCHITECTURE.md` and enforces the Verifier's report for each rule it supplied. The [architecture and invariants reference](ENGINEERING.md#architecture-and-invariants) describes the supported forms and the authorization required to change a rule.
+Both roles get numbered rules in assignment JSON and a path to the complete Markdown. Long inlined rules are shortened and point to the full text. The runtime accepts numbered records in `ARCHITECTURE.md` and named rules in `docs/invariants/*.md` and enforces the Verifier's report for each rule it supplied. The [architecture and invariants reference](ENGINEERING.md#architecture-and-invariants) describes the supported forms and the authorization required to change a rule.
 
 ## More examples
 

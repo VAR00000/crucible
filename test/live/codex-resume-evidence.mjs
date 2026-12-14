@@ -13,6 +13,7 @@ import {inspectWorkerJob} from '../../src/windows-job.ts';
 import {roleResult} from '../../src/role-result.ts';
 import {collectCodexRole} from '../../src/codex-worker.ts';
 import {CodexRoleEvents} from '../../src/codex-role-events.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const root=resolve(process.argv[2]),directory=join(root,'invocation');
 const json=file=>JSON.parse(readFileSync(file,'utf8')),hash=value=>createHash('sha256').update(value).digest('hex');
@@ -67,7 +68,7 @@ for(const name of ['started','child','native-ui']){
 }
 assert.equal(inspectWorkerJob(invocation.id),-1);
 const terminal=json(join(root,'terminal.json'));assert.equal(terminal.labels['factory-invocation'],invocation.id);assert.equal(terminal.state,'finished');
-const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe');
+const core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
 let absent;
 try{absent=JSON.parse(execFileSync(core,['get','--json',terminal.address],{encoding:'utf8',windowsHide:true,timeout:5000,stdio:'pipe'}));}
 catch(error){assert.equal(error.status,3);absent=JSON.parse(error.stderr);}

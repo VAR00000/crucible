@@ -114,3 +114,63 @@ test('dispatch in separate repositories sees the same exclusive lease and ordina
   }finally{table.release(build.id,build);}
   assert.equal((await tryStart(repos[1]!,'local')).admitted,true);
 });
+
+test('linked worktrees retain project caps and busy reservations never grant or silently release',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'dispatch-cap-')),repo=join(root,'repo'),work=join(root,'external');
+  const previous=process.env;
+  process.env={...previous,HERDR_TEMPORAL_FACTORY_STATE:root,CRUCIBLE_MACHINE_LEASES:'0'};
+  t.after(()=>{process.env=previous;rmSync(root,{recursive:true,force:true});});
+  const git=(...args:string[])=>execFileSync('git',args,{stdio:'ignore'});
+  git('init','-b','main',repo);
+  git('-C',repo,'-c','user.name=Test','-c','user.email=test@example.test','commit','--allow-empty','-m','base');
+  git('-C',repo,'worktree','add','--detach',work,'HEAD');
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  store.registerProject({id:'p',repo,target:'main',checks:[],parallelism:{maxAgentsPerTicket:1,maxLocalJobs:1}});
+  store.close();
+  // @ts-expect-error Activity module is JS.
+  const {acquireDispatchSlotWithSample:acquire,releaseDispatchSlot:release}=await import('../src/temporal/triage-activities.mjs');
+  const sample=()=>({cores:8,totalMemory:16*GB,freeMemory:9*GB,cpu:0.1,at:Date.now()});
+  for(const spec of [{cwd:work},{cwd:work,checkName:'unit'}]){
+    const request=(id:string)=>acquire(spec,'ticket/'+id,'ticket',false,sample);
+    assert.ok((await request('a')).admitted);
+    assert.equal((await request('b')).admitted,false);
+    if(!spec.checkName){
+      using db=new DatabaseSync(join(repo,'.git','herdr-factory-owner.sqlite'));
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        assert.equal((await request('b')).admitted,false);
+        await assert.rejects(release(spec,'ticket/a'));
+      }finally{db.exec('ROLLBACK');}
+    }
+    await release(spec,'ticket/a');
+    assert.ok((await request('b')).admitted);
+    await release(spec,'ticket/b');
+  }
+});
+
+test('projects sharing a repository admit under the tightest of their caps',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'dispatch-shared-')),repo=join(root,'repo');
+  const previous=process.env;
+  process.env={...previous,HERDR_TEMPORAL_FACTORY_STATE:root,CRUCIBLE_MACHINE_LEASES:'0'};
+  t.after(()=>{process.env=previous;rmSync(root,{recursive:true,force:true});});
+  execFileSync('git',['init','-b','main',repo],{stdio:'ignore'});
+  execFileSync('git',['-C',repo,'-c','user.name=Test','-c','user.email=test@example.test','commit','--allow-empty','-m','base'],{stdio:'ignore'});
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  // A new target needs a new project identity, so one repository can carry several projects.
+  store.registerProject({id:'main',repo,target:'main',checks:[],parallelism:'auto'});
+  store.registerProject({id:'release',repo,target:'release',checks:[],parallelism:{maxAgentsPerTicket:3,maxLocalJobs:1}});
+  store.registerProject({id:'moved',repo:join(root,'gone'),target:'main',checks:[]});
+  store.close();
+  // @ts-expect-error Activity module is JS.
+  const {acquireDispatchSlotWithSample:acquire,releaseDispatchSlot:release,strictestParallelism}=await import('../src/temporal/triage-activities.mjs');
+  assert.deepEqual(strictestParallelism(['auto',{maxLocalJobs:2,maxAgentsPerTicket:4},{maxLocalJobs:1}]),{maxLocalJobs:1,maxAgentsPerTicket:4});
+  assert.equal(strictestParallelism(['auto',undefined]),'auto');
+  assert.equal(strictestParallelism([]),undefined);
+  const sample=()=>({cores:8,totalMemory:16*GB,freeMemory:9*GB,cpu:0.1,at:Date.now()});
+  const spec={cwd:repo,checkName:'unit'};
+  assert.ok((await acquire(spec,'ticket/a','ticket',false,sample)).admitted);
+  assert.equal((await acquire(spec,'ticket/b','ticket',false,sample)).admitted,false,'the release project caps local jobs at one');
+  await release(spec,'ticket/a');
+  assert.ok((await acquire(spec,'ticket/b','ticket',false,sample)).admitted);
+  await release(spec,'ticket/b');
+});

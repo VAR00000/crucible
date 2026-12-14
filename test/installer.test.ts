@@ -8,14 +8,17 @@ import {once} from 'node:events';
 import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
-import {dirname, isAbsolute, join, resolve} from 'node:path';
+import {basename, dirname, isAbsolute, join, resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {test, type TestContext} from 'node:test';
+import {test as nodeTest,type TestContext} from 'node:test';
+import {bundledNpmCli} from '../src/npm-cli.ts';
 import {Connection} from '@temporalio/client';
 import {dashboardCredentials, dashboardRecordFile, legacyDashboardCredentials} from '../src/dashboard-auth.ts';
 import {dashboardTask} from '../src/dashboard-task.ts';
+import {dashboardListeners} from '../src/dashboard-launch.ts';
+import {compareReleaseVersions} from '../src/release-version.ts';
 import {installer} from '../src/installer.ts';
 import {createInstallerSystem, type InstallerSystem} from '../src/installer-system.ts';
 import {readQuestions} from '../src/installer-questions.ts';
@@ -28,7 +31,7 @@ import {rememberState} from '../src/startup.ts';
 import {githubActionsCi} from '../src/github-actions-ci.ts';
 import {remoteCi} from '../src/remote-ci.ts';
 import type {CiBranchCleanup} from '../src/ci-check.ts';
-import {readReleaseHistory} from '../src/release.ts';
+import {readReleaseHistory, releaseLock} from '../src/release.ts';
 import {dailyReleaseNotice, latestPublishedRelease} from '../src/public-releases.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 import {installSuperagent,removeSuperagent,superagentSkillLocation,superagentSkillSource} from '../src/superagent-install.ts';
@@ -38,6 +41,9 @@ import {windowsPowerShellEnvironment} from '../src/windows-powershell.ts';
 import {requireHookFixtureRoot, watchAcl, watchHookState} from './watch-fixtures.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 import {exemptFixtureConsistency} from './suite-consistency.ts';
+// The installer is a Windows operation. Off Windows every test here reports that reason as its skip.
+const windowsOperation=process.platform!=='win32'&&'The installer is a Windows operation; Linux supports development only';
+const test=(windowsOperation?((name:string)=>nodeTest(name,{skip:windowsOperation},()=>{})):nodeTest) as typeof nodeTest;
 
 const installedVersion = '4.5.6';
 const superagentSkill = 'crucible-superagent';
@@ -55,7 +61,7 @@ const fixtureModels = {
   copilot: [{id: testModel.modelId, reasoning: ['low', 'medium', 'high']},
     {id: 'gpt-6.2-astra', reasoning: ['low', 'medium', 'high']}, {id: 'gpt-6.1-sol', reasoning: ['low', 'medium', 'high']}],
   claude: [{id: 'claude-haiku-5-5', reasoning: ['low']}, {id: 'haiku', reasoning: ['low']},
-    {id: 'claude-sonnet-5-5', reasoning: ['low', 'medium', 'high']}, {id: 'claude-opus-5-5', reasoning: ['low', 'high']}],
+    {id: 'claude-sonnet-5-5', reasoning: ['low', 'medium', 'high']}, {id: 'claude-opus-5-5', reasoning: ['low', 'medium', 'high']}],
 };
 
 function runSchedulerScript(command: string, script: string, env: NodeJS.ProcessEnv, task: ScheduledTask | undefined, boot: boolean) {
@@ -166,6 +172,8 @@ function fixture(t: TestContext, {setupSuperagent = false, version = installedVe
         writeFileSync(join(root, 'package.json'), JSON.stringify({name:'crucible',version}));
       }
       if (args[0] === 'branch') return {ok: true, text: 'main'};
+      // Only setup's channel check (HEAD on main) is an ancestor by default; update's target is no descendant unless a test says so.
+      if (args[0] === 'merge-base' && args[1] === '--is-ancestor' && args[2] !== 'HEAD') return {ok: false, text: ''};
       if (args[0] === 'fetch') fetched = true;
       if (args[0] === 'ls-remote') return {ok: true, text: (args.at(-2)==='refs/tags/v'+version&&!fetched?'a':'b').repeat(40)+'\t'+args.at(-2)};
       if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return {ok: false, text: ''};
@@ -188,6 +196,7 @@ function fixture(t: TestContext, {setupSuperagent = false, version = installedVe
     processes: () => [],
     knownStates: async () => [state],
     active: async () => [],
+    carryOver: async () => { throw Error('The fixture has no Temporal service to replay running goals on.'); },
     checkUpgradeDashboard: async () => {},
     freeDisk: () => 1n << 40n,
     activate: async (_profile, _commit, _states, beforeStop) => { await beforeStop(); calls.push('activate'); },
@@ -245,6 +254,110 @@ test('setup consumes YAML answers, builds and links a fresh installation, and re
   assert.deepEqual(f.calls.filter(call => /^(npm |link$|dashboard$)|--no-recreate/.test(call)), mutations);
   assert.deepEqual(JSON.parse(readFileSync(f.config, 'utf8')), config);
   assert.deepEqual(readReleaseHistory(f.state), [release]);
+});
+
+test('production scenario #863: setup finishes autostart and the superagent skill when the dashboard fails, and a rerun completes it', async t => {
+  // The owner's steps on Windows build 26220: setup --answers, the dashboard starts but its listener cannot be verified.
+  const f = fixture(t, {setupSuperagent: true});
+  const failure = 'The dashboard could not verify ownership of its listener. Run crucible doctor to see what holds port 8240, then run crucible dashboard --ensure.';
+  const start = f.system.startDashboard!;
+  f.system.startDashboard = async () => { f.calls.push('dashboard failed'); throw Error(failure); };
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 1, f.output.join('\n'));
+  const text = f.output.join('\n');
+  assert.match(text, /Dashboard could not start\. The dashboard could not verify ownership.*Setup continues with its remaining steps/);
+  // Doctor may also report the dashboard; either way setup ends naming the dashboard error.
+  assert.match(text, /Setup finished every step except the dashboard\.|The dashboard did not start: The dashboard could not verify ownership/);
+  assert.equal(f.tasks.size, 1, 'autostart is registered without a running dashboard');
+  assert.ok(existsSync(join(f.base, '.agents', 'skills', superagentSkill, 'SKILL.md')), 'the superagent skill is installed');
+
+  f.system.startDashboard = start;
+  f.output.length = 0;
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+  assert.ok(f.calls.includes('dashboard'), 'the rerun starts the dashboard');
+  assert.match(f.output.join('\n'), /Release channel: stable\. To follow canary releases, run crucible update --channel canary\./);
+  assert.equal(f.tasks.size, 1);
+});
+
+test('setup asks owner authority with the superagent, grants it before any chat connects, and ends with every decision and its source (#867)', async t => {
+  const f = fixture(t, {setupSuperagent: true});
+  writeFileSync(f.answerFile, readFileSync(f.answerFile, 'utf8') + 'Q16: all\n');
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+  const text = f.output.join('\n');
+  assert.match(text, /Granted superagent owner authority for every project\./);
+  const queue = new WatchQueue(f.state);
+  try { assert.deepEqual(queue.superagents.get('superagent').ownerProjects, ['*']); }
+  finally { queue.close(); }
+  assert.match(text, /^Setup decisions/m);
+  assert.match(text, /^Q8 .* 2 · answers file$/m);
+  assert.match(text, /^Q16 .* all · answers file$/m);
+  assert.match(text, /^Q7 .* auto · default$/m);
+  assert.match(text, /^Defaults applied without an answer: .*Q7.*Run setup again to answer them/m);
+});
+
+test('setup refuses to grant owner authority from inside a connected superagent chat, and keeps the answer unfinished (#867)', async t => {
+  const f = fixture(t, {setupSuperagent: true});
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+  const queue = new WatchQueue(f.state);
+  try {
+    const actor = {name: 'superagent', credential: queue.superagents.credential('superagent').credential};
+    queue.connectSuperagentChat(actor, 'owner-chat', Date.now(), 'chat-1');
+  } finally { queue.close(); }
+  // The chat runs setup itself with an answers file that grants owner authority.
+  Object.assign(f.env, {CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'chat-1'});
+  writeFileSync(f.answerFile, readFileSync(f.answerFile, 'utf8') + 'Q16: all\n');
+  f.output.length = 0;
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 1, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /Owner authority was not granted\. A connected superagent chat cannot grant owner authority/);
+  assert.match(f.output.join('\n'), /Setup stopped before it finished: owner authority\./);
+  const after = new WatchQueue(f.state);
+  try { assert.equal(after.superagents.get('superagent').ownerProjects, undefined); }
+  finally { after.close(); }
+  assert.deepEqual(readInstallation(f.root)!.unfinished, {steps: ['owner authority'], answers: {Q14: true, Q16: 'all'}});
+});
+
+test('setup asks owner authority interactively and defaults to deciding it per project (#867)', async t => {
+  const g = fixture(t, {setupSuperagent: true});
+  assert.equal(await g.run(['setup', '--dry-run']), 0, g.output.join('\n'));
+  const prompt = g.questions.find(question => question.startsWith('Q16'));
+  assert.ok(prompt, g.questions.map(question => question.split('\n')[0]).join('\n'));
+  assert.match(prompt, /cancel, pause, resume and re-plan.*cannot grant it to itself/s);
+  assert.match(prompt, /Default: ask/);
+  assert.match(g.output.join('\n'), /^Q16 .* ask · asked$/m);
+});
+
+test('a setup that stops records its unfinished steps and answers, and the next setup resumes them instead of skipping (#867)', async t => {
+  const f = fixture(t);
+  const project = join(f.base, 'first-project'), base = readFileSync(f.answerFile, 'utf8');
+  writeFileSync(f.answerFile, base + `Q13: ${JSON.stringify(project)}\n`);
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 1, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /Setup stopped before it finished: first project\./);
+  const stopped = readInstallation(f.root)!;
+  assert.deepEqual(stopped.unfinished?.steps, ['first project']);
+  assert.ok(stopped.unfinished?.answers.Q13 && samePath(stopped.unfinished.answers.Q13, project));
+
+  // Default answers do not drop the first project: the rerun applies the answer the stopped setup never applied.
+  f.output.length = 0;
+  assert.equal(await f.run(['setup', '--yes']), 1, f.output.join('\n'));
+  let text = f.output.join('\n');
+  assert.match(text, /The last setup stopped before it finished: first project\. This run finishes them\./);
+  assert.match(text, /^Q13 .* · stopped setup$/m);
+  assert.match(text, /Choose an existing repository directory for the first project\./);
+
+  // Once the owner answers it, the record is cleared.
+  writeFileSync(f.answerFile, base + 'Q13: skip\n');
+  f.output.length = 0;
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /^Q13 .* skip \/ local only · answers file$/m);
+  assert.equal(readInstallation(f.root)!.unfinished, undefined);
+});
+
+test('setup run from a canary ref records the canary channel for doctor and updates (#864)', async t => {
+  const f = fixture(t);
+  f.missing.add('git merge-base --is-ancestor HEAD origin/main');
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /Release channel: canary\. Updates follow canary releases\./);
+  assert.equal(JSON.parse(readFileSync(installationFile(f.root), 'utf8')).channel, 'canary');
+  assert.equal(readReleaseHistory(f.state)[0]?.channel, 'canary');
 });
 
 test('default setup adopts a scoped 1.4.0 watcher and backs up a modified skill before replacing it',async t=>{
@@ -568,6 +681,9 @@ test('doctor reads the task, fixes a legacy profile and reports the logon-only f
   assert.equal(await f.run(['doctor', '--json']), 0, f.output.join('\n'));
   const report = JSON.parse(f.output.join('\n'));
   assert.equal(report.autostart.status, 'missing');
+  // The row gives the exact command for this installation (#793).
+  assert.match(report.autostart.detail, /^Missing\. Run crucible doctor --fix --install ".+" to register it\.$/);
+  assert.ok(report.autostart.detail.includes(basename(f.root)), report.autostart.detail);
   assert.equal(report.dashboard.status, 'serving');
   assert.deepEqual(f.calls.slice(firstCall).filter(call => call.startsWith('task ')), ['task inspect']);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), legacy);
@@ -744,7 +860,7 @@ test('doctor fix records autostart for a linked installation that predates insta
   rmSync(file);
   f.tasks.clear();
   mkdirSync(join(f.root, '.git'));
-  mkdirSync(join(f.root, 'src'));
+  mkdirSync(join(f.root, 'src'), {recursive: true});
   writeFileSync(join(f.root, 'src', 'cli.ts'), '');
   f.output.length = 0;
   assert.equal(await f.run(['doctor', '--fix', '--json']), 0, f.output.join('\n'));
@@ -1171,6 +1287,33 @@ test('doctor reports unverified scratch evidence alongside the observed services
   assert.match(check.detail,/Temporal dev server \(PID 44\)/);
 });
 
+test('doctor reports test scratch and warns about low space on the state and Temp volumes',async t=>{
+  const f=fixture(t);
+  assert.equal(await f.run(['setup','--yes']),0);
+  const temporary=join(f.base,'Temp','2'),scratch=join(temporary,'herdr-factory-tests');
+  mkdirSync(scratch,{recursive:true});
+  writeFileSync(join(scratch,'payload'),'scratch bytes');
+  f.system.env={...f.env,TEMP:temporary,CRUCIBLE_TEST_SCRATCH_WORKTREE:'0'};
+  f.system.freeDisk=path=>{
+    if(path===f.state)return 4_000_000_000n;
+    assert.equal(path,temporary);
+    return 6_000_000_000n;
+  };
+  const report=async()=>{
+    assert.equal(await f.run(['doctor','--offline','--json']),0);
+    return Object.fromEntries(JSON.parse(f.output.at(-1)!).checks.map((check:{name:string})=>[check.name,check]));
+  };
+  const defaults=await report();
+  assert.match(defaults['Test scratch'].detail,/13 bytes.*crucible cleanup --scratch/);
+  assert.equal(defaults['State volume'].status,'WARN');
+  assert.match(defaults['State volume'].detail,/4.00 GB free.*Below 5.00 GB.*crucible cleanup --scratch/);
+  assert.equal(defaults['Temp volume'].status,'INFO');
+  assert.match(defaults['Temp volume'].detail,/6.00 GB free/);
+  f.system.env.CRUCIBLE_DISK_WARNING_GB='7';
+  assert.equal((await report())['Temp volume'].status,'WARN');
+  assert.equal(readFileSync(join(scratch,'payload'),'utf8'),'scratch bytes');
+});
+
 test('doctor reads the release, exit log and watcher detector without writing state', async t => {
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
@@ -1261,8 +1404,14 @@ test('doctor fails a running state with no listening superagent and passes after
   assert.match((await doctor(1)).note,/Goals are running/);
   queue.superagents.heartbeat({name:'lookout'});
   assert.match((await doctor(0)).note,/1 of 1 listening/);
-  queue.superagents.pause('lookout',true);
-  assert.match((await doctor(1)).note,/Goals are running/);
+  queue.superagents.pause('lookout',true,Date.now(),'helper');
+  const paused=await doctor(1);
+  assert.match(paused.note,/Goals are running/);
+  // Doctor names who paused each listener, in text and JSON (#691).
+  assert.match(paused.note,/lookout paused by helper at \d{4}-/);
+  assert.deepEqual(paused.paused.map(({name,by}:{name:string;by:string})=>({name,by})),[{name:'lookout',by:'helper'}]);
+  queue.superagents.pause('lookout',false);
+  assert.equal((await doctor(0)).paused,undefined);
 });
 
 test('doctor shows the newer version and honors the installation opt-out',async t=>{
@@ -1410,8 +1559,8 @@ test('setup reports failed prerequisites in a dry run', async t => {
 
 const expectedSetupModels = {
   codex: {default: testModel.modelId, developer: testModel.modelId, verifier: 'gpt-6.2-astra', rulingReview: 'gpt-6.2-astra'},
-  copilot: {default: 'gpt-6.1-sol', developer: testModel.modelId, verifier: 'gpt-6.2-astra', rulingReview: 'gpt-6.1-sol'},
-  claude: {default: 'claude-sonnet-5-5', developer: 'claude-opus-5-5', verifier: 'claude-sonnet-5-5', rulingReview: 'claude-opus-5-5'},
+  copilot: {default: testModel.modelId, developer: testModel.modelId, verifier: 'gpt-6.2-astra', rulingReview: 'gpt-6.2-astra'},
+  claude: {default: 'claude-sonnet-5-5', developer: 'claude-sonnet-5-5', verifier: 'claude-opus-5-5', rulingReview: 'claude-opus-5-5'},
 };
 
 for (const cli of ['codex', 'copilot', 'claude'] as const) {
@@ -1426,7 +1575,8 @@ for (const cli of ['codex', 'copilot', 'claude'] as const) {
     assert.ok(output.includes(`PASS | orchestrator model and effort | ${cli} / ${expected.default} / medium`));
     assert.ok(output.includes(`PASS | triage model and effort | ${cli} / ${expected.default} / medium`));
     for (const role of ['developer', 'verifier', 'rulingReview'] as const) {
-      const effort = cli !== 'claude' && role !== 'rulingReview' ? 'medium' : 'high';
+      // One effort policy by model line (#784): OpenAI reviewers at high, everything else at medium.
+      const effort = cli === 'claude' || role === 'developer' ? 'medium' : 'high';
       assert.ok(output.includes(`PASS | ${role} model and effort | ${cli} / ${expected[role]} / ${effort}`), output);
     }
     assert.doesNotMatch(output, /haiku/i);
@@ -1461,6 +1611,35 @@ test('setup and doctor give Windows Server Docker alternatives and allow existin
   assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
   assert.match(f.output.join('\n'), /SKIP \| Docker \|/);
   assert.ok(!f.calls.some(call => call.includes('--no-recreate')));
+});
+
+test('doctor says bundled Temporal on Docker Desktop does not come back after an unattended reboot (#793)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const run = f.system.run!;
+  let engine = 'Docker Desktop';
+  f.system.run = (command, args, cwd, env) => command === 'docker' && args.join(' ') === 'info --format {{.OperatingSystem}}'
+    ? {ok: true, text: engine + '\n'} : run(command, args, cwd, env);
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor']), 0, f.output.join('\n'));
+  const output = f.output.join('\n');
+  assert.match(output, /WARN \| Docker start at boot \| Docker Desktop starts only when you sign in to Windows.*unattended reboot/);
+  assert.match(output, /Docker Engine as a service that starts at boot/);
+  assert.match(output, /temporal server start-dev\) as a service and choose it as an existing Temporal server/);
+  engine = 'Ubuntu 24.04 LTS';
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor']), 0, f.output.join('\n'));
+  assert.doesNotMatch(f.output.join('\n'), /Docker start at boot/, 'a service-mode engine starts without a sign-in');
+  const existing = fixture(t);
+  writeFileSync(existing.answerFile, 'Q3: {mode: existing, address: temporal.example:7233}\n');
+  assert.equal(await existing.run(['setup', '--answers', existing.answerFile]), 0, existing.output.join('\n'));
+  const existingRun = existing.system.run!;
+  existing.system.run = (command, args, cwd, env) => command === 'docker' && args.join(' ') === 'info --format {{.OperatingSystem}}'
+    ? {ok: true, text: 'Docker Desktop\n'} : existingRun(command, args, cwd, env);
+  existing.output.length = 0;
+  await existing.run(['doctor']);
+  assert.match(existing.output.join('\n'), /Docker engine/);
+  assert.doesNotMatch(existing.output.join('\n'), /Docker start at boot/, 'an existing Temporal server does not depend on Docker');
 });
 
 test('setup dry run reports skipped backend probes and leaves the state untouched', async t => {
@@ -1700,9 +1879,9 @@ test('update names in-flight goals and backs up SQLite before activating a versi
     const calls = f.calls.length;
     const output = f.output.length;
     assert.equal(await f.run(['update']), 1);
-    assert.match(f.output.slice(output).join('\n'), /Drain these goals/);
+    assert.match(f.output.slice(output).join('\n'), /Drain these goals[\s\S]*no Temporal service to replay running goals/);
     assert.ok(f.output.slice(output).some(line => line.includes(goal.workflowId)));
-    assert.ok(!f.calls.slice(calls).some(call => /^(?:activate|git fetch )/.test(call)));
+    assert.ok(!f.calls.slice(calls).some(call => /^activate/.test(call)));
   }
   f.system.active = async () => [];
   const nextVersion = '4.6.0';
@@ -1813,7 +1992,7 @@ for (const managed of [false, true]) for (const location of ['default state', 'n
   });
 }
 
-test('a downgrade without an installed changelog reports that there are no notes',async t=>{
+test('a downgrade to the other channel without an installed changelog reports that there are no notes',async t=>{
   const f = fixture(t);
   assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
   const changelog = join(f.root,'CHANGELOG.md');
@@ -1824,7 +2003,9 @@ test('a downgrade without an installed changelog reports that there are no notes
     rmSync(changelog);
     writeFileSync(join(f.root,'package.json'),JSON.stringify({name:'crucible',version:'4.5.5'}));
   };
-  assert.equal(await f.run(['update','v4.5.5']),0,f.output.join('\n'));
+  // A same-channel downgrade is refused (#871); returning to an older release switches channel.
+  assert.equal(await f.run(['update','v4.5.5-canary.20261201','--channel','canary']),0,f.output.join('\n'));
+  assert.match(f.output.join('\n'),/4\.5\.5-canary\.20261201 is older than the installed 4\.5\.6\. Returning to it restores the upgrade backup/);
   assert.match(f.output.at(-1)!,/No release notes for this version range/);
   assert.doesNotMatch(f.output.at(-1)!,/Old checkout instructions/);
 });
@@ -1903,6 +2084,232 @@ test('update advances an installed canary through a same-day sequence and the ne
     assert.equal(installed?.channel, 'canary');
     assert.ok(f.output.some(line=>line.startsWith('Installed Crucible '+version+' ')));
   }
+});
+
+// Public tags as `git ls-remote --tags <repository> refs/tags/v*` lists them; annotated tags add a peeled `^{}` line.
+function publishedTags(f: ReturnType<typeof fixture>, tags: Record<string, string>) {
+  const run = f.system.run!;
+  f.system.run = (...call) => {
+    const [command, args] = call;
+    if (command === 'git' && args[0] === 'ls-remote' && args[1] === '--tags' && args.at(-1) === 'refs/tags/v*') {
+      f.calls.push([command, ...args].join(' '));
+      return {ok: true, text: Object.entries(tags).flatMap(([tag, commit]) =>
+        ['f'.repeat(40)+'\trefs/tags/'+tag, commit+'\trefs/tags/'+tag+'^{}']).join('\n')};
+    }
+    return run(...call);
+  };
+}
+
+test('production scenario #871: an install recorded as 1.4.1 from a canary checkout updates to the next 1.4.1 canary', async t => {
+  // The owner's steps (2026-12-12, Windows 11 26220): setup from the 1.4.1-canary.20261211.5 commit recorded
+  // "1.4.1 stable"; `crucible update --channel canary` to 1.4.1-canary.20261212 then refused it as a downgrade.
+  const f = fixture(t, {version: '1.4.1'});
+  const installed = 'a'.repeat(40), next = 'b'.repeat(40);
+  const failTags = f.system.run!;
+  f.system.run = (...call) => call[0] === 'git' && call[1][0] === 'ls-remote' && call[1].at(-1) === 'refs/tags/v*'
+    ? {ok: false, text: ''} : failTags(...call);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  assert.deepEqual([readReleaseHistory(f.state).at(-1)?.version, readReleaseHistory(f.state).at(-1)?.channel], ['1.4.1', 'stable'],
+    'the record the released 1.4.1 canaries wrote');
+  f.system.run = failTags;
+  publishedTags(f, {'v1.4.0': '0'.repeat(40), 'v1.4.1-canary.20261211.5': installed, 'v1.4.1-canary.20261212': next});
+  const run = f.system.run!;
+  f.system.run = (...call) => {
+    const [command, args] = call;
+    if (command === 'git' && args[0] === 'merge-base' && args[1] === '--is-ancestor' && args[2] === installed && args[3] === next) {
+      f.calls.push([command, ...args].join(' '));
+      return {ok: true, text: ''};
+    }
+    return run(...call);
+  };
+  f.system.latestRelease = async channel => channel === 'canary' ? 'v1.4.1-canary.20261212' : 'v1.4.0';
+  let selection: Parameters<InstallerSystem['activate']>[4] | undefined;
+  f.system.activate = async (_profile, commit, _states, beforeStop, selected) => {
+    assert.equal(commit, next);
+    selection = selected;
+    await beforeStop();
+    f.calls.push('activate');
+  };
+  assert.equal(await f.run(['update', '--channel', 'canary']), 0, f.output.join('\n'));
+  assert.ok(selection);
+  assert.equal(selection.previousVersion, '1.4.1-canary.20261211.5');
+  // The rule every installed activator since 1.4.0 applies: a lower target version is a downgrade.
+  assert.ok(compareReleaseVersions(selection.version, selection.previousVersion!) > 0, 'the installed activator sees an upgrade');
+  assert.match(f.output.join('\n'), /1\.4\.1-canary\.20261212 contains the installed commit aaaaaaa, so this is an upgrade from 1\.4\.1-canary\.20261211\.5\./);
+  assert.deepEqual([readReleaseHistory(f.state).at(-1)?.version, readReleaseHistory(f.state).at(-1)?.updatedFrom],
+    ['1.4.1-canary.20261212', '1.4.1-canary.20261211.5']);
+});
+
+test('setup from a published canary commit records that canary, not the package.json core (#871)', async t => {
+  const f = fixture(t, {version: '1.4.1'});
+  publishedTags(f, {'v1.4.1-canary.20261211.4': 'c'.repeat(40), 'v1.4.1-canary.20261211.5': 'a'.repeat(40)});
+  // A started dashboard records a missing release from package.json alone unless the release lock exists (#875 found the race).
+  const start = f.system.startDashboard!;
+  let lockedForDashboard: boolean | undefined;
+  f.system.startDashboard = async profile => { lockedForDashboard = existsSync(releaseLock(f.state)); return start(profile); };
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  assert.equal(readReleaseHistory(f.state).at(-1)?.version, '1.4.1-canary.20261211.5');
+  assert.equal(lockedForDashboard, true);
+  assert.ok(!existsSync(releaseLock(f.state)), 'Setup releases the lock once it has recorded the release');
+});
+
+test('update refuses an older release on the same channel before stopping anything (#871)', async t => {
+  const f = fixture(t, {version: '4.6.0'});
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.system.linked = () => ({root: f.root, valid: true});
+  f.calls.length = 0;
+  assert.equal(await f.run(['update', 'v4.5.6']), 1, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /4\.5\.6 is older than the installed 4\.6\.0 on the same channel/);
+  assert.ok(!f.calls.includes('activate'));
+});
+
+test('production scenario #872: update names every blocker at once and changes nothing; the dry run proves the fix', async t => {
+  // The owner's steps: a running goal, then the dashboard port, then the version direction, each found only after the last fix.
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const before = readdirSync(f.state);
+  f.calls.length = 0;
+  f.output.length = 0;
+  f.system.linked = () => ({root: f.root, valid: true});
+  f.system.active = async () => [{workflowId: 'goal-26-tickets', state: f.state, title: 'Build the shop'}];
+  f.system.checkUpgradeDashboard = async () => { throw Error('Dashboard port 8240 is unavailable. listen EADDRINUSE: address already in use 127.0.0.1:8240'); };
+  f.system.freeDisk = () => 0n;
+  for (const dry of [true, false]) {
+    f.output.length = 0;
+    assert.equal(await f.run(['update', ...(dry ? ['--dry-run'] : [])]), 1, f.output.join('\n'));
+    const text = f.output.join('\n');
+    assert.match(text, /cannot start\. Nothing was changed; fix these first:/);
+    for (const blocker of [/Running goals: Build the shop\. Once the blockers below are fixed, update checks that they continue/, /EADDRINUSE/, /free disk space/])
+      assert.match(text, blocker);
+  }
+  assert.ok(!f.calls.some(call => call === 'activate' || call.startsWith('git fetch ') || call === 'stop dashboard'));
+  assert.deepEqual(readdirSync(f.state), before);
+
+  f.system.active = async () => [];
+  f.system.checkUpgradeDashboard = async () => {};
+  f.system.freeDisk = () => 1n << 40n;
+  f.output.length = 0;
+  assert.equal(await f.run(['update', '--dry-run']), 0, f.output.join('\n'));
+  assert.match(f.output.at(-1)!, /Dry run: update 4\.5\.6 -> 4\.6\.0 \(stable\) passed every check/);
+  assert.ok(!f.calls.includes('activate'));
+  assert.deepEqual(readdirSync(f.state), before, 'the dry run makes no backups');
+  assert.equal(readReleaseHistory(f.state).at(-1)?.version, '4.5.6');
+
+  // A failed activation says the previous release is still installed and how to bring its services back.
+  f.system.activate = async (_profile, _commit, _states, beforeStop) => { await beforeStop(); throw Error('npm install failed. Registry unavailable.'); };
+  f.output.length = 0;
+  assert.equal(await f.run(['update']), 1);
+  assert.match(f.output.at(-1)!, /previous release is still installed.*crucible doctor --fix --install ".*" and then crucible dashboard --ensure/s);
+});
+
+test('production scenario #870: update keeps a running 26-ticket goal when its workflows replay on the release', async t => {
+  // The owner's steps: a goal with 26 planned tickets is running; the owner wants the canary without cancelling it.
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.system.linked = () => ({root: f.root, valid: true});
+  const goal = {workflowId: 'goal-26-tickets', state: f.state, title: 'Build the shop'};
+  f.system.active = async () => [goal];
+  const open = [goal.workflowId, 'goal-26-tickets/outcome/1'].map(workflowId => ({state: f.state, address: '127.0.0.1:7233',
+    namespace: 'default', workflowId, runId: 'run-' + workflowId, workflowType: 'goalWorkflow', intake: 'intake-1', title: goal.title}));
+  const events: string[] = [];
+  f.system.carryOver = async (_profile, _states, commit, version) => {
+    assert.equal(commit, 'b'.repeat(40));
+    events.push('check ' + version);
+    return {workflows: open, verify: async () => { events.push('verify'); return open; }, close: async () => { events.push('close'); }};
+  };
+  let carried: unknown;
+  f.system.activate = async (_profile, _commit, _states, beforeStop, _selection, moving) => {
+    await beforeStop();
+    carried = moving;
+    events.push('activate');
+  };
+
+  assert.equal(await f.run(['update', '--dry-run']), 0, f.output.join('\n'));
+  assert.deepEqual(events, ['check 4.6.0', 'close'], 'the dry run replays the goals and changes nothing');
+  assert.match(f.output.join('\n'), /Running goals continue on 4\.6\.0: "Build the shop" \(2 workflows replayed on its code\)/);
+
+  events.length = 0;
+  assert.equal(await f.run(['update']), 0, f.output.join('\n'));
+  assert.deepEqual(events, ['check 4.6.0', 'verify', 'activate', 'close'], 'checked again just before the worker stops');
+  assert.deepEqual(carried, open, 'the activator lets exactly these goals stay open');
+  assert.equal(readReleaseHistory(f.state).at(-1)?.version, '4.6.0');
+
+  // A goal that moved on since the preflight and no longer replays stops the update before anything is stopped.
+  events.length = 0;
+  writeFileSync(join(f.root, 'package.json'), JSON.stringify({name: 'crucible', version: '4.6.0'}));
+  f.system.latestRelease = async () => 'v4.6.1';
+  f.system.carryOver = async () => ({workflows: open, close: async () => { events.push('close'); },
+    verify: async () => { throw Error('"Build the shop" cannot continue on 4.6.1: its workflow history does not replay on the new code (nondeterminism).'); }});
+  f.output.length = 0;
+  assert.equal(await f.run(['update']), 1);
+  assert.match(f.output.at(-1)!, /cannot continue on 4\.6\.1[\s\S]*previous release is still installed/);
+  assert.deepEqual(events, ['close']);
+});
+
+test('update refuses to move running goals to a release that cannot take them, naming why and nothing changes (#870)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.system.linked = () => ({root: f.root, valid: true});
+  f.system.active = async () => [{workflowId: 'goal-1', state: f.state, title: 'Build the shop'}];
+  f.system.carryOver = async () => { throw Error('4.6.0 changes the worker protocol (106 -> 107), so running goals cannot move to it.'); };
+  const before = readdirSync(f.state);
+  for (const dry of [true, false]) {
+    f.output.length = 0;
+    assert.equal(await f.run(['update', ...(dry ? ['--dry-run'] : [])]), 1);
+    assert.match(f.output.join('\n'), /Drain these goals[\s\S]*goal-1[\s\S]*changes the worker protocol \(106 -> 107\)[\s\S]*Nothing was changed/);
+  }
+  assert.ok(!f.calls.includes('activate'));
+  assert.deepEqual(readdirSync(f.state), before);
+});
+
+test('returning to an older release that restores the database still requires running goals to finish (#870)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.system.linked = () => ({root: f.root, valid: true});
+  f.system.active = async () => [{workflowId: 'goal-1', state: f.state, title: 'Build the shop'}];
+  f.system.carryOver = async () => assert.fail('A restoring return must not offer to carry goals over.');
+  f.output.length = 0;
+  assert.equal(await f.run(['update', 'v4.5.5-canary.20261201', '--channel', 'canary']), 1);
+  assert.match(f.output.join('\n'), /Drain these goals[\s\S]*goal-1[\s\S]*restores the database from before the upgrade/);
+  assert.ok(!f.calls.includes('activate'));
+});
+
+test('the installed activator keeps refusing goals that were not replayed on the release (#870)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const {activate: _fixtureActivate, ...overrides} = f.system;
+  let seen: string[] | undefined;
+  const system = createInstallerSystem(overrides, async () => ({
+    restartsWorkers: true, supportsBeforeStop: true, supportsReleaseSelection: true,
+    runningGoals: async () => [{workflowId: 'carried', state: f.state}, {workflowId: 'started-since', state: f.state}],
+    activate: async (_root, _commit, options) => {
+      seen = (await options.running!([f.state], undefined, {uncertainStarts: true})).map(goal => goal.workflowId);
+      await options.beforeStop();
+    },
+  }));
+  await system.activate(readInstallation(f.root)!, 'b'.repeat(40), [f.state], async () => ({from: 'a'.repeat(40), stamp: 's', files: []}),
+    {expectedHead: 'a'.repeat(40), previousChannel: 'stable', channel: 'stable', version: '4.6.0'},
+    [{state: f.state, address: 'a', namespace: 'n', workflowId: 'carried', runId: 'r', workflowType: 'goalWorkflow'}]);
+  assert.deepEqual(seen, ['started-since']);
+});
+
+test('an update run from a newer release lends the installed activator its own dashboard listener readers (#872)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const {activate: _fixtureActivate, ...overrides} = f.system;
+  let lent: unknown;
+  const system = createInstallerSystem(overrides, async () => ({
+    restartsWorkers: true, supportsBeforeStop: true, supportsReleaseSelection: true,
+    runningGoals: async () => [],
+    activate: async (_root, _commit, options) => {
+      lent = options.dashboardListeners;
+      assert.equal(typeof options.listenerCommand, 'function');
+      await options.beforeStop();
+    },
+  }));
+  f.system.activate = system.activate;
+  assert.equal(await f.run(['update', 'v4.6.0']), 0, f.output.join('\n'));
+  assert.equal(lent, dashboardListeners);
 });
 
 test('channel switches use released tags, announce before backing up, and persist the selected version', async t => {
@@ -2301,7 +2708,7 @@ test('ordinary npm installs and manifest-only staging do not run the Git-source 
     prepare, build: 'node -e "process.exit(42)"',
   }}));
   writeFileSync(join(f.root, 'package-lock.json'), JSON.stringify({name, version, lockfileVersion: 3, packages: {'': {name, version}}}));
-  const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const npm = process.env.npm_execpath ?? bundledNpmCli();
   const install = (command: string) => spawnSync(process.execPath, [npm, command, '--offline', '--no-audit', '--no-fund', '--omit=dev'], {
     cwd: f.root, env: {...process.env, npm_config_cache: join(f.base, 'npm-cache'), _PACOTE_NO_PREPARE_: ''}, encoding: 'utf8', windowsHide: true,
   });
@@ -2343,7 +2750,7 @@ test('npm builds a Git-source package pinned by an annotated version tag', t => 
   writeFileSync(join(f.root, 'src', 'cli.ts'), '// newer revision\n');
   git('add', '.');
   git('-c', 'user.name=Installer Fixture', '-c', 'user.email=installer@example.invalid', 'commit', '-m', 'Advance main');
-  const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const npm = process.env.npm_execpath ?? bundledNpmCli();
   const consumer = join(f.base, 'consumer');
   mkdirSync(consumer);
   // Model the harness scratch directory living below another npm package.

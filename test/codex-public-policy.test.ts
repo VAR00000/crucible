@@ -39,10 +39,13 @@ test('Codex metadata launcher admits one exact guarded TUI continuation',async t
   else appendFileSync(${JSON.stringify(marker)},${JSON.stringify('started\n')});`);
  const guarded=await writeGuardedCodexMetadataOnly(root,{catalog,sha256:createHash('sha256').update('{}').digest('hex')},
   {executable:process.execPath,args:[script]},{path,workspace,home});
- const assets=JSON.parse(readFileSync(join(root,'native-launcher-source','obj','project.assets.json'),'utf8'));
- assert.deepEqual(Object.keys(assets.project.restore.sources??{}),[],'The launcher restore must use zero package feeds');
- assert.deepEqual(assets.project.restore.configFilePaths,[join(root,'native-launcher-source','NuGet.Config')]);
- assert.ok(existsSync(join(root,'dotnet-home')));
+ if(process.platform==='win32'){
+  // Only the Windows launcher is built with the .NET SDK; Linux runs the Node port directly.
+  const assets=JSON.parse(readFileSync(join(root,'native-launcher-source','obj','project.assets.json'),'utf8'));
+  assert.deepEqual(Object.keys(assets.project.restore.sources??{}),[],'The launcher restore must use zero package feeds');
+  assert.deepEqual(assets.project.restore.configFilePaths,[join(root,'native-launcher-source','NuGet.Config')]);
+  assert.ok(existsSync(join(root,'dotnet-home')));
+ }
  const args=['--remote','ws://127.0.0.1:23456','--remote-auth-token-env','HERDR_FACTORY_CODEX_WORKER_TOKEN','--model',testModel.modelId,
   '-c','model_reasoning_effort="low"','-c','tui.status_line=["thread-id","model","reasoning"]','--no-alt-screen','resume',session];
  const env={...process.env,CODEX_HOME:home,HERDR_FACTORY_CODEX_WORKER_TOKEN:'controlled-test-capability'};
@@ -214,7 +217,7 @@ test('public native test launcher enforces model policy at the executable bounda
   }finally{writeFileSync(catalog,original);}
  });
  await t.test('changed launcher bytes fail the public-startup integrity check',()=>{
-  const file=guarded.files.find(file=>file.path.endsWith('.dll'))!.path,original=readFileSync(file);
+  const file=guarded.files.find(file=>file.path.endsWith(process.platform==='win32'?'.dll':'launcher.mjs'))!.path,original=readFileSync(file);
   try{writeFileSync(file,Buffer.concat([original,Buffer.from('changed')]));assert.throws(()=>assertGuardedPublicCodex(guarded),/launcher changed/);}
   finally{writeFileSync(file,original);}
   assertGuardedPublicCodex(guarded);

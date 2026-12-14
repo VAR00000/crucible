@@ -1,14 +1,10 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { FactoryStore } from '../src/store.ts';
-import { GitDelivery } from '../src/git.ts';
-import { HerdrAdapter } from '../src/herdr.ts';
-
-import { setTimeout } from 'node:timers/promises';
 
 test('a file answer continues a delegated intake in an idempotent linked intake', () => {
   const directory = mkdtempSync(join(tmpdir(), 'hf-intake-continuation-'));

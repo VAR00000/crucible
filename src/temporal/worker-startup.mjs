@@ -192,7 +192,7 @@ async function replaceStaleWorker(store, state) {
   if (!mismatch) return false;
   assertWorkerOwner(state,owner);
   if (activationInProgress()) throw Error('Factory activation is in progress');
-  if (process.platform !== 'win32' || processIdentity(owner.pid) !== owner.identity)
+  if ((process.platform !== 'win32' && process.platform !== 'linux') || processIdentity(owner.pid) !== owner.identity)
     throw runnerNativeEnvironmentError(state, mismatch + ' The worker process ownership could not be verified.');
   const runtime = owner.temporal;
   for (const intake of store.intakes().reverse()) {

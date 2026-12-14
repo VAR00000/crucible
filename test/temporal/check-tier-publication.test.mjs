@@ -17,7 +17,7 @@ import {Client} from '@temporalio/client';
 import {GitDelivery} from '../../src/git.ts';
 import {FactoryStore} from '../../src/store.ts';
 import {HerdrAdapter,readInvocationResult} from '../../src/herdr.ts';
-import {checkEnvironment,checkInputFiles} from '../../src/check-environment.ts';
+import {checkComparisonBase,checkEnvironment,checkInputFiles} from '../../src/check-environment.ts';
 import {checkLocation,inCheckCheckout} from '../../src/check-stages.ts';
 import {temporalPublicationProcess} from '../../src/repository-ownership.ts';
 import {processIdentity} from '../../src/process-identity.ts';
@@ -303,7 +303,7 @@ test('a ticket withdrawn after reservation and before native dispatch fences the
   assert.equal(await target(),candidate);
 });
 
-test('a partial checkout cleanup can leave locked files without stranding the next attempt',async t=>{
+test('a partial checkout cleanup can leave locked files without stranding the next attempt',{skip:process.platform!=='win32'&&'Only Windows sharing locks keep an open file from being removed'},async t=>{
   const root=mkdtempSync(join(tmpdir(),'tier-')),repo=join(root,'repo'),git=new GitDelivery();
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   await git.command(root,'init','-b','main',repo);
@@ -429,7 +429,7 @@ test('a pre-tier full check contract refreshes before a new publication',async t
 test('an existing pre-tier publication reservation finishes under its captured full-check contract',async t=>{
   const f=await fixture(t,'full',true);
   f.evidence.integrationChecks=[{...f.receipt,reusedFrom:f.receipt.invocation}];
-  const database=join(realpathSync.native(join(f.repo,'.git')).toLowerCase(),'herdr-factory-owner.sqlite');
+  const common=realpathSync.native(join(f.repo,'.git')),database=join(process.platform==='win32'?common.toLowerCase():common,'herdr-factory-owner.sqlite');
   const identity=temporalPublicationProcess(f.owner);
   const publication={...identity,cwd:f.repo,executable:process.execPath,timeoutMs:300000,
     args:[publicationWorker,JSON.stringify({database,invocation:f.owner.id,
@@ -463,3 +463,27 @@ for(const kind of ['reused','carried','candidate']){
     assert.equal(await f.target(),f.base);
   });
 }
+
+test('feature delivery retains the integration base for checks and rejects policy changes before verification',async t=>{
+  const {repo,owner,git,project,base,candidate:head}=await fixture(t,'fast');
+  const branch='feature/report',delivery={branch,integration:'main',base,head,policyFiles:['ARCHITECTURE.md']};
+  await git.command(repo,'branch',branch,head);
+  const selected={...project,target:branch,delivery};
+  const commit=async path=>{
+    writeFileSync(join(owner.cwd,path),'follow-up');
+    await git.command(owner.cwd,'add',path);
+    await git.command(owner.cwd,'commit','-m',path);
+    return git.candidate(owner.cwd);
+  };
+  const candidate=await commit('follow-up.js');
+  const policy=await preparePolicy(owner,candidate,head,selected,true,'target');
+  assert.ok(policy.policyHash,policy.finding);
+  assert.deepEqual(policy.checks[0].checkAdmission,{candidate,base:head,target:{repo,target:branch,delivery}});
+  assert.equal(checkComparisonBase(policy.checks[0].checkAdmission),base);
+  const changed=await commit('ARCHITECTURE.md');
+  const rejected=await preparePolicy(owner,changed,head,selected,true,'target');
+  assert.equal(rejected.repairRequired,true);
+  assert.match(rejected.finding,/ARCHITECTURE.md/);
+  await assert.rejects(git.publish(selected,changed,head),/ARCHITECTURE.md/);
+  assert.equal(await git.target(selected),head);
+});

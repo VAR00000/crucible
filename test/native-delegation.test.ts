@@ -11,7 +11,6 @@ import {FactoryStore} from '../src/store.ts';
 import {GitDelivery} from '../src/git.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {openNativeFactory} from '../src/native-tools.ts';
-import {HerdrAdapter} from '../src/herdr.ts';
 
 async function fixture(cli:'copilot'|'codex'='copilot'){
   const root=mkdtempSync(join(tmpdir(),'hf-delegation-')),repo=join(root,'repo');mkdirSync(repo);

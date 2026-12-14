@@ -163,7 +163,7 @@ export async function collectCodexRole(connection:Pick<CodexConnection,'request'
  for(;;){
   if(!first){
    const held=followUp.admitFollowUp?.();
-   if(held)await held;
+   if(held!==undefined)await held;
   }
   events.startUsage();
   let sentAt:string|undefined;

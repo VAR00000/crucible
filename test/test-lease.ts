@@ -1,3 +1,4 @@
+import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {MachineLeases,defaultLeaseWaitMs,leaseWaitMessage,machineLeasePath,type LeaseKind,type MachineLease} from '../src/machine-leases.ts';
 import {machineLeasesEnabled} from '../src/machine-lease-settings.ts';
@@ -37,7 +38,7 @@ export async function withTestLease<T>(kind:TestLeaseKind|undefined,run:(suiteLe
       if(parentId)throw Error('The parent harness lease is unavailable.');
     }
     const local=process.env.LOCALAPPDATA;
-    const directory=process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY??(local&&join(local,'Temp','Crucible-Test-Leases'));
+    const directory=process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY??join(local?join(local,'Temp'):tmpdir(),'Crucible-Test-Leases');
     table=new MachineLeases(machineLeasePath({CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:directory}));
     lease=await table.acquire({kind,exclusive,processBound:true,signal:controller.signal,
       onWait:wait=>console.error(leaseWaitMessage(kind,wait))});

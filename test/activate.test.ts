@@ -8,7 +8,7 @@ import {copyFileSync,cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdi
 import {tmpdir} from 'node:os';
 import {delimiter,dirname,join} from 'node:path';
 import {backup as sqliteBackup,DatabaseSync} from 'node:sqlite';
-import {test,type TestContext} from 'node:test';
+import {test as nodeTest,type TestContext} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {registerHooks,syncBuiltinESMExports} from 'node:module';
 import {FactoryStore,TEMPORAL_WORKER_PROTOCOL} from '../src/store.ts';
@@ -31,6 +31,10 @@ import {WatchQueue} from '../src/watch-queue.ts';
 import {stopOwnedProcess,windowsJobExecutable} from '../src/windows-job.ts';
 import {dashboardFixturePort} from './dashboard-fixtures.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
+import {bundledNpmCli} from '../src/npm-cli.ts';
+// Activation is a Windows operation. Off Windows every test here reports that reason as its skip.
+const windowsOperation=process.platform!=='win32'&&'Activation is a Windows operation; Linux supports development only';
+const test=(windowsOperation?((name:string)=>nodeTest(name,{skip:windowsOperation},()=>{})):nodeTest) as typeof nodeTest;
 
 const script = () => import(new URL('../scripts/activate.mjs',import.meta.url).href);
 const result = (stdout='',status=0) => ({stdout,stderr:'',status});
@@ -241,7 +245,7 @@ function releaseFixture(t: TestContext,writeRelease?:(root:string,phase:'previou
     smoke:()=>{calls.push('smoke');assert.ok(existsSync(join(root,'dist','new')));},
     dashboard:async()=>{calls.push('dashboard');return 'http://127.0.0.1:8240/';},
   };
-  return {root,previous,next,calls,options,active,idle,processes,must};
+  return {root,previous,next,calls,options,active,idle,processes,must,git:(...args:string[])=>git(args)};
 }
 
 const restartAddress = '127.0.0.1:7311';
@@ -329,7 +333,7 @@ function writeRestartRelease(root: string, release: string, {entry = true, failu
     writeFileSync(join(root, worker), restartWorkerSource);
   } else {
     copyReleaseFile(sourceRoot, root, worker, workerFile);
-    for (const file of ['path-identity.ts', 'state-home.ts', 'worker-log.ts', 'dashboard-log.ts', 'windows-long-paths.ts'])
+    for (const file of ['path-identity.ts', 'state-home.ts', 'worker-log.ts', 'dashboard-log.ts', 'windows-long-paths.ts', 'local-app-data.ts'])
       writeFileSync(join(root, 'src', file), 'export * from ' + JSON.stringify(new URL('../src/' + file, import.meta.url).href) + ';');
     copyReleaseFile(sourceRoot, root, 'src/worker-ownership.ts');
     copyReleaseFile(sourceRoot, root, join(dirname(worker), 'worker-queue.mjs'), 'src/temporal/worker-queue.mjs');
@@ -641,7 +645,7 @@ for (const legacyActivator of [false, true]) test(
   const scratch = mkdtempSync(join(tmpdir(), 'hf-packed-restart-'));
   t.after(() => rmSync(scratch, {recursive: true, force: true, maxRetries: 5}));
   const source = fileURLToPath(sourceRoot);
-  const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const npm = process.env.npm_execpath ?? bundledNpmCli();
   const pack = spawnSync(process.execPath, [npm, 'pack', '--offline', '--cache', join(scratch, 'npm-cache'),
     '--ignore-scripts', '--json', '--pack-destination', scratch], {cwd: source, encoding: 'utf8', windowsHide: true});
   assert.equal(pack.status, 0, pack.error?.message ?? pack.stderr);
@@ -749,7 +753,7 @@ test('activation builds the Windows job helper before smoke testing or starting 
     writeFileSync(join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{outDir:'dist',rootDir:'.',types:[]},include:['src/*.ts']}));
     for(const file of files)copyReleaseFile(sourceRoot,root,file);
   },'fixture',{build});
-  const npm=process.env.npm_execpath??join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+  const npm=process.env.npm_execpath??bundledNpmCli();
   const env={...process.env,PATH:fileURLToPath(new URL('node_modules/.bin',sourceRoot))+delimiter+process.env.PATH};
   const runBuild=(cwd:string)=>{
     const result=spawnSync(process.execPath,[npm,'run','build'],{cwd,env,encoding:'utf8',windowsHide:true});
@@ -840,6 +844,32 @@ test('an idle canary can activate stable on another history and roll back a fail
   assert.equal(f.must('rev-parse','HEAD'),stable);
   assert.ok(f.calls.indexOf('backup') < f.calls.indexOf('ci'));
   assert.equal(readReleaseHistory(f.active).at(-1)?.channel,'stable');
+});
+
+// The newest published activator runs from its snapshot beside this tree's src/, as an installed release would load it.
+async function latestActivator(t:TestContext) {
+  const directory=mkdtempSync(join(tmpdir(),'hf-latest-activator-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  copyReleaseFile(predecessorRoot('predecessor-latest'),directory,activatorFile);
+  symlinkSync(fileURLToPath(new URL('src/',sourceRoot)),join(directory,'src'),'junction');
+  return import(pathToFileURL(join(directory,activatorFile)).href);
+}
+
+for (const [name,load] of [['this release',()=>script()],['the newest published release',latestActivator]] as const)
+test(`${name}'s activator upgrades to a canary that contains an install recorded at its core version (#871)`,async t=>{
+  const {activate} = await load(t);
+  const f = releaseFixture(t);
+  mkdirSync(f.active);
+  new FactoryStore(join(f.active,'factory.sqlite')).close();
+  const options = {...f.options,inspect:()=>[],smoke:()=>{},
+    npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist'))};
+  await activate(f.root,f.previous,options);
+  // A checkout set up from a canary tag before #871 recorded package.json's core, which sorts above every canary of it.
+  const canary = '2.0.0-canary.20261212.2';
+  await activate(f.root,f.next,{...options,selection:{expectedHead:f.previous,previousChannel:'canary',previousVersion:'2.0.0',
+    channel:'canary',version:canary,confirmRestore:async()=>assert.fail('An upgrade must not offer a restore')}});
+  assert.equal(f.must('rev-parse','HEAD'),f.next);
+  assert.equal(readReleaseHistory(f.active).at(-1)?.commit,f.next);
 });
 
 test('a downgrade checks the recorded schemas of factory and watcher databases before backup',async t=>{
@@ -1078,6 +1108,7 @@ for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous',
         if (args[0] === 'ls-remote') return {ok: true, text: remote + '\t' + args.at(-2)};
         if (args[0] === 'fetch') return {ok: true, text: ''};
         if (args.includes('FETCH_HEAD^{commit}')) return {ok: true, text: remote};
+        if (args[0] === 'merge-base') return {ok: f.git(...args).status === 0, text: ''};
         return {ok: true, text: f.must(...args)};
       },
       activate: async (_profile, next, states, beforeStop, selection) => {
@@ -1746,9 +1777,12 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
 }
 
 // Freeze the activator and its loaded launcher from the private 1.2.1 (8ed9d722) and 1.3.0 (edd16d45) sources.
-for (const version of ['1.2.1','1.3.0','1.4.0']) {
+// `latest` is the newest published release (test/fixtures/predecessor-latest/TAG, scripts/refresh-predecessor.mjs).
+for (const version of ['1.2.1','1.3.0','latest','1.4.0']) {
   test(`activator ${version} verifies the new listening dashboard when its native helper is unavailable`,async t=>{
     const snapshot=version==='1.4.0'?sourceRoot:predecessorRoot('predecessor-'+version);
+    // Activators since 1.4.0 (this tree and the newest release) keep the replacement dashboard instead of rolling back.
+    const current=version==='1.4.0'||version==='latest';
     const dashboardLaunch='src/dashboard-launch.ts';
     const {root,previous,next,options,must,calls,active}=releaseFixture(t,(directory,phase)=>{
       if (phase==='previous') {
@@ -1757,7 +1791,7 @@ for (const version of ['1.2.1','1.3.0','1.4.0']) {
         copyReleaseFile(snapshot,directory,activatorFile);
         copyReleaseFile(snapshot,directory,dashboardLaunch,version==='1.4.0'?dashboardLaunch:dashboardLaunch+'.txt');
         // The 1.2.1 and 1.3.0 activators imported the same historical worker helper.
-        if (version!=='1.4.0') copyReleaseFile(predecessorRoot('predecessor-1.2.1'),directory,
+        if (version==='1.2.1'||version==='1.3.0') copyReleaseFile(predecessorRoot('predecessor-1.2.1'),directory,
           'src/activation-worker.ts','src/activation-worker.ts.txt');
       } else {
         copyReleaseFile(sourceRoot,directory,dashboardLaunch);
@@ -1831,7 +1865,7 @@ for (const version of ['1.2.1','1.3.0','1.4.0']) {
         },
         smoke:options.smoke,
       });
-      if(version!=='1.4.0'){
+      if(!current){
         failStart=true;
         await assert.rejects(run(),/dashboard failed.*could not verify ownership of its listener.*previous release was preserved/s);
         assert.equal(must('rev-parse','HEAD'),previous);
@@ -1849,7 +1883,7 @@ for (const version of ['1.2.1','1.3.0','1.4.0']) {
       }
       assert.equal(must('rev-parse','HEAD'),next);
       assert.deepEqual(readdirSync(join(root,'dist')),['new']);
-      const replacement=version==='1.4.0'?await serving(null):await serving();
+      const replacement=current?await serving(null):await serving();
       assert.notEqual(replacement.instance,dashboard.instance);
       assert.ok(calls.includes(`Dashboard http://127.0.0.1:${port}/`));
     } finally {
@@ -1857,7 +1891,7 @@ for (const version of ['1.2.1','1.3.0','1.4.0']) {
       syncBuiltinESMExports();
       // The current activator launches the replacement from a child, beyond this test's spawn mock.
       const record=readDashboardRecord(credentials);
-      if(version==='1.4.0' && record && samePath(record.root,root) && record.state && samePath(record.state,active) &&
+      if(current && record && samePath(record.root,root) && record.state && samePath(record.state,active) &&
           !launched.some(({child})=>child.pid===record.pid) && processIdentity(record.pid)===record.processIdentity)
         stopOwnedProcess(record.pid,record.processIdentity);
       for (const [name,value] of original) {
@@ -2140,7 +2174,7 @@ test('update stages the actual previous release and restores its legacy worker a
           const staged = readFileSync(join(cwd!, file), 'utf8').trim().replaceAll('\r\n', '\n');
           assert.ok(staged === git(root, 'show', `${releaseToStage}:${file}`).replaceAll('\r\n', '\n'), `staged release ${file}`);
         }
-        const npm = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+        const npm = process.env.npm_execpath ?? bundledNpmCli();
         const lifecycle = spawnSync(process.execPath, [npm, 'run', 'prepare', '--if-present'], {cwd, env, encoding: 'utf8', windowsHide: true});
         assert.equal(lifecycle.status, 0, lifecycle.stdout + lifecycle.stderr);
         mkdirSync(join(cwd!, 'node_modules'));

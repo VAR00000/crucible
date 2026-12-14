@@ -4,7 +4,18 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {windowsJobExecutable} from '../src/windows-job.ts';
 
+/** windows-job.ts imports the Linux helper modules on every platform, and on Linux they are the helper itself. */
+const linuxHelperModules=['linux-job.ts','linux-job-cli.ts','linux-process-identity.ts'];
+
+/** Put the modules windows-job.ts imports beside a copy of it in directory. */
+export function copyWindowsJobImports(directory:string) {
+  mkdirSync(directory,{recursive:true});
+  for(const name of linuxHelperModules)copyFileSync(fileURLToPath(new URL('../src/'+name,import.meta.url)),join(directory,name));
+}
+
 export function copyBuiltWindowsJob(root:string) {
+  if(process.platform!=='linux'&&process.platform!=='win32')return;
+  copyWindowsJobImports(join(root,'src'));
   if(process.platform!=='win32')return;
   const source=windowsJobExecutable(),directory=join(root,'dist','src');
   mkdirSync(directory,{recursive:true});
@@ -12,6 +23,7 @@ export function copyBuiltWindowsJob(root:string) {
 }
 
 export function buildFixtureWindowsJob(root:string) {
+  if(process.platform!=='win32')return;
   const script=fileURLToPath(new URL('../scripts/build-windows-job.mjs',import.meta.url));
   execFileSync(process.execPath,[script],{cwd:root,windowsHide:true});
 }

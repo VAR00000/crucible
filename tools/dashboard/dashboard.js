@@ -1,15 +1,22 @@
-import {ago,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,goalActionState,goalStatus,goalWideActions,graphLayers,graphNode,isLong,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,PHASES,projectBlocks,projectGraphLayout,projectTicketReason,releaseFooter,richText,since,splitProgress,stepDuration,ticketFindings,ticketLabel,ticketRuns,trackerLabelOf,withEarlier,workerOutput,working,wrapLayers} from '/view.js';
+import {ago,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,goalActionState,goalStatus,goalWideActions,graphLayers,graphNode,isLong,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,PHASES,projectBlocks,projectGraphLayout,projectTicketReason,releaseFooter,richText,since,splitProgress,stepDuration,ticketFindings,ticketLabel,attemptLabel,ticketAttempts,ticketRuns,trackerLabelOf,withEarlier,workerOutput,working,wrapLayers} from '/view.js';
 import {desktopDashboard} from '/desktop.js';
 import {contractCheckRecord} from '/project-view.js';
 import {notificationSettings} from '/notifications.js';
 import {machineLeaseRow} from '/view.js';
-import {dashboardWarnings,superagentDecisionLink,renderSuperagentPage} from '/superagent-view.js';
+import {dashboardWarnings,superagentDecisionLink,renderSuperagentPage,startRoute} from '/superagent-view.js';
 
 const $ = id => document.getElementById(id);
 // Cookie domains ignore ports. This second value stays in browser storage for this exact origin.
 const ownerProof=location.hash.match(/^#owner=([A-Za-z0-9_-]{43})$/)?.[1];
 if (ownerProof) history.replaceState(history.state,'',location.pathname+location.search);
 if (ownerProof) try {localStorage.setItem('hf-owner-origin',ownerProof);} catch {/* This page still has the proof. */}
+// A sign-in link opens the main page; it returns to the page the owner was sent to before signing in (#41).
+if (ownerProof && location.pathname==='/') try {
+  const back = JSON.parse(localStorage.getItem('hf-return')??'null');
+  localStorage.removeItem('hf-return');
+  if (back && Date.now()-back.at<30*60_000 && /^\/(superagent|projects|project|whats-new)(\?[^#]*)?$/.test(back.url??''))
+    history.replaceState(history.state,'',back.url);
+} catch {/* The main page is still fine. */}
 function ownerHeaders() {
   let proof=ownerProof;
   try {proof=localStorage.getItem('hf-owner-origin')??proof;} catch {/* Storage may be disabled. */}
@@ -170,9 +177,17 @@ function replaceKeepingScroll(container, nodes) {
     if (position) node.scrollTo(...position);
   }
 }
-/** The invariants the last review judged, broken first, each named by number and title; a row opens to its evidence and rule. */
-function invariantList(list, at, owner) {
-  if (!list?.length) return null;
+/** Scoped invariants the ticket left out, each by number, title and scope. */
+function outOfScopeLine(omitted) {
+  if (!omitted?.length) return null;
+  return h('p',{class:'muted invariant-out-of-scope',title:'These rules apply only to the listed paths. This ticket changes none of them, so its review did not check them.'},
+    omitted.length+' out of scope for this ticket: '+omitted.map(item=>item.index+(item.title?' '+item.title:'')+' ('+item.scope.join(', ')+')').join('; '));
+}
+/** The invariants the last review judged, broken first, each named by number and title; a row opens to its evidence, rule and scope. */
+function invariantList(list, at, owner, omitted) {
+  const skipped = outOfScopeLine(omitted);
+  if (!list?.length) return skipped ? h('div',{class:'acceptance invariants'},h('p',{class:'who'},'Architecture invariants'),
+    h('p',{class:'muted'},'No invariant applies to this ticket\'s changes.'),skipped) : null;
   const rows = h('ul',{class:'invariant-rows'},list.map(item=>h('li',{class:INVARIANT[item.status][2]},
     kept(owner+':inv'+item.index,{class:'invariant'},
       h('summary',null,h('span',{class:'mark','aria-hidden':'true'},INVARIANT[item.status][0]),
@@ -181,14 +196,15 @@ function invariantList(list, at, owner) {
       h('div',{class:'invariant-body'},
         h('p',{class:'evidence'},h('strong',null,'Evidence: '),item.evidence??h('span',{class:'muted'},'the Verifier gave none.')),
         item.rule?h('p',{class:'invariant-rule'},h('strong',null,'Rule: '),item.rule)
-          :h('p',{class:'muted'},'The rule text this review received was not retained.'))))));
+          :h('p',{class:'muted'},'The rule text this review received was not retained.'),
+        item.scope?h('p',{class:'invariant-scope'},h('strong',null,'Scope: '),item.scope.join(', ')):null)))));
   const collapsed = list.length>4 && list.every(item=>item.status==='held');
   const who = h('p',{class:'who',title:'The recorded architecture rules (ARCHITECTURE.md). The Factory rejects any violated one, and any changed one the ticket did not set out to change.'},'Architecture invariants'+(collapsed?'':asOf(at)));
   // All held: one line that opens to the list.
   if (collapsed)
     return h('div',{class:'acceptance invariants'},who,kept(owner+':invariants',{class:'invariant-all'},
-      h('summary',null,'All '+list.length+' invariants held ✓'+(at?' (as of the last review '+clock(at)+')':'')),rows));
-  return h('div',{class:'acceptance invariants'},who,rows);
+      h('summary',null,'All '+list.length+' invariants held ✓'+(at?' (as of the last review '+clock(at)+')':'')),rows),skipped);
+  return h('div',{class:'acceptance invariants'},who,rows,skipped);
 }
 function checkTimeLine(time, showTime) {
   if (!time) return null;
@@ -387,7 +403,7 @@ function suggestionItem(goal, card, suggestion) {
   switch (kind) {
     case 'answer': return {...display,run:()=>openSheet({...ownerTarget(card),focus:'reply'})};
     case 'review': return {...display,run:()=>openSheet({...ownerTarget(card),ticket:outcome??approvalRequester(goal)?.key,focus:'approval'})};
-    case 'compose': return {...display,run:()=>openSheet({start:goal.project,text:suggestion.text??''})};
+    case 'compose': return {...display,run:()=>openSheet({start:goal.project,text:suggestion.text??'',source:{goal:goal.id,ticket:card.outcome?ticketLabel(card.outcome):undefined}})};
     case 'reply': return actionItem(goal,kind,{text:suggestion.text},display);
     case 'recheck': return actionItem(goal,kind,{outcome:suggestion.outcome??outcome??(goal.aggregateHold?undefined:goal.recheck),
       hold:suggestion.hold},display);
@@ -488,7 +504,7 @@ function memoryUsageLine(usage) {
 function guardObservationLine(count) {
   return count?h('p',{class:'muted'},'Guard would have blocked '+count+' '+(count===1?'command':'commands')):null;
 }
-const LEGEND = {delivered:'Delivered',open:'Open again','tracker-queued':'Queued',running:'Running',repairing:'Repairing','in-progress':'In progress between worker steps',
+const LEGEND = {delivered:'Delivered',open:'Open again','tracker-queued':'Queued',running:'Running (an AI agent works)',repairing:'Repairing','in-progress':'In progress (no agent: Crucible runs a check or merge)',
   blocked:'Blocked, needs you','needs-owner':'Needs you for a Re-check or decision','waits-for-ticket':'Not started, waits for a ticket',
   'not-started':'Not started','external-wait':'Waits outside the Factory',paused:'Paused',stopped:'Stopped'};
 /** One compact legend per graph, naming only what this graph shows. */
@@ -521,8 +537,8 @@ const graphFlow = layers => innerWidth<=640 || layers.length*236>Math.min(innerW
 function ticketGraph(goal) {
   const {layers,edges} = graphLayers(goal.outcomes);
   const flow = graphFlow(layers);
-  const runs = ticketRuns(view,goal);
-  const nodes = new Map(goal.outcomes.map(outcome=>[outcome.key,graphNode(outcome,goal,runs)]));
+  const runs = ticketRuns(view,goal), earlier = ticketAttempts(view,goal);
+  const nodes = new Map(goal.outcomes.map(outcome=>[outcome.key,graphNode(outcome,goal,runs,earlier)]));
   const rows = flow==='down' ? wrapLayers(layers,3,edges) : layers.map((keys,layer)=>({layer,keys}));
   const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
   svg.setAttribute('class','graph-edges');svg.setAttribute('aria-hidden','true');
@@ -531,15 +547,40 @@ function ticketGraph(goal) {
       row.keys.map(key=>graphButton(goal,nodes.get(key))))));
   box.edges = edges.map(edge=>({...edge,met:nodes.get(edge.from).phase==='delivered'}));
   edgeWatch?.observe(box);
-  return h('div',{class:'graph-view'},box,graphLegend([...nodes.values()],edges));
+  const shown = [...nodes.values()].find(node=>openAttempts===goal.id+'~'+node.key);
+  return h('div',{class:'graph-view'},box,shown?attemptsList(shown.label,shown.earlier):null,graphLegend([...nodes.values()],edges));
+}
+/** The node whose "3rd attempt" badge was tapped; its earlier attempts show below the graph. */
+let openAttempts = '';
+const attemptsSaid = (runs, earlier) => runs>1 ? attemptLabel(runs)+(earlier.length?' (earlier: '+earlier.map(item=>item.word+(item.reason?': '+item.reason:'')).join('; ')+')':'') : '';
+const attemptsBadge = (id, runs) => h('span',{class:'graph-runs','data-runs':id,title:'Tap for the earlier attempts'},'↻ '+attemptLabel(runs));
+/** How each earlier attempt of a ticket ended: end state and one line why, oldest first. */
+function attemptsList(label, earlier) {
+  const day = at => at ? new Date(at).toLocaleDateString('en-GB',{day:'numeric',month:'short'}) : '';
+  return h('section',{class:'graph-attempts','aria-label':'Earlier attempts of '+label},
+    h('header',null,h('strong',null,'Earlier attempts of '+label),
+      h('button',{type:'button',class:'text-button',onclick:()=>{openAttempts='';desktop.invalidate?.();render();}},'Close')),
+    h('ol',null,earlier.map((item,index)=>h('li',null,h('span',{class:'attempt-number'},attemptLabel(index+1).replace(/ attempt$/,'')+': '),
+      h('strong',null,item.word),item.reason?' · '+item.reason:'',
+      item.request||item.at?h('span',{class:'muted'},' · '+[item.request,day(item.at)].filter(Boolean).join(', ')):null))));
+}
+/** A tap on the badge lists the earlier attempts instead of opening the ticket. */
+function tappedAttempts(event, id) {
+  if (!event.target.closest?.('[data-runs]')) return false;
+  event.stopPropagation();
+  openAttempts = openAttempts===id ? '' : id;
+  desktop.invalidate?.();
+  render();
+  return true;
 }
 function graphButton(goal, node) {
-  const said = [node.label+' '+node.title,node.word,node.detail,node.round,node.runs>1?node.runs+' runs':'',node.now?'running now':''].filter(Boolean).join(', ');
+  const said = [node.label+' '+node.title,node.word,node.detail,node.round,attemptsSaid(node.runs,node.earlier),node.now?'running now':''].filter(Boolean).join(', ');
+  const id = goal.id+'~'+node.key;
   return h('button',{type:'button',class:'graph-node '+node.phase+(node.now?' current':''),'data-goal':goal.id,'data-node':node.key,
-    'aria-label':said,title:said,onclick:()=>openSheet({detail:goal.id,ticket:node.key})},
+    'aria-label':said,title:said,onclick:event=>tappedAttempts(event,id)||openSheet({detail:goal.id,ticket:node.key})},
     node.now?h('span',{class:'graph-now','aria-hidden':'true'},'NOW'):null,
     h('span',{class:'graph-top','aria-hidden':'true'},h('span',{class:'graph-icon'},node.icon),h('span',{class:'graph-label'},node.label),
-      node.runs>1?h('span',{class:'graph-runs'},'↻'+node.runs):null),
+      node.runs>1?attemptsBadge(id,node.runs):null),
     h('span',{class:'graph-title','aria-hidden':'true'},node.title),
     h('span',{class:'graph-state','aria-hidden':'true'},node.word),
     node.detail?h('span',{class:'graph-wait','aria-hidden':'true'},node.detail):null,
@@ -551,7 +592,7 @@ function graphLegend(nodes, edges) {
   return h('ul',{class:'graph-legend','aria-label':'Legend'},
     Object.keys(PHASES).filter(phase=>shown.has(phase)).map(phase=>h('li',{class:'legend-item '+phase},
       h('span',{class:'legend-swatch','aria-hidden':'true'},PHASES[phase].icon),LEGEND[phase])),
-    nodes.some(node=>node.runs>1)?h('li',null,(most=>'↻'+most+': run '+most+' of the ticket')(Math.max(...nodes.map(node=>node.runs)))):null,
+    nodes.some(node=>node.runs>1)?h('li',null,'↻ Attempts of the ticket; tap one for how the earlier ones ended'):null,
     edges.length?h('li',null,'A → B: B waits for A'):null);
 }
 /** Arrows follow the nodes wherever the layout puts them, and again whenever the graph changes size. */
@@ -673,13 +714,13 @@ function leave(names) {
   setHash(params,false);
 }
 /** The open Start work: where it was opened, the project chosen in it and the draft, kept across any redraw. */
-let composed = {project:'',chosen:'',text:''}, focusAfter = '', opener;
+let composed = {project:'',chosen:'',text:'',issue:''}, focusAfter = '', opener;
 /** Opens the sheet on retained work, a queued tracker ticket or the Start work form. */
 function openSheet(target) {
   if ($('sheet').hidden) opener = document.activeElement;
   const params = hashParams();
   for (const name of ['detail','ticket','need','tracker','start','check']) params.delete(name);
-  if (target.start!==undefined) {composed = {project:target.start,chosen:target.start,text:target.text??''};params.set('start',target.start||'-');}
+  if (target.start!==undefined) {composed = {project:target.start,chosen:target.start,text:target.text??'',issue:'',source:target.source};params.set('start',target.start||'-');}
   else if (target.tracker) params.set('tracker',target.tracker);
   else {
     params.set('detail',target.detail);
@@ -760,12 +801,15 @@ function activityBlock(item) {
   const contributors = item?.team?.filter(member=>member.tail) ?? [];
   if (!latest&&!contributors.length) return null;
   const description = latest&&activityKind(latest.text);
+  // A shell command reads as its plain description first; the command as run sits behind a toggle.
+  const command = entry => entry.command ? h('details',{class:'activity-command'},h('summary',null,'Command'),h('code',null,entry.command)) : null;
   return h('section',{class:'activity','aria-label':'What the worker is doing'},
     description?h('p',{class:'activity-latest'},h('strong',null,latest.role),' ',description.kind?h('span',{class:'tail-kind'},description.kind):null,' ',
-      h(description.code?'code':'span',null,description.rest),latest.at?h('span',{class:'muted'},' · ',live(latest.at,'',' ago')):null):null,
+      h(description.code&&!latest.command?'code':'span',null,description.rest),latest.at?h('span',{class:'muted'},' · ',live(latest.at,'',' ago')):null):null,
+    description?command(latest):null,
     h('ol',{class:'activity-list','aria-label':'Recent activity'},
-      list.slice().reverse().map(entry=>h('li',null,entry.at?h('span',{class:'activity-at'},clock(entry.at)):null,' ',h('span',null,entry.text))),
-      contributors.map(member=>h('li',null,h('strong',null,member.name),' · ',member.tail.text))));
+      list.slice().reverse().map(entry=>h('li',entry.command?{title:entry.command}:null,entry.at?h('span',{class:'activity-at'},clock(entry.at)):null,' ',h('span',null,entry.text))),
+      contributors.map(member=>h('li',member.tail.command?{title:member.tail.command}:null,h('strong',null,member.name),' · ',member.tail.text))));
 }
 const ARCHIVED_KEY = 'hf-show-archived';
 let showArchived = (()=>{try {return sessionStorage.getItem(ARCHIVED_KEY)==='1';} catch {return false;}})();
@@ -782,36 +826,68 @@ function findGoal(id) {
   const all = dashboardGoals(view);
   return all.find(goal=>goal.id===id);
 }
-function startForm(project, text) {
+function startForm(project, text, named='') {
   const projects = view.projects;
   const select = h('select',{id:'start-project',name:'project',required:true},projects.map(item=>{
     const option = new Option(item.name+(item.canStart?'':' (start once from the CLI)'),item.id);option.selected = item.id===project;return option;}));
   const area = h('textarea',{id:'start-text',name:'text',rows:5,required:true,'data-keep':'start-text',value:text,
     placeholder:'Describe what you want built or fixed. The Orchestrator suggests a route and asks what it needs.',
     onkeydown:event=>submitShortcut(event,form)});
+  const issue = h('input',{id:'start-issue',name:'issue',type:'text',placeholder:'Work item URL or id (optional)','data-keep':'start-issue',value:named});
   const hint = h('p',{class:'hint',id:'start-hint'});
+  const source = composed.source, sourceNote = source?.goal ? h('p',{class:'hint',id:'start-source'},
+    'Written from '+(source.ticket?'ticket '+source.ticket+' of ':'')+'goal '+source.goal+'. The request carries it.') : null;
+  // A project with a connected superagent holding its start grant sends there first; the owner can still go direct (#41).
+  let refused;
+  const route = () => refused ? {fallback:refused.name,reason:refused.reason} : startRoute(view.superagent,select.value);
+  const direct = h('button',{type:'button',class:'secondary',id:'start-direct'},'Send to the Orchestrator directly');
+  const send = h('button',{type:'submit',class:'primary'},'Send to the Orchestrator');
   const explain = () => {
-    const chosen = projects.find(item=>item.id===select.value);
+    const chosen = projects.find(item=>item.id===select.value), via = route();
+    const to = via?.superagent;
+    send.textContent = to ? 'Send to '+to : 'Send to the Orchestrator';
+    send.dataset.actionKey = actionKey(undefined,to?'start-request':'new',{project:select.value});
+    send.disabled = inFlight.has(send.dataset.actionKey);
+    direct.dataset.actionKey = actionKey(undefined,'new',{project:select.value});
+    direct.hidden = !to;
     hint.textContent = !projects.length ? 'No project is registered yet: run crucible init in a repository.' :
-      chosen?.canStart===false ? 'This project has no known project file yet; start it once with crucible chat or intake.' : 'The Orchestrator answers under Needs you. Ctrl+Enter sends.';
+      chosen?.canStart===false ? 'This project has no known project file yet; start it once with crucible chat or intake.' :
+      to ? to+' shapes the request, then starts the goal for the Orchestrator. Ctrl+Enter sends.' :
+      via?.reason ? via.reason+': sending to the Orchestrator directly. The Orchestrator answers under Needs you. Ctrl+Enter sends.' :
+      'The Orchestrator answers under Needs you. Ctrl+Enter sends.';
   };
-  select.addEventListener('change',explain);explain();
-  const send = h('button',{type:'submit',class:'primary',...actionAttrs(actionKey(undefined,'new',{}))},'Send to the Orchestrator');
-  const form = h('form',{id:'start-form',class:'start',onsubmit:async event=>{
-    event.preventDefault();
+  select.addEventListener('change',()=>{refused = undefined;explain();});explain();
+  const finish = (value,project,draft) => {
+    outgoing.push({text:value,project,at:Date.now()});
+    if (composed===draft && hashParams().has('start') && draft.text.trim()===value && (draft.chosen||project)===project) {
+      composed = {project:'',chosen:'',text:'',issue:''};
+      closeSheet();
+    }
+  };
+  const submit = async (kind) => {
     const value = area.value.trim();
     if (!value) {area.focus();return;}
-    const project = select.value, draft = composed;
-    if (await act(undefined,'new',{project,text:value})) {
-      outgoing.push({text:value,project,at:Date.now()});
-      if (composed===draft && hashParams().has('start') && draft.text.trim()===value && (draft.chosen||project)===project) {
-        composed = {project:'',chosen:'',text:''};
-        closeSheet();
-      }
+    const project = select.value, draft = composed, to = route()?.superagent, named = issue.value.trim()||undefined;
+    if (kind==='new' || !to) {
+      if (await act(undefined,'new',{project,text:value,issue:named})) finish(value,project,draft);
+      return;
     }
-  }},h('label',{class:'field'},h('span',null,'Project'),select),h('label',{class:'field'},h('span',null,'Goal for the Orchestrator'),area),
-    h('div',{class:'action-bar'},h('div',{class:'action-primary'},send,hint)));
+    if (await act(undefined,'start-request',{project,name:to,text:value,issue:named,goal:source?.goal,ticket:source?.ticket})) {
+      // The superagent answers through its chat, so the Orchestrator's own arrival is not awaited here.
+      if (composed===draft && hashParams().has('start')) {composed = {project:'',chosen:'',text:'',issue:''};closeSheet();}
+    } else {
+      // Say why, and make the direct send the one button, with the same text.
+      refused = {name:to,reason:to+' could not take the request'};
+      explain();
+    }
+  };
+  direct.addEventListener('click',()=>void submit('new'));
+  const form = h('form',{id:'start-form',class:'start',onsubmit:event=>{event.preventDefault();void submit('start-request');}},
+    h('label',{class:'field'},h('span',null,'Project'),select),h('label',{class:'field'},h('span',null,'Goal for the Orchestrator'),area),
+    h('label',{class:'field'},h('span',null,'Existing work item'),issue),
+    sourceNote,h('div',{class:'action-bar'},h('div',{class:'action-primary'},send,direct,hint)));
   area.addEventListener('input',()=>{composed.text = area.value;});
+  issue.addEventListener('input',()=>{composed.issue = issue.value;});
   select.addEventListener('change',()=>{composed.chosen = select.value;});
   return form;
 }
@@ -866,14 +942,14 @@ function renderSheet() {
     setSheetTitle(goal.projectName+' · '+(outcome ? ticketLabel(outcome) : goal.title),scoped.title);
     reconcile($('sheet-body'),[{...goal,ticketKey,needKey}],item=>'detail:'+item.id+':'+(item.ticketKey??''),
       ()=>desktop.detail(goal,outcome,{scoped,cases,card,checkProof}),
-      '|'+activeTab+'|'+requestView+(requestView==='graph'?'|'+innerWidth:'')+'|'+JSON.stringify(checkProof));
+      '|'+activeTab+'|'+requestView+(requestView==='graph'?'|'+innerWidth+'|'+openAttempts:'')+'|'+JSON.stringify(checkProof));
   } else if (queued) {
     setSheetTitle(queued.ticket+' · '+queued.title,queued.title);
     reconcile($('sheet-body'),[queued],item=>item.id,()=>desktop.queuedDetail(queued));
   } else {
     setSheetTitle('Start work');
     const project = start==='-' ? (view.projects[0]?.id ?? '') : start;
-    reconcile($('sheet-body'),[{id:'start:'+project}],item=>item.id,()=>(composed.project||'-')===start ? startForm(composed.chosen||project,composed.text) : startForm(project,''));
+    reconcile($('sheet-body'),[{id:'start:'+project}],item=>item.id,()=>(composed.project||'-')===start ? startForm(composed.chosen||project,composed.text,composed.issue) : startForm(project,''));
   }
   if (changedTarget || focusAfter) {
     if (changedTarget) $('sheet-body').scrollTop = 0;
@@ -1021,9 +1097,10 @@ function graphPanel(block, tickets, portrait, selected, requests=[], trackerNote
     const title = entry.outcome.title?.trim(), name = names.get(entry.key).trim();
     const label = title?.startsWith(name) && !/^[\p{L}\p{M}\p{N}_]/u.test(title.slice(name.length)) ? '' : name;
     const said = [label,title,shown.graphWord,why,round?'repair '+round:'',rejected?'rejected by the Verifier '+(rejected===1?'once':rejected+' times'):'',
-      entry.runs>1?'ran '+entry.runs+' times':'',live?'running now':'',request?'from the request '+request.goal.title:''].filter(Boolean).join(', ');
+      attemptsSaid(entry.runs,entry.earlier??[]),live?'running now':'',request?'from the request '+request.goal.title:''].filter(Boolean).join(', ');
     const id = entry.goal ? entry.goal.id+'~'+entry.outcome.key : undefined;
     const attrs = entry.goal ? {type:'button','aria-pressed':String(selected===id),'data-detail':id,onclick:event=>{
+      if (tappedAttempts(event,id)) return;
       const pan = event.target.closest?.('[data-pan]');
       if (pan) {event.stopPropagation();event.currentTarget.closest('.graph-panel')?.querySelector('.graph-viewport')?.panTo?.(pan.dataset.pan);return;}
       openSheet({detail:entry.goal.id,ticket:entry.outcome.key});
@@ -1034,7 +1111,7 @@ function graphPanel(block, tickets, portrait, selected, requests=[], trackerNote
       h('span',{class:'graph-top','aria-hidden':'true'},h('span',{class:'graph-icon'},shown.graphIcon),
         label?h('span',{class:'graph-label'},label):null,
         rejected||entry.runs>1||live?h('span',{class:'node-counters'},
-          rejected?h('span',{class:'node-rejected'},'✕'+rejected):null,entry.runs>1?h('span',{class:'graph-runs'},'↻'+entry.runs):null,
+          rejected?h('span',{class:'node-rejected'},'✕'+rejected):null,entry.runs>1?attemptsBadge(id,entry.runs):null,
           live?h('span',{class:'graph-now'},'NOW'):null):null),
       title?h('span',{class:'node-title','aria-hidden':'true'},title):null,
       h('span',{class:'node-foot','aria-hidden':'true'},h('span',{class:'graph-state'},shown.graphWord),round?h('span',{class:'graph-round'},' · '+round):null),
@@ -1072,12 +1149,14 @@ function graphPanel(block, tickets, portrait, selected, requests=[], trackerNote
     group.querySelector('.project-edge.blocking')?h('li',{class:'legend-blocking'},h('span',{class:'legend-swatch','aria-hidden':'true'},'⇢'),
       'Amber dashed arrow: what a waiting ticket still waits for'):null,
     nodes.some(node=>node.querySelector('.node-rejected'))?h('li',null,'✕ Verifier rejections'):null,
-    nodes.some(node=>node.querySelector('.graph-runs'))?h('li',null,'↻ Ticket runs'):null,
+    nodes.some(node=>node.querySelector('.graph-runs'))?h('li',null,'↻ Attempts of the ticket; tap one for how the earlier ones ended'):null,
     captions.length?h('li',null,'A caption above a ticket: the request it came from'):null);
   const listeners = new AbortController();
   queueMicrotask(()=>panZoom(viewport,canvas,size,key,portrait,full,bar,fit,listeners.signal));
   const highlightNode = highlight(viewport,nodes.find(node=>node.dataset.detail===selected)?.dataset.node);
-  const panel = h('div',{class:'graph-panel'+(full?' full':'')+' desk-graph'},bar,viewport,full?null:legend);
+  const attempts = tickets.find(entry=>entry.goal&&openAttempts===entry.goal.id+'~'+entry.outcome.key&&entry.runs>1);
+  const panel = h('div',{class:'graph-panel'+(full?' full':'')+' desk-graph'},bar,viewport,
+    attempts?attemptsList(names.get(attempts.key)??attempts.key,attempts.earlier??[]):null,full?null:legend);
   panel.dispose = ()=>listeners.abort();
   panel.selectDetail = id=>{
     if (selected===id) return;
@@ -1123,22 +1202,25 @@ function highlight(viewport, chosen) {
   return key=>{chosen=key;set(key);};
 }
 /** Drag to pan, two fingers to pinch, Ctrl+wheel or the buttons to zoom; a drag never counts as a tap, and only the canvas moves. */
+const READABLE_SCALE = .75;
 function panZoom(viewport, canvas, size, key, portrait, full, bar, fitButton, signal) {
   if (!viewport.isConnected) return;
   const box = () => viewport.getBoundingClientRect();
   const MARGIN = 12;
   const fitWidth = () => Math.min(1,(box().width-2*MARGIN)/size.w);
+  // Upright on a phone the graph opens with readable node text and pans; Fit still shows every node (#677).
+  const opening = () => portrait&&!full ? Math.max(fitWidth(),READABLE_SCALE) : fitWidth();
   const fit = () => Math.min(1,(box().width-2*MARGIN)/size.w,(box().height-2*MARGIN)/size.h);
   const fitted = () => {const s = fit(), {width,height:tall} = box();return {s,x:Math.max(MARGIN,(width-size.w*s)/2),y:Math.max(MARGIN,(tall-size.h*s)/2)};};
   const height = full ? innerHeight-bar.getBoundingClientRect().height-16
-    : portrait ? Math.min(size.h*fitWidth()+2*MARGIN,innerHeight*.68) : innerHeight-box().top-16-(innerWidth>=1000?40:0);
+    : portrait ? Math.min(size.h*opening()+2*MARGIN,innerHeight*.68) : innerHeight-box().top-16-(innerWidth>=1000?40:0);
   viewport.style.height = Math.max(portrait?260:220,Math.round(height))+'px';
   let state = views.get(key);
   if (!state) {
     const initial = fitted();
-    if (!portrait && initial.s<fitWidth()) {
-      initial.s = fitWidth();
-      initial.x = (box().width-size.w*initial.s)/2;
+    if ((!portrait||!full) && initial.s<opening()) {
+      initial.s = opening();
+      initial.x = Math.max(MARGIN,(box().width-size.w*initial.s)/2);
       initial.y = MARGIN;
     }
     views.set(key,state=initial);
@@ -1276,7 +1358,8 @@ function render() {
   if (!shared) desktop.unmount();
   if (PAGE==='whats-new') renderWhatsNew();
   else if(PAGE==='superagent')renderSuperagentPage($('superagent-page'),view.superagent,superagentOwner,
-    {decision:query().get('decision'),event:query().get('event')},{h,act,kept,actionAttrs,actionKey});
+    {decision:query().get('decision'),event:query().get('event')},{h,act,kept,actionAttrs,actionKey,
+      projects:(view.projects??[]).map(project=>project.id)});
   else {
     const blocks = projectBlocks(view,Date.now(),showArchived);
     if (PAGE==='home') section ??= 'now';
@@ -1302,7 +1385,14 @@ function renderMachineLeases() {
 }
 function banners() {
   dashboardWarnings($('banners'),h,view,{problem,offline,refreshedAt,
-    handle:superagentOwner?event=>act(undefined,'superagent-handle-warning',{event}):undefined});
+    handle:superagentOwner?event=>act(undefined,'superagent-handle-warning',{event}):undefined,
+    direct:superagentOwner?sendDirect:undefined});
+}
+/** A start-request nobody picked up: the same text goes to the Orchestrator and the warning closes (#41). */
+async function sendDirect(request, warning) {
+  if (!await act(undefined,'new',{project:request.project,text:request.startRequest.text,issue:request.startRequest.issue})) return;
+  outgoing.push({text:request.startRequest.text,project:request.project,at:Date.now()});
+  await act(undefined,'superagent-handle-warning',{event:warning.id});
 }
 function tick() {
   for (const element of document.querySelectorAll('[data-since]')) {
@@ -1327,6 +1417,7 @@ function signedOut(result) {
   box.hidden = !out;
   if (out) {
     notifications.setOwner(false);
+    if (location.pathname!=='/') try {localStorage.setItem('hf-return',JSON.stringify({url:location.pathname+location.search,at:Date.now()}));} catch {/* Storage may be disabled. */}
     if (view) ownerEpoch++;
     view = undefined;
     superagentOwner = false;
@@ -1335,7 +1426,7 @@ function signedOut(result) {
     for (const id of ['desktop','superagent-page','whats-new-page']) $(id).hidden = true;
     pending.clear();replies.clear();outgoing.length = 0;
     opened.clear();expanded.clear();views.clear();
-    composed = {project:'',chosen:'',text:''};focusAfter = '';
+    composed = {project:'',chosen:'',text:'',issue:''};focusAfter = '';
     $('state').textContent = '';$('updated').removeAttribute('title');renderMachineLeases();
     $('toast').classList.remove('show','actionable');$('toast').replaceChildren();
     const sheet = $('sheet');

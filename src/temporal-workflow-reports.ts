@@ -8,11 +8,11 @@ import {readScopedInvocationArtifact} from './invocation-input.ts';
 import {join} from 'node:path';
 import type {CiReceipt} from './ci-check.ts';
 import type {TicketIntegrationStep} from './temporal/ticket-integration.ts';
-import {MERGE_CONFLICT_STAGE} from './loop-controller.ts';
+import {MERGE_CONFLICT_STAGE,SENT_BACK_STAGE,submissionRejection} from './loop-controller.ts';
 
 export interface TemporalLifecycleEvent {
  sequence:number;revision:number;stage:string;invocation:string;directory:string;candidate?:string;base?:string;policyHash?:string;detail?:string;
- at?:string;check?:{mutation?:true;position:number;total:number;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;startedAt?:string;checkWorkspace?:'clean'|'developer'};
+ at?:string;check?:{mutation?:true;coverage?:true;position:number;total:number;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;startedAt?:string;checkWorkspace?:'clean'|'developer'};
  /** A provider usage limit's reset time, when the provider stated one. */
  resumeAt?:string;
  ci?:{name:string;url?:string;conclusion?:string};
@@ -24,7 +24,7 @@ export interface TemporalProgress {
  ticketIntegration?:TicketIntegrationStep;
  pausing?:true;
  /** The outcome waits in its workflow for the owner: a re-check, a decision or re-planning. */
- needs?:{kind:'recheck'|'decision'|'replan';reason:string;id?:string;class?:string;findings?:string[];resumeCondition?:string;publication?:true;
+ needs?:{kind:'recheck'|'decision'|'replan';reason:string;id?:string;class?:string;findings?:string[];resumeCondition?:string;publication?:true;rulingRefused?:true;
   ask?:import('./dashboard-model.ts').OwnerAsk;autoApply?:TriageAutoApplyDecision};
  /** Decisions the Orchestrator applied to the ticket without the owner. */
  decided?:import('./dashboard-model.ts').Decided[];
@@ -40,7 +40,7 @@ export interface TemporalReportSnapshot {
  /** Live shared integration reports, keyed to the lead ticket for watcher observations. */
  integrationProgress?:TemporalProgress[];
  aggregateFinding?:string;
- aggregateUnavailable?:string;aggregateFindings?:string[];aggregateContractCoverage?:string;aggregateHold?:FinalReviewHold;
+ aggregateUnavailable?:string;aggregateFindings?:string[];aggregateContractCoverage?:string;aggregateConformance?:string[];aggregateHold?:FinalReviewHold;
  ticketChecks?:Record<string,TicketNeedCheck[]>;
  ticketHolds?:Record<string,TicketSupersessionHold>;
  progressUnavailable?:boolean;
@@ -86,10 +86,10 @@ export function observeTemporalCheckStarts<T extends Pick<TemporalProgress,'even
  })};
 }
 
-interface TerminalCheck {invocation:string;directory:string;state?:string;exitCode?:number;failure?:string;reusedFrom?:string;carriedFrom?:unknown;stage?:string;tier?:'fast'|'full';name?:string;mutation?:true;checkWorkspace?:'clean'|'developer';
+interface TerminalCheck {invocation:string;directory:string;state?:string;exitCode?:number;failure?:string;reusedFrom?:string;carriedFrom?:unknown;stage?:string;tier?:'fast'|'full';name?:string;mutation?:true;coverage?:true;checkWorkspace?:'clean'|'developer';
  contentionSuggestion?:string;
  verificationTiming?:{queuedAt?:string;startedAt?:string;runMs?:number}}
-interface TerminalVerification {status:string;directory?:string;gateRejected?:true;reviewedDirectory?:string}
+interface TerminalVerification {status:string;directory?:string;gateRejected?:true;reviewedDirectory?:string;findings?:string[];checkFailure?:unknown;reconciliation?:true}
 interface TerminalAttempt {invocation?:string;directory?:string;candidate?:string;kind?:string;gateFirst?:true;verification?:TerminalVerification;checks?:TerminalCheck[];
  ciChecks?:CiReceipt[];ciReview?:{status:'passed';directory:string};secondOpinion?:string}
 interface TerminalContribution {
@@ -126,6 +126,8 @@ export function terminalEvents(result:{directory?:string;gateFirst?:true;verific
     push('Verified',reviewed,detail);
    }
    else if(attempt.verification?.gateRejected)push('GateRejected',attempt.directory);
+   else if(verdict===attempt.verification&&attempt.kind!=='check'&&submissionRejection(attempt.verification))
+    push(SENT_BACK_STAGE,attempt.directory,attempt.verification?.findings?.[0]?{detail:attempt.verification.findings[0]}:{});
    else if(verdict){
     push('Verifying',verdict.directory);
     push(verdict.status==='passed'?'Verified':verdict.status==='rejected'?'Rejected':'Unavailable',verdict.directory,detail);
@@ -138,7 +140,7 @@ export function terminalEvents(result:{directory?:string;gateFirst?:true;verific
   const reportChecks=(phase:'candidate'|'integration')=>{
    const checks=runs.filter(check=>(check.stage??'candidate')===phase);
    for(const [index,check] of checks.entries()){
-    const timing=check.verificationTiming,position={phase,tier:check.tier,name:check.name,position:index+1,total:checks.length,checkWorkspace:check.checkWorkspace,...(check.mutation?{mutation:check.mutation}:{})};
+    const timing=check.verificationTiming,position={phase,tier:check.tier,name:check.name,position:index+1,total:checks.length,checkWorkspace:check.checkWorkspace,...(check.mutation?{mutation:check.mutation}:{}),...(check.coverage?{coverage:check.coverage}:{})};
     const end=timing?.startedAt&&Number.isFinite(timing.runMs)?new Date(Date.parse(timing.startedAt)+timing.runMs!).toISOString():undefined;
     push('Checking',check.directory,{invocation:check.invocation,...(timing?.queuedAt?{at:timing.queuedAt}:{}),
      check:{...position,...(timing?.startedAt?{startedAt:timing.startedAt}:{})}});
@@ -272,7 +274,7 @@ export async function collectTemporalWorkflowReports(store:FactoryStore,id:strin
      `outcome ${clean(progress.key)} ${event.stage}${event.candidate?' at '+clean(event.candidate):''}.`+
       (event.detail?' '+event.detail.replace(/[\p{Cc}\p{Cf}]/gu,' ').slice(0,1000):''),
      {outcome:progress.key,workflowId:progress.workflowId,childRunId:progress.runId,...event},
-     ['Rejected',MERGE_CONFLICT_STAGE,'Unavailable','Waiting','NeedsOwner','CheckContention'].includes(event.stage)?'warning':'info');
+     ['Rejected',MERGE_CONFLICT_STAGE,SENT_BACK_STAGE,'Unavailable','Waiting','NeedsOwner','CheckContention'].includes(event.stage)?'warning':'info');
    }
   }
   for(const receipt of snapshot.receipts){

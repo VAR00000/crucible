@@ -1,11 +1,17 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {existsSync,mkdtempSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {dirname,join,relative,resolve} from 'node:path';
+import {dirname,isAbsolute,join,relative,resolve} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
+import {readSetupStatus} from '../src/setup-status.ts';
 import {installSuperagent,removeSuperagent,replaceSuperagentSkill} from '../src/superagent-install.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
+import type {GoalResult,GoalState,OutcomeState} from '../src/dashboard-model.ts';
+import {superagentPermissions} from '../src/superagent-queue.ts';
+import {remoteWriterKinds,watchKinds} from '../src/watch-events.ts';
+import {goalStatus,outcomeStatus,PHASES} from '../tools/dashboard/view.js';
 const limits={pickupMs:10_000,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000};
 
 const root=fileURLToPath(new URL('../',import.meta.url));
@@ -67,6 +73,7 @@ test('install and refresh ship the short skills and every router target',t=>{
   assert.match(cloud,/outcome branch[^\n]*run branch/i);
   assert.match(cloud,/brief[^\n]*prompt/i);
   for(const command of [
+    'crucible remote-run brief <request-id> --as <name>',
     'crucible remote-run started <request-id> --session <id> [--url <url>] --as <name>',
     'crucible remote-run finished <request-id> --commit <sha> --as <name>',
     'crucible remote-run failed <request-id> --reason <text> --as <name>',
@@ -80,7 +87,24 @@ test('install and refresh ship the short skills and every router target',t=>{
   assert.match(setup,/stage approval covers the commit/i);
   assert.match(setup,/Crucible setup: <stage>/);
   assert.match(setup,/first request/i);
+  assert.match(setup,/--dry-run --json/);
+  assert.match(setup,/containsCode: false.*bootstrap/);
+  assert.match(setup,/budgets\.recommendation/);
+  assert.match(setup,/--grant start/);
+  assert.match(setup,/unused.*offer to remove/);
+  assert.match(setup,/only the state directory named by setup status/);
+  assert.match(setup,/"Tickets stay local\." or "No spending cap\.", not "Tracker: declined"/);
   assert.match(read('crucible-intake'),/intake\.workflow/);
+  assert.match(read('crucible-intake'),/always.*--as <identity>/i);
+  // #865: after submitting, the agent reports and stops; Crucible messages the chat, `crucible status` is the one check.
+  assert.match(read('crucible'),/After you submit a request[^.]*stop\. Crucible messages this chat[^.]*do not poll the intake, worker terminals, Herdr Core or Temporal/);
+  assert.match(read('crucible'),/`crucible status`[^.]*is the one supported check/);
+  assert.match(read('crucible-intake'),/turn failed \(the reply starts with `The planning turn failed:` and the command exits non-zero\), retry the intake named by `Planning turn retained as intake <id>`/);
+  assert.match(read('crucible-operate'),/never kill Crucible processes by hand/);
+  assert.match(readFileSync(join(skills,'crucible-superagent','references','commands.md'),'utf8'),/crucible update --dry-run/);
+  const defects=readFileSync(join(skills,'crucible-superagent','references','crucible-bugs.md'),'utf8');
+  assert.ok(defects.includes('https://github.com/VAR00000/crucible/issues'));
+  assert.match(defects,/owner explicitly asks[^.]*`gh issue create --repo VAR00000\/crucible`[^.]*neutral draft/i);
 
   const setupFile=join(skills,'crucible-setup','SKILL.md');
   writeFileSync(setupFile,'Custom setup');
@@ -91,4 +115,178 @@ test('install and refresh ship the short skills and every router target',t=>{
   assert.equal(read('crucible-setup'),setup);
   removeSuperagent(queue,state,'listener',env);
   for(const name of namesWithWatcher)assert.equal(existsSync(join(skills,name)),false,name);
+});
+
+test('the installed intake skill resolves every route method from the skills path in setup status',async t=>{
+  const home=mkdtempSync(join(tmpdir(),'hf-skill-methods-')),state=join(home,'state'),empty=join(home,'empty');
+  const env={USERPROFILE:home,LOCALAPPDATA:home},queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(home,{recursive:true,force:true});});
+  mkdirSync(empty);
+  t.mock.method(process,'cwd',()=>empty);
+  const installed=installSuperagent(queue,state,root,{name:'listener',tool:'claude',...limits},env);
+  const intake=readFileSync(join(dirname(installed.skill),'crucible-intake','SKILL.md'),'utf8');
+  const {skills}=await readSetupStatus(state,undefined,{localAppData:home});
+  assert.ok(isAbsolute(skills));
+  assert.match(intake,/setup status[^.]*`skills`/i);
+  const templates=[...intake.matchAll(/`<skills>\/([^`]+)`/g)].map(match=>match[1]!);
+  const method=templates.find(template=>template.includes('<route>'));
+  assert.ok(method,'The intake skill names the route method path.');
+  const routes=[...intake.matchAll(/^\|[^|\n]+\| ([a-z-]+(?:, then [a-z-]+)?)/gm)].flatMap(match=>match[1]!.split(', then '))
+    .filter(route=>/^[a-z][a-z-]*$/.test(route));
+  assert.ok(routes.includes('grilling')&&routes.includes('architecture'),routes.join(', '));
+  for(const route of routes){
+    const path:string|undefined=route==='architecture'?templates.find(template=>template.includes('/architecture/')):method.replace('<route>',route);
+    assert.ok(path,route);
+    assert.ok(statSync(join(skills,...path.split('/'))).isFile(),route);
+  }
+});
+
+test('Claude installs the routing rules without replacing personal memory',t=>{
+  const home=mkdtempSync(join(tmpdir(),'hf-claude-rules-')),state=join(home,'state');
+  const env={USERPROFILE:home,LOCALAPPDATA:home,CLAUDE_CONFIG_DIR:home};
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(home,{recursive:true,force:true});});
+  const memory=join(home,'CLAUDE.md');
+  writeFileSync(memory,'Personal instructions\n');
+  const installed=installSuperagent(queue,state,root,{name:'listener',tool:'claude',...limits},env);
+  const rules=readFileSync(memory,'utf8');
+  assert.match(rules,/^Personal instructions/m);
+  assert.match(rules,/never edit product code or tests/i);
+  assert.match(rules,/intake/i);
+  const router=readFileSync(join(dirname(installed.skill),'crucible','SKILL.md'),'utf8');
+  const setup=readFileSync(join(dirname(installed.skill),'crucible-setup','SKILL.md'),'utf8');
+  for(const skill of [router,setup]){
+    const description=skill.split('\n').find(line=>line.startsWith('description:'))!;
+    for(const trigger of ['start a new project','build me','add … to …','fix …'])assert.ok(description.includes(trigger),trigger);
+  }
+  assert.match(router,/# Crucible\s+The superagent never edits product code or tests/);
+  assert.match(router,/no command lines, flags or JSON keys/i);
+  assert.match(setup,/ListAgents.*This session is/);
+  assert.match(setup,/readyWithDefaults/);
+  assert.match(setup,/setup checks add/);
+  assert.match(setup,/checks\.suggestions[\s\S]*setup coverage[\s\S]*installed: false[\s\S]*intake/);
+  removeSuperagent(queue,state,'listener',env);
+  assert.equal(readFileSync(memory,'utf8'),'Personal instructions\n');
+});
+
+test('Codex and Copilot get the same standing instructions as Claude Code, and an old Claude block is refreshed (#780)',t=>{
+  const home=mkdtempSync(join(tmpdir(),'hf-cli-rules-')),state=join(home,'state');
+  const env={USERPROFILE:home,LOCALAPPDATA:home,CODEX_HOME:join(home,'codex'),COPILOT_HOME:join(home,'copilot'),CLAUDE_CONFIG_DIR:join(home,'claude')};
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(home,{recursive:true,force:true});});
+  const files={codex:join(home,'codex','AGENTS.md'),copilot:join(home,'copilot','copilot-instructions.md'),claude:join(home,'claude','CLAUDE.md')};
+  mkdirSync(join(home,'copilot'),{recursive:true});
+  writeFileSync(files.copilot,'Personal Copilot instructions\n');
+  mkdirSync(join(home,'claude'),{recursive:true});
+  const legacy='Mine\n\n<!-- Crucible superagent -->\nLoad the crucible router for project requests. Never edit product code or tests in a project repository. '+
+    'Route changes through Crucible intake. Apply only approved setup changes to crucible.json, ARCHITECTURE.md and ADRs.\n<!-- End Crucible superagent -->\n';
+  writeFileSync(files.claude,legacy);
+  for(const tool of ['codex','copilot','claude'] as const){
+    installSuperagent(queue,state,root,{name:tool+'-agent',tool,...limits},env);
+    const rules=readFileSync(files[tool],'utf8');
+    assert.match(rules,/never edit product code or tests/i,tool);
+    // Crucible's own workers on that CLI read the same file, so the block steps aside for them.
+    assert.match(rules,/a session Crucible launched with a role or task assignment ignores them/,tool);
+    assert.equal(rules.split('<!-- Crucible superagent -->').length,2,tool);
+  }
+  assert.match(readFileSync(files.copilot,'utf8'),/^Personal Copilot instructions/);
+  assert.match(readFileSync(files.claude,'utf8'),/^Mine\n/);
+  for(const tool of ['codex','copilot','claude'] as const)removeSuperagent(queue,state,tool+'-agent',env);
+  assert.equal(existsSync(files.codex),false);
+  assert.equal(readFileSync(files.copilot,'utf8'),'Personal Copilot instructions\n');
+  assert.equal(readFileSync(files.claude,'utf8'),'Mine');
+});
+
+test('reinstalling the same scoped identity refreshes the skill and preserves its credential',t=>{
+  const home=mkdtempSync(join(tmpdir(),'hf-skill-refresh-')),state=join(home,'state');
+  const env={USERPROFILE:home,LOCALAPPDATA:home},queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(home,{recursive:true,force:true});});
+  const input={name:'superagent',tool:'codex' as const,project:'sample',...limits};
+  const first=installSuperagent(queue,state,root,input,env);
+  const token=readFileSync(first.tokenFile,'utf8');
+  queue.connectSuperagentChat({name:input.name},'fixture-chat');
+  const refreshed=installSuperagent(queue,state,root,input,env);
+  assert.equal(refreshed.tokenFile,first.tokenFile);
+  assert.equal(readFileSync(refreshed.tokenFile,'utf8'),token);
+  assert.equal(queue.superagents.registrations()[0]?.chat?.session,'fixture-chat');
+  assert.throws(()=>installSuperagent(queue,state,root,{...input,project:'other'},env),/different tool or scope/);
+});
+
+test('intake routes keep glossary terms, give a refactor brief, link sources and never park approved work (#768)',()=>{
+  const intake=readFileSync(join(root,'skills','superagent','crucible-intake','SKILL.md'),'utf8');
+  const row=(route:string)=>intake.split(/\r?\n/).find(line=>line.startsWith('|')&&line.includes('| '+route))??'';
+  assert.match(row('grill-with-docs'),/glossary|CONTEXT\.md/);
+  assert.match(row('grill-with-docs'),/ADR/);
+  assert.match(intake,/When both grilling rows fit, take grill-with-docs/);
+  assert.match(row('improve-codebase-architecture'),/structure/i);
+  assert.match(intake,/refactor brief[^.]*behaviour to preserve/);
+  assert.match(intake,/link[^.]*primary source/i);
+  assert.match(intake,/Submit approved independent work in the same turn/);
+  assert.match(intake,/needs code that a running goal has not landed, record it in Crucible now[^.]*without starting[^.]*delegate the settled draft/);
+  assert.match(intake,/Never keep approved work only in the chat/);
+});
+
+// #868: the superagent explains every dashboard and status word from its glossary instead of investigating.
+test('the glossary defines every dashboard status, goal result, status value, event kind and superagent permission',()=>{
+  const glossary=readFileSync(join(root,'skills','superagent','crucible-superagent','references','glossary.md'),'utf8');
+  assert.match(readFileSync(join(root,'skills','superagent','crucible','SKILL.md'),'utf8'),
+    /\[glossary\]\(\.\.\/crucible-superagent\/references\/glossary\.md\); don't investigate to answer a terminology question/);
+  const section=(heading:string)=>{
+    const start=glossary.indexOf('\n## '+heading+'\n');
+    assert.ok(start>=0,heading);
+    const end=glossary.indexOf('\n## ',start+1);
+    return glossary.slice(start,end<0?undefined:end);
+  };
+  const tableRows=(text:string)=>[...text.matchAll(/^\| (.+?) \| (.+?) \|/gm)].slice(2).map(([,first,second]):[string,string]=>[first!,second!]);
+  const rows=tableRows(section('Dashboard status words'));
+  const labels=new Set(rows.flatMap(([label])=>label.split(' / ')));
+  // Typed maps: a new GoalState, OutcomeState or GoalResult fails to compile until it is listed here and defined.
+  const goalStates={planning:0,question:0,running:0,waiting:0,blocked:0,delivered:0,finished:0,stopped:0,unknown:0} satisfies Record<GoalState,0>;
+  const outcomeStates={running:0,waiting:0,queued:0,held:0,blocked:0,delivered:0,stopped:0} satisfies Record<OutcomeState,0>;
+  const results={delivered:0,completed:0,superseded:0,blocked:0,cancelled:0,terminated:0,failed:0,'timed-out':0} satisfies Record<GoalResult,0>;
+  const known=new Set([...Object.keys(goalStates),...Object.keys(outcomeStates)]);
+  const states=new Set<string>();
+  for(const [label,cell] of rows)for(const state of cell.startsWith('(')?[]:cell.split(/, (?!.*\))/).map(value=>value.replace(/, \(.*$/,''))){
+    assert.ok(known.has(state),label+': unknown state '+state);
+    states.add(state);
+  }
+  for(const state of known)assert.ok(states.has(state),'state '+state);
+  const shown=new Set<string>();
+  // Every state and step the dashboard can hand the view, also ones its types don't name yet.
+  const goalLabel=goalStatus as (item:object,card?:object)=>{label:string},outcomeLabel=outcomeStatus as (item:object)=>{label:string};
+  for(const state of Object.keys(goalStates))shown.add(goalLabel({state,step:''}).label);
+  for(const state of Object.keys(outcomeStates))shown.add(outcomeLabel({key:'t',state,step:''}).label);
+  for(const [phase,{word}] of Object.entries(PHASES)){
+    shown.add(word);
+    shown.add(outcomeLabel({key:'t',state:'running',phase,step:''}).label);
+  }
+  for(const [item,card] of [
+    [{state:'stopped',step:'Cancelled'}],[{state:'delivered',step:'Superseded'}],[{state:'stopped',step:'Report ready'}],
+    [{state:'delivered',step:'Delivered (not verified)'}],[{state:'delivered',step:'Delivered (landed by hand)'}],
+    [{state:'waiting',step:'Waiting for provider limit'}],[{state:'waiting',step:'Paused'}],[{state:'question',step:'',draft:true}],
+    [{state:'question',step:'',actions:['start']}],[{state:'running',step:'',needsYou:true}],[{state:'waiting',step:'',needsOwner:true}],
+    [{state:'queued',step:'',inProgressElsewhere:true}],[{state:'blocked',step:'Crucible fault'}],
+    [{state:'running',step:'Reviewing ruling'}],[{state:'running',step:'Orchestrator triage'}],
+    [{state:'waiting',step:''},{attention:true,answered:true,content:{kind:'question'}}],
+    [{state:'waiting',step:''},{attention:true,content:{kind:'question'}}],
+  ] as [object,object?][])shown.add(goalLabel(item,card).label);
+  // Every literal a status appearance ({label,icon}) or a queue chip can show, ternary branches included, so a new
+  // label in the view fails here even without a variant above. Literals that are compared against are not labels.
+  const view=readFileSync(join(root,'tools','dashboard','view.js'),'utf8');
+  const expressions=[...view.matchAll(/\{label:(.+?),icon:/g),...view.matchAll(/chip:[^{}]*\{[^}]*?label:(.+?),tone:/g)].map(match=>match[1]!);
+  const literals=expressions.flatMap(expression=>[...expression.matchAll(/(===|\()?'([^']+)'/g)].filter(([,compared])=>!compared).map(([,,text])=>text!));
+  assert.ok(literals.length>=25,'view labels found: '+literals.length);
+  for(const label of literals)shown.add(label);
+  for(const label of shown)assert.ok(labels.has(label),'label '+label);
+  const firstColumn=(heading:string)=>new Set(tableRows(section(heading)).flatMap(([first])=>[...first.matchAll(/`([^`]+)`/g)].map(match=>match[1]!)));
+  const events=firstColumn('Event kinds'),permissions=firstColumn('Superagent permissions');
+  for(const kind of [...watchKinds,...remoteWriterKinds])assert.ok(events.has(kind),'event '+kind);
+  for(const permission of superagentPermissions)assert.ok(permissions.has(permission),'permission '+permission);
+  const status=section('Goal results and `crucible status`');
+  // Temporal's execution statuses plus every status Crucible reports itself when there is no readable run.
+  const reported=readFileSync(join(root,'src','temporal-assignment-status.ts'),'utf8');
+  const statuses=[...reported.matchAll(/status: ?'([A-Z_]+)' as const/g)].map(match=>match[1]!);
+  assert.ok(statuses.includes('START_NOT_ISSUED')&&statuses.includes('HISTORY_UNAVAILABLE'),statuses.join(', '));
+  for(const word of [...Object.keys(results),'RUNNING','COMPLETED','CANCELLED','TERMINATED','FAILED','TIMED_OUT',...statuses])assert.ok(status.includes('`'+word+'`'),word);
+  assert.match(status,/already delivered stay closed[^\n]*comment saying Crucible cancelled it and stays open/);
 });

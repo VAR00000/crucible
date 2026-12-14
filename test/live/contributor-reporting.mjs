@@ -10,6 +10,7 @@ import {HerdrAdapter} from '../../dist/src/herdr.js';
 import {relayWorkerReports} from '../../dist/src/native-notifications.js';
 import {rejectedQualityReport} from './contributor-quality.mjs';
 import {assertTestPreferences,assertTestModelTree,requireTestModelSupport,installTestDelegatePolicy} from './model-policy.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 assert.ok(process.argv[2],'Supply the existing contributor fixture');
 const root=resolve(process.argv[2]),control=JSON.parse(readFileSync(join(root,'control.json'),'utf8'));
@@ -31,7 +32,7 @@ installTestDelegatePolicy(home,root);
 const config=join(root,'reporting-project.json'),launcher=join(root,'reporting-launch.mjs');
 writeFileSync(config,JSON.stringify(project));
 writeFileSync(launcher,`process.env.COPILOT_HOME=${JSON.stringify(home)};process.env.HERDR_APP_PATH=${JSON.stringify(join(root,'no-desktop.exe'))};await import(${JSON.stringify(new URL('../../dist/src/cli.js',import.meta.url).href)});`);
-const run=promisify(execFile),hc=async(...args)=>JSON.parse((await run(join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe'),args,
+const run=promisify(execFile),hc=async(...args)=>JSON.parse((await run(defaultHerdrCorePath(),args,
   {windowsHide:true,timeout:15000,maxBuffer:4*1024*1024})).stdout);
 const current=()=>store.intake(control.intake);
 let terminal;

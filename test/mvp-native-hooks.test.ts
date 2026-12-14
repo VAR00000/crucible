@@ -111,7 +111,7 @@ test('generated Windows Codex hook permits a retained transcript read and denies
  const hook=(commandText:string,mode:'observe'|'enforce')=>{
   const input=JSON.stringify({hook_event_name:'PreToolUse',cwd:home,tool_name:'Bash',tool_input:{command:commandText}});
   const env=mode==='enforce'?{...observeEnv,CRUCIBLE_READ_GUARD:'enforce'}:observeEnv;
-  const run=runMvpHookFixture(join(system,'cmd.exe'),['/d','/s','/c',handler.commandWindows],
+  const run=runMvpHookFixture(join(system,'cmd.exe'),['/d','/s','/c',handler.commandWindows!],
    {env,input,windowsVerbatimArguments:true});
   return run.stdout.trim();
  };
@@ -236,7 +236,7 @@ test('the exact generated Windows hook runs with literal paths and keeps its blo
  const spec=invocation("windows space $'&` literal",'review'),guard=prepareMvpHooks(spec)!;
  const input=JSON.stringify({hook_event_name:'PreToolUse',cwd:home,tool_name:'apply_patch',tool_input:{patch:'*** Begin Patch\n*** Add File: forbidden.txt\n+denied\n*** End Patch'}});
  for(const shell of ['powershell.exe','cmd.exe']){
-  const args=shell==='cmd.exe'?['/d','/s','/c',guard.codexHooks.PreToolUse[0]!.hooks[0]!.commandWindows]:['-NoProfile','-NonInteractive','-Command',guard.codexHooks.PreToolUse[0]!.hooks[0]!.commandWindows];
+  const args=shell==='cmd.exe'?['/d','/s','/c',guard.codexHooks.PreToolUse[0]!.hooks[0]!.commandWindows!]:['-NoProfile','-NonInteractive','-Command',guard.codexHooks.PreToolUse[0]!.hooks[0]!.commandWindows!];
   const run=runMvpHookFixture(shell,args,{input,windowsVerbatimArguments:shell==='cmd.exe'});
   assert.equal(JSON.parse(run.stdout).hookSpecificOutput.permissionDecision,'deny');
  }

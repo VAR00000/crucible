@@ -1,9 +1,8 @@
 import '../require-harness.ts';
 import {testModel} from '../../src/test-model.ts';
 import assert from 'node:assert/strict';
-import {herdrCoreSkip} from '../fixture-prerequisites.ts';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,readdirSync,rmSync} from 'node:fs';
-import {execFileSync,spawnSync} from 'node:child_process';
+import {herdrCoreTestSkip} from '../fixture-prerequisites.ts';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,readdirSync,} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -20,13 +19,20 @@ import {HerdrAdapter} from '../../src/herdr.ts';
 import {captureInstructions} from '../../src/engineering-skills.ts';
 import * as factoryActivities from '../../src/temporal/activities.mjs';
 import {sharedTemporalService,factoryWorkflows,privateCheckRuntime} from './service.mjs';
+import {bundledNpmCli} from '../../src/npm-cli.ts';
 
 const startTemporal=sharedTemporalService();
 
 export const REPAIR_MODES=['repair','source-rereview','still-broken-rereview','unrelated-rereview','bounded-repair-artifact','policy-repair','deadline-check-repair','deadline-environment-repair','deadline-delayed-recovery','changed-check-environment','restored-check-launcher','restored-explicit-check-launcher','restored-quoted-check-launcher','missing-check-launcher','legacy-check-launcher','restored-check-executable','restored-check-executable-with-cmd-builtin','same-candidate-rejected','frozen-candidate','large-verifier-repair','interrupt-large-verifier-repair','amend-large-verifier-repair','cancel','native-repair','native-check-repair','native-interrupt-review','native-interrupt-final-review','native-interrupt-model-review','native-interrupt-model-parent-pause','round-cap'];
 /** One scenario; the test files that import this module each register a share of REPAIR_MODES, so they can run in parallel. */
 export function repairCase(mode){
-test(`Temporal ${mode} retains completed contributions and fresh worker sessions`,{skip: herdrCoreSkip},async t=>{
+// These modes restore an npm script launcher written as a cmd.exe shim (.cmd), which only Windows runs.
+// Missing-launcher detection reads npm's cmd.exe lifecycle, and the builtin mode relies on cmd.exe's case-insensitive ECHO.
+const windowsLauncher=(['restored-check-launcher','restored-explicit-check-launcher','restored-quoted-check-launcher',
+  'missing-check-launcher','legacy-check-launcher'].includes(mode)
+  &&process.platform!=='win32'&&'The check launcher is a cmd.exe shim, which runs only on Windows')
+  ||(mode==='restored-check-executable-with-cmd-builtin'&&process.platform!=='win32'&&'The check is a cmd.exe builtin, which runs only on Windows');
+test(`Temporal ${mode} retains completed contributions and fresh worker sessions`,{skip: windowsLauncher||herdrCoreTestSkip(`Temporal ${mode} retains completed contributions and fresh worker sessions`)},async t=>{
   const boundedArtifact=mode==='bounded-repair-artifact';
   const cancel=mode==='cancel';
   const finalReview=mode==='native-interrupt-final-review';
@@ -58,7 +64,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
     ?(await privateCheckRuntime(root,fileURLToPath(new URL('../../',import.meta.url)))).activities
     :factoryActivities;
   const tooling=join(root,'recovered-tooling'),originalPath=process.env.PATH;
-  const tool='factory-fixture-check',npmCli=process.env.npm_execpath??join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+  const tool='factory-fixture-check',npmCli=process.env.npm_execpath??bundledNpmCli();
   const launcherDirectory=quotedLauncher?'tool dir':explicitLauncher?'tools':'node_modules/.bin';
   const executable=join(root,'node.exe');
   if(environmentRepair)t.after(()=>{process.env.PATH=originalPath;});
@@ -132,7 +138,17 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
             assert.equal(evidence.checks[0].failureCode,'INVOCATION_DEADLINE');
             assert.match(evidence.verification.findings[0],/budget 3500 ms/);
             const pid=Number(fs.readFileSync(${JSON.stringify(join(root,'check-pid'))},'utf8'));
-            assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
+            // A killed check left to a container init that never reaps it stays a zombie on Linux; it no longer runs.
+            const ended=()=>{
+              try{process.kill(pid,0);}catch(error){if(error.code==='ESRCH')return true;throw error;}
+              if(process.platform!=='linux')return false;
+              let stat;
+              try{stat=fs.readFileSync('/proc/'+pid+'/stat','utf8');}catch(error){if(error.code==='ENOENT')return true;throw error;}
+              // Only an orphan counts: a zombie still parented by its check supervisor would be a reaping leak.
+              const [,state,parent]=/\) (\S) (\d+) /.exec(stat)??[];
+              return /[ZX]/.test(state??'')&&parent==='1';
+            };
+            assert.ok(ended(),'the timed-out check was stopped');
           }else if(${executableRepair}){
             assert.equal(evidence.checks.at(-1).failureCode,'ENOENT');
           }else{assert.deepEqual(evidence.verification.evidence,['Observed completed, exit code 1']);
@@ -314,22 +330,24 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
             report=await workflow.query('workflowReports').catch(()=>undefined);
             if(!report?.needs)await setTimeout(200);
           }
-          assert.equal(report?.needs?.kind,'recheck',JSON.stringify(report?.events.slice(-4)));
+          assert.equal(report?.needs?.kind,'recheck',JSON.stringify({needs:report?.needs,events:report?.events.slice(-8).map(({stage,detail,invocation})=>({stage,detail,invocation}))}));
           assert.match(report.needs.reason,/factory-fixture-check/);
-          assert.equal(readFileSync(join(root,'reviews'),'utf8'),'review\n');
+          // A failed gate stops before independent review (#748), so the Verifier has not run.
+          assert.equal(existsSync(join(root,'reviews')),false);
           await Worker.runReplayHistory({...await factoryWorkflows()},await workflow.fetchHistory(),id);
         }finally{await workflow.cancel();}
         return;
       }
       if(delayedRecovery){
         const until=Date.now()+120000;
-        let waiting;
+        let waiting,report;
         while(!waiting&&Date.now()<until){
-          const report=await workflow.query('workflowReports');
+          report=await workflow.query('workflowReports');
           waiting=report.events.find(event=>event.stage==='Waiting'&&event.detail?.includes('Watching its execution environment'));
           if(!waiting)await setTimeout(250);
         }
-        assert.ok(waiting,'Diagnosed timeout must stay live until its environment changes');
+        assert.ok(waiting,'Diagnosed timeout must stay live until its environment changes: '+
+          JSON.stringify({needs:report?.needs,events:report?.events.slice(-6).map(({stage,detail,invocation})=>({stage,detail,invocation}))}));
         // The workflow must complete a second probe without re-running the check.
         await unchangedPoll.promise;
         assert.equal(readFileSync(join(root,'checks'),'utf8'),'check\n');

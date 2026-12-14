@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {dashboardNodeOptions} from '../src/dashboard-runtime.ts';
 import assert from 'node:assert/strict';
 import childProcess,{execFile,spawn} from 'node:child_process';
 import {existsSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
@@ -15,6 +16,7 @@ import {inspectTestLeftovers} from '../src/test-leftovers.ts';
 import {attachWorkerJob,inspectWorkerJob,stopOwnedProcess,workerJobMembership} from '../src/windows-job.ts';
 import {randomUUID} from 'node:crypto';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
+import {buildHoldExecutable} from './hold-executable.ts';
 
 const execute=promisify(execFile);
 type NestedInvocationOwner={controllerPid:number;controllerIdentity:string;jobId:string;ownerPid:number;ownerIdentity:string;membership:string};
@@ -77,13 +79,8 @@ function ownedFixtureProcesses(t:TestContext){
   writeFileSync(join(run.root,'owner.json'),JSON.stringify({version:1,id:run.id,pid:owner.pid,identity:owner.identity}));
   return {base,run,owner};
  }
- async function fakeService(name:string){
-  const source=join(root,'hold.cs'),executable=join(root,name);
-  writeFileSync(source,'class Hold { static void Main() { System.Threading.Thread.Sleep(-1); } }');
-  await execute(join(process.env.WINDIR!,'Microsoft.NET','Framework64','v4.0.30319','csc.exe'),
-   ['/nologo','/out:'+executable,source],{env,windowsHide:true,timeout:15_000});
-  return executable;
- }
+ // Windows image names carry .exe; Linux command names do not.
+ const fakeService=(name:string)=>buildHoldExecutable(root,process.platform==='win32'?name:name.replace(/\.exe$/,''),env);
  return {root,env,launch,stoppedRun,fakeService};
 }
 
@@ -157,19 +154,25 @@ test('reap preserves dashboard state and Temporal data that resolve outside scra
  assert.equal(existsSync(run.root),true);
  const notes:string[]=[];
  await inspectTestLeftovers([base],note=>notes.push(note));
- for(const output of [notes.join('\n'),warnings.mock.calls.flatMap(call=>call.arguments).join('\n')]){
-  assert.match(output,/Dashboard state resolves outside scratch/);
-  assert.match(output,/Temporal data resolves outside scratch/);
- }
+ assert.match(notes.join('\n'),/Dashboard state resolves outside scratch/);
+ assert.match(notes.join('\n'),/Temporal data resolves outside scratch/);
+ assert.match(warnings.mock.calls.flatMap(call=>call.arguments).join('\n'),/reparse point/);
 });
 
 test('a protected listener keeps a verified test job running',async t=>{
- const {root,launch,stoppedRun}=ownedFixtureProcesses(t),{base,run}=await stoppedRun();
+ const {root,env,launch,stoppedRun}=ownedFixtureProcesses(t),{base,run}=await stoppedRun();
  const sources=join(root,'src'),dashboard=join(sources,'dashboard.ts'),state=join(run.temporary,'state');
  mkdirSync(sources);mkdirSync(state);
- writeFileSync(dashboard,'setInterval(()=>{},1000);');
+ // Linux reads listeners from /proc, so the fixture really listens on the protected port there.
+ writeFileSync(dashboard,process.platform==='win32'?'setInterval(()=>{},1000);'
+  :"require('node:net').createServer().listen(8240,'127.0.0.1',()=>require('node:fs').writeFileSync(process.env.LISTENING_MARKER,'listening'));setInterval(()=>{},1000);");
  writeFileSync(join(state,'factory.sqlite'),'fixture state');
- const member=launch(process.execPath,[dashboard,'--state',state,'--port','8242']);
+ const listening=join(root,'listening');
+ const member=launch(process.execPath,[dashboard,'--state',state,'--port','8242'],{...env,LISTENING_MARKER:listening});
+ if(process.platform!=='win32'){
+  for(const deadline=Date.now()+5000;!existsSync(listening)&&Date.now()<deadline;)await delay(20);
+  if(!existsSync(listening))return t.skip('Port 8240 is already in use on this machine');
+ }
  attachWorkerJob(run.id,member.pid,member.identity);
  writeFileSync(join(run.root,'start'),run.id+'|'+member.pid+'|'+member.identity);
  const executeSync=childProcess.execFileSync;
@@ -278,7 +281,7 @@ test('scratch removal preserves junction targets and caps retained failure repor
  await finishSuiteScratch(base,active.id,false);
 });
 
-test('ownerless scratch older than a day with no live worker is reaped; younger or owned scratch stays',async t=>{
+test('scratch without an owner receipt is preserved regardless of age',async t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-scratch-abandoned-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
  const base=join(root,'runs');
  const leftover=join(base,randomUUID()),young=join(base,randomUUID());
@@ -288,8 +291,8 @@ test('ownerless scratch older than a day with no live worker is reaped; younger 
  await reapStoppedSuites(base,Date.now());
  assert.equal(existsSync(leftover),true,'a fresh ownerless directory may still be starting');
  await reapStoppedSuites(base,later);
- assert.equal(existsSync(leftover),false,'an abandoned ownerless directory is removed');
- assert.equal(existsSync(young),false);
+ assert.equal(existsSync(leftover),true,'age cannot establish ownership');
+ assert.equal(existsSync(young),true);
  assert.equal(existsSync(active.root),true,'a live controller keeps its scratch');
  writeFileSync(join(active.root,'start'),active.id+'|2147483647|'+active.identity);
  await finishSuiteScratch(base,active.id,false);
@@ -325,7 +328,7 @@ test('next launch reclaims a killed controller only after its owned descendants 
  const ready=Date.now()+10000;while(!existsSync(join(directory,'check-owner.json'))&&Date.now()<ready)await delay(20);
  assert.ok(existsSync(join(directory,'check-owner.json')),'External invocation has actual check-owner containment');
  assert.ok(identity);stopOwnedProcess(wrapper.pid!,identity);await exited;
- await reapStoppedSuites(dirname(runRoot));
+ await reapStoppedSuites(dirname(runRoot),Date.now()+2*86400_000);
  assert.ok(inspectWorkerJob(runId!)<=0,'Kernel containment must be empty before deletion');
  assert.ok(inspectWorkerJob(externalId)<=0,'Core-style external containment must also be empty');
  assert.equal(existsSync(runRoot),false,'Interrupted scratch is reclaimed');
@@ -346,11 +349,9 @@ test('harness startup reports escaped test services of a killed controller and p
  const sources=join(root,'src'),dashboard=join(sources,'dashboard.ts'),worker=join(sources,'cli.ts');
  mkdirSync(sources);
  for(const entry of [dashboard,worker])writeFileSync(entry,'setInterval(()=>{},1000);');
- const source=join(root,'hold.cs'),core=join(root,'hc.exe'),temporal=join(root,'temporal.exe');
- writeFileSync(source,'class Hold { static void Main() { System.Threading.Thread.Sleep(-1); } }');
- await execute(join(process.env.WINDIR!,'Microsoft.NET','Framework64','v4.0.30319','csc.exe'),
-  ['/nologo','/out:'+core,source],{env,windowsHide:true,timeout:15_000});
- writeFileSync(temporal,readFileSync(core));
+ const suffix=process.platform==='win32'?'.exe':'';
+ const core=await buildHoldExecutable(root,'hc'+suffix,env),temporal=join(root,'temporal'+suffix);
+ writeFileSync(temporal,readFileSync(core),{mode:0o755});
 
  const processes:Array<{pid:number;identity:string;closed:Promise<unknown>}>=[];
  let nestedJob:string|undefined;
@@ -383,7 +384,7 @@ test('harness startup reports escaped test services of a killed controller and p
  const state=join(tmp,'dashboard-state');
  mkdirSync(state);writeFileSync(join(state,'factory.sqlite'),'fixture state');
  const leftovers=[launch(core,[],bound),launch(core,[],bound),
-  launch(process.execPath,[dashboard,'--state',state,'--port','0'],bound),launch(temporal,['server','start-dev'],bound)];
+  launch(process.execPath,[...dashboardNodeOptions,'--no-warnings',dashboard,'--state',state,'--port','0'],bound),launch(temporal,['server','start-dev'],bound)];
  const unrelated=[launch(process.execPath,[dashboard,'--state',state,'--port','0'],{...bound,HERDR_FACTORY_CHECK_OWNER:undefined}),
   launch(process.execPath,[dashboard,'--state',state,'--port','8240'],bound),launch(process.execPath,[worker,'--state',state],bound),
   launch(core,[],{...bound,HC_SESSION:'owner-session'}),launch(temporal,['server','start-dev'],{...bound,TEMP:root})];
@@ -485,7 +486,7 @@ test('suite worker cannot observe a partially published owner gate',async t=>{
  if(setupError)throw setupError;
  assert.ok(shutdownVerified,'Retain scratch unless the exact owner process and Job Object are confirmed stopped');
  assert.ok(ready);
- const [ownerId,ownerPid,ownerIdentity]=ready.owner.split('|');
+ const [,ownerPid,ownerIdentity]=ready.owner.split('|');
  assert.equal(ready.gateOwnerPid,Number(ownerPid));assert.equal(ready.gateOwnerIdentity,ownerIdentity);
  assert.equal(ready.gateOwnerMembership,'owned','The producer must confirm actual Job Object membership before gate publication');
  assert.equal(ready.gateVisibleAtPause,false,`The owner gate must remain absent while its complete tuple is staged; ready=${JSON.stringify(ready)} observation=${JSON.stringify(earlyObservation)}`);
@@ -549,7 +550,7 @@ test('options-only test commands preserve nested ownership and explicit test dir
 });
 
 test('missing owner receipt stops the exact controller and retains scratch',async t=>{
- const root=mkdtempSync(join(harnessTemp,'hf-scratch-no-receipt-')),jobId=randomUUID(),child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{windowsHide:true,stdio:'ignore'}),exited=once(child,'exit');
+ const root=mkdtempSync(join(harnessTemp,'hf-scratch-no-receipt-')),child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{windowsHide:true,stdio:'ignore'}),exited=once(child,'exit');
  let identity:string|undefined;
  t.after(async()=>{
   if(identity&&processIdentity(child.pid!)===identity)stopOwnedProcess(child.pid!,identity);

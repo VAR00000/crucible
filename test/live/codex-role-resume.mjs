@@ -13,13 +13,14 @@ import {findCliExecutable} from '../../src/cli-runtime.ts';
 import {processIdentity} from '../../src/process-identity.ts';
 import {inspectWorkerJob} from '../../src/windows-job.ts';
 import {roleResult} from '../../src/role-result.ts';
+import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
 
 const source=resolve(process.argv[2]),root=mkdtempSync(resolve('.factory/codex-role-resume-')),directory=join(root,'invocation');
 const json=file=>JSON.parse(readFileSync(file,'utf8')),rows=file=>readFileSync(file,'utf8').trim().split('\n').map(JSON.parse);
 const hash=value=>createHash('sha256').update(value).digest('hex'),run=promisify(execFile),execution=new HerdrAdapter();
 const config=join(process.env.CODEX_HOME??join(homedir(),'.codex'),'config.toml'),configHash=()=>existsSync(config)?hash(readFileSync(config)):'absent';
 const prior=json(join(source,'proof.json')),old=json(join(source,'invocation/invocation.json')),native=json(join(source,'invocation/native-session.json'));
-const core=process.env.HERDR_CORE_PATH??join(process.env.LOCALAPPDATA,'Programs/herdr-core/hc.exe');
+const core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
 let handle,invocation,proof,failure;
 try{
  assert.equal(prior.childProbe??false,false,'Use the controlled standalone worker; do not consume another fixture’s child history');

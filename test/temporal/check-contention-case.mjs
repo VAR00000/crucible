@@ -1,4 +1,4 @@
-import {herdrCoreSkip} from '../fixture-prerequisites.ts';
+import {herdrCoreTestSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
@@ -17,7 +17,7 @@ import {fileURLToPath} from 'node:url';
 import {serializedCheck} from '../../src/serialized-check.ts';
 
 export function checkContentionCase(mode){
-test(`contention handles ${mode}`,{skip:herdrCoreSkip,timeout:180_000},async t=>{
+test(`contention handles ${mode}`,{skip:herdrCoreTestSkip(`contention handles ${mode}`),timeout:180_000},async t=>{
   const normal=mode==='runner peer'||mode==='agent peer',agent=mode==='agent peer',bounded=mode==='hung peer'||mode==='retry limit';
   const root=mkdtempSync(join(tmpdir(),'hf-check-contention-')),repo=join(root,'repo'),git=new GitDelivery();
   mkdirSync(repo);
@@ -98,7 +98,7 @@ test(`contention handles ${mode}`,{skip:herdrCoreSkip,timeout:180_000},async t=>
             assert.equal(checkAttempts().length,mode==='hung peer'?1:3,'at most two retries and no retry while a peer stays active');
           }else{
             assert.doesNotMatch(result.verification.findings[0],/contention/i);
-            assert.equal(checkAttempts().length,2,'only the ordinary post-review check and its re-run execute');
+            assert.equal(checkAttempts().length,1,'the gate check runs once, with no contention retry');
             const report=await second.query('workflowReports');
             assert.equal(report.events.some(event=>event.stage==='CheckContention'||
               event.stage==='Waiting'&&event.detail?.includes('concurrent run')),false);

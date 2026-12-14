@@ -14,6 +14,9 @@ export class ConfigurationFileError extends Error {
   }
 }
 
+/** A validation failure whose message is Crucible's own fixed text, never configuration content, so setup status and the dashboard may show it. */
+export class ConfigurationRuleError extends Error {}
+
 export function withConfigurationFile<T>(file:string,load:()=>T,context?:string):T{
   try{return load();}
   catch(error){throw new ConfigurationFileError(file,error,context);}
@@ -40,5 +43,6 @@ export function configurationFileProblem(error:unknown,fallbackFile:string):stri
     return `${file} cannot be parsed (line ${line}, column ${column})`;
   }
   const cause=failure?failure.cause:error;
-  return `${file} cannot be loaded: ${cause instanceof Error?cause.constructor.name:'Error'}`;
+  // Other messages can quote configuration values or absolute paths, so only the error class is shown.
+  return `${file} cannot be loaded: ${cause instanceof ConfigurationRuleError?cause.message:cause instanceof Error?cause.constructor.name:'Error'}`;
 }

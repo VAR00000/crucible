@@ -1,6 +1,6 @@
 import {execFileSync,spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {existsSync,lstatSync,readdirSync,readFileSync,realpathSync,statSync} from 'node:fs';
+import {existsSync,readFileSync,realpathSync,statSync} from 'node:fs';
 import {basename,delimiter,dirname,extname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import type {Invocation} from './herdr.ts';
 import {defaultTemporalFixtureCli,resolveTemporalFixtureOverride} from './temporal-fixture-path.ts';
@@ -18,7 +18,7 @@ const fixtureVersions={'Herdr Core':/^hc\s+\d+\.\d+\.\d+\S*(?:\s|$)/, Python:/^P
 // probe. Checks that exercise terminal presentation require a fresh run.
 // PWD is the launch directory Herdr sets: a clean check runs in a fresh checkout generation each
 // attempt, and its logical location is compared separately, so the path itself is not environment.
-const terminalVariables=new Set(['COLORTERM','HC_SCOPE','HC_TERMINAL_ID','HC_TERMINAL_SOCKET','PWD','TERM','TERM_PROGRAM']);
+const terminalVariables=new Set(['COLORTERM','HC_SCOPE','HC_TERMINAL_ID','HC_TERMINAL_SOCKET','PWD','TERM','TERM_PROGRAM','TERM_PROGRAM_VERSION']);
 
 const cmdBuiltins=new Set([
   'assoc','break','call','cd','chdir','cls','color','copy','date','del','dir','dpath',
@@ -128,6 +128,10 @@ export function windowsShellTool(cwd: string, searchPath: string, name: string):
   return resolveWindowsNpmTool(cwd,directories,name,path=>statSync(path,{throwIfNoEntry:false})?.isFile()===true);
 }
 
+export function checkComparisonBase(binding:NonNullable<Invocation['checkAdmission']>):string{
+  return binding.target?.delivery?.base??binding.base;
+}
+
 type CheckCommandInput=Pick<Invocation,'cwd'|'checkLogicalCwd'|'executable'|'args'|'checkAdmission'|'affectedCheck'>;
 type CheckInputEvidence={
   digest?:string;
@@ -159,7 +163,7 @@ function commandInputs(spec:CheckCommandInput,trackMissing:boolean,admitted=fals
     const directories=/[\\/]/.test(name)?[cwd]:[cwd,...(process.env.PATH??'').split(delimiter).filter(Boolean)];
     return directories.flatMap(directory=>names.map(candidate=>resolve(directory,candidate))).find(file);
   };
-  let fixtureCheck=false;
+  let reportInspectionFailure=false;
   try{
     const logicalPath=(path:string)=>{
       if(!spec.checkLogicalCwd)return path;
@@ -245,7 +249,7 @@ function commandInputs(spec:CheckCommandInput,trackMissing:boolean,admitted=fals
       if(spec.affectedCheck&&/^affected-check-cli\.[jt]s$/.test(basename(entry))){
         const binding=spec.checkAdmission;
         // Let the launcher report an invalid selection as a project failure.
-        const {commands}=planAffectedCheck(cwd,args[scriptIndex+1]??'',binding?.base,binding?.candidate);
+        const {commands}=planAffectedCheck(cwd,args[scriptIndex+1]??'',binding?checkComparisonBase(binding):undefined,binding?.candidate);
         for(const command of commands){
           const tool=executable(cwd,command.executable);
           if(tool)paths.add(tool);
@@ -274,9 +278,10 @@ function commandInputs(spec:CheckCommandInput,trackMissing:boolean,admitted=fals
         const declaresTemporal=Array.isArray(declarations)&&declarations.some(input=>input?.environment==='TEMPORAL_CLI');
         const pythonQuality=project?.scripts?.['test:quality']==='python -m unittest discover -s test -p test_quality.py';
         const binding=spec.checkAdmission;
-        fixtureCheck=process.platform==='win32'&&!!binding&&
-          ((delivery||suite)&&declaresTemporal||
-            (delivery||quality)&&pythonQuality);
+        // A declared Temporal file must be readable on both platforms. Keep shell qualification Windows-only.
+        reportInspectionFailure=!!binding&&((delivery||suite)&&declaresTemporal||
+          process.platform==='win32'&&(delivery||quality)&&pythonQuality);
+        const fixtureCheck=process.platform==='win32'&&reportInspectionFailure;
         const bindingProblem=(detail:string)=>fixtureCheck&&trackMissing?{
           digest:createHash('sha256').update(detail).digest('hex'),ready:false,
           fixturePrerequisites:[detail],
@@ -352,7 +357,6 @@ function commandInputs(spec:CheckCommandInput,trackMissing:boolean,admitted=fals
             requirePython(python,'python.exe on the npm lifecycle PATH',lifecyclePath);
           }
           const operands=forwarded.map(arg=>arg.replaceAll('\\','/').replace(/^\.\//,''));
-          const selected=suite?operands:undefined;
           let checksTemporal=false;
           if(Array.isArray(declarations))for(const declared of declarations){
             if(!declared||typeof declared.path!=='string'||!declared.path||
@@ -401,7 +405,7 @@ function commandInputs(spec:CheckCommandInput,trackMissing:boolean,admitted=fals
     fixturePrerequisites.push(...failedFixtureLaunches);
     return {digest:hash.digest('hex'),ready:missing.length===0&&fixturePrerequisites.length===0,fixturePrerequisites};
   }catch(error){
-    if(fixtureCheck){
+    if(reportInspectionFailure){
       const reason=error instanceof NpmLifecycleTimeout?error.message:`${String(error)}. Restore read access to the reported input and retry.`;
       const detail=`${fixtureInspectionFailure} ${reason}`;
       return {digest:undefined,ready:false,inspectionFailure:detail,

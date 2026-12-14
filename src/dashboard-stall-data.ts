@@ -1,6 +1,6 @@
 import {lstatSync,readFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
 import {dirname,isAbsolute,join,relative} from 'node:path';
+import {checkRecordPath} from './check-records.ts';
 import {ciBranch,DEFAULT_CI_TIMEOUT_MS,type CiRequest} from './ci-check.ts';
 import type {GoalView} from './dashboard-model.ts';
 import {githubActionsCi} from './github-actions-ci.ts';
@@ -112,7 +112,7 @@ function machineHolder(id:string,leases:MachineLeaseSnapshot|undefined) {
 
 function exclusiveHolder(key:string|undefined,requester:string) {
   if(!key||!/^[a-f0-9]{64}$/.test(key))return;
-  const path=join(tmpdir(),'herdr-factory-checks',`exclusive-${key}.owner`);
+  const path=checkRecordPath(`exclusive-${key}.owner`);
   const info=artifact(path);
   if(!info)return;
   if(info.size>256)throw Error('Exclusive check owner is unavailable');

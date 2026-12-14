@@ -2,11 +2,20 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import os,{tmpdir} from 'node:os';
+import {syncBuiltinESMExports} from 'node:module';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import * as suite from './full-suite.ts';
+
+/** Replacing process.env changes TEMP for Windows' tmpdir(); POSIX tmpdir() reads the real environment, so point it there too. */
+function useTemporary(t:import('node:test').TestContext,directory:string){
+  if(process.platform==='win32')return;
+  const original=os.tmpdir;
+  os.tmpdir=()=>directory;syncBuiltinESMExports();
+  t.after(()=>{os.tmpdir=original;syncBuiltinESMExports();});
+}
 import {testLeaseKind} from './test-lease.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -105,6 +114,7 @@ test('a consistency finding fails the CI shard without retrying against a new st
     }
   `);
   process.env={...previous,TEMP:directory,TMP:directory,TMPDIR:directory,GITHUB_ACTIONS:'true',CRUCIBLE_MACHINE_LEASES:'off'};
+  useTemporary(t,directory);
   delete process.env.HERDR_FACTORY_TEST_FILES;
   delete process.env.CRUCIBLE_TEST_FLAKE_REPORT;
   t.mock.method(console,'log',()=>{});
@@ -161,6 +171,7 @@ for(const {fast,shard,stem,timings} of [
   const flakes=join(directory,'flakes.json');
   process.env={...previous,TEMP:directory,TMP:directory,TMPDIR:directory,GITHUB_ACTIONS:'true',
     CRUCIBLE_MACHINE_LEASES:'off',CRUCIBLE_TEST_FLAKE_REPORT:flakes};
+  useTemporary(t,directory);
   delete process.env.GITHUB_STEP_SUMMARY;
   delete process.env.HERDR_FACTORY_TEST_FILES;
   const output=t.mock.method(console,'log',()=>{});
@@ -198,4 +209,18 @@ test('refresh merges complete shard reports into an ordered table and rejects in
   writeReport(1, files.slice(4));
   assert.throws(refresh, /Duplicate timing for/);
   assert.equal(readFileSync(output, 'utf8'), expected);
+});
+
+test('hosted CI logs each failing test diagnostics, capped, because failure artifacts may be unreachable',()=>{
+ const output=['TAP version 13','# Subtest: passes','ok 1 - passes','  ---','  duration_ms: 1','  ...',
+  '# Subtest: breaks','not ok 2 - breaks','  ---','  error: \'Expected values to be strictly equal\'','  expected: 2','  actual: 1','  ...',
+  'ok 3 - after','1..3'].join('\n');
+ const shown=suite.failureDiagnostics('test/a.test.ts',output).split('\n'),token=shown[1]!.replace('::stop-commands::','');
+ assert.match(token,/^[\da-f-]{36}$/,'test output cannot issue workflow commands');
+ assert.deepEqual(shown,['::group::Failure diagnostics: test/a.test.ts',`::stop-commands::${token}`,'not ok 2 - breaks','  ---',
+  '  error: \'Expected values to be strictly equal\'','  expected: 2','  actual: 1','  ...',`::${token}::`,'::endgroup::']);
+ const many=Array.from({length:10},(_,n)=>[`not ok ${n+1} - case ${n}`,...Array(50).fill('  stack line')]).flat().join('\n');
+ const lines=suite.failureDiagnostics('test/b.test.ts',many,40,100).split('\n');
+ assert.equal(lines.length,104);
+ assert.equal(lines.filter(line=>line.startsWith('not ok')).length,3);
 });

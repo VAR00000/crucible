@@ -6,7 +6,6 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {inspectCopilotCatalog} from '../src/copilot-catalog.ts';
 import {processIdentity} from '../src/process-identity.ts';
-import {setTimeout} from 'node:timers/promises';
 
 test('installed Copilot SDK catalog metadata establishes readiness without creating model sessions',async()=>{
  const localAppData=mkdtempSync(join(tmpdir(),'hf-copilot-catalog-')),script=join(localAppData,'cli.mjs');
