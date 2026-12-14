@@ -1,1 +1,0 @@
-- Canary publication accepts a passed `ci.yml` push run on the same tree as the staged commit (apart from the `PUBLISHED` marker), such as the CI export of the same private commit, instead of waiting for a second CI run on `next`. The release notes and release request name the reused run; stable releases still need the push run on `main`.

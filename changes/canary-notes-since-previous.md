@@ -1,1 +1,0 @@
-- Canary release notes list only the changes since the previous canary; the version's full list sits folded below them.

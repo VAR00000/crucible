@@ -1,1 +1,0 @@
-- Stacked goals squash-merged together all show as delivered: when a later goal rewrote an earlier goal's lines, the earlier goal no longer stays **Stopped** ("Delivery not confirmed"). A delivered candidate of the same project that descends from it and is held by a target commit (merging it changes nothing) confirms it too (public #39).

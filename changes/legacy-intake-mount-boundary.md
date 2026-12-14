@@ -1,1 +1,0 @@
-- On Linux, store-only intake before Git setup now recognizes Git's file system boundary message. A broken Git pointer still blocks admission.

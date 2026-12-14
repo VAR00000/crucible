@@ -1,1 +1,0 @@
-- Projects can keep named rules such as `## LEDGER-001` in `docs/invariants/*.md` alongside numbered rules in `ARCHITECTURE.md`. Moving a named rule between files preserves its identity.

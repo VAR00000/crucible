@@ -1,1 +1,0 @@
-- `HERDR_FACTORY_DASHBOARD=off` now also stops a worker launched through Herdr Core from starting its own dashboard.

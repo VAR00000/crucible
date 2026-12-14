@@ -1,3 +1,0 @@
-- A goal that began in a repository without checks now gives its final review the checks its setup ticket declared, with the target as the review's base, so a passing review is a usable verdict.
-- A final review verdict that cannot be used now says why (the candidate, the evidence, the conformance list, a moved target or worktree) instead of only "no usable verdict".
-- A goal ticket's hold takes a free-form ruling from the owner, and now from a superagent with owner authority over the project, applied as the owner's. A scoped superagent's brief no longer offers a ruling there: it lists the accepted answers or Re-check and says to escalate the ruling.

@@ -1,1 +1,0 @@
-- The dashboard grids show a sortable Project column, filter Now by project, status and text, resize columns by dragging, and keep filters, sort and column widths across a page refresh (public #48).
