@@ -9263,6 +9263,11 @@ test('the Superagent page grants a per-project start and re-approves a stale one
   const stale=await startGrantFreshness(state,'lookout',first);
   assert.deepEqual(stale&&'changes' in stale?stale.changes:undefined,['checks']);
   assert.match(stale&&'fix' in stale?stale.fix:'',/Superagent page.*crucible superagent permissions lookout --grant start/s);
+  // #52: the stale grant names the changed check, old against new, so the owner can review what the re-approval covers.
+  assert.deepEqual(stale&&'checkChanges' in stale?stale.checkChanges:undefined,[`check command ${process.execPath} -v -> ${process.execPath} --help`]);
+  const {dashboardStartRequest}=await import('../src/dashboard-superagent.ts');
+  assert.match((await dashboardStartRequest(state,{kind:'superagent-start-request',name:'lookout',project:'sample',text:'Use JSON.'} as never)).message,
+    /stale \(checks \(check command .* -v -> .* --help\)\)/);
   assert.equal((await grant()).ok,true);
   const second=queue.superagents.get('lookout').startGrants!;
   assert.equal(second.length,1);
@@ -9272,4 +9277,115 @@ test('the Superagent page grants a per-project start and re-approves a stale one
   const other=await grant({project:'sample',name:'missing-identity'});
   assert.equal(other.ok,false);
   assert.equal(queue.superagents.log().filter(row=>row.action==='grant start').length,2);
+});
+
+test('a start refused for a goal it depends on waits on that goal, never shows planning, and returns as a hold when the goal fails',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-start-wait-'));
+  const {repo}=fixtureGit(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  store.registerProject({id:'fixture',repo,target:'main',checks:[]});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const binding={namespace:'fixture',taskQueue:'fixture',address:'127.0.0.1:7233'};
+  const settle=(text:string,dependencies:string[],start:boolean)=>{
+    const intake=store.createIntake('fixture',text);
+    const request={...binding,revision:intake.revision,workflowType:'intakeTurnWorkflow' as const,fingerprint:'planning-'+text};
+    const turn=store.recordTemporalAdmission(intake.id,request);
+    assert.ok(store.claimTemporalStart(intake.id,turn.workflowId));
+    const time=Date.now().toString(16).padStart(12,'0');
+    store.recordTemporalAdmission(intake.id,request,time.slice(0,8)+'-'+time.slice(8)+'-7000-8000-'+randomBytes(6).toString('hex'));
+    return store.updateIntake(intake.id,intake.revision,{ready:true,pending:false,start,
+      messages:[...store.intake(intake.id).messages,{role:'assistant',content:'Plan settled.',ownerPending:!start}],
+      temporalBackend:{commands:{},frozenPermissions:true},
+      brief:{outcome:caseOutcome(text,'Verified'),acceptance:['Verified'],dependencies}});
+  };
+  // Goal A runs: it has a delivery admission and no end.
+  const created=store.createIntake('fixture','Land the library');
+  const planning=store.recordTemporalAdmission(created.id,{...binding,revision:created.revision,workflowType:'intakeTurnWorkflow',fingerprint:'planning'});
+  assert.ok(store.claimTemporalStart(created.id,planning.workflowId));
+  const held=store.updateIntake(created.id,created.revision,{ready:true,pending:false,start:true,
+    temporalBackend:{commands:{},frozenPermissions:true},
+    brief:{outcome:caseOutcome('Land the library','Verified'),acceptance:['Verified'],dependencies:[]}});
+  const admission=store.recordTemporalAdmission(held.id,{...binding,revision:held.revision,workflowType:'goalWorkflow',fingerprint:'delivery'});
+  assert.ok(store.claimTemporalStart(held.id,admission.workflowId));
+  store.updateIntake(held.id,held.revision,{deliveryStartAt:Date.now()});
+  // Plan B asked to start, and names goal A as a dependency.
+  const dependent=settle('Use the library',[held.id],true);
+  const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href) as {delegateTemporalIntake:(...args:unknown[])=>Promise<unknown>};
+  await assert.rejects(delegateTemporalIntake(store,state,dependent.id,dependent.revision,async()=>binding),
+    (error:Error)=>error.message.includes(`goal ${held.id} (Land the library`)&&/waits on goal/.test(error.message));
+  assert.equal(store.intake(dependent.id).startWait?.goal,held.id);
+  assert.equal(store.intake(dependent.id).temporalAdmission,undefined);
+  const data=new DashboardData(state,'http://127.0.0.1/','',()=>undefined);
+  data.observeTemporal=async()=>{};
+  t.after(()=>data.close());
+  let view=await data.refresh(undefined,undefined,{readOnly:true});
+  const waiting=[...view.running,...view.needsYou,...view.drafts].find(goal=>goal.id===dependent.id);
+  assert.equal(waiting?.step,`Plan settled; waiting on goal ${held.id} to land`);
+  assert.notEqual(waiting?.state,'planning');
+  assert.equal(waiting?.needsYou,false);
+  assert.ok(view.drafts.some(goal=>goal.id===dependent.id));
+  assert.ok(!view.running.some(goal=>goal.id===dependent.id));
+  const {inspectTemporalIntake}=await import('../src/temporal-assignment-status.ts');
+  const status=await inspectTemporalIntake(store,dependent.id,binding.address,undefined,{readOnly:true});
+  assert.equal(status.status,'WAITING_ON_GOAL');
+  assert.match(String((status as {diagnostic?:string}).diagnostic),new RegExp('waiting on goal '+held.id));
+  // A plan that depends on the goal and was not started is not something the owner must answer: it waits there too.
+  const unstarted=settle('Use the library later',[held.id],false);
+  view=await data.refresh(undefined,undefined,{readOnly:true});
+  assert.equal(view.needsYou.some(goal=>goal.id===unstarted.id),false);
+  assert.equal(view.drafts.find(goal=>goal.id===unstarted.id)?.step,`Plan settled; waiting on goal ${held.id} to land`);
+  // Goal A fails: the request returns to its owner with the reason, and starts nothing by itself.
+  const queue=new WatchQueue(state);
+  try{
+    queue.observe({time:new Date().toISOString(),complete:false,active:[held.id],uncertain:[],candidates:[]});
+    queue.observe({time:new Date().toISOString(),complete:false,active:[],uncertain:[],candidates:[{key:'ended-'+held.id,
+      event:{kind:'goal-ended',goal:held.id,project:'fixture',ticket:null,reason:'Goal failed.',state:'failed'},stable:true,history:true}]});
+  }finally{queue.close();}
+  const {startGoalWaiters}=await import('../src/temporal/planning-recovery.ts');
+  await startGoalWaiters(store,state,binding,new AbortController().signal);
+  const returned=store.intake(dependent.id);
+  assert.equal(returned.startWait,undefined);
+  assert.equal(returned.start,false);
+  assert.equal(returned.temporalAdmission,undefined);
+  assert.match(returned.messages.at(-1)?.content??'',/ended as failed and never landed/);
+  assert.equal(returned.messages.at(-1)?.ownerPending,true);
+  // The question is the owner's: nothing waits any more, so the dashboard asks instead of showing a wait.
+  assert.equal(deliveryState(returned).kind,'idle');
+});
+
+test('an escalation of a delivered goal ending is closed in the superagent dashboard snapshot (public #50)',async t=>{
+  const {superagentDefaults}=await import('../src/superagent-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-ended-'));
+  const queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const now=Date.now();
+  queue.installSuperagent({name:'lookout',credential:randomUUID(),tokenHash:hashSuperagentToken('lookout'),tool:'codex',...superagentDefaults},now);
+  queue.observe({time:new Date(now).toISOString(),complete:true,active:['done'],uncertain:[],candidates:[]});
+  queue.observe({time:new Date(now+1).toISOString(),complete:true,active:[],uncertain:[],candidates:[
+    {key:'done-ended',event:{kind:'goal-ended',project:'sample',goal:'done',ticket:null,state:'delivered',reason:'Goal delivered.'}}]});
+  const {seq,event}=queue.superagents.event(queue.superagents.snapshot(now).events.find(item=>item.event.kind==='goal-ended')!.event.id);
+  // An escalation an older release queued for the ending.
+  queue.superagents.escalateOwner(seq,event,now+2);
+  const view=queue.superagents.snapshot(now+3).events.find(item=>item.event.kind==='escalation'&&item.event.relatedEvent===event.id);
+  assert.notEqual(view?.status,'unhandled','the owner has no open alarm for a delivered ending');
+  assert.ok(view?.status==='handled'||view?.escalationOpen===false,'the escalation is closed');
+});
+
+test('the superagent dashboard snapshot shows a delivered ending as settled automatically and keeps a superagent’s own escalation for the owner (public #50, #59)',async t=>{
+  const {superagentDefaults}=await import('../src/superagent-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-auto-'));
+  const queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const now=Date.now();
+  queue.installSuperagent({name:'lookout',credential:randomUUID(),tokenHash:hashSuperagentToken('lookout'),tool:'codex',...superagentDefaults},now);
+  queue.observe({time:new Date(now).toISOString(),complete:true,active:['done'],uncertain:[],candidates:[]});
+  queue.observe({time:new Date(now+1).toISOString(),complete:true,active:[],uncertain:[],candidates:[
+    {key:'done-ended',event:{kind:'goal-ended',project:'sample',goal:'done',ticket:null,state:'delivered',reason:'Goal delivered.'}}]});
+  const view=queue.superagents.snapshot(now+2).events.find(item=>item.event.kind==='goal-ended')!;
+  assert.equal(view.status,'handled');
+  const {resolution}=queue.superagents.event(view.event.id);
+  assert.match(resolution?.decision??'',/^auto: delivered/);
+  assert.equal(resolution?.actor,'auto');
 });

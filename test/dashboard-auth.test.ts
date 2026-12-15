@@ -114,6 +114,25 @@ test('external Host, Origin and proxies require an origin-bound session',async()
   assert.throws(()=>parseDashboardOrigins({origins:['https://desk.example.com/path']}),/bare origin/);
 });
 
+test('pages opened at 127.0.0.1 or localhost move to the owner origin; tools keep their loopback API; sessions never cross origins (#53)',async()=>{
+  for (const host of ['127.0.0.1','localhost']) {
+    const moved=await call('/project?project=p&x=%20y',{headers:{host:host+':'+port}});
+    assert.equal(moved.status,307);
+    assert.equal(moved.headers.location,local()+'/project?project=p&x=%20y');
+    assert.equal((await call('/',{headers:{host:host+':'+port}})).headers.location,local()+'/');
+    assert.equal((await call('/api/health',{headers:{host:host+':'+port}})).status,200,'probes on loopback still answer');
+    assert.equal((await call('/api/dashboard',{headers:{host:host+':'+port}})).status,200,'the loopback read for tools still answers');
+    assert.equal((await call('/dashboard.js',{headers:{host:host+':'+port}})).status,200);
+  }
+  assert.equal((await call('/',{headers:{host:localHost()}})).status,200,'the owner origin itself is served');
+  assert.notEqual((await call('/',{headers:{'x-forwarded-for':'192.0.2.2'}})).status,307,'a proxied request is not moved');
+  const session=sessionHeaders(await call('/'+bootstrap(local()),{headers:{host:localHost()}}));
+  assert.equal((await action({...session,host:'127.0.0.1:'+port,origin:'http://127.0.0.1:'+port})).status,401,'the owner session is not accepted on the loopback origin');
+  assert.equal((await action(session)).status,200);
+  const body=JSON.parse((await call('/api/dashboard',{headers:{host:'127.0.0.1:'+port}})).body);
+  assert.equal(body.canonicalOrigin,local(),'the page learns the origin its session lives on');
+});
+
 test('a malformed or garbage credential is no credential and cannot take the dashboard down',async()=>{
   for (const cookie of [cookieName+'=%E0%A4%A',cookieName+'=%','\u00ff\u00fe;;==;'+cookieName+'=%%zz','a'.repeat(8000)]) {
     assert.equal((await action({cookie})).status,401,JSON.stringify(cookie.slice(0,40)));
@@ -259,6 +278,16 @@ test('the explicit launcher bypasses an unrelated listener claiming this state a
     const claimed=JSON.parse(readFileSync(record,'utf8'));
     assert.notEqual(Number(link.port),fakePort);
     assert.equal(Number(link.port),claimed.port);
+    assert.equal(link.origin,ownerOrigin(state,claimed.port),'the printed link opens the per-install owner origin');
+    // #53: the page's sign-in command is `crucible dashboard`; naming this computer's own origin is accepted too, a loopback address is not.
+    const again=await promisify(execFile)(process.execPath,['--no-warnings',join(root,'src','cli.ts'),'dashboard','--state',state,'--origin',link.origin],
+      {env,encoding:'utf8',windowsHide:true,timeout:15_000});
+    assert.equal(new URL(again.stdout.trim()).origin,link.origin);
+    await assert.rejects(promisify(execFile)(process.execPath,['--no-warnings',join(root,'src','cli.ts'),'dashboard','--state',state,'--origin','http://127.0.0.1:'+claimed.port],
+      {env,encoding:'utf8',windowsHide:true,timeout:15_000}),/with no --origin/);
+    const ensured=await promisify(execFile)(process.execPath,['--no-warnings',join(root,'src','cli.ts'),'dashboard','--state',state,'--ensure','--json'],
+      {env,encoding:'utf8',windowsHide:true,timeout:30_000});
+    assert.equal(JSON.parse(ensured.stdout).url,link.origin+'/','the address crucible prints for people is the owner origin, not 127.0.0.1');
     assert.equal(claimed.processIdentity,processIdentity(claimed.pid));
     assert.equal(claimed.state,realpathSync.native(state));
     const healthy=await fetch('http://127.0.0.1:'+claimed.port+'/api/health');
@@ -417,7 +446,7 @@ test('the worker health check replaces a failed recorded dashboard on its origin
     const recovered = await checkDashboard(state,{ensure:(state,options)=>ensureDashboard(state,{...options,force:true})});
     assert.equal(recovered?.port,fakePort);
     assert.equal(recovered.started,true);
-    const health = await (await fetch(recovered.url+'api/health')).json() as {instance:string;lastRestartAt:string};
+    const health = await (await fetch(`http://127.0.0.1:${recovered.port}/api/health`)).json() as {instance:string;lastRestartAt:string};
     assert.equal(health.instance,recovered.instance);
     assert.ok(Number.isFinite(Date.parse(health.lastRestartAt)));
     assert.match(readFileSync(join(state,'dashboard','dashboard.log'),'utf8'),new RegExp('"event":"restart".*"lastRestartAt":"'+health.lastRestartAt+'"'));
@@ -504,7 +533,7 @@ test('through the server: an allow-listed Tailscale login reads and acts without
     assert.equal((await action({...served,'tailscale-user-login':'owner@example.com',origin:remoteOrigin})).status,200);
     const refused=await call('/api/dashboard',{headers:{...served,'tailscale-user-login':'other@example.com'}});
     assert.equal(refused.status,401);
-    assert.deepEqual({...JSON.parse(refused.body),problem:undefined},{signedOut:true,problem:undefined,remote:true,tailscale:true,tailscaleLogin:true});
+    assert.deepEqual({...JSON.parse(refused.body),problem:undefined},{signedOut:true,problem:undefined,canonicalOrigin:local(),originConfigured:true,remote:true,tailscale:true,tailscaleLogin:true});
     assert.equal((await call('/',{headers:served})).status,200,'the page itself loads so it can say how to sign in');
     const used=await call('/?bootstrap=wrong',{headers:served});
     assert.equal(used.headers.location,'/?signin=expired');
@@ -544,7 +573,7 @@ test('a read-only preview answers every action itself and admits its own origin 
 });
 
 test('the Crucible logo, favicons, Apple touch icon and web app manifest are served to a signed-out phone',async()=>{
-  const page=await call('/');
+  const page=await call('/',{headers:{host:localHost()}});
   assert.match(page.body,/<title>Crucible<\/title>/);
   assert.match(page.body,/<link rel="apple-touch-icon" href="\/apple-touch-icon\.png">/);
   assert.match(page.body,/<link rel="manifest" href="\/manifest\.webmanifest">/);

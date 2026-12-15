@@ -1,3 +1,4 @@
+import {factoryDownAfterMs,listenerAwayMs,resumeGraceMs,type Downtime} from './factory-downtime.ts';
 import {createHash,randomUUID,timingSafeEqual} from 'node:crypto';
 import {statSync} from 'node:fs';
 import {homedir} from 'node:os';
@@ -14,6 +15,7 @@ export const defaultSuperagentPermissions=['status','reports','watch','answer','
 export const superagentPermissions=[...defaultSuperagentPermissions,'amend','cancel','discard','dismiss','pause','resume','manage','schedule','start','owner'] as const;
 /** An owner grant for every project, rather than for named projects. */
 export const allProjects='*';
+const matchesKind=(kind:string,events:string[])=>events.includes(kind)||kind==='stalled'&&events.includes('needs-owner');
 export type SuperagentPermission=typeof superagentPermissions[number];
 export type SuperagentTool='codex'|'claude'|'copilot';
 export type SuperagentActor={name:string;run?:string;credential?:string};
@@ -126,6 +128,7 @@ const unresolvedEvent=(row:'e'|'source',legacy=false)=>legacy?`NOT EXISTS (
 const openEscalationSource=(legacy=false)=>`json_extract(e.body,'$.relatedEvent') IS NULL OR EXISTS (
       SELECT 1 FROM watch_events source WHERE source.id=json_extract(e.body,'$.relatedEvent')
         AND ${unresolvedEvent('source',legacy)}
+        AND NOT (source.kind='goal-ended' AND json_extract(source.body,'$.state')='delivered')
         AND (source.kind NOT IN ${ownerNoticeKinds} OR EXISTS (SELECT 1 FROM watch_open_holds h WHERE h.seq=source.seq))
     )`;
 
@@ -376,6 +379,8 @@ export class SuperagentQueue {
   private readonly emitEscalation:SuperagentEscalation;
   private readonly closeAtPickup?: (event:WatchEvent,now:number)=>boolean;
   private readonly emit?: (candidate:WatchCandidate,time:string)=>void;
+  /** The deliberate installation-wide pause (public #60), supplied by the queue that knows the state directory. */
+  pauseSource?:()=>{since:string}|undefined;
   constructor(db:DatabaseSync,transact:Transact,output:ReturnType<typeof reportOutput>,
     emitEscalation:SuperagentEscalation,closeAtPickup?:(event:WatchEvent,now:number)=>boolean,
     emit?: (candidate:WatchCandidate,time:string)=>void){
@@ -548,7 +553,7 @@ export class SuperagentQueue {
 
   require(name:string,permission:SuperagentPermission,action:string=permission,event?:string,now=Date.now()){
     if(this.get(name,now).permissions.includes(permission))return;
-    this.refuse(name,action,`Missing permission '${permission}'. The owner can run: crucible superagent permissions ${name} --grant ${permission}`,event,now);
+    this.refuse(name,action,`Missing permission '${permission}'. The owner can run: crucible superagent permissions ${name} --grant ${permission}, or tick it on the dashboard Superagent page.`,event,now);
   }
 
   refuse(name:string,action:string,reason:string,event?:string,now=Date.now()):never {
@@ -758,12 +763,100 @@ export class SuperagentQueue {
     return this.transact(()=>{
       const superagent=this.assertActor(actor);
       this.settleRegistration(actor.name,now);
+      this.enrolMissed(actor.name,now);
+      // The first contact after a long silence starts a new catch-up window at the last heartbeat before it (public #55).
+      const previous=this.db.prepare('SELECT heartbeat FROM watch_superagents WHERE name=?').get(actor.name)?.heartbeat;
+      if(previous!=null&&now-Number(previous)>listenerAwayMs){
+        this.setMetaValue('resume-since:'+actor.name,Number(previous));
+        // Silence between commands is not absence: the one catch-up message waits for a recorded Factory downtime, or for the chat to
+        // be unreachable or connect again (see noteChatReturn and noteChatAway).
+        this.setMetaValue('resume-gap:'+actor.name,now);
+        if(this.downtime().some(item=>item.to>=Number(previous)&&item.from<=now))this.setMetaValue('resume-pending:'+actor.name,now);
+      }
       this.db.prepare('UPDATE watch_superagents SET heartbeat=max(coalesce(heartbeat,?),?) WHERE name=?').run(now,now,actor.name);
       if(actor.run)this.db.prepare(`UPDATE watch_superagent_work SET lease_until=max(lease_until,?),handling_due=max(handling_due,?)
         WHERE claim_name=? AND claim_run=? AND lease_until>? AND handled IS NULL`)
         .run(now+Math.min(superagent.lease,superagent.handling),now+superagent.handling,actor.name,actor.run,now);
       return this.get(actor.name,now);
     });
+  }
+
+
+  /**
+   * The one scope rule for an event no delivery row covers (public #50): kind, project and goal decide, and a project the identity
+   * holds owner authority over is always in scope for its registered kinds. An in-scope event raised while the identity was not
+   * listening is enrolled here, so the identity can claim, brief and answer it. Returns why it is out of scope, if it is.
+   */
+  admit(name:string,seq:number,event:WatchEvent,now:number,recipient:string|null=null):string|undefined{
+    const registration=this.db.prepare('SELECT document,created FROM watch_registrations WHERE name=?').get(name);
+    if(!registration)return 'it has no registration';
+    const scope=JSON.parse(String(registration.document)) as {events:string[];project?:string;goal?:string};
+    const owned=JSON.parse(String(this.db.prepare('SELECT owner_projects FROM watch_superagents WHERE name=?').get(name)?.owner_projects??'[]')) as string[];
+    const ownerProject=owned.includes(allProjects)||event.project!==null&&owned.includes(event.project);
+    if(event.kind==='escalation'&&event.superagent===name)return 'it is this superagent’s own escalation, which only the owner decides';
+    if(['hold-resolved','remote-writer-request','remote-writer-cancelled'].includes(event.kind))return `${event.kind} events are not read by id`;
+    // An event addressed to another identity is that identity's alone, whatever the scope (public #50).
+    if(recipient&&recipient!==name)return `it is addressed to ${recipient}`;
+    const refusal=!matchesKind(event.kind,scope.events)?`it does not listen for ${event.kind} events`:
+      scope.project&&scope.project!==event.project&&!ownerProject?`its project is ${event.project??'none'}, not ${scope.project}`:
+      scope.goal&&scope.goal!==event.goal&&!ownerProject?`its goal is ${event.goal??'none'}, not ${scope.goal}`:
+      event.kind==='progress'&&event.time<String(registration.created)?'the event predates this registration':undefined;
+    if(refusal)return refusal;
+    if(event.kind==='progress'||event.kind==='escalation')return;
+    if(event.time<String(registration.created)&&!ownerProject)return 'the event predates this registration';
+    const enrol=()=>this.enrol(seq,name,now+this.credential(name).pickup);
+    if(this.db.isTransaction)enrol();else this.transact(enrol);
+  }
+
+  /** Open holds in scope that were raised while this identity was not listening get their delivery row at its next heartbeat. */
+  private enrolMissed(name:string,now:number){
+    if(this.paused(name))return;
+    const rows=this.db.prepare(`SELECT e.seq,e.body,e.recipient FROM watch_events e
+      WHERE e.kind IN ${ownerNoticeKinds} AND e.replay_only=0 AND ${superagentEventOpen('$name')}
+        AND NOT EXISTS (SELECT 1 FROM watch_superagent_deliveries d WHERE d.seq=e.seq AND d.name=$name)
+        AND NOT EXISTS (SELECT 1 FROM watch_priority_reads p WHERE p.name=$name AND p.seq=e.seq)
+      ORDER BY e.seq LIMIT 200`).all({$name:name});
+    for(const row of rows)this.admit(name,Number(row.seq),JSON.parse(String(row.body)) as WatchEvent,now,row.recipient as string|null);
+  }
+
+  /** Whether a chat may be sent this event: a message is never pushed for an event its claim would refuse (public #50). */
+  chatAdmits(name:string,seq:number,event:WatchEvent,recipient:string|null,now:number){
+    if(recipient===name||['hold-resolved','remote-writer-request','remote-writer-cancelled'].includes(event.kind))return true;
+    // The owner's copy of this identity's own escalation reaches the chat as a plain notice without commands (public #59).
+    if(event.kind==='escalation'&&event.superagent===name)return true;
+    if(this.db.prepare('SELECT 1 FROM watch_superagent_deliveries WHERE seq=? AND name=?').get(seq,name))return true;
+    return this.admit(name,seq,event,now,recipient)===undefined;
+  }
+
+  /**
+   * Goals delivered while nobody listened need no pick-up. The ending is settled as handled when the Factory observed the goal as
+   * delivered (the event's state; no commit is checked here), so it is neither pushed as an event nor escalated (public #55 item B).
+   */
+  private autoSettle(seq:number,event:WatchEvent,now:number){
+    this.db.prepare('INSERT OR IGNORE INTO watch_superagent_work(seq) VALUES (?)').run(seq);
+    const decision=`auto: delivered${event.commit?`, commit ${event.commit}`:', as the Factory observed'}`;
+    const resolution:EventResolution={actor:'auto',at:iso(now),decision};
+    this.db.prepare('UPDATE watch_superagent_work SET handled=?,resolution=? WHERE seq=? AND handled IS NULL').run(now,this.output.json(resolution),seq);
+    this.append({superagent:'system',event:event.id,action:'auto-settle',decision,goal:event.goal??undefined,result:'handled'},now);
+  }
+
+  /** Endings settled automatically since a time (epoch ms), oldest first, for a resume digest. */
+  autoSettledEndings(since:number){
+    return this.db.prepare(`SELECT e.id,e.project,e.goal,w.handled,w.resolution FROM watch_events e JOIN watch_superagent_work w USING(seq)
+      WHERE e.kind='goal-ended' AND w.handled>=? AND json_extract(w.resolution,'$.actor')='auto' ORDER BY e.seq`).all(since)
+      .map(row=>({event:String(row.id),project:row.project as string|null,goal:row.goal as string|null,at:iso(Number(row.handled)),
+        decision:(JSON.parse(String(row.resolution)) as EventResolution).decision}));
+  }
+
+  /**
+   * Enrols the actor for an event it was already authorised to settle by permission and scope (the CLI's recheck check), skipping the
+   * registration-age and kind tests of admit(). A live claim by another identity still refuses at claim() (public #56).
+   */
+  enrolHold(id:string,actor:SuperagentActor,now=Date.now()){
+    this.assertActor(actor);
+    const row=this.db.prepare('SELECT seq FROM watch_events WHERE id=?').get(id);
+    if(!row)throw Error('No watcher event has that ID.');
+    this.transact(()=>this.enrol(Number(row.seq),actor.name,now+this.credential(actor.name).pickup));
   }
 
   private enrol(seq:number,name:string,pickup:number){
@@ -817,6 +910,7 @@ export class SuperagentQueue {
     this.settleDeadlines(seq,now);
     if(['progress','escalation','hold-resolved','remote-writer-request','remote-writer-cancelled'].includes(candidate.event.kind))return;
     const {recipient,event}=candidate;
+    const settle=event.kind==='goal-ended'&&event.state==='delivered';
     const targets=this.db.prepare(`SELECT o.name,o.pickup,o.credential,
       json_extract(r.document,'$.wake.method')='superagent' AS automatic,
       (c.name IS NOT NULL AND coalesce(l.paused,0)=0) AS connected,
@@ -830,6 +924,7 @@ export class SuperagentQueue {
         AND (json_extract(r.document,'$.goal') IS NULL OR json_extract(r.document,'$.goal')=?)))`)
       .all({$kind:event.kind,$seq:seq},now,now,recipient??null,recipient??null,recipient??null,event.project,event.goal);
     let pickupDue=Infinity;
+    if(settle&&targets.length){this.autoSettle(seq,event as WatchEvent,now);return;}
     for(const target of targets){
       const name=String(target.name),pickup=now+Number(target.pickup);
       this.enrol(seq,name,pickup);
@@ -886,11 +981,8 @@ export class SuperagentQueue {
     const event=JSON.parse(row.body) as WatchEvent;
     if(actor&&!(event.kind==='hold-resolved'&&row.recipient===actor.name)&&
       !this.db.prepare('SELECT 1 FROM watch_superagent_deliveries WHERE seq=? AND name=?').get(row.seq,actor.name)){
-      const {document,created}=this.db.prepare('SELECT document,created FROM watch_registrations WHERE name=?').get(actor.name)!;
-      const scope=JSON.parse(String(document));
-      if(!['progress','escalation'].includes(event.kind)||event.time<String(created)||!scope.events.includes(event.kind)||
-        scope.project&&scope.project!==event.project||scope.goal&&scope.goal!==event.goal)
-        throw Error('That event is outside this superagent’s scope.');
+      const refusal=this.admit(actor.name,row.seq,event,now,row.recipient);
+      if(refusal)throw Error(`That event is outside this superagent’s scope (${actor.name}): ${refusal}.`);
     }
     this.settleDeadlines(row.seq,now);
     const work=this.work(row.seq);
@@ -1010,7 +1102,9 @@ export class SuperagentQueue {
 
   release(id:string,actor?:SuperagentActor,now=Date.now()){
     return this.withWork(id,actor,now,({work})=>{
-      if(actor)this.requireClaim(work,actor,now);
+      // An identity releases its own claim whichever run made it; only another identity's claim is fenced.
+      const own=actor&&work?.claim_name===actor.name&&this.liveClaim(work,now);
+      if(actor&&!own)this.requireClaim(work,actor,now);
       if(!work?.claim_name)throw Error('This event has no claim to release.');
       this.abandonClaim(id,now,true);
       this.append({superagent:actor?.name??'owner',event:id,action:'release claim',reason:work.claim_name,result:'ok'},now);
@@ -1318,8 +1412,80 @@ export class SuperagentQueue {
     if(row)this.settleDeadlines(Number(row.seq),now);
   }
 
+  private metaValue(key:string){return this.db.prepare('SELECT value FROM watch_meta WHERE key=?').get(key)?.value as string|undefined;}
+  private setMetaValue(key:string,value:string|number){this.db.prepare('INSERT OR REPLACE INTO watch_meta VALUES (?,?)').run(key,String(value));}
+
+  /** Whether the identity came back from a gap and has not yet been sent its one catch-up message. */
+  resumePending(name:string){return this.metaValue('resume-pending:'+name)!==undefined;}
+  clearResumePending(name:string){this.db.prepare('DELETE FROM watch_meta WHERE key IN (?,?)').run('resume-pending:'+name,'resume-gap:'+name);}
+  /** A message that reached the chat ends the silence that preceded it; a later reconnect is not a resume because of it (review M4). */
+  clearResumeGap(name:string){this.db.prepare('DELETE FROM watch_meta WHERE key=?').run('resume-gap:'+name);}
+  /** A chat that connects after a silence longer than the away threshold is the identity coming back: it gets the one catch-up message. */
+  noteChatReturn(name:string,now:number){
+    if(this.metaValue('resume-gap:'+name)!==undefined)this.setMetaValue('resume-pending:'+name,now);
+  }
+  /** A chat that could not be reached missed events through no choice of its own, so its next message is the catch-up (public #55). */
+  noteChatAway(name:string,since:number,now:number){
+    if(this.metaValue('resume-pending:'+name)!==undefined)return;
+    this.setMetaValue('resume-since:'+name,since);
+    this.setMetaValue('resume-pending:'+name,now);
+  }
+
+  /** When the identity was last away: the heartbeat before its latest gap, or its registration. */
+  resumeSince(name:string){
+    const marked=this.metaValue('resume-since:'+name);
+    if(marked!==undefined)return Number(marked);
+    return Date.parse(String(this.db.prepare('SELECT created FROM watch_registrations WHERE name=?').get(name)?.created));
+  }
+
+  /** Recorded Factory downtime, oldest first. */
+  downtime():Downtime[]{
+    try{return JSON.parse(this.metaValue('downtime')??'[]') as Downtime[];}catch{return [];}
+  }
+
+  /**
+   * Time the Factory was off or paused is not lateness. Every open pick-up and handling deadline that had not passed when the
+   * interval began moves by the interval's uncounted length and never falls inside the grace period after `to` (public #55).
+   */
+  recordDowntime(from:number,to:number,reason:string,grace=resumeGraceMs){
+    if(!(to>from))return;
+    const prior=this.downtime();
+    const counted=to-from-prior.reduce((sum,item)=>sum+Math.max(0,Math.min(to,item.to)-Math.max(from,item.from)),0);
+    this.setMetaValue('downtime',JSON.stringify([...prior,{from,to,reason}].slice(-50)));
+    if(counted<=0)return;
+    const open=`seq IN (SELECT seq FROM watch_superagent_work WHERE handled IS NULL AND escalated IS NULL)`;
+    this.db.prepare(`UPDATE watch_superagent_deliveries SET pickup=max(pickup+?,?) WHERE pickup>? AND ${open}`).run(counted,to+grace,from);
+    this.db.prepare(`UPDATE watch_superagent_work SET handling_due=max(handling_due+?,?) WHERE handling_due>? AND handled IS NULL AND escalated IS NULL`)
+      .run(counted,to+grace,from);
+    this.db.prepare(`UPDATE watch_events SET owner_pickup_due=max(owner_pickup_due+?,?) WHERE owner_pickup_due>? AND owner_escalation IS NULL`)
+      .run(counted,to+grace,from);
+  }
+
+  /** Whether the deliberate pause is on now. Ending a pause records its length as downtime once. */
+  syncPause(now:number){
+    const paused=this.pauseSource?.(),since=this.metaValue('pause-since');
+    if(paused){
+      if(since===undefined)this.setMetaValue('pause-since',Math.min(now,Date.parse(paused.since)||now));
+      return true;
+    }
+    if(since!==undefined){
+      this.db.prepare("DELETE FROM watch_meta WHERE key='pause-since'").run();
+      this.recordDowntime(Number(since),now,'paused');
+    }
+    return false;
+  }
+
+  /** The Factory is down or paused, so no deadline runs. A detector that stopped reporting means the dashboard is not running. */
+  frozen(now:number){
+    if(this.syncPause(now))return true;
+    const detector=Number(this.metaValue('detector')??NaN);
+    // The detector reports in wall-clock time, so staleness is judged by the wall clock too.
+    return Number.isFinite(detector)&&Date.now()-detector>factoryDownAfterMs;
+  }
+
   settleDeadlines(seq:number,now:number){
     const settle=()=>{
+      if(this.frozen(now))return;
       const row=this.db.prepare(`SELECT e.body,w.handling_name,w.handling_due,e.owner_pickup_due,
         (SELECT min(d.pickup) FROM watch_superagent_deliveries d LEFT JOIN watch_listeners l USING(name)
           WHERE d.seq=w.seq AND coalesce(l.paused,0)=0) AS pickup,
@@ -1332,6 +1498,8 @@ export class SuperagentQueue {
       if(!row||due==null||Number(due)>now)return;
       const event=JSON.parse(String(row.body)) as WatchEvent;
       if(row.handling_due==null&&this.closeAtPickup?.(event,now))return;
+      // A delivered goal's ending is information: it needs no pick-up, so a missed window never escalates it (public #50).
+      if(row.handling_due==null&&event.kind==='goal-ended'&&event.state==='delivered')return;
       let recipient=row.recipient;
       // The chat banner already tells the owner that every event for this chat is stuck, so each one is not escalated too.
       // The pick-up window restarts when the chat is reachable again. Another recipient that missed its own window still escalates.

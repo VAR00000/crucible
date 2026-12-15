@@ -1,0 +1,3 @@
+- A superagent holding `recheck` re-checks a held ticket with `crucible recheck --intake <goal> <outcome> --reason <text> --as <name>` without an enrolled event; the action log records identity, goal, ticket and reason (public #56).
+- A superagent with owner authority for a project asks the Orchestrator with `crucible send ... --reason <text> --as <name>`, and an identity releases its own claim made under an earlier run (public #54).
+- Refusals name the missing permission or scope and the owner command or dashboard page that grants it; a changed start grant points to the dashboard one-click approval (public #54).

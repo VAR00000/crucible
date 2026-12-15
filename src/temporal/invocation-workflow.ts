@@ -3505,7 +3505,11 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
           aggregate=await runFinalGoalReview(manifest,[...outcomes,own],executeVerifier,(waiting,deadline)=>{
             observeStage?.('NeedsOwner',invocation,candidate,review.base,waiting.reason);
             return awaitFinalReviewEvidence(waiting,deadline);
-          },boundary,unpublished,review.ownerResponseTimeoutMs);
+          },boundary,unpublished,review.ownerResponseTimeoutMs,
+          review.concurrentDelivery&&review.project?async()=>{
+            const head=await assessment.readDeliveryBase(review.project!);
+            return head!==aggregateBase&&head!==candidate;
+          }:undefined);
           if(aggregate.status==='blocked'){
             return {...integrated,aggregate,delivery:{status:'unavailable',finding:aggregate.reason},
               ...(aggregate.unconfirmedVerifierStop?{unconfirmedVerifierStop:true}:{})};
@@ -3713,7 +3717,7 @@ function underlyingFailureMessage(error:unknown):string{
 export async function runFinalGoalReview(manifest:GoalManifest,outcomes:AggregateReviewOutcome[],
   executeVerifier:(spec:Invocation)=>Promise<InvocationOutcome>,awaitEvidence:AwaitFinalReviewEvidence,
   boundary?:()=>Promise<void>,unpublished?:Parameters<typeof prepareAggregateGoalReview>[3],
-  ownerTimeoutMs?:number):Promise<FinalReviewResult>{
+  ownerTimeoutMs?:number,targetMoved?:()=>Promise<boolean>):Promise<FinalReviewResult>{
   const noVerdict='The final review returned no usable verdict.';
   let failureReason=noVerdict;
   let deadline:number|undefined,stopPending:Invocation|undefined,unconfirmedStop=false;
@@ -3778,8 +3782,17 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
       }
     }
   };
+  // A candidate built on an older target is integrated onto the current one by the caller (the Runner's merge, then the
+  // checks again), never held for the owner (#57). Only an unpublished candidate has a base to move from.
+  const movedTarget=async():Promise<FinalReviewUnavailable|undefined>=>{
+    if(!unpublished||!targetMoved||!patched('integrate-moved-target-before-final-review')||!await targetMoved())return;
+    return {status:'unavailable',reason:'The target moved; the candidate is integrated onto the current target first.',...location()};
+  };
+  let previousFailure:string|undefined;
   for(;;){
     if(boundary)await boundary();
+    const moved=await movedTarget();
+    if(moved)return moved;
     let result:Awaited<ReturnType<typeof attempt>>;
     try{
       if(await stop())result=await CancellationScope.withTimeout(finalReviewWindow,attempt);
@@ -3796,10 +3809,16 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
       return {...result,conformance:filed};
     }
     if(result&&!('waiting' in result))return result;
+    if(!result){const movedNow=await movedTarget();if(movedNow)return movedNow;}
     const wait:AssignmentWait=result?.waiting??{kind:'external',reason:failureReason,
       resumeCondition:stopPending?'Confirm the previous Verifier stopped, then Re-check.':'Restore the reviewer or its evidence, then Re-check.',
       conflicts:[],evidence:[]};
-    const waiting={...wait,reason:finalReviewCouldNotRun(wait.reason.slice(0,2000))};
+    let waiting={...wait,reason:finalReviewCouldNotRun(wait.reason.slice(0,2000))};
+    // A re-check that fails again for the same reason changed nothing: say what must change instead of offering the same step.
+    if(previousFailure===waiting.reason&&unpublished&&patched('integrate-moved-target-before-final-review')){
+      waiting={...waiting,resumeCondition:'Re-checking again fails the same way. Change the input first: restore the reviewer or its evidence, or let a Developer repair the candidate, then Re-check.'};
+    }
+    previousFailure=waiting.reason;
     deadline??=Date.now()+(prepared?.ownerResponseTimeoutMs??ownerTimeoutMs??DEFAULT_OWNER_TIMEOUT_HOURS*MILLISECONDS_PER_HOUR);
     if(await awaitEvidence(waiting,deadline)==='expired'){
       return {status:'blocked',reason:`The owner response window expired. ${waiting.reason}`,...location(),

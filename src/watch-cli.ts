@@ -91,9 +91,12 @@ export async function watchCommand(command:WatchCommand,fields:ReadonlyMap<strin
       }
       case 'ack':
         if(!name)throw Error('Use --name to acknowledge an owner request for one watcher.');
-        if(actor)queue.superagents.event(id!,actor);
-        if(!queue.acknowledge(name!,id!))throw Error('No matching owner request is in this watcher’s scope.');
+        if(actor&&!queue.isOwnEscalation(id!,actor.name))queue.superagents.event(id!,actor);
+        const acknowledged=queue.acknowledge(name!,id!);
+        if(!acknowledged)throw Error('No matching owner request is in this watcher’s scope.');
         if(actor)queue.superagents.record({superagent:actor.name,action:'watch ack',event:id,result:'ok'});
+        // Say what happened: an escalation stays open for the owner after the watcher's copy is acknowledged (public #59).
+        writeFileSync(1,`acknowledged ${id}${queue.isEscalation(id!)?'; owner copy kept open':''}\n`);
         break;
     }
   } finally {queue.close();}

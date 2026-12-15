@@ -61,7 +61,7 @@ export function copilotJournalReceipt(journal:string,session:string,offset:numbe
 function launchCopilot({launcher,id,event}:SuperagentHook,credentials:SuperagentCredentials,session:string|null,onSession:(id:string)=>void){
   const target=session??randomUUID(),prompt=wakePrompt(event);
   const env={...superagentEnvironment(process.env),CRUCIBLE_STATE:credentials.state,CRUCIBLE_SUPERAGENT_NAME:credentials.name,
-    CRUCIBLE_SUPERAGENT_RUN:id,CRUCIBLE_SUPERAGENT_TOKEN:credentials.token,...(session?{CRUCIBLE_SUPERAGENT_SESSION:session}:{})};
+    CRUCIBLE_SUPERAGENT_RUN:id,CRUCIBLE_SUPERAGENT_WAKE:'1',CRUCIBLE_SUPERAGENT_TOKEN:credentials.token,...(session?{CRUCIBLE_SUPERAGENT_SESSION:session}:{})};
   const journal=copilotSessionJournal(target,env);
   // A standing session whose journal is gone cannot be resumed; the caller opens a new one.
   if(session&&!existsSync(journal))return Promise.resolve('missing' as const);
@@ -85,7 +85,7 @@ function launch({launcher,tool,event,id}:SuperagentHook,credentials:SuperagentCr
     ?['exec','--json',...launcher.args,...(session?['resume',session]:[]),'-']
     :[...launcher.args,'-p','--output-format','stream-json','--verbose',...(session?['--resume',session]:['--session-id',freshClaude!])];
   const env={...superagentEnvironment(process.env),CRUCIBLE_STATE:credentials.state,CRUCIBLE_SUPERAGENT_NAME:credentials.name,
-    CRUCIBLE_SUPERAGENT_RUN:id,CRUCIBLE_SUPERAGENT_TOKEN:credentials.token,...(session?{CRUCIBLE_SUPERAGENT_SESSION:session}:{})};
+    CRUCIBLE_SUPERAGENT_RUN:id,CRUCIBLE_SUPERAGENT_WAKE:'1',CRUCIBLE_SUPERAGENT_TOKEN:credentials.token,...(session?{CRUCIBLE_SUPERAGENT_SESSION:session}:{})};
   const child=spawn(executable,args,{cwd,env,stdio:['pipe','pipe','pipe'],windowsHide:true});
   let observed:string|undefined,stdout='',stderr='',read=0,mismatch=false,failedToStart=false;
   const collect=(line:string)=>{

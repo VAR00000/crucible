@@ -6,7 +6,10 @@ import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
-import {checkCredentialPath,dashboardCredentials,dashboardPreview,dashboardRecordFile,legacyDashboardCredentials} from './dashboard-auth.ts';
+import {checkCredentialPath,dashboardCredentials,dashboardPreview,dashboardRecordFile,legacyDashboardCredentials,ownerOrigin} from './dashboard-auth.ts';
+
+/** The address people open: the per-install owner origin, where the owner session lives. The listener itself stays on 127.0.0.1 for probes. */
+export const dashboardAddress=(state:string,port:number)=>ownerOrigin(state,port)+'/';
 import {dashboardNodeOptions} from './dashboard-runtime.ts';
 import {herdrCoreExecutable} from './herdr-view.ts';
 import {linuxListeners} from './linux-listeners.ts';
@@ -251,7 +254,7 @@ export async function ensureServingDashboard(state:string, temporal:TemporalSett
     const health=await system.health(record.port);
     if (health && key(health.state)===key(state) && key(health.root)===key(record.root) &&
       health.pid===record.pid && health.instance===record.instance && ownsListener(credentials,record,dashboardListeners(),root))
-      return {status:'running' as const,state,url:`http://127.0.0.1:${record.port}/`};
+      return {status:'running' as const,state,url:dashboardAddress(state,record.port)};
   };
   const healthy=await serving();
   if(healthy)return healthy;
@@ -333,7 +336,7 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
       expectedPort = restart.port;
     }
     let sockets=dashboardListeners();
-    const result=(port:number,instance:string,started:boolean)=>({url:`http://127.0.0.1:${port}/`,port,instance,started});
+    const result=(port:number,instance:string,started:boolean)=>({url:dashboardAddress(state,port),port,instance,started});
     const expectedOwner=(pid:number,items:Listener[])=>expectedPort===undefined||items.every(item=>item.port!==expectedPort||item.pid===pid);
     if(current&&ownsListener(directory,current,sockets)){
       if(!restart&&current.identity===identity&&(expectedPort===undefined||expectedPort===current.port)&&expectedOwner(current.pid,sockets))

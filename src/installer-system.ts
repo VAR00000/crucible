@@ -34,6 +34,8 @@ import {checkWindowsJobHelper,stopOwnedProcess,windowsJobExecutable} from './win
 import {installedGit} from './windows-long-paths.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 import {activationMarker, ownsWorker} from './worker-ownership.ts';
+import {startHeartbeat} from './update-progress.ts';
+import {workerLogger} from './worker-log.ts';
 import {describeOpen, installedWorkerProtocol, openWorkflows, replayOnRelease, temporalReader, workerProtocol, type OpenWorkflow} from './update-carry-over.ts';
 import {defaultHerdrCorePath} from './herdr-core-path.ts';
 
@@ -72,6 +74,8 @@ export interface InstallerSystem {
   windowsBuild: number;
   print(line: string): void;
   progress(line: string): void;
+  /** Prints "Still <label> (<elapsed>)." about every 15 seconds, also while the process runs a blocking step; the returned function stops it. */
+  heartbeat?(label: string, toStderr: boolean): () => void;
   ask(question: string): Promise<string>;
   run(command: string, args: string[], cwd?: string, additionalEnv?: NodeJS.ProcessEnv): CommandResult;
   nativeHelper(root: string): string;
@@ -95,6 +99,8 @@ export interface InstallerSystem {
   checkoutUsers(profile: Installation): string[];
   knownStates(profile: Installation, forUpdate?: boolean): Promise<string[]>;
   active(profile: Installation, states: string[]): Promise<Goal[]>;
+  /** Stops the dashboard, workers and their Herdr terminals of the installation and names what it stopped (#60). */
+  stopFactory(profile: Installation, states: string[]): Promise<string[]>;
   checkUpgradeDashboard(profile: Installation): Promise<void>;
   freeDisk(path: string): bigint;
   latestRelease(channel: ReleaseChannel, singleRequest?:boolean): Promise<string>;
@@ -544,6 +550,7 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
     windowsBuild: Number(release().split('.')[0]) >= 10 ? Number(release().split('.')[2]) : 0,
     print: console.log,
     progress: console.error,
+    heartbeat: (label, toStderr) => startHeartbeat(label, toStderr ? 2 : 1),
     latestRelease: (channel,singleRequest=false) => lookupRelease(channel,singleRequest),
     releaseNotice: (root,installed,channel,enabled) => dailyReleaseNotice(root,installed,channel,{enabled,launch:launchReleaseCheck}),
     ask: async () => { throw Error('Open an interactive terminal to answer, or use setup --answers <file>.'); },
@@ -669,6 +676,24 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
     },
     async active(profile, states) {
       return (await loadActivation(profile.root)).runningGoals(states);
+    },
+    async stopFactory(profile, states) {
+      const stopped: string[] = [];
+      const rows = () => inspectActivationProcesses(profile.root, system.processes(), profile.state, states);
+      for (const process of rows().filter(item => item.kind === 'worker')) {
+        // The exit is a requested stop, so the worker log does not report a crash.
+        workerLogger(process.state)('stop-request', {pid: process.pid, identity: process.identity, reason: 'factory pause'});
+        if (stopOwnedProcess(process.pid, process.identity) === 'stopped') stopped.push(`worker (${process.state})`);
+      }
+      // Every named state has its own dashboard; stop each one, not only the default state's.
+      for (const state of [profile.state, ...states.filter(item => !samePath(item, profile.state))]) {
+        const hadDashboard = rows().some(item => item.kind === 'dashboard' && samePath(item.state, state));
+        await system.stopDashboard({...profile, state});
+        for (const process of rows().filter(item => item.kind === 'dashboard' && samePath(item.state, state)))
+          stopOwnedProcess(process.pid, process.identity);
+        if (hadDashboard) stopped.push(state === profile.state ? 'dashboard' : `dashboard (${state})`);
+      }
+      return [...new Set(stopped)];
     },
     async checkUpgradeDashboard(profile) {
       const processes = await inspectActivationPort(profile.answers.Q9.port,

@@ -195,6 +195,8 @@ export interface Intake {
   /** The settled brief may start without a further human instruction. */
   start?: boolean;
   deliveryStartAt?: number;
+  /** The approved start was refused because the plan depends on another goal that has not landed (public #58). */
+  startWait?: {goal:string;title:string;since:string;ownerStart?:true};
   deliveryStartFailure?: string;
   deliveryStartWasIssued?: true;
   snapshotAt?: string;
@@ -576,6 +578,8 @@ export class FactoryStore {
         this.database.exec('COMMIT');
         return existing;
       }
+      if(parent.startWait)this.database.prepare('UPDATE intakes SET document = ? WHERE id = ?')
+        .run(JSON.stringify({...parent,startWait:undefined,start:false,revision:parent.revision+1}),id);
       const assigned=parent.plan??(parent.brief?[parent.brief]:[]);
       const tickets=this.tickets(id).flatMap(binding=>binding.ticket?[binding.ticket.url]:[]);
       const linked: Intake={id:randomUUID(),project:parent.project,revision:0,continuationOf:id,
@@ -1029,7 +1033,9 @@ export class FactoryStore {
       }
       const turn = current.temporalTurn;
       const archive = turn && (turn.startIssued || turn.runId) && Object.hasOwn(changes, 'temporalTurn') && !changes.temporalTurn;
+      // Wherever a start is reset, the wait for a goal ends with it: a waiting plan never starts unapproved (public #58).
       const next = { ...current, ...changes, revision: revision + 1,
+        ...(changes.start === false && !Object.hasOwn(changes, 'startWait') ? { startWait: undefined } : {}),
         ...(archive ? { temporalTurnHistory: [...(current.temporalTurnHistory ?? []), turn] } : {}) };
       this.database.prepare('UPDATE intakes SET document = ? WHERE id = ?').run(JSON.stringify(next), id);
       this.database.exec('COMMIT'); return next;
@@ -1053,7 +1059,7 @@ export class FactoryStore {
 
   settleUnstartedDelivery(intake:Intake,attempt:string,reason:string):boolean {
     const route=this.temporalRouteForIntake(intake.id),state=deliveryState(intake);
-    if(route?.attempt!==attempt||state.kind==='running'||state.kind==='ended'||state.kind==='idle')return false;
+    if(route?.attempt!==attempt||state.kind==='running'||state.kind==='ended'||state.kind==='idle'||state.kind==='waiting')return false;
     return this.replaceIntakeRecord(intake,{...intake,revision:intake.revision+1,start:false,
       deliveryStartAt:undefined,deliveryStartFailure:reason,
       deliveryStartWasIssued:state.kind==='queued'?undefined:true,
@@ -1085,7 +1091,7 @@ export class FactoryStore {
       ...(temporal ? { temporalBackend: temporal.backend, ...(temporal.project ? { temporalProject: temporal.project,
         projectConfigFile: current.projectConfigFile??temporal.project.configFile } : {}) } : {}),
       pending: true, ready: false, temporalTurn: undefined, temporalTurnInvocation: undefined, temporalTurnIssue: undefined, retryAfter: undefined, lastError: undefined,
-      start:false,deliveryStartAt:undefined,deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,
+      start:false,startWait:undefined,deliveryStartAt:undefined,deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,
       intentRevision: current.job ? (this.get(current.job).controlRevision ?? 0) : undefined,
       intentRevisions: Object.fromEntries(this.conversationAssignments(current).map(job => [job.id, job.controlRevision ?? 0])) });
   }

@@ -1,3 +1,5 @@
+import {completeResumeDigest} from './superagent-resume-sources.ts';
+import {renderResume} from './superagent-resume.ts';
 import {offeredAnswersOnly} from './hold-ruling.ts';
 import {createHash} from 'node:crypto';
 import {existsSync,readFileSync,realpathSync,statSync} from 'node:fs';
@@ -5,7 +7,7 @@ import {isAbsolute,join,resolve} from 'node:path';
 import {chatCliAncestors,readLiveProcessIdentity} from './windows-job.ts';
 import {chatSessionId,chatSessionIds,chatToolName} from './chat-cli.ts';
 import type {ChatSender} from './superagent-chat.ts';
-import {superagentText,readSuperagentDecision,runSuperagentDecision,SuperagentDecisionRefused} from './superagent-actions.ts';
+import {superagentText,readSuperagentDecision,runSuperagentDecision,SuperagentDecisionRefused,recordedDecisionFailures} from './superagent-actions.ts';
 import {planningReplyShape,superagentBrief} from './superagent-brief.ts';
 import {installSuperagent,readSuperagentToken,removeSuperagent,replaceSuperagentSkill} from './superagent-install.ts';
 import {findCliExecutable} from './cli-runtime.ts';
@@ -15,7 +17,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {intakeProject,openIntakeQuestion} from './intake-workflow.ts';
 import {splitList,unknownListItem} from './option-list.ts';
 import {reportOutput} from './report-output.ts';
-import {grantProjectStart,holdsAdmittingStartGrant,ownsProject,registeredProjectFor,startGrantFreshness,type ProjectStartGrant} from './superagent-start.ts';
+import {grantProjectStart,holdsAdmittingStartGrant,ownsProject,registeredProjectFor,staleChangeText,startGrantFreshness,type ProjectStartGrant} from './superagent-start.ts';
 import {allProjects,containsSuperagentToken,superagentDefaults,superagentNotInstalled,superagentPermissions,superagentTokenFile,type Decision,type SuperagentActor,
   type SuperagentLauncher,type SuperagentPermission,type SuperagentTool,type WakeLimits} from './superagent-queue.ts';
 import {FactoryStore,type Intake} from './store.ts';
@@ -164,9 +166,17 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
     }
     let tool:SuperagentTool|undefined;
     try{tool=queue.superagents.credential(name).tool;}catch{/* Authentication reports an unknown identity. */}
-    const actor=queue.superagents.authenticate(state,name,token,chatSessionRun(name,run,process.env,tool)),grant=Object.hasOwn(grants,command)?grants[command]:undefined;
+    const actor=queue.superagents.authenticate(state,name,token,chatSessionRun(name,run,process.env,tool)),grant=command==='superagent resume'&&!operands.length?'identity':Object.hasOwn(grants,command)?grants[command]:undefined;
     if(!stored)await queue.requirePrivateSuperagentQueue();
     queue.superagents.heartbeat(actor);
+    // A chat's run comes from its session, so every shell of the chat shares it. An explicit run that differs would make later commands in
+    // another shell fail with a claim held by "another run", so it is refused here. Automatic wakes set the variable on purpose (public #50).
+    if(command==='superagent claim'&&run!==undefined&&!process.env.CRUCIBLE_SUPERAGENT_WAKE){
+      const derived=chatSessionRun(name,undefined,process.env,tool);
+      if(derived!==undefined&&derived!==run)queue.superagents.refuse(name,command,
+        'CRUCIBLE_SUPERAGENT_RUN is set to a different run than this chat session. A chat never sets CRUCIBLE_SUPERAGENT_RUN: unset it, and '+
+        'the run comes from the chat session and stays the same in every shell.',operands[0]);
+    }
     if(input.some(value=>value.includes(token!)))queue.superagents.refuse(name,command,'Pass superagent credentials through the session environment only.');
     const event=['superagent brief','superagent claim','superagent release','superagent answer','superagent complete','superagent defer','superagent recheck','watch ack','notify escalate'].includes(command)
       ?operands[0]:fields.get('event');
@@ -183,7 +193,9 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
     if(!grant){
       if(asOwner())return delegated();
       queue.superagents.refuse(name,command,'Missing permission \'owner\'. Ask the owner to run this command, or to delegate owner authority with '+
-        `crucible superagent permissions ${name} --grant owner [--project <id>].`,event);
+        `crucible superagent permissions ${name} --grant owner [--project <id>] from their own terminal, or on the dashboard Superagent page (crucible dashboard opens it).`+
+        (command==='superagent permissions'&&splitList(fields.get('grant')).includes('start')?
+          ' A start grant that needs re-approval after the project\'s checks changed is approved with one click on the dashboard Superagent page; only the owner can approve it.':''),event);
     }
     // Owner authority starts, continues and retries any request of its project, with the owner's options.
     if(grant==='start'&&asOwner()&&!(command==='intake'&&positional.length>2&&unstartedOwnIntake(state,actor,positional[2]!)))
@@ -465,7 +477,7 @@ export async function superagentCommand(command:string,state:string,root:string,
       }
       case 'list': {
         if(actor)superagents.record({superagent:actor.name,action:'list',result:'ok'});
-        type ListedGrant=ProjectStartGrant&{stale?:{changes:string[];fix:string};unverified?:string};
+        type ListedGrant=ProjectStartGrant&{stale?:{changes:string[];checkChanges?:string[];fix:string};unverified?:string};
         // A grant whose pinned target, checks or worker permissions moved refuses the next intake.
         const checkGrants=(name:string,grants:ProjectStartGrant[])=>Promise.all(grants.map(async(grant):Promise<ListedGrant>=>{
           const freshness=await startGrantFreshness(state,name,grant);
@@ -478,7 +490,7 @@ export async function superagentCommand(command:string,state:string,root:string,
           (item.tokenFile?`, token file ${item.tokenFile}`:'')+
           (item.lastHeartbeat?`, last heartbeat ${item.lastHeartbeat}`:'')+
           ownerScope(item.ownerProjects).map(line=>'\n  '+line).join('')+
-          ((item.startGrants??[]) as ListedGrant[]).map(grant=>grant.stale?`\n  start for ${grant.project} is stale: ${grant.stale.changes.join(', ')}. `+
+          ((item.startGrants??[]) as ListedGrant[]).map(grant=>grant.stale?`\n  start for ${grant.project} is stale: ${staleChangeText(grant.stale.changes,grant.stale.checkChanges)}. `+
             grant.stale.fix:`\n  start for ${grant.project}`+(grant.unverified?` (not verified: ${grant.unverified})`:'')).join('')).join('\n')||'No superagents installed.');
         break;
       }
@@ -502,8 +514,19 @@ export async function superagentCommand(command:string,state:string,root:string,
         print(limits,'Wake limits for '+name+' '+JSON.stringify(limits));
         break;
       }
-      case 'pause':
-      case 'resume': {
+      case 'resume':
+        if(!args.length){
+          // The catch-up digest a connect sends once, on demand: read-only and chat-safe (public #55).
+          if(!actor)throw Error('Use --as <name> for the catch-up digest, or name the listener to resume.');
+          const digest=await completeResumeDigest(state,queue.resumeDigest(actor.name),superagents.get(actor.name).startGrants);
+          superagents.record({superagent:actor.name,action:'resume digest',result:'ok'});
+          // The identity has read the catch-up, so the chat is not sent it again.
+          superagents.clearResumePending(actor.name);
+          print(digest,renderResume(digest));
+          break;
+        }
+      // falls through
+      case 'pause': {
         // The owner, or an identity holding `manage`, pauses any superagent's listener, its own included (#691).
         if(!superagents.isSuperagent(name))throw Error(`No superagent is installed with the name ${name}. Run crucible superagent list for the installed names.`);
         const paused=command==='pause',by=actor?.name??'owner',changed=superagents.pause(name,paused,Date.now(),by);
@@ -622,6 +645,15 @@ export async function superagentCommand(command:string,state:string,root:string,
     }
   }catch(error){
     if(actor)superagents.record({superagent:actor.name,event,action:command,reason:auditError(error,context?.token),result:'failed'});
+    // A refused claim, answer, release or complete must not read like a status line: it exits non-zero and says it changed nothing (public #50, #55).
+    if(actor&&['claim','answer','release','complete'].includes(command)&&error instanceof Error){
+      const reason=auditError(error,context?.token);
+      // Only a refusal, or an error before the decision was recorded, changed nothing. A failure while it was being applied may have.
+      const applying=recordedDecisionFailures.has(error);
+      if(fields.has('json'))console.log(output.json({event:name,status:applying?'failed':'refused',reason}));
+      throw Error(applying?`Failed while applying the decision, so it may be partly applied: ${reason} Read a fresh brief, then retry or release.`:
+        `Refused, nothing changed: ${reason}`);
+    }
     throw error;
   }finally{queue.close();}
 }

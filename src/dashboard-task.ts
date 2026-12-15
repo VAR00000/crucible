@@ -172,6 +172,13 @@ if ($request.operation -eq 'install' -and $sameOwner -and (!$task -or ($owned -a
   $actual = Read-Task $task
   $owned = $true
 }
+if (($request.operation -eq 'disable' -or $request.operation -eq 'enable') -and $owned -and $task) {
+  # Pause keeps the task and only switches it off, so resume restores exactly what the owner had (#60).
+  $want = $request.operation -eq 'enable'
+  if ([bool]$task.Enabled -ne $want) { $task.Enabled = $want; $changed = $true }
+  $actual = Read-Task $task
+}
+$disabled = $request.operation -eq 'disable' -and $owned -and $task -and !$task.Enabled
 if ($request.operation -eq 'remove' -and $owned) {
   $folder.DeleteTask($name, 0)
   $task = $null
@@ -179,7 +186,7 @@ if ($request.operation -eq 'remove' -and $owned) {
 }
 
 $status = if (!$sameOwner) { 'mismatch' } elseif (!$task) { 'missing' }
-  elseif (!$previous -and !$owned) { 'unrecorded' } elseif ($owned -and $actual.valid) { 'correct' } else { 'mismatch' }
+  elseif (!$previous -and !$owned) { 'unrecorded' } elseif (($owned -and $actual.valid) -or $disabled) { 'correct' } else { 'mismatch' }
 $result = @{name=$name; status=$status; changed=$changed}
 if ($status -eq 'correct') { $result.task = @{name=$name; action=$request.action; boot=$actual.boot; interval='PT5M'} }
 $result | ConvertTo-Json -Compress -Depth 4
@@ -187,7 +194,7 @@ $result | ConvertTo-Json -Compress -Depth 4
 const schedulerCommand = Buffer.from(scheduler, 'utf16le').toString('base64');
 
 export function dashboardTask(system: Pick<InstallerSystem, 'env' | 'run'>, profile: Installation,
-  operation: 'inspect' | 'install' | 'remove', state = profile.state): DashboardTaskResult {
+  operation: 'inspect' | 'install' | 'remove' | 'enable' | 'disable', state = profile.state): DashboardTaskResult {
   const key = createHash('sha256').update(pathKey(state)).digest('hex').slice(0, 32);
   // The paths are Windows file names. Double trailing backslashes before the closing argument quote.
   const quotedState = state.replace(/\\+$/, suffix => suffix + suffix);

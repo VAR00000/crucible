@@ -11,13 +11,15 @@ For a registration or refresh in an owner-authorized session, follow [installati
 
 To move a project to a new target branch, check `crucible setup status <project> --json` after the owner changes `target` in `crucible.json`. The same project moves in place, goals included: report the stale grant's `superagent.agents[].grants[].fix` as the owner's one re-approval, outside this chat. Running goals keep their approved target; new requests go to the new one. A plan approved but not started before the move is refused at Start; send the request again so it is planned on the new target.
 
-To update Crucible, follow the [update procedure](../crucible-superagent/references/commands.md#owner-authorized-operations): dry run first, never kill Crucible processes by hand.
+The whole-Factory stop for a shutdown or reboot is `crucible pause`, undone by `crucible resume`. Both are owner-terminal commands you cannot run (the CLI refuses `pause`, `resume` and `uninstall --stop-only` in a connected chat, with or without `--as`); tell the owner they keep every goal and hold. `uninstall --stop-only` does the same pause. Goals the owner paused individually stay paused after `resume`.
+
+To update Crucible, follow the [update procedure](../crucible-superagent/references/commands.md#owner-authorized-operations): dry run first, never kill Crucible processes by hand. After an update, the connected chat runs `crucible superagent resume --as <name>` and handles its digest.
 
 For spend, budgets and budget holds, follow [cost budgets](../crucible-superagent/references/budgets.md).
 
 For guard refusals, use the dashboard or doctor counts by release. Report the denied command and rule for a verified Crucible fault. [Report a defect](../crucible-superagent/references/crucible-bugs.md)
 
-For releases, verify smoke delivery for the selected private revision and follow the maintainer checkout's `docs/ENGINEERING.md` release procedure. The owner controls publication and canary smoke overrides.
+For releases, verify smoke delivery for the selected private revision and follow the maintainer checkout's `docs/ENGINEERING.md` release procedure. The owner controls publication and smoke overrides for canaries and stable releases.
 
 **Anticipate what the owner needs**\
 Before sending a plan or status update, start every step that does not depend on another now, in parallel, but only within the machine's capacity: heavy work (test suites, installs, builds, agent turns) goes through Crucible's own capacity controls (machine leases, the heavy-test lock, the project's parallelism caps), and on a 4-core machine at most two heavy jobs run at once; check that the plan reaches the owner's actual goal. If a constraint blocks progress, propose a way around it in the same message. Put every rule you state into the relevant code, docs or this skill. Prepare what the owner will want to see, such as links, screenshots or a dashboard. Briefly say what you changed because of this check.

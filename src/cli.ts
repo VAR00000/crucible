@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import './local-app-data.ts';
 import {invocationSpendReport} from './invocation-cost.ts';
-import { spawn, spawnSync } from 'node:child_process';
+import {installedGit} from './windows-long-paths.ts';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync,mkdirSync, readFileSync,statSync,writeFileSync } from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import { join, resolve } from 'node:path';
@@ -21,7 +22,7 @@ import {failedTurn,intakeReplyText,writeIntakeReply} from './intake-output.ts';
 import {requestedIssueLine,requestedIssueNotice,resolveRequestedIssue} from './tracker.ts';
 import {openIntakeQuestion,retireIntake,retryOrigin} from './intake-workflow.ts';
 import {activeRelease,formatVersion,installationRelease,installedCommit,readPackageVersion} from './release.ts';
-import {formatWhatsNew,precedingVersion,readChangelog,releaseNotes} from './changelog.ts';
+import {formatWhatsNew,fragmentNotes,precedingCommit,precedingVersion,readChangelog,releaseNotes,withFragmentNotes} from './changelog.ts';
 import {releaseVersion} from './release-version.ts';
 import {nativeChat} from './native-frontend.ts';
 import {nativeChildEnvironment} from './native-launch-environment.ts';
@@ -75,7 +76,7 @@ const commands: Record<string, CommandSyntax> = {
   init: {usage: ' [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private | --public] [--force] [--yes] [--dry-run] [--json]'+permissionUsage,
     operands: [0,1], options: ['id','check','backend-cli','model','reasoning','github','private','public','force','yes','dry-run','json',...permissions]},
   intake: {usage: ' <project.json> <message.txt> [intake-id] [--delivery-branch <branch>] [--issue <id or URL>] [--json]'+permissionUsage+superagentUsage, operands: [2,3], options: ['json','retry-from','retry-report','delivery-branch','issue',...permissions]},
-  send: {usage: ' <intake-id> <session-id> <request-uuid> <message.txt>', operands: [4,4]},
+  send: {usage: ' <intake-id> <session-id> <request-uuid> <message.txt> [--reason <text>]'+superagentUsage, operands: [4,4], options: ['reason']},
   conversation: {usage: ' [intake-id]'+superagentUsage, operands: [0,1]},
   delegate: {usage: ' <intake-id> <revision> [--dispatch-as-is]'+permissionUsage, operands: [2,2], options: [...permissions,'dispatch-as-is']},
   submit: {usage: ' <project.json> <brief.json> [--delivery-branch <branch>] [--issue <id or URL>]'+permissionUsage+superagentUsage, operands: [2,2], options: ['delivery-branch','issue',...permissions]},
@@ -101,8 +102,8 @@ const commands: Record<string, CommandSyntax> = {
   release: {usage: ' [project.json]', operands: [0,1]},
   'promote-lesson': {usage: ' [project.json] <line-or-text>', operands: [1,2]},
   run: {usage: ' --intake <intake-id> [--event <id> --reason <text>]'+superagentUsage, options: ['intake','event','reason'], requires: 'intake'},
-  pause: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]', operands: [2,3], options: ['intake'], requires: 'intake'},
-  resume: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]', operands: [2,3], options: ['intake'], requires: 'intake'},
+  pause: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]\n       crucible pause [--timeout <seconds>] [--state <directory>]...   (the whole Factory, owner only)', operands: [2,3], options: ['intake'], requires: 'intake'},
+  resume: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]\n       crucible resume [--state <directory>]...   (the whole Factory, owner only)', operands: [2,3], options: ['intake'], requires: 'intake'},
   cancel: {usage: ' --intake <intake-id> [outcome]', operands: [0,1], options: ['intake'], requires: 'intake'},
   amend: {usage: ' --intake <intake-id> <revision> <request-id> <message.txt> [outcome]', operands: [3,4], options: ['intake'], requires: 'intake'},
   recheck: {usage: ' --intake <intake-id> [<outcome>] [--event <id> --reason <text>]'+superagentUsage, operands: [0,1], options: ['intake','event','reason'], requires: 'intake'},
@@ -149,7 +150,8 @@ const commands: Record<string, CommandSyntax> = {
     options:['project','all-projects','goal','any-goal','events','json']},
   'superagent reset-session': {usage:' <name>'+jsonUsage,operands:[1,1],options:['json']},
   'superagent pause': {usage:' <name>'+superagentUsage+jsonUsage,operands:[1,1],options:['json']},
-  'superagent resume': {usage:' <name>'+superagentUsage+jsonUsage,operands:[1,1],options:['json']},
+  // With --as and no name it prints the catch-up digest (read-only); with a name it resumes that listener.
+  'superagent resume': {usage:' [<name>]'+superagentUsage+jsonUsage,operands:[0,1],options:['json']},
   'remote-run list': {usage:' --as <name>',operands:[0,0],requires:'as'},
   'remote-run brief': {usage:' <request-id> --as <name>',operands:[1,1],requires:'as'},
   'remote-run started': {usage:' <request-id> --session <id> [--url <url>] --as <name>',operands:[1,1],requires:'as',options:['session','url']},
@@ -171,8 +173,8 @@ const commands: Record<string, CommandSyntax> = {
   setup: {usage: ' [--install <checkout>] [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
     options: ['install','yes','answers','dry-run','use-existing','separate'], installer: true},
   doctor: {usage: ' [--install <checkout>] [--offline | [--deep] [--fix]] [--json]', options: ['install','offline','deep','fix','json'], installer: true},
-  update: {usage: ' [<version>] [--channel canary|stable] [--check | --dry-run | --list-states] [--json] [--install <checkout>] [--state <directory>]...',
-    operands: [0,1], options: ['install','state','list-states','channel','check','dry-run','json'], installer: true},
+  update: {usage: ' [<version>] [--channel canary|stable] [--check | --dry-run | --list-states] [--verbose] [--json] [--install <checkout>] [--state <directory>]...',
+    operands: [0,1], options: ['install','state','list-states','channel','check','dry-run','json','verbose'], installer: true},
   uninstall: {usage: ' [--install <checkout>] [--state <directory>]... [--stop-only]',
     options: ['install','state','stop-only'], installer: true},
   'skill-freshness-check': {usage: '', internal: true},
@@ -246,7 +248,10 @@ function parseCommandLine(input: string[]) {
   const name = subcommand ? child : base;
   if (subcommand) words.splice(0,actionWords);
   const command = name??'chat';
-  const spec = (subcommand||!command.includes(' '))&&Object.hasOwn(commands,command) ? commands[command] : undefined;
+  // Without --intake, pause and resume act on the whole installation through the installer (#60).
+  const factoryWide=(command==='pause'||command==='resume')&&!flags.some(flag=>flag.name==='intake');
+  const spec = factoryWide ? {...commands[command]!,installer:true,operands:[0,0] as [number,number],options:['install','state','timeout'],requires:undefined} :
+    (subcommand||!command.includes(' '))&&Object.hasOwn(commands,command) ? commands[command] : undefined;
   const known = spec||grouped ? name : undefined;
   const fail = (message: string): never => showUsage(known,message);
   if (head.some(arg => arg==='--help'||arg==='-h')||input.length===1&&base==='help') showUsage(known);
@@ -305,6 +310,7 @@ function parseCommandLine(input: string[]) {
   const pid=options.get('owner-pid');
   if(pid!==undefined&&(!/^[1-9]\d*$/.test(pid)||Number(pid)>0xffffffff))fail('--owner-pid requires a process ID.');
   const operands = forwarding ? words : [...words,...(tail??[])];
+  if (name==='superagent resume'&&!operands.length&&!options.has('as')) fail('Name the listener to resume, or use --as <name> for the catch-up digest.');
   const [min,max] = spec.operands??[0,0];
   const limit = name==='status'&&!options.has('intake') ? 0 : max;
   if (operands.length<min||operands.length>limit||operands.includes(''))
@@ -351,12 +357,12 @@ function parseCommandLine(input: string[]) {
   const intake = options.get('intake');
   // Superagent commands read --intake as an option; the goal commands take it as their first operand.
   const args = [...command.split(' '),...(intake===undefined||command.startsWith('superagent ')?[]:['--intake',intake]),...operands];
-  return {args, options, spec, command, watcher, lease, commandArgs: forwarding?tail:undefined, foregroundLaunch, flags};
+  return {args, options, spec, command, factoryWide, watcher, lease, commandArgs: forwarding?tail:undefined, foregroundLaunch, flags};
 }
 
 // Resolve help and reject malformed input before selecting a state or dispatching a command.
 const input = process.argv.slice(2);
-const {args,options,spec,command:commandName,watcher,lease,commandArgs,foregroundLaunch,flags} = parseCommandLine(input);
+const {args,options,spec,command:commandName,factoryWide,watcher,lease,commandArgs,foregroundLaunch,flags} = parseCommandLine(input);
 const startupCommand = args[0]!;
 // A project check: it reads only the repository, before any Factory state or startup work.
 if(commandName==='architecture check'){
@@ -408,6 +414,11 @@ if(!asSuperagent||commandName==='superagent connect'&&superagentToken===undefine
 if(asSuperagent){
   delete process.env.CRUCIBLE_SUPERAGENT_TOKEN;
   delete process.env.CRUCIBLE_SUPERAGENT_RUN;
+}
+if(factoryWide&&asSuperagent){
+  // Stopping the dashboard and the autostart task also stops the chat's own channel, so a superagent cannot resume what it paused.
+  console.error(`Installation-wide ${commandName} is owner-only. Ask the owner to run crucible ${commandName}, or use --intake <goal> for one goal.`);
+  process.exit(1);
 }
 if (spec.installer&&!asSuperagent) {
   const {installer} = await import('./installer.ts');
@@ -564,7 +575,7 @@ if(asSuperagent||watcherCommand){
       if(commandName==='notify escalate'&&superagentContext){
         const queued=queueSuperagentEscalation(state,args[2]!,superagentContext,options.get('reason'));
         const {notifyCommand}=await import('./notify-command.ts');
-        const result=await notifyCommand(state,args[2],jsonOutput,queued);
+        const result=await notifyCommand(state,args[2],jsonOutput,queued,true);
         process.exit(await ownerWakeExit(result));
       }
     }
@@ -698,8 +709,14 @@ if(startupCommand==='version'||startupCommand==='--version'){
 if(startupCommand==='whatsnew'){
   try {
     const release = installationRelease(state), since = options.get('since');
-    const notes = releaseNotes(readChangelog()??[],release?.version??readPackageVersion(),
-      since??precedingVersion(process.env.CRUCIBLE_DEFAULT_STATE??state,release),since!==undefined);
+    const version = release?.version??readPackageVersion(), home = process.env.CRUCIBLE_DEFAULT_STATE??state;
+    let notes = releaseNotes(readChangelog()??[],version,since??precedingVersion(home,release),since!==undefined);
+    // Canaries of one version share a CHANGELOG section: the changes between two of them are the fragments added between their commits (public #51).
+    const from = since===undefined ? precedingCommit(home,release) : undefined;
+    if (version&&release?.commit&&from) notes = withFragmentNotes(notes,fragmentNotes(args=>{
+      try { return execFileSync(installedGit(distributionRoot),args,{cwd:distributionRoot,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','ignore']}).trim(); }
+      catch { return undefined; }
+    },from,release.commit,version));
   console.log(jsonOutput ? output().json(notes,2) : formatWhatsNew(notes));
   } catch (error) {console.error((error as Error).message);process.exit(1);}
   process.exit(0);
@@ -783,7 +800,18 @@ if(startupCommand==='send'){
   try{
     const [,intake,session,id,messageFile]=args as [string,string,string,string,string];
     const {sendForeground}=await import('./foreground-send.ts');
-    const result=await sendForeground(state,{intake,session,id,text:readFileSync(messageFile,'utf8')});
+    const text=readFileSync(messageFile,'utf8');
+    if(delegatedOwner){
+      // Owner authority for the goal's project covers Ask the Orchestrator, as the dashboard offers it (public #54).
+      const {superagentText,auditSuperagentCommand}=await import('./superagent-actions.ts');
+      const reason=superagentText(options.get('reason'),'The reason (--reason <text>)',delegatedOwner.token);
+      assertSuperagentStartText(state,delegatedOwner.token,text);
+      const result=await sendForeground(state,{intake,session,id,text});
+      auditSuperagentCommand(state,delegatedOwner.actor.name,'send',undefined,`Ask the Orchestrator of ${intake}: ${reason}`,result.status==='accepted'?'ok':'failed','owner');
+      console.log(output().json(result));
+      process.exit(result.status==='accepted'?0:result.status==='pending'?2:3);
+    }
+    const result=await sendForeground(state,{intake,session,id,text});
     console.log(output().json(result));
     process.exit(result.status==='accepted'?0:result.status==='pending'?2:3);
   }catch(error){console.error(String(error));process.exit(1);}
@@ -833,7 +861,7 @@ try {
   if(superagentContext){
     const intake=options.get('intake')??(['conversation','delegate','discard','dismiss'].includes(command)?args[1]:undefined);
     const {superagentSees}=await import('./superagent-cli.ts');
-    if(intake&&!superagentSees(superagentContext,store.intake(intake)))throw Error('That goal is outside this superagent’s scope.');
+    if(intake&&!superagentSees(superagentContext,store.intake(intake)))throw Error(`That goal is outside this superagent's scope (${[superagentContext!.scope.project&&'project '+superagentContext!.scope.project,superagentContext!.scope.goal&&'goal '+superagentContext!.scope.goal].filter(Boolean).join(', ')}). The owner can widen it with crucible superagent scope or on the dashboard Superagent page.`);
     const event=options.get('event');
     if(event&&command==='run'){
       const {WatchQueue}=await import('./watch-queue.ts');
@@ -955,9 +983,13 @@ try {
       console.log('Signed out every dashboard session for '+state+'.');
       store.close();process.exit(0);
     }
-    const origin=options.get('origin'),requested=origin?.replace(/\/$/,'');
-    if(origin!==undefined&&(!requested||!dashboardOrigins(process.env.LOCALAPPDATA).includes(requested)))
-      throw Error('Choose an origin listed under dashboard.origins in config.json.');
+    const origin=options.get('origin');
+    let requested=origin?.replace(/\/$/,'');
+    const configured=!!requested&&dashboardOrigins(process.env.LOCALAPPDATA).includes(requested);
+    // This computer's own owner origin is what a plain `crucible dashboard` opens; naming it is not an error (#53).
+    const localOrigin=/^http:\/\/hf-[0-9a-f]{16}\.localhost:\d+$/.test(requested??'');
+    if(origin!==undefined&&(!requested||(!configured&&!(localOrigin&&!previewDashboard))))
+      throw Error('Choose an origin listed under dashboard.origins in config.json, or run crucible dashboard with no --origin to open this computer\'s own address.');
     let link:string;
     if(previewDashboard){
       const preview=await startDashboardPreview(state,requested);
@@ -967,10 +999,13 @@ try {
       const key=ownerKey(dashboardCredentials(state));
       const result=await ensureDashboard(state,{force:true});
       if(!result)throw Error('The dashboard could not start. Check its selected port with crucible doctor.');
+      if(requested&&!configured&&requested!==ownerOrigin(state,result.port))
+        throw Error('That origin belongs to another dashboard. Run crucible dashboard with no --origin to open this one at '+ownerOrigin(state,result.port)+'.');
+      if(!configured)requested=undefined;
       link=ownerLink(requested??ownerOrigin(state,result.port),key,result.instance);
     }
     console.log(link);
-    if(!requested&&!options.has('no-open'))spawn('cmd.exe',['/d','/c','start','',link],{detached:true,stdio:'ignore',windowsHide:true}).unref();
+    if(origin===undefined&&!options.has('no-open'))spawn('cmd.exe',['/d','/c','start','',link],{detached:true,stdio:'ignore',windowsHide:true}).unref();
   } else if (command === 'open') {
     const intake=store.intakes().find(item=>item.id===args[1]);
     if(intake?.temporalAdmission){const {openGoalWorkers}=await import('./herdr-view.ts');console.log(output().json(await openGoalWorkers(store,intake.id),2));}
@@ -1175,7 +1210,44 @@ try {
       const outcome=args[3];
       if(superagentContext){
         const event=options.get('event');
-        if(!event)throw Error('Claim the event first, then use --event <id> and --reason <text> or crucible superagent recheck.');
+        if(!event){
+          // The recheck permission covers a held ticket whether or not a watcher event was enrolled for this identity (public #56).
+          const {superagentText}=await import('./superagent-actions.ts'),{WatchQueue}=await import('./watch-queue.ts');
+          const reason=superagentText(options.get('reason'),'The reason (--reason <text>)',superagentContext.token);
+          const queue=new WatchQueue(state,{busyMs:750});
+          let result:Awaited<ReturnType<typeof requestTemporalRecheck>>|undefined;
+          try{
+            // An open hold event for this ticket is settled through the fenced decision path, so another identity's live claim or
+            // pending decision refuses this command, naming the claimant. Without an event the direct path stands.
+            const held=queue.superagents.ownerEvent(intake,outcome,undefined,outcome?'ticket':'final-review');
+            if(!held){
+              result=await requestTemporalRecheck(store,intake,address,outcome);
+              console.log(output().json({...result,intake,outcome},2));
+              queue.superagents.record({superagent:superagentContext.actor.name,action:'recheck',decision:'Re-check the same candidate.',reason,
+                goal:intake,outcome,result:result.status==='recheck-requested'?'ok':'failed'});
+            }else{
+              const {superagentRecheck}=await import('./superagent-cli.ts'),actor=superagentContext.actor;
+              // The permission and scope check already passed: enrol the caller even if the hold predates its registration.
+              queue.superagents.enrolHold(held,actor);
+              queue.superagents.claim(held,actor);
+              try{
+                console.log(output().json(await superagentRecheck(queue,state,held,superagentContext,reason)));
+                // The same audit entry as the direct path, so the log names the goal, ticket and reason either way.
+                queue.superagents.record({superagent:actor.name,event:held,action:'recheck',decision:'Re-check the same candidate.',reason,
+                  goal:intake,outcome,result:'ok'});
+              }catch(error){
+                // Only a refusal (or an error before the decision was recorded) leaves nothing in flight; a failure while it was being applied keeps the fence.
+                const {recordedDecisionFailures}=await import('./superagent-actions.ts');
+                if(!(error&&typeof error==='object'&&recordedDecisionFailures.has(error))){
+                  const work=queue.superagents.event(held,actor).work;
+                  if(work?.claim_name===actor.name&&work.claim_run===actor.run&&work.handled==null)queue.superagents.release(held,actor);
+                }
+                throw error;
+              }
+            }
+          }finally{queue.close();}
+          if(result?.status==='not-applicable'){console.error(result.reason);process.exitCode=1;}
+        }else{
         const {WatchQueue}=await import('./watch-queue.ts'),{superagentRecheck}=await import('./superagent-cli.ts');
         const queue=new WatchQueue(state,{busyMs:750});
         try{
@@ -1183,6 +1255,7 @@ try {
           if(target.event.goal!==intake||target.outcome!==outcome)throw Error('The event does not match the selected intake and outcome.');
           console.log(output().json(await superagentRecheck(queue,state,event,superagentContext,options.get('reason'))));
         }finally{queue.close();}
+        }
       }else{
         const {recordOwnerHold}=await import('./superagent-actions.ts');
         const record=recordOwnerHold(state,intake,outcome,undefined,outcome?'ticket':'final-review',ownerActor());

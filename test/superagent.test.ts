@@ -584,9 +584,11 @@ test('a Claude Code chat keeps one claim across shells without a run UUID, and a
   assert.equal(other.status,1,other.stdout);
   assert.match(other.stderr,/being handled by lookout/);
   const explicit=cliDouble(state,{},token,undefined,{CLAUDE_CODE_SESSION_ID:'chat-one'})(['superagent','claim',event],'lookout');
-  assert.equal(explicit.status,1,'an explicit run UUID is a separate session');
+  assert.equal(explicit.status,1,'an explicit run UUID inside a chat is refused at claim');
+  assert.match(explicit.stderr,/CRUCIBLE_SUPERAGENT_RUN is set to a different run/);
   assert.deepEqual(queue.superagents.log('lookout').filter(row=>row.action==='claim').map(row=>row.result).reverse(),
-    ['ok','already-claimed','already-claimed','failed','failed']);
+    ['ok','already-claimed','already-claimed','failed']);
+  assert.ok(queue.superagents.log('lookout').some(row=>row.action==='superagent claim'&&row.result==='refused'),'the refusal is logged');
 });
 
 test('chat session runs are stable UUIDs per identity and session, and an explicit run wins',()=>{
@@ -959,6 +961,21 @@ test('a retry after claimant expiry reuses the accepted Temporal update',async t
     }finally{restarted.close();}
   }finally{response.resolve();await superseded;}
   assert.equal(superagents.log().filter(row=>row.event===event&&row.action==='answer'&&row.result==='handled').length,1);
+});
+
+test('only a refusal or an error before submission reads as "nothing changed"; a failure while applying is marked as recorded (public #50)',async t=>{
+  const {runSuperagentDecision,SuperagentDecisionRefused,recordedDecisionFailures}=await import('../src/superagent-actions.ts');
+  const {queue,superagents}=fixture(t);
+  install(queue,'lookout');
+  const actor={name:'lookout',run:randomUUID()},event=hold(queue);
+  superagents.claim(event,actor,start);
+  const decision={action:'answer' as const,answer:'json',decision:'Use JSON.',reason:'The API reads JSON.'};
+  const refused=new SuperagentDecisionRefused('The hold changed.'),broken=Error('Temporal is unreachable.');
+  await assert.rejects(runSuperagentDecision(superagents,event,actor,decision,async()=>{throw refused;},()=>start),refused);
+  assert.equal(recordedDecisionFailures.has(refused),false,'a refusal changed nothing');
+  superagents.claim(event,actor,start+1);
+  await assert.rejects(runSuperagentDecision(superagents,event,actor,decision,async()=>{throw broken;},()=>start),broken);
+  assert.equal(recordedDecisionFailures.has(broken),true,'an error after the intent was recorded may have changed state');
 });
 
 for(const submission of ['saved','failed','accepted'] as const)test(

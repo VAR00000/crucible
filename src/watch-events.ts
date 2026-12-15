@@ -17,10 +17,13 @@ type EventKind=WatchKind|typeof remoteWriterKinds[number];
 export type StartRequest={text:string;goal?:string;ticket?:string;issue?:string;intake?:string};
 export const startRequestLimit=20_000;
 export type EventResolution={actor:string;at:string;decision:string};
-type EventDetails={kind:EventKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';
-  schedule?:string;note?:string;detail?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
+type EventDetails={kind:EventKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';commit?:string;
+  schedule?:string;note?:string;detail?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;grantHolder?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
   startRequest?:StartRequest;remoteWriter?:Pick<RemoteWriterInput,'runBranch'|'repositoryUrl'|'brief'|'runner'|'model'|'codexEnvironment'>;remoteWriterSession?:string};
 export type WatchEvent={id:string;time:string;collapsed?:number}&EventDetails;
+
+/** The last commit a delivered goal's tickets recorded, when the store has one. */
+const deliveredCommit=(goal:GoalView)=>goal.outcomes.flatMap(outcome=>outcome.commit?.sha?[outcome.commit.sha]:[]).at(-1);
 
 export const ownerNotice=(kind:EventKind)=>kind==='needs-owner'||kind==='stalled';
 export const ownerNoticeKinds="('needs-owner','stalled')";
@@ -251,7 +254,8 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
     }
     if(goal.result){
       const {key,legacyKeys}=endingIdentity(goal,run);
-      candidates.push({key,legacyKeys,event:{...goalEvent('goal-ended',goalReasons[goal.result]),state:goal.result},
+      candidates.push({key,legacyKeys,event:{...goalEvent('goal-ended',goalReasons[goal.result]),state:goal.result,
+        ...(goal.result==='delivered'&&deliveredCommit(goal)?{commit:deliveredCommit(goal)}:{})},
         stable:true,history:true,occurredAt:goal.endedAt});
     }
   }

@@ -1,9 +1,13 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {readdirSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {changelogFragmentDirectory, changelogFragments, foldChangelog, isChangelogFragment} from '../src/changelog.ts';
+import {execFileSync} from 'node:child_process';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {changelogFragmentDirectory, changelogFragments, fragmentNotes, foldChangelog, formatWhatsNew, isChangelogFragment, releaseNotes} from '../src/changelog.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -43,4 +47,31 @@ test('folding starts a missing or empty version section', () => {
   assert.equal(foldChangelog('# Changelog\n', '1.2.3', '- New.'), '# Changelog\n\n## 1.2.3\n\n- New.\n');
   assert.equal(foldChangelog('# Changelog\n\n## 1.2.30\n\n- Other.\n', '1.2.3', '- New.'),
     '# Changelog\n\n## 1.2.3\n\n- New.\n\n## 1.2.30\n\n- Other.\n');
+});
+
+// Public #51: two canaries of one version share a CHANGELOG section, so the notes between them are the fragments added in between.
+test('whatsnew between two canaries lists the fragments added between their commits', t => {
+  const repo = mkdtempSync(join(tmpdir(), 'hf-changelog-notes-'));
+  t.after(() => rmSync(repo, {recursive: true, force: true}));
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args],
+    {cwd: repo, encoding: 'utf8'}).trim();
+  git('init', '-q');
+  mkdirSync(join(repo, 'changes'));
+  writeFileSync(join(repo, 'changes', 'old.md'), '- Old change.\n');
+  git('add', '.'); git('commit', '-q', '-m', 'first');
+  const from = git('rev-parse', 'HEAD');
+  writeFileSync(join(repo, 'changes', 'new.md'), '- New change that\n  wraps a line.\n- Second new change.\n');
+  writeFileSync(join(repo, 'changes', 'README.md'), 'Not a fragment.\n');
+  git('add', '.'); git('commit', '-q', '-m', 'second');
+  const to = git('rev-parse', 'HEAD');
+  const sections = fragmentNotes(args => { try { return git(...args); } catch { return undefined; } }, from, to, '1.4.1-canary.20261214.2');
+  assert.deepEqual(sections, [{version: '1.4.1-canary.20261214.2', changes: ['New change that wraps a line.', 'Second new change.'], actions: []}]);
+  assert.deepEqual(fragmentNotes(() => undefined, from, to, '1.4.1-canary.20261214.2'), []);
+  assert.match(formatWhatsNew({version: '1.4.1-canary.20261214.2', since: null, sections}), /- Second new change\./);
+});
+
+test('whatsnew without notes points at the release page for the tag', () => {
+  const notes = releaseNotes([], '1.4.1-canary.20261214.2', '1.4.1-canary.20261214');
+  assert.deepEqual(notes.sections, []);
+  assert.match(formatWhatsNew(notes), /^No release notes for this version range\. The changes are listed at https:\/\/github\.com\/[^ ]+\/releases\/tag\/v1\.4\.1-canary\.20261214\.2\.$/);
 });

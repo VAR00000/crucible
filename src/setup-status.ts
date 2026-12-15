@@ -14,7 +14,7 @@ import {setupCheckResults} from './setup-checks.ts';
 import {FactoryStore} from './store.ts';
 import {invocationTimeouts} from './timeouts.ts';
 import {assertPrivateRemoteWriterOrigin,trackerLinkHint} from './tracker.ts';
-import {startGrantFreshness} from './superagent-start.ts';
+import {staleChangeText,startGrantFreshness} from './superagent-start.ts';
 import {chatMatch,readSuperagentSetup} from './watch-queue.ts';
 import {chatInboundWarning} from './claude-inbound.ts';
 import {chatToolName} from './chat-cli.ts';
@@ -90,7 +90,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     // A grant whose pinned target, checks or worker permissions moved refuses the next intake, so it is reported as stale.
     const checked=await Promise.all(grants.map(async(grant,index)=>{
       const freshness=await startGrantFreshness(state,name,startGrants[index]!);
-      return !freshness?grant:'changes' in freshness?{...grant,changes:freshness.changes,fix:freshness.fix}
+      return !freshness?grant:'changes' in freshness?{...grant,changes:freshness.changes,...(freshness.checkChanges?{checkChanges:freshness.checkChanges}:{}),fix:freshness.fix}
         :{...grant,unverified:freshness.unverified,...(freshness.deferred?{deferred:true}:{})};
     }));
     // The session name addresses chat delivery, so setup status reports only whether it is the asking chat.
@@ -112,7 +112,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const stale=[...connectedHere,...(agents??[]).filter(agent=>!connectedHere.includes(agent))]
     .flatMap(agent=>agent.grants.flatMap(grant=>usable(grant)?[]:[{name:agent.name,...grant}]))[0];
   const staleGrant=!stale?undefined:'changes' in stale
-    ?`The start grant for ${stale.name} is stale: ${stale.changes.join(', ')}. The next intake will be refused. ${stale.fix}`
+    ?`The start grant for ${stale.name} is stale: ${staleChangeText(stale.changes,'checkChanges' in stale?stale.checkChanges:undefined)}. The next intake will be refused. ${stale.fix}`
     :`The start grant for ${stale.name} cannot be checked, so the next intake will be refused: ${'unverified' in stale?stale.unverified:''}`;
   const noStartGrant=staleGrant??`Grant start with crucible superagent permissions <identity> --grant start --project ${id??'<project>'}.`;
   // Owner authority is its own interview question, asked before the chat connects: a connected chat cannot grant it (#867).
@@ -182,8 +182,9 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     'checks',!!uncommitted&&!isDeepStrictEqual(checkPolicy,effectiveChecks(committed)));
   // A saved check is not done before it has run once.
   const checksStatus=checksBase.status==='done'&&checks.length&&unverified.length?
-    item('missing',`${unverified.join(', ')} ${unverified.length===1?'has':'have'} not run yet. `+
-      'Run crucible setup status --verify-checks in the owner context to run each new check once.'):checksBase;
+    item('missing',`${unverified.join(', ')} ${unverified.length===1?'has':'have'} no passing run with ${unverified.length===1?'its':'their'} current command. `+
+      'Delivered goals count once the Runner passes the same command; until then run crucible setup status --verify-checks in the owner '+
+      `context to run ${unverified.length===1?'it':'them'} once.`):checksBase;
   const budgetRecommendation=budgetsProblem?undefined:recommendCostBudgets(roles,details.prices);
   // Every dollar amount is an estimate from reported token usage at list or configured prices, never a provider bill.
   const unpriced=[...new Set(unpricedRoles(roles,details.prices).map(role=>role.backend+' '+role.model))];
@@ -215,7 +216,8 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     contractCoverage,
     readiness:[...readiness.filter(({kind})=>!(kind==='tracker'&&(trackerProblem||configurationUnavailable)||
       kind==='checks'&&(checksProblem||configurationUnavailable))).map(({kind,line,ready})=>{
-      const reason=kind==='files'?'Repository files could not be listed.':line;
+      // A ready finding reads from the same check status, so a check that has not run is never reported as configured and missing.
+      const reason=kind==='files'?'Repository files could not be listed.':kind==='checks'&&ready&&checksStatus.status!=='done'?checksStatus.reason:line;
       const current=item(ready?'done':declined.includes(kind)?'declined':'missing',reason);
       const status=kind==='tracker'?{...current,status:trackerStatus.status}:kind==='checks'
         ?{...current,status:checksStatus.status}
@@ -299,7 +301,7 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
     ...superagent.agents.map(agent=>'  '+agent.name+' · '+agent.tool+' · chat '+agent.chat+
       (agent.chatHere===false?' (another chat)':agent.chatHere?' (this chat)':'')+(agent.owner?' · owner for '+(agent.owner==='all'?'every project':'this project'):'')+(agent.paused?' · paused':'')+
       (agent.chatFailure?' · '+agent.chatFailure:'')+
-      agent.grants.map(grant=>' · '+grant.permission+' for '+grant.project+('changes' in grant?' (stale: '+grant.changes.join(', ')+')':'unverified' in grant?' (not verified: '+grant.unverified+')':'')).join('')),
+      agent.grants.map(grant=>' · '+grant.permission+' for '+grant.project+('changes' in grant?' (stale: '+staleChangeText(grant.changes,'checkChanges' in grant?grant.checkChanges:undefined)+')':'unverified' in grant?' (not verified: '+grant.unverified+')':'')).join('')),
     line('Remote writers',remoteWriters),'Intake workflow '+status.intakeWorkflow,'Skills '+status.skills,
     ...(dashboard.url||dashboard.projectPath?['Project page '+(dashboard.url??dashboard.projectPath)]:[]),
   ].join('\n');

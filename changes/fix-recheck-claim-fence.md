@@ -1,0 +1,1 @@
+- A superagent's event-free `crucible recheck --intake <goal> <outcome>` now claims and settles the open hold event like `superagent recheck <event>`, so it is refused while another identity holds the claim or a decision is pending.

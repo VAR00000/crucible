@@ -11,7 +11,7 @@ import {join} from 'node:path';
 import sqlite from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {dashboardCredentials, dashboardRecordFile, ownerKey} from '../src/dashboard-auth.ts';
+import {dashboardCredentials, dashboardRecordFile, ownerKey, ownerOrigin} from '../src/dashboard-auth.ts';
 import {factoryRoot, recordDashboard} from '../src/dashboard-launch.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {loadProject} from '../src/project.ts';
@@ -267,7 +267,7 @@ test('dashboard --ensure --json rejects listeners without a matching process rec
   const credentials = dashboardCredentials(state, root);
   ownerKey(credentials);
   recordDashboard(credentials, port, 'fixture-code', 'fixture', state);
-  assert.deepEqual(await check(), {status: 'running', state, url: `http://127.0.0.1:${port}/`});
+  assert.deepEqual(await check(), {status: 'running', state, url: `${ownerOrigin(state, port)}/`});
   const file = dashboardRecordFile(credentials), record = JSON.parse(fs.readFileSync(file, 'utf8'));
   fs.writeFileSync(file, JSON.stringify({...record, processIdentity: '0'}));
   assert.equal((await check()).status, 'waiting', 'a reused PID is untrusted');

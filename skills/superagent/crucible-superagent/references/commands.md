@@ -6,7 +6,7 @@ Crucible runs on native Windows. Use the state from setup or the state set in yo
 | --- | --- |
 | Default state | `%LOCALAPPDATA%\crucible` |
 | Native run artifacts | `<state>\native\<intake-id>\` |
-| Dashboard | `http://127.0.0.1:8240` or the owner's configured address |
+| Dashboard | the address from `crucible doctor --json` (`dashboard.url`), `setup status` or `dashboard --ensure`: the per-install `http://hf-<id>.localhost:<port>`, never a hand-typed 127.0.0.1 page (the owner session does not work there) |
 | Dashboard data | `<dashboard>/api/dashboard` |
 | Dashboard startup and restart log | `<state>\dashboard\dashboard.log` |
 | Worker log | `<state>\worker.log` |
@@ -30,7 +30,7 @@ Use `crucible status --intake <id> --as <name> --json` and the dashboard's ticke
 
 A squash merge of the delivered range counts as delivered, also when several goals were squashed into one commit, including stacked goals where a later goal rewrote an earlier goal's lines; the dashboard says **Delivered to <target> (squash-merged)**. When a delivery still shows **Delivery not confirmed** although its change is on the target, record the landing with `crucible land <goal> <base>..<tip> [--outcome <key>] --as <name>`; it also works for local tickets without a tracker.
 
-If a final review is waiting on evidence, read the resume condition in the event brief. Use its Re-check command when the evidence is available. Report an unavailable review or a rejection with its recorded findings.
+If a final review is waiting on evidence, read the resume condition in the event brief. Use its Re-check command when the evidence is available. If the target moved while the review waited, Re-check integrates the candidate onto it and re-runs the checks itself; do not ask the owner or the Orchestrator. A merge conflict hold names the Developer repair route: take that, not another Re-check. A hold that repeats its reason says what must change first. Report an unavailable review or a rejection with its recorded findings.
 
 ## Recover the worker
 

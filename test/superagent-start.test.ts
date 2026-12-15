@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
+import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import {delimiter,join} from 'node:path';
 import {test,type TestContext} from 'node:test';
@@ -953,4 +954,109 @@ test('a refused request removes the delivery branch it created, and the store tr
   f.store.createIntake('sample','Use JSON.',{project:shared});
   await discardCreatedDelivery(f.store,shared);
   assert.ok(await git.featureHead(f.repo,'feature/shared'),'a branch an intake records stays even if this request fails');
+});
+
+// Public #52: a delivered goal edited the project's checks, so the start grant went stale with only the word "checks".
+const lintCheck={name:'lint',executable:process.execPath,args:['--lint']};
+
+function watchEvents(state:string){
+  const db=new DatabaseSync(join(state,'watcher','queue.sqlite'),{readOnly:true});
+  try{return db.prepare("SELECT recipient,kind,body FROM watch_events WHERE body LIKE '%start grant%'").all()
+    .map(row=>({recipient:row.recipient,kind:row.kind,...JSON.parse(String(row.body))}));}
+  finally{db.close();}
+}
+
+test('a stale start grant says which check changed, old against new, and keeps changes machine-readable (#52)',t=>{
+  const f=startFixture(t,{checks:[{name:'test',executable:'npm',args:['test']},{name:'coverage',executable:'npm',args:['run','cov']}]});
+  const approved=f.grant();
+  assert.deepEqual(approved.checkPolicy?.checks.map(check=>check.name),['test','coverage']);
+  f.configure({checks:[{name:'test',executable:'npm',args:['run','test:fast']},{name:'lint',executable:'npm',args:['run','lint']}],timeouts:{check:900_000}});
+  const status=JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout).superagent;
+  const [grant]=status.agents[0].grants;
+  assert.ok(grant.changes.includes('checks'));
+  assert.deepEqual(grant.checkChanges?.slice(0,3),['test command npm test -> npm run test:fast','lint added (npm run lint)','coverage removed']);
+  assert.match(grant.checkChanges.join(';'),/timeout \d+ -> 900000/);
+  assert.match(status.registration.reason,/stale: checks \(test command npm test -> npm run test:fast; lint added \(npm run lint\); coverage removed/);
+  f.refuse(f.intake,/checks changed \(test command npm test -> npm run test:fast.*lint added/);
+  assert.match(f.run(['superagent','list']).stdout,/start for sample is stale: checks \(test command npm test -> npm run test:fast/);
+});
+
+test('a legacy start grant without a snapshot recovers the approved checks from project file history, else lists the current ones (#52)',t=>{
+  const f=startFixture(t);
+  f.git('add','crucible.json');
+  f.git('commit','-m','Approved checks');
+  const approved=f.grant();
+  // An older grant stored only the hash.
+  const legacy=()=>{
+    const {checkPolicy:_policy,...rest}=f.queue.superagents.get(f.name).startGrants![0]!;
+    return rest;
+  };
+  const db=new DatabaseSync(join(f.state,'watcher','queue.sqlite'));
+  try{db.prepare('UPDATE watch_superagents SET start_grants=? WHERE name=?').run(JSON.stringify([legacy()]),f.name);}finally{db.close();}
+  assert.equal(f.queue.superagents.get(f.name).startGrants![0]!.checkPolicy,undefined);
+  f.configure({checks:[...f.original.checks,lintCheck]});
+  f.git('add','crucible.json');
+  f.git('commit','-m','Add lint');
+  const reason=()=>JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout).superagent.registration.reason as string;
+  assert.match(reason(),/stale: checks \(lint added \(.*--lint\)\)/);
+  // When the approved version is not in the file's history, the status says the commands were not recorded.
+  const unknown=JSON.stringify([{...legacy(),checksHash:approved.checksHash.replace(/^./,character=>character==='0'?'1':'0')}]);
+  const other=new DatabaseSync(join(f.state,'watcher','queue.sqlite'));
+  try{other.prepare('UPDATE watch_superagents SET start_grants=? WHERE name=?').run(unknown,f.name);}finally{other.close();}
+  assert.match(reason(),/not recorded with this grant.*lint \(/);
+});
+
+test('a delivery that changes the checks queues a stale start grant notice and records its passing checks for setup status (#52)',async t=>{
+  const f=startFixture(t);
+  f.grant();
+  const {settleTicket}=await import('../src/tickets.ts');
+  const goal=f.store.createIntake(f.original.id,'Add lint.');
+  f.store.claimTicket({intake:goal.id,outcome:'feature',title:'Add lint',reason:'local'});
+  f.configure({checks:[...f.original.checks,lintCheck]});
+  const commit=commitProjectFile(f,'Add lint');
+  await settleTicket(f.store,goal.id,'feature',{outcome:'Delivered',commit});
+  const [notice,...rest]=watchEvents(f.state);
+  assert.equal(rest.length,0);
+  assert.equal(notice.recipient,f.name);
+  assert.equal(notice.kind,'escalation');
+  assert.match(notice.reason,/start grant for lookout is now stale.*lint added.*Superagent page.*--grant start --project 'sample'/s);
+  // Settling again, or delivering a goal that leaves the checks alone, adds nothing.
+  await settleTicket(f.store,goal.id,'feature',{outcome:'Delivered',commit});
+  assert.equal(watchEvents(f.state).length,1);
+  // The goal that added lint ran under the old contract, so lint still has no passing run.
+  const before=JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout).checks;
+  assert.deepEqual(before.unverified,['lint']);
+  // The next goal captures the new contract; the Runner passes both checks at its delivery, so setup status stops asking for a run.
+  f.store.registerProject(loadProject(f.config));
+  const next=f.store.createIntake(f.original.id,'Use JSON.');
+  f.store.claimTicket({intake:next.id,outcome:'feature',title:'Use JSON',reason:'local'});
+  await settleTicket(f.store,next.id,'feature',{outcome:'Delivered',commit:commitProjectFile(f,'Use JSON')});
+  assert.equal(watchEvents(f.state).length,1,'a delivery that leaves the checks alone adds no notice');
+  const status=JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout);
+  assert.equal(status.checks.status,'done',JSON.stringify(status.checks));
+  assert.deepEqual(status.checks.unverified,[]);
+  assert.equal(status.readiness.find((row:{kind:string})=>row.kind==='checks').status,'done');
+});
+
+test('checks that have not run say what verification is asked for and the readiness row agrees (#52)',t=>{
+  const f=startFixture(t);
+  f.grant();
+  commitProjectFile(f,'Commit the project file');
+  const status=JSON.parse(f.run(['setup','status',f.original.id,'--json']).stdout);
+  assert.equal(status.checks.status,'missing');
+  assert.match(status.checks.reason,/no passing run with its current command.*--verify-checks/s);
+  const row=status.readiness.find((entry:{kind:string})=>entry.kind==='checks');
+  assert.equal(row.status,'missing');
+  assert.doesNotMatch(row.reason,/are configured/);
+  assert.equal(row.reason,status.checks.reason);
+});
+
+test('the resume digest names which check changed for a stale start grant (#52, #55)',async t=>{
+  const f=startFixture(t,{checks:[{name:'test',executable:'npm',args:['test']}]});
+  f.grant();
+  f.configure({checks:[{name:'test',executable:'npm',args:['run','test:fast']},{name:'lint',executable:'npm',args:['run','lint']}]});
+  const {completeResumeDigest}=await import('../src/superagent-resume-sources.ts');
+  const digest=await completeResumeDigest(f.state,f.queue.resumeDigest(f.name),f.queue.superagents.get(f.name).startGrants);
+  assert.equal(digest.ownerBlockers.length,1);
+  assert.match(digest.ownerBlockers[0]!.detail,/stale \(checks \(test command npm test -> npm run test:fast; lint added \(npm run lint\)\)\)/);
 });

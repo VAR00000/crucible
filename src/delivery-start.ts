@@ -12,7 +12,9 @@ type DeliveryState =
   | {kind:'queued';admission?:TemporalAdmission;stalled:boolean}
   | {kind:'starting'|'never-started';admission:TemporalAdmission}
   | {kind:'running';admission:TemporalAdmission}
-  | {kind:'ended';admission?:TemporalAdmission;failure?:string;wasIssued?:true};
+  | {kind:'ended';admission?:TemporalAdmission;failure?:string;wasIssued?:true}
+  /** An approved start refused for a goal it depends on; it starts again when that goal lands (public #58). */
+  | {kind:'waiting';goal:string;title:string};
 
 export function deliveryState(intake:Intake,project?:Project,now=Date.now(),
   observed?:{runId:string;status:string}):DeliveryState {
@@ -25,6 +27,7 @@ export function deliveryState(intake:Intake,project?:Project,now=Date.now(),
     return {kind:closed?'ended':'running',admission};
   }
   if(intake.dashboardDismissedAt)return {kind:'ended'};
+  if(intake.startWait&&intake.start&&!admission)return {kind:'waiting',goal:intake.startWait.goal,title:intake.startWait.title};
   if(admission?.workflowType!=='goalWorkflow'&&
     (admission||!intake.start||intake.pending||!intake.ready||!intake.brief||intake.job||intake.jobs?.length||intake.invocation))
     return {kind:'idle'};

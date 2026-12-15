@@ -417,6 +417,73 @@ test('a final review before publication yields its ticket slot and Re-check resu
   }
 });
 
+test('a Re-check after the target moved integrates the candidate onto it and runs the final review once (#57)', finalReviewTestOptions, async t=>{
+  if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');
+  const [{Client},{NativeConnection},{factoryWorkflows,service},{createFactoryWorker}]=await Promise.all([
+    import('@temporalio/client'),import('@temporalio/worker'),import('./service.mjs'),import('../../src/temporal/create-worker.mjs'),
+  ]);
+  const server=await service(mkdtempSync(join(tmpdir(),'hf-final-review-moved-')));
+  let connection;
+  try{
+    connection=await NativeConnection.connect({address:server.address});
+    const taskQueue=randomUUID(),client=new Client({connection:server.connection, namespace: server.namespace});
+    const base='a'.repeat(40),moved='c'.repeat(40),first='b'.repeat(40),integrated='d'.repeat(40),policyHash='fixture';
+    const project={id:'fixture',repo:'repo',target:'main',checks:[]};
+    const spec=(id,cwd=id)=>({id,cwd,directory:id,executable:'node',args:[]});
+    const reviews=[],reconciled=[];
+    let head=base,candidate=first,published=0;
+    const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue,...await factoryWorkflows(),activities:{
+      readGoalPlan:()=>[{key:'first',effect:'change',dependencies:[]},{key:'second',effect:'change',dependencies:['first']}],
+      readGoalConcurrency:()=>1,
+      acquireGoalSlot:()=>true,releaseGoalSlot:()=>{},goalSlotYielded:()=>{},
+      prepareGoalOutcome:(_manifest,{key})=>[spec(key),[],{invocation:spec(key+'-verifier',key),base,project,deliver:true,concurrentDelivery:true}],
+      acquireDispatchSlot:()=>({admitted:true}),releaseDispatchSlot:()=>{},
+      executeInvocation:invocation=>{
+        if(invocation.id.startsWith('reconcile'))candidate=integrated;
+        return {state:'completed',exitCode:0,directory:invocation.directory};
+      },
+      readDeliveryBase:()=>head,
+      prepareReconciledReview:()=>undefined,
+      prepareSourceReconciliation:(_invocation,_project,target)=>{reconciled.push(target);return spec('reconcile-'+target.slice(0,4));},
+      reviewCandidate:invocation=>({candidate:invocation.cwd==='second'?candidate:head}),
+      preparePolicy:()=>({checks:[],policyHash}),
+      readVerification:(invocation,commit)=>({candidate:commit,base:head,pass:true,status:'passed',findings:[],evidence:[],directory:invocation.directory}),
+      prepareAggregateGoalReview:(_manifest,outcomes,_identity,unpublished,_retained,id,options)=>{
+        reviews.push({outcomes,unpublished,options});
+        return {invocation:spec(id),candidate:unpublished.candidate,target:unpublished.base,fingerprint:id,ownerResponseTimeoutMs:workflowTimeoutMs};
+      },
+      readAggregateGoalReview:(_manifest,prepared,directory)=>reviews.length===1
+        ?{waiting:{kind:'external',reason:'The owner report is missing.',resumeCondition:'The owner uploads the report.',evidence:['Report absent']}}
+        :{status:'passed',pass:true,candidate:prepared.candidate,fingerprint:prepared.fingerprint,repairable:false,directory,findings:[],evidence:['Read the owner report']},
+      deliverCandidate:()=>{published++;return {status:'delivered',commit:candidate,base:head,policyHash};},
+    }});
+    await worker.runUntil(()=>withWorkflowProgress(server.connection,async({observe,until})=>{
+      const handle=await client.workflow.start('goalWorkflow',{workflowId:taskQueue,taskQueue,args:[{path:'fixture',sha256:'fixture'}]});
+      const ticket=client.workflow.getHandle(taskQueue+'/outcome/second');
+      const held=await until(async()=>{
+        const report=await ticket.query('workflowReports').catch(error=>{
+          if(!(error instanceof WorkflowNotFoundError))throw error;
+        });
+        return report?.needs;
+      });
+      assert.equal(held.id,'H1');
+      head=moved;// another goal delivered while the review waited
+      assert.deepEqual(await ticket.executeUpdate('recheck',{args:[{hold:held.id}]}),{status:'recheck-requested'});
+      observe('second ticket Re-check accepted');
+      const result=await handle.result();
+      assert.equal(result.aggregate.pass,true);
+      assert.deepEqual(reconciled,[moved],'the candidate was integrated onto the moved target by the Runner');
+      assert.equal(reviews.length,2,'one stale review attempt before the hold, one on the integrated candidate');
+      assert.equal(reviews[1].unpublished.base,moved);
+      assert.equal(reviews[1].unpublished.candidate,integrated);
+      assert.equal(published,1);
+    }));
+  }finally{
+    try{await connection?.close();}
+    finally{await server.close();}
+  }
+});
+
 test('an unchanged last ticket still gets a final review, with CLI Re-check and bounded crash recovery', finalReviewTestOptions, async t=>{
   if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');
   const [{Client},{NativeConnection},{factoryWorkflows,service},{createFactoryWorker}]=await Promise.all([

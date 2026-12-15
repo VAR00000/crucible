@@ -270,6 +270,24 @@ function acceptanceItems(intake:Intake,key:string,result:TicketResult,selected:P
 
 /** Record the outcome on its tracker ticket once. Delivered and superseded tickets can close. */
 export async function settleTicket(store:FactoryStore,id:string,key:string,result:TicketResult,options:SettlementOptions={}):Promise<TicketBinding|undefined>{
+  const before=store.tickets(id).find(item=>item.outcome===key)?.settlement;
+  const settled=await settleTicketBinding(store,id,key,result,options);
+  if(settled?.settlement?.outcome==='Delivered'&&!(before?.outcome==='Delivered'&&!before.pending))await recordDelivery(store,id,settled.settlement,options);
+  return settled;
+}
+
+/** A delivery makes its passing checks count for setup status and tells a superagent whose start grant it made stale (#52). Never blocks. */
+async function recordDelivery(store:FactoryStore,id:string,settlement:TicketSettlement,options:SettlementOptions){
+  try{
+    const intake=store.intake(id),captured=options.capturedProject??project(store,intake),state=stateLocation(store.filename);
+    const {recordDeliveredCheckResults,noticeStaleStartGrants}=await import('./start-grant-notice.ts');
+    recordDeliveredCheckResults(state,store.project(intake.project),captured);
+    const commits=settlement.deliveredCommits?.length?settlement.deliveredCommits:settlement.commit?[settlement.commit]:[];
+    await noticeStaleStartGrants(state,store,{goal:id,project:intake.project,commits});
+  }catch{/* Setup feedback must never block or fail a delivery. */}
+}
+
+async function settleTicketBinding(store:FactoryStore,id:string,key:string,result:TicketResult,options:SettlementOptions={}):Promise<TicketBinding|undefined>{
   try{
     const binding=store.tickets(id).find(item=>item.outcome===key);
     if(!binding||binding.pending)return binding;

@@ -256,7 +256,7 @@ const inFlight = new Set();
 const actionKey = (goal, kind, extra) => JSON.stringify([goal?.id ?? (kind==='new'?'':extra.project) ?? '',
   goalWideActions.has(kind)?'':extra.outcome ?? goal?.outcomeKey ??
     (['approve','decline'].includes(kind)?approvalRequester(goal)?.key:undefined) ?? extra.name ?? extra.event ?? '',kind]);
-const actionAttrs = key => key ? {'data-action-key':key,disabled:inFlight.has(key)} : {};
+const actionAttrs = key => key ? {'data-action-key':key,disabled:inFlight.has(key)||!!readOnlyNote,...(readOnlyNote?{title:'Sign in to act: '+readOnlyNote.command}:{})} : {};
 function setActionPending(key, active) {
   if (active) inFlight.add(key);
   else inFlight.delete(key);
@@ -265,7 +265,7 @@ function setActionPending(key, active) {
   }
 }
 async function withAction(key, run) {
-  if (inFlight.has(key) || !$('signedout').hidden) return false;
+  if (inFlight.has(key) || !$('signedout').hidden || readOnlyNote) return false;
   setActionPending(key,true);
   try {return await run();}
   finally {setActionPending(key,false);}
@@ -681,6 +681,8 @@ const empty = (text, ...extra) => h('div',{class:'empty'},h('p',null,text),...ex
 let view, lastBody = '', problem = '', offline = '';
 let refreshedAt;
 let superagentOwner = false;
+/** Reading without an owner session (a plain loopback read): the page says so and owner actions stay off (#53). */
+let readOnlyNote;
 let lastUpdate, failedSince;
 const expanded = new Set(), opened = new Set(JSON.parse(sessionStorage.getItem('opened')??'[]'));
 addEventListener('pagehide',()=>sessionStorage.setItem('opened',JSON.stringify([...opened])));
@@ -1383,10 +1385,38 @@ function renderMachineLeases() {
   });
   box.replaceChildren(h('h2',{id:'machine-leases-title'},'Machine leases'),h('ul',null,...items));
 }
+/** Owner actions are rendered by several views; one pass after each render keeps every one of them off without a session. */
+function lockOwnerActions() {
+  for (const button of document.querySelectorAll('button[data-action-key]')) {
+    if (button.id==='signout') continue;
+    button.disabled = !!readOnlyNote||inFlight.has(button.dataset.actionKey);
+    if (readOnlyNote) button.title = 'Sign in to act: '+readOnlyNote.command;
+  }
+}
+function showReadOnly(result) {
+  const box = $('readonly');
+  if (!result) {readOnlyNote = undefined;box.hidden = true;box.replaceChildren();return;}
+  const {canonicalOrigin,originConfigured} = result;
+  const wrongOrigin = !!canonicalOrigin && location.origin!==canonicalOrigin && !originConfigured;
+  const command = originConfigured ? 'crucible dashboard --origin '+location.origin : 'crucible dashboard';
+  const key = JSON.stringify([location.origin,command,wrongOrigin]);
+  readOnlyNote = {command};
+  if (box.dataset.key!==key) {
+    box.dataset.key = key;
+    box.replaceChildren(h('h2',null,'Read-only: not signed in'),
+      h('p',{class:'reason'},wrongOrigin
+        ? ['This page is open at '+location.origin+', which has no owner session. Owner sessions belong to ',h('a',{href:canonicalOrigin+location.pathname+location.search},canonicalOrigin),'.']
+        : 'This browser has no owner session for '+location.origin+', so you can read but not act.'),
+      h('p',null,h('strong',null,'Sign in to act: '),'on the Factory machine run ',h('code',null,command),' and open the printed link in this browser within five minutes.'));
+  }
+  box.hidden = false;
+  lockOwnerActions();
+}
 function banners() {
   dashboardWarnings($('banners'),h,view,{problem,offline,refreshedAt,
     handle:superagentOwner?event=>act(undefined,'superagent-handle-warning',{event}):undefined,
     direct:superagentOwner?sendDirect:undefined});
+  lockOwnerActions();
 }
 /** A start-request nobody picked up: the same text goes to the Orchestrator and the warning closes (#41). */
 async function sendDirect(request, warning) {
@@ -1443,14 +1473,21 @@ function signedOut(result) {
   if (box.dataset.key===JSON.stringify(result)) return;
   box.dataset.key = JSON.stringify(result);
   const expired = query().get('signin')==='expired';
-  box.replaceChildren(h('h2',null,'You are signed out'),
-    h('p',{class:'reason'},expired?'This sign-in link was already used or has expired: each link works once, for five minutes.'
-      :'This browser has no owner session here: it expired after 30 days unused, was signed out, or every session was revoked.'),
-    h('p',null,h('strong',null,'To sign in: '),'on the Factory machine run ',h('code',null,'crucible dashboard --origin '+location.origin),
+  const {canonicalOrigin,originConfigured} = result;
+  const wrongOrigin = !!canonicalOrigin && location.origin!==canonicalOrigin && !originConfigured;
+  const there = wrongOrigin ? canonicalOrigin+location.pathname+location.search : undefined;
+  const command = originConfigured ? 'crucible dashboard --origin '+location.origin : 'crucible dashboard';
+  // replaceChildren turns a null argument into the text "null": pass only real nodes.
+  box.replaceChildren(...[h('h2',null,'You are signed out'),
+    h('p',{class:'reason'},wrongOrigin
+      ? ['Owner sessions for this dashboard belong to ',h('a',{href:there},canonicalOrigin),', not to ',location.origin,'. If you signed in before, you did it there: open ',h('a',{href:there},there),'.']
+      : expired?'This sign-in link was already used or has expired: each link works once, for five minutes.'
+      :'This browser has no owner session for '+location.origin+': it expired after 30 days unused, was signed out, or every session was revoked.'),
+    h('p',null,h('strong',null,'To sign in: '),'on the Factory machine run ',h('code',null,command),
       ' and open the printed link in this browser within five minutes. The session then lasts 30 days from the last visit.'),
     result.tailscaleLogin&&!result.tailscale?h('p',null,'Or sign in with Tailscale: add your Tailscale login to ',h('code',null,'dashboard.tailscaleUsers'),
       ' in config.json on the Factory machine; this page then opens without a link.'):null,
-    result.tailscaleLogin&&result.tailscale?h('p',null,'Your Tailscale login is not on the allow-list of this dashboard (dashboard.tailscaleUsers).'):null);
+    result.tailscaleLogin&&result.tailscale?h('p',null,'Your Tailscale login is not on the allow-list of this dashboard (dashboard.tailscaleUsers).'):null].filter(Boolean));
 }
 function expireSession(result) {
   appliedPoll = ++pollSequence;
@@ -1490,6 +1527,7 @@ async function poll(once=false) {
       if (result.signedOut || response.ok) {
         signedOut(result.signedOut ? result : undefined);
         $('signout').hidden = result.signedIn!=='session';
+        showReadOnly(result.signedOut||result.signedIn!=='loopback' ? undefined : result);
         superagentOwner = ['session','tailscale','owner'].includes(result.signedIn);
         notifications.setOwner(result.notificationSettings!==false&&superagentOwner);
       }

@@ -8,6 +8,8 @@ import {workerLogger} from '../worker-log.ts';
 import {reconcileIntakeTurn} from './intake-turn-client.ts';
 import {deliveryState} from '../delivery-start.ts';
 import {reconcileDeliveryStart} from '../temporal-assignment-status.ts';
+import {GoalDependencyRefused,openGoalQueue,unresolvedGoalDependencies} from '../goal-dependencies.ts';
+import {holdsAdmittingStartGrant,ownsProject} from '../superagent-start.ts';
 
 function recoveredNotice(draft:Intake) {
   if(draft.pending||draft.dashboardDismissedAt)return;
@@ -80,6 +82,66 @@ export async function recoverPlanningTurns(store:FactoryStore,client:WorkflowCli
       else console.warn('Could not recover a delivery start',error);
     }
   }));
+  if(notifications&&!signal.aborted)await startGoalWaiters(store,notifications.state,{...binding,namespace:client.options.namespace},signal,report);
+}
+
+/**
+ * A start that waits for a goal it depends on is tried again once that goal is delivered. A goal that ended without
+ * delivering, or never starts, returns the request to its owner as a hold (public #58). Nothing needs a person.
+ */
+export async function startGoalWaiters(store:FactoryStore,state:string,binding:Binding&{namespace:string},signal:AbortSignal,
+  report?:(event:string,detail:Record<string,string>)=>unknown){
+  // One watcher queue serves the whole pass, however many plans wait (not one per waiting plan).
+  const shared={queue:undefined as WatchQueue|undefined},waiting=store.intakes().filter(intake=>
+    intake.startWait&&intake.start&&intake.ready&&!intake.temporalAdmission&&!intake.dashboardDismissedAt&&!intake.pending);
+  if(!waiting.length)return;
+  shared.queue=openGoalQueue(state);
+  try{
+    for(const intake of waiting){
+      if(signal.aborted)return;
+      const route=store.temporalRouteForIntake(intake.id);
+      if(!route||!samePath(route.state,store.filename))continue;
+      const unresolved=unresolvedGoalDependencies(store,state,intake,shared);
+      if(unresolved.length&&unresolved.every(item=>item.kind==='wait'))continue;
+      try{
+        const lost=lostStartGrant(store,shared.queue,intake);
+        if(lost){
+          store.updateIntake(intake.id,intake.revision,{startWait:undefined,start:false,deliveryStartAt:undefined,
+            messages:[...intake.messages,{role:'assistant',content:lost,ownerPending:true}]});
+          continue;
+        }
+        const {delegateTemporalIntake}=await import(new URL('./delegate-intake.mjs',import.meta.url).href) as {delegateTemporalIntake:(store:FactoryStore,state:string,
+          id:string,revision:number,ensureWorker:()=>Promise<unknown>,client:undefined,yolo:undefined,dispatchAsIs:boolean,ownerStart:boolean)=>Promise<unknown>};
+        await delegateTemporalIntake(store,state,intake.id,intake.revision,async()=>binding,undefined,undefined,false,!!intake.startWait!.ownerStart);
+      }catch(error){
+        if(error instanceof GoalDependencyRefused||signal.aborted)continue;
+        if(report)report('observation-error',{detail:String(error)});
+        else console.warn('Could not start a request that waited for a goal',error);
+      }
+    }
+  }finally{shared.queue?.close();}
+}
+
+/**
+ * The question that returns a superagent-admitted plan to its owner when the start grant that admitted it no longer holds
+ * (changed, revoked or replaced) by the time the goal it waited for is delivered. Undefined when the start may go ahead:
+ * an owner start, a plan no superagent admitted, or a grant that still holds.
+ */
+function lostStartGrant(store:FactoryStore,queue:WatchQueue|undefined,intake:Intake):string|undefined {
+  if(intake.startWait?.ownerStart)return undefined;
+  let root=intake;
+  for(const seen=new Set([root.id]);root.continuationOf&&!seen.has(root.continuationOf);seen.add(root.id))root=store.intake(root.continuationOf);
+  const admitted=root.superagent;
+  if(!admitted)return undefined;
+  const why=(reason:string)=>`Plan settled, but it cannot start by itself: ${reason} Start it as the owner, or approve the start grant again and send the request again.`;
+  if(!queue)return why(`the superagent ${admitted.name} that admitted it cannot be checked.`);
+  try{
+    const superagents=queue.superagents,current=superagents.credential(admitted.name);
+    if(ownsProject(superagents,admitted.name,intake.project))return undefined;
+    const actor={name:admitted.name,credential:current.credential};
+    if(holdsAdmittingStartGrant(store,superagents.get(admitted.name).startGrants,actor,intake))return undefined;
+  }catch{/* the identity is gone */}
+  return why(`the start grant of superagent ${admitted.name} that admitted it no longer holds (revoked, changed, or the identity was replaced) while the request waited for another goal.`);
 }
 
 /** Reconcile acknowledged dashboard turns even when dashboard supervision is disabled. */

@@ -1,6 +1,6 @@
 {
   "name": "crucible",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "crucibleReleaseCapabilities": [
     "canary-sequence",
     "stable-release-request"

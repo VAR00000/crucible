@@ -197,7 +197,7 @@ Project limits follow linked worktrees; projects sharing a repository share its 
 
 Open **More** on a project and choose **Start work** to send a new request. With a connected superagent that holds the project's `start` grant, it goes to the superagent first (**Send to <superagent>**), and **Send to the Orchestrator directly** skips it. In a ticket, you can answer a hold or approval, override an applied decision where offered, or use **Re-check** to rerun a failed check on the held candidate. **Pause**, **Resume** and **Cancel** control unfinished goals. The project menu can archive an idle project. **Show archived** lets you bring it back.
 
-The dashboard normally listens at `http://127.0.0.1:8240`. `crucible dashboard` opens a one-use owner link. On a phone, use Tailscale Serve on the host and allow your login under `dashboard.tailscaleUsers` with the matching HTTPS origin. See [dashboard sign-in](docs/REFERENCE.md#dashboard-sign-in) for setup and revocation.
+The dashboard normally listens on port 8240 and is opened at its per-install address `http://hf-<id>.localhost:8240` (127.0.0.1 and localhost pages move there). `crucible dashboard` opens a one-use owner link. On a phone, use Tailscale Serve on the host and allow your login under `dashboard.tailscaleUsers` with the matching HTTPS origin. See [dashboard sign-in](docs/REFERENCE.md#dashboard-sign-in) for setup and revocation.
 
 Windows setup offers dashboard autostart. On an existing installation, use `crucible doctor --fix` to register a missing task and `crucible doctor --json` to check the task and dashboard. `crucible dashboard --ensure` is the background start that leaves a serving dashboard in place. See [dashboard autostart](docs/REFERENCE.md#dashboard-autostart).
 

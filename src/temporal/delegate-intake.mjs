@@ -8,6 +8,7 @@ import { repositoryProjectFile, sameBackendSelection } from '../backend-config.t
 import { recordedProjectFile } from '../dashboard-actions.ts';
 import { assertTemporalIssueSources } from '../issues.ts';
 import { intakeProject } from '../intake-workflow.ts';
+import { GoalDependencyRefused, returnedPlanQuestion, unresolvedGoalDependencies } from '../goal-dependencies.ts';
 import { addGateSetup, openTickets, ticketView } from '../tickets.ts';
 import { reconcileRoutedGoal, startRoutedGoal } from './assignment-client.ts';
 import { ensureTemporalWorker } from './worker-startup.mjs';
@@ -39,7 +40,7 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
   store.assertTemporalDispatchOpen(id, 'temporalAdmission');
   if (initial.temporalAdmission?.cancelStartRequested) throw new Error('Delivery start cancellation is pending');
   const initialDelivery = deliveryState(initial);
-  if (initialDelivery.kind === 'idle' || initialDelivery.kind === 'queued' || initialDelivery.kind === 'ended' && !initialDelivery.admission) {
+  if (initialDelivery.kind === 'idle' || initialDelivery.kind === 'queued' || initialDelivery.kind === 'waiting' || initialDelivery.kind === 'ended' && !initialDelivery.admission) {
     store.assertContinuationScope(initial);
     assertTemporalIssueSources(initial.sources, 'goal delegation');
     // One rule for every plan approved before an in-place target move, bootstrap or not: it was planned against the old
@@ -74,13 +75,36 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
     }
   } else if (dispatchAsIs) throw new Error('This goal already has an issued dispatch');
   if (!initial.ready) throw new Error('Delegate only a current settled intake');
+  // A plan that depends on another goal cannot start before it lands. The request waits on that goal and starts by itself
+  // (public #58); a goal that can no longer land returns the plan to its owner.
+  const unresolved = initial.temporalAdmission ? [] : unresolvedGoalDependencies(store, state, initial);
+  if (unresolved.length) {
+    const waiting = unresolved.find(item => item.kind === 'wait');
+    if (waiting && unresolved.every(item => item.kind === 'wait')) {
+      if (initial.startWait?.goal !== waiting.id) {
+        const answeredNow = ownerStart && waitsForGo(initial) && answeredGoAhead(initial.messages);
+        store.updateIntake(id, revision, { startWait: { goal: waiting.id, title: waiting.title, since: new Date().toISOString(),
+          ...(initial.startWait?.ownerStart || ownerStart ? { ownerStart: true } : {}) },
+          start: true, deliveryStartAt: undefined, deliveryStartFailure: undefined, deliveryStartWasIssued: undefined,
+          ...(answeredNow ? { messages: answeredNow } : {}) });
+      }
+      throw new GoalDependencyRefused(unresolved, true);
+    }
+    if (initial.start || initial.startWait) {
+      store.updateIntake(id, revision, { startWait: undefined, start: false, deliveryStartAt: undefined,
+        messages: [...initial.messages, { role: 'assistant', content: returnedPlanQuestion(unresolved), ownerPending: true }] });
+    }
+    throw new GoalDependencyRefused(unresolved, false);
+  }
   // The instructions are pinned when the settled plan is approved, even if worker startup then fails.
   // The owner starting a plan that waited for the go answers its question, so it is not open once delivery runs (#38).
   // Automatic starts and retries after a failed start keep a question the Orchestrator left open while starting.
   const answered = ownerStart && waitsForGo(initial) && answeredGoAhead(initial.messages);
   const approvedRevision = initial.temporalAdmission && initial.instructions ? revision : store.updateIntake(id, revision, {
     instructions: initial.instructions ?? captureInstructions(state),
-    ...(!initial.temporalAdmission?{start:true,deliveryStartAt:Date.now(),deliveryStartFailure:undefined,deliveryStartWasIssued:undefined}:{}),
+    // The goals it depended on have landed in the target, so the dependencies are reconciled (public #58).
+    ...(!initial.temporalAdmission && initial.brief.dependencies.length ? {brief:{...initial.brief,dependencies:[]}} : {}),
+    ...(!initial.temporalAdmission?{startWait:undefined,start:true,deliveryStartAt:Date.now(),deliveryStartFailure:undefined,deliveryStartWasIssued:undefined}:{}),
     ...(answered?{messages:answered}:{}),
   }).revision;
   const worker = await ensureWorker(store, state, id);

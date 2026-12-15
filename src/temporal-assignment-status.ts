@@ -380,7 +380,7 @@ export async function reconcileDeliveryStart(store:FactoryStore,intake:Intake,ad
 async function resolveDeliveryStart(store:FactoryStore,intake:Intake,address:string,
   client?:WorkflowClient,signal?:AbortSignal,cancelQueued=false):Promise<boolean|StartCancellation>{
   const state=deliveryState(intake,store.projects().find(project=>project.id===intake.project));
-  if(signal?.aborted||state.kind==='idle'||state.kind==='ended')return false;
+  if(signal?.aborted||state.kind==='idle'||state.kind==='waiting'||state.kind==='ended')return false;
   const admission=state.admission,cancel=admission?.cancelStartRequested;
   if(!cancel&&(state.kind==='running'||state.kind==='starting'||state.kind==='queued'&&!state.stalled&&!cancelQueued))
     return false;
@@ -478,6 +478,8 @@ export async function temporalIntakeFinished(store:FactoryStore,intake:Intake):P
 function pendingDeliveryStatus(store:FactoryStore,current:Intake,outcome?:string) {
   if(outcome&&!current.temporalAdmission)return;
   const state=deliveryState(current,store.projects().find(project=>project.id===current.project));
+  if(state.kind==='waiting')return {workflowId:undefined,runId:undefined,status:'WAITING_ON_GOAL' as const,
+    diagnostic:`waiting on goal ${state.goal}: ${state.title}`,goal:state.goal};
   if(state.kind==='queued')return {workflowId:state.admission?.workflowId,status:'START_NOT_ISSUED' as const,
     diagnostic:outcome?'queued, start not issued':deliveryStartProblem(state)?.step??deliveryNotStartedYet,runId:undefined};
   if(state.kind==='starting'||state.kind==='never-started')
@@ -965,6 +967,12 @@ export async function requestTemporalControl(store: FactoryStore, intake: string
   if(command.kind==='cancel'&&!command.outcome){
     for(;;){
       const current=store.intake(intake),state=deliveryState(current);
+      if(state.kind==='waiting'){
+        // Nothing was issued: cancelling a start that waits for a goal ends the wait (public #58).
+        store.updateIntake(intake,current.revision,{startWait:undefined,start:false,deliveryStartAt:undefined,
+          deliveryStartFailure:deliveryCancelledBeforeStart,deliveryStartWasIssued:undefined});
+        continue;
+      }
       if(state.kind==='ended'&&state.failure)return {
         status:state.wasIssued?'delivery-never-started' as const:'cancelled-before-delivery-started' as const,
         reason:state.failure,

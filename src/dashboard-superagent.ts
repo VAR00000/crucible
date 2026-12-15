@@ -1,7 +1,7 @@
 import type {ActionRequest,ActionResult} from './dashboard-actions.ts';
 import type {DashboardView,Decided,GoalView,Need} from './dashboard-model.ts';
 import {removeSuperagent} from './superagent-install.ts';
-import {containsStartCredential,grantProjectStart,startGrantFreshness} from './superagent-start.ts';
+import {containsStartCredential,grantProjectStart,staleChangeText,startGrantFreshness} from './superagent-start.ts';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {FactoryStore} from './store.ts';
@@ -121,7 +121,7 @@ export async function dashboardStartRequest(state:string,action:ActionRequest):P
     if(!grant)return {ok:false,message:`${name} holds no start grant for ${project}: send to the Orchestrator directly.`};
     const freshness=await startGrantFreshness(state,name,grant);
     if(freshness&&'changes' in freshness)
-      return {ok:false,message:`The start grant for ${name} is stale (${freshness.changes.join(', ')}): send to the Orchestrator directly.`};
+      return {ok:false,message:`The start grant for ${name} is stale (${staleChangeText(freshness.changes,freshness.checkChanges)}): send to the Orchestrator directly.`};
     queue.requestStart({superagent:name,project,text,...typeof goal==='string'?{goal}:{},...typeof ticket==='string'?{ticket}:{},...named?{issue:named}:{}});
     return {ok:true,message:`Sent to ${name}. It shapes the request and starts the goal.`};
   }catch(error){

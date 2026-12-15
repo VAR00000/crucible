@@ -1,0 +1,4 @@
+- A superagent that holds `recheck` can re-check a held ticket without an enrolled event even when it registered after the hold was raised or does not listen for that kind; another identity's live claim still refuses.
+- `pause`, `resume` and `uninstall --stop-only` are refused from a chat connected to any named state, not only the default one.
+- `resume` clears and restores every state the pause was written to, even when run with fewer `--state` names.
+- A failed decision after its intent was recorded keeps its fence on an event-free `recheck`, and a decision superseded after it applied no longer prints "Refused, nothing changed".

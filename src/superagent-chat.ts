@@ -3,6 +3,7 @@ import {readSuperagentChatCommand} from './backend-config.ts';
 import {claudeExecutable,claudeSessionLookup} from './claude-sessions.ts';
 import {remoteWriterRunnerLabel} from './remote-writer-runner.ts';
 import {superagentEnvironment} from './superagent-launcher.ts';
+import {renderResume} from './superagent-resume.ts';
 import type {ChatClaim} from './watch-queue.ts';
 
 /** The Claude Code session listing that the chat sender addresses; tests replace both together. */
@@ -27,6 +28,8 @@ function clip(value:string,bytes:number){
 
 export function chatMessage(claim:ChatClaim) {
   if('replacement' in claim)return `Crucible: This chat was replaced for superagent ${claim.name} (event ${claim.eventId}).`;
+  // One catch-up message instead of one per event; its content is what `crucible superagent resume --json` prints (public #55).
+  if('summary' in claim)return renderResume(claim.summary.digest);
   const {kind,goal,reason,id,relatedEvent,note,resolution,warningKey,detail}=claim.event;
   const project=clip(claim.event.project??'none',120),ticket=clip(claim.event.ticket??'none',120);
   if(kind==='remote-writer-request'&&claim.event.remoteWriter){
@@ -44,6 +47,16 @@ export function chatMessage(claim:ChatClaim) {
     // The event's JSON keeps the full warning text; the chat line shows its start.
     ...kind==='banner'&&detail?[`Warning: ${clip(detail,300)}`]:[],...kind==='banner'&&warningKey?[`Warning key: ${clip(warningKey,120)}`]:[],
   ];
+  // The owner's copy of this superagent's own escalation: plain text for the owner, nothing to claim or answer (public #59).
+  if(kind==='escalation'&&claim.event.superagent===claim.name)
+    return [`Crucible: needs you (escalation ${id}${relatedEvent?` for event ${relatedEvent}`:''})`,`Project: ${project}`,`Goal: ${clip(goal??'none',120)}`,
+      `Reason: ${clip(reason,600)}`,'Superagent '+claim.name+' handed this decision to the owner. Tell the owner now. It is not yours to claim or answer; the owner decides on the dashboard.'].join('\n');
+  // A start grant that a delivery made stale: the holder did not raise it, and only the owner can re-approve it (public #52).
+  if(kind==='escalation'&&claim.event.grantHolder===claim.name)
+    return [`Crucible: your start grant went stale (event ${id})`,`Project: ${project}`,`Goal: ${clip(goal??'none',120)}`,
+      `What changed: ${clip(reason,420)}`,
+      'You cannot approve it. Tell the owner now: they re-approve it on the dashboard Superagent page or with the permissions command. Until then intakes are refused.',
+      `crucible superagent brief ${id} --as ${claim.name}`].join('\n');
   if(kind==='remote-writer-cancelled'){
     const session=claim.event.remoteWriterSession;
     return [...lines,`Request event: ${relatedEvent}`,

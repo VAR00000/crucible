@@ -7,6 +7,8 @@ import type {FactoryStore} from './store.ts';
 import {WatchQueue} from './watch-queue.ts';
 
 export class SuperagentDecisionRefused extends Error {}
+/** Errors raised after a decision's intent was recorded: such a failure may have changed state, unlike a refusal before submission. */
+export const recordedDecisionFailures=new WeakSet<object>();
 
 function decisionKey(id:string,decision:Decision){
   // The reason belongs in the audit. It does not change the ruling sent to the workflow.
@@ -24,15 +26,22 @@ export async function runSuperagentDecision(superagents:SuperagentQueue,id:strin
   try{
     await apply(key,decision,target,fence);
   }catch(error){
+    if(error&&typeof error==='object'&&!(error instanceof SuperagentDecisionRefused))recordedDecisionFailures.add(error);
     if(!superagents.finishDecision(id,actor,attempt.attempt,decision,'failed',now(),error instanceof SuperagentDecisionRefused)&&actor)
-      superagents.assertNotResolvedByAnother(superagents.event(id,actor,now()).resolution,actor);
+      raiseAfterApply(()=>superagents.assertNotResolvedByAnother(superagents.event(id,actor,now()).resolution,actor),!(error instanceof SuperagentDecisionRefused));
     throw error;
   }
   if(!superagents.finishDecision(id,actor,attempt.attempt,decision,'handled',now())){
-    if(actor)superagents.assertNotResolvedByAnother(superagents.event(id,actor,now()).resolution,actor);
-    throw Error('The event decision was superseded. Read a fresh brief.');
+    if(actor)raiseAfterApply(()=>superagents.assertNotResolvedByAnother(superagents.event(id,actor,now()).resolution,actor),true);
+    throw recorded(Error('The event decision was superseded. Read a fresh brief.'));
   }
   return {event:id,key,status:'handled'};
+}
+
+/** An error raised after the decision was applied is a recorded failure: the command must not claim "nothing changed" (public #50). */
+function recorded<T extends object>(error:T):T{recordedDecisionFailures.add(error);return error;}
+function raiseAfterApply(check:()=>void,applied:boolean){
+  try{check();}catch(error){if(applied&&error&&typeof error==='object')recordedDecisionFailures.add(error);throw error;}
 }
 
 export function superagentText(value:string|undefined,label:string,token?:string,maxBytes=8192){

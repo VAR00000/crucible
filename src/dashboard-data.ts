@@ -905,7 +905,7 @@ export class DashboardData {
         {...outcome,checkTime:{...outcome.checkTime}}:outcome)}));
     markSuperseded(current);
     checkTrends(current);
-    const selected=current.filter(goal=>goal.admitted||goal.turns.length||goal.pending||goal.starting||goal.deliveryStartProblem||
+    const selected=current.filter(goal=>goal.admitted||goal.turns.length||goal.pending||goal.starting||goal.startWait||goal.deliveryStartProblem||
       goal.caseHold||goal.caseOverrides?.length||
       goal.continuedDependants&&goal.ready);
     const goals=selected.map(goal=>goalView(goal,at));
@@ -1472,6 +1472,8 @@ export class DashboardData {
         (this.turnEnds.has(intake.temporalTurn.runId)||this.turnMissing.has(intake.temporalTurn.runId)),
       starting: delivery.kind==='queued'||delivery.kind==='starting',lastSpeaker,lastReply:reply?.trim().slice(0,6000),
       deliveryStartUnissued:delivery.kind==='queued',
+      ...(!admission&&intake.ready&&!intake.start&&intake.brief?.dependencies.length?{planDependsOn:intake.brief.dependencies}:{}),
+      ...(delivery.kind==='waiting'?{startWait:{goal:delivery.goal,title:delivery.title,since:intake.startWait?.since}}:{}),
       deliveryStartProblem:deliveryStartProblem(delivery),
       ownerPending:messages.at(-1)?.ownerPending,caseHold:intake.caseHold,caseOverrides,
       caseOverrideAllowed:!!intake.caseHold&&!intake.native?.discussionOnly&&!intake.native?.codexGoalPaused&&!!store.temporalRouteForIntake(intake.id),

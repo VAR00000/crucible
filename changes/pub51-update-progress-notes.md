@@ -1,0 +1,4 @@
+- `crucible update` and `update --dry-run` print `Still <step> (<elapsed> elapsed).` about every 15 seconds during long steps (preparing the target's workflow code to check running goals, activation), so a caller with a command timeout can tell progress from a hang. They end with one outcome line: versions, database backups and what restarted (public #51).
+- `crucible update` prints a one-line summary of the changed files instead of the full list; `--verbose` restores the list (public #51).
+- `crucible whatsnew` and the update output list the `changes/` entries added between the previous and the new canary, and point at the release page of the tag when nothing is listed, instead of "No release notes" for two canaries of one version (public #51).
+- A Factory worker stopped by `crucible update` is recorded as an expected restart (`Stopped by crucible update to <version>`), so `doctor` no longer reports "exited with code 1, cause unknown" for it (public #51).

@@ -1,0 +1,1 @@
+- A stable release can skip the Windows release smoke when the owner authorizes it: `publish-public --channel stable` now accepts `--override-smoke "<reason>"` like a canary, records the override and shows the reason in the release notes.

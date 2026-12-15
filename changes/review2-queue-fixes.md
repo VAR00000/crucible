@@ -1,0 +1,2 @@
+- A connect-time chat summary no longer skips escalations, warnings, reminders or start requests that were raised before the summarized endings.
+- A normal chat delivery clears the old silence gap, so a much later reconnect is no longer treated as a resume; `superagent resume --as` is documented as clearing the pending catch-up.

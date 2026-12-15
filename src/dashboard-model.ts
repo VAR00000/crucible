@@ -175,6 +175,10 @@ export interface GoalFacts {
   /** The owner asked for the settled plan to be built: delegation is under way. */
   starting?:boolean;
   deliveryStartUnissued?:boolean;
+  /** The approved start waits for a goal the plan depends on; it starts by itself when that goal lands (public #58). */
+  startWait?:{goal:string;title:string;since?:string};
+  /** The settled plan depends on goals that have not landed, before any start was asked for. */
+  planDependsOn?:string[];
   deliveryStartProblem?:ReturnType<typeof deliveryStartProblem>;
   /** The route the Orchestrator took ("grill-with-docs, then architecture, ...") and the planning conversation. */
   route?:string; conversation?:{role:'user'|'assistant';text:string}[];
@@ -331,6 +335,8 @@ export interface GoalView {
   startRequest?:{superagent:string;event:string};
   /** Recorded agent spend of the whole goal, planning turns included (#619). */
   spend?:SpendTotal;
+  /** Goals the settled plan depends on, while it has not started (public #58). */
+  planDependsOn?:string[];
   id:string; project:string; projectName:string; title:string; tickets:TicketLink[]; state:GoalState;
   release?:string;
   step:string; since?:string; rounds:number; pipeline:StepView[]; outcomes:OutcomeView[];
@@ -1391,7 +1397,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
   }
   const usage = sumCodebaseMemoryUsage(outcomes.flatMap(outcome=>outcome.codebaseMemoryUsage?[outcome.codebaseMemoryUsage]:[]));
   const usageByRole = memoryByRole(outcomes.flatMap(outcome=>Object.entries(outcome.codebaseMemoryUsageByRole??{})));
-  const base = {id:goal.id,project:goal.project,projectName:goal.projectName,title:goal.title,tickets:goal.tickets,...(goal.parent?{parent:goal.parent}:{}),
+  const base = {...(goal.planDependsOn?.length?{planDependsOn:goal.planDependsOn}:{}),id:goal.id,project:goal.project,projectName:goal.projectName,title:goal.title,tickets:goal.tickets,...(goal.parent?{parent:goal.parent}:{}),
     ...(usage?{codebaseMemoryUsage:usage}:{}),...(usageByRole?{codebaseMemoryUsageByRole:usageByRole}:{}),
     ...(goal.release?{release:goal.release}:{}),
     startedAt:earliest(turnsAt,goal.startedAt),temporal:goal.temporal,outcomes,stale:goal.unavailable||undefined,
@@ -1428,6 +1434,10 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     if (goal.caseHold && !goal.dismissed && !goal.superseded) return {...base,state:'question',step:goal.caseHold.exhausted?'Acceptance needs your decision':'Acceptance needs your reply',
       since:end,rounds:0,pipeline:front,active:false,needsYou:true,question:goal.caseHold.question,revision:goal.revision,
       actions:[...(goal.caseHold.exhausted?[]:['reply' as const]),...(goal.caseOverrideAllowed?['dispatch-as-is' as const]:[]),'discard']};
+    if (goal.startWait&&!goal.dismissed) return {...base,state:'waiting',step:`Plan settled; waiting on goal ${goal.startWait.goal} to land`,
+      since:goal.startWait.since,rounds:0,pipeline:[{...front[0]!,state:'done'},...front.slice(1)],active:false,needsYou:false,draft:true,
+      question:`Waiting on goal ${goal.startWait.goal} (${goal.startWait.title}). The start is retried by itself when it is delivered, and the request returns to you if that goal is cancelled or fails.`,
+      actions:['cancel'],revision:goal.revision};
     if (goal.ready && goal.starting) return {...base,state:'planning',
       step:goal.deliveryStartUnissued?deliveryNotStartedYet:'Starting delivery: creating tickets',since:end,
       rounds:0,pipeline:[{...front[0]!,state:'done'},goal.deliveryStartUnissued?front[1]!:{...front[1]!,state:'current'},...front.slice(2)],
@@ -1800,6 +1810,15 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
       const ticket = recorded?.tickets.find(item=>item.ticket===outcome.key);
       if (ticket) outcome.spend = {spend:ticket.spend,repairs:ticket.repairs}; else delete outcome.spend;
     }
+  }
+  // A settled plan that depends on a goal still on its way waits for it; it is not something the owner decides now (public #58).
+  for (const goal of goals) {
+    const dependency = goal.planDependsOn?.map(id=>goals.find(other=>other.id===id&&other!==goal))
+      .find(other=>other&&!other.result&&other.state!=='delivered'&&other.state!=='finished');
+    if (!dependency||goal.state!=='question'||!goal.needsYou||goal.outcomes.length||goal.openPlanningQuestion) continue;
+    Object.assign(goal,{state:'waiting',step:`Plan settled; waiting on goal ${dependency.id} to land`,needsYou:false,draft:true,active:false,
+      question:`This plan depends on goal ${dependency.id} (${dependency.title}). It returns to you when that goal ends.`});
+    delete goal.need; goal.needs=[];
   }
   const banners:string[] = [...(context.budgetBanners??[])];
   const activity = all.some(goal=>goal.active);

@@ -75,7 +75,9 @@ test('hold operations durably settle both deadlines before acting',async t=>{
         tick:()=>queue.tickSuperagent(now),
         acknowledge:()=>{
           queue.register({name:'owner-watch'},true);
-          queue.reportDetector(Date.now()-15_001);
+          // Stale in the mocked clock below, which is later than the wall clock: written directly so it is not a Factory restart.
+          const db=new DatabaseSync(join(state,'watcher','queue.sqlite'));
+          try{db.prepare("UPDATE watch_meta SET value=? WHERE key='detector'").run(String(now-15_001));}finally{db.close();}
           assert.equal(queue.detectorRunning(),false);
           const clock=t.mock.method(Date,'now',()=>now);
           try{assert.equal(queue.acknowledge('owner-watch',id),true);}

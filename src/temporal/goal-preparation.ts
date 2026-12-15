@@ -145,7 +145,8 @@ export function readGoal(manifest: GoalManifest): GoalInput {
 
 function planFor({ intake }: GoalInput): GoalOutcome[] {
   if (!intake.brief || intake.brief.dependencies.length) {
-    throw ApplicationFailure.nonRetryable('Retained goal needs a brief and reconciled external dependencies');
+    throw ApplicationFailure.nonRetryable('Retained goal needs a brief and reconciled external dependencies'+
+      (intake.brief?.dependencies.length?': '+intake.brief.dependencies.join(', '):''));
   }
   validatePlan(intake.plan, intake.brief.acceptance);
   return intake.plan?.map(item => ({ key: item.key, dependencies: item.dependencies, effect: 'change' as const, ...(item.gateSetup?{gateSetup:true as const}:{}) }))

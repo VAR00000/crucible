@@ -217,7 +217,7 @@ The first canary on a UTC day uses `v<version>-canary.<yyyymmdd>`. Further canar
 
 ### Stable promotion
 
-Select a staged revision from `next` or any published canary of the selected version. Run the complete suite and verify a recorded smoke delivery for the selected private commit. The publisher scans the release and checks hosted CI on the exact staged or canary commit. Follow the pull request flow to land on public `main` and publish `v<version>` as Latest. Include both headings in the version's `CHANGELOG.md` section.
+Select a staged revision from `next` or any published canary of the selected version. Run the complete suite and verify a recorded smoke delivery for the selected private commit. Without a Windows Runner, only the owner can authorize skipping the smoke with `--override-smoke "<one-line reason>"` on every stable publication command, as for a canary; the release notes show the reason. The publisher scans the release and checks hosted CI on the exact staged or canary commit. Follow the pull request flow to land on public `main` and publish `v<version>` as Latest. Include both headings in the version's `CHANGELOG.md` section.
 
 If the stable tag already exists, run `npm version patch --no-git-tag-version` in the private checkout, update `CHANGELOG.md`, and commit and stage the bumped revision.
 
@@ -265,7 +265,7 @@ Run the smoke before publishing from the root of a clean candidate checkout on W
 
 The smoke submits one small local goal on a throwaway repository and checks the Runner's delivery receipt, exact target commit and native hook evidence. It budgets five minutes for the goal and retains diagnostics in Temp. The selected state records the commit, agent settings, duration and result in `release-smoke.jsonl`. Use the same `CRUCIBLE_STATE` for the smoke and publisher if you select a custom state.
 
-Activation prints whether the selected commit has a recorded delivery. Staging on `next` can happen while smoke is pending. Canary publication and stable promotion require the record. For canaries, an owner-authorized `--override-smoke "<one-line reason>"` is recorded in the ledger and included in release notes. Public CI still applies.
+Activation prints whether the selected commit has a recorded delivery. Staging on `next` can happen while smoke is pending. Canary publication and stable promotion require the record. For canaries and stable releases, an owner-authorized `--override-smoke "<one-line reason>"` is recorded in the ledger and included in release notes. Public CI still applies.
 
 Run `node scripts/extract-guard-commands.mjs <run-artifacts> <private-corpus.json>` to merge supported Git shell shapes from retained hook records. Store the corpus outside all Git checkouts. The extractor preserves supported tools, policy modes, quoting, flags and command chains and replaces operands with fixture literals. Set `CRUCIBLE_GUARD_CORPUS` to its path when running `node test/run-tests.ts test/mvp-hook-cli.test.ts`; public CI replays the generic seed corpus.
 

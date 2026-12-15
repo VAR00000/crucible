@@ -8,6 +8,7 @@ import {codexChatSender,codexChatSessions} from './codex-chat.ts';
 import {copilotChatSender,copilotChatSessions} from './copilot-chat.ts';
 import {chatToolName} from './chat-cli.ts';
 import type {SuperagentTool} from './superagent-queue.ts';
+import {completeResumeDigest} from './superagent-resume-sources.ts';
 import {SuperagentWaking} from './superagent-waking.ts';
 import {watchBusy,type WatchQueue,type WatchResult,type WatchWake} from './watch-queue.ts';
 import {watchCommandEntry} from './watch-security.ts';
@@ -147,6 +148,7 @@ export class WatchDelivery {
       else if(signal.aborted)failure='Chat send timed out or stopped.';
       else {
         reached=target.name;
+        if('summary' in claim)claim.summary.digest=await completeResumeDigest(this.queue.state,claim.summary.digest,this.queue.superagents.get(claim.name).startGrants);
         const text=chatMessage(claim),tried=[reached];
         failure=await transport.send(reached,text,signal,claim.sessionId??undefined);
         // A renamed session refuses the old name. Read the listing again and retry once under the name it answers to now.

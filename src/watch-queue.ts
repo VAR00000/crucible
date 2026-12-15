@@ -13,7 +13,11 @@ import {chatSessionMissing,chatUnreachableLine,matchesWatchKind,ownerNotice,star
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
 import {allProjects,closeHandledWatchWarning,confirmedObservation,containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentEventOpen,superagentName,SuperagentQueue,unreadBanner,unreadWatchEvent,
   type SuperagentActor,type SuperagentInstall,type SuperagentTool,type WakeOwner,type WakeResult,type WakeRun} from './superagent-queue.ts';
+import {buildResume,type ResumeDigest} from './superagent-resume.ts';
+import {readWorkerLog,workerLine} from './worker-log.ts';
+import {factoryDownAfterMs,factoryPaused} from './factory-downtime.ts';
 import {chatToolName} from './chat-cli.ts';
+import {dashboardCredentials,dashboardNotificationsFile} from './dashboard-auth.ts';
 
 type Command={line:string}|{executable:string;args:string[]};
 export type WatchWake={method:'wait'}|{method:'command';command:Command;cwd:string;logOutput?:true}|{method:'webhook';url:string;secretFile:string};
@@ -29,7 +33,10 @@ export type WatchClaim={name:string;seq:number;event:WatchEvent;lease:string;wak
 type ChatConnection={name:string;session:string;generation:string;cursor:number;progress_cursor:number;
   lease:string|null;lease_until:number;failure:string|null;attempts:number;retry_at:number;last_delivery:number|null;session_id:string|null;process?:string|null};
 export type ChatClaim={name:string;tool:SuperagentTool;session:string;sessionId?:string|null;generation:string;lease:string;attempt:number}&
-  ({seq:number;event:WatchEvent}|{replacement:number;eventId:string});
+  ({seq:number;event:WatchEvent}|{replacement:number;eventId:string}|{summary:ChatSummary;eventId:string});
+/** The queued backlog of a chat, sent as one message when several events wait at once (public #50). */
+export type ChatSummary={events:{seq:number;id:string;kind:WatchKind;goal:string|null}[];digest:ResumeDigest};
+const chatSummaryMinimum=3;
 export type WatchResult={failure?:string;durationMs?:number;exitCode?:number|null;stdoutBytes?:number;stderrBytes?:number;stdout?:string;stderr?:string};
 
 const detectorWindow=15_000,readLeaseMs=30_000,maxHookAttempts=5;
@@ -242,11 +249,15 @@ const watchName=superagentName;
 const withEscalations=(events:WatchKind[])=>events.some(ownerNotice)&&!events.includes('escalation')?[...events,'escalation' as const]:events;
 const eventScope=(name:string,events:string,project:string,goal:string)=>
   `(e.recipient=${name} OR e.recipient IS NULL AND ${matchesWatchKind('e.kind',`SELECT value FROM json_each(${events})`)}
+  AND (e.kind!='escalation' OR json_extract(e.body,'$.superagent') IS NOT ${name})
   AND (${project} IS NULL OR e.project=${project}) AND (${goal} IS NULL OR e.goal=${goal}))`;
 const watchScope=`e.kind NOT IN ${remoteWriterChatKinds} AND ${eventScope('$name','$events','$project','$goal')}`;
 // An unsent request stays pending until its state changes, including across a pause boundary.
-const pendingChatEvent=`${eventScope('c.name',"json_extract(r.document,'$.events')",
-  "json_extract(r.document,'$.project')","json_extract(r.document,'$.goal')")}
+// An escalation this identity raised never reaches it as an event. When the owner has no other channel, the chat receives it once
+// as a plain notice for the owner (public #59), so `ownerCopy` adds exactly those escalations.
+const pendingChat=(ownerCopy:boolean)=>`(${eventScope('c.name',"json_extract(r.document,'$.events')",
+  "json_extract(r.document,'$.project')","json_extract(r.document,'$.goal')")}${ownerCopy?` OR e.kind='escalation' AND json_extract(e.body,'$.superagent')=c.name
+    AND (json_extract(r.document,'$.project') IS NULL OR e.project=json_extract(r.document,'$.project'))`:''})
   AND (e.kind='remote-writer-cancelled'
     OR e.kind='remote-writer-request' AND EXISTS (SELECT 1 FROM remote_writer_requests req
     WHERE req.id=e.id AND json_extract(req.document,'$.state')='requested')
@@ -537,6 +548,7 @@ export class WatchQueue {
       initializeWatchDatabase(this.db,busyMs);
       this.superagents=new SuperagentQueue(this.db,work=>this.transaction(work),this.output,this.emitSuperagentEscalation,
         (event,now)=>this.closeRecoveredWorkerBanners(event,now),(candidate,time)=>this.emit(candidate,time));
+      this.superagents.pauseSource=()=>factoryPaused(this.state);
     } catch(error) {this.db.close();throw error;}
   }
 
@@ -567,7 +579,15 @@ export class WatchQueue {
     this.db.prepare('INSERT OR REPLACE INTO watch_meta VALUES (?,?)').run(key,value);
   }
 
-  reportDetector(now=Date.now()) {this.setMeta('detector',now);}
+  /** The detector runs in the dashboard, so a long silence before this report is time the Factory was off (public #55). */
+  reportDetector(now=Date.now()) {
+    this.change(()=>{
+      const previous=Number(this.meta('detector')??NaN);
+      if(Number.isFinite(previous)&&now-previous>factoryDownAfterMs)this.superagents.recordDowntime(previous,now,'Factory stopped');
+      this.setMeta('detector',now);
+      this.superagents.syncPause(now);
+    });
+  }
   detectorRunning(now=Date.now()) {return detectorFresh(this.meta('detector'),now);}
 
   private hasHooks() {
@@ -1095,7 +1115,7 @@ export class WatchQueue {
         AND (e.kind!='goal-ended' OR NOT EXISTS (
           SELECT 1 FROM watch_events progress WHERE progress.kind='progress' AND progress.goal=e.goal AND progress.project IS e.project
         ))
-        AND NOT EXISTS (SELECT 1 FROM watch_superagent_chats c JOIN watch_registrations r USING(name) WHERE ${pendingChatEvent})
+        AND NOT EXISTS (SELECT 1 FROM watch_superagent_chats c JOIN watch_registrations r USING(name) WHERE ${pendingChat(true)})
         AND NOT (${openDashboardEscalation})
         AND NOT EXISTS (SELECT 1 FROM watch_superagent_work w WHERE w.seq=e.seq AND w.warning_handled_at>=?)
         AND (e.kind!='banner' OR NOT EXISTS (
@@ -1358,7 +1378,7 @@ export class WatchQueue {
    */
   private acknowledgeEscalation(name:string,id:string,project:string|undefined,goal:string|undefined){
     const escalation=this.db.prepare(`SELECT e.seq FROM watch_events e JOIN watch_registrations r ON r.name=?
-      WHERE e.id=? AND e.kind='escalation' AND (e.recipient=r.name OR e.recipient IS NULL
+      WHERE e.id=? AND e.kind='escalation' AND (e.recipient=r.name OR json_extract(e.body,'$.superagent')=r.name OR e.recipient IS NULL
         AND 'escalation' IN (SELECT value FROM json_each(r.document,'$.events'))
         AND (? IS NULL OR e.project=?) AND (? IS NULL OR e.goal=?))`).get(name,id,project??null,project??null,goal??null,goal??null);
     if(!escalation)return false;
@@ -1370,6 +1390,13 @@ export class WatchQueue {
     this.db.prepare('DELETE FROM watch_pending_holds WHERE name=? AND seq=?').run(name,seq);
     this.audit('acknowledged',{name,id});
     return true;
+  }
+
+  isEscalation(id:string){return !!this.db.prepare("SELECT 1 FROM watch_events WHERE id=? AND kind='escalation'").get(id);}
+
+  /** Whether an event is an escalation this identity raised for the owner (public #59). */
+  isOwnEscalation(id:string,name:string){
+    return !!this.db.prepare(`SELECT 1 FROM watch_events WHERE id=? AND kind='escalation' AND json_extract(body,'$.superagent')=?`).get(id,name);
   }
 
   claim(name:string,now:number,leaseMs:number):WatchClaim|undefined {
@@ -1473,6 +1500,7 @@ export class WatchQueue {
     this.assertChatConnection(actor,session);
     const {name}=actor;
     const current=this.chatConnection(name);
+    this.superagents.noteChatReturn(name,lastDelivery??Date.now());
     // A reconnect adds the new chat CLI processes and keeps every earlier one that is still alive, so connecting again
     // from a detached or stand-in process cannot drop the chat's own process (#772).
     const kept=(current?.process?.split(',')??[]).filter(entry=>!exited.has(entry));
@@ -1563,6 +1591,20 @@ export class WatchQueue {
     });
   }
 
+  /**
+   * Tells the superagent holding a start grant, once, that a delivery made the grant stale (#52). It is a standalone escalation: the
+   * identity's chat receives it and the owner sees it on the dashboard and, with notifications on, on their phone. The holder did not
+   * raise it, so it carries `grantHolder` and no `superagent`: the chat is told what changed and that only the owner re-approves it.
+   */
+  noticeStaleStartGrant(input:{id:string;superagent:string;project:string;goal:string;reason:string},now=Date.now()):boolean{
+    return this.change(()=>{
+      const {id,superagent,project,goal,reason}=input;
+      if(this.db.prepare('SELECT 1 FROM watch_events WHERE id=?').get(id))return false;
+      this.emit({key:id,recipient:superagent,event:{kind:'escalation',project,goal,ticket:null,grantHolder:superagent,reason}},new Date(now).toISOString(),false,id);
+      return true;
+    });
+  }
+
   reportRemoteWriter(id:string,report:RemoteWriterReport,actor?:SuperagentActor,now=Date.now(),
     cancellation?:'pending'|'expired'):RemoteWriterRequest {
     return this.change(()=>{
@@ -1599,9 +1641,31 @@ export class WatchQueue {
   }
 
   /** The final state last reported for a goal, kept after the event is pruned. Events from before this record count too. */
-  private endedState(goal:string){
+  endedState(goal:string){
     return this.meta(endedPrefix+goal)??(this.db.prepare(`SELECT json_extract(body,'$.state') AS state FROM watch_events
       WHERE kind='goal-ended' AND goal=? ORDER BY seq DESC LIMIT 1`).get(goal)?.state as string|undefined);
+  }
+
+  /** True when no owner device is subscribed, so a connected chat is the only channel the owner has (public #59). */
+  ownerCopyInChat(){
+    try{
+      const file=dashboardNotificationsFile(dashboardCredentials(this.state));
+      if(!lstatSync(file,{throwIfNoEntry:false}))return true;
+      const db=new DatabaseSync(file,{readOnly:true,timeout:1000});
+      try{return Number(db.prepare('SELECT count(*) AS n FROM push_devices').get()?.n)===0;}finally{db.close();}
+    }catch{return true;}
+  }
+
+  /** Marks queued chat events that claim would refuse as sent, so the chat is never told about work it cannot do (public #50). */
+  private dropUnclaimableChatEvents(name:string,now:number){
+    const rows=this.db.prepare(`SELECT e.seq,e.body,e.recipient FROM watch_superagent_chats c JOIN watch_registrations r USING(name)
+      CROSS JOIN watch_events e WHERE c.name=? AND ${pendingChat(this.ownerCopyInChat())} ORDER BY e.seq LIMIT 500`).all(name);
+    for(const row of rows){
+      const event=JSON.parse(String(row.body)) as WatchEvent;
+      if(this.superagents.chatAdmits(name,Number(row.seq),event,row.recipient as string|null,now))continue;
+      this.db.prepare('INSERT OR IGNORE INTO watch_superagent_chat_sent(name,seq) VALUES (?,?)').run(name,Number(row.seq));
+      this.audit('chat-skipped',{name,id:event.id,failure:'The event is outside this superagent’s scope, so claim would refuse it.'});
+    }
   }
 
   private chatConnection(name:string){
@@ -1616,7 +1680,27 @@ export class WatchQueue {
 
   private chatEvent(name:string){
     return this.db.prepare(`SELECT e.seq,e.body FROM watch_superagent_chats c JOIN watch_registrations r USING(name)
-      CROSS JOIN watch_events e WHERE c.name=? AND ${pendingChatEvent} ORDER BY e.seq LIMIT 1`).get(name) as QueuedEvent|undefined;
+      CROSS JOIN watch_events e WHERE c.name=? AND ${pendingChat(this.ownerCopyInChat())} ORDER BY e.seq LIMIT 1`).get(name) as QueuedEvent|undefined;
+  }
+
+  /**
+   * Events that wait for a chat, in order, apart from those whose full text the chat needs (writer requests, resolved holds, start
+   * requests, escalations, warnings, reminders, progress): those go out one by one, because the digest does not carry them.
+   */
+  private chatBacklog(name:string){
+    return (this.db.prepare(`SELECT e.seq,e.id,e.kind,e.goal FROM watch_superagent_chats c JOIN watch_registrations r USING(name)
+      CROSS JOIN watch_events e WHERE c.name=? AND ${pendingChat(this.ownerCopyInChat())}
+      AND e.kind NOT IN ${remoteWriterChatKinds} AND e.kind NOT IN ('hold-resolved','start-request','escalation','banner','scheduled','progress')
+      ORDER BY e.seq LIMIT 500`).all(name) as
+      {seq:number;id:string;kind:WatchKind;goal:string|null}[]).map(row=>({seq:Number(row.seq),id:String(row.id),kind:row.kind,goal:row.goal}));
+  }
+
+  /** The catch-up digest for one superagent, without what only the Factory store or project files know (see completeResume). */
+  resumeDigest(name:string,now=Date.now()){
+    const since=this.superagents.resumeSince(name);
+    const workerExits=readWorkerLog(this.state).events.filter(item=>item.event==='exit'&&Date.parse(item.at)>=since)
+      .map(item=>({at:item.at,reason:workerLine((item.reason??'exited')+(item.detail?' - '+item.detail:''))}));
+    return buildResume(this.superagents.snapshot(now,[],false,true),name,{since,downtime:this.superagents.downtime(),workerExits,now});
   }
 
   chatRoute(name:string,now:number){
@@ -1634,11 +1718,22 @@ export class WatchQueue {
       const chat=this.chatConnection(name);
       if(!chat||chat.lease_until>now)return;
       const replacement=this.chatReplacement(name,now);
+      if(!replacement&&chat.retry_at<=now&&!this.superagents.paused(name))this.dropUnclaimableChatEvents(name,now);
       const event=!replacement&&chat.retry_at<=now&&!this.superagents.paused(name)?this.chatEvent(name):undefined;
       if(!replacement&&!event)return;
+      let backlog=!replacement?this.chatBacklog(name):[];
+      let digest:ResumeDigest|undefined;
+      if(backlog.length){
+        // Only what the digest lists may be marked sent; anything else stays queued and goes out on its own.
+        digest=this.resumeDigest(name,now);
+        const listed=new Set([...digest.decisions.map(item=>item.event),...digest.ended.map(item=>item.event),...digest.waiting.map(item=>item.event)]);
+        backlog=backlog.filter(item=>listed.has(item.id));
+      }
       const lease=randomUUID();
       this.db.prepare('UPDATE watch_superagent_chats SET lease=?,lease_until=? WHERE name=?').run(lease,now+leaseMs,name);
       const claim={name,tool:this.superagents.credential(name).tool,lease,generation:chat.generation};
+      if(backlog.length>=chatSummaryMinimum||backlog.length>0&&this.superagents.resumePending(name))return {...claim,attempt:chat.attempts+1,session:chat.session,sessionId:chat.session_id,
+        summary:{events:backlog,digest:digest!},eventId:'chat-summary-'+backlog[0]!.id};
       if(replacement)return {...claim,attempt:replacement.attempts+1,session:replacement.session,sessionId:replacement.session_id,replacement:replacement.id,
         eventId:replacement.event_id??`chat-replacement-${replacement.id}`};
       return {...claim,attempt:chat.attempts+1,session:chat.session,sessionId:chat.session_id,seq:event!.seq,
@@ -1653,8 +1748,9 @@ export class WatchQueue {
       if(!chat||chat.lease!==claim.lease)return;
       const reason=failure?this.output.text(failure).slice(0,400):null;
       this.audit(failure?'chat-send-failed':'chat-delivered',{name:claim.name,session:reached,
-        ...(claim.sessionId?{sessionId:claim.sessionId}:{}),eventId:'replacement' in claim?claim.eventId:claim.event.id,
+        ...(claim.sessionId?{sessionId:claim.sessionId}:{}),eventId:'event' in claim?claim.event.id:claim.eventId,
         attempt:claim.attempt,...(reason?{failure:reason}:{})});
+      if(failure&&!('replacement' in claim))this.superagents.noteChatAway(claim.name,chat.last_delivery??now,now);
       if(!failure&&!('replacement' in claim)&&reached!==chat.session&&chat.generation===claim.generation)
         this.db.prepare('UPDATE watch_superagent_chats SET session=? WHERE name=?').run(reached,claim.name);
       if('replacement' in claim){
@@ -1665,10 +1761,18 @@ export class WatchQueue {
         else this.db.prepare('DELETE FROM watch_superagent_chat_replacements WHERE id=?').run(claim.replacement);
       }else{
         if(!failure){
-          this.db.prepare(`INSERT OR IGNORE INTO watch_superagent_chat_sent(name,seq)
-            SELECT ?,seq FROM watch_events WHERE seq=?`).run(claim.name,claim.seq);
-          const cursor=claim.event.kind==='progress'?'progress_cursor':'cursor';
-          this.db.prepare(`UPDATE watch_superagent_chats SET ${cursor}=max(${cursor},?) WHERE name=?`).run(claim.seq,claim.name);
+          const sent='summary' in claim?claim.summary.events:[{seq:claim.seq,kind:claim.event.kind}];
+          if('summary' in claim)this.superagents.clearResumePending(claim.name);
+          else this.superagents.clearResumeGap(claim.name);
+          for(const {seq,kind} of sent){
+            this.db.prepare(`INSERT OR IGNORE INTO watch_superagent_chat_sent(name,seq)
+              SELECT ?,seq FROM watch_events WHERE seq=?`).run(claim.name,seq);
+            // A summary leaves out escalations, warnings, reminders and start requests, so it must not move the cursor past
+            // them: only its own chat_sent rows mark what it covered. A single event is sent oldest first, so its cursor is safe.
+            if('summary' in claim)continue;
+            const cursor=kind==='progress'?'progress_cursor':'cursor';
+            this.db.prepare(`UPDATE watch_superagent_chats SET ${cursor}=max(${cursor},?) WHERE name=?`).run(seq,claim.name);
+          }
         }
         // A chat that could not be found missed its pick-up windows through no fault of its own, so they restart once it is reached.
         if(!failure&&chatSessionMissing(chat.failure))this.superagents.restartPickups(claim.name,now);

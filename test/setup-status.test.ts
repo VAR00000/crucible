@@ -129,13 +129,13 @@ test('setup status distinguishes empty, existing code without checks, ready and 
     assert.equal((await read('sample')).checks.status,'missing');
     git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Update check policy');
     // Committed checks that have not run are reported as such, not as a pending commit or as done.
-    assert.match((await read('sample')).checks.reason,/^Unit, Build.* have not run yet/);
+    assert.match((await read('sample')).checks.reason,/^Unit, Build.* have no passing run with their current command/);
     writeFileSync(file,committedConfig);
     git('add','--','crucible.json');
     git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Restore fixture policy');
   }
   writeFileSync(file,JSON.stringify({...JSON.parse(committedConfig),cleanChecks:true,timeouts:{verifier:20_000}}));
-  assert.match((await read('sample')).checks.reason,/^Unit, Build.* have not run yet/,'equivalent checks and role-only changes need no commit');
+  assert.match((await read('sample')).checks.reason,/^Unit, Build.* have no passing run with their current command/,'equivalent checks and role-only changes need no commit');
   writeFileSync(file,committedConfig);
   const queue=new WatchQueue(state,{autoOwnerWake:false});
   try{
@@ -381,7 +381,7 @@ test('setup status verifies saved checks and recommends budgets for known models
   assert.equal(unchecked.checks.results,undefined);
   assert.equal(unchecked.checks.status,'missing');
   assert.deepEqual(unchecked.checks.unverified,['fails','passes']);
-  assert.match(unchecked.checks.reason,/fails, passes have not run yet.*--verify-checks/);
+  assert.match(unchecked.checks.reason,/fails, passes have no passing run with their current command.*--verify-checks/);
   assert.equal(existsSync(output),false);
   const checked=read('--verify-checks');
   assert.equal(checked.checks.status,'failing');
