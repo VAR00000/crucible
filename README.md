@@ -2,18 +2,462 @@
 
 Crucible is a local software factory. Give it a written request or links to existing GitHub issues for a project. Its Orchestrator turns the request into a plan of tickets with acceptance criteria. Coding agents implement each ticket in an isolated Git worktree, and independent agents review the result. The runtime runs the project's own checks on a clean checkout by default and merges verified work into the target branch. The owner answers decisions the agents cannot settle.
 
-## Use it through your agent (recommended)
+You work with Crucible through your **superagent**: your own Claude Code, Codex or Copilot CLI chat with the Crucible skill. You tell it what you want; it starts and steers the work, answers what it is allowed to answer and brings you the rest. The dashboard is where you watch, approve and decide.
 
-A **superagent** is your own AI coding agent, such as Claude Code, Codex or Copilot CLI, running Crucible for you with the bundled skill. It drafts requests, answers routine holds within its grants and verifies deliveries. Crucible can wake its standing session for holds, warnings and scheduled reminders. You can give it a project-scoped `start` grant and override its hold answers. [Superagent permissions](docs/REFERENCE.md#operating-crucible)
+## Architecture overview
 
-Use Crucible through a superagent (recommended), through the dashboard on a phone or desktop, or directly through the CLI.
+```mermaid
+flowchart TB
+    owner(("You"))
 
-### Set up a superagent
+    subgraph yourside["Your side"]
+        chat["Superagent<br/>your Claude Code, Codex or Copilot CLI chat<br/>with the Crucible skill"]
+        browser["Dashboard<br/>browser or phone app"]
+    end
+
+    subgraph machine["Crucible installation on your machine"]
+        cli["crucible CLI<br/>checks the superagent's grants"]
+        dash["Dashboard server<br/>snapshots, watcher queue,<br/>events, push notifications"]
+        db[("SQLite<br/>projects, tickets, findings,<br/>decisions, spend")]
+
+        subgraph temporal["Temporal: durable workflows"]
+            server["Temporal server<br/>with PostgreSQL history"]
+            worker["Crucible worker<br/>goal, ticket, triage and<br/>delivery workflows"]
+        end
+
+        subgraph agents["Agent roles: each on its own CLI, model and effort"]
+            orch["Orchestrator<br/>plans tickets"]
+            dev["Developer<br/>implements and repairs"]
+            ver["Verifier<br/>independent review"]
+            tri["Triage and ruling review<br/>settle stuck tickets"]
+        end
+
+        wt["Git worktree per ticket"]
+        runner["Runner<br/>project checks on a clean checkout:<br/>tests, lint, coverage, mutation"]
+        repo[("Target branch<br/>of your repository")]
+    end
+
+    tracker["Issue tracker<br/>GitHub or Azure DevOps"]
+    hosted["Hosted writers, optional<br/>Claude cloud, Codex cloud, Copilot"]
+
+    owner -->|asks in plain words| chat
+    owner -->|watches, approves, overrides| browser
+    chat -->|intake, answer, recheck as its identity| cli
+    cli --> server
+    server <--> worker
+    worker --> orch
+    worker --> dev
+    worker --> ver
+    worker --> tri
+    dev --> wt
+    dev -.-> hosted
+    ver -->|reads the committed candidate| wt
+    worker --> runner
+    runner --> wt
+    worker -->|delivers verified work| repo
+    worker <--> db
+    worker -->|binds and closes tickets| tracker
+    dash -->|reads goals and holds| worker
+    dash --> db
+    dash -->|events: holds, warnings, ended goals| chat
+    dash <--> browser
+```
+
+| Layer | What it does |
+| --- | --- |
+| **You** | Say what you want in your agent chat, decide what only you may decide, and watch progress on the dashboard. |
+| **Superagent** | Your agent working for you under a named identity with permissions you grant. It writes requests, steers goals, answers routine holds, verifies deliveries and escalates the rest. It never edits product code. [How superagents work](#superagents) |
+| **crucible CLI** | The one entry point. Every superagent command runs as its identity (`--as <name>`) and is checked against its grants and scope. |
+| **Temporal and the Crucible worker** | Temporal keeps each goal's history durable, so work survives restarts, power cuts and updates. The worker's workflows plan, assign, review, repair, triage and deliver, and its activities run the agents, Git and the checks. |
+| **Agent roles** | Separate agents with separate prompts and skills: the Orchestrator plans, the Developer builds, the Verifier reviews independently, triage and ruling review settle stuck tickets. Each role can use a different CLI and model. [Roles, models and personas](#roles-models-and-personas) |
+| **Runner and worktrees** | Each ticket gets its own Git worktree. The Runner runs your project's checks on a clean checkout and nothing is delivered unless they pass and the Verifier accepts. |
+| **Dashboard** | Watches every goal, queues events for your superagents, sends push notifications and shows you what needs you. [The dashboard](#the-dashboard) |
+
+### Get started
 
 1. Install Crucible using [Quick start](#quick-start).
-2. Accept setup's default to install the skill for the selected agent tool and register its identity.
-3. Give your agent the skill. Follow its setup steps for automatic waking or a manual listener. [Superagent skill](skills/superagent/crucible-superagent/SKILL.md)
-4. Open **Superagent** in the dashboard to see listeners, schedules, claims and decisions. [Dashboard sign-in](docs/REFERENCE.md#dashboard-sign-in)
+2. Accept setup's default to install the skill for your agent tool and register the `superagent` identity.
+3. Open your agent chat and ask it to set up a project. It walks you through checks, rules, tracker, models, budgets and its own permissions, and connects the chat. [Superagent skill](skills/superagent/crucible-superagent/SKILL.md)
+4. From then on, ask your superagent for work in plain words. Open the dashboard to watch and to answer what needs you. [Dashboard sign-in](docs/REFERENCE.md#dashboard-sign-in)
+
+## Superagents
+
+A superagent is a named identity that your own agent uses to operate Crucible on your behalf. Crucible itself runs the Orchestrator, Developer and Verifier. The superagent sits on your side of the table: it writes requests, follows runs, answers the questions it is allowed to answer and tells you about the rest. It never edits product code itself. Changes always go through intake, so every change gets a plan, a reviewed candidate and the project's checks.
+
+```mermaid
+flowchart LR
+    You -->|asks in chat| SA[Superagent<br/>your Claude Code, Codex or Copilot chat]
+    SA -->|intake --as| O[Orchestrator]
+    O --> T[Tickets: Developer and Verifier]
+    T -->|hold, warning, delivery| Q[Watcher queue]
+    Q -->|event| SA
+    SA -->|answer within its grants| T
+    SA -->|anything beyond its grants| You
+    You -->|dashboard or terminal| T
+```
+
+### What a superagent does
+
+| Job | How it does it |
+| --- | --- |
+| Set up a project | Walks you through setup in chat, one stage at a time (repository, checks, lint and coverage, architecture rules, tracker, models, budgets, chat connection), applying only what you approve. |
+| Start and steer work | Turns your request into a written brief and sends it to the Orchestrator with `crucible intake ... --as <name>` once you granted `start` for the project. Changes of direction, re-plans, questions to a goal's Orchestrator and new attempts go through it too. |
+| Answer holds | Claims a hold, reads its brief (ticket, reviews, findings, proposal, earlier owner decisions in the same project) and answers with one of the offered answers and a reason. |
+| Watch runs | Receives warnings, ended goals, idle notices and scheduled reminders, and reports what needs you. |
+| Verify deliveries | Checks that a delivered goal did what was asked and files a defect through intake when it did not. |
+| Keep notes | Writes a private notebook that every later brief includes, so it remembers what it learned about your projects. |
+
+Every action is recorded in `crucible superagent log` with who did it, the decision and the stated reason. You can replace any answer it gave while the hold is still open, and the dashboard's **Superagent decision** link opens the exact entry.
+
+### One overall superagent or one per project
+
+Each identity has a scope: one project, or all projects. Within that scope you can also narrow it to one goal or to chosen event kinds. Pick the shape that matches how you work.
+
+| Shape | Install | What it receives | Typical use |
+| --- | --- | --- | --- |
+| Overall superagent | `crucible superagent install superagent --tool claude` (no `--project`) | Holds and events from every project, plus installation-wide warnings and the idle notice, which only unscoped identities get. | One chat that runs your whole factory. This is what setup creates by default. |
+| Per-project superagent | `crucible superagent install shop-bot --tool codex --project shop` | Holds and events of that one project only. | A separate chat, tool or model per project, or a project you want watched more closely. |
+| Goal or event watcher | `--goal <id>` or `--events needs-owner,goal-ended` on either shape | Only that goal or those event kinds. | A short-lived listener for one big goal, or an alerts-only identity. |
+
+You can run several identities side by side, for example one overall superagent in Claude Code plus a per-project one in Codex. Each event goes to every identity whose scope covers it, and the first to claim it owns it: the others see the claim and stay out. A claim is a lease, renewed while the claimant works, so a superagent that goes quiet loses it and someone else can pick the event up.
+
+Change an identity's scope in place, keeping its token, permissions, connected chat and history:
+
+```powershell
+crucible superagent scope superagent --project shop      # narrow to one project
+crucible superagent scope superagent --all-projects      # widen to every project
+crucible superagent scope superagent --any-goal --events needs-owner,banner,goal-ended
+```
+
+Narrowing releases the identity's claims outside the new scope so another identity can answer them. Widening offers every open hold the change brings into scope. Only you can change a scope, and Crucible refuses to narrow an identity while it still holds `start` or owner authority for a project outside the new scope. Revoke that first.
+
+Grants follow the same scope. `start` and owner authority are granted per project (or owner authority for all projects at once), and a per-project superagent can hold them only for its own project.
+
+### How events reach it
+
+Crucible's dashboard watches every goal every few seconds and puts each change into a durable queue. A superagent receives that queue in one of three ways:
+
+| Delivery | How it works | Use it when |
+| --- | --- | --- |
+| Connected chat | `crucible superagent connect --session "<chat name>" --as <name>` from inside your open chat. Crucible sends each event into that chat as a message starting with `Crucible:`, with the event ID and the claim and answer commands. One chat per identity; connecting another chat moves the events there. | You talk to your agent in a chat you keep open. Setup connects the chat you set up from. |
+| Automatic waking | Install with `--launcher auto`. The dashboard starts or resumes the identity's standing session for each event, within limits you set (default: at most one run at a time, a 60-second gap, 6 runs an hour, 24 a day, 15 minutes a run). | Nobody keeps a chat open, for example overnight. |
+| Manual listening | The agent runs `crucible watch wait --name <name> --as <name>` in the background and handles each event it returns. | Any other harness, scripts or experiments. |
+
+Claude Code, Codex and Copilot CLI all work as connected chats and as woken sessions. Copilot CLI needs its experimental mode for a connected chat, because Crucible delivers messages to it through a small extension.
+
+| Event | When it arrives |
+| --- | --- |
+| `needs-owner` | A ticket hold, planning question or permission request appears in **Needs you**. |
+| `banner` | A dashboard warning appears, such as a stopped worker or a failing Temporal server. |
+| `goal-ended` | A goal finished, failed, was cancelled or stopped. |
+| `idle` | No goals are running any more (overall superagents only). |
+| `scheduled` | One of the identity's schedules fired, with its note. |
+| `escalation` | A superagent missed a deadline or hit a wake limit, so you are told. |
+| `progress` | A ticket was delivered (opt in with `--events`; it never wakes anyone). |
+
+Deadlines keep a silent superagent from stalling work. By default it has ten minutes to pick an event up and sixty minutes to handle it. A missed deadline marks the event **Unhandled** on the dashboard and records an escalation for you. The hold itself still waits for your answer until its own owner deadline (seven days by default).
+
+Schedules give a superagent regular work, such as a daily health check or a reminder to look at a result later:
+
+```powershell
+crucible schedule add daily-health --name superagent --cron '0 9 * * *' --note 'Review Factory health.'
+crucible schedule add check-results --name superagent --at '2027-01-15T16:30:00Z' --note 'Review the latest outcome.'
+```
+
+### What it is allowed to do
+
+A superagent acts only through its own credential (`--as <name>`), and each command checks its permissions. Permissions are yours to give and take back, from your terminal or the dashboard's **Superagent** page.
+
+| Permission | Default | What it allows |
+| --- | --- | --- |
+| `status`, `reports`, `watch`, `note` | On | Read status, reports, conversations and hold briefs; listen, claim and complete events; keep its notebook. |
+| `answer` | On | Answer a ticket hold with one of the offered answers. |
+| `recheck`, `restart` | On | Re-check a held ticket after an environment fix; restart a stopped Factory worker. |
+| `start` (per project) | Off | Send new requests for that project to the Orchestrator. The grant pins the project's repository, target branch, checks and worker policy as you approved them. If any of those changes later, the grant shows as stale with each change listed, and the superagent cannot start work until you approve again, so it can never loosen its own checks. |
+| `amend` | Off | Apply rulings you type in chat to held tickets. |
+| `pause`, `resume`, `cancel`, `discard`, `dismiss` | Off | Control goals and drafts. |
+| `manage`, `schedule` | Off | Pause or resume listeners; add or remove its own schedules. |
+| `owner` (per project or all) | Off | Act as you for goal and hold control: intake and submit with permission flags, answer, amend, pause, resume, cancel, retry, narrow, run again and land. Its planning replies then start a settled plan, as yours do. |
+
+```powershell
+crucible superagent permissions superagent                        # show grants
+crucible superagent permissions superagent --grant start --project shop
+crucible superagent permissions superagent --grant amend
+crucible superagent permissions superagent --grant owner --project shop
+crucible superagent permissions superagent --revoke owner
+```
+
+Some things always stay yours, even with owner authority: permissions, identities, watchers, schedules, dashboard sign-in, setup and installation. That way authority you gave one superagent cannot spread to others.
+
+A connected chat is also never treated as you. Crucible recognises the chat by its session ID, its process and the chat CLI processes above any command it runs, and refuses owner commands from it, even after you say "yes" in that chat. The chat uses `--as <name>` with what you granted. Because a chat cannot grant itself anything, setup asks the `start`, `amend` and owner-authority questions before it connects the chat. To approve something later, use the dashboard's **Superagent** page, your own terminal or another chat.
+
+### Set it up and keep it healthy
+
+Setup offers to install the skill for your chosen agent and register an identity named `superagent` (installation question Q14), asks whether it should act as you for every project (Q16), and per project grants `start` and `amend` and connects the chat. Afterwards:
+
+- `crucible superagent list` shows every identity, its scope, grants, connected chat and whether a `start` grant has gone stale.
+- The dashboard **Superagent** page shows listeners, heartbeats, the standing session, limits, claims, schedules and the action log, and lets you pause, resume, change permissions or remove an identity.
+- `crucible doctor` fails **Superagent listeners** when goals are running and every superagent is offline or paused.
+- `crucible superagent pause <name>` and `resume <name>` stop and restart its event delivery.
+- `crucible superagent remove <name>` revokes its token, releases its claims and removes its skill copy if nothing else uses it.
+
+See the [superagent skills](skills/superagent/README.md) and the [operating reference](docs/REFERENCE.md#operating-crucible) for every command and flag.
+
+## The dashboard
+
+The dashboard is where you watch the factory and make the decisions that are yours. It runs on your machine, opens in any browser and works as an installable app on a phone. Starting and steering work is your superagent's job: ask it in your chat, and the dashboard shows the result. The screenshots below use Crucible's own demo data.
+
+### Now
+
+![The Now page: counters for Needs you, Running, Up next and Delivered, then a table of tickets](docs/images/dashboard-now.png)
+
+**Now** is the home page. The four counters at the top say how many items need you, how many tickets are running, how many wait their turn and how many were delivered in the last 24 hours. Tap a counter to jump to its list. Below, each table row is one goal or ticket with its project, status, current step (for example **Orchestrator planning**, **Developer working**, **Check 2 of 3 running**), the latest activity and how long it has been in that step. Filter by project, status or text, and resize the columns; the view keeps your choices across refreshes. The page updates by itself every few seconds.
+
+| Status | What it means |
+| --- | --- |
+| **Planning** | The Orchestrator is working on the request: reading the repository, asking questions or writing tickets. |
+| **Running** | An agent or a check is working on the ticket right now. |
+| **Repairing** | The Verifier or a check sent the ticket back, and the Developer is fixing it. |
+| **Waiting** / **Up next** | The ticket waits for another ticket, a free slot or a busy check. |
+| **Provider limit** | The agent CLI reported a usage limit. The ticket resumes when the limit resets. |
+| **Needs you** | Nothing can continue without your answer. |
+| **Draft** | An intake conversation that has not started work yet. |
+| **Delivered** | Verified and merged into the target branch. **Delivered (not verified)** marks an old delivery without a recorded candidate. |
+| **Blocked** / **Cancelled** | The ticket stopped. Its detail says why and offers **Run again** where that can help. |
+
+**History** lists finished goals and tickets, and **Drafts** lists intake conversations you have not started yet.
+
+### A ticket's story
+
+![A ticket opened from History: its pipeline from planning through a failed check, a repair and delivery, with findings and check results beside it](docs/images/dashboard-ticket.png)
+
+Tap any row to open its detail. **Pipeline** tells the ticket's story round by round: planning, the ticket being filed, each Developer attempt, each Verifier review (tap **Verifier** to read the verdict), each check run, every repair and the final merge. **Event history** lists every recorded step with its time. **Evidence** shows the Verifier's acceptance notes, invariant reports and the tail of every failed check, so you can see exactly why work was sent back.
+
+The **Context** column on the right collects what you need to judge the ticket: worker output, the ticket's **Spend** per repair round, open findings, check results with timings, applied decisions and the tickets it depends on. Where a ticket needs a decision from you, its buttons appear at the top, such as **Override** for an applied decision or **Re-check** after you fixed a check's environment. To change a running goal, re-plan it, try it again or ask its Orchestrator something, tell your superagent.
+
+### Needs you
+
+![Needs you: a held ticket with a proposed rule, a recommended answer and other ways forward](docs/images/dashboard-needs-you.png)
+
+**Needs you** is the only place that waits for you. Each card says what is blocked, why, what the Orchestrator proposes and what each answer will do. Tap the highlighted answer to accept the recommendation, pick another one, or type your own where the hold offers it. **Show the full rule** expands a proposed ruling with what it would now accept and refuse. Planning questions from the Orchestrator, permission requests from agents (**Approve** or **Decline**) and re-checks after an environment fix also land here. **Applied decisions** on the right lists rulings Crucible already applied, each with **Override** while it can still be changed.
+
+When a superagent has claimed a hold, the card names it and when it claimed it. You can still answer the hold yourself, and your answer replaces the superagent's. A hold the superagent parked on purpose shows **Deferred: <reason>**.
+
+### Projects
+
+![Projects: the dependency graph of a project's tickets across stages, with colours for delivered, repairing, blocked and not started](docs/images/dashboard-projects.png)
+
+**Projects** draws each project's tickets as a dependency graph, grouped into the stages the Orchestrator planned. An arrow from A to B means B waits for A. Colours and badges show each ticket's state: delivered, running, repairing with its round, blocked and needing you, not started, or waiting on work outside the Factory. **×6** counts Verifier rejections, and **↻ 2nd attempt** marks a ticket that was run again; tap the badge to see how the earlier attempts ended. Tap a ticket to open the same pipeline as from the list. Drag to pan, pinch or Ctrl+wheel to zoom, **Fit** to see everything, **Hide delivered** to focus on open work and **Full screen** for big plans.
+
+The project header summarises goals, tickets in progress, waits and deliveries. For a project bound to GitHub or Azure DevOps, the graph also shows the tracker's open work items below the retained tickets. The **More** menu archives an idle project (**Show archived** brings it back).
+
+### Superagent
+
+![The Superagent page: listeners with their scope, permissions, start grants, deadlines and wake limits, and the events they received](docs/images/dashboard-superagent.png)
+
+The **Superagent** page shows every identity: whether it is listening, its tool and wake method, scope, events, permissions, `start` grants, deadlines, standing session and wake limits. The **Events** column shows what was sent to which superagent, who claimed it, and which deadlines were missed and escalated to you. As owner you can change permissions and owner authority, grant or re-approve `start` for a project, change wake limits, pause or resume a listener, release a claim, reset the standing session or remove the identity. The action log below links every superagent decision to its goal.
+
+### On your phone
+
+<img src="docs/images/dashboard-phone.png" alt="The Now page on a phone, with the tab bar at the bottom" width="300">
+
+On a phone the same pages sit behind a tab bar at the bottom. Open the dashboard at its HTTPS address over Tailscale, sign in once, and install it as an app (on iPhone and iPad: **Add to Home Screen**). Then open **Notifications** and choose **Enable on this device** to get push notifications for holds, warnings, ended goals and superagent escalations, each switchable per device. [Owner notifications](docs/REFERENCE.md#owner-notifications)
+
+### Other things on the dashboard
+
+- **Warnings** at the top name problems the Factory found, such as a stopped worker, Temporal being down, a stale `start` grant or a superagent that cannot be reached, each with what to do. **Mark handled** closes one.
+- **What's new** appears after an update with the release notes and any action the release needs from you.
+- **How to read this** explains every word and colour on the page.
+- The footer shows the state directory, installed release and channel, and any available update.
+
+## Stable and canary releases
+
+Crucible publishes on two channels. You choose one per installation and can switch at any time.
+
+| | Stable | Canary |
+| --- | --- | --- |
+| What it is | A tested release such as `v1.4.1`, the newest release on the repository's `main` branch. | A prerelease such as `v1.4.2-canary.20261216` from the `canary` branch. Fixes and features reach it first, often the same day they are made. |
+| How often | When a series of canaries has proven itself and the version is promoted. | Whenever there is a fix or feature worth shipping. A second canary on the same UTC day gets a sequence number, such as `v1.4.2-canary.20261216.2`. |
+| What it has passed | Everything a canary passed, plus the release pull request's checks on `main`. | The full Windows CI on the exact published tree (every test shard, the setup checks and a real upgrade from the latest stable and canary releases), then a live end-to-end run of real projects with real agents that must end with no findings (the owner can waive the Windows release smoke, and the release notes say so). |
+| Release notes | The full changelog of the version. | Only what changed since the previous canary of the same version, with the full list folded below. |
+| Choose it when | You want the fewest surprises. | You reported a bug and want the fix now, or you want new features early. |
+
+Setup installs stable. Installing from a canary tag (`npx "github:VAR00000/crucible#<canary tag>" setup`) records the canary channel instead. Find the tags on the [Tags page](https://github.com/VAR00000/crucible/tags).
+
+```powershell
+crucible update --check                 # show what the next update would install
+crucible update                         # install it
+crucible update --channel canary        # switch to canary and install the newest one
+crucible update --channel stable        # go back to the newest stable release
+crucible update v1.4.1                  # install a named version
+```
+
+A stable release is promoted from a published canary (or a staged revision) of the same version, with the changelog folded into one version section, after the complete test suite and CI on the exact commit pass. A version number is shared by its canaries and its stable release, so `1.4.2` canaries lead up to stable `1.4.2`.
+
+Each update first backs up the Factory database and the watcher queue. Going back to an older release restores that backup only if the database format differs, after asking you. Restoring discards database work done since the upgrade and needs all goals finished or cancelled first.
+
+## Settings that shape the work
+
+These are the settings people ask about most. The full list is under [Configuration](#configuration) and in the [configuration reference](docs/REFERENCE.md).
+
+### Quality gates: tests, lint, coverage and mutation
+
+A project's `checks` are its whole quality policy. Crucible runs them on a clean checkout of every candidate and delivers nothing that fails them. There is no hidden language-specific gate: if you want lint, coverage or mutation testing to block delivery, you configure it, and a configured tool that is missing fails the check instead of quietly passing.
+
+| Gate | How to turn it on | What blocks delivery |
+| --- | --- | --- |
+| Tests | `crucible setup checks add tests -- npm test`, or inferred at `init` (npm `test` script, `cargo test`, `go test ./...`, `dotnet test`, pytest, `make test`). | A non-zero exit. |
+| Lint | `crucible setup checks add lint -- npm run lint`. Setup suggests a linter for your stack: Biome or ESLint for npm, Ruff or flake8 for Python, `dotnet format --verify-no-changes`, `go vet`, `cargo clippy -- -D warnings`. A suggestion marked "to install" becomes the first ticket's job. | Any lint error. |
+| Coverage | `crucible setup coverage --report coverage/lcov.info --min-lines 80 --min-branches 70 --baseline coverage-baseline.json -- npm run coverage`. Reads LCOV, Cobertura XML or a Go cover profile. | A failed run, a missing or stale report, a total under a minimum, or a total more than 0.5 points below the baseline committed on the target branch, so a change can never quietly lower coverage. |
+| Mutation | A top-level `mutation` object with your mutation tool's command and `maxSurvivors` (default 0). Crucible passes the changed files in `HERDR_MUTATION_FILES` and expects a JSON list of surviving mutants. | More survivors than allowed. The Developer gets the list of survivors to kill. |
+| Architecture rules | Numbered invariants in `ARCHITECTURE.md`, or named rules such as `## LEDGER-001` in `docs/invariants/*.md`, each with an optional `scope:` of paths. | The Verifier must report on every rule in scope. A violation, or a change to a rule without authorization, sends the ticket back. |
+| Remote CI | A check with `"kind": "ci"` that waits for your hosted pipeline's result on the candidate. | A failed or missing pipeline result. |
+
+Each check has a `tier`: `fast` checks run on every candidate before review, `full` checks run once at integration, before delivery. Mark a check `exclusive` when it needs a shared port, database or device, so runs take turns. Tickets show `coverage: not configured` or `mutation: not configured` when a gate is absent, so you always see what was not measured. The Verifier also reads `coverage.json` for the coverage of the files the candidate changed.
+
+Example with tests, lint, coverage and mutation:
+
+```json
+{
+  "checks": [
+    { "name": "tests", "executable": "npm", "args": ["test"], "tier": "fast" },
+    { "name": "lint", "executable": "npm", "args": ["run", "lint"], "tier": "fast" },
+    { "name": "e2e", "executable": "npm", "args": ["run", "e2e"], "tier": "full", "exclusive": true }
+  ],
+  "coverage": {
+    "executable": "npm", "args": ["run", "coverage"],
+    "report": "coverage/lcov.info", "minLines": 80, "baseline": "coverage-baseline.json"
+  },
+  "mutation": { "executable": "node", "args": ["scripts/mutate-changed.mjs"], "maxSurvivors": 0 }
+}
+```
+
+### Roles, models and personas
+
+Crucible's work is split into roles, and each role can run on a different agent CLI and model with its own reasoning effort. That lets one model write the code while a different model, from a different provider if you like, judges it.
+
+| Role | Persona | Recommended binding (Claude Code example) |
+| --- | --- | --- |
+| `orchestrator` | The planner. Interviews you, chooses an intake route, writes acceptance criteria and splits the work into tickets. | General coding model, such as Claude Sonnet, at `medium`. |
+| `developer` | The engineer. Owns one ticket, writes tests first, implements and repairs. | General coding model, at `medium`. |
+| `verifier` | The independent reviewer. Runs as a separate agent that judges the committed candidate against the acceptance criteria, the retained evidence and the project's rules, then accepts it or sends findings back. | Strongest review model, such as Claude Opus, at `medium`. |
+| `triage` | The referee for a stuck ticket. Proposes a ruling, a split, a narrowing or a re-check, or asks you. Falls back to `orchestrator`. | Same as the Orchestrator. |
+| `rulingReview` | A second, independent judge of every proposed ruling. Falls back to `verifier`. | A model from a different family than triage. Crucible applies a ruling on its own only when `triage.autoApply` is on and the two come from different model families. |
+
+Every CLI is a first-class choice: `claude` (Claude Code), `codex` (Codex) and `copilot` (Copilot CLI) can each fill any role. Mixing them is a deliberate way to get independent opinions, for example a Codex Developer reviewed by a Claude Verifier, or Claude triage checked by a Copilot ruling reviewer. Setup recommends a model for each role from the CLIs you have signed in, and you can change any of them.
+
+Bind roles per project in `crucible.json`:
+
+```json
+{
+  "backend": {
+    "default": { "cli": "claude", "model": "claude-sonnet-5-5", "reasoning": "medium" },
+    "roles": {
+      "verifier": { "cli": "claude", "model": "claude-opus-5-5", "reasoning": "medium" },
+      "rulingReview": { "cli": "codex", "model": "gpt-6.3-astra", "reasoning": "high" }
+    }
+  },
+  "review": { "firstPassVerifiers": 2 }
+}
+```
+
+For machine-wide defaults, put `"version": 1` with `default` and `roles` at the top level of `%LOCALAPPDATA%\crucible\config.json` (no `backend` wrapper); `review` is a project setting only. The most specific setting wins: project role, project default, global role, global default. `review.firstPassVerifiers` (1 to 3) runs several independent Verifiers on the first review of each candidate and combines their findings. Reopen an open Orchestrator after changing bindings.
+
+### Autonomy, repairs and holds
+
+| Setting | Default | What it decides |
+| --- | --- | --- |
+| `maxRepairRounds` | 5 | How many Verifier rejections a ticket may take. Repairs get more focused as rejections repeat, triage steps in two rounds before the limit, and the last one goes to you. |
+| `autonomy` | `"conservative"` (unset) | `"conservative"` lets validated, conservative decisions proceed once `triage.autoApply` is on. `"ask"` keeps every proposed decision with you even then. (`crucible config` shows an unset value as `ask`.) |
+| `triage.autoApply` | `false` | Whether an independently reviewed ruling, split or narrowing applies without you. While it is off, `crucible triage report` shows how often Crucible would have agreed with you, so you can decide from evidence when to turn it on. |
+| `triage.narrowingRounds` | 2 | How many reviews in a row must find distinct defects before triage may propose shipping less now and filing the rest as a follow-up. |
+| `holds.ownerTimeoutHours` | 168 | How long a hold waits for you before the ticket ends Blocked. |
+| `intake.workflow` | `"suggest"` | Whether intake offers a route (`suggest`), picks one itself (`auto`) or goes straight to a ticket (`skip`). Set it with `crucible setup intake`. |
+
+### Budgets, capacity and time
+
+| Setting | What it does |
+| --- | --- |
+| `costBudgets` | Spending limits per goal, per project per day and per machine per day, in tokens or estimated dollars, with optional per-role shares. `crucible setup budget --goal usd:20 --day usd:60` sets the per-goal and per-project daily limits; set `machineDay` in the global `config.json`. Work pauses at a limit until you raise it and choose **Re-check**. The dashboard's **Spend** section shows cost per goal, ticket and repair round. |
+| `parallelism` | `"auto"` sizes work to the machine. Or set `maxParallelTickets`, `maxAgentsPerTicket` and `maxLocalJobs`. |
+| `timeouts` | Deadlines for the Developer, the Verifier and checks, in milliseconds. Checks default to one hour. |
+| `checkBudget` | Warning thresholds for the fast and full check tiers (120 and 600 seconds). |
+| `permissions` | `yolo` (unattended agent mode, on by default), the network hosts a sandboxed Codex worker may reach, and how long an approval request waits for you. |
+| `remoteWriters` | Let Developer turns run as hosted sessions (Claude cloud by default, or Codex cloud or Copilot coding agent). Their results are checked against the ticket's scope and verified locally like any other candidate. |
+
+## Quick start
+
+```powershell
+npx "github:VAR00000/crucible#v1.4.1" setup
+```
+
+Then hand over to your agent: see [Get started](#get-started).
+
+Find the latest version tag on the repository's Tags page and substitute it in the command. [Crucible Tags](https://github.com/VAR00000/crucible/tags)
+
+Use a native Windows terminal with Node.js and Git. This command runs the selected repository's build code with your permissions before setup asks any questions. To inspect the code first, clone the repository, check out the pinned release and review it before running the manual commands below. For agent-assisted installs, use the [installation runbook](docs/INSTALL.md). After setup, run `doctor` using the command path setup printed.
+
+### Manual setup
+
+Use native Windows with Git, Node.js 24.12 or newer, Docker with Compose, Herdr and the signed-in agent CLIs you configure. Install the target project's own tools. For GitHub issues, install and sign in to `gh`.
+
+Only run these commands in a new, authorized release checkout after checking for an existing installation. Follow the [manual installation steps](docs/INSTALL.md#appendix-manual-installation) for the path, state and command checks.
+
+```powershell
+npm ci
+npm run build
+npm run link-cli
+```
+
+The link installs `crucible` and the deprecated `herdr-factory` alias.
+
+Start Docker. For a new bundled deployment with free ports, set the local database credential as described in [Temporal setup](docs/REFERENCE.md#temporal-setup), then run this from the Crucible checkout. If a deployment is live, ask its owner whether to connect to it or choose separate ports.
+
+```powershell
+docker compose -f deploy/temporal/compose.yaml up -d --wait
+```
+
+The Compose project is named `herdr-factory-temporal`. The default server and UI ports are `7233` and `8233` on loopback.
+
+Change to the root of the target repository. This example assumes a Node project with tests and a configured Git identity. Use that project's actual check command.
+
+```powershell
+crucible init --check "tests=node --test" --backend-cli codex --model gpt-6.2-sol --reasoning low
+```
+
+`init` creates `crucible.json`, adds `AGENTS.md` if missing and commits the setup files. It uses the current branch as the target. If your directory is empty and you omit `--check`, it can start in [bootstrap mode](docs/REFERENCE.md#new-repositories-and-bootstrap).
+
+If `init` lists missing steering documents, ask the Orchestrator for the Architecture intake route to record them.
+
+Here is a minimal `crucible.json` for a repository targeting `main`. The Verifier inherits the default CLI and model and overrides the effort.
+
+```json
+{
+  "id": "my-tool",
+  "repo": ".",
+  "target": "main",
+  "checks": [
+    { "name": "tests", "executable": "node", "args": ["--test"], "tier": "fast" }
+  ],
+  "backend": {
+    "default": { "cli": "codex", "model": "gpt-6.2-sol", "reasoning": "low" },
+    "roles": { "verifier": { "reasoning": "medium" } }
+  }
+}
+```
+
+Save the request in `request.txt`. Describe the expected behavior and any constraints, or paste the GitHub issue URLs and say what to do with them.
+
+```powershell
+crucible intake crucible.json request.txt
+crucible dashboard
+```
+
+Normally your superagent runs these commands for you. `intake` prints the Orchestrator's reply and the next command. A settled request that authorizes implementation can start delivery immediately. For an interactive Orchestrator, run `crucible` in the project folder.
+
+### Deliver follow-ups to one pull request
+
+Keep the integration branch in `target`. Configure `"deliveryBranches": ["feature/*"]` and use `--delivery-branch feature/json` on each fresh `intake` or `submit` for that pull request. The branch stays local. [Branch rules and start grants](docs/REFERENCE.md#feature-branch-delivery)
 
 ## How a ticket flows
 
@@ -111,93 +555,13 @@ See [intake routes and an invariant example](docs/SKILL-WORKFLOW.md), [worker, s
 | Tailscale Serve | Lets a configured tailnet login act as owner from a phone or another device. |
 | Codebase Memory and bundled skills | The optional MCP index helps agents find symbols and callers in their own worktree. Pinned skills supply planning, implementation and review guidance. |
 
-## Quick start
-
-```powershell
-npx "github:VAR00000/crucible#v1.1.0" setup
-```
-
-Then hand over to your agent: see [Use it through your agent](#use-it-through-your-agent-recommended).
-
-Find the latest version tag on the repository's Tags page and substitute it in the command. [Crucible Tags](https://github.com/VAR00000/crucible/tags)
-
-Use a native Windows terminal with Node.js and Git. This command runs the selected repository's build code with your permissions before setup asks any questions. To inspect the code first, clone the repository, check out the pinned release and review it before running the manual commands below. For agent-assisted installs, use the [installation runbook](docs/INSTALL.md). After setup, run `doctor` using the command path setup printed.
-
-### Manual setup
-
-Use native Windows with Git, Node.js 24.12 or newer, Docker with Compose, Herdr and the signed-in agent CLIs you configure. Install the target project's own tools. For GitHub issues, install and sign in to `gh`.
-
-Only run these commands in a new, authorized release checkout after checking for an existing installation. Follow the [manual installation steps](docs/INSTALL.md#appendix-manual-installation) for the path, state and command checks.
-
-```powershell
-npm ci
-npm run build
-npm run link-cli
-```
-
-The link installs `crucible` and the deprecated `herdr-factory` alias.
-
-Start Docker. For a new bundled deployment with free ports, set the local database credential as described in [Temporal setup](docs/REFERENCE.md#temporal-setup), then run this from the Crucible checkout. If a deployment is live, ask its owner whether to connect to it or choose separate ports.
-
-```powershell
-docker compose -f deploy/temporal/compose.yaml up -d --wait
-```
-
-The Compose project is named `herdr-factory-temporal`. The default server and UI ports are `7233` and `8233` on loopback.
-
-Change to the root of the target repository. This example assumes a Node project with tests and a configured Git identity. Use that project's actual check command.
-
-```powershell
-crucible init --check "tests=node --test" --backend-cli codex --model gpt-6.2-sol --reasoning low
-```
-
-`init` creates `crucible.json`, adds `AGENTS.md` if missing and commits the setup files. It uses the current branch as the target. If your directory is empty and you omit `--check`, it can start in [bootstrap mode](docs/REFERENCE.md#new-repositories-and-bootstrap).
-
-If `init` lists missing steering documents, ask the Orchestrator for the Architecture intake route to record them.
-
-Here is a minimal `crucible.json` for a repository targeting `main`. The Verifier inherits the default CLI and model and overrides the effort.
-
-```json
-{
-  "id": "my-tool",
-  "repo": ".",
-  "target": "main",
-  "checks": [
-    { "name": "tests", "executable": "node", "args": ["--test"], "tier": "fast" }
-  ],
-  "backend": {
-    "default": { "cli": "codex", "model": "gpt-6.2-sol", "reasoning": "low" },
-    "roles": { "verifier": { "reasoning": "medium" } }
-  }
-}
-```
-
-Save the request in `request.txt`. Describe the expected behavior and any constraints, or paste the GitHub issue URLs and say what to do with them.
-
-```powershell
-crucible intake crucible.json request.txt
-crucible dashboard
-```
-
-`intake` prints the Orchestrator's reply and the next command. A settled request that authorizes implementation can start delivery immediately. For an interactive Orchestrator, run `crucible` in the project folder.
-
-### Deliver follow-ups to one pull request
-
-Keep the integration branch in `target`. Configure `"deliveryBranches": ["feature/*"]` and use `--delivery-branch feature/json` on each fresh `intake` or `submit` for that pull request. The branch stays local. [Branch rules and start grants](docs/REFERENCE.md#feature-branch-delivery)
-
 ## Operating Crucible
 
 Project limits follow linked worktrees; projects sharing a repository share its tightest caps. A busy reservation queues work. After a timed-out check exhausts its recovery window, restore the environment and use **Re-check** on the existing ticket.
 
-| Dashboard view | What to look for |
-| --- | --- |
-| **Now** | Running and waiting tickets with their project, current role, recent activity and ticket details; filter by project, status or text, and resize columns (the view survives a refresh). Look under **History** for finished work and **Drafts** for intake drafts. |
-| **Needs you** | A question, permission request or stopped ticket with its reason and available actions. |
-| **Projects** | The dependency graph across a project's tickets. Tap a node for its pipeline, review findings and available actions. |
+Ask your superagent to start, change, re-plan, pause, resume or cancel work; it acts within the permissions you gave it and tells you what it did. On the dashboard you answer holds and approvals and override an applied decision where offered. The project menu can archive an idle project, and **Show archived** brings it back.
 
-Open **More** on a project and choose **Start work** to send a new request. With a connected superagent that holds the project's `start` grant, it goes to the superagent first (**Send to <superagent>**), and **Send to the Orchestrator directly** skips it. In a ticket, you can answer a hold or approval, override an applied decision where offered, or use **Re-check** to rerun a failed check on the held candidate. **Pause**, **Resume** and **Cancel** control unfinished goals. The project menu can archive an idle project. **Show archived** lets you bring it back.
-
-The dashboard normally listens at `http://127.0.0.1:8240`. `crucible dashboard` opens a one-use owner link. On a phone, use Tailscale Serve on the host and allow your login under `dashboard.tailscaleUsers` with the matching HTTPS origin. See [dashboard sign-in](docs/REFERENCE.md#dashboard-sign-in) for setup and revocation.
+The dashboard normally listens on port 8240 and is opened at its per-install address `http://hf-<id>.localhost:8240` (127.0.0.1 and localhost pages move there). `crucible dashboard` opens a one-use owner link. On a phone, use Tailscale Serve on the host and allow your login under `dashboard.tailscaleUsers` with the matching HTTPS origin. See [dashboard sign-in](docs/REFERENCE.md#dashboard-sign-in) for setup and revocation.
 
 Windows setup offers dashboard autostart. On an existing installation, use `crucible doctor --fix` to register a missing task and `crucible doctor --json` to check the task and dashboard. `crucible dashboard --ensure` is the background start that leaves a serving dashboard in place. See [dashboard autostart](docs/REFERENCE.md#dashboard-autostart).
 
@@ -207,7 +571,7 @@ State normally lives in `%LOCALAPPDATA%\crucible`. The worker removes eligible d
 
 ### Updates
 
-Run `crucible update --check` to see the next release and `crucible update` to install it. Setup defaults to stable. Use `crucible update --channel canary` for daily prereleases or `crucible update --channel stable` to return to the last stable release. You can also name a published version tag. Close Orchestrators before updating. Running goals keep running: update checks that their histories replay on the new release and moves them to it, or names why they must finish first. [Update procedure](docs/INSTALL.md#update)
+Run `crucible update --check` to see the next release and `crucible update` to install it. Use `crucible update --channel canary` for canaries or `crucible update --channel stable` to return to the last stable release. You can also name a published version tag. Close Orchestrators before updating. Running goals keep running: update checks that their histories replay on the new release and moves them to it, or names why they must finish first. [Update procedure](docs/INSTALL.md#update)
 
 `crucible version`, the dashboard footer and `crucible doctor` show the installed channel. The footer and doctor show available updates from that channel. Set `"checkForUpdates": false` in the installation's `.factory/installation.json` to turn off automatic checks. [Release checks](docs/REFERENCE.md#release-channels)
 
@@ -251,6 +615,8 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 | Global | `permissions` | Default access, network hosts and approval wait. |
 | Global | `dashboard` | `origins` allows external dashboard addresses. `tailscaleUsers` allows owner sign-in by Tailscale login. |
 
+Most settings have a guided command, so you rarely edit the file by hand. Run `crucible config` in the project to see every effective value and where it came from, and `crucible setup status` to see which setup stages are done.
+
 ## Develop Crucible
 
 Crucible refuses its own repository, its worktrees and other clones as targets. Make Crucible changes directly in a separate worktree and follow the [repository instructions](AGENTS.md). You can develop and test Crucible on Windows or Linux ([Linux development](docs/ENGINEERING.md#linux-development)); every change must still pass the Windows CI.
@@ -284,4 +650,4 @@ The harness runs bounded pools and runs files that hold shared machine resources
 - Execution is single-machine. Native Windows is the only supported platform for production use; Linux is for developing Crucible only.
 - Temporal bounds goal history. Current slot waiting stays inside activities to avoid repeated workflow events. Very long goals have no automatic history rollover.
 - Delivery can update a checklist Crucible created in a tracker. Acceptance checkboxes on pre-existing issues stay as written.
-- The dashboard has no push notifications.
+
