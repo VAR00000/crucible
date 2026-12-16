@@ -26,7 +26,17 @@ export interface CodebaseMemoryUsage {
  graphFailed?:number;
  graphRestarts?:number;
  shellFallbackReads?:number;
+ /** Graph calls the guard rejected or flagged (wrong project or arguments); they still count in graphCalls when the guard let them run. */
+ graphRejected?:number;
+ /** The worker started with a ready graph. */
+ graphReady?:boolean;
+ /** Workers (summed records) that started with a ready graph, and how many of those read source natively or by shell without one graph call. */
+ readyRuns?:number;
+ unusedRuns?:number;
 }
+
+/** A worker that had a ready graph, read source and never called the graph. */
+export const graphUnused=(usage:CodebaseMemoryUsage)=>usage.graphReady===true&&usage.graphCalls===0&&usage.nativeReads+usage.shellReads>0;
 
 export function readCodebaseMemoryUsage(directory?:string,invocationDirectory?:string):CodebaseMemoryUsage{
  const usage:CodebaseMemoryUsage={graphCalls:0,shellReads:0,nativeReads:0,graphToShellRatio:null};
@@ -40,6 +50,7 @@ export function readCodebaseMemoryUsage(directory?:string,invocationDirectory?:s
    if(typeof at==='number')shellReads.push(at);
   }
   if(kind==='nativeReads')usage.nativeReads++;
+  if(kind==='graphRejected')usage.graphRejected=(usage.graphRejected??0)+1;
  }
  if(usage.shellReads)usage.graphToShellRatio=usage.graphCalls/usage.shellReads;
  const lifecycle=invocationDirectory&&readCodebaseMemoryLifecycle(invocationDirectory);
@@ -69,7 +80,9 @@ export function sumCodebaseMemoryUsage(records:CodebaseMemoryUsage[]):CodebaseMe
   total.graphCalls+=record.graphCalls;
   total.shellReads+=record.shellReads;
   total.nativeReads+=record.nativeReads;
-  for(const key of ['graphCompleted','graphFailed','graphRestarts','shellFallbackReads'] as const){
+  if(record.graphReady){total.readyRuns=(total.readyRuns??0)+1;total.unusedRuns=(total.unusedRuns??0)+(graphUnused(record)?1:0);}
+  else if(record.readyRuns!==undefined){total.readyRuns=(total.readyRuns??0)+record.readyRuns;total.unusedRuns=(total.unusedRuns??0)+(record.unusedRuns??0);}
+  for(const key of ['graphCompleted','graphFailed','graphRestarts','shellFallbackReads','graphRejected'] as const){
    if(record[key]!==undefined)total[key]=(total[key]??0)+record[key];
   }
  }

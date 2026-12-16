@@ -101,9 +101,18 @@ export interface CodebaseMemoryIndexLease {path:string;token:string;invocation:s
  executableSha256:string;ownerPid:number;ownerIdentity:string;priorStatus?:'absent'|'present'|'root-mismatch'}
 const activeIndexLeaseLocks=new Map<string,{database:DatabaseSync;token:string}>();
 
+/** Why the last beginIndexLeaseLock failed when it was not another holder (e.g. a path SQLite cannot open), or undefined when it was busy. */
+let lastLockOpenError:string|undefined;
 function beginIndexLeaseLock(cache:string,project:string):DatabaseSync|undefined{
- const databasePath=codebaseMemoryIndexLeasePath(cache,project).replace(/\.json$/i,'.sqlite');let database:DatabaseSync;
- try{database=new DatabaseSync(databasePath);database.exec('PRAGMA busy_timeout=0');database.exec('BEGIN IMMEDIATE');return database;}catch{try{database!.close();}catch{}return;}
+ const databasePath=codebaseMemoryIndexLeasePath(cache,project).replace(/\.json$/i,'.sqlite');let database:DatabaseSync|undefined;
+ lastLockOpenError=undefined;
+ try{database=new DatabaseSync(databasePath);database.exec('PRAGMA busy_timeout=0');database.exec('BEGIN IMMEDIATE');return database;}
+ catch(error){
+  // Only SQLITE_BUSY/LOCKED means another holder; anything else (Windows MAX_PATH, permissions) is a failure to say, not to wait out.
+  const text=String((error as Error)?.message??error);
+  if(!/\b(?:busy|locked)\b/i.test(text))lastLockOpenError=`${text} (${databasePath.length} characters: ${databasePath})`;
+  try{database?.close();}catch{}return;
+ }
 }
 
 function finishIndexLeaseLock(database:DatabaseSync,commit:boolean):void{
@@ -247,27 +256,56 @@ export async function prepareCodebaseMemory(cwd:string,enabled=true,options:Code
 }
 
 /** Excludes concurrent Factory index writers for one exact project in the canonical account cache. */
+/** Why the last acquireCodebaseMemoryIndexLease call in this process returned no lease, for the skipped refresh's reason. */
+let lastIndexLeaseRefusal='';
+export const indexLeaseRefusal=()=>lastIndexLeaseRefusal;
+function leaseHolder(path:string):string{
+ try{const held=JSON.parse(readFileSync(path,'utf8')) as Partial<CodebaseMemoryIndexLease>;return `pid ${held.ownerPid}, invocation ${held.invocation}`;}
+ catch{return 'unreadable lease';}
+}
 export async function acquireCodebaseMemoryIndexLease(directory:string,invocation:string,workspace:string,executable:string,
  environment:NodeJS.ProcessEnv=process.env,remainingMs?:()=>number):Promise<CodebaseMemoryIndexLease|undefined>{
  const identityBudget=remainingMs&&(()=>Math.min(15_000,remainingMs()));
+ lastIndexLeaseRefusal='this process identity could not be read';
  const identity=processIdentity(process.pid,identityBudget);if(!identity)return;
  const project=codebaseMemoryProjectId(workspace),cache=codebaseMemoryCacheRoot(environment),runtime=codebaseMemoryRuntimeRoot(environment);
  const executableSha256=await sha256(executable,remainingMs&&Math.min(30_000,remainingMs()));
  remainingMs?.();
  const path=codebaseMemoryIndexLeasePath(cache,project),leaseDirectory=join(cache,'herdr-factory-index-leases');
  mkdirSync(leaseDirectory,{recursive:true});
- const database=beginIndexLeaseLock(cache,project);if(!database)return;
+ lastIndexLeaseRefusal='the graph lease lock is busy'+(activeIndexLeaseLocks.size?` (this process holds ${activeIndexLeaseLocks.size} graph lease lock${activeIndexLeaseLocks.size>1?'s':''})`:'');
+ const database=beginIndexLeaseLock(cache,project);
+ if(!database){
+  if(lastLockOpenError){lastIndexLeaseRefusal='the graph lease lock could not be opened: '+lastLockOpenError;return;}
+  // The lock is held for a lease's whole life: a live lease file means another process is indexing (skip at once); without one the lock is
+  // only held for a moment (a hook reading the graph, a retirement), which a refresh may wait out.
+  if(existsSync(path)&&indexLeaseIsLive(path,identityBudget))lastIndexLeaseRefusal=`another Factory process holds this workspace graph lease (${leaseHolder(path)})`;
+  return;
+ }
  const lease:CodebaseMemoryIndexLease={path,token:randomUUID(),invocation,workspace:resolve(workspace),project,cache,runtime:resolve(runtime),executable:resolve(executable),
   executableSha256,ownerPid:process.pid,ownerIdentity:identity};
  try{
   if(existsSync(path)){
-   if(indexLeaseIsLive(path,identityBudget))return;
+   if(indexLeaseIsLive(path,identityBudget)){lastIndexLeaseRefusal=`another Factory process holds this workspace graph lease (${leaseHolder(path)})`;return;}
    unlinkSync(path);
   }
   writeFileSync(path,JSON.stringify(lease),{flag:'wx'});
   try{writeFileSync(join(directory,'codebase-memory-index-lease.json'),JSON.stringify(lease),{flag:'wx'});activeIndexLeaseLocks.set(lease.token,{database,token:lease.token});return lease;}
-  catch{try{const current=JSON.parse(readFileSync(path,'utf8')) as CodebaseMemoryIndexLease;if(current.token===lease.token&&current.ownerIdentity===identity)unlinkSync(path);}catch{}return;}
+  catch{lastIndexLeaseRefusal='this invocation already records a graph lease';try{const current=JSON.parse(readFileSync(path,'utf8')) as CodebaseMemoryIndexLease;if(current.token===lease.token&&current.ownerIdentity===identity)unlinkSync(path);}catch{}return;}
  }finally{if(!activeIndexLeaseLocks.has(lease.token))finishIndexLeaseLock(database,false);}
+}
+
+/** Windows refuses to unlink a file another process has open for a moment (a reader of the lease): retry for up to a second. */
+function unlinkRetried(path:string):void{
+ for(let attempt=0;;attempt++){
+  try{unlinkSync(path);return;}
+  catch(error){
+   const code=(error as NodeJS.ErrnoException).code;
+   if(code==='ENOENT')return;
+   if(attempt>=20||!['EBUSY','EPERM','EACCES'].includes(code??''))throw error;
+   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);
+  }
+ }
 }
 
 /** Release only the matching invocation's lease after its native session is confirmed stopped. */
@@ -281,7 +319,12 @@ export function releaseCodebaseMemoryIndexLease(directory:string,invocation:stri
    const current=JSON.parse(readFileSync(receipt.path,'utf8')) as CodebaseMemoryIndexLease;
    if(current.invocation!==invocation||receipt.token!==current.token||receipt.path!==current.path||current.ownerIdentity!==receipt.ownerIdentity)return false;
    if(!held&&processIdentity(current.ownerPid,remainingMs&&(()=>Math.min(15_000,remainingMs())))===current.ownerIdentity)return false;
-   unlinkSync(receipt.path);unlinkSync(join(directory,'codebase-memory-index-lease.json'));released=true;return true;
+   unlinkRetried(receipt.path);unlinkRetried(join(directory,'codebase-memory-index-lease.json'));released=true;return true;
+  }catch(error){
+   // A lock this process holds is never kept after a failed release: kept, it would refuse every later lease, this process's own refresh
+   // included, until the process ends (Windows CI: a refresh that waited 30 s on its own lock). The lease file, if left, is judged by its owner.
+   if(held){activeIndexLeaseLocks.delete(receipt.token);finishIndexLeaseLock(database,false);}
+   throw error;
   }finally{if(released){activeIndexLeaseLocks.delete(receipt.token);finishIndexLeaseLock(database,true);}else if(!held)finishIndexLeaseLock(database,false);}
  }catch{return false;}
 }
@@ -304,11 +347,15 @@ function findBinary(directory:string):string|undefined{
 }
 
 /** Shared guidance for every role: the Factory has (or has not) just indexed this exact workspace. */
-export function codebaseMemoryGuidance(status:CodebaseMemoryStatus,project?:string,indexed=false):string{
+/** The graph tool names as each CLI registers them: Claude and Codex `mcp__<server>__<tool>`, Copilot `<server>-<tool>`. */
+export function codebaseMemoryToolName(cli:'claude'|'codex'|'copilot',tool:string):string{
+ return cli==='copilot'?`${CODEBASE_MEMORY_SERVER}-${tool}`:`mcp__${CODEBASE_MEMORY_SERVER}__${tool}`;
+}
+export function codebaseMemoryGuidance(status:CodebaseMemoryStatus,project?:string,indexed=false,cli?:'claude'|'codex'|'copilot'):string{
  if(status.status!=='ready')return `Codebase Memory capability is ${status.status}: ${status.reason??'unavailable'}. The graph and its tools are unavailable in this session; do not call them. Continue with current-source investigation; do not claim graph use.`;
  const projectId=project??codebaseMemoryProjectId(status.workspace!);
  const state=indexed?'Factory-indexed graph project':'Graph may be missing or stale for project';
- return `Codebase Memory. ${state} ${projectId}. When the graph tools are available, start there: find the symbol with search_graph, open its exact definition with get_code_snippet, and use trace_path in both directions for callers and callees before using Grep, Glob, rg or cat. Read only the returned line range. If the graph tools are absent, fail or return nothing useful, read current source directly with the ordinary search, read or shell tools and continue. Missing graph tools are never a reason to stop, wait or stay unready. See the codebase-memory skill for arguments and coverage checks.`;
+ return `Codebase Memory. ${state} ${projectId}. When the graph tools are available, start there, and pass project "${projectId}" in every graph call (calls without it are rejected or flagged by the guard). The tools are named like ${cli?codebaseMemoryToolName(cli,'search_graph'):'search_graph'}. Find the symbol with search_graph, open its exact definition with get_code_snippet, and use trace_path in both directions for callers and callees before using Grep, Glob, rg or cat. Read only the returned line range. If the graph tools are absent, fail or return nothing useful, read current source directly with the ordinary search, read or shell tools and continue. Missing graph tools are never a reason to stop, wait or stay unready. See the codebase-memory skill for arguments and coverage checks.`;
 }
 
 export type RunCommand=(executable:string,args:string[],options?:Record<string,unknown>)=>Promise<{stdout:string}>;

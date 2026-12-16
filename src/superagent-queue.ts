@@ -1,3 +1,4 @@
+import {superagentReach,type SuperagentReach} from './superagent-reach.ts';
 import {factoryDownAfterMs,listenerAwayMs,resumeGraceMs,type Downtime} from './factory-downtime.ts';
 import {createHash,randomUUID,timingSafeEqual} from 'node:crypto';
 import {statSync} from 'node:fs';
@@ -13,6 +14,10 @@ import {chatSessionMissing,matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteW
 export const defaultSuperagentPermissions=['status','reports','watch','answer','recheck','restart','note'] as const;
 // amend: answer a ticket hold with a free-text ruling from the person, applied as an assignment amendment (#767).
 export const superagentPermissions=[...defaultSuperagentPermissions,'amend','cancel','discard','dismiss','pause','resume','manage','schedule','start','owner'] as const;
+/** Actions an identity records when it uses its owner authority on its own start grant or permissions (public #67). */
+export const selfApprovalActions=['self-approve start','self-change permissions'] as const;
+/** Permissions that act on other identities or on every project, so an identity never grants them to itself under owner authority for named projects (public #67). */
+const globalPermissions:readonly SuperagentPermission[]=['manage'];
 /** An owner grant for every project, rather than for named projects. */
 export const allProjects='*';
 const matchesKind=(kind:string,events:string[])=>events.includes(kind)||kind==='stalled'&&events.includes('needs-owner');
@@ -38,7 +43,9 @@ export type SuperagentAction={id:number;time:string;superagent:string;event:stri
   result:string;goal?:string;outcome?:string;authority?:'owner'};
 export type SuperagentRegistration={name:string;project?:string;goal?:string;events:WatchKind[];method:'wait'|'command'|'webhook'|'superagent';paused:boolean;
   lastEvent:string|null;lastWake:string|null;lastWakeResult:string|null;
-  chat?:{session:string;failure:string|null;replacementFailures?:{session:string;reason:string}[]};superagent?:SuperagentIdentity};
+  chat?:{session:string;failure:string|null;replacementFailures?:{session:string;reason:string}[]};superagent?:SuperagentIdentity;
+  /** How this registration is reached, from the one function the Superagent page and doctor share (#72). */
+  reach:SuperagentReach};
 export type SuperagentEventView={event:WatchEvent;status:'pending'|'claimed'|'handled'|'unhandled';registrations:string[];
   bannerOpen?:false;
   escalationOpen?:false;
@@ -49,7 +56,7 @@ export type SuperagentEventView={event:WatchEvent;status:'pending'|'claimed'|'ha
   deferred?:{by:string;since:string;reason:string;goal?:string;until?:string;
     hold?:{type:NonNullable<WatchCandidate['holdType']>;id?:string;outcome?:string}}};
 export type SuperagentSnapshot={detectorHeartbeat:string|null;registrations:SuperagentRegistration[];schedules:SuperagentSchedule[];
-  events:SuperagentEventView[];log:SuperagentAction[];answers?:SuperagentAction[];permissions?:readonly SuperagentPermission[]};
+  events:SuperagentEventView[];log:SuperagentAction[];answers?:SuperagentAction[];/** Owner warnings the queue raises itself (self-approvals, public #67). */notices?:string[];permissions?:readonly SuperagentPermission[]};
 export type SuperagentEscalation=(event:WatchEvent,superagent:string,reason:string,now:number)=>void;
 const pickupMissed='Pick-up deadline missed.';
 export class SuperagentPickupExpired extends Error {
@@ -470,6 +477,66 @@ export class SuperagentQueue {
   }
 
   /**
+   * The identity's own change under owner authority (public #67): re-approves its start grant for one project and/or changes its own
+   * permissions, with the reason on the record. Checked again here, whatever the caller verified: the project must be one the identity
+   * holds owner authority for; `owner` is never changed; a start grant is only replaced, never created. Permissions are global, so the
+   * identity changes permissions other than start only when its owner authority covers its whole scope: `*`, or exactly its one project.
+   */
+  selfApprove(name:string,change:{project:string;grant:SuperagentPermission[];revoke:SuperagentPermission[];reason:string;snapshot?:ProjectStartGrant;
+    startDetail?:string},now=Date.now()){
+    const {project,grant,revoke,reason,snapshot,startDetail}=change;
+    const forbidden=[...grant,...revoke].find(permission=>permission==='owner'||!superagentPermissions.includes(permission));
+    if(forbidden!==undefined)throw Error(`Only the owner can change ${forbidden}.`);
+    return this.transact(()=>{
+      const current=identity(this.credential(name),now),projects=current.ownerProjects??[];
+      if(!projects.includes(project)&&!projects.includes(allProjects))
+        throw Error(`Missing permission 'owner' for project ${project}. The owner can grant it with crucible superagent permissions ${name} --grant owner --project ${project}.`);
+      const grantStart=grant.includes('start')&&!revoke.includes('start'),revokeStart=revoke.includes('start');
+      // `manage` pauses and resumes any superagent, so it acts across identities and projects: owner authority for one project never covers it.
+      const crossProject=grant.find(permission=>globalPermissions.includes(permission));
+      if(crossProject&&!projects.includes(allProjects))
+        throw Error(`${crossProject} acts across identities and projects, so an identity cannot grant it to itself with owner authority for ${projects.map(item=>item===allProjects?'all projects':item).join(', ')}. `+
+          `The owner can grant ${crossProject} with crucible superagent permissions ${name} --grant ${crossProject}, or grant owner authority for all projects with crucible superagent permissions ${name} --grant owner.`);
+      const others=[...grant,...revoke].filter(permission=>permission!=='start');
+      const scope=JSON.parse(String(this.db.prepare('SELECT document FROM watch_registrations WHERE name=?').get(name)!.document));
+      if(others.length&&!projects.includes(allProjects)&&(scope.goal||scope.project!==project||projects.some(item=>item!==project)))
+        throw Error(`Permissions are global, so an identity changes its own permissions other than start only when its owner authority covers its whole scope. `+
+          `${name} is scoped to ${scope.project?`project ${scope.project}${scope.goal?` goal ${scope.goal}`:''}`:'every project'} and holds owner authority for ${projects.map(item=>item===allProjects?'all projects':item).join(', ')}. `+
+          `The owner can widen it with crucible superagent permissions ${name} --grant owner (all projects), or scope ${name} to project ${project} alone with owner authority for ${project} only.`);
+      let startGrants=current.startGrants??[];
+      const rows:SuperagentAction[]=[];
+      if(grantStart||revokeStart){
+        const held=startGrants.find(item=>item.project===project);
+        if(grantStart&&(!held||snapshot?.project!==project))throw Error(`${name} holds no start grant for ${project}: the owner grants the first one.`);
+        startGrants=startGrants.filter(item=>item.project!==project);
+        if(grantStart)startGrants.push(snapshot!);
+        rows.push(this.append({superagent:name,action:'self-approve start',reason,
+          decision:`Project ${project}\n${grantStart?startDetail??'Re-approved':'Revoked its own start grant'}`,result:'ok'},now));
+      }
+      const stored=(JSON.parse(String(this.db.prepare('SELECT permissions FROM watch_superagents WHERE name=?').get(name)!.permissions)) as SuperagentPermission[])
+        .filter(permission=>permission!=='start'&&permission!=='owner');
+      const next=[...new Set([...stored,...grant])].filter(permission=>permission!=='start'&&!revoke.includes(permission));
+      if(others.length){
+        rows.push(this.append({superagent:name,action:'self-change permissions',reason,
+          decision:`Project ${project}\nWas: ${stored.join(', ')||'none'}\nNow: ${next.join(', ')||'none'}`,result:'ok'},now));
+      }
+      this.db.prepare('UPDATE watch_superagents SET permissions=?,start_grants=? WHERE name=?').run(JSON.stringify(next),JSON.stringify(startGrants),name);
+      return rows;
+    });
+  }
+
+  /** Notice lines for self-approvals the owner has not yet marked handled; a record, not a gate. The dashboard and the watcher both show them (public #67). */
+  selfApprovalNotices():string[]{
+    const rows=this.db.prepare(`SELECT id,superagent,body FROM watch_superagent_log WHERE json_extract(body,'$.action') IN (${selfApprovalActions.map(()=>'?').join(',')})
+      ORDER BY id DESC LIMIT 20`).all(...selfApprovalActions) as {id:number;superagent:string;body:string}[];
+    return rows.filter(row=>this.metaValue('selfapprove-ack:'+row.id)===undefined).map(row=>{
+      const body=JSON.parse(row.body) as SuperagentAction,project=/^Project (.*)$/m.exec(body.decision??'')?.[1]??'a project',weakened=/^Weakened: (.*)$/m.exec(body.decision??'')?.[1];
+      return `Action log entry #${row.id}: Superagent ${row.superagent} used owner authority: ${body.action==='self-approve start'?'re-approved its own start grant':'changed its own permissions'} for ${project}. `+
+        (weakened?`Checks weakened: ${weakened}. `:'')+`Review it in the action log on the Superagent page, then mark this notice handled.`;
+    });
+  }
+
+  /**
    * Replaces a project's start grant with its current approved snapshot, only while the stored grant is still `previous`, when the
    * only change is the bootstrap checks carried over from the project's own delivered setup ticket (#42). The replaced checks hash
    * stays in `carried`, so a goal admitted under it still counts as admitted by this grant.
@@ -495,8 +562,9 @@ export class SuperagentQueue {
    * so a refused project leaves everything as it was (#828, dashboard).
    */
   setPermissionsAndOwnerProjects(name:string,grant:SuperagentPermission[],revoke:SuperagentPermission[],projects:string[],now=Date.now()){
-    if([...grant,...revoke].some(p=>p==='start'||p==='owner'||!superagentPermissions.includes(p)))
-      throw Error('Choose permissions from '+superagentPermissions.filter(p=>p!=='start'&&p!=='owner').join(', ')+'.');
+    const perProject=['start','owner'];
+    if([...grant,...revoke].some(p=>perProject.includes(p)||!superagentPermissions.includes(p)))
+      throw Error('Choose permissions from '+superagentPermissions.filter(p=>!perProject.includes(p)).join(', ')+'.');
     return this.transact(()=>{
       this.applyPermissions(name,grant,revoke,undefined,now);
       const current=identity(this.credential(name),now).ownerProjects??[],wanted=[...new Set(projects)];
@@ -913,7 +981,7 @@ export class SuperagentQueue {
     const settle=event.kind==='goal-ended'&&event.state==='delivered';
     const targets=this.db.prepare(`SELECT o.name,o.pickup,o.credential,
       json_extract(r.document,'$.wake.method')='superagent' AS automatic,
-      (c.name IS NOT NULL AND coalesce(l.paused,0)=0) AS connected,
+      (c.name IS NOT NULL AND c.failure IS NULL AND coalesce(l.paused,0)=0) AS connected,
       (coalesce(l.paused,0)=0 AND o.heartbeat<=? AND o.heartbeat+o.listening>?) AS listening
       FROM watch_superagents o JOIN watch_registrations r USING(name) LEFT JOIN watch_listeners l USING(name)
       LEFT JOIN watch_superagent_chats c USING(name)
@@ -1297,10 +1365,13 @@ export class SuperagentQueue {
   /** Close a warning and all of its escalations without answering any underlying goal hold. */
   markWarningHandled(id:string,now=Date.now()):boolean{
     return this.transact(()=>{
-      const event=this.db.prepare(`SELECT e.kind,json_extract(e.body,'$.relatedEvent') AS related,w.escalated,w.warning_handled_at
+      const event=this.db.prepare(`SELECT e.kind,json_extract(e.body,'$.relatedEvent') AS related,json_extract(e.body,'$.detail') AS detail,w.escalated,w.warning_handled_at
         FROM watch_events e LEFT JOIN watch_superagent_work w USING(seq) WHERE e.id=?`).get(id);
       if(!event||event.kind!=='banner'&&event.kind!=='escalation'&&event.escalated==null)return false;
       if(event.warning_handled_at!=null)return true;
+      // Marking a self-approval warning handled is the owner's acknowledgement of that log entry.
+      const noticed=/^Action log entry #(\d+): Superagent \S+ used owner authority: /.exec(String(event.detail??''))?.[1];
+      if(noticed)this.setMetaValue('selfapprove-ack:'+noticed,1);
       const source=event.kind==='escalation'?event.related??null:id;
       const closed=this.db.prepare(`UPDATE watch_events SET replay_only=1 WHERE
         kind='banner' AND id=? OR kind='escalation' AND (id=? OR json_extract(body,'$.relatedEvent')=?) RETURNING seq`)
@@ -1659,9 +1730,10 @@ export class SuperagentQueue {
       const {name,project,goal,events,wake}=JSON.parse(String(row.document));
       const event=newest.get(name,row.document!,project??null,project??null,goal??null,goal??null,row.created!);
       const superagent=superagents.get(name),waking=superagent&&this.waking(name,now);
-      return {name,project,goal,events,method:wake.method,paused:!!row.paused,lastEvent:(event?.id??row.last_event??null) as string|null,
+      const view={name,project,goal,events,method:wake.method,paused:!!row.paused,lastEvent:(event?.id??row.last_event??null) as string|null,
         lastWake:time(row.last_wake as number|null),lastWakeResult:(row.result??null) as string|null,
         ...(chats.has(name)?{chat:chats.get(name)}:{}),superagent:waking?{...superagent!,waking}:superagent};
+      return {...view,reach:superagentReach(view)};
     });
   }
 
@@ -1733,7 +1805,7 @@ export class SuperagentQueue {
     });
     const answers=legacy?[]:this.db.prepare('SELECT body FROM watch_superagent_answers WHERE goal IN (SELECT value FROM json_each(?))').all(JSON.stringify(goals))
       .map(row=>JSON.parse(String(row.body)) as SuperagentAction);
-    return {detectorHeartbeat:detector?time(Number(detector.value)):null,registrations,schedules:legacy?[]:this.schedules(),events,log:legacy?[]:this.log(),answers,
+    return {detectorHeartbeat:detector?time(Number(detector.value)):null,registrations,schedules:legacy?[]:this.schedules(),events,log:legacy?[]:this.log(),answers,notices:legacy?[]:this.selfApprovalNotices(),
       permissions:superagentPermissions};
   }
 }

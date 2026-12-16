@@ -11,6 +11,7 @@ import {evaluateCoverage,findCoverageReport,parseCoverageReport} from '../src/co
 import type {Invocation} from '../src/herdr.ts';
 import {loadProject,parseProjectChecks} from '../src/project.ts';
 import {suggestQualityChecks} from '../src/quality-suggestions.ts';
+import {coverlet} from './coverlet-report.ts';
 const policyModule:string='../src/temporal/policy.mjs';
 const {preparePolicy}=await import(policyModule) as {preparePolicy:(...args:unknown[])=>Promise<{checks?:Invocation[];finding?:string}>};
 
@@ -185,4 +186,51 @@ test('setup suggests lint and coverage per stack and proposes tools the reposito
     ['lint','dotnet format',true,'format App.sln --verify-no-changes'],
     ['coverage','coverlet',true,'test App.Tests/App.Tests.csproj --nologo --collect XPlat Code Coverage --results-directory TestResults/crucible-coverage']]);
   assert.deepEqual(suggestQualityChecks(repo,['README.md']),[]);
+});
+
+const coverletFile={path:'src\\Calculator.cs',lines:{covered:5,total:6},branches:{covered:1,total:2}};
+
+test('an unmodified coverlet report gives its line and branch totals (#73)',()=>{
+  const parsed=parseCoverageReport(coverlet);
+  assert.equal(parsed.format,'cobertura');
+  assert.equal(parsed.files.length,1);
+  assert.ok(parsed.files[0]!.path.endsWith('Calculator.cs'));
+  assert.deepEqual({...parsed.files[0]!,path:'src\\Calculator.cs'},coverletFile);
+  assert.equal(parsed.branchesValid,2);
+});
+
+test('Cobertura branch flags and attributes are read in any case, quote style and order',()=>{
+  const lower=parseCoverageReport(coverlet.replaceAll('branch="True"','branch="true"').replaceAll('branch="False"','branch="false"'));
+  assert.deepEqual(lower.files,parseCoverageReport(coverlet).files);
+  const upper=parseCoverageReport(coverlet.replaceAll('branch="True"','branch="TRUE"'));
+  assert.deepEqual(upper.files,lower.files);
+  // Single quotes, spaces around the equals sign, a different attribute order and a self-closing empty class.
+  const loose=`<coverage branches-valid='2'><packages><package><classes>
+    <class name='Empty' filename='src/empty.py' line-rate='1' />
+    <class line-rate='1' filename = 'src/a.py' name='A'><lines>
+      <line condition-coverage='100% (2/2)' branch='True'  hits='1' number='4'/>
+      <line  hits = '0'   number = '5' branch = 'False' />
+    </lines></class></classes></package></packages></coverage>`;
+  assert.deepEqual(parseCoverageReport(loose),{format:'cobertura',branchesValid:2,files:[
+    {path:'src/empty.py',lines:{covered:0,total:0},branches:{covered:0,total:0}},
+    {path:'src/a.py',lines:{covered:1,total:2},branches:{covered:2,total:2}}]});
+  // A byte order mark does not hide the first record of an LCOV report.
+  assert.deepEqual(parseCoverageReport('\uFEFF'+lcov([['src/a.js',[1],[1]]])).files,
+    [{path:'src/a.js',lines:{covered:1,total:1},branches:{covered:1,total:1}}]);
+});
+
+test('the check names a report that declares branches but yields none instead of calling it no branch data (#73)',t=>{
+  const repo=scratch(t,'hf-coverage-declared-');
+  mkdirSync(join(repo,'coverage'));
+  const unreadable=coverlet.replaceAll(/ branch="(True|False)"/g,' branch="maybe"');
+  writeFileSync(join(repo,'coverage','cobertura.xml'),unreadable);
+  const result=evaluateCoverage(repo,{report:'coverage/cobertura.xml',minBranches:40},[]);
+  assert.match(result.failure??'',/declares 2 valid branches \(branches-valid\) but no branch lines could be read from it/);
+  assert.doesNotMatch(result.failure??'',/has no branches data to compare/);
+  writeFileSync(join(repo,'coverage','cobertura.xml'),coverlet);
+  const read=evaluateCoverage(repo,{report:'coverage/cobertura.xml',minBranches:40},[]);
+  assert.equal(read.failure,undefined);
+  assert.equal(read.summary?.total.branches.percent,50);
+  assert.equal(read.summary?.total.lines.percent,83.33);
+  assert.equal(evaluateCoverage(repo,{report:'coverage/cobertura.xml',minBranches:60},[]).failure?.split('\n')[0],'branches coverage 50% is below the minimum 60%.');
 });

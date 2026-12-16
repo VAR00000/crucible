@@ -1,11 +1,11 @@
-import {appendFileSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
+import {appendFileSync,readFileSync} from 'node:fs';
 import {dirname,join,} from 'node:path';
 import {samePath} from './path-identity.ts';
-import {randomUUID} from 'node:crypto';
 import {evaluateMvpHook,mvpHookResponse,readMvpHookPolicy} from './mvp-hook.ts';
 import {guardCommandShape} from './guard-command-corpus.ts';
-import {resolveCodebaseMemoryLimits} from './codebase-memory-limits.ts';
-import {indexInvocationCodebaseMemory,isCodebaseMemoryCommitTool,nativeHookToolCall,recordCodebaseMemoryUsage,upstreamCodebaseMemoryContext} from './codebase-memory-hooks.ts';
+import {beginCommitRefresh} from './codebase-memory-refresh.ts';
+import {codebaseMemoryHookUsagePath} from './codebase-memory-usage.ts';
+import {isCodebaseMemoryCommitTool,isCodebaseMemoryGraphTool,nativeHookToolCall,recordCodebaseMemoryUsage,upstreamCodebaseMemoryContext} from './codebase-memory-hooks.ts';
 
 const provider=process.argv[2],path=process.argv[3];
 if(provider!=='copilot'&&provider!=='codex'&&provider!=='claude')throw Error('Unsupported factory hook host');
@@ -42,10 +42,11 @@ try{
   }
  }else if(event==='PostToolUse'){
   if(memory&&policy.refreshCodebaseMemory&&isCodebaseMemoryCommitTool(payload)){
-   await indexInvocationCodebaseMemory(invocationDirectory,policy.invocation,memory,resolveCodebaseMemoryLimits().hookRefreshSeconds*1000,(name,value)=>{
-    const temporary=join(invocationDirectory,name+'-'+randomUUID()+'.tmp');
-    writeFileSync(temporary,JSON.stringify(value),{flag:'wx'});renameSync(temporary,join(invocationDirectory,name+'.json'));
-   });
+   // The refresh runs detached and lease-guarded, never inside this hook, so the worker is not held up and no hook timeout limits it.
+   const {notice}=await beginCommitRefresh(invocationDirectory,path,memory.workspace);
+   if(notice){
+    response=provider==='copilot'?{additionalContext:notice}:{hookSpecificOutput:{hookEventName:'PostToolUse',additionalContext:notice}};
+   }
   }else if(memory&&(provider==='copilot'||provider==='claude'))response=await upstreamCodebaseMemoryContext(memory,provider,event,payload);
  }else{
   let decision=evaluateMvpHook(policy,provider,payload,path);
@@ -60,6 +61,7 @@ try{
     rule:decision.readDenial?.rule??decision.classification??'INVOCATION_SCOPE',path:decision.readDenial?.path,
     reason:decision.reason,buildStep:decision.buildStep,command:command??called?.slice(0,4096)??tool,
    })+'\n');
+   if(tool&&isCodebaseMemoryGraphTool(String(tool)))appendFileSync(codebaseMemoryHookUsagePath(directory),JSON.stringify({kind:'graphRejected',at:Date.now()})+'\n','utf8');
    if(!decision.allowed&&policy.mode==='change'&&decision.reason&&command)
     decision={...decision,reason:decision.reason+'\nGuard denial record '+JSON.stringify({command,at})};
   }catch(error){process.stderr.write('Could not record the guard event: '+String(error)+'\n');}

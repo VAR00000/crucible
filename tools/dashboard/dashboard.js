@@ -497,9 +497,15 @@ function approvalBlock(goal, buttons) {
     // The answer comes after the exact request: the command, where it runs, what it asks for and which ticket.
     buttons.length?actionBar(buttons.map(({action,...display})=>actionItem(goal,action,approvalExtra(goal),display)),'Answer the approval'):null);
 }
-function memoryUsageLine(usage) {
-  return usage?h('p',{class:'muted'},'Last worker · '+usage.graphCalls+' graph calls (attempted) vs '+usage.shellReads+' shell reads',
-    Number.isFinite(usage.graphToShellRatio)?' ('+usage.graphToShellRatio.toFixed(2)+' per shell read)':''):null;
+function memoryUsageLine(usage,byRole) {
+  if(!usage)return null;
+  const roles=byRole&&Object.keys(byRole).length?Object.entries(byRole):[['workers',usage]];
+  const ratio=entry=>Number.isFinite(entry.graphToShellRatio)?entry.graphToShellRatio:entry.shellReads>0?entry.graphCalls/entry.shellReads:undefined;
+  const describe=entry=>entry.graphCalls+' graph calls (attempted) · '+entry.nativeReads+' native reads · '+entry.shellReads+' shell reads'+
+    (ratio(entry)!==undefined?' ('+ratio(entry).toFixed(2)+' per shell read)':'')+
+    (entry.graphRejected?' · '+entry.graphRejected+' graph calls rejected by the guard':'');
+  const unused=usage.unusedRuns?h('p',{class:'muted'},'The graph was ready but never queried in '+usage.unusedRuns+' of '+usage.readyRuns+' workers that read source.'):null;
+  return h('div',{class:'memory-usage'},roles.map(([role,entry])=>h('p',{class:'muted'},role.charAt(0).toUpperCase()+role.slice(1)+' · '+describe(entry))),unused);
 }
 function guardObservationLine(count) {
   return count?h('p',{class:'muted'},'Guard would have blocked '+count+' '+(count===1?'command':'commands')):null;
@@ -759,7 +765,43 @@ function projectMenu(block, openGraph) {
       ? actionItem(undefined,'unarchive',{project:block.id},{label:'Unarchive project',why:'Shows it on the tabs and in the picker again.'})
       : {label:'Archive project',danger:true,why:'Hides it from the tabs and the picker; its history stays.',key:actionKey(undefined,'archive',{project:block.id}),
         run:()=>{if (confirm('Archive '+block.name+'? It leaves the tabs and the picker; its history stays and Show archived brings it back.')) return act(undefined,'archive',{project:block.id});}}];
+  items.push({label:'Remove project',danger:true,why:'Removes it completely: goals, evidence, worktrees and branches. The repository stays.',
+    key:actionKey(undefined,'remove-project',{project:block.id}),run:()=>removeProjectDialog(block)});
   return h('div',{class:'project-menu'},moreMenu(items.map(item=>({...item})),block.name));
+}
+/** Remove project: the same preview as crucible project remove --dry-run, and the owner types the project ID to confirm. */
+async function removeProjectDialog(block) {
+  let data;
+  try {
+    const response = await fetch('/api/project-removal?'+new URLSearchParams({project:block.id}),{headers:ownerHeaders(),cache:'no-store',signal:AbortSignal.timeout(30000)});
+    data = await response.json();
+  } catch {data = {problem:'The dashboard did not answer. Is it still running?'};}
+  if (!data.preview) {toast(data.problem??'The removal preview is unavailable.','error');return;}
+  const preview = data.preview, blocked = preview.blocking.length>0;
+  const dialog = h('dialog',{class:'remove-project','aria-label':'Remove project '+block.id});
+  const typed = h('input',{type:'text',id:'remove-project-id','aria-label':'Type the project ID to confirm',autocomplete:'off',placeholder:block.id});
+  const identities = preview.identities.map(identity=>h('label',{class:'remove-identity'},
+    h('input',{type:'checkbox','data-identity':identity.name}),' Also remove superagent identity '+identity.name+' ('+identity.note+')'));
+  const discard = preview.unlanded.length ? h('label',{class:'remove-unlanded'},h('input',{type:'checkbox',id:'remove-unlanded'}),
+    ' Delete the '+preview.unlanded.length+' branch(es) whose commits exist nowhere else') : null;
+  const remove = h('button',{type:'button',class:'danger',disabled:true},'Remove project');
+  const refresh = () => {
+    remove.disabled = blocked || typed.value!==block.id || (discard!==null && !dialog.querySelector('#remove-unlanded').checked);
+  };
+  typed.addEventListener('input',refresh);
+  dialog.addEventListener('change',refresh);
+  remove.addEventListener('click',async()=>{
+    const removeIdentities = [...dialog.querySelectorAll('[data-identity]')].filter(box=>box.checked).map(box=>box.dataset.identity);
+    remove.disabled = true;
+    const ok = await act(undefined,'remove-project',{project:block.id,confirm:typed.value,removeIdentities,discardUnlanded:discard!==null});
+    if (ok) dialog.close(); else refresh();
+  });
+  dialog.append(h('h2',null,'Remove project '+block.id),h('pre',{class:'remove-preview'},data.text),...identities,discard,
+    h('p',null,blocked?'End the goals above first; removal is refused while they run.':'Type the project ID to confirm. This cannot be undone.'),typed,
+    h('div',{class:'actions'},h('button',{type:'button',class:'secondary',onclick:()=>dialog.close()},'Cancel'),remove));
+  dialog.addEventListener('close',()=>dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
 }
 const ACCENTS = 6;
 /** Each project keeps its colour: its place among the registered projects. */

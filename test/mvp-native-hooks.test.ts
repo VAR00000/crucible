@@ -307,3 +307,22 @@ test('an unresponsive owned guard is denied and physically stopped inside the na
  assert.equal(JSON.parse(run.stdout).hookSpecificOutput.permissionDecision,'deny');
  const recorded=JSON.parse(readFileSync(owner,'utf8'));assert.notEqual(processIdentity(recorded.pid),recorded.identity,'Owned child must actually exit; preserve any reused PID');
 });
+
+test('the post-commit graph refresh does not depend on the hook timeout: every CLI registers the same short PostToolUse hook whatever hookRefreshSeconds says (#71)',()=>{
+ const spec=invocation('post-commit-cbm','change'),executable=join(home,'codebase-memory-mcp.exe');
+ spec.codebaseMemoryStatus={status:'ready',version:'0.12.1',executable,workspace:home};
+ spec.codebaseMemoryLaunchArgs=['--additional-mcp-config=bound'];
+ const previous=process.env.CRUCIBLE_CONFIG,config=join(home,'refresh-config.json');
+ try{
+  const timeouts=(hookRefreshSeconds:number)=>{
+   writeFileSync(config,JSON.stringify({codebaseMemoryLimits:{hookRefreshSeconds}}));
+   process.env.CRUCIBLE_CONFIG=config;
+   const guard=prepareMvpHooks({...spec,id:'post-commit-'+hookRefreshSeconds,directory:join(spec.directory,'p'+hookRefreshSeconds)})!;
+   const copilot=JSON.parse(readFileSync(join(guard.plugin,'hooks','hooks.json'),'utf8')).hooks.postToolUse[0];
+   return {claude:guard.claudeHooks.hooks.PostToolUse![0]!.hooks[0]!.timeout,codex:guard.codexHooks.PostToolUse![0]!.hooks[0]!.timeout,copilot:copilot.timeoutSec};
+  };
+  const short=timeouts(5.5),long=timeouts(300);
+  assert.deepEqual(long,short,'a longer refresh budget changes no hook timeout: the refresh runs outside the hook');
+  assert.deepEqual(short,{claude:15,codex:15,copilot:15});
+ }finally{if(previous===undefined)delete process.env.CRUCIBLE_CONFIG;else process.env.CRUCIBLE_CONFIG=previous;}
+});

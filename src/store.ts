@@ -25,7 +25,7 @@ import {verifiedResult,type AssignmentResult,type AssignmentWait} from './assign
 import {validateAssignments,type AssignmentOrigin} from './assignments.ts';
 import {clearGoalRequested,isClearGoalRequest,clearablePhase} from './native-goal-clear.ts';
 import type {MergeReviewRequest,MergePreservation} from './merge-preservation.ts';
-import {openTracker,projectTracker,ticketIdentity} from './tracker.ts';
+import {boundTicketIdentity,openTracker,projectTracker,ticketIdentity} from './tracker.ts';
 import {activeRelease} from './release.ts';
 import {openReadOnlyDatabase} from './sqlite-read-only.ts';
 import {initializeFactorySchema} from './factory-schema.ts';
@@ -1487,6 +1487,44 @@ export class FactoryStore {
       const delivery=(JSON.parse(String(row.document)) as Intake).temporalProject;
       return delivery?.delivery?.branch===branch&&delivery.repo===repo;
     });
+  }
+
+  /**
+   * Deletes every record of one project in a single transaction: its goals, assignments with their events, tickets, landings,
+   * glassbox reviews, backfill claims and the registration itself, and clears a selection that names it. Records of other
+   * projects, also those on the same repository, stay. Safe to run again.
+   */
+  removeProjectRecords(project:string,intakeIds:string[]):{intakes:number;jobs:number;events:number;tickets:number;landings:number}{
+    const ids=JSON.stringify(intakeIds),exists=(table:string)=>!!this.database.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table);
+    this.database.exec('BEGIN IMMEDIATE');
+    try{
+      const owned="SELECT id FROM jobs WHERE json_extract(document,'$.project')=? OR id IN (SELECT value FROM json_each(?))";
+      const jobIds=this.database.prepare('SELECT jobs.id FROM jobs WHERE jobs.id IN ('+owned+')').all(project,
+        JSON.stringify(this.intakes(project).flatMap(intake=>[intake.job,...intake.jobs??[],...intake.previousJobs??[]].filter((id):id is string=>!!id))));
+      const jobList=JSON.stringify(jobIds.map(row=>String(row.id)));
+      const count=(sql:string,...args:(string|number)[])=>Number(this.database.prepare(sql).run(...args).changes);
+      const events=count('DELETE FROM events WHERE job_id IN (SELECT value FROM json_each(?))',jobList);
+      const jobs=count('DELETE FROM jobs WHERE id IN (SELECT value FROM json_each(?))',jobList);
+      if(exists('tickets')&&exists('ticket_backfill_comments')){
+        // A backfill claim is keyed by its ticket's identity; claims for tickets another goal still binds stay.
+        const identities=(sql:string)=>new Set(this.database.prepare(sql).all(ids)
+          .map(row=>JSON.parse(String(row.document)) as {ticket?:import('./tracker.ts').TicketRef})
+          .flatMap(binding=>(binding.ticket&&boundTicketIdentity(binding.ticket))||[]));
+        const kept=identities('SELECT document FROM tickets WHERE intake NOT IN (SELECT value FROM json_each(?))');
+        for(const identity of identities('SELECT document FROM tickets WHERE intake IN (SELECT value FROM json_each(?))'))
+          if(!kept.has(identity))count('DELETE FROM ticket_backfill_comments WHERE identity=?',identity);
+      }
+      const tickets=exists('tickets')?count('DELETE FROM tickets WHERE intake IN (SELECT value FROM json_each(?))',ids):0;
+      const landings=exists('ticket_landings')?count('DELETE FROM ticket_landings WHERE project=?',project):0;
+      if(exists('glassbox_reviews'))count("DELETE FROM glassbox_reviews WHERE json_extract(document,'$.project')=? OR json_extract(document,'$.intake') IN (SELECT value FROM json_each(?))",project,ids);
+      const intakes=count('DELETE FROM intakes WHERE id IN (SELECT value FROM json_each(?)) OR json_extract(document,\'$.project\')=?',ids,project);
+      const selection=this.selection();
+      if(selection.active===project||selection.requested===project)
+        this.database.prepare('UPDATE selection SET document = ? WHERE id = 1').run(JSON.stringify({revision:selection.revision+1}));
+      count('DELETE FROM projects WHERE id=?',project);
+      this.database.exec('COMMIT');
+      return {intakes,jobs,events,tickets,landings};
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
   projects(): Project[] {

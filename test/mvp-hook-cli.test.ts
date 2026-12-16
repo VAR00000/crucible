@@ -183,8 +183,8 @@ for(const role of ['developer','verifier'] as const)test(`the ${role} CLI admits
   assert.ok(Number.isFinite(Date.parse(event.at)));assert.ok(event.rule);assert.ok(event.reason);
   assert.equal(blockedByMvpGuard(fixture,{command:event.command,at:event.at}),undefined);
  }
- assert.deepEqual(events.map(event=>event.reason),[
-  'codebase_memory_read_arguments_unbound',
+ assert.match(events[0].reason,/^codebase_memory_read_arguments_unbound: search_graph takes project "[^"]+" and only name_pattern, label, file_pattern, limit$/);
+ assert.deepEqual(events.slice(1).map(event=>event.reason),[
   'Read scope requires literal shell arguments without expansion, redirection or multiline scripts',
   ...(role==='verifier'?['Project checks and tests may execute only in Developer change mode']:[]),
   'Read scope requires separate shell arguments with balanced quotes',
@@ -854,7 +854,7 @@ test('usage receipt counts admitted graph calls and shell reads across native ho
  assert.equal(send('copilot',{toolName:'powershell',toolArgs:JSON.stringify({command:'Get-Content src/example.ts'})}),'');
  assert.equal(send('claude',{hook_event_name:'PreToolUse',tool_name:'Read',tool_input:{file_path:'src/example.ts'}}),'');
  assert.equal(send('codex',{hook_event_name:'PreToolUse',tool_name:'Bash',tool_input:{command:'git status --short'}}),'');
- assert.deepEqual(readCodebaseMemoryUsage(root),{graphCalls:1,shellReads:2,nativeReads:1,graphToShellRatio:0.5});
+ assert.deepEqual(readCodebaseMemoryUsage(root),{graphCalls:1,shellReads:2,nativeReads:1,graphToShellRatio:0.5,graphRejected:1},'a rejected graph call is counted apart from the admitted ones');
 });
 
 test('session hooks report the recorded index when upstream cannot supply context',()=>{

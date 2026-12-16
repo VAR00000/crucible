@@ -56,7 +56,7 @@ State is the goal or ticket `state` in the dashboard data (`/api/dashboard`); a 
 
 The Projects graph uses one word per ticket phase: queued tickets show **Not started**, blocked ones **Needs you** (legend: Blocked, needs you), and waits outside the Factory **External wait**.
 
-Step texts beside the label say more, for example **Delivery not confirmed**: the goal finished but its commits are not found on the target. When the change did land (for example squash-merged by hand), record the landing.
+Step texts beside the label say more, for example **Delivery not confirmed**: the goal finished but its commits are not found on the target. When the change did land (for example squash-merged by hand), record the landing with `crucible land <goal> <base>..<tip> --outcome <key>`, the command `crucible doctor` names for the same unconfirmed delivery.
 
 ## Goal results and `crucible status`
 
@@ -110,6 +110,6 @@ The owner grants these to a superagent identity; only `start` and `owner` name p
 | `manage` | pause and resume superagent listeners |
 | `schedule` | set reminders |
 | `start` | start requests on the granted project (a start grant pins its checks and worker policy) |
-| `owner` | act with owner authority over goals of the listed projects (`ownerProjects`, `*` for all) |
+| `owner` | act with owner authority over goals of the listed projects (`ownerProjects`, `*` for all); also re-approve your own stale `start` grant for those projects and, when it covers your whole scope, change your own permissions, with `--as` (never `owner` itself) |
 
 Permissions, identities and the dashboard stay with the owner.

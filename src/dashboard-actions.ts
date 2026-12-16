@@ -60,7 +60,9 @@ export interface ActionRequest {kind:string; intake?:string; text?:string; proje
   /** The worker request an approve or decline answers. */
   invocation?:string; thread?:string; request?:string|number;
   /** The open question and the answer the owner tapped, or the decision Override revokes. */
-  hold?:string; answer?:string; decision?:string}
+  hold?:string; answer?:string; decision?:string;
+  /** Remove project: the project ID the owner typed, the superagent identities to remove with it, and the unlanded-commit confirmation. */
+  confirm?:string; removeIdentities?:string[]; discardUnlanded?:boolean}
 export interface ActionResult {ok:boolean; message:string}
 
 /**
@@ -158,6 +160,25 @@ export async function performAction(state:string,request:ActionRequest,options:{
       if (busy) return {ok:false,message:project.id+' is not archived: '+busy};
       setArchived(state,project.id,request.kind==='archive');
       return {ok:true,message:request.kind==='archive'?project.id+' is archived; its history stays. Show archived brings it back.':project.id+' is back.'};
+    } finally {store.close();}
+  }
+  if (request.kind==='remove-project') {
+    const {removeProject,RemovalRefused} = await import('./project-removal.ts');
+    const store = new FactoryStore(join(state,'factory.sqlite'));
+    try {
+      const project = store.projects().find(item=>item.id===request.project);
+      if (!project) return {ok:false,message:'Choose a project.'};
+      if (request.confirm!==project.id) return {ok:false,message:'Type the project ID '+project.id+' to remove it. Nothing was removed.'};
+      const busy = options.busy?.(project.id);
+      if (busy) return {ok:false,message:project.id+' is not removed: '+busy};
+      try {
+        const result = await removeProject(state,store,project.id,{removeIdentities:Array.isArray(request.removeIdentities)?request.removeIdentities.filter(item=>typeof item==='string'):[],
+          discardUnlanded:request.discardUnlanded===true});
+        return {ok:true,message:project.id+' is removed. Database backup: '+(result.backups.join(', ')||'none')+'. The repository was not touched.'};
+      } catch (error) {
+        if (error instanceof RemovalRefused) return {ok:false,message:error.message};
+        throw error;
+      }
     } finally {store.close();}
   }
   if (request.kind==='orchestrator') {

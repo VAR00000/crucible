@@ -1443,7 +1443,7 @@ test('doctor fails a running state with no listening superagent and passes after
   };
   assert.match((await doctor(1)).note,/Goals are running/);
   queue.superagents.heartbeat({name:'lookout'});
-  assert.match((await doctor(0)).note,/1 of 1 listening/);
+  assert.match((await doctor(0)).note,/1 of 1 reachable \(listening\)/);
   queue.superagents.pause('lookout',true,Date.now(),'helper');
   const paused=await doctor(1);
   assert.match(paused.note,/Goals are running/);
@@ -1452,6 +1452,34 @@ test('doctor fails a running state with no listening superagent and passes after
   assert.deepEqual(paused.paused.map(({name,by}:{name:string;by:string})=>({name,by})),[{name:'lookout',by:'helper'}]);
   queue.superagents.pause('lookout',false);
   assert.equal((await doctor(0)).paused,undefined);
+});
+
+test('doctor counts a connected chat as reachable without a heartbeat and fails after a failed delivery (#72)',async t=>{
+  const f=fixture(t);
+  assert.equal(await f.run(['setup','--answers',f.answerFile]),0,f.output.join('\n'));
+  const queue=new WatchQueue(f.state);
+  f.cleanup.push(()=>queue.close());
+  const actor={name:'lookout',credential:'11111111-1111-4111-8111-111111111111'};
+  queue.installSuperagent({name:'lookout',tool:'claude',credential:actor.credential,
+    tokenHash:hashSuperagentToken('test credential'),...superagentDefaults});
+  f.system.active=async()=>[{workflowId:'fixture-goal',state:f.state}];
+  const doctor=async(expected:number)=>{
+    f.output.length=0;
+    assert.equal(await f.run(['doctor','--json']),expected,f.output.join('\n'));
+    const report=JSON.parse(f.output.join('\n'));
+    return report.rows.find((row:{check?:string})=>row.check==='superagent-listeners');
+  };
+  assert.match((await doctor(1)).note,/Goals are running and no superagent is reachable.*crucible superagent connect/);
+  queue.connectSuperagentChat(actor,'owner-chat',Date.now());
+  const connected=await doctor(0);
+  assert.equal(connected.ok,true);
+  assert.match(connected.note,/1 of 1 reachable \(chat connected\)/);
+  const db=new DatabaseSync(join(f.state,'watcher','queue.sqlite'));
+  try{db.prepare("UPDATE watch_superagent_chats SET failure='Message held by permission mode.' WHERE name='lookout'").run();}finally{db.close();}
+  const failed=await doctor(1);
+  assert.match(failed.note,/lookout: its chat is unreachable\. Reconnect it from the chat with crucible superagent connect/);
+  queue.superagents.heartbeat({name:'lookout'});
+  assert.match((await doctor(0)).note,/1 of 1 reachable \(listening\)/);
 });
 
 test('doctor shows the newer version and honors the installation opt-out',async t=>{

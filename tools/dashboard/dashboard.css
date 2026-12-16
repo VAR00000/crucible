@@ -505,3 +505,12 @@ html.boot-failed .boot-status { color:var(--blocked); font-weight:600; }
 html.sheet-open, html.sheet-open body { overflow:hidden; overscroll-behavior:none; }
 .superagent-items > li.superagent-selected { outline:2px solid var(--accent-0,currentColor); outline-offset:2px; border-radius:6px; }
 .superagent-decision:focus { outline:2px solid var(--accent-0,currentColor); }
+.superagent-events > ul > li:first-of-type { border-top:0; }
+.superagent-handled, .superagent-log { margin-top:8px; }
+.superagent-handled > summary, .superagent-log > summary, .superagent-handled-event summary, .superagent-log-entry summary { cursor:pointer; }
+.superagent-log > summary > h3 { display:inline; margin:0; }
+.superagent-handled-event > details > summary { overflow-wrap:anywhere; }
+.superagent-handled .superagent-items > li { padding:6px 0; }
+.superagent-clean, .superagent-log-filter, .superagent-more { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin:10px 0 0; }
+.superagent-day { margin:14px 0 4px; font-size:.92rem; color:var(--muted); }
+.superagent-log summary:focus-visible, .superagent-handled summary:focus-visible { outline:2px solid var(--accent-0,currentColor); outline-offset:2px; }

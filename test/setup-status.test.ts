@@ -634,3 +634,36 @@ test('setup status says a request is not linked when the remote has a tracker bu
   assert.match(formatSetupStatus(status),/Tracker \(none\) \[declined\].*not linked/);
   assert.ok(status.readiness.some(finding=>finding.kind==='tracker'&&/not linked/.test(finding.reason)),JSON.stringify(status.readiness));
 });
+
+test('setup status --verify-checks runs the mutation check with HERDR_MUTATION_FILES, as a delivery does (#74)',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-setup-mutation-')),repo=join(root,'repo'),state=join(root,'state'),file=join(repo,'crucible.json');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(repo);
+  execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'pipe'});
+  useGlobalConfig(t,join(root,'global.json'));
+  // The documented contract: changed paths come from HERDR_MUTATION_FILES, and the command exits non-zero without it.
+  const contract='const raw=process.env.HERDR_MUTATION_FILES;if(raw===undefined)process.exit(1);'+
+    'if(JSON.parse(raw).length!==0)process.exit(2);console.log(process.argv[1]==="survive"?JSON.stringify(["a.js:3 flipped"]):"[]")';
+  const configure=(argument:string)=>{
+    writeFileSync(file,JSON.stringify({id:'sample',repo:'.',target:'main',checks:[{name:'unit',executable:process.execPath,args:['--version']}],
+      mutation:{executable:process.execPath,args:['-e',contract,argument]}}));
+    execFileSync('git',['add','-A'],{cwd:repo,stdio:'pipe'});
+    execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Configure mutation'],{cwd:repo,stdio:'pipe'});
+  };
+  const verify=()=>{
+    const result=spawnSync(process.execPath,[cli,'setup','status',repo,'--state',state,'--json','--verify-checks'],
+      {cwd:repo,encoding:'utf8',env:{...process.env,LOCALAPPDATA:root}});
+    assert.equal(result.status,0,result.stderr||result.stdout);
+    return JSON.parse(result.stdout).checks;
+  };
+  configure('clean');
+  const passing=verify();
+  assert.notEqual(passing.status,'failing',passing.reason);
+  assert.deepEqual(passing.results.find((item:{name:string})=>item.name==='mutation'),
+    {name:'mutation',exitCode:0,note:'Verified with no changed files, not as a full mutation run.'});
+  assert.match(passing.reason,/mutation: Verified with no changed files/);
+  configure('survive');
+  const surviving=verify();
+  assert.equal(surviving.status,'failing');
+  assert.match(surviving.reason,/mutation failed: Mutation check found 1 surviving mutants \(maximum 0\)/);
+});

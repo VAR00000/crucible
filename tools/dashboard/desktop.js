@@ -740,7 +740,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,tab,setTab})
           item.reviews?.length?story(evidenceSteps.filter(step=>!reviewAnchors.has(step.id)),owner):null,
           acceptanceList(item.checklist,item.reviewedAt),invariantList(item.invariants,item.reviewedAt,owner,item.invariantsOutOfScope),
           item.verdict?h('p',null,item.verdict):null,
-          memoryUsageLine(item.codebaseMemoryUsage),
+          memoryUsageLine(item.codebaseMemoryUsage,item.codebaseMemoryUsageByRole),
           conversation(goal),!goal.active?withEarlier(goal).earlier?.map(earlier=>button('Earlier run · '+earlier.title,()=>open(earlier))):null,
           links([...tracker.map(link=>external('Open '+link.text+' ↗',link.url,'link desk-tracker-link')),commitLink(item.commit)]),
           !item.pipeline?.some(step=>step.verdict||step.findings?.length)&&!item.checklist?.length&&!goal.conversation?.length?h('p',{class:'muted'},'No review evidence recorded yet.'):null) : null),

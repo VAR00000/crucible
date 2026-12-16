@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import {spawn,execFileSync} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,readFileSync,readdirSync,readlinkSync,realpathSync,writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {createServer} from 'node:net';
@@ -32,12 +32,17 @@ import {parseArgs} from 'node:util';
  *
  * A power-off stops every process the run owns: the dashboard and worker trees, and any process whose command line (or, on
  * Linux, working directory or environment) names this run's --root. Nothing else is stopped.
+ *
+ * Codebase Memory is on for the fixture project (--no-codebase-memory turns it off). The report's `graph` section lists graph, native and shell reads by
+ * role and each run's graph and refresh receipts; a role without a ready graph, a refresh that did not finish after a Developer's commit and a run in which
+ * no worker queries a ready graph are findings. The `callers` ticket asks for a graph lookup, so a graph that is never used there shows plainly.
  */
 
 const {values:input}=parseArgs({options:{checkout:{type:'string'},root:{type:'string'},address:{type:'string'},namespace:{type:'string'},
   config:{type:'string'},'night-minutes':{type:'string',default:'5'},'stuck-minutes':{type:'string',default:'10'},
   'goal-minutes':{type:'string',default:'40'},'max-tokens':{type:'string',default:'4000000'},port:{type:'string',default:'8240'},
-  'production-models':{type:'boolean',default:false}}});
+  'production-models':{type:'boolean',default:false},'no-codebase-memory':{type:'boolean',default:false},
+  'codebase-memory-version':{type:'string'}}});
 if(!input.checkout||!input.root||!input.address||!input.namespace)
   throw Error('Usage: node scripts/day-in-the-life/live.mjs --checkout <path> --root <empty directory> --address <temporal> --namespace <namespace>');
 const checkout=realpathSync(input.checkout),root=resolve(input.root);
@@ -67,6 +72,12 @@ Object.assign(env,{...(token?{CLAUDE_CODE_OAUTH_TOKEN:token}:{}),CLAUDE_CONFIG_D
   // Each run has its own temporary files and Linux job records: runs on one machine cannot see each other's checks.
   TMPDIR:join(root,'tmp'),TEMP:join(root,'tmp'),TMP:join(root,'tmp'),CRUCIBLE_LINUX_JOB_DIRECTORY:join(root,'jobs')});
 mkdirSync(join(root,'tmp'),{recursive:true});
+// Codebase Memory's CLI coordinates through a Unix socket under its runtime root, and a socket path is capped near 108 bytes: under a deep
+// run root the graph fails with "secure CLI coordination could not be created (endpoint)". Give Linux runs a short runtime root.
+if(process.platform==='linux'&&!env.CBM_RUNTIME_DIR){
+  env.CBM_RUNTIME_DIR=join('/tmp','cbm-'+createHash('sha256').update(root).digest('hex').slice(0,12));
+  mkdirSync(env.CBM_RUNTIME_DIR,{recursive:true,mode:0o700});
+}
 const config=input.config?readFileSync(input.config,'utf8'):JSON.stringify({version:1,default:{cli:'claude',model:'claude-haiku-5-5',reasoning:'low'}});
 // Every binding in the config (the default and any per-role one) must be Haiku at low effort unless the owner asked otherwise.
 const bindings=[];
@@ -89,6 +100,24 @@ const {DashboardData}=await import(from('src/dashboard-data.ts'));
 const {FactoryStore}=await import(from('src/store.ts'));
 const {WatchQueue}=await import(from('src/watch-queue.ts'));
 const {performAction}=await import(from('src/dashboard-actions.ts'));
+// Install Codebase Memory at a pinned release before setup, so the workers get a ready graph. Setup itself asks GitHub for the latest
+// release, which some networks refuse while they still serve a named release's download (such as cloud development containers).
+if(!input['no-codebase-memory']){
+  const {installCodebaseMemory,installedCodebaseMemory,CODEBASE_MEMORY_RELEASES}=await import(from('src/codebase-memory.ts'));
+  if(!await installedCodebaseMemory(env.LOCALAPPDATA)){
+    // Newest release first; a release whose binary does not run here (an older C library, say) gives way to the one before it.
+    const tags=input['codebase-memory-version']?[input['codebase-memory-version']]:execFileSync('git',['ls-remote','--tags','--refs',CODEBASE_MEMORY_RELEASES.replace(/\/releases$/,'')],{encoding:'utf8'})
+      .split('\n').map(line=>line.split('refs/tags/v')[1]).filter(tag=>/^\d+\.\d+\.\d+$/.test(tag??''))
+      .sort((a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Number);return y[0]-x[0]||y[1]-x[1]||y[2]-x[2];}).slice(0,4);
+    let installed,problem='no release tag was found';
+    for(const version of tags){
+      try{installed=await installCodebaseMemory(env.LOCALAPPDATA,version.replace(/^v/,''));break;}
+      catch(error){problem=`${version}: ${String(error).split('\n')[0].slice(0,300)}`;console.log(`${new Date().toISOString()} Codebase Memory ${problem}`);}
+    }
+    if(!installed)throw Error(`Codebase Memory could not be installed (${problem}); pass --codebase-memory-version or --no-codebase-memory.`);
+    console.log(`${new Date().toISOString()} Codebase Memory ${installed.version} installed`);
+  }
+}
 
 const started=Date.now(),timeline=[],findings=[];
 const note=line=>{const entry=`${new Date().toISOString()} ${redact(line)}`;timeline.push(entry);console.log(entry);};
@@ -118,7 +147,8 @@ mkdirSync(join(repo,'src'));mkdirSync(join(repo,'test'));
 writeFileSync(join(repo,'src','math.mjs'),'export function add(a, b) {\n  return a + b;\n}\n');
 writeFileSync(join(repo,'test','math.test.mjs'),"import assert from 'node:assert/strict';\nimport {test} from 'node:test';\nimport {add} from '../src/math.mjs';\n\ntest('add', () => assert.equal(add(2, 3), 5));\n");
 const project=join(repo,'crucible.json');
-writeFileSync(project,JSON.stringify({id:'day',repo:'.',target:'main',codebaseMemory:false,
+// Real Codebase Memory (#71): the graph is indexed at each worker's startup, refreshed after a Developer's commit, and the report says who queried it.
+writeFileSync(project,JSON.stringify({id:'day',repo:'.',target:'main',codebaseMemory:!input['no-codebase-memory'],
   checks:[{name:'test',executable:process.execPath,args:['--test']}]},null,2)+'\n');
 execFileSync('git',['init','-q','-b','main'],{cwd:repo,env});
 git('add','-A');git('commit','-q','-m','Fixture project');
@@ -427,13 +457,59 @@ const intake=async(label,text,as)=>{
   else finding(`${label}: intake by ${as??'owner'} refused: ${result.stderr.trim().slice(0,600)}`);
 };
 
+/**
+ * Every worker run's graph receipts (#71): whether its graph was ready at startup, the refresh state after its commit, and its graph, native
+ * and shell reads by role. Findings: a role without a ready graph, a Developer whose commit was not followed by a refreshed graph, and no
+ * worker at all querying a graph that was ready (the cause is open: the report lists what the guard rejected).
+ */
+function graphReport(){
+  const runs=[],seenDirectories=new Set();
+  const look=(directory,depth)=>{
+    // native/<goal>/artifacts/temporal-<n>/<ticket>/<role> sits six levels down.
+    if(depth>7||seenDirectories.has(directory))return;
+    seenDirectories.add(directory);
+    let entries;try{entries=readdirSync(directory,{withFileTypes:true});}catch{return;}
+    if(entries.some(entry=>entry.name==='codebase-memory.json')){
+      const read=name=>{try{return JSON.parse(readFileSync(join(directory,name),'utf8'));}catch{return undefined;}};
+      // The role is recorded with the run's spend; older runs named it in the invocation.
+      const role=read('agent-spend.json')?.scope?.role??read('invocation.json')?.agent?.role??read('result.json')?.codebaseMemoryRole;
+      runs.push({directory,role,graph:read('codebase-memory.json')?.status,startup:read('codebase-memory-index.json'),refresh:read('codebase-memory-refresh.json'),
+        usage:read('result.json')?.codebaseMemoryUsage});
+      return;
+    }
+    for(const entry of entries)if(entry.isDirectory())look(join(directory,entry.name),depth+1);
+  };
+  for(const name of ['invocations','native'])look(join(state,name),0);
+  const byRole={};
+  for(const run of runs){
+    const role=run.role??'unknown',entry=byRole[role]??={runs:0,ready:0,graphCalls:0,nativeReads:0,shellReads:0,graphRejected:0};
+    entry.runs++;if(run.graph==='ready')entry.ready++;
+    entry.graphCalls+=run.usage?.graphCalls??0;entry.nativeReads+=run.usage?.nativeReads??0;entry.shellReads+=run.usage?.shellReads??0;entry.graphRejected+=run.usage?.graphRejected??0;
+  }
+  for(const run of runs){
+    if(run.role==='developer'&&run.graph==='ready'&&run.refresh&&run.refresh.status!=='refreshed')
+      finding(`graph refresh after a Developer's commit ended ${run.refresh.status}: ${run.refresh.error??''} (${run.directory})`);
+    if(run.graph==='ready'&&run.startup?.status==='failed')finding(`a worker that had a ready graph has a failed startup receipt: ${run.startup.reason} (${run.directory})`);
+  }
+  const ready=runs.filter(run=>run.graph==='ready');
+  if(!runs.length)finding('no worker run recorded any Codebase Memory state: the graph was not enabled or never reached a worker');
+  else for(const role of ['developer','verifier'])
+    if(byRole[role]&&!byRole[role].ready)finding(`no ${role} run had a ready graph (${byRole[role].runs} runs)`);
+  const calls=ready.reduce((sum,run)=>sum+(run.usage?.graphCalls??0),0);
+  if(ready.length&&!calls)finding(`no worker queried the graph: ${ready.length} runs had a ready graph, ${ready.reduce((sum,run)=>sum+(run.usage?.nativeReads??0),0)} native reads, ${ready.reduce((sum,run)=>sum+(run.usage?.shellReads??0),0)} shell reads, 0 graph calls, ${ready.reduce((sum,run)=>sum+(run.usage?.graphRejected??0),0)} graph calls rejected by the guard`);
+  note('graph calls by role: '+JSON.stringify(byRole));
+  return {byRole,runs:runs.map(run=>({directory:run.directory,role:run.role,graph:run.graph,startup:run.startup?.status,startupCommit:run.startup?.commit,refresh:run.refresh,usage:run.usage}))};
+}
+
 try{
   // Day 1.
   note('day 1');
   await intake('subtract','Add subtract(a, b) to src/math.mjs, exported next to add, with a node:test test in test/math.test.mjs.','scout');
   await intake('readme','Add a README.md with a short Usage section that shows add(2, 3) returning 5.');
+  // A task where the graph is the natural tool: who calls add. A worker that never queries the graph here is a finding of the run.
+  await intake('callers','List in CALLERS.md every function that calls add(a, b), found with the code graph tools (trace_path), one line each, and add a test that fails if CALLERS.md is missing.','scout');
   await intake('divide','Once subtract(a, b) is delivered, add divide(a, b) to src/math.mjs that throws a RangeError when b is 0, with tests for both cases.','scout');
-  await driveUntil(['subtract','readme'],delivered);
+  await driveUntil(['subtract','readme','callers'],delivered);
   // The machine goes off in the evening while divide may still run, and stays off longer than the downtime threshold.
   await powerOff();
   await wait(nightMs,false);
@@ -517,10 +593,11 @@ try{
     }finally{await connection.close();}
   }catch(error){finding('could not end the open workflows: '+error.message);}
   data.close();
+  const graph=input['no-codebase-memory']?undefined:graphReport();
   const report={checkout,commit:execFileSync('git',['rev-parse','HEAD'],{cwd:checkout,encoding:'utf8'}).trim(),root,
     minutes:Math.round((Date.now()-started)/60_000),goals:Object.fromEntries(goals),
     models:offModel.length?offModel:'claude-haiku-5-5 at low effort',
-    tokens:{total:Object.values(usage).reduce((sum,item)=>sum+item.tokens,0),byGoal:usage,unreported},findings,timeline};
+    tokens:{total:Object.values(usage).reduce((sum,item)=>sum+item.tokens,0),byGoal:usage,unreported},graph,findings,timeline};
   writeFileSync(join(root,'report.json'),JSON.stringify(report,null,2)+'\n');
   console.log(`\n${findings.length} finding(s), ${report.tokens.total} tokens. Report: ${join(root,'report.json')}`);
   process.exitCode=findings.length?1:0;

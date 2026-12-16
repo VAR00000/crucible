@@ -68,7 +68,8 @@ export function withSuperagentDashboard(view:DashboardView,superagent:Superagent
   }
   // The queue raises this warning for a chat whose session cannot be found, so the page shows it beside the other warnings.
   const chatLines=(superagent.registrations??[]).flatMap(({name,chat})=>chat&&chatSessionMissing(chat.failure)?[chatUnreachableLine(name,chat.failure!)]:[]);
-  view={...view,banners:[...view.banners,...chatLines.filter(line=>!view.banners.includes(line))]};
+  const lines=[...chatLines,...superagent.notices??[]];
+  view={...view,banners:[...view.banners,...lines.filter(line=>!view.banners.includes(line))]};
   const bannerKeys=view.banners.map(line=>dashboardBanner(line).key);
   const bannerEvents=bannerKeys.map((key,index)=>banners.get(key)??legacyBanners.get(view.banners[index]!)??null);
   // A plan parked behind another goal waits there. It is a draft, not something the owner must answer.

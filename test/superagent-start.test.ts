@@ -836,7 +836,7 @@ test('owner authority delegated to a superagent runs goal commands under --as, i
   // Permissions, identities and the dashboard's owner key stay with the owner, even under owner authority for every project.
   f.refuse(['superagent','permissions',f.name,'--grant','owner','--project','sample'],/Only the owner can grant or revoke owner authority/);
   f.refuse(['superagent','permissions',f.name,'--revoke','owner'],/Only the owner can grant or revoke owner authority/);
-  f.refuse(['superagent','permissions',f.name,'--grant','cancel'],/Missing permission 'owner'/);
+  f.refuse(['superagent','permissions',f.name,'--grant','cancel'],/Choose --project <id>/);
   f.refuse(['dashboard','--no-open'],/Missing permission 'owner'/);
   assert.ok(!f.queue.superagents.get(f.name).permissions.includes('cancel'));
   permissions('--revoke','owner','--project','sample');
@@ -1121,4 +1121,162 @@ test('a request after a delivery to a target that is not checked out is refused 
   f.grant();
   await deliverLint(f,{checkedOut:false});
   f.refuse(f.intake,/checks changed \(lint added/);
+});
+
+// Public #67: a superagent with owner authority re-approves its own stale start grant; the owner decided that needs nothing more.
+const selfCheck=(name:string,extra:Record<string,unknown>={})=>({name,executable:process.execPath,args:['--'+name],...extra});
+// The top-level coverage setting declares the `coverage` check.
+const cov=(minLines?:number,baseline?:string)=>({executable:process.execPath,args:['--cov'],report:'lcov.info',...minLines===undefined?{}:{minLines},...baseline?{baseline}:{}});
+
+function selfApprovalFixture(t:TestContext){
+  const f=startFixture(t,{checks:[selfCheck('test')],coverage:cov(80)});
+  const owner=(...args:string[])=>f.run(['superagent','permissions',f.name,...args]);
+  const self=(...args:string[])=>f.run(['superagent','permissions',f.name,...args],f.name);
+  const refused=(result:ReturnType<typeof f.run>,reason:RegExp)=>{
+    assert.equal(result.status,1,result.stdout+result.stderr);
+    assert.match(result.stderr,reason);
+  };
+  const enable=()=>{
+    assert.equal(owner('--grant','owner','--project','sample').status,0);
+    f.grant();
+  };
+  const reapprove=(reason:string|null='A delivered goal changed the checks.')=>self('--grant','start','--project','sample',...reason===null?[]:['--reason',reason]);
+  return {...f,owner,self,refused,enable,reapprove};
+}
+
+test('there is no selfapprove permission: owner authority for the project is the whole route (#67)',t=>{
+  const f=selfApprovalFixture(t);
+  f.refused(f.owner('--grant','selfapprove','--project','sample'),/selfapprove/);
+  assert.equal(f.owner('--grant','owner','--project','sample').status,0);
+  const identity=f.queue.superagents.get(f.name);
+  assert.deepEqual(identity.ownerProjects,['sample']);
+  assert.ok(!identity.permissions.includes('selfapprove' as never));
+  assert.ok(!(f.run(['superagent','list','--json']).stdout.includes('selfapprove')));
+});
+
+test('a superagent with owner authority re-approves its own stale start grant and changes its own permissions, logged and noticed (#67)',t=>{
+  const f=selfApprovalFixture(t);
+  f.enable();
+  const before=f.queue.superagents.get(f.name).startGrants![0]!;
+  // Adding a check and tightening coverage makes the grant stale.
+  f.configure({checks:[selfCheck('test'),selfCheck('lint')],coverage:cov(90)});
+  assert.match(f.run(['superagent','list']).stdout,/holds owner authority for sample.*can also approve it itself from its connected chat.*--reason.*--as lookout --state '/s);
+  const done=f.reapprove();
+  assert.equal(done.status,0,done.stderr);
+  const after=f.queue.superagents.get(f.name).startGrants![0]!;
+  assert.notEqual(after.checksHash,before.checksHash);
+  assert.deepEqual(after.checkPolicy?.checks.map(check=>check.name),['test','lint','coverage']);
+  const row=f.queue.superagents.log().find(item=>item.action==='self-approve start')!;
+  assert.equal(row.superagent,f.name);
+  assert.match(row.reason!,/delivered goal changed the checks/);
+  assert.match(row.decision!,/Project sample\nChecks before: test: .*coverage: .*\nChecks after: test: .*lint: .*\nChanges: lint added/);
+  assert.doesNotMatch(row.decision!,/Weakened/);
+  assert.match(row.decision!,new RegExp(`${before.checksHash} -> ${after.checksHash}`));
+  const notices=f.queue.superagents.selfApprovalNotices();
+  assert.equal(notices.length,1);
+  assert.match(notices[0]!,/lookout used owner authority: re-approved its own start grant for sample\./);
+  // Permissions are global: a project-scoped owner authority on an unscoped identity cannot change them, and the refusal says how to widen it.
+  f.refused(f.self('--grant','schedule','--project','sample','--reason','Needs a reminder.'),/covers its whole scope.*--grant owner/s);
+  f.queue.changeSuperagentScope(f.name,{project:'sample'});
+  // `manage` pauses any superagent, so owner authority for one project never lets an identity grant it to itself (#67).
+  f.refused(f.self('--grant','manage','--project','sample','--reason','why'),/manage acts across identities and projects.*--grant owner/s);
+  assert.ok(!f.queue.superagents.get(f.name).permissions.includes('manage'));
+  // The reason is optional.
+  const changed=f.self('--grant','recheck','--revoke','answer','--project','sample');
+  assert.equal(changed.status,0,changed.stderr);
+  const permission=f.queue.superagents.log().find(item=>item.action==='self-change permissions')!;
+  assert.equal(permission.reason,'no reason given');
+  assert.match(permission.decision!,/Was: .*answer.*\nNow: .*recheck/s);
+  assert.ok(!f.queue.superagents.get(f.name).permissions.includes('answer'));
+  assert.equal(f.queue.superagents.selfApprovalNotices().length,2);
+  // Owner authority for every project covers any scope, `manage` included.
+  f.queue.changeSuperagentScope(f.name,{project:null});
+  assert.equal(f.owner('--grant','owner').status,0);
+  assert.equal(f.self('--grant','manage','--project','sample').status,0);
+  assert.ok(f.queue.superagents.get(f.name).permissions.includes('manage'));
+  assert.equal(f.self('--grant','schedule','--project','sample').status,0);
+  // The next request starts under the fresh grant.
+  assert.doesNotMatch(f.run(['setup','status','sample','--json'],undefined).stdout,/stale/);
+});
+
+test('a self-approval still refuses without owner authority, outside its projects, for another identity, for owner, without --project, and without --as (#67)',t=>{
+  const f=selfApprovalFixture(t);
+  f.grant();
+  f.configure({checks:[selfCheck('test'),selfCheck('lint')]});
+  // Without owner authority the notice says the owner can grant it, and the refusal names the grant.
+  assert.match(f.run(['superagent','list']).stdout,/owner can grant lookout owner authority for sample.*--grant owner --project 'sample'/s);
+  f.refused(f.reapprove(),/Missing permission 'owner'.*--grant owner/s);
+  assert.equal(f.owner('--grant','owner','--project','sample').status,0);
+  f.refused(f.self('--grant','start','--reason','why'),/Choose --project/);
+  f.refused(f.self('--grant','start','--project','elsewhere','--reason','why'),/Missing permission 'owner' for project elsewhere/);
+  f.refused(f.self('--grant','owner','--project','sample','--reason','why'),/Only the owner can grant or revoke owner authority/);
+  f.refused(f.self('--revoke','owner','--project','sample','--reason','why'),/Only the owner can grant or revoke owner authority/);
+  f.refused(f.run(['superagent','permissions','other','--grant','recheck','--project','sample','--reason','why'],f.name),/own permissions|another identity/);
+  assert.deepEqual(f.queue.superagents.get(f.name).ownerProjects,['sample']);
+  assert.equal(f.queue.superagents.log().filter(row=>row.action==='self-approve start').length,0,'every attempt was refused');
+});
+
+test('a self-approval may remove or weaken checks, and the log names them; the owner is not needed (#67)',t=>{
+  const cases:[string,Record<string,unknown>,RegExp][]=[
+    ['a check removed',{checks:[]},/test removed/],
+    ['a check command changed',{checks:[{...selfCheck('test'),args:['--true']}]},/test command changed/],
+    ['a coverage threshold lowered',{coverage:cov(70)},/coverage minLines 80 -> 70/],
+    ['a coverage threshold dropped',{coverage:cov()},/coverage minLines 80 -> none/],
+    ['coverage measurement dropped',{coverage:undefined},/coverage removed/],
+  ];
+  for(const [label,change,reason] of cases){
+    const f=selfApprovalFixture(t);
+    f.enable();
+    f.configure({checks:[selfCheck('test'),selfCheck('lint')],...change,...change.checks?{checks:[...change.checks as [],selfCheck('lint')]}:{}});
+    const result=f.reapprove();
+    assert.equal(result.status,0,label+result.stderr);
+    const row=f.queue.superagents.log().find(item=>item.action==='self-approve start')!;
+    assert.match(row.decision!,/Weakened: /,label);
+    assert.match(row.decision!,reason,label);
+    assert.match(f.queue.superagents.selfApprovalNotices()[0]!,/Checks weakened: /,label);
+    assert.equal(f.run(['setup','status','sample','--json']).stdout.includes('stale'),false,label);
+  }
+  // Worker permissions changed too: still the identity's to approve, and the log names it.
+  const f=selfApprovalFixture(t);
+  f.enable();
+  f.configure({checks:[selfCheck('test'),selfCheck('lint')],concurrency:1});
+  assert.equal(f.reapprove().status,0);
+  assert.match(f.queue.superagents.log().find(item=>item.action==='self-approve start')!.decision!,/worker permissions changed/);
+});
+
+test('a start grant with no recorded check commands is re-approved by the superagent, and the reason is optional (#67)',t=>{
+  const f=selfApprovalFixture(t);
+  f.enable();
+  const grant=f.queue.superagents.get(f.name).startGrants![0]!;
+  (f.queue as unknown as {db:{prepare:(sql:string)=>{run:(...args:unknown[])=>void}}}).db.prepare('UPDATE watch_superagents SET start_grants=? WHERE name=?').run(JSON.stringify([{...grant,checkPolicy:undefined,checksHash:'0'.repeat(64)}]),f.name);
+  const done=f.reapprove(null);
+  assert.equal(done.status,0,done.stderr);
+  const row=f.queue.superagents.log().find(item=>item.action==='self-approve start')!;
+  assert.equal(row.reason,'no reason given');
+  assert.match(row.decision!,/Checks before: not recorded/);
+});
+
+test('a self-approval notice with a long weakened list can still be acknowledged (#67)',t=>{
+  const f=selfApprovalFixture(t);
+  const queue=f.queue;
+  const long=Array.from({length:200},(_,index)=>`check-${index} removed`).join('; ');
+  const row=queue.superagents.append({superagent:'lookout',action:'self-approve start',reason:'why',decision:`Project sample\nWeakened: ${long}`,result:'ok'},Date.now());
+  const [notice]=queue.superagents.selfApprovalNotices();
+  assert.ok(notice!.length>1000,'the notice is longer than the banner detail limit');
+  // The warning detail is cut at 1000 characters, as the banner event carries it.
+  const detail=Array.from(notice!.replace(/\s+/g,' ').trim()).slice(0,999).join('')+'…';
+  const db=(queue as unknown as {db:{prepare:(sql:string)=>{run:(...args:unknown[])=>void}}}).db;
+  db.prepare("INSERT INTO watch_events(seq,id,kind,body) VALUES ((SELECT COALESCE(MAX(seq),0)+1 FROM watch_events),'ev-long','banner',?)").run(JSON.stringify({detail}));
+  assert.equal(queue.superagents.markWarningHandled('ev-long'),true);
+  assert.equal(queue.superagents.selfApprovalNotices().length,0,'handling the truncated warning acknowledged log entry #'+row.id);
+});
+
+test('weakened checks are described by the self-approval comparison, and tightening or adding is not weakening (#67)',async()=>{
+  const {selfApprovalWeakening}=await import('../src/self-approval.ts');
+  const base={cleanChecks:true,timeout:1,checks:[selfCheck('test',{mutation:{maxSurvivors:1},coverage:{report:'r',minLines:50,baseline:'b'}})] as never[]};
+  const tighter={...base,checks:[selfCheck('test',{mutation:{maxSurvivors:0},coverage:{report:'r',minLines:60,minBranches:10,baseline:'b'}}),selfCheck('extra')] as never[],timeout:5};
+  assert.deepEqual(selfApprovalWeakening(base as never,tighter as never),[]);
+  const weak=selfApprovalWeakening(base as never,{...base,cleanChecks:false,checks:[selfCheck('test',{mutation:{maxSurvivors:3},coverage:{report:'r',minLines:50}})] as never[]} as never);
+  assert.deepEqual(weak,['test coverage baseline removed','test mutation maxSurvivors 1 -> 3','clean checks turned off']);
+  assert.deepEqual(selfApprovalWeakening(base as never,{...base,checks:[selfCheck('test',{coverage:{report:'r',minLines:50,baseline:'b'}})] as never[]} as never),['test mutation testing removed']);
 });

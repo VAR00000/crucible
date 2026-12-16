@@ -91,6 +91,8 @@ const commands: Record<string, CommandSyntax> = {
   dashboard: {usage: ' [--no-open | --origin <origin> | --revoke | --ensure [--json] [--no-open]]', options: ['no-open','origin','revoke','ensure','json']},
   'project archive': {usage: ' <project-id>', operands: [1,1]},
   'project unarchive': {usage: ' <project-id>', operands: [1,1]},
+  'project remove': {usage: ' <project-id> [--dry-run] [--json] [--confirm <project-id>] [--remove-identity <name>[,<name>]] [--discard-unlanded]'+superagentUsage,
+    operands: [1,1], options: ['dry-run','json','confirm','remove-identity','discard-unlanded']},
   'contract check': {usage: ' [project] [--json]', operands: [0,1], options: ['json']},
   'env list': {usage: ' [project] [--json]'+superagentUsage, operands: [0,1], options: ['json']},
   'env check': {usage: ' <name> [project] [--yes] [--json]'+superagentUsage, operands: [1,2], options: ['yes','json']},
@@ -133,7 +135,7 @@ const commands: Record<string, CommandSyntax> = {
   'superagent connect': {usage:' --session <name> [--accept-messages] --as <name>'+jsonUsage,requires:'as',options:['session','accept-messages','json']},
   'superagent list': {usage:superagentUsage+jsonUsage,options:['json']},
   'superagent remove': {usage:' <name>'+jsonUsage,operands:[1,1],options:['json']},
-  'superagent permissions': {usage:' <name> [--grant <a,b>] [--revoke <a,b>] [--project <id>]'+jsonUsage,operands:[1,1],options:['grant','revoke','project','json']},
+  'superagent permissions': {usage:' <name> [--grant <a,b>] [--revoke <a,b>] [--project <id>] [--reason <text> --as <name>]'+jsonUsage,operands:[1,1],options:['grant','revoke','project','reason','json']},
   'superagent heartbeat': {usage:' --as <name>'+jsonUsage,requires:'as',options:['json']},
   'superagent log': {usage:superagentUsage+jsonUsage,options:['json']},
   'superagent claim': {usage:' <event> --as <name>'+jsonUsage,operands:[1,1],requires:'as',options:['json']},
@@ -182,7 +184,7 @@ const commands: Record<string, CommandSyntax> = {
 const valueOptions = new Set(['words','state','delivery-branch','issue','internal-foreground','request','id','check','backend-cli','model','reasoning','origin','intake','retry-from','retry-report',
   'name','project','goal','day','events','wake','command','webhook','secret-file','timeout','install','answers','channel','since',
   'kind','max-wait','max-duration','owner-pid','until-goal','until',
-  'as','session','url','commit','branch','patch','tool','grant','revoke','cron','at','note','reason','event','outcome','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
+  'as','confirm','remove-identity','session','url','commit','branch','patch','tool','grant','revoke','cron','at','note','reason','event','outcome','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
   'launcher','launcher-cwd','report','min-lines','min-branches','baseline',...wakeLimitOptions]);
 /** List options and the names they accept. PowerShell forwards an unquoted `a,b` as "a b" or separate arguments (public #44), so the words after the option that are all names of its list belong to it. */
 const listOptions:Readonly<Record<string,readonly string[]>> = {events:watchKinds,grant:superagentPermissions,revoke:superagentPermissions};
@@ -256,7 +258,7 @@ function parseCommandLine(input: string[]) {
   const fail = (message: string): never => showUsage(known,message);
   if (head.some(arg => arg==='--help'||arg==='-h')||input.length===1&&base==='help') showUsage(known);
   if (grouped&&!subcommand&&input.length===1&&name!=='project') showUsage(name);
-  if (!spec) return fail(name==='project'?'Choose archive or unarchive.':name==='notify'?'Choose test or escalate.':'Unknown command.');
+  if (!spec) return fail(name==='project'?'Choose archive, unarchive or remove.':name==='notify'?'Choose test or escalate.':'Unknown command.');
   if (name===undefined&&tail) fail('Provide a command before --.');
   if (tail?.length===0) fail('Provide arguments after --.');
 
@@ -374,7 +376,7 @@ const missingIntakeIdentity='Intake without --as would act as owner. Use --as <n
 /** Owner commands that a connected superagent chat may not run without --as: goal and hold control and permission changes. */
 const ownerControlCommands=new Set(['intake','submit','delegate','send','amend','pause','resume','cancel','retry','narrow','recheck','run','discard','dismiss','land',
   'superagent answer','superagent recheck','superagent permissions','superagent remove','superagent limits','superagent scope','superagent reset-session',
-  'superagent pause','superagent resume','schedule add','schedule remove','watch register','watch unregister','remote-run cancel-request','project archive','project unarchive','promote-lesson']);
+  'superagent pause','superagent resume','schedule add','schedule remove','watch register','watch unregister','remote-run cancel-request','project archive','project unarchive','project remove','promote-lesson']);
 /** Why a chat counts as the connected one, in the owner's words (#42). */
 const chatMatchReason=(blocking:{name:string;match:ChatMatch}|undefined)=>{
   if(!blocking)return '';
@@ -982,6 +984,26 @@ try {
     const {setArchived}=await import('./dashboard-archive.ts');
     console.log(setArchived(state,id,args[1]==='archive')?(args[1]==='archive'?id+' is archived; its history stays.':id+' is back on the dashboard.'):id+' was already '+(args[1]==='archive'?'archived.':'shown.'));
     store.close();process.exit(0);
+  } else if (command === 'project' && args[1]==='remove') {
+    const id=args[2]!,{previewProjectRemoval,formatRemovalPreview,removeProject,RemovalRefused}=await import('./project-removal.ts');
+    const identities=(options.get('remove-identity')??'').split(',').map(item=>item.trim()).filter(Boolean);
+    if(!store.projects().some(item=>item.id===id)&&!existsSync(join(state,'project-removals')))throw Error(`Project ${id} is not registered.`);
+    if(delegatedOwner&&identities.length)throw new SuperagentStartRefused('Only the owner removes superagent identities. Run this command without --remove-identity, or ask the owner.');
+    const settings={removeIdentities:identities,discardUnlanded:options.has('discard-unlanded'),actor:delegatedOwner?.actor.name};
+    try{
+      if(options.has('dry-run')){
+        const preview=await previewProjectRemoval(state,store,id,settings);
+        console.log(jsonOutput?output().json(preview,2):output().text(formatRemovalPreview(preview)));
+      }else{
+        if(options.get('confirm')!==id)throw new RemovalRefused(`Removing a project is permanent. Repeat the project ID to confirm: crucible project remove ${id} --confirm ${id} (add --dry-run to see what goes first).`);
+        const result=await removeProject(state,store,id,settings);
+        console.log(jsonOutput?output().json(result,2):output().text(`Project ${id} is removed: ${result.goals} goal(s), ${result.branches.length} branch(es), ${result.directories.length} folder(s).\n`+
+          `Database backup: ${result.backups.join(', ')||'none'}\nThe repository and its files were not touched. The ID can be registered again as a new project.`));
+      }
+    }catch(error){
+      if(error instanceof RemovalRefused)throw delegatedOwner?new SuperagentStartRefused(error.message):error;
+      throw error;
+    }
   } else if (command === 'dashboard') {
     const {ensureDashboard,startDashboardPreview}=await import('./dashboard-launch.ts');
     const {dashboardCredentials,dashboardOrigins,ownerKey,ownerLink,ownerOrigin,revokeSessions}=await import('./dashboard-auth.ts');

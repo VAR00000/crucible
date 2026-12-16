@@ -18,9 +18,15 @@ const zero=():Count=>({covered:0,total:0});
 const portable=(path:string)=>path.replace(/\\/g,'/');
 
 /** Reads LCOV, Cobertura XML or a Go cover profile. Paths stay as the report names them. */
-export function parseCoverageReport(text:string,cwd='.'):{format:'lcov'|'cobertura'|'go';files:FileCoverage[]}{
+export function parseCoverageReport(text:string,cwd='.'):{format:'lcov'|'cobertura'|'go';files:FileCoverage[];branchesValid?:number}{
+  // .NET tools write a UTF-8 byte order mark, which would hide the first record of a line-oriented report.
+  text=text.replace(/^\uFEFF/,'');
   if(/^\s*mode:\s*(?:set|count|atomic)\s*$/m.test(text.split(/\r?\n/,1)[0]??''))return {format:'go',files:goProfile(text)};
-  if(/<coverage\b/.test(text))return {format:'cobertura',files:cobertura(text,cwd)};
+  if(/<coverage\b/.test(text)){
+    // The summary's own branch count lets the check tell "no branches" from "branches the reader could not count" (#73).
+    const declared=Number(attribute(/<coverage\b[^>]*/.exec(text)![0],'branches-valid'));
+    return {format:'cobertura',files:cobertura(text,cwd),...(declared>0?{branchesValid:declared}:{})};
+  }
   if(/^SF:/m.test(text))return {format:'lcov',files:lcov(text)};
   throw Error('The coverage report is not LCOV, Cobertura XML or a Go cover profile.');
 }
@@ -52,14 +58,19 @@ function count(map:Map<unknown,boolean>):Count{
   return {covered:[...map.values()].filter(Boolean).length,total:map.size};
 }
 
-const attribute=(tag:string,name:string)=>new RegExp(`\\s${name}\\s*=\\s*"([^"]*)"`).exec(tag)?.[1];
+/** An XML attribute value, in double or single quotes with any spacing around the equals sign. */
+const attribute=(tag:string,name:string)=>{
+  const match=new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(tag);
+  return match?.[1]??match?.[2];
+};
 const xmlText=(value:string)=>value.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&apos;/g,"'").replace(/&amp;/g,'&');
 
 function cobertura(text:string,cwd:string):FileCoverage[]{
   const sources=[...text.matchAll(/<source>([^<]*)<\/source>/g)].map(match=>xmlText(match[1]!.trim())).filter(Boolean)
     .map(source=>resolve(cwd,source));
   const files=new Map<string,{lines:Map<number,boolean>;branches:Map<string,boolean>}>();
-  for(const match of text.matchAll(/<class\b([^>]*)>([\s\S]*?)<\/class>/g)){
+  // A class without members is self-closing; it must not swallow the next class's lines.
+  for(const match of text.matchAll(/<class\b([^>]*?)(?:\/>|>([\s\S]*?)<\/class>)/g)){
     const filename=attribute(match[1]!,'filename');
     if(filename===undefined)continue;
     const name=xmlText(filename);
@@ -68,12 +79,13 @@ function cobertura(text:string,cwd:string):FileCoverage[]{
     const file=files.get(path)??{lines:new Map(),branches:new Map()};
     files.set(path,file);
     // Method elements repeat the class's lines; only the class's own lines block counts.
-    const lines=/<lines>([\s\S]*?)<\/lines>\s*$/.exec(match[2]!.replace(/<methods>[\s\S]*?<\/methods>/g,''))?.[1]??'';
+    const lines=/<lines>([\s\S]*?)<\/lines>\s*$/.exec((match[2]??'').replace(/<methods>[\s\S]*?<\/methods>/g,''))?.[1]??'';
     for(const line of lines.matchAll(/<line\b([^>]*?)\/?>/g)){
       const number=Number(attribute(line[1]!,'number')),hits=Number(attribute(line[1]!,'hits'));
       file.lines.set(number,(file.lines.get(number)??false)||hits>0);
-      const condition=/\((\d+)\/(\d+)\)/.exec(attribute(line[1]!,'condition-coverage')??'');
-      if(attribute(line[1]!,'branch')==='true'&&condition){
+      const condition=/\(\s*(\d+)\s*\/\s*(\d+)\s*\)/.exec(attribute(line[1]!,'condition-coverage')??'');
+      // Coverlet writes `True` and `False`; other tools write lower case.
+      if(attribute(line[1]!,'branch')?.trim().toLowerCase()==='true'&&condition){
         const [covered,total]=[Number(condition[1]),Number(condition[2])];
         for(let index=0;index<total;index++){
           const key=number+':'+index;
@@ -192,7 +204,7 @@ export function evaluateCoverage(cwd:string,spec:CoverageSpec,changedFiles:strin
   catch(error){return {failure:error instanceof Error?error.message:String(error)};}
   try{
     if(statSync(path).size>maxReportBytes)return {failure:`The coverage report ${spec.report} exceeds 64 MiB.`};
-    const {format,files}=parseCoverageReport(readFileSync(path,'utf8'),cwd);
+    const {format,files,branchesValid}=parseCoverageReport(readFileSync(path,'utf8'),cwd);
     const located=files.map(file=>({...file,path:repositoryPath(cwd,file.path)}));
     const total=located.reduce((sum,file)=>({lines:add(sum.lines,file.lines),branches:add(sum.branches,file.branches)}),{lines:zero(),branches:zero()});
     if(!total.lines.total)return {failure:`The coverage report ${spec.report} counts no lines.`};
@@ -205,11 +217,13 @@ export function evaluateCoverage(cwd:string,spec:CoverageSpec,changedFiles:strin
         lines:withPercent(changedTotal.lines),branches:withPercent(changedTotal.branches)},
       minimums:{...(spec.minLines!==undefined?{lines:spec.minLines}:{}),...(spec.minBranches!==undefined?{branches:spec.minBranches}:{})},
       ...(baseline?{baseline}:{})};
-    summary.note=coverageLine(summary);
+    summary.note=coverageLine(summary)+(!total.branches.total&&branchesValid?` The report declares ${branchesValid} valid branches (branches-valid) but no branch lines could be read from it.`:'');
     const failures=metrics.flatMap(metric=>{
       const actual=summary.total[metric].percent,minimum=summary.minimums[metric];
       const expected=baseline&&'source' in baseline?baseline[metric]:undefined;
-      if((minimum!==undefined||expected!==undefined)&&actual===null)return [`The report has no ${metric} data to compare.`];
+      if((minimum!==undefined||expected!==undefined)&&actual===null)
+        return [metric==='branches'&&branchesValid?`The report declares ${branchesValid} valid branches (branches-valid) but no branch lines could be read from it. `+
+          'Its branch lines need branch="true" or "True" and a condition-coverage such as "50% (1/2)".':`The report has no ${metric} data to compare.`];
       return [
         ...(minimum!==undefined&&actual!<minimum?[`${metric} coverage ${actual}% is below the minimum ${minimum}%.`]:[]),
         ...(expected!==undefined&&actual!<expected-ratchetTolerance

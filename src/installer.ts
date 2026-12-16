@@ -537,6 +537,48 @@ function superagentSkillRow(system: InstallerSystem, profile: Installation, fix:
   return {...row(name,done,notes.join(' ')||'Superagent skill copies match this release.',false),warning:!done||undefined};
 }
 
+/**
+ * The **Superagent listeners** doctor row and the health `doctor --json` reports (#72): every superagent is counted as the Superagent page
+ * counts it. `goalsRunning` asks Temporal and is called only when no superagent is reachable and the check is not offline.
+ */
+export async function superagentListenerRow(state:string,goalsRunning:()=>Promise<boolean>,offline=false){
+  const {superagents,reach,active}=inspectWatchSuperagents(state);
+    const listening=superagents.filter(superagent=>superagent.listening).length;
+    // Reachable as the Superagent page decides it: a connected chat that reported no failed delivery, a listening session,
+    // or automatic waking (#72). A connected chat sends no heartbeat, so heartbeats alone would call it silent.
+    const reached=superagents.flatMap(({name})=>{const item=reach.get(name);return item?.reachable?[{name,item}]:[];});
+    const reachable=reached.length;
+    let activeGoals=active;
+    if(superagents.length&&!reachable&&!offline){
+      try{activeGoals=await goalsRunning();}
+      catch{/* Use the last detector snapshot when Temporal is unavailable. */}
+    }
+    const required=superagents.length>0&&activeGoals,ok=!required||reachable>0;
+    // Who paused each listener, so the owner sees a pause another superagent made (#691).
+    const paused=superagents.flatMap(({name,pause})=>pause?[{name,by:pause.by,at:pause.at}]:[]);
+    const pauses=paused.map(item=>` ${item.name} paused by ${item.by}${item.at?` at ${item.at}`:''}.`).join('');
+    const counts=new Map<string,number>();
+    for(const {name,item} of reached){
+      const label=item.chatConnected?'chat connected':superagents.find(each=>each.name===name)?.listening?'listening':'wakes automatically';
+      counts.set(label,(counts.get(label)??0)+1);
+    }
+    const how=[...counts].map(([label,count])=>counts.size===1?label:`${count} ${label}`).join(', ');
+    // The fix for each superagent that cannot be reached, so a stalled goal names what to do (#72).
+    const fixes=superagents.flatMap(({name,pause})=>{
+      const item=reach.get(name);
+      if(!item||item.reachable||pause)return [];
+      return [item.chatUnreachable?` ${name}: its chat is unreachable. Reconnect it from the chat with crucible superagent connect --session "<current name>" --as ${name}.`
+        :item.stuck?` ${name}: automatic waking is paused. Resume it on the Superagent page.`
+        :` ${name}: no chat is connected and no listener is running. Connect a chat with crucible superagent connect --as ${name}, or run crucible watch wait --name ${name} --as ${name}.`];
+    }).join('');
+    const listenerRow:Row&{check:string;paused?:{name:string;by:string;at:string|null}[]}={...row('Superagent listeners',ok,(!superagents.length?'No superagents configured.':reachable
+      ?`${reachable} of ${superagents.length} reachable (${how}).`:activeGoals
+        ?'Goals are running and no superagent is reachable: none has a connected chat, a listening session or automatic waking.'+fixes
+        :'No superagent is reachable. No active goals were found.'+fixes)+pauses+(paused.length?' Resume with crucible superagent resume <name>.':''),required),
+      check:'superagent-listeners',...(paused.length?{paused}:{}),warning:superagents.length>0&&!reachable||undefined};
+    return {row:listenerRow,health:{configured:superagents.length,listening,reachable,activeGoals}};
+}
+
 async function doctor(system: InstallerSystem, profile: Installation, opts: Pick<Options,'fix'|'deep'|'json'|'offline'> = {}): Promise<number> {
   let configValid = false;
   let driftDeclined = false;
@@ -632,6 +674,17 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   }catch(error){
     rows.push({...row('Codebase Memory graphs',false,`Could not list stored graphs. ${errorDetail(error)}`,false),warning:true});
   }
+  try{
+    const {recentGraphUse,graphUseNote}=await import('./codebase-memory-unused.ts');
+    for(const state of knownStates){
+      const report=recentGraphUse(state);
+      if(!report)continue;
+      const {warning,note}=graphUseNote(report);
+      rows.push(warning?{...row('Codebase Memory use',false,state+' — '+note,false),warning:true}:row('Codebase Memory use',true,state+' — '+note,false));
+    }
+  }catch(error){
+    rows.push({...row('Codebase Memory use',false,`Could not read recent worker graph use. ${errorDetail(error)}`,false),warning:true});
+  }
   for(const state of knownStates){
     const database=join(state,'factory.sqlite');
     if(!existsSync(database))continue;
@@ -724,27 +777,13 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     const {held,waiting}=table.list();
     rows.push(row('Machine leases',true,`${held.length} held, ${waiting.length} waiting in ${table.path}. Run crucible lease list for owners.`));
   }catch(error){rows.push(row('Machine leases',false,`Shared table unavailable. ${(error as Error).message}`));}
-  let superagentHealth: {configured:number;listening:number;activeGoals:boolean}|undefined;
+  let superagentHealth: {configured:number;listening:number;reachable:number;activeGoals:boolean}|undefined;
   try{
-    const {superagents,active}=inspectWatchSuperagents(profile.state);
-    const listening=superagents.filter(superagent=>superagent.listening).length;
-    let activeGoals=active;
-    if(superagents.length&&!listening&&!opts.offline){
-      try{activeGoals=(await system.active(profile,[profile.state])).length>0;}
-      catch{/* Use the last detector snapshot when Temporal is unavailable. */}
-    }
-    const required=superagents.length>0&&activeGoals,ok=!required||listening>0;
-    superagentHealth={configured:superagents.length,listening,activeGoals};
-    // Who paused each listener, so the owner sees a pause another superagent made (#691).
-    const paused=superagents.flatMap(({name,pause})=>pause?[{name,by:pause.by,at:pause.at}]:[]);
-    const pauses=paused.map(item=>` ${item.name} paused by ${item.by}${item.at?` at ${item.at}`:''}.`).join('');
-    rows.push({...row('Superagent listeners',ok,(!superagents.length?'No superagents configured.':listening
-      ?`${listening} of ${superagents.length} listening.`:activeGoals
-        ?'Goals are running. Resume a superagent listener or send a heartbeat. See the Superagent page.'
-        :'No superagents listening. No active goals were found.')+pauses+(paused.length?' Resume with crucible superagent resume <name>.':''),required),
-      check:'superagent-listeners',...(paused.length?{paused}:{}),warning:superagents.length>0&&!listening||undefined});
+    const found=await superagentListenerRow(profile.state,async()=>(await system.active(profile,[profile.state])).length>0,!!opts.offline);
+    superagentHealth=found.health;
+    rows.push(found.row);
     // With no subscribed device, a superagent's escalation reaches the owner only in that superagent's own chat (public #59).
-    if(superagents.length&&notifications&&!devices.length)
+    if(found.health.configured&&notifications&&!devices.length)
       rows.push({...row('Owner channel',false,'No subscribed device: an escalation from a superagent reaches the owner only as a message in that superagent\'s own chat. Enable Notifications in the signed-in dashboard.',false),warning:true,check:'owner-channel'});
   }catch(error){rows.push({...failedCheck('Superagent listeners',error,false),check:'superagent-listeners'});}
   rows.push({...superagentSkillRow(system,profile,!!opts.fix),check:'superagent-skill'});

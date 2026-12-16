@@ -288,7 +288,7 @@ export async function startGrantFreshness(state:string,name:string,grant:Project
       const changes=grantChanges(grant,captured,carriesBootstrapChecks(store,grant,captured));
       const checkChanges=changes.includes('checks')?checkChangeLines(state,grant,captured,registered,file):undefined;
       return changes.length?{changes,...(checkChanges?.length?{checkChanges}:{}),fix:`After reviewing the project configuration, the owner can re-approve with one click on ${dashboardApprovalUrl}, `+
-        `or with ${approvalCommand(state,name,grant.project)}`}:undefined;
+        `or with ${approvalCommand(state,name,grant.project)}`+selfApprovalHint(state,name,grant.project)}:undefined;
     }catch(error){
       if(error instanceof ProjectRegistrationMoved)return {changes:error.changes,fix:moveGuidance(store,state,name,error,file)};
       throw error;
@@ -297,6 +297,21 @@ export async function startGrantFreshness(state:string,name:string,grant:Project
     // Only the deferred Codex check can still pass at intake; any other failure refuses the next request too.
     return {unverified:error instanceof Error?error.message:String(error),...(error instanceof UnverifiedInspection?{deferred:true as const}:{})};
   }finally{store?.close();}
+}
+
+/** Names the self-approval route (public #67) when the identity holds owner authority for the project, or says the owner can grant it. */
+function selfApprovalHint(state:string,name:string,project:string):string{
+  try{
+    const queue=new WatchQueue(state,{busyMs:750});
+    try{
+      const identity=queue.superagents.get(name);
+      if(identity.ownerProjects?.includes(project)||identity.ownerProjects?.includes(allProjects))
+        return `. ${name} holds owner authority for ${project}, so it can also approve it itself from its connected chat: crucible superagent permissions ${name} --grant start `+
+          `--project ${quote(project)} --reason "<why>" --as ${name} --state ${quote(state)}`;
+      return `. Or the owner can grant ${name} owner authority for ${project} (crucible superagent permissions ${name} --grant owner --project ${quote(project)}), so ${name} approves check changes itself`;
+    }finally{queue.close();}
+  }catch{/* The hint is optional. */}
+  return '';
 }
 
 export class SuperagentStartRefused extends Error {}

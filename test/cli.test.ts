@@ -128,6 +128,7 @@ const operands: Record<string, string[]> = {
   land: ['goal','base..tip'],
   'project archive': ['project'],
   'project unarchive': ['project'],
+  'project remove': ['project'],
   open: ['goal'],
   config: ['project.json'],
   'contract check': ['project.json'],

@@ -1,0 +1,1 @@
+- On Windows, stopping a refresh runner now terminates only the verified runner process instead of `taskkill /T`, which followed parent-pid lineage; what the runner started ends with the worker's job.

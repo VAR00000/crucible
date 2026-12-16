@@ -13,8 +13,8 @@ const goal=(id:string,fields:Record<string,unknown>={})=>({id,title:'Use JSON',s
 const need=(fields:Record<string,unknown>={})=>({kind:'re-check',summary:'Final review could not run.',suggestions:[{label:'Re-check',action:'recheck',primary:true}],...fields});
 const view=(fields:Record<string,unknown[]>={})=>({running:[],needsYou:[],drafts:[],history:[],...fields});
 const store=(intakes:Record<string,unknown>[]=[])=>({projects:()=>[],intakes:()=>intakes});
-const check=(input:{view?:unknown;intakes?:Record<string,unknown>[];events?:unknown[]})=>
-  stuckStates({view:input.view??view(),store:store(input.intakes),events:input.events??[]}) as string[];
+const check=(input:{view?:unknown;intakes?:Record<string,unknown>[];events?:unknown[];staleGrants?:unknown[]})=>
+  stuckStates({view:input.view??view(),store:store(input.intakes),events:input.events??[],staleGrants:input.staleGrants}) as string[];
 const event=(fields:Record<string,unknown>,item:Record<string,unknown>={})=>({event:{id:'e1',time:'',project:'sample',ticket:null,...fields},
   status:'pending',registrations:['lookout'],...item});
 
@@ -121,6 +121,8 @@ test('live run 3: a settled plan nobody started and a go that reached no plannin
 test('live run: a goal that ended Blocked by an interrupted role with no hold is reported; a hold with a way out is not',()=>{
   const blocked=goal('a',{state:'blocked',step:'Blocked',reason:'The Developer ended interrupted with exit code unavailable, without a result; evidence: x'});
   assert.match(check({view:view({history:[blocked]})}).join('\n'),/ended Blocked by an interrupted role with no hold \(live run\)/);
+  const unread=goal('c',{state:'blocked',step:'Blocked',reason:'Independent verifier did not complete successfully'});
+  assert.match(check({view:view({history:[unread]})}).join('\n'),/ended Blocked by an interrupted role with no hold \(live run\)/);
   assert.deepEqual(check({view:view({history:[goal('b',{state:'blocked',reason:'Required check failed.'})]})}),[]);
   const held=goal('c',{state:'blocked',needsYou:true,needs:[need({suggestions:[{label:'Run the Developer again',action:'amend',primary:true}]})],
     reason:'The Developer was interrupted 3 times without a result.'});
@@ -135,4 +137,63 @@ test('live run: a goal that stays at Checks starting for more than ten minutes i
   assert.deepEqual(report(at(2)),[]);
   assert.deepEqual(report(at(30),{step:'Integrating into main'}),[]);
   assert.deepEqual(report(at(30),{state:'delivered'}),[]);
+});
+
+test('#65, #66: a delivery warning needs a `crucible land` way out that Crucible accepts, and the audit and the dashboard must agree',()=>{
+  const missing=(fields:Record<string,unknown>={})=>({kind:'delivery-missing',goal:'a',outcome:'outcome',
+    line:'Delivery outcome for goal a is unconfirmed on the target branch or main for commit abc: it may have been squash-merged together with other changes. Record it with crucible land a <base>..<tip> --outcome outcome.',...fields});
+  const shown=(step:string)=>view({history:[goal('a',{state:'stopped',outcomes:[{key:'outcome',step}]})]});
+  const audit=(findings:unknown[],accepts:(goal:string,outcome:string)=>string|undefined=()=>undefined,recorded=()=>true)=>
+    stuckStates({view:shown('Delivery not confirmed'),store:store(),events:[],audit:{findings,accepts,recorded}}) as string[];
+  assert.deepEqual(audit([missing()]),[]);
+  // #66: the audit calls a delivery missing that the dashboard confirms.
+  assert.match((stuckStates({view:shown('Delivered to main (squash-merged)'),store:store(),events:[],
+    audit:{findings:[missing()],accepts:()=>undefined,recorded:()=>true}}) as string[]).join('\n'),/audit and dashboard disagree \(#66\)/);
+  // The dashboard warns and the audit says nothing.
+  assert.match(audit([]).join('\n'),/dashboard warns "Delivery not confirmed" for outcome of a, the audit reports nothing/);
+  assert.deepEqual(stuckStates({view:shown('Delivery not confirmed'),store:store(),events:[],audit:{findings:[],accepts:()=>undefined,recorded:()=>false}}),[]);
+  // No command named, and a command Crucible refuses (#65).
+  assert.match(audit([missing({line:'Delivery outcome for goal a has no matching change.'})]).join('\n'),/names no `crucible land` command/);
+  assert.match(audit([missing()],()=>'No ticket matches this goal and outcome.').join('\n'),/way out is refused \(#65\).*No ticket matches/);
+});
+test('#67: a stale start grant names the owner route, the self-approval route under owner authority, and the owner-authority offer otherwise',()=>{
+  const owner='the owner can re-approve with one click on the dashboard Superagent page (/superagent)';
+  const self='. lookout holds owner authority for sample, so it can also approve it itself from its connected chat: crucible superagent permissions lookout --grant start --project sample --reason "<why>" --as lookout --state \'/s\'';
+  const offer='. Or the owner can grant lookout owner authority for sample (crucible superagent permissions lookout --grant owner --project sample)';
+  const grant=(fix:string,fields:Record<string,unknown>={})=>({name:'lookout',project:'sample',fix,owner:false,...fields});
+  assert.deepEqual(check({staleGrants:[grant(owner+offer),grant(owner+self,{owner:true})]}),[]);
+  assert.match(check({staleGrants:[grant('ask someone'+offer)]}).join('\n'),/names no way out for the owner/);
+  assert.match(check({staleGrants:[grant(owner,{owner:true})]}).join('\n'),/does not name the self-approval route \(#67\)/);
+  assert.match(check({staleGrants:[grant(owner)]}).join('\n'),/does not say the owner can grant it \(#67\)/);
+});
+test('#71: a graph recorded as current at another commit than the worktree, a refresh nothing runs, a lease left behind and an overwritten startup receipt are reported',()=>{
+  const head='b'.repeat(40),old='a'.repeat(40);
+  const graph=(fields:Record<string,unknown>)=>({label:'developer-1',head,ended:true,runnerAlive:false,leaseLeft:false,startedReady:true,
+    startup:{status:'indexed',commit:old},refresh:{status:'refreshed',head,graphCommit:head},...fields});
+  const run=(fields:Record<string,unknown>)=>(stuckStates({view:view(),store:store(),events:[],graphs:[graph(fields)]}) as string[]).join('\n');
+  assert.equal(run({}),'','a refreshed graph at the worktree commit is fine');
+  assert.equal(run({refresh:{status:'failed',head,graphCommit:old,error:'Error: Codebase Memory budget exhausted'}}),'','a failed refresh that says so is honest about the older commit');
+  assert.equal(run({refresh:{status:'running',head,graphCommit:old},ended:false,runnerAlive:true}),'','a refresh still running while the worker works is not stuck');
+  assert.match(run({refresh:{status:'refreshed',head,graphCommit:old}}),/recorded as refreshed at aaaaaaaaaa but the worktree is at bbbbbbbbbb \(#71\)/);
+  assert.match(run({refresh:undefined}),/recorded as ready at aaaaaaaaaa but the worktree is at bbbbbbbbbb and no refresh was recorded \(#71\)/);
+  assert.match(run({refresh:{status:'running',head,graphCommit:old}}),/recorded as running but nothing runs it/);
+  assert.match(run({refresh:{status:'failed',head,graphCommit:old}}),/failed with no recorded error/);
+  assert.match(run({leaseLeft:true}),/lease left behind after the worker ended/);
+  assert.match(run({startup:{status:'failed',reason:'Error: Codebase Memory budget exhausted'}}),/startup graph receipt says failed for a graph that was ready at startup/);
+  assert.equal(run({startedReady:false,startup:{status:'failed',reason:'index failed'}}),'','a graph that never was ready may have a failed startup receipt');
+});
+test('health checks agree with reality: doctor must not fail the listener row for a reachable chat, verify-checks must not fail a check a delivery passes (#72, #74)',()=>{
+  const row=(fields:Record<string,unknown>)=>({name:'Superagent listeners',required:true,ok:false,note:'Goals are running.',...fields});
+  const run=(health:Record<string,unknown>)=>stuckStates({view:view(),store:store(),events:[],health}) as string[];
+  // Doctor fails the row while the chat is connected and reachable.
+  assert.match(run({doctor:{row:row({}),chats:['lookout']}}).join('\n'),/health checks disagree with reality \(#72\): doctor fails "Superagent listeners".*chat of lookout/);
+  // It may fail when no chat is reachable, and it may pass when one is.
+  assert.deepEqual(run({doctor:{row:row({}),chats:[]}}),[]);
+  assert.deepEqual(run({doctor:{row:row({ok:true}),chats:['lookout']}}),[]);
+  assert.deepEqual(run({doctor:{row:row({required:false}),chats:['lookout']}}),[]);
+  // Verification reports a check failing that a delivery passed; a check no delivery passed may fail.
+  assert.match(run({verify:{failing:['mutation'],passedInDelivery:['check','mutation']}}).join('\n'),
+    /health checks disagree with reality \(#74\): setup status --verify-checks reports "mutation" failing, but a delivery passed it/);
+  assert.deepEqual(run({verify:{failing:['mutation'],passedInDelivery:['check']}}),[]);
+  assert.deepEqual(run({}),[]);
 });

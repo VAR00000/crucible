@@ -13,6 +13,8 @@ To move a project to a new target branch, check `crucible setup status <project>
 
 The whole-Factory stop for a shutdown or reboot is `crucible pause`, undone by `crucible resume`. Both are owner-terminal commands you cannot run (the CLI refuses `pause`, `resume` and `uninstall --stop-only` in a connected chat, with or without `--as`); tell the owner they keep every goal and hold. `uninstall --stop-only` does the same pause. Goals the owner paused individually stay paused after `resume`.
 
+To remove a project completely (not just archive it), run `crucible project remove <project-id> --dry-run --as <name>` and show the owner the preview: what goes, what stays, any commits that exist only on a branch to be removed, and any identity scoped only to the project. Ask for an explicit yes first. Only then run `crucible project remove <project-id> --confirm <project-id> --as <name>` (add `--discard-unlanded` only if the owner agreed to losing those commits); it needs owner authority for that project. Choosing identities to remove with it is the owner's, in their own terminal or the dashboard. If goals block it, report each with the command that ends it.
+
 To update Crucible, follow the [update procedure](../crucible-superagent/references/commands.md#owner-authorized-operations): dry run first, never kill Crucible processes by hand. After an update, the connected chat runs `crucible superagent resume --as <name>` and handles its digest.
 
 For spend, budgets and budget holds, follow [cost budgets](../crucible-superagent/references/budgets.md).

@@ -1,5 +1,7 @@
+import type {SuperagentRegistration} from '../src/superagent-queue.ts';
 import type {DashboardView} from '../src/dashboard-model.ts';
 import {superagentPermissions} from '../src/superagent-queue.ts';
+import {superagentReach} from '../src/superagent-reach.ts';
 
 export function superagentDashboardSnapshot(view:DashboardView,now:number) {
   const time=new Date(now).toISOString(),goal=view.needsYou[0]!,outcome=goal.outcomes[0]!;
@@ -9,7 +11,7 @@ export function superagentDashboardSnapshot(view:DashboardView,now:number) {
   goal.superagentAnswer=answer;
   view.superagent={
     detectorHeartbeat:time,
-    registrations:[
+    registrations:([
       {name:'lookout',method:'superagent',project:goal.project,events:['needs-owner'],paused:false,lastEvent:event.id,lastWake:time,lastWakeResult:'timed-out',
         superagent:{name:'lookout',tool:'codex',createdBy:'owner',createdAt:time,permissions:['watch','answer'],listening:true,lastHeartbeat:time,
           pickupMs:600_000,handlingMs:3_600_000,leaseMs:120_000,listeningMs:120_000,
@@ -23,7 +25,7 @@ export function superagentDashboardSnapshot(view:DashboardView,now:number) {
         superagent:{name:'sentinel',tool:'claude',createdBy:'owner',createdAt:time,permissions:['watch'],listening:false,lastHeartbeat:null,
           pickupMs:600_000,handlingMs:3_600_000,leaseMs:120_000,listeningMs:120_000,
           waking:{limits:{minIntervalMs:60_000,runsPerHour:6,runsPerDay:24,maxRunMs:900_000},session:null,pausedReason:null,cooldownUntil:null}}},
-    ],
+    ] as Omit<SuperagentRegistration,'reach'>[]).map(entry=>({...entry,reach:superagentReach(entry)})),
     schedules:[{name:'Daily check',registration:'lookout',cron:'0 9 * * *',paused:false,nextRun:time,lastRun:time}],
     events:[{event:{...event,id:'event-unhandled'},status:'unhandled',escalatedAt:time,escalation:'Pick-up deadline missed.',registrations:['lookout']},
       {event:{...event,id:'event-escalation',kind:'escalation',relatedEvent:'event-claim',superagent:'lookout',

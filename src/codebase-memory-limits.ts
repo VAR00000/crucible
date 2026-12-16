@@ -17,10 +17,14 @@ export interface CodebaseMemoryLimits {
  ceilingMinutes:number;
  /** Tries for the existing-graph check before the graph is reported unavailable. */
  attempts:number;
- /** Seconds the post-commit and exit graph refreshes may wait; the previous revision stays when they run out. */
+ /**
+  * Seconds the worker waits for a graph refresh at its exit (also how long exit waits for a running background refresh); the previous revision stays
+  * when it runs out. The refresh after a commit runs in the background and is limited by progress (stallSeconds) and the ceiling instead,
+  * so no hook timeout applies to it.
+  */
  hookRefreshSeconds:number;
 }
-export const DEFAULT_CODEBASE_MEMORY_LIMITS:CodebaseMemoryLimits={stallSeconds:60,perGraphSeconds:1,ceilingMinutes:30,attempts:3,hookRefreshSeconds:5.5};
+export const DEFAULT_CODEBASE_MEMORY_LIMITS:CodebaseMemoryLimits={stallSeconds:60,perGraphSeconds:1,ceilingMinutes:30,attempts:3,hookRefreshSeconds:60};
 const LIMIT_KEYS=Object.keys(DEFAULT_CODEBASE_MEMORY_LIMITS) as (keyof CodebaseMemoryLimits)[];
 
 export function parseCodebaseMemoryLimits(value:unknown):Partial<CodebaseMemoryLimits>{
@@ -47,7 +51,7 @@ export function resolveCodebaseMemoryLimits(localAppData:string|undefined=proces
 }
 
 export const codebaseMemoryLimitsText=(limits:CodebaseMemoryLimits)=>
- `stall ${limits.stallSeconds}s + ${limits.perGraphSeconds}s per stored graph without progress, ceiling ${limits.ceilingMinutes} min, ${limits.attempts} attempts for the graph check, hook refresh ${limits.hookRefreshSeconds}s`;
+ `stall ${limits.stallSeconds}s + ${limits.perGraphSeconds}s per stored graph without progress, ceiling ${limits.ceilingMinutes} min, ${limits.attempts} attempts for the graph check, exit refresh ${limits.hookRefreshSeconds}s${limits.hookRefreshSeconds>limits.ceilingMinutes*60?` (capped by the ${limits.ceilingMinutes} min ceiling)`:''}; the refresh after a commit runs in the background and is not held by a hook timeout`;
 
 export interface WatchedRun {cwd?:string;env?:NodeJS.ProcessEnv;windowsHide?:boolean;signal?:AbortSignal;maxBuffer?:number;
  stallMs:number;ceilingMs:number;/** Cache directory whose file changes count as progress. */cacheDir?:string;pollMs?:number}

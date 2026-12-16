@@ -1,6 +1,9 @@
 import {deliveryCancelledBeforeStart,deliveryState} from '../../src/delivery-start.ts';
 import {isGoAhead} from '../../src/planning.ts';
 import {repeatedAnswerLimit,repeatedPlanningRounds} from '../../src/intake-workflow.ts';
+import {execFileSync} from 'node:child_process';
+import {existsSync,readFileSync} from 'node:fs';
+import {join} from 'node:path';
 
 /*
  * The stuck-state oracle (#907): properties every owner-visible state keeps, whatever sequence of actions led to it.
@@ -18,6 +21,7 @@ const ended=new Set(['delivered','finished','stopped']);
 const stalledSteps=new Set(['Delivery admission stalled','Delivery never started','Delivery start unconfirmed']);
 // Each goal once; the Needs you copy carries the needs.
 const goalsOf=view=>[...new Map([...view.history,...view.drafts,...view.running,...view.needsYou].map(goal=>[goal.id,goal])).values()];
+const short=commit=>String(commit??'unknown').slice(0,10);
 const describe=goal=>`${goal.id} (${goal.title}; ${goal.state}: ${goal.step})`;
 
 /** The latest request of each continuation chain, as the CLI and the dashboard show it. */
@@ -31,9 +35,17 @@ function currentIntakes(store){
  * Returns one line per violated property; an empty list means nobody is stuck. `view` is a fresh dashboard snapshot,
  * `events` the superagent queue's snapshot at the same time. `settling` names goals the scenario still treats as moving
  * (a planning turn or a start it has just issued), so a transient state is not reported before it could settle. `now` and
- * `checksStartingMs` bound the one rule that reads time.
+ * `checksStartingMs` bound the one rule that reads time. `audit` (optional) carries the consistency audit's findings with
+ * `accepts(goal,outcome)`, the refusal `crucible land` would give (undefined when it accepts), and `recorded(goal,outcome)`,
+ * whether a Delivered settlement is on record: it turns on the delivery-warning rules. `staleGrants` lists each stale start grant as
+ * `{name,project,fix,owner}`: the printed fix, and whether the identity holds owner authority for the project.
+ * `graphs` are the worker graph receipts of finished worker runs (`readGraphRecord`).
+ * `health` (optional) is what the health commands said at the same time:
+ * `doctor` is `{row,chats}`, the "Superagent listeners" row and the superagents whose chat is connected and reachable;
+ * `verify` is `{failing,passedInDelivery}`, the configured checks `setup status --verify-checks` reported failing and the
+ * checks a delivery has passed.
  */
-export function stuckStates({view,store,events,settling=new Set(),now=Date.now(),checksStartingMs=10*60_000}){
+export function stuckStates({view,store,events,settling=new Set(),now=Date.now(),checksStartingMs=10*60_000,audit,staleGrants=[],graphs=[],health}){
   const problems=[];
   const goals=goalsOf(view),byId=new Map(goals.map(goal=>[goal.id,goal]));
   const terminal=id=>{const goal=byId.get(id);return !!goal&&(ended.has(goal.state)||!!goal.result);};
@@ -46,9 +58,10 @@ export function stuckStates({view,store,events,settling=new Set(),now=Date.now()
     // stall the dashboard derives from Temporal alone.
     if(stalledSteps.has(goal.step)&&!store.intakes().some(intake=>intake.id===goal.id))problems.push(`silent stall (#64): ${describe(goal)}`);
     // Live run: a power-off killed a role mid-turn and the goal ended Blocked "ended interrupted ... without a result", with no hold.
-    // A role whose process vanished runs again or holds for the owner; it never ends the goal.
+    // A role whose process vanished runs again or holds for the owner; it never ends the goal. Live run 2 of public #65-#74: a Verifier killed at
+    // the power-off came back "Independent verifier did not complete successfully" (no verdict read) and the goal ended Blocked without a rerun.
     if(!goal.needsYou&&!goal.needs?.length&&!goal.need&&['blocked','stopped'].includes(goal.state)&&
-      /ended interrupted|(?:Developer|Verifier) ended without a result twice/i.test(`${goal.reason??''} ${goal.headline??''}`))
+      /ended interrupted|(?:Developer|Verifier) ended without a result twice|Independent verifier did not complete successfully/i.test(`${goal.reason??''} ${goal.headline??''}`))
       problems.push(`ended Blocked by an interrupted role with no hold (live run): ${describe(goal)}`);
     // Live run: a power-off killed the check that was starting and the goal stayed at "Checks starting" for good. The step is a moment between
     // the passed review and the first check's own event; a check that did not report within ten minutes was lost with its process.
@@ -66,6 +79,22 @@ export function stuckStates({view,store,events,settling=new Set(),now=Date.now()
         problems.push(`no way out (#45, #61, #63): ${describe(goal)} needs "${need.summary}" but offers ${
           need.suggestions.length?need.suggestions.map(item=>item.label).join(', ')+' only':'nothing'}`);
     }
+  }
+
+  // #71: the graph a worker's receipts record as current must be at the worktree's commit. A refresh that failed or is running says so
+  // and is honest about the older commit; a refresh recorded as running with nothing running it, or a lease left behind, is not.
+  for(const graph of graphs){
+    const name=graph.label;
+    if(graph.refresh?.status==='refreshed'&&graph.refresh.graphCommit!==graph.head)
+      problems.push(`graph recorded as refreshed at ${short(graph.refresh.graphCommit)} but the worktree is at ${short(graph.head)} (#71): ${name}`);
+    if(!graph.refresh&&graph.startup?.status==='indexed'&&graph.startup.commit&&graph.startup.commit!==graph.head&&graph.ended)
+      problems.push(`graph recorded as ready at ${short(graph.startup.commit)} but the worktree is at ${short(graph.head)} and no refresh was recorded (#71): ${name}`);
+    if(graph.refresh?.status==='failed'&&!graph.refresh.error)problems.push(`graph refresh failed with no recorded error (#71): ${name}`);
+    if(graph.refresh?.status==='running'&&graph.ended&&!graph.runnerAlive)problems.push(`graph refresh recorded as running but nothing runs it (#71): ${name}`);
+    if(graph.leaseLeft&&graph.ended&&!graph.runnerAlive)problems.push(`graph lease left behind after the worker ended (#71): ${name}`);
+    // The reported bug: a refresh that ran out of time overwrote the startup receipt, so a graph that was ready at startup read `failed`.
+    if(graph.startedReady&&graph.startup?.status==='failed')
+      problems.push(`startup graph receipt says failed for a graph that was ready at startup; a refresh must record its own state (#71): ${name}`);
   }
 
   const projects=new Map(store.projects().map(project=>[project.id,project]));
@@ -107,6 +136,43 @@ export function stuckStates({view,store,events,settling=new Set(),now=Date.now()
       problems.push(`planning with no planning turn (#58): ${describe(shown)}`);
   }
 
+  // #65, #66: every delivery warning offers a way out that Crucible accepts, and the dashboard and the consistency audit (crucible
+  // doctor) agree on whether a delivery is on the target. #66: the audit used the ancestry check alone and called squash merges
+  // missing, which the dashboard confirmed. #65: `crucible land` refused the local goal the warning named.
+  if(audit){
+    const missing=audit.findings.filter(finding=>finding.kind==='delivery-missing');
+    const outcomeOf=(goal,key)=>byId.get(goal)?.outcomes?.find(outcome=>outcome.key===key);
+    for(const finding of missing){
+      if(settling.has(finding.goal))continue;
+      if(!/crucible land \S+ <base>\.\.<tip> --outcome \S+/.test(finding.line))
+        problems.push(`delivery warning without a way out (#66): the audit names no \`crucible land\` command: ${finding.line}`);
+      const refusal=audit.accepts(finding.goal,finding.outcome);
+      if(refusal)problems.push(`delivery warning whose way out is refused (#65): crucible land on ${finding.goal} --outcome ${finding.outcome}: ${refusal}`);
+      const shown=outcomeOf(finding.goal,finding.outcome);
+      if(shown&&shown.step!=='Delivery not confirmed')
+        problems.push(`audit and dashboard disagree (#66): the audit reports ${finding.outcome} of ${finding.goal} missing on the target, the dashboard shows "${shown.step}"`);
+    }
+    for(const goal of goals){
+      if(settling.has(goal.id))continue;
+      for(const outcome of goal.outcomes??[]){
+        if(outcome.step!=='Delivery not confirmed'||!audit.recorded(goal.id,outcome.key))continue;
+        if(!missing.some(finding=>finding.goal===goal.id&&finding.outcome===outcome.key))
+          problems.push(`audit and dashboard disagree (#66): the dashboard warns "Delivery not confirmed" for ${outcome.key} of ${goal.id}, the audit reports nothing`);
+        const refusal=audit.accepts(goal.id,outcome.key);
+        if(refusal)problems.push(`delivery warning whose way out is refused (#65): crucible land on ${goal.id} --outcome ${outcome.key}: ${refusal}`);
+      }
+    }
+  }
+  // #67: a stale start grant always names the owner's one-click way out, and the self-approval route when the identity holds owner authority
+  // for the project, or says the owner can grant owner authority when it does not. Otherwise the superagent is stuck in its chat.
+  for(const grant of staleGrants){
+    if(!/dashboard Superagent page/.test(grant.fix))problems.push(`stale start grant for ${grant.project} names no way out for the owner (#52): ${grant.fix}`);
+    if(grant.owner&&!(grant.fix.includes(`--grant start --project`)&&grant.fix.includes(`--as ${grant.name}`)&&/--reason/.test(grant.fix)&&/--state /.test(grant.fix)))
+      problems.push(`${grant.name} holds owner authority for ${grant.project} but its stale start grant does not name the self-approval route (#67): ${grant.fix}`);
+    if(!grant.owner&&!/--grant owner/.test(grant.fix))
+      problems.push(`${grant.name} holds no owner authority for ${grant.project} but its stale start grant does not say the owner can grant it (#67): ${grant.fix}`);
+  }
+
   for(const item of events){
     const {event}=item;
     if(item.status==='handled')continue;
@@ -122,6 +188,15 @@ export function stuckStates({view,store,events,settling=new Set(),now=Date.now()
     if(event.kind==='needs-owner'&&goal&&!goal.needsYou&&goal.state==='running'&&!item.deferred&&!event.hold)
       problems.push(`hold event outlives its question (#38): ${event.id} on ${describe(goal)}`);
   }
+  // "Health checks agree with reality" (#72, #74): the commands that report health must not contradict what the owner can see work.
+  const {row,chats=[]}=health?.doctor??{};
+  // #72: doctor failed the listener row, counting heartbeats alone, while a superagent's chat was connected and delivering.
+  if(row&&row.required&&row.ok===false&&chats.length)
+    problems.push(`health checks disagree with reality (#72): doctor fails "Superagent listeners" (${row.note}) while the chat of ${chats.join(', ')} is connected and reachable`);
+  // #74: setup status --verify-checks reported a check failing that a delivery passes (a mutation command run without its environment).
+  for(const name of health?.verify?.failing??[])
+    if(health.verify.passedInDelivery?.includes(name))
+      problems.push(`health checks disagree with reality (#74): setup status --verify-checks reports "${name}" failing, but a delivery passed it`);
   return problems;
 }
 
@@ -148,4 +223,16 @@ export class ExitLedger {
       .map(need=>goal.id+'\0'+need.summary)));
     for(const key of this.taken.keys())if(!open.has(key))this.taken.delete(key);
   }
+}
+
+/**
+ * What a worker's receipts say about its graph, for the oracle: the startup receipt, the refresh state, the worktree's own commit, whether the
+ * worker has ended and whether an index lease receipt is left. `runnerAlive` is supplied when the caller knows a refresh runner is still working.
+ */
+export function readGraphRecord(label,directory,workspace,{ended=true,runnerAlive=false}={}){
+  const read=name=>{try{return JSON.parse(readFileSync(join(directory,name),'utf8'));}catch{return undefined;}};
+  return {label,startup:read('codebase-memory-index.json'),refresh:read('codebase-memory-refresh.json'),ended,runnerAlive,
+    startedReady:read('codebase-memory.json')?.status==='ready',
+    head:execFileSync('git',['rev-parse','HEAD'],{cwd:workspace,encoding:'utf8'}).trim(),
+    leaseLeft:existsSync(join(directory,'codebase-memory-index-lease.json'))};
 }

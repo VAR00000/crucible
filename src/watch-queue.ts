@@ -17,6 +17,8 @@ import {buildResume,type ResumeDigest} from './superagent-resume.ts';
 import {readWorkerLog,workerLine} from './worker-log.ts';
 import {factoryDownAfterMs,factoryPaused} from './factory-downtime.ts';
 import {chatToolName} from './chat-cli.ts';
+import {removeWatchProject,watchFootprint} from './project-removal-queue.ts';
+import {superagentReach,type SuperagentReach} from './superagent-reach.ts';
 import {dashboardCredentials,dashboardNotificationsFile} from './dashboard-auth.ts';
 
 type Command={line:string}|{executable:string;args:string[]};
@@ -63,12 +65,23 @@ export function inspectWatchQueue(state:string):{names:string[];detector:boolean
 }
 
 export function inspectWatchSuperagents(state:string,now=Date.now()){
-  if(!existsSync(join(state,'watcher','queue.sqlite')))return {superagents:[],active:false};
+  if(!existsSync(join(state,'watcher','queue.sqlite')))return {superagents:[],reach:new Map<string,SuperagentReach>(),active:false};
   const db=new DatabaseSync(join(checkWatchQueueLocation(state),'watcher','queue.sqlite'),{readOnly:true});
   try {
     const row=db.prepare('SELECT document FROM watch_checkpoint WHERE id=1').get();
     const active:unknown=row?JSON.parse(String(row.document)).active:undefined;
-    return {superagents:inspectSuperagents(db,now),active:Array.isArray(active)&&active.length>0};
+    const superagents=inspectSuperagents(db,now);
+    // How each identity is reached comes from the Superagent page's own function (#72): chat, listener or automatic waking.
+    const reach=new Map<string,SuperagentReach>();
+    try{
+      const legacy=!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='watch_superagents'").get();
+      const readOnly=()=>{throw Error('This watcher queue is read-only.');};
+      const registrations=new SuperagentQueue(db,readOnly,reportOutput(state),readOnly).snapshot(now,[],legacy,true).registrations;
+      for(const registration of registrations)reach.set(registration.name,registration.reach);
+    }catch{/* Without chat and waking data an identity counts as reachable only while its listener heartbeats. */}
+    for(const identity of superagents)
+      if(!reach.has(identity.name))reach.set(identity.name,superagentReach({paused:!!identity.pause,superagent:identity}));
+    return {superagents,reach,active:Array.isArray(active)&&active.length>0};
   }finally {db.close();}
 }
 
@@ -222,7 +235,7 @@ export function connectedRemoteWriterChat(state:string,project:string,goal:strin
     return row?String(row.name):undefined;
   }finally{db.close();}
 }
-const endedPrefix='goal-ended:';
+export const endedPrefix='goal-ended:';
 const retentionAge=7*24*60*60_000,retentionCount=256,maxLogBytes=256*1024;
 export const detectorOffline='Watcher events cannot arrive until the dashboard is running.';
 export class WatchDetectorOffline extends Error {
@@ -1011,6 +1024,24 @@ export class WatchQueue {
     });
   }
 
+  /** What removing a project takes from the watcher queue (read-only). */
+  projectFootprint(project:string,goals:string[]){return watchFootprint(this.db,project,goals);}
+
+  /**
+   * Removes the watcher's records of a project in one transaction and records the removal in the superagent action log, which
+   * keeps the entry. `actor` is the identity that ran it with delegated owner authority, else the owner.
+   */
+  removeProjectData(project:string,goals:string[],audit:{actor:string;reason:string;decision:string;authority?:'owner'},now=Date.now()){
+    return this.transaction(()=>{
+      const result=removeWatchProject(this.db,project,goals);
+      for(const identity of result.grants)
+        this.superagents.append({superagent:'owner',action:'revoke owner',reason:`${identity} · ${project}`,decision:'Project removed',result:'ok'},now);
+      this.superagents.append({superagent:audit.actor,action:'project remove',reason:audit.reason,decision:audit.decision,result:'ok',
+        ...audit.authority?{authority:audit.authority}:{}},now);
+      return result;
+    });
+  }
+
   removeSuperagent(name:string){
     return this.transaction(()=>{
       const credential=this.superagents.credential(name);
@@ -1636,8 +1667,8 @@ export class WatchQueue {
 
   /** The warning lines for chats whose session cannot be found, which the detector and the dashboard both show. */
   chatUnreachableLines():string[]{
-    return (this.db.prepare('SELECT name,failure FROM watch_superagent_chats WHERE failure IS NOT NULL ORDER BY name').all() as
-      {name:string;failure:string}[]).filter(row=>chatSessionMissing(row.failure)).map(row=>chatUnreachableLine(row.name,row.failure));
+    return [...this.superagents.selfApprovalNotices(),...(this.db.prepare('SELECT name,failure FROM watch_superagent_chats WHERE failure IS NOT NULL ORDER BY name').all() as
+      {name:string;failure:string}[]).filter(row=>chatSessionMissing(row.failure)).map(row=>chatUnreachableLine(row.name,row.failure))];
   }
 
   /** The final state last reported for a goal, kept after the event is pruned. Events from before this record count too. */

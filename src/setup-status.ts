@@ -173,11 +173,13 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const results=verification?.results.length?verification.results:undefined;
   const unverified=verification?.unverified??[];
   const failing=results?.filter(result=>result.exitCode!==0||result.failure);
+  // A mutation or affected check is verified with no changed files (#74): say so, so a pass is not read as a full mutation run.
+  const verifiedNotes=(results??[]).filter(result=>result.note&&!failing?.includes(result)).map(result=>`${result.name}: ${result.note}`).join(' ');
   const checksBase=failing?.length?item('failing',failing.map(({name,exitCode,error,failure})=>
     `${name} ${exitCode===null?'could not complete ('+(error??'unknown reason')+')':exitCode===0?'failed: '+failure:'exited with code '+exitCode}.`).join(' ')):
     pendingCommit(configurationUnavailable?item('missing','Configured check commands are unavailable.'):
     checksProblem?unreadable('Checks',checksProblem):
-    checks.length?item('done','Required check commands are configured and have passed once.'):
+    checks.length?item('done','Required check commands are configured and have passed once.'+(verifiedNotes?' '+verifiedNotes:'')):
     containsCode===false&&config?.bootstrap===true?item('done','Bootstrap is configured. The first ticket declares the checks.'):
     pending('checks',candidates.length?'Check candidates were inferred from repository files.':'No check commands are configured.'),
     'checks',!!uncommitted&&!isDeepStrictEqual(checkPolicy,effectiveChecks(committed)));

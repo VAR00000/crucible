@@ -6,6 +6,7 @@ import {dirname,join,resolve} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {DashboardData} from './dashboard-data.ts';
 import {readProjectTrackerQueue} from './dashboard-tracker.ts';
+import {FactoryStore} from './store.ts';
 import {readDashboardProject} from './dashboard-project.ts';
 import type {DashboardView} from './dashboard-model.ts';
 import {codeIdentity,factoryRoot,recordDashboard,type DashboardPreviewReady} from './dashboard-launch.ts';
@@ -404,6 +405,20 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
     }
     try{json(200,await readDashboardProject(state,project,{copiedState:preview}));}
     catch{json(200,{problem:'Project setup is unavailable.'});}
+    return;
+  }
+  if (url.pathname==='/api/project-removal') {
+    if(request.method!=='GET'){response.writeHead(405,{Allow:'GET'}).end();return;}
+    response.setHeader('Cache-Control','no-store');
+    const project=url.searchParams.get('project');
+    if(!project||!publishedProjects.some(item=>item.id===project)){json(404,{problem:'Project is unavailable.'});return;}
+    if(fixture||preview){json(200,{problem:'Removal is not available in this view.'});return;}
+    try{
+      const {previewProjectRemoval,formatRemovalPreview}=await import('./project-removal.ts');
+      const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+      try{const result=await previewProjectRemoval(state,store,project);json(200,{preview:result,text:formatRemovalPreview(result)});}
+      finally{store.close();}
+    }catch(error){json(200,{problem:error instanceof Error?error.message:'The removal preview is unavailable.'});}
     return;
   }
   if (url.pathname==='/api/project-tracker') {

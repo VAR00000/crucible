@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {exemptFixtureConsistency} from './suite-consistency.ts';
 import {checkRecordDirectory} from '../src/check-records.ts';
 import {testModel} from '../src/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
@@ -43,6 +44,7 @@ import {checkRuns,checkTiming} from '../src/check-budget.ts';
 import {attemptLabel,checkResults,dashboardTickets,ticketAttempts,ticketRuns,figure,goalStatus,graphNode,liveRows,nowBoard,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,projectGraphLayout,projectTickets,releaseFooter,staleness,statusHint,stepDuration,ticketFindings,trackerLinks} from '../tools/dashboard/view.js';
 import {dashboardWarnings,superagentWarnings} from '../tools/dashboard/superagent-view.js';
 import {contractCheckRecord,projectPage,projectStats} from '../tools/dashboard/project-view.js';
+import {landTicket} from '../src/land-cli.ts';
 import {addGateSetup,openTickets,settleObservedTickets,settleTicket} from '../src/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {dashboardFixturePort,deliveredDetailFacts,fixtureStates,longRequestTitle,narrowingReply} from './dashboard-fixtures.ts';
@@ -495,20 +497,20 @@ test('consistency audit keeps delivery receipts and recognizes their changes on 
   assert.deepEqual(unverified.findings,[]);
   assert.match(unverified.unavailable[0]??'',/delivery not verifiable/i);
   retain(directory);
-  await assertFixtureConsistency(store);
+  await assertFixtureConsistency(store,undefined,repo);
   retain(undefined,delivered);
-  await assertFixtureConsistency(store);
+  await assertFixtureConsistency(store,undefined,repo);
   retain(directory);
   const settlement={outcome:'Delivered' as const,commit:delivered,closed:true,at:'2026-01-15T12:00:00.000Z'};
   assert.equal(store.claimTicket({intake:intake.id,outcome:'outcome',title:'Fixture delivery',settlement}),true);
-  await assertFixtureConsistency(store);
+  await assertFixtureConsistency(store,undefined,repo);
   git('update-ref','refs/heads/main',base,delivered);
   git('update-ref','refs/heads/release',delivered,base);
-  await assertFixtureConsistency(store);
+  await assertFixtureConsistency(store,undefined,repo);
   git('update-ref','refs/heads/release',base,delivered);
   git('update-ref','refs/heads/main',equivalent,base);
   assert.notEqual(equivalent,delivered);
-  await assertFixtureConsistency(store);
+  await assertFixtureConsistency(store,undefined,repo);
   git('update-ref','refs/heads/main',base,equivalent);
   try{
     const {findings}=await auditConsistency(store);
@@ -1732,6 +1734,22 @@ test('the Superagent page grants and revokes owner authority per project',async 
     'revoke owner lookout · sample','revoke owner lookout · all projects','revoke owner lookout · other','grant owner scoped · sample']);
 });
 
+test('the Superagent page shows self-approvals as notices until the owner marks them handled, and offers no selfapprove choice (#67)',async t=>{
+  const {dashboardSuperagentAction}=await import('../src/dashboard-superagent.ts');
+  const {superagentDefaults,hashSuperagentToken,superagentPermissions}=await import('../src/superagent-queue.ts');
+  const {readSuperagentSnapshot}=await import('../src/watch-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-selfapprove-')),queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('test credential'),...superagentDefaults});
+  assert.ok(!(superagentPermissions as readonly string[]).includes('selfapprove'));
+  queue.superagents.append({superagent:'lookout',action:'self-approve start',reason:'Checks changed',
+    decision:'Project sample\nChecks before: a; b\nChecks after: a\nChanges: b removed\nWeakened: b removed',result:'ok'},Date.now());
+  const snapshot=readSuperagentSnapshot(state,[])!;
+  assert.ok(snapshot.log.some(row=>row.action==='self-approve start'&&/Checks after: a/.test(row.decision??'')));
+  assert.match(snapshot.notices?.[0]??'',/lookout used owner authority: re-approved its own start grant for sample\. Checks weakened: b removed\./);
+  assert.match(dashboardSuperagentAction(state,{kind:'superagent-permissions',name:'lookout',grant:['selfapprove' as never],revoke:[]}).message,/selfapprove|Choose/);
+});
+
 test('the Superagent page snapshot exposes a project start grant and its audit',async t=>{
   const {superagentDefaults,hashSuperagentToken}=await import('../src/superagent-queue.ts');
   const {readSuperagentSnapshot}=await import('../src/watch-queue.ts');
@@ -2835,8 +2853,11 @@ test('contribution verdicts and an owner hold appear across dashboard views',t=>
 
 test('the dashboard labels graph calls as attempted and compares them with shell reads',()=>{
   const renderer=readFileSync(new URL('../tools/dashboard/dashboard.js',import.meta.url),'utf8');
-  const usage=renderer.split('\n').find(line=>line.includes('usage.graphCalls'));
-  assert.match(usage??'',/usage\.graphCalls\+' graph calls \(attempted\) vs '\+usage\.shellReads\+' shell reads'/);
+  const usage=renderer.split('\n').find(line=>line.includes("entry.graphCalls+' graph calls"));
+  // Graph calls sit beside native and shell reads, once per role, and a ready graph nobody queried is said so (#71).
+  assert.match(usage??'',/entry\.graphCalls\+' graph calls \(attempted\) · '\+entry\.nativeReads\+' native reads · '\+entry\.shellReads\+' shell reads'/);
+  assert.match(renderer,/The graph was ready but never queried in '\+usage\.unusedRuns\+' of '\+usage\.readyRuns/);
+  assert.match(renderer,/function memoryUsageLine\(usage,byRole\)/);
 });
 
 test('the dashboard shows why a remote Developer ran locally on the same attempt',t=>{
@@ -3149,6 +3170,7 @@ test('completed issue intake turns apply recorded results or expose a discardabl
 
 test('the dashboard confirms every delivery commit across the target and a separate installation',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-patch-delivery-')),git=new GitDelivery(),repo=join(state,'repo');
+  exemptFixtureConsistency(state,'The delivery is confirmed through a separate installation that only this dashboard reads; the suite audit reads the real installation.');
   const install=join(state,'install');
   const store=new FactoryStore(join(state,'factory.sqlite'));
   const data=new DashboardData(state,context.temporalUi,'',undefined,install);
@@ -6283,9 +6305,9 @@ test('a Codex worker\'s tail follows its retained event journal, not the final m
 
     const verifier=join(dirname(developer),'verifier');
     mkdirSync(verifier);
-    const developerUsage={...usage,graphCompleted:2,graphFailed:1,graphRestarts:1,shellFallbackReads:6};
+    const developerUsage={...usage,graphCompleted:2,graphFailed:1,graphRestarts:1,shellFallbackReads:6,graphReady:true};
     const verifierUsage={graphCalls:2,shellReads:8,nativeReads:0,graphToShellRatio:0.25,
-      graphCompleted:2,graphFailed:0,graphRestarts:1,shellFallbackReads:0};
+      graphCompleted:2,graphFailed:0,graphRestarts:1,shellFallbackReads:0,graphReady:true};
     writeFileSync(join(developer,'result.json'),JSON.stringify({id:'developer',exitCode:0,codebaseMemoryRole:'developer',codebaseMemoryUsage:developerUsage}));
     writeFileSync(join(verifier,'started.json'),JSON.stringify({id:'verifier',startedAt:at(250)}));
     writeFileSync(join(verifier,'codebase-memory-lifecycle.jsonl'),JSON.stringify({event:'restart',at:255})+'\n');
@@ -6300,8 +6322,9 @@ test('a Codex worker\'s tail follows its retained event journal, not the final m
     const goal=goalView(await data.goalFacts(store,intake,'testbed'));
     const ticket=goal.outcomes[0]!;
     assert.deepEqual(ticket.codebaseMemoryUsage,{graphCalls:5,shellReads:20,nativeReads:1,graphToShellRatio:0.25,
-      graphCompleted:4,graphFailed:1,graphRestarts:2,shellFallbackReads:6});
-    assert.deepEqual(ticket.codebaseMemoryUsageByRole,{developer:developerUsage,verifier:verifierUsage});
+      graphCompleted:4,graphFailed:1,graphRestarts:2,shellFallbackReads:6,readyRuns:2,unusedRuns:0});
+    const perRole=(record:Record<string,unknown>)=>{const {graphReady:_,...rest}=record;return {...rest,readyRuns:1,unusedRuns:0};};
+    assert.deepEqual(ticket.codebaseMemoryUsageByRole,{developer:perRole(developerUsage),verifier:perRole(verifierUsage)});
     assert.deepEqual(goal.codebaseMemoryUsage,ticket.codebaseMemoryUsage);
     assert.deepEqual(goal.codebaseMemoryUsageByRole,ticket.codebaseMemoryUsageByRole);
     for (const [directory,id,count] of [[developer,'developer',2],[verifier,'verifier',1]] as const) {
@@ -7658,6 +7681,40 @@ test('archiving hides a project and keeps its history; it is refused while work 
   } finally {rmSync(state,{recursive:true,force:true});}
 });
 
+test('Remove project sits beside Archive project, previews what goes, and needs the typed project ID; archived projects can be removed too',async()=>{
+  const {performAction} = await import('../src/dashboard-actions.ts');
+  const {archivedProjects,setArchived} = await import('../src/dashboard-archive.ts');
+  const {previewProjectRemoval,formatRemovalPreview} = await import('../src/project-removal.ts');
+  const script = readFileSync(new URL('../tools/dashboard/dashboard.js',import.meta.url),'utf8');
+  assert.ok(script.indexOf("label:'Archive project'")>0&&script.indexOf("label:'Remove project'")>script.indexOf("label:'Archive project'"),'the button is in the project menu beside Archive project');
+  assert.match(script,/\/api\/project-removal\?/,'it loads the preview');
+  assert.match(script,/Type the project ID to confirm/,'it asks for the typed ID');
+  assert.match(script,/box\.checked/,'identities are a checkbox');
+  const state = mkdtempSync(join(tmpdir(),'hf-remove-'));
+  const store = new FactoryStore(join(state,'factory.sqlite'));
+  try {
+    store.registerProject({id:'testbed',repo:state,target:'main',checks:[]});
+    store.registerProject({id:'keeper',repo:state,target:'main',checks:[]});
+    setArchived(state,'testbed',true);
+    const preview = await previewProjectRemoval(state,store,'testbed');
+    assert.equal(preview.project.archived,true);
+    assert.match(formatRemovalPreview(preview),/Remove project testbed \(archived\)/);
+    store.close();
+    assert.match((await performAction(state,{kind:'remove-project',project:'testbed',confirm:'testbe'})).message,/Type the project ID testbed/);
+    assert.match((await performAction(state,{kind:'remove-project',project:'testbed',confirm:'testbed'},{busy:()=>'it has work running.'})).message,/not removed: it has work running/);
+    const check = new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+    assert.deepEqual(check.projects().map(item=>item.id),['testbed','keeper'],'nothing was removed yet');
+    check.close();
+    const done = await performAction(state,{kind:'remove-project',project:'testbed',confirm:'testbed'},{busy:()=>undefined});
+    assert.equal(done.ok,true,done.message);
+    assert.match(done.message,/Database backup/);
+    const after = new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+    assert.deepEqual(after.projects().map(item=>item.id),['keeper']);
+    after.close();
+    assert.deepEqual(archivedProjects(state),[],'the archive mark goes with the project');
+  } finally {try{store.close();}catch{/* Closed above. */}rmSync(state,{recursive:true,force:true});}
+});
+
 test('a proposed source text rule names its effect, recommended answer, and waiting tickets',()=>{
   const ruleCard = {summary:['Secrets in imported text kept getting through.','Check imported text for three supported forms.','Would refuse: files that contain a password.'] as [string,string,string],
     why:'The proposal still needs an independent check.',fullRule:'Check source text for an exact match.'};
@@ -8281,6 +8338,187 @@ test('39 the owner can record a hand landing for a local ticket without a tracke
   const outcomes=goalView(await data.goalFacts(store,store.intake(intake.id),'fixture'),Date.now()).outcomes;
   assert.equal(outcomes.find(item=>item.key==='second')?.step,'Delivered (landed by hand)');
   assert.notEqual(outcomes.find(item=>item.key==='first')?.step,'Delivered (landed by hand)');
+});
+
+test('39b the owner can land a delivered local goal whose settled ticket row has no tracker ticket (#65)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-local-settled-land-'));
+  const {repo}=fixtureGit(state),git=new GitDelivery();
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  store.registerProject({id:'p',repo,target:'main',checks:[]});
+  const runLand=(id:string,...args:string[])=>spawnSync(process.execPath,['--no-warnings',fileURLToPath(new URL('../src/cli.ts',import.meta.url)),
+    'land',id,...args,'--state',state],{cwd:repo,encoding:'utf8'});
+  const base=await git.command(repo,'rev-parse','HEAD');
+  writeFileSync(join(repo,'squashed.txt'),'Squash-merged by the owner');
+  await git.command(repo,'add','squashed.txt');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','-m','Squashed change');
+  const tip=await git.command(repo,'rev-parse','HEAD');
+  const goal=async (text:string)=>{
+    const intake=store.createIntake('p',text,{brief:{outcome:text,acceptance:['A change'],dependencies:[]}});
+    // Real code creates the tickets row: no tracker is configured, so the brief stays local.
+    const {tickets:[row]}=await openTickets(store,intake.id,{env:{}});
+    assert.equal(row?.ticket,undefined);
+    assert.match(row?.reason??'',/No tracker is configured/);
+    return intake;
+  };
+  const delivered=await goal('Delivered local goal');
+  await settleTicket(store,delivered.id,'outcome',{outcome:'Delivered',met:[true],commit:tip},{env:{}});
+  assert.equal(store.tickets(delivered.id)[0]?.settlement?.outcome,'Delivered');
+  const result=runLand(delivered.id,base+'..'+tip);
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/as delivered by hand on main/);
+  assert.equal(store.ticketLandings('p').get(localLandingKey(delivered.id,'outcome'))?.commit,tip);
+  const again=await goal('Second local goal');
+  await settleTicket(store,again.id,'outcome',{outcome:'Delivered',met:[true],commit:tip},{env:{}});
+  const named=runLand(again.id,base+'..'+tip,'--outcome','outcome');
+  assert.equal(named.status,0,named.stderr);
+  // A binding that is still pending may yet get its tracker ticket, so it is refused and says why.
+  const waiting=store.createIntake('p','Pending binding',{brief:{outcome:'Pending binding',acceptance:['A change'],dependencies:[]}});
+  assert.ok(store.claimTicket({intake:waiting.id,outcome:'outcome',title:'Pending binding',pending:true,claimedAt:new Date().toISOString(),
+    owner:{pid:process.pid,identity:'fixture'}}));
+  const refused=runLand(waiting.id,base+'..'+tip);
+  assert.notEqual(refused.status,0);
+  assert.match(refused.stderr,/still pending/);
+});
+
+test('the consistency audit confirms a squash merge the way the dashboard does and a landing clears its finding (#66)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-audit-squash-'));
+  const {repo}=fixtureGit(state),git=new GitDelivery();
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  const {auditConsistency}=await import('../src/consistency-audit.ts');
+  store.registerProject({id:'p',repo,target:'main',checks:[]});
+  const run=(...args:string[])=>git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test',...args);
+  const main=await git.command(repo,'rev-parse','--abbrev-ref','HEAD');
+  assert.equal(main,'main');
+  const base=await git.command(repo,'rev-parse','HEAD');
+  await run('checkout','-q','-b','goal-work');
+  writeFileSync(join(repo,'feature.txt'),'The delivered change\n');
+  await run('add','feature.txt');
+  await run('commit','-q','-m','Delivered change');
+  const candidate=await git.command(repo,'rev-parse','HEAD');
+  await run('checkout','-q','main');
+  const plan=(text:string)=>[{key:'outcome',outcome:text,acceptance:['A change'],covers:[0],dependencies:[]}];
+  const intake=store.createIntake('p','Local delivery',{brief:{outcome:'Local delivery',acceptance:['A change'],dependencies:[]}});
+  store.updateIntake(intake.id,store.intake(intake.id).revision,{plan:plan('Local delivery')});
+  await openTickets(store,intake.id,{env:{}});
+  await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met:[true],commit:candidate},{env:{}});
+  const findings=async()=>(await auditConsistency(store,{offline:true})).findings.filter(finding=>finding.kind==='delivery-missing');
+  // Not on the target at all: both say so, and the audit names the way out.
+  const [missing]=await findings();
+  assert.match(missing?.line??'',/unconfirmed/);
+  assert.match(missing?.line??'',/squash-merged together with other changes/);
+  assert.match(missing?.line??'',new RegExp('crucible land '+intake.id+' <base>\\.\\.<tip> --outcome outcome'));
+  // The owner squash-merges it with an extra edit, so the squash has another patch ID than the delivered commit.
+  await run('merge','--squash','goal-work');
+  writeFileSync(join(repo,'extra.txt'),'An edit made while squashing\n');
+  await run('add','extra.txt');
+  await run('commit','-q','-m','Squash of the goal PR');
+  const squash=await git.command(repo,'rev-parse','HEAD');
+  assert.notEqual(squash,candidate);
+  assert.equal(await git.containsDelivery({repo,target:'main'},candidate),false,'the patch ID and the ancestry differ');
+  assert.deepEqual(await findings(),[]);
+  // A squash that rewrote the delivered lines cannot be confirmed from the delivered commit: the audit says so, and
+  // the landing the audit names is accepted and clears the finding.
+  await run('checkout','-q','-b','other-work',base);
+  writeFileSync(join(repo,'other.txt'),'As delivered\n');
+  await run('add','other.txt');
+  await run('commit','-q','-m','Other delivered change');
+  const other=await git.command(repo,'rev-parse','HEAD');
+  await run('checkout','-q','main');
+  const second=store.createIntake('p','Other local delivery',{brief:{outcome:'Other local delivery',acceptance:['A change'],dependencies:[]}});
+  store.updateIntake(second.id,store.intake(second.id).revision,{plan:plan('Other local delivery')});
+  await openTickets(store,second.id,{env:{}});
+  await settleTicket(store,second.id,'outcome',{outcome:'Delivered',met:[true],commit:other},{env:{}});
+  writeFileSync(join(repo,'other.txt'),'Rewritten while squashing\n');
+  await run('add','other.txt');
+  await run('commit','-q','-m','Squash of the other goal PR');
+  const rewritten=await git.command(repo,'rev-parse','HEAD');
+  const unconfirmed=await findings();
+  assert.equal(unconfirmed.length,1);
+  assert.match(unconfirmed[0]!.line,new RegExp(second.id));
+  assert.match(await landTicket(state,second.id,squash+'..'+rewritten,undefined),/delivered by hand on main/);
+  assert.deepEqual(await findings(),[]);
+});
+
+test('a project whose target is develop: a delivery on the repository main is confirmed and one on a side branch is missing, for the audit and the dashboard alike (#66)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-audit-target-'));
+  exemptFixtureConsistency(state,'The side-branch delivery stays unconfirmed on purpose: the audit must report it.');
+  const {repo}=fixtureGit(state),git=new GitDelivery();
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const data=new DashboardData(state,context.temporalUi,'',()=>undefined);
+  t.after(()=>{data.close();store.close();rmSync(state,{recursive:true,force:true});});
+  const {auditConsistency}=await import('../src/consistency-audit.ts');
+  const run=(...args:string[])=>git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test',...args);
+  await run('branch','develop');
+  store.registerProject({id:'p',repo,target:'develop',checks:[]});
+  // The candidate reaches the repository's main, but never its target develop.
+  writeFileSync(join(repo,'feature.txt'),'The delivered change\n');
+  await run('add','feature.txt');
+  await run('commit','-q','-m','Delivered change');
+  const candidate=await git.command(repo,'rev-parse','HEAD');
+  // A second delivery reaches only a side branch, neither develop nor main.
+  await run('switch','-q','-c','side');
+  writeFileSync(join(repo,'side.txt'),'Not delivered\n');
+  await run('add','side.txt');
+  await run('commit','-q','-m','Side change');
+  const sideCommit=await git.command(repo,'rev-parse','HEAD');
+  await run('switch','-q','main');
+  const intake=store.createIntake('p','Local delivery',{brief:{outcome:'Local delivery',acceptance:['A change'],dependencies:[]}});
+  store.updateIntake(intake.id,store.intake(intake.id).revision,{plan:[{key:'outcome',outcome:'Local delivery',acceptance:['A change'],covers:[0],dependencies:[]}]});
+  await openTickets(store,intake.id,{env:{}});
+  await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met:[true],commit:candidate},{env:{}});
+  const side=store.createIntake('p','Side delivery',{brief:{outcome:'Side delivery',acceptance:['A change'],dependencies:[]}});
+  store.updateIntake(side.id,store.intake(side.id).revision,{plan:[{key:'outcome',outcome:'Side delivery',acceptance:['A change'],covers:[0],dependencies:[]}]});
+  await openTickets(store,side.id,{env:{}});
+  await settleTicket(store,side.id,'outcome',{outcome:'Delivered',met:[true],commit:sideCommit},{env:{}});
+  const match=async(id:string)=>(await data.goalFacts(store,store.intake(id),'fixture')).outcomes.find(item=>item.key==='outcome')?.deliveryMatch;
+  const audit=(await auditConsistency(store,{offline:true})).findings.filter(finding=>finding.kind==='delivery-missing');
+  assert.equal(await match(intake.id),'exact','the repository main holds it');
+  assert.equal(await match(side.id),'missing');
+  assert.deepEqual(audit.map(finding=>finding.goal),[side.id],'the audit agrees with the dashboard on both');
+});
+
+test('a delivered conversation assignment the audit calls unconfirmed has a hand landing Crucible accepts, and recording it clears the finding (#66)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-audit-assignment-'));
+  const {repo}=fixtureGit(state),git=new GitDelivery();
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  const {auditConsistency}=await import('../src/consistency-audit.ts');
+  const {resolveLanding}=await import('../src/land-cli.ts');
+  store.registerProject({id:'p',repo,target:'main',checks:[]});
+  const run=(...args:string[])=>git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test',...args);
+  const base=await git.command(repo,'rev-parse','HEAD');
+  await run('checkout','-q','-b','assignment-work');
+  writeFileSync(join(repo,'feature.txt'),'The delivered change\n');
+  await run('add','feature.txt');
+  await run('commit','-q','-m','Delivered change');
+  const candidate=await git.command(repo,'rev-parse','HEAD');
+  await run('checkout','-q','main');
+  const draft=store.createIntake('p','Conversation');
+  const intake=store.updateIntake(draft.id,draft.revision,{ready:true,pending:false,
+    brief:{outcome:'Conversation change',acceptance:['A change'],dependencies:[]}});
+  const delegated=store.delegateIntake(intake.id,intake.revision);
+  const job=store.update(delegated.id,delegated.revision,'delivered',{phase:'Delivered',deliveredCommit:candidate});
+  const findings=async()=>(await auditConsistency(store,{offline:true})).findings.filter(finding=>finding.kind==='delivery-missing');
+  const [missing]=await findings();
+  assert.ok(missing,'the audit reports the assignment');
+  assert.equal(missing!.outcome,job.id);
+  // Whatever the audit prints as the way out is accepted by `crucible land`.
+  assert.match(missing!.line,new RegExp('crucible land '+intake.id+' <base>\\.\\.<tip> --outcome '+job.id));
+  assert.equal(resolveLanding(state,store,intake.id,job.id).record.outcome,job.id);
+  assert.throws(()=>resolveLanding(state,store,intake.id,'nothing'),/No ticket matches/);
+  await run('merge','--squash','assignment-work');
+  writeFileSync(join(repo,'extra.txt'),'An edit made while squashing\n');
+  await run('add','extra.txt');
+  await run('commit','-q','-m','Squash');
+  await run('reset','-q','--hard',base);
+  writeFileSync(join(repo,'other.txt'),'elsewhere\n');
+  await run('add','other.txt');
+  await run('commit','-q','-m','Landed by hand');
+  const tip=await git.command(repo,'rev-parse','HEAD');
+  assert.match(await landTicket(state,intake.id,base+'..'+tip,job.id),/delivered by hand on main/);
+  assert.deepEqual(await findings(),[]);
 });
 
 test('a hand landing keeps outstanding approval and owner decision cards actionable',()=>{
@@ -9481,4 +9719,34 @@ test('the superagent dashboard snapshot shows a delivered ending as settled auto
   const {resolution}=queue.superagents.event(view.event.id);
   assert.match(resolution?.decision??'',/^auto: delivered/);
   assert.equal(resolution?.actor,'auto');
+});
+
+test('the Superagent page shows each listener status from the one reach function doctor also uses (#72)',async()=>{
+  const {superagentReach}=await import('../src/superagent-reach.ts');
+  const {renderSuperagentPage}=await import(new URL('../tools/dashboard/superagent-view.js',import.meta.url).href);
+  const time=new Date().toISOString();
+  const waking=(extra:Record<string,unknown>={})=>({limits:{minIntervalMs:60_000,runsPerHour:6,runsPerDay:24,maxRunMs:900_000},session:null,pausedReason:null,cooldownUntil:null,...extra});
+  const identity=(name:string,fields:Record<string,unknown>={})=>({name,tool:'claude',createdBy:'owner',createdAt:time,permissions:['watch'],listening:false,lastHeartbeat:null,
+    pickupMs:600_000,handlingMs:3_600_000,leaseMs:120_000,listeningMs:120_000,...fields});
+  const entry=(name:string,fields:Record<string,unknown>={},superagent:Record<string,unknown>={})=>{
+    const view={name,method:'superagent',events:['needs-owner'],paused:false,lastEvent:null,lastWake:null,lastWakeResult:null,
+      superagent:identity(name,superagent),...fields};
+    return {...view,reach:superagentReach(view as Parameters<typeof superagentReach>[0])};
+  };
+  const registrations=[
+    entry('chat-ok',{chat:{session:'s1',failure:null}}),
+    entry('chat-down',{chat:{session:'s2',failure:'Message held by permission mode.'}}),
+    entry('chat-paused',{chat:{session:'s3',failure:null},paused:true}),
+    entry('listener',{},{listening:true}),
+    entry('waker',{},{waking:waking()}),
+    entry('stuck',{},{waking:waking({pausedReason:'The superagent exceeded its maximum run duration and was stopped.'})}),
+    entry('silent'),
+  ];
+  let contents:unknown[]=[];
+  const page={dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelectorAll:()=>[],replaceChildren:(...children:unknown[])=>{contents=children;}};
+  renderSuperagentPage(page,{detectorHeartbeat:time,registrations,schedules:[],events:[],log:[],permissions:[]},false,{},
+    {h:(_tag:string,_attrs:unknown,...children:unknown[])=>children,kept:(_key:string,_attrs:unknown,...children:unknown[])=>children});
+  const text=contents.flat(Infinity).filter(value=>typeof value==='string') as string[];
+  for(const status of ['Chat connected','Chat unreachable','Paused','Listening','Wakes automatically','Cannot be woken','Not listening'])
+    assert.ok(text.includes(status),status+' in '+JSON.stringify(text));
 });
