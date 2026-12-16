@@ -198,7 +198,8 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
       observeStalls(goal,stallGoal,observation.time,observation);
     if(planning&&goal.planningReadbackFailed)candidates.push(failedPlanningNotice(goal.id,goal.project,goal.revision));
     else if(planning) {
-      const question=goal.openPlanningQuestion??goal.question;
+      // A start that ended has no open question; its hold is the settled plan's last Orchestrator reply, which a start answer settles (public #64).
+      const question=goal.openPlanningQuestion??goal.question??(goal.deliveryStartNeedsOwner?goal.conversation?.findLast(message=>message.role==='assistant')?.text:undefined);
       const index=goal.conversation?.findLastIndex(message=>message.role==='assistant'&&!!question&&message.text.startsWith(question));
       candidates.push(planningQuestionNotice(goal.id,goal.project,ticketLabel(goalTicket(goal)),question,
         index!==undefined&&index>=0?index:undefined,goal.openPlanningQuestion?undefined:goal.since));

@@ -615,3 +615,157 @@ test('an unchanged last ticket still gets a final review, with CLI Re-check and 
     assert.equal(result.aggregate.status,'passed');
   }));
 });
+
+/**
+ * Public #61: the final reviewer passed but left out its "evidence" and "goalEvidence" arrays. The same reviewer is asked once to
+ * resubmit; a corrected verdict delivers. A verdict still missing them holds with the fields and the reviewer run named, a second
+ * identical Re-check says so, and the offered answer integrates on the reviewer's pass and the Verifier's recorded evidence.
+ */
+async function missingEvidenceGoal(t,{correctable,parallel=false,staleAccept=false}){
+  const [{Client},{NativeConnection},{factoryWorkflows,service},{createFactoryWorker}]=await Promise.all([
+    import('@temporalio/client'),import('@temporalio/worker'),import('./service.mjs'),import('../../src/temporal/create-worker.mjs'),
+  ]);
+  const server=await service(mkdtempSync(join(tmpdir(),'hf-final-review-evidence-')));
+  const connection=await NativeConnection.connect({address:server.address});
+  const taskQueue=randomUUID(),client=new Client({connection:server.connection,namespace:server.namespace});
+  const base='a'.repeat(40),candidate='b'.repeat(40),policyHash='fixture',sourceEvidence=['Source Verifier observed the feature'];
+  const project={id:'fixture',repo:'repo',target:'main',checks:[]};
+  const spec=(id,cwd=id)=>({id,cwd,directory:id,executable:'node',args:[]});
+  const reviewers=[],reads=[];
+  let published=0;
+  const missing={status:'invalid',candidate,fingerprint:'f',correctable:true,fields:['evidence','goalEvidence'],acceptable:true,
+    reason:'The final review passed without observed evidence: nonempty "evidence" and "goalEvidence" arrays are required.'};
+  const worker=await createFactoryWorker({connection,namespace:server.namespace,taskQueue,...await factoryWorkflows(),activities:{
+    readGoalPlan:()=>[{key:'first',effect:'change',dependencies:[]},{key:'second',effect:'change',dependencies:parallel?[]:['first']}],
+    readGoalConcurrency:()=>1,acquireGoalSlot:()=>true,releaseGoalSlot:()=>{},goalSlotYielded:()=>{},
+    prepareGoalOutcome:(_manifest,{key})=>[spec(key),[],{invocation:spec(key+'-verifier',key),base,project,deliver:true}],
+    acquireDispatchSlot:()=>({admitted:true}),releaseDispatchSlot:()=>{},
+    executeInvocation:invocation=>{
+      if(invocation.finalReviewAttempt==='single')reviewers.push(invocation);
+      return {state:'completed',exitCode:0,directory:invocation.directory};
+    },
+    bindReviewerSession:completed=>({provider:'claude',session:'11111111-1111-4111-8111-111111111111',path:completed.directory+'/t.jsonl',
+      invocation:completed.id,directory:completed.directory,required:true}),
+    readDeliveryBase:()=>base,
+    reviewCandidate:invocation=>({candidate:invocation.cwd==='second'?candidate:base}),
+    preparePolicy:()=>({checks:[],policyHash}),
+    readVerification:(invocation,commit)=>({candidate:commit,base,pass:true,status:'passed',findings:[],evidence:sourceEvidence,directory:invocation.directory}),
+    prepareAggregateGoalReview:(_manifest,_outcomes,_identity,_unpublished,_retained,id)=>
+      ({invocation:spec(id),candidate,target:base,fingerprint:'f',ownerResponseTimeoutMs:workflowTimeoutMs}),
+    readAggregateGoalReview:(_manifest,prepared,directory,accepted)=>{
+      reads.push({id:prepared.invocation.id,directory,accepted});
+      if(accepted&&staleAccept)return {status:'invalid',candidate,fingerprint:'f',directory,reason:'The target branch moved during the final review.'};
+      if(accepted)return {status:'passed',pass:true,candidate,fingerprint:'f',repairable:false,directory,findings:[],evidence:accepted};
+      if(correctable&&reads.length===2)return {status:'passed',pass:true,candidate,fingerprint:'f',repairable:false,directory,findings:[],evidence:['Reviewer observed it','It meets the goal']};
+      return {...missing,directory};
+    },
+    deliverCandidate:()=>{published++;return {status:'delivered',commit:candidate,base,policyHash};},
+  }});
+  return {server,connection,client,taskQueue,worker,reviewers,reads,sourceEvidence,published:()=>published,
+    close:async()=>{try{await connection.close();}finally{await server.close();}}};
+}
+
+test('a final reviewer that left out its evidence arrays is asked once to resubmit, and the corrected verdict delivers (#61)', finalReviewTestOptions, async t=>{
+  if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');
+  const f=await missingEvidenceGoal(t,{correctable:true});
+  try{
+    await f.worker.runUntil(()=>withWorkflowProgress(f.server.connection,async()=>{
+      const handle=await f.client.workflow.start('goalWorkflow',{workflowId:f.taskQueue,taskQueue:f.taskQueue,args:[{path:'fixture',sha256:'fixture'}]});
+      const result=await handle.result();
+      assert.equal(result.aggregate.pass,true);
+      assert.equal(f.published(),1);
+      assert.equal(f.reviewers.length,2,'the reviewer and its correction turn, no fresh reviewer');
+      const [first,correction]=f.reviewers;
+      assert.notEqual(first.id,correction.id);
+      assert.equal(correction.nativeResume.invocation,first.id,'the correction continues the reviewer\'s own session');
+      assert.match(correction.stdin,/Missing or malformed: evidence, goalEvidence/);
+      assert.equal(correction.stdinArtifact,undefined,'a resumed session is not given the review input again');
+    }));
+  }finally{await f.close();}
+});
+
+// Public #61, the multi-outcome goal: two independent outcomes reach the whole-goal final review on the goal workflow itself, whose hold
+// also offers the answer, says so on the repeat, and integrates on the outcomes' recorded evidence labelled as the owner's acceptance.
+test('a whole-goal final review still missing its evidence offers the owner answer, says so on the repeat and integrates on the labelled recorded evidence (#61)', finalReviewTestOptions, async t=>{
+  if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');
+  const f=await missingEvidenceGoal(t,{correctable:false,parallel:true});
+  try{
+    await f.worker.runUntil(()=>withWorkflowProgress(f.server.connection,async({until})=>{
+      const handle=await f.client.workflow.start('goalWorkflow',{workflowId:f.taskQueue,taskQueue:f.taskQueue,args:[{path:'fixture',sha256:'fixture'}]});
+      const holdWith=id=>until(async()=>{
+        const state=await handle.query('controlState').catch(()=>undefined);
+        return state?.aggregateHold?.id===id?state.aggregateHold:undefined;
+      });
+      const first=await holdWith('H1');
+      assert.equal(f.reviewers.length,2,'one reviewer and one correction, then the hold');
+      assert.match(first.reason,/Missing or malformed: evidence, goalEvidence\./);
+      assert.deepEqual(first.ask.suggestions.map(item=>[item.id,item.acceptFinalReview,item.recommended]),[['A1',true,undefined]]);
+      assert.deepEqual(await handle.executeUpdate('recheck',{args:[{hold:'H1'}]}),{status:'recheck-requested'});
+      const second=await holdWith('H2');
+      assert.match(second.resumeCondition,/fails the same way/);
+      assert.match(second.resumeCondition,/Accept the reviewer pass/);
+      const delivered=f.published();
+      await assert.rejects(handle.executeUpdate('answerFinalReview',{args:[{hold:'H1',answer:'A1'}]}),error=>/no longer open/.test(error.cause?.message??error.message));
+      assert.equal((await handle.executeUpdate('answerFinalReview',{args:[{hold:'H2',answer:'A1'}]})).status,'answer-accepted');
+      const result=await handle.result();
+      assert.equal(result.aggregate.pass,true);
+      assert.deepEqual(result.aggregate.evidence,f.sourceEvidence.flatMap(line=>['first','second'].map(key=>`Accepted by owner on Verifier evidence of ${key}: ${line}`)));
+      assert.equal(f.published(),delivered,'the accepted review delivers nothing again');
+    }));
+  }finally{await f.close();}
+});
+
+test('an accepted reviewer pass that no longer reads as passed says why in the next hold (#61)', finalReviewTestOptions, async t=>{
+  if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');
+  const f=await missingEvidenceGoal(t,{correctable:false,staleAccept:true});
+  try{
+    await f.worker.runUntil(()=>withWorkflowProgress(f.server.connection,async({until})=>{
+      const handle=await f.client.workflow.start('goalWorkflow',{workflowId:f.taskQueue,taskQueue:f.taskQueue,args:[{path:'fixture',sha256:'fixture'}]});
+      const ticket=f.client.workflow.getHandle(f.taskQueue+'/outcome/second');
+      const holdWith=id=>until(async()=>{
+        const report=await ticket.query('workflowReports').catch(error=>{if(!(error instanceof WorkflowNotFoundError))throw error;});
+        return report?.needs?.id===id?report:undefined;
+      });
+      const first=await holdWith('H1');
+      await ticket.executeUpdate('answerHold',{args:[{hold:'H1',answer:'A1',expectedRevision:first.controlRevision}]});
+      const next=await holdWith('H2');
+      assert.match(next.needs.reason,/The accepted answer no longer applied: The target branch moved during the final review\./);
+      assert.match(next.needs.reason,/Missing or malformed: evidence, goalEvidence\./);
+      assert.equal(f.published(),0);
+      void handle;
+    }));
+  }finally{await f.close();}
+});
+
+test('a reviewer still missing its evidence holds with the fields and run named; the repeat says so and the answer integrates on the recorded evidence (#61)', finalReviewTestOptions, async t=>{
+  if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');
+  const f=await missingEvidenceGoal(t,{correctable:false});
+  try{
+    await f.worker.runUntil(()=>withWorkflowProgress(f.server.connection,async({until})=>{
+      const handle=await f.client.workflow.start('goalWorkflow',{workflowId:f.taskQueue,taskQueue:f.taskQueue,args:[{path:'fixture',sha256:'fixture'}]});
+      const ticket=f.client.workflow.getHandle(f.taskQueue+'/outcome/second');
+      const holdWith=id=>until(async()=>{
+        const report=await ticket.query('workflowReports').catch(error=>{if(!(error instanceof WorkflowNotFoundError))throw error;});
+        return report?.needs?.id===id?report:undefined;
+      });
+      const first=await holdWith('H1');
+      assert.equal(f.reviewers.length,2,'one reviewer and one correction, then the hold');
+      const correction=f.reviewers[1];
+      assert.match(first.needs.reason,/^Final review could not run: The final review passed without observed evidence/);
+      assert.match(first.needs.reason,/Missing or malformed: evidence, goalEvidence\./);
+      assert.ok(first.needs.reason.includes('Reviewer run '+correction.id),first.needs.reason);
+      assert.ok(first.needs.reason.includes(correction.directory),first.needs.reason);
+      assert.deepEqual(first.needs.ask.suggestions.map(item=>[item.id,item.acceptFinalReview]),[['A1',true]]);
+      assert.deepEqual(await ticket.executeUpdate('recheck',{args:[{hold:'H1'}]}),{status:'recheck-requested'});
+      const second=await holdWith('H2');
+      assert.match(second.needs.resumeCondition,/fails the same way/);
+      assert.match(second.needs.resumeCondition,/Accept the reviewer pass/);
+      assert.equal(f.published(),0);
+      await ticket.executeUpdate('answerHold',{args:[{hold:'H2',answer:'A1',expectedRevision:second.controlRevision}]});
+      const result=await handle.result();
+      assert.equal(result.aggregate.pass,true);
+      assert.deepEqual(result.aggregate.evidence,f.sourceEvidence.map(line=>`Accepted by owner on Verifier evidence of second: ${line}`),'the verdict stands on the Verifier\'s recorded evidence, labelled as the owner\'s acceptance');
+      assert.equal(f.published(),1);
+    }));
+  }finally{await f.close();}
+});

@@ -1,0 +1,3 @@
+- A planning reply that said it starts while still marking the owner pending (`start:true` with `ownerPending:true`) started delivery and left its go question open; the "start" answer from the owner or the admitting start grant then opened another planning turn on the running goal that never reached delivery, leaving "planning / Delivery not started yet". That answer now only closes the go question of a plan that already started.
+- A settled plan whose reply does not start now always waits for the go, even when the reply called nothing pending, so it no longer settles as "Conversation settled" with nothing to answer.
+- The stuck-state oracle reports a settled plan with no go, no start and no hold, and a go answer that opened no planning turn and no admission.

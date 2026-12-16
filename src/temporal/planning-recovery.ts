@@ -1,12 +1,12 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import type {WorkflowClient} from '@temporalio/client';
-import {samePath} from '../path-identity.ts';
+import {samePath,stateLocation} from '../path-identity.ts';
 import type {FactoryStore,Intake} from '../store.ts';
 import {WatchQueue} from '../watch-queue.ts';
 import {failedPlanningNotice,planningQuestionNotice} from '../watch-events.ts';
 import {workerLogger} from '../worker-log.ts';
 import {reconcileIntakeTurn} from './intake-turn-client.ts';
-import {deliveryState} from '../delivery-start.ts';
+import {deliveryStartAgain,deliveryState} from '../delivery-start.ts';
 import {reconcileDeliveryStart} from '../temporal-assignment-status.ts';
 import {GoalDependencyRefused,openGoalQueue,unresolvedGoalDependencies} from '../goal-dependencies.ts';
 import {holdsAdmittingStartGrant,ownsProject} from '../superagent-start.ts';
@@ -75,14 +75,39 @@ export async function recoverPlanningTurns(store:FactoryStore,client:WorkflowCli
     const retained=intake.temporalAdmission??intake.temporalTurn;
     if(retained&&(retained.taskQueue!==binding.taskQueue||retained.namespace!==client.options.namespace||
       retained.address&&retained.address!==binding.address))return;
-    try{await reconcileDeliveryStart(store,intake,binding.address,client,signal);}
-    catch(error){
+    try{
+      // A start that has no record of an issued workflow is issued again from the settled plan before it ends (public #64).
+      const again=!intake.temporalAdmission?.cancelStartRequested&&!intake.deliveryStartReissued&&deliveryState(intake,projects.get(intake.project)).kind==='queued';
+      if(again){
+        const failure=await reissueStart(store,intake,binding,signal);
+        if(failure===true)return;
+        const current=store.intake(intake.id);
+        if(!current.temporalAdmission?.runId&&!current.deliveryStartFailure)
+          store.updateIntake(current.id,current.revision,{deliveryStartReissued:errorText(failure.error)});
+      }
+      const current=store.intake(intake.id);
+      await reconcileDeliveryStart(store,current,binding.address,client,signal,
+        current.deliveryStartReissued?deliveryStartAgain(intake.id,current.deliveryStartReissued):undefined);
+    }catch(error){
       if(signal.aborted)return;
       if(report)report('observation-error',{detail:String(error)});
       else console.warn('Could not recover a delivery start',error);
     }
   }));
   if(notifications&&!signal.aborted)await startGoalWaiters(store,notifications.state,{...binding,namespace:client.options.namespace},signal,report);
+}
+
+const errorText=(error:unknown)=>(error instanceof Error?error.message:String(error)).replace(/\s+/g,' ').trim().slice(0,400);
+
+/** Issue the start of a settled plan again. True when it is admitted or waits for a goal; else the error that stopped it. */
+async function reissueStart(store:FactoryStore,intake:Intake,binding:Binding,signal:AbortSignal):Promise<true|{error:unknown}>{
+  if(signal.aborted)return true;
+  try{
+    const {delegateTemporalIntake}=await import(new URL('./delegate-intake.mjs',import.meta.url).href) as {delegateTemporalIntake:(store:FactoryStore,state:string,
+      id:string,revision:number,ensureWorker:()=>Promise<unknown>)=>Promise<unknown>};
+    await delegateTemporalIntake(store,stateLocation(store.filename),intake.id,intake.revision,async()=>binding);
+    return true;
+  }catch(error){return error instanceof GoalDependencyRefused||signal.aborted?true:{error};}
 }
 
 /**
@@ -93,7 +118,8 @@ export async function startGoalWaiters(store:FactoryStore,state:string,binding:B
   report?:(event:string,detail:Record<string,string>)=>unknown){
   // One watcher queue serves the whole pass, however many plans wait (not one per waiting plan).
   const shared={queue:undefined as WatchQueue|undefined},waiting=store.intakes().filter(intake=>
-    intake.startWait&&intake.start&&intake.ready&&!intake.temporalAdmission&&!intake.dashboardDismissedAt&&!intake.pending);
+    intake.startWait&&intake.start&&intake.ready&&(!intake.temporalAdmission||intake.temporalAdmission.startIssued===false&&!intake.temporalAdmission.runId)&&
+    !intake.dashboardDismissedAt&&!intake.pending);
   if(!waiting.length)return;
   shared.queue=openGoalQueue(state);
   try{
@@ -115,11 +141,19 @@ export async function startGoalWaiters(store:FactoryStore,state:string,binding:B
         await delegateTemporalIntake(store,state,intake.id,intake.revision,async()=>binding,undefined,undefined,false,!!intake.startWait!.ownerStart);
       }catch(error){
         if(error instanceof GoalDependencyRefused||signal.aborted)continue;
+        startRetryTime(store,intake.id,error);
         if(report)report('observation-error',{detail:String(error)});
         else console.warn('Could not start a request that waited for a goal',error);
       }
     }
   }finally{shared.queue?.close();}
+}
+
+/** An update refusing the start is not the start failing: its window does not age the start, so it ends only on another cause (public #64). */
+export function startRetryTime(store:FactoryStore,id:string,error:unknown){
+  if(!/Factory activation is in progress/.test(errorText(error)))return;
+  const current=store.intake(id);
+  if(current.startWait?.landed&&!current.temporalAdmission?.runId&&!current.deliveryStartFailure)store.updateIntake(id,current.revision,{deliveryStartAt:Date.now()});
 }
 
 /**

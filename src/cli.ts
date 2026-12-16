@@ -4,7 +4,7 @@ import {invocationSpendReport} from './invocation-cost.ts';
 import {installedGit} from './windows-long-paths.ts';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync,mkdirSync, readFileSync,statSync,writeFileSync } from 'node:fs';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -20,7 +20,7 @@ import {watchWorker} from './worker-watch.ts';
 import {openWorkerView} from './herdr-view.ts';
 import {failedTurn,intakeReplyText,writeIntakeReply} from './intake-output.ts';
 import {requestedIssueLine,requestedIssueNotice,resolveRequestedIssue} from './tracker.ts';
-import {openIntakeQuestion,retireIntake,retryOrigin} from './intake-workflow.ts';
+import {answeredQuestion,goAfterStart,openIntakeQuestion,retireIntake,retryOrigin} from './intake-workflow.ts';
 import {activeRelease,formatVersion,installationRelease,installedCommit,readPackageVersion} from './release.ts';
 import {formatWhatsNew,fragmentNotes,precedingCommit,precedingVersion,readChangelog,releaseNotes,withFragmentNotes} from './changelog.ts';
 import {releaseVersion} from './release-version.ts';
@@ -76,7 +76,7 @@ const commands: Record<string, CommandSyntax> = {
   init: {usage: ' [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private | --public] [--force] [--yes] [--dry-run] [--json]'+permissionUsage,
     operands: [0,1], options: ['id','check','backend-cli','model','reasoning','github','private','public','force','yes','dry-run','json',...permissions]},
   intake: {usage: ' <project.json> <message.txt> [intake-id] [--delivery-branch <branch>] [--issue <id or URL>] [--json]'+permissionUsage+superagentUsage, operands: [2,3], options: ['json','retry-from','retry-report','delivery-branch','issue',...permissions]},
-  send: {usage: ' <intake-id> <session-id> <request-uuid> <message.txt> [--reason <text>]'+superagentUsage, operands: [4,4], options: ['reason']},
+  send: {usage: ' <intake-id> [<session-id> <request-uuid>] <message.txt> [--request <uuid>] [--reason <text>]'+superagentUsage, operands: [2,4], options: ['reason','request']},
   conversation: {usage: ' [intake-id]'+superagentUsage, operands: [0,1]},
   delegate: {usage: ' <intake-id> <revision> [--dispatch-as-is]'+permissionUsage, operands: [2,2], options: [...permissions,'dispatch-as-is']},
   submit: {usage: ' <project.json> <brief.json> [--delivery-branch <branch>] [--issue <id or URL>]'+permissionUsage+superagentUsage, operands: [2,2], options: ['delivery-branch','issue',...permissions]},
@@ -179,7 +179,7 @@ const commands: Record<string, CommandSyntax> = {
     options: ['install','state','stop-only'], installer: true},
   'skill-freshness-check': {usage: '', internal: true},
 };
-const valueOptions = new Set(['words','state','delivery-branch','issue','internal-foreground','id','check','backend-cli','model','reasoning','origin','intake','retry-from','retry-report',
+const valueOptions = new Set(['words','state','delivery-branch','issue','internal-foreground','request','id','check','backend-cli','model','reasoning','origin','intake','retry-from','retry-report',
   'name','project','goal','day','events','wake','command','webhook','secret-file','timeout','install','answers','channel','since',
   'kind','max-wait','max-duration','owner-pid','until-goal','until',
   'as','session','url','commit','branch','patch','tool','grant','revoke','cron','at','note','reason','event','outcome','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
@@ -798,9 +798,18 @@ if (installation && !superagentContext && ['chat', 'intake', 'submit'].includes(
 }
 if(startupCommand==='send'){
   try{
-    const [,intake,session,id,messageFile]=args as [string,string,string,string,string];
-    const {sendForeground}=await import('./foreground-send.ts');
+    // `send <goal> <message.txt>` picks the goal's only live Orchestrator session (public #63); the long form names the session.
+    if(args.length===4)throw Error('Usage: crucible send <intake-id> [<session-id> <request-uuid>] <message.txt>');
+    const long=args.length===5,goal=args[1]!,messageFile=long?args[4]!:args[2]!,explicitId=long?args[3]!:options.get('request');
+    const {sendForeground,deliveredSendCount}=await import('./foreground-send.ts'),{resolveSendTarget}=await import('./goal-orchestrator.ts');
+    const target=resolveSendTarget(state,goal,long?args[2]:undefined);
+    if(target&&'status' in target){console.log(output().json({status:target.status,reason:target.reason,sessions:target.sessions,...target.instead?{instead:target.instead}:{}},2));process.exit(3);}
+    const intake=target?.intake??goal,session=target?.session??args[2]!;
     const text=readFileSync(messageFile,'utf8');
+    // The same goal, session and message since the last delivery is one request, so a re-run after a pending answer (exit 2) never sends
+    // twice, while a later message repeating earlier text ("continue") is a new one.
+    const id=explicitId??(()=>{const hex=createHash('sha256').update(JSON.stringify([goal,session,text,deliveredSendCount(state,intake,session)])).digest('hex');
+      return `${hex.slice(0,8)}-${hex.slice(8,12)}-4${hex.slice(13,16)}-8${hex.slice(17,20)}-${hex.slice(20,32)}`;})();
     if(delegatedOwner){
       // Owner authority for the goal's project covers Ask the Orchestrator, as the dashboard offers it (public #54).
       const {superagentText,auditSuperagentCommand}=await import('./superagent-actions.ts');
@@ -1078,6 +1087,9 @@ try {
             : store.createIntake(project.id, requestText, { backend: backend ?? null, project:selected, retryFrom, requestedIssue });
         }catch(error){await discardCreatedDelivery(store,selected);throw error;}
         retainCreatedDelivery(selected);
+      } else if (continuing && goAfterStart(intake,message)) {
+        // The plan already started with a reply that kept its go question open: "start" only closes that question.
+        intake = store.updateIntake(intake.id,intake.revision,{messages:answeredQuestion(intake.messages)});
       } else if (continuing) {
         intake = store.continueIntakePlanning(intake.id,intake.revision,message,selected,backend??null);
       } else if (!intake.pending) {
@@ -1155,10 +1167,29 @@ try {
       statusReadbackUnavailable } = await import('./temporal-assignment-status.ts');
     if (command === 'run') {
       const { restoreTemporalWorker } = await import('./temporal-delegation.ts');
-      if (!await restoreTemporalWorker(store, state, intake)) {
-        throw new Error('Worker recovery needs a retained intake admission or issued planning turn on the selected Temporal route');
+      const restored = await restoreTemporalWorker(store, state, intake);
+      // A settled plan whose start was never issued or ended has no worker to restore: run starts it from the same plan (public #64).
+      const {unissuedStart}=await import('./intake-workflow.ts');
+      const plan = store.intake(intake);
+      // Only the owner, or an identity the owner delegated this project to, starts it: a superagent's default `restart` permission
+      // restores the worker and nothing more, and a start grant answers the plan's planning event.
+      const planProject=store.projects().find(item=>item.id===plan.project);
+      if (!superagentContext && unissuedStart(plan) && store.temporalRouteForIntake(intake)) {
+        if (delegatedOwner) { if (!planProject) throw new Error(`The project of ${intake} is not registered, so the start cannot be checked against your owner authority.`); assertDelegatedProject(store, delegatedOwner.owner!, planProject); }
+        const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
+        try {
+          const started = await delegateSelectedTemporalIntake(store, state, intake, plan.revision, yoloFlag);
+          console.log(output().json({engine:'temporal',intake,worker:'ready',started},2));
+        } catch (error) {
+          throw new Error(`${error instanceof Error ? error.message : String(error)}\nThe start was not issued. Once the cause is fixed, run crucible run --intake ${intake} again, or crucible delegate ${intake} ${plan.revision}.`);
+        }
+      } else if (!restored) {
+        throw new Error('Worker recovery needs a retained intake admission or issued planning turn on the selected Temporal route. A settled plan that has not started is started with crucible delegate <intake-id> <revision>; discard a draft that cannot start and send the request again.');
+      } else {
+        // A superagent's run restores the worker only: say so when this plan's start still needs issuing.
+        const startNote = superagentContext && unissuedStart(plan) ? {note:`The worker is restored, but the start was not issued. The owner starts it with crucible run --intake ${intake}, or answer the planning event with the start answer (crucible superagent answer ... start).`} : {};
+        console.log(output().json({engine:'temporal',intake,worker:'ready',...startNote},2));
       }
-      console.log(output().json({engine:'temporal',intake,worker:'ready'},2));
     } else if (command === 'status') {
       const {noWorker,workerStartCommand}=await import('./worker-supervision.ts');
       const {TemporalConnectionError}=await import('./temporal-rpc.ts');
@@ -1176,7 +1207,8 @@ try {
       });
       const {control,...details}='control' in status?status:{...status,control:undefined};
       const {controlRevision,revision:_appliedRevision,...controlState}=control??{};
-      const report=output().json({...details,...(control?{controlRevision,control:controlState}:{}),release:activeRelease(state),...(jsonOutput?{cost:invocationSpendReport(state,store,[store.intake(intake)],!!(superagentContext?.scope?.project||superagentContext?.scope?.goal)),remoteWriterRequests:remoteWriterStatus(intake)}:{})},2);
+      const {goalOrchestrator}=await import('./goal-orchestrator.ts');
+      const report=output().json({...details,orchestrator:goalOrchestrator(store,intake),...(control?{controlRevision,control:controlState}:{}),release:activeRelease(state),...(jsonOutput?{cost:invocationSpendReport(state,store,[store.intake(intake)],!!(superagentContext?.scope?.project||superagentContext?.scope?.goal)),remoteWriterRequests:remoteWriterStatus(intake)}:{})},2);
       if (unreachable) {
         console.error(`Temporal is not reachable at ${unreachable}. Showing the last recorded state. Restore the Temporal connection first.`);
         console.log(report);
@@ -1304,8 +1336,9 @@ try {
     }
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
     const visible=store.intakes().filter(intake=>superagentSees(superagentContext,intake));
+    const {goalOrchestrator}=await import('./goal-orchestrator.ts');
     const goals=await Promise.all(visible.map(async intake => ({ intake: intake.id, project: intake.project,
-      ...(intake.release?{release:intake.release}:{}),
+      ...(intake.release?{release:intake.release}:{}),orchestrator:goalOrchestrator(store,intake.id),
       status: intake.temporalAdmission || (intake.pending && intake.temporalTurn)
         ? await temporalConversationStatus(store,intake.id,address,undefined,{readOnly}) : store.goalStatus(intake.id) })));
     console.log(output().json({release:activeRelease(state),goals,...(jsonOutput?{cost:invocationSpendReport(state,store,visible,!!(superagentContext?.scope?.project||superagentContext?.scope?.goal)),remoteWriterRequests:remoteWriterStatus()}:{})},2));
@@ -1325,6 +1358,11 @@ try {
     const project = args[1] ? loadProject(resolve(args[1]),undefined,state) : await prepareProject(process.cwd(), store);
     const { cleanupProjectWorktrees, formatCleanupResults } = await import('./worktree-cleanup.ts');
     console.log(formatCleanupResults(await cleanupProjectWorktrees(store, state, project)));
+    if (project.codebaseMemory !== false) {
+      const { pruneOrphanCodebaseMemory } = await import('./worktree-cleanup.ts');
+      const pruned = await pruneOrphanCodebaseMemory(state, message => console.warn(message));
+      if (pruned.length) console.log(`Removed ${pruned.length} orphaned Codebase Memory graph${pruned.length === 1 ? '' : 's'}.`);
+    }
   } else if (command === 'release') {
     // Frees the repository from this state so another state folder can use it; refuses while work is unfinished.
     const project = loadProject(resolve(args[1] ?? projectFileName(process.cwd())),undefined,state);

@@ -373,12 +373,12 @@ type StartCancellation = {status:'cancellation-requested'|'already-ended';runId:
 
 /** Reconcile only the retained delivery identity. A failed read leaves the start fenced. */
 export async function reconcileDeliveryStart(store:FactoryStore,intake:Intake,address:string,
-  client?:WorkflowClient,signal?:AbortSignal):Promise<boolean>{
-  return !!await resolveDeliveryStart(store,intake,address,client,signal);
+  client?:WorkflowClient,signal?:AbortSignal,stalledReason?:string):Promise<boolean>{
+  return !!await resolveDeliveryStart(store,intake,address,client,signal,false,stalledReason);
 }
 
 async function resolveDeliveryStart(store:FactoryStore,intake:Intake,address:string,
-  client?:WorkflowClient,signal?:AbortSignal,cancelQueued=false):Promise<boolean|StartCancellation>{
+  client?:WorkflowClient,signal?:AbortSignal,cancelQueued=false,stalledReason=deliveryAdmissionStalled):Promise<boolean|StartCancellation>{
   const state=deliveryState(intake,store.projects().find(project=>project.id===intake.project));
   if(signal?.aborted||state.kind==='idle'||state.kind==='waiting'||state.kind==='ended')return false;
   const admission=state.admission,cancel=admission?.cancelStartRequested;
@@ -390,7 +390,7 @@ async function resolveDeliveryStart(store:FactoryStore,intake:Intake,address:str
   if(!route||!samePath(route.state,store.filename)||admission?.routeAttempt&&admission.routeAttempt!==route.attempt)
     throw Error('Delivery start needs its selected Temporal route.');
   if(state.kind==='queued')
-    return store.settleUnstartedDelivery(intake,route.attempt,cancelQueued?deliveryCancelledBeforeStart:deliveryAdmissionStalled);
+    return store.settleUnstartedDelivery(intake,route.attempt,cancelQueued?deliveryCancelledBeforeStart:stalledReason);
 
   const retained=state.admission,endpoint=retained.address??address;
   const resolve=async (workflow:WorkflowClient)=>{
@@ -1053,10 +1053,18 @@ export async function temporalConversationStatus(store: FactoryStore, intake: st
  * The owner's answer to the Orchestrator's question, or an override of a decision it applied: the text is applied
  * to that ticket as an amendment. Only a suggested answer of the current question or an override of a recorded decision is accepted.
  */
-export async function requestTemporalAnswer(store:FactoryStore,intake:string,address:string,key:string,
+export async function requestTemporalAnswer(store:FactoryStore,intake:string,address:string,key:string|undefined,
   request:{hold:string;answer:string}|{decision:string},record?:(action:string,decision:string)=>void):Promise<'answer'|'override'>{
   return withTemporalIntake(store,intake,address,async client=>{
     const goal=await recordedTemporalAssignment(client,store,intake);
+    if(key===undefined){
+      // The whole-goal final review's answer: integrate on the reviewer's pass and the recorded evidence (#61).
+      if(!('hold' in request))throw new Error('A decision to revoke names its ticket.');
+      await goal.handle.executeUpdate('answerFinalReview',{args:[{hold:request.hold,answer:request.answer}]})
+        .catch(error=>{throw error instanceof WorkflowUpdateFailedError?error.cause??error:error;});
+      record?.('answer',request.answer);
+      return 'answer';
+    }
     if('hold' in request&&/^(supersession|satisfaction)-/.test(request.hold)){
       await goal.handle.executeUpdate('answerTicketSupersession',{args:[{key,hold:request.hold,answer:request.answer}]})
         .catch(error=>{throw error instanceof WorkflowUpdateFailedError?error.cause??error:error;});
@@ -1107,6 +1115,11 @@ export async function requestTemporalSuperagentDecision(store:FactoryStore,intak
       }
       if(!running){
         await handle.getUpdateHandle(updateId).result();
+        return;
+      }
+      if(!outcome&&decision.answer!==undefined){
+        fence();
+        await handle.executeUpdate('answerFinalReview',{updateId,args:[{hold,answer:decision.answer}]});
         return;
       }
       const {controlRevision}=await handle.query<{controlRevision:number}>('workflowReports');

@@ -1,3 +1,4 @@
+import {isWaitingReceipt,type WaitingReceipt} from './goal-dependencies.ts';
 import {completeResumeDigest} from './superagent-resume-sources.ts';
 import {renderResume} from './superagent-resume.ts';
 import {offeredAnswersOnly} from './hold-ruling.ts';
@@ -14,10 +15,11 @@ import {findCliExecutable} from './cli-runtime.ts';
 import {readSuperagentChatCommand} from './backend-config.ts';
 import {acceptClaudeInbound,claudeInboundWarning,readClaudeInbound} from './claude-inbound.ts';
 import {setTimeout as delay} from 'node:timers/promises';
-import {intakeProject,openIntakeQuestion} from './intake-workflow.ts';
+import {deliveryCancelledBeforeStart} from './delivery-start.ts';
+import {answeredQuestion,goAfterStart,intakeProject,openIntakeQuestion,repeatedAnswerLimit,repeatedPlanningRounds,unissuedStart} from './intake-workflow.ts';
 import {splitList,unknownListItem} from './option-list.ts';
 import {reportOutput} from './report-output.ts';
-import {grantProjectStart,holdsAdmittingStartGrant,ownsProject,registeredProjectFor,staleChangeText,startGrantFreshness,type ProjectStartGrant} from './superagent-start.ts';
+import {grantProjectStart,holdsAdmittingStartGrant,ownerOnlyAnswerRefusal,ownsProject,registeredProjectFor,staleChangeText,startGrantFreshness,type ProjectStartGrant} from './superagent-start.ts';
 import {allProjects,containsSuperagentToken,superagentDefaults,superagentNotInstalled,superagentPermissions,superagentTokenFile,type Decision,type SuperagentActor,
   type SuperagentLauncher,type SuperagentPermission,type SuperagentTool,type WakeLimits} from './superagent-queue.ts';
 import {FactoryStore,type Intake} from './store.ts';
@@ -296,8 +298,10 @@ function permissionList(value:string|undefined){
   return names as SuperagentPermission[];
 }
 
+const waitingOf=(receipt:unknown)=>isWaitingReceipt(receipt)?receipt:undefined;
+
 async function applyPlanningDecision(state:string,store:FactoryStore,id:string,hold:string|undefined,key:string,decision:Decision,fence:()=>void,
-  canStart:(intake:Intake)=>boolean){
+  canStart:(intake:Intake)=>boolean,capped:boolean):Promise<WaitingReceipt|void>{
   const {assertIntakeTarget,processTemporalConsoleTurn}=await import('./temporal-delegation.ts');
   assertIntakeTarget(store,id);
   const parent=store.intake(id),containsDecision=(intake:Intake)=>intake.messages.some(message=>
@@ -305,15 +309,38 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
   let intake=containsDecision(parent)?parent:store.intakes(parent.project).find(item=>item.continuationOf===id&&containsDecision(item));
   if(!intake){
     if(parent.dashboardDismissedAt)throw new SuperagentDecisionRefused('The owner dismissed this planning conversation. It needs no answer.');
+    if(parent.deliveryStartFailure===deliveryCancelledBeforeStart&&!parent.temporalAdmission?.runId)
+      throw new SuperagentDecisionRefused('The owner cancelled this delivery before it started. Only the owner restarts it, or a new request asks for the work again.');
+    if(parent.deliveryStartFailure&&unissuedStart(parent)){
+      // The start ended before any workflow was issued, so no planning question is open. The same settled plan starts again (public #64).
+      const index=parent.messages.findLastIndex(message=>message.role==='assistant'),last=parent.messages[index];
+      if(decision.answer!==undefined||!last||!hold||planningWatchHold(id,index,last.content)!==hold||!store.temporalRouteForIntake(id))
+        throw new SuperagentDecisionRefused('The planning question changed. Read a fresh brief before answering.');
+      if(!/^\s*start\b/i.test(decision.decision??''))
+        throw new SuperagentDecisionRefused('Write {"decision":"start","reason":"<evidence>"} to start this settled plan again; any other reply starts nothing.');
+      if(!canStart(parent))
+        throw new SuperagentDecisionRefused('Starting this plan needs the owner’s approval: only the start grant that admitted the request may start it.');
+      fence();
+      const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
+      return waitingOf(await delegateSelectedTemporalIntake(store,state,parent.id,parent.revision));
+    }
     const continuing=!!openIntakeQuestion(parent),question=parent.messages.at(-1),start=canStart(parent);
     if(!continuing&&(parent.temporalAdmission||parent.native||parent.job||parent.jobs?.length)||!store.temporalRouteForIntake(id))
       throw new SuperagentDecisionRefused('This planning conversation needs a reply from its owner terminal.');
     if(decision.answer!==undefined||!continuing&&parent.pending||question?.role!=='assistant'||
       question.ownerPending===false||!hold||planningWatchHold(id,parent.messages.length-1,question.content)!==hold)
       throw new SuperagentDecisionRefused('The planning question changed. Read a fresh brief before answering.');
+    if(capped&&!parent.pending&&repeatedPlanningRounds(parent)>=repeatedAnswerLimit)
+      throw new SuperagentDecisionRefused(`The same question came back after ${repeatedAnswerLimit} identical answers. It needs the owner: escalate it with crucible notify escalate instead of answering again.`);
     // A settled plan waits for the go-ahead. The start grant that admitted the request gives it, like the owner (#824).
     if(!continuing&&parent.ready&&!start)
       throw new SuperagentDecisionRefused('Starting this plan needs the owner’s approval: only the start grant that admitted the request may start it.');
+    // The plan already started with a reply that kept its go question open: the grant's "start" only closes that question.
+    if(continuing&&start&&goAfterStart(parent,decision.decision)){
+      fence();
+      store.updateIntake(id,parent.revision,{messages:answeredQuestion(parent.messages)});
+      return;
+    }
     fence();
     const superagent={key,start};
     intake=continuing?store.continueIntakePlanning(id,parent.revision,decision.decision,intakeProject(store,parent),parent.temporalBackend??null,superagent):
@@ -332,7 +359,7 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
     !intake.deliveryStartFailure&&canStart(intake)){
     fence();
     const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
-    await delegateSelectedTemporalIntake(store,state,intake.id,intake.revision);
+    return waitingOf(await delegateSelectedTemporalIntake(store,state,intake.id,intake.revision));
   }
 }
 
@@ -352,12 +379,11 @@ export async function respondToSuperagentEvent(queue:WatchQueue,state:string,id:
       if(store.intake(event.goal).project!==event.project)throw new SuperagentDecisionRefused('The recorded event no longer matches the goal’s project.');
       if(holdType==='planning'&&input.action==='answer'){
         // Read the grants at each check: delivery is admitted after the planning turn, which can outlive them.
-        await applyPlanningDecision(state,store,event.goal,hold,key,input,fence,
+        return await applyPlanningDecision(state,store,event.goal,hold,key,input,fence,
           intake=>!actor||holdsAdmittingStartGrant(store,queue.superagents.get(actor.name).startGrants,actor,intake,context?.scope)||
-            ownsProject(queue.superagents,actor.name,intake.project));
-        return;
+            ownsProject(queue.superagents,actor.name,intake.project),!!actor);
       }
-      if(!hold||holdType==='ticket'&&!outcome||input.action==='answer'&&holdType!=='ticket'||
+      if(!hold||holdType==='ticket'&&!outcome||input.action==='answer'&&holdType!=='ticket'&&!(holdType==='final-review'&&input.answer!==undefined)||
         input.action==='recheck'&&holdType!=='ticket'&&holdType!=='final-review')
         throw new SuperagentDecisionRefused('This event has no matching ticket or final review hold for that action.');
       const {requestTemporalSuperagentDecision}=await import('./temporal-assignment-status.ts');
@@ -625,8 +651,16 @@ export async function superagentCommand(command:string,state:string,root:string,
           throw Error(offeredAnswersOnly+' A ruling that is not an offered answer needs the owner: escalate it with crucible notify escalate.');
         const prior=actor||target.work?.intent_by==='owner'?
           target.work?.applied!=null&&target.work.intent?JSON.parse(target.work.intent) as Decision:superagents.pendingDecision(target.work):null;
-        const chosen=input.answer===undefined?input.decision:prior?.answer===input.answer?prior?.decision:
-          (await superagentBrief(state,superagents,name,actor,context?.scope)).proposal?.suggestions.find(answer=>answer.id===input.answer)?.amendment;
+        // A planning hold offers no answer ids, so its refusal needs no brief: each brief reads the whole dashboard, and a slow refusal outlasts the claim's lease.
+        const offersIds=target.holdType!=='planning';
+        const offered=input.answer===undefined||prior?.answer===input.answer||!offersIds?undefined:
+          (await superagentBrief(state,superagents,name,actor,context?.scope)).proposal?.suggestions.find(answer=>answer.id===input.answer);
+        const owned=!actor||input.answer===undefined||offered||!offersIds?offered:
+          (await superagentBrief(state,superagents,name,undefined,context?.scope)).proposal?.suggestions.find(answer=>answer.id===input.answer);
+        // The owner's answer that integrates on the reviewer's pass is refused to a superagent without owner authority, even from a stale read.
+        const ownerOnly=owned&&ownerOnlyAnswerRefusal(superagents,actor,target.event.project,owned);
+        if(ownerOnly)throw Error(ownerOnly);
+        const chosen=input.answer===undefined?input.decision:prior?.answer===input.answer?prior?.decision:offered?.amendment;
         if(chosen===undefined){
           superagents.assertNotResolvedByAnother(superagents.event(name,actor).resolution,actor);
           if(target.holdType==='planning')throw Error(planningReplyShape);
@@ -634,7 +668,7 @@ export async function superagentCommand(command:string,state:string,root:string,
         }
         const decision=superagentText(chosen,'The decision',context?.token,64*1024);
         const result=await respondToSuperagentEvent(queue,state,name,context,{action:'answer',answer:input.answer,decision,reason:input.reason});
-        print(result,`${name} ${result.status}.`);
+        print(result,result.status==='waiting'?`${name} waiting on goal ${result.goal}. ${result.message}`:`${name} ${result.status}.`);
         break;
       }
       case 'recheck': {

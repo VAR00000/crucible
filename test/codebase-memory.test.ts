@@ -159,7 +159,7 @@ test('the Factory refreshes the exact worktree graph through the CLI with the sh
   return {stdout:JSON.stringify({content:[{type:'text',text:JSON.stringify({project,nodes:49,edges:87,status:'indexed'})}],isError:false})};
  });
  assert.deepEqual(seen!.args,['cli','--quiet','--json','index_repository',JSON.stringify({repo_path:resolve(workspace),name:project})]);
- assert.equal(seen!.options.timeout,5000);
+ assert.equal(seen!.options.ceilingMs,5000);
  assert.equal((seen!.options.env as NodeJS.ProcessEnv).CBM_CACHE_DIR,codebaseMemoryCacheRoot(environment));
  assert.equal(result.status,'indexed');assert.equal(result.nodes,49);assert.equal(result.project,project);
  const failed=await refreshCodebaseMemoryIndex('pinned.exe',workspace,environment,5000,async()=>({stdout:JSON.stringify({content:[{type:'text',text:'repo_path is required'}],isError:true})}));
@@ -210,7 +210,7 @@ test('the listing spends one refresh budget across pages',async()=>{
  const workspace=resolve('work'),projects=Array.from({length:500},(_,i)=>({name:'project-'+i,root_path:workspace}));
  const timeouts:number[]=[];let remaining=5500;
  await observeCodebaseMemoryProject('pinned.exe',workspace,{},async(_executable,_args,options)=>{
-  timeouts.push(Number(options?.timeout));remaining-=3000;
+  timeouts.push(Number(options?.ceilingMs));remaining-=3000;
   return {stdout:JSON.stringify({content:[{type:'text',text:JSON.stringify({projects:timeouts.length===1?projects:[]})}]})};
  },()=>remaining);
  assert.deepEqual(timeouts,[5500,2500]);

@@ -86,24 +86,24 @@
   "devDependencies": {
     "@bcoe/v8-coverage": "1.0.2",
     "@biomejs/biome": "2.6.10",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "@types/web-push": "3.6.4",
     "@types/ws": "^8.18.2",
     "c8": "12.0.0",
-    "playwright-core": "^1.65.1",
+    "playwright-core": "^1.66.0",
     "typescript": "^7.0.2"
   },
   "dependencies": {
-    "@modelcontextprotocol/server": "^2.4.0",
-    "@temporalio/activity": "^1.27.0",
-    "@temporalio/client": "^1.27.0",
-    "@temporalio/common": "^1.27.0",
-    "@temporalio/proto": "^1.27.0",
-    "@temporalio/worker": "^1.27.0",
+    "@modelcontextprotocol/server": "^2.5.0",
+    "@temporalio/activity": "^1.28.0",
+    "@temporalio/client": "^1.28.0",
+    "@temporalio/common": "^1.28.0",
+    "@temporalio/proto": "^1.28.0",
+    "@temporalio/worker": "^1.28.0",
     "@temporalio/workflow": "^1.27.0",
     "jsonc-parser": "3.3.1",
     "web-push": "4.0.0",
-    "ws": "^8.23.1",
+    "ws": "^8.23.2",
     "yaml": "^2.9.1"
   },
   "overrides": {

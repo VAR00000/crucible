@@ -1039,12 +1039,19 @@ export type AggregateReviewBinding = Pick<Awaited<ReturnType<typeof prepareAggre
   invocation: Pick<Invocation, 'id' | 'cwd' | 'directory'>;
 };
 
+/**
+ * `sourceEvidence` is the Verifier's recorded evidence for the outcomes. With it, a verdict that passed with no findings and
+ * lacks only its "evidence" and "goalEvidence" arrays reads as passed on that evidence (the owner's accepted fallback, #61).
+ */
 export async function readAggregateGoalReview(manifest: GoalManifest, prepared: AggregateReviewBinding,
-  directory: string): Promise<BoundedFinalReviewRead> {
+  directory: string, sourceEvidence?: string[]): Promise<BoundedFinalReviewRead> {
   const { project, route } = readGoal(manifest);
   const { candidate, target, fingerprint, invocation, repairOutcome, delivered, contractReport, obligations } = prepared;
   const location = { candidate, fingerprint, directory };
   const invalid = {...location, status:'invalid' as const};
+  // A reason about the verdict's own fields can be fixed by the same reviewer; the rest (moved target, worktree) cannot.
+  const fix = (reason:string, fields:string[]=[], acceptable?:true) => ({...invalid, reason, correctable:true as const,
+    ...(fields.length ? {fields} : {}), ...(acceptable ? {acceptable} : {})});
   try {
     if (directory !== invocation.directory) {
       return {...invalid, reason:'The final review verdict belongs to another review attempt.'};
@@ -1065,27 +1072,36 @@ export async function readAggregateGoalReview(manifest: GoalManifest, prepared: 
       return {...location, waiting: assignmentWait(result.waiting, [])};
     }
     if (!namesCandidate(result.candidate, candidate)) {
-      return {...invalid, reason:'The final review did not name the reviewed candidate '+candidate.slice(0,12)+' in its verdict.'};
+      return fix('The final review did not name the reviewed candidate '+candidate.slice(0,12)+' in its verdict.', ['candidate']);
     }
     if (typeof result.pass !== 'boolean' || !Array.isArray(result.findings) ||
         result.findings.some(item => typeof item !== 'string' || !item.trim())) {
-      return {...invalid, reason:'The final review verdict needs a boolean "pass" and a "findings" array of nonempty strings.'};
+      return fix('The final review verdict needs a boolean "pass" and a "findings" array of nonempty strings.', ['pass', 'findings']);
     }
     const goalEvidence = evidenceStrings(result.goalEvidence) ? result.goalEvidence : [];
     const hasEvidence = evidenceStrings(result.evidence) && goalEvidence.length > 0;
-    if (result.pass && !hasEvidence) {
-      return {...invalid, reason:'The final review passed without observed evidence: nonempty "evidence" and "goalEvidence" arrays are required.'};
-    }
-    if (result.pass ? result.findings.length > 0 : !result.findings.length) {
-      return {...invalid, reason:result.pass?'The final review passed but listed findings.':'The final review rejected the goal without a finding.'};
-    }
     // Reviews prepared before these obligations keep their original contract.
     const conformance = obligations?.conformance ? conformanceFindings(result.conformance) : [];
-    if (result.pass && !conformance) {
-      return {...invalid, reason:'The final review passed without its conformance review: a top-level "conformance" array is required.'};
-    }
     const security = result.pass ? securitySectionFindings(obligations?.security, result) : [];
-    if (security.length) return {...invalid, reason:security[0]!};
+    const missing = result.pass ? [...(evidenceStrings(result.evidence) ? [] : ['evidence']), ...(goalEvidence.length ? [] : ['goalEvidence']),
+      ...(conformance ? [] : ['conformance'])] : [];
+    if (result.pass && result.findings.length === 0 && !security.length && conformance && !hasEvidence && sourceEvidence?.length &&
+        !contractReport?.findings?.length) {
+      return { ...location, pass:true, repairable:false, status:'passed', findings:[], evidence:sourceEvidence,
+        ...(contractReport ? {contractCoverage:contractReport.summary} : {}),
+        ...(conformance.length ? {conformance} : {}) };
+    }
+    if (result.pass && !hasEvidence) {
+      return fix('The final review passed without observed evidence: nonempty "evidence" and "goalEvidence" arrays are required.', missing,
+        result.findings.length === 0 && !security.length && conformance ? true : undefined);
+    }
+    if (result.pass ? result.findings.length > 0 : !result.findings.length) {
+      return fix(result.pass?'The final review passed but listed findings.':'The final review rejected the goal without a finding.', ['findings']);
+    }
+    if (result.pass && !conformance) {
+      return fix('The final review passed without its conformance review: a top-level "conformance" array is required.', ['conformance']);
+    }
+    if (security.length) return fix(security[0]!, ['security']);
     const findings = [...(result.findings as string[])];
     for (const finding of contractReport?.findings ?? []) if (!findings.includes(finding)) findings.push(finding);
     const pass = result.pass && !findings.length;

@@ -7,13 +7,13 @@ import {randomUUID} from 'node:crypto';
 import {promisify} from 'node:util';
 import {CODEBASE_MEMORY_SERVER,acquireCodebaseMemoryIndexLease,observeCodebaseMemoryProject,
  refreshCodebaseMemoryIndex,releaseCodebaseMemoryIndexLease,withCodebaseMemoryProjectLock,type CodebaseMemoryExpectation} from './codebase-memory.ts';
+import {resolveCodebaseMemoryLimits,type CodebaseMemoryLimits} from './codebase-memory-limits.ts';
 import {shellSegments,type HookProvider} from './mvp-hook.ts';
 import {isShellTool} from './mvp-read-shell.ts';
 import {codebaseMemoryHookUsagePath} from './codebase-memory-usage.ts';
 
 export const CODEBASE_MEMORY_SESSION_MATCHER='startup|resume|clear|compact';
 export const CODEBASE_MEMORY_SHELL_MATCHER='Bash|bash|PowerShell|powershell|pwsh|powershell_command|exec_command|shell_command';
-export const CODEBASE_MEMORY_REFRESH_MS=5500;
 const run=promisify(execFile);
 const nativeReads=new Set(['read','view','grep','glob']);
 const searchCommands=/^(?:"[^"]*[\\/])?(?:rg|grep|egrep|fgrep|ack|ugrep|select-string|sls)(?:\.exe)?"?(?:\s|$)/i;
@@ -80,7 +80,7 @@ export async function refreshCodebaseMemoryForHead(directory:string,workspace:st
 }
 
 export async function indexInvocationCodebaseMemory(directory:string,invocation:string,memory:CodebaseMemoryExpectation,
- timeoutMs:number,record:(name:string,value:unknown)=>void,startup=false):Promise<{indexed:boolean;reason?:string}>{
+ timeoutMs:number,record:(name:string,value:unknown)=>void,startup=false,limits:CodebaseMemoryLimits=resolveCodebaseMemoryLimits()):Promise<{indexed:boolean;reason?:string}>{
  const {executable,workspace,project}=memory,environment={...process.env,CBM_CACHE_DIR:memory.cache,CBM_RUNTIME_DIR:memory.runtime};
  const remainingMs=remainingBudget(timeoutMs);
  const fail=(status:'skipped'|'failed',reason:string)=>{
@@ -93,7 +93,7 @@ export async function indexInvocationCodebaseMemory(directory:string,invocation:
   const lease=await acquireCodebaseMemoryIndexLease(directory,invocation,workspace,executable,environment,remainingMs);
   if(!lease)return fail('skipped','another Factory process holds this workspace graph lease');
   try{
-   const observe=()=>observeCodebaseMemoryProject(executable,workspace,environment,undefined,remainingMs);
+   const observe=()=>observeCodebaseMemoryProject(executable,workspace,environment,undefined,remainingMs,limits);
    // Reusing a startup receipt still requires confirming the graph belongs to this root.
    let before=startup&&previouslyIndexedHead(directory)?await observe():undefined;
    const rootMismatch='graph project belongs to another root';
@@ -105,7 +105,7 @@ export async function indexInvocationCodebaseMemory(directory:string,invocation:
      reason=fail('skipped',rootMismatch).reason;return false;
     }
     // Upstream reuses its existing project and selects the incremental pass when supported.
-    const result=await refreshCodebaseMemoryIndex(executable,workspace,environment,remainingMs());
+    const result=await refreshCodebaseMemoryIndex(executable,workspace,environment,remainingMs(),undefined,limits);
     reason=result.reason;
     record('codebase-memory-index',{...result,before:before.status});return result.status==='indexed';
    },remainingMs,!startup||before?.status==='present');

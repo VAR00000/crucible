@@ -19,6 +19,7 @@ import {processIdentity} from './process-identity.ts';
 import {stopOwnedProcess,withWindowsJobExecutable} from './windows-job.ts';
 import {FactoryStore} from './store.ts';
 import {activationInProgress,lockInstallationStartup,ownsWorker} from './worker-ownership.ts';
+import {lockDashboardLaunch} from './dashboard-launch-lock.ts';
 
 export const factoryRoot = fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'../':'../../',import.meta.url));
 const entry = fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'./dashboard.ts':'./dashboard.js',import.meta.url));
@@ -327,6 +328,23 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
       // A newly created SQLite file may predate the first worker claim and schema initialization.
       if(!(error instanceof Error) || error.message!=='no such table: runner_lock') throw error;
     } finally {store.close();}
+    // The launch is one step per state: two launches that both found no record would pick the same port, and one would
+    // fail on EADDRINUSE. The second waits here and then finds the first one's dashboard.
+    const gate=await lockDashboardLaunch(state);
+    try{return await launchDashboard(state,{force,expectedPort,restart,startOnly});}
+    finally{gate?.close();}
+  } catch(error) {if(force||restart||startOnly)throw error;}
+  return;
+}
+
+async function launchDashboard(state:string,{force,expectedPort,restart,startOnly}:{
+  force:boolean;expectedPort?:number;restart?:ServerRecord;startOnly:boolean
+}):Promise<{url:string;port:number;instance:string;started:boolean}|undefined> {
+  const unavailable=(reason:string)=>{
+    if(startOnly)throw Error(reason);
+    return undefined;
+  };
+  {
     const directory=dashboardCredentials(state),identity=codeIdentity();
     checkCredentialPath(directory,true);
     const current=readStateDashboardRecord(directory,state);
@@ -357,7 +375,12 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
         `Dashboard port ${expectedPort} is already occupied.`);
     }
     const instance=randomUUID(),{child,viaCore}=launch(state,port,instance);
-    if(!force&&!restart&&!startOnly)return result(port,instance,true);
+    // An automatic launch does not wait for the dashboard to verify; it holds the launch gate until the dashboard
+    // records itself, or briefly, so a launch that follows finds it instead of choosing the same port.
+    if(!force&&!restart&&!startOnly){
+      for(const until=Date.now()+10_000;Date.now()<until&&readStateDashboardRecord(directory,state)?.instance!==instance&&(child.exitCode===null||viaCore);)await delay(100);
+      return result(port,instance,true);
+    }
     // A fresh checkout on a machine with on-access scanning can take well over 8 s to load (#863).
     const deadline=Date.now()+30_000;
     let started:ServerRecord|undefined;
@@ -383,8 +406,7 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
     }catch(error){cleanup=` Stopping the new dashboard also failed: ${(error as Error).message}`;}
     throw Error('The dashboard could not verify ownership of its listener. '+
       `Run crucible doctor to see what holds port ${port}, then run crucible dashboard --ensure.`+cleanup);
-  } catch(error) {if(force||restart||startOnly)throw error;}
-  return;
+  }
 }
 
 /** Called by the dashboard once it listens, so the state keeps its port. */

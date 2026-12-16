@@ -311,6 +311,8 @@ function exclusiveRecord(key:string){
 function waitForRecordedOwner(record:string,idPattern=/^[a-zA-Z0-9-]+$/){
   if(!existsSync(record))return;
   const previous=readFileSync(record,'utf8').split(/\r?\n/).filter(Boolean);
+  // A record renamed into place whose content a power-off lost names no process: nothing is left to wait for.
+  if(!previous.length){unlinkSync(record);return;}
   if(previous.length!==3||!idPattern.test(previous[0]!)||!/^[1-9]\d*$/.test(previous[1]!)||!/^[1-9]\d*$/.test(previous[2]!))
     throw Error('Check owner is unproven; preserve it for reconciliation');
   const old={pid:Number(previous[1]),identity:previous[2]!};

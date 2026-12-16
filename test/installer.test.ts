@@ -27,6 +27,7 @@ import {writeNativeLaunch} from '../src/native-launch-environment.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {FactoryStore} from '../src/store.ts';
 import {GitDelivery} from '../src/git.ts';
+import {codebaseMemoryProjectId} from '../src/codebase-memory.ts';
 import {rememberState} from '../src/startup.ts';
 import {githubActionsCi} from '../src/github-actions-ci.ts';
 import {remoteCi} from '../src/remote-ci.ts';
@@ -1153,6 +1154,40 @@ test('doctor reports Guard history for the selected installation state', async t
       assert.deepEqual(report.readGuard.releases, releases);
     });
   }
+});
+
+test('doctor reports the stored Codebase Memory graphs and orphans and --fix removes the orphans', async t => {
+  const f = fixture(t);
+  f.system.nativeHelper = createInstallerSystem({env: f.env}).nativeHelper;
+  mkdirSync(f.root);mkdirSync(f.state);
+  writeFileSync(f.config, JSON.stringify(ciInstallConfig));
+  copyBuiltWindowsJob(f.root);
+  const cache = join(f.base, 'cbm-cache'), scripts = join(f.base, 'cbm-cli'), install = join(f.base, 'Programs', 'codebase-memory-mcp');
+  mkdirSync(cache, {recursive: true});mkdirSync(scripts);mkdirSync(install, {recursive: true});
+  const gone = join(f.state, 'worktrees', 'gone', 'work'), id = codebaseMemoryProjectId(gone);
+  writeFileSync(join(cache, id + '.db'), 'x'.repeat(1024 * 1024));
+  const stored = join(scripts, 'projects.json');
+  writeFileSync(stored, JSON.stringify([{name: id, root_path: gone}, {name: 'user-graph', root_path: join(f.base, 'mine')}]));
+  writeFileSync(join(scripts, 'cli'), `const fs=require('node:fs');const file=${JSON.stringify(stored)},list=JSON.parse(fs.readFileSync(file,'utf8'));
+    const command=process.argv[4],text=value=>process.stdout.write(JSON.stringify({content:[{type:'text',text:JSON.stringify(value)}]}));
+    if(command==='delete_project'){const name=JSON.parse(process.argv[5]).project;fs.writeFileSync(file,JSON.stringify(list.filter(item=>item.name!==name)));text({status:'deleted'});}
+    else text({projects:list});`);
+  writeFileSync(join(install, 'installed.json'), JSON.stringify({version: '0.12.1', executable: process.execPath,
+    sha256: createHash('sha256').update(readFileSync(process.execPath)).digest('hex')}));
+  Object.assign(f.env, {CBM_CACHE_DIR: cache, CBM_RUNTIME_DIR: join(f.base, 'cbm-runtime')});
+  // The working directory must leave the scratch tree before the fixture removes it (Windows cannot remove a directory that is some process's cwd; t.after hooks run in registration order).
+  const previous = process.cwd();process.chdir(scripts);
+  try {
+  const graphs = async (args: string[]) => {
+    f.output.length = 0;await f.run(['doctor', ...(args.length ? [] : ['--offline']), '--json', ...args]);
+    return JSON.parse(f.output.join('\n')).checks.find((check: {name: string}) => check.name === 'Codebase Memory graphs');
+  };
+  const before = await graphs([]);
+  assert.match(before.detail, /2 stored graphs \(1\.0 MB\); 1 orphaned \(1\.0 MB\)/);
+  const fixed = await graphs(['--fix']);
+  assert.match(fixed.detail, /Removed 1 orphaned graph/);
+  assert.match((await graphs([])).detail, /1 stored graph \(.*\); 0 orphaned/);
+  } finally {process.chdir(previous);}
 });
 
 test('offline doctor gives the owner the saved remote and name of a leftover CI branch',async t=>{

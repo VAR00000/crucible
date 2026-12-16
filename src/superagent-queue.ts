@@ -1161,7 +1161,11 @@ export class SuperagentQueue {
   assertAttempt(id:string,attempt:string,actor:SuperagentActor|undefined,permission:SuperagentPermission,now=Date.now()){
     const {work,resolution}=this.event(id,actor,now);
     this.assertNotResolvedByAnother(resolution,actor);
-    if(actor)this.requireClaim(work,actor,now);
+    // The decision's own effect can close its hold, and reconcileClosedHolds then clears the claim (live run). The attempt is still this
+    // one and the claim was displaced to this actor alone, so nobody else took the event over: the hold closed by the answer.
+    const closedByAnswer=!!actor&&!!work&&!work.claim_name&&work.handled!=null&&work.applied==null&&work.attempt===attempt&&
+      work.intent_by===actor.name&&work.displaced_claim===actor.name;
+    if(actor&&!closedByAnswer)this.requireClaim(work,actor,now);
     if(work?.attempt!==attempt)throw Error('The event decision was superseded.');
     if(actor)this.require(actor.name,permission,permission,id,now);
   }

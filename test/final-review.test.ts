@@ -457,7 +457,7 @@ process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comm
   assert.deepEqual(held.waiting,{...waiting,conflicts:[]});
   reply({message:'I could not produce a verdict.'});
   const malformed=await read();
-  assert.deepEqual(malformed,{status:'invalid',candidate,fingerprint:first.fingerprint,directory,
+  assert.deepEqual(malformed,{status:'invalid',candidate,fingerprint:first.fingerprint,directory,correctable:true,fields:['candidate'],
     reason:'The final review did not name the reviewed candidate '+candidate.slice(0,12)+' in its verdict.'});
   reply({candidate,pass:false,findings:['The export is missing its header.'],waiting});
   const rejected=await read();
@@ -466,10 +466,26 @@ process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comm
   reply({candidate,pass:true,findings:[],evidence:['Observed the export'],goalEvidence:['The archive contains that export'],conformance:[],waiting});
   assert.equal((await read() as {pass?:boolean}).pass,true);
   reply({candidate,pass:false,findings:[],waiting});
-  assert.deepEqual(await read(),{status:'invalid',candidate,fingerprint:first.fingerprint,directory,
+  assert.deepEqual(await read(),{status:'invalid',candidate,fingerprint:first.fingerprint,directory,correctable:true,fields:['findings'],
     reason:'The final review rejected the goal without a finding.'});
   reply({candidate,pass:true,findings:[],evidence:['Observed the export'],conformance:[]});
   assert.match((await read() as {reason?:string}).reason!,/passed without observed evidence/);
+  // #61: the verdict's own fields are named so the same reviewer can resubmit; only a clean pass lacking just evidence is acceptable.
+  const lacking=await read() as {correctable?:true;fields?:string[];acceptable?:true};
+  assert.deepEqual([lacking.correctable,lacking.fields,lacking.acceptable],[true,['goalEvidence'],true]);
+  const accepted=await readAggregateGoalReview(manifest,first,directory,['Source review observed the export']);
+  assert.ok('pass' in accepted&&accepted.pass&&accepted.status==='passed');
+  assert.deepEqual(accepted.evidence,['Source review observed the export']);
+  reply({candidate,pass:true,findings:[],evidence:['Observed the export']});
+  const noConformance=await read() as {fields?:string[];acceptable?:true};
+  assert.deepEqual([noConformance.fields,noConformance.acceptable],[['goalEvidence','conformance'],undefined]);
+  assert.equal((await readAggregateGoalReview(manifest,first,directory,['x']) as {status?:string}).status,'invalid','a missing conformance list is not accepted');
+  reply({candidate,pass:false,findings:['It fails.'],conformance:[]});
+  assert.equal((await readAggregateGoalReview(manifest,first,directory,['x']) as {pass?:boolean}).pass,false,'a rejection never reads as passed');
+  reply({candidate,pass:true,findings:['Listed.'],conformance:[]});
+  const listed=await read() as {correctable?:true;acceptable?:true};
+  assert.deepEqual([listed.correctable,listed.acceptable],[true,undefined]);
+  reply({candidate,pass:true,findings:[],evidence:['Observed the export'],conformance:[]});
 
   writeFileSync(edition,'fail');
   const failed=await captureGithubIssue(sources[0]!.url,'failed',join(root,'failed'),repo);
@@ -655,11 +671,11 @@ test('the final review of a stage needs its conformance review and a required se
   };
   const section={security:{summary:'Feed text reaches the model only as quoted data',
     signals:[{kind:'untrusted-input',evidence:'summarise.ts wraps feed text as data; no tool access'}]}};
-  const invalid={candidate,fingerprint:review.fingerprint,directory,status:'invalid'};
+  const invalid={candidate,fingerprint:review.fingerprint,directory,status:'invalid',correctable:true};
   const noSecurity='The independent Verifier passed without the required security section for untrusted-input.';
-  assert.deepEqual(await read({...section}),{...invalid,reason:'The final review passed without its conformance review: a top-level "conformance" array is required.'});
-  assert.deepEqual(await read({conformance:[]}),{...invalid,reason:noSecurity});
-  assert.deepEqual(await read({conformance:[],security:{summary:'Checked',signals:[]}}),{...invalid,reason:noSecurity});
+  assert.deepEqual(await read({...section}),{...invalid,fields:['conformance'],reason:'The final review passed without its conformance review: a top-level "conformance" array is required.'});
+  assert.deepEqual(await read({conformance:[]}),{...invalid,fields:['security'],reason:noSecurity});
+  assert.deepEqual(await read({conformance:[],security:{summary:'Checked',signals:[]}}),{...invalid,fields:['security'],reason:noSecurity});
   const drift={kind:'drift',summary:'ARCHITECTURE.md still names the retired CSV importer.',acceptance:'ARCHITECTURE.md names the feed importer'};
   const passed=await read({...section,conformance:[drift]});
   assert.ok('pass' in passed&&passed.pass);

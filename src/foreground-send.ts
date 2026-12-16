@@ -1,11 +1,11 @@
 import {createHash} from 'node:crypto';
-import {existsSync,mkdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isNativeSessionUuid} from './native-model.ts';
 import {nativeWorkerJournalPath} from './native-worker.ts';
 import {publishInvocationArtifact} from './invocation-input.ts';
-import {processIdentity} from './process-identity.ts';
+import {foregroundUnavailable} from './goal-orchestrator.ts';
 import {FactoryStore,type NativeFrontend} from './store.ts';
 import {deliverCopilotInbox,foregroundSendInbox as sendInbox} from './copilot-chat.ts';
 import {claudeChatSender,type ChatSender} from './superagent-chat.ts';
@@ -69,11 +69,10 @@ function liveForeground(state:string,{intake,session}:SendRequest,cli:Attempt['c
   if(!existsSync(file))return {reason:'The requested foreground is unavailable.'};
   const store=new FactoryStore(file,{readOnly:true});
   try{
-    const native=store.intakes().find(item=>item.id===intake)?.native,owner=native?.owner;
-    if(!native||(native.backend?.cli??'copilot')!==cli||native.session!==session||!owner?.terminal||owner.retiring||owner.inputReady===false||
-      processIdentity(owner.pid)!==owner.identity||cli==='claude'&&(!owner.childPid||processIdentity(owner.childPid)!==owner.childIdentity))
-      return {reason:'The requested foreground is unavailable.'};
-    if(native.temporalControl?.kind==='pause'||native.temporalControl?.kind==='cancel')return {reason:'The Factory foreground is on hold.'};
+    const native=store.intakes().find(item=>item.id===intake)?.native;
+    if(!native||(native.backend?.cli??'copilot')!==cli||native.session!==session)return {reason:'The requested foreground is unavailable.'};
+    const reason=foregroundUnavailable(native);
+    if(reason)return {reason};
     return {native};
   }finally{store.close();}
 }
@@ -182,4 +181,16 @@ export async function sendForeground(state:string,request:SendRequest):Promise<S
   if(cli==='copilot')return sendCopilotForeground(state,request);
   const {sendCodexForeground}=await import('./codex-foreground-send.ts');
   return sendCodexForeground(state,request);
+}
+
+/** How many sends the foreground has taken for this session: a new message after one was delivered is a new request. */
+export function deliveredSendCount(state:string,intake:string,session:string):number{
+  const directory=join(state,'native','send-attempts');
+  if(!existsSync(directory))return 0;
+  let count=0;
+  for(const name of readdirSync(directory)){
+    if(!name.endsWith('.json'))continue;
+    try{const value=JSON.parse(readFileSync(join(directory,name),'utf8')) as Partial<Attempt>;if(value.delivered&&value.intake===intake&&value.session===session)count++;}catch{}
+  }
+  return count;
 }

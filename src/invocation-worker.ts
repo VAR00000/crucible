@@ -30,8 +30,9 @@ import {acquireExclusiveCheck,acquireVerificationSlot,attachWorkerJob,inspectWor
 import {listLinuxProcesses} from './linux-process-identity.ts';
 import {admitVerifierTransportStartup} from './verifier-transport-dispatch.ts';
 import {assertExpectedCodebaseMemory,codebaseMemoryCacheRoot,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryProviderArgs,
- codebaseMemoryRuntimeRoot,prepareCodebaseMemory} from './codebase-memory.ts';
-import {CODEBASE_MEMORY_REFRESH_MS,indexInvocationCodebaseMemory} from './codebase-memory-hooks.ts';
+ codebaseMemoryRuntimeRoot,prepareCodebaseMemory,admitIndexedCodebaseMemory} from './codebase-memory.ts';
+import {indexInvocationCodebaseMemory} from './codebase-memory-hooks.ts';
+import {resolveCodebaseMemoryLimits,startupIndexBudgetMs} from './codebase-memory-limits.ts';
 import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
 import {holdMachineWork} from './machine-leases.ts';
 import {machineLeasesEnabled} from './machine-lease-settings.ts';
@@ -238,12 +239,9 @@ async function prepareMemory():Promise<void>{
  const expected=invocation.expectedCodebaseMemory;
  if(memory.status==='ready'){
   if(expected)assertExpectedCodebaseMemory(memory,expected,process.env,providerArgs);
-  const index=await indexWorkerMemory(memory.executable!,indexTimeoutMs(),true);
+  const index=await indexWorkerMemory(memory.executable!,startupIndexBudgetMs(indexTimeoutMs(),deadlineAt),true);
   indexed=index.indexed;
-  if(!indexed){
-   memory={...memory,status:'degraded',reason:index.reason??'worktree graph indexing failed'};
-   providerArgs=[];
-  }
+  ({memory,providerArgs}=admitIndexedCodebaseMemory(cli,memory,index,providerArgs));
  }
  invocation.codebaseMemoryStatus=memory;record('codebase-memory',memory);
  if(expected)assertExpectedCodebaseMemory(memory,expected,process.env,providerArgs);
@@ -261,9 +259,10 @@ async function prepareMemory():Promise<void>{
   if(invocation.nativeCopilot)writeFileSync(join(invocation.directory,'stdin.txt'),invocation.stdin);
  }
 }
+/** The absolute ceiling for the worker's graph work; stalls fail earlier (codebaseMemoryLimits in config.json). */
 function indexTimeoutMs():number{
  const configured=Number(process.env.HERDR_CODEBASE_MEMORY_INDEX_TIMEOUT_MS);
- return Number.isFinite(configured)&&configured>0?configured:60_000;
+ return Number.isFinite(configured)&&configured>0?configured:resolveCodebaseMemoryLimits().ceilingMinutes*60_000;
 }
 function indexWorkerMemory(executable:string,budget:number,startup=false){
  return indexInvocationCodebaseMemory(invocation.directory,invocation.id,{
@@ -272,7 +271,7 @@ function indexWorkerMemory(executable:string,budget:number,startup=false){
  },budget,record,startup);
 }
 async function refreshWorkerMemoryAtExit():Promise<void>{
- const memory=invocation.codebaseMemoryStatus,budget=Math.min(indexTimeoutMs(),CODEBASE_MEMORY_REFRESH_MS);
+ const memory=invocation.codebaseMemoryStatus,budget=Math.min(indexTimeoutMs(),resolveCodebaseMemoryLimits().hookRefreshSeconds*1000);
  if(memory?.status!=='ready'||!memory.executable)return;
  // Leave time to publish the role result within the recorded deadline.
  if(deadlineAt!==null&&deadlineAt-Date.now()<=budget+1000)return;

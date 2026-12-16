@@ -76,7 +76,11 @@ export interface Split {kind:'split'|'narrow'; title:string; acceptance:string[]
 export interface NarrowedTicket {title:string;loss:string;acceptance:string[];followUp:{outcome:string;url:string}}
 /** One answer to an owner question. `decision` makes the answer a recorded decision (a ruling or split by the owner); `revoke` withdraws one. */
 export interface Suggestion {id:string; label:string; consequence:string; recommended?:true; why?:string; amendment:string;
-  decision?:{kind:'rule';ruling:Ruling}|{kind:'split'|'narrow';split:Split}; revoke?:string}
+  decision?:{kind:'rule';ruling:Ruling}|{kind:'split'|'narrow';split:Split}; revoke?:string;
+  /** A final review hold's answer that integrates on the reviewer's pass and the Verifier's recorded evidence (#61). */
+  acceptFinalReview?:true;
+  /** The answer to a Verifier that vanished twice: only the review runs again (the Developer result is kept). */
+  rerunReview?:true}
 export interface OwnerRuleCard {summary:[string,string,string];fullRule:string;why:string}
 export interface AskOwner {kind:'ask-owner'; question:string; suggestions:Suggestion[]; why:string;ruleCard?:OwnerRuleCard}
 export type TriageDecision = {kind:'recheck';why:string}|{kind:'decline-narrowing';why:string}|Ruling|Split|AskOwner|

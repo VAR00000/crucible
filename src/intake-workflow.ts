@@ -5,7 +5,7 @@ import type {IntakeWorkflow,Project} from './project.ts';
 import type {FactoryStore,Intake} from './store.ts';
 import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
 import {retainedTicketReports} from './ticket-verdict.ts';
-import {deliveryState} from './delivery-start.ts';
+import {deliveryCancelledBeforeStart,deliveryState} from './delivery-start.ts';
 
 /** Route names a human can answer with; naming one opts out of the suggestion. */
 export const intakeRoutes=['grill-with-docs','grilling','to-spec','to-tickets','architecture','research','prototype','diagnosing-bugs',
@@ -61,6 +61,50 @@ export function openIntakeQuestion(intake:Pick<Intake,'temporalAdmission'|'messa
   // Older replies carry their question only in the message.
   if(reply.ownerPending===true||/\?(?:[\s*`"')\]]|$)/.test(reply.content)||
     /^\s*(?:#+\s+|\*\*)?(?:open questions|questions for you|what i need from you)\b/im.test(reply.content))return reply.content;
+}
+
+/**
+ * A "start" given to a question that asked for the go of a plan whose delivery already started (a reply that said start while
+ * still marking the owner pending, live run 3). Nothing is left to start, so the answer only closes that question; it must
+ * not open another planning turn for a goal that is running.
+ */
+export function goAfterStart(intake:Pick<Intake,'temporalAdmission'|'messages'|'dashboardDismissedAt'|'ready'|'start'>,message:string|undefined):boolean{
+  return !!openIntakeQuestion(intake)&&!!intake.ready&&!!intake.start&&/^\s*start( it| delivery)?[\s.!]*$/i.test(message??'');
+}
+
+/** The messages with the last question marked answered. */
+export function answeredQuestion(messages:Intake['messages']):Intake['messages']{
+  return messages.map((message,index)=>index===messages.length-1&&message.role==='assistant'?{...message,ownerPending:false}:message);
+}
+
+/** After this many identical answers, each followed by a planning question that leaves the plan unsettled, the question needs the owner (live run). */
+export const repeatedAnswerLimit=3;
+
+/**
+ * How many of the latest rounds repeat the same answer while the plan stays unsettled and each reply asks the owner again.
+ * The question's wording does not count: the live Orchestrator rewords it every round. Every round is a full Orchestrator
+ * turn, so a superagent that keeps giving the same answer stops and escalates instead of repeating it.
+ */
+export function repeatedPlanningRounds(intake:Pick<Intake,'messages'|'ready'>):number{
+  const same=(left:string,right:string)=>left.replace(/\s+/g,' ').trim().toLowerCase()===right.replace(/\s+/g,' ').trim().toLowerCase();
+  const {messages}=intake,question=messages.at(-1),answer=messages.at(-2);
+  if(intake.ready||question?.role!=='assistant'||question.ownerPending===false||answer?.role!=='user')return 0;
+  let rounds=0;
+  for(let index=messages.length-1;index>=1;index-=2){
+    const asked=messages[index]!,given=messages[index-1]!;
+    if(asked.role!=='assistant'||given.role!=='user'||asked.ownerPending===false||!same(given.content,answer.content))break;
+    rounds++;
+  }
+  return rounds;
+}
+
+/**
+ * A settled plan whose delivery start was asked for but never issued, or ended with no workflow behind it. The same plan
+ * starts again with `crucible delegate`, `crucible run --intake` or a start answer to its planning event (public #64).
+ */
+export function unissuedStart(intake:Pick<Intake,'temporalAdmission'|'ready'|'pending'|'brief'|'dashboardDismissedAt'|'start'|'deliveryStartFailure'|'native'|'job'|'jobs'|'invocation'>):boolean{
+  return !intake.temporalAdmission?.runId&&!!intake.ready&&!intake.pending&&!!intake.brief&&!intake.dashboardDismissedAt&&
+    !intake.native&&!intake.job&&!intake.jobs?.length&&!intake.invocation&&(!!intake.start||!!intake.deliveryStartFailure&&intake.deliveryStartFailure!==deliveryCancelledBeforeStart);
 }
 
 /** Recognize the ticket named by the dashboard's Run again request. */

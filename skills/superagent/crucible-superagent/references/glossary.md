@@ -63,7 +63,7 @@ Step texts beside the label say more, for example **Delivery not confirmed**: th
 `crucible status` lists each goal with its intake ID, project and a `status` object:
 
 - `status.status` from Temporal: `RUNNING`, `COMPLETED`, `CANCELLED`, `TERMINATED`, `FAILED` or `TIMED_OUT`.
-- Before the run exists: `START_NOT_ISSUED` (queued, start not sent yet), `START_UNACKNOWLEDGED` (start sent, not confirmed), `DELIVERY_START_ENDED` (the start failed; `diagnostic` says why), `WAITING_ON_GOAL` (the plan's brief depends on another goal; `goal` names it, the start is retried when it is delivered).
+- Before the run exists: `START_NOT_ISSUED` (queued, start not sent yet), `START_UNACKNOWLEDGED` (start sent, not confirmed), `DELIVERY_START_ENDED` (the start failed; `diagnostic` says why; a settled plan starts again with a `start` answer, written as `{"decision":"start"}`, to its planning event; `crucible run --intake <goal>` starts it only for the owner. An owner-cancelled start is not restarted by a superagent), `WAITING_ON_GOAL` (the plan's brief depends on another goal; `goal` names it, the start is retried when it is delivered).
 - Unreadable: `UNAVAILABLE` (Temporal could not be read) or `HISTORY_UNAVAILABLE` (Temporal no longer has the history; the Factory record is shown).
 - Older local goals show `status.phase`: `Intake`, `Unfinished`, `Delivered` or `Completed`.
 
@@ -81,7 +81,7 @@ A finished goal's `result` on the dashboard is one of `delivered`, `completed` (
 | `goal-ended` | A goal finished. |
 | `idle` | Nothing is running. |
 | `escalation` | A handling deadline or limit passed. The chat's identity can acknowledge it with `watch ack`. |
-| Waiting on goal | A plan whose brief names another goal as a dependency cannot start before it lands. Crucible parks the request itself: the dashboard shows `Plan settled; waiting on goal <id> to land`, never `planning`, and it needs nobody. When that goal is delivered the start is retried automatically; when it is cancelled or fails the request returns as a hold. |
+| Waiting on goal | A plan whose brief names another goal as a dependency cannot start before it lands. Crucible parks the request itself: the dashboard shows `Plan settled; waiting on goal <id> to land`, never `planning`, and it needs nobody. When that goal is delivered the start is retried automatically, until it is admitted, also across an update; when it is cancelled or fails the request returns as a hold. |
 | Deferred | A superagent parked a claimed hold on purpose until a goal ends or a time passes. It shows `Deferred: <reason>`, does not escalate and returns as a normal event. A settled plan deferred behind a goal shows `waiting on goal <id>` as a draft, not under Needs you. |
 | `progress` | Opt-in progress notes. |
 | `scheduled` | A reminder the superagent set. |

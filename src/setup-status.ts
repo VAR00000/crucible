@@ -1,3 +1,4 @@
+import {resolveCodebaseMemoryLimits} from './codebase-memory-limits.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {remoteWriterRunnerLabel} from './remote-writer-runner.ts';
 import {join} from 'node:path';
@@ -204,6 +205,8 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   return {
     ...(notice?{notice}:{}),
     project:id??null,state,readyWithDefaults,
+    /** The Codebase Memory call limits in force; change them under codebaseMemoryLimits in the global config.json. */
+    codebaseMemoryLimits:resolveCodebaseMemoryLimits(localAppData),
     repository:{...stage(repositoryStatus,'repository','id','repo','target'),
       state:containsCode===undefined?'unknown':containsCode?'existing code':git&&!file&&!registered?'plain git':'empty',
       path,configFile:file??null,git,registered:!!registered,containsCode:containsCode??null,target:target??null,

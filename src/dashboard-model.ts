@@ -132,7 +132,7 @@ export interface OwnerAsk {question:string; why?:string; review?:{verdict:string
   ruleCard?:OwnerRuleCard;
   failedAnswer?:{id:string;reason:string};
   suggestions:{id:string;label:string;consequence:string;recommended?:true;why?:string;amendment:string;revoke?:string;
-    decision?:{kind:'rule'|'split'|'narrow'}}[]}
+    decision?:{kind:'rule'|'split'|'narrow'};acceptFinalReview?:true;rerunReview?:true}[]}
 /** A decision record of a ticket: what was decided, by whom, its impact, the reviewer's answer, and whether it still applies. */
 export interface Decided {id:string; kind:'rule'|'split'|'narrow'; title:string; text:string; at:string; by:'orchestrator'|'owner'; status:'active'|'revoked';
   superagent?:string;
@@ -1433,7 +1433,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     }
     if (goal.caseHold && !goal.dismissed && !goal.superseded) return {...base,state:'question',step:goal.caseHold.exhausted?'Acceptance needs your decision':'Acceptance needs your reply',
       since:end,rounds:0,pipeline:front,active:false,needsYou:true,question:goal.caseHold.question,revision:goal.revision,
-      actions:[...(goal.caseHold.exhausted?[]:['reply' as const]),...(goal.caseOverrideAllowed?['dispatch-as-is' as const]:[]),'discard']};
+      actions:['reply' as const,...(goal.caseOverrideAllowed?['dispatch-as-is' as const]:[]),'discard']};
     if (goal.startWait&&!goal.dismissed) return {...base,state:'waiting',step:`Plan settled; waiting on goal ${goal.startWait.goal} to land`,
       since:goal.startWait.since,rounds:0,pipeline:[{...front[0]!,state:'done'},...front.slice(1)],active:false,needsYou:false,draft:true,
       question:`Waiting on goal ${goal.startWait.goal} (${goal.startWait.title}). The start is retried by itself when it is delivered, and the request returns to you if that goal is cancelled or fails.`,
@@ -1638,10 +1638,15 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
   const reviewOutcome = wholeGoalReview?undefined:owed;
   const reviewWait = wholeGoalReview ?? (reviewOutcome?.finalReviewResumeCondition
     ?{id:reviewOutcome.hold,reason:reviewOutcome.reason,resumeCondition:reviewOutcome.finalReviewResumeCondition}:undefined);
+  // A reviewer pass that lacks only its evidence arrays offers its answer here, beside Re-check, with the whole reason: the fields and the run (#61).
+  const accepts=(wholeGoalReview?.ask??reviewOutcome?.ask)?.suggestions.filter(item=>item.acceptFinalReview)??[];
+  const acceptAnswers=accepts.map(item=>({label:item.label,action:'amend' as const,...(reviewOutcome?{outcome:reviewOutcome.key}:{}),hold:reviewWait?.id,answer:item.id,text:item.amendment,
+    why:item.consequence,...(item.recommended?{primary:true as const}:{})}));
   if (reviewWait) return {kind:'re-check',id:reviewWait.id,...(reviewOutcome?{ticket:label(reviewOutcome),outcome:reviewOutcome.key}:{}),
-    summary:`${sentence(reviewWait.reason)} ${sentence(reviewWait.resumeCondition)}`,
-    suggestions:ordered([goal.actions.includes('recheck')&&{label:'Re-check',action:'recheck',outcome:reviewOutcome?.key,
-      hold:reviewWait.id,primary:true,why:wholeGoalReview?.publication?reviewWait.resumeCondition:'Captures fresh evidence and runs the final review again.'},
+    summary:accepts.length?`${clip(plain(reviewWait.reason),650)} ${sentence(reviewWait.resumeCondition,300)}`
+      :`${sentence(reviewWait.reason)} ${sentence(reviewWait.resumeCondition)}`,
+    suggestions:ordered([...acceptAnswers,goal.actions.includes('recheck')&&{label:'Re-check',action:'recheck',outcome:reviewOutcome?.key,
+      hold:reviewWait.id,primary:true as const,why:wholeGoalReview?.publication?reviewWait.resumeCondition:'Captures fresh evidence and runs the final review again.'},
       ask(`${named(reviewOutcome)}. ${plain(reviewWait.reason)} ${plain(reviewWait.resumeCondition)}`)])};
   const hold = owed?.hold ? {id:owed.hold} : {};
   const holdFindings = owed?.holdFindings?.slice(0,2).map(line=>clip(plain(line),160));
@@ -1710,8 +1715,11 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
     const review=owed.ask.review;
     const reviewProblem=review?.objection??(review?.verdict==='no-conflict'?undefined:review?.verdict);
     const objection=reviewProblem?` The reviewer: ${reviewProblem.replace(/[.!?]$/,'')}.`:'';
+    // A final review hold that offers to integrate on the reviewer's pass is the review's own hold, not an Orchestrator question.
+    const reviewHold=owed.ask.suggestions.some(item=>item.acceptFinalReview||item.rerunReview);
     return {kind,ticket:label(owed),...autoApply,...checkReason,
-      summary:(label(owed) ? label(owed)+': ' : '')+'the Orchestrator asks: '+sentence(owed.ask.question,220)+objection+findingClass,
+      summary:reviewHold?(label(owed) ? label(owed)+': ' : '')+clip(plain(owed.reason),650)+' '+sentence(owed.ask.question,220)
+        :(label(owed) ? label(owed)+': ' : '')+'the Orchestrator asks: '+sentence(owed.ask.question,220)+objection+findingClass,
       ...(holdFindings?{findings:holdFindings}:{}),
       suggestions:ordered([...answers,recheck,
         ask(`${named(owed)}: ${plain(owed.ask.question)} ${plain(owed.reason)}`)])};

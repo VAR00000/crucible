@@ -196,8 +196,10 @@ export interface Intake {
   start?: boolean;
   deliveryStartAt?: number;
   /** The approved start was refused because the plan depends on another goal that has not landed (public #58). */
-  startWait?: {goal:string;title:string;since:string;ownerStart?:true};
+  startWait?: {goal:string;title:string;since:string;ownerStart?:true;landed?:true};
   deliveryStartFailure?: string;
+  /** Why the one automatic re-issue of a stalled start failed; the next stall ends the start (public #64). */
+  deliveryStartReissued?: string;
   deliveryStartWasIssued?: true;
   snapshotAt?: string;
   invocation?: { spec: Invocation; handle?: Handle; jobRevision?: number; jobRevisions?: Record<string, number>; issue?: IssueRequest; slotJob?: string;
@@ -1085,13 +1087,12 @@ export class FactoryStore {
     if(current.dashboardDismissedAt)throw Error('This conversation has been closed. Start a new intake.');
     if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
     if (current.pending || current.invocation) throw new Error('Wait for the current intake turn before replying');
-    if (current.caseHold?.exhausted) throw new Error(current.caseHold.question);
     return this.updateIntake(id, current.revision, { messages: [...current.messages, { role: 'user', content: message,
       ...superagentReplyFields(temporal?.superagent) }],
       ...(temporal ? { temporalBackend: temporal.backend, ...(temporal.project ? { temporalProject: temporal.project,
         projectConfigFile: current.projectConfigFile??temporal.project.configFile } : {}) } : {}),
       pending: true, ready: false, temporalTurn: undefined, temporalTurnInvocation: undefined, temporalTurnIssue: undefined, retryAfter: undefined, lastError: undefined,
-      start:false,startWait:undefined,deliveryStartAt:undefined,deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,
+      start:false,startWait:undefined,deliveryStartAt:undefined,deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,deliveryStartReissued:undefined,
       intentRevision: current.job ? (this.get(current.job).controlRevision ?? 0) : undefined,
       intentRevisions: Object.fromEntries(this.conversationAssignments(current).map(job => [job.id, job.controlRevision ?? 0])) });
   }

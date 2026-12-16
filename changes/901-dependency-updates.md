@@ -1,0 +1,1 @@
+- Updated dependencies: the Temporal TypeScript SDK 1.27 to 1.28, `@modelcontextprotocol/server` 2.4 to 2.5, `ws` 8.23.2 and other minor or patch updates, plus `playwright-core` 1.66 and `@types/node` for development. CI moves to `actions/checkout` and `actions/setup-node` v7, `upload-artifact` v7 and `download-artifact` v8.

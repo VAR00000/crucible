@@ -2,7 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {promisify} from 'node:util';
 import {execFile} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
-import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
+import {copyFileSync,existsSync,statSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {isAbsolute,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -10,6 +10,8 @@ import {downloadFile,downloadVerifiedAsset,latestReleaseVersion,sha256File as sh
 import type {CliBackend} from './backend-config.ts';
 import {processIdentity} from './process-identity.ts';
 import {linuxLocalAppData} from './local-app-data.ts';
+import {resolveCodebaseMemoryLimits,runWithProgress,storedGraphCount,type CodebaseMemoryLimits} from './codebase-memory-limits.ts';
+import {insidePath} from './path-identity.ts';
 
 export const CODEBASE_MEMORY_SERVER='herdr_factory_codebase_memory_mcp';
 export const CODEBASE_MEMORY_TOOLS=['index_status','check_index_coverage','search_graph','trace_path','get_code_snippet','get_architecture','search_code'];
@@ -303,14 +305,26 @@ function findBinary(directory:string):string|undefined{
 
 /** Shared guidance for every role: the Factory has (or has not) just indexed this exact workspace. */
 export function codebaseMemoryGuidance(status:CodebaseMemoryStatus,project?:string,indexed=false):string{
- if(status.status!=='ready')return `Codebase Memory capability is ${status.status}: ${status.reason??'unavailable'}. Continue with current-source investigation; do not claim graph use.`;
+ if(status.status!=='ready')return `Codebase Memory capability is ${status.status}: ${status.reason??'unavailable'}. The graph and its tools are unavailable in this session; do not call them. Continue with current-source investigation; do not claim graph use.`;
  const projectId=project??codebaseMemoryProjectId(status.workspace!);
  const state=indexed?'Factory-indexed graph project':'Graph may be missing or stale for project';
  return `Codebase Memory. ${state} ${projectId}. When the graph tools are available, start there: find the symbol with search_graph, open its exact definition with get_code_snippet, and use trace_path in both directions for callers and callees before using Grep, Glob, rg or cat. Read only the returned line range. If the graph tools are absent, fail or return nothing useful, read current source directly with the ordinary search, read or shell tools and continue. Missing graph tools are never a reason to stop, wait or stay unready. See the codebase-memory skill for arguments and coverage checks.`;
 }
 
-type RunCommand=(executable:string,args:string[],options?:Record<string,unknown>)=>Promise<{stdout:string}>;
-const runCli:RunCommand=async(path,args,options)=>{const result=await run(path,args,options);return {stdout:String(result.stdout)};};
+export type RunCommand=(executable:string,args:string[],options?:Record<string,unknown>)=>Promise<{stdout:string}>;
+/** Runs the CLI under the progress watchdog: stalled or past its ceiling fails, a slow but active call does not. */
+const runCli:RunCommand=async(path,args,options)=>{
+ const {stallMs,ceilingMs,cacheDir,env,cwd,signal}=options as {stallMs:number;ceilingMs:number;cacheDir?:string;env?:NodeJS.ProcessEnv;cwd?:string;signal?:AbortSignal};
+ return {stdout:(await runWithProgress(path,args,{stallMs,ceilingMs,cacheDir,env,cwd,signal,windowsHide:true})).stdout};
+};
+
+/** Options for one CLI call: the stall limit grows with the stored graphs and the ceiling is the smaller of the configured one and the caller's budget. */
+function cliOptions(environment:NodeJS.ProcessEnv,limits:CodebaseMemoryLimits,budgetMs?:number):Record<string,unknown>{
+ const env=cliEnvironment(environment),cacheDir=env.CBM_CACHE_DIR!;
+ const stallMs=Math.round((limits.stallSeconds+limits.perGraphSeconds*storedGraphCount(cacheDir))*1000);
+ const ceilingMs=Math.min(limits.ceilingMinutes*60_000,budgetMs??Infinity);
+ return {windowsHide:true,env,cacheDir,stallMs:Math.min(stallMs,ceilingMs),ceilingMs};
+}
 
 function cliText(stdout:string):string{
  const envelope=JSON.parse(stdout) as {isError?:boolean;content?:{type:string;text?:string}[]};
@@ -348,14 +362,14 @@ export async function searchCodebaseMemoryLocations(workspace:string,query:strin
 
 export interface CodebaseMemoryIndexResult {status:'indexed'|'failed';project:string;workspace:string;ms:number;nodes?:number;reason?:string}
 
-/** Build or refresh the exact workspace graph before a role starts. Bounded and never throws: a failure only means no graph. */
-export async function refreshCodebaseMemoryIndex(executable:string,workspace:string,environment:NodeJS.ProcessEnv=process.env,timeoutMs=60_000,
- runCommand:RunCommand=runCli):Promise<CodebaseMemoryIndexResult>{
+/** Build or refresh the exact workspace graph before a role starts. It never throws: a failure only means no graph. `ceilingMs` caps the call; it fails earlier only when it stops making progress. */
+export async function refreshCodebaseMemoryIndex(executable:string,workspace:string,environment:NodeJS.ProcessEnv=process.env,ceilingMs?:number,
+ runCommand:RunCommand=runCli,limits:CodebaseMemoryLimits=resolveCodebaseMemoryLimits()):Promise<CodebaseMemoryIndexResult>{
  const project=codebaseMemoryProjectId(workspace),started=performance.now(),ms=()=>Math.round(performance.now()-started);
  try{
   if(hasExportedGraph(workspace))throw Error(exportedGraphReason);
   const text=cliText((await runCommand(executable,['cli','--quiet','--json','index_repository',JSON.stringify({repo_path:resolve(workspace),name:project})],
-   {windowsHide:true,timeout:timeoutMs,env:cliEnvironment(environment)})).stdout);
+   cliOptions(environment,limits,ceilingMs))).stdout);
   let nodes:number|undefined;try{const value=JSON.parse(text) as {nodes?:unknown};if(typeof value.nodes==='number')nodes=value.nodes;}catch{}
   return {status:'indexed',project,workspace:resolve(workspace),ms:ms(),...(nodes===undefined?{}:{nodes})};
  }catch(error){return {status:'failed',project,workspace:resolve(workspace),ms:ms(),reason:String(error)};}
@@ -363,17 +377,17 @@ export async function refreshCodebaseMemoryIndex(executable:string,workspace:str
 
 /** Retire only the exact worktree graph, and keep indexing excluded through worktree removal. */
 export async function retireCodebaseMemoryProject(executable:string,workspace:string,environment:NodeJS.ProcessEnv=process.env,
- runCommand:RunCommand=runCli,removeWorktree?:()=>Promise<unknown>):Promise<'deleted'|'absent'|'preserved'|'failed'|'busy'>{
+ runCommand:RunCommand=runCli,removeWorktree?:()=>Promise<unknown>,limits:CodebaseMemoryLimits=resolveCodebaseMemoryLimits()):Promise<'deleted'|'absent'|'preserved'|'failed'|'busy'>{
  return await withCodebaseMemoryProjectLock(workspace,environment,async()=>{
   const path=codebaseMemoryIndexLeasePath(codebaseMemoryCacheRoot(environment),codebaseMemoryProjectId(workspace));
   if(indexLeaseIsLive(path))return 'busy';
   const retire=async()=>{
    try{
-    const observed=await observeCodebaseMemoryProject(executable,workspace,environment,runCommand);
+    const observed=await observeCodebaseMemoryProject(executable,workspace,environment,runCommand,undefined,limits);
     if(observed.status==='absent')return 'absent';
     if(observed.status!=='present')return 'preserved';
     cliText((await runCommand(executable,['cli','--quiet','--json','delete_project',JSON.stringify({project:observed.project})],
-     {windowsHide:true,timeout:15000,env:cliEnvironment(environment)})).stdout);
+     cliOptions(environment,limits))).stdout);
     return 'deleted';
    }catch{return 'failed';}
   };
@@ -382,21 +396,83 @@ export async function retireCodebaseMemoryProject(executable:string,workspace:st
  })??'busy';
 }
 
-/** Whether the account cache already holds a graph for this exact workspace. */
-export async function observeCodebaseMemoryProject(executable:string,workspace:string,environment:NodeJS.ProcessEnv=process.env,
- runCommand:RunCommand=runCli,remainingMs=()=>15_000):Promise<CodebaseMemoryProjectObservation>{
- const project=codebaseMemoryProjectId(workspace),projects:{name?:string;root_path?:string}[]=[];
+export interface CodebaseMemoryListedProject {name?:string;root_path?:string}
+
+/** Every stored graph, paged. Each page is one watched CLI call. */
+export async function listCodebaseMemoryProjects(executable:string,environment:NodeJS.ProcessEnv,runCommand:RunCommand,
+ limits:CodebaseMemoryLimits,remainingMs?:()=>number):Promise<CodebaseMemoryListedProject[]>{
+ const projects:CodebaseMemoryListedProject[]=[];
  for(let page=0;;page++){
   if(page===200)throw Error('Codebase Memory project listing exceeded the bounded pagination limit');
   const text=cliText((await runCommand(executable,['cli','--quiet','--json','list_projects','--format','json','--limit','500','--offset',String(page*500)],
-   {windowsHide:true,timeout:Math.min(15_000,remainingMs()),env:cliEnvironment(environment)})).stdout);
-  const listing=JSON.parse(text) as {projects?:{name?:string;root_path?:string}[]};
+   cliOptions(environment,limits,remainingMs?.()))).stdout);
+  const listing=JSON.parse(text) as {projects?:CodebaseMemoryListedProject[]};
   if(!Array.isArray(listing.projects)||listing.projects.length>500)throw Error('Codebase Memory project listing is incomplete');
   projects.push(...listing.projects);if(listing.projects.length<500)break;
+ }
+ return projects;
+}
+
+/** Whether the account cache already holds a graph for this exact workspace. A failed listing is retried before it is reported. */
+export async function observeCodebaseMemoryProject(executable:string,workspace:string,environment:NodeJS.ProcessEnv=process.env,
+ runCommand:RunCommand=runCli,remainingMs?:()=>number,limits:CodebaseMemoryLimits=resolveCodebaseMemoryLimits(),retryDelayMs=1000):Promise<CodebaseMemoryProjectObservation>{
+ const project=codebaseMemoryProjectId(workspace);
+ let projects:CodebaseMemoryListedProject[]|undefined;
+ for(let attempt=1;!projects;attempt++){
+  try{projects=await listCodebaseMemoryProjects(executable,environment,runCommand,limits,remainingMs);}
+  catch(error){
+   if(attempt>=limits.attempts)throw error;
+   remainingMs?.();
+   await new Promise(accept=>setTimeout(accept,retryDelayMs));
+  }
  }
  const existing=projects.find(item=>item.name===project);
  if(!existing)return {project,workspace,status:'absent'};
  if(typeof existing.root_path!=='string')return {project,workspace,status:'root-mismatch'};
  const rootPath=resolve(existing.root_path);
  return {project,workspace,rootPath,status:rootPath.toLowerCase()===resolve(workspace).toLowerCase()?'present':'root-mismatch'};
+}
+
+export interface CodebaseMemoryGraphReport {total:number;bytes:number;orphans:{name:string;rootPath:string;bytes:number}[];orphanBytes:number}
+const graphBytes=(cache:string,name:string)=>{try{return statSync(join(cache,name+'.db')).size;}catch{return 0;}};
+
+/**
+ * Factory-owned graphs whose worktree is gone. Conservative: the graph must carry the Factory's name for its own root, the root must be
+ * missing on disk and lie inside a Factory state directory. Graphs a user made for other paths are never orphans.
+ */
+export async function inspectCodebaseMemoryGraphs(executable:string,states:string[],environment:NodeJS.ProcessEnv=process.env,
+ runCommand:RunCommand=runCli,limits:CodebaseMemoryLimits=resolveCodebaseMemoryLimits()):Promise<CodebaseMemoryGraphReport>{
+ const cache=codebaseMemoryCacheRoot(environment),projects=await listCodebaseMemoryProjects(executable,environment,runCommand,limits);
+ const orphans:CodebaseMemoryGraphReport['orphans']=[];let bytes=0;
+ for(const item of projects){
+  if(typeof item.name!=='string')continue;
+  const size=graphBytes(cache,item.name);bytes+=size;
+  if(typeof item.root_path!=='string'||item.name!==codebaseMemoryProjectId(item.root_path))continue;
+  const root=resolve(item.root_path);
+  if(!existsSync(root)&&states.some(state=>insidePath(resolve(state),root)))orphans.push({name:item.name,rootPath:root,bytes:size});
+ }
+ return {total:projects.length,bytes,orphans,orphanBytes:orphans.reduce((sum,item)=>sum+item.bytes,0)};
+}
+
+/** Delete the orphaned graphs. A graph whose lease is held, or whose delete fails, stays for the next pass. */
+export async function pruneCodebaseMemoryGraphs(executable:string,states:string[],environment:NodeJS.ProcessEnv=process.env,
+ runCommand:RunCommand=runCli,limits:CodebaseMemoryLimits=resolveCodebaseMemoryLimits()):Promise<{deleted:string[];failed:string[];report:CodebaseMemoryGraphReport}>{
+ const report=await inspectCodebaseMemoryGraphs(executable,states,environment,runCommand,limits),deleted:string[]=[],failed:string[]=[];
+ for(const orphan of report.orphans){
+  const outcome=await withCodebaseMemoryProjectLock(orphan.rootPath,environment,async()=>{
+   if(indexLeaseIsLive(codebaseMemoryIndexLeasePath(codebaseMemoryCacheRoot(environment),orphan.name)))return 'busy';
+   try{cliText((await runCommand(executable,['cli','--quiet','--json','delete_project',JSON.stringify({project:orphan.name})],cliOptions(environment,limits))).stdout);return 'deleted';}
+   catch{return 'failed';}
+  });
+  if(outcome==='deleted')deleted.push(orphan.name);else failed.push(orphan.name);
+ }
+ return {deleted,failed,report};
+}
+
+/** The worker's graph state after the index attempt: a failed index withdraws the tools and says so in the brief, for every backend. */
+export function admitIndexedCodebaseMemory(cli:CliBackend,memory:CodebaseMemoryStatus,index:{indexed:boolean;reason?:string},providerArgs:string[]):
+ {memory:CodebaseMemoryStatus;providerArgs:string[]}{
+ void cli;
+ if(memory.status!=='ready'||index.indexed)return {memory,providerArgs};
+ return {memory:{...memory,status:'degraded',reason:index.reason??'worktree graph indexing failed'},providerArgs:[]};
 }

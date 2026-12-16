@@ -1,3 +1,4 @@
+import type {WaitingReceipt} from './goal-dependencies.ts';
 import {createHash} from 'node:crypto';
 import {closeSync,existsSync,fstatSync,openSync,readSync} from 'node:fs';
 import {join} from 'node:path';
@@ -17,14 +18,15 @@ function decisionKey(id:string,decision:Decision){
 }
 
 export async function runSuperagentDecision(superagents:SuperagentQueue,id:string,actor:SuperagentActor|undefined,input:Decision,
-  apply:(key:string,decision:Decision,target:ReturnType<SuperagentQueue['event']>,fence:()=>void)=>Promise<void>,now=Date.now){
+  apply:(key:string,decision:Decision,target:ReturnType<SuperagentQueue['event']>,fence:()=>void)=>Promise<void|WaitingReceipt>,now=Date.now){
   const attempt=superagents.beginDecision(id,actor,input,now());
   if(!attempt)return {event:id,key:decisionKey(id,input),status:'already-handled'};
   const {target,decision}=attempt;
   const key=decisionKey(id,decision);
   const fence=()=>superagents.assertAttempt(id,attempt.attempt,actor,decision.action,now());
+  let waiting:WaitingReceipt|undefined;
   try{
-    await apply(key,decision,target,fence);
+    waiting=await apply(key,decision,target,fence)||undefined;
   }catch(error){
     if(error&&typeof error==='object'&&!(error instanceof SuperagentDecisionRefused))recordedDecisionFailures.add(error);
     if(!superagents.finishDecision(id,actor,attempt.attempt,decision,'failed',now(),error instanceof SuperagentDecisionRefused)&&actor)
@@ -35,7 +37,8 @@ export async function runSuperagentDecision(superagents:SuperagentQueue,id:strin
     if(actor)raiseAfterApply(()=>superagents.assertNotResolvedByAnother(superagents.event(id,actor,now()).resolution,actor),true);
     throw recorded(Error('The event decision was superseded. Read a fresh brief.'));
   }
-  return {event:id,key,status:'handled'};
+  // A plan that waits for a goal it depends on is handled: it starts by itself once that goal is delivered.
+  return waiting?{event:id,key,status:'waiting',goal:waiting.goal,title:waiting.title,message:waiting.message}:{event:id,key,status:'handled'};
 }
 
 /** An error raised after the decision was applied is a recorded failure: the command must not claim "nothing changed" (public #50). */

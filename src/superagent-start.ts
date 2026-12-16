@@ -427,6 +427,13 @@ export function holdsAdmittingStartGrant(store:FactoryStore,grants:ProjectStartG
 }
 
 /** Whether owner authority the owner delegated to this identity covers a project (#826). */
+/** Why a superagent may not choose this offered answer, or undefined: the answer that integrates on the final reviewer's pass is the owner's alone (#61). */
+export function ownerOnlyAnswerRefusal(superagents:SuperagentQueue,actor:SuperagentActor|undefined,project:string|null|undefined,
+  answer:{acceptFinalReview?:true}){
+  if(!actor||!answer.acceptFinalReview||project&&ownsProject(superagents,actor.name,project))return;
+  return 'Integrating on the final reviewer\'s pass without its evidence is the owner\'s answer. Escalate it with crucible notify escalate, or Re-check; the owner can delegate owner authority with crucible superagent permissions <name> --grant owner [--project <id>].';
+}
+
 export function ownsProject(superagents:SuperagentQueue,name:string,project:string){
   const projects=superagents.get(name).ownerProjects??[];
   return projects.includes(allProjects)||projects.includes(project);

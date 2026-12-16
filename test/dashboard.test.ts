@@ -198,6 +198,35 @@ test('the dashboard carries recorded spend per goal, ticket and repair round',as
   assert.equal(none.running[0]!.outcomes[0]!.spend,undefined);
 });
 
+// Public #64: a settled plan whose start ended shows "Delivery admission stalled" and offers the start that works.
+test('a settled plan whose start ended offers a start in the dashboard and in the planning hold (public #64)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-start-ended-'));
+  const {repo}=fixtureGit(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  store.registerProject({id:'fixture',repo,target:'main',checks:[]});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const {deliveryStartAgain}=await import('../src/delivery-start.ts');
+  const draft=store.createIntake('fixture','Deliver it');
+  const ended=store.updateIntake(draft.id,draft.revision,{ready:true,pending:false,start:false,temporalBackend:{commands:{},frozenPermissions:true},
+    brief:{outcome:caseOutcome('Deliver it','Verified'),acceptance:['Verified'],dependencies:[]},
+    messages:[...draft.messages,{role:'assistant',content:'Settled. Starting delivery now.',ownerPending:false}],
+    deliveryStartFailure:deliveryStartAgain(draft.id,'The worker is unreachable.')});
+  const data=new DashboardData(state,context.temporalUi,'',()=>undefined);
+  data.observeTemporal=async()=>{};
+  t.after(()=>data.close());
+  const view=await data.refresh(undefined,undefined,{readOnly:true});
+  const goal=view.needsYou.find(item=>item.id===ended.id);
+  assert.equal(goal?.step,'Delivery admission stalled');
+  assert.match(goal?.reason??'',/crucible run --intake /);
+  assert.deepEqual(ownerCases(goal!).flatMap(card=>card.controls.map(control=>control.label)).sort(),['Discard','Run again']);
+  // The watcher raises one planning event for it, with a hold a start answer can name.
+  const {watchObservation,planningWatchHold}=await import('../src/watch-events.ts');
+  const candidate=watchObservation(view).candidates.find(item=>item.holdType==='planning'&&item.event.goal===ended.id);
+  assert.equal(candidate?.hold,planningWatchHold(ended.id,ended.messages.length-1,ended.messages.at(-1)!.content));
+});
+
 test('the worker recovers stalled delegation on its route and the dashboard offers one way back',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-delegation-recovery-'));
   const {repo}=fixtureGit(state);
@@ -7440,6 +7469,55 @@ test('a hold for an undefined term asks the current question and never makes "ke
   assert.ok(definition.suggestions.every(item=>!/keep the acceptance/i.test(item.text??'')));
 });
 
+test('a final review hold for a verdict missing its evidence names the fields and run, and offers to integrate on the recorded evidence (#61)',async()=>{
+  const {needOf} = await import('../src/dashboard-model.ts');
+  const reason='Final review could not run: The final review passed without observed evidence: nonempty "evidence" and "goalEvidence" arrays are required. Missing or malformed: evidence, goalEvidence. The reviewer was asked to resubmit once. Reviewer run 7d1f, verdict in C:\\state\\verifier-correction.';
+  const held=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{kind:'recheck',id:'H2',reason,
+    resumeCondition:'Re-checking again fails the same way: the reviewer left out the same fields. Accept the reviewer pass on the Verifier\'s recorded evidence, or restore the reviewer, then Re-check.',
+    ask:{question:'The final reviewer passed the goal with no findings but did not return its evidence arrays. Integrate on its pass and the Verifier\'s recorded evidence?',
+      suggestions:[{id:'A1',label:'Integrate on the reviewer pass and the recorded evidence',consequence:'Delivers the reviewed candidate.',
+        acceptFinalReview:true,amendment:'Owner: integrate on the final reviewer\'s pass and the Verifier\'s recorded evidence.'}]}},
+    events:[event('NeedsOwner',1)]})]}),NOW);
+  const need=needOf(held)!;
+  assert.equal(need.kind,'re-check');
+  assert.match(need.summary,/Missing or malformed: evidence, goalEvidence\./);
+  assert.match(need.summary,/Reviewer run 7d1f/);
+  assert.doesNotMatch(need.summary,/the Orchestrator asks/);
+  assert.deepEqual(need.suggestions.map(item=>[item.label,item.action,item.answer]),
+    [['Re-check','recheck',undefined],['Integrate on the reviewer pass and the recorded evidence','amend','A1'],['Ask the Orchestrator','compose',undefined]]);
+});
+
+test('a Verifier that vanished twice holds with its own reason and the answer to run the review again, not an Orchestrator question',async()=>{
+  const {needOf} = await import('../src/dashboard-model.ts');
+  const reason='The Verifier ended without a result twice: its process was interrupted, for example by a host restart or a stop.';
+  const held=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{kind:'decision',id:'H2',reason,
+    ask:{question:'Run the review again?',why:'No verdict was read.',suggestions:[{id:'A1',label:'Run the review again',consequence:'A new Verifier reviews the same candidate.',
+      recommended:true,rerunReview:true,amendment:''}]}},events:[event('NeedsOwner',1)]})]}),NOW);
+  const need=needOf(held)!;
+  assert.equal(need.kind,'owner-decision');
+  assert.match(need.summary,/ended without a result twice/);
+  assert.doesNotMatch(need.summary,/the Orchestrator asks/);
+  const again=need.suggestions.find(item=>item.answer==='A1');
+  assert.deepEqual([again?.label,again?.action,again?.hold,again?.primary],['Run the review again','amend','H2',true]);
+});
+
+test('a whole-goal final review hold offers the answer without naming a ticket, and Re-check stays primary (#61)',()=>{
+  const aggregateHold={id:'H2',kind:'recheck' as const,reason:'Final review could not run: The final review passed without observed evidence.',
+    resumeCondition:'Re-checking again fails the same way.',ask:{question:'Integrate?',suggestions:[{id:'A1',label:'Integrate on the reviewer pass and the recorded evidence',
+      consequence:'Delivers.',acceptFinalReview:true as const,amendment:'Owner: integrate on the final reviewer\'s pass and the Verifier\'s recorded evidence.'}]}};
+  const facts={...goal({title:'Deliver the export and archive',tickets:[ticket('8'),ticket('9')],outcomes:[
+    outcome({key:'export',receipt:{status:'Delivered'}}),outcome({key:'archive',receipt:{status:'Delivered'}}),
+  ]}),aggregateHold};
+  const card=dashboardView([goalView(facts,NOW)],context).needsYou[0]?.need;
+  assert.equal(card?.kind,'re-check');
+  const accept=card.suggestions.find(item=>item.answer==='A1');
+  assert.equal(accept?.action,'amend');
+  assert.equal(accept?.outcome,undefined);
+  assert.equal(accept?.hold,'H2');
+  assert.equal(accept?.primary,undefined);
+  assert.equal(card.suggestions.find(item=>item.primary)?.action,'recheck');
+});
+
 test('a narrowing review that cannot clear the follow-up shows its objection and only offers continued repair',()=>{
   const objection='The reviewer did not confirm how the follow-up verifies publication.';
   const held=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{kind:'decision',id:'H4',
@@ -8869,9 +8947,22 @@ test('planning holds vague tickets until the owner answers or explicitly dispatc
   const exhausted=await plan(unanswered.id,vague);
   const decision=(await snapshot()).needsYou.find(goal=>goal.id===exhausted.id);
   assert.match(decision?.question??'',/could not write a case list after your answer/i);
-  assert.deepEqual(decision?.actions,['dispatch-as-is','discard']);
-  assert.throws(()=>store.requestIntakeMessage(exhausted.id,'Try the same case again'),/could not write a case list/i);
-  assert.equal((await performAction(state,{kind:'reply',intake:exhausted.id,text:'Try again'},{launch:async()=>assert.fail()})).ok,false);
+  assert.deepEqual(decision?.actions,['reply','dispatch-as-is','discard']);
+
+  // Answering again issues a new planning turn instead of refusing with the hold's own text (live run).
+  const second=await plan(draft('Clarify the totals.').id,vague);
+  store.requestIntakeMessage(second.id,cases[0]!.text);
+  const secondExhausted=await plan(second.id,vague);
+  assert.deepEqual((await snapshot()).needsYou.find(goal=>goal.id===secondExhausted.id)?.actions,['reply','dispatch-as-is','discard']);
+  const retry=await performAction(state,{kind:'reply',intake:secondExhausted.id,text:'Try again'},{
+    launch:async args=>{store.requestIntakeMessage(secondExhausted.id,readFileSync(args[2]!,'utf8').trim());},
+  });
+  assert.equal(retry.ok,true,retry.message);
+  assert.equal(store.intake(secondExhausted.id).pending,true);
+  assert.equal(store.intake(secondExhausted.id).messages.at(-1)?.content,'Try again');
+  const retried=await plan(secondExhausted.id,vague);
+  assert.equal(retried.caseHold?.exhausted,true);
+  assert.equal(retried.messages.at(-1)?.ownerPending,true);
 
   const sent=await performAction(state,{kind:'reply',intake:held.id,text:cases[0]!.text},{
     launch:async args=>{
@@ -8943,7 +9034,7 @@ test('planning holds vague tickets until the owner answers or explicitly dispatc
   assert.equal(renamed.caseHold?.key,trackedQuestion.caseHold?.key);
   const renamedDecision=(await snapshot()).needsYou.find(goal=>goal.id===renamed.id);
   assert.match(renamedDecision?.question??'',/could not write a case list after your answer/i);
-  assert.deepEqual(renamedDecision?.actions,['dispatch-as-is','discard']);
+  assert.deepEqual(renamedDecision?.actions,['reply','dispatch-as-is','discard']);
 });
 
 // #829 (public #38): starting a plan that waited for the go answers its question, so the goal leaves Needs you and its hold closes.
@@ -9313,8 +9404,10 @@ test('a start refused for a goal it depends on waits on that goal, never shows p
   // Plan B asked to start, and names goal A as a dependency.
   const dependent=settle('Use the library',[held.id],true);
   const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href) as {delegateTemporalIntake:(...args:unknown[])=>Promise<unknown>};
-  await assert.rejects(delegateTemporalIntake(store,state,dependent.id,dependent.revision,async()=>binding),
-    (error:Error)=>error.message.includes(`goal ${held.id} (Land the library`)&&/waits on goal/.test(error.message));
+  // A wait is a success, not an error: the receipt names the goal it starts after (live run).
+  const receipt=await delegateTemporalIntake(store,state,dependent.id,dependent.revision,async()=>binding) as Record<string,unknown>;
+  assert.deepEqual([receipt.engine,receipt.status,receipt.goal,receipt.title],['temporal','waiting',held.id,'Land the library']);
+  assert.match(String(receipt.message),new RegExp(`Starts by itself when goal ${held.id} `));
   assert.equal(store.intake(dependent.id).startWait?.goal,held.id);
   assert.equal(store.intake(dependent.id).temporalAdmission,undefined);
   const data=new DashboardData(state,'http://127.0.0.1/','',()=>undefined);

@@ -26,6 +26,7 @@ import {validateIntakeReply,isInformationalReply} from './planning.ts';
 import {MAX_PLAN_REFUSALS,MISSING_PLAN_RESULT,planShapes,planningCorrection,planningFailure} from './planning-correction.ts';
 import {intakeProject,intakeSteeringInstruction,routeSuggestion} from './intake-workflow.ts';
 import {planningBudgetLine} from './invocation-cost.ts';
+import {projectGoalsContext} from './goal-dependencies.ts';
 import {ticketView} from './tickets.ts';
 import {architectureRulesLine} from './architecture.ts';
 import {readInstructionResource,instructionResourceTool} from './engineering-skills.ts';
@@ -342,6 +343,7 @@ async function call(name:string,args:any){
       ...(project.environments?.length?{environments:environmentsLine(project.environments)}:{}),
       intakeWorkflow:[workflow,intakeSteeringInstruction(intake,project,store)].filter(Boolean).join(' '),
       ...(()=>{const costBudget=planningBudgetLine(store,intake);return costBudget?{costBudget}:{};})(),
+      ...(()=>{const projectGoals=intake.temporalAdmission||intake.job?undefined:projectGoalsContext(store,b.state,intake);return projectGoals?.length?{projectGoals}:{};})(),
       ...(store.tickets(intake.id).length?{tickets:store.tickets(intake.id).map(ticketView)}:{}),
       ...(observed.inputReadFailure?{inputReadError:String(observed.inputReadFailure)}:{}),
       ...(args.publication!==undefined?{publication:await publicationEvidence(new GitDelivery(),store.project(intake.project).repo,join(b.state,'native',intake.id,'artifacts'),args.publication)}:{}),

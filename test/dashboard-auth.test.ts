@@ -461,6 +461,31 @@ test('the worker health check replaces a failed recorded dashboard on its origin
   }
 });
 
+// Live run: `crucible dashboard` and an owner `crucible intake` both launch on a state with no record yet and picked the same port.
+test('two dashboard launches on a state with no record start one dashboard, not two on the same port',async()=>{
+  const state=join(directory,'concurrent-launch-state');
+  mkdirSync(state);
+  new DatabaseSync(join(state,'factory.sqlite')).close();
+  const record=join(dashboardCredentials(state,app),'server.json');
+  const previousApp=process.env.LOCALAPPDATA,previousTerminal=process.env.HC_TERMINAL_ID;
+  process.env.LOCALAPPDATA=app;
+  delete process.env.HC_TERMINAL_ID;
+  try{
+    const [first,second]=await Promise.all([ensureDashboard(state,{force:true}),ensureDashboard(state,{force:true})]);
+    assert.ok(first&&second);
+    assert.equal(first.port,second.port);
+    assert.equal(first.instance,second.instance,'the second launch found the first dashboard');
+    assert.deepEqual([first.started,second.started].sort(),[false,true]);
+  }finally{
+    if(previousApp===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=previousApp;
+    if(previousTerminal!==undefined)process.env.HC_TERMINAL_ID=previousTerminal;
+    if(existsSync(record)){
+      const claimed=JSON.parse(readFileSync(record,'utf8'));
+      if(claimed.pid!==process.pid&&claimed.root===root)stopOwnedProcess(claimed.pid,claimed.processIdentity);
+    }
+  }
+});
+
 test('a session lasts 30 days, slides on use, survives a dashboard restart and ends on sign-out or revoke',()=>{
   const credentials=dashboardCredentials(join(directory,'session-state'),directory);
   const key=ownerKey(credentials),origin='https://desk.example.com',cookie='hf_owner_test';

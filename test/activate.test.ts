@@ -333,7 +333,7 @@ function writeRestartRelease(root: string, release: string, {entry = true, failu
     writeFileSync(join(root, worker), restartWorkerSource);
   } else {
     copyReleaseFile(sourceRoot, root, worker, workerFile);
-    for (const file of ['path-identity.ts', 'state-home.ts', 'worker-log.ts', 'dashboard-log.ts', 'windows-long-paths.ts', 'local-app-data.ts'])
+    for (const file of ['path-identity.ts', 'state-home.ts', 'worker-log.ts', 'dashboard-log.ts', 'windows-long-paths.ts', 'local-app-data.ts', 'check-owner-records.ts'])
       writeFileSync(join(root, 'src', file), 'export * from ' + JSON.stringify(new URL('../src/' + file, import.meta.url).href) + ';');
     copyReleaseFile(sourceRoot, root, 'src/worker-ownership.ts');
     copyReleaseFile(sourceRoot, root, join(dirname(worker), 'worker-queue.mjs'), 'src/temporal/worker-queue.mjs');

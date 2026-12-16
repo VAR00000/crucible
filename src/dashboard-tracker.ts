@@ -27,11 +27,13 @@ function priority(label:string):bigint|undefined {
 function compare(a:bigint,b:bigint){return a<b?-1:Number(a>b);}
 
 const runGit=promisify(execFile);
+/** Listing refs grows with the branches a repository keeps, and a timeout hides external branch tickets, so the limit is generous. */
+export const REF_LISTING_TIMEOUT_MS=60_000;
 
 async function externalBranchTickets(repo:string,target:string,env:NodeJS.ProcessEnv){
   const git=installedGit(repo);
   const run=async (...args:string[])=>{
-    try{return (await runGit(git,args,{cwd:repo,windowsHide:true,timeout:4000,maxBuffer:4*1024*1024,
+    try{return (await runGit(git,args,{cwd:repo,windowsHide:true,timeout:args[0]==='for-each-ref'?REF_LISTING_TIMEOUT_MS:4000,maxBuffer:4*1024*1024,
       env:projectGitEnvironment(env,{GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'never'})})).stdout.trim().split(/\r?\n/).filter(Boolean);}
     catch{return undefined;}
   };

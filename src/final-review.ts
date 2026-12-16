@@ -31,10 +31,34 @@ export interface FinalReviewBlocked extends Partial<ReviewLocation> {
 }
 
 export type FinalReviewResult = FinalReviewVerdict | FinalReviewUnavailable | FinalReviewBlocked;
-export type BoundedFinalReviewRead = FinalReviewVerdict | (ReviewLocation & ({status:'invalid';reason?:string} | {waiting:AssignmentWait}));
-export type FinalReviewHold = Pick<AssignmentWait,'reason'|'resumeCondition'> & {id:string;kind:'recheck';publication?:true};
+/**
+ * An invalid verdict names what is wrong with its own fields (`correctable`, `fields`), so the same reviewer can be asked
+ * to resubmit it. `acceptable` marks a pass with no findings that lacks only its evidence arrays (#61).
+ */
+export type BoundedFinalReviewRead = FinalReviewVerdict | (ReviewLocation & ({status:'invalid';reason?:string;correctable?:true;fields?:string[];acceptable?:true} | {waiting:AssignmentWait}));
+export type FinalReviewHold = Pick<AssignmentWait,'reason'|'resumeCondition'> & {id:string;kind:'recheck';publication?:true;
+  /** The owner's answer that integrates on the reviewer's pass and the recorded evidence, offered beside Re-check (#61). */
+  ask?:import('./dashboard-model.ts').OwnerAsk};
+
+/** The owner's choice of that answer on a whole-goal final review hold. */
+export interface FinalReviewAnswer {hold:string;answer:string}
 
 export const finalReviewCouldNotRun = (reason:string) => `Final review could not run: ${reason}`;
+
+/** The correction turn for a verdict refused for its own fields (#61); the same reviewer resubmits it whole. */
+export const finalReviewCorrection = (reason:string, fields:readonly string[]=[]) =>
+  `\n\nYour final review verdict was refused: ${reason}\n`+(fields.length?`Missing or malformed: ${fields.join(', ')}.\n`:'')+
+  'Resubmit the complete verdict as one JSON object: the same candidate, pass and findings, adding exactly what is missing. '+
+  '"evidence" and "goalEvidence" are nonempty arrays of strings naming what you observed and how it shows the goal is met; '+
+  '"conformance" is an array ([] when nothing drifted); include any security section your input asks for. '+
+  'Do not change your judgment: if you can no longer support pass:true, return pass:false with findings.';
+
+/** The same correction for a source Verifier's verdict refused for its own fields (#61). */
+export const sourceVerdictCorrection = (reason:string) =>
+  `\n\nYour verdict was refused: ${reason}\n`+
+  'Resubmit the complete verdict as one JSON object: the same candidate, pass and findings, adding exactly what the refusal names '+
+  '(the candidate, a boolean "pass", the required security section, or a "criteria" entry with met and a note for each acceptance item). '+
+  'Do not change your judgment: if you can no longer support pass:true, return pass:false with findings.';
 
 export type GoalAggregate = FinalReviewResult | {pass:false;finding:string};
 

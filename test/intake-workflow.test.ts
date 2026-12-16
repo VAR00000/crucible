@@ -6,7 +6,7 @@ import {mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
-import {intakeProject,openIntakeQuestion,routeSuggestion} from '../src/intake-workflow.ts';
+import {intakeProject,openIntakeQuestion,repeatedPlanningRounds,routeSuggestion} from '../src/intake-workflow.ts';
 import {copilotIntakeCommand} from '../src/copilot.ts';
 import {backendIntakeCommand} from '../src/backend-command.ts';
 import {captureInstructions,nativeAgentPrompt} from '../src/engineering-skills.ts';
@@ -332,4 +332,14 @@ test('a bare go-ahead on a settled brief starts the work; anything more is a con
   const {isGoAhead}=await import('../src/planning.ts');
   for(const message of ['proceed','Proceed.','skip','go ahead','yes','just do it'])assert.equal(isGoAhead(message),true,message);
   for(const message of ['proceed, but keep floats',"don't proceed",'what does skip mean?',undefined])assert.equal(isGoAhead(message),false,String(message));
+});
+
+test('repeated planning rounds count identical answers while the plan stays unsettled, whatever the question says (live run 3)',()=>{
+  const rounds=(answers:string[],ready=false)=>repeatedPlanningRounds({ready,messages:[user('Add divide'),{...assistant('Which ID?'),ownerPending:true},
+    ...answers.flatMap((answer,index)=>[user(answer),{...assistant(`Reworded ${index}: which job ID?`),ownerPending:true}])]});
+  assert.equal(rounds(['It was delivered.','It was delivered.','It was delivered.']),3);
+  assert.equal(rounds(['It was delivered.','  it was DELIVERED. ','It was delivered.']),3,'loose comparison of the answer');
+  assert.equal(rounds(['Yes.','It was delivered.','It was delivered.']),2,'a different answer starts the count again');
+  assert.equal(rounds(['It was delivered.','It was delivered.'],true),0,'a settled plan is not asked again');
+  assert.equal(repeatedPlanningRounds({ready:false,messages:[user('a'),{...assistant('Done.'),ownerPending:false}]}),0,'no open question');
 });

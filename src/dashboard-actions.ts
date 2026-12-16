@@ -198,7 +198,6 @@ export async function performAction(state:string,request:ActionRequest,options:{
     switch (request.kind) {
       case 'reply': {
         if (!text) return {ok:false,message:'Write a reply first.'};
-        if(intake.caseHold?.exhausted)return {ok:false,message:intake.caseHold.question};
         if (intake.dashboardDismissedAt||(!admitted&&intake.continuedDependantsOf&&!intake.caseHold)||(admitted ? !openIntakeQuestion(intake) : intake.pending))
           return {ok:false,message:'The Orchestrator is not waiting for a reply on this goal.'};
         const project = intake.temporalProject ?? store.project(intake.project);
@@ -279,7 +278,9 @@ export async function performAction(state:string,request:ActionRequest,options:{
       case 'start': {
         if (admitted || !intake.ready || intake.pending) return {ok:false,message:'This plan is not waiting to start.'};
         await launch(['delegate',intake.id,String(request.revision??intake.revision)]);
-        return {ok:true,message:'Starting delivery.'};
+        // A plan that depends on another goal waits for it and starts by itself: a success, shown as waiting.
+        const wait=store.intake(intake.id).startWait;
+        return {ok:true,message:wait&&!store.intake(intake.id).temporalAdmission?`Waiting for goal ${wait.goal} (${wait.title}); delivery starts by itself when it is delivered.`:'Starting delivery.'};
       }
       case 'discard': case 'dismiss':
         return await retireIntake(store,intake,request.kind);
@@ -317,7 +318,8 @@ export async function performAction(state:string,request:ActionRequest,options:{
       }
       case 'amend': case 'revoke': {
         if (!admitted) return {ok:false,message:'This goal is not running.'};
-        if (typeof request.outcome!=='string' || !request.outcome) return {ok:false,message:'No ticket was named.'};
+        const wholeGoal = request.kind==='amend' && request.outcome===undefined && typeof request.hold==='string' && typeof request.answer==='string';
+        if (!wholeGoal && (typeof request.outcome!=='string' || !request.outcome)) return {ok:false,message:'No ticket was named.'};
         const named = request.kind==='revoke'
           ? (typeof request.decision==='string' && request.decision ? {decision:request.decision} : undefined)
           : (typeof request.hold==='string' && typeof request.answer==='string' ? {hold:request.hold,answer:request.answer} : undefined);
@@ -325,11 +327,11 @@ export async function performAction(state:string,request:ActionRequest,options:{
         const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
         const status = await import('./temporal-assignment-status.ts');
         const {auditSuperagentCommand,recordOwnerHold}=await import('./superagent-actions.ts');
-        const record='hold' in named?recordOwnerHold(state,intake.id,request.outcome,named.hold,'ticket'):
+        const record='hold' in named?recordOwnerHold(state,intake.id,request.outcome,named.hold,wholeGoal?'final-review':'ticket'):
           (action:string,decision:string)=>auditSuperagentCommand(state,'owner',action,undefined,decision,'ok');
         const applied = await status.requestTemporalAnswer(store,intake.id,address,request.outcome,named,
           (action,decision)=>record(action,decision));
-        return {ok:true,message:applied==='override'?'Override sent: the decision is revoked and the ticket asks you how to continue.':'Answer applied; the ticket continues with it.'};
+        return {ok:true,message:applied==='override'?'Override sent: the decision is revoked and the ticket asks you how to continue.':wholeGoal?'Answer applied; the goal integrates on the final reviewer\'s pass and the recorded evidence.':'Answer applied; the ticket continues with it.'};
       }
       case 'approve': case 'decline': {
         const admission=intake.temporalAdmission;

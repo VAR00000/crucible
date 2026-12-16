@@ -4,7 +4,8 @@ import {samePath} from './path-identity.ts';
 import {randomUUID} from 'node:crypto';
 import {evaluateMvpHook,mvpHookResponse,readMvpHookPolicy} from './mvp-hook.ts';
 import {guardCommandShape} from './guard-command-corpus.ts';
-import {CODEBASE_MEMORY_REFRESH_MS,indexInvocationCodebaseMemory,isCodebaseMemoryCommitTool,nativeHookToolCall,recordCodebaseMemoryUsage,upstreamCodebaseMemoryContext} from './codebase-memory-hooks.ts';
+import {resolveCodebaseMemoryLimits} from './codebase-memory-limits.ts';
+import {indexInvocationCodebaseMemory,isCodebaseMemoryCommitTool,nativeHookToolCall,recordCodebaseMemoryUsage,upstreamCodebaseMemoryContext} from './codebase-memory-hooks.ts';
 
 const provider=process.argv[2],path=process.argv[3];
 if(provider!=='copilot'&&provider!=='codex'&&provider!=='claude')throw Error('Unsupported factory hook host');
@@ -41,7 +42,7 @@ try{
   }
  }else if(event==='PostToolUse'){
   if(memory&&policy.refreshCodebaseMemory&&isCodebaseMemoryCommitTool(payload)){
-   await indexInvocationCodebaseMemory(invocationDirectory,policy.invocation,memory,CODEBASE_MEMORY_REFRESH_MS,(name,value)=>{
+   await indexInvocationCodebaseMemory(invocationDirectory,policy.invocation,memory,resolveCodebaseMemoryLimits().hookRefreshSeconds*1000,(name,value)=>{
     const temporary=join(invocationDirectory,name+'-'+randomUUID()+'.tmp');
     writeFileSync(temporary,JSON.stringify(value),{flag:'wx'});renameSync(temporary,join(invocationDirectory,name+'.json'));
    });

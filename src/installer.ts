@@ -24,6 +24,7 @@ import {activationNeedsRecovery, checkUpdateCommandLinks, commandLinksMatch, cre
 import {parsePermissions} from './permissions.ts';
 import {parseTriageSettings} from './orchestrator-triage.ts';
 import {parseHoldSettings} from './owner-hold.ts';
+import {codebaseMemoryLimitsText,parseCodebaseMemoryLimits,resolveCodebaseMemoryLimits} from './codebase-memory-limits.ts';
 import {parseParallelism} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
 import {environmentDoctorRows,parseEnvironments} from './environments.ts';
@@ -583,6 +584,7 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     parseDashboardConfig(config.dashboard);
     if (config.triage !== undefined) parseTriageSettings(config.triage);
     if (config.holds !== undefined) parseHoldSettings(config.holds);
+    if (config.codebaseMemoryLimits !== undefined) parseCodebaseMemoryLimits(config.codebaseMemoryLimits);
     const defaults = config.projectDefaults as ProjectDefaults | undefined;
     if (defaults) {
       parseParallelism(defaults.parallelism);
@@ -609,6 +611,26 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
       rows.push({...row('Dashboard runtime',false,note,false),warning:true});
   }catch(error){
     rows.push({...row('Dashboard runtime',false,`Could not inspect runtime folders. ${(error as Error).message}`,false),warning:true});
+  }
+  try{
+    const {installedCodebaseMemory,inspectCodebaseMemoryGraphs,pruneCodebaseMemoryGraphs}=await import('./codebase-memory.ts');
+    const memory=await installedCodebaseMemory(system.env.LOCALAPPDATA);
+    if(memory){
+      const env={...process.env,...system.env};
+      let graphs=await inspectCodebaseMemoryGraphs(memory.executable,knownStates,env);
+      let repaired='';
+      if(opts.fix&&graphs.orphans.length){
+        const pruned=await pruneCodebaseMemoryGraphs(memory.executable,knownStates,env);
+        repaired=` Removed ${pruned.deleted.length} orphaned graph${pruned.deleted.length===1?'':'s'}${pruned.failed.length?`, ${pruned.failed.length} could not be removed`:''}.`;
+        graphs=pruned.report;
+      }
+      const megabytes=(bytes:number)=>(bytes/1048576).toFixed(1)+' MB';
+      const note=`${graphs.total} stored graph${graphs.total===1?'':'s'} (${megabytes(graphs.bytes)}); ${graphs.orphans.length} orphaned (${megabytes(graphs.orphanBytes)}).`;
+      rows.push(graphs.orphans.length&&!repaired?{...row('Codebase Memory graphs',false,note+' Run crucible doctor --fix or crucible cleanup to remove the orphans.',false),warning:true}
+        :row('Codebase Memory graphs',true,note+repaired,false));
+    }
+  }catch(error){
+    rows.push({...row('Codebase Memory graphs',false,`Could not list stored graphs. ${errorDetail(error)}`,false),warning:true});
   }
   for(const state of knownStates){
     const database=join(state,'factory.sqlite');
@@ -1613,6 +1635,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
       `Command: ${join(profile.prefix, 'crucible.cmd')}\nDashboard: ${ownerOrigin(profile.state, answers.Q9.port)}/\n` +
       `Use the command shown above for dashboard, update and uninstall. Select this checkout with --install "${profile.root}" for update and uninstall.\n` +
       `Superagent skill: ${source}`);
+    system.print(`Codebase Memory limits: ${codebaseMemoryLimitsText(resolveCodebaseMemoryLimits(system.env.LOCALAPPDATA))}. Change them with codebaseMemoryLimits in ${profile.config}.`);
     system.print(profile.channel === 'canary' ? 'Release channel: canary. Updates follow canary releases.' :
       'Release channel: stable. To follow canary releases, run crucible update --channel canary.');
     if (answers.Q9.origin) system.print(`To enable the selected access, run tailscale serve --bg http://127.0.0.1:${answers.Q9.port} and verify it serves ${answers.Q9.origin}.`);

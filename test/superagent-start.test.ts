@@ -552,6 +552,8 @@ test('the start grant that admitted a request may answer its route question and 
   const guessed=answer(event,{answer:'proceed'});
   assert.equal(guessed.status,1);
   assert.match(guessed.stderr,/planning question offers no answer ids.*\{"decision"/);
+  // A refusal that changed nothing keeps the claim, so the right answer follows at once.
+  assert.equal(f.queue.superagents.snapshot().events.find(item=>item.event.id===event)!.claim?.name,f.name);
   const started=answer(event,{decision:'start'});
   assert.equal(started.status,0,started.stderr);
   const go=f.store.intake(continuation.id).messages.at(-1)!;
@@ -565,6 +567,34 @@ test('the start grant that admitted a request may answer its route question and 
   assert.equal(refused.status,1,refused.stdout);
   assert.match(refused.stderr,/needs the owner’s approval/);
   assert.equal(f.store.intake(owner.id).messages.length,ownerPlan.messages.length);
+});
+
+// Live run: a case-list hold the Orchestrator could not settle after the answer refused every answer with its own text.
+test('a superagent can answer a planning hold again after the Orchestrator could not write a case list',t=>{
+  const f=startFixture(t);
+  f.grant();
+  assert.equal(f.run(f.intake,f.name).status,0);
+  const draft=f.store.createIntake(f.original.id,'Add divide(a, b).',{project:loadProject(f.config),backend:null});
+  const question='The Orchestrator could not write a case list after your answer for “Add divide(a, b)”.';
+  const held=f.store.updateIntake(draft.id,draft.revision,{pending:false,ready:false,start:false,
+    brief:{outcome:'Add divide(a, b).',acceptance:['divide works.'],dependencies:[]},
+    caseHold:{key:'goal-hold',question,exhausted:true},caseAnswers:[{identity:'goal-hold',answer:'It returns a quotient.'}],
+    messages:[...draft.messages,{role:'assistant',content:question,ownerPending:true}]});
+  const index=held.messages.length-1;
+  f.queue.observe({time:new Date().toISOString(),complete:true,active:[held.id],uncertain:[],candidates:[{key:'case-hold',stable:true,holdType:'planning',
+    hold:planningWatchHold(held.id,index,question),
+    event:{kind:'needs-owner',project:held.project,goal:held.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
+  const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===held.id)!.event.id;
+  assert.equal(f.run(['superagent','claim',event],f.name).status,0);
+  const file=join(f.state,'again.json');
+  writeFileSync(file,JSON.stringify({decision:'divide(6, 3) returns 2 and divide(1, 0) throws.',reason:'The owner approved.'}));
+  const answered=f.run(['superagent','answer',event,file,'--json'],f.name);
+  assert.equal(answered.status,0,answered.stderr);
+  assert.doesNotMatch(answered.stderr,/could not write a case list/);
+  // The answer reached the Orchestrator as a new planning turn (the fixture's turn reader has already consumed it).
+  const sent=f.store.intakes().find(item=>item.id===held.id||item.continuationOf===held.id&&item.messages.some(message=>message.content===
+    'divide(6, 3) returns 2 and divide(1, 0) throws.'));
+  assert.ok(sent?.messages.some(message=>message.role==='user'&&message.content==='divide(6, 3) returns 2 and divide(1, 0) throws.'));
 });
 
 // #837: the start grant's go-ahead admits delivery itself; a failed admission is reported, and a retry admits it.
@@ -1059,4 +1089,36 @@ test('the resume digest names which check changed for a stale start grant (#52, 
   const digest=await completeResumeDigest(f.state,f.queue.resumeDigest(f.name),f.queue.superagents.get(f.name).startGrants);
   assert.equal(digest.ownerBlockers.length,1);
   assert.match(digest.ownerBlockers[0]!.detail,/stale \(checks \(test command npm test -> npm run test:fast; lint added \(npm run lint\)\)\)/);
+});
+
+// Live run: goal "lint-check" delivered a change to the project's checks, and the superagent's next request was accepted on the old
+// start grant. The rule (#42, #52): the grant covers the project's checks as the next intake reads them from the registered project file.
+// A delivery that changes them makes the grant stale, unless the grant was approved while the project was a bootstrap repository and the
+// change is the project's own delivered setup ticket (#42). These replay the delivery through the real Git publication.
+async function deliverLint(f:ReturnType<typeof startFixture>,{checkedOut=true}={}){
+  const {GitDelivery}=await import('../src/git.ts');
+  commitProjectFile(f,'Configure');
+  const project={repo:f.repo,target:'main'},delivery=new GitDelivery();
+  const base=await delivery.target(project);
+  if(!checkedOut)f.git('checkout','-b','elsewhere');
+  else f.git('checkout','-b','candidate');
+  f.configure({checks:[...f.original.checks,lintCheck]});
+  const candidate=commitProjectFile(f,'Add lint');
+  f.git('checkout',checkedOut?'main':'elsewhere');
+  await delivery.publish(project,candidate,base);
+  return candidate;
+}
+
+test('a request after a delivery that added a check to a project with checks is refused as stale, whether or not the target is checked out (live run)',async t=>{
+  const f=startFixture(t);
+  f.grant();
+  await deliverLint(f);
+  f.refuse(f.intake,/checks changed \(lint added \(.*--lint\)\)/);
+});
+
+test('a request after a delivery to a target that is not checked out is refused as stale (live run)',async t=>{
+  const f=startFixture(t);
+  f.grant();
+  await deliverLint(f,{checkedOut:false});
+  f.refuse(f.intake,/checks changed \(lint added/);
 });

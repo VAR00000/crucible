@@ -8,7 +8,7 @@ import { repositoryProjectFile, sameBackendSelection } from '../backend-config.t
 import { recordedProjectFile } from '../dashboard-actions.ts';
 import { assertTemporalIssueSources } from '../issues.ts';
 import { intakeProject } from '../intake-workflow.ts';
-import { GoalDependencyRefused, returnedPlanQuestion, unresolvedGoalDependencies } from '../goal-dependencies.ts';
+import { GoalDependencyRefused, returnedPlanQuestion, unresolvedGoalDependencies, waitingReceipt } from '../goal-dependencies.ts';
 import { addGateSetup, openTickets, ticketView } from '../tickets.ts';
 import { reconcileRoutedGoal, startRoutedGoal } from './assignment-client.ts';
 import { ensureTemporalWorker } from './worker-startup.mjs';
@@ -70,7 +70,7 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
       const messages = initial.messages.map((message,index)=>index===initial.messages.length-1&&message.role==='assistant'
         ?{...message,ownerPending:false}:message);
       initial = store.updateIntake(id,revision,{ready:true,start:true,deliveryStartAt:Date.now(),
-        deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,caseHold:undefined,caseOverrides,messages});
+        deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,deliveryStartReissued:undefined,caseHold:undefined,caseOverrides,messages});
       revision = initial.revision;
     }
   } else if (dispatchAsIs) throw new Error('This goal already has an issued dispatch');
@@ -81,14 +81,17 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
   if (unresolved.length) {
     const waiting = unresolved.find(item => item.kind === 'wait');
     if (waiting && unresolved.every(item => item.kind === 'wait')) {
+      const answeredNow = ownerStart && waitsForGo(initial) && answeredGoAhead(initial.messages);
+      // A wait already on this goal keeps its record; the owner's start still answers the go question.
+      if (initial.startWait?.goal === waiting.id && answeredNow) store.updateIntake(id, revision, { messages: answeredNow });
       if (initial.startWait?.goal !== waiting.id) {
-        const answeredNow = ownerStart && waitsForGo(initial) && answeredGoAhead(initial.messages);
         store.updateIntake(id, revision, { startWait: { goal: waiting.id, title: waiting.title, since: new Date().toISOString(),
           ...(initial.startWait?.ownerStart || ownerStart ? { ownerStart: true } : {}) },
-          start: true, deliveryStartAt: undefined, deliveryStartFailure: undefined, deliveryStartWasIssued: undefined,
+          start: true, deliveryStartAt: undefined, deliveryStartFailure: undefined, deliveryStartWasIssued: undefined, deliveryStartReissued: undefined,
           ...(answeredNow ? { messages: answeredNow } : {}) });
       }
-      throw new GoalDependencyRefused(unresolved, true);
+      // A wait is the expected outcome, not a failure: the receipt says what it waits for and every caller reports it as success (live run).
+      return waitingReceipt(waiting);
     }
     if (initial.start || initial.startWait) {
       store.updateIntake(id, revision, { startWait: undefined, start: false, deliveryStartAt: undefined,
@@ -104,7 +107,9 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
     instructions: initial.instructions ?? captureInstructions(state),
     // The goals it depended on have landed in the target, so the dependencies are reconciled (public #58).
     ...(!initial.temporalAdmission && initial.brief.dependencies.length ? {brief:{...initial.brief,dependencies:[]}} : {}),
-    ...(!initial.temporalAdmission?{startWait:undefined,start:true,deliveryStartAt:Date.now(),deliveryStartFailure:undefined,deliveryStartWasIssued:undefined}:{}),
+    ...(!initial.temporalAdmission?{startWait:initial.startWait?{...initial.startWait,landed:true}:undefined,start:true,
+      // A retry from a landed wait keeps the time the start was first tried, so a start that keeps failing stalls and ends (public #64).
+      deliveryStartAt:initial.startWait?.landed&&initial.deliveryStartAt?initial.deliveryStartAt:Date.now(),deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,deliveryStartReissued:undefined}:{}),
     ...(answered?{messages:answered}:{}),
   }).revision;
   const worker = await ensureWorker(store, state, id);
@@ -159,7 +164,10 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
       const directory = join(state, 'native', id, 'artifacts', 'temporal-' + approved.revision);
       await startRoutedGoal(client, store, id, approved.revision, worker.taskQueue, directory, current.temporalBackend ?? undefined);
     }
-    const { workflowId, runId } = store.intake(id).temporalAdmission;
+    // The goal it waited for has landed and the start is admitted, so the retry marker has done its work (public #64).
+    const admitted = store.intake(id);
+    if (admitted.startWait) store.updateIntake(id, admitted.revision, { startWait: undefined });
+    const { workflowId, runId } = admitted.temporalAdmission;
     return { engine: 'temporal', workflowId, runId, ...(opened.tickets.length ? {tickets:opened.tickets.map(ticketView)} : {}),
       ...(opened.notice ? {ticketNotice:opened.notice} : {}) };
   };

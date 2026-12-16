@@ -54,7 +54,7 @@ test('planning retains an answered ticket and only asks about a different unreso
   assert.equal(held.caseHold?.exhausted,true);
   assert.deepEqual(held.caseAnswers,[{identity:reportTicket!.identity,answer:cases[0]!.text}]);
   const repeated=applyCasePlanning(project,{...history,...held},reply);
-  assert.equal(repeated.ownerPending,false);
+  assert.equal(repeated.ownerPending,true);
   const withCases={...report,outcome:report.outcome+'\n\n'+block};
   const next=applyCasePlanning(project,{...history,...held},{...reply,ready:true,caseQuestion:undefined,plan:[withCases,exported]});
   assert.equal(next.caseHold?.key,exportTicket!.identity);

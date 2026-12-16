@@ -23,6 +23,16 @@ export function isGoAhead(message:string|undefined):boolean{
  return /^\s*(proceed|skip|go( ahead)?|start( it)?|yes|do it|just do it)[\s.!,]*$/i.test(message??'');
 }
 
+/**
+ * Whether the assistant message recorded for a planning reply still waits for the owner. A go-ahead that starts a plan the
+ * reply held for it has answered that question (#38). A reply that starts on its own may leave a real question open. A
+ * settled plan that does not start always waits for the go, even when the reply called nothing pending (live run 3).
+ */
+export function replyOwnerPending({ready,start,starting,goAhead,ownerPending}:
+ {ready:boolean;start:boolean;starting:boolean;goAhead:boolean;ownerPending?:boolean}):boolean|undefined{
+ return starting?(!start&&goAhead?false:ownerPending):ready?true:ownerPending;
+}
+
 // Both native tools and the runner enforce one reply format before retaining it.
 export type IntakeReply={
   message:string; notes:string; ready:boolean; start:boolean; ownerPending?:boolean;
