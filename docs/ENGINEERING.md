@@ -118,6 +118,10 @@ The production scenarios replay reported bugs, each from fresh state. Most publi
 
 A new owner or superagent action, hold kind or way out joins the random walk's actions, and a new stuck state the owner reports becomes an oracle rule. Before a canary, the live run on the candidate must end with no findings. It runs once per canary candidate, not for every change, so it stays the smallest live scenario that closes that gap.
 
+## Superagent parity
+
+A superagent with owner authority can do anything the owner can ([invariant 14](../ARCHITECTURE.md#invariants)). A new owner command or dashboard action therefore gets, in the same change, its route under `--as <name>`: authorized in `authorizeSuperagent` (`src/superagent-cli.ts`), with owner authority for the project it acts on or for all projects when it acts across projects, logged under the identity with `authority: "owner"`, and added to `noticedOwnerCommands` when it changes who may do what. A refusal outside the identity's owner authority names the commands the identity runs to widen it, never a step only the owner can take. Test it in `test/superagent-owner-parity.test.ts`.
+
 ## Prose with every change
 
 The superagent and the owner know what Crucible does only from its prose ([invariant 13](../ARCHITECTURE.md#invariants)). A change that adds or alters a feature or behavior updates in the same pull request:

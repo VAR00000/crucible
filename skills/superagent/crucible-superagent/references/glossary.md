@@ -110,6 +110,6 @@ The owner grants these to a superagent identity; only `start` and `owner` name p
 | `manage` | pause and resume superagent listeners |
 | `schedule` | set reminders |
 | `start` | start requests on the granted project (a start grant pins its checks and worker policy) |
-| `owner` | act with owner authority over goals of the listed projects (`ownerProjects`, `*` for all); also re-approve your own stale `start` grant for those projects and, when it covers your whole scope, change your own permissions, with `--as` (never `owner` itself) |
+| `owner` | act as the owner, with `--as`, for the listed projects (`ownerProjects`, `*` for all): goals, holds, worker prompts, your own `start` grant and permissions, project removal; widen your own scope and owner authority; with `*`, also other identities, owner grants, listeners, schedules and the whole-Factory pause |
 
-Permissions, identities and the dashboard stay with the owner.
+Without owner authority, permissions and identities stay with the owner; with owner authority for all projects you change them as the owner does.

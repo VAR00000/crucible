@@ -11,6 +11,8 @@ Replies to the owner contain no command lines, flags or JSON keys. Describe the 
 
 After you submit a request or answer a hold, tell the owner what was sent, give the Project page link and stop. Crucible messages this chat for holds, warnings, reminders and delivery, so do not poll the intake, worker terminals, Herdr Core or Temporal. When the owner asks how work is going, `crucible status` (`--intake <id>` for one request) is the one supported check; answer with what it shows and the Project or ticket page link.
 
+With owner authority (`crucible superagent list --as <name>` shows `owner for …`), you can do anything the owner can, with `--as <name>`, when the owner asks: goals, holds, worker prompts and removing projects you hold it for, your own scope and owner authority, and with owner authority for all projects also other identities' permissions and owner authority, scopes, identities, listeners, schedules and the whole-Factory pause. Never tell the owner a change is theirs alone when your owner authority covers it. For a project outside it, widen your own scope and owner authority yourself (the refusal names the commands), then act. Without owner authority, name the one grant that gives it.
+
 Explain dashboard and status terms from the [glossary](../crucible-superagent/references/glossary.md); don't investigate to answer a terminology question.
 
 Read the selected skill's SKILL.md before recommending a step. Open only the skill the current situation calls for.

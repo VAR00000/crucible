@@ -234,7 +234,7 @@ test('the stale start grant notice is the owner’s news, not the holder’s own
   assert.match(text,/start grant went stale/);
   assert.match(text,/Lint added to the checks/);
   assert.match(text,/dashboard Superagent page or with the permissions command/);
-  assert.match(text,/cannot approve it/);
+  assert.match(text,/With owner authority for this project, re-approve it yourself/);
   assert.equal(queue.superagents.event('stale-1',{name:'lookout'},yesterday+3).event.id,'stale-1','the holder can brief it');
   assert.equal(queue.isOwnEscalation('stale-1','lookout'),false);
 });

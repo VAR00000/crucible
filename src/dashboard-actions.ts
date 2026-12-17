@@ -42,6 +42,32 @@ export function pendingRequestDirectory(state:string,intake:string,invocation:st
   return;
 }
 
+/**
+ * Answers the pending worker request behind a superagent's worker-prompt event, as the owner's Approve or Decline on the dashboard does.
+ * Used by an identity with owner authority for the goal's project (#929, #904). `key` is the event's watch key.
+ */
+export function answerWorkerRequestByKey(state:string,intake:{id:string;temporalAdmission?:{runId?:string;namespace:string;workflowId:string}|null},
+  keys:string[],action:'approve'|'decline'):{ok:boolean;message:string}{
+  const admission=intake.temporalAdmission;
+  if (!admission?.runId) return {ok:false,message:'This goal is not running.'};
+  const run=temporalWorkflowUrl(process.env.HERDR_TEMPORAL_UI??'http://localhost:8233',admission.namespace,admission.workflowId,admission.runId);
+  for (const directory of invocationDirectories(join(state,'native',intake.id,'artifacts'))) {
+    let record:{invocation?:string;requests?:NativeApprovalView[]};
+    try {record=JSON.parse(readFileSync(join(directory,'native-approvals.json'),'utf8'));} catch {continue;}
+    const invocation=record?.invocation;
+    if (typeof invocation!=='string' || !Array.isArray(record.requests)) continue;
+    const item=record.requests.find(request=>request?.status==='pending'&&keys.includes(workerApprovalWatchKey(run,invocation,request.thread,request.requestId)));
+    if (!item) continue;
+    const found=pendingRequestDirectory(state,intake.id,invocation,item.thread,item.requestId,[directory]);
+    if (!found) break;
+    if (action==='approve' && found.declineOnly) return {ok:false,message:'This request can only be declined here; answer it in the worker terminal instead.'};
+    if (!writeApprovalAnswer(found.directory,{invocation,thread:item.thread,requestId:item.requestId,decision:action==='approve'?'accept':'decline',by:'dashboard'},found.deadline))
+      return {ok:false,message:'This request was already answered or its deadline passed.'};
+    return {ok:true,message:(action==='approve'?'Approval':'Decline')+' sent; the worker applies it within seconds.'};
+  }
+  return {ok:false,message:'That request is no longer waiting: the worker, its terminal or the deadline already answered it, or the worker stopped.'};
+}
+
 /** What the page can ask for. Every action goes through the same path as the CLI or the Orchestrator. */
 export interface ActionRequest {kind:string; intake?:string; text?:string; project?:string; revision?:number;
   /** An existing tracker item (URL or id) a Start work request names. */

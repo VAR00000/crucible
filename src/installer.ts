@@ -1284,11 +1284,30 @@ function printFactory(system: InstallerSystem, opts: Options, result: FactorySum
   system.print(opts.json ? reportOutput().json(result, 2) : result.summary);
 }
 
-/** Installation-wide pause, resume and stop-only are owner-only: stopping the dashboard also stops a connected chat's channel (#767, #772). */
+/**
+ * Installation-wide pause, resume and stop-only are the owner's: stopping the dashboard also stops a connected chat's channel (#767, #772).
+ * A superagent with owner authority for all projects runs them with --as, as the owner would (#929).
+ */
 export function refuseFactoryControlFromChat(system: InstallerSystem, profile: Installation, command: string, states: string[] = []) {
+  if (system.delegatedOwner) {
+    // The command acts on every named and known state, so the identity needs owner authority for all projects in each of them.
+    const name = system.delegatedOwner;
+    const missing = [...new Set([profile.state, ...states])].filter(state => !ownsEveryProject(state, name));
+    if (missing.length) throw Error(`${command} acts on every Factory state of this installation, and ${name} holds no owner authority for all projects in ${missing.join(', ')}. `+
+      'Ask the owner to run it, or to grant that owner authority in each of those states.');
+    return;
+  }
   // A chat connected to any named state is refused, not only one connected to the default state (#60).
   if ([profile.state, ...states].some(state => setupFromConnectedChat(system, state)))
-    throw Error(`${command} stops the whole Factory and is owner-only. A connected superagent chat cannot run it; ask the owner to run it from a terminal outside the chat.`);
+    throw Error(`${command} stops the whole Factory and is owner-only. A connected superagent chat runs it with --as <name> under owner authority for all projects; otherwise ask the owner to run it from a terminal outside the chat.`);
+}
+
+function ownsEveryProject(state: string, name: string): boolean {
+  if (!existsSync(join(state, 'watcher', 'queue.sqlite'))) return false;
+  try {
+    const queue = new WatchQueue(state, {busyMs: 750});
+    try { return queue.superagents.get(name).ownerProjects?.includes('*') ?? false; } finally { queue.close(); }
+  } catch { return false; }
 }
 
 /** `crucible pause` and `crucible resume` for the whole installation (#60). */

@@ -129,9 +129,9 @@ crucible superagent scope superagent --all-projects      # widen to every projec
 crucible superagent scope superagent --any-goal --events needs-owner,banner,goal-ended
 ```
 
-Narrowing releases the identity's claims outside the new scope so another identity can answer them. Widening offers every open hold the change brings into scope. Only you can change a scope, and Crucible refuses to narrow an identity while it still holds `start` or owner authority for a project outside the new scope. Revoke that first.
+Narrowing releases the identity's claims outside the new scope so another identity can answer them. Widening offers every open hold the change brings into scope. You, or a superagent with owner authority, change a scope, and Crucible refuses to narrow an identity while it still holds `start` or owner authority for a project outside the new scope. Revoke that first.
 
-Grants follow the same scope. `start` and owner authority are granted per project (or owner authority for all projects at once), and a per-project superagent can hold them only for its own project.
+Grants follow the same scope. `start` and owner authority are granted per project (or owner authority for all projects at once), and a per-project superagent can hold them only for its own project. A superagent with owner authority widens its own scope first, then its owner authority.
 
 ### How events reach it
 
@@ -177,7 +177,7 @@ A superagent acts only through its own credential (`--as <name>`), and each comm
 | `amend` | Off | Apply rulings you type in chat to held tickets. |
 | `pause`, `resume`, `cancel`, `discard`, `dismiss` | Off | Control goals and drafts. |
 | `manage`, `schedule` | Off | Pause or resume listeners; add or remove its own schedules. |
-| `owner` (per project or all) | Off | Act as you for goal and hold control: intake and submit with permission flags, answer, amend, pause, resume, cancel, retry, narrow, run again and land. Its planning replies then start a settled plan, as yours do. |
+| `owner` (per project or all) | Off | Act as you: anything you can do, when you ask it in the chat. For its projects: goals and holds, worker prompts, its own `start` grant and permissions, removing the project. It also widens its own scope and owner authority when you ask for something outside them. With owner authority for all projects: other superagents' permissions and owner authority, scopes, removing identities, listeners, schedules and pausing the whole Factory. |
 
 ```powershell
 crucible superagent permissions superagent                        # show grants
@@ -187,9 +187,9 @@ crucible superagent permissions superagent --grant owner --project shop
 crucible superagent permissions superagent --revoke owner
 ```
 
-Some things always stay yours, even with owner authority: permissions, identities, watchers, schedules, dashboard sign-in, setup and installation. That way authority you gave one superagent cannot spread to others.
+Owner authority is the one opt-in: a superagent holding it has parity with you, so you never have to make a change yourself that you asked it for. Everything it does as owner is in its action log under its name, and each change to who may do what (permissions, owner authority, scopes, identities, removed projects, the whole-Factory pause) shows a notice on the **Superagent** page until you mark it handled. A superagent without owner authority stays limited to its grants.
 
-A connected chat is also never treated as you. Crucible recognises the chat by its session ID, its process and the chat CLI processes above any command it runs, and refuses owner commands from it, even after you say "yes" in that chat. The chat uses `--as <name>` with what you granted. Because a chat cannot grant itself anything, setup asks the `start`, `amend` and owner-authority questions before it connects the chat. To approve something later, use the dashboard's **Superagent** page, your own terminal or another chat.
+A connected chat is also never treated as you. Crucible recognises the chat by its session ID, its process and the chat CLI processes above any command it runs, and refuses owner commands from it, even after you say "yes" in that chat. The chat uses `--as <name>` with what you granted. Because a chat without owner authority cannot grant itself anything, setup asks the `start`, `amend` and owner-authority questions before it connects the chat. To approve something later, use the dashboard's **Superagent** page, your own terminal or another chat.
 
 ### Set it up and keep it healthy
 

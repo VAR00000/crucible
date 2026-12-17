@@ -268,6 +268,7 @@ async function day(t){
     const random=()=>{state=(state+0x6D2B79F5)>>>0;let x=state;x=Math.imul(x^x>>>15,x|1);x^=x+Math.imul(x^x>>>7,x|61);return ((x^x>>>14)>>>0)/4294967296;};
     const pick=items=>items[Math.floor(random()*items.length)];
     let retiring=(seed^0x5eed1e55)>>>0;
+    let removals=0;
     const retire=()=>{retiring=(retiring+0x6D2B79F5)>>>0;let x=retiring;x=Math.imul(x^x>>>15,x|1);x^=x+Math.imul(x^x>>>7,x|61);return ((x^x>>>14)>>>0)/4294967296;};
     // Goals by the request that opened them; a request that waited starts under its own or a continuation's id.
     const goals=new Map(),trail=[],squashed=new Map(),changing=new Set();
@@ -493,15 +494,21 @@ async function day(t){
       },
       // The owner retires the project (#69): with every goal finished, `project remove` previews and removes it, nothing the watcher, the
       // dashboard or the consistency audit reports refers to it afterwards, and the next request registers the same ID as a new project.
+      // Or the owner asks the superagent, which removes it under owner authority (#929) and leaves the owner a notice.
       remove:async()=>{
         const open=s.store.intakes().filter(item=>!item.dashboardDismissedAt&&!delivered.has(item.id));
         if(live().length||!s.store.intakes().length||open.length)return 'goals are still open: not removing the project';
         const removed=s.store.intakes().map(item=>item.id),jobs=s.store.list('sample').map(job=>job.id);
-        const preview=await s.run.async(['project','remove','sample','--dry-run','--json']);
+        // Its own sequence, so the retire draws and recorded seeds stay as they were.
+        const bySuperagent=((Math.imul(seed+1,0x9E3779B1)^++removals)>>>0)%2===1,as=bySuperagent?s.name:undefined;
+        if(bySuperagent)await s.owner(['superagent','permissions',s.name,'--grant','owner','--project','sample']);
+        const preview=await s.run.async(['project','remove','sample','--dry-run','--json'],as);
         if(preview.status!==0)findings.push(`${at('walk '+seed)}: the removal preview failed: ${(preview.stderr||preview.stdout).trim().slice(0,300)}`);
         else if(JSON.parse(preview.stdout).blocking.length)findings.push(`${at('walk '+seed)}: the preview blocks finished goals: ${preview.stdout.slice(0,300)}`);
-        const done=await s.run.async(['project','remove','sample','--confirm','sample','--json']);
+        const done=await s.run.async(['project','remove','sample','--confirm','sample','--json'],as);
         if(done.status!==0){findings.push(`${at('walk '+seed)}: removing the finished project was refused: ${(done.stderr||done.stdout).trim().slice(0,400)}`);return 'removal refused';}
+        if(bySuperagent&&!s.queue.chatUnreachableLines().some(line=>line.includes(`${s.name} used owner authority: crucible project remove sample`)))
+          findings.push(`${at('walk '+seed)}: the superagent removed the project as owner, but the owner has no notice of it`);
         goals.clear();
         const gone=new Set([...removed,...jobs]),view=await tick();
         const mentions=text=>[...gone].some(word=>word&&text.includes(word))||/\bsample\b/.test(text);
@@ -523,7 +530,7 @@ async function day(t){
         await s.owner(['discard',first.id]);
         const id=await request('a request after the removal');
         goals.set(id,{});
-        return `owner removes the finished project and the next request registers it again (${id})`;
+        return `${bySuperagent?'superagent under owner authority':'owner'} removes the finished project and the next request registers it again (${id})`;
       },
       later:async()=>{const hours=1+Math.floor(random()*3);pass(hours);return `${hours} h later`;},
       // #65, #66: the owner squash-merges what one or two delivered goals changed into one commit outside Crucible (as a PR squash

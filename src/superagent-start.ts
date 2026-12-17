@@ -337,7 +337,8 @@ function requireStartGrant(queue:WatchQueue,state:string,actor:SuperagentActor,p
   if(scope.goal||scope.project&&scope.project!==project)
     throw new SuperagentStartRefused(`Project ${project} is outside this superagent’s start scope.`);
   const grant=queue.superagents.get(actor.name).startGrants?.find(item=>item.project===project);
-  if(!grant)throw new SuperagentStartRefused(`Missing permission 'start' for project ${project}. The owner can grant it with one click on ${dashboardApprovalUrl}, or run ${approvalCommand(state,actor.name,project)}`);
+  if(!grant)throw new SuperagentStartRefused(`Missing permission 'start' for project ${project}. The owner can grant it with one click on ${dashboardApprovalUrl}, or run ${approvalCommand(state,actor.name,project)}`+
+    (ownsProject(queue.superagents,actor.name,project)?`. ${actor.name} holds owner authority for ${project}, so it grants it itself: crucible superagent permissions ${actor.name} --grant start --project ${quote(project)} --as ${actor.name}`:''));
   return grant;
 }
 

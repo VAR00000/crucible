@@ -6268,6 +6268,26 @@ test('a pending request in a delegated team member is found, answered from the d
     checkResolution(second,goalView(await data.goalFacts(store,store.intake(intake.id) as typeof intake,'testbed')),'Declined the worker request.');
     writeFileSync(join(member,'native-approvals.json'),requests({}));writeFileSync(join(member,'result.json'),'{}');
     assert.equal((await performAction(state,{kind:'approve',intake:intake.id,invocation:'member',thread:'t',request:'late'})).ok,false,'finished invocation');
+    // A superagent with owner authority for the project approves a worker prompt as the owner would (#929, #904).
+    rmSync(join(member,'result.json'));
+    writeFileSync(join(member,'native-approvals.json'),requests({requestId:'sa'}));
+    const third=claimApproval(goalView(await data.goalFacts(store,store.intake(intake.id) as typeof intake,'testbed')));
+    const decision=join(state,'approve.json');
+    writeFileSync(decision,JSON.stringify({answer:'approve',reason:'The owner asked.'}));
+    const outside=run(['superagent','answer',third,decision],name);
+    assert.equal(outside.status,1,outside.stdout);
+    assert.match(outside.stderr,/Answering a worker prompt needs owner authority for project p/);
+    superagents.permissions(name,['owner'],[],{project:'p'});
+    // A refusal releases the claim; the superagent claims again before its next answer.
+    const reclaim=()=>assert.equal(run(['superagent','claim',third],name).status,0);
+    reclaim();
+    writeFileSync(join(state,'free.json'),JSON.stringify({decision:'Run it.',reason:'The owner asked.'}));
+    assert.match(run(['superagent','answer',third,join(state,'free.json')],name).stderr,/\{"answer":"approve"\} or \{"answer":"decline"\}/);
+    reclaim();
+    const approved=run(['superagent','answer',third,decision],name);
+    assert.equal(approved.status,0,approved.stderr);
+    assert.equal(JSON.parse(readFileSync(approvalAnswerPath(member,'t','sa'),'utf8')).decision,'accept');
+    assert.ok(superagents.log(name).some(row=>row.event===third&&row.action==='approve'&&row.authority==='owner'));
   } finally {queue.close();store.close();rmSync(state,{recursive:true,force:true});}
 });
 

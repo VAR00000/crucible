@@ -68,6 +68,8 @@ interface Activation {
 }
 
 export interface InstallerSystem {
+  /** The superagent identity that runs this installation-wide command under owner authority for all projects, authorized before the installer starts (#929). */
+  delegatedOwner?: string;
   env: NodeJS.ProcessEnv;
   platform: NodeJS.Platform;
   nodeVersion: string;

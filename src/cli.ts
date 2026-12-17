@@ -390,8 +390,8 @@ const chatMatchReason=(blocking:{name:string;match:ChatMatch}|undefined)=>{
     ' The owner can do this without a command on the dashboard Superagent page (crucible dashboard).';
 };
 const ownerOnlyInChat=(command:string,blocking?:{name:string;match:ChatMatch})=>`${command[0]!.toUpperCase()+command.slice(1)} without --as would act as owner, and a connected superagent chat `+
-  'cannot act as owner, even when the person approves it in the chat. Use --as <name> for the scoped superagent identity; it runs owner goal commands only '+
-  'with owner authority the owner delegated to it (crucible superagent permissions <name> --grant owner, from their own terminal or the dashboard). For a ruling on a held ticket, '+
+  'cannot act as owner without its identity, even when the person approves it in the chat. Use --as <name>: with owner authority (crucible superagent permissions <name> --grant owner, '+
+  'from the owner\'s terminal, the dashboard or setup) the identity runs every owner command as the owner would, for the projects its owner authority covers. For a ruling on a held ticket, '+
   'answer the hold with {"decision":"<ruling>"} under the identity\'s amend permission. Otherwise ask the owner to run this command in the dashboard or their own terminal.'+
   chatMatchReason(blocking);
 class OwnerRefusal extends Error {}
@@ -417,11 +417,8 @@ if(asSuperagent){
   delete process.env.CRUCIBLE_SUPERAGENT_TOKEN;
   delete process.env.CRUCIBLE_SUPERAGENT_RUN;
 }
-if(factoryWide&&asSuperagent){
-  // Stopping the dashboard and the autostart task also stops the chat's own channel, so a superagent cannot resume what it paused.
-  console.error(`Installation-wide ${commandName} is owner-only. Ask the owner to run crucible ${commandName}, or use --intake <goal> for one goal.`);
-  process.exit(1);
-}
+// Installation-wide pause, resume and stop-only under --as run as the owner's, with owner authority for all projects (#929); checked once the state is known.
+const installationControl=asSuperagent!==undefined&&(factoryWide||commandName==='uninstall'&&options.has('stop-only'));
 if (spec.installer&&!asSuperagent) {
   const {installer} = await import('./installer.ts');
   const code=await installer(input);
@@ -472,6 +469,23 @@ try{
   state = resolve(explicitState ?? process.env.CRUCIBLE_DEFAULT_STATE ?? (humanStart
     ? await startupStateHome(process.env.LOCALAPPDATA!) : factoryHome(process.env.LOCALAPPDATA??'.')));
 }catch(error){console.error(error instanceof Error?error.message:String(error));process.exit(1);}
+if(installationControl){
+  try{
+    const {authorizeSuperagent,recordOwnerAct}=await import('./superagent-cli.ts');
+    const context=await authorizeSuperagent(state,`installation ${commandName}`,asSuperagent!,superagentToken,superagentRun,options,[],input,false,[]);
+    if(context.owner!=='*')throw Error(`Installation-wide ${commandName} needs owner authority for all projects.`);
+    const {installer}=await import('./installer.ts');
+    // The installer reads the owner's own command line; the identity was authorized above.
+    const owned=input.filter((arg,index)=>!(arg==='--as'||arg.startsWith('--as=')||input[index-1]==='--as'));
+    const code=await installer(owned,{delegatedOwner:asSuperagent});
+    await new Promise<void>((resolve,reject)=>process.stdout.write('',error=>error?reject(error):resolve()));
+    if(code===0)recordOwnerAct(state,context,commandName,[],options);
+    process.exit(code);
+  }catch(error){
+    console.error(redactCredentials(error instanceof Error?error.message:String(error)));
+    process.exit(1);
+  }
+}
 // --yes on an ask-first environment check is the owner's go, which a connected superagent chat cannot give (#615).
 const ownerGoCommand=commandName==='env check'&&options.has('yes');
 if((ownerControlCommands.has(commandName)||ownerGoCommand)&&!asSuperagent){
@@ -570,6 +584,9 @@ if(asSuperagent||watcherCommand){
       // Owner authority the owner delegated to this identity runs the command as the owner would, audited under the identity (#826).
       if(superagentContext.owner){
         delegatedOwner=superagentContext;superagentContext=undefined;
+        // A successful owner command that changes who may do what leaves the owner a notice (#929). It runs at exit, after the command.
+        const {recordOwnerAct}=await import('./superagent-cli.ts'),acting=delegatedOwner;
+        process.on('exit',code=>{if(code===0)try{recordOwnerAct(state,acting,commandName,args.slice(commandName.split(' ').length),options);}catch{/* The command's own log entry stays. */}});
         // Files the command reads go into goal text and prompts, so they must not carry credentials either (#828).
         assertDelegatedFiles(state,delegatedOwner.token,[...args.slice(commandName.split(' ').length),
           ...['retry-report'].flatMap(name=>options.get(name)??[])]);
@@ -988,7 +1005,9 @@ try {
     const id=args[2]!,{previewProjectRemoval,formatRemovalPreview,removeProject,RemovalRefused}=await import('./project-removal.ts');
     const identities=(options.get('remove-identity')??'').split(',').map(item=>item.trim()).filter(Boolean);
     if(!store.projects().some(item=>item.id===id)&&!existsSync(join(state,'project-removals')))throw Error(`Project ${id} is not registered.`);
-    if(delegatedOwner&&identities.length)throw new SuperagentStartRefused('Only the owner removes superagent identities. Run this command without --remove-identity, or ask the owner.');
+    // Removing identities acts across projects: owner authority for all projects does it, as the owner (#929).
+    if(delegatedOwner&&delegatedOwner.owner!=='*'&&identities.length)throw new SuperagentStartRefused('Removing superagent identities needs owner authority for all projects. '+
+      `Widen it with crucible superagent scope ${delegatedOwner.actor.name} --all-projects --as ${delegatedOwner.actor.name}, then crucible superagent permissions ${delegatedOwner.actor.name} --grant owner --as ${delegatedOwner.actor.name}, or run this command without --remove-identity.`);
     const settings={removeIdentities:identities,discardUnlanded:options.has('discard-unlanded'),actor:delegatedOwner?.actor.name};
     try{
       if(options.has('dry-run')){

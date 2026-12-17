@@ -70,7 +70,7 @@ test('a superagent with owner authority previews and removes its project with --
   assert.match(unconfirmed.stderr,/--confirm sample/);
   const identity=run(['project','remove','sample','--confirm','sample','--remove-identity','lookout'],'lookout');
   assert.equal(identity.status,1);
-  assert.match(identity.stderr,/Only the owner removes superagent identities/);
+  assert.match(identity.stderr,/Removing superagent identities needs owner authority for all projects/);
   assert.deepEqual(projects(),['sample','other']);
   const done=run(['project','remove','sample','--confirm','sample'],'lookout');
   assert.equal(done.status,0,done.stderr);

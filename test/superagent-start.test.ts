@@ -833,13 +833,12 @@ test('owner authority delegated to a superagent runs goal commands under --as, i
   assert.deepEqual(f.store.intakes(),[]);
   permissions('--grant','owner');
   assert.deepEqual(f.queue.superagents.get(f.name).ownerProjects,['sample','*']);
-  // Permissions, identities and the dashboard's owner key stay with the owner, even under owner authority for every project.
-  f.refuse(['superagent','permissions',f.name,'--grant','owner','--project','sample'],/Only the owner can grant or revoke owner authority/);
-  f.refuse(['superagent','permissions',f.name,'--revoke','owner'],/Only the owner can grant or revoke owner authority/);
-  f.refuse(['superagent','permissions',f.name,'--grant','cancel'],/Choose --project <id>/);
-  f.refuse(['dashboard','--no-open'],/Missing permission 'owner'/);
-  assert.ok(!f.queue.superagents.get(f.name).permissions.includes('cancel'));
-  permissions('--revoke','owner','--project','sample');
+  // Owner authority for every project acts as the owner for permissions too, its own owner authority included (#929).
+  const own=f.run(['superagent','permissions',f.name,'--grant','cancel'],f.name);
+  assert.equal(own.status,0,own.stderr);
+  assert.ok(f.queue.superagents.get(f.name).permissions.includes('cancel'));
+  const narrowed=f.run(['superagent','permissions',f.name,'--revoke','owner','--project','sample'],f.name);
+  assert.equal(narrowed.status,0,narrowed.stderr);
   assert.deepEqual(f.queue.superagents.get(f.name).ownerProjects,['*']);
   const unarchived=f.run(['project','unarchive','sample'],f.name);
   assert.equal(unarchived.status,0,unarchived.stderr);
@@ -1199,7 +1198,7 @@ test('a superagent with owner authority re-approves its own stale start grant an
   assert.doesNotMatch(f.run(['setup','status','sample','--json'],undefined).stdout,/stale/);
 });
 
-test('a self-approval still refuses without owner authority, outside its projects, for another identity, for owner, without --project, and without --as (#67)',t=>{
+test('a self-approval still refuses without owner authority, outside its projects, for another identity, without --project, and without --as (#67, #929)',t=>{
   const f=selfApprovalFixture(t);
   f.grant();
   f.configure({checks:[selfCheck('test'),selfCheck('lint')]});
@@ -1209,9 +1208,7 @@ test('a self-approval still refuses without owner authority, outside its project
   assert.equal(f.owner('--grant','owner','--project','sample').status,0);
   f.refused(f.self('--grant','start','--reason','why'),/Choose --project/);
   f.refused(f.self('--grant','start','--project','elsewhere','--reason','why'),/Missing permission 'owner' for project elsewhere/);
-  f.refused(f.self('--grant','owner','--project','sample','--reason','why'),/Only the owner can grant or revoke owner authority/);
-  f.refused(f.self('--revoke','owner','--project','sample','--reason','why'),/Only the owner can grant or revoke owner authority/);
-  f.refused(f.run(['superagent','permissions','other','--grant','recheck','--project','sample','--reason','why'],f.name),/own permissions|another identity/);
+  f.refused(f.run(['superagent','permissions','other','--grant','recheck','--project','sample','--reason','why'],f.name),/another identity's settings need it/);
   assert.deepEqual(f.queue.superagents.get(f.name).ownerProjects,['sample']);
   assert.equal(f.queue.superagents.log().filter(row=>row.action==='self-approve start').length,0,'every attempt was refused');
 });
