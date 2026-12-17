@@ -2,6 +2,7 @@
 // The repository folder, its files, other branches, remote, pull requests and tracker items are never touched, and neither is
 // anything another project uses, also one registered on the same repository.
 import {existsSync,lstatSync,mkdirSync,readdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import {lstat,readdir} from 'node:fs/promises';
 import {basename,join,resolve} from 'node:path';
 import {backup,DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
@@ -55,13 +56,49 @@ export interface RemovalOptions {
 }
 
 const day=(text:string)=>text.replace(/\s+/g,' ').trim().slice(0,80);
-function treeBytes(path:string):number{
-  let entry;
-  try{entry=lstatSync(path);}catch{return 0;}
-  if(entry.isSymbolicLink()||!entry.isDirectory())return entry.isFile()?entry.size:0;
-  let total=0;
-  try{for(const name of readdirSync(path))total+=treeBytes(join(path,name));}catch{/* Unreadable: counted as far as read. */}
+/** Folders and files one measurement reads at once: a shared limit for the whole walk, however wide or deep the tree is. */
+export const treeConcurrency=8;
+/**
+ * Disk use of a folder, read without blocking the event loop. One bounded pool walks the whole tree (at most `treeConcurrency` entries
+ * in flight, each yielding to the event loop first), so a deep tree cannot flood the file system queue or freeze the dashboard.
+ * `observe` is told how many entries are being read each time one starts.
+ */
+export async function treeBytes(path:string,observe?:(inFlight:number)=>void):Promise<number>{
+  const queue=[path],idle:(()=>void)[]=[];
+  let total=0,active=0;
+  const wake=()=>{for(const resume of idle.splice(0))resume();};
+  const visit=async(entry:string)=>{
+    let found;
+    try{found=await lstat(entry);}catch{return;}
+    if(found.isSymbolicLink()||!found.isDirectory()){if(found.isFile())total+=found.size;return;}
+    await new Promise<void>(resume=>setImmediate(resume));
+    try{for(const name of await readdir(entry))queue.push(join(entry,name));}catch{/* Unreadable: counted as far as read. */}
+  };
+  const worker=async()=>{
+    for(;;){
+      const next=queue.pop();
+      if(next===undefined){
+        if(!active)return;
+        await new Promise<void>(resume=>idle.push(resume));
+        continue;
+      }
+      active++;observe?.(active);
+      try{await visit(next);}finally{active--;wake();}
+    }
+  };
+  await Promise.all(Array.from({length:treeConcurrency},worker));
   return total;
+}
+/** How many worktrees and folders the survey reads at once. */
+export const surveyConcurrency=4;
+/** Runs `work` over `items` with at most `limit` in flight; results keep the order of `items`. */
+async function mapLimit<T,R>(items:T[],limit:number,work:(item:T)=>Promise<R>):Promise<R[]>{
+  const results=new Array<R>(items.length);
+  let next=0;
+  await Promise.all(Array.from({length:Math.min(limit,items.length)},async()=>{
+    while(next<items.length){const index=next++;results[index]=await work(items[index]!);}
+  }));
+  return results;
 }
 const withinOrSame=(root:string,path:string)=>samePath(root,path)||insidePath(root,path);
 const stamp=()=>new Date().toISOString().replaceAll(':','-')+'-'+randomUUID().slice(0,8);
@@ -144,10 +181,11 @@ async function survey(state:string,store:FactoryStore,id:string,options:RemovalO
   const add=(path:string,kind:string)=>{
     if(!existsSync(path)||seen.some(item=>samePath(item,path)))return;
     if(usedElsewhere(path)){shared.push({kind,item:path,reason:'another project uses it'});return;}
-    seen.push(path);evidence.push({path,bytes:treeBytes(path),kind});
+    seen.push(path);evidence.push({path,bytes:0,kind});
   };
   for(const intake of intakes)add(join(state,'native',intake.id),'goal evidence');
   for(const job of jobs)for(const path of jobDirectories(state,job))if(!seen.some(item=>withinOrSame(item,path)))add(path,'assignment evidence');
+  await mapLimit(evidence,surveyConcurrency,async item=>{item.bytes=await treeBytes(item.path);});
   const files:string[]=[],drafts=join(state,'project-setup-drafts');
   if(existsSync(drafts))for(const name of readdirSync(drafts))
     if(intakes.some(intake=>name.startsWith(intake.id+'-'))){files.push(join(drafts,name));}
@@ -184,6 +222,7 @@ async function survey(state:string,store:FactoryStore,id:string,options:RemovalO
       // Git lists worktrees with forward slashes; resolve gives the native form the owner sees and the guarded removal compares.
       if(branch&&fields[0]?.startsWith('worktree '))byBranch.set(branch.slice('branch refs/heads/'.length),resolve(fields[0].slice(9)));
     }
+    const candidates:{path:string;branch:string;commit:string}[]=[];
     for(const entry of refs){
       const [branch,commit,symbolic]=entry.split(' ') as [string,string,string?];
       if(!owned.has(branch))continue;
@@ -193,12 +232,16 @@ async function survey(state:string,store:FactoryStore,id:string,options:RemovalO
       if(worktree){
         if(otherWorkspaces.some(path=>samePath(path,worktree))){shared.push({kind:'worktree',item:worktree,reason:'another project uses it'});continue;}
         if(!insidePath(state,worktree)){shared.push({kind:'worktree',item:worktree,reason:'it is outside the Factory state, so Crucible does not own it'});continue;}
-        // Read only after Git confirms the folder is this repository's own worktree: a folder that lost its .git file would show an enclosing repository.
-        const {dirty,leftovers,broken}=await git.inspectAssignmentWorktree(repo,worktree);
-        worktrees.push({path:worktree,bytes:treeBytes(worktree),kind:'worktree',branch,commit,repo,dirty,leftovers,...broken?{broken}:{}});
+        candidates.push({path:worktree,branch,commit});
       }
       branches.push({branch,commit,repo});
     }
+    // Read only after Git confirms the folder is this repository's own worktree: a folder that lost its .git file would show an enclosing repository.
+    // A bounded number at a time, and the sizes are read asynchronously, so a project with many large worktrees neither takes minutes nor freezes the dashboard.
+    worktrees.push(...await mapLimit(candidates,surveyConcurrency,async ({path,branch,commit})=>{
+      const {dirty,leftovers,broken}=await git.inspectAssignmentWorktree(repo,path);
+      return {path,bytes:await treeBytes(path),kind:'worktree',branch,commit,repo,dirty,leftovers,...broken?{broken}:{}};
+    }));
     // Which of the branches hold commits found nowhere else.
     const unlandedHere=await unlandedBranches(git,repo,branches.filter(item=>item.repo===repo&&refs.some(ref=>ref.startsWith(item.branch+' '))),store,intakes);
     unlanded.push(...unlandedHere);
@@ -241,7 +284,9 @@ function backupPaths(state:string,id:string,at:string){
 
 /** Everything removing the project would do and keep. Changes nothing. */
 export async function previewProjectRemoval(state:string,store:FactoryStore,id:string,options:RemovalOptions={}):Promise<RemovalPreview>{
-  const found=await survey(state,store,id,options,new GitDelivery());
+  return previewFrom(state,id,await survey(state,store,id,options,new GitDelivery()));
+}
+async function previewFrom(state:string,id:string,found:Survey):Promise<RemovalPreview>{
   const goals=found.intakes.map(intake=>intake.id);
   let footprint:import('./project-removal-queue.ts').WatchFootprint|undefined;
   if(existsSync(join(state,'watcher','queue.sqlite'))){
@@ -384,12 +429,22 @@ async function resumeRemoval(state:string,id:string):Promise<RemovalResult|undef
  * records, and last the registration and its records, so an interruption leaves a project that removal finishes when run again.
  */
 export async function removeProject(state:string,store:FactoryStore,id:string,options:RemovalOptions={}):Promise<RemovalResult>{
+  // A second click or command while one removal runs would survey and delete the same folders at once.
+  const key=resolve(state)+'\0'+id;
+  if(removing.has(key))throw new RemovalRefused(`Removal of project ${id} is already running. Wait for it to finish.`);
+  removing.add(key);
+  try{return await removeRegisteredProject(state,store,id,options);}finally{removing.delete(key);}
+}
+/** The projects being removed right now in this process, by state folder and ID. */
+const removing=new Set<string>();
+async function removeRegisteredProject(state:string,store:FactoryStore,id:string,options:RemovalOptions):Promise<RemovalResult>{
   if(!store.projects().some(item=>item.id===id)){
     const resumed=await resumeRemoval(state,id);
     if(resumed)return resumed;
     throw new RemovalRefused(`Project ${id} is not registered.`);
   }
-  const git=new GitDelivery(),preview=await previewProjectRemoval(state,store,id,options);
+  // One survey serves both the checks and the removal: the folders are measured once.
+  const git=new GitDelivery(),found=await survey(state,store,id,options,git),preview=await previewFrom(state,id,found);
   if(preview.blocking.length)
     throw new RemovalRefused(`Project ${id} has goals that are not finished, so it is not removed. End them first:\n`+
       preview.blocking.map(goal=>`  ${goal.id} is ${goal.state}: run ${goal.end}`).join('\n'));
@@ -414,7 +469,6 @@ export async function removeProject(state:string,store:FactoryStore,id:string,op
   const named=options.removeIdentities??[];
   for(const name of named)if(!preview.identities.some(item=>item.name===name))
     throw new RemovalRefused(`${name} is not a superagent identity scoped only to project ${id}. Identities that can be removed with it: ${preview.identities.map(item=>item.name).join(', ')||'none'}.`);
-  const found=await survey(state,store,id,options,git);
   const goals=found.intakes.map(intake=>intake.id);
 
   // 1. Backup.

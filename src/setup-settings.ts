@@ -8,6 +8,10 @@ import {readProjectSetup,registeredProjects} from './dashboard-project.ts';
 import {loadProject,parseCoverageSetting,PROJECT_FILE} from './project.ts';
 import {selectProject} from './project-selection.ts';
 import {samePath} from './path-identity.ts';
+import {syncProjectRecord} from './project-sync.ts';
+import {projectTracker} from './tracker.ts';
+import {describeTrackerScope} from './tracker-scope.ts';
+import {inferAzureScope,trackerScopeFromSpec} from './tracker-scope-inference.ts';
 
 const declineStages=['remote','checks','architecture','decisions','tracker','models','budgets','registration','owner','chat','remoteWriters'];
 
@@ -36,6 +40,7 @@ export async function writeSetupSettings(state:string,selector:string|undefined,
   loadProject(file,before,state,{allowEmptyChecks:command==='setup checks add'});
   const config=parseConfigurationJson(file,before);
   const decline=new Set<string>(config.setup?.declined??[]);
+  let note:string|undefined;
   switch(command){
     case 'setup checks add': {
       const name=args[0]!,[executable,...checkArgs]=checkCommand;
@@ -80,6 +85,21 @@ export async function writeSetupSettings(state:string,selector:string|undefined,
       config.intake={workflow};
       break;
     }
+    case 'setup tracker scope': {
+      // #79: the part of a shared Azure DevOps project that is this repository's queue. `infer` reads the repository's linked work items.
+      const tracker=projectTracker({repo,tracker:config.tracker});
+      if(tracker.type!=='azure-devops')throw Error('A tracker scope applies only to an Azure DevOps tracker; this project\'s tracker is '+tracker.type+'.');
+      let scope;
+      if(args[0]==='infer'){
+        const inferred=await inferAzureScope(tracker,repo,process.env,{progress:line=>process.stderr.write(line+'\n')});
+        if(!inferred.ok)throw Error('Crucible could not infer a scope: '+inferred.reason+' Give one as parent:<id>, area:<path>, tag:<tag> or query:<id>.');
+        scope=inferred.value;
+      }else scope=trackerScopeFromSpec(args[0]!);
+      config.tracker={...tracker,scope};
+      note='The tracker queue lists '+describeTrackerScope(scope)+', plus the work items Crucible files or binds.';
+      decline.delete('tracker');
+      break;
+    }
     case 'setup tracker none':
       config.tracker={type:'none'};
       decline.delete('tracker');
@@ -97,5 +117,19 @@ export async function writeSetupSettings(state:string,selector:string|undefined,
       renameSync(pending,file);
     }finally{rmSync(pending,{force:true});}
   }
-  return file;
+  // The dashboard, the tracker queue and the next goal read the stored record, so it follows the file (#78).
+  // The file is saved: a record that cannot follow it is a warning with the fix, never a failed command.
+  let synced:string[]|undefined,warning:string|undefined;
+  if(registered&&config.id===registered.id){
+    try{synced=syncProjectRecord(state,file,registered.id).fields;}
+    catch(error){warning='Warning: the stored project record was not refreshed. '+(error as Error).message;}
+  }
+  return {file,note,synced,warning};
+}
+
+/** `crucible setup sync`: writes the project file's settings into the stored project record. */
+export function syncSetupRecord(state:string,selector:string|undefined){
+  const {file,registered}=selectProject(state,registeredProjects(state),selector);
+  if(!file||!registered)throw Error('This project is not registered. Run crucible init to register it; the project file is already current.');
+  return {file,fields:syncProjectRecord(state,file,registered.id).fields};
 }

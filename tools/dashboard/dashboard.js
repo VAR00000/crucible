@@ -288,6 +288,8 @@ function ticketActionScope(goal, outcome) {
     approval:outcome.approval,actions:goal.outcomes.length>1 ? (goal.actions??[]).filter(kind=>['pause','resume','cancel'].includes(kind)) : goal.actions};
 }
 const UNDO_MS = 8000;
+/** Actions that survey and delete a whole project outlast the usual 30 seconds. */
+const ACTION_TIMEOUT_MS = {'remove-project':600_000};
 const act = (goal,kind,extra={}) => withAction(actionKey(goal,kind,extra),()=>postAction(goal,kind,extra));
 async function postAction(goal, kind, extra) {
   const epoch = ownerEpoch;
@@ -313,8 +315,8 @@ async function postAction(goal, kind, extra) {
       if (!send || epoch!==ownerEpoch) return false;
     }
     const response = await fetch('/api/action',{method:'POST',headers:{...ownerHeaders(),'Content-Type':'application/json'},
-      body:JSON.stringify({kind,intake:goal?.id,revision:goal?.revision,...extra}),signal:AbortSignal.timeout(30_000)});
-    const result = await response.json().catch(()=>({ok:false,message:'The dashboard did not answer.'}));
+      body:JSON.stringify({kind,intake:goal?.id,revision:goal?.revision,...extra}),signal:AbortSignal.timeout(ACTION_TIMEOUT_MS[kind]??30_000)});
+    const result = await response.json().catch(()=>({ok:false,message:'The dashboard answered '+response.status+(response.statusText?' '+response.statusText:'')+' without a message. Try again.'}));
     if (epoch!==ownerEpoch) return false;
     if (result.signedOut) {
       expireSession(result);
@@ -769,39 +771,68 @@ function projectMenu(block, openGraph) {
     key:actionKey(undefined,'remove-project',{project:block.id}),run:()=>removeProjectDialog(block)});
   return h('div',{class:'project-menu'},moreMenu(items.map(item=>({...item})),block.name));
 }
+/** Worktrees whose uncommitted, untracked or ignored files the removal deletes, which the owner must agree to. */
+const removalDiscards = preview => new Set([...preview.removes.dirty,...preview.removes.leftovers].map(item=>item.path)).size;
 /** Remove project: the same preview as crucible project remove --dry-run, and the owner types the project ID to confirm. */
-async function removeProjectDialog(block) {
-  let data;
+/** The removal preview of a project, or null when the dialog was closed meanwhile; a failure is `{problem}`. */
+async function loadRemovalPreview(block, abort) {
+  const timer = setTimeout(()=>abort.abort('timeout'),180000);
   try {
-    const response = await fetch('/api/project-removal?'+new URLSearchParams({project:block.id}),{headers:ownerHeaders(),cache:'no-store',signal:AbortSignal.timeout(30000)});
-    data = await response.json();
-  } catch {data = {problem:'The dashboard did not answer. Is it still running?'};}
-  if (!data.preview) {toast(data.problem??'The removal preview is unavailable.','error');return;}
-  const preview = data.preview, blocked = preview.blocking.length>0;
+    const response = await fetch('/api/project-removal?'+new URLSearchParams({project:block.id}),
+      {headers:ownerHeaders(),cache:'no-store',signal:abort.signal});
+    return await response.json().catch(()=>({problem:'The dashboard answered '+response.status+(response.statusText?' '+response.statusText:'')+' without a preview. Try again.'}));
+  } catch {return !abort.signal.aborted||abort.signal.reason==='timeout' ? {problem:'The dashboard did not answer. Is it still running?'} : null;}
+  finally {clearTimeout(timer);}
+}
+async function removeProjectDialog(block) {
   const dialog = h('dialog',{class:'remove-project','aria-label':'Remove project '+block.id});
-  const typed = h('input',{type:'text',id:'remove-project-id','aria-label':'Type the project ID to confirm',autocomplete:'off',placeholder:block.id});
-  const identities = preview.identities.map(identity=>h('label',{class:'remove-identity'},
-    h('input',{type:'checkbox','data-identity':identity.name}),' Also remove superagent identity '+identity.name+' ('+identity.note+')'));
-  const discard = preview.unlanded.length ? h('label',{class:'remove-unlanded'},h('input',{type:'checkbox',id:'remove-unlanded'}),
-    ' Delete the '+preview.unlanded.length+' branch(es) whose commits exist nowhere else') : null;
-  const remove = h('button',{type:'button',class:'danger',disabled:true},'Remove project');
-  const refresh = () => {
-    remove.disabled = blocked || typed.value!==block.id || (discard!==null && !dialog.querySelector('#remove-unlanded').checked);
-  };
-  typed.addEventListener('input',refresh);
-  dialog.addEventListener('change',refresh);
-  remove.addEventListener('click',async()=>{
-    const removeIdentities = [...dialog.querySelectorAll('[data-identity]')].filter(box=>box.checked).map(box=>box.dataset.identity);
-    remove.disabled = true;
-    const ok = await act(undefined,'remove-project',{project:block.id,confirm:typed.value,removeIdentities,discardUnlanded:discard!==null});
-    if (ok) dialog.close(); else refresh();
-  });
-  dialog.append(h('h2',null,'Remove project '+block.id),h('pre',{class:'remove-preview'},data.text),...identities,discard,
-    h('p',null,blocked?'End the goals above first; removal is refused while they run.':'Type the project ID to confirm. This cannot be undone.'),typed,
-    h('div',{class:'actions'},h('button',{type:'button',class:'secondary',onclick:()=>dialog.close()},'Cancel'),remove));
   dialog.addEventListener('close',()=>dialog.remove());
+  const abort = new AbortController();
+  dialog.addEventListener('close',()=>abort.abort());
+  // The survey of a large project takes a while: the dialog is up at once and says so.
+  dialog.append(h('h2',null,'Remove project '+block.id),h('p',{class:'remove-building',role:'status'},'Building preview...'),
+    h('div',{class:'actions'},h('button',{type:'button',class:'secondary',onclick:()=>dialog.close()},'Cancel')));
   document.body.append(dialog);
   dialog.showModal();
+  const first = await loadRemovalPreview(block,abort);
+  if (!first) return;
+  if (!first.preview) {dialog.close();toast(first.problem??'The removal preview is unavailable.','error');return;}
+  const typed = h('input',{type:'text',id:'remove-project-id','aria-label':'Type the project ID to confirm',autocomplete:'off',placeholder:block.id});
+  let refresh = () => {};
+  typed.addEventListener('input',()=>refresh());
+  dialog.addEventListener('change',()=>refresh());
+  const show = data => {
+    const preview = data.preview;
+    // A worktree that is not a Crucible worktree any more is refused whatever the owner ticks, so it blocks like a running goal.
+    const blocked = preview.blocking.length>0 || preview.removes.broken.length>0;
+    const identities = preview.identities.map(identity=>h('label',{class:'remove-identity'},
+      h('input',{type:'checkbox','data-identity':identity.name}),' Also remove superagent identity '+identity.name+' ('+identity.note+')'));
+    // One checkbox covers everything the removal refuses without --discard-unlanded: unlanded commits, uncommitted changes, untracked and ignored files.
+    const discarding = removalDiscards(preview), unlanded = preview.unlanded.length;
+    const discardText = [unlanded ? 'Delete the '+unlanded+' branch(es) whose commits exist nowhere else' : '',
+      discarding ? (unlanded ? 'delete' : 'Delete')+' the untracked, ignored and uncommitted files in '+discarding+' worktree(s)' : ''].filter(Boolean).join(', and ');
+    const discard = unlanded||discarding ? h('label',{class:'remove-unlanded'},h('input',{type:'checkbox',id:'remove-unlanded'}),' '+discardText) : null;
+    const remove = h('button',{type:'button',class:'danger',disabled:true},'Remove project');
+    refresh = () => {
+      remove.disabled = blocked || typed.value!==block.id || (discard!==null && !dialog.querySelector('#remove-unlanded').checked);
+    };
+    remove.addEventListener('click',async()=>{
+      const removeIdentities = [...dialog.querySelectorAll('[data-identity]')].filter(box=>box.checked).map(box=>box.dataset.identity);
+      remove.disabled = true;
+      const discardUnlanded = discard!==null && dialog.querySelector('#remove-unlanded').checked;
+      const ok = await act(undefined,'remove-project',{project:block.id,confirm:typed.value,removeIdentities,...discardUnlanded?{discardUnlanded:true}:{}});
+      if (ok) {dialog.close();return;}
+      // Refused: what stands in the way may have changed since the preview, so show it again.
+      const fresh = await loadRemovalPreview(block,abort);
+      if (fresh?.preview) show(fresh); else refresh();
+    });
+    dialog.replaceChildren(...[h('h2',null,'Remove project '+block.id),h('pre',{class:'remove-preview'},data.text),...identities,discard,
+      h('p',null,preview.blocking.length?'End the goals above first; removal is refused while they run.':preview.removes.broken.length?'Fix the worktrees above first; removal is refused while they are not Crucible worktrees.':'Type the project ID to confirm. This cannot be undone.'),typed,
+      h('div',{class:'actions'},h('button',{type:'button',class:'secondary',onclick:()=>dialog.close()},'Cancel'),remove)].filter(Boolean));
+    refresh();
+    typed.focus();
+  };
+  show(first);
 }
 const ACCENTS = 6;
 /** Each project keeps its colour: its place among the registered projects. */

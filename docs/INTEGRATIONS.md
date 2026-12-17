@@ -17,7 +17,7 @@ Listing, indexing and deleting graphs have no fixed short limit. A call fails on
 | Tracker | CLI | What Crucible does |
 | --- | --- | --- |
 | GitHub | `gh` | Reads linked issues during intake. Binds existing issues or creates them under the project tracker. Comments on or closes bound issues as outcomes settle. |
-| Azure DevOps | `az boards` | Binds or creates work items and posts outcome updates. Provide the work item's text in the request when it supplies requirements. |
+| Azure DevOps | `az boards`, `az devops invoke` | Binds or creates work items (the type follows the project's process, or `tracker.workItemType`) and posts outcome updates; text travels in a file, not on the command line. Provide the work item's text in the request when it supplies requirements. |
 | Local | None | Keeps ticket records with the goal in Crucible. |
 
 The dashboard links to issues and work items from retained bindings. Delivery normally updates a local Git branch. Remote source publication needs separate authorization. See [tracker settings](REFERENCE.md#tickets-and-intake-route).

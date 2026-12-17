@@ -13,6 +13,8 @@ export interface ResumeDigest {
   decisions:{event:string;goal:string|null;project:string|null;ticket:string|null;reason:string;time:string;claim:string}[];
   waiting:{event:string;goal:string|null;waitsOn:string;reason:string}[];
   ownerBlockers:{kind:'start-grant';project:string;detail:string;fix:string}[];
+  /** Events the connected chat never got, which `superagent resume --as` shows and so clears from the warning (public #83). */
+  missed?:{event:string;kind:string;goal:string|null}[];
   next:string;
 }
 
@@ -80,6 +82,7 @@ export function renderResume(digest:ResumeDigest):string {
   if(digest.decisions.length)lines.push(`Claim with: crucible superagent claim <event> --as ${digest.name}`);
   list('Ended while away',digest.ended.map(item=>`${item.event} ${item.goal??''}${item.commit?' '+item.commit.slice(0,10):''}`.trim()));
   list('Waiting',digest.waiting.map(item=>`${item.event} on ${item.waitsOn}`));
+  list('Never reached your chat',(digest.missed??[]).map(item=>`${item.event} ${item.kind}${item.goal?' '+item.goal:''}`));
   list('Owner only',digest.ownerBlockers.map(item=>`start grant for ${item.project}`));
   lines.push(`Next: ${digest.next}`,tail);
   const text=lines.join('\n');

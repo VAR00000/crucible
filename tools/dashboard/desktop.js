@@ -130,7 +130,7 @@ export function desktopDashboard(root, ui) {
   function refreshNow(board) {
     const words = nowView.search.toLocaleLowerCase().trim().split(/\s+/);
     const matches = row => (!nowView.project||row.project===nowView.project)&&(!nowView.status||row.chip.label===nowView.status)&&
-      words.every(word=>[row.ticket,row.title,row.projectName,row.chip.label,row.status,row.role,row.activity].join(' ').toLocaleLowerCase().includes(word));
+      words.every(word=>[row.ticket,row.title,row.summary,row.projectName,row.chip.label,row.status,row.role,row.activity].join(' ').toLocaleLowerCase().includes(word));
     for (const {id,label,rows:all} of board) {
       const items = all.filter(matches), count = items.length;
       setText(content.querySelector(`[data-desk-focus="metric:${label}"] strong`),String(count));
@@ -223,7 +223,8 @@ export function desktopDashboard(root, ui) {
     setText(link.firstElementChild,row.ticket||(now||row.goal?.state==='planning'?'':'—'));
     if (link.firstElementChild.title!==(row.ticket??'')) link.firstElementChild.title = row.ticket??'';
     setText(link.lastElementChild,row.title);
-    if (link.title!==row.title) link.title = row.title;
+    const tooltip=row.summary?row.title+'\n'+row.summary:row.title;
+    if (link.title!==tooltip) link.title = tooltip;
     const landing=row.outcome?.handLandingNotice;
     const landingNote=ticket.querySelector('.desk-landing-note');
     if(landing&&!landingNote)ticket.append(h('p',{class:'muted desk-landing-note'},landing));
@@ -597,7 +598,8 @@ export function desktopDashboard(root, ui) {
     queuedDetail(row) {
       return h('article',{id:'desk-detail',class:'desk-detail'},h('header',{class:'desk-detail-heading'},h('div',null,
         h('div',{class:'desk-detail-meta'},h('span',{class:'desk-ticket-number'},row.ticket),chip(row.chip)),
-        h('h2',null,row.title),external('Open '+row.ticket+' in tracker',row.url,'link desk-tracker-link'))));
+        h('h2',null,row.title),row.summary?h('p',{class:'muted desk-ticket-summary'},row.summary):null,
+        external('Open '+row.ticket+' in tracker',row.url,'link desk-tracker-link'))));
     },
     focusedRow() {return [...content.querySelectorAll('.desk-ticket')].find(button=>button.closest('tr').dataset.deskRow===selected);},
   };

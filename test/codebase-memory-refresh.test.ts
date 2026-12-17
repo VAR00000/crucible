@@ -14,7 +14,8 @@ import {indexInvocationCodebaseMemory} from '../src/codebase-memory-hooks.ts';
 import {beginCommitRefresh,graphCommitNotice,readRefreshState,reconcileRefreshState,runCommitRefresh,settleBackgroundRefresh,
  writeInvocationRecord,processAlive,refreshWaitMs,runnerIdentity,stopRefreshRunner,type RefreshState} from '../src/codebase-memory-refresh.ts';
 import {graphUnused,sumCodebaseMemoryUsage} from '../src/codebase-memory-usage.ts';
-import {graphUseNote} from '../src/codebase-memory-unused.ts';
+import {graphUseNote,recentGraphUse} from '../src/codebase-memory-unused.ts';
+import {FactoryStore} from '../src/store.ts';
 import {isCodebaseMemoryGraphTool} from '../src/codebase-memory-hooks.ts';
 
 /** A real worktree with a fake graph CLI (the executable is node, `cli` is the script in the worktree): the test double the #62 tests use. */
@@ -260,4 +261,48 @@ test('a graph lease lock another hook holds for a moment delays the refresh inst
   return indexInvocationCodebaseMemory(...args);
  },4242);
  assert.equal(state.status,'refreshed',JSON.stringify(state));assert.equal(state.graphCommit,second);
+});
+
+test('doctor warns when three or more recent workers had a ready graph and made no graph call, naming the projects and roles (#82)',t=>{
+ const state=mkdtempSync(join(tmpdir(),'hf-cbm-unused-'));t.after(()=>rmSync(state,{recursive:true,force:true}));
+ const worker=(id:string,workspace:string,role:string,usage:Record<string,unknown>)=>{
+  const directory=join(state,'invocations',id);mkdirSync(directory,{recursive:true});
+  writeFileSync(join(directory,'codebase-memory.json'),JSON.stringify({status:'ready',workspace}));
+  writeFileSync(join(directory,'result.json'),JSON.stringify({id,codebaseMemoryRole:role,codebaseMemoryUsage:{graphCalls:0,shellReads:0,nativeReads:0,graphToShellRatio:null,graphReady:true,...usage}}));
+ };
+ // Seven workers read source without a graph call; one read nothing at all (the shape of the #82 report, which said ok).
+ for(let index=0;index<7;index++)worker('u'+index,index<4?'C:\\work\\docs-site':'/srv/api',index%2?'Developer':'Verifier',{shellReads:2});
+ worker('quiet','C:\\work\\docs-site','Orchestrator',{});
+ const none=graphUseNote(recentGraphUse(state)!);
+ assert.equal(none.warning,true);
+ assert.match(none.note,/8 recent workers had a ready graph; 7 read source without one graph call \(0 graph calls in total\)/);
+ assert.match(none.note,/docs-site \(Verifier\)/);assert.match(none.note,/api \(Developer\)/);assert.match(none.note,/docs-site \(Orchestrator\)/);
+ worker('u0','C:\\work\\docs-site','Verifier',{shellReads:2,graphCalls:1});
+ const used=graphUseNote(recentGraphUse(state)!);
+ assert.equal(used.warning,false);
+ assert.equal(graphUseNote({workers:2,ready:2,unused:2,graphCalls:0,rejected:0}).warning,false,'two workers are not a pattern');
+});
+
+test('doctor names the registered project of goal workers, whose graph workspace is always a worktree called work (review of #82)',t=>{
+ const state=mkdtempSync(join(tmpdir(),'hf-cbm-projects-'));t.after(()=>rmSync(state,{recursive:true,force:true}));
+ const store=new FactoryStore(join(state,'factory.sqlite'));
+ let intake:string;
+ try{
+  store.registerProject({id:'docs-site',repo:join(state,'repos','docs-site'),target:'main',checks:[]});
+  intake=store.createIntake('docs-site','Fix the docs').id;
+ }finally{store.close();}
+ // The shape Temporal goal workers leave: native/<intake>/artifacts/<run>/<assignment>/<role>, the workspace under <state>/worktrees.
+ const worker=(assignment:string,role:string)=>{
+  const directory=join(state,'native',intake,'artifacts','temporal-1',assignment,role);mkdirSync(directory,{recursive:true});
+  writeFileSync(join(directory,'invocation.json'),JSON.stringify({id:assignment+'-'+role,cwd:join(state,'worktrees',assignment,'work')}));
+  writeFileSync(join(directory,'codebase-memory.json'),JSON.stringify({status:'ready',workspace:join(state,'worktrees',assignment,'work')}));
+  writeFileSync(join(directory,'result.json'),JSON.stringify({id:assignment+'-'+role,codebaseMemoryRole:role,
+   codebaseMemoryUsage:{graphCalls:0,shellReads:3,nativeReads:0,graphToShellRatio:null,graphReady:true}}));
+ };
+ worker('0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0','developer');worker('0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0','verifier');
+ worker('1f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0','developer');
+ const report=recentGraphUse(state)!;
+ assert.equal(report.ready,3);
+ assert.deepEqual(report.readyWorkers?.sort(),['docs-site (developer) x2','docs-site (verifier)']);
+ assert.doesNotMatch(graphUseNote(report).note,/\bwork \(/);
 });

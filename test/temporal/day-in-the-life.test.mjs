@@ -15,6 +15,7 @@ import {suppliedAssignment} from '../../src/invariant-verdict.ts';
 import {readInvocationInput} from '../../src/invocation-input.ts';
 import {caseOutcome} from '../case-fixture.ts';
 import {dashboardSuperagentStartGrant} from '../../src/dashboard-superagent.ts';
+import {loadProject} from '../../src/project.ts';
 import {startGrantFreshness} from '../../src/superagent-start.ts';
 import {performAction} from '../../src/dashboard-actions.ts';
 import {brief,goAsk,routeQuestion,scenario} from './prod-harness.mjs';
@@ -169,6 +170,8 @@ async function day(t){
     const {row}=await superagentListenerRow(s.state,async()=>view.running.length+view.needsYou.length>0);
     const chats=s.queue.superagents.snapshot(now()).registrations.filter(item=>item.reach.chatConnected).map(item=>item.name);
     const health={doctor:{row,chats}};
+    // #923: whatever a delivery did to the project file, it still loads.
+    try{loadProject(s.config,undefined,s.state);}catch(error){health.projectFile={error:error.message};}
     if(verify){
       const {checks}=JSON.parse((await s.owner(['setup','status','sample','--verify-checks','--json'])).stdout);
       health.verify={failing:(checks.results??[]).filter(item=>item.exitCode!==0||item.failure).map(item=>item.name),
@@ -270,6 +273,20 @@ async function day(t){
     let retiring=(seed^0x5eed1e55)>>>0;
     let removals=0;
     const retire=()=>{retiring=(retiring+0x6D2B79F5)>>>0;let x=retiring;x=Math.imul(x^x>>>15,x|1);x^=x+Math.imul(x^x>>>7,x|61);return ((x^x>>>14)>>>0)/4294967296;};
+    // The owner's clicks from a terminal (#76) draw from a generator of their own too, so a seed's other draws stay as they were.
+    let clicking=(seed^0xc11c4ed5)>>>0;
+    const click=()=>{clicking=(clicking+0x6D2B79F5)>>>0;let x=clicking;x=Math.imul(x^x>>>15,x|1);x^=x+Math.imul(x^x>>>7,x|61);return ((x^x>>>14)>>>0)/4294967296;};
+    /** Runs `args` as the owner, or as the superagent under owner authority the owner grants for it (`--project` when named) and revokes after (#76). */
+    const asOwner=async(bySuperagent,args,project)=>{
+      if(!bySuperagent)return s.run.async(args);
+      const scope=project?['--project',project]:[];
+      await s.owner(['superagent','permissions',s.name,'--grant','owner',...scope]);
+      try{
+        const results=[];
+        for(const command of Array.isArray(args[0])?args:[args])results.push(await s.run.async(command,s.name));
+        return results.find(result=>result.status!==0)??results.at(-1);
+      }finally{await s.owner(['superagent','permissions',s.name,'--revoke','owner',...scope]);}
+    };
     // Goals by the request that opened them; a request that waited starts under its own or a continuation's id.
     const goals=new Map(),trail=[],squashed=new Map(),changing=new Set();
     const admitted=root=>{const intake=current(root);return intake.temporalAdmission?.runId?intake.id:undefined;};
@@ -333,6 +350,12 @@ async function day(t){
           {launch:args=>s.owner(args)});
         if(!result.ok)findings.push(`${at('walk '+seed)}: the owner's offered ${way.label} on ${goal.id} was refused: ${result.message}`);
         return `owner ${way.label} on ${goal.id}`;
+      }
+      // Continue on Needs you has its CLI route (#76): the superagent runs it under owner authority for the project, on the clicks' own coin.
+      if(way.action==='continue-dependants'&&click()<0.5){
+        const continued=await asOwner(true,['continue-dependants',goal.id],'sample');
+        if(continued.status!==0)findings.push(`${at('walk '+seed)}: the superagent's continue-dependants on ${goal.id} under owner authority was refused: ${continued.stderr.trim()}`);
+        return `superagent with owner authority: ${way.label} on ${goal.id}`;
       }
       if(way.action==='recheck'&&event&&bySuperagent&&(await s.run.async(['superagent','claim',event.event.id],s.name)).status===0){
         const done=await s.run.async(['superagent','recheck',event.event.id,'--reason','The reviewer is back.'],s.name);
@@ -437,6 +460,37 @@ async function day(t){
         if(!result.ok)findings.push(`${at('walk '+seed)}: the owner's answer to the escalated question of ${opened.id} was refused: ${result.message} ${launched.slice(-600)}`);
         return `superagent escalates ${opened.id} after the same answer 3 times; owner ${result.ok?'answers':'is refused'}`;
       },
+      // A grill-with-docs round is the owner's (public #77): the superagent's own answer is refused, with or without owner authority,
+      // and the owner's decision for each question, relayed in one answer, settles and starts the plan.
+      grilling:async()=>{
+        await freshGrant();
+        const before=new Set(s.store.intakes().map(item=>item.id)),request=join(s.state,'grill.txt');
+        writeFileSync(request,'Use JSON, designed through the grill-with-docs route.');
+        s.replies.push({message:'Route: grill-with-docs.\n\n1. JSON or YAML? Recommended: JSON.\n\n2. Pretty-printed? Recommended: no.',notes:'Round 1.',ready:false,ownerPending:true});
+        await s.superagent(['intake',s.config,request,'--json']);
+        const opened=s.store.intakes().find(item=>!before.has(item.id));
+        goals.set(opened.id,{});
+        const asked=await waitFor('the grilling round',()=>s.planningEvent(opened.id));
+        const file=join(s.state,randomUUID()+'.json');
+        writeFileSync(file,JSON.stringify({decision:'Accept all recommendations.',reason:'I chose for the owner.'}));
+        const own=[['superagent','claim',asked],['superagent','answer',asked,file,'--json']];
+        const condensed=random()<0.5?await asOwner(true,own,'sample'):(await s.run.async(own[0],s.name),await s.run.async(own[1],s.name));
+        if(condensed.status===0)findings.push(`${at('walk '+seed)}: the superagent's own answer to the grilling round of ${opened.id} was applied`);
+        // Owner authority neither continues the round's request nor messages its Orchestrator around it.
+        const around=join(s.state,'grill-answers.txt');
+        writeFileSync(around,'1. JSON 2. No');
+        for(const [label,command] of [['intake continuation',['intake',s.config,around,opened.id,'--json']],['send',['send',opened.id,around,'--reason','Ask around the round.']]]){
+          const result=await asOwner(true,command,'sample');
+          if(result.status===0||!/owner's own decision for each question/.test(result.stderr))
+            findings.push(`${at('walk '+seed)}: the superagent's ${label} around the grilling round of ${opened.id} under owner authority was not refused: ${result.status} ${result.stderr.trim()}`);
+        }
+        await s.run.async(['superagent','claim',asked],s.name);
+        s.replies.push({message:'Settled.',notes:'Use JSON.',brief,ready:true,start:true,ownerPending:false});
+        writeFileSync(file,JSON.stringify({ownerDecisions:[{question:1,decision:'JSON.'},{question:2,decision:'No.'}],reason:'The owner answered each question in the chat.'}));
+        const relayed=await s.run.async(['superagent','answer',asked,file,'--json'],s.name);
+        if(relayed.status!==0)findings.push(`${at('walk '+seed)}: the owner's decisions for the grilling round of ${opened.id} were refused: ${relayed.stderr.trim()}`);
+        return `superagent relays the owner's grilling decisions for ${opened.id}`;
+      },
       // A start that waits on a goal either ends (the owner restarts it with run --intake, or the superagent with a start answer) or is
       // cancelled (only the owner restarts a cancelled start; the superagent's answer is refused).
       endstart:async()=>{
@@ -532,6 +586,33 @@ async function day(t){
         goals.set(id,{});
         return `${bySuperagent?'superagent under owner authority':'owner'} removes the finished project and the next request registers it again (${id})`;
       },
+      // #76: what the owner clicks away on the dashboard, from a terminal: an owner-authority notice and an escalation marked handled
+      // (an escalation of a sample hold claimed and completed by the superagent under owner authority for sample), and a schedule paused
+      // and resumed (owner authority for all projects). The owner or the superagent acts, whichever the clicks' coin picks.
+      clicks:async()=>{
+        const bySuperagent=click()<0.5,who=bySuperagent?'superagent with owner authority':'owner',done=[];
+        const refused=(what,result)=>{if(result.status!==0)findings.push(`${at('walk '+seed)}: the ${who}'s ${what} was refused: ${(result.stderr||result.stdout).trim().slice(0,300)}`);};
+        const notices=new Set(s.queue.superagents.selfApprovalNotices()),events=s.queue.superagents.snapshot(now()).events;
+        const notice=events.find(item=>item.event.kind==='banner'&&notices.has(item.event.detail)&&!item.handledAt);
+        if(notice){
+          refused('notify handled on a notice',await asOwner(bySuperagent,['notify','handled',notice.event.id,'--reason','Reviewed in the action log.'],'sample'));
+          if(s.queue.superagents.selfApprovalNotices().includes(notice.event.detail))findings.push(`${at('walk '+seed)}: the notice ${notice.event.id} stayed after notify handled`);
+          done.push('marks a notice handled');
+        }
+        const escalation=events.find(item=>item.event.kind==='escalation'&&item.event.project==='sample'&&item.status!=='handled'&&!item.handledAt&&item.escalationOpen!==false);
+        if(escalation){
+          const id=escalation.event.id;
+          refused('close of an escalation',await asOwner(bySuperagent,bySuperagent?[['superagent','claim',id],['superagent','complete',id,'--reason','The owner asked for it in the chat.']]:
+            ['notify','handled',id],'sample'));
+          done.push(`closes escalation ${id.slice(0,8)}`);
+        }
+        if(!s.queue.superagents.schedules().some(item=>item.name==='daily'))await s.owner(['schedule','add','daily','--name',s.name,'--at','2099-01-01T09:00:00Z']);
+        const paused=s.queue.superagents.schedules().find(item=>item.name==='daily').paused;
+        refused(`schedule ${paused?'resume':'pause'}`,await asOwner(bySuperagent,['schedule',paused?'resume':'pause','daily']));
+        if(s.queue.superagents.schedules().find(item=>item.name==='daily').paused===paused)findings.push(`${at('walk '+seed)}: schedule ${paused?'resume':'pause'} left the schedule as it was`);
+        done.push(`${paused?'resumes':'pauses'} the daily schedule`);
+        return `${who} ${done.join(', ')}`;
+      },
       later:async()=>{const hours=1+Math.floor(random()*3);pass(hours);return `${hours} h later`;},
       // #65, #66: the owner squash-merges what one or two delivered goals changed into one commit outside Crucible (as a PR squash
       // does): the commit has another patch ID, sometimes carries an extra edit and sometimes rewrites a delivered file. Main then holds
@@ -587,7 +668,7 @@ async function day(t){
     const run=async()=>{
       while(step<steps){
         step++;
-        const drawn=pick(['open','open','finish','finish','exit','later','restart','night','pause','send','stubborn','endstart','poweroff','squash','land','checks','reapprove']);
+        const drawn=pick(['open','open','finish','finish','exit','later','restart','night','pause','send','stubborn','endstart','poweroff','squash','land','checks','reapprove','grilling']);
         // The owner retires a project whose goals are all finished (#69). A generator of its own decides, so a seed's other draws stay as they were.
         const name=!live().length&&s.store.intakes().length&&retire()<0.5?'remove':drawn;
         if(name==='open'&&live().length>=3)continue;
@@ -595,6 +676,11 @@ async function day(t){
         trail.push(await actions[name]());
         await settle();
         await checkpoint(`walk ${seed} step ${step}: ${trail.at(-1)}`);
+        // The owner's clicks from a terminal follow some steps, on their own coin (#76).
+        if(click()<0.4){
+          trail.push(await actions.clicks());
+          await checkpoint(`walk ${seed} step ${step}: ${trail.at(-1)}`);
+        }
       }
     };
     const pausing=pauseHost();
@@ -867,6 +953,9 @@ test('day in the life: a Developer commit followed by a graph refresh, one that 
   // The oracle would have caught the reported state: a graph that says it is current at an older commit.
   const stale=readGraphRecord('stale',runs[0].directory,runs[0].cwd);stale.refresh={...stale.refresh,graphCommit:stale.startup.commit};
   assert.match(stuckStates({view:{running:[],needsYou:[],drafts:[],history:[]},store:{projects:()=>[],intakes:()=>[]},events:[],graphs:[stale]}).join('\n'),/#71/);
+  const noProblem={view:{running:[],needsYou:[],drafts:[],history:[]},store:{projects:()=>[],intakes:()=>[]},events:[]};
+  assert.match(stuckStates({...noProblem,health:{projectFile:{error:'Invalid project check command'}}}).join('\n'),/#923.*Invalid project check/);
+  assert.deepEqual(stuckStates({...noProblem,health:{}}),[]);
 });
 
 // Fixed seeds keep CI deterministic; DAY_IN_THE_LIFE_SEEDS=<count> explores that many new seeds (printed on failure).

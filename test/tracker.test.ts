@@ -96,21 +96,24 @@ test('Azure DevOps work items are created, commented and resolved through az boa
   const tracker=openTracker(config,root,env)!;
   const created=await tracker.create({title:'Month totals',body:'Line one\nLine <two> & 100%'});
   assert.deepEqual(created,{ok:true,value:{tracker:'azure-devops',id:'7',url:'https://dev.azure.com/acme/Shop/_workitems/edit/7'}});
-  const create=calls()[0]!.args;
-  assert.deepEqual(create.slice(0,3),['boards','work-item','create']);
+  const creates=calls();
+  assert.deepEqual(creates.map(call=>call.action),['workItemTypes','create'],'the project process is read once, then the item is created');
+  const create=creates[1]!.args,fields=creates[1]!.fields!;
   const option=(args:string[],name:string)=>args[args.indexOf(name)+1];
-  assert.equal(option(create,'--type'),'Issue','The default work item type exists in the Basic, Agile and CMMI processes');
-  assert.equal(option(create,'--org'),'https://dev.azure.com/acme');assert.equal(option(create,'--project'),'Shop');
-  assert.equal(option(create,'--area'),'Shop\\Web');
-  assert.equal(option(create,'--description'),'Line one<br>Line &lt;two&gt; &amp; 100&#37;','Text is HTML without newlines, so cmd.exe passes it intact');
+  assert.ok(create.includes('type=Issue'),'The Basic process has no User Story, Product Backlog Item or Requirement, so Issue is its type');
+  assert.equal(option(create,'--org'),'https://dev.azure.com/acme');assert.ok(create.includes('project=Shop'));
+  assert.equal(fields['System.AreaPath'],'Shop\\Web');
+  assert.equal(fields['System.Title'],'Month totals');
+  assert.equal(fields['System.Description'],'Line one<br>Line &lt;two&gt; &amp; 100&#37;','Text is HTML without newlines');
+  assert.ok(create.every(arg=>arg.length<200),'No field text travels on the command line');
   const ref=(created as {value:any}).value;
   assert.deepEqual(await tracker.comment(ref,'Blocked: check failed'),{ok:true,value:undefined});
-  assert.deepEqual(calls().slice(1).map(call=>call.args[2]),['show','update']);
-  assert.equal(option(calls().at(-1)!.args,'--id'),'7');assert.equal(option(calls().at(-1)!.args,'--discussion'),'Blocked: check failed');
+  assert.deepEqual(calls().slice(2).map(call=>call.action),['show','update']);
+  assert.ok(calls().at(-1)!.args.includes('id=7'));assert.equal(calls().at(-1)!.fields!['System.History'],'Blocked: check failed');
   assert.deepEqual(await tracker.close(ref,'Delivered in abc123'),{ok:true,value:undefined});
-  assert.deepEqual(calls().slice(3).map(call=>call.args[2]),['show','update']);
-  assert.equal(option(calls().at(-1)!.args,'--state'),'Done','Basic process Issue items close as Done by default');
-  assert.equal(option(calls().at(-1)!.args,'--discussion'),'Delivered in abc123');
+  assert.deepEqual(calls().slice(4).map(call=>call.action),['show','update']);
+  assert.equal(calls().at(-1)!.fields!['System.State'],'Done','Basic process Issue items close as Done by default');
+  assert.equal(calls().at(-1)!.fields!['System.History'],'Delivered in abc123');
   const read=await tracker.read(ref);assert.equal(read.ok&&read.value.title,'Fake');
   assert.deepEqual(tracker.parseRef('https://dev.azure.com/acme/Shop/_workitems/edit/3'),{tracker:'azure-devops',id:'3',url:'https://dev.azure.com/acme/Shop/_workitems/edit/3'});
   assert.deepEqual(tracker.parseRef('AB#15'),{tracker:'azure-devops',id:'15',url:'https://dev.azure.com/acme/Shop/_workitems/edit/15'});
@@ -118,11 +121,11 @@ test('Azure DevOps work items are created, commented and resolved through az boa
   const closing=openTracker({...config,closedState:'Closed',workItemType:'Task'},root,{...env,FAKE_AZ_STATE_FAIL:'1'})!;
   const refused=await closing.close(ref,'Delivered in abc123');
   assert.equal(refused.ok,false);assert.match(!refused.ok?refused.reason:'',/Commented, but could not set state 'Closed'/);
-  assert.equal(option(calls().at(-1)!.args,'--discussion'),'Delivered in abc123','A refused state change still leaves the delivery comment');
+  assert.equal(calls().at(-1)!.fields!['System.History'],'Delivered in abc123','A refused state change still leaves the delivery comment');
   const beforeRetry=calls().length;
   assert.equal((await closing.close(ref,undefined)).ok,false);
-  assert.deepEqual(calls().slice(beforeRetry).map(call=>call.args[2]),['show','update']);
-  assert.equal(calls().at(-1)!.args.includes('--discussion'),false);
+  assert.deepEqual(calls().slice(beforeRetry).map(call=>call.action),['show','update']);
+  assert.equal('System.History' in calls().at(-1)!.fields!,false);
 });
 
 test('Azure remainder lookup supplies the organisation, project and filing identity to WIQL',async()=>{
@@ -174,10 +177,10 @@ test('a missing, signed-out or failing tracker CLI returns one clear sentence in
   assert.deepEqual(signedOut,{ok:false,reason:'GitHub CLI is not signed in; run gh auth login.'});
   const azSignedOut=await openTracker({type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'},root,
     {...env,FAKE_TRACKER_FAIL:"ERROR: Please run 'az login' to setup account."})!.create({title:'t',body:'b'});
-  assert.deepEqual(azSignedOut,{ok:false,reason:'Azure CLI is not signed in to Azure DevOps; run az login (or az devops login).'});
+  assert.deepEqual(azSignedOut,{ok:false,binding:true,reason:'Azure CLI is not signed in to Azure DevOps; run az login (or az devops login).'});
   const noExtension=await openTracker({type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'},root,
     {...env,FAKE_TRACKER_FAIL:"ERROR: 'boards' is misspelled or not recognized by the system."})!.create({title:'t',body:'b'});
-  assert.deepEqual(noExtension,{ok:false,reason:'The Azure DevOps CLI extension is missing; run az extension add --name azure-devops.'});
+  assert.deepEqual(noExtension,{ok:false,binding:true,reason:'The Azure DevOps CLI extension is missing; run az extension add --name azure-devops.'});
   const other=await openTracker({type:'github'},root,{...env,FAKE_TRACKER_FAIL:'HTTP 422: Validation Failed'})!.create({title:'t',body:'b'});
   assert.deepEqual(other,{ok:false,reason:'gh issue create failed: HTTP 422: Validation Failed'});
   assert.equal(openTracker({type:'none'},root,env),undefined);

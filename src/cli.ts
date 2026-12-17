@@ -111,6 +111,8 @@ const commands: Record<string, CommandSyntax> = {
   recheck: {usage: ' --intake <intake-id> [<outcome>] [--event <id> --reason <text>]'+superagentUsage, operands: [0,1], options: ['intake','event','reason'], requires: 'intake'},
   retry: {usage: ' --intake <intake-id> <outcome>', operands: [1,1], options: ['intake'], requires: 'intake'},
   narrow: {usage: ' --intake <intake-id> <outcome>', operands: [1,1], options: ['intake'], requires: 'intake'},
+  revoke: {usage: ' --intake <intake-id> <outcome> <decision-id>'+superagentUsage, operands: [2,2], options: ['intake'], requires: 'intake'},
+  'continue-dependants': {usage: ' <intake-id>'+superagentUsage, operands: [1,1]},
   watch: {usage: ' <job-id> [--once]', operands: [1,1], options: ['once']},
   'watch register': {usage: ' --name <name> [--project <id>] [--goal <id>] [--events <a,b>] [--wake <method>] [--command "<cmd>" [--log-output] | --webhook <url> --secret-file <path>] [--yes]',
     options: ['name','project','goal','events','wake','command','webhook','secret-file','log-output','yes'], requires: 'name'},
@@ -120,6 +122,7 @@ const commands: Record<string, CommandSyntax> = {
   'watch ack': {usage: ' [--name <name>] <event-id-or-hold>'+superagentUsage, operands: [1,1], options: ['name']},
   'notify test': {usage: ' [--json]', options: ['json']},
   'notify escalate': {usage: ' <event-id>'+superagentUsage+' [--reason <text>] [--json]', operands: [1,1], options: ['reason','json']},
+  'notify handled': {usage: ' <event-id>'+superagentUsage+' [--reason <text>] [--json]', operands: [1,1], options: ['reason','json']},
   'lease acquire': {usage: ' --kind <suite|scenario|browser|agent|build> [--exclusive] [--urgent] [--max-wait <seconds>] [--max-duration <seconds>] [--owner-pid <pid>] [--json]',
     options: ['kind','exclusive','urgent','max-wait','max-duration','owner-pid','json'], requires:'kind'},
   'lease release': {usage: ' <id> [--owner-pid <pid> | --stale] [--json]', operands:[1,1], options:['owner-pid','stale','json']},
@@ -164,13 +167,17 @@ const commands: Record<string, CommandSyntax> = {
     operands:[1,1],requires:'name',options:['name','cron','at','note','json']},
   'schedule list': {usage:superagentUsage+jsonUsage,options:['json']},
   'schedule remove': {usage:' <schedule>'+superagentUsage+jsonUsage,operands:[1,1],options:['json']},
+  'schedule pause': {usage:' <schedule>'+superagentUsage+jsonUsage,operands:[1,1],options:['json']},
+  'schedule resume': {usage:' <schedule>'+superagentUsage+jsonUsage,operands:[1,1],options:['json']},
   'setup checks add': {usage:' <name> [--project <project>] -- <command> [args...]',operands:[1,1],options:['project']},
   'setup coverage': {usage:' --report <path> [--min-lines <percent>] [--min-branches <percent>] [--baseline <file>] [--project <project>] -- <command> [args...]',
     requires:'report',options:['report','min-lines','min-branches','baseline','project']},
   'setup budget': {usage:' [--goal <tokens|usd:amount>] [--day <tokens|usd:amount>] [--project <project>]',options:['goal','day','project']},
   'setup decline': {usage:' <stage> [--project <project>]',operands:[1,1],options:['project']},
   'setup tracker none': {usage:' [--project <project>]',options:['project']},
+  'setup tracker scope': {usage:' <parent:<id>|area:<path>|tag:<tag>|query:<id>|infer> [--project <project>]',operands:[1,1],options:['project']},
   'setup intake': {usage:' <suggest|auto|skip> [--project <project>]',operands:[1,1],options:['project']},
+  'setup sync': {usage:' [--project <project>]',options:['project']},
   'setup status': {usage:' [<project>] [--verify-checks]'+jsonUsage,operands:[0,1],options:['json','verify-checks']},
   setup: {usage: ' [--install <checkout>] [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
     options: ['install','yes','answers','dry-run','use-existing','separate'], installer: true},
@@ -258,7 +265,7 @@ function parseCommandLine(input: string[]) {
   const fail = (message: string): never => showUsage(known,message);
   if (head.some(arg => arg==='--help'||arg==='-h')||input.length===1&&base==='help') showUsage(known);
   if (grouped&&!subcommand&&input.length===1&&name!=='project') showUsage(name);
-  if (!spec) return fail(name==='project'?'Choose archive, unarchive or remove.':name==='notify'?'Choose test or escalate.':'Unknown command.');
+  if (!spec) return fail(name==='project'?'Choose archive, unarchive or remove.':name==='notify'?'Choose test, escalate or handled.':'Unknown command.');
   if (name===undefined&&tail) fail('Provide a command before --.');
   if (tail?.length===0) fail('Provide arguments after --.');
 
@@ -375,6 +382,7 @@ const asSuperagent=options.get('as'),superagentToken=process.env.CRUCIBLE_SUPERA
 const missingIntakeIdentity='Intake without --as would act as owner. Use --as <name> for the scoped superagent identity or ask the owner to run this command.';
 /** Owner commands that a connected superagent chat may not run without --as: goal and hold control and permission changes. */
 const ownerControlCommands=new Set(['intake','submit','delegate','send','amend','pause','resume','cancel','retry','narrow','recheck','run','discard','dismiss','land',
+  'revoke','continue-dependants','notify handled','schedule pause','schedule resume',
   'superagent answer','superagent recheck','superagent permissions','superagent remove','superagent limits','superagent scope','superagent reset-session',
   'superagent pause','superagent resume','schedule add','schedule remove','watch register','watch unregister','remote-run cancel-request','project archive','project unarchive','project remove','promote-lesson']);
 /** Why a chat counts as the connected one, in the owner's words (#42). */
@@ -575,7 +583,7 @@ async function ownerWakeExit(code:number,retryState?:string){
 }
 if(asSuperagent||watcherCommand){
   try{
-    if(explicitState===undefined&&(watcherCommand||commandName==='setup status'||commandName.startsWith('env ')||options.has('intake')||['status','conversation','discard','dismiss','notify','land'].includes(startupCommand)))
+    if(explicitState===undefined&&(watcherCommand||commandName==='setup status'||commandName.startsWith('env ')||options.has('intake')||['status','conversation','discard','dismiss','notify','land','continue-dependants'].includes(startupCommand)))
       state=await repositoryState(process.cwd(),state);
     if(asSuperagent){
       const {authorizeSuperagent,queueSuperagentEscalation}=await import('./superagent-cli.ts');
@@ -642,8 +650,8 @@ if(asSuperagent||watcherCommand){
     }
     if(startupCommand==='superagent'||startupCommand==='schedule'){
       const {superagentCommand,scheduleCommand}=await import('./superagent-cli.ts');
-      if(startupCommand==='superagent')await superagentCommand(args[1]!,state,root,options,args.slice(2),superagentContext,commandArgs);
-      else scheduleCommand(args[1]!,state,options,args[2],superagentContext);
+      if(startupCommand==='superagent')await superagentCommand(args[1]!,state,root,options,args.slice(2),superagentContext,commandArgs,delegatedOwner?.actor.name);
+      else scheduleCommand(args[1]!,state,options,args[2],superagentContext,delegatedOwner?.actor.name);
       process.exit(await ownerWakeExit(0,state));
     }
   }catch(error){
@@ -689,10 +697,19 @@ if(commandName.startsWith('setup ')){
     const selector=options.get('project');
     if(explicitState===undefined)state=await repositoryState(selector&&existsSync(selector)
       ?resolve(/\.json$/i.test(selector)?join(selector,'..'):selector):process.cwd(),state);
-    const {writeSetupSettings}=await import('./setup-settings.ts');
-    const file=await writeSetupSettings(state,selector,commandName,args.slice(commandName.split(' ').length),options,commandArgs);
-    // Unlike init, setup commands leave the edit uncommitted, so the owner reviews it with their other changes (#864).
-    writeFileSync(1,output().text('Saved project setup in '+file+'. The change is not committed; commit it once you approve it.')+'\n');
+    const {writeSetupSettings,syncSetupRecord}=await import('./setup-settings.ts');
+    const recorded=(fields:string[]|undefined)=>fields===undefined?'':fields.length?' The stored project record now matches it ('+fields.join(', ')+').':
+      ' The stored project record already matched it.';
+    if(commandName==='setup sync'){
+      const {file,fields}=syncSetupRecord(state,selector);
+      writeFileSync(1,output().text(fields.length?'Updated the stored project record from '+file+' ('+fields.join(', ')+').':
+        'The stored project record already matches '+file+'.')+'\n');
+    }else{
+      const {file,synced,note,warning}=await writeSetupSettings(state,selector,commandName,args.slice(commandName.split(' ').length),options,commandArgs);
+      // Unlike init, setup commands leave the edit uncommitted, so the owner reviews it with their other changes (#864).
+      writeFileSync(1,output().text((note?note+' ':'')+'Saved project setup in '+file+'. The change is not committed; commit it once you approve it.'+recorded(synced)+
+        (warning?' '+warning:''))+'\n');
+    }
   }catch(error){
     writeFileSync(2,output().text((error as Error).message)+'\n');
     process.exitCode=1;
@@ -779,7 +796,7 @@ try{
   }
 }catch(error){console.error(String(error));process.exit(1);}
 if(!superagentContext&&explicitState===undefined&&((startupCommand==='chat'&&!args[1])||temporalIntakeCommand||
-  ['status','conversation','watch','open','send','cleanup','dashboard','notify','project','discard','dismiss','land','backfill-acceptance','triage'].includes(startupCommand))){
+  ['status','conversation','watch','open','send','cleanup','dashboard','notify','project','discard','dismiss','continue-dependants','land','backfill-acceptance','triage'].includes(startupCommand))){
   state=await repositoryState(process.cwd(),state);
 }
 if(commandName==='env list'||commandName==='env check'){
@@ -805,6 +822,20 @@ if(startupCommand==='land'){
     console.log(output().text(await landTicket(state,args[1]!,args[2],options.get('outcome'),superagentContext)));
   }catch(error){console.error(output().text((error as Error).message));process.exitCode=1;}
   process.exit();
+}
+if(commandName==='notify handled'){
+  // The owner's Mark handled on a dashboard warning, notice banner or escalation; under --as, owner authority covering it (#76).
+  const {WatchQueue}=await import('./watch-queue.ts'),{superagentText}=await import('./superagent-actions.ts');
+  try{
+    const queue=new WatchQueue(state,{busyMs:750});
+    try{
+      const reason=options.has('reason')?superagentText(options.get('reason'),'The reason',delegatedOwner?.token):undefined;
+      if(!queue.superagents.markWarningHandled(args[2]!,Date.now(),ownerActor(),reason))
+        throw Error('No open warning, notice or escalation has that event ID. crucible superagent brief <event-id> shows the event.');
+      console.log(jsonOutput?JSON.stringify({event:args[2],status:'handled',by:ownerActor()}):`Marked ${args[2]} handled.`);
+    }finally{queue.close();}
+  }catch(error){console.error(output().text((error as Error).message));process.exit(1);}
+  process.exit(0);
 }
 if(startupCommand==='notify'){
   const {notifyCommand}=await import('./notify-command.ts');
@@ -1279,6 +1310,12 @@ try {
       console.log(output().text(result.message));
     } else if (command === 'narrow') {
       console.log(output().json(await requestTemporalNarrowing(store,intake,address,args[3]!),2));
+    } else if (command === 'revoke') {
+      // The owner's Override on a decided ticket: the decision is revoked and the ticket asks how to continue (#76).
+      const {requestTemporalAnswer}=await import('./temporal-assignment-status.ts'),{auditSuperagentCommand}=await import('./superagent-actions.ts');
+      const applied=await requestTemporalAnswer(store,intake,address,args[3],{decision:args[4]!},
+        (action,decision)=>auditSuperagentCommand(state,ownerActor(),action,undefined,decision,'ok',delegatedOwner?'owner':undefined));
+      console.log(output().json({intake,outcome:args[3],decision:args[4],status:applied==='override'?'revoked':applied},2));
     } else if(command==='recheck'){
       const outcome=args[3];
       if(superagentContext){
@@ -1353,6 +1390,18 @@ try {
       console.log(output().json(await requestTemporalControl(store,intake,address,control),2));
       if(control.kind==='amend')record?.('amend',control.instruction,undefined);
     }
+  } else if (command === 'continue-dependants') {
+    // The owner's Continue on Needs you: the retained plan of a delivered rerun's dependent tickets starts with their original briefs (#76).
+    const {performAction}=await import('./dashboard-actions.ts'),{dependentOffers}=await import('./dependent-tickets.ts');
+    const {retainedTicketReports}=await import('./ticket-verdict.ts'),{ownerStartsPlan}=await import('./superagent-actions.ts');
+    const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
+    const rerun=store.intake(args[1]!),reports=retainedTicketReports(state);
+    const offer=dependentOffers(store,store.intakes(rerun.project),runId=>reports?.[runId]?.value).get(rerun.id);
+    if(!offer||'reason' in offer)throw Error(offer&&'reason' in offer?offer.reason:'This goal has no dependent tickets waiting to continue.');
+    const result=await performAction(state,{kind:'continue-dependants',intake:rerun.id,offer:offer.summary.id},{launch:async([,id,revision])=>
+      ownerStartsPlan(state,store,id!,false,ownerStart=>delegateSelectedTemporalIntake(store,state,id!,Number(revision),yoloFlag,false,ownerStart),ownerActor())});
+    if(!result.ok)throw Error(result.message);
+    console.log(output().text(result.message));
   } else if (command === 'discard' || command === 'dismiss') {
     const result=await retireIntake(store,store.intake(args[1]!),command);
     if(!result.ok)throw Error(result.message);

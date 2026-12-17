@@ -89,11 +89,13 @@ test('a routed assignment cannot start without the retained case block or an exa
   const brief={outcome:'Adjust the report',acceptance:['Improve the report.'],dependencies:[]};
   const intake=store.createIntake(project.id,brief.outcome,{brief,instructions});
   let attempts=0;
+  const startedArgs:unknown[]=[];
   const handles=new Map<string,object>();
   const client={options:{namespace:'default'},connection:{options:{address:'127.0.0.1:1'}},
     getHandle:(id:string)=>handles.get(id),
-    start:async(type:string,request:{workflowId:string;taskQueue:string;memo:object})=>{
+    start:async(type:string,request:{workflowId:string;taskQueue:string;memo:object;args?:unknown[]})=>{
       const {workflowId,taskQueue,memo}=request;
+      startedArgs.push(request.args);
       const handle={describe:async()=>({runId:'fixture-run',workflowId,type,taskQueue,memo})};
       handles.set(workflowId,handle);
       attempts++;
@@ -132,6 +134,12 @@ test('a routed assignment cannot start without the retained case block or an exa
   assert.equal(store.intake(split.id).temporalAdmission,undefined);
   await start(split,{...withCases,goal:{intake:split.id,key:'report'}});
   assert.equal(attempts,3);
+  // #920: a Review started through the route records the patch decisions a late patched() cannot answer in a replaying activation.
+  const reviewed=store.createIntake(project.id,brief.outcome,{brief,instructions});
+  const reviewedApproved=store.updateIntake(reviewed.id,reviewed.revision,{caseOverrides:[{key:'outcome',brief:caseBriefIdentity(brief),at:new Date().toISOString()}]});
+  await startRoutedAssignment(client,store,reviewedApproved.id,reviewedApproved.revision,'fixture',[{...args[0],stdin:ROLE_ASSIGNMENT+JSON.stringify(brief)+ROLE_EVIDENCE},[],{invocation:args[0],base:'a'.repeat(40),project}] as Parameters<typeof startRoutedAssignment>[5]);
+  const routed=startedArgs.at(-1) as [unknown,unknown,{livePatches?:string[]}]|undefined;
+  assert.ok(routed?.[2]?.livePatches?.includes('rerun-vanished-check'),'the routed Review is stamped');
 });
 
 test('a partly completed ticket supplies the original cases with the remaining Developer acceptance',async t=>{

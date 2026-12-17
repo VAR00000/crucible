@@ -6,7 +6,9 @@ import {mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
-import {intakeProject,openIntakeQuestion,repeatedPlanningRounds,routeSuggestion} from '../src/intake-workflow.ts';
+import {goAfterStart,intakeProject,openIntakeQuestion,ownerRound,repeatedPlanningRounds,routeSuggestion} from '../src/intake-workflow.ts';
+import {chatMessage} from '../src/superagent-chat.ts';
+import {planningQuestionNotice} from '../src/watch-events.ts';
 import {copilotIntakeCommand} from '../src/copilot.ts';
 import {backendIntakeCommand} from '../src/backend-command.ts';
 import {captureInstructions,nativeAgentPrompt} from '../src/engineering-skills.ts';
@@ -342,4 +344,60 @@ test('repeated planning rounds count identical answers while the plan stays unse
   assert.equal(rounds(['Yes.','It was delivered.','It was delivered.']),2,'a different answer starts the count again');
   assert.equal(rounds(['It was delivered.','It was delivered.'],true),0,'a settled plan is not asked again');
   assert.equal(repeatedPlanningRounds({ready:false,messages:[user('a'),{...assistant('Done.'),ownerPending:false}]}),0,'no open question');
+});
+
+// Public #77: a round of a human-facing skill route is the owner's to answer, in full; the event and brief say so.
+test('a planning round of grilling, grill-with-docs, to-questionnaire or wayfinder is marked for the owner, with its questions',()=>{
+  const seven=Array.from({length:7},(_,index)=>`${index+1}. **Question ${index+1}**: which option?\n   - a) one\n   - b) two\n   Recommended: a, because it is simpler.`).join('\n\n');
+  const round=(messages:{role:'user'|'assistant';content:string;ownerPending?:boolean}[],ready=false,running=false)=>
+    ownerRound({ready,messages,...running?{temporalAdmission:{runId:'r'} as never}:{}});
+  // The reported case: the round announces grill-with-docs and asks seven numbered questions.
+  assert.deepEqual(round([user('Design the export through the grill-with-docs route.'),{...assistant('Route: grill-with-docs.\n\nRound 1.\n\n'+seven),ownerPending:true}]),
+    {route:'grill-with-docs',audience:'owner',questions:[1,2,3,4,5,6,7]});
+  // The announcement tolerates markdown and case.
+  for(const [line,route] of [['Route: grilling.','grilling'],['**Route:** to-questionnaire.','to-questionnaire'],['Route: `wayfinder`.','wayfinder'],
+    ['**Route**: Grill-With-Docs','grill-with-docs'],['> route: grilling, round 2.','grilling'],['## Route: _wayfinder_','wayfinder']])
+    assert.equal(round([user('Add an export.'),assistant(`${line}\n\n1. Which format?`)])?.route,route,line);
+  // The grilling skill's own round format is a grilling round whatever the request said, with its Q numbers.
+  const grilling='❓ **Q1** - **Scope**: export or import?\n\n➡️ Export.\n\n---\n\n❓ **Q3 - Format**: CSV or JSON?\n\n➡️ CSV.';
+  assert.deepEqual(round([user('Add an export.'),{...assistant(grilling),ownerPending:true}]),{route:'grilling',audience:'owner',questions:[1,3]});
+  // Q markers win over numbered lines; numbered lines count only questions, not facts or options.
+  assert.deepEqual(round([user('x'),assistant('Route: grilling.\n\nFacts:\n1. The repo has a CSV writer.\n2. Nothing reads JSON.\n\n❓ **Q1 - Format**: CSV?\n\n1) yes\n2) no')])?.questions,[1]);
+  assert.deepEqual(round([user('x'),assistant('Route: wayfinder.\n\nWhat I found:\n1. The repo has a CSV writer.\n2. Nothing reads JSON.\n\n**1.** Which blocker first?\n**2.** Who owns the importer?')])?.questions,[1,2]);
+  assert.deepEqual(round([user('x'),assistant('Route: to-questionnaire.\n\n3. Who is it going to?')])?.questions,[3]);
+  // Not an owner round: the route comes only from the last Orchestrator message, never from the request, a suggestion reply or an earlier round.
+  const suggestion=assistant('Suggested route: grilling - open product questions. Reply proceed, skip, or name another route.');
+  assert.equal(round([user('Add an export.'),{...suggestion,ownerPending:true}]),undefined,'the suggestion itself');
+  assert.equal(round([user('Add an export.'),suggestion,user('proceed'),assistant('1. Which format?')]),undefined,'a taken suggestion without an announcement');
+  assert.equal(round([user('skip grilling, just plan it'),assistant('1. Which format?')]),undefined,'a request that declines grilling');
+  assert.equal(round([user('Fix the crash in the wayfinder module.'),assistant('1. Which file shows it?')]),undefined,'a route name used as a word');
+  assert.equal(round([user('Add a grilling recipes category.'),assistant('1. Which page lists it?')]),undefined,'a route name in the product');
+  assert.equal(round([user('Use grill-with-docs.'),assistant('Route: grill-with-docs.\n\n1. A?'),user('1. Yes.'),
+    assistant('Route: to-spec.\n\n1. Should the spec cover imports?')]),undefined,'a later round announcing another route');
+  assert.equal(round([user('Use grill-with-docs.'),assistant('Route: grill-with-docs.\n\n1. A?'),user('1. Yes.'),assistant('Drafting the spec.\n\n1. Imports too?')]),
+    undefined,'a later round with neither marker');
+  assert.equal(round([user('x'),assistant('Route: to-spec.\n\n❓ **Q1** - Imports too?')]),undefined,'another route announced in the grilling format');
+  assert.equal(round([user('Use grilling.'),assistant('Plan settled. Reply start.')],true),undefined,'a settled plan');
+  assert.equal(round([user('Use grilling.'),{...assistant('Route: grilling.\n\n1. Which format?'),ownerPending:false}]),undefined,'nothing pending');
+  // A running goal's question is an owner round by the same rule, and a go question after the start is not one, so "start" still closes it.
+  const started=[user('Design it with grill-with-docs.'),assistant('Route: grill-with-docs.\n\n1. A?'),user('1. Yes.'),{...assistant('Plan settled and started. Reply start to confirm?'),ownerPending:true}];
+  assert.equal(round(started,true,true),undefined,'a running goal\'s go question');
+  assert.equal(goAfterStart({temporalAdmission:{runId:'r'} as never,ready:true,start:true,messages:started},'start'),true);
+  assert.equal(round([...started.slice(0,3),assistant('Route: grilling.\n\n❓ **Q1** - Retry on failure?')],true,true)?.route,'grilling','a running goal\'s grilling round');
+  // The planning contract asks the Orchestrator to announce every routed round.
+  assert.match(readFileSync(resolve('prompts/roles/planning.md'),'utf8'),/Open every routed round with `Route: <route>\.`/);
+  assert.match(readFileSync(resolve('prompts/roles/planning.md'),'utf8'),/\(such as "start the work without further questions" or "no need to confirm"\)/);
+});
+
+test('a planning event and its chat message carry the owner round: route, audience and how to answer',()=>{
+  const notice=planningQuestionNotice('goal','sample',null,'1. Which format?',1,undefined,{route:'grilling',audience:'owner',questions:[1]});
+  assert.deepEqual([notice.event.route,notice.event.audience],['grilling','owner']);
+  const plain=planningQuestionNotice('goal','sample',null,'1. Which format?',1);
+  assert.deepEqual([plain.event.route,plain.event.audience],[undefined,undefined]);
+  const text=chatMessage({name:'lookout',tool:'claude',session:'chat',lease:'lease',generation:'generation',attempt:1,seq:1,
+    event:{id:'event-1',time:new Date().toISOString(),...notice.event}});
+  assert.match(text,/^Route: grilling$/m);
+  assert.match(text,/^Audience: owner\b[^\n]*every question[^\n]*in full[^\n]*ownerDecisions/m);
+  assert.doesNotMatch(chatMessage({name:'lookout',tool:'claude',session:'chat',lease:'lease',generation:'generation',attempt:1,seq:1,
+    event:{id:'event-2',time:new Date().toISOString(),...plain.event}}),/Audience:/);
 });

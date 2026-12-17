@@ -77,6 +77,75 @@ export function answeredQuestion(messages:Intake['messages']):Intake['messages']
   return messages.map((message,index)=>index===messages.length-1&&message.role==='assistant'?{...message,ownerPending:false}:message);
 }
 
+/** Skill routes whose rounds put decisions to the owner (public #77): the grilling family, the questionnaire's send and wayfinder's blockers. */
+export const ownerRoutes=['grill-with-docs','grilling','to-questionnaire','wayfinder'];
+
+/** A planning round of a human-facing skill route: its questions are the owner's to answer, in full (public #77). */
+export interface OwnerRound{route:string;audience:'owner';questions:number[]}
+export type OwnerDecision={question:number;decision:string};
+
+// `Route: grilling.`, `**Route:** to-questionnaire.`, ``Route: `wayfinder`.``, `## Route: _grilling_`: the round's own announcement.
+const announcedRoute=/^[\s>#*_-]*route[*_]*\s*:[\s*_`]*([a-z][a-z0-9-]*)/im;
+// The grilling skill's round format: `❓ **Q1**`, `❓ **Q3 - Title**`.
+const grillingQuestion=/^[\s>]*❓\s*\*\*Q(\d+)\b/gm;
+const questionMarker=/^[\s>]*(?:❓\s*)?\*\*Q(\d+)\b/gm;
+// `1. Which format?`, `**1.** Which format?`: a numbered line that asks something.
+const numberedQuestion=/^[\s>]*(?:\*\*)?(\d+)[.)](?:\*\*)?\s[^\n]*\?/gm;
+
+/**
+ * The owner round the open planning question asks, or undefined. Only the last Orchestrator message decides it: it announces one of the
+ * owner routes (`Route: <route>.`), or it asks in the grilling skill's own format (❓ **Q1**). The request, a route suggestion and its reply,
+ * and the routes of earlier rounds never make a round the owner's, so a later round on another route, or with neither marker, is not one.
+ */
+export function ownerRound(intake:Pick<Intake,'messages'|'ready'>&Partial<Pick<Intake,'temporalAdmission'>>):OwnerRound|undefined{
+  const last=intake.messages.at(-1);
+  // A settled plan asks for its go, not a round; a running goal's open question can still be one, by the same rule.
+  if(intake.ready&&!intake.temporalAdmission?.runId||last?.role!=='assistant'||last.ownerPending===false)return;
+  const announced=announcedRoute.exec(last.content)?.[1]?.toLowerCase();
+  const grilling=[...last.content.matchAll(grillingQuestion)].length>0;
+  const route=announced??(grilling?'grilling':undefined);
+  if(!route||!ownerRoutes.includes(route))return;
+  // Q markers number the round; otherwise count the numbered lines that ask, not facts or options.
+  const marked=[...last.content.matchAll(questionMarker)].map(match=>Number(match[1]));
+  const numbers=marked.length?marked:[...last.content.matchAll(numberedQuestion)].map(match=>Number(match[1]));
+  const questions=[...new Set(numbers.filter(number=>number>0))].sort((a,b)=>a-b);
+  return {route,audience:'owner',questions:questions.length?questions:[1]};
+}
+
+/** "questions 1-7", "questions 1, 3", "question 1". */
+export function ownerRoundQuestions(questions:number[]):string{
+  const consecutive=questions.every((number,index)=>index===0||number===questions[index-1]!+1);
+  return questions.length===1?`question ${questions[0]}`:`questions ${consecutive?`${questions[0]}-${questions.at(-1)}`:questions.join(', ')}`;
+}
+
+/** How a superagent answers an owner round: the round goes to the owner in full, and their decisions come back in one answer. */
+export function ownerRoundShape(round:OwnerRound):string{
+  return `This planning hold is a ${round.route} round for the owner: it takes the owner's own decision for each question, never yours, even under owner authority. `+
+    'Put every question to the owner in full in the chat, with its context, options and recommendation, in the round\'s own format; never condense or summarise them. '+
+    `Explain or add facts if asked, then send all their decisions in one answer: {"ownerDecisions":[{"question":1,"decision":"<the owner's own words>"}],"reason":"<evidence>"}, `+
+    `one entry for each of ${ownerRoundQuestions(round.questions)}.`;
+}
+
+/** Why a superagent's answer does not carry the owner's decision for each question of the round, or undefined when it does. */
+export function ownerRoundRefusal(round:OwnerRound,decisions:OwnerDecision[]|undefined):string|undefined{
+  if(!decisions)return ownerRoundShape(round);
+  const seen=new Set<number>();
+  for(const {question,decision} of decisions){
+    if(!round.questions.includes(question))return `The round has no question ${question}: answer ${ownerRoundQuestions(round.questions)}, one entry each.`;
+    if(seen.has(question))return `Question ${question} has two entries: give the owner's decision for each question once.`;
+    if(!decision.trim())return `The owner's decision for question ${question} is empty: ask the owner, then answer with their words.`;
+    seen.add(question);
+  }
+  const missing=round.questions.filter(question=>!seen.has(question));
+  if(missing.length)return `Add the owner's own decision for ${ownerRoundQuestions(missing)}: put ${missing.length===1?'it':'them'} to the owner in full and answer once they decide.`;
+}
+
+/** The reply the Orchestrator receives for an owner round: the owner's decisions, question by question. */
+export function ownerDecisionsReply(decisions:OwnerDecision[],relayedBy?:string):string{
+  return `The owner's own decisions for this round${relayedBy?`, relayed by superagent ${relayedBy}`:''}:\n\n`+
+    [...decisions].sort((a,b)=>a.question-b.question).map(item=>`Q${item.question}: ${item.decision.trim()}`).join('\n\n');
+}
+
 /** After this many identical answers, each followed by a planning question that leaves the plan unsettled, the question needs the owner (live run). */
 export const repeatedAnswerLimit=3;
 

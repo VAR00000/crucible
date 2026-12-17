@@ -5,6 +5,7 @@ import type {FactoryStore,Intake} from '../store.ts';
 import {WatchQueue} from '../watch-queue.ts';
 import {failedPlanningNotice,planningQuestionNotice} from '../watch-events.ts';
 import {workerLogger} from '../worker-log.ts';
+import {ownerRound} from '../intake-workflow.ts';
 import {reconcileIntakeTurn} from './intake-turn-client.ts';
 import {deliveryStartAgain,deliveryState} from '../delivery-start.ts';
 import {reconcileDeliveryStart} from '../temporal-assignment-status.ts';
@@ -20,7 +21,7 @@ function recoveredNotice(draft:Intake) {
   if(draft.temporalTurn?.runId&&draft.revision===draft.temporalTurn.revision+1&&reply?.role==='assistant'&&
     reply.ownerPending!==false&&!(draft.ready&&draft.start)&&!draft.continuedDependantsOf&&
     !(draft.brief?.outcome?.trim()&&!draft.brief.acceptance?.length)){
-    return planningQuestionNotice(draft.id,draft.project,null,reply.content.trim().slice(0,6000),draft.messages.length-1);
+    return planningQuestionNotice(draft.id,draft.project,null,reply.content.trim().slice(0,6000),draft.messages.length-1,undefined,ownerRound(draft));
   }
 }
 

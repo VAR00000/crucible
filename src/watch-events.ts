@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import type {DashboardView,GoalResult,GoalView} from './dashboard-model.ts';
 import {stallDefaults,type StallSettings} from './project.ts';
 import type {RemoteWriterInput} from './remote-writer.ts';
+import type {OwnerRound} from './intake-workflow.ts';
 
 export const wakeKinds=['needs-owner','stalled','banner','goal-ended','idle','escalation'] as const;
 export type WakeKind=typeof wakeKinds[number];
@@ -19,7 +20,10 @@ export const startRequestLimit=20_000;
 export type EventResolution={actor:string;at:string;decision:string};
 type EventDetails={kind:EventKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';commit?:string;
   schedule?:string;note?:string;detail?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;grantHolder?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
-  startRequest?:StartRequest;remoteWriter?:Pick<RemoteWriterInput,'runBranch'|'repositoryUrl'|'brief'|'runner'|'model'|'codexEnvironment'>;remoteWriterSession?:string};
+  startRequest?:StartRequest;
+  /** A planning round of a human-facing skill route: its questions are the owner's to answer, in full (public #77). */
+  route?:string;audience?:'owner';
+  remoteWriter?:Pick<RemoteWriterInput,'runBranch'|'repositoryUrl'|'brief'|'runner'|'model'|'codexEnvironment'>;remoteWriterSession?:string};
 export type WatchEvent={id:string;time:string;collapsed?:number}&EventDetails;
 
 /** The last commit a delivered goal's tickets recorded, when the store has one. */
@@ -69,12 +73,18 @@ export interface WatchObservation {
 const identity=(...values:unknown[])=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
 const bannerReasons={generic:'The dashboard raised a warning.',temporal:'Temporal is unreachable.',
   'worker-recovery':'The Factory worker cannot restart.','worker-down':'The Factory worker is down.',
-  'chat-unreachable':'A superagent chat is unreachable.'};
+  'chat-unreachable':'A superagent chat is unreachable.','chat-missed':'Events never reached a superagent chat.'};
 /** A chat send that failed because its session no longer answers, even after resolving the recorded session ID. */
 export const chatSessionMissing=(failure?:string|null)=>!!failure&&/ not found\./.test(failure);
 /** One warning for the whole chat instead of one pick-up escalation per undelivered event. */
 export const chatUnreachableLine=(name:string,failure:string)=>
   `Superagent ${name} chat is unreachable. ${failure} Reconnect it from the chat with: crucible superagent connect --session "<current name>" --as ${name}`;
+/** Subscribed events older than the pick-up time that a connected chat was never sent (public #83), for doctor and the Superagent page. */
+export function chatMissedLine(name:string,events:string[]){
+  const shown=events.slice(0,5).join(', ')+(events.length>5?`, and ${events.length-5} more`:'');
+  return `Superagent ${name}: ${events.length} event${events.length===1?'':'s'} never reached its chat (${shown}). `+
+    `Read each with crucible superagent brief <event> --as ${name}, or all at once with crucible superagent resume --as ${name}; reading them clears this warning.`;
+}
 export const isDashboardBannerSummary=(reason:string)=>Object.values(bannerReasons).includes(reason);
 export const workerApprovalWatchKey=(run:string,invocation:string,thread:string,requestId:string|number)=>
   identity(run,'approval',invocation,thread,requestId);
@@ -84,10 +94,10 @@ export function failedPlanningNotice(goal:string,project:string,revision:number|
     event:{kind:'needs-owner',goal,project,ticket:null,reason:'Planning failed. Review or discard the draft.'}};
 }
 export function planningQuestionNotice(goal:string,project:string,ticket:string|null,question:string|undefined,
-  index:number|undefined,fallbackTurn?:string):WatchCandidate {
+  index:number|undefined,fallbackTurn?:string,round?:OwnerRound):WatchCandidate {
   return {key:identity(goal,'question',index??fallbackTurn,question),stable:true,holdType:'planning',
     hold:index!==undefined&&question?planningWatchHold(goal,index,question):undefined,
-    event:{kind:'needs-owner',goal,project,ticket,reason:'An Orchestrator planning reply is needed.'}};
+    event:{kind:'needs-owner',goal,project,ticket,reason:'An Orchestrator planning reply is needed.',...round?{route:round.route,audience:round.audience}:{}}};
 }
 const ticketLabel=(label?:string)=>label&&/^(?:AB)?#\d+$/.test(label)?label:null;
 const goalTicket=(goal:GoalView)=>goal.tickets.length===1&&!goal.outcomes.some(outcome=>outcome.step==='Cancelled')?goal.tickets[0]?.label:undefined;
@@ -135,6 +145,13 @@ export function dashboardBanner(line:string):WatchCandidate {
   if(chat){
     const warningKey='chat-unreachable:'+chat[1];
     return {key:warningKey,event:{kind:'banner',project:null,goal:null,ticket:null,reason:bannerReasons['chat-unreachable'],
+      warningKey,detail:bannerDetail(line)}};
+  }
+  // One warning per identity, whatever events it lists, so a changed list updates it instead of raising another (public #83).
+  const missed=/^Superagent (\S+): \d+ events? never reached its chat /.exec(line);
+  if(missed){
+    const warningKey='chat-missed:'+missed[1];
+    return {key:warningKey,event:{kind:'banner',project:null,goal:null,ticket:null,reason:bannerReasons['chat-missed'],
       warningKey,detail:bannerDetail(line)}};
   }
   if(line.startsWith('Temporal is not reachable')) condition='temporal';
@@ -202,7 +219,7 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
       const question=goal.openPlanningQuestion??goal.question??(goal.deliveryStartNeedsOwner?goal.conversation?.findLast(message=>message.role==='assistant')?.text:undefined);
       const index=goal.conversation?.findLastIndex(message=>message.role==='assistant'&&!!question&&message.text.startsWith(question));
       candidates.push(planningQuestionNotice(goal.id,goal.project,ticketLabel(goalTicket(goal)),question,
-        index!==undefined&&index>=0?index:undefined,goal.openPlanningQuestion?undefined:goal.since));
+        index!==undefined&&index>=0?index:undefined,goal.openPlanningQuestion?undefined:goal.since,goal.ownerRound));
     }
     if(!goal.stale&&needs.has(goal.id)&&goal.active&&goal.aggregateHold)
       notice(identity(run,'final-review',goal.aggregateHold.id),goal.aggregateHold.publication

@@ -43,7 +43,7 @@ function currentIntakes(store){
  * `health` (optional) is what the health commands said at the same time:
  * `doctor` is `{row,chats}`, the "Superagent listeners" row and the superagents whose chat is connected and reachable;
  * `verify` is `{failing,passedInDelivery}`, the configured checks `setup status --verify-checks` reported failing and the
- * checks a delivery has passed.
+ * checks a delivery has passed; `projectFile` is `{error}` when the project's delivered config no longer loads (#923).
  */
 export function stuckStates({view,store,events,settling=new Set(),now=Date.now(),checksStartingMs=10*60_000,audit,staleGrants=[],graphs=[],health}){
   const problems=[];
@@ -197,6 +197,8 @@ export function stuckStates({view,store,events,settling=new Set(),now=Date.now()
   for(const name of health?.verify?.failing??[])
     if(health.verify.passedInDelivery?.includes(name))
       problems.push(`health checks disagree with reality (#74): setup status --verify-checks reports "${name}" failing, but a delivery passed it`);
+  // #923: a delivered project file that does not load refuses every start, with nothing in the walk to show why.
+  if(health?.projectFile?.error)problems.push(`project file does not load (#923): ${health.projectFile.error}`);
   return problems;
 }
 

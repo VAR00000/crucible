@@ -219,7 +219,7 @@ for(const {tracker,original,alternate,other} of [
     assert.equal(closed?.settlement?.closed,true);
     const close=calls().at(-1)!.args;
     if(tracker.type==='github')assert.equal(close[2]?.toLowerCase(),original);
-    else assert.equal(close[close.indexOf('--id')+1],'7');
+    else assert.ok(close.includes('id=7'),'the work item is updated through the REST route');
     assert.doesNotThrow(()=>store.assertContinuationScope(continuation));
   }finally{store.close();}
 });
@@ -243,7 +243,7 @@ test('a continuation cannot rebind the parent Azure work item after the configur
     assert.equal((await settleTicket(store,parent.id,'outcome',{outcome:'Delivered'},{env}))?.settlement?.closed,true);
     const close=calls().at(-1)!.args;
     assert.equal(close[close.indexOf('--org')+1],tracker.organization);
-    assert.equal(close[close.indexOf('--id')+1],'7');
+    assert.ok(close.includes('id=7'));
     assert.doesNotThrow(()=>store.assertContinuationScope(linked));
   }finally{store.close();}
 });
@@ -321,21 +321,21 @@ test('delivery comments the commit and closes the ticket; Blocked and Cancelled 
     const before=calls().length;
     const delivered=await settleTicket(store,intake.id,'a',{outcome:'Delivered',commit:'abc1234',notes:['Over budget: fast checks 3 min 10 s (budget 2 min).']},{env});
     assert.equal(delivered?.settlement?.closed,true);
-    assert.ok(!calls().slice(before).some(call=>call.args.includes('--fields')),'a ticket-level verdict leaves acceptance unchanged');
-    const close=calls().slice(before).find(call=>call.args.includes('--state'))!.args;
-    assert.equal(close[close.indexOf('--state')+1],'Done');
-    assert.match(close[close.indexOf('--discussion')+1]!,/Delivered by Crucible in commit abc1234 on `main`[\s\S]*Warnings \(not blocking\):(\n|<br>)- Over budget: fast checks 3 min 10 s \(budget 2 min\)\./,'a budget warning reaches the ticket and still closes it');
+    assert.ok(!calls().slice(before).some(call=>call.action==='acceptance'),'a ticket-level verdict leaves acceptance unchanged');
+    const close=calls().slice(before).find(call=>call.fields?.['System.State'])!.fields!;
+    assert.equal(close['System.State'],'Done');
+    assert.match(close['System.History']!,/Delivered by Crucible in commit abc1234 on `main`[\s\S]*Warnings \(not blocking\):(\n|<br>)- Over budget: fast checks 3 min 10 s \(budget 2 min\)\./,'a budget warning reaches the ticket and still closes it');
     const settledCalls=calls().length;
     await settleTicket(store,intake.id,'a',{outcome:'Delivered',commit:'abc1234'},{env});
     assert.equal(calls().length,settledCalls,'Settlement is recorded once');
     const blocked=await settleTicket(store,intake.id,'b',{outcome:'Blocked',reason:'npm test failed twice',met:[false]},{env});
     assert.equal(blocked?.settlement?.closed,false);
-    const comment=calls().at(-1)!.args;assert.equal(comment.includes('--state'),false);
-    assert.match(comment[comment.indexOf('--discussion')+1]!,/Blocked.*npm test failed twice.*stays open/);
-    assert.match(comment[comment.indexOf('--discussion')+1]!,/Not met in the last review:<br>- b/);
+    const comment=calls().at(-1)!.fields!;assert.equal('System.State' in comment,false);
+    assert.match(comment['System.History']!,/Blocked.*npm test failed twice.*stays open/);
+    assert.match(comment['System.History']!,/Not met in the last review:<br>- b/);
     const observed=await settleObservedTickets(store,intake.id,{status:'CANCELLED'},{env});
     assert.deepEqual(observed.map(item=>[item.outcome,item.settlement?.outcome]),[['a','Delivered'],['b','Blocked'],['c','Cancelled']]);
-    assert.match(calls().at(-1)!.args.join(' '),/cancelled/i);
+    assert.match(calls().at(-1)!.fields!['System.History']!,/cancelled/i);
   }finally{store.close();}
 });
 
@@ -370,10 +370,10 @@ test('Azure settlement retries a rejected state change without repeating the dis
     assert.match(store.tickets(intake.id)[0]?.settlement?.error??'',/Commented, but could not set state/);
     const settled=await settleObservedTickets(store,intake.id,goal,{env});
     assert.equal(settled[0]?.settlement?.closed,true);
-    const writes=calls().filter(call=>call.args.includes('--discussion'));
+    const writes=calls().filter(call=>call.fields?.['System.History']!==undefined);
     assert.equal(writes.length,2,'A failed combined state and discussion write fell back to a single discussion write');
-    assert.equal(writes[1]?.args.includes('--state'),false);
-    assert.equal(calls().at(-1)?.args.includes('--discussion'),false);
+    assert.equal('System.State' in (writes[1]?.fields??{}),false);
+    assert.equal(calls().at(-1)?.fields?.['System.History']===undefined,true);
   }finally{store.close();}
 });
 
@@ -515,7 +515,7 @@ for(const met of [undefined,[true]])test('Azure preserves owner acceptance '+(me
     writeFileSync(file,original);
     await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met},{env});
     assert.equal(readFileSync(file,'utf8'),original);
-    assert.match(calls().find(call=>call.args.includes('--state'))!.args.join(' '),met?/Export CSV/:/no per-criterion results/i);
+    assert.match(calls().find(call=>call.fields?.['System.State'])!.fields!['System.History']!,met?/Export CSV/:/no per-criterion results/i);
   }finally{store.close();}
 });
 
@@ -525,7 +525,7 @@ test('Azure DevOps shows acceptance results in the Acceptance Criteria field, or
     const intake=settledIntake(store,{brief:{outcome:'Show budgets',acceptance:['Budgets shown','Exit 1'],dependencies:[],ticket:{title:'Budgets',body:'Spec.'}}});
     await openTickets(store,intake.id,{env});
     await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',commit:'abc',met:[true,true]},{env});
-    const call=calls().find(call=>call.patch)!;
+    const call=calls().find(call=>call.action==='acceptance')!;
     assert.equal(call.args[call.args.indexOf('--media-type')+1],'application/json-patch+json');
     assert.equal(call.args[call.args.indexOf('--http-method')+1],'PATCH');
     assert.deepEqual(call.patch,[{op:'test',path:'/rev',value:1},{op:'replace',path:'/fields/Microsoft.VSTS.Common.AcceptanceCriteria',
@@ -535,8 +535,10 @@ test('Azure DevOps shows acceptance results in the Acceptance Criteria field, or
     assert.ok((await openTickets(store,local.id,{env:unavailable})).tickets[0]?.ticket);
     const before=calls().length;
     await settleTicket(store,local.id,'outcome',{outcome:'Delivered',met:[true]},{env:unavailable});
-    assert.deepEqual(calls().slice(before).map(call=>call.args[2]),['show','update']);
-    assert.match(calls().at(-1)!.args.join(' '),/Acceptance, as the independent review confirmed it.*Totals shown/);
+    // The close reads the process's work item types once for the type's closed state (Done on this Basic project).
+    assert.deepEqual(calls().slice(before).map(call=>call.action),['show','workItemTypes','update']);
+    assert.equal(calls().at(-1)!.fields!['System.State'],'Done');
+    assert.match(calls().at(-1)!.fields!['System.History']!,/Acceptance, as the independent review confirmed it.*Totals shown/);
   }finally{store.close();}
 });
 
@@ -550,8 +552,8 @@ test('Azure rejects a checkbox patch when the revision changes after the last re
       {env:{...env,FAKE_AZ_CONCURRENT_EDIT:edit}});
     assert.equal(readFileSync(join(root,'calls.jsonl.acceptance'),'utf8'),edit);
     assert.equal(settled?.settlement?.closed,true);
-    const close=calls().find(call=>call.args.includes('--state'))!;
-    assert.match(close.args[close.args.indexOf('--discussion')+1]!,/work item changed.*Export CSV/i);
+    const close=calls().find(call=>call.fields?.['System.State'])!;
+    assert.match(close.fields!['System.History']!,/work item changed.*Export CSV/i);
   }finally{store.close();}
 });
 
@@ -750,7 +752,8 @@ for(const {moveOn,conflict} of [{moveOn:1,conflict:false},{moveOn:2,conflict:fal
       const output=runBackfill(root,{...env,FAKE_AZ_STATE:'Done',FAKE_AZ_MOVE_ON_SHOW:String(moveOn)},'--apply');
       assert.match(output,/Widgets\/_workitems\/edit\/7\s+Skipped\..*project/i);
       assert.doesNotMatch(output,/Ticked|posted as a comment/);
-      assert.deepEqual(calls().slice(before).map(call=>call.args[2]),Array<string>(moveOn).fill('show'));
+      // Reads only: the work item (and the process's states to tell a closed item), never a write.
+      assert.deepEqual(calls().slice(before).filter(call=>call.action!=='workItemTypes').map(call=>call.args[2]),Array<string>(moveOn).fill('show'));
       assert.equal(readFileSync(file,'utf8'),original);
       if(conflict)assert.match(runBackfill(root,{...env,FAKE_AZ_STATE:'Done'},'--apply'),/Review results were posted as a comment/);
     }finally{store.close();}

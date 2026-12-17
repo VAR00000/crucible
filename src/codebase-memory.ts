@@ -249,8 +249,10 @@ export async function prepareCodebaseMemory(cwd:string,enabled=true,options:Code
   catch(error){return {status:'degraded',reason:'install-failed:'+String(error)+'; use current-source investigation',workspace:cwd};}
  }
  try{
-  // The server creates its rendezvous directory inside an existing runtime parent.
-  if(process.platform==='win32'&&!process.env.CBM_RUNTIME_DIR)mkdirSync(codebaseMemoryRuntimeRoot(),{recursive:true});
+  // The server creates its rendezvous directory inside an existing runtime parent. Off Windows that holds for a chosen
+  // CBM_RUNTIME_DIR too: a missing one fails every CLI call with "secure CLI coordination could not be created".
+  if(process.platform!=='win32')mkdirSync(codebaseMemoryRuntimeRoot(),{recursive:true,mode:0o700});
+  else if(!process.env.CBM_RUNTIME_DIR)mkdirSync(codebaseMemoryRuntimeRoot(),{recursive:true});
   return {status:'ready',version:install.version,executable:install.executable,workspace:cwd};
  }catch(error){return {status:'degraded',reason:'runtime-directory-unavailable:'+String(error)+'; use current-source investigation',workspace:cwd};}
 }

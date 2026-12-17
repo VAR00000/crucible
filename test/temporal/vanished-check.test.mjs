@@ -10,6 +10,7 @@ import {NativeConnection,Worker} from '@temporalio/worker';
 import {fileURLToPath} from 'node:url';
 import {GitDelivery} from '../../src/git.ts';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
+import {livePatchIds} from '../../src/temporal/live-patches.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {executeFixtureCommand,factoryWorkflows,sharedTemporalService} from './service.mjs';
 
@@ -18,7 +19,7 @@ const startTemporal=sharedTemporalService();
 // Live run: the host lost power while a goal's required check ran. The wrapper of the check was gone and no result was recorded, so the
 // restarted worker observed the check as interrupted without a result. A check whose process vanished runs again as a fresh invocation
 // of the same candidate; it does not count as a failed check, and the review that passed stands.
-async function run(t,{vanishes}){
+async function run(t,{vanishes,recorded=false}){
   const root=mkdtempSync(join(tmpdir(),'hf-vanished-check-')),repo=join(root,'repo'),git=new GitDelivery();
   mkdirSync(repo);
   const command=(...args)=>git.command(repo,...args);
@@ -30,7 +31,7 @@ async function run(t,{vanishes}){
   const workspace=await git.create(project,randomUUID(),join(root,'workspace'));
   const role=(name,body)=>({id:randomUUID(),directory:join(root,name),cwd:workspace.path,executable:process.execPath,args:['-e',head+body],timeoutMs:90000});
   const assignment=[role('developer',"fs.writeFileSync('change.txt','change');git('add','.');git('commit','-m','candidate');"),[],
-    {invocation:role('verifier',"console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass:true,findings:[],evidence:['reviewed']}));"),base,project,repair:true}];
+    {invocation:role('verifier',"console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass:true,findings:[],evidence:['reviewed']}));"),base,project,repair:true,...(recorded?{livePatches:livePatchIds}:{})}];
   const checkRuns=[];
   const server=await startTemporal();
   const connection=await NativeConnection.connect({address:server.address});t.after(()=>connection.close());
@@ -50,7 +51,7 @@ async function run(t,{vanishes}){
     const handle=await client.workflow.start('invocationProof',{workflowId:queue,taskQueue:queue,args:assignment});
     const result=await server.connection.withDeadline(Date.now()+60_000,()=>handle.result());
     await Worker.runReplayHistory({workflowsPath},await handle.fetchHistory(),queue);
-    return {result,checkRuns,report:await handle.query('workflowReports')};
+    return {result,checkRuns,report:await handle.query('workflowReports'),history:await handle.fetchHistory()};
   });
 }
 
@@ -61,6 +62,16 @@ test('a required check whose process vanished runs again as a new invocation and
   assert.notEqual(checkRuns[1].id,checkRuns[0].id,'the vanished invocation is fenced by a new identity');
   assert.equal(checkRuns[1].cwd,checkRuns[0].cwd,'on the same candidate workspace');
   assert.ok(!report.events.some(event=>event.stage==='CheckFailed'),'a vanished process is not a failed check');
+});
+
+// #920: the decision to run a vanished check again comes from the Review input when the preparing Activity recorded it (no marker), else from the marker.
+for(const recorded of [true,false])test('the rerun of a vanished check is decided '+(recorded?'by the recorded Review input, without a patch marker':'by the patch marker of a Review without one'),{timeout:120_000},async t=>{
+  const {result,checkRuns,history}=await run(t,{vanishes:1,recorded});
+  assert.equal(result.verification?.pass,true);
+  assert.equal(checkRuns.length,2);
+  const markers=history.events.flatMap(event=>event.markerRecordedEventAttributes?.markerName==='core_patch'
+    ?[Buffer.from(event.markerRecordedEventAttributes.details?.['patch-data']?.payloads?.[0]?.data??'').toString().match(/"id":"([^"]+)"/)?.[1]]:[]);
+  assert.equal(markers.includes('rerun-vanished-check'),!recorded,String(markers));
 });
 
 test('a check that vanishes again and again is bounded and ends as an unavailable check, not a hang',{timeout:120_000},async t=>{

@@ -1,6 +1,6 @@
 import {spawnSync} from 'node:child_process';
 import {projectGitEnvironment} from './project-git-environment.ts';
-import {lstatSync,readFileSync} from 'node:fs';
+import {lstatSync,readFileSync,statSync} from 'node:fs';
 import {basename,dirname,isAbsolute,relative,resolve} from 'node:path';
 import {insidePath,samePath} from './path-identity.ts';
 import {checkReadGlob,ReadScopeError,writeTargetInside,type ReadScope} from './mvp-read-scope.ts';
@@ -135,6 +135,34 @@ function worktreeWrite(scope:ReadScope,cwd:string,token:Token,powershell:boolean
  if(!writeTargetInside(scope.assignedCwd,cwd,token.value))
   throw new ReadScopeError(token.value,'must name a write target inside the assigned worktree');
  if(packageFiles&&(isPackageFile(token.value)||isPackageFile(target)))packageFiles.changed=true;
+}
+
+/** Deleting scratch files: rm or Remove-Item on literal plain worktree files, the delete counterpart of a Write tool create. */
+function worktreeRemove(scope:ReadScope,cwd:string,name:string,tokens:Token[],powershell:boolean,packageFiles?:PackageFileWrites){
+ const posix=name==='rm',files:Token[]=[];
+ let literalPath=false,pathValue=false;
+ for(let index=0;index<tokens.length;index++){
+  const token=tokens[index]!,option=token.quoted?undefined:token.value.toLowerCase();
+  if(pathValue){files.push(token);pathValue=false;continue;}
+  if(option===(posix?'-f':'-force'))continue;
+  if(!posix&&(option==='-path'||option==='-literalpath')){
+   if(literalPath)return unexpected('one '+name+' path parameter');
+   literalPath=pathValue=true;
+   continue;
+  }
+  if(token.comma||/^[~-]/.test(token.value)||!option&&/^-/.test(token.value))
+   return unexpected('a literal file path'+(posix?' and at most the -f option':' and at most -Force')+' for '+name);
+  files.push(token);
+ }
+ if(pathValue||!files.length)return unexpected('a literal file to delete');
+ for(const token of files){
+  worktreeWrite(scope,cwd,token,powershell,packageFiles);
+  // Plain files only: no directory trees, even empty ones, and no symlink or junction that leads to a directory.
+  const path=resolve(cwd,token.value);
+  if(lstatSync(path,{throwIfNoEntry:false})?.isDirectory()||statSync(path,{throwIfNoEntry:false})?.isDirectory())
+   throw new ReadScopeError(token.value,'must name a file, not a directory');
+ }
+ return 'write' as const;
 }
 
 /** Move-Item and Copy-Item between literal worktree paths. */
@@ -861,6 +889,12 @@ type ProjectChecks='remote'|{
  isWrite:(command:string)=>boolean;
 };
 
+/** Name the route that does work, so a denied file operation is not mistaken for a missing capability. */
+function fileRoute(fileWrites:boolean){
+ return fileWrites?'. To change files use your file edit tool; to delete a worktree file run rm <file> (plain file, no glob or -r)'
+  :'. Use your file read and search tools to read files';
+}
+
 function checkShellSegment(scope:ReadScope,cwd:string,{tokens,piped}:Segment,powershell:boolean,canWrite:boolean,git?:GitReadBinding,
  projectChecks?:ProjectChecks,packageFiles?:PackageFileWrites,rewrite?:RewriteSearch,fileWrites=false){
   const command=tokens[0]!,args=tokens.slice(1),name=command.value;
@@ -877,6 +911,8 @@ function checkShellSegment(scope:ReadScope,cwd:string,{tokens,piped}:Segment,pow
   if(name==='find'&&rewrite)return findReader(scope,cwd,args,rewrite);
   if(cmdlet)return powershellRead(scope,cwd,name.toLowerCase(),args);
   if(fileWrites&&/^(?:move-item|copy-item)$/i.test(name))return powershellCopyOrMove(scope,cwd,name.toLowerCase(),args,packageFiles);
+  if(fileWrites&&(name==='rm'||(powershell||process.platform==='win32')&&/^(?:remove-item|ri|del|erase)$/i.test(name)))
+   return worktreeRemove(scope,cwd,name==='rm'?'rm':'remove-item',args,powershell,packageFiles);
   if(/^git(?:\.exe)?$/i.test(name))return gitCommand(scope,cwd,args,canWrite,git,packageFiles,fileWrites,powershell);
  if(projectChecks){
   const check=projectCheck(scope,cwd,name,args,packageFiles,undefined,
@@ -891,7 +927,7 @@ function checkShellSegment(scope:ReadScope,cwd:string,{tokens,piped}:Segment,pow
   if(!args.length&&/^(?:get-location|pwd|whoami(?:\.exe)?|date|get-date)$/i.test(name)||
    isNode(name)&&args.length===1&&!args[0]!.quoted&&/^(?:--version|-v)$/.test(args[0]!.value)||
    name==='echo'&&args.every(token=>!token.comma&&(token.quoted||!/[~*?[\]]/.test(token.value))))return;
-  return unexpected('an allow-listed read command. '+JSON.stringify(name)+' has no proven file targets');
+  return unexpected('an allow-listed read command. '+JSON.stringify(name)+' has no proven file targets'+fileRoute(fileWrites));
 }
 
 /** Reuse the same reader and Git validation for statically parsed PowerShell operands. */

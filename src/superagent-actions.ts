@@ -69,13 +69,21 @@ export function readSuperagentDecision(path:string,token?:string){
     try {value=JSON.parse(bytes.subarray(0,length).toString('utf8'));}
     catch {throw Error('The decision file must contain valid JSON.');}
   }finally{closeSync(fd);}
-  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Use a decision object with reason and either answer or decision.');
+  const shape='Use a decision object with reason and either answer, decision or ownerDecisions.';
+  if(!value||typeof value!=='object'||Array.isArray(value))throw Error(shape);
   const fields=value as Record<string,unknown>;
-  if(Object.keys(fields).some(key=>!['answer','decision','reason'].includes(key))||typeof fields.reason!=='string'||
-    (typeof fields.answer==='string')===(typeof fields.decision==='string')||'answer' in fields&&typeof fields.answer!=='string'||
-    'decision' in fields&&typeof fields.decision!=='string')throw Error('Use a decision object with reason and either answer or decision.');
+  if(Object.keys(fields).some(key=>!['answer','decision','ownerDecisions','reason'].includes(key))||typeof fields.reason!=='string'||
+    ['answer','decision','ownerDecisions'].filter(key=>key in fields).length!==1||'answer' in fields&&typeof fields.answer!=='string'||
+    'decision' in fields&&typeof fields.decision!=='string')throw Error(shape);
+  // An owner round's answer: the owner's own decision for each question, by its number (public #77).
+  const owner=fields.ownerDecisions;
+  if(owner!==undefined&&(!Array.isArray(owner)||!owner.length||owner.some(entry=>!entry||typeof entry!=='object'||Array.isArray(entry)||
+    Object.keys(entry).some(key=>key!=='question'&&key!=='decision')||!Number.isSafeInteger(entry.question)||typeof entry.decision!=='string')))
+    throw Error('Use ownerDecisions as [{"question":<number>,"decision":"<the owner\'s own words>"}], one entry per question.');
   return {reason:superagentText(fields.reason,'The reason',token),
     answer:typeof fields.answer==='string'?superagentText(fields.answer,'The answer ID',token,256):undefined,
+    ownerDecisions:(owner as {question:number;decision:string}[]|undefined)?.map(entry=>
+      ({question:entry.question,decision:superagentText(entry.decision,`The owner's decision for question ${entry.question}`,token,16*1024)})),
     decision:typeof fields.decision==='string'?superagentText(fields.decision,'The decision',token,64*1024):undefined};
 }
 

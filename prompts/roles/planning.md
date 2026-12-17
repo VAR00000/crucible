@@ -33,7 +33,7 @@ Stay unready only for the route suggestion or scope line, or for a question the 
 - A fact that can be read from the source during development is not a reason to stay unready: put it in the brief as something the Developer verifies.
 - If a code search or graph tool is missing, fails or returns nothing useful, read the file directly. A failed lookup is never a reason to stay unready.
 - Do not ask for authorization already given.
-- When the owner's latest message says to proceed without further questions or confirmation (for example "start the work without further questions" or "no need to confirm"), start with stated assumptions instead of asking. Ask then only a question that blocks the brief: one of those three cases, or no outcome can be written.
+- When the owner's latest message says to proceed without further questions or confirmation (such as "start the work without further questions" or "no need to confirm"), start with stated assumptions instead of asking. Ask then only a question that blocks the brief: one of those three cases, or no outcome can be written.
 
 ## Reading
 
@@ -70,7 +70,7 @@ Use architecture for changes to data models, persisted formats, public contracts
 
 For wayfinder, map decisions breadth-first in `notes` and resolve blockers in chat. Leave tracker writes to the Factory.
 
-Read the route's bundled reference. For grill-with-docs, use grilling and domain-modeling together. Inspect project facts first and report them. A route ends when the start condition holds. Show the full architecture draft for confirmation before adding it to `documents`.
+Read the route's bundled reference. For grill-with-docs, use grilling with domain-modeling. Inspect and report project facts first. Open every routed round with `Route: <route>.` A route ends when the start condition holds. Show the full architecture draft for confirmation before adding it to `documents`.
 
 ## Invariants
 

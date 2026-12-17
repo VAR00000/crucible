@@ -373,6 +373,21 @@ test('off switch and pre-existing exported graph do not install, index or modify
  assert.equal(await import('node:fs').then(fs=>fs.readFileSync(graph,'utf8')),'authored');
 });
 
+test('setup creates a chosen runtime directory that does not exist yet off Windows',{skip:process.platform==='win32'},async t=>{
+ // A missing CBM_RUNTIME_DIR failed every graph call ("secure CLI coordination could not be created") and left all roles degraded.
+ const root=mkdtempSync(join(tmpdir(),'hf-codebase-memory-runtime-')),local=join(root,'local'),program=join(local,'Programs','codebase-memory-mcp','0.0.1');
+ const executable=join(program,codebaseMemoryBinary());mkdirSync(program,{recursive:true});writeFileSync(executable,'#!/bin/sh\n',{mode:0o755});
+ writeFileSync(join(local,'Programs','codebase-memory-mcp','installed.json'),JSON.stringify({version:'0.0.1',executable,
+  sha256:createHash('sha256').update(readFileSync(executable)).digest('hex')}));
+ const runtime=join(root,'runtime','nested'),previous=process.env.CBM_RUNTIME_DIR;process.env.CBM_RUNTIME_DIR=runtime;
+ t.after(()=>{if(previous===undefined)delete process.env.CBM_RUNTIME_DIR;else process.env.CBM_RUNTIME_DIR=previous;rmSync(root,{recursive:true,force:true});});
+ const workspace=join(root,'workspace');mkdirSync(workspace);
+ const result=await prepareCodebaseMemory(workspace,true,{localAppData:local});
+ assert.equal(result.status,'ready',result.reason);
+ assert.ok(existsSync(runtime));
+ assert.equal((await import('node:fs')).statSync(runtime).mode&0o777,0o700);
+});
+
 test('pinned release setup falls back to source when response headers stall',async t=>{
  await assertBoundedSetupFailure(t,false);
 });

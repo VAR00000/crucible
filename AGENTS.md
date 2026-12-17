@@ -17,7 +17,7 @@
 
 ## Development and verification
 
-- A superagent with owner authority can do anything the owner can (ARCHITECTURE.md invariant 14). Give every new owner command or dashboard action its `--as` route under owner authority, logged under the identity, with an owner notice when it changes who may do what. Never answer the owner with a change only they can make when owner authority could cover it.
+- A superagent with owner authority can do anything the owner can (ARCHITECTURE.md invariant 14). Give every new owner command or dashboard action its `--as` route under owner authority, logged under the identity, with an owner notice when it changes who may do what. Never answer the owner with a change only they can make when owner authority could cover it. The one exception is an owner round (grilling, grill-with-docs, to-questionnaire, wayfinder): its answer carries the owner's own decision per question, which owner authority relays but never makes.
 - Write every new feature or behavior change into the prompts, skills and owner docs in the same pull request (ARCHITECTURE.md invariant 13). Follow [prose with every change](docs/ENGINEERING.md#prose-with-every-change).
 - The dashboard is first-class: the owner follows the Factory there. Any change to goal, assignment, outcome or ticket state keeps the dashboard correct and is covered by a test in `test/dashboard.test.ts`.
 - Work test-first: observe a meaningful failing test before production changes. Exercise real temporary Git repositories and SQLite stores where relevant.

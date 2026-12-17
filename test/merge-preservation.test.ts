@@ -101,6 +101,7 @@ test('joint integration stages conflicts and binds its resolution to every sourc
  assert.deepEqual(prepared.conflicts,['shared.txt']);
  const [author,,review]=prepared.args;
  assert.ok(review?.integrationTree);
+ assert.ok(review.livePatches?.includes('hold-vanished-verifier'),'#920: the joint review records the patch decisions');
  assert.match(readFileSync(join(author.cwd,'shared.txt'),'utf8'),/^<<<<<<</m);
  writeFileSync(join(author.cwd,'shared.txt'),['baseline',...keys,''].join('\n'));
  await git.command(author.cwd,'add','--','shared.txt');await git.command(author.cwd,'commit','-m','Resolve the shared file');

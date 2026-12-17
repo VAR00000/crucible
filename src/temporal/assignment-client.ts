@@ -10,6 +10,7 @@ import { matchesTemporalAssignment, temporalClientAddress } from '../temporal-as
 import { TEMPORAL_WORKER_PROTOCOL, type FactoryStore } from '../store.ts';
 import type { TemporalAdmission } from '../store.ts';
 import type { BackendSelection } from '../backend-config.ts';
+import { livePatchIds } from './live-patches.ts';
 import { captureGoalManifest, readGoal } from './goal-preparation.ts';
 import type { goalWorkflow, intakeTurnWorkflow, invocationProof } from './workflows.ts';
 import { temporalReadbackRpc } from '../temporal-rpc.ts';
@@ -78,7 +79,7 @@ export async function startRoutedAssignment(
   if (review?.project && (review.project.id !== project.id || review.project.repo !== project.repo || review.project.target !== project.target)) {
     throw new Error('Temporal assignment review belongs to another project or target');
   }
-  const bound: Parameters<typeof invocationProof> = [owner, children, review ? { ...review, temporalRoute: route } : undefined, ...remainder];
+  const bound: Parameters<typeof invocationProof> = [owner, children, review ? { ...review, temporalRoute: route, livePatches: livePatchIds } : undefined, ...remainder];
   return startRoutedWorkflow<typeof invocationProof>(client, store, intake, revision, taskQueue, 'invocationProof', bound);
 }
 

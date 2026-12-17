@@ -206,6 +206,26 @@ function environmentCheck(check:Omit<CheckCommand,'kind'>&{kind:'test'},environm
     ...(timeoutMs===undefined?{}:{timeoutMs}),...(runOnIntegration===undefined?{}:{runOnIntegration})};
 }
 
+/** The `kind` values a check declaration may use; a declaration without one is a command (`test`). */
+export const checkKinds=['test','affected','ci'] as const;
+
+function invalidCheck(check:unknown,problem:string){
+  const name=check&&typeof check==='object'&&typeof (check as {name?:unknown}).name==='string'?` ${JSON.stringify((check as {name:string}).name)}`:'';
+  return `Invalid project check command${name}: ${problem}`;
+}
+
+/** Why a declared check was refused, for the owner and for a Developer repairing a project file. */
+function checkProblem(check:unknown):string{
+  if(!check||typeof check!=='object'||Array.isArray(check))return 'each check must be an object';
+  const declared=check as Record<string,unknown>;
+  if(typeof declared.name!=='string')return 'a check needs a string "name"';
+  if(!(checkKinds as readonly unknown[]).includes(declared.kind))
+    return `kind ${JSON.stringify(declared.kind)} is not valid; use one of ${checkKinds.join(', ')} (or omit kind for a command)`;
+  if(declared.kind==='test'&&(typeof declared.executable!=='string'||!Array.isArray(declared.args)||declared.args.some(arg=>typeof arg!=='string')))
+    return 'a command check needs a string "executable" and "args" as an array of strings';
+  return 'check the "tier", "exclusive", "runOnIntegration", "runOnContribution", "verificationClass" and "crossBaseInputs" values of this check';
+}
+
 /** Reads a project config or committed revision. Init can inspect empty checks for its setup report. */
 export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mutation?:unknown;coverage?:unknown;environments?:unknown},
   {allowEmptyChecks=false}: {allowEmptyChecks?:boolean} = {}){
@@ -229,7 +249,7 @@ export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mut
       || (check.exclusive !== undefined && typeof check.exclusive !== 'boolean')
       || (check.verificationClass !== undefined && (check.kind!=='test'||check.verificationClass!=='short'))
       || (check.crossBaseInputs !== undefined && (check.kind!=='test'||!validCrossBaseInputs(check.crossBaseInputs)))) {
-      throw new ConfigurationRuleError('Invalid project check command');
+      throw new ConfigurationRuleError(invalidCheck(check,checkProblem(check)));
     }
     if(check.kind==='affected'){
       const {name,timeoutMs,runOnIntegration,runOnContribution,tier,exclusive}=check;
@@ -238,7 +258,7 @@ export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mut
         ...(runOnContribution===undefined?{}:{runOnContribution})}];
     }
     if(check.kind!=='test'||typeof check.executable!=='string'||!Array.isArray(check.args)||
-      check.args.some((arg:unknown)=>typeof arg!=='string'))throw new ConfigurationRuleError('Invalid project check command');
+      check.args.some((arg:unknown)=>typeof arg!=='string'))throw new ConfigurationRuleError(invalidCheck(check,checkProblem(check)));
     if(check.environment!==undefined)return [environmentCheck(check,environments())];
     return [Object.fromEntries(Object.entries(check).filter(([key])=>checkCommandKeys.has(key as keyof CheckCommand))) as unknown as CheckCommand];
   });

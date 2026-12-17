@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
-import {formatRemovalPreview,previewProjectRemoval,removeProject,RemovalRefused} from '../src/project-removal.ts';
+import {formatRemovalPreview,previewProjectRemoval,removeProject,RemovalRefused,treeBytes,treeConcurrency} from '../src/project-removal.ts';
 import {hashSuperagentToken} from '../src/superagent-queue.ts';
 import {FactoryStore} from '../src/store.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
@@ -339,4 +339,91 @@ test('a worktree that lost its .git file inside another git work tree is reporte
   assert.equal(outerGit('diff','--name-only','HEAD').trim(),'outer.txt');
   assert.equal(existsSync(join(state,'project-removals')),false);
   assert.equal(store.projects().some(item=>item.id===DOOMED),true);
+});
+
+test('a project whose worktrees hold only ignored build output is removed end to end through the dashboard action (public #75)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-remove-build-output-'));
+  const {git,store,path,branch}=worktreeFixture(t,state,state);
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  // The reported project: a compiled one, whose .gitignore lists bin/ and obj/, with no unlanded commits and no tracked changes.
+  const exclude=join(git('rev-parse','--path-format=absolute','--git-common-dir').trim(),'info','exclude');
+  mkdirSync(join(exclude,'..'),{recursive:true});writeFileSync(exclude,'bin/\nobj/\n');
+  for(const dir of ['bin/Debug','obj/Debug'])mkdirSync(join(path,dir),{recursive:true});
+  writeFileSync(join(path,'bin','Debug','App.dll'),'built');writeFileSync(join(path,'obj','Debug','App.cache'),'built');
+  const preview=await previewProjectRemoval(state,store,DOOMED,{finished:async()=>true});
+  assert.deepEqual(preview.unlanded,[],'no unlanded commits');
+  assert.deepEqual(preview.removes.dirty,[]);
+  assert.deepEqual(preview.removes.leftovers.map(item=>item.path),[path],'the build output is what stands in the way');
+  assert.ok(preview.removes.worktrees[0]!.bytes>0);
+  const {performAction}=await import('../src/dashboard-actions.ts');
+  // The dashboard dialog sends no discard flag until the owner ticks the box: removal is refused and nothing is removed.
+  const refused=await performAction(state,{kind:'remove-project',project:DOOMED,confirm:DOOMED},{busy:()=>undefined});
+  assert.equal(refused.ok,false);
+  assert.match(refused.message,/untracked or ignored files/);
+  assert.equal(existsSync(join(path,'bin','Debug','App.dll')),true);
+  const done=await performAction(state,{kind:'remove-project',project:DOOMED,confirm:DOOMED,discardUnlanded:true},{busy:()=>undefined});
+  assert.equal(done.ok,true,done.message);
+  assert.equal(existsSync(path),false,'the worktree and its build output are gone');
+  assert.equal(git('branch','--list',branch).trim(),'');
+  const after=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+  try{assert.deepEqual(after.projects().map(item=>item.id),[]);}finally{after.close();}
+});
+
+test('measuring a large tree yields to the event loop and counts every file (public #75)',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'crucible-tree-bytes-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  let expected=0;
+  for(let folder=0;folder<30;folder++){
+    mkdirSync(join(root,'d'+folder,'inner'),{recursive:true});
+    for(let file=0;file<20;file++){writeFileSync(join(root,'d'+folder,'f'+file),'x'.repeat(file+1));writeFileSync(join(root,'d'+folder,'inner','g'+file),'yy');expected+=file+1+2;}
+  }
+  let ticks=0,running=true;
+  const ticker=(async()=>{while(running){await new Promise<void>(resolve=>setImmediate(resolve));ticks++;}})();
+  const bytes=await treeBytes(root);
+  running=false;await ticker;
+  assert.equal(bytes,expected);
+  assert.ok(ticks>=10,`other work ran while the tree was read (${ticks} turns of the event loop)`);
+  assert.equal(await treeBytes(join(root,'missing')),0);
+});
+
+test('measuring a tree keeps a shared bound on the entries read at once, however deep and wide it is (#75 review)',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'crucible-tree-bound-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  let expected=0;
+  // 6 levels of 4 folders each would start thousands of reads at once if every folder fanned out on its own.
+  const grow=(path:string,depth:number)=>{
+    mkdirSync(path,{recursive:true});
+    for(let file=0;file<3;file++){writeFileSync(join(path,'f'+file),'abc');expected+=3;}
+    if(depth)for(let child=0;child<4;child++)grow(join(path,'d'+child),depth-1);
+  };
+  grow(root,5);
+  let peak=0,starts=0;
+  const bytes=await treeBytes(root,inFlight=>{starts++;peak=Math.max(peak,inFlight);});
+  assert.equal(bytes,expected);
+  assert.ok(starts>1000,`the whole tree was visited (${starts})`);
+  assert.ok(peak>1&&peak<=treeConcurrency,`at most ${treeConcurrency} entries in flight, saw ${peak}`);
+});
+
+test('a second removal of a project that is being removed is refused, and the lock is released afterwards (#75 review)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-remove-lock-'));
+  const {store,path,options}=worktreeFixture(t,state,state);
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const first=removeProject(state,store,DOOMED,options);
+  const second=removeProject(state,store,DOOMED,options);
+  await assert.rejects(second,(error:Error)=>error instanceof RemovalRefused&&/already running/.test(error.message));
+  const result=await first;
+  assert.equal(result.project,DOOMED);
+  assert.equal(existsSync(path),false);
+  // Done: the lock is gone, so the next call gets the ordinary answer.
+  await assert.rejects(removeProject(state,store,DOOMED,options),(error:Error)=>error instanceof RemovalRefused&&/not registered/.test(error.message));
+});
+
+test('a refused removal releases the lock so the owner can fix the cause and try again (#75 review)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-remove-lock-refused-'));
+  const {store,path,options}=worktreeFixture(t,state,state);
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  writeFileSync(join(path,'notes.txt'),'untracked');
+  await assert.rejects(removeProject(state,store,DOOMED,options),(error:Error)=>/untracked or ignored/.test(error.message));
+  await removeProject(state,store,DOOMED,{...options,discardUnlanded:true});
+  assert.equal(existsSync(path),false);
 });

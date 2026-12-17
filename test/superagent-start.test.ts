@@ -17,7 +17,8 @@ import {loadProject} from '../src/project.ts';
 import {FactoryStore,type Intake} from '../src/store.ts';
 import {hashSuperagentToken} from '../src/superagent-queue.ts';
 import {ensureTemporalRoute} from '../src/temporal-route.ts';
-import {planningWatchHold} from '../src/watch-events.ts';
+import {planningQuestionNotice,planningWatchHold} from '../src/watch-events.ts';
+import {ownerRound} from '../src/intake-workflow.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {cliDouble,fixture,fixtureGit,limits} from './superagent-fixture.ts';
 
@@ -1276,4 +1277,80 @@ test('weakened checks are described by the self-approval comparison, and tighten
   const weak=selfApprovalWeakening(base as never,{...base,cleanChecks:false,checks:[selfCheck('test',{mutation:{maxSurvivors:3},coverage:{report:'r',minLines:50}})] as never[]} as never);
   assert.deepEqual(weak,['test coverage baseline removed','test mutation maxSurvivors 1 -> 3','clean checks turned off']);
   assert.deepEqual(selfApprovalWeakening(base as never,{...base,checks:[selfCheck('test',{coverage:{report:'r',minLines:50,baseline:'b'}})] as never[]} as never),['test mutation testing removed']);
+});
+
+// Public #77: a grilling round is the owner's. A superagent answers it only with the owner's own decision for each question,
+// and owner authority does not let it answer alone; the owner's own answer is unaffected.
+test('an owner-round planning hold takes a superagent answer only with the owner\'s decision for each question, even under owner authority',t=>{
+  const f=startFixture(t);
+  f.grant();
+  assert.equal(f.run(f.intake,f.name).status,0);
+  const questions='Route: grill-with-docs.\n\nRound 1.\n\n1. Should the export include archived rows? Recommended: no, they are hidden everywhere else.\n\n'+
+    '2. CSV or JSON? Recommended: CSV, which the owner\'s spreadsheet reads.\n\n3. Where does the button go? Recommended: the list toolbar.';
+  const asked=(request:string)=>{
+    const draft=f.store.createIntake(f.original.id,request,{project:loadProject(f.config),backend:null});
+    const held=f.store.updateIntake(draft.id,draft.revision,{pending:false,ready:false,start:false,
+      messages:[...draft.messages,{role:'assistant',content:questions,ownerPending:true}]});
+    const index=held.messages.length-1,round=ownerRound(held);
+    assert.deepEqual(round,{route:'grill-with-docs',audience:'owner',questions:[1,2,3]});
+    f.queue.observe({time:new Date().toISOString(),complete:true,active:[held.id],uncertain:[],
+      candidates:[planningQuestionNotice(held.id,held.project,null,questions,index,undefined,round)]});
+    const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===held.id)!.event;
+    assert.deepEqual([event.route,event.audience],['grill-with-docs','owner']);
+    return {held,event:event.id};
+  };
+  const {held,event}=asked('Design the export through the grill-with-docs route.');
+  assert.equal(f.run(['superagent','claim',event],f.name).status,0);
+  const brief=JSON.parse(f.run(['superagent','brief',event,'--json'],f.name).stdout);
+  assert.deepEqual(brief.ownerRound,{route:'grill-with-docs',audience:'owner',questions:[1,2,3]});
+  assert.match(brief.ruling,/owner[^\n]*in full[^\n]*ownerDecisions/);
+  const answer=(value:unknown)=>{
+    const file=join(f.state,randomUUID()+'.json');
+    writeFileSync(file,JSON.stringify(value));
+    f.run(['superagent','claim',event],f.name);
+    return f.run(['superagent','answer',event,file,'--json'],f.name);
+  };
+  const refused=(value:unknown,reason:RegExp)=>{
+    const result=answer(value);
+    assert.equal(result.status,1,result.stdout);
+    assert.match(result.stderr,reason);
+    assert.equal(f.store.intakes().some(item=>item.continuationOf===held.id)||f.store.intake(held.id).messages.length!==held.messages.length,false,'nothing reached the Orchestrator');
+  };
+  // The reported condensation: one choice for all seven questions, answered by the superagent.
+  refused({decision:'Accept all recommendations.',reason:'The owner picked option A.'},/owner's own decision for each question[^\n]*ownerDecisions/);
+  // Owner authority over the project is no way around it.
+  assert.equal(f.run(['superagent','permissions',f.name,'--grant','owner','--project','sample']).status,0);
+  refused({decision:'Accept all recommendations.',reason:'I hold owner authority.'},/owner's own decision for each question/);
+  // Nor is continuing the conversation directly as the owner.
+  const continuation=join(f.state,'continue.txt');writeFileSync(continuation,'1. no 2. CSV 3. toolbar');
+  const continued=f.run(['intake',f.config,continuation,held.id,'--json'],f.name);
+  assert.equal(continued.status,1,continued.stdout);
+  assert.match(continued.stderr,/owner's own decision for each question/);
+  // Under owner authority the brief offers no way to ask the Orchestrator around the round, and a send to the goal is refused (#77 review).
+  const commands:string[]=JSON.parse(f.run(['superagent','brief',event,'--json'],f.name).stdout).commands;
+  assert.ok(commands.some(command=>command.startsWith('crucible superagent answer ')),commands.join('\n'));
+  assert.equal(commands.some(command=>/^crucible (?:send|intake) /.test(command)),false,commands.join('\n'));
+  const sent=f.run(['send',held.id,continuation,'--reason','Ask about the round.'],f.name);
+  assert.equal(sent.status,1,sent.stdout);
+  assert.match(sent.stderr,/owner's own decision for each question[^\n]*crucible superagent answer/);
+  assert.equal(f.store.intake(held.id).messages.length,held.messages.length,'nothing reached the Orchestrator');
+  // Every question needs its own entry, and only the round's questions.
+  refused({ownerDecisions:[{question:1,decision:'No.'},{question:2,decision:'CSV.'}],reason:'The owner answered in the chat.'},/question 3/);
+  refused({ownerDecisions:[{question:1,decision:'No.'},{question:2,decision:'CSV.'},{question:3,decision:'Toolbar.'},{question:4,decision:'Extra.'}],
+    reason:'The owner answered in the chat.'},/question 4/);
+  refused({ownerDecisions:[{question:1,decision:'No.'},{question:2,decision:' '},{question:3,decision:'Toolbar.'}],reason:'The owner answered in the chat.'},/question 2/);
+  refused({ownerDecisions:[{question:1,decision:'No.'}],decision:'CSV',reason:'Both.'},/either answer, decision or ownerDecisions/);
+  const accepted=answer({ownerDecisions:[{question:1,decision:'No, leave archived rows out.'},{question:2,decision:'CSV.'},
+    {question:3,decision:'Yes, the list toolbar.'}],reason:'The owner answered each question in the chat.'});
+  assert.equal(accepted.status,0,accepted.stderr);
+  const reply=f.store.intakes().filter(item=>item.id===held.id||item.continuationOf===held.id).flatMap(item=>item.messages)
+    .findLast(message=>message.role==='user')!;
+  assert.match(reply.content,/^The owner's own decisions[^\n]*relayed by superagent lookout/);
+  for(const line of ['Q1: No, leave archived rows out.','Q2: CSV.','Q3: Yes, the list toolbar.'])assert.ok(reply.content.includes(line),reply.content);
+  // The owner's own answer needs no attestation.
+  const owned=asked('Plan the import with grill-with-docs.');
+  const file=join(f.state,'owner.json');
+  writeFileSync(file,JSON.stringify({decision:'1. No. 2. CSV. 3. Toolbar.',reason:'My decisions.'}));
+  const mine=f.run(['superagent','answer',owned.event,file,'--json']);
+  assert.equal(mine.status,0,mine.stderr);
 });

@@ -98,19 +98,18 @@ test('an escalation S raised never reaches S as an event and reaches its chat on
   assert.equal(queue.acknowledge('lookout',escalation.id),true);
 });
 
-test('a delivered goal-ended event is settled automatically, not pushed and not escalated (public #55)',async t=>{
+test('a delivered goal-ended event is settled automatically and never escalated; a connected chat is still sent it once (public #55, #83)',async t=>{
   const {queue}=fixture(t);
   install(queue,'lookout',start-1);
   queue.connectSuperagentChat({name:'lookout'},'chat',start);
-  observe(queue,start+1,['g'],[]);
-  observe(queue,start+2,[],[ended('g','delivered','sample','abc1234')]);
-  const view=queue.superagents.snapshot(start+3).events.find(item=>item.event.kind==='goal-ended')!;
-  assert.equal(view.status,'handled');
-  const pushed=queue.reserveChatSend('lookout',start+4,5_000);
-  assert.ok(!pushed||'event' in pushed&&pushed.event.kind!=='goal-ended','the ending is not pushed');
-  const waited:WatchEvent[]=[];
-  for(let event;(event=await queue.wait('lookout',{timeoutMs:0}));)waited.push(event);
-  assert.deepEqual(waited.filter(event=>event.kind==='goal-ended'),[]);
+  observe(queue,start+1,['g','h'],[]);
+  observe(queue,start+2,['h'],[ended('g','delivered','sample','abc1234')]);
+  assert.equal(queue.superagents.snapshot(start+3).events.find(item=>item.event.kind==='goal-ended')!.status,'handled','nothing waits for a pick-up');
+  const pushed=queue.reserveChatSend('lookout',start+4,5_000)!;
+  assert.ok('event' in pushed&&pushed.event.kind==='goal-ended','the ending is pushed to the connected chat');
+  queue.settleChatSend(pushed,undefined,0,start+4);
+  assert.equal(queue.superagents.snapshot(start+5).events.find(item=>item.event.kind==='goal-ended')!.status,'handled');
+  assert.equal(queue.reserveChatSend('lookout',start+6,5_000),undefined,'it is sent once');
   queue.tickSuperagent(start+limits.pickupMs*3);
   const ending=idOf(queue,start+limits.pickupMs*3,'goal-ended','g');
   assert.deepEqual(events(queue,start+limits.pickupMs*3).filter(event=>event.kind==='escalation'&&event.relatedEvent===ending),[]);
@@ -118,6 +117,21 @@ test('a delivered goal-ended event is settled automatically, not pushed and not 
   assert.equal(settled.length,1);
   assert.equal(settled[0]!.goal,'g');
   assert.match(settled[0]!.decision,/^auto: delivered, commit abc1234/);
+});
+
+test('a delivered goal-ended event with no connected chat is settled at once and not offered (public #55)',async t=>{
+  const {queue}=fixture(t);
+  install(queue,'lookout',start-1);
+  observe(queue,start+1,['g'],[]);
+  observe(queue,start+2,[],[ended('g','delivered','sample','abc1234')]);
+  assert.equal(queue.superagents.snapshot(start+3).events.find(item=>item.event.kind==='goal-ended')!.status,'handled');
+  const waited:WatchEvent[]=[];
+  for(let event;(event=await queue.wait('lookout',{timeoutMs:0}));)waited.push(event);
+  assert.deepEqual(waited.filter(event=>event.kind==='goal-ended'),[]);
+  queue.tickSuperagent(start+limits.pickupMs*3);
+  const ending=idOf(queue,start+limits.pickupMs*3,'goal-ended','g');
+  assert.deepEqual(events(queue,start+limits.pickupMs*3).filter(event=>event.kind==='escalation'&&event.relatedEvent===ending),[]);
+  assert.match(queue.superagents.autoSettledEndings(start)[0]!.decision,/^auto: delivered, commit abc1234/);
 });
 
 test('a plain watcher or hook still reads a delivered ending the superagent queue settled automatically (public #55)',async t=>{

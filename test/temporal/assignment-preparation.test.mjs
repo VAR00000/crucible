@@ -38,6 +38,7 @@ for(const configured of [false,true])test(`contribution preparation preserves fu
     {id:'owner',owner:'owner',outcome:'Deliver export',acceptance:['Preserve inputs'],project,directory:join(root,'team'),effect:'change',...(configured?{rolePolicy:1}:{})},
     {base,assignments:[{key:'export',outcome,acceptance:['Cover filters and preservation']}]},
     [{job:randomUUID(),author:randomUUID(),verifier:randomUUID()}]);
+  assert.ok(child.review.livePatches.includes('hold-vanished-verifier'),'#920: a contribution Review records the patch decisions');
   for(const invocation of [child.invocation,child.review.invocation]){
     assert.ok(invocation.agent.name.length<=100,'Copilot rejects session names longer than 100 characters');
     assert.doesNotMatch(invocation.agent.name,/[\x00-\x1f\x7f]/);

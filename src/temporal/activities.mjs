@@ -22,6 +22,7 @@ import {publicationGoal,sweepClosedPublication} from './publication-sweep.mjs';
 import {integrationMessageMs,ticketIntegrationAdmission} from './ticket-integration.ts';
 import {readGoal} from './goal-preparation.ts';
 import {GitDelivery,UncommittedChangesError} from '../git.ts';
+import {changedProjectFileError} from '../project-file-gate.ts';
 import {createHash} from 'node:crypto';
 import {validateIntakeReply} from '../planning.ts';
 import {publishInvocationArtifact,readInvocationInput,retainInvocationInput} from '../invocation-input.ts';
@@ -214,7 +215,11 @@ export async function canRetainCheckReview(spec,verdict,sourceMvp){
   }catch{return false;}
 }
 
-export async function reviewCandidate(invocation,base,publishedRecovery){
+/**
+ * `project` ({repo,configFile}, the registered project) asks for the project-file gate (#923) on a fresh capture: the Developer's submission.
+ * Re-reads of a captured candidate and published recovery do not gate, so they cannot disagree with the capture they check.
+ */
+export async function reviewCandidate(invocation,base,publishedRecovery,project){
   try{
     const git=new GitDelivery(),candidate=await git.candidate(invocation.cwd);
     // Exit 1 means "not an ancestor"; any other failure (a missing object, a broken worktree) is not the Developer's to fix.
@@ -236,6 +241,8 @@ export async function reviewCandidate(invocation,base,publishedRecovery){
     // The Developer must account for source left outside the commit. Ignored outputs may stay in the worktree.
     const untracked=await git.untracked(invocation.cwd);
     if(untracked.length)return {finding:`Commit these files or add them to .gitignore, then submit again: ${untracked.slice(0,20).join(', ')}${untracked.length>20?` and ${untracked.length-20} more`:''}`,repairable:true};
+    const brokenProjectFile=project&&!publishedRecovery&&await changedProjectFileError(git,invocation.cwd,base,candidate,project);
+    if(brokenProjectFile)return {finding:brokenProjectFile,repairable:true};
     return {candidate};
   }
   catch(error){

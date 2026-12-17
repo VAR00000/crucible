@@ -81,7 +81,7 @@ export function removeWatchProject(db:DatabaseSync,project:string,goals:string[]
   const seqs=JSON.stringify(db.prepare(`${eventSeqs()} UNION SELECT seq FROM watch_events
     WHERE json_extract(body,'$.relatedEvent') IN (SELECT value FROM json_each(?))`).all(project,list,removed).map(row=>Number(row.seq)));
   for(const table of ['watch_open_holds','watch_reads','watch_acknowledged','watch_pending_holds','watch_priority_reads','watch_goal_ending_reads',
-    'watch_seen','watch_superagent_chat_sent','watch_superagent_deliveries','watch_superagent_work'])
+    'watch_seen','watch_superagent_chat_sent','watch_superagent_chat_filtered','watch_superagent_chat_owed','watch_superagent_deliveries','watch_superagent_work'])
     if(exists(db,table))db.prepare(`DELETE FROM ${table} WHERE seq IN (SELECT value FROM json_each(?))`).run(seqs);
   db.prepare("DELETE FROM watch_meta WHERE key IN (SELECT 'resolved-wake:'||value FROM json_each(?)) OR key IN (SELECT 'goal-ended:'||value FROM json_each(?))").run(removed,list);
   const events=Number(db.prepare('DELETE FROM watch_events WHERE seq IN (SELECT value FROM json_each(?))').run(seqs).changes);

@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {FactoryStore} from './store.ts';
 import {allProjects,type SuperagentSnapshot} from './superagent-queue.ts';
 import {WatchQueue} from './watch-queue.ts';
-import {chatSessionMissing,chatUnreachableLine,dashboardBanner,isDashboardBannerSummary,type WatchKind} from './watch-events.ts';
+import {chatMissedLine,chatSessionMissing,chatUnreachableLine,dashboardBanner,isDashboardBannerSummary,type WatchKind} from './watch-events.ts';
 
 const deferralText=(deferred:NonNullable<SuperagentSnapshot['events'][number]['deferred']>)=>
   `Deferred: ${deferred.reason}`+(deferred.goal?` (waits for goal ${deferred.goal} to land)`:deferred.until?` (until ${deferred.until})`:'');
@@ -67,7 +67,10 @@ export function withSuperagentDashboard(view:DashboardView,superagent:Superagent
     else if(!isDashboardBannerSummary(event.reason)&&!legacyBanners.has(event.reason))legacyBanners.set(event.reason,event.id);
   }
   // The queue raises this warning for a chat whose session cannot be found, so the page shows it beside the other warnings.
-  const chatLines=(superagent.registrations??[]).flatMap(({name,chat})=>chat&&chatSessionMissing(chat.failure)?[chatUnreachableLine(name,chat.failure!)]:[]);
+  const chatLines=(superagent.registrations??[]).flatMap(({name,chat})=>[
+    ...chat&&chatSessionMissing(chat.failure)?[chatUnreachableLine(name,chat.failure!)]:[],
+    // A subscribed event the chat never got shows here, so the owner does not wait on a delivery message that never comes (public #83).
+    ...chat?.missed?.length?[chatMissedLine(name,chat.missed.map(item=>item.event))]:[]]);
   const lines=[...chatLines,...superagent.notices??[]];
   view={...view,banners:[...view.banners,...lines.filter(line=>!view.banners.includes(line))]};
   const bannerKeys=view.banners.map(line=>dashboardBanner(line).key);

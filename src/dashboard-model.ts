@@ -1,4 +1,5 @@
 import type {CaseHold,CaseOverride} from './case-dispatch.ts';
+import type {OwnerRound} from './intake-workflow.ts';
 // The dashboard's view model: plain facts in, what the owner reads out. No I/O here; dashboard-data.ts gathers the facts.
 import type {LiveWorkerModel} from './native-worker-model.ts';
 import {blockedRoots,clip,readableFinding,readableText,readFinding,ruleName,ruleOf,type Rule} from './outcome-text.ts';
@@ -182,6 +183,8 @@ export interface GoalFacts {
   deliveryStartProblem?:ReturnType<typeof deliveryStartProblem>;
   /** The route the Orchestrator took ("grill-with-docs, then architecture, ...") and the planning conversation. */
   route?:string; conversation?:{role:'user'|'assistant';text:string}[];
+  /** The open planning question is a round of a human-facing skill route: the owner answers each question (public #77). */
+  ownerRound?:OwnerRound;
   /** How the goal's workers run: yolo (full access, no prompts) or sandboxed (Codex asks before leaving its sandbox). */
   permission?:'yolo'|'sandboxed'|'mixed';
   workers?:LiveWorkerModel[];
@@ -364,6 +367,8 @@ export interface GoalView {
   /** A request split into several tickets: how many and by which route. */
   split?:{count:number;route?:string};
   conversation?:{role:'user'|'assistant';text:string}[];
+  /** The open planning question is a round of a human-facing skill route: the owner answers each question (public #77). */
+  ownerRound?:OwnerRound;
   permission?:'yolo'|'sandboxed'|'mixed';
   workers?:LiveWorkerModel[];
   /** The request the Approve and Decline buttons answer. */
@@ -1402,7 +1407,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     ...(goal.release?{release:goal.release}:{}),
     startedAt:earliest(turnsAt,goal.startedAt),temporal:goal.temporal,outcomes,stale:goal.unavailable||undefined,
     ...(goal.historyMissing?{historyMissing:true}:{}),
-    ...(goal.conversation?.length?{conversation:goal.conversation}:{}),...(goal.permission?{permission:goal.permission}:{}),
+    ...(goal.conversation?.length?{conversation:goal.conversation}:{}),...(goal.ownerRound?{ownerRound:goal.ownerRound}:{}),...(goal.permission?{permission:goal.permission}:{}),
     ...(goal.workers?.length?{workers:goal.workers}:{}),
     ...(goal.outcomes.length>1?{split:{count:goal.outcomes.length,...(goal.route?{route:goal.route}:{})}}:{})};
   const front = [planningStep(goal),ticketStep(goal),...(outcomes.length===1?[]:overrides.map(item=>({

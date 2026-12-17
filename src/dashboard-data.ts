@@ -53,7 +53,7 @@ import {dispatchedIssueLocation,githubIssueBudget,readDispatchedGithubIssue,vali
 import {MERGE_CONFLICT_STAGE,SENT_BACK_STAGE,submissionRejection} from './loop-controller.ts';
 import {inScopeReports,suppliedAssignment,suppliedInvariants,type Invariant} from './invariant-verdict.ts';
 import {installedGit,windowsLongPathWarning} from './windows-long-paths.ts';
-import {openIntakeQuestion} from './intake-workflow.ts';
+import {openIntakeQuestion,ownerRound} from './intake-workflow.ts';
 import {dependentOffers,retainedGoalCapture,retainedPlan,settledRetryReport,verifyDependentOffer} from './dependent-tickets.ts';
 import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
 import {installationRelease,formatVersion,installedCommit,readPackageVersion} from './release.ts';
@@ -1419,7 +1419,7 @@ export class DashboardData {
       aggregateHold:report?.aggregateHold,
       historyMissing:!!admission?.runId && !endpointUnavailable && this.missing.has(admission.runId) && !this.health.value?.runs.has(admission.runId),
       temporal:admission?.runId?temporal(admission.workflowId,admission.runId):undefined,
-      ...(route?{route}:{}),conversation:messages.map(message=>({role:message.role,text:message.content.trim().slice(0,8000)})),
+      ...(route?{route}:{}),...(round=>round?{ownerRound:round}:{})(ownerRound(intake)),conversation:messages.map(message=>({role:message.role,text:message.content.trim().slice(0,8000)})),
       ...(planning?.now?{planningTail:{role:'Orchestrator',text:planning.now,at:planning.at}}:{}),
       // A split request that resolves a parent ticket names it, so the project graph can show the parent resolved.
       ...((ref=>{const id = ref && /\/issues\/(\d+)$/.exec(ref)?.[1];return id && plan.length>1 ? {parent:{label:'#'+id,url:ref!,title:intake.brief?.ticket?.title??''}} : {};})(intake.brief?.ticket?.ref)),

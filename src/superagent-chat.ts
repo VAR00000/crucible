@@ -46,6 +46,10 @@ export function chatMessage(claim:ChatClaim) {
     `Project: ${project}`,`Goal: ${clip(goal??'none',120)}`,`Ticket: ${ticket}`,`Reason: ${clip(reason,300)}`,
     // The event's JSON keeps the full warning text; the chat line shows its start.
     ...kind==='banner'&&detail?[`Warning: ${clip(detail,300)}`]:[],...kind==='banner'&&warningKey?[`Warning key: ${clip(warningKey,120)}`]:[],
+    // A round of a human-facing skill route is the owner's (public #77): it reaches them in full, and only their decisions answer it.
+    ...kind==='needs-owner'&&claim.event.audience==='owner'?[`Route: ${clip(claim.event.route??'grilling',60)}`,
+      'Audience: owner. Read the brief, put every question to the owner in full (context, options, recommendation) in the chat, never condensed, '+
+      'and answer only with their own decision for each question as ownerDecisions.']:[],
   ];
   // The owner's copy of this superagent's own escalation: plain text for the owner, nothing to claim or answer (public #59).
   if(kind==='escalation'&&claim.event.superagent===claim.name)
@@ -73,6 +77,10 @@ export function chatMessage(claim:ChatClaim) {
       'Follow the crucible-intake skill: claim, run crucible intake with the request (or ask the owner), then',
       `crucible superagent complete ${id} --intake <id> --reason "<result>" --as ${claim.name}`].join('\n');
   }
+  // A delivered goal's ending is information: the chat acts on it (the owner's next step), with nothing to claim (public #83).
+  if(kind==='goal-ended'&&claim.event.state==='delivered')
+    return [...lines,'State: delivered',...claim.event.commit?[`Commit: ${clip(claim.event.commit,80)}`]:[],
+      'Nothing to claim or answer. Continue the plan that waited on this goal.'].join('\n');
   if(kind==='hold-resolved'&&resolution){
     lines.push(`Resolved event: ${relatedEvent}`,`Resolved by ${resolution.actor} at ${resolution.at}`,`Decision: ${clip(resolution.decision,300)}`);
     if(note)lines.push(clip(note,300));

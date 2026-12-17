@@ -635,6 +635,37 @@ test('setup status says a request is not linked when the remote has a tracker bu
   assert.ok(status.readiness.some(finding=>finding.kind==='tracker'&&/not linked/.test(finding.reason)),JSON.stringify(status.readiness));
 });
 
+test('setup status checks an Azure DevOps binding at bind time: the work item type, the permission, and a working binding (public #80)',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-setup-tracker-az-')),state=join(root,'state'),repo=join(root,'sample');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(repo);
+  const git=(...args:string[])=>execFileSync('git',['-C',repo,...args],{stdio:'pipe'});
+  git('init','-b','main');
+  const tracker={type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'};
+  writeFileSync(join(repo,'crucible.json'),JSON.stringify({id:'sample',repo:'.',target:'main',tracker,checks:[]}));
+  git('add','crucible.json');
+  git('-c','user.name=t','-c','user.email=t@example.com','commit','-m','Configure Crucible');
+  t.mock.method(process,'cwd',()=>repo);
+  useGlobalConfig(t,join(root,'global.json'));
+  const {env}=fakeTrackerTools(root);
+  for(const key of ['AZ_EXECUTABLE','FAKE_TRACKER_LOG','FAKE_AZ_TYPES','FAKE_AZ_DENY_CREATE']){
+    const previous=process.env[key];
+    t.after(()=>previous===undefined?delete process.env[key]:process.env[key]=previous);
+  }
+  process.env.AZ_EXECUTABLE=env.AZ_EXECUTABLE;process.env.FAKE_TRACKER_LOG=env.FAKE_TRACKER_LOG;
+  const {readSetupStatus}=await import('../src/setup-status.ts');
+  process.env.FAKE_AZ_TYPES='Epic,Feature,Product Backlog Item,Task,Bug';
+  const scrum=await readSetupStatus(state,undefined,{localAppData:root});
+  assert.match(scrum.repository.tracker.reason,/creates Product Backlog Item work items/);
+  process.env.FAKE_AZ_TYPES='Epic,Task';
+  const unknown=await readSetupStatus(state,undefined,{localAppData:root});
+  assert.equal(unknown.repository.tracker.status,'missing');
+  assert.match(unknown.repository.tracker.reason,/cannot create tickets.*tracker\.workItemType/s);
+  process.env.FAKE_AZ_TYPES='Epic,Issue,Task';process.env.FAKE_AZ_DENY_CREATE='1';
+  const denied=await readSetupStatus(state,undefined,{localAppData:root});
+  assert.match(denied.repository.tracker.reason,/cannot create Issue work items.*Create work item/s);
+});
+
 test('setup status --verify-checks runs the mutation check with HERDR_MUTATION_FILES, as a delivery does (#74)',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-setup-mutation-')),repo=join(root,'repo'),state=join(root,'state'),file=join(repo,'crucible.json');
   t.after(()=>rmSync(root,{recursive:true,force:true}));

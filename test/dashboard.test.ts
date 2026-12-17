@@ -2049,18 +2049,55 @@ test('the project graph reads the configured tracker queue with priority fallbac
   assert.match((await read()).note??'',/retained work/);
   writeFileSync(fixtures,JSON.stringify([null,{...row(60),title:''}]));
   assert.match((await read()).note??'',/retained work/);
-  const az=(id:number,itemProject='Shop',state='Active')=>({id,url:'https://dev.azure.com/acme/_apis/wit/workItems/'+id,
-    fields:{'System.Title':'Work item '+id,'System.TeamProject':itemProject,'System.State':state,
-      'System.Description':'<div>Depends on <b>#7</b></div>','System.Tags':id===8?'feature; Priority: High':undefined}});
-  const azure=await read('azure',{FAKE_AZ_QUERY_OUTPUT:JSON.stringify([az(7),az(8),az(10,'Other'),az(12,'Shop','Closed')])});
+  const az=(id:number,project='Shop',state='Active')=>({id,title:'Work item '+id,project,state,area:'Shop',
+    description:'<div>Depends on <b>#7</b></div>',...(id===8?{tags:'feature; Priority: High'}:{})});
+  const azItems=join(state,'az-items.json');
+  writeFileSync(azItems,JSON.stringify([az(7),az(8),az(10,'Other'),az(12,'Shop','Closed')]));
+  const azure=await read('azure',{FAKE_AZ_ITEMS_FILE:azItems});
   assert.deepEqual(azure.issues.map(item=>[item.label,item.url]),[
     ['AB#8','https://dev.azure.com/acme/Shop/_workitems/edit/8'],['AB#7','https://dev.azure.com/acme/Shop/_workitems/edit/7'],
   ]);
   assert.deepEqual(azure.issues[0]!.dependencies,[azure.issues[1]!.identity]);
-  const azRead=calls().at(-1)!;
-  assert.deepEqual(azRead.args.slice(0,4),['boards','query','--project','Shop']);
-  assert.match(azRead.args[5]!,/\[System.State\] <> 'Closed'.*\[System.AreaPath\] = 'Shop'/);
+  const azRead=calls().findLast(call=>call.action==='wiql')!;
+  assert.deepEqual(azRead.args.slice(0,4),['devops','invoke','--area','wit']);
+  assert.match((azRead.patch as unknown as {query:string}).query,/\[System.State\] NOT IN \([^)]*'Closed'[^)]*\).*\[System.AreaPath\] = 'Shop'/);
   assert.deepEqual(azRead.args.slice(-4),['--org','https://dev.azure.com/acme','--output','json']);
+});
+
+// #79: a shared Azure DevOps project is never listed whole. Without a scope the queue holds only the work items Crucible filed or bound,
+// says how to set a scope, and each row carries a short description.
+test('an Azure DevOps tracker queue lists its scope and the work items Crucible filed or bound, with descriptions',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-project-tracker-scope-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const {env,calls}=fakeTrackerTools(state);
+  const items=join(state,'items.json');
+  writeFileSync(items,JSON.stringify([
+    {id:1,title:'Other team epic',area:'Shop\\Payments',description:'<div>Owned by someone else</div>'},
+    {id:10,title:'Widgets feature',area:'Shop\\Widgets'},
+    {id:11,title:'Widget sizes',parent:10,area:'Shop\\Widgets',description:'<div>Add <b>small</b> &amp; large sizes.</div><div>Queue position 1</div>'},
+    {id:30,title:'Filed by Crucible',description:'x'.repeat(400)},
+    {id:31,title:'Bound by the superagent'},
+  ]));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const azure={type:'azure-devops' as const,organization:'https://dev.azure.com/acme',project:'Shop'};
+  const project={id:'p',repo:state,target:'main',checks:[],tracker:azure};
+  store.registerProject(project);
+  store.registerProject({...project,id:'scoped',tracker:{...azure,scope:{kind:'parent',value:'10',inferred:true}}});
+  const filed=store.createIntake('p','File a ticket');
+  store.claimTicket({intake:filed.id,outcome:'outcome',title:'Filed',ticket:{tracker:'azure-devops',id:'30',url:'https://dev.azure.com/acme/Shop/_workitems/edit/30'}});
+  store.createIntake('p','Work on AB#31',{requestedIssue:{url:'https://dev.azure.com/acme/Shop/_workitems/edit/31',id:'31',tracker:'azure-devops'}});
+  store.close();
+  const read=(id:string)=>readProjectTrackerQueue(state,id,{...env,FAKE_AZ_ITEMS_FILE:items});
+  const unscoped=await read('p');
+  assert.deepEqual(unscoped.issues.map(issue=>issue.label),['AB#30','AB#31'],'Never the other teams\' items');
+  assert.match(unscoped.note??'',/no scope.*crucible setup tracker scope/i);
+  assert.equal(unscoped.issues[0]!.summary,'x'.repeat(199)+'…');
+  assert.equal(unscoped.issues[1]!.summary,undefined);
+  const scoped=await read('scoped');
+  assert.deepEqual(scoped.issues.map(issue=>[issue.label,issue.summary]),[['AB#11','Add small & large sizes.']]);
+  assert.equal(scoped.note,undefined);
+  assert.ok(calls().filter(call=>call.action==='wiql').every(call=>/\[Source\]\.\[System\.Id\] = 10/.test((call.patch as unknown as {query:string}).query)),
+    'No listing queries the whole project: only the scope\'s subtree, and named work items read by id');
 });
 
 test('the project graph endpoint reads only the selected registered tracker',async t=>{
@@ -3279,12 +3316,14 @@ test('the dashboard confirms every delivery commit across the target and a separ
   const {env}=fakeTrackerTools(state);
   const issues=join(state,'open-issues.json');
   writeFileSync(issues,JSON.stringify([['45','P1'],['42','P0'],['46','P0']].map(([id,priority])=>({
-    number:Number(id),title:'Issue '+id,html_url:'https://github.com/acme/widgets/issues/'+id,updated_at:at(2),labels:[{name:priority}]}))));
+    number:Number(id),title:'Issue '+id,html_url:'https://github.com/acme/widgets/issues/'+id,updated_at:at(2),labels:[{name:priority}],
+    body:'Export the **monthly** totals.\n\nMore detail.'}))));
   const tracker=await readProjectTrackerQueue(state,'p',{...env,FAKE_GH_OPEN_ISSUES_FILE:issues});
   const boards=(view:DashboardView,now=NOW)=>nowBoard(view,projectBlocks(view,now),new Map([['p',tracker]]),now);
   assert.deepEqual(boards(snapshot).map(({id,count,rows})=>[id,count,rows.map(row=>row.goal?.id??row.ticket)]),[
     ['needs',1,[draft.id]],['running',1,[running.id]],['queued',2,['#46','#45']],['delivered',1,[intake.id]]]);
   assert.equal(boards(snapshot).find(section=>section.id==='queued')?.rows[0]?.updated,at(2));
+  assert.equal(boards(snapshot).find(section=>section.id==='queued')?.rows[0]?.summary,'Export the **monthly** totals.','A queued row carries its short description (#79)');
   assert.equal(boards(snapshot,NOW+86400_000).at(-1)?.count,0);
   const projectMetrics=(days:7|30,now=NOW)=>Object.fromEntries(projectStats(snapshot,'p',days,now).map(metric=>[metric.id,metric]));
   const stats=projectMetrics(7);
@@ -7100,6 +7139,8 @@ for (const retainedOnly of [false,true]) test(`a delivered rerun offers one cont
   const delegated=await readGoalPlan(manifest);
   assert.deepEqual(delegated,[{key:'panel',dependencies:[],effect:'change'},{key:'export',dependencies:['panel'],effect:'change'}]);
   const [developer,,review]=await prepareGoalOutcome(manifest,delegated[0],'panel');
+  // #920: the decisions a late patched() cannot answer in a replaying activation travel in the Review input.
+  assert.ok(review.livePatches?.includes('retry-vanished-verifier')&&review.livePatches.includes('hold-vanished-verifier'));
   assert.equal(await git.command(developer.cwd,'rev-parse','HEAD'),delivered);
   assert.deepEqual(review.team.acceptance,[`The panel reads the count from ${delivered}.`]);
   assert.ok(!(await snapshot(restarted)).needsYou.some(goal=>goal.id===rerun.id));
@@ -7709,6 +7750,7 @@ test('Remove project sits beside Archive project, previews what goes, and needs 
   assert.ok(script.indexOf("label:'Archive project'")>0&&script.indexOf("label:'Remove project'")>script.indexOf("label:'Archive project'"),'the button is in the project menu beside Archive project');
   assert.match(script,/\/api\/project-removal\?/,'it loads the preview');
   assert.match(script,/Type the project ID to confirm/,'it asks for the typed ID');
+  assert.match(script,/'remove-project':600_000/,'removal outlasts the usual 30 second limit of an action');
   assert.match(script,/box\.checked/,'identities are a checkbox');
   const state = mkdtempSync(join(tmpdir(),'hf-remove-'));
   const store = new FactoryStore(join(state,'factory.sqlite'));
@@ -9739,6 +9781,49 @@ test('the superagent dashboard snapshot shows a delivered ending as settled auto
   const {resolution}=queue.superagents.event(view.event.id);
   assert.match(resolution?.decision??'',/^auto: delivered/);
   assert.equal(resolution?.actor,'auto');
+});
+
+test('a delivered ending is settled at once and still reaches a connected chat, and the Superagent page flags one the chat never got (public #83)',async t=>{
+  const {superagentDefaults}=await import('../src/superagent-queue.ts');
+  const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
+  const {chatMessage}=await import('../src/superagent-chat.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-chat-endings-'));
+  const queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const start=Date.now()-3_600_000;
+  queue.installSuperagent({name:'lookout',credential:randomUUID(),tokenHash:hashSuperagentToken('lookout'),tool:'claude',...superagentDefaults},start);
+  queue.connectSuperagentChat({name:'lookout'},'chat',start);
+  const ending=(goal:string,time:number)=>{
+    queue.observe({time:new Date(time).toISOString(),complete:true,active:[goal],uncertain:[],candidates:[]});
+    queue.observe({time:new Date(time+1).toISOString(),complete:true,active:[],uncertain:[],candidates:[
+      {key:goal+'-ended',event:{kind:'goal-ended',project:'sample',goal,ticket:null,state:'delivered',reason:'Goal delivered.'}}]});
+    return queue.superagents.snapshot(time+2).events.find(item=>item.event.kind==='goal-ended'&&item.event.goal===goal)!;
+  };
+  // The ending is settled when observed (nothing to pick up), and the chat is still owed one message about it.
+  const first=ending('first',start);
+  assert.equal(first.status,'handled');
+  const claim=queue.reserveChatSend('lookout',start+3,5_000)!;
+  assert.ok('event' in claim&&claim.event.id===first.event.id);
+  assert.match(chatMessage(claim),/State: delivered/);
+  queue.settleChatSend(claim,undefined,0,start+4);
+  assert.equal(queue.superagents.snapshot(start+5).events.find(item=>item.event.id===first.event.id)?.status,'handled');
+  // A second ending the chat cursor skipped, as in the report: the page warns about it with the commands to read it.
+  const second=ending('second',start+10);
+  const db=(queue as unknown as {db:import('node:sqlite').DatabaseSync}).db;
+  db.prepare("UPDATE watch_superagent_chats SET cursor=cursor+100 WHERE name='lookout'").run();
+  db.prepare('DELETE FROM watch_superagent_chat_owed').run();
+  const view=structuredClone(fixtureStates(Date.now()).running!);
+  const dashboard=withSuperagentDashboard(view,queue.superagents.snapshot(Date.now()));
+  // Every open event the skip passed is named, the ending included.
+  const warning=dashboard.banners.find(line=>/^Superagent lookout: \d+ events? never reached its chat/.test(line));
+  assert.ok(warning,JSON.stringify(dashboard.banners));
+  assert.ok(warning.includes(second.event.id));
+  assert.match(warning,/crucible superagent brief <event> --as lookout/);
+  // The warning keeps one key for the identity as its list changes, and reading the events clears it.
+  const {dashboardBanner}=await import('../src/watch-events.ts');
+  assert.equal(dashboardBanner(warning).key,'chat-missed:lookout');
+  queue.clearMissedChatEvents('lookout','Shown by crucible superagent resume.',Date.now());
+  assert.ok(!withSuperagentDashboard(view,queue.superagents.snapshot(Date.now())).banners.some(line=>/never reached its chat/.test(line)));
 });
 
 test('the Superagent page shows each listener status from the one reach function doctor also uses (#72)',async()=>{

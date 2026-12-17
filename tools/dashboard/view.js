@@ -851,7 +851,7 @@ function nowRows(snapshot,blocks,trackers,now) {
     else if(!known.has(key)&&!known.has(JSON.stringify([project,issue.url]))) {
       const outcome={key:issue.identity,ticket:issue,title:issue.title,state:'queued',step:'Up next',inProgressElsewhere:issue.inProgressElsewhere};
       add({id:'tracker/'+key,project,ticket:issue.label,title:issue.title,url:issue.url,priority:issue.priority,updated:issue.updatedAt,
-        chip:outcomeStatus(outcome)},'queued');
+        ...(issue.summary?{summary:issue.summary}:{}),chip:outcomeStatus(outcome)},'queued');
     }
   }
   return [...results.values()];

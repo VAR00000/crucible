@@ -9,19 +9,33 @@ import {priceSources,recommendCostBudgets,unpricedRoles} from './cost-budget.ts'
 import {factoryRoot} from './dashboard-launch.ts';
 import {readProjectSetup,registeredProjects} from './dashboard-project.ts';
 import {selectProject} from './project-selection.ts';
+import {readProjectDrift} from './project-sync.ts';
 import {parseProjectChecks} from './project.ts';
 import {localProjectGit,uncommittedProjectFile} from './project-setup-findings.ts';
 import {setupCheckResults} from './setup-checks.ts';
 import {FactoryStore} from './store.ts';
 import {invocationTimeouts} from './timeouts.ts';
-import {assertPrivateRemoteWriterOrigin,trackerLinkHint} from './tracker.ts';
+import {assertPrivateRemoteWriterOrigin,openTracker,parseTrackerConfig,projectTracker,trackerLinkHint} from './tracker.ts';
+import {describeTrackerScope,trackerScopeCommand} from './tracker-scope.ts';
 import {staleChangeText,startGrantFreshness} from './superagent-start.ts';
 import {chatMatch,readSuperagentSetup} from './watch-queue.ts';
 import {chatInboundWarning} from './claude-inbound.ts';
 import {chatToolName} from './chat-cli.ts';
 import type {SuperagentTool} from './superagent-queue.ts';
 
-type SetupState='done'|'missing'|'declined'|'failing';
+/** `unverified`: the stage is set but a network check of it could not finish (a timeout or a passing error); it is not missing. */
+type SetupState='done'|'missing'|'declined'|'failing'|'unverified';
+/** Setup status checks the tracker binding over the network; each az call gets this long, not the goal's 60 s. */
+export const SETUP_TRACKER_TIMEOUT_MS=15_000;
+/** #79: an Azure DevOps queue lists its scope; the owner confirms an inferred one or sets one. */
+function trackerScopeLine(tracker:{type:string;scope?:Parameters<typeof describeTrackerScope>[0];areaPath?:string}){
+  if(tracker.type!=='azure-devops')return '';
+  if(tracker.scope)return ' The tracker queue lists '+describeTrackerScope(tracker.scope)+', plus the work items Crucible files or binds.'+
+    (tracker.scope.inferred?' Confirm it, or change it with '+trackerScopeCommand+'.':'');
+  if(tracker.areaPath)return ' The tracker queue lists the work items in area path '+tracker.areaPath+', plus the work items Crucible files or binds.';
+  return ' The tracker has no scope, so the queue lists only the work items Crucible files or binds, never the whole project. Set one with '+
+    trackerScopeCommand+'.';
+}
 const item=(status:SetupState,reason:string)=>({status,reason});
 type SetupConfiguration=NonNullable<Awaited<ReturnType<typeof readProjectSetup>>['config']>;
 
@@ -69,10 +83,20 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const pending=(key:string,reason:string)=>declined.includes(key)?item('declined','The owner declined this setup step.'):item('missing',reason);
   const id=details.identity?.id??registered?.id??(typeof config?.id==='string'?config.id:undefined);
   const unreadable=(section:string,reason:string)=>item('missing',section+' could not be read. '+reason);
+  // Whether the binding can create tickets (CLI, sign-in, Azure DevOps work item type and permission) is checked here, not on the first goal (#80).
+  const bindingCheck=!configurationUnavailable&&!trackerProblem&&!trackerDeclined&&tracker.type==='azure-devops'?
+    await openTracker(projectTracker({repo:path,tracker:(()=>{try{return config?.tracker===undefined?registered?.tracker:parseTrackerConfig(config.tracker);}catch{return undefined;}})()}),path,
+      process.env,{timeoutMs:SETUP_TRACKER_TIMEOUT_MS})
+      ?.checkBinding?.():undefined;
+  const bindingRefused=bindingCheck&&!bindingCheck.ok&&bindingCheck.binding;
   const trackerStatus=stage(configurationUnavailable?item('missing','Tracker settings are unavailable.'):
     trackerProblem?unreadable('Tracker settings',trackerProblem):
     trackerDeclined?item('declined','The owner chose to keep tickets local.'+(()=>{const hint=trackerLinkHint({repo:path,tracker:{type:'none'}});return hint?' '+hint:'';})()):
-    tracker.type!=='none'?item('done','A tracker binding is available.'):
+    bindingCheck&&!bindingCheck.ok?(bindingRefused?item('missing','The tracker binding cannot create tickets. '+bindingCheck.reason):
+      item('unverified','A tracker binding is configured, but whether it can create tickets could not be checked: '+bindingCheck.reason+
+        ' Run crucible setup status again; a goal reports the cause if it persists.'+trackerScopeLine(tracker))):
+    bindingCheck?.ok?item('done',`A tracker binding is available; it creates ${bindingCheck.value.type} work items and closes them as ${bindingCheck.value.closedState}.`+trackerScopeLine(tracker)):
+    tracker.type!=='none'?item('done','A tracker binding is available.'+trackerScopeLine(tracker)):
       pending('tracker','No tracker binding was found.'),'tracker','tracker');
   let goals:string[]=[];
   if(registered)try{
@@ -162,6 +186,9 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
       remoteWriterStatus=item('missing',error instanceof Error?error.message:'The origin repository visibility could not be verified.');
     }
   }
+  // The dashboard and the next goal read the stored record, so a file that moved on without it is named with the command that resyncs (#78).
+  const drift=registered&&file?readProjectDrift(registered,file,state):undefined;
+  const recordDrift=drift?.fields.length?drift:null;
   const dashboardPath=id?'/project?'+new URLSearchParams({project:id}):undefined;
   const repositoryStatus=!projects?item('missing','The project registry could not be read.'):
     !git?item('missing','Git repository information is unavailable.'):
@@ -212,11 +239,12 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     repository:{...stage(repositoryStatus,'repository','id','repo','target'),
       state:containsCode===undefined?'unknown':containsCode?'existing code':git&&!file&&!registered?'plain git':'empty',
       path,configFile:file??null,git,registered:!!registered,containsCode:containsCode??null,target:target??null,
-      uncommitted:uncommitted?[uncommitted.path]:[],
+      uncommitted:uncommitted?[uncommitted.path]:[],recordDrift,
       remote:{...stage(remotes===undefined?item('missing','Git remote information is unavailable.'):
         remotes.length?item('done','Git has a configured remote.'):pending('remote','Git has no configured remote.'),'remote'),
         origin:remotes?.includes('origin')??false},
-      tracker:{...trackerStatus,type:configurationUnavailable||trackerProblem?null:tracker.type}},
+      tracker:{...trackerStatus,type:configurationUnavailable||trackerProblem?null:tracker.type,
+        ...(!configurationUnavailable&&!trackerProblem&&tracker.type==='azure-devops'?{scope:tracker.scope??null}:{})}},
     checks:{...checksStatus,configured:checks,candidates,suggestions,recommendation:containsCode===false?'bootstrap' as const:undefined,results,unverified},
     contractCoverage,
     readiness:[...readiness.filter(({kind})=>!(kind==='tracker'&&(trackerProblem||configurationUnavailable)||
@@ -281,6 +309,8 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
     'State '+status.state,
     line('Repository ('+repository.state+')',repository),
     '  '+repository.path+(repository.target?' · '+repository.target:''),
+    ...(repository.recordDrift?['  Stored project record differs from the project file · '+repository.recordDrift.fields.join(', ')+
+      ' · '+(repository.recordDrift.fix.startsWith('crucible ')?'run '+repository.recordDrift.fix:repository.recordDrift.fix)]:[]),
     ...(repository.uncommitted.length?['  Uncommitted project files · '+repository.uncommitted.join(', ')]:[]),line('Remote',repository.remote),
     line('Tracker'+(repository.tracker.type?' ('+repository.tracker.type+')':''),repository.tracker),
     line('Checks',checks),

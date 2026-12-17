@@ -1472,6 +1472,24 @@ export class FactoryStore {
   }
 
   /**
+   * Writes `next` only while the record still equals `expected`, read and written in one transaction, so a record a setup command
+   * refreshed in between is never replaced by an older copy (#78). Returns whether it wrote.
+   */
+  replaceProjectIfUnchanged(expected:Project,next:Project):boolean{
+    this.database.exec('BEGIN IMMEDIATE');
+    try{
+      const row=this.database.prepare('SELECT document FROM projects WHERE id = ?').get(expected.id);
+      const unchanged=!!row&&isDeepStrictEqual(JSON.parse(String(row.document)),JSON.parse(JSON.stringify(expected)));
+      if(unchanged)this.registerProject(next);
+      this.database.exec('COMMIT');
+      return unchanged;
+    }catch(error){
+      if(this.database.isTransaction)this.database.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /**
    * Records the delivery branch prefixes of an approved project file (the owner's file or a start grant's capture)
    * on the registered project. The submission guard trusts only this registered list.
    */

@@ -384,6 +384,8 @@ process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comm
   const archived=await prepareGoalOutcome(manifest,archiveTicket,'archive-work');
   const first=await prepareAggregateGoalReview(manifest,outcomes,'first',undefined,true,undefined,{});
   assert.equal(first.ownerResponseTimeoutMs,60_000);
+  // #920: the final review's late patch decisions travel in the prepared review the workflow records.
+  assert.ok(first.livePatches.includes('retry-incomplete-model-turn'));
   const sources=first.invocation.temporalIssueSources!.filter(source=>source.url!==intakeUrl);
   assert.equal(sources.length,2);
   assert.deepEqual(sources.map(source=>source.status),['read','read']);

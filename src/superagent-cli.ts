@@ -16,7 +16,8 @@ import {readSuperagentChatCommand} from './backend-config.ts';
 import {acceptClaudeInbound,claudeInboundWarning,readClaudeInbound} from './claude-inbound.ts';
 import {setTimeout as delay} from 'node:timers/promises';
 import {deliveryCancelledBeforeStart} from './delivery-start.ts';
-import {answeredQuestion,goAfterStart,intakeProject,openIntakeQuestion,repeatedAnswerLimit,repeatedPlanningRounds,unissuedStart} from './intake-workflow.ts';
+import {answeredQuestion,goAfterStart,intakeProject,openIntakeQuestion,ownerDecisionsReply,ownerRound,ownerRoundQuestions,ownerRoundRefusal,ownerRoundShape,
+  repeatedAnswerLimit,repeatedPlanningRounds,unissuedStart} from './intake-workflow.ts';
 import {splitList,unknownListItem} from './option-list.ts';
 import {reportOutput} from './report-output.ts';
 import {grantProjectStart,holdsAdmittingStartGrant,ownerOnlyAnswerRefusal,ownsProject,registeredProjectFor,staleChangeText,startGrantFreshness,type ProjectStartGrant} from './superagent-start.ts';
@@ -100,6 +101,17 @@ function unstartedOwnIntake(state:string,actor:SuperagentActor,id:string){
   }finally{store.close();}
 }
 
+/** The owner round an intake's open planning question asks, if any (public #77). */
+function openOwnerRound(state:string,id:string){
+  const file=join(state,'factory.sqlite');
+  if(!existsSync(file))return;
+  const store=new FactoryStore(file,{readOnly:true});
+  try{
+    const intake=store.intakes().find(item=>item.id===id);
+    return intake&&!intake.pending&&!intake.dashboardDismissedAt?ownerRound(intake):undefined;
+  }finally{store.close();}
+}
+
 function readText(file:string|undefined){
   try{return file===undefined?undefined:readFileSync(file,'utf8');}catch{return undefined;}
 }
@@ -110,7 +122,7 @@ function readText(file:string|undefined){
  * projects (#929).
  */
 const delegableOwnerCommands=new Set(['intake','submit','delegate','send','amend','pause','resume','cancel','retry','narrow','recheck','run',
-  'discard','dismiss','land','project archive','project unarchive','project remove']);
+  'discard','dismiss','land','project archive','project unarchive','project remove','revoke','continue-dependants','notify handled','superagent release']);
 
 /**
  * Commands an identity runs on itself to widen or narrow what it covers: its scope and its owner authority. Any owner authority lets it
@@ -135,7 +147,10 @@ function commandProject(state:string,queue:WatchQueue,command:string,positional:
       projects.add(positional[0]===undefined?undefined:projectFileOwner(store,resolve(positional[0])));
       if(command==='intake'&&positional[2]!==undefined)projects.add(goalProject(positional[2]));
     }
-    else if(['delegate','send','discard','dismiss','land'].includes(command))projects.add(goalProject(positional[0]));
+    else if(['delegate','send','discard','dismiss','land','continue-dependants'].includes(command))projects.add(goalProject(positional[0]));
+    // A warning, notice or escalation belongs to its project; an installation-wide one (null) needs owner authority for all projects (#76).
+    else if(command==='notify handled')projects.add(queue.superagents.warningProject(positional[0]!)??undefined);
+    else if(command==='superagent release')projects.add((()=>{try{return queue.superagents.event(positional[0]!).event.project??undefined;}catch{return undefined;}})());
     else if(command==='project archive'||command==='project unarchive'||command==='project remove')
       projects.add(store.projects().some(item=>item.id===positional[0])?positional[0]:undefined);
     return projects.size===1?[...projects][0]:undefined;
@@ -200,7 +215,7 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
         'the run comes from the chat session and stays the same in every shell.',operands[0]);
     }
     if(input.some(value=>value.includes(token!)))queue.superagents.refuse(name,command,'Pass superagent credentials through the session environment only.');
-    const event=['superagent brief','superagent claim','superagent release','superagent answer','superagent complete','superagent defer','superagent recheck','watch ack','notify escalate'].includes(command)
+    const event=['superagent brief','superagent claim','superagent release','superagent answer','superagent complete','superagent defer','superagent recheck','watch ack','notify escalate','notify handled'].includes(command)
       ?operands[0]:fields.get('event');
     const projects=queue.superagents.get(name).ownerProjects??[],all=projects.includes(allProjects);
     // The log names the owner authority the identity holds, not the authorization route: a self-widening runs as the owner for one project's holder too.
@@ -235,6 +250,20 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
     if(all&&(command==='superagent pause'||command==='superagent resume')&&operands.length)return delegated();
     // ...and acts on another registration's watchers and schedules (#929).
     if(all&&(command==='schedule add'||command==='schedule remove'||command.startsWith('watch '))&&fields.get('name')!==undefined&&fields.get('name')!==name)return delegated();
+    // Owner authority releases another identity's claim as the owner's Release on the Superagent page does (#76).
+    if(command==='superagent release'&&asOwner()){
+      let holder:string|null|undefined;
+      try{holder=queue.superagents.event(operands[0]!).work?.claim_name;}catch{/* The command reports an unknown event. */}
+      if(holder&&holder!==name)return delegated();
+    }
+    // An owner round takes only the owner's own decisions, through its hold: owner authority neither continues it directly nor
+    // messages its Orchestrator around it (public #77).
+    const roundGoal=command==='intake'&&positional.length>2?positional[2]:command==='send'?positional[0]:undefined;
+    const round=roundGoal!==undefined?openOwnerRound(state,roundGoal):undefined;
+    if(round){
+      const hold=queue.superagents.answerableHold(name,roundGoal!);
+      queue.superagents.refuse(name,command,`${ownerRoundShape(round)} Answer it through its hold: crucible superagent answer ${hold?.id??'<event>'} <decision.json> --as ${name}.`,hold?.id);
+    }
     if(!grant){
       if(asOwner())return delegated();
       queue.superagents.refuse(name,command,`Missing permission 'owner'${projects.length?' for all projects':''}. ${widenHint(name,projects)}`+
@@ -372,7 +401,7 @@ function permissionList(value:string|undefined){
 const waitingOf=(receipt:unknown)=>isWaitingReceipt(receipt)?receipt:undefined;
 
 async function applyPlanningDecision(state:string,store:FactoryStore,id:string,hold:string|undefined,key:string,decision:Decision,fence:()=>void,
-  canStart:(intake:Intake)=>boolean,capped:boolean):Promise<WaitingReceipt|void>{
+  canStart:(intake:Intake)=>boolean,capped:boolean,relayed=capped):Promise<WaitingReceipt|void>{
   const {assertIntakeTarget,processTemporalConsoleTurn}=await import('./temporal-delegation.ts');
   assertIntakeTarget(store,id);
   const parent=store.intake(id),containsDecision=(intake:Intake)=>intake.messages.some(message=>
@@ -401,6 +430,10 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
     if(decision.answer!==undefined||!continuing&&parent.pending||question?.role!=='assistant'||
       question.ownerPending===false||!hold||planningWatchHold(id,parent.messages.length-1,question.content)!==hold)
       throw new SuperagentDecisionRefused('The planning question changed. Read a fresh brief before answering.');
+    // An owner round takes the owner's own decision for each question. A superagent relays them, with or without owner authority;
+    // the owner's own answer needs none, and is checked only when it names questions itself (public #77).
+    const round=ownerRound(parent),refusal=round&&(relayed||decision.ownerDecisions)?ownerRoundRefusal(round,decision.ownerDecisions):undefined;
+    if(refusal)throw new SuperagentDecisionRefused(refusal);
     if(capped&&!parent.pending&&repeatedPlanningRounds(parent)>=repeatedAnswerLimit)
       throw new SuperagentDecisionRefused(`The same question came back after ${repeatedAnswerLimit} identical answers. It needs the owner: escalate it with crucible notify escalate instead of answering again.`);
     // A settled plan waits for the go-ahead. The start grant that admitted the request gives it, like the owner (#824).
@@ -501,7 +534,9 @@ export async function superagentRecheck(queue:WatchQueue,state:string,id:string,
     reason:superagentText(reason,'The reason',context?.token)});
 }
 
-export async function superagentCommand(command:string,state:string,root:string,fields:Fields,args:string[],context?:SuperagentInvocation,launcherArgs:string[]=[]){
+/** `owner` names the identity that runs an owner command here under owner authority, for its log entry (#76). */
+export async function superagentCommand(command:string,state:string,root:string,fields:Fields,args:string[],context?:SuperagentInvocation,launcherArgs:string[]=[],
+  owner?:string){
   const output=reportOutput(state);
   const print=(value:unknown,text:string)=>console.log(fields.has('json')?output.json(value):output.text(text));
   if(command==='refresh-skill'){
@@ -670,10 +705,14 @@ export async function superagentCommand(command:string,state:string,root:string,
           // The catch-up digest a connect sends once, on demand: read-only and chat-safe (public #55).
           if(!actor)throw Error('Use --as <name> for the catch-up digest, or name the listener to resume.');
           const digest=await completeResumeDigest(state,queue.resumeDigest(actor.name),superagents.get(actor.name).startGrants);
+          // Events the chat never got are listed here; having read them, the identity's missed-chat warning clears (public #83).
+          const missed=superagents.missedChatEvents(Date.now(),Number.MAX_SAFE_INTEGER).get(actor.name)??[];
+          if(missed.length)digest.missed=missed.map(({event,kind,goal})=>({event,kind,goal}));
           superagents.record({superagent:actor.name,action:'resume digest',result:'ok'});
           // The identity has read the catch-up, so the chat is not sent it again.
           superagents.clearResumePending(actor.name);
           print(digest,renderResume(digest));
+          if(missed.length)queue.clearMissedChatEvents(actor.name,'Shown by crucible superagent resume.',Date.now(),missed.map(item=>item.event));
           break;
         }
       // falls through
@@ -725,7 +764,7 @@ export async function superagentCommand(command:string,state:string,root:string,
         break;
       }
       case 'release':
-        superagents.release(name,actor);
+        superagents.release(name,actor,undefined,owner);
         print({event:name,status:'released'},`Released ${name}.`);
         break;
       case 'complete':
@@ -735,9 +774,11 @@ export async function superagentCommand(command:string,state:string,root:string,
             const {project}=superagents.event(name,actor).event;
             assertStartedIntake(state,project,intake,actor!,!!project&&ownsProject(superagents,actor!.name,project));
           }
-          superagents.complete(name,actor!,superagentText(fields.get('reason'),'The reason',context?.token),undefined,intake);
+          const {openHold}=superagents.complete(name,actor!,superagentText(fields.get('reason'),'The reason',context?.token),undefined,intake);
+          // Closing an escalation leaves the hold it escalated open, as the dashboard's Mark handled does: say so and name its answer (#76 review).
+          print({event:name,status:'handled',...openHold?{openHold}:{}},`Handled ${name}.`+(openHold?` The hold ${openHold} it escalated is still open: answer it with `+
+            `crucible superagent answer ${openHold} <decision.json> --as ${actor!.name}, or on the dashboard's Needs you.`:''));
         }
-        print({event:name,status:'handled'},`Handled ${name}.`);
         break;
       case 'defer': {
         // A time without a zone is read in the host's local zone, so require one.
@@ -759,7 +800,11 @@ export async function superagentCommand(command:string,state:string,root:string,
       case 'brief': {
         const brief=await superagentBrief(state,superagents,name,actor,context?.scope);
         if(actor)superagents.record({superagent:actor.name,action:'brief',event:name,result:'ok'});
-        print(brief,`${brief.event.reason} (${name})\n${output.json(brief,2)}`);
+        // A brief of an event the chat never got clears it from the missed-chat warning (public #83).
+        if(actor)queue.clearMissedChatEvents(actor.name,'Read with crucible superagent brief.',Date.now(),[name]);
+        // An owner round leads the text brief, so it is read before the JSON (public #77).
+        const round=brief.ownerRound?`Owner round: ${brief.ownerRound.route}, ${ownerRoundQuestions(brief.ownerRound.questions)}. ${ownerRoundShape(brief.ownerRound)}\n`:'';
+        print(brief,`${brief.event.reason} (${name})\n${round}${output.json(brief,2)}`);
         break;
       }
       case 'answer': {
@@ -769,6 +814,8 @@ export async function superagentCommand(command:string,state:string,root:string,
         // A ruling that is not an offered answer amends the ticket's assignment. It needs the owner's scoped grant, or owner
         // authority the owner delegated over the project, under which it applies as the owner's (public #45).
         const ruling=!!actor&&input.decision!==undefined&&target.holdType==='ticket';
+        if(input.ownerDecisions&&target.holdType!=='planning')
+          throw Error('ownerDecisions answer an owner round of a planning hold. Use answer or decision for this hold.');
         if(ruling&&!ownerRuling(superagents,actor,target.event.project))superagents.require(actor!.name,'amend','superagent answer',name);
         if(actor&&target.work?.applied==null)superagents.assertClaim(name,actor,undefined,true);
         // The brief offers the same rulings the hold accepts; a stale one is refused here, before anything is recorded.
@@ -786,14 +833,15 @@ export async function superagentCommand(command:string,state:string,root:string,
         // The owner's answer that integrates on the reviewer's pass is refused to a superagent without owner authority, even from a stale read.
         const ownerOnly=owned&&ownerOnlyAnswerRefusal(superagents,actor,target.event.project,owned);
         if(ownerOnly)throw Error(ownerOnly);
-        const chosen=input.answer===undefined?input.decision:prior?.answer===input.answer?prior?.decision:target.holdType==='worker'?input.answer:offered?.amendment;
+        const chosen=input.ownerDecisions?ownerDecisionsReply(input.ownerDecisions,actor?.name):input.answer===undefined?input.decision:prior?.answer===input.answer?prior?.decision:target.holdType==='worker'?input.answer:offered?.amendment;
         if(chosen===undefined){
           superagents.assertNotResolvedByAnother(superagents.event(name,actor).resolution,actor);
           if(target.holdType==='planning')throw Error(planningReplyShape);
           throw Error('That answer is not offered. Read a fresh brief before choosing.');
         }
         const decision=superagentText(chosen,'The decision',context?.token,64*1024);
-        const result=await respondToSuperagentEvent(queue,state,name,context,{action:'answer',answer:input.answer,decision,reason:input.reason});
+        const result=await respondToSuperagentEvent(queue,state,name,context,{action:'answer',answer:input.answer,decision,reason:input.reason,
+          ...input.ownerDecisions?{ownerDecisions:input.ownerDecisions}:{}});
         print(result,result.status==='waiting'?`${name} waiting on goal ${result.goal}. ${result.message}`:`${name} ${result.status}.`);
         break;
       }
@@ -818,7 +866,8 @@ export async function superagentCommand(command:string,state:string,root:string,
   }finally{queue.close();}
 }
 
-export function scheduleCommand(command:string,state:string,fields:Fields,name:string|undefined,context?:SuperagentInvocation){
+/** `owner` names the identity that runs an owner-only schedule command under owner authority (#76). */
+export function scheduleCommand(command:string,state:string,fields:Fields,name:string|undefined,context?:SuperagentInvocation,owner?:string){
   const queue=new WatchQueue(state,{busyMs:750}),{superagents}=queue,actor=context?.actor.name;
   const output=reportOutput(state);
   const print=(value:unknown,text:string)=>console.log(fields.has('json')?output.json(value):output.text(text));
@@ -832,6 +881,11 @@ export function scheduleCommand(command:string,state:string,fields:Fields,name:s
     }else if(command==='remove'){
       superagents.removeSchedule(name!,Date.now(),actor);
       print({name,removed:true},`Removed schedule ${name}.`);
+    }else if(command==='pause'||command==='resume'){
+      // The owner's Pause schedule on the Superagent page; under --as it runs with owner authority for all projects (#76).
+      const paused=command==='pause';
+      superagents.pauseSchedule(name!,paused,Date.now(),owner);
+      print({name,paused},`${paused?'Paused':'Resumed'} schedule ${name}.`);
     }else{
       if(actor)superagents.record({superagent:actor,action:'list schedules',result:'ok'});
       const schedules=superagents.schedules(actor);

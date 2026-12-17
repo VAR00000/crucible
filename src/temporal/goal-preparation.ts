@@ -61,6 +61,7 @@ import {verificationPolicyHash} from '../verification-policy.ts';
 import type {LedgerView} from '../findings-ledger.ts';
 // @ts-ignore Only the Temporal compiler configuration includes JavaScript modules.
 import {readInitialFindingsRulings} from './ledger-store.mjs';
+import {livePatchIds} from './live-patches.ts';
 
 interface GoalInput {
   intake: Intake;
@@ -131,7 +132,10 @@ export async function captureGoalManifest(store: FactoryStore, id: string, revis
   }
   const sha256=createHash('sha256').update(bytes).digest('hex');
   store.bindTemporalGoalManifest(id,revision,path,sha256,route.attempt);
-  if(!intake.temporalProject&&selectedProject!==currentProject)store.registerProject(selectedProject);
+  // Only an inferred refresh of the record read above is written back: a record an owner's setup command refreshed since (a removed
+  // tracker, saved checks) is newer than this copy and must not regress to it (#78); the compare and the write are one transaction.
+  // A captured snapshot is never written back.
+  if(!intake.temporalProject&&selectedProject!==currentProject)store.replaceProjectIfUnchanged(currentProject,selectedProject);
   return { path, sha256 };
 }
 
@@ -496,7 +500,7 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
         // Codex cloud and Copilot need the owner's own setup there, so the project names them; Claude cloud stays the default.
         ...remoteWriterRunnerFields(project.remoteWriters.runner,project.remoteWriters.codexEnvironment)};
     const initialLedgerView:LedgerView|undefined=readInitialFindingsRulings({state:goal.route.state,...ticket});
-    return [owner, children, { ...review, ownerResponseTimeoutMs, temporalRoute: goal.route, ticket,
+    return [owner, children, { ...review, ownerResponseTimeoutMs, temporalRoute: goal.route, ticket, livePatches: livePatchIds,
       ...(initialLedgerView?{initialLedgerView}:{}),
       ...(tracked?{narrowingRounds:resolveNarrowingRounds(process.env.LOCALAPPDATA,goal.project.triage)}:{}),
       ...(applicable?.outcome==='already-done'?{targetSatisfaction:true as const,repair:false,
@@ -585,7 +589,7 @@ export async function prepareGoalIntegration(manifest:GoalManifest,members:Ticke
       '\nRead the supplied ticket patches in your invocation directory. Resolve the prepared merge and commit it once. Preserve all listed acceptance and tests.';
     review.invocation.stdin=(review.invocation.stdin??'')+'\n\nTicket integration review:\n'+context+
       '\nUse resolutions.diff in your invocation directory to review the merge resolutions and their effects on the listed acceptance. The ticket verdicts cover the original changes.';
-    return {files,conflicts:conflicted,args:[author,children,{...review,repair:false,concurrentDelivery:true,temporalRoute:route,
+    return {files,conflicts:conflicted,args:[author,children,{...review,livePatches:livePatchIds,repair:false,concurrentDelivery:true,temporalRoute:route,
       ticket:{intake:intake.id,key:members[0]!.key},integrationMembers:members,integrationTree:tree}]};
   }catch(error){
     Context.current().cancellationSignal.throwIfAborted();
@@ -1028,6 +1032,7 @@ export async function prepareAggregateGoalReview(
     item=>item.status==='missing'?[item.id+': '+item.detail]:[],
   )??[]} : undefined;
   return { invocation:retainInput ? retainInvocationInput(prepared) : prepared, candidate, target, fingerprint, repairOutcome: unpublished?.key,
+    livePatches: livePatchIds,
     ...(contractReport ? {contractReport} : {}),
     obligations: {conformance: true as const, ...(securityReview ? {security: securityReview} : {})},
     ...(delivered ? {delivered} : {}),

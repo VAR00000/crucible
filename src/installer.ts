@@ -44,6 +44,7 @@ import {describeOpen} from './update-carry-over.ts';
 import {pauseFactory, pausedDoctorRows, readFactoryPause, resumeFactory, type FactoryHost, type FactorySummary} from './factory-pause.ts';
 import {onceOnlySteps, queueControls, runningGoalControls, setGoalPaused} from './factory-pause-host.ts';
 import {inspectOwnerNotifications} from './owner-notifications.ts';
+import {chatMissedLine} from './watch-events.ts';
 import {inspectWatchSuperagents,inspectWatchQueue,isConnectedSuperagentChat,WatchQueue} from './watch-queue.ts';
 import {chatMarked,chatSessionIds} from './chat-cli.ts';
 import {chatCliAncestors} from './windows-job.ts';
@@ -542,7 +543,7 @@ function superagentSkillRow(system: InstallerSystem, profile: Installation, fix:
  * counts it. `goalsRunning` asks Temporal and is called only when no superagent is reachable and the check is not offline.
  */
 export async function superagentListenerRow(state:string,goalsRunning:()=>Promise<boolean>,offline=false){
-  const {superagents,reach,active}=inspectWatchSuperagents(state);
+  const {superagents,reach,missed,active}=inspectWatchSuperagents(state);
     const listening=superagents.filter(superagent=>superagent.listening).length;
     // Reachable as the Superagent page decides it: a connected chat that reported no failed delivery, a listening session,
     // or automatic waking (#72). A connected chat sends no heartbeat, so heartbeats alone would call it silent.
@@ -571,11 +572,16 @@ export async function superagentListenerRow(state:string,goalsRunning:()=>Promis
         :item.stuck?` ${name}: automatic waking is paused. Resume it on the Superagent page.`
         :` ${name}: no chat is connected and no listener is running. Connect a chat with crucible superagent connect --as ${name}, or run crucible watch wait --name ${name} --as ${name}.`];
     }).join('');
-    const listenerRow:Row&{check:string;paused?:{name:string;by:string;at:string|null}[]}={...row('Superagent listeners',ok,(!superagents.length?'No superagents configured.':reachable
+    // A subscribed event older than its pick-up time that a connected chat never got: the chat would wait for it forever (public #83).
+    const missing=[...missed].map(([name,events])=>({name,events}));
+    const missedNote=missing.map(({name,events})=>' '+chatMissedLine(name,events).replace(/^Superagent /,'')).join('');
+    const listenerRow:Row&{check:string;paused?:{name:string;by:string;at:string|null}[];missed?:{name:string;event:string}[]}={...row('Superagent listeners',ok,(!superagents.length?'No superagents configured.':reachable
       ?`${reachable} of ${superagents.length} reachable (${how}).`:activeGoals
         ?'Goals are running and no superagent is reachable: none has a connected chat, a listening session or automatic waking.'+fixes
-        :'No superagent is reachable. No active goals were found.'+fixes)+pauses+(paused.length?' Resume with crucible superagent resume <name>.':''),required),
-      check:'superagent-listeners',...(paused.length?{paused}:{}),warning:superagents.length>0&&!reachable||undefined};
+        :'No superagent is reachable. No active goals were found.'+fixes)+pauses+(paused.length?' Resume with crucible superagent resume <name>.':'')+missedNote,required),
+      check:'superagent-listeners',...(paused.length?{paused}:{}),
+      ...(missing.length?{missed:missing.flatMap(({name,events})=>events.map(event=>({name,event})))}:{}),
+      warning:superagents.length>0&&!reachable||missing.length>0||undefined};
     return {row:listenerRow,health:{configured:superagents.length,listening,reachable,activeGoals}};
 }
 
