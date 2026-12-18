@@ -146,8 +146,19 @@ export function readSuperagentSetup(state:string,project:string|undefined,goals:
       chatSessions=new Map(rows.map(row=>[String(row.name),{session:String(row.session),
         sessionId:typeof row.session_id==='string'?row.session_id:undefined,process:typeof row.process==='string'?row.process:undefined}]));
     }catch{/* Registration data stays available if the chat table is unreadable. */}
-    return {registrations,chats,chatFailures,chatDeliveries,chatSessions};
-  })??{registrations:[],chats:new Map<string,'connected'|'unreachable'>(),chatFailures:new Map<string,string>(),chatDeliveries:new Map<string,number>(),
+    // Owner authority is separate from the listening scope (public #84): identities scoped elsewhere that hold it for this project.
+    let ownerHolders:{name:string;owner:'all'|'project'}[]=[];
+    try{
+      const listed=new Set((registrations??[]).map(row=>row.name));
+      ownerHolders=legacy?[]:(db.prepare('SELECT name FROM watch_superagents WHERE ($identity IS NULL OR name=$identity) ORDER BY name').all({$identity:identity??null}))
+        .map(row=>String(row.name)).filter(name=>!listed.has(name)).flatMap(name=>{
+          const owned=queue.get(name).ownerProjects??[];
+          const owner=owned.includes(allProjects)?'all' as const:project!==undefined&&owned.includes(project)?'project' as const:undefined;
+          return owner?[{name,owner}]:[];
+        });
+    }catch{/* The scoped registrations above still decide. */}
+    return {registrations,chats,chatFailures,chatDeliveries,chatSessions,ownerHolders};
+  })??{registrations:[],ownerHolders:[] as {name:string;owner:'all'|'project'}[],chats:new Map<string,'connected'|'unreachable'>(),chatFailures:new Map<string,string>(),chatDeliveries:new Map<string,number>(),
     chatSessions:new Map<string,{session:string;sessionId?:string;process?:string}>()};
 }
 
@@ -990,7 +1001,7 @@ export class WatchQueue {
 
   /**
    * Changes where an installed identity listens, in place: its token, grants, connected chat, cursor and history stay.
-   * `null` clears the project or goal. Owner and start grants must fit the new scope, so a narrowing never leaves authority outside it.
+   * `null` clears the project or goal. Start grants must fit the new scope; owner authority is separate from it (public #84).
    */
   changeSuperagentScope(name:string,change:{project?:string|null;goal?:string|null;events?:WatchKind[]},now=Date.now()){
     return this.transaction(()=>{
@@ -1001,11 +1012,11 @@ export class WatchQueue {
       const next=registration({name,project:change.project===undefined?current.project:change.project??undefined,
         goal:change.goal===undefined?current.goal:change.goal??undefined,events:change.events??current.events,wake:current.wake as WatchWake});
       const identity=this.superagents.get(name,now);
-      const outside=[...(identity.ownerProjects??[]).filter(project=>next.goal||next.project&&project!==next.project),
-        ...(identity.startGrants??[]).map(grant=>grant.project).filter(project=>next.goal||next.project&&project!==next.project)];
+      // A start grant admits goals the identity then follows, so it stays inside the scope; owner authority is separate from listening (public #84).
+      const outside=(identity.startGrants??[]).map(grant=>grant.project).filter(project=>next.goal||next.project&&project!==next.project);
       if(outside.length)
-        throw Error(`Authority outside the new scope remains: ${[...new Set(outside)].map(item=>item==='*'?'all projects':item).join(', ')}. `+
-          `Revoke it first with crucible superagent permissions ${name} --revoke owner|start [--project <id>].`);
+        throw Error(`A start grant outside the new scope remains: ${[...new Set(outside)].join(', ')}. `+
+          `Revoke it first with crucible superagent permissions ${name} --revoke start --project <id>.`);
       const document=JSON.stringify(next);
       if(document===row.document)return next;
       this.db.prepare('UPDATE watch_registrations SET document=? WHERE name=?').run(document,name);

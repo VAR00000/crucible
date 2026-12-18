@@ -139,6 +139,14 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   writeFileSync(file,committedConfig);
   const queue=new WatchQueue(state,{autoOwnerWake:false});
   try{
+    // Owner authority is separate from the listening scope (public #84): an identity listening elsewhere that holds it for this project counts.
+    queue.installSuperagent({name:'elsewhere',project:'other',tool:'claude',credential:randomUUID(),tokenHash:'fixture-elsewhere',...superagentDefaults});
+    queue.superagents.permissions('elsewhere',['owner'],[],{project:'sample'});
+    const elsewhere=await read('sample');
+    assert.equal(elsewhere.superagent.owner.status,'done');
+    assert.match(elsewhere.superagent.owner.reason,/elsewhere may act as owner for this project/);
+    queue.superagents.permissions('elsewhere',[],['owner'],{project:'sample'});
+    assert.equal((await read('sample')).superagent.owner.status,'missing');
     const credential=randomUUID();
     queue.installSuperagent({name:'listener',project:'sample',tool:'claude',credential,tokenHash:'fixture',...superagentDefaults});
     const actor={name:'listener',credential};

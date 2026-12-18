@@ -1,1 +1,0 @@
-- `crucible land` accepts a delivered goal without a tracker whose settled ticket row has no tracker ticket, with and without `--outcome` when it is the only outcome (public #65). An outcome whose ticket binding is still pending is refused with a message saying so.

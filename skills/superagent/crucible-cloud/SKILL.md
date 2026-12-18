@@ -37,4 +37,6 @@ Writer sessions run under the owner's accounts and appear in the owner's session
 
 4. Archive a Claude writer session as soon as you have reported `finished` or `failed`, so it leaves the owner's session list. Crucible deletes the run branch and a Copilot pull request branch after it takes the result, which closes that pull request.
 
+When the owner asks to withdraw a pending request, run `crucible remote-run cancel-request <request-id> --as <name>` (owner authority for all projects); the writer's chat then gets `remote-writer-cancelled`.
+
 On `remote-writer-cancelled`, stop the named hosted session or task and archive it (`gh agent-task` has no stop command: close its pull request with `gh pr close <number> -R <owner/repo> --delete-branch`). If the notice has only a request ID, stop any writer you started or are starting for that request. If Crucible rejects a report because the request was cancelled, stop the writer.

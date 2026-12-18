@@ -16,7 +16,7 @@ List options (`--events`, `--grant`, `--revoke`) take commas, spaces or separate
 
    For Claude Code, use `--tool claude` and omit the final `-- --skip-git-repo-check`. Choose a working directory the owner trusts. `--launcher auto` resolves and records the native executable during install. The owner can supply an absolute local executable, any fixed arguments after `--`, and the harness permissions needed to run scoped Crucible commands. For Copilot, use `--tool copilot --launcher auto` and pass its tool permissions (for example `-- --allow-all-tools`); another harness can use `--launcher <absolute executable> --launcher-protocol`.
 
-   To narrow or widen an installed identity's scope, use `crucible superagent scope <name> --project '<project id>'` (or `--all-projects`, `--goal <id>`, `--any-goal`, `--events <a,b>`) from the owner-authorized context. It keeps the token, permissions and connected chat, so never remove and reinstall the identity for this. A connected chat is refused, and `watch register` or `watch unregister` cannot change an identity's registration. When it names owner or start authority outside the new scope, revoke that first with `superagent permissions`. After a narrowing, the identity's claims outside the new scope are released and those events are refused; leave them to the owner or another identity.
+   To narrow or widen an installed identity's scope, use `crucible superagent scope <name> --project '<project id>'` (or `--all-projects`, `--goal <id>`, `--any-goal`, `--events <a,b>`) from the owner-authorized context. It keeps the token, permissions and connected chat, so never remove and reinstall the identity for this. A connected chat is refused, and `watch register` or `watch unregister` cannot change an identity's registration. When it names a start grant outside the new scope, revoke that first with `superagent permissions`; owner authority never blocks it. After a narrowing, the identity's claims outside the new scope are released and those events are refused; leave them to the owner or another identity.
 
 2. Verify the setup with `crucible superagent list --state '<state directory>' --json`, `crucible watch list --state '<state directory>'`, and the **Watcher detector** row in `crucible doctor`. Open the **Superagent** page. Confirm the registration, wake method, scope, and next run of any reminder. If the detector is offline, diagnose it using [commands and evidence](commands.md).
 
@@ -78,6 +78,17 @@ To pause or resume a listener yourself, run `crucible superagent pause <name> --
 Have the owner sign in to the HTTPS dashboard and enable **Notifications** on each device. On iPhone or iPad, have them open Crucible from its Home Screen icon first. Run `crucible notify test --json` in the authorized owner context and check `notifications` in `crucible doctor --json`. Ask the owner to confirm the phone received it.
 
 The dashboard sends `escalation` events to subscribed devices. Use the Superagent page to find the original event. While the dashboard is down, run `crucible notify escalate <event-id> --json` in the authorized owner context to send directly. Reuse the watcher event ID when retrying. Run `notify` in the project repository or pass the watched `--state`.
+
+## Manage identities, listeners and schedules
+
+Changing another identity, a listener or a schedule acts across projects, so it needs owner authority for all projects (pausing a listener also works with `manage`). Use the sequence in [authority](authority.md#use-owner-authority-on-another-project-once) to hold it only while you act. Each change below leaves the owner a notice when you run it under owner authority.
+
+- Pause or resume a listener (any identity's): `crucible superagent pause <name> --as <you>`, then `crucible superagent resume <name> --as <you>`. Its events wait while it is paused.
+- Change wake limits: `crucible superagent limits <name> --runs-per-hour <n> --as <you>` (also `--min-interval-seconds`, `--runs-per-day`, `--max-run-seconds`). Forget the standing wake session: `crucible superagent reset-session <name> --as <you>`.
+- Remove an identity (token, notebook and claims go; its history stays): `crucible superagent remove <name> --as <you>`. Do it only when the owner asks.
+- Pause or resume a reminder: `crucible schedule pause <schedule> --as <you>` and `crucible schedule resume <schedule> --as <you>`.
+- Plain watchers (not identities) are added with `crucible watch register` (with `--name`, `--project` and `--events`, as the owner would) and removed with `crucible watch unregister --name <name>`; for an identity's own registration use `superagent scope` instead.
+- Read what you did: `crucible superagent log --as <you> --json` lists your actions, with `authority: "owner"` on those you ran as the owner. Leave a handover note in it with `crucible superagent note "<text>" --as <you>`.
 
 ## Recover a listener
 

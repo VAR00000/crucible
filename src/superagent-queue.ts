@@ -531,17 +531,21 @@ export class SuperagentQueue {
       const crossProject=grant.find(permission=>globalPermissions.includes(permission));
       if(crossProject&&!projects.includes(allProjects))
         throw Error(`${crossProject} acts across identities and projects, so an identity cannot grant it to itself with owner authority for ${projects.map(item=>item===allProjects?'all projects':item).join(', ')}. `+
-          `${name} widens its owner authority to all projects itself (crucible superagent scope ${name} --all-projects --as ${name}, then crucible superagent permissions ${name} --grant owner --as ${name}), or the owner grants ${crossProject}.`);
+          `${name} widens its owner authority to all projects itself (crucible superagent permissions ${name} --grant owner --as ${name}), or the owner grants ${crossProject}.`);
       const others=[...grant,...revoke].filter(permission=>permission!=='start');
       const scope=JSON.parse(String(this.db.prepare('SELECT document FROM watch_registrations WHERE name=?').get(name)!.document));
       if(others.length&&!projects.includes(allProjects)&&(scope.goal||scope.project!==project||projects.some(item=>item!==project)))
         throw Error(`Permissions are global, so an identity changes its own permissions other than start only when its owner authority covers its whole scope. `+
           `${name} is scoped to ${scope.project?`project ${scope.project}${scope.goal?` goal ${scope.goal}`:''}`:'every project'} and holds owner authority for ${projects.map(item=>item===allProjects?'all projects':item).join(', ')}. `+
-          `${name} widens it itself with crucible superagent scope ${name} --all-projects --as ${name}, then crucible superagent permissions ${name} --grant owner --as ${name} (all projects), or the owner scopes ${name} to project ${project} alone.`);
+          `${name} widens it itself with crucible superagent permissions ${name} --grant owner --as ${name} (all projects), or the owner scopes ${name} to project ${project} alone.`);
       let startGrants=current.startGrants??[];
       const rows:SuperagentAction[]=[];
       if(grantStart||revokeStart){
         if(grantStart&&snapshot?.project!==project)throw Error('The start grant needs the approved project configuration.');
+        // A start grant admits goals the identity then follows, so it stays inside the listening scope, as the owner's path requires (public #84).
+        if(grantStart&&(scope.goal||scope.project&&scope.project!==project))
+          throw Error(`That project is outside ${name}'s listening scope (${scope.project?`project ${scope.project}${scope.goal?` goal ${scope.goal}`:''}`:'a goal'}). `+
+            `Widen it first with crucible superagent scope ${name} --project ${project}${scope.goal?' --any-goal':''} --as ${name}, or --all-projects.`);
         startGrants=startGrants.filter(item=>item.project!==project);
         if(grantStart)startGrants.push(snapshot!);
         rows.push(this.append({superagent:name,action:'self-approve start',reason,
@@ -625,14 +629,10 @@ export class SuperagentQueue {
         // Owner authority covers one project, or every project without --project. Revoking without --project removes all of it.
         const project=start?.project;
         ownerProjects=project===undefined&&!grantOwner?[]:ownerProjects.filter(item=>item!==(project??allProjects));
-        if(grantOwner){
-          const row=this.db.prepare('SELECT document FROM watch_registrations WHERE name=?').get(name)!;
-          const scope=JSON.parse(String(row.document));
-          if(scope.goal||scope.project&&scope.project!==project)
-            throw Error(`Owner authority must stay inside this superagent’s scope${scope.project?`: use --project ${scope.project}, or first widen the scope with crucible superagent scope ${name} --all-projects`:''}.`);
-          ownerProjects=[...ownerProjects,project??allProjects];
-        }
+        // Owner authority is what the identity may do, separate from its listening scope (what reaches it), so it never needs a wider scope (public #84).
+        if(grantOwner)ownerProjects=[...ownerProjects,project??allProjects];
         this.db.prepare('UPDATE watch_superagents SET owner_projects=? WHERE name=?').run(JSON.stringify(ownerProjects),name);
+        if(!grantOwner)this.leaveUncovered(name,ownerProjects,now);
         this.append({superagent:'owner',action:grantOwner?'grant owner':'revoke owner',
           reason:`${name} · ${project===undefined||project===allProjects?'all projects':project}`,
           decision:ownerProjects.map(item=>item===allProjects?'all projects':item).join(', ')||'none',result:'ok'},now);
@@ -657,9 +657,27 @@ export class SuperagentQueue {
     }
   }
 
-  require(name:string,permission:SuperagentPermission,action:string=permission,event?:string,now=Date.now()){
+  /**
+   * After a revoke of owner authority, the identity's unhandled events, offers and claims that lie outside both its listening scope and
+   * the owner authority it keeps leave it, as a scope narrowing does: it keeps no reach a revoke took away (public #84).
+   */
+  private leaveUncovered(name:string,owned:string[],now:number){
+    if(owned.includes(allProjects))return;
+    const scope=JSON.parse(String(this.db.prepare('SELECT document FROM watch_registrations WHERE name=?').get(name)?.document??'{}')) as {project?:string;goal?:string};
+    const rows=this.db.prepare(`SELECT e.seq,e.project,e.goal,e.recipient FROM watch_events e WHERE
+        EXISTS (SELECT 1 FROM watch_pending_holds p WHERE p.name=$name AND p.seq=e.seq)
+        OR EXISTS (SELECT 1 FROM watch_superagent_deliveries d LEFT JOIN watch_superagent_work w USING(seq) WHERE d.name=$name AND d.seq=e.seq AND w.handled IS NULL)
+        OR EXISTS (SELECT 1 FROM watch_superagent_work w WHERE w.seq=e.seq AND w.claim_name=$name)`).all({$name:name}) as {seq:number;project:string|null;goal:string|null;recipient:string|null}[];
+    // An event addressed to the identity stays its own whatever the scope, as the scope rule itself says (eventScope in watch-queue.ts).
+    const leaving=rows.filter(row=>row.recipient!==name&&(!!scope.project&&scope.project!==row.project||!!scope.goal&&scope.goal!==row.goal)&&
+      !(row.project!==null&&owned.includes(row.project))).map(row=>Number(row.seq));
+    if(leaving.length)this.leaveEvents(name,leaving,now);
+  }
+
+  require(name:string,permission:SuperagentPermission,action:string=permission,event?:string,now=Date.now(),who?:string){
     if(this.get(name,now).permissions.includes(permission))return;
-    this.refuse(name,action,`Missing permission '${permission}'. The owner can run: crucible superagent permissions ${name} --grant ${permission}, or tick it on the dashboard Superagent page.`,event,now);
+    this.refuse(name,action,`Missing permission '${permission}'. The owner can run: crucible superagent permissions ${name} --grant ${permission}, or tick it on the dashboard Superagent page.`+
+      (who?' '+who:''),event,now);
   }
 
   refuse(name:string,action:string,reason:string,event?:string,now=Date.now()):never {
@@ -891,16 +909,17 @@ export class SuperagentQueue {
 
 
   /**
-   * The one scope rule for an event no delivery row covers (public #50): kind, project and goal decide, and a project the identity
-   * holds owner authority over is always in scope for its registered kinds. An in-scope event raised while the identity was not
-   * listening is enrolled here, so the identity can claim, brief and answer it. Returns why it is out of scope, if it is.
+   * The one scope rule for an event no delivery row covers (public #50): kind, project and goal decide. An in-scope event raised while the
+   * identity was not listening is enrolled here, so the identity can claim, brief and answer it. `byId`: the identity names the event itself
+   * (claim, brief, answer); owner authority covering its project then admits it outside the listening scope. Enrolment and chat pushes follow
+   * the scope alone, because owner authority never widens what reaches the identity (public #84). Returns why it is out of scope, if it is.
    */
-  admit(name:string,seq:number,event:WatchEvent,now:number,recipient:string|null=null):string|undefined{
+  admit(name:string,seq:number,event:WatchEvent,now:number,recipient:string|null=null,byId=false):string|undefined{
     const registration=this.db.prepare('SELECT document,created FROM watch_registrations WHERE name=?').get(name);
     if(!registration)return 'it has no registration';
     const scope=JSON.parse(String(registration.document)) as {events:string[];project?:string;goal?:string};
     const owned=JSON.parse(String(this.db.prepare('SELECT owner_projects FROM watch_superagents WHERE name=?').get(name)?.owner_projects??'[]')) as string[];
-    const ownerProject=owned.includes(allProjects)||event.project!==null&&owned.includes(event.project);
+    const ownerProject=owned.includes(allProjects)||event.project!==null&&owned.includes(event.project),reach=byId&&ownerProject;
     // Owner authority covering the escalation's project (all projects for an installation-wide one) decides it as the owner would (#76).
     if(event.kind==='escalation'&&event.superagent===name&&!ownerProject)return 'it is this superagent’s own escalation, which only the owner decides, '+
       `or an identity with owner authority for ${event.project===null?'all projects':'project '+event.project}`;
@@ -908,11 +927,12 @@ export class SuperagentQueue {
     // An event addressed to another identity is that identity's alone, whatever the scope (public #50).
     if(recipient&&recipient!==name)return `it is addressed to ${recipient}`;
     const refusal=!matchesKind(event.kind,scope.events)?`it does not listen for ${event.kind} events`:
-      scope.project&&scope.project!==event.project&&!ownerProject?`its project is ${event.project??'none'}, not ${scope.project}`:
-      scope.goal&&scope.goal!==event.goal&&!ownerProject?`its goal is ${event.goal??'none'}, not ${scope.goal}`:
+      scope.project&&scope.project!==event.project&&!reach?`its project is ${event.project??'none'}, not ${scope.project}`:
+      scope.goal&&scope.goal!==event.goal&&!reach?`its goal is ${event.goal??'none'}, not ${scope.goal}`:
       event.kind==='progress'&&event.time<String(registration.created)?'the event predates this registration':undefined;
     if(refusal)return refusal;
     if(event.kind==='progress'||event.kind==='escalation')return;
+    // Here the event is inside the scope, or named by id under owner authority for its project.
     if(event.time<String(registration.created)&&!ownerProject)return 'the event predates this registration';
     const enrol=()=>this.enrol(seq,name,now+this.credential(name).pickup);
     if(this.db.isTransaction)enrol();else this.transact(enrol);
@@ -1125,7 +1145,7 @@ export class SuperagentQueue {
     const event=JSON.parse(row.body) as WatchEvent;
     if(actor&&!(event.kind==='hold-resolved'&&row.recipient===actor.name)&&
       !this.db.prepare('SELECT 1 FROM watch_superagent_deliveries WHERE seq=? AND name=?').get(row.seq,actor.name)){
-      const refusal=this.admit(actor.name,row.seq,event,now,row.recipient);
+      const refusal=this.admit(actor.name,row.seq,event,now,row.recipient,true);
       if(refusal)throw Error(`That event is outside this superagent’s scope (${actor.name}): ${refusal}.`);
     }
     this.settleDeadlines(row.seq,now);
@@ -1536,6 +1556,18 @@ export class SuperagentQueue {
     const notice=ownerActNotice(row.detail)??(row.kind==='escalation'?ownerActNotice(row.source_detail):undefined);
     if(!notice)return (row.project as string|null)??null;
     return this.noticedProject(notice);
+  }
+
+  /** The identity whose own owner-authority action a notice records, read from Crucible's log (public #84); undefined for any other event. */
+  ownNotice(id:string):string|undefined{
+    const row=this.db.prepare(`SELECT e.kind,json_extract(e.body,'$.detail') AS detail,json_extract(source.body,'$.detail') AS source_detail FROM watch_events e
+      LEFT JOIN watch_events source ON e.kind='escalation' AND source.id=json_extract(e.body,'$.relatedEvent') WHERE e.id=?`).get(id);
+    const notice=row?.kind==='banner'?ownerActNotice(row.detail):row?.kind==='escalation'?ownerActNotice(row.source_detail):undefined;
+    if(!notice)return;
+    const entry=this.db.prepare('SELECT superagent,body FROM watch_superagent_log WHERE id=?').get(notice.entry);
+    if(!entry||entry.superagent!==notice.superagent)return;
+    const body=JSON.parse(String(entry.body)) as SuperagentAction;
+    return body.superagent===notice.superagent&&(selfApprovalActions as readonly string[]).includes(body.action)?notice.superagent:undefined;
   }
 
   /**

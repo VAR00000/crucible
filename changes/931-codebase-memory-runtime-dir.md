@@ -1,1 +1,0 @@
-- On Linux and macOS, Codebase Memory setup now creates the runtime directory (mode 700) when `CBM_RUNTIME_DIR` names one that does not exist yet. Before, every graph call failed with "secure CLI coordination could not be created" and every role worked without the graph. Windows is unchanged.

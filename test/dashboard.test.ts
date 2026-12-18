@@ -1727,11 +1727,13 @@ test('the Superagent page grants and revokes owner authority per project',async 
   queue.installSuperagent({name:'scoped',project:'sample',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('scoped credential'),...superagentDefaults});
   const scoped=(ownerProjects:string[])=>dashboardSuperagentAction(state,{kind:'superagent-permissions',name:'scoped',grant:['cancel'],revoke:[],ownerProjects});
   assert.equal(scoped(['sample']).ok,true);
-  assert.match(scoped(['other']).message,/Owner authority must stay inside this superagent’s scope/);
-  assert.deepEqual(queue.superagents.get('scoped').ownerProjects,['sample'],'a refused swap keeps the project it had');
+  // Owner authority is separate from the listening scope (public #84): a project-scoped listener holds it for another project too.
+  assert.equal(scoped(['other']).ok,true);
+  assert.deepEqual(queue.superagents.get('scoped').ownerProjects,['other']);
   const audit=queue.superagents.log().filter(row=>row.action==='grant owner'||row.action==='revoke owner').map(row=>`${row.action} ${row.reason}`);
   assert.deepEqual(audit.reverse(),['grant owner lookout · sample','grant owner lookout · other','grant owner lookout · all projects',
-    'revoke owner lookout · sample','revoke owner lookout · all projects','revoke owner lookout · other','grant owner scoped · sample']);
+    'revoke owner lookout · sample','revoke owner lookout · all projects','revoke owner lookout · other','grant owner scoped · sample',
+    'grant owner scoped · other','revoke owner scoped · sample']);
 });
 
 test('the Superagent page shows self-approvals as notices until the owner marks them handled, and offers no selfapprove choice (#67)',async t=>{

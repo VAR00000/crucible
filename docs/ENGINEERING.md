@@ -129,7 +129,7 @@ A superagent with owner authority can do anything the owner can ([invariant 14](
 The superagent and the owner know what Crucible does only from its prose ([invariant 13](../ARCHITECTURE.md#invariants)). A change that adds or alters a feature or behavior updates in the same pull request:
 
 - the role prompts (`prompts/roles/`) and worker skills (`skills/worker/`) whose agents use or check it;
-- the superagent skills and references (`skills/superagent/`) that set it up, explain it or act on it;
+- the superagent skills and references (`skills/superagent/`) that set it up, explain it or act on it. A command a superagent can run with `--as` gets an entry in `src/superagent-authority.ts` (what it does, who may run it, side effects, the skill that covers it); run `npm run authority:table` to regenerate the [authority reference](../skills/superagent/crucible-superagent/references/authority.md). `test/superagent-authority.test.ts` fails when a command or dashboard action has no entry or no skill names it;
 - the superagent [glossary](../skills/superagent/crucible-superagent/references/glossary.md) for every new or changed dashboard label, goal state or result, `crucible status` value, event kind or superagent permission;
 - the owner documentation: `README.md` where it changes how Crucible is used, `docs/REFERENCE.md` for settings, syntax and behavior, and a changelog fragment in `changes/`.
 

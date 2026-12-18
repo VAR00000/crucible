@@ -37,7 +37,8 @@ test('prod scenario: a superagent scoped to one project removes another project 
     // The owner asks the superagent to remove it. Outside its owner authority, the refusal names what the superagent runs itself.
     const refused=await s.run.async(['project','remove','other','--dry-run'],s.name);
     assert.equal(refused.status,1);
-    assert.match(refused.stderr,/crucible superagent scope lookout --all-projects --as lookout.*crucible superagent permissions lookout --grant owner --as lookout/s);
+    // Owner authority no longer needs a wider listening scope (public #84); widening the scope too still works.
+    assert.match(refused.stderr,/crucible superagent permissions lookout --grant owner --as lookout.*Its listening scope stays as it is/s);
     assert.doesNotMatch(refused.stderr,/only you|Superagent page/);
     await s.superagent(['superagent','scope',s.name,'--all-projects']);
     await s.superagent(['superagent','permissions',s.name,'--grant','owner','--project','other']);

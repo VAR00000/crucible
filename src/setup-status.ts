@@ -105,7 +105,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   }catch{/* Project-wide registrations are still readable if goals are unavailable. */}
   let superagentSetup;
   try{superagentSetup=readSuperagentSetup(state,id,goals,identity);}catch{/* Project settings stay available if the watcher database cannot be opened. */}
-  const {registrations,chats,chatFailures,chatDeliveries,chatSessions}=superagentSetup??{};
+  const {registrations,chats,chatFailures,chatDeliveries,chatSessions}=superagentSetup??{},ownerHolders=superagentSetup?.ownerHolders;
   const agents=registrations&&await Promise.all(registrations.map(async({name,tool,paused,grants,startGrants,owner})=>{
     const chatSession=chatSessions?.get(name);
     // The same rule as the owner-only guard (chatMatch), so the two cannot disagree: a connection whose recorded CLI process is above
@@ -144,7 +144,8 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   // The asking chat's own identity decides, once there is one: another identity's authority does not reach this chat.
   const own=connectedHere.length?connectedHere:agents?.filter(agent=>agent.chatHere)??[];
   const ownerIdentity=(own[0]??agents?.[0])?.name??'<identity>';
-  const holder=(own.length?own:agents??[]).find(agent=>agent.owner);
+  // An identity listening elsewhere may hold owner authority for this project too (public #84); it counts when the chat has no identity here.
+  const holder=(own.length?own:agents??[]).find(agent=>agent.owner)??(own.length?undefined:ownerHolders?.[0]);
   const ownerScope=` --grant owner --project ${id??'<project>'}`;
   const ownerStatus=holder?item('done',`${holder.name} may act as owner for ${holder.owner==='all'?'every project':'this project'}.`):
     declined.includes('owner')?item('declined','The owner chose not to let a superagent act as owner. '+

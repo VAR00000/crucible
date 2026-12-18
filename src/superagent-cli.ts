@@ -29,6 +29,7 @@ import {samePath} from './path-identity.ts';
 import {planningWatchHold,type WatchKind} from './watch-events.ts';
 import {WatchQueue} from './watch-queue.ts';
 import {checkCommandsText,describeSelfApproval} from './self-approval.ts';
+import {authorityRefusal,commandPermissions,delegableOwnerCommands,noticedOwnerCommands,selfWideningCommands} from './superagent-authority.ts';
 
 type Fields=ReadonlyMap<string,string>;
 
@@ -62,17 +63,11 @@ async function chatInbound(env:NodeJS.ProcessEnv,accept:boolean){
 }
 
 /** `owner` names the project (`*` for every project) of owner authority the owner delegated to the identity, under which it runs this command. */
-export type SuperagentInvocation={actor:SuperagentActor;token:string;scope:{project?:string;goal?:string};owner?:string};
+export type SuperagentInvocation={actor:SuperagentActor;token:string;scope:{project?:string;goal?:string};owner?:string;
+  /** Owner authority the identity holds, set for `status` and `conversation` only: those goals are readable outside the listening scope (public #84). */
+  ownerProjects?:string[]};
 
-const grants:Readonly<Record<string,SuperagentPermission|'identity'>>={
-  status:'status','setup status':'status','env list':'status','env check':'status',conversation:'reports','watch wait':'watch','watch list':'watch','watch ack':'watch',run:'restart',recheck:'recheck',
-  cancel:'cancel',discard:'discard',dismiss:'dismiss',pause:'pause',resume:'resume','notify escalate':'watch',
-  submit:'start',intake:'start',land:'answer',
-  'remote-run list':'watch','remote-run brief':'watch','remote-run started':'watch','remote-run finished':'watch','remote-run failed':'watch',
-  'superagent list':'identity','superagent heartbeat':'identity','superagent pause':'manage','superagent resume':'manage','superagent brief':'reports','superagent log':'reports','superagent note':'note',
-  'superagent connect':'watch','superagent claim':'watch','superagent release':'watch','superagent complete':'watch','superagent defer':'watch','superagent answer':'answer','superagent recheck':'recheck',
-  'schedule list':'watch','schedule add':'schedule','schedule remove':'schedule',
-};
+const grants=commandPermissions;
 
 /**
  * Chat CLIs start a new shell for each command, so a run UUID chosen in one command is lost in the next.
@@ -117,18 +112,11 @@ function readText(file:string|undefined){
 }
 
 /**
- * Owner commands that act on one project. Owner authority for that project runs them as the owner (#826). Every other owner command
- * (identities, permissions, scopes, watchers, schedules, the installation) acts across projects, so it needs owner authority for all
- * projects (#929).
+ * Owner commands that act on one project (`ownerProject` in the authority model): owner authority for that project runs them as the owner (#826).
+ * Every other owner command acts across projects, so it needs owner authority for all projects (#929). Commands an identity runs on itself
+ * (`self`: its scope and its owner authority) run under any owner authority (#929). See src/superagent-authority.ts.
  */
-const delegableOwnerCommands=new Set(['intake','submit','delegate','send','amend','pause','resume','cancel','retry','narrow','recheck','run',
-  'discard','dismiss','land','project archive','project unarchive','project remove','revoke','continue-dependants','notify handled','superagent release']);
-
-/**
- * Commands an identity runs on itself to widen or narrow what it covers: its scope and its owner authority. Any owner authority lets it
- * run them, so the owner never has to do it for the superagent on the dashboard (#929).
- */
-export const selfWideningCommands=new Set(['superagent scope','superagent permissions']);
+export {selfWideningCommands};
 
 /**
  * The one registered project an owner command acts on, or undefined when it names none, several, or one Crucible cannot resolve.
@@ -183,9 +171,9 @@ function delegatedOwner(state:string,queue:WatchQueue,name:string,command:string
 function widenHint(name:string,projects:string[]){
   if(!projects.length)return 'Ask the owner to run this command, or to delegate owner authority with '+
     `crucible superagent permissions ${name} --grant owner [--project <id>] from their own terminal, or on the dashboard Superagent page (crucible dashboard opens it).`;
-  return `${name} holds owner authority for ${projects.join(', ')} only. It widens its own owner authority itself, as the owner would: `+
-    `crucible superagent scope ${name} --all-projects --as ${name}, then crucible superagent permissions ${name} --grant owner --as ${name} `+
-    '(all projects), or --project <id> for one more project.';
+  return `${name} holds owner authority for ${projects.map(item=>item===allProjects?'all projects':item).join(', ')} only. It widens its own owner authority itself, as the owner would: `+
+    `crucible superagent permissions ${name} --grant owner --as ${name} (all projects), or --project <id> for one more project. Its listening scope stays as it is. `+
+    `Afterwards it narrows back with crucible superagent permissions ${name} --revoke owner --project "*" --as ${name} (or --project <id>).`;
 }
 
 export async function authorizeSuperagent(state:string,command:string,name:string,token:string|undefined,run:string|undefined,fields:Fields,
@@ -239,11 +227,23 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
         const registration=queue.list().find(item=>item.name===name)!;
         return {actor,token:token!,scope:{project:registration.project,goal:registration.goal}} satisfies SuperagentInvocation;
       }
+      // No self-lockout (public #84): a self-revoke of owner authority names the project it removes, and removing the last one is confirmed.
+      if(self&&command==='superagent permissions'&&splitList(fields.get('revoke')).includes('owner')){
+        if(project===undefined)refuse(`Name the owner authority to revoke: --project <id>, or --project "*" for all projects. ${name} holds owner authority for ${
+          projects.map(item=>item===allProjects?'all projects ("*")':item).join(', ')}; without --project a revoke would remove all of it.`);
+        // A revoke wins over a grant in the same command, as the queue applies it.
+        const remaining=projects.filter(item=>item!==project);
+        if(!remaining.length&&fields.get('confirm')!==name)refuse(`This removes ${name}'s last owner authority, and only the owner can grant it again. `+
+          `Run it again with --confirm ${name} to go ahead.`);
+      }
       // Owner authority for named projects changes owner authority alone through the owner's path; other permissions keep the #67 rules (#929 review).
       if(!all&&command==='superagent permissions'&&[...splitList(fields.get('grant')),...splitList(fields.get('revoke'))].some(item=>item!=='owner'))
         refuse(`Change owner authority on its own: crucible superagent permissions ${name} --grant owner [--project <id>] --as ${name}. Then change other permissions with --project <id>.`);
       return asOwnerOf(allProjects,all?'(all projects)':projects.join(', '));
     }
+    // A notice of the identity's own owner-authority action stays closable by it with any owner authority it keeps (public #84).
+    if(projects.length&&command==='notify handled'&&queue.superagents.ownNotice(positional[0]!)===name)
+      return asOwnerOf(projects[0]!,`${projects.map(item=>item===allProjects?'(all projects)':item).join(', ')}, its own notice`);
     const ownerProject=delegatedOwner(state,queue,name,command,positional,fields),asOwner=()=>ownerProject!==undefined;
     const delegated=()=>asOwnerOf(ownerProject!);
     // Owner authority for all projects lifts a wake safety stop and pauses or resumes listeners as the owner does, even with `manage` (#929).
@@ -267,12 +267,18 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
     if(!grant){
       if(asOwner())return delegated();
       queue.superagents.refuse(name,command,`Missing permission 'owner'${projects.length?' for all projects':''}. ${widenHint(name,projects)}`+
-        (command==='superagent permissions'?' With owner authority for a project (--grant owner --project <id>), the identity re-approves its own start grant and changes its own permissions from its connected chat with --as.':''),event);
+        (command==='superagent permissions'?' With owner authority for a project (--grant owner --project <id>), the identity re-approves its own start grant and changes its own permissions from its connected chat with --as.':'')+
+        ' '+authorityRefusal(command),event);
     }
     // Owner authority starts, continues and retries any request of its project, with the owner's options.
     if(grant==='start'&&asOwner()&&!(command==='intake'&&positional.length>2&&unstartedOwnIntake(state,actor,positional[2]!)))
       return delegated();
-    if(grant!=='start'&&grant!=='identity'&&!queue.superagents.get(name).permissions.includes(grant!)&&asOwner())return delegated();
+    // A goal command on a project outside the listening scope runs only as the owner, logged as such, even with the plain permission (public #84).
+    const outsideScope=()=>{
+      const registration=queue.list().find(item=>item.name===name),project=commandProject(state,queue,command,positional,fields);
+      return !!registration?.project&&project!==undefined&&project!==registration.project;
+    };
+    if(grant!=='start'&&grant!=='identity'&&asOwner()&&(!queue.superagents.get(name).permissions.includes(grant!)||delegableOwnerCommands.has(command)&&outsideScope()))return delegated();
     if(grant==='start'){
       if(fields.has('yolo')||fields.has('no-yolo'))
         queue.superagents.refuse(name,command,'Use the approved worker permissions. Permission flags require the owner.');
@@ -287,22 +293,18 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
           ?`Answer the hold instead: ${hold.reason?hold.reason+' ':''}Run crucible superagent answer ${hold.id} <decision.json> --as ${name}.`
           :'Ask the owner to continue or retry an existing request.'),hold?.id);
       }
-    }else if(grant!=='identity')queue.superagents.require(name,grant!,command,event);
+    }else if(grant!=='identity')queue.superagents.require(name,grant!,command,event,Date.now(),authorityRefusal(command));
     const watcher=queue.list().find(item=>item.name===name)!;
     if(command.startsWith('watch ')&&fields.get('name')!==undefined&&fields.get('name')!==name)
       queue.superagents.refuse(name,command,'Missing permission \'owner\'. Use the registration matching your superagent name.',event);
     if(!command.startsWith('superagent ')&&!command.startsWith('schedule '))
       queue.superagents.record({superagent:name,event,action:command,reason:fields.get('reason')?superagentText(fields.get('reason'),'The reason',token):undefined,result:'requested'});
-    return {actor,token:token!,scope:{project:watcher.project,goal:watcher.goal}} satisfies SuperagentInvocation;
+    // Reading goals is the one plain-permission route owner authority widens: status and conversation list the owner projects' goals too (public #84).
+    const reads=projects.length&&(command==='status'||command==='conversation');
+    return {actor,token:token!,scope:{project:watcher.project,goal:watcher.goal},...reads?{ownerProjects:projects}:{}} satisfies SuperagentInvocation;
   }finally{queue.close();}
 }
 
-/**
- * Owner commands that change who may do what, or stop work across projects. Run by an identity under owner authority, each success leaves
- * an action log entry and a dashboard notice until the owner marks it handled: a record, not a gate (#929).
- */
-const noticedOwnerCommands=new Set(['superagent permissions','superagent scope','superagent remove','superagent limits','superagent reset-session',
-  'watch register','watch unregister','project remove','pause','resume','uninstall']);
 /** The option values a notice names; free text (reasons, files) stays in the action log entry of the request. */
 const noticedOptions=['grant','revoke','project','all-projects','goal','any-goal','events','name','remove-identity','discard-unlanded','intake','stop-only'];
 
@@ -336,7 +338,8 @@ export function queueSuperagentEscalation(state:string,event:string,context:Supe
 }
 
 export function superagentSees(context:SuperagentInvocation|undefined,intake:Pick<Intake,'project'|'id'>){
-  const scope=context?.scope;
+  const scope=context?.scope,owned=context?.ownerProjects??[];
+  if(owned.includes(allProjects)||owned.includes(intake.project))return true;
   return !scope||(!scope.project||intake.project===scope.project)&&(!scope.goal||intake.id===scope.goal);
 }
 
@@ -665,6 +668,10 @@ export async function superagentCommand(command:string,state:string,root:string,
           const wantsStart=grant.includes('start')&&!revoke.includes('start');
           let snapshot:ProjectStartGrant|undefined,startDetail:string|undefined;
           if(wantsStart){
+            // A start grant stays inside the listening scope (public #84); said before the project's checks are read.
+            const scope=queue.list().find(item=>item.name===actor.name);
+            if(scope&&(scope.goal||scope.project&&scope.project!==project))refuse(`That project is outside ${actor.name}'s listening scope (${
+              scope.project?`project ${scope.project}${scope.goal?` goal ${scope.goal}`:''}`:'a goal'}). Widen it first with crucible superagent scope ${actor.name} --project ${project}${scope.goal?' --any-goal':''} --as ${actor.name}, or --all-projects.`);
             const held=superagents.get(actor.name).startGrants?.find(item=>item.project===project);
             // Owner authority grants the first start grant too, as the owner would (#929): the record names the checks it approved.
             const captured=(await grantProjectStart(state,project!,actor.name)).grant;
@@ -682,7 +689,7 @@ export async function superagentCommand(command:string,state:string,root:string,
           print(identity.permissions,`${actor.name} permissions for ${project}: ${identity.permissions.join(', ')||'none'}. Recorded in the action log; the owner sees a notice on the dashboard.`);
           break;
         }
-        if(project!==undefined&&grant.includes('owner')&&existsSync(join(state,'factory.sqlite'))){
+        if(project!==undefined&&project!==allProjects&&grant.includes('owner')&&existsSync(join(state,'factory.sqlite'))){
           const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
           try{if(!store.projects().some(item=>item.id===project))throw Error(`No registered project has the id ${project}.`);}finally{store.close();}
         }
@@ -692,7 +699,9 @@ export async function superagentCommand(command:string,state:string,root:string,
         const moved=approval?.register?.();
         const identity=superagents.get(name),starts=identity.startGrants?.map(item=>
           `start for ${item.project}\n  Checks SHA-256 ${item.checksHash}\n  Worker permissions SHA-256 ${item.permissionsHash}`);
-        print(list,[`${name} permissions: ${list.join(', ')||'none'}`,...starts??[],...ownerScope(identity.ownerProjects),...moved?[moved]:[]].join('\n'));
+        // What remains is always said, so a revoke never removes more than the output shows (public #84).
+        const owners=ownerScope(identity.ownerProjects);
+        print(list,[`${name} permissions: ${list.join(', ')||'none'}`,...starts??[],...owners.length||!revoke.includes('owner')?owners:['owner authority: none'],...moved?[moved]:[]].join('\n'));
         break;
       }
       case 'limits': {

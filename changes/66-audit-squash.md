@@ -1,5 +1,0 @@
-- `crucible doctor`'s consistency audit uses the dashboard's delivery check, so a squash-merged delivery (alone, stacked with other goals in one commit, or squashed with further edits that leave its lines intact) is no longer reported as missing (public #66). The two can no longer disagree on whether a delivery is on the target.
-- A delivery that neither check confirms is reported as unconfirmed, possibly squash-merged together with other changes, with `crucible land <goal> <base>..<tip> --outcome <key>` to record it. A goal recorded that way is no longer reported by doctor or the dashboard.
-- A worker recovering a goal's recorded deliveries settles a squash-merged delivery as well as one on the target by ancestry or patch ID.
-- The audit and the worker's delivery recovery read the installation's main the same way the dashboard does, so a project whose target is not `main` no longer shows a delivery as confirmed in one and missing in the other.
-- `crucible land --outcome <job id>` records a hand landing for a delivered conversation assignment, so the way out `crucible doctor` prints for one is accepted.

@@ -138,7 +138,7 @@ const commands: Record<string, CommandSyntax> = {
   'superagent connect': {usage:' --session <name> [--accept-messages] --as <name>'+jsonUsage,requires:'as',options:['session','accept-messages','json']},
   'superagent list': {usage:superagentUsage+jsonUsage,options:['json']},
   'superagent remove': {usage:' <name>'+jsonUsage,operands:[1,1],options:['json']},
-  'superagent permissions': {usage:' <name> [--grant <a,b>] [--revoke <a,b>] [--project <id>] [--reason <text> --as <name>]'+jsonUsage,operands:[1,1],options:['grant','revoke','project','reason','json']},
+  'superagent permissions': {usage:' <name> [--grant <a,b>] [--revoke <a,b>] [--project <id>|"*"] [--reason <text> --as <name> [--confirm <name>]]'+jsonUsage,operands:[1,1],options:['grant','revoke','project','reason','confirm','json']},
   'superagent heartbeat': {usage:' --as <name>'+jsonUsage,requires:'as',options:['json']},
   'superagent log': {usage:superagentUsage+jsonUsage,options:['json']},
   'superagent claim': {usage:' <event> --as <name>'+jsonUsage,operands:[1,1],requires:'as',options:['json']},

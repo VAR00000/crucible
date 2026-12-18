@@ -48,6 +48,7 @@
     "check": "tsc --noEmit && biome lint && node scripts/public-scan.mjs",
     "lint": "biome lint",
     "changelog:fold": "node scripts/fold-changelog.mjs",
+    "authority:table": "node scripts/authority-table.ts",
     "coverage": "node scripts/coverage.mjs",
     "bench:dashboard": "node scripts/profile-dashboard.mjs idle && node scripts/profile-dashboard.mjs client",
     "public-scan": "node scripts/public-scan.mjs",

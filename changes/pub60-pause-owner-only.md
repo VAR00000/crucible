@@ -1,1 +1,0 @@
-- Installation-wide `crucible pause`, `resume` and `uninstall --stop-only` are refused from a connected superagent chat; only a finished (`paused`) pause freezes deadline clocks and doctor; the pause record is written to and cleared from every `--state`, and each named state's dashboard stops.

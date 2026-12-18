@@ -231,13 +231,13 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
   const block=(title,body,empty)=>h('section',{class:'superagent-section card'},h('h3',null,title),
     body.length?h('ul',{class:'superagent-items'},body):h('p',{class:'muted'},empty));
   const title=(name,status,tone)=>h('div',{class:'superagent-item-title'},h('strong',null,name),h('span',{class:'superagent-state '+tone},status));
-  const permissionEditor=(name,current,ownerProjects,{project,goal})=>{
+  const permissionEditor=(name,current,ownerProjects)=>{
     if(!owner)return null;
     const draft=drafts.get(name);
     const selected=new Set([...current,...(draft?.grant??[])].filter(permission=>!draft?.revoke.includes(permission)));
     const ownerSelected=new Set(draft?.ownerProjects??ownerProjects);
-    // A registration scoped to one project can hold owner authority for that project only, one scoped to a goal for none.
-    const ownerChoices=permissions.includes('owner')?[...new Set([...goal?[]:project?[project]:[...projects,'*'],...ownerProjects])]:[];
+    // Owner authority is separate from the listening scope, so every project is offered (public #84).
+    const ownerChoices=permissions.includes('owner')?[...new Set([...projects,'*',...ownerProjects])]:[];
     const form=h('form',{class:'superagent-permission-form','data-name':name,'data-permissions':JSON.stringify(current),'data-draft':String(!!draft),
       onchange:()=>{form.dataset.draft='true';},onsubmit:async event=>{
         event.preventDefault();
@@ -311,7 +311,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
         'Previous chat '+session+' unreachable: '+reason)),
       waking?.pausedReason?h('p',{class:'superagent-escalated'},waking.pausedReason):null,
       superagent?permissionEditor(name,superagent.permissions.filter(permission=>permission!=='start'&&permission!=='owner'),
-        superagent.ownerProjects??[],entry):null,
+        superagent.ownerProjects??[]):null,
       superagent?startEditor(name,superagent.startGrants??[],entry):null,
       waking?limitEditor(name,waking.limits):null,
       owner?h('div',{class:'superagent-controls'},command((resume?'Resume ':'Pause ')+name,'superagent-pause',{name,paused:!resume}),

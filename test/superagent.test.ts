@@ -334,14 +334,15 @@ test('widening an identity\'s scope offers open holds it had already passed, and
   assert.equal(queue.superagents.claim(other,{name:'lookout',run:randomUUID()},now+2).name,'lookout');
 });
 
-test('narrowing an identity\'s scope refuses while owner or start authority stays outside it',t=>{
+test('owner authority is separate from the listening scope: narrowing keeps it, and owner authority outside the scope is granted (public #84)',t=>{
   const {queue}=fixture(t);
   install(queue,'lookout');
   queue.superagents.permissions('lookout',['owner'],[],{project:'other'});
-  assert.throws(()=>queue.changeSuperagentScope('lookout',{project:'sample'}),/Authority outside the new scope remains: other.*--revoke owner/);
-  assert.throws(()=>queue.changeSuperagentScope('lookout',{goal:'g1'}),/Authority outside/);
-  queue.superagents.permissions('lookout',[],['owner'],{project:'other'});
   assert.equal(queue.changeSuperagentScope('lookout',{project:'sample'}).project,'sample');
+  assert.deepEqual(queue.superagents.get('lookout').ownerProjects,['other']);
+  queue.superagents.permissions('lookout',['owner'],[],undefined);
+  assert.deepEqual(queue.superagents.get('lookout').ownerProjects,['other','*']);
+  assert.equal(queue.changeSuperagentScope('lookout',{goal:'g1'}).goal,'g1');
 });
 
 test('a project start grant fences branch switches before admission and pins the policy passed to Temporal',t=>{

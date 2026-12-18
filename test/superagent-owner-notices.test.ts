@@ -68,17 +68,24 @@ test('a CLI command marks a dashboard notice or escalation handled: the owner, a
   // Two owner-authority notices, as recordOwnerAct leaves them: one about project sample, one about every project.
   queue.superagents.permissions('lookout',['owner'],[],{project:'sample'});
   queue.superagents.record({superagent:'lookout',action:'act as owner',authority:'owner',result:'ok',reason:'Project sample',decision:'crucible project remove sample'});
-  queue.superagents.record({superagent:'lookout',action:'act as owner',authority:'owner',result:'ok',reason:'All projects',decision:'crucible superagent remove scout'});
+  queue.superagents.record({superagent:'scout',action:'act as owner',authority:'owner',result:'ok',reason:'All projects',decision:'crucible superagent remove lookout'});
+  // Public #84: a notice of lookout's own all-projects action, after it narrowed back to project sample.
+  queue.superagents.record({superagent:'lookout',action:'act as owner',authority:'owner',result:'ok',reason:'All projects',decision:'crucible superagent pause scout'});
   const notices=queue.superagents.selfApprovalNotices();
   const sampleLine=notices.find(line=>line.includes('project remove sample'))!,allLine=notices.find(line=>line.includes('superagent remove'))!;
-  observe(queue,Date.now(),[dashboardBanner(sampleLine),dashboardBanner(allLine)],[]);
+  const ownLine=notices.find(line=>line.includes('superagent pause scout'))!;
+  observe(queue,Date.now(),[dashboardBanner(sampleLine),dashboardBanner(allLine),dashboardBanner(ownLine)],[]);
   const bannerOf=(line:string)=>events(queue).find(item=>item.event.kind==='banner'&&item.event.detail===line)!.event.id;
-  const sample=bannerOf(sampleLine),all=bannerOf(allLine);
+  const sample=bannerOf(sampleLine),all=bannerOf(allLine),own=bannerOf(ownLine);
   // An identity without owner authority keeps today's refusal; installation-wide notices need owner authority for all projects.
   const scout=asScout(['notify','handled',sample]);
   assert.equal(scout.status,1);
   assert.match(scout.stderr,/Missing permission 'owner'/);
   refused(['notify','handled',all],/lookout holds owner authority for sample only/);
+  // Its own owner-authority notice stays closable with the owner authority it still holds (public #84); scout, without any, still can't.
+  assert.equal(asScout(['notify','handled',own]).status,1);
+  ok(['notify','handled',own]);
+  assert.ok(!queue.superagents.selfApprovalNotices().includes(ownLine));
   ok(['notify','handled',sample,'--reason','Reviewed in the action log.']);
   assert.ok(!queue.superagents.selfApprovalNotices().includes(sampleLine),'the notice is acknowledged');
   const row=queue.superagents.log('lookout').find(item=>item.action==='mark warning handled' && item.event===sample)!;
