@@ -61,6 +61,7 @@ import {verificationPolicyHash} from '../verification-policy.ts';
 import type {LedgerView} from '../findings-ledger.ts';
 // @ts-ignore Only the Temporal compiler configuration includes JavaScript modules.
 import {readInitialFindingsRulings} from './ledger-store.mjs';
+import {livePatchIds} from './live-patches.ts';
 
 interface GoalInput {
   intake: Intake;
@@ -131,7 +132,10 @@ export async function captureGoalManifest(store: FactoryStore, id: string, revis
   }
   const sha256=createHash('sha256').update(bytes).digest('hex');
   store.bindTemporalGoalManifest(id,revision,path,sha256,route.attempt);
-  if(!intake.temporalProject&&selectedProject!==currentProject)store.registerProject(selectedProject);
+  // Only an inferred refresh of the record read above is written back: a record an owner's setup command refreshed since (a removed
+  // tracker, saved checks) is newer than this copy and must not regress to it (#78); the compare and the write are one transaction.
+  // A captured snapshot is never written back.
+  if(!intake.temporalProject&&selectedProject!==currentProject)store.replaceProjectIfUnchanged(currentProject,selectedProject);
   return { path, sha256 };
 }
 
@@ -145,7 +149,8 @@ export function readGoal(manifest: GoalManifest): GoalInput {
 
 function planFor({ intake }: GoalInput): GoalOutcome[] {
   if (!intake.brief || intake.brief.dependencies.length) {
-    throw ApplicationFailure.nonRetryable('Retained goal needs a brief and reconciled external dependencies');
+    throw ApplicationFailure.nonRetryable('Retained goal needs a brief and reconciled external dependencies'+
+      (intake.brief?.dependencies.length?': '+intake.brief.dependencies.join(', '):''));
   }
   validatePlan(intake.plan, intake.brief.acceptance);
   return intake.plan?.map(item => ({ key: item.key, dependencies: item.dependencies, effect: 'change' as const, ...(item.gateSetup?{gateSetup:true as const}:{}) }))
@@ -495,7 +500,7 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
         // Codex cloud and Copilot need the owner's own setup there, so the project names them; Claude cloud stays the default.
         ...remoteWriterRunnerFields(project.remoteWriters.runner,project.remoteWriters.codexEnvironment)};
     const initialLedgerView:LedgerView|undefined=readInitialFindingsRulings({state:goal.route.state,...ticket});
-    return [owner, children, { ...review, ownerResponseTimeoutMs, temporalRoute: goal.route, ticket,
+    return [owner, children, { ...review, ownerResponseTimeoutMs, temporalRoute: goal.route, ticket, livePatches: livePatchIds,
       ...(initialLedgerView?{initialLedgerView}:{}),
       ...(tracked?{narrowingRounds:resolveNarrowingRounds(process.env.LOCALAPPDATA,goal.project.triage)}:{}),
       ...(applicable?.outcome==='already-done'?{targetSatisfaction:true as const,repair:false,
@@ -584,7 +589,7 @@ export async function prepareGoalIntegration(manifest:GoalManifest,members:Ticke
       '\nRead the supplied ticket patches in your invocation directory. Resolve the prepared merge and commit it once. Preserve all listed acceptance and tests.';
     review.invocation.stdin=(review.invocation.stdin??'')+'\n\nTicket integration review:\n'+context+
       '\nUse resolutions.diff in your invocation directory to review the merge resolutions and their effects on the listed acceptance. The ticket verdicts cover the original changes.';
-    return {files,conflicts:conflicted,args:[author,children,{...review,repair:false,concurrentDelivery:true,temporalRoute:route,
+    return {files,conflicts:conflicted,args:[author,children,{...review,livePatches:livePatchIds,repair:false,concurrentDelivery:true,temporalRoute:route,
       ticket:{intake:intake.id,key:members[0]!.key},integrationMembers:members,integrationTree:tree}]};
   }catch(error){
     Context.current().cancellationSignal.throwIfAborted();
@@ -1027,6 +1032,7 @@ export async function prepareAggregateGoalReview(
     item=>item.status==='missing'?[item.id+': '+item.detail]:[],
   )??[]} : undefined;
   return { invocation:retainInput ? retainInvocationInput(prepared) : prepared, candidate, target, fingerprint, repairOutcome: unpublished?.key,
+    livePatches: livePatchIds,
     ...(contractReport ? {contractReport} : {}),
     obligations: {conformance: true as const, ...(securityReview ? {security: securityReview} : {})},
     ...(delivered ? {delivered} : {}),
@@ -1038,12 +1044,19 @@ export type AggregateReviewBinding = Pick<Awaited<ReturnType<typeof prepareAggre
   invocation: Pick<Invocation, 'id' | 'cwd' | 'directory'>;
 };
 
+/**
+ * `sourceEvidence` is the Verifier's recorded evidence for the outcomes. With it, a verdict that passed with no findings and
+ * lacks only its "evidence" and "goalEvidence" arrays reads as passed on that evidence (the owner's accepted fallback, #61).
+ */
 export async function readAggregateGoalReview(manifest: GoalManifest, prepared: AggregateReviewBinding,
-  directory: string): Promise<BoundedFinalReviewRead> {
+  directory: string, sourceEvidence?: string[]): Promise<BoundedFinalReviewRead> {
   const { project, route } = readGoal(manifest);
   const { candidate, target, fingerprint, invocation, repairOutcome, delivered, contractReport, obligations } = prepared;
   const location = { candidate, fingerprint, directory };
   const invalid = {...location, status:'invalid' as const};
+  // A reason about the verdict's own fields can be fixed by the same reviewer; the rest (moved target, worktree) cannot.
+  const fix = (reason:string, fields:string[]=[], acceptable?:true) => ({...invalid, reason, correctable:true as const,
+    ...(fields.length ? {fields} : {}), ...(acceptable ? {acceptable} : {})});
   try {
     if (directory !== invocation.directory) {
       return {...invalid, reason:'The final review verdict belongs to another review attempt.'};
@@ -1064,27 +1077,36 @@ export async function readAggregateGoalReview(manifest: GoalManifest, prepared: 
       return {...location, waiting: assignmentWait(result.waiting, [])};
     }
     if (!namesCandidate(result.candidate, candidate)) {
-      return {...invalid, reason:'The final review did not name the reviewed candidate '+candidate.slice(0,12)+' in its verdict.'};
+      return fix('The final review did not name the reviewed candidate '+candidate.slice(0,12)+' in its verdict.', ['candidate']);
     }
     if (typeof result.pass !== 'boolean' || !Array.isArray(result.findings) ||
         result.findings.some(item => typeof item !== 'string' || !item.trim())) {
-      return {...invalid, reason:'The final review verdict needs a boolean "pass" and a "findings" array of nonempty strings.'};
+      return fix('The final review verdict needs a boolean "pass" and a "findings" array of nonempty strings.', ['pass', 'findings']);
     }
     const goalEvidence = evidenceStrings(result.goalEvidence) ? result.goalEvidence : [];
     const hasEvidence = evidenceStrings(result.evidence) && goalEvidence.length > 0;
-    if (result.pass && !hasEvidence) {
-      return {...invalid, reason:'The final review passed without observed evidence: nonempty "evidence" and "goalEvidence" arrays are required.'};
-    }
-    if (result.pass ? result.findings.length > 0 : !result.findings.length) {
-      return {...invalid, reason:result.pass?'The final review passed but listed findings.':'The final review rejected the goal without a finding.'};
-    }
     // Reviews prepared before these obligations keep their original contract.
     const conformance = obligations?.conformance ? conformanceFindings(result.conformance) : [];
-    if (result.pass && !conformance) {
-      return {...invalid, reason:'The final review passed without its conformance review: a top-level "conformance" array is required.'};
-    }
     const security = result.pass ? securitySectionFindings(obligations?.security, result) : [];
-    if (security.length) return {...invalid, reason:security[0]!};
+    const missing = result.pass ? [...(evidenceStrings(result.evidence) ? [] : ['evidence']), ...(goalEvidence.length ? [] : ['goalEvidence']),
+      ...(conformance ? [] : ['conformance'])] : [];
+    if (result.pass && result.findings.length === 0 && !security.length && conformance && !hasEvidence && sourceEvidence?.length &&
+        !contractReport?.findings?.length) {
+      return { ...location, pass:true, repairable:false, status:'passed', findings:[], evidence:sourceEvidence,
+        ...(contractReport ? {contractCoverage:contractReport.summary} : {}),
+        ...(conformance.length ? {conformance} : {}) };
+    }
+    if (result.pass && !hasEvidence) {
+      return fix('The final review passed without observed evidence: nonempty "evidence" and "goalEvidence" arrays are required.', missing,
+        result.findings.length === 0 && !security.length && conformance ? true : undefined);
+    }
+    if (result.pass ? result.findings.length > 0 : !result.findings.length) {
+      return fix(result.pass?'The final review passed but listed findings.':'The final review rejected the goal without a finding.', ['findings']);
+    }
+    if (result.pass && !conformance) {
+      return fix('The final review passed without its conformance review: a top-level "conformance" array is required.', ['conformance']);
+    }
+    if (security.length) return fix(security[0]!, ['security']);
     const findings = [...(result.findings as string[])];
     for (const finding of contractReport?.findings ?? []) if (!findings.includes(finding)) findings.push(finding);
     const pass = result.pass && !findings.length;

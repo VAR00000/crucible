@@ -1,5 +1,5 @@
 import {workerUsage} from './invocation-cost.ts';
-import {mutationFailure} from './mutation-check.ts';
+import {mutationFailure,mutationReportLimit} from './mutation-check.ts';
 import {evaluateCoverage} from './coverage-check.ts';
 import { execFile, spawn } from 'node:child_process';
 import { closeSync, openSync, readFileSync, renameSync, writeFileSync, writeSync,existsSync,realpathSync,statSync } from 'node:fs';
@@ -30,8 +30,10 @@ import {acquireExclusiveCheck,acquireVerificationSlot,attachWorkerJob,inspectWor
 import {listLinuxProcesses} from './linux-process-identity.ts';
 import {admitVerifierTransportStartup} from './verifier-transport-dispatch.ts';
 import {assertExpectedCodebaseMemory,codebaseMemoryCacheRoot,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryProviderArgs,
- codebaseMemoryRuntimeRoot,prepareCodebaseMemory} from './codebase-memory.ts';
-import {CODEBASE_MEMORY_REFRESH_MS,indexInvocationCodebaseMemory} from './codebase-memory-hooks.ts';
+ codebaseMemoryRuntimeRoot,prepareCodebaseMemory,admitIndexedCodebaseMemory} from './codebase-memory.ts';
+import {indexInvocationCodebaseMemory,previouslyIndexedHead} from './codebase-memory-hooks.ts';
+import {readRefreshState,refreshWaitMs,settleBackgroundRefresh,writeInvocationRecord} from './codebase-memory-refresh.ts';
+import {resolveCodebaseMemoryLimits,startupIndexBudgetMs} from './codebase-memory-limits.ts';
 import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
 import {holdMachineWork} from './machine-leases.ts';
 import {machineLeasesEnabled} from './machine-lease-settings.ts';
@@ -238,12 +240,9 @@ async function prepareMemory():Promise<void>{
  const expected=invocation.expectedCodebaseMemory;
  if(memory.status==='ready'){
   if(expected)assertExpectedCodebaseMemory(memory,expected,process.env,providerArgs);
-  const index=await indexWorkerMemory(memory.executable!,indexTimeoutMs(),true);
+  const index=await indexWorkerMemory(memory.executable!,startupIndexBudgetMs(indexTimeoutMs(),deadlineAt),true);
   indexed=index.indexed;
-  if(!indexed){
-   memory={...memory,status:'degraded',reason:index.reason??'worktree graph indexing failed'};
-   providerArgs=[];
-  }
+  ({memory,providerArgs}=admitIndexedCodebaseMemory(cli,memory,index,providerArgs));
  }
  invocation.codebaseMemoryStatus=memory;record('codebase-memory',memory);
  if(expected)assertExpectedCodebaseMemory(memory,expected,process.env,providerArgs);
@@ -257,13 +256,14 @@ async function prepareMemory():Promise<void>{
  invocation.codebaseMemoryLaunchArgs=providerArgs;
  if(invocation.stdin!==undefined){
   // First, so a long role prompt does not bury it.
-  invocation.stdin=codebaseMemoryGuidance(memory,invocation.expectedCodebaseMemory?.project,indexed)+'\n\n'+invocation.stdin;
+  invocation.stdin=codebaseMemoryGuidance(memory,invocation.expectedCodebaseMemory?.project,indexed,cli)+'\n\n'+invocation.stdin;
   if(invocation.nativeCopilot)writeFileSync(join(invocation.directory,'stdin.txt'),invocation.stdin);
  }
 }
+/** The absolute ceiling for the worker's graph work; stalls fail earlier (codebaseMemoryLimits in config.json). */
 function indexTimeoutMs():number{
  const configured=Number(process.env.HERDR_CODEBASE_MEMORY_INDEX_TIMEOUT_MS);
- return Number.isFinite(configured)&&configured>0?configured:60_000;
+ return Number.isFinite(configured)&&configured>0?configured:resolveCodebaseMemoryLimits().ceilingMinutes*60_000;
 }
 function indexWorkerMemory(executable:string,budget:number,startup=false){
  return indexInvocationCodebaseMemory(invocation.directory,invocation.id,{
@@ -272,16 +272,27 @@ function indexWorkerMemory(executable:string,budget:number,startup=false){
  },budget,record,startup);
 }
 async function refreshWorkerMemoryAtExit():Promise<void>{
- const memory=invocation.codebaseMemoryStatus,budget=Math.min(indexTimeoutMs(),CODEBASE_MEMORY_REFRESH_MS);
+ const memory=invocation.codebaseMemoryStatus,budget=Math.min(indexTimeoutMs(),resolveCodebaseMemoryLimits().hookRefreshSeconds*1000);
  if(memory?.status!=='ready'||!memory.executable)return;
+ // A refresh started by the last commit finishes or is stopped here, so none outlives the worker or keeps the graph lease.
+ // It waits no longer than the deadline leaves; with no time left the runner is stopped at once.
+ try{await settleBackgroundRefresh(invocation.directory,refreshWaitMs(budget,deadlineAt),undefined,undefined,undefined,undefined,process.platform==='win32'?invocation.id:undefined);}catch{/* Optional graph evidence cannot fail the role. */}
  // Leave time to publish the role result within the recorded deadline.
  if(deadlineAt!==null&&deadlineAt-Date.now()<=budget+1000)return;
- try{await indexWorkerMemory(memory.executable,budget);}catch{/* Optional graph evidence cannot fail the role. */}
+ try{
+  const result=await indexWorkerMemory(memory.executable,budget);
+  const previous=readRefreshState(invocation.directory),now=Date.now();
+  if(result.indexed&&result.commit&&!(previous?.status==='refreshed'&&previous.graphCommit===result.commit))
+   writeInvocationRecord(invocation.directory,'codebase-memory-refresh',{status:'refreshed',head:result.commit,graphCommit:result.commit,startedAt:now,finishedAt:now});
+  else if(!result.indexed&&previous?.status!=='failed')
+   writeInvocationRecord(invocation.directory,'codebase-memory-refresh',{status:result.reason?.includes('holds this workspace graph lease')?'skipped':'failed',
+    head:previous?.head??previouslyIndexedHead(invocation.directory)??'',graphCommit:previouslyIndexedHead(invocation.directory),startedAt:now,finishedAt:now,error:result.reason});
+ }catch{/* Optional graph evidence cannot fail the role. */}
 }
 function memoryUsage(){
  const directory=join(invocation.directory,'mvp-guard');
  if(invocation.codebaseMemoryStatus?.status==='ready'||existsSync(join(directory,'policy.json')))try{
-  return {codebaseMemoryUsage:readCodebaseMemoryUsage(directory,invocation.directory),codebaseMemoryRole:invocation.decisionRole??invocation.agent?.role};
+  return {codebaseMemoryUsage:{...readCodebaseMemoryUsage(directory,invocation.directory),...(invocation.codebaseMemoryStatus?.status==='ready'?{graphReady:true}:{})},codebaseMemoryRole:invocation.decisionRole??invocation.agent?.role};
  }
  catch(error){record('codebase-memory-usage-error',{reason:String(error)});}
  return {};
@@ -443,7 +454,7 @@ child.once('close', async (exitCode, signal) => {
   if(invocation.mutation&&exitCode===0&&!failure){
     const report=join(invocation.directory,'stdout.log');
     try{
-      failure=statSync(report).size>64*1024?'Mutation report exceeds 64 KiB.':
+      failure=statSync(report).size>mutationReportLimit?'Mutation report exceeds 64 KiB.':
         mutationFailure(readFileSync(report,'utf8'),invocation.mutation.maxSurvivors);
     }catch(error){failure=`Could not read the mutation report: ${String(error)}`;}
     if(failure)exitCode=1;

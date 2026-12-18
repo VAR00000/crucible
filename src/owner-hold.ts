@@ -11,6 +11,9 @@ export interface RecheckRequest {
 }
 export type RecheckResult = {status:'recheck-requested'} | {status:'not-applicable';reason:string};
 
+/** The whole-goal final review's answer update: the recorded answer (`recheck-requested` only in histories before the patch). */
+export type FinalReviewAnswerResult = {status:'answer-accepted'} | {status:'recheck-requested'};
+
 export function parseHoldSettings(value: unknown): HoldSettings {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('holds must be a JSON object');
   const { ownerTimeoutHours } = value as Record<string, unknown>;

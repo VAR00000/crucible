@@ -17,7 +17,7 @@ import {contributionIdentities,identified} from './contribution-identity.ts';
 import {withAssignmentAcceptance} from '../invariant-verdict.ts';
 import {specificFinding} from './outcome-reason.ts';
 import {DEFAULT_OWNER_TIMEOUT_HOURS,expiredOwnerResponse,MILLISECONDS_PER_HOUR,type RecheckRequest,type RecheckResult} from '../owner-hold.ts';
-import {finalReviewCouldNotRun,type FinalReviewResult,type FinalReviewUnavailable} from '../final-review.ts';
+import {finalReviewCorrection,sourceVerdictCorrection,finalReviewCouldNotRun,type FinalReviewResult,type FinalReviewUnavailable} from '../final-review.ts';
 import {bindsSourceMvpReview} from './source-mvp-binding.ts';
 import {renewedInvocationId} from './session-identity.ts';
 import {integrationPublicationHold,type IntegratedDelivery,type IntegrationUpdate,type TicketIntegrationGroup,
@@ -48,6 +48,7 @@ import {artifactComponentStart,boundedPlanningResumeDirectory,suffixedArtifactDi
 import {correctPlanningReply,type PlanningReply} from '../planning-correction.ts';
 import {classRepairInstruction,emptyLedger,lessonInstruction,recordRejection,recordRulings,rulingsView,
   type LedgerNote,type LedgerRejection,type LedgerView} from '../findings-ledger.ts';
+import type {LivePatch} from './live-patches.ts';
 import {answers,askAbout,clearsNarrowing,keptAcceptance,narrowedTicket,reviewedRuling,splitAmendment,triageAmendment,triageOwnerReason,
   type AskOwner,type DecisionRecord,type NarrowedTicket,type NarrowingEvidence,type Remainder,type RulingReview,type Ruling,type Split,type Suggestion as TriageSuggestion,
   type NarrowingRequest,type OwnerRuleCard,type TriageAutoApplyDecision,type TriageContext,type TriageDecision,type TriageStop} from '../orchestrator-triage.ts';
@@ -104,7 +105,7 @@ const assessmentOptions={startToCloseTimeout:'5 minutes',cancellationType:'WAIT_
   retry:{initialInterval:'1 second',maximumInterval:'10 seconds'}} as const;
 const assessment=proxyActivities<{
   readModelRetryWorktree(cwd:string):Promise<{head:string;clean:boolean}|null>;
-  reviewCandidate(invocation:Invocation,base:string,publishedRecovery?:{candidate:string;target:Pick<Project,'repo'|'target'>}):Promise<{candidate:string;untracked?:string[]}|{finding:string;repairable?:true}>;
+  reviewCandidate(invocation:Invocation,base:string,publishedRecovery?:{candidate:string;target:Pick<Project,'repo'|'target'>},projectFile?:Pick<Project,'repo'|'configFile'>):Promise<{candidate:string;untracked?:string[]}|{finding:string;repairable?:true}>;
   containedContributions(owner:Invocation,contributions:{directory:string;base:string}[],base:string):Promise<{directory:string;contained:'ancestor'|'patch-equivalent'|'empty'|false;head?:string;error?:string;ownerUnavailable?:true}[]>;
   assessVerifierTransport(verifier:Invocation,cause:TransportCause,scope:{owner:InvocationLocation;candidate:string;base:string;
     project?:Project;policyHash?:string;deliver?:boolean;admission:'target'|'workspace'|'contribution'}):
@@ -185,7 +186,7 @@ interface LedgerLocation {state:string;intake:string;key:string;decisionRun?:str
 interface Contribution {invocation:Invocation;children?:Contribution[];observation?:InvocationOutcome;paused?:boolean;amendments?:Amendments;review?:Review;key?:string;dependencies?:string[]}
 type TransportCause='Codex connection failed'|'Codex connection closed';
 interface VerifierTransportFailure {cause:TransportCause;invocation:string;directory:string;session?:string}
-interface Verification {candidate?:string;base:string;transportPolicyHash?:string;pass:boolean;status:'passed'|'rejected'|'unavailable';findings:string[];evidence:string[];followUps?:string[];directory:string;verdictSha256?:string;structuredBlockers?:boolean;resultFingerprint?:string;failureCode?:typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE|typeof RECOVERED_VERIFIER_PAUSED;resumeCondition?:string;
+interface Verification {correctable?:true;vanished?:true;candidate?:string;base:string;transportPolicyHash?:string;pass:boolean;status:'passed'|'rejected'|'unavailable';findings:string[];evidence:string[];followUps?:string[];directory:string;verdictSha256?:string;structuredBlockers?:boolean;resultFingerprint?:string;failureCode?:typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE|typeof RECOVERED_VERIFIER_PAUSED;resumeCondition?:string;
   ticketCriteria?:TicketCriterionEvidence[];
   /** Compact rejecting verdicts in the order their findings and evidence appear. */
   verdictReferences?:SourceVerdictReference[];
@@ -234,13 +235,18 @@ interface ResultBrief {id:string;outcome:string;acceptance:string[];briefRevisio
 interface Team extends ResultBrief {directory:string;workspaceRoot?:string;project:Project;effect?:'change';prototype?:true;owner?:string;backend?:BackendSelection;rolePolicy?:1;evidenceReader?:RecoveryReaderBinding}
 interface AssignmentRequest {base:string;assignments:Assignment[]}
 type GoalPrerequisites={aggregate?:{manifest:GoalManifest;key:string;outcomes:AggregateOutcomeEvidence[]};blocked?:true};
-interface Review {/** The Verifier's input supplies a scoped invariant, so verification narrows it to the candidate (#760). */
+interface Review {/** Patch ids the preparing Activity decided: a late check of one reads this recorded input and never calls patched(), whose answer in a replaying activation is false (#920). */
+  livePatches?:readonly LivePatch[];/** The Verifier's input supplies a scoped invariant, so verification narrows it to the candidate (#760). */
   scopedInvariants?:true;checkSuggestionTicket?:Pick<LedgerLocation,'state'|'intake'|'key'>;deterministicGate?:true;candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team;narrowingRounds?:number;narrowed?:NarrowedTicket;
   targetSatisfaction?:true;preflightDecision?:DecisionRecord;initialLedgerView?:LedgerView;
   /** Null represents a current ticket with no applied narrowing. Earlier histories omit the field. */
   narrowingDecision?:string|null;
   integrationTicket?:string;integrationGroup?:TicketIntegrationGroup;publicationRetry?:number;
   integrationMembers?:TicketIntegrationMember[];integrationTree?:string}
+/** The decision the preparing Activity recorded in the Review input (history), else the ordinary marker for a Review prepared before it did (#920). */
+function decidedPatch(review:Pick<Review,'livePatches'>|undefined,id:LivePatch):boolean{
+  return !!review?.livePatches?.includes(id)||patched(id);
+}
 interface Delivery {unchanged?:true;status:'delivered'|'unavailable'|'busy'|'moved'|'recheck'|'refresh'|'dirty-target';commit?:string;base?:string;commits?:string[];policyHash?:string;finding?:string;reconciliation?:string;index?:number;retryPublication?:true;retainedPublication?:true;blocker?:{goal?:string;ticket?:string;candidate?:string}}
 interface CheckObservation {mutation?:true;coverage?:true;flakyRetryOf?:string;name?:string;tier?:Invocation['checkTier'];invocation:string;candidate:string;base:string;state:string;exitCode?:number;directory:string;cwd?:string;checkWorkspace?:Invocation['checkWorkspace'];execution?:Invocation;failure?:string;failureCode?:string;missingCheckLauncher?:true;policyHash?:string;reusedFrom?:string;verificationTiming?:VerificationTiming;carriedFrom?:CheckReceiptOrigin;contentionSuggestion?:string;contentionExhausted?:true;contentionRetried?:true}
 interface CheckReceiptOrigin {spec:Invocation;receipt:Omit<CheckObservation,'carriedFrom'>}
@@ -395,6 +401,10 @@ export interface TicketRun {
   execution:CancellationScope;
   resumeRequested:boolean;
   resumes:number;
+  /** Developer runs that ended with no result because their process was gone (a power-off or a Windows stop). */
+  vanishedDevelopers:number;
+  /** Verifier runs that ended with no result because their process was gone: the first resumes in place, the next goes back to the ticket. */
+  vanishedVerifiers:number;
   explicitPause:boolean;
   controlRevision:number;
   pauseAfterOperation:boolean;
@@ -503,6 +513,8 @@ function prepareTicket(invocation:Invocation,children:Contribution[],review:Revi
   run.execution=new CancellationScope();
   run.resumeRequested=false;
   run.resumes=0;
+  run.vanishedDevelopers=0;
+  run.vanishedVerifiers=0;
   run.explicitPause=initiallyPaused;
   run.controlRevision=initialControlRevision;
   run.pauseAfterOperation=false;
@@ -731,8 +743,10 @@ function renewResumedInvocation(run:TicketRun,planningDirectory:string|undefined
 }
 
 async function reconcileResumedContribution(run:TicketRun,renew:(spec:Invocation)=>Invocation,prepareResume:typeof assessment.prepareResume,child:Contribution,priorWorkflow?:string):Promise<Contribution>{
+  // A Claude Developer's session is bound too, so a retry after its process vanished continues the stopped session like the others.
   const bindNativeSession=!run.preserveRecoveryInput&&child.invocation.agent?.role!=='verifier'&&
-    (child.invocation.nativeCopilot||child.invocation.backend?.cli==='codex'&&child.invocation.agent?.role==='developer');
+    (child.invocation.nativeCopilot||child.invocation.backend?.cli==='codex'&&child.invocation.agent?.role==='developer'||
+      child.invocation.backend?.cli==='claude'&&child.invocation.agent?.role==='developer'&&patched('bind-claude-developer-session'));
   const retained=await (bindNativeSession?prepareResume(child.invocation,priorWorkflow,true):prepareResume(child.invocation,priorWorkflow));
   child={...child,...retained.checkpoint};
   if(retained.cancelled)return {...child,invocation:renew(child.invocation),children:[],
@@ -970,7 +984,7 @@ function developTicket(run:TicketRun,briefRevision:number,offerIntegration:Retur
   const review=ledgerSection&&run.currentReview?{...run.currentReview,invocation:withVerifierLedger(run.currentReview.invocation,ledgerSection)}:run.currentReview;
   return invocationAttempt(owner,run.loop,
     (waiting,deadline)=>escalate(run,{kind:'recheck',reason:waiting.reason,resumeCondition:waiting.resumeCondition,
-      ...(waiting.publication?{publication:true}:{})},{needs:'final-review',deadline}),
+      ...(waiting.publication?{publication:true}:{}),...(waiting.acceptPass?{ask:acceptReviewerPass}:{})},{needs:'final-review',deadline}),
     run.repairs===0?run.children:[],review,run.repairs===0
     ?run.currentReview?.contributionLead&&!run.children.length?run.observation?.contributions:[]:run.contributions,run.observation,
     run.children.flatMap(child=>child.key?[child.key]:[]),
@@ -994,6 +1008,38 @@ function developTicket(run:TicketRun,briefRevision:number,offerIntegration:Retur
       recordAttempt(run,prior,policy);
     },offerIntegration,observeAttemptPhase.bind(undefined,run),run.costRepair||run.repairs)
     .finally(()=>{run.repositoryWait=undefined;});
+}
+
+const vanishedDeveloperRuns=3;
+/** How many times a required check whose process vanished runs again before it counts as unavailable. */
+const vanishedCheckRuns=2;
+
+/** The Developer's process ended without a result record or a recorded failure: nothing observed it finish. */
+function vanishedDeveloper(run:TicketRun,result:InvocationOutcome):boolean{
+  return vanishedRole(result)&&
+    run.owner.agent?.role==='developer'&&!run.invocation.finalReviewAttempt&&!run.owner.decisionRole;
+}
+
+/** A role process that ended with no result record and no recorded failure: nothing observed it finish. */
+function vanishedRole(observed:InvocationOutcome):boolean{
+  return observed.state==='interrupted'&&!observed.failure&&!observed.failureCode&&!observed.stopRequested;
+}
+
+const vanishedTwice=(role:string)=>`The ${role} ended without a result twice: its process was interrupted, for example by a host restart or a stop.`;
+const vanishedAfterIncomplete=(role:string)=>`The ${role} ended without a result after an incomplete response: its process was interrupted, for example by a host restart or a stop.`;
+
+/** The Verifier never read a verdict twice: the owner's answer runs only the review again, on the same candidate. */
+const vanishedVerifierHold=(reason:string):OwnerHold=>({kind:'decision',reason,
+  ask:{question:'Run the review again?',why:'No verdict was read, so the candidate is neither approved nor rejected; the Developer\'s work is kept.',
+    suggestions:answers([{id:'',label:'Run the review again',recommended:true,consequence:'A new Verifier reviews the same candidate; the Developer does not run again.',
+      amendment:'',rerunReview:true}])}});
+
+function vanishedDeveloperHold(run:TicketRun):OwnerHold{
+  const name=run.owner.agent?.name??'Developer';
+  return {kind:'decision',reason:`The ${name} was interrupted ${vanishedDeveloperRuns} times without a result, each time by its process ending (a host restart or a stop). Its worktree and any work in it are kept.`,
+    ask:{question:'Run the Developer again in its retained worktree?',why:'Each run ended before it reported a result, so no result was lost.',
+      suggestions:answers([{id:'',label:'Run the Developer again',recommended:true,consequence:'A new Developer run inspects and keeps the existing work and finishes the assignment.',
+        amendment:'Owner: the previous Developer runs were interrupted. Inspect and keep the existing work in the worktree, then finish the assignment.'}])}};
 }
 
 function retainInvocationModels(run:TicketRun,result:InvocationOutcome){
@@ -1197,8 +1243,26 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
       collectAdmittedAssignments(run,result,admitted);
       continue;
     }
+    // A Developer whose process vanished (host power-off, Windows stop of the worker), whatever its backend, runs again in its
+    // retained worktree; the third vanish in a row holds for the owner instead of ending the goal Blocked with no way out.
+    if(vanishedDeveloper(run,result)&&decidedPatch(run.currentReview,'resume-vanished-developer')){
+      if(CancellationScope.current().consideredCancelled)return await CancellationScope.current().cancelRequested;
+      if(++run.vanishedDevelopers<vanishedDeveloperRuns){
+        run.interrupted={state:result.state,directory:result.directory,failure:result.failure,failureCode:result.failureCode};
+        throw new NativeInvocationInterrupted();
+      }
+      run.vanishedDevelopers=0;
+      const expired=await escalate(run,vanishedDeveloperHold(run),{needs:'outcome',deadline:'owner-response',
+        context:{outcome:collectTicketOutcome(run,result),checkStop:undefined,triage:triageFor(run,result)},holdKind:'provided',triage:false});
+      if(expired)return expired;
+      continue;
+    }
+    run.vanishedDevelopers=0;
+    // A Verifier whose process vanished (a power-off) resumes its native session in place once; a second vanish goes back to the ticket that asked
+    // for the review, which runs it once more and then holds. One that ended with a recorded failure or a stop keeps resuming in place.
     if(result.state==='interrupted'&&!run.invocation.finalReviewAttempt&&!run.owner.decisionRole&&
-      (run.owner.nativeCopilot||run.owner.backend?.cli==='codex'&&run.owner.agent?.role==='developer')){
+      (run.owner.nativeCopilot||run.owner.backend?.cli==='codex'&&run.owner.agent?.role==='developer')&&
+      (run.owner.agent?.role!=='verifier'||!vanishedRole(result)||!decidedPatch(run.currentReview,'vanished-verifier-resume-bound')||++run.vanishedVerifiers<=1)){
       if(CancellationScope.current().consideredCancelled)return await CancellationScope.current().cancelRequested;
       run.interrupted={state:result.state,directory:result.directory,failure:result.failure,failureCode:result.failureCode};
       throw new NativeInvocationInterrupted();
@@ -1206,6 +1270,13 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
     const outcome=collectTicketOutcome(run,result);
     const {needsRepair,delivery,verification,verifiedDelivery}=recordVerdict(run,outcome,run.attemptPolicy,run.recordedSupersededAttempt);
     if(run.currentReview?.targetSatisfaction)return outcome;
+    // A Verifier gone twice read no verdict: the owner answers with a review-only rerun, with or without a goal route.
+    if(verification?.vanished&&run.currentReview&&decidedPatch(run.currentReview,'hold-vanished-verifier')){
+      const expired=await escalate(run,vanishedVerifierHold(verification.findings[0]!),{needs:'outcome',deadline:'owner-response',
+        context:{outcome,checkStop:undefined,triage:triageFor(run,outcome)},holdKind:'provided',triage:false});
+      if(expired)return expired;
+      continue;
+    }
     const answerableStops=run.goalOutcome&&!!run.currentReview?.repair&&!!run.currentReview.temporalRoute;
     const {failedCheck,environmental,checkStop}=classifyCheckStop(run,outcome,verification,briefRevision);
     const reviewedCheckFailed=!!checkStop;
@@ -1599,6 +1670,7 @@ function bindRemainder(run:TicketRun,location:LedgerLocation,id:string,split:Spl
 /** Applies the owner's chosen answer: a revocation, a recorded owner decision (a split files its remainder first) or an amendment. */
 async function applyAnswer(run:TicketRun,answer:TriageSuggestion,hold:OwnerHold,overridden:()=>boolean,confirmRecord:boolean):Promise<{reason:string}|'applied'|'overridden'>{
   if(answer.revoke){revoke(run,answer.revoke);return 'applied';}
+  if(answer.acceptFinalReview||answer.rerunReview)return 'applied';
   let text=answer.amendment;
   if(answer.decision&&run.ledgerLocation){
     // An accepted owner update can be waiting on this result. A failed write must let the hold reopen.
@@ -1951,7 +2023,14 @@ async function writeDryRun(location:LedgerLocation,hold:OwnerHold&{id:string;aut
 }
 
 /** Waits for the owner: a Re-check request returns; an answer is applied and ends this step like an amendment. */
-async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:number):Promise<'recheck'|'expired'>{
+/** The one answer a final review hold offers beside Re-check when the reviewer passed but left out its evidence arrays (#61). */
+export const acceptReviewerPass:NonNullable<OwnerHold['ask']>={question:'The final reviewer passed the goal with no findings but did not return its evidence arrays. Integrate on its pass and the Verifier\'s recorded evidence?',
+  why:'Re-checking asks the same reviewer again; this answer uses the reviewer\'s pass and the source review\'s observed evidence instead.',
+  suggestions:[{id:'A1',label:'Integrate on the reviewer pass and the recorded evidence',acceptFinalReview:true,
+    consequence:'Delivers the reviewed candidate. The reviewer\'s pass counts with the Verifier\'s recorded evidence; no new review runs.',
+    amendment:'Owner: integrate on the final reviewer\'s pass and the Verifier\'s recorded evidence.'}]};
+
+async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:number):Promise<'recheck'|'expired'|'accepted'>{
   const previous=run.ticketState;
   captureOwnerNarrowing(run);
   let current:OwnerHold={...carryNarrowing(run,hold),id:`H${++run.holdSequence}`};
@@ -2018,6 +2097,13 @@ async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:number):Prom
           }
         }
         {const recording=settle({kind:chosen.decision?'proposal':'other',by:submitted.superagent?'superagent':'owner',answer:chosen.id,label:chosen.label});if(recording!==undefined)await recording;}
+        if(chosen.acceptFinalReview)return 'accepted';
+        if(chosen.rerunReview){
+          // Only the review runs again: the retained Developer result is kept, as for a Re-check.
+          run.loop?.answer();
+          await regainSlot(run);
+          return 'recheck';
+        }
         return await CancellationScope.current().cancelRequested;
       }
       if(run.recheckRequests>run.recheckHandled){
@@ -2137,10 +2223,10 @@ function waitOnSettledHold(run:TicketRun,options:OutcomeEscalation,hold:OwnerHol
 
 // Preserve the synchronous contribution return and the promise boundaries of the waiting paths.
 function escalate(run:TicketRun,hold:OwnerHold,options:ContributionEscalation):InvocationOutcome;
-function escalate(run:TicketRun,hold:OwnerHold,options:WaitEscalation):Promise<'recheck'|'expired'>;
+function escalate(run:TicketRun,hold:OwnerHold,options:WaitEscalation):Promise<'recheck'|'expired'|'accepted'>;
 function escalate(run:TicketRun,hold:OwnerHold,options:OutcomeEscalation&{triage:false}):Promise<InvocationOutcome|undefined>;
 function escalate(run:TicketRun,hold:OwnerHold,options:OutcomeEscalation):Promise<InvocationOutcome|'applied'|undefined>;
-function escalate(run:TicketRun,hold:OwnerHold,options:OutcomeEscalation|WaitEscalation|ContributionEscalation):InvocationOutcome|Promise<InvocationOutcome|'applied'|'recheck'|'expired'|undefined>{
+function escalate(run:TicketRun,hold:OwnerHold,options:OutcomeEscalation|WaitEscalation|ContributionEscalation):InvocationOutcome|Promise<InvocationOutcome|'applied'|'recheck'|'expired'|'accepted'|undefined>{
   if(options.needs==='contribution'){
     hold=carryNarrowing(run,hold);
     // A contribution returns the request to its parent, which holds with the contribution's identity.
@@ -2378,7 +2464,7 @@ function failedAfterReview(outcome:InvocationOutcome,review:PassedCheckReview|un
 }
 
 async function runChecks(loop:LoopController|undefined,owner:Invocation,candidate:string,base:string,required:Invocation[],integration=false,boundary?:()=>Promise<void>,
-  startStage?:StartAssignmentChild,reuse?:CheckReuse,observeStage?:ObserveStage,checkout?:string,onlyIndex?:number,skip?:ReadonlySet<number>,retry?:CheckRetry,deterministicGate=false):Promise<{checks:CheckObservation[];verification?:Verification}>{
+  startStage?:StartAssignmentChild,reuse?:CheckReuse,observeStage?:ObserveStage,checkout?:string,onlyIndex?:number,skip?:ReadonlySet<number>,retry?:CheckRetry,deterministicGate=false,decided?:Pick<Review,'livePatches'>):Promise<{checks:CheckObservation[];verification?:Verification}>{
       const checks:CheckObservation[]=[];
       const selected=deterministicGate?required:checksForStage(required,integration?'integration':'candidate');
       for(const [position,requiredCheck] of selected.entries()){
@@ -2422,9 +2508,20 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
           }):observation;
         };
         let contentionSuggestion:string|undefined,contentionRetries=0,contentionDeadline:number|undefined,contentionExhausted=false;
+        let vanishedRuns=0;
         const run=async()=>{
           for(;;){
             const observed=await execute(check);
+            // A power-off or a stop of the Runner kills the check's wrapper before it records a result. Nothing observed the check
+            // finish, so it is neither a pass nor a failure: it runs again as a new invocation of the same candidate, a few times at most.
+            if(vanishedRole(observed)&&!observed.exitCode&&vanishedRuns<vanishedCheckRuns&&decidedPatch(decided,'rerun-vanished-check')){
+              if(CancellationScope.current().consideredCancelled)return observed;
+              if(boundary)await boundary();
+              const suffix='-vanished-'+uuid4();
+              check={...physical,id:logical.id+suffix,directory:derivedArtifactDirectory(logical.directory,suffix)};
+              vanishedRuns++;
+              continue;
+            }
             if(!sharedResourceQueue)return observed;
             const contention=observed.checkContention;
             // Native receipts retain the legacy matcher. Use the diagnostic to rule out false peer contention.
@@ -2530,7 +2627,7 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
           ...(contentionExhausted?{contentionExhausted:true as const}:{}),
           ...(reuse?{policyHash:reuse.policyHash}:{}),
           ...(checked.verificationTiming?{verificationTiming:checked.verificationTiming}:{}),
-          ...(physical!==logical||fixtureRetry||contentionRetries||retrySuffix||nativeEvidence&&checked.execution?{execution:checked.execution??check}:{})});
+          ...(physical!==logical||fixtureRetry||contentionRetries||vanishedRuns||retrySuffix||nativeEvidence&&checked.execution?{execution:checked.execution??check}:{})});
         const didFail=checked.state!=='completed'||checked.exitCode!==0||checked.failure||checked.failureCode;
         const after=await assessment.reviewCandidate(check,base),currentOwner=await assessment.reviewCandidate(owner,base);
         if((!(deterministicGate||fixtureGate)||!didFail)&&('finding' in after||after.candidate!==candidate||'finding' in currentOwner||currentOwner.candidate!==candidate)){
@@ -2593,13 +2690,13 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
  */
 async function checksAfterReview(loop:LoopController|undefined,owner:Invocation,candidate:string,base:string,required:Invocation[],integration:boolean,boundary?:()=>Promise<void>,
   startStage?:StartAssignmentChild,reuse?:CheckReuse,observeStage?:ObserveStage,checkout?:string,
-  firstRun?:Awaited<ReturnType<typeof runChecks>>):Promise<{checks:CheckObservation[];verification?:Verification}>{
+  firstRun?:Awaited<ReturnType<typeof runChecks>>,decided?:Pick<Review,'livePatches'>):Promise<{checks:CheckObservation[];verification?:Verification}>{
   const suffix=integration?'-integration':'';
   const indexOf=(check:CheckObservation)=>required.findIndex(spec=>check.invocation===spec.id+suffix||check.invocation===spec.id);
   const checks:CheckObservation[]=[],done=new Set<number>();
   // Each failing check gets its own single re-run; the stage continues after every re-run that passes.
   for(;;){
-    const run=firstRun??await runChecks(loop,owner,candidate,base,required,integration,boundary,startStage,reuse,observeStage,checkout,undefined,done.size?done:undefined);
+    const run=firstRun??await runChecks(loop,owner,candidate,base,required,integration,boundary,startStage,reuse,observeStage,checkout,undefined,done.size?done:undefined,undefined,false,decided);
     firstRun=undefined;
     const failed=run.checks.at(-1);
     const index=failed?indexOf(failed):-1;
@@ -2607,7 +2704,7 @@ async function checksAfterReview(loop:LoopController|undefined,owner:Invocation,
       failed.contentionExhausted||failed.contentionRetried||index<0)return {checks:[...checks,...run.checks],...(run.verification?{verification:run.verification}:{})};
     const earlier=run.checks.slice(0,-1);
     for(const check of earlier)done.add(indexOf(check));
-    const again=await runChecks(loop,owner,candidate,base,required,integration,boundary,startStage,reuse&&{policyHash:reuse.policyHash},observeStage,checkout,index,undefined,{suffix:'-recheck'});
+    const again=await runChecks(loop,owner,candidate,base,required,integration,boundary,startStage,reuse&&{policyHash:reuse.policyHash},observeStage,checkout,index,undefined,{suffix:'-recheck'},false,decided);
     const rerun=again.checks.at(-1);
     if(!rerun)return {checks:[...checks,...run.checks],...(run.verification?{verification:run.verification}:{})};
     const receipt:CheckObservation={...rerun,...(again.verification?{}:{flakyRetryOf:failed.directory})};
@@ -2778,7 +2875,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       }
       if(remoteWriterFallback)result={...result,remoteWriterFallback};
       // Ticket Verifiers and final goal reviewers are retried by their callers.
-      if(!developerTurn||!incompleteModelTurn(result)||!patched('retry-incomplete-model-turn'))break;
+      if(!developerTurn||!incompleteModelTurn(result)||!decidedPatch(review,'retry-incomplete-model-turn'))break;
       if(patched(guardModelRetryWorktree)){
         const after=before&&await assessment.readModelRetryWorktree(executing.cwd);
         if(!before?.clean||!after?.clean||after.head!==before.head){
@@ -2888,7 +2985,8 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       const checkOrigins:Array<CheckReceiptOrigin|undefined>=[];
       const ciPasses:CiReceipt[]=[];
       const reusableChecks=(policy?:Policy)=>policy?.reuseOnIntegration??review.project?.checks.map(check=>!check.runOnIntegration);
-      const captureCandidate=()=>assessment.reviewCandidate(invocation,review.base);
+      // Only a Developer's capture gates the project file; the registered project says which file start reads (#923).
+      const captureCandidate=()=>assessment.reviewCandidate(invocation,review.base,undefined,review.project&&{repo:review.project.repo,configFile:review.project.configFile});
       let candidateChecksBase:string|undefined;
       reconcileCandidate: for(;;){
       if(transportFailures.length)
@@ -3075,7 +3173,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       };
       let checks:CheckObservation[]=[];
       if(!reviewBeforeChecks){
-        const checked=await runChecks(loop,invocation,candidate,review.base,required,false,boundary,startNested,checkPolicy,observeStage,checkout,undefined,undefined,candidateFixtureRetry,deterministicGate);
+        const checked=await runChecks(loop,invocation,candidate,review.base,required,false,boundary,startNested,checkPolicy,observeStage,checkout,undefined,undefined,candidateFixtureRetry,deterministicGate,review);
         retainCompletedChecks(checkOrigins,required,checked.checks,false,reusableChecks(policy));
         if(await movedWhileQueued(checked.checks))continue;
         if(checked.verification)return {...result,contributions,...checked};
@@ -3238,7 +3336,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       if(reviewBeforeChecks&&!retainedReview&&!(!!candidateChecksBase&&candidateChecksBase!==review.base)&&required.length>0&&
         checkout){
         checkScope=new CancellationScope();
-        concurrentChecks=holdResult(checkScope.run(()=>runChecks(loop,invocation,candidate,review.base,required,false,boundary,startNested,checkPolicy,observeStage,checkout)))
+        concurrentChecks=holdResult(checkScope.run(()=>runChecks(loop,invocation,candidate,review.base,required,false,boundary,startNested,checkPolicy,observeStage,checkout,undefined,undefined,undefined,false,review)))
           .then(settled=>{checksSettled=true;return settled;});
       }
       // The extra Verifiers run alongside the primary, each with one retry.
@@ -3286,19 +3384,23 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       let observed=await runVerifier();
       let transportHold:string|undefined,secondOpinionNote=retainedReview?.secondOpinion;
       let deferredAdmission=false,retriedIncomplete=false,modelFailure:string|undefined;
+      let vanishedVerifier=false,firstVanished=false;
       while(observed){
         // A retry can recover an overlong directory from the immutable Activity input.
         if(observed.execution?.id===verifier.id&&verifier.directory!==observed.directory&&observed.execution.directory===observed.directory)
           verifier=observed.execution;
         const cause=verifierTransportCause(verifier,observed);
         if(!cause){
-          if(!incompleteModelTurn(observed)||!patched('retry-incomplete-model-turn'))break;
+          // A Verifier whose process vanished (a host restart) never read a verdict: it runs again, then waits for the owner.
+          const gone=!incompleteModelTurn(observed)&&vanishedRole(observed)&&decidedPatch(review,'retry-vanished-verifier');
+          if(!gone&&(!incompleteModelTurn(observed)||!decidedPatch(review,'retry-incomplete-model-turn')))break;
           if(retriedIncomplete){
-            modelFailure=incompleteTwice;
+            modelFailure=gone?(firstVanished?vanishedTwice:vanishedAfterIncomplete)('Verifier'):incompleteTwice;
+            vanishedVerifier=gone;
             break;
           }
           if(transportFailures.length)break;
-          retriedIncomplete=true;
+          retriedIncomplete=true;firstVanished=gone;
           verifier=retryModelInvocation(verifier);
           observed=await runVerifier();
           continue;
@@ -3353,10 +3455,21 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       if(observed?.execution)verifier=observed.execution;
       const completed=observed?.state==='completed'&&observed.exitCode===0;
       const reportedFailure=completed&&Boolean(observed?.failure||observed?.failureCode);
+      // The same Verifier is asked once to resubmit a verdict refused for its own fields before it counts as unavailable (#61).
+      const correctVerdict=async(read:Verification):Promise<Verification>=>{
+        if(!read.correctable||transportHold||!patched('source-verifier-correction-turn'))return read;
+        const correction=await correctionInvocation(verifier,verifier.directory,sourceVerdictCorrection(read.findings[0]??'No usable verdict'),'-correction');
+        observeStage?.('Verifying',correction,candidate,review.base);
+        const again=await runAssignmentChild(`${workflowInfo().workflowId}/review/${correction.id}`,[correction],startNested)
+          .catch(error=>{if(isCancellation(error)||CancellationScope.current().consideredCancelled)throw error;});
+        if(!again||again.state!=='completed'||again.exitCode!==0||again.failure||again.failureCode)return read;
+        return readVerdict(again.execution??correction);
+      };
       const verdict:Verification=retainedReview?.verification??(completed&&!reportedFailure
-        ?await readVerdict(verifier)
+        ?await correctVerdict(await readVerdict(verifier))
         :{candidate,base:review.base,pass:false,status:'unavailable',findings:[modelFailure??'Independent verifier did not complete successfully'],
           evidence:[`Observed ${observed!.state}, exit code ${observed!.exitCode??'unavailable'}${reportedFailure?', with a recorded failure':''}`],directory:verifier.directory,
+          ...(vanishedVerifier?{resumeCondition:'The owner asks for the review to run again.',vanished:true as const}:{}),
           ...retainedVerifierLaunchFailure(observed!,verifier.directory)});
       let reviewed=verdict;
       let followUps=retainedReview?.followUps;
@@ -3422,7 +3535,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       }
       if(reviewBeforeChecks&&verification.pass&&!reconciledChecks){
         // A candidate check that ran and failed after a clean review is run once more, as at integration.
-        const checked=await checksAfterReview(loop,invocation,candidate,review.base,required,false,boundary,startNested,checkPolicy,observeStage,checkout,early);
+        const checked=await checksAfterReview(loop,invocation,candidate,review.base,required,false,boundary,startNested,checkPolicy,observeStage,checkout,early,review);
         retainCompletedChecks(checkOrigins,required,checked.checks,false,reusableChecks(policy));
         if(await movedWhileQueued(checked.checks)){
           if(transportFailures.length)
@@ -3458,7 +3571,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
           if(target!==review.base&&target!==candidate)continue;
         }
         const integration=await checksAfterReview(loop,invocation,candidate,review.base,required,true,boundary,startNested,
-          checkPolicy&&{policyHash:checkPolicy.policyHash,previous:checks,eligible:reusableChecks(policy),origins:reconciledChecks?checkOrigins:undefined},observeStage,checkout);
+          checkPolicy&&{policyHash:checkPolicy.policyHash,previous:checks,eligible:reusableChecks(policy),origins:reconciledChecks?checkOrigins:undefined},observeStage,checkout,undefined,review);
         retainCompletedChecks(checkOrigins,required,integration.checks,true,reusableChecks(policy));
         if(transportFailures.length)
           priorRevision={outcome:{...outcome,integrationChecks:integration.checks},policy};
@@ -3505,7 +3618,13 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
           aggregate=await runFinalGoalReview(manifest,[...outcomes,own],executeVerifier,(waiting,deadline)=>{
             observeStage?.('NeedsOwner',invocation,candidate,review.base,waiting.reason);
             return awaitFinalReviewEvidence(waiting,deadline);
-          },boundary,unpublished,review.ownerResponseTimeoutMs);
+          },boundary,unpublished,review.ownerResponseTimeoutMs,
+          review.concurrentDelivery&&review.project?async()=>{
+            const head=await assessment.readDeliveryBase(review.project!);
+            return head!==aggregateBase&&head!==candidate;
+          }:undefined,
+          // The ticket's own source review passed with observed evidence; the other outcomes arrive as verified receipts.
+          verification.pass&&verification.evidence.length?acceptedEvidence(key,verification.evidence):undefined);
           if(aggregate.status==='blocked'){
             return {...integrated,aggregate,delivery:{status:'unavailable',finding:aggregate.reason},
               ...(aggregate.unconfirmedVerifierStop?{unconfirmedVerifierStop:true}:{})};
@@ -3596,7 +3715,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
             publishing=undefined;
             const index=delivery.index!;
             const fresh=await runChecks(loop,invocation,candidate,review.base,required,true,boundary,startNested,
-              {policyHash:checkPolicy.policyHash},observeStage,checkout,index);
+              {policyHash:checkPolicy.policyHash},observeStage,checkout,index,undefined,undefined,false,review);
             if(fresh.checks.at(-1)?.failureCode==='OBSOLETE_CHECK_INPUT'&&
               await movedWhileQueued(fresh.checks))continue reconcileCandidate;
             integrated.integrationChecks.splice(index,1,...fresh.checks);
@@ -3689,10 +3808,22 @@ export interface GoalOutcome {
 const boundedFinalReviewActivities=proxyActivities<{
   prepareAggregateGoalReview:typeof prepareAggregateGoalReview;
   readAggregateGoalReview:typeof readAggregateGoalReview;
+  bindReviewerSession(completed:Invocation):Promise<Invocation['nativeResume']>;
 }>({startToCloseTimeout:'5 minutes',scheduleToCloseTimeout:'5 minutes',cancellationType:'WAIT_CANCELLATION_COMPLETED',retry:{maximumAttempts:1}});
 
 const stageConformanceActivities=proxyActivities<{fileStageConformance:typeof fileStageConformance}>({
   startToCloseTimeout:'15 minutes',retry:{maximumAttempts:3}});
+
+/**
+ * The correction turn for a role whose output was refused for its own fields (#61): the same role session continues where
+ * the backend can bind it (Claude, Codex and Copilot alike), else a fresh turn carries the original input and the correction.
+ */
+async function correctionInvocation(spec:Invocation,completedDirectory:string,instruction:string,suffix:string):Promise<Invocation>{
+  const session=await boundedFinalReviewActivities.bindReviewerSession({...spec,directory:completedDirectory}).catch(()=>undefined);
+  const {stdin:_,stdinArtifact:__,...fresh}=spec;
+  return {...(session?fresh:spec),id:uuid4(),nativeResume:session,directory:derivedArtifactDirectory(completedDirectory,suffix),
+    stdin:(session?'':spec.stdin??'')+instruction};
+}
 
 function aggregateReviewBinding(prepared: Awaited<ReturnType<typeof prepareAggregateGoalReview>>): AggregateReviewBinding {
   const { invocation, candidate, target, fingerprint, repairOutcome, delivered, contractReport, obligations } = prepared;
@@ -3700,9 +3831,10 @@ function aggregateReviewBinding(prepared: Awaited<ReturnType<typeof prepareAggre
     ...(delivered?{delivered}:{}), ...(contractReport?{contractReport}:{}), ...(obligations?{obligations}:{}) };
 }
 
-type ReviewWait=Pick<AssignmentWait,'reason'|'resumeCondition'>;
-type AwaitDeliveryEvidence=(waiting:ReviewWait&{publication?:true},deadline?:number)=>Promise<'recheck'|'expired'>;
-export type AwaitFinalReviewEvidence=(waiting:ReviewWait,deadline:number)=>Promise<'recheck'|'expired'>;
+/** `acceptPass` offers the answer that integrates on the reviewer's pass and the Verifier's recorded evidence (#61). */
+type ReviewWait=Pick<AssignmentWait,'reason'|'resumeCondition'>&{acceptPass?:true};
+type AwaitDeliveryEvidence=(waiting:ReviewWait&{publication?:true},deadline?:number)=>Promise<'recheck'|'expired'|'accepted'>;
+export type AwaitFinalReviewEvidence=(waiting:ReviewWait,deadline:number)=>Promise<'recheck'|'expired'|'accepted'>;
 
 function underlyingFailureMessage(error:unknown):string{
   let cause=error;
@@ -3710,15 +3842,20 @@ function underlyingFailureMessage(error:unknown):string{
   return cause instanceof Error?cause.message:String(cause);
 }
 
+/** The recorded evidence an owner's acceptance stands on, named as the owner's acceptance of the Verifier's evidence of `key` (#61). */
+export const acceptedEvidence=(key:string,lines:string[])=>lines.map(line=>`Accepted by owner on Verifier evidence of ${key}: ${line}`);
+
 export async function runFinalGoalReview(manifest:GoalManifest,outcomes:AggregateReviewOutcome[],
   executeVerifier:(spec:Invocation)=>Promise<InvocationOutcome>,awaitEvidence:AwaitFinalReviewEvidence,
   boundary?:()=>Promise<void>,unpublished?:Parameters<typeof prepareAggregateGoalReview>[3],
-  ownerTimeoutMs?:number):Promise<FinalReviewResult>{
+  ownerTimeoutMs?:number,targetMoved?:()=>Promise<boolean>,acceptEvidence?:string[],acceptPatch?:string):Promise<FinalReviewResult>{
   const noVerdict='The final review returned no usable verdict.';
   let failureReason=noVerdict;
   let deadline:number|undefined,stopPending:Invocation|undefined,unconfirmedStop=false;
   let prepared:Awaited<ReturnType<typeof prepareAggregateGoalReview>>|undefined;
   let failureCode:FinalReviewUnavailable['failureCode'];
+  // What the hold says about an unusable verdict (the missing fields and the reviewer run), and the read the owner may accept (#61).
+  let failureNote='',acceptable:{binding:AggregateReviewBinding;directory:string}|undefined,accepted:FinalReviewResult|undefined,acceptNote='';
   const location=()=>prepared?{candidate:prepared.candidate,fingerprint:prepared.fingerprint,directory:prepared.invocation.directory}:{};
   const stop=async()=>{
     if(!stopPending)return true;
@@ -3736,6 +3873,7 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
   };
   const attempt=async ():Promise<FinalReviewResult|{waiting:AssignmentWait}|undefined>=>{
     let retryIncomplete=false;
+    failureNote='';acceptable=undefined;
     for(let n=0;n<2;n++){
       if(boundary)await boundary();
       failureCode=undefined;
@@ -3761,14 +3899,38 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
         if(observed.state==='completed')stopPending=undefined;
         if(stopPending||observed.exitCode!==0||observed.failure||observed.failureCode){
           const detail=observed.failure??observed.failureCode??(observed.exitCode!==undefined?`exit code ${observed.exitCode}`:observed.state);
-          const incomplete=incompleteModelTurn(observed)&&patched('retry-incomplete-model-turn');
+          const incomplete:boolean=incompleteModelTurn(observed)&&decidedPatch(prepared,'retry-incomplete-model-turn');
           failureReason=retryIncomplete&&incomplete?incompleteTwice:`The Verifier did not complete (${detail}).`;
           retryIncomplete=incomplete;
           if(stopPending&&!await stop())return;
           continue;
         }
         if(boundary)await boundary();
-        const result=await boundedFinalReviewActivities.readAggregateGoalReview(manifest,aggregateReviewBinding(prepared),observed.directory);
+        let binding=aggregateReviewBinding(prepared),reviewed=observed.directory;
+        let result=await boundedFinalReviewActivities.readAggregateGoalReview(manifest,binding,reviewed);
+        if('status' in result&&result.status==='invalid'&&result.correctable&&patched('final-review-correction-turn')){
+          // The same reviewer is asked once to resubmit its verdict with exactly what was missing, before the hold (#61).
+          const first=result;
+          const correction:Invocation=stopPending={...await correctionInvocation({...prepared.invocation,finalReviewAttempt:'single'},observed.directory,
+            finalReviewCorrection(first.reason??noVerdict,first.fields),'-correction'),finalReviewAttempt:'single'};
+          if(boundary)await boundary();
+          const redone=await executeVerifier(correction);
+          if(redone.state==='completed')stopPending=undefined;
+          if(stopPending||redone.exitCode!==0||redone.failure||redone.failureCode){
+            if(stopPending&&!await stop())return;
+          }else{
+            binding=aggregateReviewBinding({...prepared,invocation:correction});reviewed=redone.directory;
+            if(boundary)await boundary();
+            result=await boundedFinalReviewActivities.readAggregateGoalReview(manifest,binding,reviewed);
+          }
+          if('status' in result&&result.status==='invalid'){
+            const missing=result.fields?.length?` Missing or malformed: ${result.fields.join(', ')}.`:'';
+            failureNote=`${missing} The reviewer was asked to resubmit once. Reviewer run ${correction.id}, verdict in ${reviewed}.`;
+            failureReason=result.reason??noVerdict;
+            if(result.acceptable)acceptable={binding,directory:reviewed};
+            return;
+          }
+        }
         if('waiting' in result||'pass' in result)return result;
         failureReason=result.reason??noVerdict;
       }catch(error){
@@ -3778,11 +3940,21 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
       }
     }
   };
+  // A candidate built on an older target is integrated onto the current one by the caller (the Runner's merge, then the
+  // checks again), never held for the owner (#57). Only an unpublished candidate has a base to move from.
+  const movedTarget=async():Promise<FinalReviewUnavailable|undefined>=>{
+    if(!unpublished||!targetMoved||!patched('integrate-moved-target-before-final-review')||!await targetMoved())return;
+    return {status:'unavailable',reason:'The target moved; the candidate is integrated onto the current target first.',...location()};
+  };
+  let previousFailure:string|undefined;
   for(;;){
     if(boundary)await boundary();
+    const moved=await movedTarget();
+    if(moved)return moved;
     let result:Awaited<ReturnType<typeof attempt>>;
     try{
-      if(await stop())result=await CancellationScope.withTimeout(finalReviewWindow,attempt);
+      if(accepted){result=accepted;accepted=undefined;}
+      else if(await stop())result=await CancellationScope.withTimeout(finalReviewWindow,attempt);
     }catch(error){
       await stop();
       if(CancellationScope.current().consideredCancelled)throw error;
@@ -3796,15 +3968,42 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
       return {...result,conformance:filed};
     }
     if(result&&!('waiting' in result))return result;
+    if(!result){const movedNow=await movedTarget();if(movedNow)return movedNow;}
     const wait:AssignmentWait=result?.waiting??{kind:'external',reason:failureReason,
       resumeCondition:stopPending?'Confirm the previous Verifier stopped, then Re-check.':'Restore the reviewer or its evidence, then Re-check.',
       conflicts:[],evidence:[]};
-    const waiting={...wait,reason:finalReviewCouldNotRun(wait.reason.slice(0,2000))};
+    let waiting:ReviewWait={...wait,reason:finalReviewCouldNotRun(wait.reason.slice(0,2000))};
+    const reasonKey=waiting.reason;
+    // Patches are read only when the answer applies, so histories without it record no marker.
+    const offer=!!acceptable&&!!acceptEvidence?.length&&!result?.waiting&&patched('final-review-accept-reviewer-pass')&&(!acceptPatch||patched(acceptPatch));
+    // A re-check that fails again for the same reason changed nothing: say what must change instead of offering the same step.
+    if(previousFailure===reasonKey&&patched('final-review-repeated-failure')){
+      waiting={...waiting,resumeCondition:offer
+        ?'Re-checking again fails the same way: the reviewer left out the same fields. Accept the reviewer pass on the Verifier\'s recorded evidence, or restore the reviewer, then Re-check.'
+        :'Re-checking again fails the same way. Change the input first: restore the reviewer or its evidence, or let a Developer repair the candidate, then Re-check.'};
+    }else if(previousFailure===reasonKey&&unpublished&&patched('integrate-moved-target-before-final-review')){
+      waiting={...waiting,resumeCondition:'Re-checking again fails the same way. Change the input first: restore the reviewer or its evidence, or let a Developer repair the candidate, then Re-check.'};
+    }else if(offer){
+      waiting={...waiting,resumeCondition:'Re-check runs the review again. Or accept the reviewer pass: integrate on its pass and the Verifier\'s recorded evidence.'};
+    }
+    previousFailure=reasonKey;
+    if(failureNote)waiting={...waiting,reason:waiting.reason+failureNote};
+    if(acceptNote){waiting={...waiting,reason:waiting.reason+acceptNote};acceptNote='';}
+    if(offer)waiting={...waiting,acceptPass:true};
     deadline??=Date.now()+(prepared?.ownerResponseTimeoutMs??ownerTimeoutMs??DEFAULT_OWNER_TIMEOUT_HOURS*MILLISECONDS_PER_HOUR);
-    if(await awaitEvidence(waiting,deadline)==='expired'){
+    const answer=await awaitEvidence(waiting,deadline);
+    if(answer==='expired'){
       return {status:'blocked',reason:`The owner response window expired. ${waiting.reason}`,...location(),
         ...(failureCode?{failureCode}:{}),
         ...(stopPending?{unconfirmedVerifierStop:true}:{})};
+    }
+    if(answer==='accepted'&&acceptable&&acceptEvidence?.length){
+      // Only a reviewer pass with no findings that lacks just its evidence arrays reads as passed on the Verifier's evidence.
+      const verdict=await boundedFinalReviewActivities.readAggregateGoalReview(manifest,acceptable.binding,acceptable.directory,acceptEvidence)
+        .catch(()=>undefined);
+      if(verdict&&'pass' in verdict&&verdict.pass)accepted=verdict;
+      else if(patched('final-review-accept-reread-reason'))
+        acceptNote=` The accepted answer no longer applied: ${verdict&&'reason' in verdict&&verdict.reason?verdict.reason:'the reviewer pass could not be read again.'} A fresh review ran instead.`;
     }
   }
 }

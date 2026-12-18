@@ -5,7 +5,9 @@ import {existsSync,mkdtempDisposableSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {commandLaunch} from './windows-command.ts';
+import {killTree} from './codebase-memory-limits.ts';
 import {remoteIdentity} from './publication-readback.ts';
+import {parseTrackerScope,type TrackerScope} from './tracker-scope.ts';
 import {acceptanceBodyHash,acceptanceHash,acceptanceSection,planAcceptanceUpdate,repeatedAcceptance,
   type AcceptanceItem,type AcceptanceUpdate} from './acceptance-checklist.ts';
 
@@ -14,10 +16,20 @@ export {acceptanceSection,type AcceptanceItem} from './acceptance-checklist.ts';
 /** The project's ticket tracker (crucible.json `tracker`); absent means inferred from the origin remote. */
 export type TrackerConfig =
   | {type:'github'; repo?:string}
-  | {type:'azure-devops'; organization:string; project:string; workItemType?:string; areaPath?:string; closedState?:string}
+  | {type:'azure-devops'; organization:string; project:string; workItemType?:string; areaPath?:string; closedState?:string; scope?:TrackerScope}
   | {type:'none'};
-/** "Issue" exists in the Basic (default), Agile and CMMI processes; its Basic closed state is "Done". */
-export const defaultWorkItemType='Issue',defaultClosedState='Done';
+/** Process work item types in the order they identify the process: Scrum, CMMI and Agile also have an Issue (or none of the others), only Basic lacks all three. */
+const processWorkItemTypes=['Product Backlog Item','Requirement','User Story','Issue'];
+/** The type for a project's work item types: a configured one that exists, else the process's own. */
+export function azureWorkItemType(available:string[],configured?:string):{type:string}|{problem:string}{
+  const list=available.join(', ')||'none';
+  if(configured){
+    const found=available.find(name=>name.toLowerCase()===configured.toLowerCase());
+    return found?{type:found}:{problem:`The Azure DevOps work item type '${configured}' does not exist in this project (it has: ${list}). Set tracker.workItemType in crucible.json to one of them.`};
+  }
+  const type=processWorkItemTypes.find(name=>available.includes(name));
+  return type?{type}:{problem:`Crucible could not tell which work item type to create: the project has ${list}, none of Issue (Basic), User Story (Agile), Product Backlog Item (Scrum) or Requirement (CMMI). Set tracker.workItemType in crucible.json.`};
+}
 
 export interface TicketRef {tracker:'github'|'azure-devops'; id:string; url:string}
 const itemId=(id:string)=>id.replace(/^0+(?=\d)/,'');
@@ -75,7 +87,8 @@ export function validatedTicketRef(tracker:Tracker,ref:TicketRef):TicketRef|unde
   return parsed;
 }
 
-export type TrackerResult<T>={ok:true;value:T}|{ok:false;reason:string};
+/** A failure with `binding` set is about the tracker binding itself (CLI, sign-in, work item type, permission): every ticket of the goal would fail the same way. */
+export type TrackerResult<T>={ok:true;value:T}|{ok:false;reason:string;binding?:true};
 export interface OpenIssue {ref:TicketRef;title:string;body?:string;labels?:string[];updatedAt?:string}
 interface AcceptanceOptions {writtenHash?:string;writtenOffset?:number;apply?:boolean;closed?:boolean;canWrite?:()=>boolean}
 interface TicketDetails {title:string;body:string;state:string;url:string}
@@ -83,6 +96,8 @@ export interface Tracker {
   config:Exclude<TrackerConfig,{type:'none'}>;
   repositoryVisibility?(pushUrl:string):Promise<TrackerResult<'private'|'public'|'internal'>>;
   create(ticket:{title:string;body:string;acceptance?:string[];acceptanceOffset?:number}):Promise<TrackerResult<TicketRef & {acceptanceHash?:string;acceptanceOffset?:number}>>;
+  /** Checks that tickets can be created (the CLI, the sign-in, the work item type and the permission) without creating one; a success names the type. */
+  checkBinding?():Promise<TrackerResult<{type:string;closedState:string}>>;
   /** Finds an exact body line on a ticket filed by the current account. */
   findByBodyMarker(marker:string,recordedAt:string):Promise<TrackerResult<TicketRef|undefined>>;
   /** Finds an exact settlement marker in comments on the bound ticket. */
@@ -92,7 +107,8 @@ export interface Tracker {
   /** Closes the ticket, optionally posting a comment. */
   close(ref:TicketRef,comment:string|undefined,writeBlocker?:()=>Promise<string|undefined>):Promise<TrackerResult<void> & {commentWarning?:string}>;
   read(ref:TicketRef):Promise<TrackerResult<TicketDetails>>;
-  listOpen():Promise<TrackerResult<OpenIssue[]>>;
+  /** Open tickets in the tracker's queue. `include` names work items Crucible filed or bound, which an Azure DevOps queue always lists. */
+  listOpen(options?:{include?:string[]}):Promise<TrackerResult<OpenIssue[]>>;
   /** Shows matched results where the tracker keeps acceptance, or previews the checkboxes with apply=false. */
   markAcceptance(ref:TicketRef,items:AcceptanceItem[],options?:AcceptanceOptions):Promise<TrackerResult<AcceptanceUpdate>>;
   /** An issue/work item URL, `#12`, `AB#12` or a bare number for this tracker. */
@@ -123,6 +139,7 @@ export function parseTrackerConfig(value:unknown):TrackerConfig{
   if(!item||typeof item!=='object'||!['github','azure-devops','none'].includes(item.type as string))
     throw Error('tracker.type must be "github", "azure-devops" or "none"');
   if(item.type==='none')return {type:'none'};
+  if(item.scope!==undefined&&item.type!=='azure-devops')throw Error('tracker.scope applies only to an Azure DevOps tracker');
   if(item.type==='github'){
     if(item.repo!==undefined&&(typeof item.repo!=='string'||!repoPattern.test(item.repo)))throw Error('tracker.repo must be "owner/name"');
     return {type:'github',...(item.repo?{repo:item.repo as string}:{})};
@@ -132,7 +149,8 @@ export function parseTrackerConfig(value:unknown):TrackerConfig{
   for(const key of ['workItemType','areaPath','closedState'])
     if(item[key]!==undefined&&!text(item[key]))throw Error(`tracker.${key} must be a non-empty string`);
   const optional=Object.fromEntries(['workItemType','areaPath','closedState'].filter(key=>item[key]!==undefined).map(key=>[key,item[key]]));
-  return {type:'azure-devops',organization:(item.organization as string).replace(/\/+$/,''),project:item.project as string,...optional};
+  return {type:'azure-devops',organization:(item.organization as string).replace(/\/+$/,''),project:item.project as string,...optional,
+    ...(item.scope===undefined?{}:{scope:parseTrackerScope(item.scope)})};
 }
 
 export function trackerFromRemote(remote:string|undefined):TrackerConfig{
@@ -222,26 +240,32 @@ function originRemote(repo:string):string|undefined{
   catch{return;}
 }
 
-interface Run {code:number|null;stdout:string;stderr:string;missing?:boolean}
-function run(executable:string,args:string[],cwd:string,env:NodeJS.ProcessEnv,stdin=''):Promise<Run>{
+interface Run {code:number|null;stdout:string;stderr:string;missing?:boolean;timedOut?:true}
+/** The default limit on one tracker CLI call; setup status uses a shorter one so it never waits a minute per call. */
+export const TRACKER_CALL_TIMEOUT_MS=60_000;
+function run(executable:string,args:string[],cwd:string,env:NodeJS.ProcessEnv,stdin='',timeoutMs=TRACKER_CALL_TIMEOUT_MS):Promise<Run>{
   const launch=commandLaunch(executable,args,cwd,env);
   // A configured path to an absent .cmd fails with EINVAL rather than ENOENT.
   const absent=(error:unknown)=>['ENOENT','EINVAL'].includes((error as NodeJS.ErrnoException).code!)&&(!/[\\/]/.test(executable)||!existsSync(executable));
   return new Promise(resolve=>{
     const stdout:Buffer[]=[],stderr:Buffer[]=[];
-    let settled=false;
-    const finish=(code:number|null,error?:unknown)=>{
+    let settled=false,expired=false,timer:NodeJS.Timeout|undefined;
+    const finish=(code:number|null,error?:unknown,timedOut=false)=>{
       if(settled)return;
-      settled=true;
-      resolve({code,stdout:Buffer.concat(stdout).toString('utf8'),stderr:Buffer.concat(stderr).toString('utf8')||(error?String(error):''),
-        ...(error?{missing:absent(error)}:{})});
+      settled=true;clearTimeout(timer);
+      resolve({code,stdout:Buffer.concat(stdout).toString('utf8'),stderr:Buffer.concat(stderr).toString('utf8')||(error?String(error):timedOut?`timed out after ${timeoutMs/1000} s`:''),
+        ...(error?{missing:absent(error)}:{}),...(timedOut?{timedOut:true as const}:{})});
     };
     try{
       const child=spawn(launch.executable,launch.args,{cwd,env:{...env,GH_PROMPT_DISABLED:'1'},windowsHide:true,
-        windowsVerbatimArguments:launch.windowsVerbatimArguments,timeout:60_000});
+        windowsVerbatimArguments:launch.windowsVerbatimArguments});
+      // The result does not wait for the pipes to close: on Windows a CLI under cmd.exe can keep them open after cmd.exe is stopped.
+      // On Windows az.cmd runs under cmd.exe: end the whole tree, so no CLI outlives the timeout holding its folder or temp files.
+      timer=setTimeout(()=>{expired=true;void killTree(child.pid,child).then(()=>finish(null,undefined,true));},timeoutMs);
       child.stdout.on('data',(data:Buffer)=>stdout.push(data));child.stderr.on('data',(data:Buffer)=>stderr.push(data));
-      child.on('error',error=>finish(null,error));
-      child.on('close',code=>finish(code));
+      // Once the timeout fires, the tree kill's own exit is not the CLI's answer: the result says it timed out.
+      child.on('error',error=>{if(!expired)finish(null,error);});
+      child.on('close',code=>{if(!expired)finish(code);});
       child.stdin.on('error',()=>{});child.stdin.end(stdin);
     }catch(error){finish(null,error);}
   });
@@ -251,10 +275,10 @@ const lastLine=(value:string)=>value.trim().split(/\r?\n/).filter(Boolean).at(-1
 /** Batch shims cannot be found by spawn; report them as missing the same way as an absent executable. */
 const missingCmd=(result:Run)=>result.code!==0&&/is not recognized as an internal or external command|The system cannot find the path specified/i.test(result.stderr);
 
-function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,env:NodeJS.ProcessEnv):Tracker{
+function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,env:NodeJS.ProcessEnv,{timeoutMs}:TrackerOptions={}):Tracker{
   const executable=env.GH_EXECUTABLE??'gh';
   const gh=async(args:string[],stdin?:string):Promise<TrackerResult<string>>=>{
-    const result=await run(executable,args,cwd,env,stdin);
+    const result=await run(executable,args,cwd,env,stdin,timeoutMs);
     if(result.missing||missingCmd(result))return {ok:false,reason:'GitHub CLI (gh) is not installed or not on PATH.'};
     if(result.code===0)return {ok:true,value:result.stdout};
     if(/gh auth login|not logged in|HTTP 401|bad credentials|authentication required/i.test(result.stderr))
@@ -415,18 +439,27 @@ export function azureHtml(value:string):string{
     .replace(/\r?\n/g,'<br>');
 }
 
-function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:string,env:NodeJS.ProcessEnv):Tracker{
+/** Options of a tracker opened for a bounded check (setup status) rather than a goal. */
+export interface TrackerOptions {timeoutMs?:number}
+/** Words of a sign-in problem; only a definite one (az's own login prompt, TF400813, an AADSTS code) is about the binding, and only on a retry. */
+const signInWords=/az login|az devops login|AADSTS\d+|TF400813|not authorized|authentication/i,signedOut=/az login|az devops login|AADSTS\d+|TF400813/i;
+
+/** Runs `az` against the tracker's organization and reads its JSON output. */
+export function azureCli(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:string,env:NodeJS.ProcessEnv,{timeoutMs}:TrackerOptions={}){
   const executable=env.AZ_EXECUTABLE??'az',scope=['--org',config.organization,'--output','json'];
-  const az=async(args:string[]):Promise<TrackerResult<any>>=>{
-    const result=await run(executable,[...args,...scope],cwd,env);
+  return async(args:string[],label?:string):Promise<TrackerResult<any>>=>{
+    let result=await run(executable,[...args,...scope],cwd,env,'',timeoutMs);
+    // A token refresh can fail once; a second failure is a sign-in the owner has to fix.
+    if(result.code!==0&&!result.timedOut&&signInWords.test(result.stderr))result=await run(executable,[...args,...scope],cwd,env,'',timeoutMs);
     const query=args[0]==='boards'&&args[1]==='query';
-    const command='az '+args.slice(0,args[0]==='boards'&&!query?3:2).join(' ');
-    if(result.missing||missingCmd(result))return {ok:false,reason:'Azure CLI (az) is not installed or not on PATH; install it, then run az extension add --name azure-devops and az login.'};
+    const command=label??'az '+args.slice(0,args[0]==='boards'&&!query?3:2).join(' ');
+    if(result.timedOut)return {ok:false,reason:`${command} timed out after ${Math.round((timeoutMs??TRACKER_CALL_TIMEOUT_MS)/1000)} s.`};
+    if(result.missing||missingCmd(result))return {ok:false,binding:true,reason:'Azure CLI (az) is not installed or not on PATH; install it, then run az extension add --name azure-devops and az login.'};
     if(/misspelled or not recognized|is not in the 'az' command group/i.test(result.stderr))
-      return {ok:false,reason:'The Azure DevOps CLI extension is missing; run az extension add --name azure-devops.'};
+      return {ok:false,binding:true,reason:'The Azure DevOps CLI extension is missing; run az extension add --name azure-devops.'};
     if(result.code!==0){
-      if(/az login|az devops login|AADSTS|TF400813|not authorized|authentication/i.test(result.stderr))
-        return {ok:false,reason:'Azure CLI is not signed in to Azure DevOps; run az login (or az devops login).'};
+      if(signInWords.test(result.stderr))
+        return {ok:false,...(signedOut.test(result.stderr)?{binding:true as const}:{}),reason:'Azure CLI is not signed in to Azure DevOps; run az login (or az devops login).'};
       return {ok:false,reason:`${command} failed: ${lastLine(result.stderr||result.stdout)}`};
     }
     if(query){
@@ -438,6 +471,28 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
     if(query&&!Array.isArray(value))return {ok:false,reason:`${command} returned an invalid work item list.`};
     return {ok:true,value};
   };
+}
+
+/** A REST call through `az devops invoke` on the wit area, with its JSON body in a file: no body text is ever a command-line argument. */
+export function azureInvoke(az:ReturnType<typeof azureCli>){
+  return async(resource:string,method:'GET'|'POST'|'PATCH',routes:string[],{body,query=[],mediaType,label='az devops invoke --resource '+resource}:
+    {body?:unknown;query?:string[];mediaType?:string;label?:string}={})=>{
+    const args=['devops','invoke','--area','wit','--resource',resource,'--route-parameters',...routes,'--http-method',method,'--api-version','7.1',
+      ...(mediaType?['--media-type',mediaType]:[]),...(query.length?['--query-parameters',...query]:[])];
+    if(body===undefined)return await az(args,label);
+    using scratch=mkdtempDisposableSync(join(tmpdir(),'crucible-az-'));
+    const file=join(scratch.path,'body.json');
+    writeFileSync(file,JSON.stringify(body),'utf8');
+    return await az([...args,'--in-file',file],label);
+  };
+}
+
+/** Work items per REST read (workitemsbatch and workitems?ids= take at most 200). */
+const WORK_ITEM_BATCH=200;
+const finishedCategories=new Set(['completed','removed']);
+
+function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:string,env:NodeJS.ProcessEnv,options:TrackerOptions={}):Tracker{
+  const az=azureCli(config,cwd,env,options),invoke=azureInvoke(az);
   const boards=(args:string[])=>az(['boards',...args]);
   const web=(id:string)=>`${config.organization}/${encodeURIComponent(config.project)}/_workitems/edit/${id}`;
   const organization=azureAddress(config.organization);
@@ -459,47 +514,187 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
       return {ok:false,reason:`Crucible could not verify the work item is still in the configured Azure DevOps project '${config.project}'.`};
     return current;
   };
-  const update=(ref:TicketRef,fields:string[])=>boards(['work-item','update','--id',ref.id,...fields]);
+  /**
+   * Work item writes go through the REST API with the JSON patch in a file: az.cmd runs through cmd.exe, whose 8191 character line
+   * limit a long description or comment would exceed (#81). No field text is ever a command-line argument.
+   */
+  type PatchOperation={op:'add'|'replace'|'test';path:string;value:unknown};
+  const invokeWorkItems=(route:string[],method:'POST'|'PATCH',operations:PatchOperation[],label:string,query:string[]=[])=>
+    invoke('workItems',method,route,{body:operations,query,mediaType:'application/json-patch+json',label});
+  const update=(ref:TicketRef,fields:{name:string;value:string}[])=>
+    invokeWorkItems(['project='+config.project,'id='+ref.id],'PATCH',fields.map(({name,value})=>({op:'add',path:'/fields/'+name,value})),'az boards work-item update');
+  type State={name:string;category:string};
+  /** The project's work item types with their states; only a successful read is kept, so a passing failure is read again (review of #80). */
+  let types:Promise<TrackerResult<{names:string[];states:Map<string,State[]|undefined>}>>|undefined;
+  const readTypes=()=>types??=(async():Promise<TrackerResult<{names:string[];states:Map<string,State[]|undefined>}>>=>{
+    const listed=await invoke('workItemTypes','GET',['project='+config.project]);
+    if(!listed.ok)return listed;
+    if(!Array.isArray(listed.value?.value))return {ok:false,reason:'Azure DevOps returned an invalid work item type list.'};
+    const enabled=listed.value.value.filter((item:any)=>typeof item?.name==='string'&&item.isDisabled!==true);
+    const stateList=(value:unknown)=>Array.isArray(value)?value.filter((state:any)=>typeof state?.name==='string'&&typeof state?.category==='string')
+      .map((state:any)=>({name:state.name as string,category:state.category as string})):undefined;
+    return {ok:true,value:{names:enabled.map((item:any)=>item.name as string),states:new Map(enabled.map((item:any)=>[item.name.toLowerCase(),stateList(item.states)]))}};
+  })().then(result=>{if(!result.ok)types=undefined;return result;});
+  const resolveType=async():Promise<TrackerResult<string>>=>{
+    const listed=await readTypes();if(!listed.ok)return listed;
+    const chosen=azureWorkItemType(listed.value.names,config.workItemType);
+    return 'type' in chosen?{ok:true,value:chosen.type}:{ok:false,binding:true,reason:chosen.problem};
+  };
+  /** A type's states: from the type list, else from its own states route. */
+  const statesOf=async(type:string):Promise<TrackerResult<State[]>>=>{
+    const listed=await readTypes();if(!listed.ok)return listed;
+    const known=listed.value.states.get(type.toLowerCase());
+    if(known)return {ok:true,value:known};
+    const read=await invoke('workItemTypeStates','GET',['project='+config.project,'type='+type]);
+    if(!read.ok)return read;
+    if(!Array.isArray(read.value?.value))return {ok:false,reason:`Azure DevOps returned an invalid state list for ${type}.`};
+    const states=read.value.value.filter((state:any)=>typeof state?.name==='string'&&typeof state?.category==='string')
+      .map((state:any)=>({name:state.name as string,category:state.category as string}));
+    listed.value.states.set(type.toLowerCase(),states);
+    return {ok:true,value:states};
+  };
+  /** The state a work item of this type closes in: tracker.closedState, else the type's Completed state (Done on Basic and Scrum, Closed on Agile and CMMI). */
+  const closedStateOf=async(type?:string):Promise<TrackerResult<string>>=>{
+    if(config.closedState)return {ok:true,value:config.closedState};
+    const chosen=type?{ok:true as const,value:type}:await resolveType();if(!chosen.ok)return chosen;
+    const states=await statesOf(chosen.value);if(!states.ok)return states;
+    const completed=states.value.find(state=>state.category.toLowerCase()==='completed');
+    return completed?{ok:true,value:completed.name}:{ok:false,binding:true,reason:`The Azure DevOps work item type ${chosen.value} has no state in the Completed category `+
+      `(it has: ${states.value.map(state=>state.name).join(', ')||'none'}). Set tracker.closedState in crucible.json.`};
+  };
+  /** Which states are finished (Completed or Removed) and which are closed (Completed), per type and across the project. */
+  const stateCategories=async():Promise<TrackerResult<{finished:(state:string,type?:string)=>boolean;closed:(state:string,type?:string)=>boolean;names:string[]}>>=>{
+    const listed=await readTypes();if(!listed.ok)return listed;
+    const chosen=await resolveType();
+    if(chosen.ok){const states=await statesOf(chosen.value);if(!states.ok)return states;}
+    const all=[...listed.value.states.values()].flatMap(states=>states??[]);
+    const configured=config.closedState?.toLowerCase();
+    const inCategory=(state:string,type:string|undefined,categories:Set<string>)=>{
+      const lower=state.toLowerCase(),own=type?listed.value.states.get(type.toLowerCase()):undefined;
+      return lower===configured||(own??all).some(item=>item.name.toLowerCase()===lower&&categories.has(item.category.toLowerCase()));
+    };
+    const names=[...new Set([...(config.closedState?[config.closedState]:[]),...all.filter(state=>finishedCategories.has(state.category.toLowerCase())).map(state=>state.name)])];
+    return {ok:true,value:{names,finished:(state,type)=>inCategory(state,type,finishedCategories),closed:(state,type)=>inCategory(state,type,new Set(['completed']))}};
+  };
+  const createOperations=(title:string,body:string,type:string,html?:string):PatchOperation[]=>[
+    {op:'add',path:'/fields/System.Title',value:title},{op:'add',path:'/fields/System.Description',value:azureHtml(body)},
+    ...(config.areaPath?[{op:'add' as const,path:'/fields/System.AreaPath',value:config.areaPath}]:[]),
+    ...(html?[{op:'add' as const,path:'/fields/'+azureAcceptanceField,value:html}]:[])];
+  /**
+   * Only a refusal with a definite code is about the binding (every ticket would fail the same way): VS402323 (no such type) and a
+   * permission denial (TF237111 for the area path, TF401027). Other failures, also ones that mention permissions, are this ticket's.
+   */
+  const createFailure=(failure:{ok:false;reason:string;binding?:true},type:string):{ok:false;reason:string;binding?:true}=>{
+    if(failure.binding)return failure;
+    if(/VS402323/.test(failure.reason))return {ok:false,binding:true,reason:`The identity cannot create ${type} work items in project '${config.project}': ${failure.reason} `+
+      'Set tracker.workItemType in crucible.json to a type the project has and the account can create, or grant the account access to the project.'};
+    if(/TF237111|TF401027/.test(failure.reason))return {ok:false,binding:true,reason:`The identity cannot create ${type} work items in project '${config.project}': ${failure.reason} `+
+      'Grant the signed-in account the "Create work item" permission on the project (and the area path) or sign in with az login as an account that has it.'};
+    return failure;
+  };
+  /** Work item ids of a parent's subtree or a saved query, or a WIQL condition for an area or tag scope; undefined without a scope. */
+  const scopeItems=async():Promise<TrackerResult<{ids:string[]}|{condition:string}|undefined>>=>{
+    const scope=config.scope;
+    if(!scope)return {ok:true,value:undefined};
+    if(scope.kind==='area')return {ok:true,value:{condition:`[System.AreaPath] UNDER ${wiqlLiteral(scope.value)}`}};
+    if(scope.kind==='tag')return {ok:true,value:{condition:`[System.Tags] CONTAINS ${wiqlLiteral(scope.value)}`}};
+    let ids:unknown[];
+    if(scope.kind==='query'){
+      const saved=await boards(['query','--id',scope.value,'--project',config.project]);
+      if(!saved.ok)return saved;
+      ids=saved.value.map((row:any)=>row?.id);
+    }else{
+      // A tree query over parent links lists the whole subtree; a flat [System.Parent] query would stop at direct children.
+      const tree=await invoke('wiql','POST',['project='+config.project],{body:{query:'SELECT [System.Id] FROM WorkItemLinks WHERE [Source].[System.Id] = '+scope.value+
+        " AND [System.Links.LinkType] = 'System.LinkTypes.Hierarchy-Forward' MODE (Recursive)"}});
+      if(!tree.ok)return tree;
+      if(!Array.isArray(tree.value?.workItemRelations))return {ok:false,reason:'Azure DevOps returned an invalid work item tree.'};
+      ids=tree.value.workItemRelations.filter((link:any)=>link?.rel).map((link:any)=>link?.target?.id);
+    }
+    return {ok:true,value:{ids:[...new Set(ids.map(String).filter(usableIssueId))]}};
+  };
+  const listFields=['System.Id','System.TeamProject','System.Title','System.State','System.Description','System.Tags','System.ChangedDate',
+    'System.WorkItemType','System.AreaPath'];
   return {config,parseRef,
-    async listOpen(){
-      const closed=config.closedState??defaultClosedState;
-      const wiql='SELECT [System.Id], [System.TeamProject], [System.Title], [System.State], [System.Description], [System.Tags], [System.ChangedDate] FROM WorkItems'+
-        ` WHERE [System.TeamProject] = ${wiqlLiteral(config.project)} AND [System.State] <> ${wiqlLiteral(closed)}`+
-        (config.workItemType?` AND [System.WorkItemType] = ${wiqlLiteral(config.workItemType)}`:'')+
-        (config.areaPath?` AND [System.AreaPath] = ${wiqlLiteral(config.areaPath)}`:'')+' ORDER BY [System.Id]';
-      const listed=await boards(['query','--project',config.project,'--wiql',wiql]);
-      if(!listed.ok)return listed;
+    /**
+     * The queue (#79): the scope's open work items plus the ones Crucible filed or bound. No id list is ever a command-line argument
+     * or a WIQL clause (cmd.exe's 8191 characters, WIQL's 32 K): a query returns ids, and the fields are read in batches of 200.
+     */
+    async listOpen({include=[]}={}){
+      const own=new Set(include.map(itemId).filter(usableIssueId));
+      const scoped=!!(config.scope||config.areaPath);
+      if(!scoped&&!own.size)return {ok:true,value:[]};
+      const categories=await stateCategories();if(!categories.ok)return categories;
+      const scope=await scopeItems();if(!scope.ok)return scope;
+      const sameText=(value:unknown,expected:string)=>typeof value==='string'&&value.toLowerCase()===expected.toLowerCase();
+      // A parent subtree or saved query names its ids, so the type and area filters apply to the rows read.
+      let fromScope:string[]=[],filterRows=false;
+      if(scope.value&&'ids' in scope.value){fromScope=scope.value.ids;filterRows=true;}
+      else if(scoped){
+        const conditions=[`[System.TeamProject] = ${wiqlLiteral(config.project)}`,
+          ...(categories.value.names.length?[`[System.State] NOT IN (${categories.value.names.map(wiqlLiteral).join(', ')})`]:[]),
+          ...(config.workItemType?[`[System.WorkItemType] = ${wiqlLiteral(config.workItemType)}`]:[]),
+          ...(config.areaPath?[`[System.AreaPath] = ${wiqlLiteral(config.areaPath)}`]:[]),...(scope.value?[scope.value.condition]:[])];
+        const queried=await invoke('wiql','POST',['project='+config.project],{body:{query:'SELECT [System.Id] FROM WorkItems WHERE '+conditions.join(' AND ')+' ORDER BY [System.Id]'}});
+        if(!queried.ok)return queried;
+        if(!Array.isArray(queried.value?.workItems))return {ok:false,reason:'Azure DevOps returned an invalid work item query result.'};
+        fromScope=queried.value.workItems.map((item:any)=>String(item?.id)).filter(usableIssueId);
+      }
+      const ids=[...new Set([...fromScope,...own])].sort((a,b)=>Number(a)-Number(b));
       const issues:OpenIssue[]=[];
       let unusable=false;
-      for(const row of listed.value){
-        const fields=row?.fields,project=fields?.['System.TeamProject'],state=fields?.['System.State'];
-        if(typeof state==='string'&&state.toLowerCase()===closed.toLowerCase())continue;
-        const item=typeof row?.url==='string'?azureWorkItem(row.url):undefined;
-        const title=fields?.['System.Title'];
-        if(!item||!inOrganization(item)||!usableIssueId(item.id)||item.id!==itemId(String(row.id))||
-          typeof project!=='string'||project.toLowerCase()!==config.project.toLowerCase()||!text(title)){
-          unusable=true;
-          continue;
+      for(let start=0;start<ids.length;start+=WORK_ITEM_BATCH){
+        const batch=await invoke('workItemsBatch','POST',['project='+config.project],
+          {body:{ids:ids.slice(start,start+WORK_ITEM_BATCH).map(Number),fields:listFields,errorPolicy:'omit'}});
+        if(!batch.ok)return batch;
+        if(!Array.isArray(batch.value?.value))return {ok:false,reason:'Azure DevOps returned an invalid work item batch.'};
+        for(const row of batch.value.value){
+          if(row===null)continue; // A deleted or inaccessible work item is not in the queue.
+          const fields=row?.fields,project=fields?.['System.TeamProject'],state=fields?.['System.State'],type=fields?.['System.WorkItemType'];
+          if(typeof state==='string'&&categories.value.finished(state,typeof type==='string'?type:undefined))continue;
+          const id=itemId(String(row?.id));
+          if(filterRows&&!own.has(id)&&(config.workItemType&&!sameText(type,config.workItemType)||config.areaPath&&!sameText(fields?.['System.AreaPath'],config.areaPath)))continue;
+          const item=typeof row?.url==='string'?azureWorkItem(row.url):undefined;
+          const title=fields?.['System.Title'];
+          if(!item||!inOrganization(item)||!usableIssueId(item.id)||item.id!==id||
+            typeof project!=='string'||project.toLowerCase()!==config.project.toLowerCase()||!text(title)){
+            unusable=true;
+            continue;
+          }
+          const body=fields['System.Description'],labels=fields['System.Tags'],updatedAt=fields['System.ChangedDate'];
+          issues.push({ref:{tracker:'azure-devops',id:item.id,url:web(item.id)},title,
+            body:typeof body==='string'?body.replace(/<\/(?:div|p)>|<br\s*\/?>/gi,'\n').replace(/<[^>]*>/g,''):undefined,
+            labels:typeof labels==='string'?labels.split(';'):undefined,...(typeof updatedAt==='string'?{updatedAt}:{})});
         }
-        const body=fields['System.Description'],labels=fields['System.Tags'],updatedAt=fields['System.ChangedDate'];
-        issues.push({ref:{tracker:'azure-devops',id:item.id,url:web(item.id)},title,
-          body:typeof body==='string'?body.replace(/<\/(?:div|p)>|<br\s*\/?>/gi,'\n').replace(/<[^>]*>/g,''):undefined,
-          labels:typeof labels==='string'?labels.split(';'):undefined,...(typeof updatedAt==='string'?{updatedAt}:{})});
       }
       return unusable&&!issues.length?{ok:false,reason:'Azure DevOps returned no usable work item records.'}:{ok:true,value:issues};
     },
     async create({title,body,acceptance}){
-      const args=['work-item','create','--title',title,'--type',config.workItemType??defaultWorkItemType,
-        '--description',azureHtml(body),'--project',config.project,...(config.areaPath?['--area',config.areaPath]:[])];
+      const type=await resolveType();if(!type.ok)return type;
       const html=acceptance?.length?azureAcceptance(acceptance.map(text=>({text,met:false}))):undefined;
-      let created=await boards([...args,...(html?['--fields',azureAcceptanceField+'='+html]:[])]);
+      const route=['project='+config.project,'type='+type.value];
+      let created=await invokeWorkItems(route,'POST',createOperations(title,body,type.value,html),'az boards work-item create');
       if(!created.ok&&html&&/Acceptance ?Criteria/i.test(created.reason)
         &&/TF401326|invalid field|cannot find|not (?:supported|found|defined|in)|does not exist/i.test(created.reason))
-        created=await boards(args);
-      if(!created.ok)return created;
+        created=await invokeWorkItems(route,'POST',createOperations(title,body,type.value),'az boards work-item create');
+      if(!created.ok)return createFailure(created,type.value);
       const id=String(created.value?.id??'');
       const written=html&&created.value?.fields?.[azureAcceptanceField]===html?{acceptanceHash:acceptanceHash(html)}:{};
       return /^\d+$/.test(id)?{ok:true,value:{tracker:'azure-devops',id,url:web(id),...written}}:{ok:false,reason:'az boards work-item create did not return an id.'};
+    },
+    async checkBinding(){
+      const type=await resolveType();if(!type.ok)return type;
+      const states=await statesOf(type.value);if(!states.ok)return states;
+      // A configured closed state must be one of the type's states, or every close would fail at delivery.
+      if(config.closedState&&!states.value.some(state=>state.name.toLowerCase()===config.closedState!.toLowerCase()))
+        return {ok:false,binding:true,reason:`tracker.closedState '${config.closedState}' is not a state of ${type.value} `+
+          `(it has: ${states.value.map(state=>state.name).join(', ')}). Set tracker.closedState in crucible.json to its closed state, or remove it to use the process's own.`};
+      const closedState=await closedStateOf(type.value);if(!closedState.ok)return closedState;
+      const checked=await invokeWorkItems(['project='+config.project,'type='+type.value],'POST',
+        createOperations('Crucible tracker check','Created by crucible setup status; never saved.',type.value),'az boards work-item create',['validateOnly=true']);
+      if(checked.ok)return {ok:true,value:{type:type.value,closedState:closedState.value}};
+      const failure=createFailure(checked,type.value);
+      return {ok:false,reason:failure.reason,...(failure.binding?{binding:true as const}:{})};
     },
     async findByBodyMarker(marker){
       const encodedMarker=azureHtml(marker);
@@ -540,13 +735,16 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
     async comment(ref,message,writeBlocker){
       const current=await readInScope(ref);if(!current.ok)return current;
       const reason=writeBlocker?.();if(reason)return {ok:false,reason};
-      const result=await update(ref,['--discussion',azureHtml(message)]);return result.ok?{ok:true,value:undefined}:result;
+      const result=await update(ref,[{name:'System.History',value:azureHtml(message)}]);return result.ok?{ok:true,value:undefined}:result;
     },
     async close(ref,message,writeBlocker){
       const current=await readInScope(ref);if(!current.ok)return current;
       const reason=await writeBlocker?.();if(reason)return {ok:false,reason};
-      const state=config.closedState??defaultClosedState;
-      const closed=await update(ref,['--state',state,...(message===undefined?[]:['--discussion',azureHtml(message)])]);
+      // The item's own type closes in its Completed state: Closed on Agile and CMMI, Done on Basic and Scrum (review of #80).
+      const type=current.value?.fields?.['System.WorkItemType'];
+      const closedState=await closedStateOf(typeof type==='string'?type:undefined);if(!closedState.ok)return closedState;
+      const state=closedState.value;
+      const closed=await update(ref,[{name:'System.State',value:state},...(message===undefined?[]:[{name:'System.History',value:azureHtml(message)}])]);
       if(closed.ok)return {ok:true,value:undefined};
       if(message===undefined)return closed;
       const commented=await this.comment(ref,message);
@@ -560,8 +758,10 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
     /** Work items keep acceptance in the Acceptance Criteria field (Agile, Scrum, CMMI); a type without it gets the list in the comment. */
     async markAcceptance(ref,items,{writtenHash,apply=true,closed=false,canWrite}={}){
       const read=await readInScope(ref);if(!read.ok)return read;
-      const closedState=config.closedState??defaultClosedState;
-      if(closed&&read.value?.fields?.['System.State']!==closedState)return {ok:false,reason:'The work item is open.'};
+      const categories=closed?await stateCategories():undefined;if(categories&&!categories.ok)return categories;
+      const isClosed=(fields:any)=>typeof fields?.['System.State']==='string'&&!!categories?.ok&&
+        categories.value.closed(fields['System.State'],typeof fields['System.WorkItemType']==='string'?fields['System.WorkItemType']:undefined);
+      if(closed&&!isClosed(read.value?.fields))return {ok:false,reason:'The work item is open.'};
       const current=read.value?.fields?.[azureAcceptanceField];
       const original=azureAcceptance(items.map(({text})=>({text,met:false})));
       const checkbox=/<li>&#974([45]); /g;
@@ -581,29 +781,25 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
       const result={ticked,complete:!repeated.length,repeated};
       if(!apply||!ticked.length)return {ok:true,value:result};
       const latest=await readInScope(ref);if(!latest.ok)return latest;
-      if(closed&&latest.value?.fields?.['System.State']!==closedState)return {ok:false,reason:'The work item reopened during the update.'};
+      if(closed&&!isClosed(latest.value?.fields))return {ok:false,reason:'The work item reopened during the update.'};
       const revision=latest.value?.rev;
       const changed='The work item changed while Crucible was updating acceptance.';
       if(revision!==read.value?.rev||latest.value?.fields?.[azureAcceptanceField]!==current)return conflict(changed);
       if(!Number.isSafeInteger(revision)||revision<1)return conflict('Azure DevOps did not return the work item revision.');
-      using scratch=mkdtempDisposableSync(join(tmpdir(),'crucible-acceptance-'));
-      const patch=join(scratch.path,'patch.json');
-      writeFileSync(patch,JSON.stringify([{op:'test',path:'/rev',value:revision},
-        {op:'replace',path:'/fields/'+azureAcceptanceField,value:desired}]),'utf8');
       if(canWrite&&!canWrite())return {ok:false,reason:backfillProjectClosed};
-      const updated=await az(['devops','invoke','--area','wit','--resource','workItems','--route-parameters','id='+ref.id,
-        '--http-method','PATCH','--api-version','7.1','--media-type','application/json-patch+json','--in-file',patch]);
+      const updated=await invokeWorkItems(['project='+config.project,'id='+ref.id],'PATCH',[{op:'test',path:'/rev',value:revision},
+        {op:'replace',path:'/fields/'+azureAcceptanceField,value:desired}],'az boards work-item update');
       if(updated.ok)return {ok:true,value:result};
       const after=await readInScope(ref);if(!after.ok)return after;
-      if(closed&&after.value?.fields?.['System.State']!==closedState)return {ok:false,reason:'The work item reopened during the update.'};
+      if(closed&&!isClosed(after.value?.fields))return {ok:false,reason:'The work item reopened during the update.'};
       if(after.value?.rev!==revision||after.value?.fields?.[azureAcceptanceField]!==current)return conflict(changed);
       return updated;
     }};
 }
 
-export function openTracker(config:TrackerConfig,cwd:string,env:NodeJS.ProcessEnv=process.env):Tracker|undefined{
-  if(config.type==='github')return githubTracker(config,cwd,env);
-  if(config.type==='azure-devops')return azureTracker(config,cwd,env);
+export function openTracker(config:TrackerConfig,cwd:string,env:NodeJS.ProcessEnv=process.env,options:TrackerOptions={}):Tracker|undefined{
+  if(config.type==='github')return githubTracker(config,cwd,env,options);
+  if(config.type==='azure-devops')return azureTracker(config,cwd,env,options);
 }
 
 export async function assertPrivateRemoteWriterOrigin(config:TrackerConfig,cwd:string,pushUrl:string){

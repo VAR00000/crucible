@@ -12,6 +12,8 @@ import {projectGitEnvironment} from './project-git-environment.ts';
 import {suggestQualityChecks,type QualitySuggestion} from './quality-suggestions.ts';
 import {inferChecks} from './startup.ts';
 import {parseTrackerConfig,trackerFromRemote} from './tracker.ts';
+import {describeTrackerScope,trackerScopeCommand} from './tracker-scope.ts';
+import {inferAzureScope} from './tracker-scope-inference.ts';
 import {resolvePermissions} from './permissions.ts';
 import {factoryHome,globalConfigFile} from './state-home.ts';
 import type {ProjectDefaults} from './installation-profile.ts';
@@ -32,6 +34,8 @@ export interface InitOptions {
   yolo?: boolean;
   defaults?: ProjectDefaults;
   approveChecks?: (finding:ProjectSetupFinding)=>Promise<boolean>;
+  /** Shows a step that can take a while (the Azure DevOps scope inference reads the tracker over the network). */
+  progress?: (line:string)=>void;
 }
 
 interface InitPlan {target:string;commitFiles:string[];permissions:{yolo:boolean};initializeGit:boolean;github?:InitOptions['github']}
@@ -146,8 +150,17 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     createGithub = false;
     messages.push(`origin already points at the GitHub repository ${existing}; init created no repository.`);
   }
-  const tracker = createGithub ? {type: 'github' as const} : options.github ? remoteTracker :
+  let tracker = createGithub ? {type: 'github' as const} : options.github ? remoteTracker :
     options.defaults?.tracker ?? remoteTracker;
+  // #79: a shared Azure DevOps project is never the queue. Bind its scope from the work items linked to this repository, best effort.
+  if (!options.dryRun && tracker.type === 'azure-devops' && !tracker.scope && !tracker.areaPath && top?.ok) {
+    const inferred = await inferAzureScope(tracker, repo, env, {progress: options.progress});
+    if (inferred.ok) {
+      tracker = {...tracker, scope: inferred.value};
+      messages.push('The tracker queue lists '+describeTrackerScope(inferred.value)+'. Confirm it in setup status, or change it with '+trackerScopeCommand+'.');
+    } else messages.push('The tracker queue has no scope yet, so it lists only the work items Crucible files or binds ('+inferred.reason+
+      '). Set one with '+trackerScopeCommand+'.');
+  }
   const listing=existsSync(repo)?await projectSetupFiles(repo,env,!!top?.ok):{files:[]};
   const existingCode=listing.files===undefined||hasProjectCode(listing.files);
   let checks: CheckEntry[] = explicit ?? [];
@@ -284,7 +297,7 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
   let shown:ProjectSetupFinding|undefined;
   try{
     const result = await initRepository({...options, state, defaults, yolo: yolo ?? resolvePermissions(localAppData).yolo,
-      approveChecks:ask?async finding=>{
+      progress: json ? undefined : print, approveChecks:ask?async finding=>{
         shown=finding;
         print(finding.line);
         return approve('Commit the inferred checks? [y/N]');

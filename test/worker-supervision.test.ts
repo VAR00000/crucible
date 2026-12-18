@@ -9,7 +9,7 @@ import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {FactoryStore} from '../src/store.ts';
-import {lastWorkerExit,recordMissingWorkerExit,workerEvents,workerLogger,workerTerminalExit} from '../src/worker-log.ts';
+import {lastWorkerExit,recordMissingWorkerExit,recordSupervisedWorkerExit,workerEvents,workerLogger,workerTerminalExit} from '../src/worker-log.ts';
 import {recoverMissingWorker,restartStatus,WorkerSupervisor} from '../src/worker-supervision.ts';
 import {activationInProgress,lockInstallationStartup,lockWorkerStartup,ownsWorker,workerInstallation} from '../src/worker-ownership.ts';
 import {canonicalPath} from '../src/path-identity.ts';
@@ -353,7 +353,9 @@ for(const retained of [true,false])test(`an externally killed worker has one exi
     const [exit,...duplicates]=events.filter(item=>item.event==='exit');
     assert.equal(duplicates.length,0);
     assert.equal(exit?.stopRequested,retained);
-    assert.match(lastWorkerExit(events)!,/cause unknown: OS exit code and termination evidence unavailable/);
+    // A recorded activation stop explains the exit (public #51); without one the cause stays unknown.
+    if(retained)assert.equal(exit?.reason,'activation');
+    else assert.match(lastWorkerExit(events)!,/cause unknown: OS exit code and termination evidence unavailable/);
   }finally{
     if(child.exitCode===null&&child.signalCode===null)child.kill();
     await exited;
@@ -465,4 +467,29 @@ for(const mode of ['exit','kill','requested stop','exception','native status','e
     await closed;
     store.close();
   }
+});
+
+// Public #51: the worker that `crucible update` stops exits with code 1 (a forced stop), and doctor reported it as "cause unknown".
+test('a worker the update stopped is recorded as an expected restart, not an unknown exit',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-worker-update-stop-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const log=workerLogger(state);
+  log('start',{pid:4242,identity:'77',terminal:'t1'});
+  log('stop-request',{pid:4242,identity:'77',reason:'activation',detail:'Stopped by crucible update to 1.4.1-canary.20261214.2.'});
+  await recordSupervisedWorkerExit(state,'t1',4242,'77',1,undefined,'',1000);
+  const exit=workerEvents(state).findLast(event=>event.event==='exit');
+  assert.equal(exit?.code,1);
+  assert.equal(exit?.reason,'activation');
+  assert.match(exit?.detail??'',/Stopped by crucible update to 1\.4\.1-canary\.20261214\.2/);
+  // Doctor leaves a clean stop out, and still names it when asked for every exit.
+  assert.equal(lastWorkerExit(workerEvents(state),{includeClean:false}),undefined);
+  assert.doesNotMatch(lastWorkerExit(workerEvents(state))??'',/cause unknown/);
+});
+
+test('a worker that exits non-zero without a recorded stop keeps its unknown cause',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-worker-unknown-exit-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  workerLogger(state)('start',{pid:4243,identity:'78',terminal:'t1'});
+  await recordSupervisedWorkerExit(state,'t1',4243,'78',1,undefined,'',1000);
+  assert.match(lastWorkerExit(workerEvents(state),{includeClean:false})??'',/exited with code 1, cause unknown/);
 });

@@ -1010,6 +1010,8 @@ public static class FactoryProcessJob {
     static void WaitForRecordedOwner(string record) {
         if (!File.Exists(record)) return;
         var previous = File.ReadAllLines(record); int oldPid; long oldIdentity;
+        // A record whose content a power-off lost names no process: nothing is left to wait for.
+        if (previous.Length == 0) { File.Delete(record); return; }
         if (previous.Length != 3 || !Regex.IsMatch(previous[0], "^[a-zA-Z0-9-]+$") || !int.TryParse(previous[1], out oldPid) || oldPid <= 0
             || !long.TryParse(previous[2], out oldIdentity) || oldIdentity <= 0) throw new InvalidOperationException("Exclusive check owner is unproven; preserve it for reconciliation");
         while (SameProcess(oldPid, oldIdentity) || Inspect("Local\\herdr-factory-" + previous[0], false) > 0) Thread.Sleep(50);
@@ -1150,10 +1152,13 @@ public static class FactoryProcessJob {
             try {
                 if (File.Exists(record)) {
                     var previous = File.ReadAllLines(record); Guid oldId; int oldPid; long oldIdentity;
+                    if (previous.Length == 0) File.Delete(record);
+                    else {
                     if (previous.Length != 3 || !Guid.TryParse(previous[0], out oldId) || !int.TryParse(previous[1], out oldPid) || oldPid <= 0
                         || !long.TryParse(previous[2], out oldIdentity) || oldIdentity <= 0) throw new InvalidOperationException("Serialized check owner is unproven; preserve it for reconciliation");
                     // A released/abandoned mutex alone does not establish descendant shutdown.
                     while (SameProcess(oldPid, oldIdentity) || Inspect("Local\\herdr-factory-" + oldId, false) > 0) Thread.Sleep(50);
+                    }
                 }
                 string id = Guid.NewGuid().ToString(); int pid = Process.GetCurrentProcess().Id;
                 long identity = Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks;

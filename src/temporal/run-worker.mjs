@@ -8,6 +8,7 @@ import { activationInProgress, assertWorkerOwner, lockInstallationStartup, worke
 import { canonicalPath, samePath } from '../path-identity.ts';
 import { watchWorkerExit, workerEvents, workerLogger, workerTerminalExit } from '../worker-log.ts';
 import { errorStack } from '../dashboard-log.ts';
+import { pruneDeadCheckOwners } from '../check-owner-records.ts';
 import { codeIdentity } from '../dashboard-launch.ts';
 import { completeNativeLaunchEnvironment } from '../native-launch-environment.ts';
 
@@ -74,6 +75,11 @@ try {
   log('start',{pid:process.pid,identity:owner.identity,terminal:process.env.HC_TERMINAL_ID,protocol:owner.protocol,build:codeIdentity(),
     supervisorPid:supervised?process.ppid:undefined,supervisorIdentity});
   if (!supervised) await watchWorkerExit(state,process.pid,owner.identity);
+  // A power-off leaves the owner records of the checks it killed; their owners and jobs are gone, so no check waits on them (#live run).
+  try {
+    const pruned = pruneDeadCheckOwners();
+    if (pruned.length) log('check-owners-pruned',{pid:process.pid,detail:pruned.join(', ')});
+  } catch (error) { log('check-owners-prune-failed',{pid:process.pid,detail:String(error)}); }
   if (activationInProgress()) throw Error('Factory activation is in progress');
   // The dashboard starts with the worker when nothing serves this state yet.
   const superviseDashboard = mode !== '--diagnostic-start';

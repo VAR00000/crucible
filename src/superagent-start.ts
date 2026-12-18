@@ -11,7 +11,7 @@ import {containsDashboardOwnerKey} from './dashboard-auth.ts';
 import {captureInstructions} from './engineering-skills.ts';
 import {canonicalPath,samePath} from './path-identity.ts';
 import {localProjectGit} from './project-setup-findings.ts';
-import type {Project} from './project.ts';
+import {loadProject,type CheckCommand,type Project} from './project.ts';
 import {nativeOwnerTokens} from './report-output.ts';
 import {FactoryStore,type Intake} from './store.ts';
 import {allProjects,containsSuperagentToken,type SuperagentActor,type SuperagentQueue} from './superagent-queue.ts';
@@ -29,18 +29,27 @@ export interface ProjectStartGrant {
   bootstrap?:true;
   /** Hash of the check settings other than the commands (clean checks, timeout, budget), so a carry-over cannot hide a changed policy. */
   checksSettings?:string;
+  /** The approved check policy the checks hash covers, so a later difference can name the changed check (#52). Absent on older grants. */
+  checkPolicy?:StartCheckPolicy;
   /** Earlier checks hashes this grant replaced by carrying bootstrap checks over; goals admitted under them stay admitted. */
   carried?:string[];
 }
 
+/** Exactly what the checks hash covers. */
+export interface StartCheckPolicy {checks:CheckCommand[];bootstrap?:true;cleanChecks:boolean;timeout:number;checkBudget?:unknown}
+
 type ProjectAdmission=ReturnType<typeof readProjectAdmission>;
 
-function contentHash(content:unknown):string {
+export function contentHash(content:unknown):string {
   const json=JSON.stringify(content,(_key,value:unknown)=>{
     if(!value||typeof value!=='object'||Array.isArray(value))return value;
     return Object.fromEntries(Object.keys(value).sort().map(key=>[key,(value as Record<string,unknown>)[key]]));
   });
   return createHash('sha256').update(json).digest('hex');
+}
+
+export function startCheckPolicy({checks,bootstrap,cleanChecks,checkBudget,timeouts}:Project):StartCheckPolicy{
+  return JSON.parse(JSON.stringify({checks,bootstrap,cleanChecks:cleanChecks!==false,timeout:invocationTimeouts({timeouts}).check,checkBudget}));
 }
 
 function snapshot({project,permissions}:ProjectAdmission,backend:BackendSelection,rules:ArchitectureRuleSnapshot):ProjectStartGrant {
@@ -49,13 +58,58 @@ function snapshot({project,permissions}:ProjectAdmission,backend:BackendSelectio
   const {yolo,network,approvalWaitMinutes}=permissions;
   const {configuration,commands}=backend;
   const roles=configuration?{...configuration.roles,...triageBindings(configuration)}:undefined;
+  const checkPolicy=startCheckPolicy(project);
   return {project:id,repo:canonicalPath(repo),target,
-    checksHash:contentHash({checks,bootstrap,cleanChecks:cleanChecks!==false,timeout:check,checkBudget}),
+    checksHash:contentHash(checkPolicy),checkPolicy,
     checksSettings:contentHash({cleanChecks:cleanChecks!==false,timeout:check,checkBudget}),...(bootstrap?{bootstrap:true as const}:{}),
     permissionsHash:contentHash({configFile:canonicalPath(configFile!),policy,roleTimeouts,rules,yolo,network,approvalWaitMinutes,roles,commands})};
 }
 
-const registeredFile=(project:Project)=>project.configFile??repositoryProjectFile(project.repo);
+const commandText=(check:CheckCommand)=>[check.executable,...check.args??[]].join(' ');
+const listChecks=(checks:CheckCommand[])=>checks.length?checks.map(check=>`${check.name} (${commandText(check)})`).join(', '):'none';
+
+/** Names each difference between the approved and the current check policy, e.g. `lint added (npm run lint)`. */
+export function describeCheckChanges(approved:StartCheckPolicy,current:StartCheckPolicy):string[]{
+  const lines:string[]=[];
+  const before=new Map(approved.checks.map(check=>[check.name,check]));
+  const after=new Map(current.checks.map(check=>[check.name,check]));
+  for(const [name,check] of after){
+    const old=before.get(name);
+    if(!old){lines.push(`${name} added (${commandText(check)})`);continue;}
+    if(commandText(old)!==commandText(check))lines.push(`${name} command ${commandText(old)} -> ${commandText(check)}`);
+    const {executable:_a,args:_b,...oldRest}=old,{executable:_c,args:_d,...rest}=check;
+    if(contentHash(oldRest)!==contentHash(rest))lines.push(`${name} settings changed`);
+  }
+  for(const name of before.keys())if(!after.has(name))lines.push(`${name} removed`);
+  if(approved.timeout!==current.timeout)lines.push(`timeout ${approved.timeout} -> ${current.timeout}`);
+  if(approved.cleanChecks!==current.cleanChecks)lines.push(`clean checks ${approved.cleanChecks} -> ${current.cleanChecks}`);
+  if(contentHash(approved.checkBudget??null)!==contentHash(current.checkBudget??null))lines.push('check budget changed');
+  if(!!approved.bootstrap!==!!current.bootstrap)lines.push(current.bootstrap?'bootstrap declared':'bootstrap ended');
+  return lines;
+}
+
+/**
+ * Recovers the check policy an older grant approved from the project file's recent history on the target branch: the version whose
+ * checks hash equals the grant's. Bounded to the last 50 commits that touched the file; undefined when none matches.
+ */
+export function recoverApprovedChecks(registered:Project,file:string,state:string,hash:string):StartCheckPolicy|undefined{
+  try{
+    const root=localProjectGit(registered.repo,'rev-parse','--show-toplevel');
+    if(!root)return;
+    const path=relative(root,file).replaceAll('\\','/');
+    const commits=localProjectGit(registered.repo,'log','-n','50','--format=%H','refs/heads/'+registered.target,'--',path)?.split(/\r?\n/).filter(Boolean)??[];
+    for(const commit of commits){
+      try{
+        const text=localProjectGit(registered.repo,'show',`${commit}:${path}`);
+        if(!text)continue;
+        const old=startCheckPolicy(loadProject(file,text,state));
+        if(contentHash(old)===hash)return old;
+      }catch{/* An older revision may not load; keep looking. */}
+    }
+  }catch{/* No history supplies no approved version. */}
+}
+
+export const registeredFile=(project:Project)=>project.configFile??repositoryProjectFile(project.repo);
 
 /**
  * Without Codex, whose native permission fingerprint needs its catalog, granting only locates each CLI: it runs no
@@ -200,7 +254,19 @@ export function carriesBootstrapChecks(store:FactoryStore,grant:ProjectStartGran
 
 export const dashboardApprovalUrl='the dashboard Superagent page (/superagent; crucible dashboard opens it)';
 
-export type StartGrantFreshness={changes:string[];fix:string}|{unverified:string;deferred?:true}|undefined;
+/** Which check differs, old against new, for a grant whose checks changed; undefined when the checks still hold. */
+function checkChangeLines(state:string,grant:ProjectStartGrant,captured:ProjectStartGrant,registered?:Project,file?:string):string[]|undefined{
+  if(grant.checksHash===captured.checksHash||!captured.checkPolicy)return;
+  const approved=grant.checkPolicy??(registered&&file?recoverApprovedChecks(registered,file,state,grant.checksHash):undefined);
+  if(!approved)return [`The approved check commands were not recorded with this grant. Current checks: ${listChecks(captured.checkPolicy.checks)}.`];
+  return describeCheckChanges(approved,captured.checkPolicy);
+}
+
+/** The stale grant's changes as one sentence part: `checks (lint added (npm run lint); timeout 600 -> 900)`. */
+export const staleChangeText=(changes:string[],checkChanges?:string[])=>
+  changes.map(change=>change==='checks'&&checkChanges?.length?`checks (${checkChanges.join('; ')})`:change).join(', ');
+
+export type StartGrantFreshness={changes:string[];checkChanges?:string[];fix:string}|{unverified:string;deferred?:true}|undefined;
 
 /**
  * Compares a start grant with the project as the next intake will see it. Returns undefined when the grant still holds,
@@ -220,8 +286,9 @@ export async function startGrantFreshness(state:string,name:string,grant:Project
     try{
       const captured=(await captureStartPolicy(store,state,registered,file,{inspect})).grant;
       const changes=grantChanges(grant,captured,carriesBootstrapChecks(store,grant,captured));
-      return changes.length?{changes,fix:`After reviewing the project configuration, the owner can re-approve with one click on ${dashboardApprovalUrl}, `+
-        `or with ${approvalCommand(state,name,grant.project)}`}:undefined;
+      const checkChanges=changes.includes('checks')?checkChangeLines(state,grant,captured,registered,file):undefined;
+      return changes.length?{changes,...(checkChanges?.length?{checkChanges}:{}),fix:`After reviewing the project configuration, the owner can re-approve with one click on ${dashboardApprovalUrl}, `+
+        `or with ${approvalCommand(state,name,grant.project)}`+selfApprovalHint(state,name,grant.project)}:undefined;
     }catch(error){
       if(error instanceof ProjectRegistrationMoved)return {changes:error.changes,fix:moveGuidance(store,state,name,error,file)};
       throw error;
@@ -230,6 +297,21 @@ export async function startGrantFreshness(state:string,name:string,grant:Project
     // Only the deferred Codex check can still pass at intake; any other failure refuses the next request too.
     return {unverified:error instanceof Error?error.message:String(error),...(error instanceof UnverifiedInspection?{deferred:true as const}:{})};
   }finally{store?.close();}
+}
+
+/** Names the self-approval route (public #67) when the identity holds owner authority for the project, or says the owner can grant it. */
+function selfApprovalHint(state:string,name:string,project:string):string{
+  try{
+    const queue=new WatchQueue(state,{busyMs:750});
+    try{
+      const identity=queue.superagents.get(name);
+      if(identity.ownerProjects?.includes(project)||identity.ownerProjects?.includes(allProjects))
+        return `. ${name} holds owner authority for ${project}, so it can also approve it itself from its connected chat: crucible superagent permissions ${name} --grant start `+
+          `--project ${quote(project)} --reason "<why>" --as ${name} --state ${quote(state)}`;
+      return `. Or the owner can grant ${name} owner authority for ${project} (crucible superagent permissions ${name} --grant owner --project ${quote(project)}), so ${name} approves check changes itself`;
+    }finally{queue.close();}
+  }catch{/* The hint is optional. */}
+  return '';
 }
 
 export class SuperagentStartRefused extends Error {}
@@ -246,7 +328,7 @@ export function assertSuperagentStartText(state:string,token:string,text:string)
 }
 
 const quote=(value:string)=>"'"+value.replaceAll("'","''")+"'";
-const approvalCommand=(state:string,name:string,project:string)=>
+export const approvalCommand=(state:string,name:string,project:string)=>
   `crucible superagent permissions ${name} --grant start --project ${quote(project)} --state ${quote(state)}`;
 
 function requireStartGrant(queue:WatchQueue,state:string,actor:SuperagentActor,project:string){
@@ -255,15 +337,17 @@ function requireStartGrant(queue:WatchQueue,state:string,actor:SuperagentActor,p
   if(scope.goal||scope.project&&scope.project!==project)
     throw new SuperagentStartRefused(`Project ${project} is outside this superagent’s start scope.`);
   const grant=queue.superagents.get(actor.name).startGrants?.find(item=>item.project===project);
-  if(!grant)throw new SuperagentStartRefused(`Missing permission 'start' for project ${project}. The owner can grant it with one click on ${dashboardApprovalUrl}, or run ${approvalCommand(state,actor.name,project)}`);
+  if(!grant)throw new SuperagentStartRefused(`Missing permission 'start' for project ${project}. The owner can grant it with one click on ${dashboardApprovalUrl}, or run ${approvalCommand(state,actor.name,project)}`+
+    (ownsProject(queue.superagents,actor.name,project)?`. ${actor.name} holds owner authority for ${project}, so it grants it itself: crucible superagent permissions ${actor.name} --grant start --project ${quote(project)} --as ${actor.name}`:''));
   return grant;
 }
 
 function assertStartGrant(queue:WatchQueue,state:string,actor:SuperagentActor,captured:ProjectStartGrant){
   const grant=requireStartGrant(queue,state,actor,captured.project);
   const changes=grantChanges(grant,captured);
+  const checkChanges=changes.includes('checks')&&grant.checkPolicy&&captured.checkPolicy?describeCheckChanges(grant.checkPolicy,captured.checkPolicy):undefined;
   if(changes.length)throw new SuperagentStartRefused(
-    `${changes.join(' and ')} changed for project ${captured.project}. After reviewing the project configuration, `+
+    `${changes.join(' and ')} changed${checkChanges?.length?` (${checkChanges.join('; ')})`:''} for project ${captured.project}. After reviewing the project configuration, `+
     `the owner can re-approve with one click on ${dashboardApprovalUrl}, or with ${approvalCommand(state,actor.name,captured.project)}`);
 }
 
@@ -359,6 +443,13 @@ export function holdsAdmittingStartGrant(store:FactoryStore,grants:ProjectStartG
 }
 
 /** Whether owner authority the owner delegated to this identity covers a project (#826). */
+/** Why a superagent may not choose this offered answer, or undefined: the answer that integrates on the final reviewer's pass is the owner's alone (#61). */
+export function ownerOnlyAnswerRefusal(superagents:SuperagentQueue,actor:SuperagentActor|undefined,project:string|null|undefined,
+  answer:{acceptFinalReview?:true}){
+  if(!actor||!answer.acceptFinalReview||project&&ownsProject(superagents,actor.name,project))return;
+  return 'Integrating on the final reviewer\'s pass without its evidence is the owner\'s answer. Escalate it with crucible notify escalate, or Re-check; the owner can delegate owner authority with crucible superagent permissions <name> --grant owner [--project <id>].';
+}
+
 export function ownsProject(superagents:SuperagentQueue,name:string,project:string){
   const projects=superagents.get(name).ownerProjects??[];
   return projects.includes(allProjects)||projects.includes(project);

@@ -1,3 +1,4 @@
+import {resolveCodebaseMemoryLimits} from './codebase-memory-limits.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {remoteWriterRunnerLabel} from './remote-writer-runner.ts';
 import {join} from 'node:path';
@@ -8,19 +9,33 @@ import {priceSources,recommendCostBudgets,unpricedRoles} from './cost-budget.ts'
 import {factoryRoot} from './dashboard-launch.ts';
 import {readProjectSetup,registeredProjects} from './dashboard-project.ts';
 import {selectProject} from './project-selection.ts';
+import {readProjectDrift} from './project-sync.ts';
 import {parseProjectChecks} from './project.ts';
 import {localProjectGit,uncommittedProjectFile} from './project-setup-findings.ts';
 import {setupCheckResults} from './setup-checks.ts';
 import {FactoryStore} from './store.ts';
 import {invocationTimeouts} from './timeouts.ts';
-import {assertPrivateRemoteWriterOrigin,trackerLinkHint} from './tracker.ts';
-import {startGrantFreshness} from './superagent-start.ts';
+import {assertPrivateRemoteWriterOrigin,openTracker,parseTrackerConfig,projectTracker,trackerLinkHint} from './tracker.ts';
+import {describeTrackerScope,trackerScopeCommand} from './tracker-scope.ts';
+import {staleChangeText,startGrantFreshness} from './superagent-start.ts';
 import {chatMatch,readSuperagentSetup} from './watch-queue.ts';
 import {chatInboundWarning} from './claude-inbound.ts';
 import {chatToolName} from './chat-cli.ts';
 import type {SuperagentTool} from './superagent-queue.ts';
 
-type SetupState='done'|'missing'|'declined'|'failing';
+/** `unverified`: the stage is set but a network check of it could not finish (a timeout or a passing error); it is not missing. */
+type SetupState='done'|'missing'|'declined'|'failing'|'unverified';
+/** Setup status checks the tracker binding over the network; each az call gets this long, not the goal's 60 s. */
+export const SETUP_TRACKER_TIMEOUT_MS=15_000;
+/** #79: an Azure DevOps queue lists its scope; the owner confirms an inferred one or sets one. */
+function trackerScopeLine(tracker:{type:string;scope?:Parameters<typeof describeTrackerScope>[0];areaPath?:string}){
+  if(tracker.type!=='azure-devops')return '';
+  if(tracker.scope)return ' The tracker queue lists '+describeTrackerScope(tracker.scope)+', plus the work items Crucible files or binds.'+
+    (tracker.scope.inferred?' Confirm it, or change it with '+trackerScopeCommand+'.':'');
+  if(tracker.areaPath)return ' The tracker queue lists the work items in area path '+tracker.areaPath+', plus the work items Crucible files or binds.';
+  return ' The tracker has no scope, so the queue lists only the work items Crucible files or binds, never the whole project. Set one with '+
+    trackerScopeCommand+'.';
+}
 const item=(status:SetupState,reason:string)=>({status,reason});
 type SetupConfiguration=NonNullable<Awaited<ReturnType<typeof readProjectSetup>>['config']>;
 
@@ -68,10 +83,20 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const pending=(key:string,reason:string)=>declined.includes(key)?item('declined','The owner declined this setup step.'):item('missing',reason);
   const id=details.identity?.id??registered?.id??(typeof config?.id==='string'?config.id:undefined);
   const unreadable=(section:string,reason:string)=>item('missing',section+' could not be read. '+reason);
+  // Whether the binding can create tickets (CLI, sign-in, Azure DevOps work item type and permission) is checked here, not on the first goal (#80).
+  const bindingCheck=!configurationUnavailable&&!trackerProblem&&!trackerDeclined&&tracker.type==='azure-devops'?
+    await openTracker(projectTracker({repo:path,tracker:(()=>{try{return config?.tracker===undefined?registered?.tracker:parseTrackerConfig(config.tracker);}catch{return undefined;}})()}),path,
+      process.env,{timeoutMs:SETUP_TRACKER_TIMEOUT_MS})
+      ?.checkBinding?.():undefined;
+  const bindingRefused=bindingCheck&&!bindingCheck.ok&&bindingCheck.binding;
   const trackerStatus=stage(configurationUnavailable?item('missing','Tracker settings are unavailable.'):
     trackerProblem?unreadable('Tracker settings',trackerProblem):
     trackerDeclined?item('declined','The owner chose to keep tickets local.'+(()=>{const hint=trackerLinkHint({repo:path,tracker:{type:'none'}});return hint?' '+hint:'';})()):
-    tracker.type!=='none'?item('done','A tracker binding is available.'):
+    bindingCheck&&!bindingCheck.ok?(bindingRefused?item('missing','The tracker binding cannot create tickets. '+bindingCheck.reason):
+      item('unverified','A tracker binding is configured, but whether it can create tickets could not be checked: '+bindingCheck.reason+
+        ' Run crucible setup status again; a goal reports the cause if it persists.'+trackerScopeLine(tracker))):
+    bindingCheck?.ok?item('done',`A tracker binding is available; it creates ${bindingCheck.value.type} work items and closes them as ${bindingCheck.value.closedState}.`+trackerScopeLine(tracker)):
+    tracker.type!=='none'?item('done','A tracker binding is available.'+trackerScopeLine(tracker)):
       pending('tracker','No tracker binding was found.'),'tracker','tracker');
   let goals:string[]=[];
   if(registered)try{
@@ -80,7 +105,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   }catch{/* Project-wide registrations are still readable if goals are unavailable. */}
   let superagentSetup;
   try{superagentSetup=readSuperagentSetup(state,id,goals,identity);}catch{/* Project settings stay available if the watcher database cannot be opened. */}
-  const {registrations,chats,chatFailures,chatDeliveries,chatSessions}=superagentSetup??{};
+  const {registrations,chats,chatFailures,chatDeliveries,chatSessions}=superagentSetup??{},ownerHolders=superagentSetup?.ownerHolders;
   const agents=registrations&&await Promise.all(registrations.map(async({name,tool,paused,grants,startGrants,owner})=>{
     const chatSession=chatSessions?.get(name);
     // The same rule as the owner-only guard (chatMatch), so the two cannot disagree: a connection whose recorded CLI process is above
@@ -90,7 +115,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     // A grant whose pinned target, checks or worker permissions moved refuses the next intake, so it is reported as stale.
     const checked=await Promise.all(grants.map(async(grant,index)=>{
       const freshness=await startGrantFreshness(state,name,startGrants[index]!);
-      return !freshness?grant:'changes' in freshness?{...grant,changes:freshness.changes,fix:freshness.fix}
+      return !freshness?grant:'changes' in freshness?{...grant,changes:freshness.changes,...(freshness.checkChanges?{checkChanges:freshness.checkChanges}:{}),fix:freshness.fix}
         :{...grant,unverified:freshness.unverified,...(freshness.deferred?{deferred:true}:{})};
     }));
     // The session name addresses chat delivery, so setup status reports only whether it is the asking chat.
@@ -112,14 +137,15 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const stale=[...connectedHere,...(agents??[]).filter(agent=>!connectedHere.includes(agent))]
     .flatMap(agent=>agent.grants.flatMap(grant=>usable(grant)?[]:[{name:agent.name,...grant}]))[0];
   const staleGrant=!stale?undefined:'changes' in stale
-    ?`The start grant for ${stale.name} is stale: ${stale.changes.join(', ')}. The next intake will be refused. ${stale.fix}`
+    ?`The start grant for ${stale.name} is stale: ${staleChangeText(stale.changes,'checkChanges' in stale?stale.checkChanges:undefined)}. The next intake will be refused. ${stale.fix}`
     :`The start grant for ${stale.name} cannot be checked, so the next intake will be refused: ${'unverified' in stale?stale.unverified:''}`;
   const noStartGrant=staleGrant??`Grant start with crucible superagent permissions <identity> --grant start --project ${id??'<project>'}.`;
   // Owner authority is its own interview question, asked before the chat connects: a connected chat cannot grant it (#867).
   // The asking chat's own identity decides, once there is one: another identity's authority does not reach this chat.
   const own=connectedHere.length?connectedHere:agents?.filter(agent=>agent.chatHere)??[];
   const ownerIdentity=(own[0]??agents?.[0])?.name??'<identity>';
-  const holder=(own.length?own:agents??[]).find(agent=>agent.owner);
+  // An identity listening elsewhere may hold owner authority for this project too (public #84); it counts when the chat has no identity here.
+  const holder=(own.length?own:agents??[]).find(agent=>agent.owner)??(own.length?undefined:ownerHolders?.[0]);
   const ownerScope=` --grant owner --project ${id??'<project>'}`;
   const ownerStatus=holder?item('done',`${holder.name} may act as owner for ${holder.owner==='all'?'every project':'this project'}.`):
     declined.includes('owner')?item('declined','The owner chose not to let a superagent act as owner. '+
@@ -161,6 +187,9 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
       remoteWriterStatus=item('missing',error instanceof Error?error.message:'The origin repository visibility could not be verified.');
     }
   }
+  // The dashboard and the next goal read the stored record, so a file that moved on without it is named with the command that resyncs (#78).
+  const drift=registered&&file?readProjectDrift(registered,file,state):undefined;
+  const recordDrift=drift?.fields.length?drift:null;
   const dashboardPath=id?'/project?'+new URLSearchParams({project:id}):undefined;
   const repositoryStatus=!projects?item('missing','The project registry could not be read.'):
     !git?item('missing','Git repository information is unavailable.'):
@@ -172,18 +201,21 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const results=verification?.results.length?verification.results:undefined;
   const unverified=verification?.unverified??[];
   const failing=results?.filter(result=>result.exitCode!==0||result.failure);
+  // A mutation or affected check is verified with no changed files (#74): say so, so a pass is not read as a full mutation run.
+  const verifiedNotes=(results??[]).filter(result=>result.note&&!failing?.includes(result)).map(result=>`${result.name}: ${result.note}`).join(' ');
   const checksBase=failing?.length?item('failing',failing.map(({name,exitCode,error,failure})=>
     `${name} ${exitCode===null?'could not complete ('+(error??'unknown reason')+')':exitCode===0?'failed: '+failure:'exited with code '+exitCode}.`).join(' ')):
     pendingCommit(configurationUnavailable?item('missing','Configured check commands are unavailable.'):
     checksProblem?unreadable('Checks',checksProblem):
-    checks.length?item('done','Required check commands are configured and have passed once.'):
+    checks.length?item('done','Required check commands are configured and have passed once.'+(verifiedNotes?' '+verifiedNotes:'')):
     containsCode===false&&config?.bootstrap===true?item('done','Bootstrap is configured. The first ticket declares the checks.'):
     pending('checks',candidates.length?'Check candidates were inferred from repository files.':'No check commands are configured.'),
     'checks',!!uncommitted&&!isDeepStrictEqual(checkPolicy,effectiveChecks(committed)));
   // A saved check is not done before it has run once.
   const checksStatus=checksBase.status==='done'&&checks.length&&unverified.length?
-    item('missing',`${unverified.join(', ')} ${unverified.length===1?'has':'have'} not run yet. `+
-      'Run crucible setup status --verify-checks in the owner context to run each new check once.'):checksBase;
+    item('missing',`${unverified.join(', ')} ${unverified.length===1?'has':'have'} no passing run with ${unverified.length===1?'its':'their'} current command. `+
+      'Delivered goals count once the Runner passes the same command; until then run crucible setup status --verify-checks in the owner '+
+      `context to run ${unverified.length===1?'it':'them'} once.`):checksBase;
   const budgetRecommendation=budgetsProblem?undefined:recommendCostBudgets(roles,details.prices);
   // Every dollar amount is an estimate from reported token usage at list or configured prices, never a provider bill.
   const unpriced=[...new Set(unpricedRoles(roles,details.prices).map(role=>role.backend+' '+role.model))];
@@ -203,19 +235,23 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   return {
     ...(notice?{notice}:{}),
     project:id??null,state,readyWithDefaults,
+    /** The Codebase Memory call limits in force; change them under codebaseMemoryLimits in the global config.json. */
+    codebaseMemoryLimits:resolveCodebaseMemoryLimits(localAppData),
     repository:{...stage(repositoryStatus,'repository','id','repo','target'),
       state:containsCode===undefined?'unknown':containsCode?'existing code':git&&!file&&!registered?'plain git':'empty',
       path,configFile:file??null,git,registered:!!registered,containsCode:containsCode??null,target:target??null,
-      uncommitted:uncommitted?[uncommitted.path]:[],
+      uncommitted:uncommitted?[uncommitted.path]:[],recordDrift,
       remote:{...stage(remotes===undefined?item('missing','Git remote information is unavailable.'):
         remotes.length?item('done','Git has a configured remote.'):pending('remote','Git has no configured remote.'),'remote'),
         origin:remotes?.includes('origin')??false},
-      tracker:{...trackerStatus,type:configurationUnavailable||trackerProblem?null:tracker.type}},
+      tracker:{...trackerStatus,type:configurationUnavailable||trackerProblem?null:tracker.type,
+        ...(!configurationUnavailable&&!trackerProblem&&tracker.type==='azure-devops'?{scope:tracker.scope??null}:{})}},
     checks:{...checksStatus,configured:checks,candidates,suggestions,recommendation:containsCode===false?'bootstrap' as const:undefined,results,unverified},
     contractCoverage,
     readiness:[...readiness.filter(({kind})=>!(kind==='tracker'&&(trackerProblem||configurationUnavailable)||
       kind==='checks'&&(checksProblem||configurationUnavailable))).map(({kind,line,ready})=>{
-      const reason=kind==='files'?'Repository files could not be listed.':line;
+      // A ready finding reads from the same check status, so a check that has not run is never reported as configured and missing.
+      const reason=kind==='files'?'Repository files could not be listed.':kind==='checks'&&ready&&checksStatus.status!=='done'?checksStatus.reason:line;
       const current=item(ready?'done':declined.includes(kind)?'declined':'missing',reason);
       const status=kind==='tracker'?{...current,status:trackerStatus.status}:kind==='checks'
         ?{...current,status:checksStatus.status}
@@ -274,6 +310,8 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
     'State '+status.state,
     line('Repository ('+repository.state+')',repository),
     '  '+repository.path+(repository.target?' · '+repository.target:''),
+    ...(repository.recordDrift?['  Stored project record differs from the project file · '+repository.recordDrift.fields.join(', ')+
+      ' · '+(repository.recordDrift.fix.startsWith('crucible ')?'run '+repository.recordDrift.fix:repository.recordDrift.fix)]:[]),
     ...(repository.uncommitted.length?['  Uncommitted project files · '+repository.uncommitted.join(', ')]:[]),line('Remote',repository.remote),
     line('Tracker'+(repository.tracker.type?' ('+repository.tracker.type+')':''),repository.tracker),
     line('Checks',checks),
@@ -299,7 +337,7 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
     ...superagent.agents.map(agent=>'  '+agent.name+' · '+agent.tool+' · chat '+agent.chat+
       (agent.chatHere===false?' (another chat)':agent.chatHere?' (this chat)':'')+(agent.owner?' · owner for '+(agent.owner==='all'?'every project':'this project'):'')+(agent.paused?' · paused':'')+
       (agent.chatFailure?' · '+agent.chatFailure:'')+
-      agent.grants.map(grant=>' · '+grant.permission+' for '+grant.project+('changes' in grant?' (stale: '+grant.changes.join(', ')+')':'unverified' in grant?' (not verified: '+grant.unverified+')':'')).join('')),
+      agent.grants.map(grant=>' · '+grant.permission+' for '+grant.project+('changes' in grant?' (stale: '+staleChangeText(grant.changes,'checkChanges' in grant?grant.checkChanges:undefined)+')':'unverified' in grant?' (not verified: '+grant.unverified+')':'')).join('')),
     line('Remote writers',remoteWriters),'Intake workflow '+status.intakeWorkflow,'Skills '+status.skills,
     ...(dashboard.url||dashboard.projectPath?['Project page '+(dashboard.url??dashboard.projectPath)]:[]),
   ].join('\n');

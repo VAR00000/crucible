@@ -1,6 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {distributionRoot} from './installation-profile.ts';
+import {releaseRepository} from './public-releases.ts';
 import {readReleaseHistory, type Release} from './release.ts';
 import {compareReleaseVersions,releaseVersion} from './release-version.ts';
 
@@ -60,8 +61,41 @@ export function precedingVersion(state:string, release?:Release|null):string|und
   catch { return; }
 }
 
+/** Canaries of one version share a CHANGELOG section, so the notes between two commits are the fragments added between them (public #51). */
+export function fragmentNotes(git:(args:string[])=>string|undefined, from:string|undefined, to:string, version:string):ChangelogSection[] {
+  if (!from || from===to) return [];
+  const listed = git(['-c','core.quotepath=off','diff','--name-only','--diff-filter=AM',from,to,'--','changes/']);
+  const changes:string[] = [];
+  for (const path of (listed??'').split(/\r?\n/).filter(isChangelogFragment).sort()) {
+    const text = git(['show',to+':'+path]);
+    if (!text) continue;
+    for (const line of text.replaceAll('\r\n','\n').split('\n')) {
+      if (line.startsWith('- ')) changes.push(line.slice(2).trim());
+      else if (/^\s+\S/.test(line) && changes.length) changes[changes.length-1] += ' '+line.trim();
+    }
+  }
+  return changes.length ? [{version,changes,actions:[]}] : [];
+}
+
+/** Notes from the CHANGELOG sections plus the fragments added between the two commits, for a range that CHANGELOG sections cannot split. */
+export function withFragmentNotes(notes:WhatsNew, fragments:ChangelogSection[]):WhatsNew {
+  return fragments.length ? {...notes,sections:[...notes.sections.filter(item=>!fragments.some(entry=>entry.version===item.version)),...fragments]} : notes;
+}
+
+function releasePage(version:string|null):string {
+  try { return releaseRepository().replace(/\.git$/,'').replace(/\/$/,'')+(version ? '/releases/tag/v'+version : '/releases'); }
+  catch { return 'the public release page'; }
+}
+
+/** The commit the previous activation ran, for the fragments added since. */
+export function precedingCommit(state:string, release?:Release|null):string|undefined {
+  if (!release?.previous) return;
+  try { return readReleaseHistory(state).find(item=>item.id===release.previous)?.commit; }
+  catch { return; }
+}
+
 export function formatWhatsNew(notes:WhatsNew):string {
-  if (!notes.sections.length) return 'No release notes for this version range.';
+  if (!notes.sections.length) return 'No release notes for this version range. The changes are listed at '+releasePage(notes.version)+'.';
   return notes.sections.map(({version,changes,actions})=>[
     '## '+version, '', 'What changed', ...changes.map(line=>'- '+line), '', 'What to do after updating',
     ...(actions.length ? actions.map(item=>'- '+item.text) : ['Nothing to do']),

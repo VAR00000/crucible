@@ -29,9 +29,6 @@ test('canary and stable publication require delivery evidence for the selected r
     assert.equal(result.status, 1, result.stdout);
     assert.match(result.stderr, /No recorded smoke delivery for/);
   }
-  const stableOverride = f.publish(revision,'--override-smoke','Owner authorized emergency release');
-  assert.equal(stableOverride.status,1,stableOverride.stderr);
-  assert.match(stableOverride.stderr,/No recorded smoke delivery for/);
   assert.equal(existsSync(f.log), false);
   const before = readFileSync(f.smokeFile,'utf8');
   const options = ['--channel','canary','--override-smoke','Owner authorized emergency release'];
@@ -631,6 +628,21 @@ test('stable release notes advertise sequence support from the selected snapshot
   const plan = f.publish(f.commit('Recognize sequenced canaries'),'--hotfix','install','--merge','--dry-run');
   assert.equal(plan.status,0,plan.stderr);
   assert.ok(plan.stdout.includes('Crucible '+version+'\\n<!-- crucible-capabilities: canary-sequence -->\\n\\n'));
+});
+
+test('stable accepts an owner-authorized smoke override and shows it in the release notes', t => {
+  const f = fixture(t,{smoke:false});
+  f.prepareHotfix();
+  f.put('feature.txt','stable\n');
+  const revision = f.commit('Prepare a stable release');
+  const refused = f.publish(revision,'--hotfix','install','--merge','--dry-run');
+  assert.equal(refused.status,1,refused.stderr);
+  assert.match(refused.stderr,/No recorded smoke delivery for.*--override-smoke/s);
+  const reason = 'No Windows smoke machine; full Windows CI is the evidence';
+  const plan = f.publish(revision,'--hotfix','install','--merge','--dry-run','--override-smoke',reason);
+  assert.equal(plan.status,0,plan.stderr);
+  // The planned release body is printed JSON-escaped; the bare note line alone is printed before the notes exist.
+  assert.ok(plan.stdout.includes('\\n\\nRelease smoke override: '+reason+'\\n\\n'),plan.stdout);
 });
 
 test('the legacy urgent flag accepts a scanned one-line reason even for the first canary', t => {

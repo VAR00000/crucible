@@ -5,15 +5,15 @@ import {dirname,join,resolve,sep} from 'node:path';
 import {samePath} from './path-identity.ts';
 import {randomUUID} from 'node:crypto';
 import {promisify} from 'node:util';
-import {CODEBASE_MEMORY_SERVER,acquireCodebaseMemoryIndexLease,observeCodebaseMemoryProject,
+import {CODEBASE_MEMORY_SERVER,acquireCodebaseMemoryIndexLease,indexLeaseRefusal,observeCodebaseMemoryProject,
  refreshCodebaseMemoryIndex,releaseCodebaseMemoryIndexLease,withCodebaseMemoryProjectLock,type CodebaseMemoryExpectation} from './codebase-memory.ts';
+import {resolveCodebaseMemoryLimits,type CodebaseMemoryLimits} from './codebase-memory-limits.ts';
 import {shellSegments,type HookProvider} from './mvp-hook.ts';
 import {isShellTool} from './mvp-read-shell.ts';
 import {codebaseMemoryHookUsagePath} from './codebase-memory-usage.ts';
 
 export const CODEBASE_MEMORY_SESSION_MATCHER='startup|resume|clear|compact';
 export const CODEBASE_MEMORY_SHELL_MATCHER='Bash|bash|PowerShell|powershell|pwsh|powershell_command|exec_command|shell_command';
-export const CODEBASE_MEMORY_REFRESH_MS=5500;
 const run=promisify(execFile);
 const nativeReads=new Set(['read','view','grep','glob']);
 const searchCommands=/^(?:"[^"]*[\\/])?(?:rg|grep|egrep|fgrep|ack|ugrep|select-string|sls)(?:\.exe)?"?(?:\s|$)/i;
@@ -31,11 +31,16 @@ export function nativeHookToolCall(input:Record<string,unknown>){
 }
 
 
+export const isCodebaseMemoryGraphTool=(name:string)=>{
+ const lower=name.toLowerCase();
+ return lower.startsWith(CODEBASE_MEMORY_SERVER+'-')||lower.startsWith('mcp__'+CODEBASE_MEMORY_SERVER+'__');
+};
+
 /** Count observed, admitted tool calls. One shell tool call counts once even when it reads several files. */
 export function recordCodebaseMemoryUsage(directory:string,input:Record<string,unknown>):void{
  const call=nativeHookToolCall(input);if(!call)return;
  const name=call.name.toLowerCase();
- const kind=name.startsWith(CODEBASE_MEMORY_SERVER+'-')||name.startsWith('mcp__'+CODEBASE_MEMORY_SERVER+'__')?'graphCalls':
+ const kind=isCodebaseMemoryGraphTool(name)?'graphCalls':
   nativeReads.has(name)?'nativeReads':
   call.command&&shellParts(call.command).some(part=>searchCommands.test(part)||readCommands.test(part))?'shellReads':undefined;
  if(kind)appendFileSync(codebaseMemoryHookUsagePath(directory),JSON.stringify({kind,at:Date.now()})+'\n','utf8');
@@ -48,7 +53,7 @@ export function isCodebaseMemoryCommitTool(input:Record<string,unknown>):boolean
   /^(?:"[^"]*[\\/])?git(?:\.exe)?"?\s+(?:-c\s+(?:"[^"]+"|'[^']+'|[^\s"']\S*)\s+)*commit(?:\s|$)/i.test(part));
 }
 
-function previouslyIndexedHead(directory:string):string|undefined{
+export function previouslyIndexedHead(directory:string):string|undefined{
  try{return readFileSync(join(directory,'codebase-memory-head'),'utf8');}
  catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
 }
@@ -62,7 +67,7 @@ function remainingBudget(timeoutMs:number):()=>number{
  };
 }
 
-async function readHead(workspace:string,timeout:number):Promise<string>{
+export async function readHead(workspace:string,timeout:number):Promise<string>{
  const {stdout}=await run('git',['-c','core.longpaths=true','rev-parse','HEAD'],{cwd:workspace,env:projectGitEnvironment(),windowsHide:true,timeout});
  return stdout.trim();
 }
@@ -80,36 +85,40 @@ export async function refreshCodebaseMemoryForHead(directory:string,workspace:st
 }
 
 export async function indexInvocationCodebaseMemory(directory:string,invocation:string,memory:CodebaseMemoryExpectation,
- timeoutMs:number,record:(name:string,value:unknown)=>void,startup=false):Promise<{indexed:boolean;reason?:string}>{
+ timeoutMs:number,record:(name:string,value:unknown)=>void,startup=false,limits:CodebaseMemoryLimits=resolveCodebaseMemoryLimits()):Promise<{indexed:boolean;reason?:string;commit?:string}>{
  const {executable,workspace,project}=memory,environment={...process.env,CBM_CACHE_DIR:memory.cache,CBM_RUNTIME_DIR:memory.runtime};
  const remainingMs=remainingBudget(timeoutMs);
+ // The startup receipt keeps what startup indexed; a refresh after a commit or at exit records its CLI result beside it, never over it.
+ const receipt=startup?'codebase-memory-index':'codebase-memory-refresh-result';
  const fail=(status:'skipped'|'failed',reason:string)=>{
-  record('codebase-memory-index',{status,project,reason});return {indexed:false,reason};
+  record(receipt,{status,project,reason});return {indexed:false,reason};
  };
  try{
   const head=startup?undefined:previouslyIndexedHead(directory);
-  if(head&&head===await readHead(workspace,remainingMs()))return {indexed:true};
+  if(head&&head===await readHead(workspace,remainingMs()))return {indexed:true,commit:head};
   releaseCodebaseMemoryIndexLease(directory,invocation,remainingMs);
   const lease=await acquireCodebaseMemoryIndexLease(directory,invocation,workspace,executable,environment,remainingMs);
-  if(!lease)return fail('skipped','another Factory process holds this workspace graph lease');
+  if(!lease)return fail('skipped',indexLeaseRefusal()||'another Factory process holds this workspace graph lease');
   try{
-   const observe=()=>observeCodebaseMemoryProject(executable,workspace,environment,undefined,remainingMs);
+   const observe=()=>observeCodebaseMemoryProject(executable,workspace,environment,undefined,remainingMs,limits);
    // Reusing a startup receipt still requires confirming the graph belongs to this root.
    let before=startup&&previouslyIndexedHead(directory)?await observe():undefined;
    const rootMismatch='graph project belongs to another root';
    if(before?.status==='root-mismatch')return fail('skipped',rootMismatch);
-   let reason:string|undefined;
+   let reason:string|undefined,indexResult:Record<string,unknown>={};
    const indexed=await refreshCodebaseMemoryForHead(directory,workspace,async()=>{
     before??=await observe();
     if(before.status==='root-mismatch'){
      reason=fail('skipped',rootMismatch).reason;return false;
     }
     // Upstream reuses its existing project and selects the incremental pass when supported.
-    const result=await refreshCodebaseMemoryIndex(executable,workspace,environment,remainingMs());
+    const result=await refreshCodebaseMemoryIndex(executable,workspace,environment,remainingMs(),undefined,limits);
     reason=result.reason;
-    record('codebase-memory-index',{...result,before:before.status});return result.status==='indexed';
+    indexResult={...result,before:before.status};record(receipt,indexResult);return result.status==='indexed';
    },remainingMs,!startup||before?.status==='present');
-   return {indexed,reason};
+   const commit=indexed?previouslyIndexedHead(directory):undefined;
+   if(startup&&commit)record(receipt,{...indexResult,commit});
+   return {indexed,reason,...(commit?{commit}:{})};
   }finally{releaseCodebaseMemoryIndexLease(directory,invocation);}
  }catch(error){return fail('failed',String(error));}
 }

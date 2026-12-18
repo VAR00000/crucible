@@ -147,7 +147,7 @@ async function nativeServiceRecovery(t,usePostgres,planning=false){
       assert.equal(settled.ready,true);
       assert.deepEqual(settled.temporalTurn,admitted);
       assert.equal(settled.temporalAdmission,undefined);
-      assert.deepEqual(settled.messages,[...intake.messages,{role:'assistant',content:reply.message}]);
+      assert.deepEqual(settled.messages,[...intake.messages,{role:'assistant',content:reply.message,ownerPending:true}]);
       assert.deepEqual(settled.brief,reply.brief);
       assert.deepEqual(settled.plan,reply.plan);
       assert.deepEqual(await resumeConsole(),settled);

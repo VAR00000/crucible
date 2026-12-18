@@ -1,4 +1,5 @@
 import type {CaseHold,CaseOverride} from './case-dispatch.ts';
+import type {OwnerRound} from './intake-workflow.ts';
 // The dashboard's view model: plain facts in, what the owner reads out. No I/O here; dashboard-data.ts gathers the facts.
 import type {LiveWorkerModel} from './native-worker-model.ts';
 import {blockedRoots,clip,readableFinding,readableText,readFinding,ruleName,ruleOf,type Rule} from './outcome-text.ts';
@@ -132,7 +133,7 @@ export interface OwnerAsk {question:string; why?:string; review?:{verdict:string
   ruleCard?:OwnerRuleCard;
   failedAnswer?:{id:string;reason:string};
   suggestions:{id:string;label:string;consequence:string;recommended?:true;why?:string;amendment:string;revoke?:string;
-    decision?:{kind:'rule'|'split'|'narrow'}}[]}
+    decision?:{kind:'rule'|'split'|'narrow'};acceptFinalReview?:true;rerunReview?:true}[]}
 /** A decision record of a ticket: what was decided, by whom, its impact, the reviewer's answer, and whether it still applies. */
 export interface Decided {id:string; kind:'rule'|'split'|'narrow'; title:string; text:string; at:string; by:'orchestrator'|'owner'; status:'active'|'revoked';
   superagent?:string;
@@ -175,9 +176,15 @@ export interface GoalFacts {
   /** The owner asked for the settled plan to be built: delegation is under way. */
   starting?:boolean;
   deliveryStartUnissued?:boolean;
+  /** The approved start waits for a goal the plan depends on; it starts by itself when that goal lands (public #58). */
+  startWait?:{goal:string;title:string;since?:string};
+  /** The settled plan depends on goals that have not landed, before any start was asked for. */
+  planDependsOn?:string[];
   deliveryStartProblem?:ReturnType<typeof deliveryStartProblem>;
   /** The route the Orchestrator took ("grill-with-docs, then architecture, ...") and the planning conversation. */
   route?:string; conversation?:{role:'user'|'assistant';text:string}[];
+  /** The open planning question is a round of a human-facing skill route: the owner answers each question (public #77). */
+  ownerRound?:OwnerRound;
   /** How the goal's workers run: yolo (full access, no prompts) or sandboxed (Codex asks before leaving its sandbox). */
   permission?:'yolo'|'sandboxed'|'mixed';
   workers?:LiveWorkerModel[];
@@ -331,6 +338,8 @@ export interface GoalView {
   startRequest?:{superagent:string;event:string};
   /** Recorded agent spend of the whole goal, planning turns included (#619). */
   spend?:SpendTotal;
+  /** Goals the settled plan depends on, while it has not started (public #58). */
+  planDependsOn?:string[];
   id:string; project:string; projectName:string; title:string; tickets:TicketLink[]; state:GoalState;
   release?:string;
   step:string; since?:string; rounds:number; pipeline:StepView[]; outcomes:OutcomeView[];
@@ -358,6 +367,8 @@ export interface GoalView {
   /** A request split into several tickets: how many and by which route. */
   split?:{count:number;route?:string};
   conversation?:{role:'user'|'assistant';text:string}[];
+  /** The open planning question is a round of a human-facing skill route: the owner answers each question (public #77). */
+  ownerRound?:OwnerRound;
   permission?:'yolo'|'sandboxed'|'mixed';
   workers?:LiveWorkerModel[];
   /** The request the Approve and Decline buttons answer. */
@@ -1391,12 +1402,12 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
   }
   const usage = sumCodebaseMemoryUsage(outcomes.flatMap(outcome=>outcome.codebaseMemoryUsage?[outcome.codebaseMemoryUsage]:[]));
   const usageByRole = memoryByRole(outcomes.flatMap(outcome=>Object.entries(outcome.codebaseMemoryUsageByRole??{})));
-  const base = {id:goal.id,project:goal.project,projectName:goal.projectName,title:goal.title,tickets:goal.tickets,...(goal.parent?{parent:goal.parent}:{}),
+  const base = {...(goal.planDependsOn?.length?{planDependsOn:goal.planDependsOn}:{}),id:goal.id,project:goal.project,projectName:goal.projectName,title:goal.title,tickets:goal.tickets,...(goal.parent?{parent:goal.parent}:{}),
     ...(usage?{codebaseMemoryUsage:usage}:{}),...(usageByRole?{codebaseMemoryUsageByRole:usageByRole}:{}),
     ...(goal.release?{release:goal.release}:{}),
     startedAt:earliest(turnsAt,goal.startedAt),temporal:goal.temporal,outcomes,stale:goal.unavailable||undefined,
     ...(goal.historyMissing?{historyMissing:true}:{}),
-    ...(goal.conversation?.length?{conversation:goal.conversation}:{}),...(goal.permission?{permission:goal.permission}:{}),
+    ...(goal.conversation?.length?{conversation:goal.conversation}:{}),...(goal.ownerRound?{ownerRound:goal.ownerRound}:{}),...(goal.permission?{permission:goal.permission}:{}),
     ...(goal.workers?.length?{workers:goal.workers}:{}),
     ...(goal.outcomes.length>1?{split:{count:goal.outcomes.length,...(goal.route?{route:goal.route}:{})}}:{})};
   const front = [planningStep(goal),ticketStep(goal),...(outcomes.length===1?[]:overrides.map(item=>({
@@ -1427,7 +1438,11 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     }
     if (goal.caseHold && !goal.dismissed && !goal.superseded) return {...base,state:'question',step:goal.caseHold.exhausted?'Acceptance needs your decision':'Acceptance needs your reply',
       since:end,rounds:0,pipeline:front,active:false,needsYou:true,question:goal.caseHold.question,revision:goal.revision,
-      actions:[...(goal.caseHold.exhausted?[]:['reply' as const]),...(goal.caseOverrideAllowed?['dispatch-as-is' as const]:[]),'discard']};
+      actions:['reply' as const,...(goal.caseOverrideAllowed?['dispatch-as-is' as const]:[]),'discard']};
+    if (goal.startWait&&!goal.dismissed) return {...base,state:'waiting',step:`Plan settled; waiting on goal ${goal.startWait.goal} to land`,
+      since:goal.startWait.since,rounds:0,pipeline:[{...front[0]!,state:'done'},...front.slice(1)],active:false,needsYou:false,draft:true,
+      question:`Waiting on goal ${goal.startWait.goal} (${goal.startWait.title}). The start is retried by itself when it is delivered, and the request returns to you if that goal is cancelled or fails.`,
+      actions:['cancel'],revision:goal.revision};
     if (goal.ready && goal.starting) return {...base,state:'planning',
       step:goal.deliveryStartUnissued?deliveryNotStartedYet:'Starting delivery: creating tickets',since:end,
       rounds:0,pipeline:[{...front[0]!,state:'done'},goal.deliveryStartUnissued?front[1]!:{...front[1]!,state:'current'},...front.slice(2)],
@@ -1628,10 +1643,15 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
   const reviewOutcome = wholeGoalReview?undefined:owed;
   const reviewWait = wholeGoalReview ?? (reviewOutcome?.finalReviewResumeCondition
     ?{id:reviewOutcome.hold,reason:reviewOutcome.reason,resumeCondition:reviewOutcome.finalReviewResumeCondition}:undefined);
+  // A reviewer pass that lacks only its evidence arrays offers its answer here, beside Re-check, with the whole reason: the fields and the run (#61).
+  const accepts=(wholeGoalReview?.ask??reviewOutcome?.ask)?.suggestions.filter(item=>item.acceptFinalReview)??[];
+  const acceptAnswers=accepts.map(item=>({label:item.label,action:'amend' as const,...(reviewOutcome?{outcome:reviewOutcome.key}:{}),hold:reviewWait?.id,answer:item.id,text:item.amendment,
+    why:item.consequence,...(item.recommended?{primary:true as const}:{})}));
   if (reviewWait) return {kind:'re-check',id:reviewWait.id,...(reviewOutcome?{ticket:label(reviewOutcome),outcome:reviewOutcome.key}:{}),
-    summary:`${sentence(reviewWait.reason)} ${sentence(reviewWait.resumeCondition)}`,
-    suggestions:ordered([goal.actions.includes('recheck')&&{label:'Re-check',action:'recheck',outcome:reviewOutcome?.key,
-      hold:reviewWait.id,primary:true,why:wholeGoalReview?.publication?reviewWait.resumeCondition:'Captures fresh evidence and runs the final review again.'},
+    summary:accepts.length?`${clip(plain(reviewWait.reason),650)} ${sentence(reviewWait.resumeCondition,300)}`
+      :`${sentence(reviewWait.reason)} ${sentence(reviewWait.resumeCondition)}`,
+    suggestions:ordered([...acceptAnswers,goal.actions.includes('recheck')&&{label:'Re-check',action:'recheck',outcome:reviewOutcome?.key,
+      hold:reviewWait.id,primary:true as const,why:wholeGoalReview?.publication?reviewWait.resumeCondition:'Captures fresh evidence and runs the final review again.'},
       ask(`${named(reviewOutcome)}. ${plain(reviewWait.reason)} ${plain(reviewWait.resumeCondition)}`)])};
   const hold = owed?.hold ? {id:owed.hold} : {};
   const holdFindings = owed?.holdFindings?.slice(0,2).map(line=>clip(plain(line),160));
@@ -1700,8 +1720,11 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
     const review=owed.ask.review;
     const reviewProblem=review?.objection??(review?.verdict==='no-conflict'?undefined:review?.verdict);
     const objection=reviewProblem?` The reviewer: ${reviewProblem.replace(/[.!?]$/,'')}.`:'';
+    // A final review hold that offers to integrate on the reviewer's pass is the review's own hold, not an Orchestrator question.
+    const reviewHold=owed.ask.suggestions.some(item=>item.acceptFinalReview||item.rerunReview);
     return {kind,ticket:label(owed),...autoApply,...checkReason,
-      summary:(label(owed) ? label(owed)+': ' : '')+'the Orchestrator asks: '+sentence(owed.ask.question,220)+objection+findingClass,
+      summary:reviewHold?(label(owed) ? label(owed)+': ' : '')+clip(plain(owed.reason),650)+' '+sentence(owed.ask.question,220)
+        :(label(owed) ? label(owed)+': ' : '')+'the Orchestrator asks: '+sentence(owed.ask.question,220)+objection+findingClass,
       ...(holdFindings?{findings:holdFindings}:{}),
       suggestions:ordered([...answers,recheck,
         ask(`${named(owed)}: ${plain(owed.ask.question)} ${plain(owed.reason)}`)])};
@@ -1800,6 +1823,15 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
       const ticket = recorded?.tickets.find(item=>item.ticket===outcome.key);
       if (ticket) outcome.spend = {spend:ticket.spend,repairs:ticket.repairs}; else delete outcome.spend;
     }
+  }
+  // A settled plan that depends on a goal still on its way waits for it; it is not something the owner decides now (public #58).
+  for (const goal of goals) {
+    const dependency = goal.planDependsOn?.map(id=>goals.find(other=>other.id===id&&other!==goal))
+      .find(other=>other&&!other.result&&other.state!=='delivered'&&other.state!=='finished');
+    if (!dependency||goal.state!=='question'||!goal.needsYou||goal.outcomes.length||goal.openPlanningQuestion) continue;
+    Object.assign(goal,{state:'waiting',step:`Plan settled; waiting on goal ${dependency.id} to land`,needsYou:false,draft:true,active:false,
+      question:`This plan depends on goal ${dependency.id} (${dependency.title}). It returns to you when that goal ends.`});
+    delete goal.need; goal.needs=[];
   }
   const banners:string[] = [...(context.budgetBanners??[])];
   const activity = all.some(goal=>goal.active);

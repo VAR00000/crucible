@@ -334,14 +334,15 @@ test('widening an identity\'s scope offers open holds it had already passed, and
   assert.equal(queue.superagents.claim(other,{name:'lookout',run:randomUUID()},now+2).name,'lookout');
 });
 
-test('narrowing an identity\'s scope refuses while owner or start authority stays outside it',t=>{
+test('owner authority is separate from the listening scope: narrowing keeps it, and owner authority outside the scope is granted (public #84)',t=>{
   const {queue}=fixture(t);
   install(queue,'lookout');
   queue.superagents.permissions('lookout',['owner'],[],{project:'other'});
-  assert.throws(()=>queue.changeSuperagentScope('lookout',{project:'sample'}),/Authority outside the new scope remains: other.*--revoke owner/);
-  assert.throws(()=>queue.changeSuperagentScope('lookout',{goal:'g1'}),/Authority outside/);
-  queue.superagents.permissions('lookout',[],['owner'],{project:'other'});
   assert.equal(queue.changeSuperagentScope('lookout',{project:'sample'}).project,'sample');
+  assert.deepEqual(queue.superagents.get('lookout').ownerProjects,['other']);
+  queue.superagents.permissions('lookout',['owner'],[],undefined);
+  assert.deepEqual(queue.superagents.get('lookout').ownerProjects,['other','*']);
+  assert.equal(queue.changeSuperagentScope('lookout',{goal:'g1'}).goal,'g1');
 });
 
 test('a project start grant fences branch switches before admission and pins the policy passed to Temporal',t=>{
@@ -584,9 +585,11 @@ test('a Claude Code chat keeps one claim across shells without a run UUID, and a
   assert.equal(other.status,1,other.stdout);
   assert.match(other.stderr,/being handled by lookout/);
   const explicit=cliDouble(state,{},token,undefined,{CLAUDE_CODE_SESSION_ID:'chat-one'})(['superagent','claim',event],'lookout');
-  assert.equal(explicit.status,1,'an explicit run UUID is a separate session');
+  assert.equal(explicit.status,1,'an explicit run UUID inside a chat is refused at claim');
+  assert.match(explicit.stderr,/CRUCIBLE_SUPERAGENT_RUN is set to a different run/);
   assert.deepEqual(queue.superagents.log('lookout').filter(row=>row.action==='claim').map(row=>row.result).reverse(),
-    ['ok','already-claimed','already-claimed','failed','failed']);
+    ['ok','already-claimed','already-claimed','failed']);
+  assert.ok(queue.superagents.log('lookout').some(row=>row.action==='superagent claim'&&row.result==='refused'),'the refusal is logged');
 });
 
 test('chat session runs are stable UUIDs per identity and session, and an explicit run wins',()=>{
@@ -961,6 +964,21 @@ test('a retry after claimant expiry reuses the accepted Temporal update',async t
   assert.equal(superagents.log().filter(row=>row.event===event&&row.action==='answer'&&row.result==='handled').length,1);
 });
 
+test('only a refusal or an error before submission reads as "nothing changed"; a failure while applying is marked as recorded (public #50)',async t=>{
+  const {runSuperagentDecision,SuperagentDecisionRefused,recordedDecisionFailures}=await import('../src/superagent-actions.ts');
+  const {queue,superagents}=fixture(t);
+  install(queue,'lookout');
+  const actor={name:'lookout',run:randomUUID()},event=hold(queue);
+  superagents.claim(event,actor,start);
+  const decision={action:'answer' as const,answer:'json',decision:'Use JSON.',reason:'The API reads JSON.'};
+  const refused=new SuperagentDecisionRefused('The hold changed.'),broken=Error('Temporal is unreachable.');
+  await assert.rejects(runSuperagentDecision(superagents,event,actor,decision,async()=>{throw refused;},()=>start),refused);
+  assert.equal(recordedDecisionFailures.has(refused),false,'a refusal changed nothing');
+  superagents.claim(event,actor,start+1);
+  await assert.rejects(runSuperagentDecision(superagents,event,actor,decision,async()=>{throw broken;},()=>start),broken);
+  assert.equal(recordedDecisionFailures.has(broken),true,'an error after the intent was recorded may have changed state');
+});
+
 for(const submission of ['saved','failed','accepted'] as const)test(
   'the owner can replace a claimant decision and the override is recorded ('+submission+')',async t=>{
     const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
@@ -1021,6 +1039,32 @@ test('an expired claimant’s saved intent is abandoned and fenced before the ow
     const audit=superagents.log().find(row=>row.event===event&&row.result==='abandoned');
     assert.deepEqual([audit?.superagent,audit?.decision,audit?.reason],['first',old.decision,old.reason]);
   }
+});
+
+test('a hold closed by the answer itself still counts as applied, while a claim displaced by another fails (live run)',async t=>{
+  const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
+  const {queue,superagents}=fixture(t);
+  install(queue,'scout');install(queue,'rival');
+  const actor={name:'scout',run:randomUUID()},rival={name:'rival',run:randomUUID()};
+  const input={action:'answer' as const,answer:'proceed',decision:'proceed',reason:'The owner approved.'};
+  const closeHold=(time:number)=>queue.observe({time:new Date(time).toISOString(),complete:true,active:['t1'],uncertain:[],candidates:[]});
+  const event=hold(queue,start,'hold-close');
+  superagents.claim(event,actor,start);
+  const result=await runSuperagentDecision(superagents,event,actor,input,async(_key,_decision,_target,fence)=>{
+    fence();
+    closeHold(start+1_000);
+    fence();
+  },()=>start+2_000);
+  assert.equal(result.status,'handled');
+  const row=superagents.event(event,undefined,start+3_000).work!;
+  assert.ok(row.applied!=null&&row.handled!=null);
+  const other=hold(queue,start+10_000,'hold-other','t2');
+  superagents.claim(other,actor,start+10_000);
+  await assert.rejects(runSuperagentDecision(superagents,other,actor,input,async(_key,_decision,_target,fence)=>{
+    superagents.takeOver(other,start+11_000);
+    fence();
+  },()=>start+12_000),/Claim this event|being handled|superseded/i);
+  void rival;
 });
 
 test('a saved 1.4.0 needs-owner subscription receives the same escalation as an explicit subscription',async t=>{
@@ -1287,6 +1331,39 @@ test('a hold that refuses a superagent ruling offers it only to the owner and to
   assert.equal(delegated.rulingRefused,false);
   assert.ok(answers(delegated));
   assert.match(delegated.ruling??'',/owner authority/);
+});
+
+// Public #61: the answer that integrates on a reviewer pass without its evidence arrays is the owner's. A default superagent is not
+// offered it and `superagent answer` refuses it; the owner and an identity with owner authority over the project give it.
+test('the answer that integrates on the reviewer pass is offered to and accepted from the owner only, and is not recommended',async t=>{
+  const {buildSuperagentBrief}=await import('../src/superagent-brief.ts');
+  const {ownerOnlyAnswerRefusal}=await import('../src/superagent-start.ts');
+  const {queue,superagents}=fixture(t);
+  install(queue,'lookout',{project:'sample'});
+  const event=hold(queue),actor={name:'lookout',run:randomUUID()};
+  const view=structuredClone(fixtureStates(start)['phone-hold-after-replan']!);
+  const goal=view.needsYou[0]!;
+  goal.project='sample';
+  const accept={id:'A1',label:'Integrate on the reviewer pass and the recorded evidence',acceptFinalReview:true as const,consequence:'Delivers.',amendment:'Owner: integrate.'};
+  Object.assign(goal.outcomes[0]!,{hold:'H2',needsOwner:'recheck',rulingRefused:true,finalReviewResumeCondition:'Re-checking again fails the same way: the reviewer left out the same fields.',ask:{question:'Integrate?',why:'Re-check asks again.',suggestions:[accept]}});
+  const answers=(brief:{commands:string[]})=>brief.commands.some(command=>command.startsWith('crucible superagent answer '));
+  const scoped=buildSuperagentBrief(superagents,event,actor,view,[],start+1);
+  assert.ok(!answers(scoped),JSON.stringify(scoped.commands));
+  assert.deepEqual(scoped.proposal?.suggestions??[],[],'a superagent without owner authority is not offered it');
+  assert.match(scoped.resumeCondition??'',/fails the same way/,'the brief carries the final review hold\'s resume condition');
+  assert.equal((accept as {recommended?:true}).recommended,undefined);
+  const owner=buildSuperagentBrief(superagents,event,undefined,view,[],start+1);
+  assert.deepEqual(owner.proposal?.suggestions.map(item=>item.id),['A1']);
+  assert.ok(answers(owner));
+  assert.equal(owner.proposal?.suggestions[0]?.recommended,undefined);
+  assert.match(ownerOnlyAnswerRefusal(superagents,actor,'sample',accept)??'',/owner/i);
+  assert.equal(ownerOnlyAnswerRefusal(superagents,undefined,'sample',accept),undefined);
+  assert.equal(ownerOnlyAnswerRefusal(superagents,actor,'sample',{}),undefined);
+  superagents.setPermissionsAndOwnerProjects('lookout',[],['amend'],['sample'],start+2);
+  const delegated=buildSuperagentBrief(superagents,event,actor,view,[],start+3);
+  assert.deepEqual(delegated.proposal?.suggestions.map(item=>item.id),['A1']);
+  assert.ok(answers(delegated));
+  assert.equal(ownerOnlyAnswerRefusal(superagents,actor,'sample',accept),undefined);
 });
 
 test('bounded notes and audit retain complete decisions on the answered ticket',async t=>{

@@ -1,6 +1,6 @@
 # Independent verifier
 
-Give a one-sentence outcome, then the changed evidence. State uncertainty. Preserve exact tool inputs and schemas.
+Give a one-sentence outcome, then the changed evidence and uncertainty. Preserve exact tool inputs and schemas.
 
 Read the assigned worktree, invocation directory, instructions and granted files. Use bounded `recoveryReader` for captured contracts and evidence. Treat scope refusals as worker events. Follow the brief, controls and source identities.
 

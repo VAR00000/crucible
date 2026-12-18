@@ -15,7 +15,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {test as nodeTest,type TestContext} from 'node:test';
 import {bundledNpmCli} from '../src/npm-cli.ts';
 import {Connection} from '@temporalio/client';
-import {dashboardCredentials, dashboardRecordFile, legacyDashboardCredentials} from '../src/dashboard-auth.ts';
+import {dashboardCredentials, dashboardRecordFile, legacyDashboardCredentials, ownerOrigin} from '../src/dashboard-auth.ts';
 import {dashboardTask} from '../src/dashboard-task.ts';
 import {dashboardListeners} from '../src/dashboard-launch.ts';
 import {compareReleaseVersions} from '../src/release-version.ts';
@@ -27,6 +27,7 @@ import {writeNativeLaunch} from '../src/native-launch-environment.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {FactoryStore} from '../src/store.ts';
 import {GitDelivery} from '../src/git.ts';
+import {codebaseMemoryProjectId} from '../src/codebase-memory.ts';
 import {rememberState} from '../src/startup.ts';
 import {githubActionsCi} from '../src/github-actions-ci.ts';
 import {remoteCi} from '../src/remote-ci.ts';
@@ -54,7 +55,7 @@ function seedBundledSkill(root: string) {
 }
 
 interface TaskAction {executable: string; arguments: string; directory: string}
-interface ScheduledTask {name: string; action: TaskAction; boot: boolean; interval: string}
+interface ScheduledTask {name: string; action: TaskAction; boot: boolean; interval: string; disabled?: boolean}
 const fixtureModels = {
   codex: [{id: testModel.modelId, reasoning: ['low', 'medium', 'high']},
     {id: 'gpt-6.2-astra', reasoning: ['low', 'medium', 'high']}],
@@ -109,7 +110,7 @@ function fixture(t: TestContext, {setupSuperagent = false, version = installedVe
   const scheduler = {bootAllowed: true, useScript: false};
   const runTask: NonNullable<InstallerSystem['run']> = (command, args, _cwd, env) => {
     const request = JSON.parse(env!.CRUCIBLE_DASHBOARD_TASK!) as {
-      operation: 'inspect' | 'install' | 'remove'; key: string; action: TaskAction; previous?: ScheduledTask;
+      operation: 'inspect' | 'install' | 'remove' | 'enable' | 'disable'; key: string; action: TaskAction; previous?: ScheduledTask;
     };
     assert.match(command, /WindowsPowerShell[\\/]v1\.0[\\/]powershell\.exe$/i);
     assert.deepEqual(args.slice(0, -1), ['-NoProfile', '-NonInteractive', '-EncodedCommand']);
@@ -143,6 +144,10 @@ function fixture(t: TestContext, {setupSuperagent = false, version = installedVe
       tasks.set(name, {name, action: request.action, boot: scheduler.bootAllowed, interval: 'PT5M'});
       changed = true;
     } else if (request.operation === 'remove' && owned) changed = tasks.delete(name);
+    else if ((request.operation === 'enable' || request.operation === 'disable') && owned && current) {
+      const disable = request.operation === 'disable';
+      if (!!current.disabled !== disable) { current.disabled = disable; changed = true; }
+    }
     const task = tasks.get(name);
     const status = !sameOwner ? 'mismatch' : !task ? 'missing' : !request.previous && !changed ? 'unrecorded' :
       (changed || owned) && matches(request.action) ? 'correct' : 'mismatch';
@@ -196,6 +201,7 @@ function fixture(t: TestContext, {setupSuperagent = false, version = installedVe
     processes: () => [],
     knownStates: async () => [state],
     active: async () => [],
+    stopFactory: async () => { calls.push('stop factory'); return ['worker', 'dashboard']; },
     carryOver: async () => { throw Error('The fixture has no Temporal service to replay running goals on.'); },
     checkUpgradeDashboard: async () => {},
     freeDisk: () => 1n << 40n,
@@ -1150,6 +1156,40 @@ test('doctor reports Guard history for the selected installation state', async t
   }
 });
 
+test('doctor reports the stored Codebase Memory graphs and orphans and --fix removes the orphans', async t => {
+  const f = fixture(t);
+  f.system.nativeHelper = createInstallerSystem({env: f.env}).nativeHelper;
+  mkdirSync(f.root);mkdirSync(f.state);
+  writeFileSync(f.config, JSON.stringify(ciInstallConfig));
+  copyBuiltWindowsJob(f.root);
+  const cache = join(f.base, 'cbm-cache'), scripts = join(f.base, 'cbm-cli'), install = join(f.base, 'Programs', 'codebase-memory-mcp');
+  mkdirSync(cache, {recursive: true});mkdirSync(scripts);mkdirSync(install, {recursive: true});
+  const gone = join(f.state, 'worktrees', 'gone', 'work'), id = codebaseMemoryProjectId(gone);
+  writeFileSync(join(cache, id + '.db'), 'x'.repeat(1024 * 1024));
+  const stored = join(scripts, 'projects.json');
+  writeFileSync(stored, JSON.stringify([{name: id, root_path: gone}, {name: 'user-graph', root_path: join(f.base, 'mine')}]));
+  writeFileSync(join(scripts, 'cli'), `const fs=require('node:fs');const file=${JSON.stringify(stored)},list=JSON.parse(fs.readFileSync(file,'utf8'));
+    const command=process.argv[4],text=value=>process.stdout.write(JSON.stringify({content:[{type:'text',text:JSON.stringify(value)}]}));
+    if(command==='delete_project'){const name=JSON.parse(process.argv[5]).project;fs.writeFileSync(file,JSON.stringify(list.filter(item=>item.name!==name)));text({status:'deleted'});}
+    else text({projects:list});`);
+  writeFileSync(join(install, 'installed.json'), JSON.stringify({version: '0.12.1', executable: process.execPath,
+    sha256: createHash('sha256').update(readFileSync(process.execPath)).digest('hex')}));
+  Object.assign(f.env, {CBM_CACHE_DIR: cache, CBM_RUNTIME_DIR: join(f.base, 'cbm-runtime')});
+  // The working directory must leave the scratch tree before the fixture removes it (Windows cannot remove a directory that is some process's cwd; t.after hooks run in registration order).
+  const previous = process.cwd();process.chdir(scripts);
+  try {
+  const graphs = async (args: string[]) => {
+    f.output.length = 0;await f.run(['doctor', ...(args.length ? [] : ['--offline']), '--json', ...args]);
+    return JSON.parse(f.output.join('\n')).checks.find((check: {name: string}) => check.name === 'Codebase Memory graphs');
+  };
+  const before = await graphs([]);
+  assert.match(before.detail, /2 stored graphs \(1\.0 MB\); 1 orphaned \(1\.0 MB\)/);
+  const fixed = await graphs(['--fix']);
+  assert.match(fixed.detail, /Removed 1 orphaned graph/);
+  assert.match((await graphs([])).detail, /1 stored graph \(.*\); 0 orphaned/);
+  } finally {process.chdir(previous);}
+});
+
 test('offline doctor gives the owner the saved remote and name of a leftover CI branch',async t=>{
   const f=fixture(t);
   mkdirSync(f.root);
@@ -1403,7 +1443,7 @@ test('doctor fails a running state with no listening superagent and passes after
   };
   assert.match((await doctor(1)).note,/Goals are running/);
   queue.superagents.heartbeat({name:'lookout'});
-  assert.match((await doctor(0)).note,/1 of 1 listening/);
+  assert.match((await doctor(0)).note,/1 of 1 reachable \(listening\)/);
   queue.superagents.pause('lookout',true,Date.now(),'helper');
   const paused=await doctor(1);
   assert.match(paused.note,/Goals are running/);
@@ -1412,6 +1452,34 @@ test('doctor fails a running state with no listening superagent and passes after
   assert.deepEqual(paused.paused.map(({name,by}:{name:string;by:string})=>({name,by})),[{name:'lookout',by:'helper'}]);
   queue.superagents.pause('lookout',false);
   assert.equal((await doctor(0)).paused,undefined);
+});
+
+test('doctor counts a connected chat as reachable without a heartbeat and fails after a failed delivery (#72)',async t=>{
+  const f=fixture(t);
+  assert.equal(await f.run(['setup','--answers',f.answerFile]),0,f.output.join('\n'));
+  const queue=new WatchQueue(f.state);
+  f.cleanup.push(()=>queue.close());
+  const actor={name:'lookout',credential:'11111111-1111-4111-8111-111111111111'};
+  queue.installSuperagent({name:'lookout',tool:'claude',credential:actor.credential,
+    tokenHash:hashSuperagentToken('test credential'),...superagentDefaults});
+  f.system.active=async()=>[{workflowId:'fixture-goal',state:f.state}];
+  const doctor=async(expected:number)=>{
+    f.output.length=0;
+    assert.equal(await f.run(['doctor','--json']),expected,f.output.join('\n'));
+    const report=JSON.parse(f.output.join('\n'));
+    return report.rows.find((row:{check?:string})=>row.check==='superagent-listeners');
+  };
+  assert.match((await doctor(1)).note,/Goals are running and no superagent is reachable.*crucible superagent connect/);
+  queue.connectSuperagentChat(actor,'owner-chat',Date.now());
+  const connected=await doctor(0);
+  assert.equal(connected.ok,true);
+  assert.match(connected.note,/1 of 1 reachable \(chat connected\)/);
+  const db=new DatabaseSync(join(f.state,'watcher','queue.sqlite'));
+  try{db.prepare("UPDATE watch_superagent_chats SET failure='Message held by permission mode.' WHERE name='lookout'").run();}finally{db.close();}
+  const failed=await doctor(1);
+  assert.match(failed.note,/lookout: its chat is unreachable\. Reconnect it from the chat with crucible superagent connect/);
+  queue.superagents.heartbeat({name:'lookout'});
+  assert.match((await doctor(0)).note,/1 of 1 reachable \(listening\)/);
 });
 
 test('doctor shows the newer version and honors the installation opt-out',async t=>{
@@ -1495,7 +1563,7 @@ test('doctor uses the selected state’s recorded dashboard port', async t => {
   queue.close();
   f.output.length = 0;
   assert.equal(await f.run(['doctor']), 0, f.output.join('\n'));
-  assert.ok(f.output.includes('PASS | Dashboard | http://127.0.0.1:8241/'));
+  assert.ok(f.output.includes(`PASS | Dashboard | ${ownerOrigin(f.state,8241)}/`),'doctor prints the owner origin');
   assert.match(f.output.join('\n'), /^PASS \| Watcher detector \| Running/m);
   assert.equal(readFileSync(record, 'utf8'), saved);
 });
@@ -1901,6 +1969,24 @@ test('update names in-flight goals and backs up SQLite before activating a versi
   assert.equal(readReleaseHistory(f.state).at(-1)?.version, nextVersion);
   assert.ok(f.output.includes('4.5.6 -> 4.6.0'));
   assert.match(f.output.at(-1)!, /Installed Crucible 4\.6\.0 \(commit bbbbbbb, activated /);
+});
+
+// Public #51: the 85-file list buried the outcome, and a long step looked like a hang.
+test('update ends with one outcome line, summarizes the changed files and prints progress during long steps', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const beats: string[] = [];
+  f.system.heartbeat = label => { beats.push('start ' + label); return () => { beats.push('stop ' + label); }; };
+  f.system.activate = async (_profile, _next, _states, beforeStop) => {
+    await beforeStop();
+    writeFileSync(join(f.root,'package.json'), JSON.stringify({name:'crucible',version:'4.6.0'}));
+  };
+  assert.equal(await f.run(['update', 'v4.6.0']), 0, f.output.join('\n'));
+  assert.deepEqual(beats, ['start activating 4.6.0', 'stop activating 4.6.0']);
+  assert.ok(f.calls.some(call => call.startsWith('git diff --shortstat ')));
+  assert.ok(!f.calls.some(call => call.startsWith('git diff --stat ')));
+  assert.match(f.output.at(-1)!, /\nUpdated 4\.5\.6 -> 4\.6\.0 \(stable\)\. Database backups: 1 in .*\. Restarted: worker and dashboard\.$/);
+  assert.match(f.output.at(-1)!, /No release notes for this version range\. The changes are listed at https:\/\/github\.com\/.*\/releases\/tag\/v4\.6\.0\./);
 });
 
 test('update refreshes each recorded skill once, including copies shared with another state', async t=>{
@@ -2809,4 +2895,82 @@ test('a different registered install on the same endpoint prevents Temporal tear
   const commands = f.calls.length;
   assert.equal(await f.run(['uninstall', '--stop-only']), 0);
   assert.ok(!f.calls.slice(commands).some(call => /^docker/.test(call)));
+});
+
+test('crucible pause disables autostart and stops the Factory, and resume reverses it, both idempotent (#60)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const task = [...f.tasks.values()][0]!;
+  f.calls.length = 0; f.output.length = 0;
+  assert.equal(await f.run(['pause']), 0, f.output.join('\n'));
+  const record = JSON.parse(readFileSync(join(f.state, 'factory-pause.json'), 'utf8'));
+  assert.equal(record.by, 'owner');
+  assert.ok(!Number.isNaN(Date.parse(record.since)));
+  assert.ok(f.calls.includes('task disable'), f.calls.join('\n'));
+  assert.ok(f.calls.indexOf('task disable') < f.calls.indexOf('stop factory'), 'autostart is disabled before processes stop');
+  assert.equal(f.tasks.size, 1, 'the autostart task is disabled, never deleted');
+  assert.equal(task.disabled, true);
+  assert.match(f.output.join('\n'), /Paused: 0 goals/);
+  // The fixture's stopFactory always reports a worker and dashboard; a real second stop finds them already stopped.
+  f.system.stopFactory = async () => { f.calls.push('stop factory'); return []; };
+  assert.equal(await f.run(['pause']), 0, f.output.join('\n'));
+  assert.equal(JSON.parse(readFileSync(join(f.state, 'factory-pause.json'), 'utf8')).since, record.since);
+  assert.match(f.output.join('\n'), /already paused/);
+  f.output.length = 0;
+  assert.equal(await f.run(['resume']), 0, f.output.join('\n'));
+  assert.ok(f.calls.includes('task enable'));
+  assert.equal(task.disabled, false);
+  assert.ok(!existsSync(join(f.state, 'factory-pause.json')));
+  f.output.length = 0;
+  assert.equal(await f.run(['resume']), 0, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /not paused/);
+});
+
+test('uninstall --stop-only pauses goals in flight instead of requiring a drain, and keeps the autostart task (#60)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.system.active = async () => [{workflowId: 'factory-intake-1-5', state: f.state, title: 'Held goal'}] as never;
+  f.system.worker = () => ({running: false, canStart: true});
+  f.output.length = 0;
+  assert.equal(await f.run(['uninstall', '--stop-only']), 0, f.output.join('\n'));
+  assert.doesNotMatch(f.output.join('\n'), /Drain these goals/);
+  assert.match(f.output.join('\n'), /Finished the requested shutdown/);
+  assert.ok(existsSync(join(f.state, 'factory-pause.json')));
+  assert.equal(f.tasks.size, 1, 'resume can re-enable the task, so stop-only keeps it');
+  assert.equal(await f.run(['resume']), 0, f.output.join('\n'));
+  assert.ok(!existsSync(join(f.state, 'factory-pause.json')));
+});
+
+test('doctor reports the pause instead of worker and listener failures (#60)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.system.worker = () => ({running: false, canStart: false});
+  assert.equal(await f.run(['pause']), 0, f.output.join('\n'));
+  f.output.length = 0;
+  await f.run(['doctor', '--offline']);
+  assert.match(f.output.join('\n'), /Factory paused since .* by owner/);
+});
+
+test('a connected superagent chat cannot run installation-wide pause, resume or uninstall --stop-only (#60)', async t => {
+  const f = fixture(t, {setupSuperagent: true});
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+  const queue = new WatchQueue(f.state);
+  try {
+    const actor = {name: 'superagent', credential: queue.superagents.credential('superagent').credential};
+    queue.connectSuperagentChat(actor, 'owner-chat', Date.now(), 'chat-1');
+  } finally { queue.close(); }
+  Object.assign(f.env, {CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'chat-1'});
+  f.calls.length = 0; f.output.length = 0;
+  for (const args of [['pause'], ['resume'], ['uninstall', '--stop-only']]) {
+    f.output.length = 0;
+    // The installer reports a refusal on its output and returns 1; it does not throw.
+    assert.equal(await f.run(args), 1, args.join(' '));
+    assert.match(f.output.join('\n'), /owner-only/, args.join(' '));
+  }
+  assert.ok(!existsSync(join(f.state, 'factory-pause.json')), 'nothing was paused');
+  assert.ok(!f.calls.includes('stop factory') && !f.calls.includes('task disable'), f.calls.join('\n'));
+  // The owner's own terminal, outside the chat, still pauses.
+  delete (f.env as Record<string, string>).CLAUDECODE; delete (f.env as Record<string, string>).CLAUDE_CODE_SESSION_ID;
+  assert.equal(await f.run(['pause']), 0, f.output.join('\n'));
+  assert.ok(existsSync(join(f.state, 'factory-pause.json')));
 });

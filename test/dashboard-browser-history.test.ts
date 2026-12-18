@@ -397,8 +397,9 @@ test('a browser without a session is told plainly that it is signed out and how 
     const box = page.locator('#signedout');
     await box.waitFor();
     assert.match(await box.innerText(),/^You are signed out/);
-    assert.match(await box.innerText(),query?/link was already used or has expired/:/no owner session here: it expired after 30 days unused/);
-    assert.match(await box.innerText(),/crucible dashboard --origin http:\/\/hf-[0-9a-f]{16}\.localhost:\d+/);
+    assert.match(await box.innerText(),query?/link was already used or has expired/:/no owner session for http:\/\/hf-[0-9a-f]{16}\.localhost:\d+: it expired after 30 days unused/);
+    assert.match(await box.innerText(),/run crucible dashboard and open the printed link/,'the sign-in command is one the CLI accepts: no --origin for the local address');
+    assert.doesNotMatch(await box.innerText(),/null|--origin/);
     assert.equal(await page.locator('#home').isVisible(),false,'no empty tabs');
     assert.equal(await page.locator('#updated').innerText(),'Signed out');
     assert.doesNotMatch(await page.locator('#banners').innerText(),/crucible dashboard prints/);
@@ -442,3 +443,59 @@ test('session expiry after a successful poll stays signed out through later tick
 });
 
 /** Arrows that pass behind a ticket they do not belong to, sampled along each path. */
+
+test('a page first opened at 127.0.0.1 moves to the owner origin, where the session works, and a page without a session says so before any action (#53)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('question',{width:1200});
+  const port = new URL(base).port;
+  for (const host of ['127.0.0.1','localhost']) {
+    await page.goto('http://'+host+':'+port+'/?probe=1');
+    assert.equal(new URL(page.url()).origin,base,host+' redirects to the owner origin');
+    assert.equal(new URL(page.url()).search,'?probe=1','the query survives');
+    await page.locator('#desktop .desk-heading').first().waitFor();
+    assert.equal(await page.locator('#readonly').isVisible(),false,'the session from the owner origin is the one in use');
+    assert.equal(await page.locator('#signedout').isVisible(),false);
+  }
+  await tab(page,'Needs you');
+  const button = page.locator('.desk-case',{hasText:'Show entry count'}).getByRole('button',{name:'Proceed'});
+  await button.waitFor();
+  assert.equal(await button.isDisabled(),false);
+  await button.click();
+  await recordedAction('reply');
+  assert.equal(recorded().at(-1)?.kind,'reply','an action from a page first opened at 127.0.0.1 reaches the Factory');
+  await page.close();
+
+  // A browser with no owner session: readable, but it says so first and its owner actions are off.
+  const bare = await browser!.newPage({viewport:{width:1200,height:900}});
+  await bare.goto(base+'/');
+  await tab(bare,'Needs you');
+  const note = bare.locator('#readonly');
+  await note.waitFor();
+  assert.match(await note.innerText(),/not signed in/i);
+  assert.match(await note.innerText(),/run crucible dashboard and open/);
+  assert.doesNotMatch(await note.innerText(),/null/);
+  await bare.locator('#desktop .desk-heading').first().waitFor();
+  const enabled = await bare.evaluate(()=>[...document.querySelectorAll('button[data-action-key]:not(#signout)')].filter(item=>!(item as HTMLButtonElement).disabled).map(item=>item.textContent));
+  assert.deepEqual(enabled,[],'no owner action is enabled without a session');
+  assert.ok(await bare.locator('button[data-action-key]:not(#signout)').count()>0,'the owner actions are still shown, labelled');
+  assert.match(await bare.locator('button[data-action-key]:not(#signout)').first().getAttribute('title') ?? '',/Sign in to act: crucible dashboard/);
+  await bare.close();
+});
+
+test('a click that finds no session shows the sign-in text without placeholders, at the origin the session lives on',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('question',{width:1200});
+  await tab(page,'Needs you');
+  const button = page.locator('.desk-case',{hasText:'Show entry count'}).getByRole('button',{name:'Proceed'});
+  await button.waitFor();
+  await page.context().clearCookies();
+  await page.evaluate(()=>localStorage.clear());
+  await page.route('**/api/action',route=>route.fulfill({status:401,json:{ok:false,message:'Open the dashboard',signedOut:true,canonicalOrigin:base,originConfigured:false,remote:false,tailscale:false,tailscaleLogin:false}}));
+  await button.click();
+  const box = page.locator('#signedout');
+  await box.waitFor();
+  const text = await box.innerText();
+  assert.doesNotMatch(text,/null|undefined/);
+  assert.match(text,/run crucible dashboard and open/);
+  await page.close();
+});

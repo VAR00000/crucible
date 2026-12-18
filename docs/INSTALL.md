@@ -134,7 +134,7 @@ After moving an idle managed checkout, restore both command links to the new pat
 & $CrucibleCommand uninstall --install $CrucibleInstall --state $CrucibleState --stop-only
 ```
 
-Drain goals and close the selected state's Herdr worker terminal. The example removes the autostart task, stops the dashboard recorded for that installation and keeps both commands. To enable autostart again, select it in setup. For removal, get approval and omit `--stop-only`. Uninstall removes command links owned by the selected checkout, keeps the checkout and asks before deleting eligible owned state and its contents. Temporal and its local credential stay in place because exclusive use cannot be verified.
+`--stop-only` is `crucible pause` (see the [command reference](REFERENCE.md)): it pauses running goals without cancelling them, waits by name for a step that may run only once, disables the autostart task, and stops the worker, the dashboard and its Herdr worker terminal. Goals, state and Temporal are kept, and `crucible resume` starts everything again, autostart included. Use `crucible pause` and `crucible resume` directly for a temporary stop. For removal, get approval and omit `--stop-only`. Uninstall removes command links owned by the selected checkout, keeps the checkout and asks before deleting eligible owned state and its contents. Temporal and its local credential stay in place because exclusive use cannot be verified.
 
 ## Troubleshooting
 

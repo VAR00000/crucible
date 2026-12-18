@@ -6,6 +6,7 @@ import {dirname,join,resolve} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {DashboardData} from './dashboard-data.ts';
 import {readProjectTrackerQueue} from './dashboard-tracker.ts';
+import {FactoryStore} from './store.ts';
 import {readDashboardProject} from './dashboard-project.ts';
 import type {DashboardView} from './dashboard-model.ts';
 import {codeIdentity,factoryRoot,recordDashboard,type DashboardPreviewReady} from './dashboard-launch.ts';
@@ -281,6 +282,7 @@ function failRequest(response:ServerResponse) {
   else response.destroy();
 }
 
+const dashboardPages=['/','/superagent','/projects','/project','/whats-new'];
 async function handle(request:IncomingMessage,response:ServerResponse) {
   response.setHeader('Cache-Control','no-store');
   response.setHeader('X-Content-Type-Options','nosniff');
@@ -296,12 +298,19 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
   const json = (status:number,value:unknown) => response.writeHead(status,{'Content-Type':'application/json; charset=utf-8'}).end(output.json(value));
   const url = new URL(request.url??'/','http://dashboard');
   const secure=addressed.startsWith('https:');
+  // Owner sessions are bound to the per-install origin, so a page opened at plain 127.0.0.1 or localhost is moved there (#53).
+  // Only pages move: /api and the static files stay answerable on loopback for the tools that probe them.
+  if ((request.method==='GET'||request.method==='HEAD') && dashboardPages.includes(url.pathname) && fromLoopback(request) &&
+    [`127.0.0.1:${listening}`,`localhost:${listening}`,`[::1]:${listening}`].includes((request.headers.host??'').toLowerCase())) {
+    response.writeHead(307,{Location:localOwnerOrigin+url.pathname+url.search}).end();
+    return;
+  }
   // A tailnet user on the allow-list arrives through Tailscale Serve with its login: the owner, no link needed.
   const tailscale = tailscaleOwner(request,addressed,config);
   const session = sessions.isOwner(request,cookieName,addressed,url.pathname.startsWith('/api/'));
   const owner = tailscale || session;
   // The sign-in link works on any page, so it lands where it was opened with its query kept (#41).
-  if (request.method==='GET' && ['/','/superagent','/projects','/project','/whats-new'].includes(url.pathname) && url.searchParams.has('bootstrap')) {
+  if (request.method==='GET' && dashboardPages.includes(url.pathname) && url.searchParams.has('bootstrap')) {
     const token=url.searchParams.get('bootstrap')!;
     url.searchParams.delete('bootstrap');
     const exchanged=request.headers.origin===undefined||request.headers.origin===addressed ? sessions.exchange(token,addressed) : undefined;
@@ -317,7 +326,7 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
   }
   const unlock = 'Open the dashboard with the link crucible dashboard prints to act on it.';
   // The page itself carries no data; every read and action goes through /api and needs the owner unless straight from loopback.
-  const signedOut = {signedOut:true,problem:unlock,remote:!fromLoopback(request),tailscale:config.tailscaleUsers.length>0,
+  const signedOut = {signedOut:true,problem:unlock,canonicalOrigin:localOwnerOrigin,originConfigured:config.origins.includes(addressed),remote:!fromLoopback(request),tailscale:config.tailscaleUsers.length>0,
     tailscaleLogin:typeof request.headers['tailscale-user-login']==='string'};
   if (url.pathname.startsWith('/api/') && !owner && !fromLoopback(request) && url.pathname!=='/api/action') {json(401,signedOut);return;}
   if(url.pathname==='/api/notifications'){
@@ -398,6 +407,20 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
     catch{json(200,{problem:'Project setup is unavailable.'});}
     return;
   }
+  if (url.pathname==='/api/project-removal') {
+    if(request.method!=='GET'){response.writeHead(405,{Allow:'GET'}).end();return;}
+    response.setHeader('Cache-Control','no-store');
+    const project=url.searchParams.get('project');
+    if(!project||!publishedProjects.some(item=>item.id===project)){json(404,{problem:'Project is unavailable.'});return;}
+    if(fixture||preview){json(200,{problem:'Removal is not available in this view.'});return;}
+    try{
+      const {previewProjectRemoval,formatRemovalPreview}=await import('./project-removal.ts');
+      const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+      try{const result=await previewProjectRemoval(state,store,project);json(200,{preview:result,text:formatRemovalPreview(result)});}
+      finally{store.close();}
+    }catch(error){json(200,{problem:error instanceof Error?error.message:'The removal preview is unavailable.'});}
+    return;
+  }
   if (url.pathname==='/api/project-tracker') {
     if(request.method!=='GET'){response.writeHead(405,{Allow:'GET'}).end();return;}
     response.setHeader('Cache-Control','no-store');
@@ -420,7 +443,7 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
     const text = body || JSON.stringify({problem:'Reading Factory state…'});
     // Who the page is signed in as: a session it can sign out of, a Tailscale login, or a plain loopback read.
     const signedIn = session ? 'session' : tailscale ? 'tailscale' : owner ? 'owner' : 'loopback';
-    response.end(request.method==='HEAD' ? undefined : '{"signedIn":"'+signedIn+'",'+(preview?'"notificationSettings":false,':'')+text.slice(1));
+    response.end(request.method==='HEAD' ? undefined : '{"signedIn":"'+signedIn+'","canonicalOrigin":"'+localOwnerOrigin+'","originConfigured":'+config.origins.includes(addressed)+','+(preview?'"notificationSettings":false,':'')+text.slice(1));
     return;
   }
   const file = files.get((request.url??'').replace(/\?.*$/,''));

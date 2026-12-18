@@ -1,3 +1,4 @@
+import type {WaitingReceipt} from './goal-dependencies.ts';
 import {createHash} from 'node:crypto';
 import {closeSync,existsSync,fstatSync,openSync,readSync} from 'node:fs';
 import {join} from 'node:path';
@@ -7,6 +8,8 @@ import type {FactoryStore} from './store.ts';
 import {WatchQueue} from './watch-queue.ts';
 
 export class SuperagentDecisionRefused extends Error {}
+/** Errors raised after a decision's intent was recorded: such a failure may have changed state, unlike a refusal before submission. */
+export const recordedDecisionFailures=new WeakSet<object>();
 
 function decisionKey(id:string,decision:Decision){
   // The reason belongs in the audit. It does not change the ruling sent to the workflow.
@@ -15,24 +18,33 @@ function decisionKey(id:string,decision:Decision){
 }
 
 export async function runSuperagentDecision(superagents:SuperagentQueue,id:string,actor:SuperagentActor|undefined,input:Decision,
-  apply:(key:string,decision:Decision,target:ReturnType<SuperagentQueue['event']>,fence:()=>void)=>Promise<void>,now=Date.now){
+  apply:(key:string,decision:Decision,target:ReturnType<SuperagentQueue['event']>,fence:()=>void)=>Promise<void|WaitingReceipt>,now=Date.now){
   const attempt=superagents.beginDecision(id,actor,input,now());
   if(!attempt)return {event:id,key:decisionKey(id,input),status:'already-handled'};
   const {target,decision}=attempt;
   const key=decisionKey(id,decision);
   const fence=()=>superagents.assertAttempt(id,attempt.attempt,actor,decision.action,now());
+  let waiting:WaitingReceipt|undefined;
   try{
-    await apply(key,decision,target,fence);
+    waiting=await apply(key,decision,target,fence)||undefined;
   }catch(error){
+    if(error&&typeof error==='object'&&!(error instanceof SuperagentDecisionRefused))recordedDecisionFailures.add(error);
     if(!superagents.finishDecision(id,actor,attempt.attempt,decision,'failed',now(),error instanceof SuperagentDecisionRefused)&&actor)
-      superagents.assertNotResolvedByAnother(superagents.event(id,actor,now()).resolution,actor);
+      raiseAfterApply(()=>superagents.assertNotResolvedByAnother(superagents.event(id,actor,now()).resolution,actor),!(error instanceof SuperagentDecisionRefused));
     throw error;
   }
   if(!superagents.finishDecision(id,actor,attempt.attempt,decision,'handled',now())){
-    if(actor)superagents.assertNotResolvedByAnother(superagents.event(id,actor,now()).resolution,actor);
-    throw Error('The event decision was superseded. Read a fresh brief.');
+    if(actor)raiseAfterApply(()=>superagents.assertNotResolvedByAnother(superagents.event(id,actor,now()).resolution,actor),true);
+    throw recorded(Error('The event decision was superseded. Read a fresh brief.'));
   }
-  return {event:id,key,status:'handled'};
+  // A plan that waits for a goal it depends on is handled: it starts by itself once that goal is delivered.
+  return waiting?{event:id,key,status:'waiting',goal:waiting.goal,title:waiting.title,message:waiting.message}:{event:id,key,status:'handled'};
+}
+
+/** An error raised after the decision was applied is a recorded failure: the command must not claim "nothing changed" (public #50). */
+function recorded<T extends object>(error:T):T{recordedDecisionFailures.add(error);return error;}
+function raiseAfterApply(check:()=>void,applied:boolean){
+  try{check();}catch(error){if(applied&&error&&typeof error==='object')recordedDecisionFailures.add(error);throw error;}
 }
 
 export function superagentText(value:string|undefined,label:string,token?:string,maxBytes=8192){
@@ -57,13 +69,21 @@ export function readSuperagentDecision(path:string,token?:string){
     try {value=JSON.parse(bytes.subarray(0,length).toString('utf8'));}
     catch {throw Error('The decision file must contain valid JSON.');}
   }finally{closeSync(fd);}
-  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Use a decision object with reason and either answer or decision.');
+  const shape='Use a decision object with reason and either answer, decision or ownerDecisions.';
+  if(!value||typeof value!=='object'||Array.isArray(value))throw Error(shape);
   const fields=value as Record<string,unknown>;
-  if(Object.keys(fields).some(key=>!['answer','decision','reason'].includes(key))||typeof fields.reason!=='string'||
-    (typeof fields.answer==='string')===(typeof fields.decision==='string')||'answer' in fields&&typeof fields.answer!=='string'||
-    'decision' in fields&&typeof fields.decision!=='string')throw Error('Use a decision object with reason and either answer or decision.');
+  if(Object.keys(fields).some(key=>!['answer','decision','ownerDecisions','reason'].includes(key))||typeof fields.reason!=='string'||
+    ['answer','decision','ownerDecisions'].filter(key=>key in fields).length!==1||'answer' in fields&&typeof fields.answer!=='string'||
+    'decision' in fields&&typeof fields.decision!=='string')throw Error(shape);
+  // An owner round's answer: the owner's own decision for each question, by its number (public #77).
+  const owner=fields.ownerDecisions;
+  if(owner!==undefined&&(!Array.isArray(owner)||!owner.length||owner.some(entry=>!entry||typeof entry!=='object'||Array.isArray(entry)||
+    Object.keys(entry).some(key=>key!=='question'&&key!=='decision')||!Number.isSafeInteger(entry.question)||typeof entry.decision!=='string')))
+    throw Error('Use ownerDecisions as [{"question":<number>,"decision":"<the owner\'s own words>"}], one entry per question.');
   return {reason:superagentText(fields.reason,'The reason',token),
     answer:typeof fields.answer==='string'?superagentText(fields.answer,'The answer ID',token,256):undefined,
+    ownerDecisions:(owner as {question:number;decision:string}[]|undefined)?.map(entry=>
+      ({question:entry.question,decision:superagentText(entry.decision,`The owner's decision for question ${entry.question}`,token,16*1024)})),
     decision:typeof fields.decision==='string'?superagentText(fields.decision,'The decision',token,64*1024):undefined};
 }
 

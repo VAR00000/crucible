@@ -59,12 +59,14 @@ export async function deliverRecordedOwnerWakes(state:string){
   }finally{queue.close();}
 }
 
-export async function notifyCommand(state:string,event:string|undefined,json:boolean,showQueued=false){
+export async function notifyCommand(state:string,event:string|undefined,json:boolean,showQueued=false,fromSuperagent=false){
   try{
     const result=await dispatchOwnerNotification(state,event);
+    // The owner has no device, so a superagent's own chat is the only place the escalation can reach them (public #59).
+    const warning=fromSuperagent&&!result.subscribed?'The owner has no subscribed device. The escalation reaches them only as a plain message in your connected chat: tell the owner there now.':undefined;
     if(showQueued&&!result.sent&&!result.failed&&!result.undelivered)
-      console.log(json?JSON.stringify({event,status:'queued'}):'Escalation queued for the owner.');
-    else console.log(json?JSON.stringify(result):format(result,event===undefined));
+      console.log(json?JSON.stringify({event,status:'queued',...warning?{warning}:{}}):'Escalation queued for the owner.'+(warning?'\nWarning: '+warning:''));
+    else console.log(json?JSON.stringify({...result,...warning?{warning}:{}}):format(result,event===undefined)+(warning?'\nWarning: '+warning:''));
     return result.failed||result.undelivered?1:0;
   }catch(error){
     const message=error instanceof NotificationInputError?error.message:'Notification delivery is unavailable. Check Owner notifications in crucible doctor.';

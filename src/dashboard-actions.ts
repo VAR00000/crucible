@@ -42,6 +42,32 @@ export function pendingRequestDirectory(state:string,intake:string,invocation:st
   return;
 }
 
+/**
+ * Answers the pending worker request behind a superagent's worker-prompt event, as the owner's Approve or Decline on the dashboard does.
+ * Used by an identity with owner authority for the goal's project (#929, #904). `key` is the event's watch key.
+ */
+export function answerWorkerRequestByKey(state:string,intake:{id:string;temporalAdmission?:{runId?:string;namespace:string;workflowId:string}|null},
+  keys:string[],action:'approve'|'decline'):{ok:boolean;message:string}{
+  const admission=intake.temporalAdmission;
+  if (!admission?.runId) return {ok:false,message:'This goal is not running.'};
+  const run=temporalWorkflowUrl(process.env.HERDR_TEMPORAL_UI??'http://localhost:8233',admission.namespace,admission.workflowId,admission.runId);
+  for (const directory of invocationDirectories(join(state,'native',intake.id,'artifacts'))) {
+    let record:{invocation?:string;requests?:NativeApprovalView[]};
+    try {record=JSON.parse(readFileSync(join(directory,'native-approvals.json'),'utf8'));} catch {continue;}
+    const invocation=record?.invocation;
+    if (typeof invocation!=='string' || !Array.isArray(record.requests)) continue;
+    const item=record.requests.find(request=>request?.status==='pending'&&keys.includes(workerApprovalWatchKey(run,invocation,request.thread,request.requestId)));
+    if (!item) continue;
+    const found=pendingRequestDirectory(state,intake.id,invocation,item.thread,item.requestId,[directory]);
+    if (!found) break;
+    if (action==='approve' && found.declineOnly) return {ok:false,message:'This request can only be declined here; answer it in the worker terminal instead.'};
+    if (!writeApprovalAnswer(found.directory,{invocation,thread:item.thread,requestId:item.requestId,decision:action==='approve'?'accept':'decline',by:'dashboard'},found.deadline))
+      return {ok:false,message:'This request was already answered or its deadline passed.'};
+    return {ok:true,message:(action==='approve'?'Approval':'Decline')+' sent; the worker applies it within seconds.'};
+  }
+  return {ok:false,message:'That request is no longer waiting: the worker, its terminal or the deadline already answered it, or the worker stopped.'};
+}
+
 /** What the page can ask for. Every action goes through the same path as the CLI or the Orchestrator. */
 export interface ActionRequest {kind:string; intake?:string; text?:string; project?:string; revision?:number;
   /** An existing tracker item (URL or id) a Start work request names. */
@@ -60,7 +86,9 @@ export interface ActionRequest {kind:string; intake?:string; text?:string; proje
   /** The worker request an approve or decline answers. */
   invocation?:string; thread?:string; request?:string|number;
   /** The open question and the answer the owner tapped, or the decision Override revokes. */
-  hold?:string; answer?:string; decision?:string}
+  hold?:string; answer?:string; decision?:string;
+  /** Remove project: the project ID the owner typed, the superagent identities to remove with it, and the unlanded-commit confirmation. */
+  confirm?:string; removeIdentities?:string[]; discardUnlanded?:boolean}
 export interface ActionResult {ok:boolean; message:string}
 
 /**
@@ -122,7 +150,7 @@ export async function runCli(state:string,args:string[]):Promise<void> {
     child.unref();
   } finally {closeSync(log);}
 }
-const inheritedMarkers=[...chatMarkerVariables,'CRUCIBLE_SUPERAGENT_TOKEN','CRUCIBLE_SUPERAGENT_RUN','CRUCIBLE_SUPERAGENT_NAME','CRUCIBLE_SUPERAGENT_SESSION'];
+const inheritedMarkers=[...chatMarkerVariables,'CRUCIBLE_SUPERAGENT_TOKEN','CRUCIBLE_SUPERAGENT_RUN','CRUCIBLE_SUPERAGENT_WAKE','CRUCIBLE_SUPERAGENT_NAME','CRUCIBLE_SUPERAGENT_SESSION'];
 function ownerCommandEnvironment(env:NodeJS.ProcessEnv):NodeJS.ProcessEnv {
   const owner={...env};
   // Windows environment names are case-insensitive, so match them that way.
@@ -158,6 +186,25 @@ export async function performAction(state:string,request:ActionRequest,options:{
       if (busy) return {ok:false,message:project.id+' is not archived: '+busy};
       setArchived(state,project.id,request.kind==='archive');
       return {ok:true,message:request.kind==='archive'?project.id+' is archived; its history stays. Show archived brings it back.':project.id+' is back.'};
+    } finally {store.close();}
+  }
+  if (request.kind==='remove-project') {
+    const {removeProject,RemovalRefused} = await import('./project-removal.ts');
+    const store = new FactoryStore(join(state,'factory.sqlite'));
+    try {
+      const project = store.projects().find(item=>item.id===request.project);
+      if (!project) return {ok:false,message:'Choose a project.'};
+      if (request.confirm!==project.id) return {ok:false,message:'Type the project ID '+project.id+' to remove it. Nothing was removed.'};
+      const busy = options.busy?.(project.id);
+      if (busy) return {ok:false,message:project.id+' is not removed: '+busy};
+      try {
+        const result = await removeProject(state,store,project.id,{removeIdentities:Array.isArray(request.removeIdentities)?request.removeIdentities.filter(item=>typeof item==='string'):[],
+          discardUnlanded:request.discardUnlanded===true});
+        return {ok:true,message:project.id+' is removed. Database backup: '+(result.backups.join(', ')||'none')+'. The repository was not touched.'};
+      } catch (error) {
+        if (error instanceof RemovalRefused) return {ok:false,message:error.message};
+        throw error;
+      }
     } finally {store.close();}
   }
   if (request.kind==='orchestrator') {
@@ -198,7 +245,6 @@ export async function performAction(state:string,request:ActionRequest,options:{
     switch (request.kind) {
       case 'reply': {
         if (!text) return {ok:false,message:'Write a reply first.'};
-        if(intake.caseHold?.exhausted)return {ok:false,message:intake.caseHold.question};
         if (intake.dashboardDismissedAt||(!admitted&&intake.continuedDependantsOf&&!intake.caseHold)||(admitted ? !openIntakeQuestion(intake) : intake.pending))
           return {ok:false,message:'The Orchestrator is not waiting for a reply on this goal.'};
         const project = intake.temporalProject ?? store.project(intake.project);
@@ -279,7 +325,9 @@ export async function performAction(state:string,request:ActionRequest,options:{
       case 'start': {
         if (admitted || !intake.ready || intake.pending) return {ok:false,message:'This plan is not waiting to start.'};
         await launch(['delegate',intake.id,String(request.revision??intake.revision)]);
-        return {ok:true,message:'Starting delivery.'};
+        // A plan that depends on another goal waits for it and starts by itself: a success, shown as waiting.
+        const wait=store.intake(intake.id).startWait;
+        return {ok:true,message:wait&&!store.intake(intake.id).temporalAdmission?`Waiting for goal ${wait.goal} (${wait.title}); delivery starts by itself when it is delivered.`:'Starting delivery.'};
       }
       case 'discard': case 'dismiss':
         return await retireIntake(store,intake,request.kind);
@@ -317,7 +365,8 @@ export async function performAction(state:string,request:ActionRequest,options:{
       }
       case 'amend': case 'revoke': {
         if (!admitted) return {ok:false,message:'This goal is not running.'};
-        if (typeof request.outcome!=='string' || !request.outcome) return {ok:false,message:'No ticket was named.'};
+        const wholeGoal = request.kind==='amend' && request.outcome===undefined && typeof request.hold==='string' && typeof request.answer==='string';
+        if (!wholeGoal && (typeof request.outcome!=='string' || !request.outcome)) return {ok:false,message:'No ticket was named.'};
         const named = request.kind==='revoke'
           ? (typeof request.decision==='string' && request.decision ? {decision:request.decision} : undefined)
           : (typeof request.hold==='string' && typeof request.answer==='string' ? {hold:request.hold,answer:request.answer} : undefined);
@@ -325,11 +374,11 @@ export async function performAction(state:string,request:ActionRequest,options:{
         const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
         const status = await import('./temporal-assignment-status.ts');
         const {auditSuperagentCommand,recordOwnerHold}=await import('./superagent-actions.ts');
-        const record='hold' in named?recordOwnerHold(state,intake.id,request.outcome,named.hold,'ticket'):
+        const record='hold' in named?recordOwnerHold(state,intake.id,request.outcome,named.hold,wholeGoal?'final-review':'ticket'):
           (action:string,decision:string)=>auditSuperagentCommand(state,'owner',action,undefined,decision,'ok');
         const applied = await status.requestTemporalAnswer(store,intake.id,address,request.outcome,named,
           (action,decision)=>record(action,decision));
-        return {ok:true,message:applied==='override'?'Override sent: the decision is revoked and the ticket asks you how to continue.':'Answer applied; the ticket continues with it.'};
+        return {ok:true,message:applied==='override'?'Override sent: the decision is revoked and the ticket asks you how to continue.':wholeGoal?'Answer applied; the goal integrates on the final reviewer\'s pass and the recorded evidence.':'Answer applied; the ticket continues with it.'};
       }
       case 'approve': case 'decline': {
         const admission=intake.temporalAdmission;

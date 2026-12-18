@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdirSync,mkdtempSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync,spawnSync} from 'node:child_process';
@@ -183,8 +183,8 @@ for(const role of ['developer','verifier'] as const)test(`the ${role} CLI admits
   assert.ok(Number.isFinite(Date.parse(event.at)));assert.ok(event.rule);assert.ok(event.reason);
   assert.equal(blockedByMvpGuard(fixture,{command:event.command,at:event.at}),undefined);
  }
- assert.deepEqual(events.map(event=>event.reason),[
-  'codebase_memory_read_arguments_unbound',
+ assert.match(events[0].reason,/^codebase_memory_read_arguments_unbound: search_graph takes project "[^"]+" and only name_pattern, label, file_pattern, limit$/);
+ assert.deepEqual(events.slice(1).map(event=>event.reason),[
   'Read scope requires literal shell arguments without expansion, redirection or multiline scripts',
   ...(role==='verifier'?['Project checks and tests may execute only in Developer change mode']:[]),
   'Read scope requires separate shell arguments with balanced quotes',
@@ -854,7 +854,7 @@ test('usage receipt counts admitted graph calls and shell reads across native ho
  assert.equal(send('copilot',{toolName:'powershell',toolArgs:JSON.stringify({command:'Get-Content src/example.ts'})}),'');
  assert.equal(send('claude',{hook_event_name:'PreToolUse',tool_name:'Read',tool_input:{file_path:'src/example.ts'}}),'');
  assert.equal(send('codex',{hook_event_name:'PreToolUse',tool_name:'Bash',tool_input:{command:'git status --short'}}),'');
- assert.deepEqual(readCodebaseMemoryUsage(root),{graphCalls:1,shellReads:2,nativeReads:1,graphToShellRatio:0.5});
+ assert.deepEqual(readCodebaseMemoryUsage(root),{graphCalls:1,shellReads:2,nativeReads:1,graphToShellRatio:0.5,graphRejected:1},'a rejected graph call is counted apart from the admitted ones');
 });
 
 test('session hooks report the recorded index when upstream cannot supply context',()=>{
@@ -919,4 +919,58 @@ test('native command patch envelopes preserve allowed writes and non-mutating ro
    else{const denied=JSON.parse(run.stdout).hookSpecificOutput;assert.equal(denied.permissionDecision,'deny');assert.doesNotMatch(denied.permissionDecisionReason,/cannot be classified/);}
   }
  }finally{writeFileSync(policy,JSON.stringify(invocation));}
+});
+
+test('a denied file operation names the route that works (#922)',()=>{
+ const fixture=developerWorktree();
+ const denial=(command:string,enforce=true)=>{
+  const output=observeCall(fixture,'exec_command',{cmd:command},'codex',enforce);
+  return output&&String(JSON.parse(output).hookSpecificOutput?.permissionDecisionReason);
+ };
+ // The Developer deletes a scratch file it wrote: a plain worktree file is admitted, nothing else is.
+ writeFileSync(join(fixture.cwd,'red-probe.test.mjs'),'// scratch');
+ assert.equal(denial('rm red-probe.test.mjs'),'');
+ // Windows paths need unambiguous quoting (backslashes); a quoted absolute worktree path is admitted on every platform.
+ assert.equal(denial(`rm '${join(fixture.cwd,'red-probe.test.mjs')}'`),'');
+ for(const command of ['rm ../repo/private.txt','rm *.mjs','rm -r .','rm .git/HEAD'])
+  assert.match(denial(command),/Read target|Read scope|write target/i,command);
+ const mv=denial("mv 'new file.txt' moved.txt");
+ assert.match(mv,/file edit tool/);
+ assert.doesNotMatch(mv,/Write or Edit tool|Grep or Glob/);
+ assert.match(mv,/rm <file>/);
+});
+
+test('rm and Remove-Item admit only literal plain worktree files, not links, directories or option forms (#922)',()=>{
+ const fixture=developerWorktree(),{cwd,root}=fixture;
+ const denial=(command:string,tool='exec_command')=>{
+  const output=tool==='exec_command'?observeCall(fixture,tool,{cmd:command},'codex',true):observeCall(fixture,tool,{command},'claude',true);
+  return output&&String(JSON.parse(output).hookSpecificOutput?.permissionDecisionReason);
+ };
+ const outside=join(root,'outside');
+ mkdirSync(outside);writeFileSync(join(outside,'victim.txt'),'keep');
+ mkdirSync(join(cwd,'real-dir'));writeFileSync(join(cwd,'real-dir','inner.txt'),'x');
+ mkdirSync(join(cwd,'empty-dir'));
+ symlinkSync(join(outside,'victim.txt'),join(cwd,'link-out.txt'));
+ symlinkSync(outside,join(cwd,'link-outside-dir'),'dir');
+ symlinkSync(join(cwd,'real-dir'),join(cwd,'link-in-dir'),'dir');
+ for(const name of ['a.txt','b.txt','x','-x'])writeFileSync(join(cwd,name),'s');
+ for(const command of ['rm link-out.txt','rm link-outside-dir/victim.txt','rm link-in-dir','rm link-outside-dir','rm empty-dir','rm real-dir','rm -d empty-dir'])
+  assert.notEqual(denial(command),'',command);
+ assert.ok(existsSync(join(outside,'victim.txt')));
+ for(const command of ['rm -- x','rm -fr a.txt','rm -f -- x','rm --force a.txt'])assert.notEqual(denial(command),'',command);
+ for(const command of ['Remove-Item -Path:x','Remove-Item -LiteralPath a.txt -LiteralPath b.txt','Remove-Item -Path a.txt -Path b.txt',
+  'del /s a.txt','del /q a.txt','Remove-Item -Recurse empty-dir'])
+  assert.notEqual(denial(command,'PowerShell'),'',command);
+ // Several literal files are admitted together.
+ assert.equal(denial('rm a.txt b.txt'),'');
+});
+
+test('an rm of package.json counts as a package-file write (#922)',()=>{
+ const fixture=developerWorktree();
+ writeFileSync(join(fixture.cwd,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
+ const command='rm package.json; npm test';
+ assert.equal(observeCall(fixture,'exec_command',{cmd:command}),'');
+ assert.match(observeCall(fixture,'exec_command',{cmd:command},'codex',true),/deny/);
+ const events=readFileSync(join(fixture.directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+ assert.ok(events.some(event=>event.observed&&event.reason.includes('earlier package file writes')));
 });

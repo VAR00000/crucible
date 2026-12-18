@@ -1,4 +1,5 @@
 import {randomBytes, randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import {constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {dirname, isAbsolute, join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
@@ -7,9 +8,9 @@ import {isDeepStrictEqual, parseArgs} from 'node:util';
 import {projectContractStatus} from './contract-cli.ts';
 import {projectSteeringNotice} from './architecture.ts';
 import {projectSetupConfiguration,projectSetupFindings,projectSetupFiles} from './project-setup-findings.ts';
-import {formatWhatsNew,readChangelog,releaseNotes} from './changelog.ts';
+import {formatWhatsNew,fragmentNotes,readChangelog,releaseNotes,withFragmentNotes} from './changelog.ts';
 import {CLI_BACKENDS, parseBackendLayer, resolveBackendConfiguration, triageBindings, type BackendBinding} from './backend-config.ts';
-import {dashboardCredentials, dashboardRecordFile, parseDashboardConfig} from './dashboard-auth.ts';
+import {dashboardCredentials, dashboardRecordFile, ownerOrigin, parseDashboardConfig} from './dashboard-auth.ts';
 import {inspectDashboardRuntimes,readDashboardRecord} from './dashboard-launch.ts';
 import {registeredProjects} from './dashboard-project.ts';
 import {dashboardTask, type DashboardTaskResult} from './dashboard-task.ts';
@@ -23,6 +24,7 @@ import {activationNeedsRecovery, checkUpdateCommandLinks, commandLinksMatch, cre
 import {parsePermissions} from './permissions.ts';
 import {parseTriageSettings} from './orchestrator-triage.ts';
 import {parseHoldSettings} from './owner-hold.ts';
+import {codebaseMemoryLimitsText,parseCodebaseMemoryLimits,resolveCodebaseMemoryLimits} from './codebase-memory-limits.ts';
 import {parseParallelism} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
 import {environmentDoctorRows,parseEnvironments} from './environments.ts';
@@ -39,7 +41,10 @@ import {activeRelease,checkReleaseLocations,formatVersion,moveLegacyReleaseBacku
 import {releaseRepository as publicRepository} from './public-releases.ts';
 import {compareReleaseVersions,releaseVersion,type ReleaseChannel} from './release-version.ts';
 import {describeOpen} from './update-carry-over.ts';
+import {pauseFactory, pausedDoctorRows, readFactoryPause, resumeFactory, type FactoryHost, type FactorySummary} from './factory-pause.ts';
+import {onceOnlySteps, queueControls, runningGoalControls, setGoalPaused} from './factory-pause-host.ts';
 import {inspectOwnerNotifications} from './owner-notifications.ts';
+import {chatMissedLine} from './watch-events.ts';
 import {inspectWatchSuperagents,inspectWatchQueue,isConnectedSuperagentChat,WatchQueue} from './watch-queue.ts';
 import {chatMarked,chatSessionIds} from './chat-cli.ts';
 import {chatCliAncestors} from './windows-job.ts';
@@ -68,8 +73,10 @@ const ownerMarker = (state: string) => join(state, '.crucible-install-owner.json
 const help = [
   'Usage: crucible setup [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
   '       crucible doctor [--offline | [--deep] [--fix]] [--json]',
-  '       crucible update [<version>] [--channel canary|stable] [--check | --dry-run | --list-states] [--json] [--state <directory>]...',
+  '       crucible update [<version>] [--channel canary|stable] [--check | --dry-run | --list-states] [--verbose] [--json] [--state <directory>]...',
   '       crucible uninstall [--stop-only] [--state <directory>]...',
+  '       crucible pause [--timeout <seconds>] [--state <directory>]...   (whole Factory; goals keep their work)',
+  '       crucible resume [--state <directory>]...',
   'Use --install <checkout> to select a specific installation.',
 ].join('\n');
 
@@ -78,12 +85,12 @@ function options(args: string[]) {
   const parsed = parseArgs({args, allowPositionals: true, options: {
     yes: {type: 'boolean'}, answers: {type: 'string'}, 'dry-run': {type: 'boolean'},
     'use-existing': {type: 'boolean'}, separate: {type: 'boolean'}, offline: {type: 'boolean'}, deep: {type: 'boolean'}, fix: {type: 'boolean'},
-    'list-states': {type: 'boolean'}, check: {type: 'boolean'}, channel: {type: 'string'}, json: {type: 'boolean'},
-    install: {type: 'string'}, state: {type: 'string', multiple: true}, 'stop-only': {type: 'boolean'}, help: {type: 'boolean'},
+    'list-states': {type: 'boolean'}, check: {type: 'boolean'}, channel: {type: 'string'}, json: {type: 'boolean'}, verbose: {type: 'boolean'},
+    install: {type: 'string'}, state: {type: 'string', multiple: true}, 'stop-only': {type: 'boolean'}, help: {type: 'boolean'}, timeout: {type: 'string'},
   }});
   const [command, release, ...extra] = parsed.positionals;
   const allowed: Record<string, string[]> = {setup: ['yes', 'answers', 'dry-run', 'use-existing', 'separate'],
-    doctor: ['offline', 'deep', 'fix', 'json'], update: ['list-states', 'state', 'check', 'dry-run', 'channel', 'json'], uninstall: ['stop-only', 'state']};
+    doctor: ['offline', 'deep', 'fix', 'json'], update: ['list-states', 'state', 'check', 'dry-run', 'channel', 'json', 'verbose'], uninstall: ['stop-only', 'state'], pause: ['timeout', 'state'], resume: ['state']};
   const channel = parsed.values.channel;
   const selectedChannel: ReleaseChannel|undefined = channel==='stable' || channel==='canary' ? channel : undefined;
   if (!command || !allowed[command] || extra.length || (release && command !== 'update') ||
@@ -92,6 +99,7 @@ function options(args: string[]) {
       (parsed.values.offline && (parsed.values.deep || parsed.values.fix)) ||
       (channel !== undefined && !selectedChannel) ||
       (parsed.values['list-states'] && (release || channel || parsed.values.check || parsed.values['dry-run'])) ||
+      (parsed.values.timeout !== undefined && !/^\d+(?:\.\d+)?$/.test(parsed.values.timeout)) ||
       (command === 'update' && parsed.values.check && parsed.values['dry-run']) || (release !== undefined && !releaseVersion(release)))
     throw Error(help);
   return {...parsed.values, command, release, channel:selectedChannel};
@@ -530,6 +538,53 @@ function superagentSkillRow(system: InstallerSystem, profile: Installation, fix:
   return {...row(name,done,notes.join(' ')||'Superagent skill copies match this release.',false),warning:!done||undefined};
 }
 
+/**
+ * The **Superagent listeners** doctor row and the health `doctor --json` reports (#72): every superagent is counted as the Superagent page
+ * counts it. `goalsRunning` asks Temporal and is called only when no superagent is reachable and the check is not offline.
+ */
+export async function superagentListenerRow(state:string,goalsRunning:()=>Promise<boolean>,offline=false){
+  const {superagents,reach,missed,active}=inspectWatchSuperagents(state);
+    const listening=superagents.filter(superagent=>superagent.listening).length;
+    // Reachable as the Superagent page decides it: a connected chat that reported no failed delivery, a listening session,
+    // or automatic waking (#72). A connected chat sends no heartbeat, so heartbeats alone would call it silent.
+    const reached=superagents.flatMap(({name})=>{const item=reach.get(name);return item?.reachable?[{name,item}]:[];});
+    const reachable=reached.length;
+    let activeGoals=active;
+    if(superagents.length&&!reachable&&!offline){
+      try{activeGoals=await goalsRunning();}
+      catch{/* Use the last detector snapshot when Temporal is unavailable. */}
+    }
+    const required=superagents.length>0&&activeGoals,ok=!required||reachable>0;
+    // Who paused each listener, so the owner sees a pause another superagent made (#691).
+    const paused=superagents.flatMap(({name,pause})=>pause?[{name,by:pause.by,at:pause.at}]:[]);
+    const pauses=paused.map(item=>` ${item.name} paused by ${item.by}${item.at?` at ${item.at}`:''}.`).join('');
+    const counts=new Map<string,number>();
+    for(const {name,item} of reached){
+      const label=item.chatConnected?'chat connected':superagents.find(each=>each.name===name)?.listening?'listening':'wakes automatically';
+      counts.set(label,(counts.get(label)??0)+1);
+    }
+    const how=[...counts].map(([label,count])=>counts.size===1?label:`${count} ${label}`).join(', ');
+    // The fix for each superagent that cannot be reached, so a stalled goal names what to do (#72).
+    const fixes=superagents.flatMap(({name,pause})=>{
+      const item=reach.get(name);
+      if(!item||item.reachable||pause)return [];
+      return [item.chatUnreachable?` ${name}: its chat is unreachable. Reconnect it from the chat with crucible superagent connect --session "<current name>" --as ${name}.`
+        :item.stuck?` ${name}: automatic waking is paused. Resume it on the Superagent page.`
+        :` ${name}: no chat is connected and no listener is running. Connect a chat with crucible superagent connect --as ${name}, or run crucible watch wait --name ${name} --as ${name}.`];
+    }).join('');
+    // A subscribed event older than its pick-up time that a connected chat never got: the chat would wait for it forever (public #83).
+    const missing=[...missed].map(([name,events])=>({name,events}));
+    const missedNote=missing.map(({name,events})=>' '+chatMissedLine(name,events).replace(/^Superagent /,'')).join('');
+    const listenerRow:Row&{check:string;paused?:{name:string;by:string;at:string|null}[];missed?:{name:string;event:string}[]}={...row('Superagent listeners',ok,(!superagents.length?'No superagents configured.':reachable
+      ?`${reachable} of ${superagents.length} reachable (${how}).`:activeGoals
+        ?'Goals are running and no superagent is reachable: none has a connected chat, a listening session or automatic waking.'+fixes
+        :'No superagent is reachable. No active goals were found.'+fixes)+pauses+(paused.length?' Resume with crucible superagent resume <name>.':'')+missedNote,required),
+      check:'superagent-listeners',...(paused.length?{paused}:{}),
+      ...(missing.length?{missed:missing.flatMap(({name,events})=>events.map(event=>({name,event})))}:{}),
+      warning:superagents.length>0&&!reachable||missing.length>0||undefined};
+    return {row:listenerRow,health:{configured:superagents.length,listening,reachable,activeGoals}};
+}
+
 async function doctor(system: InstallerSystem, profile: Installation, opts: Pick<Options,'fix'|'deep'|'json'|'offline'> = {}): Promise<number> {
   let configValid = false;
   let driftDeclined = false;
@@ -556,6 +611,9 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     rows.push(row('Windows helper',false,(error as Error).message));
   }
   const report = (details: Record<string,unknown> = {}) => {
+    const paused = readFactoryPause(profile.state);
+    // A 'pausing' record (failed or running pause) leaves the worker and dashboard up, so their failures still show.
+    if (paused?.phase === 'paused') pausedDoctorRows(rows, paused);
     if (!opts.json) return table(system, 'Crucible doctor', rows) ? 0 : 1;
     let ownerTokens:string[]|undefined;
     try{ownerTokens=nativeOwnerTokens(profile.state);}
@@ -574,6 +632,7 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     parseDashboardConfig(config.dashboard);
     if (config.triage !== undefined) parseTriageSettings(config.triage);
     if (config.holds !== undefined) parseHoldSettings(config.holds);
+    if (config.codebaseMemoryLimits !== undefined) parseCodebaseMemoryLimits(config.codebaseMemoryLimits);
     const defaults = config.projectDefaults as ProjectDefaults | undefined;
     if (defaults) {
       parseParallelism(defaults.parallelism);
@@ -600,6 +659,37 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
       rows.push({...row('Dashboard runtime',false,note,false),warning:true});
   }catch(error){
     rows.push({...row('Dashboard runtime',false,`Could not inspect runtime folders. ${(error as Error).message}`,false),warning:true});
+  }
+  try{
+    const {installedCodebaseMemory,inspectCodebaseMemoryGraphs,pruneCodebaseMemoryGraphs}=await import('./codebase-memory.ts');
+    const memory=await installedCodebaseMemory(system.env.LOCALAPPDATA);
+    if(memory){
+      const env={...process.env,...system.env};
+      let graphs=await inspectCodebaseMemoryGraphs(memory.executable,knownStates,env);
+      let repaired='';
+      if(opts.fix&&graphs.orphans.length){
+        const pruned=await pruneCodebaseMemoryGraphs(memory.executable,knownStates,env);
+        repaired=` Removed ${pruned.deleted.length} orphaned graph${pruned.deleted.length===1?'':'s'}${pruned.failed.length?`, ${pruned.failed.length} could not be removed`:''}.`;
+        graphs=pruned.report;
+      }
+      const megabytes=(bytes:number)=>(bytes/1048576).toFixed(1)+' MB';
+      const note=`${graphs.total} stored graph${graphs.total===1?'':'s'} (${megabytes(graphs.bytes)}); ${graphs.orphans.length} orphaned (${megabytes(graphs.orphanBytes)}).`;
+      rows.push(graphs.orphans.length&&!repaired?{...row('Codebase Memory graphs',false,note+' Run crucible doctor --fix or crucible cleanup to remove the orphans.',false),warning:true}
+        :row('Codebase Memory graphs',true,note+repaired,false));
+    }
+  }catch(error){
+    rows.push({...row('Codebase Memory graphs',false,`Could not list stored graphs. ${errorDetail(error)}`,false),warning:true});
+  }
+  try{
+    const {recentGraphUse,graphUseNote}=await import('./codebase-memory-unused.ts');
+    for(const state of knownStates){
+      const report=recentGraphUse(state);
+      if(!report)continue;
+      const {warning,note}=graphUseNote(report);
+      rows.push(warning?{...row('Codebase Memory use',false,state+' — '+note,false),warning:true}:row('Codebase Memory use',true,state+' — '+note,false));
+    }
+  }catch(error){
+    rows.push({...row('Codebase Memory use',false,`Could not read recent worker graph use. ${errorDetail(error)}`,false),warning:true});
   }
   for(const state of knownStates){
     const database=join(state,'factory.sqlite');
@@ -693,25 +783,14 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     const {held,waiting}=table.list();
     rows.push(row('Machine leases',true,`${held.length} held, ${waiting.length} waiting in ${table.path}. Run crucible lease list for owners.`));
   }catch(error){rows.push(row('Machine leases',false,`Shared table unavailable. ${(error as Error).message}`));}
-  let superagentHealth: {configured:number;listening:number;activeGoals:boolean}|undefined;
+  let superagentHealth: {configured:number;listening:number;reachable:number;activeGoals:boolean}|undefined;
   try{
-    const {superagents,active}=inspectWatchSuperagents(profile.state);
-    const listening=superagents.filter(superagent=>superagent.listening).length;
-    let activeGoals=active;
-    if(superagents.length&&!listening&&!opts.offline){
-      try{activeGoals=(await system.active(profile,[profile.state])).length>0;}
-      catch{/* Use the last detector snapshot when Temporal is unavailable. */}
-    }
-    const required=superagents.length>0&&activeGoals,ok=!required||listening>0;
-    superagentHealth={configured:superagents.length,listening,activeGoals};
-    // Who paused each listener, so the owner sees a pause another superagent made (#691).
-    const paused=superagents.flatMap(({name,pause})=>pause?[{name,by:pause.by,at:pause.at}]:[]);
-    const pauses=paused.map(item=>` ${item.name} paused by ${item.by}${item.at?` at ${item.at}`:''}.`).join('');
-    rows.push({...row('Superagent listeners',ok,(!superagents.length?'No superagents configured.':listening
-      ?`${listening} of ${superagents.length} listening.`:activeGoals
-        ?'Goals are running. Resume a superagent listener or send a heartbeat. See the Superagent page.'
-        :'No superagents listening. No active goals were found.')+pauses+(paused.length?' Resume with crucible superagent resume <name>.':''),required),
-      check:'superagent-listeners',...(paused.length?{paused}:{}),warning:superagents.length>0&&!listening||undefined});
+    const found=await superagentListenerRow(profile.state,async()=>(await system.active(profile,[profile.state])).length>0,!!opts.offline);
+    superagentHealth=found.health;
+    rows.push(found.row);
+    // With no subscribed device, a superagent's escalation reaches the owner only in that superagent's own chat (public #59).
+    if(found.health.configured&&notifications&&!devices.length)
+      rows.push({...row('Owner channel',false,'No subscribed device: an escalation from a superagent reaches the owner only as a message in that superagent\'s own chat. Enable Notifications in the signed-in dashboard.',false),warning:true,check:'owner-channel'});
   }catch(error){rows.push({...failedCheck('Superagent listeners',error,false),check:'superagent-listeners'});}
   rows.push({...superagentSkillRow(system,profile,!!opts.fix),check:'superagent-skill'});
   const projectRoot = await check('Project Git checkout',()=>system.run('git',['rev-parse','--show-toplevel']),{ok:false,text:''});
@@ -804,7 +883,7 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   }
   const started = !!profile.dashboardInstance || existsSync(dashboardRecordFile(credentials)) ||
     existsSync(join(profile.state,'dashboard','dashboard.log'));
-  const url = `http://127.0.0.1:${dashboardPort}/`;
+  const url = ownerOrigin(profile.state, dashboardPort) + '/';
   rows.push({...row('Dashboard', serving, match ? url : serving ? `Another installation is serving this state at ${url}.` :
     `No dashboard is serving this state. Run crucible dashboard --no-open --state "${profile.state}".`, started), warning: true});
   const repairStates = opts.fix && profile.answers.Q15 !== false && existsSync(installationFile(profile.root))
@@ -920,7 +999,8 @@ async function refreshUpdatedInstallation(system: InstallerSystem, profile: Inst
     dashboardInstance: matchesDashboard(health, installed) ? health?.instance : undefined};
   saveProfile(refreshed);
   registerInstallation(system.env.LOCALAPPDATA!, refreshed.root);
-  if (refreshed.answers.Q15 !== false && (refreshed.answers.Q15 || refreshed.dashboardTask))
+  if (readFactoryPause(refreshed.state)) system.print('The Factory is paused; autostart stays disabled until crucible resume.');
+  else if (refreshed.answers.Q15 !== false && (refreshed.answers.Q15 || refreshed.dashboardTask))
     for (const state of autostartStates(refreshed, states)) {
       const {result} = configureDashboardTask(system, refreshed, true, true, state);
       if (result.changed) system.print(`Updated dashboard autostart task ${result.name}.`);
@@ -1064,7 +1144,9 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
       `\nReturning to ${version} restores the database from before the upgrade, so running goals cannot move to it. Let them finish or cancel them.`);
   if (open.length && !blockers.length) {
     try {
-      carry = await system.carryOver(profile, states, next, version);
+      const stopBeat = system.heartbeat?.(`checking that running goals continue on ${version}`, !!opts.json);
+      try { carry = await system.carryOver(profile, states, next, version); }
+      finally { stopBeat?.(); }
       if (carry.workflows.length) system.print(`Running goals continue on ${version}: ${describeOpen(carry.workflows)} ` +
         `(${carry.workflows.length} workflow${carry.workflows.length === 1 ? '' : 's'} replayed on its code). A role that is running when the worker stops starts again; steps that may run only once are awaited first.`);
     } catch (error) {
@@ -1084,6 +1166,10 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
   const backups: string[] = [];
   let databaseBackup: ReleaseBackup|undefined;
   let recorded = false;
+  const wasRunning: string[] = [];
+  try { if (system.worker(profile).running) wasRunning.push('worker'); } catch { /* Not inspectable: left out of the outcome line. */ }
+  try { if (await system.health(profile.answers.Q9.port)) wasRunning.push('dashboard'); } catch { /* Same. */ }
+  const stopActivationBeat = system.heartbeat?.(`activating ${version}`, !!opts.json);
   try {
     recorded = await system.activate(profile, next, states, async () => {
       checkReleaseLocations(profile.root, states);
@@ -1117,6 +1203,7 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
         catch (error) { throw Error(prompt + '\nOpen an interactive terminal to confirm the restore.', {cause: error}); }
       }}, carry?.workflows) === true;
   } catch (error) {
+    stopActivationBeat?.();
     if (!activationNeedsRecovery(error))
       error = Error(errorDetail(error) + `\nThe previous release is still installed. If its worker or dashboard is not running, run ` +
         `crucible doctor --fix --install "${profile.root}" and then crucible dashboard --ensure.`, {cause: error});
@@ -1137,16 +1224,112 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
     return log.ok?log.text.split(/\r?\n/).filter(Boolean):[];
   }});
   await refreshUpdatedInstallation(system, profile, states, repairLink, release?.commit===next ? channel : undefined);
-  const changes = system.run('git', ['diff', '--stat', before, next, '--'], profile.root);
-  const whatsNew = releaseNotes(readChangelog(profile.root)??[],version,fromVersion);
-  report({...plan,status:'updated',commit:next,backups,whatsNew},
+  stopActivationBeat?.();
+  // The file list buries the outcome (public #51): show it only with --verbose, otherwise a one-line summary.
+  const changes = system.run('git', ['diff', opts.verbose ? '--stat' : '--shortstat', before, next, '--'], profile.root);
+  const fragments = fragmentNotes(args => { const result = system.run('git', args, profile.root); return result.ok ? result.text : undefined; },
+    before, next, version);
+  const whatsNew = withFragmentNotes(releaseNotes(readChangelog(profile.root)??[],version,fromVersion), fragments);
+  const restarted = wasRunning.length ? ` Restarted: ${wasRunning.join(' and ')}.` : ' Nothing was running, so nothing restarted.';
+  const outcome = `Updated ${fromVersion ?? 'an unknown version'} -> ${version} (${channel}). ` +
+    `Database backups: ${backups.length ? backups.length + ' in ' + [...new Set(backups.map(file => dirname(file)))].join(', ') : 'none'}.${restarted}`;
+  report({...plan,status:'updated',commit:next,backups,restarted:wasRunning,whatsNew,outcome},
     `Installed ${formatVersion(version,next,release?.activatedAt)} (${channel}).${changes.ok && changes.text ? '\n' + changes.text : ''}`+
-    '\n\n'+formatWhatsNew(whatsNew));
+    '\n\n'+formatWhatsNew(whatsNew)+'\n\n'+outcome);
   return 0;
   } finally {
     try { await carry?.close(); }
     catch (error) { system.print(`Warning: update cleanup failed. ${errorDetail(error)}`); }
   }
+}
+
+/** Disables or re-enables the dashboard autostart tasks without deleting them (#60). Names each task it changed. */
+function setAutostartEnabled(system: InstallerSystem, profile: Installation, states: string[], enabled: boolean): string[] {
+  const changed: string[] = [];
+  for (const state of autostartStates(profile, states)) {
+    if (!profile.answers.Q15 && !installationStateTask(profile, state)) continue;
+    const result = dashboardTask(system, profile, enabled ? 'enable' : 'disable', state);
+    if (result.changed) changed.push(result.name);
+  }
+  return changed;
+}
+
+function factoryHost(system: InstallerSystem, profile: Installation, states: string[]): FactoryHost {
+  const actor = 'owner';
+  const queues = states.map(state => queueControls(state, actor));
+  const named = (list: (queue: ReturnType<typeof queueControls>) => {name: string; paused: boolean}[]) =>
+    [...new Map(queues.flatMap(queue => list(queue)).map(item => [item.name, item])).values()];
+  return {
+    state: profile.state, states, actor, now: () => new Date(), sleep: ms => delay(ms), print: system.print,
+    goals: () => runningGoalControls(states),
+    pauseGoal: (goal, id) => setGoalPaused(goal, true, id),
+    resumeGoal: (goal, id) => setGoalPaused(goal, false, id),
+    onceOnly: () => onceOnlySteps(states),
+    schedules: () => named(queue => queue.schedules()),
+    setSchedule: (name, paused) => { for (const queue of queues) if (queue.schedules().some(item => item.name === name)) queue.setSchedule(name, paused); },
+    listeners: () => named(queue => queue.listeners()),
+    setListener: (name, paused) => { for (const queue of queues) if (queue.listeners().some(item => item.name === name)) queue.setListener(name, paused); },
+    stopProcesses: () => system.stopFactory(profile, states),
+    setAutostart: async enabled => setAutostartEnabled(system, profile, states, enabled),
+    async startProcesses() {
+      const started: string[] = [];
+      // The worker first: a goal's pause and resume are workflow updates that only a worker answers.
+      if (!system.worker(profile).running && await system.fixWorker(profile)) started.push('worker');
+      if (!matchesDashboard(await system.health(profile.answers.Q9.port), profile)) {
+        const {instance} = await system.startDashboard(profile);
+        started.push('dashboard');
+        if (existsSync(installationFile(profile.root))) saveProfile({...profile, dashboardInstance: instance});
+      }
+      return started;
+    },
+  };
+}
+
+const factoryTimeoutMs = 5 * 60_000;
+function printFactory(system: InstallerSystem, opts: Options, result: FactorySummary) {
+  system.print(opts.json ? reportOutput().json(result, 2) : result.summary);
+}
+
+/**
+ * Installation-wide pause, resume and stop-only are the owner's: stopping the dashboard also stops a connected chat's channel (#767, #772).
+ * A superagent with owner authority for all projects runs them with --as, as the owner would (#929).
+ */
+export function refuseFactoryControlFromChat(system: InstallerSystem, profile: Installation, command: string, states: string[] = []) {
+  if (system.delegatedOwner) {
+    // The command acts on every named and known state, so the identity needs owner authority for all projects in each of them.
+    const name = system.delegatedOwner;
+    const missing = [...new Set([profile.state, ...states])].filter(state => !ownsEveryProject(state, name));
+    if (missing.length) throw Error(`${command} acts on every Factory state of this installation, and ${name} holds no owner authority for all projects in ${missing.join(', ')}. `+
+      'Ask the owner to run it, or to grant that owner authority in each of those states.');
+    return;
+  }
+  // A chat connected to any named state is refused, not only one connected to the default state (#60).
+  if ([profile.state, ...states].some(state => setupFromConnectedChat(system, state)))
+    throw Error(`${command} stops the whole Factory and is owner-only. A connected superagent chat runs it with --as <name> under owner authority for all projects; otherwise ask the owner to run it from a terminal outside the chat.`);
+}
+
+function ownsEveryProject(state: string, name: string): boolean {
+  if (!existsSync(join(state, 'watcher', 'queue.sqlite'))) return false;
+  try {
+    const queue = new WatchQueue(state, {busyMs: 750});
+    try { return queue.superagents.get(name).ownerProjects?.includes('*') ?? false; } finally { queue.close(); }
+  } catch { return false; }
+}
+
+/** `crucible pause` and `crucible resume` for the whole installation (#60). */
+async function factoryControl(system: InstallerSystem, profile: Installation, opts: Options, pause: boolean): Promise<number> {
+  if (!existsSync(installationFile(profile.root)) && !checkoutPresent(profile.root))
+    throw Error('Select the Crucible checkout with --install or CRUCIBLE_INSTALL_ROOT.');
+  const named = await namedStates(profile, system, opts.state);
+  refuseFactoryControlFromChat(system, profile, pause ? 'pause' : 'resume', named);
+  // Resume also covers every state the pause was written to, even when run with fewer named states.
+  const recorded = pause ? [] : readFactoryPause(profile.state)?.states ?? [];
+  const states = [...new Map([...named, ...recorded].map(state => [pathKey(state), canonicalPath(state)])).values()];
+  const host = factoryHost(system, profile, states);
+  const result = pause ? await pauseFactory(host, {timeoutMs: opts.timeout === undefined ? factoryTimeoutMs : Number(opts.timeout) * 1000})
+    : await resumeFactory(host);
+  printFactory(system, opts, result);
+  return 0;
 }
 
 async function uninstall(system: InstallerSystem, profile: Installation, opts: Options): Promise<number> {
@@ -1159,6 +1342,16 @@ async function uninstall(system: InstallerSystem, profile: Installation, opts: O
   if (!stopOnly && linked.root && !samePath(linked.root, profile.root))
     throw Error(`The command folder points to ${linked.root}. Select that checkout explicitly before removing its links.`);
   const states = await namedStates(profile, system, opts.state);
+  if (stopOnly) {
+    refuseFactoryControlFromChat(system, profile, 'uninstall --stop-only', states);
+    // A stop that keeps all state is a pause (#60): goals keep their work, once-only steps are awaited by name.
+    printFactory(system, opts, await pauseFactory(factoryHost(system, profile, states), {timeoutMs: factoryTimeoutMs}));
+    system.print(profile.temporalStarted
+      ? 'Temporal kept running. The server cannot verify all task-queue pollers, so exclusive use cannot be established.'
+      : 'Temporal kept running. This installation has no record of starting the server.');
+    system.print('Finished the requested shutdown. Nothing was cancelled or removed; crucible resume starts the Factory again.');
+    return 0;
+  }
   await refuseActive(system, profile, states);
   if (existsSync(join(profile.state, 'factory.sqlite')) && system.worker(profile).running)
     throw Error(`The worker for ${profile.state} is still running. Close its Herdr worker terminal after draining goals, then retry.`);
@@ -1337,7 +1530,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     if (answers.Q3.mode === 'bundled' && !connected?.reachable)
       system.print('Would save a local database credential if needed, start the owned Temporal Compose project and wait for health.');
     if (answers.Q3.mode === 'existing') system.print(`Would use Temporal at ${answers.Q3.address} in namespace ${answers.Q3.namespace}.`);
-    if (!matchesDashboard(health, profile)) system.print(`Would start the dashboard at http://127.0.0.1:${answers.Q9.port}/.`);
+    if (!matchesDashboard(health, profile)) system.print(`Would start the dashboard at ${ownerOrigin(profile.state, answers.Q9.port)}/.`);
     system.print(answers.Q15
       ? 'Would register a per-user dashboard task at logon and system start where permitted, with a check every 5 minutes.'
       : previous?.dashboardTask ? 'Would remove the dashboard autostart task.' : 'Dashboard autostart disabled.');
@@ -1503,9 +1696,10 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     }
     if (profile.unfinished) { delete profile.unfinished; saveProfile(profile); }
     system.print(`${formatVersion(version,releaseCommit,release?.activatedAt)} in ${profile.root}\nState: ${profile.state}\nConfiguration: ${profile.config}\n` +
-      `Command: ${join(profile.prefix, 'crucible.cmd')}\nDashboard: http://127.0.0.1:${answers.Q9.port}/\n` +
+      `Command: ${join(profile.prefix, 'crucible.cmd')}\nDashboard: ${ownerOrigin(profile.state, answers.Q9.port)}/\n` +
       `Use the command shown above for dashboard, update and uninstall. Select this checkout with --install "${profile.root}" for update and uninstall.\n` +
       `Superagent skill: ${source}`);
+    system.print(`Codebase Memory limits: ${codebaseMemoryLimitsText(resolveCodebaseMemoryLimits(system.env.LOCALAPPDATA))}. Change them with codebaseMemoryLimits in ${profile.config}.`);
     system.print(profile.channel === 'canary' ? 'Release channel: canary. Updates follow canary releases.' :
       'Release channel: stable. To follow canary releases, run crucible update --channel canary.');
     if (answers.Q9.origin) system.print(`To enable the selected access, run tailscale serve --bg http://127.0.0.1:${answers.Q9.port} and verify it serves ${answers.Q9.origin}.`);
@@ -1563,6 +1757,7 @@ export async function installer(args: string[], overrides: Partial<InstallerSyst
     }
     if (opts.command === 'uninstall' && !checkoutPresent(profile.root) && !readInstallation(profile.root))
       throw Error('Choose the installation checkout with CRUCIBLE_INSTALL_ROOT.');
+    if (opts.command === 'pause' || opts.command === 'resume') return await factoryControl(system, profile, opts, opts.command === 'pause');
     return await (opts.command === 'update' ? update(system, profile, opts) : uninstall(system, profile, opts));
   } catch (error) {
     const message = errorDetail(error);

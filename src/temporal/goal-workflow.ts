@@ -6,8 +6,8 @@ import type {GoalOutcomeReceipt} from '../assignment-result.ts';
 import {specificFinding} from './outcome-reason.ts';
 import {staleControlRevision,type OutcomeControlRequest,type OutcomeControlResult,
   type OutcomeControlState,type PendingOutcomeAcknowledgement} from '../temporal-outcome-control.ts';
-import {expiredOwnerResponse,type RecheckRequest,type RecheckResult} from '../owner-hold.ts';
-import type {FinalReviewHold,FinalReviewResult} from '../final-review.ts';
+import {expiredOwnerResponse,type FinalReviewAnswerResult,type RecheckRequest,type RecheckResult} from '../owner-hold.ts';
+import type {FinalReviewAnswer,FinalReviewHold,FinalReviewResult} from '../final-review.ts';
 import type {AggregateOutcomeEvidence,AggregateReviewOutcome,prepareGoalIntegration} from './goal-preparation.ts';
 import type {TicketNeedCheck,TicketSupersessionAnswer,TicketSupersessionHold} from '../ticket-need.ts';
 import {checkGoalTicket,inconclusive,ticketCheckActivities,type TicketCheckResult} from './ticket-need-workflow.ts';
@@ -16,7 +16,7 @@ import {integrationCollectionMs,integrationMessageMs,integrationPublicationHold,
   overlappingTickets,ticketIntegrationUpdate,withdrawTicketIntegration,type IntegratedDelivery,type IntegrationPublicationHold,type IntegrationUpdate,
   type TicketIntegrationGroup,type TicketIntegrationMember,type TicketIntegrationStep} from './ticket-integration.ts';
 import {acknowledgeGoalPause,amendInstruction,goalPrerequisites,holdResumeGranted,inheritGoalPause,outcomeHold,
-  invocationProof,runFinalGoalReview,setAssignmentPaused,
+  acceptedEvidence,acceptReviewerPass,invocationProof,runFinalGoalReview,setAssignmentPaused,
   type AwaitFinalReviewEvidence,type GoalManifest,type GoalOutcome,type InvocationOutcome,type PauseAcknowledgement} from './invocation-workflow.ts';
 
 const goalPreparation=proxyActivities<{
@@ -90,7 +90,9 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   const startedWithPendingWorkPatch=workflowInfo().unsafe.isReplaying&&patched('interruptible-pending-outcome-work');
   const interruptiblePendingWork=()=>startedWithPendingWorkPatch||patched('interruptible-pending-outcome-work-at-use');
   let pausedByUser=false,controlRevision=0,activeStages=0,unconfirmedVerifierStop=false;
-  let aggregateHold:FinalReviewHold|undefined,holdSequence=0,recheckRequested=false;
+  let aggregateHold:FinalReviewHold|undefined,holdSequence=0,recheckRequested=false,acceptRequested=false;
+  // The Verifier's recorded evidence of each delivered outcome: what an owner's acceptance of the final reviewer's pass stands on (#61).
+  const recordedEvidence=new Map<string,string[]>();
   let admission:{key:string;scope:CancellationScope}|undefined;
   let integrationRun:{members:TicketIntegrationMember[];scope:CancellationScope;reason?:string;
     publicationHold?:(request:IntegrationPublicationHold)=>Promise<void>}|undefined;
@@ -137,6 +139,18 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   },{validator:(request?:RecheckRequest)=>{
     if(!request?.rejectIfUnavailable)return;
     const reason=recheckUnavailable(request.hold);
+    if(reason)throw new Error(reason);
+  }});
+  const acceptUnavailable=(request:FinalReviewAnswer)=>{
+    if(!aggregateHold||request.hold!==aggregateHold.id)return 'That final review hold is no longer open.';
+    if(!aggregateHold.ask?.suggestions.some(item=>item.id===request.answer&&item.acceptFinalReview))return 'That answer is not offered for this final review.';
+    if(pausedByUser||recheckRequested||acceptRequested)return 'There is no final review ready for that answer.';
+  };
+  setHandler(defineUpdate<FinalReviewAnswerResult,[FinalReviewAnswer]>('answerFinalReview'),(request:FinalReviewAnswer):FinalReviewAnswerResult=>{
+    acceptRequested=true;
+    return patched('final-review-answer-result')?{status:'answer-accepted'}:{status:'recheck-requested'};
+  },{validator:(request:FinalReviewAnswer)=>{
+    const reason=acceptUnavailable(request);
     if(reason)throw new Error(reason);
   }});
   setHandler(acknowledgeGoalPause,ack=>{
@@ -793,6 +807,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
             ??`The ${role} ${result.state==='completed'?'exited':'ended '+result.state} with exit code ${result.exitCode??'unavailable'}, without a result; evidence: ${result.directory}`;
           receipt.reason=reason.slice(0,2000);
         }
+        if(delivered&&result.verification?.pass&&result.verification.evidence?.length)recordedEvidence.set(item.key,result.verification.evidence);
         if(receipt.status!=='Blocked'&&result.verification?.candidate&&receipt.evidenceDirectory){
           evidence.set(item.key,{...receipt,candidate:result.verification.candidate,
               briefRevision:1+(result.amendment?.revision??0),amendments:result.amendment?.instructions,
@@ -912,11 +927,13 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   if(remaining.length>1&&blocked.length===0){
     const awaitEvidence:AwaitFinalReviewEvidence=async (waiting,deadline)=>{
       activeStages--;
-      aggregateHold={id:`H${++holdSequence}`,kind:'recheck',reason:waiting.reason,resumeCondition:waiting.resumeCondition};
+      aggregateHold={id:`H${++holdSequence}`,kind:'recheck',reason:waiting.reason,resumeCondition:waiting.resumeCondition,
+        ...(waiting.acceptPass?{ask:acceptReviewerPass}:{})};
       try{
         const remaining=deadline-Date.now();
-        return remaining>0&&await condition(()=>recheckRequested,remaining)?'recheck':'expired';
-      }finally{aggregateHold=undefined;recheckRequested=false;activeStages++;}
+        if(!(remaining>0&&await condition(()=>recheckRequested||acceptRequested,remaining)))return 'expired';
+        return acceptRequested?'accepted':'recheck';
+      }finally{aggregateHold=undefined;recheckRequested=false;acceptRequested=false;activeStages++;}
     };
     const boundary=async()=>{
       if(!pausedByUser)return;
@@ -937,7 +954,9 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
     const reviewOutcomes=outcomes.flatMap<AggregateReviewOutcome>(({key,status,reason})=>
       status==='Cancelled'?[{key,status,reason}]:evidence.get(key)??[]);
     try{aggregate=await runFinalGoalReview(manifest,reviewOutcomes,executeVerifier,awaitEvidence,boundary,
-      undefined,reviewOwnerTimeoutMs);}
+      undefined,reviewOwnerTimeoutMs,undefined,
+      // Each delivered outcome's source review passed with observed evidence; the owner's acceptance stands on it.
+      [...recordedEvidence].flatMap(([key,lines])=>acceptedEvidence(key,lines)),'goal-final-review-accept');}
     finally{activeStages--;}
     if(pausedByUser)await condition(()=>!pausedByUser);
     return {outcomes,aggregate};

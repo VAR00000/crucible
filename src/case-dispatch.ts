@@ -136,7 +136,7 @@ export function applyCasePlanning(project:CasePolicy,intake:CaseDraft & CaseHist
   const hold=caseQuestion(ticket,{...intake,caseAnswers});
   const caseHold=hold.exhausted?hold:held&&previous?{...previous,key:ticket.identity}
     :named?{key:ticket.identity,question:reply.message.trim(),...(hold.ambiguity?{ambiguity:true as const}:{})}:hold;
-  const repeatedDecision=previous?.exhausted&&previousIdentity===caseHold.key;
-  return {...reply,brief:draft.brief,plan:draft.plan,ready:false,start:false,ownerPending:!repeatedDecision,
+  // An exhausted hold stays open to a new answer, which issues another planning turn, so it always stays pending for its owner.
+  return {...reply,brief:draft.brief,plan:draft.plan,ready:false,start:false,ownerPending:true,
     message:caseHold.question,caseHold,caseAnswers};
 }

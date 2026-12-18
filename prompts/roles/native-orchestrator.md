@@ -11,7 +11,7 @@ A request is settled when you can write its outcome and observable acceptance fr
 Save each substantive response through `factory-answer` before your final reply:
 
 - While discussing: `result` holds `message`, complete retained `notes` and `ready:false`.
-- Once settled: add `ready:true` and `brief:{outcome,acceptance,dependencies:[],ticket}`, with a top-level `plan` for several outcomes. If validation refuses the answer, correct it from the feedback and resubmit within the captured turn. Give the human the returned ticket URLs and any `ticketNotice` once.
+- Once settled: add `ready:true` and `brief:{outcome,acceptance,dependencies:[],ticket}` (`dependencies`: `projectGoals` IDs from status), with a top-level `plan` for several outcomes. If validation refuses it, correct it from the feedback and resubmit in the captured turn. Give the human the returned ticket URLs and any `ticketNotice` once.
 - Set `ownerPending:true` for an open question, decision or draft awaiting confirmation, otherwise `false`.
 - If the person explicitly wants discussion or planning without execution, set `discussionOnly:true`. This persists across turns. Set `discussionOnly:false` when they ask to proceed.
 - Respect explicit pauses and cancellations.

@@ -3,6 +3,7 @@ import {readSuperagentChatCommand} from './backend-config.ts';
 import {claudeExecutable,claudeSessionLookup} from './claude-sessions.ts';
 import {remoteWriterRunnerLabel} from './remote-writer-runner.ts';
 import {superagentEnvironment} from './superagent-launcher.ts';
+import {renderResume} from './superagent-resume.ts';
 import type {ChatClaim} from './watch-queue.ts';
 
 /** The Claude Code session listing that the chat sender addresses; tests replace both together. */
@@ -27,6 +28,8 @@ function clip(value:string,bytes:number){
 
 export function chatMessage(claim:ChatClaim) {
   if('replacement' in claim)return `Crucible: This chat was replaced for superagent ${claim.name} (event ${claim.eventId}).`;
+  // One catch-up message instead of one per event; its content is what `crucible superagent resume --json` prints (public #55).
+  if('summary' in claim)return renderResume(claim.summary.digest);
   const {kind,goal,reason,id,relatedEvent,note,resolution,warningKey,detail}=claim.event;
   const project=clip(claim.event.project??'none',120),ticket=clip(claim.event.ticket??'none',120);
   if(kind==='remote-writer-request'&&claim.event.remoteWriter){
@@ -43,7 +46,21 @@ export function chatMessage(claim:ChatClaim) {
     `Project: ${project}`,`Goal: ${clip(goal??'none',120)}`,`Ticket: ${ticket}`,`Reason: ${clip(reason,300)}`,
     // The event's JSON keeps the full warning text; the chat line shows its start.
     ...kind==='banner'&&detail?[`Warning: ${clip(detail,300)}`]:[],...kind==='banner'&&warningKey?[`Warning key: ${clip(warningKey,120)}`]:[],
+    // A round of a human-facing skill route is the owner's (public #77): it reaches them in full, and only their decisions answer it.
+    ...kind==='needs-owner'&&claim.event.audience==='owner'?[`Route: ${clip(claim.event.route??'grilling',60)}`,
+      'Audience: owner. Read the brief, put every question to the owner in full (context, options, recommendation) in the chat, never condensed, '+
+      'and answer only with their own decision for each question as ownerDecisions.']:[],
   ];
+  // The owner's copy of this superagent's own escalation: plain text for the owner, nothing to claim or answer (public #59).
+  if(kind==='escalation'&&claim.event.superagent===claim.name)
+    return [`Crucible: needs you (escalation ${id}${relatedEvent?` for event ${relatedEvent}`:''})`,`Project: ${project}`,`Goal: ${clip(goal??'none',120)}`,
+      `Reason: ${clip(reason,600)}`,'Superagent '+claim.name+' handed this decision to the owner. Tell the owner now. It is not yours to claim or answer; the owner decides on the dashboard.'].join('\n');
+  // A start grant that a delivery made stale: the holder did not raise it (public #52). Owner authority for the project re-approves it (#67, #929).
+  if(kind==='escalation'&&claim.event.grantHolder===claim.name)
+    return [`Crucible: your start grant went stale (event ${id})`,`Project: ${project}`,`Goal: ${clip(goal??'none',120)}`,
+      `What changed: ${clip(reason,420)}`,
+      'With owner authority for this project, re-approve it yourself with the command the brief names. Otherwise tell the owner now: they re-approve it on the dashboard Superagent page or with the permissions command. Until then intakes are refused.',
+      `crucible superagent brief ${id} --as ${claim.name}`].join('\n');
   if(kind==='remote-writer-cancelled'){
     const session=claim.event.remoteWriterSession;
     return [...lines,`Request event: ${relatedEvent}`,
@@ -60,6 +77,10 @@ export function chatMessage(claim:ChatClaim) {
       'Follow the crucible-intake skill: claim, run crucible intake with the request (or ask the owner), then',
       `crucible superagent complete ${id} --intake <id> --reason "<result>" --as ${claim.name}`].join('\n');
   }
+  // A delivered goal's ending is information: the chat acts on it (the owner's next step), with nothing to claim (public #83).
+  if(kind==='goal-ended'&&claim.event.state==='delivered')
+    return [...lines,'State: delivered',...claim.event.commit?[`Commit: ${clip(claim.event.commit,80)}`]:[],
+      'Nothing to claim or answer. Continue the plan that waited on this goal.'].join('\n');
   if(kind==='hold-resolved'&&resolution){
     lines.push(`Resolved event: ${relatedEvent}`,`Resolved by ${resolution.actor} at ${resolution.at}`,`Decision: ${clip(resolution.decision,300)}`);
     if(note)lines.push(clip(note,300));
