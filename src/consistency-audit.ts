@@ -4,10 +4,12 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
 import {endedCiExportLock} from './ci-export-lock.ts';
+import {deliveryMatch} from './delivery-match.ts';
+import {distributionRoot} from './installation-profile.ts';
 import {GitDelivery} from './git.ts';
 import {intakeProject} from './intake-workflow.ts';
 import {samePath,stateLocation} from './path-identity.ts';
-import {FactoryStore,type Intake,type TemporalAdmission} from './store.ts';
+import {FactoryStore,localLandingKey,type Intake,type TemporalAdmission} from './store.ts';
 import {closeHandledWatchWarning,handledWatchWarnings} from './superagent-queue.ts';
 import {reconcileDeliveryStart,recordedGoalChild,recordedTemporalAssignment,withTemporalIntake} from './temporal-assignment-status.ts';
 import {deliveryStartProblem,deliveryState} from './delivery-start.ts';
@@ -19,9 +21,10 @@ import {checkWatchQueueLocation} from './watch-security.ts';
 
 type Field='temporalTurn'|'temporalAdmission';
 type Kind='intake-closed'|'goal-closed'|'warning-handled'|'delivery-missing'|'lock-ended'|'delivery-start';
-interface Finding {kind:Kind;line:string;repair?:()=>boolean|Promise<boolean>}
+interface Finding {kind:Kind;line:string;repair?:()=>boolean|Promise<boolean>;goal?:string;outcome?:string}
 interface Binding {address:string;namespace:string;taskQueue:string}
-type Options={address?:string;env?:NodeJS.ProcessEnv;offline?:boolean;namespace?:string};
+/** `install` is the installation the dashboard reads `main` from for a delivery that has no feature branch (the distribution root unless a test says otherwise). */
+type Options={address?:string;env?:NodeJS.ProcessEnv;offline?:boolean;namespace?:string;install?:string};
 const git=new GitDelivery();
 
 function currentRun(store:FactoryStore,id:string,field:Field,retained:TemporalAdmission){
@@ -65,7 +68,7 @@ async function goalReceipts({execution,handle}:RecordedGoal){
   return receipts;
 }
 
-async function applyGoalDeliveries(client:WorkflowClient,store:FactoryStore,intake:Intake,signal?:AbortSignal,env?:NodeJS.ProcessEnv){
+async function applyGoalDeliveries(client:WorkflowClient,store:FactoryStore,intake:Intake,signal?:AbortSignal,env?:NodeJS.ProcessEnv,install=distributionRoot){
   const retained=intake.temporalAdmission!;
   const recorded=await recordedTemporalAssignment(client,store,intake.id);
   const receipts=await goalReceipts(recorded);
@@ -80,7 +83,9 @@ async function applyGoalDeliveries(client:WorkflowClient,store:FactoryStore,inta
     const commit=deliveryCommit(store,intake,receipt)??fullCommit(binding.settlement?.commit)??
       retainedPublication(receipt,report,retained.runId)??
       await publishedCommit(client,recorded.execution,receipt);
-    if(commit&&await git.containsDelivery(project,commit)&&canSettle()){
+    // The same squash-aware decision as the dashboard and the audit below (#66).
+    if(commit&&await deliveryMatch(project,install,commit,undefined,receipt.deliveredCommits??binding.settlement?.deliveredCommits,
+      !!receipt.satisfaction||binding.settlement?.alreadySatisfied===true,git)!=='missing'&&canSettle()){
       await settleObservedDelivery(store,intake.id,{...receipt,deliveredCommit:commit},{capturedProject:project,canSettle,env});
     }
   }
@@ -147,7 +152,7 @@ export function auditConsistency(store:FactoryStore,options?:Options){
 }
 
 export async function auditStateConsistency(state:string,store:FactoryStore|undefined,
-  {address,env=process.env,offline=false,namespace}:Options={}){
+  {address,env=process.env,offline=false,namespace,install=distributionRoot}:Options={}){
   const findings:Finding[]=[],unavailable:string[]=[];
   const repairStore=async (apply:(writer:FactoryStore)=>Promise<boolean>)=>{
     if(!store)return false;
@@ -173,6 +178,7 @@ export async function auditStateConsistency(state:string,store:FactoryStore|unde
   }
 
   const reports=retainedTicketReports(state);
+  const checks:{intake:Intake;key:string;commit:string;base?:string;retained?:string[];satisfied:boolean}[]=[];
   const projects=new Map(store?.projects().map(project=>[project.id,project]));
   if(store)for(const intake of store.intakes()){
     const admission=intake.temporalAdmission;
@@ -231,7 +237,7 @@ export async function auditStateConsistency(state:string,store:FactoryStore|unde
               }
               const {execution}=await recordedTemporalAssignment(client,writer,intake.id,field);
               if(!isClosed(execution.status.name)||!watcher)return false;
-              if(retained.workflowType==='goalWorkflow')await applyGoalDeliveries(client,writer,intake,undefined,env);
+              if(retained.workflowType==='goalWorkflow')await applyGoalDeliveries(client,writer,intake,undefined,env,install);
               if(!currentRun(writer,intake.id,field,retained))return false;
               return writeWatcher(state,watcher,db=>db.prepare(`UPDATE watch_checkpoint
                 SET document=json_set(document,'$.active',json((SELECT json_group_array(value)
@@ -245,34 +251,62 @@ export async function auditStateConsistency(state:string,store:FactoryStore|unde
           unavailable.push(`Could not verify the Temporal workflow for ${planning?'intake':'goal'} ${intake.id}.`);
       }
     }
-    const deliveries=new Map<string,Set<string|undefined>>();
-    const add=(key:string,commit:string|undefined)=>{
-      const commits=deliveries.get(key)??new Set<string|undefined>();
-      commits.add(fullCommit(commit));
-      deliveries.set(key,commits);
+    // What the dashboard also knows of a delivery: its recorded base, retained range and whether it was already satisfied.
+    interface Delivery {commit?:string;base?:string;retained?:string[];satisfied:boolean}
+    const deliveries=new Map<string,Delivery[]>();
+    const add=(key:string,commit:string|undefined,more:Partial<Delivery>={})=>{
+      const known=deliveries.get(key)??[];
+      const full=fullCommit(commit);
+      const same=known.find(item=>item.commit===full);
+      if(same)Object.assign(same,{base:same.base??more.base,retained:same.retained??more.retained,satisfied:same.satisfied||!!more.satisfied});
+      else known.push({commit:full,satisfied:false,...more});
+      deliveries.set(key,known);
     };
+    const publicationBase=(key:string,commit:string|undefined)=>report?.progress?.find(progress=>progress?.key===key)?.events
+      ?.findLast(event=>event?.stage==='Delivered'&&event.candidate===commit&&event.base)?.base;
     for(const receipt of [...savedReceipts,...observedReceipts]){
-      if(receipt?.status==='Delivered')add(receipt.key,deliveryCommit(store,intake,receipt)??
-        fullCommit(tickets.find(ticket=>ticket.outcome===receipt.key)?.settlement?.commit)??
-        retainedPublication(receipt,report,run)??publications.get(receipt.key));
+      if(receipt?.status!=='Delivered')continue;
+      const settlement=tickets.find(ticket=>ticket.outcome===receipt.key)?.settlement;
+      const commit=deliveryCommit(store,intake,receipt)??fullCommit(settlement?.commit)??
+        retainedPublication(receipt,report,run)??publications.get(receipt.key);
+      add(receipt.key,commit,{base:publicationBase(receipt.key,commit),retained:receipt.deliveredCommits??settlement?.deliveredCommits,
+        satisfied:!!receipt.satisfaction||settlement?.alreadySatisfied===true});
     }
     for(const {outcome,settlement} of tickets){
-      if(settlement?.outcome==='Delivered'&&!settlement.pending)add(outcome,settlement.commit);
+      if(settlement?.outcome==='Delivered'&&!settlement.pending)add(outcome,settlement.commit,{base:publicationBase(outcome,settlement.commit),
+        retained:settlement.deliveredCommits,satisfied:settlement.alreadySatisfied===true});
     }
     for(const {id,phase,deliveredCommit} of store.conversationAssignments(intake)){
       if(phase==='Delivered')add(id,deliveredCommit);
     }
-    const checked=new Map<string,boolean>();
-    for(const [key,commits] of deliveries)for(const commit of commits)try{
-      if(!commit){
-        if(commits.size===1)unavailable.push(`Delivery not verifiable for ${key} on goal ${intake.id}. No delivered commit was retained.`);
-        continue;
+    // Goals recorded before projects had ids (activation fixtures, old stores) have no project, so no landings either.
+    const landings=intake.project?store.ticketLandings(intake.project):new Map<string,{commit?:string}>();
+    for(const [key,list] of deliveries){
+      const binding=tickets.find(ticket=>ticket.outcome===key);
+      // An owner's hand landing (`crucible land`) is the recorded way out of an unconfirmed delivery.
+      const landed=landings.get(binding?.ticket?binding.ticket.url:localLandingKey(intake.id,key));
+      if(landed?.commit){deliveries.delete(key);continue;}
+      for(const item of list){
+        if(!item.commit){
+          if(list.length===1)unavailable.push(`Delivery not verifiable for ${key} on goal ${intake.id}. No delivered commit was retained.`);
+          continue;
+        }
+        checks.push({intake,key,...item,commit:item.commit});
       }
-      if(!checked.has(commit))checked.set(commit,await git.containsDelivery(intakeProject(store,intake),commit));
-      if(!checked.get(commit))findings.push({kind:'delivery-missing',
-        line:`Delivery ${key} for goal ${intake.id} has no matching change on the target branch or main for commit ${commit}.`});
-    }catch{unavailable.push(`Could not verify the target branch or main for delivery ${key} on goal ${intake.id}.`);}
+    }
   }
+  // The squash check of a stacked goal reads the other goals' delivered commits, so it runs once every goal is read.
+  const pool=(project:string)=>[...new Set(checks.filter(item=>item.intake.project===project).reverse().map(item=>item.commit))];
+  const confirmed=new Map<string,Promise<string>>();
+  for(const {intake,key,commit,base,retained,satisfied} of checks)try{
+    const selected=intakeProject(store!,intake);
+    const identity=JSON.stringify([selected.repo,selected.target,selected.delivery?.integration,commit,base,retained,satisfied]);
+    if(!confirmed.has(identity))confirmed.set(identity,deliveryMatch(selected,install,commit,base,retained,satisfied,git,()=>pool(intake.project)));
+    if(await confirmed.get(identity)==='missing')findings.push({kind:'delivery-missing',goal:intake.id,outcome:key,
+      line:`Delivery ${key} for goal ${intake.id} is unconfirmed on the target branch or main for commit ${commit}: it may have been squash-merged `+
+        `together with other changes. If its change is on the target, record it with crucible land ${intake.id} <base>..<tip> --outcome ${key} `+
+        '(<base>..<tip> is the target range that holds the change).'});
+  }catch{unavailable.push(`Could not verify the target branch or main for delivery ${key} on goal ${intake.id}.`);}
   if(store)for(const repository of ciRepositories(store))try{
     const lock=endedCiExportLock(repository,env);
     if(lock)findings.push({kind:'lock-ended',line:`The CI export lock on ${repository} is still held after the worker for ${lock.ticket} ended.`,

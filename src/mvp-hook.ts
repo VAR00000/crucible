@@ -105,7 +105,7 @@ function codebaseMemoryAnalysis(name:string,args:Record<string,unknown>,policy:M
   const required=tool==='get_code_snippet'?args.qualified_name:tool==='search_code'?args.pattern:undefined;
   const valid=args.project===memory.project&&(!['get_code_snippet','search_code'].includes(tool)||text(required))
    &&Object.entries(args).every(([key,value])=>key==='project'||Object.hasOwn(allowed,key)&&allowed[key]!(value));
-  return valid?{mutability:'read'}:{mutability:'unknown',analysisReason:'codebase_memory_read_arguments_unbound'};
+  return valid?{mutability:'read'}:{mutability:'unknown',analysisReason:`codebase_memory_read_arguments_unbound: ${tool} takes project "${memory.project}" and only ${Object.keys(allowed).join(', ')||'no other arguments'}`};
  }
  return {mutability,analysisReason:'codebase_memory_tool_not_allowlisted'};
 }

@@ -162,19 +162,37 @@ function worktreeModules(root:string):RuleFile[]{
   });
 }
 
-/** A rule file split at its `## ID` headings; a `##` line inside fenced code stays part of the rule. */
-function ruleSections(text:string):{intro:string;parts:string[]}{
-  const sections:string[][]=[[]];
+/**
+ * A rule file split at its `## ID` headings; a `##` line inside fenced code stays part of the rule. Each part keeps the
+ * 1-based line of its heading. Text before the first heading (a `# Title` and intro prose) is not a rule (public #86).
+ */
+function ruleSections(text:string):{intro:string[];parts:{line:number;text:string}[]}{
+  const sections:{line:number;lines:string[]}[]=[{line:0,lines:[]}];
   let fence:string|undefined;
-  for(const line of text.replace(/^\uFEFF/,'').replaceAll('\r\n','\n').split('\n')){
+  text.replace(/^\uFEFF/,'').replaceAll('\r\n','\n').split('\n').forEach((line,at)=>{
     const opening=/^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1],closing=/^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
     if(!fence&&opening)fence=opening;
     else if(fence&&closing&&closing[0]===fence[0]&&closing.length>=fence.length)fence=undefined;
     const heading=!fence&&/^##[ \t]+(.*)$/.exec(line);
-    if(heading)sections.push([heading[1]!]);else sections.at(-1)!.push(line);
-  }
+    if(heading)sections.push({line:at+1,lines:[heading[1]!]});else sections.at(-1)!.lines.push(line);
+  });
   const [intro,...parts]=sections;
-  return {intro:intro!.join('\n').trim(),parts:parts.map(lines=>lines.join('\n'))};
+  return {intro:intro!.lines,parts:parts.map(({line,lines})=>({line,text:lines.join('\n')}))};
+}
+
+/**
+ * The first line that looks like a mistyped rule heading (`##LEDGER-001`, `### LEDGER-001`, ` ## LEDGER-001`) outside fenced code,
+ * with its 1-based file line; `offset` is the file line just before `lines`.
+ */
+function misformedHeading(lines:readonly string[],offset:number,levels='2,6'):{line:number;text:string}|undefined{
+  const heading=new RegExp(`^ {0,3}#{${levels}}[ \\t]*[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\\d+[ \\t]*$`);
+  let fence:string|undefined;
+  for(const [at,line] of lines.entries()){
+    const opening=/^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1],closing=/^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+    if(!fence&&opening){fence=opening;continue;}
+    if(fence){if(closing&&closing[0]===fence[0]&&closing.length>=fence.length)fence=undefined;continue;}
+    if(heading.test(line))return {line:offset+at+1,text:line.trim()};
+  }
 }
 
 /** A named rule's ID in docs/invariants, such as `LEDGER-001`. */
@@ -187,10 +205,14 @@ function moduleRules(modules:RuleFile[],used:Map<number,string>,warnings:string[
   const invariants:Invariant[]=[];
   for(const {source,text} of modules){
     const {intro,parts}=ruleSections(text);
-    if(!parts.length||intro&&!/^# [^\n]+$/.test(intro))throw Error(source+' needs ## AREA-001 headings.');
+    // A title and intro prose before the first rule are allowed and ignored; the error names the real cause (public #86).
+    // A mistyped heading after the first rule would otherwise fold that rule's text silently into the rule above it.
+    const misformed=misformedHeading(intro,0)??parts.map(part=>misformedHeading(part.text.split('\n').slice(1),part.line,'1,6')).find(Boolean);
+    if(misformed)throw Error(`${source} line ${misformed.line}: "${misformed.text.slice(0,80)}" is not a rule heading; write it as "## ${misformed.text.replace(/^#+\s*/,'').slice(0,60)}".`);
+    if(!parts.length)throw Error(`${source} has no rule headings: start each rule with a line such as "## LEDGER-001".`);
     for(const part of parts){
-      const [heading,...lines]=part.split('\n'),id=heading!.trim();
-      if(!NAMED_INVARIANT_ID.test(id))throw Error('Invalid invariant ID in '+source+': '+id);
+      const [heading,...lines]=part.text.split('\n'),id=heading!.trim();
+      if(!NAMED_INVARIANT_ID.test(id))throw Error(`Invalid invariant ID in ${source} line ${part.line}: "## ${id.slice(0,80)}" must be an uppercase ID ending in a hyphen and digits, such as LEDGER-001.`);
       const index=namedInvariantIndex(id);
       if(used.has(index))throw Error('Duplicate invariant ID or index collision: '+id+' in '+source+' and '+used.get(index));
       used.set(index,source);
@@ -222,18 +244,39 @@ function collectRules(document:string|undefined,modules:()=>RuleFile[]){
 }
 
 export function committedInvariants(cwd:string,commit:string):Invariant[]{
+  return committedRules(cwd,commit).invariants;
+}
+
+/**
+ * Why a commit's named rules in docs/invariants cannot be read, or undefined when they load (or there are none). A candidate that
+ * changes those files and leaves them unreadable silently drops every named rule, so the Runner rejects it (public #86).
+ * A failing Git command throws instead: it says nothing about the rules.
+ */
+export function committedRuleError(cwd:string,commit:string):string|undefined{
+  return committedRules(cwd,commit).moduleError;
+}
+
+/** True for a changed path the named-rule reader reads: a Markdown file under docs/invariants/. */
+export const isNamedRuleFile=(path:string)=>{
+  const normal=path.replaceAll('\\','/');
+  return normal.startsWith(moduleDirectory+'/')&&/\.md$/i.test(normal);
+};
+
+function committedRules(cwd:string,commit:string){
   if(!/^[a-f\d]{7,64}$/i.test(commit))throw Error('Expected a commit.');
   const git=repositoryGit(cwd,installedGit(cwd));
   const entries=git(['ls-tree','-z',commit,'--',moduleDirectory+'/']).split('\0');
   const modules:RuleFile[]=[];
+  let irregular:string|undefined;
   for(const entry of entries){
     if(!/\.md$/i.test(entry))continue;
     const match=/^100(?:644|755) blob ([a-f\d]+)\t(.+)$/s.exec(entry);
-    if(!match)throw Error('Expected a regular invariant file.');
+    if(!match){irregular??='Expected a regular invariant file.';continue;}
     modules.push({source:match[2]!,text:git(['cat-file','blob',match[1]!])});
   }
   const root=git(['ls-tree',commit,'--','ARCHITECTURE.md']);
-  return collectRules(root?git(['show',commit+':ARCHITECTURE.md']):undefined,()=>modules).invariants;
+  // An irregular rule file is a rule error (reported like an invalid file); Git failures above throw.
+  return collectRules(root?git(['show',commit+':ARCHITECTURE.md']):undefined,()=>{if(irregular)throw Error(irregular);return modules;});
 }
 
 /** Where to find invariants with a mistaken scope: numbered ones by number, named ones by file and ID. */

@@ -159,7 +159,7 @@ test('the Factory refreshes the exact worktree graph through the CLI with the sh
   return {stdout:JSON.stringify({content:[{type:'text',text:JSON.stringify({project,nodes:49,edges:87,status:'indexed'})}],isError:false})};
  });
  assert.deepEqual(seen!.args,['cli','--quiet','--json','index_repository',JSON.stringify({repo_path:resolve(workspace),name:project})]);
- assert.equal(seen!.options.timeout,5000);
+ assert.equal(seen!.options.ceilingMs,5000);
  assert.equal((seen!.options.env as NodeJS.ProcessEnv).CBM_CACHE_DIR,codebaseMemoryCacheRoot(environment));
  assert.equal(result.status,'indexed');assert.equal(result.nodes,49);assert.equal(result.project,project);
  const failed=await refreshCodebaseMemoryIndex('pinned.exe',workspace,environment,5000,async()=>({stdout:JSON.stringify({content:[{type:'text',text:'repo_path is required'}],isError:true})}));
@@ -210,7 +210,7 @@ test('the listing spends one refresh budget across pages',async()=>{
  const workspace=resolve('work'),projects=Array.from({length:500},(_,i)=>({name:'project-'+i,root_path:workspace}));
  const timeouts:number[]=[];let remaining=5500;
  await observeCodebaseMemoryProject('pinned.exe',workspace,{},async(_executable,_args,options)=>{
-  timeouts.push(Number(options?.timeout));remaining-=3000;
+  timeouts.push(Number(options?.ceilingMs));remaining-=3000;
   return {stdout:JSON.stringify({content:[{type:'text',text:JSON.stringify({projects:timeouts.length===1?projects:[]})}]})};
  },()=>remaining);
  assert.deepEqual(timeouts,[5500,2500]);
@@ -371,6 +371,21 @@ test('off switch and pre-existing exported graph do not install, index or modify
  const before=await prepareCodebaseMemory(root,true,{localAppData:local});
  assert.equal(before.status,'degraded');assert.match(before.reason!,/existing-exported-graph-may-be-rewritten/);
  assert.equal(await import('node:fs').then(fs=>fs.readFileSync(graph,'utf8')),'authored');
+});
+
+test('setup creates a chosen runtime directory that does not exist yet off Windows',{skip:process.platform==='win32'},async t=>{
+ // A missing CBM_RUNTIME_DIR failed every graph call ("secure CLI coordination could not be created") and left all roles degraded.
+ const root=mkdtempSync(join(tmpdir(),'hf-codebase-memory-runtime-')),local=join(root,'local'),program=join(local,'Programs','codebase-memory-mcp','0.0.1');
+ const executable=join(program,codebaseMemoryBinary());mkdirSync(program,{recursive:true});writeFileSync(executable,'#!/bin/sh\n',{mode:0o755});
+ writeFileSync(join(local,'Programs','codebase-memory-mcp','installed.json'),JSON.stringify({version:'0.0.1',executable,
+  sha256:createHash('sha256').update(readFileSync(executable)).digest('hex')}));
+ const runtime=join(root,'runtime','nested'),previous=process.env.CBM_RUNTIME_DIR;process.env.CBM_RUNTIME_DIR=runtime;
+ t.after(()=>{if(previous===undefined)delete process.env.CBM_RUNTIME_DIR;else process.env.CBM_RUNTIME_DIR=previous;rmSync(root,{recursive:true,force:true});});
+ const workspace=join(root,'workspace');mkdirSync(workspace);
+ const result=await prepareCodebaseMemory(workspace,true,{localAppData:local});
+ assert.equal(result.status,'ready',result.reason);
+ assert.ok(existsSync(runtime));
+ assert.equal((await import('node:fs')).statSync(runtime).mode&0o777,0o700);
 });
 
 test('pinned release setup falls back to source when response headers stall',async t=>{

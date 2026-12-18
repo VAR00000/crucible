@@ -8,6 +8,9 @@ import {copilotSessionArgs} from './copilot-session.ts';
 import {engineeringGuidance,engineeringMethods,instructionRoot,nativeSkillRoot,rolePromptsDirectory,withPlanningCases} from './engineering-skills.ts';
 import {intakeSteeringInstruction,routeSuggestion} from './intake-workflow.ts';
 import {planningBudgetLine} from './invocation-cost.ts';
+import {projectGoalsContext} from './goal-dependencies.ts';
+import {stateLocation} from './path-identity.ts';
+import type {FactoryStore} from './store.ts';
 import {architectureRules,architectureRulesLine,recordedArchitecture} from './architecture.ts';
 import {readLessons} from './lessons.ts';
 import {hasMvpReviewPolicy,type MvpReviewBinding} from './mvp-verdict.ts';
@@ -205,7 +208,7 @@ export const copilotIntakeCommand: IntakeCommand = (intake, project, job, jobs =
         environmentsLine(project.environments), store ? planningBudgetLine(store, intake) : undefined].filter(Boolean).join(' ')
       + (readLessons(project.repo) ? ` Project lessons (read in full): ${join(project.repo,'.factory','lessons.md')}.` : '')
       + sourceInstructions
-      + `\n\nPinned methods:\n${skills.prompt}\nContext:\n${JSON.stringify({ project, intake }, null, 2)}`,
+      + `\n\nPinned methods:\n${skills.prompt}\nContext:\n${JSON.stringify({ project, intake, ...(()=>{const projectGoals=store?projectGoalsContext(store as Pick<FactoryStore,'intakes'|'tickets'>,stateLocation(store.filename),intake):undefined;return projectGoals?.length?{projectGoals}:{};})() }, null, 2)}`,
     args: [...copilotSessionArgs(project.repo,'orchestrator',{preferences:project.modelPreferences}),'--no-ask-user', '--output-format', 'json', '--yolo', '--trust-folder',
     '--add-dir', project.repo,
     '--add-dir', skills.directory,

@@ -23,7 +23,7 @@ import {installationFile,samePath} from '../src/installation-profile.ts';
 import {processIdentity} from '../src/process-identity.ts';
 import {installedCommit,readReleaseHistory,recordStartedRelease,releaseBackupPath,releaseDatabaseManifest,releaseDatabaseSchema} from '../src/release.ts';
 import {initializedReleaseDatabaseManifest} from '../src/release-database-recording.ts';
-import {dashboardCredentials} from '../src/dashboard-auth.ts';
+import {dashboardCredentials,ownerOrigin} from '../src/dashboard-auth.ts';
 import {readDashboardRecord} from '../src/dashboard-launch.ts';
 import {installSuperagent} from '../src/superagent-install.ts';
 import {superagentDefaults} from '../src/superagent-queue.ts';
@@ -333,7 +333,7 @@ function writeRestartRelease(root: string, release: string, {entry = true, failu
     writeFileSync(join(root, worker), restartWorkerSource);
   } else {
     copyReleaseFile(sourceRoot, root, worker, workerFile);
-    for (const file of ['path-identity.ts', 'state-home.ts', 'worker-log.ts', 'dashboard-log.ts', 'windows-long-paths.ts', 'local-app-data.ts'])
+    for (const file of ['path-identity.ts', 'state-home.ts', 'worker-log.ts', 'dashboard-log.ts', 'windows-long-paths.ts', 'local-app-data.ts', 'check-owner-records.ts'])
       writeFileSync(join(root, 'src', file), 'export * from ' + JSON.stringify(new URL('../src/' + file, import.meta.url).href) + ';');
     copyReleaseFile(sourceRoot, root, 'src/worker-ownership.ts');
     copyReleaseFile(sourceRoot, root, join(dirname(worker), 'worker-queue.mjs'), 'src/temporal/worker-queue.mjs');
@@ -711,7 +711,7 @@ for (const legacyActivator of [false, true]) test(
     "      if (args[0] === 'ls-remote') return {ok: true, text: " + JSON.stringify(target + '\trefs/tags/v2.0.0') + "};",
     "      if (args.includes('FETCH_HEAD^{commit}')) return {ok: true, text: " + JSON.stringify(target) + "};",
     "      if (args[0] === 'rev-parse') return {ok: true, text: 'a'.repeat(40)};",
-    "      if (args[0] === 'fetch' || args[0] === 'diff') return {ok: true, text: ''};",
+    "      if (args[0] === 'fetch' || args.includes('diff')) return {ok: true, text: ''};",
     "      throw Error('Unexpected fixture git command ' + args.join(' '));",
     '    },',
     '  });',
@@ -1885,7 +1885,8 @@ for (const version of ['1.2.1','1.3.0','latest','1.4.0']) {
       assert.deepEqual(readdirSync(join(root,'dist')),['new']);
       const replacement=current?await serving(null):await serving();
       assert.notEqual(replacement.instance,dashboard.instance);
-      assert.ok(calls.includes(`Dashboard http://127.0.0.1:${port}/`));
+      // Only this tree's activator prints the owner origin; published activators print their own historical URL.
+      if(current)assert.ok(calls.includes(`Dashboard ${ownerOrigin(active,port)}/`),'the update prints the owner origin, not 127.0.0.1');
     } finally {
       capture.mock.restore();
       syncBuiltinESMExports();

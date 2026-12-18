@@ -129,16 +129,24 @@ test('setup status distinguishes empty, existing code without checks, ready and 
     assert.equal((await read('sample')).checks.status,'missing');
     git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Update check policy');
     // Committed checks that have not run are reported as such, not as a pending commit or as done.
-    assert.match((await read('sample')).checks.reason,/^Unit, Build.* have not run yet/);
+    assert.match((await read('sample')).checks.reason,/^Unit, Build.* have no passing run with their current command/);
     writeFileSync(file,committedConfig);
     git('add','--','crucible.json');
     git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Restore fixture policy');
   }
   writeFileSync(file,JSON.stringify({...JSON.parse(committedConfig),cleanChecks:true,timeouts:{verifier:20_000}}));
-  assert.match((await read('sample')).checks.reason,/^Unit, Build.* have not run yet/,'equivalent checks and role-only changes need no commit');
+  assert.match((await read('sample')).checks.reason,/^Unit, Build.* have no passing run with their current command/,'equivalent checks and role-only changes need no commit');
   writeFileSync(file,committedConfig);
   const queue=new WatchQueue(state,{autoOwnerWake:false});
   try{
+    // Owner authority is separate from the listening scope (public #84): an identity listening elsewhere that holds it for this project counts.
+    queue.installSuperagent({name:'elsewhere',project:'other',tool:'claude',credential:randomUUID(),tokenHash:'fixture-elsewhere',...superagentDefaults});
+    queue.superagents.permissions('elsewhere',['owner'],[],{project:'sample'});
+    const elsewhere=await read('sample');
+    assert.equal(elsewhere.superagent.owner.status,'done');
+    assert.match(elsewhere.superagent.owner.reason,/elsewhere may act as owner for this project/);
+    queue.superagents.permissions('elsewhere',[],['owner'],{project:'sample'});
+    assert.equal((await read('sample')).superagent.owner.status,'missing');
     const credential=randomUUID();
     queue.installSuperagent({name:'listener',project:'sample',tool:'claude',credential,tokenHash:'fixture',...superagentDefaults});
     const actor={name:'listener',credential};
@@ -381,7 +389,7 @@ test('setup status verifies saved checks and recommends budgets for known models
   assert.equal(unchecked.checks.results,undefined);
   assert.equal(unchecked.checks.status,'missing');
   assert.deepEqual(unchecked.checks.unverified,['fails','passes']);
-  assert.match(unchecked.checks.reason,/fails, passes have not run yet.*--verify-checks/);
+  assert.match(unchecked.checks.reason,/fails, passes have no passing run with their current command.*--verify-checks/);
   assert.equal(existsSync(output),false);
   const checked=read('--verify-checks');
   assert.equal(checked.checks.status,'failing');
@@ -633,4 +641,68 @@ test('setup status says a request is not linked when the remote has a tracker bu
   assert.match(status.repository.tracker.reason,/remote supports azure-devops.*not linked.*"tracker".*--issue/s);
   assert.match(formatSetupStatus(status),/Tracker \(none\) \[declined\].*not linked/);
   assert.ok(status.readiness.some(finding=>finding.kind==='tracker'&&/not linked/.test(finding.reason)),JSON.stringify(status.readiness));
+});
+
+test('setup status checks an Azure DevOps binding at bind time: the work item type, the permission, and a working binding (public #80)',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-setup-tracker-az-')),state=join(root,'state'),repo=join(root,'sample');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(repo);
+  const git=(...args:string[])=>execFileSync('git',['-C',repo,...args],{stdio:'pipe'});
+  git('init','-b','main');
+  const tracker={type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'};
+  writeFileSync(join(repo,'crucible.json'),JSON.stringify({id:'sample',repo:'.',target:'main',tracker,checks:[]}));
+  git('add','crucible.json');
+  git('-c','user.name=t','-c','user.email=t@example.com','commit','-m','Configure Crucible');
+  t.mock.method(process,'cwd',()=>repo);
+  useGlobalConfig(t,join(root,'global.json'));
+  const {env}=fakeTrackerTools(root);
+  for(const key of ['AZ_EXECUTABLE','FAKE_TRACKER_LOG','FAKE_AZ_TYPES','FAKE_AZ_DENY_CREATE']){
+    const previous=process.env[key];
+    t.after(()=>previous===undefined?delete process.env[key]:process.env[key]=previous);
+  }
+  process.env.AZ_EXECUTABLE=env.AZ_EXECUTABLE;process.env.FAKE_TRACKER_LOG=env.FAKE_TRACKER_LOG;
+  const {readSetupStatus}=await import('../src/setup-status.ts');
+  process.env.FAKE_AZ_TYPES='Epic,Feature,Product Backlog Item,Task,Bug';
+  const scrum=await readSetupStatus(state,undefined,{localAppData:root});
+  assert.match(scrum.repository.tracker.reason,/creates Product Backlog Item work items/);
+  process.env.FAKE_AZ_TYPES='Epic,Task';
+  const unknown=await readSetupStatus(state,undefined,{localAppData:root});
+  assert.equal(unknown.repository.tracker.status,'missing');
+  assert.match(unknown.repository.tracker.reason,/cannot create tickets.*tracker\.workItemType/s);
+  process.env.FAKE_AZ_TYPES='Epic,Issue,Task';process.env.FAKE_AZ_DENY_CREATE='1';
+  const denied=await readSetupStatus(state,undefined,{localAppData:root});
+  assert.match(denied.repository.tracker.reason,/cannot create Issue work items.*Create work item/s);
+});
+
+test('setup status --verify-checks runs the mutation check with HERDR_MUTATION_FILES, as a delivery does (#74)',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-setup-mutation-')),repo=join(root,'repo'),state=join(root,'state'),file=join(repo,'crucible.json');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(repo);
+  execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'pipe'});
+  useGlobalConfig(t,join(root,'global.json'));
+  // The documented contract: changed paths come from HERDR_MUTATION_FILES, and the command exits non-zero without it.
+  const contract='const raw=process.env.HERDR_MUTATION_FILES;if(raw===undefined)process.exit(1);'+
+    'if(JSON.parse(raw).length!==0)process.exit(2);console.log(process.argv[1]==="survive"?JSON.stringify(["a.js:3 flipped"]):"[]")';
+  const configure=(argument:string)=>{
+    writeFileSync(file,JSON.stringify({id:'sample',repo:'.',target:'main',checks:[{name:'unit',executable:process.execPath,args:['--version']}],
+      mutation:{executable:process.execPath,args:['-e',contract,argument]}}));
+    execFileSync('git',['add','-A'],{cwd:repo,stdio:'pipe'});
+    execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Configure mutation'],{cwd:repo,stdio:'pipe'});
+  };
+  const verify=()=>{
+    const result=spawnSync(process.execPath,[cli,'setup','status',repo,'--state',state,'--json','--verify-checks'],
+      {cwd:repo,encoding:'utf8',env:{...process.env,LOCALAPPDATA:root}});
+    assert.equal(result.status,0,result.stderr||result.stdout);
+    return JSON.parse(result.stdout).checks;
+  };
+  configure('clean');
+  const passing=verify();
+  assert.notEqual(passing.status,'failing',passing.reason);
+  assert.deepEqual(passing.results.find((item:{name:string})=>item.name==='mutation'),
+    {name:'mutation',exitCode:0,note:'Verified with no changed files, not as a full mutation run.'});
+  assert.match(passing.reason,/mutation: Verified with no changed files/);
+  configure('survive');
+  const surviving=verify();
+  assert.equal(surviving.status,'failing');
+  assert.match(surviving.reason,/mutation failed: Mutation check found 1 surviving mutants \(maximum 0\)/);
 });

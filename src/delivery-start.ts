@@ -4,6 +4,10 @@ import {runStartedAt} from './temporal-rpc.ts';
 
 export const deliveryNeverStarted = 'No delivery workflow was recorded on the selected Temporal route.';
 export const deliveryAdmissionStalled = 'The admission has no record of an issued workflow start.';
+/** The end of a start that could not be re-issued: it names the command that starts the same settled plan again. */
+export const deliveryStartAgain=(intake:string,error:string)=>
+  `${deliveryAdmissionStalled} Starting it again failed: ${error} `+
+  `Run crucible run --intake ${intake} to start it again from the same settled plan, or discard it and send the request again.`;
 export const deliveryNotStartedYet = 'Delivery not started yet';
 export const deliveryCancelledBeforeStart = 'Delivery was cancelled before it started.';
 
@@ -12,7 +16,9 @@ type DeliveryState =
   | {kind:'queued';admission?:TemporalAdmission;stalled:boolean}
   | {kind:'starting'|'never-started';admission:TemporalAdmission}
   | {kind:'running';admission:TemporalAdmission}
-  | {kind:'ended';admission?:TemporalAdmission;failure?:string;wasIssued?:true};
+  | {kind:'ended';admission?:TemporalAdmission;failure?:string;wasIssued?:true}
+  /** An approved start refused for a goal it depends on; it starts again when that goal lands (public #58). */
+  | {kind:'waiting';goal:string;title:string};
 
 export function deliveryState(intake:Intake,project?:Project,now=Date.now(),
   observed?:{runId:string;status:string}):DeliveryState {
@@ -25,6 +31,7 @@ export function deliveryState(intake:Intake,project?:Project,now=Date.now(),
     return {kind:closed?'ended':'running',admission};
   }
   if(intake.dashboardDismissedAt)return {kind:'ended'};
+  if(intake.startWait&&!intake.startWait.landed&&intake.start&&!admission)return {kind:'waiting',goal:intake.startWait.goal,title:intake.startWait.title};
   if(admission?.workflowType!=='goalWorkflow'&&
     (admission||!intake.start||intake.pending||!intake.ready||!intake.brief||intake.job||intake.jobs?.length||intake.invocation))
     return {kind:'idle'};

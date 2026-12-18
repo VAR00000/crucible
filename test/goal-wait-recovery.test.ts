@@ -1,0 +1,262 @@
+import './require-harness.ts';
+import {caseOutcome} from './case-fixture.ts';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test,type TestContext} from 'node:test';
+import {FactoryStore} from '../src/store.ts';
+import {WatchQueue} from '../src/watch-queue.ts';
+import {deliveryState} from '../src/delivery-start.ts';
+import {unresolvedGoalDependencies} from '../src/goal-dependencies.ts';
+import {startGoalWaiters} from '../src/temporal/planning-recovery.ts';
+import {fixtureGit} from './superagent-fixture.ts';
+
+const binding={namespace:'fixture',taskQueue:'fixture',address:'127.0.0.1:7233'};
+
+function setup(t:TestContext){
+  const state=mkdtempSync(join(tmpdir(),'hf-goal-wait-'));
+  const {repo}=fixtureGit(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  store.registerProject({id:'fixture',repo,target:'main',checks:[]});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const planned=(text:string,dependencies:string[],start:boolean,extra:Record<string,unknown>={})=>{
+    const intake=store.createIntake('fixture',text,extra as never);
+    const request={...binding,revision:intake.revision,workflowType:'intakeTurnWorkflow' as const,fingerprint:'planning-'+text};
+    const turn=store.recordTemporalAdmission(intake.id,request);
+    assert.ok(store.claimTemporalStart(intake.id,turn.workflowId));
+    const time=Date.now().toString(16).padStart(12,'0');
+    store.recordTemporalAdmission(intake.id,request,time.slice(0,8)+'-'+time.slice(8)+'-7000-8000-'+randomBytes(6).toString('hex'));
+    return store.updateIntake(intake.id,intake.revision,{ready:true,pending:false,start,
+      messages:[...store.intake(intake.id).messages,{role:'assistant',content:'Plan settled.',ownerPending:!start}],
+      temporalBackend:{commands:{},frozenPermissions:true},
+      brief:{outcome:caseOutcome(text,'Verified'),acceptance:['Verified'],dependencies}});
+  };
+  const running=planned('Land the library',[],true);
+  const admission=store.recordTemporalAdmission(running.id,{...binding,revision:running.revision,workflowType:'goalWorkflow',fingerprint:'delivery'});
+  assert.ok(store.claimTemporalStart(running.id,admission.workflowId));
+  const wait=(id:string)=>store.updateIntake(id,store.intake(id).revision,{startWait:{goal:running.id,title:'Land the library',since:new Date().toISOString()},start:true});
+  const deliver=()=>{
+    const queue=new WatchQueue(state);
+    try{
+      queue.observe({time:new Date().toISOString(),complete:false,active:[running.id],uncertain:[],candidates:[]});
+      queue.observe({time:new Date().toISOString(),complete:false,active:[],uncertain:[],candidates:[{key:'ended-'+running.id,
+        event:{kind:'goal-ended',goal:running.id,project:'fixture',ticket:null,reason:'Goal delivered.',state:'delivered'},stable:true,history:true}]});
+    }finally{queue.close();}
+  };
+  return {state,repo,store,planned,running,wait,deliver};
+}
+
+test('a reply to a waiting plan ends the wait: it does not start by itself and logs no error loop (public #58)',async t=>{
+  const {state,store,planned,wait,deliver}=setup(t);
+  const plan=wait(planned('Use the library',[store.intakes()[0]!.id],true).id);
+  assert.equal(deliveryState(plan).kind,'waiting');
+  const replied=store.requestIntakeMessage(plan.id,'Actually, change the approach.');
+  assert.equal(replied.startWait,undefined);
+  assert.equal(replied.start,false);
+  assert.notEqual(deliveryState(replied).kind,'waiting');
+  deliver();
+  const errors:unknown[]=[];
+  // Re-planning (pending), then settled again without a start: neither starts nor errors once the goal is delivered.
+  await startGoalWaiters(store,state,binding,new AbortController().signal,(_event,detail)=>errors.push(detail.detail!));
+  store.updateIntake(plan.id,store.intake(plan.id).revision,{pending:false,ready:true,start:false,
+    brief:{...store.intake(plan.id).brief!,dependencies:[]}});
+  await startGoalWaiters(store,state,binding,new AbortController().signal,(_event,detail)=>errors.push(detail.detail!));
+  assert.equal(store.intake(plan.id).temporalAdmission,undefined);
+  assert.deepEqual([...errors],[]);
+  // Defence in depth: leftover wait on a plan that is re-planning or not asked to start is skipped, not retried.
+  store.updateIntake(plan.id,store.intake(plan.id).revision,{startWait:{goal:'x',title:'x',since:'now'},ready:false});
+  await startGoalWaiters(store,state,binding,new AbortController().signal,(_event,detail)=>errors.push(detail.detail!));
+  assert.deepEqual([...errors],[]);
+  assert.notEqual(deliveryState(store.intake(plan.id)).kind,'waiting');
+});
+
+test('a plan waiting on a goal resolves it from the store ticket settlement when the watcher has no record (public #58)',async t=>{
+  const {state,repo,store,planned,running}=setup(t);
+  const plan=planned('Use the library',[running.id],true);
+  // No watcher queue file at all: the goal has an admission and no end, so the plan waits.
+  assert.deepEqual(unresolvedGoalDependencies(store,state,plan).map(item=>item.kind),['wait']);
+  assert.equal(store.claimTicket({intake:running.id,outcome:'o1',title:'t',ticket:{url:'https://example.test/1',number:1} as never}),true);
+  const binding=store.tickets(running.id)[0]!;
+  store.saveTicket({...binding,settlement:{outcome:'Delivered',closed:true,commit:execFileSync('git',['rev-parse','HEAD'],{cwd:repo,encoding:'utf8'}).trim(),at:new Date().toISOString()}});
+  assert.deepEqual(unresolvedGoalDependencies(store,state,plan),[]);
+});
+
+test('the waiting-start retry returns a superagent-admitted plan to the owner when its start grant no longer holds (public #58)',async t=>{
+  const {state,store,planned,running,wait,deliver}=setup(t);
+  const admitted=planned('Use the library',[running.id],true,{superagent:{name:'lookout',credential:'c1',checksHash:'a',permissionsHash:'b'}});
+  const plan=wait(admitted.id);
+  deliver();
+  await startGoalWaiters(store,state,binding,new AbortController().signal);
+  const returned=store.intake(plan.id);
+  assert.equal(returned.startWait,undefined);
+  assert.equal(returned.start,false);
+  assert.equal(returned.temporalAdmission,undefined);
+  assert.match(returned.messages.at(-1)?.content??'',/start grant of superagent lookout that admitted it no longer holds/);
+  assert.equal(returned.messages.at(-1)?.ownerPending,true);
+});
+
+// Public #64: the dependency landed, the start was tried and failed (an update was activating), and the plan never started.
+test('a plan whose dependency landed keeps retrying its start until it is admitted (public #64)',async t=>{
+  const {state,store,planned,running,wait,deliver}=setup(t);
+  const plan=wait(planned('Use the library',[running.id],true).id);
+  deliver();
+  const errors:string[]=[];
+  const pass=()=>startGoalWaiters(store,state,{...binding,address:'127.0.0.1:1'},new AbortController().signal,(_event,detail)=>errors.push(detail.detail!));
+  await pass();
+  assert.equal(errors.length,1,'the start was tried and failed');
+  const after=store.intake(plan.id);
+  assert.equal(after.temporalAdmission?.runId,undefined);
+  assert.equal(after.start,true);
+  assert.ok(after.startWait?.landed,'the retry marker stays until the start is admitted');
+  assert.notEqual(deliveryState(after).kind,'waiting','the dashboard no longer says it waits for the goal');
+  assert.notEqual(deliveryState(after).kind,'ended');
+  await pass();
+  assert.equal(errors.length,2,'the next pass tries again');
+});
+
+test('a stalled start is re-issued before it ends, and the end names the command that starts it (public #64)',async t=>{
+  const {store,planned}=setup(t);
+  const plan=planned('Use the library',[],true);
+  store.updateIntake(plan.id,plan.revision,{deliveryStartAt:Date.now()-60*60_000});
+  assert.equal(deliveryState(store.intake(plan.id)).kind,'queued');
+  const {recoverPlanningTurns}=await import('../src/temporal/planning-recovery.ts');
+  const warned:unknown[]=[];
+  t.mock.method(console,'warn',(...args:unknown[])=>warned.push(args));
+  const client={options:{namespace:binding.namespace},connection:{options:{address:binding.address}},withDeadline:(_:number,read:()=>unknown)=>read()};
+  const recover=()=>recoverPlanningTurns(store,client as never,binding,new AbortController().signal);
+  await recover();
+  assert.ok(store.intake(plan.id).deliveryStartReissued,'the first stall re-issues the start instead of ending it');
+  assert.equal(store.intake(plan.id).deliveryStartFailure,undefined);
+  store.updateIntake(plan.id,store.intake(plan.id).revision,{deliveryStartAt:Date.now()-60*60_000});
+  await recover();
+  const ended=store.intake(plan.id);
+  assert.match(ended.deliveryStartFailure??'',/no record of an issued workflow start/);
+  assert.match(ended.deliveryStartFailure??'',/Starting it again failed/,'the re-issue was tried first');
+  assert.match(ended.deliveryStartFailure??'',/crucible run --intake /);
+});
+
+// Round-2 review of #64: every retry rewrote the start time, so a start that kept failing never stalled, was never re-issued and never ended.
+test('a landed start that keeps failing ages, so it stalls, is re-issued and ends instead of retrying forever (public #64)',async t=>{
+  const {state,store,planned,running,wait,deliver}=setup(t);
+  const plan=wait(planned('Use the library',[running.id],true).id);
+  deliver();
+  const pass=()=>startGoalWaiters(store,state,{...binding,address:'127.0.0.1:1'},new AbortController().signal,()=>{});
+  await pass();
+  const first=store.intake(plan.id).deliveryStartAt;
+  assert.ok(first);
+  await new Promise(resolve=>setTimeout(resolve,15));
+  await pass();
+  assert.equal(store.intake(plan.id).deliveryStartAt,first,'a retry keeps the time the start was first tried');
+  // A start that failed for the stall window is re-issued once, then ends and leaves the retry loop.
+  const {recoverPlanningTurns}=await import('../src/temporal/planning-recovery.ts');
+  t.mock.method(console,'warn',()=>{});
+  const client={options:{namespace:binding.namespace},connection:{options:{address:binding.address}},withDeadline:(_:number,read:()=>unknown)=>read()};
+  for(let attempt=0;attempt<2;attempt++){
+    store.updateIntake(plan.id,store.intake(plan.id).revision,{deliveryStartAt:Date.now()-60*60_000});
+    await recoverPlanningTurns(store,client as never,binding,new AbortController().signal);
+  }
+  const ended=store.intake(plan.id);
+  assert.match(ended.deliveryStartFailure??'',/crucible run --intake /,JSON.stringify({...ended,messages:undefined,brief:undefined}));
+  assert.equal(ended.start,false);
+});
+
+test('a start refused only by an activation in progress does not age while the update runs (public #64)',async t=>{
+  const {store,planned,running,wait}=setup(t);
+  const plan=wait(planned('Use the library',[running.id],true).id);
+  const {startRetryTime}=await import('../src/temporal/planning-recovery.ts');
+  const old=Date.now()-60*60_000;
+  store.updateIntake(plan.id,plan.revision,{startWait:{...store.intake(plan.id).startWait!,landed:true},deliveryStartAt:old});
+  startRetryTime(store,plan.id,Error('Factory activation is in progress'));
+  assert.ok(store.intake(plan.id).deliveryStartAt!>old,'the update window is not counted against the start');
+  const stamped=store.intake(plan.id).deliveryStartAt;
+  startRetryTime(store,plan.id,Error('connect ECONNREFUSED'));
+  assert.equal(store.intake(plan.id).deliveryStartAt,stamped);
+});
+
+// Live run: "Once subtract is delivered, add divide" in the same project; the planner never saw the other goal and asked for its job ID every turn.
+test('the planning context lists the project\'s other open and recent goals with their status (live run)',async t=>{
+  const {state,store,planned,running,deliver}=setup(t);
+  const {projectGoalsContext}=await import('../src/goal-dependencies.ts');
+  const request=planned('Add divide, once subtract is delivered',[],false);
+  const listed=()=>projectGoalsContext(store,state,store.intake(request.id));
+  assert.deepEqual(listed()?.map(({id,status})=>({id,status})),[{id:running.id,status:'running'}],'the request itself is not listed');
+  assert.equal(listed()![0]!.title,'Land the library'.slice(0,100));
+  deliver();
+  assert.equal(listed()![0]!.status,'delivered');
+  const draft=planned('Another draft',[],false);
+  assert.equal(listed()?.find(goal=>goal.id===draft.id)?.status,'planning');
+  const made=planned('proceed',[],false),continued=store.updateIntake(made.id,made.revision,{continuationOf:request.id});
+  assert.ok(!projectGoalsContext(store,state,continued)?.some(goal=>goal.id===request.id),'a continuation of the same request is not another goal');
+  assert.ok(!listed()?.some(goal=>goal.id===continued.id),'nor is the request listed with its own continuation');
+  for(let index=0;index<20;index++)planned('Goal '+index,[],false);
+  assert.ok(listed()!.length<=12,'the list stays small');
+});
+
+// Round-3 review of #61-64 (L2): the planner depends on a goal the context lists as planning; it has no admission yet.
+test('a plan that depends on a goal that is still planning waits for it and starts once it is delivered (live run)',async t=>{
+  const {state,store,planned,running,deliver}=setup(t);
+  const {projectGoalsContext}=await import('../src/goal-dependencies.ts');
+  const draft=planned('Subtract two numbers',[],false);
+  const plan=planned('Divide, once subtract is delivered',[draft.id],true);
+  assert.equal(projectGoalsContext(store,state,plan)?.find(goal=>goal.id===draft.id)?.status,'planning');
+  const [dependency]=unresolvedGoalDependencies(store,state,plan);
+  assert.equal(dependency?.kind,'wait',JSON.stringify(dependency));
+  assert.match(dependency!.reason,/has not started/);
+  // It cannot land when the owner dismissed it, its start was cancelled, or it waits on this very plan.
+  const dismissed=store.updateIntake(draft.id,draft.revision,{dashboardDismissedAt:new Date().toISOString()});
+  assert.equal(unresolvedGoalDependencies(store,state,plan)[0]?.kind,'never');
+  store.updateIntake(draft.id,dismissed.revision,{dashboardDismissedAt:undefined,brief:{...draft.brief!,dependencies:[plan.id]}});
+  assert.equal(unresolvedGoalDependencies(store,state,plan)[0]?.kind,'never','a cycle never lands');
+  assert.equal(running.id!==draft.id,true);
+  deliver();
+});
+
+// Round-4 review (a4bc0fc): only a direct two-goal cycle was caught; a longer one waited for ever.
+test('a plan that waits through three or more goals that wait on it never lands (live run)',async t=>{
+  const {state,store,planned}=setup(t);
+  const first=planned('First',[],false),second=planned('Second',[],false),third=planned('Third',[],false);
+  const plan=planned('Plan, once first is delivered',[first.id],true);
+  // plan -> first -> second -> third -> plan, through a brief dependency, a wait and a dependency again.
+  store.updateIntake(first.id,first.revision,{brief:{...first.brief!,dependencies:[second.id]}});
+  store.updateIntake(second.id,second.revision,{startWait:{goal:third.id,title:'Third',since:new Date().toISOString()},start:true});
+  assert.equal(unresolvedGoalDependencies(store,state,plan)[0]?.kind,'wait','an open chain still waits');
+  store.updateIntake(third.id,third.revision,{brief:{...third.brief!,dependencies:[plan.id]}});
+  const [dependency]=unresolvedGoalDependencies(store,state,plan);
+  assert.equal(dependency?.kind,'never',JSON.stringify(dependency));
+  assert.match(dependency!.reason,/depends on itself through/);
+  assert.match(dependency!.reason,new RegExp(second.id));
+  // The same loop through waits only.
+  store.updateIntake(third.id,store.intake(third.id).revision,{brief:{...third.brief!,dependencies:[]},startWait:{goal:plan.id,title:'Plan',since:new Date().toISOString()},start:true});
+  assert.equal(unresolvedGoalDependencies(store,state,plan)[0]?.kind,'never');
+});
+
+// Round-4 review: a wait already on this goal skipped the answer, so the go question stayed open under a recorded answer.
+test('the owner starting a plan that already waits on the goal answers its go question (live run)',async t=>{
+  const {state,store,planned,running}=setup(t);
+  const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href);
+  const plan=planned('Use the library',[running.id],false);
+  const since=new Date().toISOString();
+  const waiting=store.updateIntake(plan.id,plan.revision,{startWait:{goal:running.id,title:'Land the library',since}});
+  assert.equal(waiting.messages.at(-1)?.ownerPending,true);
+  const receipt=await delegateTemporalIntake(store,state,plan.id,waiting.revision,async()=>{throw Error('no worker for a waiting plan');},undefined,undefined,false,true);
+  assert.equal(receipt.status,'waiting');
+  const after=store.intake(plan.id);
+  assert.equal(after.messages.at(-1)?.ownerPending,false,'the go question is answered');
+  assert.equal(after.startWait?.goal,running.id);
+});
+
+test('the planning context shows a goal whose delivery start was cancelled as ended, not running (live run)',async t=>{
+  const {state,store,planned}=setup(t);
+  const {projectGoalsContext}=await import('../src/goal-dependencies.ts');
+  const other=planned('Another goal',[],true),request=planned('Dependent',[],false);
+  const admission=store.recordTemporalAdmission(other.id,{...binding,revision:other.revision,workflowType:'goalWorkflow',fingerprint:'cancelled'});
+  assert.ok(store.claimTemporalStart(other.id,admission.workflowId));
+  assert.ok(store.markDeliveryStartCancellation(store.intake(other.id)));
+  assert.equal(store.intake(other.id).temporalAdmission?.cancelStartRequested,true,admission.workflowId);
+  assert.equal(projectGoalsContext(store,state,store.intake(request.id))?.find(goal=>goal.id===other.id)?.status,'ended');
+});

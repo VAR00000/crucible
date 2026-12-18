@@ -2,6 +2,7 @@ import type { FactoryStore } from './store.ts';
 import {dirname} from 'node:path';
 import { assertNotFactoryRepository } from './self-target.ts';
 import type { ticketView } from './tickets.ts';
+import type { WaitingReceipt } from './goal-dependencies.ts';
 import type { CaseHold } from './case-dispatch.ts';
 import type { WorkflowClient } from '@temporalio/client';
 
@@ -16,10 +17,10 @@ export function assertIntakeTarget(store: FactoryStore, intake: string): void {
 interface GoalDispatch {
   engine:'temporal'; workflowId:string; runId:string; tickets?:ReturnType<typeof ticketView>[]; ticketNotice?:string;
 }
-type OwnerDispatch=GoalDispatch|{engine:'temporal';caseHold:CaseHold};
+type OwnerDispatch=GoalDispatch|WaitingReceipt|{engine:'temporal';caseHold:CaseHold};
 
 /** Tickets are bound before dispatch; a tracker problem is reported in `ticketNotice` and never stops delivery. */
-export function delegateSelectedTemporalIntake(store:FactoryStore,state:string,intake:string,revision:number,yolo?:boolean):Promise<GoalDispatch>;
+export function delegateSelectedTemporalIntake(store:FactoryStore,state:string,intake:string,revision:number,yolo?:boolean):Promise<GoalDispatch|WaitingReceipt>;
 export function delegateSelectedTemporalIntake(store:FactoryStore,state:string,intake:string,revision:number,yolo:boolean|undefined,dispatchAsIs:boolean,ownerStart?:boolean):Promise<OwnerDispatch>;
 /** `ownerStart`: the owner starts a plan that waited for the go, which answers its planning question. */
 export async function delegateSelectedTemporalIntake(store: FactoryStore, state: string, intake: string, revision: number, yolo?:boolean, dispatchAsIs?:boolean, ownerStart?:boolean) {

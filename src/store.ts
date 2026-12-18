@@ -25,7 +25,7 @@ import {verifiedResult,type AssignmentResult,type AssignmentWait} from './assign
 import {validateAssignments,type AssignmentOrigin} from './assignments.ts';
 import {clearGoalRequested,isClearGoalRequest,clearablePhase} from './native-goal-clear.ts';
 import type {MergeReviewRequest,MergePreservation} from './merge-preservation.ts';
-import {openTracker,projectTracker,ticketIdentity} from './tracker.ts';
+import {boundTicketIdentity,openTracker,projectTracker,ticketIdentity} from './tracker.ts';
 import {activeRelease} from './release.ts';
 import {openReadOnlyDatabase} from './sqlite-read-only.ts';
 import {initializeFactorySchema} from './factory-schema.ts';
@@ -195,7 +195,11 @@ export interface Intake {
   /** The settled brief may start without a further human instruction. */
   start?: boolean;
   deliveryStartAt?: number;
+  /** The approved start was refused because the plan depends on another goal that has not landed (public #58). */
+  startWait?: {goal:string;title:string;since:string;ownerStart?:true;landed?:true};
   deliveryStartFailure?: string;
+  /** Why the one automatic re-issue of a stalled start failed; the next stall ends the start (public #64). */
+  deliveryStartReissued?: string;
   deliveryStartWasIssued?: true;
   snapshotAt?: string;
   invocation?: { spec: Invocation; handle?: Handle; jobRevision?: number; jobRevisions?: Record<string, number>; issue?: IssueRequest; slotJob?: string;
@@ -576,6 +580,8 @@ export class FactoryStore {
         this.database.exec('COMMIT');
         return existing;
       }
+      if(parent.startWait)this.database.prepare('UPDATE intakes SET document = ? WHERE id = ?')
+        .run(JSON.stringify({...parent,startWait:undefined,start:false,revision:parent.revision+1}),id);
       const assigned=parent.plan??(parent.brief?[parent.brief]:[]);
       const tickets=this.tickets(id).flatMap(binding=>binding.ticket?[binding.ticket.url]:[]);
       const linked: Intake={id:randomUUID(),project:parent.project,revision:0,continuationOf:id,
@@ -1029,7 +1035,9 @@ export class FactoryStore {
       }
       const turn = current.temporalTurn;
       const archive = turn && (turn.startIssued || turn.runId) && Object.hasOwn(changes, 'temporalTurn') && !changes.temporalTurn;
+      // Wherever a start is reset, the wait for a goal ends with it: a waiting plan never starts unapproved (public #58).
       const next = { ...current, ...changes, revision: revision + 1,
+        ...(changes.start === false && !Object.hasOwn(changes, 'startWait') ? { startWait: undefined } : {}),
         ...(archive ? { temporalTurnHistory: [...(current.temporalTurnHistory ?? []), turn] } : {}) };
       this.database.prepare('UPDATE intakes SET document = ? WHERE id = ?').run(JSON.stringify(next), id);
       this.database.exec('COMMIT'); return next;
@@ -1053,7 +1061,7 @@ export class FactoryStore {
 
   settleUnstartedDelivery(intake:Intake,attempt:string,reason:string):boolean {
     const route=this.temporalRouteForIntake(intake.id),state=deliveryState(intake);
-    if(route?.attempt!==attempt||state.kind==='running'||state.kind==='ended'||state.kind==='idle')return false;
+    if(route?.attempt!==attempt||state.kind==='running'||state.kind==='ended'||state.kind==='idle'||state.kind==='waiting')return false;
     return this.replaceIntakeRecord(intake,{...intake,revision:intake.revision+1,start:false,
       deliveryStartAt:undefined,deliveryStartFailure:reason,
       deliveryStartWasIssued:state.kind==='queued'?undefined:true,
@@ -1079,13 +1087,12 @@ export class FactoryStore {
     if(current.dashboardDismissedAt)throw Error('This conversation has been closed. Start a new intake.');
     if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
     if (current.pending || current.invocation) throw new Error('Wait for the current intake turn before replying');
-    if (current.caseHold?.exhausted) throw new Error(current.caseHold.question);
     return this.updateIntake(id, current.revision, { messages: [...current.messages, { role: 'user', content: message,
       ...superagentReplyFields(temporal?.superagent) }],
       ...(temporal ? { temporalBackend: temporal.backend, ...(temporal.project ? { temporalProject: temporal.project,
         projectConfigFile: current.projectConfigFile??temporal.project.configFile } : {}) } : {}),
       pending: true, ready: false, temporalTurn: undefined, temporalTurnInvocation: undefined, temporalTurnIssue: undefined, retryAfter: undefined, lastError: undefined,
-      start:false,deliveryStartAt:undefined,deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,
+      start:false,startWait:undefined,deliveryStartAt:undefined,deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,deliveryStartReissued:undefined,
       intentRevision: current.job ? (this.get(current.job).controlRevision ?? 0) : undefined,
       intentRevisions: Object.fromEntries(this.conversationAssignments(current).map(job => [job.id, job.controlRevision ?? 0])) });
   }
@@ -1465,6 +1472,24 @@ export class FactoryStore {
   }
 
   /**
+   * Writes `next` only while the record still equals `expected`, read and written in one transaction, so a record a setup command
+   * refreshed in between is never replaced by an older copy (#78). Returns whether it wrote.
+   */
+  replaceProjectIfUnchanged(expected:Project,next:Project):boolean{
+    this.database.exec('BEGIN IMMEDIATE');
+    try{
+      const row=this.database.prepare('SELECT document FROM projects WHERE id = ?').get(expected.id);
+      const unchanged=!!row&&isDeepStrictEqual(JSON.parse(String(row.document)),JSON.parse(JSON.stringify(expected)));
+      if(unchanged)this.registerProject(next);
+      this.database.exec('COMMIT');
+      return unchanged;
+    }catch(error){
+      if(this.database.isTransaction)this.database.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /**
    * Records the delivery branch prefixes of an approved project file (the owner's file or a start grant's capture)
    * on the registered project. The submission guard trusts only this registered list.
    */
@@ -1480,6 +1505,44 @@ export class FactoryStore {
       const delivery=(JSON.parse(String(row.document)) as Intake).temporalProject;
       return delivery?.delivery?.branch===branch&&delivery.repo===repo;
     });
+  }
+
+  /**
+   * Deletes every record of one project in a single transaction: its goals, assignments with their events, tickets, landings,
+   * glassbox reviews, backfill claims and the registration itself, and clears a selection that names it. Records of other
+   * projects, also those on the same repository, stay. Safe to run again.
+   */
+  removeProjectRecords(project:string,intakeIds:string[]):{intakes:number;jobs:number;events:number;tickets:number;landings:number}{
+    const ids=JSON.stringify(intakeIds),exists=(table:string)=>!!this.database.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table);
+    this.database.exec('BEGIN IMMEDIATE');
+    try{
+      const owned="SELECT id FROM jobs WHERE json_extract(document,'$.project')=? OR id IN (SELECT value FROM json_each(?))";
+      const jobIds=this.database.prepare('SELECT jobs.id FROM jobs WHERE jobs.id IN ('+owned+')').all(project,
+        JSON.stringify(this.intakes(project).flatMap(intake=>[intake.job,...intake.jobs??[],...intake.previousJobs??[]].filter((id):id is string=>!!id))));
+      const jobList=JSON.stringify(jobIds.map(row=>String(row.id)));
+      const count=(sql:string,...args:(string|number)[])=>Number(this.database.prepare(sql).run(...args).changes);
+      const events=count('DELETE FROM events WHERE job_id IN (SELECT value FROM json_each(?))',jobList);
+      const jobs=count('DELETE FROM jobs WHERE id IN (SELECT value FROM json_each(?))',jobList);
+      if(exists('tickets')&&exists('ticket_backfill_comments')){
+        // A backfill claim is keyed by its ticket's identity; claims for tickets another goal still binds stay.
+        const identities=(sql:string)=>new Set(this.database.prepare(sql).all(ids)
+          .map(row=>JSON.parse(String(row.document)) as {ticket?:import('./tracker.ts').TicketRef})
+          .flatMap(binding=>(binding.ticket&&boundTicketIdentity(binding.ticket))||[]));
+        const kept=identities('SELECT document FROM tickets WHERE intake NOT IN (SELECT value FROM json_each(?))');
+        for(const identity of identities('SELECT document FROM tickets WHERE intake IN (SELECT value FROM json_each(?))'))
+          if(!kept.has(identity))count('DELETE FROM ticket_backfill_comments WHERE identity=?',identity);
+      }
+      const tickets=exists('tickets')?count('DELETE FROM tickets WHERE intake IN (SELECT value FROM json_each(?))',ids):0;
+      const landings=exists('ticket_landings')?count('DELETE FROM ticket_landings WHERE project=?',project):0;
+      if(exists('glassbox_reviews'))count("DELETE FROM glassbox_reviews WHERE json_extract(document,'$.project')=? OR json_extract(document,'$.intake') IN (SELECT value FROM json_each(?))",project,ids);
+      const intakes=count('DELETE FROM intakes WHERE id IN (SELECT value FROM json_each(?)) OR json_extract(document,\'$.project\')=?',ids,project);
+      const selection=this.selection();
+      if(selection.active===project||selection.requested===project)
+        this.database.prepare('UPDATE selection SET document = ? WHERE id = 1').run(JSON.stringify({revision:selection.revision+1}));
+      count('DELETE FROM projects WHERE id=?',project);
+      this.database.exec('COMMIT');
+      return {intakes,jobs,events,tickets,landings};
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
   projects(): Project[] {

@@ -375,9 +375,9 @@ function publish(settings, scratch, createScratch, report) {
     }
   }
   const smokeState = defaultStateDirectory();
-  if (!settings.stage && !hasSmokeDelivery(commit,smokeState) && !(canary && settings.overrideSmoke))
+  if (!settings.stage && !hasSmokeDelivery(commit,smokeState) && !settings.overrideSmoke)
     throw Error('No recorded smoke delivery for '+commit+'. Run the release smoke.'+
-      (canary ? ' For an authorized override, pass --override-smoke with a reason.' : ''));
+      ' For an authorized override, pass --override-smoke with a reason.');
   const head = target(['rev-parse', 'HEAD']).trim();
   const remoteTip = ref => target(['ls-remote','--heads','origin',ref]).trim().split(/\s/,1)[0];
   const remote = remoteTip(publicRef);

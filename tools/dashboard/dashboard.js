@@ -256,7 +256,7 @@ const inFlight = new Set();
 const actionKey = (goal, kind, extra) => JSON.stringify([goal?.id ?? (kind==='new'?'':extra.project) ?? '',
   goalWideActions.has(kind)?'':extra.outcome ?? goal?.outcomeKey ??
     (['approve','decline'].includes(kind)?approvalRequester(goal)?.key:undefined) ?? extra.name ?? extra.event ?? '',kind]);
-const actionAttrs = key => key ? {'data-action-key':key,disabled:inFlight.has(key)} : {};
+const actionAttrs = key => key ? {'data-action-key':key,disabled:inFlight.has(key)||!!readOnlyNote,...(readOnlyNote?{title:'Sign in to act: '+readOnlyNote.command}:{})} : {};
 function setActionPending(key, active) {
   if (active) inFlight.add(key);
   else inFlight.delete(key);
@@ -265,7 +265,7 @@ function setActionPending(key, active) {
   }
 }
 async function withAction(key, run) {
-  if (inFlight.has(key) || !$('signedout').hidden) return false;
+  if (inFlight.has(key) || !$('signedout').hidden || readOnlyNote) return false;
   setActionPending(key,true);
   try {return await run();}
   finally {setActionPending(key,false);}
@@ -288,6 +288,8 @@ function ticketActionScope(goal, outcome) {
     approval:outcome.approval,actions:goal.outcomes.length>1 ? (goal.actions??[]).filter(kind=>['pause','resume','cancel'].includes(kind)) : goal.actions};
 }
 const UNDO_MS = 8000;
+/** Actions that survey and delete a whole project outlast the usual 30 seconds. */
+const ACTION_TIMEOUT_MS = {'remove-project':600_000};
 const act = (goal,kind,extra={}) => withAction(actionKey(goal,kind,extra),()=>postAction(goal,kind,extra));
 async function postAction(goal, kind, extra) {
   const epoch = ownerEpoch;
@@ -313,8 +315,8 @@ async function postAction(goal, kind, extra) {
       if (!send || epoch!==ownerEpoch) return false;
     }
     const response = await fetch('/api/action',{method:'POST',headers:{...ownerHeaders(),'Content-Type':'application/json'},
-      body:JSON.stringify({kind,intake:goal?.id,revision:goal?.revision,...extra}),signal:AbortSignal.timeout(30_000)});
-    const result = await response.json().catch(()=>({ok:false,message:'The dashboard did not answer.'}));
+      body:JSON.stringify({kind,intake:goal?.id,revision:goal?.revision,...extra}),signal:AbortSignal.timeout(ACTION_TIMEOUT_MS[kind]??30_000)});
+    const result = await response.json().catch(()=>({ok:false,message:'The dashboard answered '+response.status+(response.statusText?' '+response.statusText:'')+' without a message. Try again.'}));
     if (epoch!==ownerEpoch) return false;
     if (result.signedOut) {
       expireSession(result);
@@ -497,9 +499,15 @@ function approvalBlock(goal, buttons) {
     // The answer comes after the exact request: the command, where it runs, what it asks for and which ticket.
     buttons.length?actionBar(buttons.map(({action,...display})=>actionItem(goal,action,approvalExtra(goal),display)),'Answer the approval'):null);
 }
-function memoryUsageLine(usage) {
-  return usage?h('p',{class:'muted'},'Last worker · '+usage.graphCalls+' graph calls (attempted) vs '+usage.shellReads+' shell reads',
-    Number.isFinite(usage.graphToShellRatio)?' ('+usage.graphToShellRatio.toFixed(2)+' per shell read)':''):null;
+function memoryUsageLine(usage,byRole) {
+  if(!usage)return null;
+  const roles=byRole&&Object.keys(byRole).length?Object.entries(byRole):[['workers',usage]];
+  const ratio=entry=>Number.isFinite(entry.graphToShellRatio)?entry.graphToShellRatio:entry.shellReads>0?entry.graphCalls/entry.shellReads:undefined;
+  const describe=entry=>entry.graphCalls+' graph calls (attempted) · '+entry.nativeReads+' native reads · '+entry.shellReads+' shell reads'+
+    (ratio(entry)!==undefined?' ('+ratio(entry).toFixed(2)+' per shell read)':'')+
+    (entry.graphRejected?' · '+entry.graphRejected+' graph calls rejected by the guard':'');
+  const unused=usage.unusedRuns?h('p',{class:'muted'},'The graph was ready but never queried in '+usage.unusedRuns+' of '+usage.readyRuns+' workers that read source.'):null;
+  return h('div',{class:'memory-usage'},roles.map(([role,entry])=>h('p',{class:'muted'},role.charAt(0).toUpperCase()+role.slice(1)+' · '+describe(entry))),unused);
 }
 function guardObservationLine(count) {
   return count?h('p',{class:'muted'},'Guard would have blocked '+count+' '+(count===1?'command':'commands')):null;
@@ -681,6 +689,8 @@ const empty = (text, ...extra) => h('div',{class:'empty'},h('p',null,text),...ex
 let view, lastBody = '', problem = '', offline = '';
 let refreshedAt;
 let superagentOwner = false;
+/** Reading without an owner session (a plain loopback read): the page says so and owner actions stay off (#53). */
+let readOnlyNote;
 let lastUpdate, failedSince;
 const expanded = new Set(), opened = new Set(JSON.parse(sessionStorage.getItem('opened')??'[]'));
 addEventListener('pagehide',()=>sessionStorage.setItem('opened',JSON.stringify([...opened])));
@@ -757,7 +767,72 @@ function projectMenu(block, openGraph) {
       ? actionItem(undefined,'unarchive',{project:block.id},{label:'Unarchive project',why:'Shows it on the tabs and in the picker again.'})
       : {label:'Archive project',danger:true,why:'Hides it from the tabs and the picker; its history stays.',key:actionKey(undefined,'archive',{project:block.id}),
         run:()=>{if (confirm('Archive '+block.name+'? It leaves the tabs and the picker; its history stays and Show archived brings it back.')) return act(undefined,'archive',{project:block.id});}}];
+  items.push({label:'Remove project',danger:true,why:'Removes it completely: goals, evidence, worktrees and branches. The repository stays.',
+    key:actionKey(undefined,'remove-project',{project:block.id}),run:()=>removeProjectDialog(block)});
   return h('div',{class:'project-menu'},moreMenu(items.map(item=>({...item})),block.name));
+}
+/** Worktrees whose uncommitted, untracked or ignored files the removal deletes, which the owner must agree to. */
+const removalDiscards = preview => new Set([...preview.removes.dirty,...preview.removes.leftovers].map(item=>item.path)).size;
+/** Remove project: the same preview as crucible project remove --dry-run, and the owner types the project ID to confirm. */
+/** The removal preview of a project, or null when the dialog was closed meanwhile; a failure is `{problem}`. */
+async function loadRemovalPreview(block, abort) {
+  const timer = setTimeout(()=>abort.abort('timeout'),180000);
+  try {
+    const response = await fetch('/api/project-removal?'+new URLSearchParams({project:block.id}),
+      {headers:ownerHeaders(),cache:'no-store',signal:abort.signal});
+    return await response.json().catch(()=>({problem:'The dashboard answered '+response.status+(response.statusText?' '+response.statusText:'')+' without a preview. Try again.'}));
+  } catch {return !abort.signal.aborted||abort.signal.reason==='timeout' ? {problem:'The dashboard did not answer. Is it still running?'} : null;}
+  finally {clearTimeout(timer);}
+}
+async function removeProjectDialog(block) {
+  const dialog = h('dialog',{class:'remove-project','aria-label':'Remove project '+block.id});
+  dialog.addEventListener('close',()=>dialog.remove());
+  const abort = new AbortController();
+  dialog.addEventListener('close',()=>abort.abort());
+  // The survey of a large project takes a while: the dialog is up at once and says so.
+  dialog.append(h('h2',null,'Remove project '+block.id),h('p',{class:'remove-building',role:'status'},'Building preview...'),
+    h('div',{class:'actions'},h('button',{type:'button',class:'secondary',onclick:()=>dialog.close()},'Cancel')));
+  document.body.append(dialog);
+  dialog.showModal();
+  const first = await loadRemovalPreview(block,abort);
+  if (!first) return;
+  if (!first.preview) {dialog.close();toast(first.problem??'The removal preview is unavailable.','error');return;}
+  const typed = h('input',{type:'text',id:'remove-project-id','aria-label':'Type the project ID to confirm',autocomplete:'off',placeholder:block.id});
+  let refresh = () => {};
+  typed.addEventListener('input',()=>refresh());
+  dialog.addEventListener('change',()=>refresh());
+  const show = data => {
+    const preview = data.preview;
+    // A worktree that is not a Crucible worktree any more is refused whatever the owner ticks, so it blocks like a running goal.
+    const blocked = preview.blocking.length>0 || preview.removes.broken.length>0;
+    const identities = preview.identities.map(identity=>h('label',{class:'remove-identity'},
+      h('input',{type:'checkbox','data-identity':identity.name}),' Also remove superagent identity '+identity.name+' ('+identity.note+')'));
+    // One checkbox covers everything the removal refuses without --discard-unlanded: unlanded commits, uncommitted changes, untracked and ignored files.
+    const discarding = removalDiscards(preview), unlanded = preview.unlanded.length;
+    const discardText = [unlanded ? 'Delete the '+unlanded+' branch(es) whose commits exist nowhere else' : '',
+      discarding ? (unlanded ? 'delete' : 'Delete')+' the untracked, ignored and uncommitted files in '+discarding+' worktree(s)' : ''].filter(Boolean).join(', and ');
+    const discard = unlanded||discarding ? h('label',{class:'remove-unlanded'},h('input',{type:'checkbox',id:'remove-unlanded'}),' '+discardText) : null;
+    const remove = h('button',{type:'button',class:'danger',disabled:true},'Remove project');
+    refresh = () => {
+      remove.disabled = blocked || typed.value!==block.id || (discard!==null && !dialog.querySelector('#remove-unlanded').checked);
+    };
+    remove.addEventListener('click',async()=>{
+      const removeIdentities = [...dialog.querySelectorAll('[data-identity]')].filter(box=>box.checked).map(box=>box.dataset.identity);
+      remove.disabled = true;
+      const discardUnlanded = discard!==null && dialog.querySelector('#remove-unlanded').checked;
+      const ok = await act(undefined,'remove-project',{project:block.id,confirm:typed.value,removeIdentities,...discardUnlanded?{discardUnlanded:true}:{}});
+      if (ok) {dialog.close();return;}
+      // Refused: what stands in the way may have changed since the preview, so show it again.
+      const fresh = await loadRemovalPreview(block,abort);
+      if (fresh?.preview) show(fresh); else refresh();
+    });
+    dialog.replaceChildren(...[h('h2',null,'Remove project '+block.id),h('pre',{class:'remove-preview'},data.text),...identities,discard,
+      h('p',null,preview.blocking.length?'End the goals above first; removal is refused while they run.':preview.removes.broken.length?'Fix the worktrees above first; removal is refused while they are not Crucible worktrees.':'Type the project ID to confirm. This cannot be undone.'),typed,
+      h('div',{class:'actions'},h('button',{type:'button',class:'secondary',onclick:()=>dialog.close()},'Cancel'),remove)].filter(Boolean));
+    refresh();
+    typed.focus();
+  };
+  show(first);
 }
 const ACCENTS = 6;
 /** Each project keeps its colour: its place among the registered projects. */
@@ -1383,10 +1458,38 @@ function renderMachineLeases() {
   });
   box.replaceChildren(h('h2',{id:'machine-leases-title'},'Machine leases'),h('ul',null,...items));
 }
+/** Owner actions are rendered by several views; one pass after each render keeps every one of them off without a session. */
+function lockOwnerActions() {
+  for (const button of document.querySelectorAll('button[data-action-key]')) {
+    if (button.id==='signout') continue;
+    button.disabled = !!readOnlyNote||inFlight.has(button.dataset.actionKey);
+    if (readOnlyNote) button.title = 'Sign in to act: '+readOnlyNote.command;
+  }
+}
+function showReadOnly(result) {
+  const box = $('readonly');
+  if (!result) {readOnlyNote = undefined;box.hidden = true;box.replaceChildren();return;}
+  const {canonicalOrigin,originConfigured} = result;
+  const wrongOrigin = !!canonicalOrigin && location.origin!==canonicalOrigin && !originConfigured;
+  const command = originConfigured ? 'crucible dashboard --origin '+location.origin : 'crucible dashboard';
+  const key = JSON.stringify([location.origin,command,wrongOrigin]);
+  readOnlyNote = {command};
+  if (box.dataset.key!==key) {
+    box.dataset.key = key;
+    box.replaceChildren(h('h2',null,'Read-only: not signed in'),
+      h('p',{class:'reason'},wrongOrigin
+        ? ['This page is open at '+location.origin+', which has no owner session. Owner sessions belong to ',h('a',{href:canonicalOrigin+location.pathname+location.search},canonicalOrigin),'.']
+        : 'This browser has no owner session for '+location.origin+', so you can read but not act.'),
+      h('p',null,h('strong',null,'Sign in to act: '),'on the Factory machine run ',h('code',null,command),' and open the printed link in this browser within five minutes.'));
+  }
+  box.hidden = false;
+  lockOwnerActions();
+}
 function banners() {
   dashboardWarnings($('banners'),h,view,{problem,offline,refreshedAt,
     handle:superagentOwner?event=>act(undefined,'superagent-handle-warning',{event}):undefined,
     direct:superagentOwner?sendDirect:undefined});
+  lockOwnerActions();
 }
 /** A start-request nobody picked up: the same text goes to the Orchestrator and the warning closes (#41). */
 async function sendDirect(request, warning) {
@@ -1443,14 +1546,21 @@ function signedOut(result) {
   if (box.dataset.key===JSON.stringify(result)) return;
   box.dataset.key = JSON.stringify(result);
   const expired = query().get('signin')==='expired';
-  box.replaceChildren(h('h2',null,'You are signed out'),
-    h('p',{class:'reason'},expired?'This sign-in link was already used or has expired: each link works once, for five minutes.'
-      :'This browser has no owner session here: it expired after 30 days unused, was signed out, or every session was revoked.'),
-    h('p',null,h('strong',null,'To sign in: '),'on the Factory machine run ',h('code',null,'crucible dashboard --origin '+location.origin),
+  const {canonicalOrigin,originConfigured} = result;
+  const wrongOrigin = !!canonicalOrigin && location.origin!==canonicalOrigin && !originConfigured;
+  const there = wrongOrigin ? canonicalOrigin+location.pathname+location.search : undefined;
+  const command = originConfigured ? 'crucible dashboard --origin '+location.origin : 'crucible dashboard';
+  // replaceChildren turns a null argument into the text "null": pass only real nodes.
+  box.replaceChildren(...[h('h2',null,'You are signed out'),
+    h('p',{class:'reason'},wrongOrigin
+      ? ['Owner sessions for this dashboard belong to ',h('a',{href:there},canonicalOrigin),', not to ',location.origin,'. If you signed in before, you did it there: open ',h('a',{href:there},there),'.']
+      : expired?'This sign-in link was already used or has expired: each link works once, for five minutes.'
+      :'This browser has no owner session for '+location.origin+': it expired after 30 days unused, was signed out, or every session was revoked.'),
+    h('p',null,h('strong',null,'To sign in: '),'on the Factory machine run ',h('code',null,command),
       ' and open the printed link in this browser within five minutes. The session then lasts 30 days from the last visit.'),
     result.tailscaleLogin&&!result.tailscale?h('p',null,'Or sign in with Tailscale: add your Tailscale login to ',h('code',null,'dashboard.tailscaleUsers'),
       ' in config.json on the Factory machine; this page then opens without a link.'):null,
-    result.tailscaleLogin&&result.tailscale?h('p',null,'Your Tailscale login is not on the allow-list of this dashboard (dashboard.tailscaleUsers).'):null);
+    result.tailscaleLogin&&result.tailscale?h('p',null,'Your Tailscale login is not on the allow-list of this dashboard (dashboard.tailscaleUsers).'):null].filter(Boolean));
 }
 function expireSession(result) {
   appliedPoll = ++pollSequence;
@@ -1490,6 +1600,7 @@ async function poll(once=false) {
       if (result.signedOut || response.ok) {
         signedOut(result.signedOut ? result : undefined);
         $('signout').hidden = result.signedIn!=='session';
+        showReadOnly(result.signedOut||result.signedIn!=='loopback' ? undefined : result);
         superagentOwner = ['session','tailscale','owner'].includes(result.signedIn);
         notifications.setOwner(result.notificationSettings!==false&&superagentOwner);
       }

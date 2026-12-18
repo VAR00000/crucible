@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {exemptFixtureConsistency} from './suite-consistency.ts';
 import {checkRecordDirectory} from '../src/check-records.ts';
 import {testModel} from '../src/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
@@ -43,6 +44,7 @@ import {checkRuns,checkTiming} from '../src/check-budget.ts';
 import {attemptLabel,checkResults,dashboardTickets,ticketAttempts,ticketRuns,figure,goalStatus,graphNode,liveRows,nowBoard,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,projectGraphLayout,projectTickets,releaseFooter,staleness,statusHint,stepDuration,ticketFindings,trackerLinks} from '../tools/dashboard/view.js';
 import {dashboardWarnings,superagentWarnings} from '../tools/dashboard/superagent-view.js';
 import {contractCheckRecord,projectPage,projectStats} from '../tools/dashboard/project-view.js';
+import {landTicket} from '../src/land-cli.ts';
 import {addGateSetup,openTickets,settleObservedTickets,settleTicket} from '../src/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {dashboardFixturePort,deliveredDetailFacts,fixtureStates,longRequestTitle,narrowingReply} from './dashboard-fixtures.ts';
@@ -196,6 +198,35 @@ test('the dashboard carries recorded spend per goal, ticket and repair round',as
   const none=dashboardView([goalView(goal({id:'other',outcomes:[outcome({key:'outcome',events:[event('Working',2)]})]}),NOW)],{...context,spend});
   assert.equal(none.running[0]!.spend,undefined);
   assert.equal(none.running[0]!.outcomes[0]!.spend,undefined);
+});
+
+// Public #64: a settled plan whose start ended shows "Delivery admission stalled" and offers the start that works.
+test('a settled plan whose start ended offers a start in the dashboard and in the planning hold (public #64)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-start-ended-'));
+  const {repo}=fixtureGit(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  store.registerProject({id:'fixture',repo,target:'main',checks:[]});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const {deliveryStartAgain}=await import('../src/delivery-start.ts');
+  const draft=store.createIntake('fixture','Deliver it');
+  const ended=store.updateIntake(draft.id,draft.revision,{ready:true,pending:false,start:false,temporalBackend:{commands:{},frozenPermissions:true},
+    brief:{outcome:caseOutcome('Deliver it','Verified'),acceptance:['Verified'],dependencies:[]},
+    messages:[...draft.messages,{role:'assistant',content:'Settled. Starting delivery now.',ownerPending:false}],
+    deliveryStartFailure:deliveryStartAgain(draft.id,'The worker is unreachable.')});
+  const data=new DashboardData(state,context.temporalUi,'',()=>undefined);
+  data.observeTemporal=async()=>{};
+  t.after(()=>data.close());
+  const view=await data.refresh(undefined,undefined,{readOnly:true});
+  const goal=view.needsYou.find(item=>item.id===ended.id);
+  assert.equal(goal?.step,'Delivery admission stalled');
+  assert.match(goal?.reason??'',/crucible run --intake /);
+  assert.deepEqual(ownerCases(goal!).flatMap(card=>card.controls.map(control=>control.label)).sort(),['Discard','Run again']);
+  // The watcher raises one planning event for it, with a hold a start answer can name.
+  const {watchObservation,planningWatchHold}=await import('../src/watch-events.ts');
+  const candidate=watchObservation(view).candidates.find(item=>item.holdType==='planning'&&item.event.goal===ended.id);
+  assert.equal(candidate?.hold,planningWatchHold(ended.id,ended.messages.length-1,ended.messages.at(-1)!.content));
 });
 
 test('the worker recovers stalled delegation on its route and the dashboard offers one way back',async t=>{
@@ -466,20 +497,20 @@ test('consistency audit keeps delivery receipts and recognizes their changes on 
   assert.deepEqual(unverified.findings,[]);
   assert.match(unverified.unavailable[0]??'',/delivery not verifiable/i);
   retain(directory);
-  await assertFixtureConsistency(store);
+  await assertFixtureConsistency(store,undefined,repo);
   retain(undefined,delivered);
-  await assertFixtureConsistency(store);
+  await assertFixtureConsistency(store,undefined,repo);
   retain(directory);
   const settlement={outcome:'Delivered' as const,commit:delivered,closed:true,at:'2026-01-15T12:00:00.000Z'};
   assert.equal(store.claimTicket({intake:intake.id,outcome:'outcome',title:'Fixture delivery',settlement}),true);
-  await assertFixtureConsistency(store);
+  await assertFixtureConsistency(store,undefined,repo);
   git('update-ref','refs/heads/main',base,delivered);
   git('update-ref','refs/heads/release',delivered,base);
-  await assertFixtureConsistency(store);
+  await assertFixtureConsistency(store,undefined,repo);
   git('update-ref','refs/heads/release',base,delivered);
   git('update-ref','refs/heads/main',equivalent,base);
   assert.notEqual(equivalent,delivered);
-  await assertFixtureConsistency(store);
+  await assertFixtureConsistency(store,undefined,repo);
   git('update-ref','refs/heads/main',base,equivalent);
   try{
     const {findings}=await auditConsistency(store);
@@ -1696,11 +1727,29 @@ test('the Superagent page grants and revokes owner authority per project',async 
   queue.installSuperagent({name:'scoped',project:'sample',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('scoped credential'),...superagentDefaults});
   const scoped=(ownerProjects:string[])=>dashboardSuperagentAction(state,{kind:'superagent-permissions',name:'scoped',grant:['cancel'],revoke:[],ownerProjects});
   assert.equal(scoped(['sample']).ok,true);
-  assert.match(scoped(['other']).message,/Owner authority must stay inside this superagent’s scope/);
-  assert.deepEqual(queue.superagents.get('scoped').ownerProjects,['sample'],'a refused swap keeps the project it had');
+  // Owner authority is separate from the listening scope (public #84): a project-scoped listener holds it for another project too.
+  assert.equal(scoped(['other']).ok,true);
+  assert.deepEqual(queue.superagents.get('scoped').ownerProjects,['other']);
   const audit=queue.superagents.log().filter(row=>row.action==='grant owner'||row.action==='revoke owner').map(row=>`${row.action} ${row.reason}`);
   assert.deepEqual(audit.reverse(),['grant owner lookout · sample','grant owner lookout · other','grant owner lookout · all projects',
-    'revoke owner lookout · sample','revoke owner lookout · all projects','revoke owner lookout · other','grant owner scoped · sample']);
+    'revoke owner lookout · sample','revoke owner lookout · all projects','revoke owner lookout · other','grant owner scoped · sample',
+    'grant owner scoped · other','revoke owner scoped · sample']);
+});
+
+test('the Superagent page shows self-approvals as notices until the owner marks them handled, and offers no selfapprove choice (#67)',async t=>{
+  const {dashboardSuperagentAction}=await import('../src/dashboard-superagent.ts');
+  const {superagentDefaults,hashSuperagentToken,superagentPermissions}=await import('../src/superagent-queue.ts');
+  const {readSuperagentSnapshot}=await import('../src/watch-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-selfapprove-')),queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('test credential'),...superagentDefaults});
+  assert.ok(!(superagentPermissions as readonly string[]).includes('selfapprove'));
+  queue.superagents.append({superagent:'lookout',action:'self-approve start',reason:'Checks changed',
+    decision:'Project sample\nChecks before: a; b\nChecks after: a\nChanges: b removed\nWeakened: b removed',result:'ok'},Date.now());
+  const snapshot=readSuperagentSnapshot(state,[])!;
+  assert.ok(snapshot.log.some(row=>row.action==='self-approve start'&&/Checks after: a/.test(row.decision??'')));
+  assert.match(snapshot.notices?.[0]??'',/lookout used owner authority: re-approved its own start grant for sample\. Checks weakened: b removed\./);
+  assert.match(dashboardSuperagentAction(state,{kind:'superagent-permissions',name:'lookout',grant:['selfapprove' as never],revoke:[]}).message,/selfapprove|Choose/);
 });
 
 test('the Superagent page snapshot exposes a project start grant and its audit',async t=>{
@@ -2002,18 +2051,55 @@ test('the project graph reads the configured tracker queue with priority fallbac
   assert.match((await read()).note??'',/retained work/);
   writeFileSync(fixtures,JSON.stringify([null,{...row(60),title:''}]));
   assert.match((await read()).note??'',/retained work/);
-  const az=(id:number,itemProject='Shop',state='Active')=>({id,url:'https://dev.azure.com/acme/_apis/wit/workItems/'+id,
-    fields:{'System.Title':'Work item '+id,'System.TeamProject':itemProject,'System.State':state,
-      'System.Description':'<div>Depends on <b>#7</b></div>','System.Tags':id===8?'feature; Priority: High':undefined}});
-  const azure=await read('azure',{FAKE_AZ_QUERY_OUTPUT:JSON.stringify([az(7),az(8),az(10,'Other'),az(12,'Shop','Closed')])});
+  const az=(id:number,project='Shop',state='Active')=>({id,title:'Work item '+id,project,state,area:'Shop',
+    description:'<div>Depends on <b>#7</b></div>',...(id===8?{tags:'feature; Priority: High'}:{})});
+  const azItems=join(state,'az-items.json');
+  writeFileSync(azItems,JSON.stringify([az(7),az(8),az(10,'Other'),az(12,'Shop','Closed')]));
+  const azure=await read('azure',{FAKE_AZ_ITEMS_FILE:azItems});
   assert.deepEqual(azure.issues.map(item=>[item.label,item.url]),[
     ['AB#8','https://dev.azure.com/acme/Shop/_workitems/edit/8'],['AB#7','https://dev.azure.com/acme/Shop/_workitems/edit/7'],
   ]);
   assert.deepEqual(azure.issues[0]!.dependencies,[azure.issues[1]!.identity]);
-  const azRead=calls().at(-1)!;
-  assert.deepEqual(azRead.args.slice(0,4),['boards','query','--project','Shop']);
-  assert.match(azRead.args[5]!,/\[System.State\] <> 'Closed'.*\[System.AreaPath\] = 'Shop'/);
+  const azRead=calls().findLast(call=>call.action==='wiql')!;
+  assert.deepEqual(azRead.args.slice(0,4),['devops','invoke','--area','wit']);
+  assert.match((azRead.patch as unknown as {query:string}).query,/\[System.State\] NOT IN \([^)]*'Closed'[^)]*\).*\[System.AreaPath\] = 'Shop'/);
   assert.deepEqual(azRead.args.slice(-4),['--org','https://dev.azure.com/acme','--output','json']);
+});
+
+// #79: a shared Azure DevOps project is never listed whole. Without a scope the queue holds only the work items Crucible filed or bound,
+// says how to set a scope, and each row carries a short description.
+test('an Azure DevOps tracker queue lists its scope and the work items Crucible filed or bound, with descriptions',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-project-tracker-scope-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const {env,calls}=fakeTrackerTools(state);
+  const items=join(state,'items.json');
+  writeFileSync(items,JSON.stringify([
+    {id:1,title:'Other team epic',area:'Shop\\Payments',description:'<div>Owned by someone else</div>'},
+    {id:10,title:'Widgets feature',area:'Shop\\Widgets'},
+    {id:11,title:'Widget sizes',parent:10,area:'Shop\\Widgets',description:'<div>Add <b>small</b> &amp; large sizes.</div><div>Queue position 1</div>'},
+    {id:30,title:'Filed by Crucible',description:'x'.repeat(400)},
+    {id:31,title:'Bound by the superagent'},
+  ]));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const azure={type:'azure-devops' as const,organization:'https://dev.azure.com/acme',project:'Shop'};
+  const project={id:'p',repo:state,target:'main',checks:[],tracker:azure};
+  store.registerProject(project);
+  store.registerProject({...project,id:'scoped',tracker:{...azure,scope:{kind:'parent',value:'10',inferred:true}}});
+  const filed=store.createIntake('p','File a ticket');
+  store.claimTicket({intake:filed.id,outcome:'outcome',title:'Filed',ticket:{tracker:'azure-devops',id:'30',url:'https://dev.azure.com/acme/Shop/_workitems/edit/30'}});
+  store.createIntake('p','Work on AB#31',{requestedIssue:{url:'https://dev.azure.com/acme/Shop/_workitems/edit/31',id:'31',tracker:'azure-devops'}});
+  store.close();
+  const read=(id:string)=>readProjectTrackerQueue(state,id,{...env,FAKE_AZ_ITEMS_FILE:items});
+  const unscoped=await read('p');
+  assert.deepEqual(unscoped.issues.map(issue=>issue.label),['AB#30','AB#31'],'Never the other teams\' items');
+  assert.match(unscoped.note??'',/no scope.*crucible setup tracker scope/i);
+  assert.equal(unscoped.issues[0]!.summary,'x'.repeat(199)+'…');
+  assert.equal(unscoped.issues[1]!.summary,undefined);
+  const scoped=await read('scoped');
+  assert.deepEqual(scoped.issues.map(issue=>[issue.label,issue.summary]),[['AB#11','Add small & large sizes.']]);
+  assert.equal(scoped.note,undefined);
+  assert.ok(calls().filter(call=>call.action==='wiql').every(call=>/\[Source\]\.\[System\.Id\] = 10/.test((call.patch as unknown as {query:string}).query)),
+    'No listing queries the whole project: only the scope\'s subtree, and named work items read by id');
 });
 
 test('the project graph endpoint reads only the selected registered tracker',async t=>{
@@ -2806,8 +2892,11 @@ test('contribution verdicts and an owner hold appear across dashboard views',t=>
 
 test('the dashboard labels graph calls as attempted and compares them with shell reads',()=>{
   const renderer=readFileSync(new URL('../tools/dashboard/dashboard.js',import.meta.url),'utf8');
-  const usage=renderer.split('\n').find(line=>line.includes('usage.graphCalls'));
-  assert.match(usage??'',/usage\.graphCalls\+' graph calls \(attempted\) vs '\+usage\.shellReads\+' shell reads'/);
+  const usage=renderer.split('\n').find(line=>line.includes("entry.graphCalls+' graph calls"));
+  // Graph calls sit beside native and shell reads, once per role, and a ready graph nobody queried is said so (#71).
+  assert.match(usage??'',/entry\.graphCalls\+' graph calls \(attempted\) · '\+entry\.nativeReads\+' native reads · '\+entry\.shellReads\+' shell reads'/);
+  assert.match(renderer,/The graph was ready but never queried in '\+usage\.unusedRuns\+' of '\+usage\.readyRuns/);
+  assert.match(renderer,/function memoryUsageLine\(usage,byRole\)/);
 });
 
 test('the dashboard shows why a remote Developer ran locally on the same attempt',t=>{
@@ -3120,6 +3209,7 @@ test('completed issue intake turns apply recorded results or expose a discardabl
 
 test('the dashboard confirms every delivery commit across the target and a separate installation',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-patch-delivery-')),git=new GitDelivery(),repo=join(state,'repo');
+  exemptFixtureConsistency(state,'The delivery is confirmed through a separate installation that only this dashboard reads; the suite audit reads the real installation.');
   const install=join(state,'install');
   const store=new FactoryStore(join(state,'factory.sqlite'));
   const data=new DashboardData(state,context.temporalUi,'',undefined,install);
@@ -3228,12 +3318,14 @@ test('the dashboard confirms every delivery commit across the target and a separ
   const {env}=fakeTrackerTools(state);
   const issues=join(state,'open-issues.json');
   writeFileSync(issues,JSON.stringify([['45','P1'],['42','P0'],['46','P0']].map(([id,priority])=>({
-    number:Number(id),title:'Issue '+id,html_url:'https://github.com/acme/widgets/issues/'+id,updated_at:at(2),labels:[{name:priority}]}))));
+    number:Number(id),title:'Issue '+id,html_url:'https://github.com/acme/widgets/issues/'+id,updated_at:at(2),labels:[{name:priority}],
+    body:'Export the **monthly** totals.\n\nMore detail.'}))));
   const tracker=await readProjectTrackerQueue(state,'p',{...env,FAKE_GH_OPEN_ISSUES_FILE:issues});
   const boards=(view:DashboardView,now=NOW)=>nowBoard(view,projectBlocks(view,now),new Map([['p',tracker]]),now);
   assert.deepEqual(boards(snapshot).map(({id,count,rows})=>[id,count,rows.map(row=>row.goal?.id??row.ticket)]),[
     ['needs',1,[draft.id]],['running',1,[running.id]],['queued',2,['#46','#45']],['delivered',1,[intake.id]]]);
   assert.equal(boards(snapshot).find(section=>section.id==='queued')?.rows[0]?.updated,at(2));
+  assert.equal(boards(snapshot).find(section=>section.id==='queued')?.rows[0]?.summary,'Export the **monthly** totals.','A queued row carries its short description (#79)');
   assert.equal(boards(snapshot,NOW+86400_000).at(-1)?.count,0);
   const projectMetrics=(days:7|30,now=NOW)=>Object.fromEntries(projectStats(snapshot,'p',days,now).map(metric=>[metric.id,metric]));
   const stats=projectMetrics(7);
@@ -6217,6 +6309,26 @@ test('a pending request in a delegated team member is found, answered from the d
     checkResolution(second,goalView(await data.goalFacts(store,store.intake(intake.id) as typeof intake,'testbed')),'Declined the worker request.');
     writeFileSync(join(member,'native-approvals.json'),requests({}));writeFileSync(join(member,'result.json'),'{}');
     assert.equal((await performAction(state,{kind:'approve',intake:intake.id,invocation:'member',thread:'t',request:'late'})).ok,false,'finished invocation');
+    // A superagent with owner authority for the project approves a worker prompt as the owner would (#929, #904).
+    rmSync(join(member,'result.json'));
+    writeFileSync(join(member,'native-approvals.json'),requests({requestId:'sa'}));
+    const third=claimApproval(goalView(await data.goalFacts(store,store.intake(intake.id) as typeof intake,'testbed')));
+    const decision=join(state,'approve.json');
+    writeFileSync(decision,JSON.stringify({answer:'approve',reason:'The owner asked.'}));
+    const outside=run(['superagent','answer',third,decision],name);
+    assert.equal(outside.status,1,outside.stdout);
+    assert.match(outside.stderr,/Answering a worker prompt needs owner authority for project p/);
+    superagents.permissions(name,['owner'],[],{project:'p'});
+    // A refusal releases the claim; the superagent claims again before its next answer.
+    const reclaim=()=>assert.equal(run(['superagent','claim',third],name).status,0);
+    reclaim();
+    writeFileSync(join(state,'free.json'),JSON.stringify({decision:'Run it.',reason:'The owner asked.'}));
+    assert.match(run(['superagent','answer',third,join(state,'free.json')],name).stderr,/\{"answer":"approve"\} or \{"answer":"decline"\}/);
+    reclaim();
+    const approved=run(['superagent','answer',third,decision],name);
+    assert.equal(approved.status,0,approved.stderr);
+    assert.equal(JSON.parse(readFileSync(approvalAnswerPath(member,'t','sa'),'utf8')).decision,'accept');
+    assert.ok(superagents.log(name).some(row=>row.event===third&&row.action==='approve'&&row.authority==='owner'));
   } finally {queue.close();store.close();rmSync(state,{recursive:true,force:true});}
 });
 
@@ -6254,9 +6366,9 @@ test('a Codex worker\'s tail follows its retained event journal, not the final m
 
     const verifier=join(dirname(developer),'verifier');
     mkdirSync(verifier);
-    const developerUsage={...usage,graphCompleted:2,graphFailed:1,graphRestarts:1,shellFallbackReads:6};
+    const developerUsage={...usage,graphCompleted:2,graphFailed:1,graphRestarts:1,shellFallbackReads:6,graphReady:true};
     const verifierUsage={graphCalls:2,shellReads:8,nativeReads:0,graphToShellRatio:0.25,
-      graphCompleted:2,graphFailed:0,graphRestarts:1,shellFallbackReads:0};
+      graphCompleted:2,graphFailed:0,graphRestarts:1,shellFallbackReads:0,graphReady:true};
     writeFileSync(join(developer,'result.json'),JSON.stringify({id:'developer',exitCode:0,codebaseMemoryRole:'developer',codebaseMemoryUsage:developerUsage}));
     writeFileSync(join(verifier,'started.json'),JSON.stringify({id:'verifier',startedAt:at(250)}));
     writeFileSync(join(verifier,'codebase-memory-lifecycle.jsonl'),JSON.stringify({event:'restart',at:255})+'\n');
@@ -6271,8 +6383,9 @@ test('a Codex worker\'s tail follows its retained event journal, not the final m
     const goal=goalView(await data.goalFacts(store,intake,'testbed'));
     const ticket=goal.outcomes[0]!;
     assert.deepEqual(ticket.codebaseMemoryUsage,{graphCalls:5,shellReads:20,nativeReads:1,graphToShellRatio:0.25,
-      graphCompleted:4,graphFailed:1,graphRestarts:2,shellFallbackReads:6});
-    assert.deepEqual(ticket.codebaseMemoryUsageByRole,{developer:developerUsage,verifier:verifierUsage});
+      graphCompleted:4,graphFailed:1,graphRestarts:2,shellFallbackReads:6,readyRuns:2,unusedRuns:0});
+    const perRole=(record:Record<string,unknown>)=>{const {graphReady:_,...rest}=record;return {...rest,readyRuns:1,unusedRuns:0};};
+    assert.deepEqual(ticket.codebaseMemoryUsageByRole,{developer:perRole(developerUsage),verifier:perRole(verifierUsage)});
     assert.deepEqual(goal.codebaseMemoryUsage,ticket.codebaseMemoryUsage);
     assert.deepEqual(goal.codebaseMemoryUsageByRole,ticket.codebaseMemoryUsageByRole);
     for (const [directory,id,count] of [[developer,'developer',2],[verifier,'verifier',1]] as const) {
@@ -7028,6 +7141,8 @@ for (const retainedOnly of [false,true]) test(`a delivered rerun offers one cont
   const delegated=await readGoalPlan(manifest);
   assert.deepEqual(delegated,[{key:'panel',dependencies:[],effect:'change'},{key:'export',dependencies:['panel'],effect:'change'}]);
   const [developer,,review]=await prepareGoalOutcome(manifest,delegated[0],'panel');
+  // #920: the decisions a late patched() cannot answer in a replaying activation travel in the Review input.
+  assert.ok(review.livePatches?.includes('retry-vanished-verifier')&&review.livePatches.includes('hold-vanished-verifier'));
   assert.equal(await git.command(developer.cwd,'rev-parse','HEAD'),delivered);
   assert.deepEqual(review.team.acceptance,[`The panel reads the count from ${delivered}.`]);
   assert.ok(!(await snapshot(restarted)).needsYou.some(goal=>goal.id===rerun.id));
@@ -7440,6 +7555,55 @@ test('a hold for an undefined term asks the current question and never makes "ke
   assert.ok(definition.suggestions.every(item=>!/keep the acceptance/i.test(item.text??'')));
 });
 
+test('a final review hold for a verdict missing its evidence names the fields and run, and offers to integrate on the recorded evidence (#61)',async()=>{
+  const {needOf} = await import('../src/dashboard-model.ts');
+  const reason='Final review could not run: The final review passed without observed evidence: nonempty "evidence" and "goalEvidence" arrays are required. Missing or malformed: evidence, goalEvidence. The reviewer was asked to resubmit once. Reviewer run 7d1f, verdict in C:\\state\\verifier-correction.';
+  const held=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{kind:'recheck',id:'H2',reason,
+    resumeCondition:'Re-checking again fails the same way: the reviewer left out the same fields. Accept the reviewer pass on the Verifier\'s recorded evidence, or restore the reviewer, then Re-check.',
+    ask:{question:'The final reviewer passed the goal with no findings but did not return its evidence arrays. Integrate on its pass and the Verifier\'s recorded evidence?',
+      suggestions:[{id:'A1',label:'Integrate on the reviewer pass and the recorded evidence',consequence:'Delivers the reviewed candidate.',
+        acceptFinalReview:true,amendment:'Owner: integrate on the final reviewer\'s pass and the Verifier\'s recorded evidence.'}]}},
+    events:[event('NeedsOwner',1)]})]}),NOW);
+  const need=needOf(held)!;
+  assert.equal(need.kind,'re-check');
+  assert.match(need.summary,/Missing or malformed: evidence, goalEvidence\./);
+  assert.match(need.summary,/Reviewer run 7d1f/);
+  assert.doesNotMatch(need.summary,/the Orchestrator asks/);
+  assert.deepEqual(need.suggestions.map(item=>[item.label,item.action,item.answer]),
+    [['Re-check','recheck',undefined],['Integrate on the reviewer pass and the recorded evidence','amend','A1'],['Ask the Orchestrator','compose',undefined]]);
+});
+
+test('a Verifier that vanished twice holds with its own reason and the answer to run the review again, not an Orchestrator question',async()=>{
+  const {needOf} = await import('../src/dashboard-model.ts');
+  const reason='The Verifier ended without a result twice: its process was interrupted, for example by a host restart or a stop.';
+  const held=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{kind:'decision',id:'H2',reason,
+    ask:{question:'Run the review again?',why:'No verdict was read.',suggestions:[{id:'A1',label:'Run the review again',consequence:'A new Verifier reviews the same candidate.',
+      recommended:true,rerunReview:true,amendment:''}]}},events:[event('NeedsOwner',1)]})]}),NOW);
+  const need=needOf(held)!;
+  assert.equal(need.kind,'owner-decision');
+  assert.match(need.summary,/ended without a result twice/);
+  assert.doesNotMatch(need.summary,/the Orchestrator asks/);
+  const again=need.suggestions.find(item=>item.answer==='A1');
+  assert.deepEqual([again?.label,again?.action,again?.hold,again?.primary],['Run the review again','amend','H2',true]);
+});
+
+test('a whole-goal final review hold offers the answer without naming a ticket, and Re-check stays primary (#61)',()=>{
+  const aggregateHold={id:'H2',kind:'recheck' as const,reason:'Final review could not run: The final review passed without observed evidence.',
+    resumeCondition:'Re-checking again fails the same way.',ask:{question:'Integrate?',suggestions:[{id:'A1',label:'Integrate on the reviewer pass and the recorded evidence',
+      consequence:'Delivers.',acceptFinalReview:true as const,amendment:'Owner: integrate on the final reviewer\'s pass and the Verifier\'s recorded evidence.'}]}};
+  const facts={...goal({title:'Deliver the export and archive',tickets:[ticket('8'),ticket('9')],outcomes:[
+    outcome({key:'export',receipt:{status:'Delivered'}}),outcome({key:'archive',receipt:{status:'Delivered'}}),
+  ]}),aggregateHold};
+  const card=dashboardView([goalView(facts,NOW)],context).needsYou[0]?.need;
+  assert.equal(card?.kind,'re-check');
+  const accept=card.suggestions.find(item=>item.answer==='A1');
+  assert.equal(accept?.action,'amend');
+  assert.equal(accept?.outcome,undefined);
+  assert.equal(accept?.hold,'H2');
+  assert.equal(accept?.primary,undefined);
+  assert.equal(card.suggestions.find(item=>item.primary)?.action,'recheck');
+});
+
 test('a narrowing review that cannot clear the follow-up shows its objection and only offers continued repair',()=>{
   const objection='The reviewer did not confirm how the follow-up verifies publication.';
   const held=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{kind:'decision',id:'H4',
@@ -7578,6 +7742,41 @@ test('archiving hides a project and keeps its history; it is refused while work 
     assert.deepEqual(archivedProjects(state),[]);
     assert.equal(setArchived(state,'testbed',true),true);assert.equal(setArchived(state,'testbed',true),false,'idempotent');
   } finally {rmSync(state,{recursive:true,force:true});}
+});
+
+test('Remove project sits beside Archive project, previews what goes, and needs the typed project ID; archived projects can be removed too',async()=>{
+  const {performAction} = await import('../src/dashboard-actions.ts');
+  const {archivedProjects,setArchived} = await import('../src/dashboard-archive.ts');
+  const {previewProjectRemoval,formatRemovalPreview} = await import('../src/project-removal.ts');
+  const script = readFileSync(new URL('../tools/dashboard/dashboard.js',import.meta.url),'utf8');
+  assert.ok(script.indexOf("label:'Archive project'")>0&&script.indexOf("label:'Remove project'")>script.indexOf("label:'Archive project'"),'the button is in the project menu beside Archive project');
+  assert.match(script,/\/api\/project-removal\?/,'it loads the preview');
+  assert.match(script,/Type the project ID to confirm/,'it asks for the typed ID');
+  assert.match(script,/'remove-project':600_000/,'removal outlasts the usual 30 second limit of an action');
+  assert.match(script,/box\.checked/,'identities are a checkbox');
+  const state = mkdtempSync(join(tmpdir(),'hf-remove-'));
+  const store = new FactoryStore(join(state,'factory.sqlite'));
+  try {
+    store.registerProject({id:'testbed',repo:state,target:'main',checks:[]});
+    store.registerProject({id:'keeper',repo:state,target:'main',checks:[]});
+    setArchived(state,'testbed',true);
+    const preview = await previewProjectRemoval(state,store,'testbed');
+    assert.equal(preview.project.archived,true);
+    assert.match(formatRemovalPreview(preview),/Remove project testbed \(archived\)/);
+    store.close();
+    assert.match((await performAction(state,{kind:'remove-project',project:'testbed',confirm:'testbe'})).message,/Type the project ID testbed/);
+    assert.match((await performAction(state,{kind:'remove-project',project:'testbed',confirm:'testbed'},{busy:()=>'it has work running.'})).message,/not removed: it has work running/);
+    const check = new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+    assert.deepEqual(check.projects().map(item=>item.id),['testbed','keeper'],'nothing was removed yet');
+    check.close();
+    const done = await performAction(state,{kind:'remove-project',project:'testbed',confirm:'testbed'},{busy:()=>undefined});
+    assert.equal(done.ok,true,done.message);
+    assert.match(done.message,/Database backup/);
+    const after = new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+    assert.deepEqual(after.projects().map(item=>item.id),['keeper']);
+    after.close();
+    assert.deepEqual(archivedProjects(state),[],'the archive mark goes with the project');
+  } finally {try{store.close();}catch{/* Closed above. */}rmSync(state,{recursive:true,force:true});}
 });
 
 test('a proposed source text rule names its effect, recommended answer, and waiting tickets',()=>{
@@ -8203,6 +8402,187 @@ test('39 the owner can record a hand landing for a local ticket without a tracke
   const outcomes=goalView(await data.goalFacts(store,store.intake(intake.id),'fixture'),Date.now()).outcomes;
   assert.equal(outcomes.find(item=>item.key==='second')?.step,'Delivered (landed by hand)');
   assert.notEqual(outcomes.find(item=>item.key==='first')?.step,'Delivered (landed by hand)');
+});
+
+test('39b the owner can land a delivered local goal whose settled ticket row has no tracker ticket (#65)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-local-settled-land-'));
+  const {repo}=fixtureGit(state),git=new GitDelivery();
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  store.registerProject({id:'p',repo,target:'main',checks:[]});
+  const runLand=(id:string,...args:string[])=>spawnSync(process.execPath,['--no-warnings',fileURLToPath(new URL('../src/cli.ts',import.meta.url)),
+    'land',id,...args,'--state',state],{cwd:repo,encoding:'utf8'});
+  const base=await git.command(repo,'rev-parse','HEAD');
+  writeFileSync(join(repo,'squashed.txt'),'Squash-merged by the owner');
+  await git.command(repo,'add','squashed.txt');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','-m','Squashed change');
+  const tip=await git.command(repo,'rev-parse','HEAD');
+  const goal=async (text:string)=>{
+    const intake=store.createIntake('p',text,{brief:{outcome:text,acceptance:['A change'],dependencies:[]}});
+    // Real code creates the tickets row: no tracker is configured, so the brief stays local.
+    const {tickets:[row]}=await openTickets(store,intake.id,{env:{}});
+    assert.equal(row?.ticket,undefined);
+    assert.match(row?.reason??'',/No tracker is configured/);
+    return intake;
+  };
+  const delivered=await goal('Delivered local goal');
+  await settleTicket(store,delivered.id,'outcome',{outcome:'Delivered',met:[true],commit:tip},{env:{}});
+  assert.equal(store.tickets(delivered.id)[0]?.settlement?.outcome,'Delivered');
+  const result=runLand(delivered.id,base+'..'+tip);
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/as delivered by hand on main/);
+  assert.equal(store.ticketLandings('p').get(localLandingKey(delivered.id,'outcome'))?.commit,tip);
+  const again=await goal('Second local goal');
+  await settleTicket(store,again.id,'outcome',{outcome:'Delivered',met:[true],commit:tip},{env:{}});
+  const named=runLand(again.id,base+'..'+tip,'--outcome','outcome');
+  assert.equal(named.status,0,named.stderr);
+  // A binding that is still pending may yet get its tracker ticket, so it is refused and says why.
+  const waiting=store.createIntake('p','Pending binding',{brief:{outcome:'Pending binding',acceptance:['A change'],dependencies:[]}});
+  assert.ok(store.claimTicket({intake:waiting.id,outcome:'outcome',title:'Pending binding',pending:true,claimedAt:new Date().toISOString(),
+    owner:{pid:process.pid,identity:'fixture'}}));
+  const refused=runLand(waiting.id,base+'..'+tip);
+  assert.notEqual(refused.status,0);
+  assert.match(refused.stderr,/still pending/);
+});
+
+test('the consistency audit confirms a squash merge the way the dashboard does and a landing clears its finding (#66)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-audit-squash-'));
+  const {repo}=fixtureGit(state),git=new GitDelivery();
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  const {auditConsistency}=await import('../src/consistency-audit.ts');
+  store.registerProject({id:'p',repo,target:'main',checks:[]});
+  const run=(...args:string[])=>git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test',...args);
+  const main=await git.command(repo,'rev-parse','--abbrev-ref','HEAD');
+  assert.equal(main,'main');
+  const base=await git.command(repo,'rev-parse','HEAD');
+  await run('checkout','-q','-b','goal-work');
+  writeFileSync(join(repo,'feature.txt'),'The delivered change\n');
+  await run('add','feature.txt');
+  await run('commit','-q','-m','Delivered change');
+  const candidate=await git.command(repo,'rev-parse','HEAD');
+  await run('checkout','-q','main');
+  const plan=(text:string)=>[{key:'outcome',outcome:text,acceptance:['A change'],covers:[0],dependencies:[]}];
+  const intake=store.createIntake('p','Local delivery',{brief:{outcome:'Local delivery',acceptance:['A change'],dependencies:[]}});
+  store.updateIntake(intake.id,store.intake(intake.id).revision,{plan:plan('Local delivery')});
+  await openTickets(store,intake.id,{env:{}});
+  await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met:[true],commit:candidate},{env:{}});
+  const findings=async()=>(await auditConsistency(store,{offline:true})).findings.filter(finding=>finding.kind==='delivery-missing');
+  // Not on the target at all: both say so, and the audit names the way out.
+  const [missing]=await findings();
+  assert.match(missing?.line??'',/unconfirmed/);
+  assert.match(missing?.line??'',/squash-merged together with other changes/);
+  assert.match(missing?.line??'',new RegExp('crucible land '+intake.id+' <base>\\.\\.<tip> --outcome outcome'));
+  // The owner squash-merges it with an extra edit, so the squash has another patch ID than the delivered commit.
+  await run('merge','--squash','goal-work');
+  writeFileSync(join(repo,'extra.txt'),'An edit made while squashing\n');
+  await run('add','extra.txt');
+  await run('commit','-q','-m','Squash of the goal PR');
+  const squash=await git.command(repo,'rev-parse','HEAD');
+  assert.notEqual(squash,candidate);
+  assert.equal(await git.containsDelivery({repo,target:'main'},candidate),false,'the patch ID and the ancestry differ');
+  assert.deepEqual(await findings(),[]);
+  // A squash that rewrote the delivered lines cannot be confirmed from the delivered commit: the audit says so, and
+  // the landing the audit names is accepted and clears the finding.
+  await run('checkout','-q','-b','other-work',base);
+  writeFileSync(join(repo,'other.txt'),'As delivered\n');
+  await run('add','other.txt');
+  await run('commit','-q','-m','Other delivered change');
+  const other=await git.command(repo,'rev-parse','HEAD');
+  await run('checkout','-q','main');
+  const second=store.createIntake('p','Other local delivery',{brief:{outcome:'Other local delivery',acceptance:['A change'],dependencies:[]}});
+  store.updateIntake(second.id,store.intake(second.id).revision,{plan:plan('Other local delivery')});
+  await openTickets(store,second.id,{env:{}});
+  await settleTicket(store,second.id,'outcome',{outcome:'Delivered',met:[true],commit:other},{env:{}});
+  writeFileSync(join(repo,'other.txt'),'Rewritten while squashing\n');
+  await run('add','other.txt');
+  await run('commit','-q','-m','Squash of the other goal PR');
+  const rewritten=await git.command(repo,'rev-parse','HEAD');
+  const unconfirmed=await findings();
+  assert.equal(unconfirmed.length,1);
+  assert.match(unconfirmed[0]!.line,new RegExp(second.id));
+  assert.match(await landTicket(state,second.id,squash+'..'+rewritten,undefined),/delivered by hand on main/);
+  assert.deepEqual(await findings(),[]);
+});
+
+test('a project whose target is develop: a delivery on the repository main is confirmed and one on a side branch is missing, for the audit and the dashboard alike (#66)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-audit-target-'));
+  exemptFixtureConsistency(state,'The side-branch delivery stays unconfirmed on purpose: the audit must report it.');
+  const {repo}=fixtureGit(state),git=new GitDelivery();
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const data=new DashboardData(state,context.temporalUi,'',()=>undefined);
+  t.after(()=>{data.close();store.close();rmSync(state,{recursive:true,force:true});});
+  const {auditConsistency}=await import('../src/consistency-audit.ts');
+  const run=(...args:string[])=>git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test',...args);
+  await run('branch','develop');
+  store.registerProject({id:'p',repo,target:'develop',checks:[]});
+  // The candidate reaches the repository's main, but never its target develop.
+  writeFileSync(join(repo,'feature.txt'),'The delivered change\n');
+  await run('add','feature.txt');
+  await run('commit','-q','-m','Delivered change');
+  const candidate=await git.command(repo,'rev-parse','HEAD');
+  // A second delivery reaches only a side branch, neither develop nor main.
+  await run('switch','-q','-c','side');
+  writeFileSync(join(repo,'side.txt'),'Not delivered\n');
+  await run('add','side.txt');
+  await run('commit','-q','-m','Side change');
+  const sideCommit=await git.command(repo,'rev-parse','HEAD');
+  await run('switch','-q','main');
+  const intake=store.createIntake('p','Local delivery',{brief:{outcome:'Local delivery',acceptance:['A change'],dependencies:[]}});
+  store.updateIntake(intake.id,store.intake(intake.id).revision,{plan:[{key:'outcome',outcome:'Local delivery',acceptance:['A change'],covers:[0],dependencies:[]}]});
+  await openTickets(store,intake.id,{env:{}});
+  await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met:[true],commit:candidate},{env:{}});
+  const side=store.createIntake('p','Side delivery',{brief:{outcome:'Side delivery',acceptance:['A change'],dependencies:[]}});
+  store.updateIntake(side.id,store.intake(side.id).revision,{plan:[{key:'outcome',outcome:'Side delivery',acceptance:['A change'],covers:[0],dependencies:[]}]});
+  await openTickets(store,side.id,{env:{}});
+  await settleTicket(store,side.id,'outcome',{outcome:'Delivered',met:[true],commit:sideCommit},{env:{}});
+  const match=async(id:string)=>(await data.goalFacts(store,store.intake(id),'fixture')).outcomes.find(item=>item.key==='outcome')?.deliveryMatch;
+  const audit=(await auditConsistency(store,{offline:true})).findings.filter(finding=>finding.kind==='delivery-missing');
+  assert.equal(await match(intake.id),'exact','the repository main holds it');
+  assert.equal(await match(side.id),'missing');
+  assert.deepEqual(audit.map(finding=>finding.goal),[side.id],'the audit agrees with the dashboard on both');
+});
+
+test('a delivered conversation assignment the audit calls unconfirmed has a hand landing Crucible accepts, and recording it clears the finding (#66)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-audit-assignment-'));
+  const {repo}=fixtureGit(state),git=new GitDelivery();
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  const {auditConsistency}=await import('../src/consistency-audit.ts');
+  const {resolveLanding}=await import('../src/land-cli.ts');
+  store.registerProject({id:'p',repo,target:'main',checks:[]});
+  const run=(...args:string[])=>git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test',...args);
+  const base=await git.command(repo,'rev-parse','HEAD');
+  await run('checkout','-q','-b','assignment-work');
+  writeFileSync(join(repo,'feature.txt'),'The delivered change\n');
+  await run('add','feature.txt');
+  await run('commit','-q','-m','Delivered change');
+  const candidate=await git.command(repo,'rev-parse','HEAD');
+  await run('checkout','-q','main');
+  const draft=store.createIntake('p','Conversation');
+  const intake=store.updateIntake(draft.id,draft.revision,{ready:true,pending:false,
+    brief:{outcome:'Conversation change',acceptance:['A change'],dependencies:[]}});
+  const delegated=store.delegateIntake(intake.id,intake.revision);
+  const job=store.update(delegated.id,delegated.revision,'delivered',{phase:'Delivered',deliveredCommit:candidate});
+  const findings=async()=>(await auditConsistency(store,{offline:true})).findings.filter(finding=>finding.kind==='delivery-missing');
+  const [missing]=await findings();
+  assert.ok(missing,'the audit reports the assignment');
+  assert.equal(missing!.outcome,job.id);
+  // Whatever the audit prints as the way out is accepted by `crucible land`.
+  assert.match(missing!.line,new RegExp('crucible land '+intake.id+' <base>\\.\\.<tip> --outcome '+job.id));
+  assert.equal(resolveLanding(state,store,intake.id,job.id).record.outcome,job.id);
+  assert.throws(()=>resolveLanding(state,store,intake.id,'nothing'),/No ticket matches/);
+  await run('merge','--squash','assignment-work');
+  writeFileSync(join(repo,'extra.txt'),'An edit made while squashing\n');
+  await run('add','extra.txt');
+  await run('commit','-q','-m','Squash');
+  await run('reset','-q','--hard',base);
+  writeFileSync(join(repo,'other.txt'),'elsewhere\n');
+  await run('add','other.txt');
+  await run('commit','-q','-m','Landed by hand');
+  const tip=await git.command(repo,'rev-parse','HEAD');
+  assert.match(await landTicket(state,intake.id,base+'..'+tip,job.id),/delivered by hand on main/);
+  assert.deepEqual(await findings(),[]);
 });
 
 test('a hand landing keeps outstanding approval and owner decision cards actionable',()=>{
@@ -8869,9 +9249,22 @@ test('planning holds vague tickets until the owner answers or explicitly dispatc
   const exhausted=await plan(unanswered.id,vague);
   const decision=(await snapshot()).needsYou.find(goal=>goal.id===exhausted.id);
   assert.match(decision?.question??'',/could not write a case list after your answer/i);
-  assert.deepEqual(decision?.actions,['dispatch-as-is','discard']);
-  assert.throws(()=>store.requestIntakeMessage(exhausted.id,'Try the same case again'),/could not write a case list/i);
-  assert.equal((await performAction(state,{kind:'reply',intake:exhausted.id,text:'Try again'},{launch:async()=>assert.fail()})).ok,false);
+  assert.deepEqual(decision?.actions,['reply','dispatch-as-is','discard']);
+
+  // Answering again issues a new planning turn instead of refusing with the hold's own text (live run).
+  const second=await plan(draft('Clarify the totals.').id,vague);
+  store.requestIntakeMessage(second.id,cases[0]!.text);
+  const secondExhausted=await plan(second.id,vague);
+  assert.deepEqual((await snapshot()).needsYou.find(goal=>goal.id===secondExhausted.id)?.actions,['reply','dispatch-as-is','discard']);
+  const retry=await performAction(state,{kind:'reply',intake:secondExhausted.id,text:'Try again'},{
+    launch:async args=>{store.requestIntakeMessage(secondExhausted.id,readFileSync(args[2]!,'utf8').trim());},
+  });
+  assert.equal(retry.ok,true,retry.message);
+  assert.equal(store.intake(secondExhausted.id).pending,true);
+  assert.equal(store.intake(secondExhausted.id).messages.at(-1)?.content,'Try again');
+  const retried=await plan(secondExhausted.id,vague);
+  assert.equal(retried.caseHold?.exhausted,true);
+  assert.equal(retried.messages.at(-1)?.ownerPending,true);
 
   const sent=await performAction(state,{kind:'reply',intake:held.id,text:cases[0]!.text},{
     launch:async args=>{
@@ -8943,7 +9336,7 @@ test('planning holds vague tickets until the owner answers or explicitly dispatc
   assert.equal(renamed.caseHold?.key,trackedQuestion.caseHold?.key);
   const renamedDecision=(await snapshot()).needsYou.find(goal=>goal.id===renamed.id);
   assert.match(renamedDecision?.question??'',/could not write a case list after your answer/i);
-  assert.deepEqual(renamedDecision?.actions,['dispatch-as-is','discard']);
+  assert.deepEqual(renamedDecision?.actions,['reply','dispatch-as-is','discard']);
 });
 
 // #829 (public #38): starting a plan that waited for the go answers its question, so the goal leaves Needs you and its hold closes.
@@ -9263,6 +9656,11 @@ test('the Superagent page grants a per-project start and re-approves a stale one
   const stale=await startGrantFreshness(state,'lookout',first);
   assert.deepEqual(stale&&'changes' in stale?stale.changes:undefined,['checks']);
   assert.match(stale&&'fix' in stale?stale.fix:'',/Superagent page.*crucible superagent permissions lookout --grant start/s);
+  // #52: the stale grant names the changed check, old against new, so the owner can review what the re-approval covers.
+  assert.deepEqual(stale&&'checkChanges' in stale?stale.checkChanges:undefined,[`check command ${process.execPath} -v -> ${process.execPath} --help`]);
+  const {dashboardStartRequest}=await import('../src/dashboard-superagent.ts');
+  assert.match((await dashboardStartRequest(state,{kind:'superagent-start-request',name:'lookout',project:'sample',text:'Use JSON.'} as never)).message,
+    /stale \(checks \(check command .* -v -> .* --help\)\)/);
   assert.equal((await grant()).ok,true);
   const second=queue.superagents.get('lookout').startGrants!;
   assert.equal(second.length,1);
@@ -9272,4 +9670,190 @@ test('the Superagent page grants a per-project start and re-approves a stale one
   const other=await grant({project:'sample',name:'missing-identity'});
   assert.equal(other.ok,false);
   assert.equal(queue.superagents.log().filter(row=>row.action==='grant start').length,2);
+});
+
+test('a start refused for a goal it depends on waits on that goal, never shows planning, and returns as a hold when the goal fails',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-start-wait-'));
+  const {repo}=fixtureGit(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  store.registerProject({id:'fixture',repo,target:'main',checks:[]});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const binding={namespace:'fixture',taskQueue:'fixture',address:'127.0.0.1:7233'};
+  const settle=(text:string,dependencies:string[],start:boolean)=>{
+    const intake=store.createIntake('fixture',text);
+    const request={...binding,revision:intake.revision,workflowType:'intakeTurnWorkflow' as const,fingerprint:'planning-'+text};
+    const turn=store.recordTemporalAdmission(intake.id,request);
+    assert.ok(store.claimTemporalStart(intake.id,turn.workflowId));
+    const time=Date.now().toString(16).padStart(12,'0');
+    store.recordTemporalAdmission(intake.id,request,time.slice(0,8)+'-'+time.slice(8)+'-7000-8000-'+randomBytes(6).toString('hex'));
+    return store.updateIntake(intake.id,intake.revision,{ready:true,pending:false,start,
+      messages:[...store.intake(intake.id).messages,{role:'assistant',content:'Plan settled.',ownerPending:!start}],
+      temporalBackend:{commands:{},frozenPermissions:true},
+      brief:{outcome:caseOutcome(text,'Verified'),acceptance:['Verified'],dependencies}});
+  };
+  // Goal A runs: it has a delivery admission and no end.
+  const created=store.createIntake('fixture','Land the library');
+  const planning=store.recordTemporalAdmission(created.id,{...binding,revision:created.revision,workflowType:'intakeTurnWorkflow',fingerprint:'planning'});
+  assert.ok(store.claimTemporalStart(created.id,planning.workflowId));
+  const held=store.updateIntake(created.id,created.revision,{ready:true,pending:false,start:true,
+    temporalBackend:{commands:{},frozenPermissions:true},
+    brief:{outcome:caseOutcome('Land the library','Verified'),acceptance:['Verified'],dependencies:[]}});
+  const admission=store.recordTemporalAdmission(held.id,{...binding,revision:held.revision,workflowType:'goalWorkflow',fingerprint:'delivery'});
+  assert.ok(store.claimTemporalStart(held.id,admission.workflowId));
+  store.updateIntake(held.id,held.revision,{deliveryStartAt:Date.now()});
+  // Plan B asked to start, and names goal A as a dependency.
+  const dependent=settle('Use the library',[held.id],true);
+  const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href) as {delegateTemporalIntake:(...args:unknown[])=>Promise<unknown>};
+  // A wait is a success, not an error: the receipt names the goal it starts after (live run).
+  const receipt=await delegateTemporalIntake(store,state,dependent.id,dependent.revision,async()=>binding) as Record<string,unknown>;
+  assert.deepEqual([receipt.engine,receipt.status,receipt.goal,receipt.title],['temporal','waiting',held.id,'Land the library']);
+  assert.match(String(receipt.message),new RegExp(`Starts by itself when goal ${held.id} `));
+  assert.equal(store.intake(dependent.id).startWait?.goal,held.id);
+  assert.equal(store.intake(dependent.id).temporalAdmission,undefined);
+  const data=new DashboardData(state,'http://127.0.0.1/','',()=>undefined);
+  data.observeTemporal=async()=>{};
+  t.after(()=>data.close());
+  let view=await data.refresh(undefined,undefined,{readOnly:true});
+  const waiting=[...view.running,...view.needsYou,...view.drafts].find(goal=>goal.id===dependent.id);
+  assert.equal(waiting?.step,`Plan settled; waiting on goal ${held.id} to land`);
+  assert.notEqual(waiting?.state,'planning');
+  assert.equal(waiting?.needsYou,false);
+  assert.ok(view.drafts.some(goal=>goal.id===dependent.id));
+  assert.ok(!view.running.some(goal=>goal.id===dependent.id));
+  const {inspectTemporalIntake}=await import('../src/temporal-assignment-status.ts');
+  const status=await inspectTemporalIntake(store,dependent.id,binding.address,undefined,{readOnly:true});
+  assert.equal(status.status,'WAITING_ON_GOAL');
+  assert.match(String((status as {diagnostic?:string}).diagnostic),new RegExp('waiting on goal '+held.id));
+  // A plan that depends on the goal and was not started is not something the owner must answer: it waits there too.
+  const unstarted=settle('Use the library later',[held.id],false);
+  view=await data.refresh(undefined,undefined,{readOnly:true});
+  assert.equal(view.needsYou.some(goal=>goal.id===unstarted.id),false);
+  assert.equal(view.drafts.find(goal=>goal.id===unstarted.id)?.step,`Plan settled; waiting on goal ${held.id} to land`);
+  // Goal A fails: the request returns to its owner with the reason, and starts nothing by itself.
+  const queue=new WatchQueue(state);
+  try{
+    queue.observe({time:new Date().toISOString(),complete:false,active:[held.id],uncertain:[],candidates:[]});
+    queue.observe({time:new Date().toISOString(),complete:false,active:[],uncertain:[],candidates:[{key:'ended-'+held.id,
+      event:{kind:'goal-ended',goal:held.id,project:'fixture',ticket:null,reason:'Goal failed.',state:'failed'},stable:true,history:true}]});
+  }finally{queue.close();}
+  const {startGoalWaiters}=await import('../src/temporal/planning-recovery.ts');
+  await startGoalWaiters(store,state,binding,new AbortController().signal);
+  const returned=store.intake(dependent.id);
+  assert.equal(returned.startWait,undefined);
+  assert.equal(returned.start,false);
+  assert.equal(returned.temporalAdmission,undefined);
+  assert.match(returned.messages.at(-1)?.content??'',/ended as failed and never landed/);
+  assert.equal(returned.messages.at(-1)?.ownerPending,true);
+  // The question is the owner's: nothing waits any more, so the dashboard asks instead of showing a wait.
+  assert.equal(deliveryState(returned).kind,'idle');
+});
+
+test('an escalation of a delivered goal ending is closed in the superagent dashboard snapshot (public #50)',async t=>{
+  const {superagentDefaults}=await import('../src/superagent-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-ended-'));
+  const queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const now=Date.now();
+  queue.installSuperagent({name:'lookout',credential:randomUUID(),tokenHash:hashSuperagentToken('lookout'),tool:'codex',...superagentDefaults},now);
+  queue.observe({time:new Date(now).toISOString(),complete:true,active:['done'],uncertain:[],candidates:[]});
+  queue.observe({time:new Date(now+1).toISOString(),complete:true,active:[],uncertain:[],candidates:[
+    {key:'done-ended',event:{kind:'goal-ended',project:'sample',goal:'done',ticket:null,state:'delivered',reason:'Goal delivered.'}}]});
+  const {seq,event}=queue.superagents.event(queue.superagents.snapshot(now).events.find(item=>item.event.kind==='goal-ended')!.event.id);
+  // An escalation an older release queued for the ending.
+  queue.superagents.escalateOwner(seq,event,now+2);
+  const view=queue.superagents.snapshot(now+3).events.find(item=>item.event.kind==='escalation'&&item.event.relatedEvent===event.id);
+  assert.notEqual(view?.status,'unhandled','the owner has no open alarm for a delivered ending');
+  assert.ok(view?.status==='handled'||view?.escalationOpen===false,'the escalation is closed');
+});
+
+test('the superagent dashboard snapshot shows a delivered ending as settled automatically and keeps a superagent’s own escalation for the owner (public #50, #59)',async t=>{
+  const {superagentDefaults}=await import('../src/superagent-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-auto-'));
+  const queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const now=Date.now();
+  queue.installSuperagent({name:'lookout',credential:randomUUID(),tokenHash:hashSuperagentToken('lookout'),tool:'codex',...superagentDefaults},now);
+  queue.observe({time:new Date(now).toISOString(),complete:true,active:['done'],uncertain:[],candidates:[]});
+  queue.observe({time:new Date(now+1).toISOString(),complete:true,active:[],uncertain:[],candidates:[
+    {key:'done-ended',event:{kind:'goal-ended',project:'sample',goal:'done',ticket:null,state:'delivered',reason:'Goal delivered.'}}]});
+  const view=queue.superagents.snapshot(now+2).events.find(item=>item.event.kind==='goal-ended')!;
+  assert.equal(view.status,'handled');
+  const {resolution}=queue.superagents.event(view.event.id);
+  assert.match(resolution?.decision??'',/^auto: delivered/);
+  assert.equal(resolution?.actor,'auto');
+});
+
+test('a delivered ending is settled at once and still reaches a connected chat, and the Superagent page flags one the chat never got (public #83)',async t=>{
+  const {superagentDefaults}=await import('../src/superagent-queue.ts');
+  const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
+  const {chatMessage}=await import('../src/superagent-chat.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-chat-endings-'));
+  const queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const start=Date.now()-3_600_000;
+  queue.installSuperagent({name:'lookout',credential:randomUUID(),tokenHash:hashSuperagentToken('lookout'),tool:'claude',...superagentDefaults},start);
+  queue.connectSuperagentChat({name:'lookout'},'chat',start);
+  const ending=(goal:string,time:number)=>{
+    queue.observe({time:new Date(time).toISOString(),complete:true,active:[goal],uncertain:[],candidates:[]});
+    queue.observe({time:new Date(time+1).toISOString(),complete:true,active:[],uncertain:[],candidates:[
+      {key:goal+'-ended',event:{kind:'goal-ended',project:'sample',goal,ticket:null,state:'delivered',reason:'Goal delivered.'}}]});
+    return queue.superagents.snapshot(time+2).events.find(item=>item.event.kind==='goal-ended'&&item.event.goal===goal)!;
+  };
+  // The ending is settled when observed (nothing to pick up), and the chat is still owed one message about it.
+  const first=ending('first',start);
+  assert.equal(first.status,'handled');
+  const claim=queue.reserveChatSend('lookout',start+3,5_000)!;
+  assert.ok('event' in claim&&claim.event.id===first.event.id);
+  assert.match(chatMessage(claim),/State: delivered/);
+  queue.settleChatSend(claim,undefined,0,start+4);
+  assert.equal(queue.superagents.snapshot(start+5).events.find(item=>item.event.id===first.event.id)?.status,'handled');
+  // A second ending the chat cursor skipped, as in the report: the page warns about it with the commands to read it.
+  const second=ending('second',start+10);
+  const db=(queue as unknown as {db:import('node:sqlite').DatabaseSync}).db;
+  db.prepare("UPDATE watch_superagent_chats SET cursor=cursor+100 WHERE name='lookout'").run();
+  db.prepare('DELETE FROM watch_superagent_chat_owed').run();
+  const view=structuredClone(fixtureStates(Date.now()).running!);
+  const dashboard=withSuperagentDashboard(view,queue.superagents.snapshot(Date.now()));
+  // Every open event the skip passed is named, the ending included.
+  const warning=dashboard.banners.find(line=>/^Superagent lookout: \d+ events? never reached its chat/.test(line));
+  assert.ok(warning,JSON.stringify(dashboard.banners));
+  assert.ok(warning.includes(second.event.id));
+  assert.match(warning,/crucible superagent brief <event> --as lookout/);
+  // The warning keeps one key for the identity as its list changes, and reading the events clears it.
+  const {dashboardBanner}=await import('../src/watch-events.ts');
+  assert.equal(dashboardBanner(warning).key,'chat-missed:lookout');
+  queue.clearMissedChatEvents('lookout','Shown by crucible superagent resume.',Date.now());
+  assert.ok(!withSuperagentDashboard(view,queue.superagents.snapshot(Date.now())).banners.some(line=>/never reached its chat/.test(line)));
+});
+
+test('the Superagent page shows each listener status from the one reach function doctor also uses (#72)',async()=>{
+  const {superagentReach}=await import('../src/superagent-reach.ts');
+  const {renderSuperagentPage}=await import(new URL('../tools/dashboard/superagent-view.js',import.meta.url).href);
+  const time=new Date().toISOString();
+  const waking=(extra:Record<string,unknown>={})=>({limits:{minIntervalMs:60_000,runsPerHour:6,runsPerDay:24,maxRunMs:900_000},session:null,pausedReason:null,cooldownUntil:null,...extra});
+  const identity=(name:string,fields:Record<string,unknown>={})=>({name,tool:'claude',createdBy:'owner',createdAt:time,permissions:['watch'],listening:false,lastHeartbeat:null,
+    pickupMs:600_000,handlingMs:3_600_000,leaseMs:120_000,listeningMs:120_000,...fields});
+  const entry=(name:string,fields:Record<string,unknown>={},superagent:Record<string,unknown>={})=>{
+    const view={name,method:'superagent',events:['needs-owner'],paused:false,lastEvent:null,lastWake:null,lastWakeResult:null,
+      superagent:identity(name,superagent),...fields};
+    return {...view,reach:superagentReach(view as Parameters<typeof superagentReach>[0])};
+  };
+  const registrations=[
+    entry('chat-ok',{chat:{session:'s1',failure:null}}),
+    entry('chat-down',{chat:{session:'s2',failure:'Message held by permission mode.'}}),
+    entry('chat-paused',{chat:{session:'s3',failure:null},paused:true}),
+    entry('listener',{},{listening:true}),
+    entry('waker',{},{waking:waking()}),
+    entry('stuck',{},{waking:waking({pausedReason:'The superagent exceeded its maximum run duration and was stopped.'})}),
+    entry('silent'),
+  ];
+  let contents:unknown[]=[];
+  const page={dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelectorAll:()=>[],replaceChildren:(...children:unknown[])=>{contents=children;}};
+  renderSuperagentPage(page,{detectorHeartbeat:time,registrations,schedules:[],events:[],log:[],permissions:[]},false,{},
+    {h:(_tag:string,_attrs:unknown,...children:unknown[])=>children,kept:(_key:string,_attrs:unknown,...children:unknown[])=>children});
+  const text=contents.flat(Infinity).filter(value=>typeof value==='string') as string[];
+  for(const status of ['Chat connected','Chat unreachable','Paused','Listening','Wakes automatically','Cannot be woken','Not listening'])
+    assert.ok(text.includes(status),status+' in '+JSON.stringify(text));
 });

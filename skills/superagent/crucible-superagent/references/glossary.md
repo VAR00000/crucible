@@ -56,14 +56,14 @@ State is the goal or ticket `state` in the dashboard data (`/api/dashboard`); a 
 
 The Projects graph uses one word per ticket phase: queued tickets show **Not started**, blocked ones **Needs you** (legend: Blocked, needs you), and waits outside the Factory **External wait**.
 
-Step texts beside the label say more, for example **Delivery not confirmed**: the goal finished but its commits are not found on the target. When the change did land (for example squash-merged by hand), record the landing.
+Step texts beside the label say more, for example **Delivery not confirmed**: the goal finished but its commits are not found on the target. When the change did land (for example squash-merged by hand), record the landing with `crucible land <goal> <base>..<tip> --outcome <key>`, the command `crucible doctor` names for the same unconfirmed delivery.
 
 ## Goal results and `crucible status`
 
 `crucible status` lists each goal with its intake ID, project and a `status` object:
 
 - `status.status` from Temporal: `RUNNING`, `COMPLETED`, `CANCELLED`, `TERMINATED`, `FAILED` or `TIMED_OUT`.
-- Before the run exists: `START_NOT_ISSUED` (queued, start not sent yet), `START_UNACKNOWLEDGED` (start sent, not confirmed), `DELIVERY_START_ENDED` (the start failed; `diagnostic` says why).
+- Before the run exists: `START_NOT_ISSUED` (queued, start not sent yet), `START_UNACKNOWLEDGED` (start sent, not confirmed), `DELIVERY_START_ENDED` (the start failed; `diagnostic` says why; a settled plan starts again with a `start` answer, written as `{"decision":"start"}`, to its planning event; `crucible run --intake <goal>` starts it only for the owner. An owner-cancelled start is not restarted by a superagent), `WAITING_ON_GOAL` (the plan's brief depends on another goal; `goal` names it, the start is retried when it is delivered).
 - Unreadable: `UNAVAILABLE` (Temporal could not be read) or `HISTORY_UNAVAILABLE` (Temporal no longer has the history; the Factory record is shown).
 - Older local goals show `status.phase`: `Intake`, `Unfinished`, `Delivered` or `Completed`.
 
@@ -81,6 +81,7 @@ A finished goal's `result` on the dashboard is one of `delivered`, `completed` (
 | `goal-ended` | A goal finished. |
 | `idle` | Nothing is running. |
 | `escalation` | A handling deadline or limit passed. The chat's identity can acknowledge it with `watch ack`. |
+| Waiting on goal | A plan whose brief names another goal as a dependency cannot start before it lands. Crucible parks the request itself: the dashboard shows `Plan settled; waiting on goal <id> to land`, never `planning`, and it needs nobody. When that goal is delivered the start is retried automatically, until it is admitted, also across an update; when it is cancelled or fails the request returns as a hold. |
 | Deferred | A superagent parked a claimed hold on purpose until a goal ends or a time passes. It shows `Deferred: <reason>`, does not escalate and returns as a normal event. A settled plan deferred behind a goal shows `waiting on goal <id>` as a draft, not under Needs you. |
 | `progress` | Opt-in progress notes. |
 | `scheduled` | A reminder the superagent set. |
@@ -109,6 +110,6 @@ The owner grants these to a superagent identity; only `start` and `owner` name p
 | `manage` | pause and resume superagent listeners |
 | `schedule` | set reminders |
 | `start` | start requests on the granted project (a start grant pins its checks and worker policy) |
-| `owner` | act with owner authority over goals of the listed projects (`ownerProjects`, `*` for all) |
+| `owner` | act as the owner, with `--as`, for the listed projects (`ownerProjects`, `*` for all): goals, holds, worker prompts, your own `start` grant and permissions, project removal; widen your own scope and owner authority; with `*`, also other identities, owner grants, listeners, schedules and the whole-Factory pause |
 
-Permissions, identities and the dashboard stay with the owner.
+Without owner authority, permissions and identities stay with the owner; with owner authority for all projects you change them as the owner does.

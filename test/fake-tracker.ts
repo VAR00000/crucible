@@ -9,7 +9,35 @@ const [tool,...args]=process.argv.slice(2);let stdin='';
 try{stdin=readFileSync(0,'utf8');}catch{}
 const option=name=>args[args.indexOf(name)+1];
 const patch=tool==='az'&&args.includes('--in-file')?JSON.parse(readFileSync(option('--in-file'),'utf8')):undefined;
-appendFileSync(process.env.FAKE_TRACKER_LOG,JSON.stringify({tool,args,stdin,patch})+'\\n');
+const resource=option('--resource'),method=option('--http-method');
+const action=tool!=='az'?undefined:args[0]==='boards'?(args[2]??args[1]):resource==='workItems'?
+  (method==='GET'?'list':method==='POST'?(args.some(arg=>arg.startsWith('validateOnly='))?'check':'create'):patch?.[0]?.op==='test'?'acceptance':'update'):resource;
+const fields=action==='create'||action==='update'||action==='check'?Object.fromEntries((patch??[]).map(op=>[op.path.slice(8),op.value])):undefined;
+appendFileSync(process.env.FAKE_TRACKER_LOG,JSON.stringify({tool,args,stdin,patch,action,fields})+'\\n');
+// \`az devops invoke\` names its route and query parameters; the fake refuses a name the REST route does not take, as Azure DevOps would.
+const parameters=flag=>{
+  const start=args.indexOf(flag)+1;if(!start)return {};
+  const end=args.findIndex((arg,index)=>index>=start&&arg.startsWith('--'));
+  return Object.fromEntries(args.slice(start,end<0?undefined:end).map(arg=>[arg.split('=')[0],arg.slice(arg.indexOf('=')+1)]));
+};
+if(tool==='az'&&args[0]==='devops'&&args[1]==='invoke'){
+  const routes=parameters('--route-parameters'),query=parameters('--query-parameters');
+  const accepted={wiql:{POST:[['project'],[]]},workItemsBatch:{POST:[['project'],[]]},workItemTypes:{GET:[['project'],[]]},
+    workItemTypeStates:{GET:[['project','type'],[]]},comments:{GET:[['project','workItemId'],['continuationToken']]},
+    workItems:{GET:[['project'],['ids','fields','errorPolicy']],POST:[['project','type'],['validateOnly']],PATCH:[['project','id'],[]]}}[resource]?.[method];
+  const wrong=!accepted?['resource '+resource+' '+method]:[
+    ...accepted[0].filter(name=>!(name in routes)).map(name=>'missing route parameter '+name),
+    ...Object.keys(routes).filter(name=>!accepted[0].includes(name)).map(name=>'unknown route parameter '+name),
+    ...Object.keys(query).filter(name=>!accepted[1].includes(name)).map(name=>'unknown query parameter '+name)];
+  if(option('--area')!=='wit')wrong.push('area '+option('--area'));
+  if(wrong.length){process.stderr.write('fake az devops invoke: '+wrong.join(', '));process.exit(2);}
+}
+if(tool==='az'&&process.env.FAKE_AZ_SLEEP_MS)await new Promise(resolve=>setTimeout(resolve,Number(process.env.FAKE_AZ_SLEEP_MS)));
+// FAKE_AZ_FAIL_ONCE="<action>:<message>" fails the first call of that action (create, workItemTypes, ...) with the message.
+if(tool==='az'&&process.env.FAKE_AZ_FAIL_ONCE){
+  const [once,...text]=process.env.FAKE_AZ_FAIL_ONCE.split(':'),marker=process.env.FAKE_TRACKER_LOG+'.failed-once';
+  if(once===action&&!existsSync(marker)){writeFileSync(marker,'1');process.stderr.write(text.join(':'));process.exit(1);}
+}
 async function output(stream,value){
   const bytes=Buffer.from(value),split=process.env.FAKE_TRACKER_SPLIT_UTF8&&bytes.findIndex(byte=>byte>=0xc2)+1;
   if(split){stream.write(bytes.subarray(0,split));await new Promise(resolve=>setTimeout(resolve,150));}
@@ -63,7 +91,7 @@ if(tool==='gh'){
       const fixture=readFileSync(process.env.FAKE_GH_OPEN_ISSUES_FILE,'utf8');
       let issues;
       try{issues=JSON.parse(fixture);}catch{}
-      process.stdout.write(Array.isArray(issues)?JSON.stringify(issues.slice((page-1)*size,page*size)):fixture);
+      await new Promise(resolve=>process.stdout.write(Array.isArray(issues)?JSON.stringify(issues.slice((page-1)*size,page*size)):fixture,resolve));
       process.exit(0);
     }
     const items=createdItems().reverse().sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at));
@@ -83,29 +111,151 @@ if(tool==='gh'){
   }
   else process.stdout.write('ok\\n');
 }else{
-  if(args[0]==='devops'&&option('--resource')==='comments'){
-    const id=args.find(arg=>arg.startsWith('workItemId=')).split('=')[1];
-    process.stdout.write(JSON.stringify({comments:(comments()[id]??[]).map(text=>({text}))}));
+  // #79: FAKE_AZ_ITEMS_FILE holds a shared Azure DevOps project ([{id,title,state,area,tags,parent,description}]).
+  // Queries keep the WIQL scope (ids, area, tag, parent subtree), and an unscoped query returns the whole project.
+  if(process.env.FAKE_AZ_ITEMS_FILE){
+    const project=args.includes('--project')?option('--project'):'Shop',org=option('--org');
+    const all=JSON.parse(readFileSync(process.env.FAKE_AZ_ITEMS_FILE,'utf8'));
+    const shape=item=>({id:item.id,rev:1,url:org+'/_apis/wit/workItems/'+item.id,fields:{'System.Title':item.title,
+      'System.TeamProject':item.project??project,'System.State':item.state??'Active','System.AreaPath':item.area??project,
+      'System.Description':item.description,'System.Tags':item.tags,'System.WorkItemType':item.type??'Issue',
+      ...(item.parent?{'System.Parent':item.parent}:{})}});
+    const children=id=>all.filter(item=>item.parent===id).flatMap(item=>[{rel:'System.LinkTypes.Hierarchy-Forward',source:{id},target:{id:item.id}},...children(item.id)]);
+    const literal=(text,pattern)=>{const match=pattern.exec(text);return match&&match[1].replaceAll("''","'");};
+    if(args[0]==='devops'&&option('--resource')==='wiql'&&/\\[Source\\]/.test(patch.query)){
+      const root=Number(/\\[Source\\]\\.\\[System\\.Id\\] = (\\d+)/.exec(patch.query)?.[1]);
+      await new Promise(resolve=>process.stdout.write(JSON.stringify({queryType:'tree',workItemRelations:[{rel:null,source:null,target:{id:root}},...children(root)]}),resolve));
+      process.exit(0);
+    }
+    // A flat WIQL query keeps its project, open states, type, area and tag conditions.
+    if(args[0]==='devops'&&option('--resource')==='wiql'){
+      const wiql=patch.query,inProject=literal(wiql,/\\[System\\.TeamProject\\] = '((?:[^']|'')*)'/);
+      const finished=[.../\\[System\\.State\\] NOT IN \\(([^)]*)\\)/.exec(wiql)?.[1].matchAll(/'((?:[^']|'')*)'/g)??[]].map(match=>match[1].replaceAll("''","'"));
+      const ids=/\\[System\\.Id\\] IN \\(([\\d, ]+)\\)/g,listed=[...wiql.matchAll(ids)].flatMap(match=>match[1].split(',').map(Number));
+      const under=literal(wiql,/\\[System\\.AreaPath\\] UNDER '((?:[^']|'')*)'/),exact=literal(wiql,/\\[System\\.AreaPath\\] = '((?:[^']|'')*)'/);
+      const tag=literal(wiql,/\\[System\\.Tags\\] CONTAINS '((?:[^']|'')*)'/),type=literal(wiql,/\\[System\\.WorkItemType\\] = '((?:[^']|'')*)'/);
+      const rows=all.filter(item=>(item.project??project)===inProject&&!finished.includes(item.state??'Active')&&
+        (!listed.length||listed.includes(item.id))&&(under===null||(item.area??project).startsWith(under))&&
+        (exact===null||(item.area??project)===exact)&&(type===null||(item.type??'Issue')===type)&&
+        (tag===null||(item.tags??'').split(';').map(value=>value.trim()).includes(tag)));
+      await new Promise(resolve=>process.stdout.write(JSON.stringify({queryType:'flat',workItems:rows.map(item=>({id:item.id,url:org+'/_apis/wit/workItems/'+item.id}))}),resolve));
+      process.exit(0);
+    }
+    if(args[0]==='devops'&&option('--resource')==='workItemsBatch'){
+      if(patch.ids.length>200){process.stderr.write('VS403474: The maximum number of work items in a batch is 200.');process.exit(1);}
+      await new Promise(resolve=>process.stdout.write(JSON.stringify({count:patch.ids.length,value:patch.ids.map(id=>all.find(item=>item.id===id)).map(item=>item?shape(item):null)}),resolve));
+      process.exit(0);
+    }
+    if(args[0]==='devops'&&option('--resource')==='workItems'&&option('--http-method')==='GET'){
+      const wanted=parameters('--query-parameters').ids.split(',').map(Number);
+      if(wanted.length>200){process.stderr.write('VS403474: The maximum number of work items is 200.');process.exit(1);}
+      await new Promise(resolve=>process.stdout.write(JSON.stringify({count:wanted.length,value:wanted.map(id=>all.find(item=>item.id===id)).map(item=>item?shape(item):null)}),resolve));
+      process.exit(0);
+    }
+    if(args[0]==='boards'&&args[1]==='query'&&args.includes('--id')){
+      const ids=JSON.parse(process.env.FAKE_AZ_SAVED_QUERY_IDS??'[]');
+      await new Promise(resolve=>process.stdout.write(JSON.stringify(all.filter(item=>ids.includes(item.id)).map(item=>({id:item.id,fields:{}}))),resolve));
+      process.exit(0);
+    }
+    if(args[0]==='boards'&&args[1]==='query'){
+      const wiql=option('--wiql'),closed=literal(wiql,/\\[System\\.State\\] <> '((?:[^']|'')*)'/);
+      const ids=/\\[System\\.Id\\] IN \\(([\\d, ]+)\\)/g,listed=[...wiql.matchAll(ids)].flatMap(match=>match[1].split(',').map(Number));
+      const under=literal(wiql,/\\[System\\.AreaPath\\] UNDER '((?:[^']|'')*)'/),exact=literal(wiql,/\\[System\\.AreaPath\\] = '((?:[^']|'')*)'/);
+      const tag=literal(wiql,/\\[System\\.Tags\\] CONTAINS '((?:[^']|'')*)'/);
+      const scoped=listed.length||under!==null||exact!==null||tag!==null;
+      const rows=all.filter(item=>(item.state??'Active')!==closed&&(!scoped||listed.includes(item.id)||
+        under!==null&&(item.area??project).startsWith(under)||exact!==null&&(item.area??project)===exact||
+        tag!==null&&(item.tags??'').split(';').map(value=>value.trim()).includes(tag)));
+      await new Promise(resolve=>process.stdout.write(JSON.stringify(rows.map(shape)),resolve));
+      process.exit(0);
+    }
+    if(args[0]==='boards'&&args[2]==='show'){
+      const item=all.find(entry=>entry.id===Number(option('--id')));
+      if(!item){process.stderr.write('TF401232: Work item '+option('--id')+' does not exist');process.exit(1);}
+      await new Promise(resolve=>process.stdout.write(JSON.stringify(shape(item)),resolve));
+      process.exit(0);
+    }
+    if(args[0]==='repos'&&args[1]==='pr'&&args[2]==='list'){
+      await new Promise(resolve=>process.stdout.write(JSON.stringify(Object.keys(JSON.parse(process.env.FAKE_AZ_PR_ITEMS??'{}')).map(id=>({pullRequestId:Number(id)}))),resolve));
+      process.exit(0);
+    }
+    if(args[0]==='repos'&&args[1]==='pr'&&args[2]==='work-item'){
+      const linked=JSON.parse(process.env.FAKE_AZ_PR_ITEMS??'{}')[option('--id')]??[];
+      await new Promise(resolve=>process.stdout.write(JSON.stringify(linked.map(id=>({id,url:org+'/_apis/wit/workItems/'+id}))),resolve));
+      process.exit(0);
+    }
+  }
+  // Without a shared project the parent tree query (#79) finds only its root; it never reaches the work item writes below (#80).
+  if(args[0]==='devops'&&option('--resource')==='wiql'){
+    const root=Number(/\\[Source\\]\\.\\[System\\.Id\\] = (\\d+)/.exec(patch.query)?.[1]);
+    await new Promise(resolve=>process.stdout.write(JSON.stringify(root?{queryType:'tree',workItemRelations:[{rel:null,source:null,target:{id:root}}]}:{queryType:'flat',workItems:[]}),resolve));
     process.exit(0);
   }
-  const id=args[2]==='create'?7+createdItems().length:(Number(patch?option('--route-parameters').split('=')[1]:option('--id'))||7);
+  if(args[0]==='devops'&&option('--resource')==='workItemsBatch'){
+    const created=createdItems();
+    await new Promise(resolve=>process.stdout.write(JSON.stringify({value:patch.ids.map(id=>created.find(item=>item.id===id)??null)}),resolve));
+    process.exit(0);
+  }
+  if(args[0]==='devops'&&option('--resource')==='comments'){
+    const id=args.find(arg=>arg.startsWith('workItemId=')).split('=')[1];
+    await new Promise(resolve=>process.stdout.write(JSON.stringify({comments:(comments()[id]??[]).map(text=>({text}))}),resolve));
+    process.exit(0);
+  }
+  const routeStart=args.indexOf('--route-parameters')+1;
+  const routeEnd=routeStart&&args.findIndex((arg,index)=>index>=routeStart&&arg.startsWith('--'));
+  const routes=Object.fromEntries(routeStart?args.slice(routeStart,routeEnd<0?undefined:routeEnd).map(arg=>[arg.split('=')[0],arg.slice(arg.indexOf('=')+1)]):[]);
+  const invoked=args[0]==='devops'&&option('--resource')==='workItems'?option('--http-method'):undefined;
+  const typeNames=(process.env.FAKE_AZ_TYPES??'Epic,Issue,Task').split(',');
+  // Each process has its own states: Basic closes as Done, Agile and CMMI as Closed, Scrum as Done; Agile and Scrum also have Removed.
+  const process_=process.env.FAKE_AZ_PROCESS??(typeNames.includes('User Story')?'Agile':typeNames.includes('Product Backlog Item')?'Scrum':
+    typeNames.includes('Requirement')?'CMMI':'Basic');
+  const statesOf=type=>({
+    Basic:[['To Do','Proposed'],['Doing','InProgress'],['Done','Completed']],
+    Agile:[['New','Proposed'],['Active','InProgress'],['Resolved','Resolved'],['Closed','Completed'],['Removed','Removed']],
+    Scrum:type==='Task'?[['To Do','Proposed'],['In Progress','InProgress'],['Done','Completed'],['Removed','Removed']]:
+      [['New','Proposed'],['Approved','Proposed'],['Committed','InProgress'],['Done','Completed'],['Removed','Removed']],
+    CMMI:[['Proposed','Proposed'],['Active','InProgress'],['Resolved','Resolved'],['Closed','Completed']]}[process_]
+    .map(([name,category])=>({name,color:'b2b2b2',category})));
+  if(args[0]==='devops'&&option('--resource')==='workItemTypes'){
+    process.stdout.write(JSON.stringify({count:typeNames.length,value:typeNames.map(name=>({name,isDisabled:false,
+      ...(process.env.FAKE_AZ_TYPES_WITHOUT_STATES?{}:{states:statesOf(name)})}))}));
+    process.exit(0);
+  }
+  if(args[0]==='devops'&&option('--resource')==='workItemTypeStates'){
+    await new Promise(resolve=>process.stdout.write(JSON.stringify({count:1,value:statesOf(routes.type)}),resolve));
+    process.exit(0);
+  }
+  const fieldsOf=ops=>Object.fromEntries((ops??[]).filter(op=>op.path?.startsWith('/fields/')).map(op=>[op.path.slice(8),op.value]));
+  const sent=invoked?fieldsOf(patch):{};
+  if(invoked==='POST'){
+    if(!typeNames.includes(routes.type)){
+      process.stderr.write('ERROR: VS402323: Work item type '+routes.type+' does not exist in project '+routes.project+' or you do not have permission to access it.');process.exit(1);
+    }
+    if(process.env.FAKE_AZ_DENY_CREATE){process.stderr.write('ERROR: TF401027: You need the Create work item permission to perform this action.');process.exit(1);}
+    if(args.some(arg=>arg.startsWith('validateOnly='))){process.stdout.write(JSON.stringify({id:0,fields:sent}));process.exit(0);}
+  }
+  if(invoked==='POST'||invoked==='PATCH'){
+    if(sent['System.State']&&process.env.FAKE_AZ_STATE_FAIL){process.stderr.write("ERROR: The field 'State' contains the value 'Done' that is not in the list of supported values");process.exit(1);}
+    if(sent['System.History']!==undefined)retainComment(invoked==='POST'?7+createdItems().length:routes.id,sent['System.History']);
+  }
+  const id=invoked==='POST'?7+createdItems().length:invoked==='PATCH'?Number(routes.id):(args[2]==='create'?7+createdItems().length:(Number(patch?option('--route-parameters').split('=')[1]:option('--id'))||7));
   if(process.env.FAKE_AZ_STATE_FAIL&&args.includes('--state')){process.stderr.write("ERROR: The field 'State' contains the value 'Done' that is not in the list of supported values");process.exit(1);}
   if(args.includes('--discussion'))retainComment(id,option('--discussion'));
   const field='Microsoft.VSTS.Common.AcceptanceCriteria';
   const acceptanceFile=process.env.FAKE_TRACKER_LOG+'.acceptance',projectFile=process.env.FAKE_TRACKER_LOG+'.project';
-  const value=args.find(arg=>arg.startsWith(field+'='))?.slice(field.length+1);
-  if(args[2]==='create'&&value&&process.env.FAKE_AZ_NO_ACCEPTANCE){
+  const value=sent[field]??args.find(arg=>arg.startsWith(field+'='))?.slice(field.length+1);
+  if((args[2]==='create'||invoked==='POST')&&value&&process.env.FAKE_AZ_NO_ACCEPTANCE){
     process.stderr.write("TF401326: Invalid field status 'InvalidNotEmpty' for field 'Acceptance Criteria'.");process.exit(1);
   }
-  if(args[2]==='create'){
+  if(args[2]==='create'||invoked==='POST'){
     writeFileSync(acceptanceFile,value??'');
-    writeFileSync(projectFile,option('--project'));
+    writeFileSync(projectFile,invoked?routes.project:option('--project'));
   }
   const ownerEdit=process.env.FAKE_AZ_CONCURRENT_EDIT;
   if(ownerEdit&&(patch||args[2]==='update'&&value!==undefined))writeFileSync(acceptanceFile,ownerEdit);
   const rev=ownerEdit&&existsSync(acceptanceFile)&&readFileSync(acceptanceFile,'utf8')===ownerEdit?2:1;
-  if(args[2]==='update'&&value!==undefined)writeFileSync(acceptanceFile,value);
-  if(patch){
+  if((args[2]==='update'||invoked==='PATCH'&&patch?.[0]?.op!=='test')&&value!==undefined)writeFileSync(acceptanceFile,value);
+  if(patch&&(!invoked||patch[0]?.op==='test')){
     if(patch[0]?.op!=='test'||patch[0]?.path!=='/rev'||patch[0]?.value!==rev){
       process.stderr.write('TF401028: The work item has already been updated.');process.exit(1);
     }
@@ -121,9 +271,9 @@ if(tool==='gh'){
     if(shows>=Number(process.env.FAKE_AZ_MOVE_ON_SHOW))project='Other Project';
   }
   const item={id,rev,url:organization+'/_apis/wit/workItems/'+id,fields:{'System.Title':'Fake',
-    'System.Description':args[2]==='create'?option('--description'):'<div>Body</div>',
+    'System.Description':invoked==='POST'?sent['System.Description']:args[2]==='create'?option('--description'):'<div>Body</div>',
     'System.TeamProject':project,'System.CreatedBy':{uniqueName:author},'System.State':process.env.FAKE_AZ_STATE??'To Do',[field]:acceptance}};
-  if(args[2]==='create')retainCreated(item);
+  if(args[2]==='create'||invoked==='POST')retainCreated(item);
   if(args[1]==='query'){
     const wiql=option('--wiql');
     if(/@project/i.test(wiql)){process.stderr.write('The inline WIQL query has no project macro context');process.exit(1);}
@@ -144,7 +294,7 @@ if(tool==='gh'){
   };
   const env={...process.env,GH_EXECUTABLE:shim('gh'),AZ_EXECUTABLE:shim('az'),FAKE_TRACKER_LOG:log};
   const calls=()=>existsSync(log)?readFileSync(log,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line) as
-    {tool:string;args:string[];stdin:string;patch?:{op:string;path:string;value:unknown}[]}):[];
+    {tool:string;args:string[];stdin:string;patch?:{op:string;path:string;value:unknown}[];action?:string;fields?:Record<string,string>}):[];
   return {env,calls};
 }
 

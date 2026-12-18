@@ -239,6 +239,18 @@ export async function cleanupProjectWorktrees(store:FactoryStore,state:string,pr
   }}));
 }
 
+/** Delete graphs of Factory worktrees that no longer exist, so a failed retirement never leaves them behind. Never throws. */
+export async function pruneOrphanCodebaseMemory(state:string,report:(message:string)=>void=message=>console.warn(`Cleanup: ${message}`)):Promise<string[]>{
+ try{
+  const {installedCodebaseMemory,pruneCodebaseMemoryGraphs}=await import('./codebase-memory.ts');
+  const memory=await installedCodebaseMemory();
+  if(!memory)return [];
+  const result=await pruneCodebaseMemoryGraphs(memory.executable,[state],process.env);
+  if(result.failed.length)report(`could not remove ${result.failed.length} orphaned Codebase Memory graph${result.failed.length===1?'':'s'}; the next sweep retries`);
+  return result.deleted;
+ }catch(error){report(`Codebase Memory graph pruning: ${String(error)}`);return [];}
+}
+
 /** Watch exact admitted goal runs. Keep cleanup outside Workflow completion and its retry policy. */
 export async function watchWorkerCleanup(store:FactoryStore,state:string,signal:AbortSignal,
  observe?:ObserveGoal,pollMs=3_000):Promise<void>{
@@ -292,6 +304,7 @@ export async function watchWorkerCleanup(store:FactoryStore,state:string,signal:
       }
      }catch(error){report(`${project.id}: ${String(error)}`);}
     }
+    if(!signal.aborted&&store.projects().some(project=>project.codebaseMemory!==false))await pruneOrphanCodebaseMemory(state,report);
    }
   }catch(error){report(String(error));}
   await delay(pollMs,undefined,{signal}).catch(error=>{if(!signal.aborted)throw error;});

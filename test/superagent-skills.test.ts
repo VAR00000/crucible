@@ -290,3 +290,25 @@ test('the glossary defines every dashboard status, goal result, status value, ev
   for(const word of [...Object.keys(results),'RUNNING','COMPLETED','CANCELLED','TERMINATED','FAILED','TIMED_OUT',...statuses])assert.ok(status.includes('`'+word+'`'),word);
   assert.match(status,/already delivered stay closed[^\n]*comment saying Crucible cancelled it and stays open/);
 });
+
+// Public #77: an owner round reaches the owner in full and comes back as the owner's own decisions, one answer.
+test('the holds and intake skills give an owner round to the owner in full and answer it only with their decisions',()=>{
+  const read=(name:string)=>readFileSync(join(root,'skills/superagent',name,'SKILL.md'),'utf8');
+  const holds=read('crucible-holds'),intake=read('crucible-intake');
+  assert.match(holds,/^## Owner rounds$/m);
+  assert.match(holds,/grilling, grill-with-docs, to-questionnaire or wayfinder/);
+  assert.match(holds,/every question to the owner first and in full[^\n]*context, options, recommendation/);
+  assert.match(holds,/Never condense the round/);
+  assert.match(holds,/Owner authority does not let you answer a round alone/);
+  assert.match(holds,/"ownerDecisions":\[\{"question":1,"decision":"<the owner's own words>"\}/);
+  assert.match(intake,/round is the owner's: put every question to them in full in the chat, never condensed[^\n]*one answer[^\n]*crucible-holds\/SKILL\.md#owner-rounds/);
+  // #77 review: no defer in place of the owner, the brief's numbers rule, and every way around the round is refused.
+  assert.match(holds,/Never `superagent defer` or release the round instead of asking the owner/);
+  assert.match(holds,/do not match the questions the round shows, number the decisions as the brief lists them and tell the owner/);
+  assert.match(holds,/refuses[^\n]*`crucible intake <project\.json> <message\.txt> <intake-id>`, a `crucible send <goal>` to its Orchestrator and a fresh `crucible intake \.\.\. --as`/);
+  assert.match(holds,/is Ask the Orchestrator, except while an \[owner round\]\(#owner-rounds\) is open/);
+  // The parity rule names its one exception wherever it is stated.
+  const exception=/owner round[^\n]*owner's own decision[^\n]*(?:relay|relays)[^\n]*never make|owner round[^\n]*owner's own decision[^\n]*relay those decisions, not decide them/;
+  for(const file of ['ARCHITECTURE.md','AGENTS.md','docs/REFERENCE.md'])assert.match(readFileSync(join(root,file),'utf8'),exception,file);
+  assert.match(readFileSync(join(root,'skills/superagent/crucible-superagent/references/watchers.md'),'utf8'),/`Audience: owner`[^\n]*crucible-holds\/SKILL\.md#owner-rounds/);
+});

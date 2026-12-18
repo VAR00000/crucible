@@ -59,6 +59,10 @@ test('a ticket Verifier pass counts only with the security section planning requ
   assert.deepEqual(missing.findings,['The independent Verifier passed without the required security section for untrusted-input, secrets.']);
   const partial=await read({pass:true,security:{summary:'Checked',signals:[{kind:'untrusted-input',evidence:'quoted as JSON'}]}},required);
   assert.match(partial.findings[0]!,/for secrets\.$/);
+  // #61: a refusal about the verdict's own fields is marked, so the same Verifier is asked once to resubmit it.
+  assert.equal((missing as {correctable?:true}).correctable,true);
+  assert.equal(((await read({findings:[]},{role:'verifier'})) as {correctable?:true}).correctable,true,'no pass value');
+  assert.equal(((await read({pass:false,findings:['It fails.']},required)) as {correctable?:true}).correctable,undefined,'a rejection is not');
   const complete={summary:'Both signals are handled',signals:[{kind:'untrusted-input',evidence:'run.js quotes the text'},{kind:'secrets',evidence:'no token is read'}]};
   assert.equal((await read({pass:true,security:complete},required)).status,'passed');
   assert.equal((await read({pass:false,findings:['The command still runs raw text']},required)).status,'rejected','a rejection needs no section');

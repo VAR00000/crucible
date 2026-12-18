@@ -1,3 +1,6 @@
+import {isWaitingReceipt,type WaitingReceipt} from './goal-dependencies.ts';
+import {completeResumeDigest} from './superagent-resume-sources.ts';
+import {renderResume} from './superagent-resume.ts';
 import {offeredAnswersOnly} from './hold-ruling.ts';
 import {createHash} from 'node:crypto';
 import {existsSync,readFileSync,realpathSync,statSync} from 'node:fs';
@@ -5,17 +8,19 @@ import {isAbsolute,join,resolve} from 'node:path';
 import {chatCliAncestors,readLiveProcessIdentity} from './windows-job.ts';
 import {chatSessionId,chatSessionIds,chatToolName} from './chat-cli.ts';
 import type {ChatSender} from './superagent-chat.ts';
-import {superagentText,readSuperagentDecision,runSuperagentDecision,SuperagentDecisionRefused} from './superagent-actions.ts';
+import {superagentText,readSuperagentDecision,runSuperagentDecision,SuperagentDecisionRefused,recordedDecisionFailures} from './superagent-actions.ts';
 import {planningReplyShape,superagentBrief} from './superagent-brief.ts';
 import {installSuperagent,readSuperagentToken,removeSuperagent,replaceSuperagentSkill} from './superagent-install.ts';
 import {findCliExecutable} from './cli-runtime.ts';
 import {readSuperagentChatCommand} from './backend-config.ts';
 import {acceptClaudeInbound,claudeInboundWarning,readClaudeInbound} from './claude-inbound.ts';
 import {setTimeout as delay} from 'node:timers/promises';
-import {intakeProject,openIntakeQuestion} from './intake-workflow.ts';
+import {deliveryCancelledBeforeStart} from './delivery-start.ts';
+import {answeredQuestion,goAfterStart,intakeProject,openIntakeQuestion,ownerDecisionsReply,ownerRound,ownerRoundQuestions,ownerRoundRefusal,ownerRoundShape,
+  repeatedAnswerLimit,repeatedPlanningRounds,unissuedStart} from './intake-workflow.ts';
 import {splitList,unknownListItem} from './option-list.ts';
 import {reportOutput} from './report-output.ts';
-import {grantProjectStart,holdsAdmittingStartGrant,ownsProject,registeredProjectFor,startGrantFreshness,type ProjectStartGrant} from './superagent-start.ts';
+import {grantProjectStart,holdsAdmittingStartGrant,ownerOnlyAnswerRefusal,ownsProject,registeredProjectFor,staleChangeText,startGrantFreshness,type ProjectStartGrant} from './superagent-start.ts';
 import {allProjects,containsSuperagentToken,superagentDefaults,superagentNotInstalled,superagentPermissions,superagentTokenFile,type Decision,type SuperagentActor,
   type SuperagentLauncher,type SuperagentPermission,type SuperagentTool,type WakeLimits} from './superagent-queue.ts';
 import {FactoryStore,type Intake} from './store.ts';
@@ -23,6 +28,8 @@ import {loadProject} from './project.ts';
 import {samePath} from './path-identity.ts';
 import {planningWatchHold,type WatchKind} from './watch-events.ts';
 import {WatchQueue} from './watch-queue.ts';
+import {checkCommandsText,describeSelfApproval} from './self-approval.ts';
+import {authorityRefusal,commandPermissions,delegableOwnerCommands,noticedOwnerCommands,selfWideningCommands} from './superagent-authority.ts';
 
 type Fields=ReadonlyMap<string,string>;
 
@@ -56,17 +63,11 @@ async function chatInbound(env:NodeJS.ProcessEnv,accept:boolean){
 }
 
 /** `owner` names the project (`*` for every project) of owner authority the owner delegated to the identity, under which it runs this command. */
-export type SuperagentInvocation={actor:SuperagentActor;token:string;scope:{project?:string;goal?:string};owner?:string};
+export type SuperagentInvocation={actor:SuperagentActor;token:string;scope:{project?:string;goal?:string};owner?:string;
+  /** Owner authority the identity holds, set for `status` and `conversation` only: those goals are readable outside the listening scope (public #84). */
+  ownerProjects?:string[]};
 
-const grants:Readonly<Record<string,SuperagentPermission|'identity'>>={
-  status:'status','setup status':'status','env list':'status','env check':'status',conversation:'reports','watch wait':'watch','watch list':'watch','watch ack':'watch',run:'restart',recheck:'recheck',
-  cancel:'cancel',discard:'discard',dismiss:'dismiss',pause:'pause',resume:'resume','notify escalate':'watch',
-  submit:'start',intake:'start',land:'answer',
-  'remote-run list':'watch','remote-run brief':'watch','remote-run started':'watch','remote-run finished':'watch','remote-run failed':'watch',
-  'superagent list':'identity','superagent heartbeat':'identity','superagent pause':'manage','superagent resume':'manage','superagent brief':'reports','superagent log':'reports','superagent note':'note',
-  'superagent connect':'watch','superagent claim':'watch','superagent release':'watch','superagent complete':'watch','superagent defer':'watch','superagent answer':'answer','superagent recheck':'recheck',
-  'schedule list':'watch','schedule add':'schedule','schedule remove':'schedule',
-};
+const grants=commandPermissions;
 
 /**
  * Chat CLIs start a new shell for each command, so a run UUID chosen in one command is lost in the next.
@@ -95,16 +96,27 @@ function unstartedOwnIntake(state:string,actor:SuperagentActor,id:string){
   }finally{store.close();}
 }
 
+/** The owner round an intake's open planning question asks, if any (public #77). */
+function openOwnerRound(state:string,id:string){
+  const file=join(state,'factory.sqlite');
+  if(!existsSync(file))return;
+  const store=new FactoryStore(file,{readOnly:true});
+  try{
+    const intake=store.intakes().find(item=>item.id===id);
+    return intake&&!intake.pending&&!intake.dashboardDismissedAt?ownerRound(intake):undefined;
+  }finally{store.close();}
+}
+
 function readText(file:string|undefined){
   try{return file===undefined?undefined:readFileSync(file,'utf8');}catch{return undefined;}
 }
 
 /**
- * Delegated owner authority covers goal and hold control only (#826). Permissions, identities, watchers, schedules, the dashboard
- * (whose owner key could grant anything) and installation commands stay with the owner, so the authority cannot spread.
+ * Owner commands that act on one project (`ownerProject` in the authority model): owner authority for that project runs them as the owner (#826).
+ * Every other owner command acts across projects, so it needs owner authority for all projects (#929). Commands an identity runs on itself
+ * (`self`: its scope and its owner authority) run under any owner authority (#929). See src/superagent-authority.ts.
  */
-const delegableOwnerCommands=new Set(['intake','submit','delegate','send','amend','pause','resume','cancel','retry','narrow','recheck','run',
-  'discard','dismiss','land','project archive','project unarchive']);
+export {selfWideningCommands};
 
 /**
  * The one registered project an owner command acts on, or undefined when it names none, several, or one Crucible cannot resolve.
@@ -123,8 +135,11 @@ function commandProject(state:string,queue:WatchQueue,command:string,positional:
       projects.add(positional[0]===undefined?undefined:projectFileOwner(store,resolve(positional[0])));
       if(command==='intake'&&positional[2]!==undefined)projects.add(goalProject(positional[2]));
     }
-    else if(['delegate','send','discard','dismiss','land'].includes(command))projects.add(goalProject(positional[0]));
-    else if(command==='project archive'||command==='project unarchive')
+    else if(['delegate','send','discard','dismiss','land','continue-dependants'].includes(command))projects.add(goalProject(positional[0]));
+    // A warning, notice or escalation belongs to its project; an installation-wide one (null) needs owner authority for all projects (#76).
+    else if(command==='notify handled')projects.add(queue.superagents.warningProject(positional[0]!)??undefined);
+    else if(command==='superagent release')projects.add((()=>{try{return queue.superagents.event(positional[0]!).event.project??undefined;}catch{return undefined;}})());
+    else if(command==='project archive'||command==='project unarchive'||command==='project remove')
       projects.add(store.projects().some(item=>item.id===positional[0])?positional[0]:undefined);
     return projects.size===1?[...projects][0]:undefined;
   }finally{store.close();}
@@ -143,14 +158,26 @@ export function projectFileOwner(store:FactoryStore,file:string){
 /** The project of the owner authority delegated to this identity that covers the command, `*` for every project, or undefined. */
 function delegatedOwner(state:string,queue:WatchQueue,name:string,command:string,positional:string[],fields:Fields){
   const projects=queue.superagents.get(name).ownerProjects??[];
-  if(!projects.length||!delegableOwnerCommands.has(command))return;
-  const project=commandProject(state,queue,command,positional,fields);
-  if(project!==undefined&&projects.includes(project))return project;
+  if(!projects.length)return;
+  if(delegableOwnerCommands.has(command)){
+    const project=commandProject(state,queue,command,positional,fields);
+    if(project!==undefined&&projects.includes(project))return project;
+  }
+  // Owner authority for all projects is the owner's own: every owner command, project or not (#929).
   return projects.includes(allProjects)?allProjects:undefined;
 }
 
+/** The refusal for an owner command outside an identity's owner authority, naming how the identity widens it itself (#929). */
+function widenHint(name:string,projects:string[]){
+  if(!projects.length)return 'Ask the owner to run this command, or to delegate owner authority with '+
+    `crucible superagent permissions ${name} --grant owner [--project <id>] from their own terminal, or on the dashboard Superagent page (crucible dashboard opens it).`;
+  return `${name} holds owner authority for ${projects.map(item=>item===allProjects?'all projects':item).join(', ')} only. It widens its own owner authority itself, as the owner would: `+
+    `crucible superagent permissions ${name} --grant owner --as ${name} (all projects), or --project <id> for one more project. Its listening scope stays as it is. `+
+    `Afterwards it narrows back with crucible superagent permissions ${name} --revoke owner --project "*" --as ${name} (or --project <id>).`;
+}
+
 export async function authorizeSuperagent(state:string,command:string,name:string,token:string|undefined,run:string|undefined,fields:Fields,
-  operands:string[],input:string[],ownerConnect=false,positional:string[]=operands){
+  operands:string[],input:string[],ownerConnect=false,positional:string[]=operands):Promise<SuperagentInvocation>{
   if(!existsSync(join(state,'watcher','queue.sqlite')))
     throw superagentNotInstalled(name);
   const queue=new WatchQueue(state,{busyMs:750});
@@ -164,31 +191,94 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
     }
     let tool:SuperagentTool|undefined;
     try{tool=queue.superagents.credential(name).tool;}catch{/* Authentication reports an unknown identity. */}
-    const actor=queue.superagents.authenticate(state,name,token,chatSessionRun(name,run,process.env,tool)),grant=Object.hasOwn(grants,command)?grants[command]:undefined;
+    const actor=queue.superagents.authenticate(state,name,token,chatSessionRun(name,run,process.env,tool)),grant=command==='superagent resume'&&!operands.length?'identity':Object.hasOwn(grants,command)?grants[command]:undefined;
     if(!stored)await queue.requirePrivateSuperagentQueue();
     queue.superagents.heartbeat(actor);
+    // A chat's run comes from its session, so every shell of the chat shares it. An explicit run that differs would make later commands in
+    // another shell fail with a claim held by "another run", so it is refused here. Automatic wakes set the variable on purpose (public #50).
+    if(command==='superagent claim'&&run!==undefined&&!process.env.CRUCIBLE_SUPERAGENT_WAKE){
+      const derived=chatSessionRun(name,undefined,process.env,tool);
+      if(derived!==undefined&&derived!==run)queue.superagents.refuse(name,command,
+        'CRUCIBLE_SUPERAGENT_RUN is set to a different run than this chat session. A chat never sets CRUCIBLE_SUPERAGENT_RUN: unset it, and '+
+        'the run comes from the chat session and stays the same in every shell.',operands[0]);
+    }
     if(input.some(value=>value.includes(token!)))queue.superagents.refuse(name,command,'Pass superagent credentials through the session environment only.');
-    const event=['superagent brief','superagent claim','superagent release','superagent answer','superagent complete','superagent defer','superagent recheck','watch ack','notify escalate'].includes(command)
+    const event=['superagent brief','superagent claim','superagent release','superagent answer','superagent complete','superagent defer','superagent recheck','watch ack','notify escalate','notify handled'].includes(command)
       ?operands[0]:fields.get('event');
-    // Only the owner, in their own terminal or the dashboard, changes owner authority. A delegated identity cannot pass it on.
-    if(command==='superagent permissions'&&[fields.get('grant'),fields.get('revoke')].some(list=>splitList(list).includes('owner')))
-      queue.superagents.refuse(name,command,'Only the owner can grant or revoke owner authority, in their own terminal or the dashboard.',event);
-    const ownerProject=delegatedOwner(state,queue,name,command,positional,fields),asOwner=()=>ownerProject!==undefined;
-    const delegated=()=>{
-      queue.superagents.record({superagent:name,event,action:command,reason:`Project ${ownerProject===allProjects?'(all projects)':ownerProject}`,
+    const projects=queue.superagents.get(name).ownerProjects??[],all=projects.includes(allProjects);
+    // The log names the owner authority the identity holds, not the authorization route: a self-widening runs as the owner for one project's holder too.
+    const asOwnerOf=(ownerProject:string,label=ownerProject===allProjects?'(all projects)':ownerProject)=>{
+      queue.superagents.record({superagent:name,event,action:command,reason:`Project ${label}`,
         decision:'As owner',result:'requested',authority:'owner'});
       const watcher=queue.list().find(item=>item.name===name)!;
-      return {actor,token:token!,scope:{project:watcher.project,goal:watcher.goal},owner:ownerProject!} satisfies SuperagentInvocation;
+      return {actor,token:token!,scope:{project:watcher.project,goal:watcher.goal},owner:ownerProject} satisfies SuperagentInvocation;
     };
+    // An identity with owner authority acts as the owner: it widens its own scope and owner authority (#929), re-approves its own start
+    // grant and changes its own permissions (public #67), and with owner authority for all projects changes any identity's.
+    if(projects.length&&selfWideningCommands.has(command)){
+      const refuse=(reason:string)=>queue.superagents.refuse(name,command,reason,event);
+      const self=operands[0]===name,project=fields.get('project'),ownerChange=[fields.get('grant'),fields.get('revoke')].some(list=>splitList(list).includes('owner'));
+      if(!self&&!all)refuse(`Missing permission 'owner' for all projects: another identity's settings need it. ${widenHint(name,projects)}`);
+      // The identity's own start grant and permissions keep the #67 record: old and new values, checks before and after, and the owner's notice.
+      // Without --project, owner authority for all projects changes them as the owner does.
+      if(self&&command==='superagent permissions'&&!ownerChange&&!(all&&project===undefined)){
+        if(project===undefined||project===allProjects)refuse('Choose --project <id>: an identity changes its own permissions for one project at a time.');
+        if(!all&&!projects.includes(project!))refuse(`Missing permission 'owner' for project ${project}. ${widenHint(name,projects)}`);
+        const registration=queue.list().find(item=>item.name===name)!;
+        return {actor,token:token!,scope:{project:registration.project,goal:registration.goal}} satisfies SuperagentInvocation;
+      }
+      // No self-lockout (public #84): a self-revoke of owner authority names the project it removes, and removing the last one is confirmed.
+      if(self&&command==='superagent permissions'&&splitList(fields.get('revoke')).includes('owner')){
+        if(project===undefined)refuse(`Name the owner authority to revoke: --project <id>, or --project "*" for all projects. ${name} holds owner authority for ${
+          projects.map(item=>item===allProjects?'all projects ("*")':item).join(', ')}; without --project a revoke would remove all of it.`);
+        // A revoke wins over a grant in the same command, as the queue applies it.
+        const remaining=projects.filter(item=>item!==project);
+        if(!remaining.length&&fields.get('confirm')!==name)refuse(`This removes ${name}'s last owner authority, and only the owner can grant it again. `+
+          `Run it again with --confirm ${name} to go ahead.`);
+      }
+      // Owner authority for named projects changes owner authority alone through the owner's path; other permissions keep the #67 rules (#929 review).
+      if(!all&&command==='superagent permissions'&&[...splitList(fields.get('grant')),...splitList(fields.get('revoke'))].some(item=>item!=='owner'))
+        refuse(`Change owner authority on its own: crucible superagent permissions ${name} --grant owner [--project <id>] --as ${name}. Then change other permissions with --project <id>.`);
+      return asOwnerOf(allProjects,all?'(all projects)':projects.join(', '));
+    }
+    // A notice of the identity's own owner-authority action stays closable by it with any owner authority it keeps (public #84).
+    if(projects.length&&command==='notify handled'&&queue.superagents.ownNotice(positional[0]!)===name)
+      return asOwnerOf(projects[0]!,`${projects.map(item=>item===allProjects?'(all projects)':item).join(', ')}, its own notice`);
+    const ownerProject=delegatedOwner(state,queue,name,command,positional,fields),asOwner=()=>ownerProject!==undefined;
+    const delegated=()=>asOwnerOf(ownerProject!);
+    // Owner authority for all projects lifts a wake safety stop and pauses or resumes listeners as the owner does, even with `manage` (#929).
+    if(all&&(command==='superagent pause'||command==='superagent resume')&&operands.length)return delegated();
+    // ...and acts on another registration's watchers and schedules (#929).
+    if(all&&(command==='schedule add'||command==='schedule remove'||command.startsWith('watch '))&&fields.get('name')!==undefined&&fields.get('name')!==name)return delegated();
+    // Owner authority releases another identity's claim as the owner's Release on the Superagent page does (#76).
+    if(command==='superagent release'&&asOwner()){
+      let holder:string|null|undefined;
+      try{holder=queue.superagents.event(operands[0]!).work?.claim_name;}catch{/* The command reports an unknown event. */}
+      if(holder&&holder!==name)return delegated();
+    }
+    // An owner round takes only the owner's own decisions, through its hold: owner authority neither continues it directly nor
+    // messages its Orchestrator around it (public #77).
+    const roundGoal=command==='intake'&&positional.length>2?positional[2]:command==='send'?positional[0]:undefined;
+    const round=roundGoal!==undefined?openOwnerRound(state,roundGoal):undefined;
+    if(round){
+      const hold=queue.superagents.answerableHold(name,roundGoal!);
+      queue.superagents.refuse(name,command,`${ownerRoundShape(round)} Answer it through its hold: crucible superagent answer ${hold?.id??'<event>'} <decision.json> --as ${name}.`,hold?.id);
+    }
     if(!grant){
       if(asOwner())return delegated();
-      queue.superagents.refuse(name,command,'Missing permission \'owner\'. Ask the owner to run this command, or to delegate owner authority with '+
-        `crucible superagent permissions ${name} --grant owner [--project <id>].`,event);
+      queue.superagents.refuse(name,command,`Missing permission 'owner'${projects.length?' for all projects':''}. ${widenHint(name,projects)}`+
+        (command==='superagent permissions'?' With owner authority for a project (--grant owner --project <id>), the identity re-approves its own start grant and changes its own permissions from its connected chat with --as.':'')+
+        ' '+authorityRefusal(command),event);
     }
     // Owner authority starts, continues and retries any request of its project, with the owner's options.
     if(grant==='start'&&asOwner()&&!(command==='intake'&&positional.length>2&&unstartedOwnIntake(state,actor,positional[2]!)))
       return delegated();
-    if(grant!=='start'&&grant!=='identity'&&!queue.superagents.get(name).permissions.includes(grant!)&&asOwner())return delegated();
+    // A goal command on a project outside the listening scope runs only as the owner, logged as such, even with the plain permission (public #84).
+    const outsideScope=()=>{
+      const registration=queue.list().find(item=>item.name===name),project=commandProject(state,queue,command,positional,fields);
+      return !!registration?.project&&project!==undefined&&project!==registration.project;
+    };
+    if(grant!=='start'&&grant!=='identity'&&asOwner()&&(!queue.superagents.get(name).permissions.includes(grant!)||delegableOwnerCommands.has(command)&&outsideScope()))return delegated();
     if(grant==='start'){
       if(fields.has('yolo')||fields.has('no-yolo'))
         queue.superagents.refuse(name,command,'Use the approved worker permissions. Permission flags require the owner.');
@@ -203,13 +293,39 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
           ?`Answer the hold instead: ${hold.reason?hold.reason+' ':''}Run crucible superagent answer ${hold.id} <decision.json> --as ${name}.`
           :'Ask the owner to continue or retry an existing request.'),hold?.id);
       }
-    }else if(grant!=='identity')queue.superagents.require(name,grant!,command,event);
+    }else if(grant!=='identity')queue.superagents.require(name,grant!,command,event,Date.now(),authorityRefusal(command));
     const watcher=queue.list().find(item=>item.name===name)!;
     if(command.startsWith('watch ')&&fields.get('name')!==undefined&&fields.get('name')!==name)
       queue.superagents.refuse(name,command,'Missing permission \'owner\'. Use the registration matching your superagent name.',event);
     if(!command.startsWith('superagent ')&&!command.startsWith('schedule '))
       queue.superagents.record({superagent:name,event,action:command,reason:fields.get('reason')?superagentText(fields.get('reason'),'The reason',token):undefined,result:'requested'});
-    return {actor,token:token!,scope:{project:watcher.project,goal:watcher.goal}} satisfies SuperagentInvocation;
+    // Reading goals is the one plain-permission route owner authority widens: status and conversation list the owner projects' goals too (public #84).
+    const reads=projects.length&&(command==='status'||command==='conversation');
+    return {actor,token:token!,scope:{project:watcher.project,goal:watcher.goal},...reads?{ownerProjects:projects}:{}} satisfies SuperagentInvocation;
+  }finally{queue.close();}
+}
+
+/** The option values a notice names; free text (reasons, files) stays in the action log entry of the request. */
+const noticedOptions=['grant','revoke','project','all-projects','goal','any-goal','events','name','remove-identity','discard-unlanded','intake','stop-only'];
+
+/** Records a successful owner command an identity ran under owner authority, for the owner's notice (#929). Factory-wide pause and resume count only without --intake. */
+export function recordOwnerAct(state:string,context:SuperagentInvocation,command:string,operands:string[],fields:Fields){
+  if(!noticedOwnerCommands.has(command)||fields.has('dry-run')||(command==='pause'||command==='resume')&&fields.has('intake'))return;
+  // A listing changes nothing, so it leaves no notice.
+  if(command==='superagent permissions'&&!fields.has('grant')&&!fields.has('revoke'))return;
+  if(command==='superagent limits'&&![...fields.keys()].some(key=>!['json','as','state'].includes(key)))return;
+  if(!existsSync(join(state,'watcher','queue.sqlite')))return;
+  const queue=new WatchQueue(state,{busyMs:2000});
+  try{
+    const options=noticedOptions.filter(key=>fields.has(key)).map(key=>{
+      const value=fields.get(key);
+      return value===undefined||value===''||value==='true'?`--${key}`:`--${key} ${containsSuperagentToken(value)||value.includes(context.token)?'[redacted]':value}`;
+    });
+    const named=operands.slice(0,1).filter(item=>!containsSuperagentToken(item)&&!item.includes(context.token));
+    queue.superagents.record({superagent:context.actor.name,action:'act as owner',authority:'owner',result:'ok',
+      reason:context.owner===allProjects&&!queue.superagents.get(context.actor.name).ownerProjects?.includes(allProjects)?
+        `Projects ${queue.superagents.get(context.actor.name).ownerProjects?.join(', ')||'none'}`:context.owner===allProjects?'All projects':`Project ${context.owner}`,
+      decision:['crucible',command,...named,...options].join(' ')});
   }finally{queue.close();}
 }
 
@@ -222,7 +338,8 @@ export function queueSuperagentEscalation(state:string,event:string,context:Supe
 }
 
 export function superagentSees(context:SuperagentInvocation|undefined,intake:Pick<Intake,'project'|'id'>){
-  const scope=context?.scope;
+  const scope=context?.scope,owned=context?.ownerProjects??[];
+  if(owned.includes(allProjects)||owned.includes(intake.project))return true;
   return !scope||(!scope.project||intake.project===scope.project)&&(!scope.goal||intake.id===scope.goal);
 }
 
@@ -284,8 +401,10 @@ function permissionList(value:string|undefined){
   return names as SuperagentPermission[];
 }
 
+const waitingOf=(receipt:unknown)=>isWaitingReceipt(receipt)?receipt:undefined;
+
 async function applyPlanningDecision(state:string,store:FactoryStore,id:string,hold:string|undefined,key:string,decision:Decision,fence:()=>void,
-  canStart:(intake:Intake)=>boolean){
+  canStart:(intake:Intake)=>boolean,capped:boolean,relayed=capped):Promise<WaitingReceipt|void>{
   const {assertIntakeTarget,processTemporalConsoleTurn}=await import('./temporal-delegation.ts');
   assertIntakeTarget(store,id);
   const parent=store.intake(id),containsDecision=(intake:Intake)=>intake.messages.some(message=>
@@ -293,15 +412,42 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
   let intake=containsDecision(parent)?parent:store.intakes(parent.project).find(item=>item.continuationOf===id&&containsDecision(item));
   if(!intake){
     if(parent.dashboardDismissedAt)throw new SuperagentDecisionRefused('The owner dismissed this planning conversation. It needs no answer.');
+    if(parent.deliveryStartFailure===deliveryCancelledBeforeStart&&!parent.temporalAdmission?.runId)
+      throw new SuperagentDecisionRefused('The owner cancelled this delivery before it started. Only the owner restarts it, or a new request asks for the work again.');
+    if(parent.deliveryStartFailure&&unissuedStart(parent)){
+      // The start ended before any workflow was issued, so no planning question is open. The same settled plan starts again (public #64).
+      const index=parent.messages.findLastIndex(message=>message.role==='assistant'),last=parent.messages[index];
+      if(decision.answer!==undefined||!last||!hold||planningWatchHold(id,index,last.content)!==hold||!store.temporalRouteForIntake(id))
+        throw new SuperagentDecisionRefused('The planning question changed. Read a fresh brief before answering.');
+      if(!/^\s*start\b/i.test(decision.decision??''))
+        throw new SuperagentDecisionRefused('Write {"decision":"start","reason":"<evidence>"} to start this settled plan again; any other reply starts nothing.');
+      if(!canStart(parent))
+        throw new SuperagentDecisionRefused('Starting this plan needs the owner’s approval: only the start grant that admitted the request may start it.');
+      fence();
+      const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
+      return waitingOf(await delegateSelectedTemporalIntake(store,state,parent.id,parent.revision));
+    }
     const continuing=!!openIntakeQuestion(parent),question=parent.messages.at(-1),start=canStart(parent);
     if(!continuing&&(parent.temporalAdmission||parent.native||parent.job||parent.jobs?.length)||!store.temporalRouteForIntake(id))
       throw new SuperagentDecisionRefused('This planning conversation needs a reply from its owner terminal.');
     if(decision.answer!==undefined||!continuing&&parent.pending||question?.role!=='assistant'||
       question.ownerPending===false||!hold||planningWatchHold(id,parent.messages.length-1,question.content)!==hold)
       throw new SuperagentDecisionRefused('The planning question changed. Read a fresh brief before answering.');
+    // An owner round takes the owner's own decision for each question. A superagent relays them, with or without owner authority;
+    // the owner's own answer needs none, and is checked only when it names questions itself (public #77).
+    const round=ownerRound(parent),refusal=round&&(relayed||decision.ownerDecisions)?ownerRoundRefusal(round,decision.ownerDecisions):undefined;
+    if(refusal)throw new SuperagentDecisionRefused(refusal);
+    if(capped&&!parent.pending&&repeatedPlanningRounds(parent)>=repeatedAnswerLimit)
+      throw new SuperagentDecisionRefused(`The same question came back after ${repeatedAnswerLimit} identical answers. It needs the owner: escalate it with crucible notify escalate instead of answering again.`);
     // A settled plan waits for the go-ahead. The start grant that admitted the request gives it, like the owner (#824).
     if(!continuing&&parent.ready&&!start)
       throw new SuperagentDecisionRefused('Starting this plan needs the owner’s approval: only the start grant that admitted the request may start it.');
+    // The plan already started with a reply that kept its go question open: the grant's "start" only closes that question.
+    if(continuing&&start&&goAfterStart(parent,decision.decision)){
+      fence();
+      store.updateIntake(id,parent.revision,{messages:answeredQuestion(parent.messages)});
+      return;
+    }
     fence();
     const superagent={key,start};
     intake=continuing?store.continueIntakePlanning(id,parent.revision,decision.decision,intakeProject(store,parent),parent.temporalBackend??null,superagent):
@@ -320,7 +466,7 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
     !intake.deliveryStartFailure&&canStart(intake)){
     fence();
     const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
-    await delegateSelectedTemporalIntake(store,state,intake.id,intake.revision);
+    return waitingOf(await delegateSelectedTemporalIntake(store,state,intake.id,intake.revision));
   }
 }
 
@@ -333,22 +479,50 @@ export async function respondToSuperagentEvent(queue:WatchQueue,state:string,id:
   const actor=context?.actor;
   return runSuperagentDecision(queue.superagents,id,actor,decision,async(key,input,target,fence)=>{
     const {event,outcome,hold,holdType}=target;
-    if(event.kind!=='needs-owner'||holdType==='worker')throw new SuperagentDecisionRefused('Only the owner can answer worker prompts. Use an Orchestrator ticket or planning event.');
+    if(event.kind!=='needs-owner')throw new SuperagentDecisionRefused('Only an owner hold takes an answer. Use an Orchestrator ticket or planning event.');
+    if(holdType==='worker'){
+      // A worker's permission request: owner authority for the project answers it as the owner's Approve or Decline (#929, #904).
+      if(actor&&!(event.project&&ownsProject(queue.superagents,actor.name,event.project)))
+        throw new SuperagentDecisionRefused(`Answering a worker prompt needs owner authority for project ${event.project??'(none)'}. Escalate it with crucible notify escalate, or the owner `+
+          `delegates owner authority with crucible superagent permissions ${actor.name} --grant owner --project ${event.project??'<id>'}.`);
+      if(input.action!=='answer'||(input.answer!=='approve'&&input.answer!=='decline'))
+        throw new SuperagentDecisionRefused('Answer a worker prompt with {"answer":"approve"} or {"answer":"decline"}. A worker waiting at its terminal is answered in that terminal.');
+      if(!event.goal||!existsSync(join(state,'factory.sqlite')))throw new SuperagentDecisionRefused('No Factory goal was found for this event.');
+      const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+      try{
+        const intake=store.intake(event.goal);
+        if(intake.project!==event.project)throw new SuperagentDecisionRefused('The recorded event no longer matches the goal’s project.');
+        if(actor)queue.superagents.record({superagent:actor.name,event:id,action:input.answer,reason:`Project ${event.project}`,decision:'As owner',result:'requested',authority:'owner'});
+        fence();
+        const {answerWorkerRequestByKey}=await import('./dashboard-actions.ts');
+        const result=answerWorkerRequestByKey(state,intake,queue.superagents.eventKeys(id),input.answer);
+        if(!result.ok)throw new SuperagentDecisionRefused(result.message);
+        return;
+      }finally{store.close();}
+    }
     if(!event.goal||!existsSync(join(state,'factory.sqlite')))throw new SuperagentDecisionRefused('No Factory goal was found for this event.');
     const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:holdType!=='planning'});
     try{
       if(store.intake(event.goal).project!==event.project)throw new SuperagentDecisionRefused('The recorded event no longer matches the goal’s project.');
       if(holdType==='planning'&&input.action==='answer'){
         // Read the grants at each check: delivery is admitted after the planning turn, which can outlive them.
-        await applyPlanningDecision(state,store,event.goal,hold,key,input,fence,
+        return await applyPlanningDecision(state,store,event.goal,hold,key,input,fence,
           intake=>!actor||holdsAdmittingStartGrant(store,queue.superagents.get(actor.name).startGrants,actor,intake,context?.scope)||
-            ownsProject(queue.superagents,actor.name,intake.project));
-        return;
+            ownsProject(queue.superagents,actor.name,intake.project),!!actor);
       }
-      if(!hold||holdType==='ticket'&&!outcome||input.action==='answer'&&holdType!=='ticket'||
+      if(!hold||holdType==='ticket'&&!outcome||input.action==='answer'&&holdType!=='ticket'&&!(holdType==='final-review'&&input.answer!==undefined)||
         input.action==='recheck'&&holdType!=='ticket'&&holdType!=='final-review')
         throw new SuperagentDecisionRefused('This event has no matching ticket or final review hold for that action.');
       const {requestTemporalSuperagentDecision}=await import('./temporal-assignment-status.ts');
+      // A ticket already satisfied or superseded on the tracker closes only on the owner's answer, which owner authority for the project gives (#929).
+      if(/^(supersession|satisfaction)-/.test(hold)&&outcome!==undefined&&actor&&ownerRuling(queue.superagents,actor,event.project)&&input.action==='answer'&&input.answer!==undefined){
+        if(input.answer!=='close'&&input.answer!=='dispatch')throw new SuperagentDecisionRefused('Answer this ticket with {"answer":"close"} or {"answer":"dispatch"}.');
+        queue.superagents.record({superagent:actor.name,event:id,action:'superagent answer',reason:`Project ${event.project}`,decision:'As owner',result:'requested',authority:'owner'});
+        fence();
+        const {requestTemporalAnswer}=await import('./temporal-assignment-status.ts');
+        await requestTemporalAnswer(store,event.goal,process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233',outcome,{hold,answer:input.answer});
+        return;
+      }
       // A goal ticket takes a free-form ruling from the owner only. Delegated owner authority over the project gives it as the owner's (public #45).
       const asOwner=input.action==='answer'&&input.answer===undefined&&holdType==='ticket'&&ownerRuling(queue.superagents,actor,event.project);
       if(asOwner)queue.superagents.record({superagent:actor!.name,event:id,action:'superagent answer',reason:`Project ${event.project}`,
@@ -363,7 +537,9 @@ export async function superagentRecheck(queue:WatchQueue,state:string,id:string,
     reason:superagentText(reason,'The reason',context?.token)});
 }
 
-export async function superagentCommand(command:string,state:string,root:string,fields:Fields,args:string[],context?:SuperagentInvocation,launcherArgs:string[]=[]){
+/** `owner` names the identity that runs an owner command here under owner authority, for its log entry (#76). */
+export async function superagentCommand(command:string,state:string,root:string,fields:Fields,args:string[],context?:SuperagentInvocation,launcherArgs:string[]=[],
+  owner?:string){
   const output=reportOutput(state);
   const print=(value:unknown,text:string)=>console.log(fields.has('json')?output.json(value):output.text(text));
   if(command==='refresh-skill'){
@@ -465,7 +641,7 @@ export async function superagentCommand(command:string,state:string,root:string,
       }
       case 'list': {
         if(actor)superagents.record({superagent:actor.name,action:'list',result:'ok'});
-        type ListedGrant=ProjectStartGrant&{stale?:{changes:string[];fix:string};unverified?:string};
+        type ListedGrant=ProjectStartGrant&{stale?:{changes:string[];checkChanges?:string[];fix:string};unverified?:string};
         // A grant whose pinned target, checks or worker permissions moved refuses the next intake.
         const checkGrants=(name:string,grants:ProjectStartGrant[])=>Promise.all(grants.map(async(grant):Promise<ListedGrant>=>{
           const freshness=await startGrantFreshness(state,name,grant);
@@ -478,13 +654,42 @@ export async function superagentCommand(command:string,state:string,root:string,
           (item.tokenFile?`, token file ${item.tokenFile}`:'')+
           (item.lastHeartbeat?`, last heartbeat ${item.lastHeartbeat}`:'')+
           ownerScope(item.ownerProjects).map(line=>'\n  '+line).join('')+
-          ((item.startGrants??[]) as ListedGrant[]).map(grant=>grant.stale?`\n  start for ${grant.project} is stale: ${grant.stale.changes.join(', ')}. `+
+          ((item.startGrants??[]) as ListedGrant[]).map(grant=>grant.stale?`\n  start for ${grant.project} is stale: ${staleChangeText(grant.stale.changes,grant.stale.checkChanges)}. `+
             grant.stale.fix:`\n  start for ${grant.project}`+(grant.unverified?` (not verified: ${grant.unverified})`:'')).join('')).join('\n')||'No superagents installed.');
         break;
       }
       case 'permissions': {
         const grant=permissionList(fields.get('grant')),revoke=permissionList(fields.get('revoke')),project=fields.get('project');
-        if(project!==undefined&&grant.includes('owner')&&existsSync(join(state,'factory.sqlite'))){
+        if(actor){
+          // Self-approval (public #67): authorization already checked owner authority for the project and the name.
+          const refuse=(reason:string):never=>superagents.refuse(actor.name,'superagent permissions',reason);
+          const why=fields.get('reason')?.trim()?superagentText(fields.get('reason'),'The reason',context?.token):'no reason given',forbidden=[...grant,...revoke].find(item=>item==='owner');
+          if(forbidden)refuse('Only the owner can grant or revoke owner authority, in their own terminal or the dashboard.');
+          const wantsStart=grant.includes('start')&&!revoke.includes('start');
+          let snapshot:ProjectStartGrant|undefined,startDetail:string|undefined;
+          if(wantsStart){
+            // A start grant stays inside the listening scope (public #84); said before the project's checks are read.
+            const scope=queue.list().find(item=>item.name===actor.name);
+            if(scope&&(scope.goal||scope.project&&scope.project!==project))refuse(`That project is outside ${actor.name}'s listening scope (${
+              scope.project?`project ${scope.project}${scope.goal?` goal ${scope.goal}`:''}`:'a goal'}). Widen it first with crucible superagent scope ${actor.name} --project ${project}${scope.goal?' --any-goal':''} --as ${actor.name}, or --all-projects.`);
+            const held=superagents.get(actor.name).startGrants?.find(item=>item.project===project);
+            // Owner authority grants the first start grant too, as the owner would (#929): the record names the checks it approved.
+            const captured=(await grantProjectStart(state,project!,actor.name)).grant;
+            snapshot=captured;
+            if(!held)startDetail=`First start grant\nChecks: ${checkCommandsText(captured.checkPolicy)}\nChecks SHA-256 ${captured.checksHash}`;
+            else{
+              const described=describeSelfApproval(held,captured,held.checkPolicy);
+              startDetail=`Checks before: ${checkCommandsText(held.checkPolicy)}\nChecks after: ${checkCommandsText(captured.checkPolicy)}\n`+
+                `Changes: ${described.changes.join('; ')||'none'}\n${described.weakened.length?`Weakened: ${described.weakened.join('; ')}\n`:''}Checks SHA-256 ${held.checksHash} -> ${captured.checksHash}`;
+            }
+          }
+          try{superagents.selfApprove(actor.name,{project:project!,grant,revoke,reason:why,snapshot,startDetail});}
+          catch(error){refuse((error as Error).message);}
+          const identity=superagents.get(actor.name);
+          print(identity.permissions,`${actor.name} permissions for ${project}: ${identity.permissions.join(', ')||'none'}. Recorded in the action log; the owner sees a notice on the dashboard.`);
+          break;
+        }
+        if(project!==undefined&&project!==allProjects&&grant.includes('owner')&&existsSync(join(state,'factory.sqlite'))){
           const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
           try{if(!store.projects().some(item=>item.id===project))throw Error(`No registered project has the id ${project}.`);}finally{store.close();}
         }
@@ -494,7 +699,9 @@ export async function superagentCommand(command:string,state:string,root:string,
         const moved=approval?.register?.();
         const identity=superagents.get(name),starts=identity.startGrants?.map(item=>
           `start for ${item.project}\n  Checks SHA-256 ${item.checksHash}\n  Worker permissions SHA-256 ${item.permissionsHash}`);
-        print(list,[`${name} permissions: ${list.join(', ')||'none'}`,...starts??[],...ownerScope(identity.ownerProjects),...moved?[moved]:[]].join('\n'));
+        // What remains is always said, so a revoke never removes more than the output shows (public #84).
+        const owners=ownerScope(identity.ownerProjects);
+        print(list,[`${name} permissions: ${list.join(', ')||'none'}`,...starts??[],...owners.length||!revoke.includes('owner')?owners:['owner authority: none'],...moved?[moved]:[]].join('\n'));
         break;
       }
       case 'limits': {
@@ -502,8 +709,23 @@ export async function superagentCommand(command:string,state:string,root:string,
         print(limits,'Wake limits for '+name+' '+JSON.stringify(limits));
         break;
       }
-      case 'pause':
-      case 'resume': {
+      case 'resume':
+        if(!args.length){
+          // The catch-up digest a connect sends once, on demand: read-only and chat-safe (public #55).
+          if(!actor)throw Error('Use --as <name> for the catch-up digest, or name the listener to resume.');
+          const digest=await completeResumeDigest(state,queue.resumeDigest(actor.name),superagents.get(actor.name).startGrants);
+          // Events the chat never got are listed here; having read them, the identity's missed-chat warning clears (public #83).
+          const missed=superagents.missedChatEvents(Date.now(),Number.MAX_SAFE_INTEGER).get(actor.name)??[];
+          if(missed.length)digest.missed=missed.map(({event,kind,goal})=>({event,kind,goal}));
+          superagents.record({superagent:actor.name,action:'resume digest',result:'ok'});
+          // The identity has read the catch-up, so the chat is not sent it again.
+          superagents.clearResumePending(actor.name);
+          print(digest,renderResume(digest));
+          if(missed.length)queue.clearMissedChatEvents(actor.name,'Shown by crucible superagent resume.',Date.now(),missed.map(item=>item.event));
+          break;
+        }
+      // falls through
+      case 'pause': {
         // The owner, or an identity holding `manage`, pauses any superagent's listener, its own included (#691).
         if(!superagents.isSuperagent(name))throw Error(`No superagent is installed with the name ${name}. Run crucible superagent list for the installed names.`);
         const paused=command==='pause',by=actor?.name??'owner',changed=superagents.pause(name,paused,Date.now(),by);
@@ -551,7 +773,7 @@ export async function superagentCommand(command:string,state:string,root:string,
         break;
       }
       case 'release':
-        superagents.release(name,actor);
+        superagents.release(name,actor,undefined,owner);
         print({event:name,status:'released'},`Released ${name}.`);
         break;
       case 'complete':
@@ -561,9 +783,11 @@ export async function superagentCommand(command:string,state:string,root:string,
             const {project}=superagents.event(name,actor).event;
             assertStartedIntake(state,project,intake,actor!,!!project&&ownsProject(superagents,actor!.name,project));
           }
-          superagents.complete(name,actor!,superagentText(fields.get('reason'),'The reason',context?.token),undefined,intake);
+          const {openHold}=superagents.complete(name,actor!,superagentText(fields.get('reason'),'The reason',context?.token),undefined,intake);
+          // Closing an escalation leaves the hold it escalated open, as the dashboard's Mark handled does: say so and name its answer (#76 review).
+          print({event:name,status:'handled',...openHold?{openHold}:{}},`Handled ${name}.`+(openHold?` The hold ${openHold} it escalated is still open: answer it with `+
+            `crucible superagent answer ${openHold} <decision.json> --as ${actor!.name}, or on the dashboard's Needs you.`:''));
         }
-        print({event:name,status:'handled'},`Handled ${name}.`);
         break;
       case 'defer': {
         // A time without a zone is read in the host's local zone, so require one.
@@ -585,7 +809,11 @@ export async function superagentCommand(command:string,state:string,root:string,
       case 'brief': {
         const brief=await superagentBrief(state,superagents,name,actor,context?.scope);
         if(actor)superagents.record({superagent:actor.name,action:'brief',event:name,result:'ok'});
-        print(brief,`${brief.event.reason} (${name})\n${output.json(brief,2)}`);
+        // A brief of an event the chat never got clears it from the missed-chat warning (public #83).
+        if(actor)queue.clearMissedChatEvents(actor.name,'Read with crucible superagent brief.',Date.now(),[name]);
+        // An owner round leads the text brief, so it is read before the JSON (public #77).
+        const round=brief.ownerRound?`Owner round: ${brief.ownerRound.route}, ${ownerRoundQuestions(brief.ownerRound.questions)}. ${ownerRoundShape(brief.ownerRound)}\n`:'';
+        print(brief,`${brief.event.reason} (${name})\n${round}${output.json(brief,2)}`);
         break;
       }
       case 'answer': {
@@ -595,6 +823,8 @@ export async function superagentCommand(command:string,state:string,root:string,
         // A ruling that is not an offered answer amends the ticket's assignment. It needs the owner's scoped grant, or owner
         // authority the owner delegated over the project, under which it applies as the owner's (public #45).
         const ruling=!!actor&&input.decision!==undefined&&target.holdType==='ticket';
+        if(input.ownerDecisions&&target.holdType!=='planning')
+          throw Error('ownerDecisions answer an owner round of a planning hold. Use answer or decision for this hold.');
         if(ruling&&!ownerRuling(superagents,actor,target.event.project))superagents.require(actor!.name,'amend','superagent answer',name);
         if(actor&&target.work?.applied==null)superagents.assertClaim(name,actor,undefined,true);
         // The brief offers the same rulings the hold accepts; a stale one is refused here, before anything is recorded.
@@ -602,16 +832,26 @@ export async function superagentCommand(command:string,state:string,root:string,
           throw Error(offeredAnswersOnly+' A ruling that is not an offered answer needs the owner: escalate it with crucible notify escalate.');
         const prior=actor||target.work?.intent_by==='owner'?
           target.work?.applied!=null&&target.work.intent?JSON.parse(target.work.intent) as Decision:superagents.pendingDecision(target.work):null;
-        const chosen=input.answer===undefined?input.decision:prior?.answer===input.answer?prior?.decision:
-          (await superagentBrief(state,superagents,name,actor,context?.scope)).proposal?.suggestions.find(answer=>answer.id===input.answer)?.amendment;
+        // A planning hold offers no answer ids, so its refusal needs no brief: each brief reads the whole dashboard, and a slow refusal outlasts the claim's lease.
+        // A worker prompt takes approve or decline, checked where it is answered (#929).
+        const offersIds=target.holdType!=='planning'&&target.holdType!=='worker';
+        const offered=input.answer===undefined||prior?.answer===input.answer||!offersIds?undefined:
+          (await superagentBrief(state,superagents,name,actor,context?.scope)).proposal?.suggestions.find(answer=>answer.id===input.answer);
+        const owned=!actor||input.answer===undefined||offered||!offersIds?offered:
+          (await superagentBrief(state,superagents,name,undefined,context?.scope)).proposal?.suggestions.find(answer=>answer.id===input.answer);
+        // The owner's answer that integrates on the reviewer's pass is refused to a superagent without owner authority, even from a stale read.
+        const ownerOnly=owned&&ownerOnlyAnswerRefusal(superagents,actor,target.event.project,owned);
+        if(ownerOnly)throw Error(ownerOnly);
+        const chosen=input.ownerDecisions?ownerDecisionsReply(input.ownerDecisions,actor?.name):input.answer===undefined?input.decision:prior?.answer===input.answer?prior?.decision:target.holdType==='worker'?input.answer:offered?.amendment;
         if(chosen===undefined){
           superagents.assertNotResolvedByAnother(superagents.event(name,actor).resolution,actor);
           if(target.holdType==='planning')throw Error(planningReplyShape);
           throw Error('That answer is not offered. Read a fresh brief before choosing.');
         }
         const decision=superagentText(chosen,'The decision',context?.token,64*1024);
-        const result=await respondToSuperagentEvent(queue,state,name,context,{action:'answer',answer:input.answer,decision,reason:input.reason});
-        print(result,`${name} ${result.status}.`);
+        const result=await respondToSuperagentEvent(queue,state,name,context,{action:'answer',answer:input.answer,decision,reason:input.reason,
+          ...input.ownerDecisions?{ownerDecisions:input.ownerDecisions}:{}});
+        print(result,result.status==='waiting'?`${name} waiting on goal ${result.goal}. ${result.message}`:`${name} ${result.status}.`);
         break;
       }
       case 'recheck': {
@@ -622,11 +862,21 @@ export async function superagentCommand(command:string,state:string,root:string,
     }
   }catch(error){
     if(actor)superagents.record({superagent:actor.name,event,action:command,reason:auditError(error,context?.token),result:'failed'});
+    // A refused claim, answer, release or complete must not read like a status line: it exits non-zero and says it changed nothing (public #50, #55).
+    if(actor&&['claim','answer','release','complete'].includes(command)&&error instanceof Error){
+      const reason=auditError(error,context?.token);
+      // Only a refusal, or an error before the decision was recorded, changed nothing. A failure while it was being applied may have.
+      const applying=recordedDecisionFailures.has(error);
+      if(fields.has('json'))console.log(output.json({event:name,status:applying?'failed':'refused',reason}));
+      throw Error(applying?`Failed while applying the decision, so it may be partly applied: ${reason} Read a fresh brief, then retry or release.`:
+        `Refused, nothing changed: ${reason}`);
+    }
     throw error;
   }finally{queue.close();}
 }
 
-export function scheduleCommand(command:string,state:string,fields:Fields,name:string|undefined,context?:SuperagentInvocation){
+/** `owner` names the identity that runs an owner-only schedule command under owner authority (#76). */
+export function scheduleCommand(command:string,state:string,fields:Fields,name:string|undefined,context?:SuperagentInvocation,owner?:string){
   const queue=new WatchQueue(state,{busyMs:750}),{superagents}=queue,actor=context?.actor.name;
   const output=reportOutput(state);
   const print=(value:unknown,text:string)=>console.log(fields.has('json')?output.json(value):output.text(text));
@@ -640,6 +890,11 @@ export function scheduleCommand(command:string,state:string,fields:Fields,name:s
     }else if(command==='remove'){
       superagents.removeSchedule(name!,Date.now(),actor);
       print({name,removed:true},`Removed schedule ${name}.`);
+    }else if(command==='pause'||command==='resume'){
+      // The owner's Pause schedule on the Superagent page; under --as it runs with owner authority for all projects (#76).
+      const paused=command==='pause';
+      superagents.pauseSchedule(name!,paused,Date.now(),owner);
+      print({name,paused},`${paused?'Paused':'Resumed'} schedule ${name}.`);
     }else{
       if(actor)superagents.record({superagent:actor,action:'list schedules',result:'ok'});
       const schedules=superagents.schedules(actor);

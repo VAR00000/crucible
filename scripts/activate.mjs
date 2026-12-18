@@ -373,7 +373,8 @@ export async function activate(root, target, {
       if (process.kind === 'orchestrator') continue;
       const file=join(process.state,'factory.sqlite');
       const worker=process.kind==='worker';
-      if (worker && !workerLogger(process.state)('stop-request',{pid:process.pid,identity:process.identity,reason:'activation'}))
+      if (worker && !workerLogger(process.state)('stop-request',{pid:process.pid,identity:process.identity,reason:'activation',
+        detail:'Stopped by crucible update'+(selection?.version?' to '+selection.version:'')+'.'}))
         throw Error('Could not record the Factory worker stop request for ' + process.state);
       const outcome = stop(process);
       if (outcome === 'foreign') throw Error('PID ' + process.pid + ' changed during preflight.');

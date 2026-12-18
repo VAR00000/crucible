@@ -12,6 +12,7 @@ import {supplyTemporalEvidenceReader} from '../recovery-evidence.ts';
 import {invocationTimeouts} from '../timeouts.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment,suppliesScopedInvariants} from '../invariant-verdict.ts';
 import {readInvocationInput} from '../invocation-input.ts';
+import {livePatchIds} from './live-patches.ts';
 
 export function bindContributionReview(input,base){
   const task=suppliedAssignment(input);
@@ -83,7 +84,7 @@ export async function prepareAssignments(owner,team,request,identities,retainedK
     const brief={id:job.id,outcome:job.outcome,acceptance:job.acceptance,briefRevision:1};
     const verifier=make('verifier',identity.verifier);
     children.push({key:assignment.key,dependencies:assignment.dependencies??[],invocation:make('developer',identity.author),
-      review:{invocation:verifier,base:request.base,project:team.project,repair:true,
+      review:{invocation:verifier,base:request.base,project:team.project,repair:true,livePatches:livePatchIds,
         ...(suppliesScopedInvariants(readInvocationInput(verifier))?{scopedInvariants:true}:{}),
         sourceContribution:true,team:{...brief,project:team.project,directory:join(directory,'team'),owner:team.owner??team.id,effect,
           ...(team.workspaceRoot?{workspaceRoot:team.workspaceRoot}:{}),

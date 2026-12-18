@@ -52,6 +52,8 @@ export type TicketResult=DeliveredTicket|{outcome:'Superseded';replacement:strin
 interface Options {env?:NodeJS.ProcessEnv}
 interface SettlementOptions extends Options {capturedProject?:Project;canSettle?:()=>boolean;satisfactionAction?:'observe'|'close';failedClose?:'retry'|'replace'}
 
+/** What a ticket records when the goal's tracker binding failed: the full text and its fix are reported once in the goal notice and by crucible setup status. */
+const bindingFailure='The tracker binding failed for this goal, so the ticket stays local. The notice on the goal and crucible setup status give the cause and the fix.';
 const noTracker='No tracker is configured or inferable from the origin remote; the brief stays local.';
 const project=(store:FactoryStore,intake:Intake):Project=>goalProject(store,intake);
 function trackerFor(store:FactoryStore,intake:Intake,options:Options):Tracker|undefined{
@@ -135,6 +137,8 @@ function ticketBody(intake:Intake,item:Outcome,dependencies:string[]){
  */
 export async function openTickets(store:FactoryStore,id:string,options:Options={}):Promise<{tickets:TicketBinding[];notice?:string}>{
   const failures:string[]=[];
+  /** Set by a failure of the binding itself: the remaining tickets of the goal are not attempted and only point to the one report. */
+  let bindingFailed=false;
   try{
     const intake=store.intake(id);
     if(!intake.brief)return {tickets:store.tickets(id)};
@@ -166,6 +170,7 @@ export async function openTickets(store:FactoryStore,id:string,options:Options={
         const [outcome,...criteria]=omitCaseBlocks([item.outcome,...item.acceptance]);
         const acceptance=criteria.filter(text=>text.trim());
         const {body,marker,acceptanceOffset}=ticketBody(intake,{...item,outcome:outcome!,acceptance},linked);
+        if(bindingFailed){binding.reason=bindingFailure;store.saveTicket(binding);continue;}
         const found=previous?await tracker.findByBodyMarker(marker,claimedAt):undefined;
         if(found&&!found.ok){failures.push(found.reason);continue;}
         const created=found?.value?{ok:true as const,value:{...found.value,...ticketAcceptanceRegistration(tracker,body,acceptance,acceptanceOffset)}}
@@ -174,6 +179,7 @@ export async function openTickets(store:FactoryStore,id:string,options:Options={
           const {acceptanceHash,acceptanceOffset,...ticket}=created.value;
           Object.assign(binding,{ticket,created:true,acceptanceHash,acceptanceOffset});
         }
+        else if(created.binding){bindingFailed=true;binding.reason=bindingFailure;failures.push(created.reason);}
         else{binding.reason=created.reason;failures.push(created.reason);}
       }
       store.saveTicket(binding);
@@ -270,6 +276,24 @@ function acceptanceItems(intake:Intake,key:string,result:TicketResult,selected:P
 
 /** Record the outcome on its tracker ticket once. Delivered and superseded tickets can close. */
 export async function settleTicket(store:FactoryStore,id:string,key:string,result:TicketResult,options:SettlementOptions={}):Promise<TicketBinding|undefined>{
+  const before=store.tickets(id).find(item=>item.outcome===key)?.settlement;
+  const settled=await settleTicketBinding(store,id,key,result,options);
+  if(settled?.settlement?.outcome==='Delivered'&&!(before?.outcome==='Delivered'&&!before.pending))await recordDelivery(store,id,settled.settlement,options);
+  return settled;
+}
+
+/** A delivery makes its passing checks count for setup status and tells a superagent whose start grant it made stale (#52). Never blocks. */
+async function recordDelivery(store:FactoryStore,id:string,settlement:TicketSettlement,options:SettlementOptions){
+  try{
+    const intake=store.intake(id),captured=options.capturedProject??project(store,intake),state=stateLocation(store.filename);
+    const {recordDeliveredCheckResults,noticeStaleStartGrants}=await import('./start-grant-notice.ts');
+    recordDeliveredCheckResults(state,store.project(intake.project),captured);
+    const commits=settlement.deliveredCommits?.length?settlement.deliveredCommits:settlement.commit?[settlement.commit]:[];
+    await noticeStaleStartGrants(state,store,{goal:id,project:intake.project,commits});
+  }catch{/* Setup feedback must never block or fail a delivery. */}
+}
+
+async function settleTicketBinding(store:FactoryStore,id:string,key:string,result:TicketResult,options:SettlementOptions={}):Promise<TicketBinding|undefined>{
   try{
     const binding=store.tickets(id).find(item=>item.outcome===key);
     if(!binding||binding.pending)return binding;

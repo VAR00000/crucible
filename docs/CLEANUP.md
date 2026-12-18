@@ -17,7 +17,7 @@ crucible cleanup
 | Running, paused or unknown | Keeps the worktree when a writer can still own it or cleanup cannot confirm a safe stop. |
 | Retired check checkout | Reclaims owned check scratch whose use has ended. |
 
-Cleanup checks repository ownership, tracked edits and process identity. A held worktree cleanup lock or Codebase Memory graph lease defers removal. After removal, Crucible retires the matching graph when it owns it. Read the command's reason for each item it keeps or fails to remove.
+Cleanup checks repository ownership, tracked edits and process identity. A held worktree cleanup lock or Codebase Memory graph lease defers removal. After removal, Crucible retires the matching graph when it owns it. Each cleanup sweep and `crucible cleanup` also delete orphaned Codebase Memory graphs (Factory-named, worktree gone from a Factory state directory); other graphs stay. Read the command's reason for each item it keeps or fails to remove.
 
 Keep `%LOCALAPPDATA%\crucible` and any migration junction from `%LOCALAPPDATA%\herdr-factory`. SQLite records, registered worktrees and Temporal history can retain the old paths.
 

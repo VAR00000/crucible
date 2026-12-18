@@ -8,6 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {readChangelog,releaseNotes} from '../src/changelog.ts';
+import {goalOrchestrator} from '../src/goal-orchestrator.ts';
 import {FactoryStore} from '../src/store.ts';
 import {WatchQueue} from '../src/watch-queue.ts';
 
@@ -304,7 +305,12 @@ test('status --intake falls back to the recorded goal when Temporal and the work
   const [diagnostic,...body]=output.split(/\r?\n/);
   assert.match(diagnostic!,/^Temporal is not reachable at 127\.0\.0\.1:1\b/);
   assert.match(body.pop()!,new RegExp(`^Then start the worker with crucible run --intake ${intake.id} --state `));
+  // A goal on the Temporal route with no interactive foreground reports where it can be asked (public #63).
+  const reopened=new FactoryStore(file);
+  let orchestrator;
+  try{orchestrator=goalOrchestrator(reopened,intake.id);}finally{reopened.close();}
+  assert.equal(orchestrator.route,'temporal');
   assert.deepEqual(JSON.parse(body.join('\n')),{
-    engine:'temporal',workflowId:'g',runId:'retained',status:'UNAVAILABLE',goal:recorded,release:null,
+    engine:'temporal',workflowId:'g',runId:'retained',status:'UNAVAILABLE',goal:recorded,release:null,orchestrator,
   });
 });

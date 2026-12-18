@@ -449,6 +449,104 @@ test('modular invariants retain identity across moves and coexist with numbered 
   assert.match(fenced.invariants!.find(item=>item.id==='DOCS-001')!.rule,/## Usage.*Keep them\./);
 });
 
+test('named rule files accept intro prose and name the real cause of an error (public #86)',t=>{
+  const root=mkdtempSync(join(tmpdir(),'modular-intro-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const dir=join(root,'docs/invariants');
+  mkdirSync(dir,{recursive:true});
+  // The reported file: a title, one sentence of intro, then valid headings.
+  writeFileSync(join(dir,'ledger.md'),'# Area invariants\n\nDetail for rules 10-14 of ARCHITECTURE.md.\n\n## LEDGER-010\nAppend only.\n\n## LEDGER-011\nNo edits.\n');
+  const loaded=recordedArchitecture(root)!;
+  assert.equal(loaded.moduleError,undefined);
+  assert.deepEqual(loaded.invariants!.map(item=>item.id),['LEDGER-010','LEDGER-011']);
+  writeFileSync(join(dir,'ledger.md'),'# Area invariants\n\nIntro.\n\n### LEDGER-010\nAppend only.\n');
+  assert.match(recordedArchitecture(root)!.moduleError!,/ledger\.md line 5: "### LEDGER-010" is not a rule heading; write it as "## LEDGER-010"/);
+  // A mistyped heading after the first rule does not fold its rule silently into the one above; fenced examples stay allowed.
+  writeFileSync(join(dir,'ledger.md'),'# Area\n\n## LEDGER-010\nAppend only.\n```md\n### LEDGER-099\n```\n\n##LEDGER-011\nNo edits.\n');
+  assert.match(recordedArchitecture(root)!.moduleError!,/ledger\.md line 9: "##LEDGER-011" is not a rule heading; write it as "## LEDGER-011"/);
+  writeFileSync(join(dir,'ledger.md'),'# Area\n\n## LEDGER-010\nAppend only.\n\n# LEDGER-011\nNo edits.\n');
+  assert.match(recordedArchitecture(root)!.moduleError!,/ledger\.md line 6: "# LEDGER-011" is not a rule heading/);
+  writeFileSync(join(dir,'ledger.md'),'# Area invariants\n\nOnly prose.\n');
+  assert.match(recordedArchitecture(root)!.moduleError!,/ledger\.md has no rule headings/);
+  writeFileSync(join(dir,'ledger.md'),'# Area\n\n## Overview\nText.\n');
+  assert.match(recordedArchitecture(root)!.moduleError!,/ledger\.md line 3: "## Overview" must be an uppercase ID/);
+});
+
+test('committedRuleError reports unreadable named rules of a commit',async t=>{
+  const {committedRuleError,isNamedRuleFile}=await import('../src/architecture.ts');
+  const root=mkdtempSync(join(tmpdir(),'modular-commit-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const git=(...args:string[])=>execFileSync('git',['-c','user.name=Test','-c','user.email=test@example.invalid',...args],{cwd:root,encoding:'utf8'}).trim();
+  git('init','-q');
+  mkdirSync(join(root,'docs/invariants'),{recursive:true});
+  writeFileSync(join(root,'docs/invariants/a.md'),'# A\n\nIntro.\n\n## A-001\nKeep.\n');
+  git('add','.');git('commit','-qm','good');
+  assert.equal(committedRuleError(root,git('rev-parse','HEAD')),undefined);
+  writeFileSync(join(root,'docs/invariants/a.md'),'# A\n\n## a-001\nKeep.\n');
+  git('add','.');git('commit','-qm','bad');
+  assert.match(committedRuleError(root,git('rev-parse','HEAD'))!,/Invalid invariant ID in docs\/invariants\/a\.md line 3/);
+  assert.ok(isNamedRuleFile('docs\\invariants\\a.md')&&isNamedRuleFile('docs/invariants/B.MD'));
+  assert.ok(!isNamedRuleFile('docs/invariants.md')&&!isNamedRuleFile('docs/other/a.md'));
+});
+
+test('a candidate that leaves changed named rule files unreadable is rejected whatever the Verifier says (public #86)',async t=>{
+  const {GitDelivery}=await import('../src/git.ts');
+  const activities:string='../src/temporal/activities.mjs';
+  const {readVerification}=await import(activities) as {readVerification:(invocation:object,candidate:string,base:string)=>Promise<{status:string;findings:string[]}>};
+  const root=mkdtempSync(join(tmpdir(),'hf-named-rules-verdict-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const repo=join(root,'repo'),git=new GitDelivery();mkdirSync(repo);
+  await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','T');await git.command(repo,'config','user.email','t@example.invalid');
+  writeFileSync(join(repo,'app.js'),'export const a=1;\n');
+  await git.command(repo,'add','.');await git.command(repo,'commit','-m','base');
+  const base=await git.command(repo,'rev-parse','HEAD');
+  const commit=async(branch:string,files:Record<string,string>)=>{
+    await git.command(repo,'checkout','-q','-b',branch,base);
+    for(const [path,text] of Object.entries(files)){mkdirSync(join(repo,path,'..'),{recursive:true});writeFileSync(join(repo,path),text);}
+    await git.command(repo,'add','.');await git.command(repo,'commit','-m',branch);
+    return git.command(repo,'rev-parse','HEAD');
+  };
+  const broken=await commit('broken',{'docs/invariants/ledger.md':'# Ledger\n\n## ledger-010\nAppend only.\n'});
+  const good=await commit('good',{'docs/invariants/ledger.md':'# Ledger\n\nIntro prose.\n\n## LEDGER-010\nAppend only.\n'});
+  const other=await commit('other',{'app.js':'export const a=2;\n'});
+  const read=async(name:string,candidate:string)=>{
+    const directory=join(root,name);mkdirSync(directory);await git.command(repo,'checkout','-q','--detach',candidate);
+    writeFileSync(join(directory,'stdout.log'),JSON.stringify({type:'assistant.message',provider:'codex',
+      data:{content:JSON.stringify({candidate,pass:true,findings:[]}),toolRequests:[]}})+'\n');
+    return readVerification({id:name,cwd:repo,directory,stdin:'GUIDANCE'+ROLE_ASSIGNMENT_TEXT+JSON.stringify({role:'verifier'})+ROLE_EVIDENCE_TEXT+', complete its evidence.'},candidate,base);
+  };
+  const rejected=await read('broken',broken);
+  assert.equal(rejected.status,'rejected');
+  assert.match(rejected.findings[0]!,/named invariants in docs\/invariants\/ cannot be read after this change.*ledger\.md line 3/);
+  assert.equal((await read('good',good)).status,'passed');
+  assert.equal((await read('other',other)).status,'passed','a candidate that does not touch the rule files is not judged on them');
+  // An error already on the base is not the change's doing.
+  await git.command(repo,'checkout','-q','broken');
+  writeFileSync(join(repo,'docs/invariants/other.md'),'## OTHER-001\nKeep.\n');
+  await git.command(repo,'add','.');await git.command(repo,'commit','-m','add another rule file');
+  const onBroken=await git.command(repo,'rev-parse','HEAD');
+  const verdict=await readVerification({id:'pre',cwd:repo,directory:(()=>{const d=join(root,'pre');mkdirSync(d);
+    writeFileSync(join(d,'stdout.log'),JSON.stringify({type:'assistant.message',provider:'codex',
+      data:{content:JSON.stringify({candidate:onBroken,pass:true,findings:[]}),toolRequests:[]}})+'\n');return d;})(),
+    stdin:'GUIDANCE'+ROLE_ASSIGNMENT_TEXT+JSON.stringify({role:'verifier'})+ROLE_EVIDENCE_TEXT+', complete its evidence.'},onBroken,broken);
+  assert.equal(verdict.status,'passed');
+  // Rule files the factory seeded from the agreed documents are this goal's delivery too: a broken seeded file rejects the candidate.
+  await git.command(repo,'checkout','-q','-b','seeded',base);
+  mkdirSync(join(repo,'docs/invariants'),{recursive:true});
+  writeFileSync(join(repo,'docs/invariants/ledger.md'),'# Ledger\n\n### LEDGER-010\nAppend only.\n');
+  await git.command(repo,'add','.');await git.command(repo,'commit','-m','seed agreed documents');
+  const seed=await git.command(repo,'rev-parse','HEAD');
+  writeFileSync(join(repo,'app.js'),'export const a=3;\n');
+  await git.command(repo,'add','.');await git.command(repo,'commit','-m','developer change');
+  const developed=await git.command(repo,'rev-parse','HEAD');
+  const seededDir=join(root,'seeded');mkdirSync(seededDir);
+  writeFileSync(join(seededDir,'stdout.log'),JSON.stringify({type:'assistant.message',provider:'codex',
+    data:{content:JSON.stringify({candidate:developed,pass:true,findings:[]}),toolRequests:[]}})+'\n');
+  const seeded=await readVerification({id:'seeded',cwd:repo,directory:seededDir,
+    stdin:'GUIDANCE'+ROLE_ASSIGNMENT_TEXT+JSON.stringify({role:'verifier',agreedDocuments:{commit:seed,paths:['docs/invariants/ledger.md']}})+ROLE_EVIDENCE_TEXT+', complete its evidence.'},developed,base);
+  assert.equal(seeded.status,'rejected');
+  assert.match(seeded.findings[0]!,/cannot be read after this change.*line 3: "### LEDGER-010"/);
+});
+
 test('a linked docs folder without named rules still loads the numbered rules',{skip:process.platform==='win32'&&'symlinks need privileges on Windows'},t=>{
   const root=mkdtempSync(join(tmpdir(),'modular-link-')),shared=mkdtempSync(join(tmpdir(),'modular-shared-'));
   t.after(()=>{rmSync(root,{recursive:true,force:true});rmSync(shared,{recursive:true,force:true});});

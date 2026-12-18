@@ -1,6 +1,6 @@
 import {clearInvocationCost,costBindingFile,finishInvocationCost,invocationCost} from '../invocation-cost.ts';
 import {assertTemporalIssueSources,captureGithubIssue,githubIssueRequest,retainIssue} from '../issues.ts';
-import {ArchitectureRulesChanged,assertArchitectureRules} from '../architecture.ts';
+import {ArchitectureRulesChanged,assertArchitectureRules,committedRuleError,isNamedRuleFile} from '../architecture.ts';
 import {HerdrAdapter,INVOCATION_DEADLINE,InvocationDirectoryError,exceedsWindowsComponentLimit,invocationCostWait,invocationProgress,readInvocationResult} from '../herdr.ts';
 import {sharedCheckActive} from '../shared-check.ts';
 import {retainedNativeModel} from '../native-worker-model.ts';
@@ -22,6 +22,7 @@ import {publicationGoal,sweepClosedPublication} from './publication-sweep.mjs';
 import {integrationMessageMs,ticketIntegrationAdmission} from './ticket-integration.ts';
 import {readGoal} from './goal-preparation.ts';
 import {GitDelivery,UncommittedChangesError} from '../git.ts';
+import {changedProjectFileError} from '../project-file-gate.ts';
 import {createHash} from 'node:crypto';
 import {validateIntakeReply} from '../planning.ts';
 import {publishInvocationArtifact,readInvocationInput,retainInvocationInput} from '../invocation-input.ts';
@@ -99,7 +100,7 @@ export async function settleExpiredOwnerHold(state,intake,key,reason){
   finally{store.close();}
 }
 
-function matchingCheckExecution(spec,execution){
+export function matchingCheckExecution(spec,execution){
   if(!execution)return true;
   const generated=execution.checkLogicalCwd!==undefined;
   if(generated&&(spec.checkWorkspace!=='clean'||!isCheckCheckout(spec.cwd,execution.cwd)))return false;
@@ -107,9 +108,13 @@ function matchingCheckExecution(spec,execution){
   const asCommand=value=>JSON.parse(JSON.stringify(value));
   const actual=asCommand({...execution,id:spec.id,directory:spec.directory});
   if(![expected,checkQueueInvocation(expected,!!execution.waitForExclusiveCheck)].some(option=>isDeepStrictEqual(actual,asCommand(option))))return false;
-  return execution.id===spec.id&&execution.directory===spec.directory||
-    spec.nativeCopilot||!!spec.checkAdmission&&(execution.id.startsWith(spec.id+'-fixture-')||execution.id.startsWith(spec.id+'-busy-')||execution.id===spec.id+'-recheck')&&
-    execution.directory===suffixedArtifactDirectory(spec.directory,execution.id.slice(spec.id.length));
+  // A check whose process vanished runs again under its own identity, whatever the check's admission.
+  const suffix=execution.id.startsWith(spec.id)?execution.id.slice(spec.id.length):'';
+  const relaunch=(kind)=>new RegExp(`^-${kind}-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`).test(suffix)&&
+    execution.directory===suffixedArtifactDirectory(spec.directory,suffix);
+  return execution.id===spec.id&&execution.directory===spec.directory||relaunch('vanished')||
+    spec.nativeCopilot||!!spec.checkAdmission&&(relaunch('fixture')||relaunch('busy')||suffix==='-recheck'&&
+    execution.directory===suffixedArtifactDirectory(spec.directory,suffix));
 }
 
 export async function canReuseCheck(spec,receipt,candidate,base,policyHash,checkout){
@@ -210,7 +215,11 @@ export async function canRetainCheckReview(spec,verdict,sourceMvp){
   }catch{return false;}
 }
 
-export async function reviewCandidate(invocation,base,publishedRecovery){
+/**
+ * `project` ({repo,configFile}, the registered project) asks for the project-file gate (#923) on a fresh capture: the Developer's submission.
+ * Re-reads of a captured candidate and published recovery do not gate, so they cannot disagree with the capture they check.
+ */
+export async function reviewCandidate(invocation,base,publishedRecovery,project){
   try{
     const git=new GitDelivery(),candidate=await git.candidate(invocation.cwd);
     // Exit 1 means "not an ancestor"; any other failure (a missing object, a broken worktree) is not the Developer's to fix.
@@ -232,6 +241,8 @@ export async function reviewCandidate(invocation,base,publishedRecovery){
     // The Developer must account for source left outside the commit. Ignored outputs may stay in the worktree.
     const untracked=await git.untracked(invocation.cwd);
     if(untracked.length)return {finding:`Commit these files or add them to .gitignore, then submit again: ${untracked.slice(0,20).join(', ')}${untracked.length>20?` and ${untracked.length-20} more`:''}`,repairable:true};
+    const brokenProjectFile=project&&!publishedRecovery&&await changedProjectFileError(git,invocation.cwd,base,candidate,project);
+    if(brokenProjectFile)return {finding:brokenProjectFile,repairable:true};
     return {candidate};
   }
   catch(error){
@@ -327,6 +338,8 @@ async function readBoundVerification(invocation,candidate,base,sourceMvp,compact
     findings:compactLargeEvidence&&exceedsInlineSourceVerdict(findings)
       ?['Independent verification is unavailable. Full diagnostics are retained in the verifier invocation.']:findings,
     evidence:[],directory:invocation.directory});
+  // A refusal about the verdict's own fields can be fixed by the same Verifier (#61).
+  const fields=findings=>({...rejected(findings),correctable:true});
   try{
     if(checkWorkspace&&await inspectCandidate(invocation,base)!==candidate)return rejected(['Verifier changed the candidate']);
     const raw=roleResult(invocation.directory);
@@ -336,13 +349,13 @@ async function readBoundVerification(invocation,candidate,base,sourceMvp,compact
     }
     // The verdict binds to the exact candidate; its other fields are read as given.
     if(!namesCandidate(raw.candidate,candidate)||narrowedAcceptance&&raw.candidate.length!==candidate.length||typeof raw.pass!=='boolean')
-      return rejected(['Independent verdict lacks the matching candidate or a pass value']);
+      return fields(['Independent verdict lacks the matching candidate or a pass value']);
     if(contribution&&[raw.base,raw.mvpReview?.binding?.base].some(reported=>reported!==undefined&&!namesCandidate(reported,base)))
       return rejected(['Independent verdict names a different contribution base']);
     const input=retainedVerificationInput(invocation);
     // A pass counts only with the security section planning required for this goal (#576).
     const security=securitySectionFindings(suppliedAssignment(input)?.securityReview,raw);
-    if(security.length&&verifierFindings(raw).length===0)return rejected(security);
+    if(security.length&&verifierFindings(raw).length===0)return fields(security);
     const {verdict:result,notes}=classifyCaseFindings(raw,input);
     const findings=verifierFindings(result);
     const checkSuggestions=verificationCandidateContext(input)?.deterministicGate&&Array.isArray(raw.checkSuggestions)
@@ -352,7 +365,7 @@ async function readBoundVerification(invocation,candidate,base,sourceMvp,compact
     // Recorded invariants are enforced here, not argued: the Verifier reports each one; a violation, an unflagged or
     // unrecorded change, or a missing report rejects the candidate whatever `pass` says.
     const architecture=[...await readInvariantsVerdict(invocation,candidate,base,result,input),
-      ...await readPrototypeVerdict(invocation,candidate,base,input)];
+      ...await readPrototypeVerdict(invocation,candidate,base,input),...await readNamedRulesVerdict(invocation,candidate,base)];
     if(architecture.length)return sourceVerdict(invocation,candidate,base,false,[...architecture,...findings],result,compactLargeEvidence,false,caseEvidence);
     const contributionVerdict=async (pass,findings,locations,structured=false)=>{
       const verdict=sourceVerdict(invocation,candidate,base,pass,findings,result,compactLargeEvidence,structured,caseEvidence);
@@ -369,11 +382,11 @@ async function readBoundVerification(invocation,candidate,base,sourceMvp,compact
     const pass=result.pass&&findings.length===0;
     if(pass&&narrowedAcceptance&&!(Array.isArray(result.criteria)&&result.criteria.length===narrowedAcceptance.length&&
       result.criteria.every(item=>item?.met===true&&typeof item.note==='string'&&item.note.trim())))
-      return rejected(['The final Verifier pass needs evidence for every current acceptance item.']);
+      return fields(['The final Verifier pass needs evidence for every current acceptance item.']);
     if(pass&&typeof criteriaRequirement==='number'){
       const ticketCriteria=result.candidate===candidate?ticketCriterionEvidence(result.criteria,criteriaRequirement):undefined;
       if(!ticketCriteria||!await ticketCriteriaMatchCommit(invocation.cwd,candidate,ticketCriteria))
-        return rejected(['The independent Verifier did not establish every acceptance item from committed content.']);
+        return fields(['The independent Verifier did not establish every acceptance item from committed content.']);
       return {...await contributionVerdict(true,[],[]),ticketCriteria};
     }
     return await contributionVerdict(pass,!pass&&!findings.length?[unspecifiedSourceFinding]:findings,findings);
@@ -410,6 +423,24 @@ async function readInvariantsVerdict(invocation,candidate,base,result,input){
     recordChanged=changed.split(/\s+/).some(isArchitectureRecord);
   }
   return invariantFindings(invariants,result.invariants,{changesDecision,recordChanged});
+}
+
+/**
+ * A candidate that changes docs/invariants/*.md must leave those rules readable: otherwise every named rule silently stops
+ * being supplied to the Developer and Verifier after delivery (public #86). Applies whether or not rules were supplied.
+ */
+async function readNamedRulesVerdict(invocation,candidate,base){
+  // Compared with the ticket base, not the seeded documents: agreed rule files the factory seeded are delivered by this goal too.
+  const changed=(await new GitDelivery().command(invocation.cwd,'--no-replace-objects','diff','--name-only','--no-renames','-z',
+    '--diff-filter=d',base,candidate,'--')).split('\0').filter(isNamedRuleFile);
+  if(!changed.length)return [];
+  const error=committedRuleError(invocation.cwd,candidate);
+  if(!error)return [];
+  // The same error already on the base is not this change's doing; it stays a setup finding for the owner.
+  // Line numbers shift with unrelated edits, so the comparison leaves them out.
+  const unplaced=text=>text?.replace(/ line \d+:/g,':');
+  if(unplaced(committedRuleError(invocation.cwd,base))===unplaced(error))return [];
+  return [`The named invariants in docs/invariants/ cannot be read after this change, so none of them would be checked: ${error}`];
 }
 
 /** A throwaway prototype delivers no code: every changed path outside its decision notes rejects the candidate. */
@@ -465,6 +496,7 @@ export async function prepareSourceRepair(invocation,instructions,outcome){
       const findings=structuredBlockers
         ?result.mvpReview.findings.filter(finding=>finding.classification==='BLOCKER').map(finding=>finding.summary)
         :[...await readInvariantsVerdict(verifier,candidate,base,result,input),...await readPrototypeVerdict(verifier,candidate,base,input),
+          ...await readNamedRulesVerdict(verifier,candidate,base),
           ...verifierFindings(result)];
       return {findings:findings.length?findings:[unspecifiedSourceFinding],evidence:result.evidence??[]};
     }));
@@ -1499,6 +1531,18 @@ async function readResume(invocation,workflowId,bindNativeSession,signal){
       throw Error('Resume found native execution evidence without its retained manifest');
     return {paused,cancelled,checkpoint};
   }
+  const requiredNativeBinding=()=>{
+    const provider=nativeResumeProvider(invocation);
+    if(!bindNativeSession||cancelled||!provider||!invocation.nativeResume?.required)return undefined;
+    const binding=invocation.nativeResume;
+    const path=join(binding.directory,'invocation.json');
+    if(!existsSync(path))throw ApplicationFailure.nonRetryable('Required native predecessor manifest is unavailable','NativeResumeCheckpoint');
+    const previous=JSON.parse(readFileSync(path,'utf8'));
+    if(previous.id!==binding.invocation||previous.directory!==binding.directory||previous.cwd!==invocation.cwd||
+       nativeResumeProvider(previous)!==provider||!isDeepStrictEqual(requireStoppedNativeBinding(adapter,previous,provider),binding))
+      throw ApplicationFailure.nonRetryable('Native predecessor no longer matches the retained resume binding','NativeResumeCheckpoint');
+    return binding;
+  };
   const cancelledBeforeStartup=!exceedsWindowsComponentLimit(invocation.directory)&&invocationStartupDecision(invocation)==='cancel';
   if(cancelledBeforeStartup&&existsSync(manifest))
     assertRetainedContributionInvocation(invocation,JSON.parse(readFileSync(manifest,'utf8')));
@@ -1512,17 +1556,8 @@ async function readResume(invocation,workflowId,bindNativeSession,signal){
   if(cancelledBeforeStartup||!existsSync(manifest)){
     if(!cancelledBeforeStartup&&(handle||hasNativeLaunchEvidence(invocation.directory)))
       throw Error('Resume found native execution evidence without its retained manifest');
-    const provider=nativeResumeProvider(invocation);
-    if(bindNativeSession&&!cancelled&&provider&&invocation.nativeResume?.required){
-      const binding=invocation.nativeResume;
-      const path=join(binding.directory,'invocation.json');
-      if(!existsSync(path))throw ApplicationFailure.nonRetryable('Required native predecessor manifest is unavailable','NativeResumeCheckpoint');
-      const previous=JSON.parse(readFileSync(path,'utf8'));
-      if(previous.id!==binding.invocation||previous.directory!==binding.directory||previous.cwd!==invocation.cwd||
-         nativeResumeProvider(previous)!==provider||!isDeepStrictEqual(requireStoppedNativeBinding(adapter,previous,provider),binding))
-        throw ApplicationFailure.nonRetryable('Native predecessor no longer matches the retained resume binding','NativeResumeCheckpoint');
-      return {paused,cancelled,checkpoint,nativeResume:binding};
-    }
+    const binding=requiredNativeBinding();
+    if(binding)return {paused,cancelled,checkpoint,nativeResume:binding};
     return {paused,cancelled,checkpoint};
   }
   const actual=JSON.parse(readFileSync(manifest,'utf8'));
@@ -1536,7 +1571,16 @@ async function readResume(invocation,workflowId,bindNativeSession,signal){
     return {paused,checkpoint,...(model?{model}:{}),
       observation:{...observed,directory:invocation.directory,execution:actual,...(model?{model}:{})}};
   }
-  if(!existsSync(join(invocation.directory,'started.json')))throw Error('Resume launch remains unacknowledged');
+  if(!existsSync(join(invocation.directory,'started.json'))){
+    // A manifest with no launch record, no process and no other launch evidence (a power-off between the two) launched nothing: there is
+    // nothing to restore or stop. While a process or a record exists the launch is still resolving, and the Activity retries.
+    if(!handle&&!hasNativeLaunchEvidence(invocation.directory)&&inspectWorkerJob(invocation.id)<=0&&
+       !exceedsWindowsComponentLimit(invocation.directory)&&adapter.fenceUnstartedInvocation(invocation)){
+      const binding=requiredNativeBinding();
+      return {paused,cancelled,checkpoint,...(binding?{nativeResume:binding}:{})};
+    }
+    throw Error('Resume launch remains unacknowledged');
+  }
   signal?.throwIfAborted();
   await adapter.stop(retained);
   if((await adapter.observe(retained)).state==='running')throw Error('Resume cannot replace a live writer');
@@ -1550,6 +1594,16 @@ async function readResume(invocation,workflowId,bindNativeSession,signal){
     nativeResume=requireStoppedNativeBinding(adapter,actual,provider);
   return {paused,cancelled,checkpoint,...(actual.nativeCopilot?{model:observedCopilotModel(actual)}:{}),
     ...(nativeResume?{nativeResume}:{})};
+}
+
+/**
+ * A completed final reviewer's native session (Claude, Codex or Copilot), so its correction turn continues the same reviewer
+ * (#61). Undefined when the session cannot be proven stopped and bound: the correction then carries the review input afresh.
+ */
+export async function bindReviewerSession(completed){
+  const invocation=temporalVerifierArtifactLocation(completed),provider=nativeResumeProvider(invocation);
+  if(!provider||!existsSync(join(invocation.directory,'native-checkpoint.json')))return;
+  try{return requireStoppedNativeBinding(new HerdrAdapter(),invocation,provider);}catch{return;}
 }
 
 export async function stopInvocation(scheduled,holdRecoveredVerifier=false){

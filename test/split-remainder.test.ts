@@ -44,7 +44,7 @@ test('a split retry files one remainder when the first attempt crashes before cr
   const url = 'https://github.com/acme/widgets/issues/41';
   assert.deepEqual(await bindSplitRemainder(location, request), { url });
   assert.deepEqual(await bindSplitRemainder(location, request), { url });
-  assert.equal(calls().filter(call => call.args.includes('create')).length, 2, 'one crashed attempt and one successful create');
+  assert.equal(calls().filter(call => call.args.includes('create') || call.action === 'create').length, 2, 'one crashed attempt and one successful create');
 
   await recordTicketDecision(location, { id: request.decision, kind: 'split', title: 'Capture first', text: 'Settled by Orchestrator: split', by: 'orchestrator',
     at: new Date().toISOString(), status: 'active', remainder: { ...remainder, url } });
@@ -73,5 +73,5 @@ for (const tracker of [github, azure]) test(`a lost create acknowledgement rebin
   const count = calls().length;
   assert.deepEqual(await bindSplitRemainder(location, request), { url });
   assert.equal(calls().length, count, 'the recovered URL was persisted');
-  assert.equal(calls().filter(call => call.args.includes('create')).length, 3, 'one remainder and the two intervening tickets');
+  assert.equal(calls().filter(call => call.args.includes('create') || call.action === 'create').length, 3, 'one remainder and the two intervening tickets');
 });

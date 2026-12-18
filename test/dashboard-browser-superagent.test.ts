@@ -71,12 +71,12 @@ for(const width of [390,1440])test(`Superagent page and hold decision at ${width
     await listener.getByRole('button',{name:'Save permissions',exact:true}).click();
     await recordedAction('superagent-permissions');
     assert.deepEqual(recorded().at(-1),{kind:'superagent-permissions',name:'lookout',grant:['cancel'],revoke:[]});
-    // Owner authority is a per-project choice; lookout watches one project, so only that project is offered (#828).
+    // Owner authority is a per-project choice (#828), separate from where lookout listens: every project and all projects are offered (public #84).
     assert.equal(await listener.getByRole('checkbox',{name:'owner',exact:true}).count(),0);
     const ownerChoices=listener.getByRole('group',{name:'Owner authority'}).getByRole('checkbox');
-    assert.deepEqual(await ownerChoices.evaluateAll(inputs=>inputs.map(input=>(input as HTMLInputElement).value)),
-      [snapshot.superagent!.registrations[0]!.project]);
-    await ownerChoices.first().check();
+    const offered=await ownerChoices.evaluateAll(inputs=>inputs.map(input=>(input as HTMLInputElement).value));
+    assert.ok(offered.includes(snapshot.superagent!.registrations[0]!.project!)&&offered.includes('*'),offered.join(', '));
+    await listener.locator(`input[name="owner-project"][value="${snapshot.superagent!.registrations[0]!.project}"]`).check();
     const sent=recorded().length;
     await listener.getByRole('button',{name:'Save permissions',exact:true}).click();
     for(let attempt=0;attempt<100&&recorded().length===sent;attempt++)await new Promise(resolve=>setTimeout(resolve,50));
@@ -88,6 +88,7 @@ for(const width of [390,1440])test(`Superagent page and hold decision at ${width
     writeFileSync(fixture,JSON.stringify(snapshot));
     await nextDashboardPoll(page);
     assert.equal(await page.locator('#banners .superagent-warning').count(),0);
+    await section.locator('.superagent-handled > summary').click();
     assert.match(await section.locator('#superagent-event-event-escalation').innerText(),/Escalation[\s\S]*Handled/);
     await page.getByRole('button',{name:'Sign out',exact:true}).click();
     await page.getByRole('button',{name:'Resume lookout',exact:true}).waitFor({state:'hidden',timeout:5000});
@@ -279,5 +280,129 @@ test('a start request nobody picks up offers the same text to the Orchestrator d
     await row.waitFor();
     assert.match(await row.innerText(),/Request[\s\S]*Done already[\s\S]*Started goal[\s\S]*goal-77/);
     assert.equal(await row.getByRole('link',{name:'goal-77'}).getAttribute('href'),'/#detail=goal-77');
+  }finally{await page.close();}
+});
+
+function longSnapshot(){
+  const snapshot=superagentDashboardSnapshot(structuredClone(states['phone-hold-after-replan']!),now);
+  const sa=snapshot.superagent!,template=sa.events[0]!,answer=sa.log[0]!;
+  const events=[...sa.events.filter(row=>row.status!=='handled')];
+  for(let index=0;index<200;index++)events.push({...structuredClone(sa.events[3]!),status:'handled',
+    event:{...sa.events[3]!.event,id:'bulk-'+index,time:new Date(now-index*60_000).toISOString(),reason:'Bulk event '+index}});
+  sa.events=events;
+  // 500 log rows: reads that fold, then decisions on several days.
+  const log=[] as typeof sa.log;
+  for(let index=0;index<500;index++){
+    const read=index<150||index%3===0;
+    log.push({...answer,id:500-index,time:new Date(now-index*3_600_000).toISOString(),superagent:'lookout',
+      action:read?'watch list':'note',event:read?null:'log-'+index,decision:read?null:'Note '+index,reason:null,result:read?'ok':'ok',goal:undefined,outcome:undefined});
+  }
+  log[3]={...log[3]!,action:'claim',result:'refused',decision:null};
+  sa.log=log;
+  void template;
+  return snapshot;
+}
+
+for(const width of [390,1440])test(`Superagent events and action log stay short at ${width}px with 200 events and 500 log entries`,async t=>{
+  if(skip())return t.skip(skip() as string);
+  const snapshot=longSnapshot();
+  const page=await open('phone-hold-after-replan',{width,snapshot});
+  try{
+    await page.goto(base+'/superagent');
+    const section=page.getByRole('region',{name:'Superagent',exact:true});
+    await section.locator('.superagent-events').waitFor();
+    // Only the three open events are expanded cards; handled ones and the log are one line each.
+    assert.equal(await section.locator('.superagent-events > ul > li').count(),3);
+    assert.equal(await section.locator('.superagent-events details[open]').count(),0);
+    const handled=section.locator('.superagent-handled');
+    assert.match(await handled.locator('> summary').innerText(),/^Handled \(200\)$/);
+    assert.equal(await handled.evaluate(node=>(node as HTMLDetailsElement).open),false);
+    const log=section.locator('.superagent-log');
+    assert.equal(await log.evaluate(node=>(node as HTMLDetailsElement).open),false);
+    assert.match(await log.locator('> summary').innerText(),/Action log[\s\S]*500 entries[\s\S]*latest/);
+    assert.equal(await section.locator('.superagent-log li:visible').count(),0);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+    // Opening Handled lists one line per event, each opening to the full card.
+    await handled.locator('> summary').click();
+    assert.equal(await handled.locator('> ul > li').count(),200);
+    const line=handled.locator('> ul > li').first();
+    assert.ok((await line.boundingBox())!.height<80);
+    await line.locator('summary').click();
+    await line.getByText('Detected',{exact:true}).waitFor();
+    // The log opens to 20 grouped entries, folds repeats and hides reads by default.
+    await log.locator('> summary').click();
+    assert.equal(await log.locator('.superagent-log-entry').count(),20);
+    assert.ok(await log.locator('.superagent-day').count()>=1);
+    assert.equal(await log.getByText('watch list',{exact:false}).count(),0);
+    await log.getByRole('combobox',{name:'Show'}).selectOption({label:'Everything'});
+    await log.getByText(/watch list × \d+/).first().waitFor();
+    assert.equal(await log.locator('.superagent-log-entry').count(),20);
+    await log.getByRole('button',{name:'Show 20 more'}).click();
+    assert.equal(await log.locator('.superagent-log-entry').count(),40);
+    // Refusals stay in the default view.
+    await log.getByRole('combobox',{name:'Show'}).selectOption({label:'Decisions and changes'});
+    await log.getByText('claim',{exact:false}).first().waitFor();
+    assert.ok(await log.getByText('refused',{exact:false}).count()>=1);
+    // Sections, filter and scroll survive a live refresh and a reload.
+    await log.getByRole('combobox',{name:'Show'}).selectOption({label:'Everything'});
+    await page.evaluate(()=>scrollTo(0,400));
+    snapshot.superagent!.detectorHeartbeat=new Date(now+1000).toISOString();
+    snapshot.superagent!.log.unshift({...snapshot.superagent!.log[0]!,id:900,action:'note',decision:'New'});
+    writeFileSync(fixture,JSON.stringify(snapshot));
+    await nextDashboardPoll(page);
+    assert.equal(await log.evaluate(node=>(node as HTMLDetailsElement).open),true);
+    assert.equal(await log.getByRole('combobox',{name:'Show'}).inputValue(),'all');
+    assert.equal(await handled.evaluate(node=>(node as HTMLDetailsElement).open),true);
+    assert.ok(Math.abs(await page.evaluate(()=>scrollY)-400)<=40);
+    await page.reload();
+    await section.locator('.superagent-events').waitFor();
+    assert.equal(await page.locator('.superagent-log').evaluate(node=>(node as HTMLDetailsElement).open),true);
+    assert.equal(await page.locator('.superagent-handled').evaluate(node=>(node as HTMLDetailsElement).open),true);
+    assert.equal(await page.getByRole('combobox',{name:'Show'}).inputValue(),'all');
+    assert.ok(Math.abs(await page.evaluate(()=>scrollY)-400)<=60,'scroll restored after reload');
+    // Keyboard: the summaries are focusable and toggle with Enter.
+    await page.locator('.superagent-handled > summary').focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('.superagent-handled').evaluate(node=>(node as HTMLDetailsElement).open),false);
+  }finally{await page.close();}
+});
+
+test('Clear handled hides handled events from the page, never an open one, and Show cleared brings them back',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const snapshot=longSnapshot();
+  const page=await open('phone-hold-after-replan',{width:1016,snapshot});
+  try{
+    await page.goto(base+'/superagent');
+    const events=page.locator('.superagent-events');
+    await events.locator('.superagent-handled').waitFor();
+    await events.getByRole('button',{name:'Clear handled',exact:true}).click();
+    assert.equal(await events.locator('.superagent-handled').count(),0);
+    assert.equal(await events.locator('> ul > li').count(),3);
+    await page.reload();
+    await events.getByRole('button',{name:'Show cleared',exact:true}).waitFor();
+    assert.equal(await events.locator('.superagent-handled').count(),0);
+    // A cleared event that is still linked opens, and an event that reopens shows again.
+    await page.goto(base+'/superagent?event=bulk-5');
+    await page.locator('#superagent-event-bulk-5').waitFor();
+    await page.goto(base+'/superagent');
+    await events.getByRole('button',{name:'Show cleared',exact:true}).click();
+    assert.match(await events.locator('.superagent-handled > summary').innerText(),/^Handled \(200\)$/);
+    assert.equal(recorded().length,0,'clearing deletes nothing on the server');
+  }finally{await page.close();}
+});
+
+test('a decision link opens the collapsed, filtered action log at its entry',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const snapshot=longSnapshot();
+  const sa=snapshot.superagent!;
+  // An old read-only entry the default filter hides and the first 20 do not reach.
+  sa.log[400]={...sa.log[400]!,id:7001,action:'heartbeat',event:'old-read'};
+  const page=await open('phone-hold-after-replan',{width:1016,snapshot});
+  try{
+    await page.goto(base+'/superagent?decision=7001');
+    const entry=page.locator('.superagent-log li[data-selected="true"]');
+    await entry.waitFor();
+    assert.equal(await entry.locator('details').evaluate(node=>(node as HTMLDetailsElement).open),true);
+    assert.equal(await entry.isVisible(),true);
   }finally{await page.close();}
 });

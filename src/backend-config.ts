@@ -11,6 +11,7 @@ import {ConfigurationRuleError,configurationFileProblem,ConfigurationFileError,p
 import {globalConfigFile} from './state-home.ts';
 import {projectGitEnvironment} from './project-git-environment.ts';
 import {DEFAULT_NARROWING_ROUNDS,parseTriageSettings,type TriageSettings} from './orchestrator-triage.ts';
+import {parseCodebaseMemoryLimits,resolveCodebaseMemoryLimits} from './codebase-memory-limits.ts';
 import {DEFAULT_OWNER_TIMEOUT_HOURS,parseHoldSettings,type HoldSettings} from './owner-hold.ts';
 
 export type CliBackend='copilot'|'codex'|'claude';
@@ -90,7 +91,7 @@ export function parseBackendLayer(value:unknown,level:'global'|'project'):Backen
 }
 
 function backendFields(value:unknown,level:'global'|'project'){
- const object=record(value,level==='global'?['version','default','roles','permissions','dashboard','triage','holds','projectDefaults','selfTarget','superagentChatCommand','costBudgets']:['default','roles']);
+ const object=record(value,level==='global'?['version','default','roles','permissions','dashboard','triage','holds','projectDefaults','selfTarget','superagentChatCommand','codebaseMemoryLimits','costBudgets']:['default','roles']);
  if(level==='global'&&object.version!==1)throw new ConfigurationRuleError('version must be 1');
  return object;
 }
@@ -137,6 +138,7 @@ function readGlobalConfiguration(localAppData:string,file=backendConfigFile(loca
   if(value.dashboard!==undefined)parseDashboardOrigins(value.dashboard);
   const triage=value.triage===undefined?undefined:parseTriageSettings(value.triage);
   const holds=value.holds===undefined?undefined:parseHoldSettings(value.holds);
+  if(value.codebaseMemoryLimits!==undefined)parseCodebaseMemoryLimits(value.codebaseMemoryLimits);
   const superagentChatCommand=value.superagentChatCommand===undefined?undefined:parseSuperagentChatCommand(value.superagentChatCommand);
   return {file,value,triage,holds,superagentChatCommand,costBudgets:layer.costBudgets,backend:value.default===undefined&&value.roles===undefined?undefined:layer};
  },context);
@@ -358,7 +360,7 @@ export function describeBackendConfiguration(localAppData:string,projectFile?:st
   const fallback=role==='triage'||role==='rulingReview'?`falls back to ${DECISION_FALLBACKS[role]}`:'built-in default (Copilot)';
   return [role,binding?{...binding,from:sources?.[role]}:fallback];
  }));
- return {global:globalFile,project:projectFile??null,
+ return {global:globalFile,project:projectFile??null,codebaseMemoryLimits:resolveCodebaseMemoryLimits(localAppData),
   ...(Object.keys(costBudgets).length?{costBudgets}:{}),roles,warnings:projectFile&&project?projectCheckWarnings(projectFile,project):[],
   permissions:{yolo:{value:permissions.yolo,from:permissions.from.yolo},network:{value:permissions.network,from:permissions.from.network},
    approvalWaitMinutes:{value:permissions.approvalWaitMinutes,from:permissions.from.approvalWaitMinutes}}};

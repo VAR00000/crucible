@@ -5,13 +5,16 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {canonicalPath} from './path-identity.ts';
 import {evaluateCoverage} from './coverage-check.ts';
+import {mutationFailure,mutationReportLimit,noMutationFiles} from './mutation-check.ts';
 import {checkBudget,type CheckCommand} from './project.ts';
 import {projectGitEnvironment} from './project-git-environment.ts';
 import {assertNotFactoryRepository} from './self-target.ts';
 import {commandLaunch} from './windows-command.ts';
 
-type CheckResult={name:string;exitCode:number|null;error?:string;failure?:string};
+/** `note` says how a result was verified when that differs from a delivery: a mutation or affected check ran with no changed files. */
+type CheckResult={name:string;exitCode:number|null;error?:string;failure?:string;note?:string};
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const resultKey=(check:CheckCommand,timeout:number)=>digest(check.mutation||check.kind==='affected'?[check,checkBudget(check,timeout),'delivery-environment']:[check,checkBudget(check,timeout)]);
 
 /**
  * Setup feedback for an owner-approved check policy. Delivery still requires Runner evidence.
@@ -22,7 +25,8 @@ export function setupCheckResults(state:string,repo:string,file:string,checks:Ch
   {results:CheckResult[];unverified:string[]}|undefined{
   if(!checks.length)return;
   const project=digest([canonicalPath(repo),canonicalPath(file)]);
-  const keys=checks.map(check=>digest([check,checkBudget(check,timeout)]));
+  // A mutation or affected check verified before #74 ran without its delivery environment: its recorded failure is not reused.
+  const keys=checks.map(check=>resultKey(check,timeout));
   const path=join(state,'setup-checks.sqlite');
   const unverified=()=>({results:[],unverified:checks.map(check=>check.name)});
   if(verify){
@@ -45,14 +49,25 @@ export function setupCheckResults(state:string,repo:string,file:string,checks:Ch
       if(row){results.push({...JSON.parse(String(row.result)) as CheckResult,name:check.name});return;}
       // An environment check reaches a real environment: setup never runs it; the Runner does at delivery (#615).
       if(!verify||check.environment){missing.push(check.name);return;}
-      const {executable,args,windowsVerbatimArguments}=commandLaunch(check.executable,check.args,repo,env!);
+      // The environment a delivery gives the check (invocation-worker.ts), with no candidate: nothing changed, so a mutation command
+      // gets an empty list and an affected check compares the checked-out commit with itself.
+      const head=check.kind==='affected'?spawnSync('git',['rev-parse','HEAD'],{cwd:repo,env,encoding:'utf8',windowsHide:true}).stdout.trim():'';
+      const checkEnv={...env!,...(check.mutation?{HERDR_MUTATION_FILES:noMutationFiles}:{}),
+        ...(/^[a-f\d]{40,64}$/.test(head)?{HERDR_CHECK_BASE:head,HERDR_CHECK_CANDIDATE:head}:{})};
+      const {executable,args,windowsVerbatimArguments}=commandLaunch(check.executable,check.args,repo,checkEnv);
       const started=Date.now()-2000;
-      const result=spawnSync(executable,args,{cwd:repo,env,stdio:'ignore',windowsHide:true,windowsVerbatimArguments,
-        timeout:checkBudget(check,timeout)});
+      const result=spawnSync(executable,args,{cwd:repo,env:checkEnv,stdio:['ignore',check.mutation?'pipe':'ignore','ignore'],windowsHide:true,windowsVerbatimArguments,
+        timeout:checkBudget(check,timeout),...(check.mutation?{encoding:'utf8' as const,maxBuffer:mutationReportLimit}:{})});
       const error=(result.error as NodeJS.ErrnoException|undefined)?.code??result.signal;
+      // A mutation report is validated as a delivery does: one JSON array of strings on stdout, within the survivor limit.
+      const mutation=!check.mutation?undefined:error==='ENOBUFS'?'Mutation report exceeds 64 KiB.':
+        result.status===0?mutationFailure(String(result.stdout??''),check.mutation.maxSurvivors):undefined;
       // A coverage check must also write a readable report that meets its minimums.
       const coverage=check.coverage&&result.status===0?evaluateCoverage(repo,check.coverage,[],{since:started}).failure:undefined;
-      const outcome:CheckResult={name:check.name,exitCode:result.status,...(error?{error}:{}),...(coverage?{failure:coverage}:{})};
+      const failure=mutation??coverage;
+      const noted=check.mutation||check.kind==='affected';
+      const outcome:CheckResult={name:check.name,exitCode:mutation&&result.status===null?0:result.status,...(error&&!mutation?{error}:{}),...(failure?{failure}:{}),
+        ...(noted?{note:`Verified with no changed files${check.mutation?', not as a full mutation run':''}.`}:{})};
       write!.run(project,keys[index]!,JSON.stringify(outcome));
       results.push(outcome);
     });
@@ -75,7 +90,7 @@ export function recordSetupCheckResults(state:string,repo:string,file:string,che
     const write=db.prepare('INSERT OR REPLACE INTO check_result (project,check_key,result) VALUES (?,?,?)');
     for(const check of checks){
       const result=results.find(item=>item.name===check.name);
-      if(result)write.run(project,digest([check,checkBudget(check,timeout)]),JSON.stringify(result));
+      if(result)write.run(project,resultKey(check,timeout),JSON.stringify(result));
     }
   }finally{db.close();}
 }

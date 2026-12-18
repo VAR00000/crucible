@@ -125,7 +125,7 @@ export function lastWorkerExit(events:WorkerEvent[],{includeClean=true}={}):stri
 }
 
 export function isCleanWorkerStop(reason:string|undefined):boolean {
-  return reason==='requested stop'||reason==='activation';
+  return reason==='requested stop'||reason==='activation'||reason==='factory pause';
 }
 
 export function workerTerminalExit(terminal?:{exit_code?:number;signal?:string}) {
@@ -154,6 +154,8 @@ function reconcileWorkerExit(code:number|undefined,signal:string|undefined,repor
     const reported=matchingReport?.reason;
     if(reported&&(!isCleanWorkerStop(reported)||exit.code===0))reason=reported;
     else if(exit.code===0&&requested?.reason)reason=requested.reason;
+    // Activation stops the worker by force, so Windows reports code 1 or nothing. The recorded request is the cause (public #51).
+    else if(requested?.reason==='activation'&&reason===exit.reason&&reason.includes('cause unknown'))reason='activation';
   }
   const reportDetail=report?.reason===reason?report?.detail:undefined;
   const requestDetail=requested?.reason===reason?requested?.detail:undefined;

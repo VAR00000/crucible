@@ -103,6 +103,7 @@ flowchart LR
 | Set up a project | Walks you through setup in chat, one stage at a time (repository, checks, lint and coverage, architecture rules, tracker, models, budgets, chat connection), applying only what you approve. |
 | Start and steer work | Turns your request into a written brief and sends it to the Orchestrator with `crucible intake ... --as <name>` once you granted `start` for the project. Changes of direction, re-plans, questions to a goal's Orchestrator and new attempts go through it too. |
 | Answer holds | Claims a hold, reads its brief (ticket, reviews, findings, proposal, earlier owner decisions in the same project) and answers with one of the offered answers and a reason. |
+| Run grilling with you | A grilling, grill-with-docs, to-questionnaire or wayfinder round is yours, even when it holds owner authority. Its event says `Audience: owner`; the superagent puts every question to you in full in the chat (context, options, recommendation), explains when you ask, and sends your decision for each question back to the Orchestrator in one answer. Crucible refuses an answer that lacks your decision for any question. |
 | Watch runs | Receives warnings, ended goals, idle notices and scheduled reminders, and reports what needs you. |
 | Verify deliveries | Checks that a delivered goal did what was asked and files a defect through intake when it did not. |
 | Keep notes | Writes a private notebook that every later brief includes, so it remembers what it learned about your projects. |
@@ -129,9 +130,9 @@ crucible superagent scope superagent --all-projects      # widen to every projec
 crucible superagent scope superagent --any-goal --events needs-owner,banner,goal-ended
 ```
 
-Narrowing releases the identity's claims outside the new scope so another identity can answer them. Widening offers every open hold the change brings into scope. Only you can change a scope, and Crucible refuses to narrow an identity while it still holds `start` or owner authority for a project outside the new scope. Revoke that first.
+Narrowing releases the identity's claims outside the new scope so another identity can answer them. Widening offers every open hold the change brings into scope. You, or a superagent with owner authority, change a scope, and Crucible refuses to narrow an identity while it still holds `start` or owner authority for a project outside the new scope. Revoke that first.
 
-Grants follow the same scope. `start` and owner authority are granted per project (or owner authority for all projects at once), and a per-project superagent can hold them only for its own project.
+Grants follow the same scope. `start` and owner authority are granted per project (or owner authority for all projects at once), and a per-project superagent can hold them only for its own project. A superagent with owner authority widens its own scope first, then its owner authority.
 
 ### How events reach it
 
@@ -177,7 +178,7 @@ A superagent acts only through its own credential (`--as <name>`), and each comm
 | `amend` | Off | Apply rulings you type in chat to held tickets. |
 | `pause`, `resume`, `cancel`, `discard`, `dismiss` | Off | Control goals and drafts. |
 | `manage`, `schedule` | Off | Pause or resume listeners; add or remove its own schedules. |
-| `owner` (per project or all) | Off | Act as you for goal and hold control: intake and submit with permission flags, answer, amend, pause, resume, cancel, retry, narrow, run again and land. Its planning replies then start a settled plan, as yours do. |
+| `owner` (per project or all) | Off | Act as you: anything you can do, when you ask it in the chat. For its projects: goals and holds, worker prompts, its own `start` grant and permissions, removing the project. It also widens its own scope and owner authority when you ask for something outside them. With owner authority for all projects: other superagents' permissions and owner authority, scopes, removing identities, listeners, schedules and pausing the whole Factory. |
 
 ```powershell
 crucible superagent permissions superagent                        # show grants
@@ -187,9 +188,9 @@ crucible superagent permissions superagent --grant owner --project shop
 crucible superagent permissions superagent --revoke owner
 ```
 
-Some things always stay yours, even with owner authority: permissions, identities, watchers, schedules, dashboard sign-in, setup and installation. That way authority you gave one superagent cannot spread to others.
+Owner authority is the one opt-in: a superagent holding it has parity with you, so you never have to make a change yourself that you asked it for. Everything it does as owner is in its action log under its name, and each change to who may do what (permissions, owner authority, scopes, identities, removed projects, the whole-Factory pause) shows a notice on the **Superagent** page until you mark it handled. Those notices and `idle` events never escalate to you for a missed pick-up. Every click on **Needs you** and the **Superagent** page has a command too, so when you ask, the superagent closes escalations (its own included) and marks notices handled itself (`crucible notify handled <event> --as <name>`). A superagent without owner authority stays limited to its grants.
 
-A connected chat is also never treated as you. Crucible recognises the chat by its session ID, its process and the chat CLI processes above any command it runs, and refuses owner commands from it, even after you say "yes" in that chat. The chat uses `--as <name>` with what you granted. Because a chat cannot grant itself anything, setup asks the `start`, `amend` and owner-authority questions before it connects the chat. To approve something later, use the dashboard's **Superagent** page, your own terminal or another chat.
+A connected chat is also never treated as you. Crucible recognises the chat by its session ID, its process and the chat CLI processes above any command it runs, and refuses owner commands from it, even after you say "yes" in that chat. The chat uses `--as <name>` with what you granted. Because a chat without owner authority cannot grant itself anything, setup asks the `start`, `amend` and owner-authority questions before it connects the chat. To approve something later, use the dashboard's **Superagent** page, your own terminal or another chat.
 
 ### Set it up and keep it healthy
 
@@ -249,7 +250,7 @@ When a superagent has claimed a hold, the card names it and when it claimed it. 
 
 **Projects** draws each project's tickets as a dependency graph, grouped into the stages the Orchestrator planned. An arrow from A to B means B waits for A. Colours and badges show each ticket's state: delivered, running, repairing with its round, blocked and needing you, not started, or waiting on work outside the Factory. **×6** counts Verifier rejections, and **↻ 2nd attempt** marks a ticket that was run again; tap the badge to see how the earlier attempts ended. Tap a ticket to open the same pipeline as from the list. Drag to pan, pinch or Ctrl+wheel to zoom, **Fit** to see everything, **Hide delivered** to focus on open work and **Full screen** for big plans.
 
-The project header summarises goals, tickets in progress, waits and deliveries. For a project bound to GitHub or Azure DevOps, the graph also shows the tracker's open work items below the retained tickets. The **More** menu archives an idle project (**Show archived** brings it back).
+The project header summarises goals, tickets in progress, waits and deliveries. For a project bound to GitHub or Azure DevOps, the graph also shows the tracker's open work items below the retained tickets. An Azure DevOps project is often shared, so its queue lists only the repository's scope (a parent work item, area path, tag or saved query that init infers and `crucible setup tracker scope` changes) plus the work items Crucible filed or bound, never the whole project; see [Azure DevOps queue scope](docs/REFERENCE.md#azure-devops-queue-scope). A queued item shows the first line of its description. The **More** menu archives an idle project (**Show archived** brings it back); **Remove project** beside it removes a project completely after a preview and the typed project ID, an archived one too. The dialog opens at once and builds the preview in the background; when worktrees hold uncommitted, untracked or ignored files (build output such as `bin/` and `obj/`) or branches whose commits exist nowhere else, a checkbox names how many and Remove stays disabled until it is ticked.
 
 ### Superagent
 
@@ -559,7 +560,7 @@ See [intake routes and an invariant example](docs/SKILL-WORKFLOW.md), [worker, s
 
 Project limits follow linked worktrees; projects sharing a repository share its tightest caps. A busy reservation queues work. After a timed-out check exhausts its recovery window, restore the environment and use **Re-check** on the existing ticket.
 
-Ask your superagent to start, change, re-plan, pause, resume or cancel work; it acts within the permissions you gave it and tells you what it did. On the dashboard you answer holds and approvals and override an applied decision where offered. The project menu can archive an idle project, and **Show archived** brings it back.
+Ask your superagent to start, change, re-plan, pause, resume or cancel work; it acts within the permissions you gave it and tells you what it did. On the dashboard you answer holds and approvals and override an applied decision where offered. The project menu can archive an idle project (**Show archived** brings it back) or remove it completely, after a preview and the typed project ID.
 
 The dashboard normally listens on port 8240 and is opened at its per-install address `http://hf-<id>.localhost:8240` (127.0.0.1 and localhost pages move there). `crucible dashboard` opens a one-use owner link. On a phone, use Tailscale Serve on the host and allow your login under `dashboard.tailscaleUsers` with the matching HTTPS origin. See [dashboard sign-in](docs/REFERENCE.md#dashboard-sign-in) for setup and revocation.
 
@@ -605,7 +606,7 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 | Project | `checkBudget` | Advisory check time budgets for the fast and full tiers. |
 | Project | `cleanChecks` | Set false to run required checks in the Developer's checkout. |
 | Project | `cleanup` | `retainDays` for Blocked or Cancelled worktrees. |
-| Project | `tracker` | GitHub, Azure DevOps or local-only ticket binding. |
+| Project | `tracker` | GitHub, Azure DevOps or local-only ticket binding; `tracker.scope` narrows an Azure DevOps queue. |
 | Project | `intake` | `workflow` chooses whether intake suggests, skips or applies an engineering route. |
 | Project | `architecture` | `rules` selects the project's architecture guidance file. |
 | Project | `codebaseMemory` | Set false to turn off worktree indexing. |
@@ -615,7 +616,7 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 | Global | `permissions` | Default access, network hosts and approval wait. |
 | Global | `dashboard` | `origins` allows external dashboard addresses. `tailscaleUsers` allows owner sign-in by Tailscale login. |
 
-Most settings have a guided command, so you rarely edit the file by hand. Run `crucible config` in the project to see every effective value and where it came from, and `crucible setup status` to see which setup stages are done.
+Most settings have a guided command, so you rarely edit the file by hand. Run `crucible config` in the project to see every effective value and where it came from, and `crucible setup status` to see which setup stages are done. Every `crucible setup` command that changes `crucible.json` also refreshes the stored project record the dashboard and new goals read. If you edit the file by hand, `setup status` reports `repository.recordDrift` and the fix: run `crucible setup sync`.
 
 ## Develop Crucible
 

@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {test,type TestContext} from 'node:test';
 import {githubCreateArgs,initCommand,initRepository,missingIdentity,parseCheckOption,parseInitArguments} from '../src/init.ts';
 import {loadProject,missingChecks} from '../src/project.ts';
+import {fakeTrackerTools} from './fake-tracker.ts';
 
 const installation=fileURLToPath(new URL('../',import.meta.url));
 
@@ -27,7 +28,11 @@ test('init writes the tracker inferred from the origin remote and the default in
   const {root,env,git}=scratch(t);
   const repo=join(root,'remote-tool');
   git(root,'init','-q','-b','main','remote-tool');git(repo,'remote','add','origin','https://dev.azure.com/acme/Shop/_git/remote-tool');
-  await initRepository({directory:repo,env});
+  // #79: no work item is linked to the repository, so the scope stays unset and init says how to set one.
+  const tools=fakeTrackerTools(root),items=join(root,'items.json');
+  writeFileSync(items,'[]');
+  const {messages}=await initRepository({directory:repo,env:{...env,...tools.env,FAKE_AZ_ITEMS_FILE:items}});
+  assert.ok(messages.some(line=>/no scope yet.*crucible setup tracker scope/.test(line)),messages.join('\n'));
   const config=JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8'));
   assert.deepEqual(config.tracker,{type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'});
   assert.deepEqual(config.intake,{workflow:'suggest'});

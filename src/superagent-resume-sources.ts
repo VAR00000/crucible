@@ -1,0 +1,32 @@
+import {existsSync} from 'node:fs';
+import {join} from 'node:path';
+import {FactoryStore} from './store.ts';
+import {completeResume,type ResumeDigest} from './superagent-resume.ts';
+import {dashboardApprovalUrl,staleChangeText,startGrantFreshness} from './superagent-start.ts';
+import type {ProjectStartGrant} from './superagent-start.ts';
+
+/**
+ * Completes a digest with what the queue cannot know: the verified commit of each delivered ending, from the Factory store, and the
+ * start grants whose checks, target or worker permissions moved while the Factory was away (public #55, #52).
+ */
+export async function completeResumeDigest(state:string,digest:ResumeDigest,grants:ProjectStartGrant[]=[]):Promise<ResumeDigest> {
+  const file=join(state,'factory.sqlite');
+  let store:FactoryStore|undefined;
+  try{store=existsSync(file)?new FactoryStore(file,{readOnly:true}):undefined;}catch{store=undefined;}
+  try{
+    return await completeResume(digest,{
+      commit:goal=>{
+        try{
+          return store?.tickets(goal).flatMap(binding=>binding.settlement?.outcome==='Delivered'&&!binding.settlement.pending
+            ?[binding.settlement.commit??binding.settlement.deliveredCommits?.at(-1)]:[]).findLast(Boolean)??undefined;
+        }catch{return undefined;}
+      },
+      staleGrants:async()=>(await Promise.all(grants.map(async grant=>{
+        const freshness=await startGrantFreshness(state,digest.name,grant);
+        return freshness&&'changes' in freshness?[{kind:'start-grant' as const,project:grant.project,
+          detail:`start grant for ${grant.project} is stale (${staleChangeText(freshness.changes,freshness.checkChanges)}). Re-approve it with one click on ${dashboardApprovalUrl}`,
+          fix:freshness.fix}]:[];
+      }))).flat(),
+    });
+  }finally{store?.close();}
+}

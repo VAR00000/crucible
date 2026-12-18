@@ -517,6 +517,17 @@ export class CostLedger {
   return this.db.prepare('UPDATE cost_holds SET recheck=1 WHERE state=? AND goal=?'+query+' RETURNING id,scope,reason,recheck')
    .all(state,goal,...(ticket===undefined?[]:[ticket])).map(readHold);
  }
+ /**
+  * Project removal: the goals' holds go, and their spend stays in the machine and day totals but no longer names the project or
+  * a goal, so a project registered again under the same ID starts with no spend of its own.
+  */
+ forgetGoals(state:string,goals:string[]){
+  const list=JSON.stringify(goals);
+  this.transaction(()=>{
+   this.db.prepare('DELETE FROM cost_holds WHERE state=? AND goal IN (SELECT value FROM json_each(?))').run(state,list);
+   this.db.prepare("UPDATE cost_usage SET goal='removed',document=json_remove(json_set(document,'$.goal','removed','$.project','removed'),'$.ticket') WHERE state=? AND goal IN (SELECT value FROM json_each(?))").run(state,list);
+  });
+ }
  clear(id:string){this.db.prepare('DELETE FROM cost_holds WHERE id=?').run(id);}
  holds(state:string,goal?:string):Hold[]{
   return this.db.prepare('SELECT id,scope,reason,recheck FROM cost_holds WHERE state=?'+(goal===undefined?'':' AND goal=?'))

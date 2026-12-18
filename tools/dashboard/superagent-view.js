@@ -2,12 +2,35 @@ import {clock,staleness} from './view.js';
 
 const labels={'needs-owner':'Owner hold',banner:'Warning','goal-ended':'Goal finished',idle:'Factory idle',progress:'Progress',
   scheduled:'Scheduled reminder',escalation:'Escalation'};
+const reachLabels={paused:'Paused',chat:'Chat connected','chat-unreachable':'Chat unreachable',registered:'Registered',listening:'Listening',awake:'Awake',
+  wakes:'Wakes automatically',stuck:'Cannot be woken',none:'Not listening'};
 const statuses={pending:'Pending',claimed:'Claimed',handled:'Handled',unhandled:'Unhandled'};
 const date=(h,value,empty='Never')=>value?h('time',{dateTime:value,title:value},clock(value)):empty;
 const dashboardWarningsKey='hf-dashboard-warnings';
 const localWarnings=new WeakMap();
 const limitFields=[['minIntervalMs','Minimum interval (seconds)',1000,86400],['runsPerHour','Runs per hour',1,3600],
   ['runsPerDay','Runs per day',1,86400],['maxRunMs','Maximum duration (seconds)',1000,86400]];
+
+const pageKey='hf-superagent-page',scrollKey='hf-superagent-scroll',logStep=20;
+/** Read-only actions: the default action log view leaves them out, except when they were refused. */
+const readOnlyActions=new Set(['list','list schedules','heartbeat','status','watch','watch list','watch wait','watch ack','log','brief','show','notes']);
+const readOnly=row=>readOnlyActions.has(row.action)&&row.result!=='refused';
+let ui,scrollInstalled=false;
+/** Open sections, the log filter and window, and the events cleared from this page live in this browser (localStorage). */
+function pageState(){
+  if(ui)return ui;
+  let saved={};
+  try{saved=JSON.parse(localStorage.getItem(pageKey)??'{}')??{};}catch{/* Storage may be disabled; the choices last for this page. */}
+  ui={handled:saved.handled===true,log:saved.log===true,filter:saved.filter==='all'?'all':'changes',
+    limit:Number.isInteger(saved.limit)&&saved.limit>=logStep?saved.limit:logStep,
+    cleared:new Set(Array.isArray(saved.cleared)?saved.cleared.filter(id=>typeof id==='string'):[])};
+  return ui;
+}
+function savePageState(){
+  try{localStorage.setItem(pageKey,JSON.stringify({...ui,cleared:[...ui.cleared]}));}catch{/* Storage may be disabled. */}
+}
+const dayKey=time=>{const day=new Date(time);return day.getFullYear()+'-'+day.getMonth()+'-'+day.getDate();};
+const dayLabel=time=>new Date(time).toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long',year:'numeric'});
 
 /** The goal a superagent started from an owner's Start work request, linked back to the request (#41). */
 export function superagentRequestLink(h,request){
@@ -176,7 +199,9 @@ export function dashboardWarnings(mount,h,view,options){
     :items));
 }
 
-export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,actionAttrs,actionKey,projects=[]}){
+export function renderSuperagentPage(page,snapshot,owner,selection,deps){
+  const {h,act,kept,actionAttrs,actionKey,projects=[]}=deps;
+  const ui=pageState();
   const {registrations=[],schedules=[],events=[],log=[],answers=[],permissions=[],detectorHeartbeat=null}=snapshot??{};
   // Owner authority is chosen per project below, never with one checkbox for every project (#828).
   const editablePermissions=permissions.filter(permission=>permission!=='start'&&permission!=='owner');
@@ -206,13 +231,13 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
   const block=(title,body,empty)=>h('section',{class:'superagent-section card'},h('h3',null,title),
     body.length?h('ul',{class:'superagent-items'},body):h('p',{class:'muted'},empty));
   const title=(name,status,tone)=>h('div',{class:'superagent-item-title'},h('strong',null,name),h('span',{class:'superagent-state '+tone},status));
-  const permissionEditor=(name,current,ownerProjects,{project,goal})=>{
+  const permissionEditor=(name,current,ownerProjects)=>{
     if(!owner)return null;
     const draft=drafts.get(name);
     const selected=new Set([...current,...(draft?.grant??[])].filter(permission=>!draft?.revoke.includes(permission)));
     const ownerSelected=new Set(draft?.ownerProjects??ownerProjects);
-    // A registration scoped to one project can hold owner authority for that project only, one scoped to a goal for none.
-    const ownerChoices=permissions.includes('owner')?[...new Set([...goal?[]:project?[project]:[...projects,'*'],...ownerProjects])]:[];
+    // Owner authority is separate from the listening scope, so every project is offered (public #84).
+    const ownerChoices=permissions.includes('owner')?[...new Set([...projects,'*',...ownerProjects])]:[];
     const form=h('form',{class:'superagent-permission-form','data-name':name,'data-permissions':JSON.stringify(current),'data-draft':String(!!draft),
       onchange:()=>{form.dataset.draft='true';},onsubmit:async event=>{
         event.preventDefault();
@@ -259,14 +284,10 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
   };
   const listeners=registrations.map(entry=>{
     const {name,superagent,paused}=entry;
-    const waking=superagent?.waking,resume=paused||!!waking?.pausedReason;
-    const chatConnected=!!entry.chat&&!entry.chat.failure&&!paused,chatUnreachable=!!entry.chat?.failure&&!paused;
-    // Automatic waking covers holds without a listening session; only a superagent that cannot be woken is a warning (#677).
-    const wakes=!!waking&&!paused&&!waking.pausedReason,stuck=!!waking&&!wakes;
-    const status=paused?'Paused':chatConnected?'Chat connected':chatUnreachable?'Chat unreachable':superagent?(superagent.listening?'Listening':
-      waking?.run&&wakes?'Awake':wakes?'Wakes automatically':stuck?'Cannot be woken':'Not listening'):'Registered';
+    const reach=entry.reach,{chatUnreachable,stuck,resume}=reach,waking=superagent?.waking;
+    const status=reachLabels[reach.state];
     return h('li',null,title(name,status,
-      chatConnected||superagent?.listening||wakes?'listening':stuck||chatUnreachable?'unhandled':resume||superagent?'quiet':''),
+      reach.reachable?'listening':stuck||chatUnreachable?'unhandled':resume||superagent?'quiet':''),
       data([['Tool and wake method',[superagent?.tool,entry.method].filter(Boolean).join(' · ')],
         ['Scope',[entry.project,entry.goal].filter(Boolean).join(' / ')||'All goals'],['Events',entry.events.join(', ')],
         ['Last event',entry.lastEvent?h('a',{href:'/superagent?event='+encodeURIComponent(entry.lastEvent)},entry.lastEvent):'None'],
@@ -290,7 +311,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
         'Previous chat '+session+' unreachable: '+reason)),
       waking?.pausedReason?h('p',{class:'superagent-escalated'},waking.pausedReason):null,
       superagent?permissionEditor(name,superagent.permissions.filter(permission=>permission!=='start'&&permission!=='owner'),
-        superagent.ownerProjects??[],entry):null,
+        superagent.ownerProjects??[]):null,
       superagent?startEditor(name,superagent.startGrants??[],entry):null,
       waking?limitEditor(name,waking.limits):null,
       owner?h('div',{class:'superagent-controls'},command((resume?'Resume ':'Pause ')+name,'superagent-pause',{name,paused:!resume}),
@@ -303,8 +324,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
       ['Next run',date(h,item.nextRun,'Finished')],['Last run',date(h,item.lastRun)]]),
     item.note?h('p',null,item.note):null,
     command((item.paused?'Resume schedule ':'Pause schedule ')+item.name,'superagent-schedule-pause',{name:item.name,paused:!item.paused})));
-  const eventRow=({event,status,claim,escalatedAt,escalation,handledAt,handledBy,registrations:names})=>h('li',{id:'superagent-event-'+event.id,
-    class:selection.event===event.id?'superagent-selected':undefined},title(event.schedule??labels[event.kind]??event.kind,statuses[status],status),
+  const eventBody=({event,status,claim,escalatedAt,escalation,handledAt,handledBy,registrations:names})=>[
     h('p',null,event.reason),event.note?h('p',null,event.note):null,
     data([['Event',h('code',null,event.id)],['Detected',date(h,event.time)],
       ...(event.relatedEvent?[['Related event',h('a',{href:'/superagent?event='+encodeURIComponent(event.relatedEvent)},event.relatedEvent)]]:[]),
@@ -317,7 +337,27 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
     claim?h('p',null,'Claimed by '+claim.name,' since ',date(h,claim.since),' · lease until ',date(h,claim.until)):null,
     escalatedAt?h('p',{class:'superagent-escalated'},escalation+' Escalated ',date(h,escalatedAt)):null,
     handledAt?h('p',null,'Warning marked handled by '+handledBy+' ',date(h,handledAt)):null,
-    claim?command('Release '+event.id,'superagent-release',{event:event.id}):null);
+    claim?command('Release '+event.id,'superagent-release',{event:event.id}):null];
+  const eventLabel=({event})=>event.schedule??labels[event.kind]??event.kind;
+  const eventRow=row=>h('li',{id:'superagent-event-'+row.event.id,
+    class:selection.event===row.event.id?'superagent-selected':undefined},title(eventLabel(row),statuses[row.status],row.status),eventBody(row));
+  // The newest outcome the log holds for an event, for the one-line summary of a handled one.
+  const outcomes=new Map();
+  for(const row of log)if(row.event&&!outcomes.has(row.event)&&row.action!=='claim')outcomes.set(row.event,row.result);
+  const handledRow=row=>{
+    const {event}=row,result=outcomes.get(event.id);
+    return h('li',{id:'superagent-event-'+event.id,class:'superagent-handled-event'},
+      kept('superagent-event:'+event.id,null,h('summary',null,
+        [eventLabel(row),event.project,'Handled'+(row.handledBy?' by '+row.handledBy:result&&result!=='handled'?' ('+result+')':'')].filter(Boolean).join(' · ')+' · ',
+        date(h,row.handledAt??event.time)),eventBody(row)));
+  };
+  // A details element whose open state is kept in this browser.
+  const fold=(attributes,field,...children)=>{
+    const node=h('details',{...attributes,open:ui[field],ontoggle:()=>{
+      if(node.isConnected&&ui[field]!==node.open){ui[field]=node.open;savePageState();}}},...children);
+    return node;
+  };
+  const redo=()=>{delete page.dataset.key;renderSuperagentPage(page,snapshot,owner,selection,deps);};
   const actionDetails=row=>h('div',{class:'superagent-action-detail'},
     row.decision?h('pre',null,row.decision):null,
     data([['Actor',row.superagent+(row.authority?' (as owner)':'')],['Result',row.result],['Time',date(h,row.time)],
@@ -326,6 +366,64 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
   const selected=findDecision([...log,...answers],selection.decision);
   const inLog=selected&&log.find(row=>row.id===selected.id);
   const event=events.find(row=>row.event.id===selection.event);
+  // A link to a decision opens the action log, whatever the owner had closed or filtered.
+  const target=JSON.stringify([selection.decision,selection.event]);
+  if(inLog&&page.dataset.target!==target&&!ui.log){ui.log=true;savePageState();}
+  const present=new Set(events.map(row=>row.event.id));
+  const stale=[...ui.cleared].filter(id=>!present.has(id));
+  if(stale.length){for(const id of stale)ui.cleared.delete(id);savePageState();}
+  const pending=events.filter(row=>row!==event&&row.status!=='handled');
+  const handled=events.filter(row=>row!==event&&row.status==='handled'&&!ui.cleared.has(row.event.id));
+  const hiddenCount=events.filter(row=>row!==event&&row.status==='handled'&&ui.cleared.has(row.event.id)).length;
+  const clean=(label,click)=>h('button',{type:'button',class:'secondary','data-superagent-focus':'events-clean',onclick:click},label);
+  const eventsBlock=h('section',{class:'superagent-section superagent-events card'},h('h3',null,'Events'),
+    pending.length?h('ul',{class:'superagent-items'},pending.map(eventRow)):h('p',{class:'muted'},events.length?'Nothing open.':'No events.'),
+    handled.length?fold({class:'superagent-handled'},'handled',h('summary',{'data-superagent-focus':'handled'},'Handled ('+handled.length+')'),
+      h('ul',{class:'superagent-items'},handled.map(handledRow))):null,
+    handled.length||hiddenCount?h('div',{class:'superagent-clean'},
+      handled.length?clean('Clear handled',()=>{for(const row of handled)ui.cleared.add(row.event.id);savePageState();redo();}):null,
+      hiddenCount?clean('Show cleared',()=>{ui.cleared.clear();savePageState();redo();}):null,
+      hiddenCount?h('span',{class:'muted'},hiddenCount+' hidden from this page; nothing is deleted'):null):null);
+  // The action log: filtered, repeats folded into one row, grouped by day and shown 20 at a time.
+  const shown=log.filter(row=>ui.filter==='all'||!readOnly(row)||row===inLog);
+  const groups=[];
+  for(const row of shown){
+    const last=groups.at(-1)?.[0];
+    if(last&&row!==inLog&&last!==inLog&&last.superagent===row.superagent&&last.action===row.action&&last.result===row.result&&
+      !last.authority===!row.authority&&last.event===row.event&&last.decision===row.decision&&last.reason===row.reason)groups.at(-1).push(row);
+    else groups.push([row]);
+  }
+  const reach=Math.max(ui.limit,groups.findIndex(group=>group[0]===inLog)+1);
+  const visible=groups.slice(0,reach);
+  const logEntry=rows=>{
+    const [row]=rows,who=row.superagent+(row.authority?' (as owner)':'');
+    const count=rows.length>1?' × '+rows.length:'';
+    return h('li',{class:'superagent-log-entry'+(inLog?.id===row.id?' superagent-selected':''),
+      'data-selected':inLog?.id===row.id?'true':undefined},kept('superagent-log:'+row.id,inLog?.id===row.id?{open:true}:null,
+      h('summary',null,who+' · '+row.action+count+' · ',date(h,row.time)),
+      rows.length>1?data([['Actor',who],['Action',row.action],['Result',row.result],['Entries',String(rows.length)],
+        ['Latest',date(h,row.time)],['Earliest',date(h,rows.at(-1).time)]]):actionDetails(row)));
+  };
+  const days=[];
+  for(const group of visible){
+    const key=dayKey(group[0].time);
+    if(days.at(-1)?.key!==key)days.push({key,label:dayLabel(group[0].time),items:[]});
+    days.at(-1).items.push(logEntry(group));
+  }
+  const logBlock=log.length?h('section',{class:'superagent-section card'},fold({class:'superagent-log'},'log',
+    h('summary',{'data-superagent-focus':'log'},h('h3',null,'Action log'),' ',
+      h('span',{class:'muted'},log.length+(log.length===1?' entry':' entries')+' · latest ',date(h,log.reduce((a,b)=>a>b.time?a:b.time,''))))
+    ,h('label',{class:'superagent-log-filter'},'Show ',h('select',{'aria-label':'Show','data-superagent-focus':'log-filter',
+      onchange:change=>{ui.filter=change.target.value==='all'?'all':'changes';ui.limit=logStep;savePageState();redo();}},
+      h('option',{value:'changes',selected:ui.filter==='changes'},'Decisions and changes'),
+      h('option',{value:'all',selected:ui.filter==='all'},'Everything'))),
+    days.length?days.flatMap(day=>[h('h4',{class:'superagent-day'},day.label),h('ul',{class:'superagent-items'},day.items)])
+      :h('p',{class:'muted'},'No decisions or changes; choose Everything to see read-only actions.'),
+    groups.length>visible.length?h('p',{class:'superagent-more'},
+      h('button',{type:'button',class:'secondary','data-superagent-focus':'log-more',
+        onclick:()=>{ui.limit=reach+logStep;savePageState();redo();}},'Show '+logStep+' more'),' ',
+      h('span',{class:'muted'},(groups.length-visible.length)+' more')):null))
+    :h('section',{class:'superagent-section card'},h('h3',null,'Action log'),h('p',{class:'muted'},'No actions recorded.'));
   const decisionCard=selection.decision?h('section',{class:'card superagent-selected superagent-decision',id:'superagent-decision',tabindex:'-1',
     'aria-label':'Superagent decision'},h('h3',null,'Superagent decision'),
     selected?[actionDetails(selected),h('p',{class:'superagent-decision-links'},
@@ -333,18 +431,17 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
       selected.event&&selected.goal?' · ':null,
       selected.goal?h('a',{href:'/#detail='+encodeURIComponent(selected.goal)+(selected.outcome?'&ticket='+encodeURIComponent(selected.outcome):'')},'Goal '+selected.goal):null)]
     :h('p',null,'Decision '+selection.decision+' is not in the recent action log.')):null;
+  const view=page.ownerDocument.defaultView,scrolled=view?.scrollY;
   page.replaceChildren(...[
     h('header',{class:'superagent-heading'},h('h2',{id:'superagent-title',tabindex:'-1'},'Superagent'),clockLine()),
     decisionCard,
     event?block('Selected event',[eventRow(event)],''):null,
     h('div',{class:'superagent-grid'},h('div',null,block('Listeners',listeners,'No watcher registrations.'),block('Schedules',scheduleRows,'No schedules.')),
-      h('div',null,block('Events',events.filter(row=>row!==event).map(eventRow),'No events.'),
-        block('Action log',log.map(row=>h('li',inLog?.id===row.id?{class:'superagent-selected','data-selected':'true'}:null,kept('superagent-log:'+row.id,
-          inLog?.id===row.id?{open:true}:null,
-          h('summary',null,row.superagent+(row.authority?' (as owner)':'')+' · '+row.action+' · ',date(h,row.time)),actionDetails(row)))),'No actions recorded.'))),
+      h('div',null,eventsBlock,logBlock)),
   ].filter(Boolean));
+  if(view&&scrolled!==undefined)view.scrollTo(0,scrolled);
+  trackScroll(page,view,!selection.decision&&!selection.event);
   // A new link target comes into view once; later live refreshes keep the owner's scroll position.
-  const target=JSON.stringify([selection.decision,selection.event]);
   if(selection.decision||selection.event){
     if(page.dataset.target!==target&&!page.hidden){
       page.dataset.target=target;
@@ -353,4 +450,18 @@ export function renderSuperagentPage(page,snapshot,owner,selection,{h,act,kept,a
     }
   }else delete page.dataset.target;
   if(focus)[...page.querySelectorAll('[data-superagent-focus]')].find(item=>item.dataset.superagentFocus===focus)?.focus({preventScroll:true});
+}
+
+/** The scroll position survives a reload in the same tab (sessionStorage); the first render puts it back. */
+function trackScroll(page,view,restore){
+  if(!view||scrollInstalled)return;
+  scrollInstalled=true;
+  try{
+    const saved=Number(view.sessionStorage.getItem(scrollKey));
+    if(restore&&saved>0&&!page.hidden)view.scrollTo(0,saved);
+  }catch{/* Storage may be disabled. */}
+  view.addEventListener('scroll',()=>{
+    if(page.hidden)return;
+    try{view.sessionStorage.setItem(scrollKey,String(Math.round(view.scrollY)));}catch{/* Storage may be disabled. */}
+  },{passive:true});
 }
