@@ -1099,6 +1099,8 @@ try {
     const start=superagentContext?await captureSuperagentStart(store,state,superagentContext.actor,file):undefined;
     const project=start?.project??loadProject(file,undefined,state);
     if(delegatedOwner)assertDelegatedProject(store,delegatedOwner.owner!,project);
+    const actingAs=(superagentContext??delegatedOwner)?.actor.name;
+    const reachWarnings=actingAs?await (await import('./superagent-start-reach.ts')).checkIdentityReach(state,actingAs):[];
     const {uncommittedProjectFile}=await import('./project-setup-findings.ts');
     const uncommitted=uncommittedProjectFile(project.repo,file,project.target);
     if(uncommitted)console.error(output().text(
@@ -1185,7 +1187,7 @@ try {
       // Text for the human at the terminal; --json returns the complete document on stdout instead.
       const trackerNotice=previous||retried?undefined:requestedIssueNotice(project,requestedIssue);
       const printReply = (reply: Parameters<typeof intakeReplyText>[0]) => {
-        const document={...reply,...(trackerNotice?{trackerNotice}:{})};
+        const document={...reply,...(trackerNotice?{trackerNotice}:{}),...(reachWarnings.length?{warnings:reachWarnings}:{})};
         const file = writeIntakeReply(state, document), failure = failedTurn(document);
         // A failed turn is an error: stderr and a non-zero exit, with the diagnostic document kept.
         if (failure) {
@@ -1227,11 +1229,15 @@ try {
   } else if (command === 'delegate') {
     const revision = Number(args[2]);
     const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
+    const actingAs=(superagentContext??delegatedOwner)?.actor.name;
+    const reachWarnings=actingAs?await (await import('./superagent-start-reach.ts')).checkIdentityReach(state,actingAs):[];
+    for(const line of jsonOutput?[]:reachWarnings)console.error(output().text(line));
     const dispatchAsIs=options.has('dispatch-as-is'),delegate=(ownerStart:boolean)=>
       delegateSelectedTemporalIntake(store,state,args[1]!,revision,yoloFlag,dispatchAsIs,ownerStart);
     // The owner's start (dashboard or terminal) answers the plan's planning hold (#38).
     const {ownerStartsPlan}=await import('./superagent-actions.ts');
-    console.log(output().json(superagentContext?await delegate(false):await ownerStartsPlan(state,store,args[1]!,dispatchAsIs,delegate,ownerActor()),2));
+    const delegated=superagentContext?await delegate(false):await ownerStartsPlan(state,store,args[1]!,dispatchAsIs,delegate,ownerActor());
+    console.log(output().json(reachWarnings.length&&delegated&&typeof delegated==='object'&&!Array.isArray(delegated)?{...delegated,warnings:reachWarnings}:delegated,2));
   } else if (temporalIntakeCommand) {
     const intake = options.get('intake')!;
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
@@ -1249,9 +1255,11 @@ try {
       if (!superagentContext && unissuedStart(plan) && store.temporalRouteForIntake(intake)) {
         if (delegatedOwner) { if (!planProject) throw new Error(`The project of ${intake} is not registered, so the start cannot be checked against your owner authority.`); assertDelegatedProject(store, delegatedOwner.owner!, planProject); }
         const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
+        const reachWarnings=delegatedOwner?await (await import('./superagent-start-reach.ts')).checkIdentityReach(state,delegatedOwner.actor.name):[];
+        if(!jsonOutput)for(const line of reachWarnings)console.error(output().text(line));
         try {
           const started = await delegateSelectedTemporalIntake(store, state, intake, plan.revision, yoloFlag);
-          console.log(output().json({engine:'temporal',intake,worker:'ready',started},2));
+          console.log(output().json({engine:'temporal',intake,worker:'ready',started,...(reachWarnings.length?{warnings:reachWarnings}:{})},2));
         } catch (error) {
           throw new Error(`${error instanceof Error ? error.message : String(error)}\nThe start was not issued. Once the cause is fixed, run crucible run --intake ${intake} again, or crucible delegate ${intake} ${plan.revision}.`);
         }
@@ -1480,6 +1488,9 @@ try {
     const start=superagentContext?await captureSuperagentStart(store,state,superagentContext.actor,file):undefined;
     const project=start?.project??loadProject(file,undefined,state);
     if(delegatedOwner)assertDelegatedProject(store,delegatedOwner.owner!,project);
+    const actingAs=(superagentContext??delegatedOwner)?.actor.name;
+    const reachWarnings=actingAs?await (await import('./superagent-start-reach.ts')).checkIdentityReach(state,actingAs):[];
+    if(reachWarnings.length&&!jsonOutput)for(const line of reachWarnings)console.error(output().text(line));
     ensureTemporalRoute(store, project);
     {
       if (dependencies.length) throw new Error('Temporal submissions need a brief without legacy job dependencies');
@@ -1498,7 +1509,7 @@ try {
       try {
         const receipt = await delegateSelectedTemporalIntake(store, state, intake.id, intake.revision, yoloFlag);
         const trackerNotice=requestedIssueNotice(project,intake.requestedIssue);
-        console.log(output().json({intake:intake.id,...(trackerNotice?{trackerNotice}:{}),...(selected.delivery?{deliveryBranch:selected.target}:{}),...receipt},2));
+        console.log(output().json({intake:intake.id,...(trackerNotice?{trackerNotice}:{}),...(selected.delivery?{deliveryBranch:selected.target}:{}),...receipt,...(reachWarnings.length?{warnings:reachWarnings}:{})},2));
       } catch (error) {
         const retained = store.intake(intake.id);
         console.error(`Submission retained as intake ${retained.id}, revision ${retained.revision}.`);

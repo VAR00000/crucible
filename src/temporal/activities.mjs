@@ -1,6 +1,6 @@
 import {clearInvocationCost,costBindingFile,finishInvocationCost,invocationCost} from '../invocation-cost.ts';
 import {assertTemporalIssueSources,captureGithubIssue,githubIssueRequest,retainIssue} from '../issues.ts';
-import {ArchitectureRulesChanged,assertArchitectureRules} from '../architecture.ts';
+import {ArchitectureRulesChanged,assertArchitectureRules,committedRuleError,isNamedRuleFile} from '../architecture.ts';
 import {HerdrAdapter,INVOCATION_DEADLINE,InvocationDirectoryError,exceedsWindowsComponentLimit,invocationCostWait,invocationProgress,readInvocationResult} from '../herdr.ts';
 import {sharedCheckActive} from '../shared-check.ts';
 import {retainedNativeModel} from '../native-worker-model.ts';
@@ -365,7 +365,7 @@ async function readBoundVerification(invocation,candidate,base,sourceMvp,compact
     // Recorded invariants are enforced here, not argued: the Verifier reports each one; a violation, an unflagged or
     // unrecorded change, or a missing report rejects the candidate whatever `pass` says.
     const architecture=[...await readInvariantsVerdict(invocation,candidate,base,result,input),
-      ...await readPrototypeVerdict(invocation,candidate,base,input)];
+      ...await readPrototypeVerdict(invocation,candidate,base,input),...await readNamedRulesVerdict(invocation,candidate,base)];
     if(architecture.length)return sourceVerdict(invocation,candidate,base,false,[...architecture,...findings],result,compactLargeEvidence,false,caseEvidence);
     const contributionVerdict=async (pass,findings,locations,structured=false)=>{
       const verdict=sourceVerdict(invocation,candidate,base,pass,findings,result,compactLargeEvidence,structured,caseEvidence);
@@ -425,6 +425,24 @@ async function readInvariantsVerdict(invocation,candidate,base,result,input){
   return invariantFindings(invariants,result.invariants,{changesDecision,recordChanged});
 }
 
+/**
+ * A candidate that changes docs/invariants/*.md must leave those rules readable: otherwise every named rule silently stops
+ * being supplied to the Developer and Verifier after delivery (public #86). Applies whether or not rules were supplied.
+ */
+async function readNamedRulesVerdict(invocation,candidate,base){
+  // Compared with the ticket base, not the seeded documents: agreed rule files the factory seeded are delivered by this goal too.
+  const changed=(await new GitDelivery().command(invocation.cwd,'--no-replace-objects','diff','--name-only','--no-renames','-z',
+    '--diff-filter=d',base,candidate,'--')).split('\0').filter(isNamedRuleFile);
+  if(!changed.length)return [];
+  const error=committedRuleError(invocation.cwd,candidate);
+  if(!error)return [];
+  // The same error already on the base is not this change's doing; it stays a setup finding for the owner.
+  // Line numbers shift with unrelated edits, so the comparison leaves them out.
+  const unplaced=text=>text?.replace(/ line \d+:/g,':');
+  if(unplaced(committedRuleError(invocation.cwd,base))===unplaced(error))return [];
+  return [`The named invariants in docs/invariants/ cannot be read after this change, so none of them would be checked: ${error}`];
+}
+
 /** A throwaway prototype delivers no code: every changed path outside its decision notes rejects the candidate. */
 async function readPrototypeVerdict(invocation,candidate,base,input){
   const assignment=suppliedAssignment(input);
@@ -478,6 +496,7 @@ export async function prepareSourceRepair(invocation,instructions,outcome){
       const findings=structuredBlockers
         ?result.mvpReview.findings.filter(finding=>finding.classification==='BLOCKER').map(finding=>finding.summary)
         :[...await readInvariantsVerdict(verifier,candidate,base,result,input),...await readPrototypeVerdict(verifier,candidate,base,input),
+          ...await readNamedRulesVerdict(verifier,candidate,base),
           ...verifierFindings(result)];
       return {findings:findings.length?findings:[unspecifiedSourceFinding],evidence:result.evidence??[]};
     }));

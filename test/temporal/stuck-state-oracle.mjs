@@ -230,11 +230,12 @@ export class ExitLedger {
 /**
  * What a worker's receipts say about its graph, for the oracle: the startup receipt, the refresh state, the worktree's own commit, whether the
  * worker has ended and whether an index lease receipt is left. `runnerAlive` is supplied when the caller knows a refresh runner is still working.
+ * `head` is the commit the worker ended at, when the worktree may have moved on since (#943); by default the worktree's current commit.
  */
-export function readGraphRecord(label,directory,workspace,{ended=true,runnerAlive=false}={}){
+export function readGraphRecord(label,directory,workspace,{ended=true,runnerAlive=false,head}={}){
   const read=name=>{try{return JSON.parse(readFileSync(join(directory,name),'utf8'));}catch{return undefined;}};
   return {label,startup:read('codebase-memory-index.json'),refresh:read('codebase-memory-refresh.json'),ended,runnerAlive,
     startedReady:read('codebase-memory.json')?.status==='ready',
-    head:execFileSync('git',['rev-parse','HEAD'],{cwd:workspace,encoding:'utf8'}).trim(),
+    head:head??execFileSync('git',['rev-parse','HEAD'],{cwd:workspace,encoding:'utf8'}).trim(),
     leaseLeft:existsSync(join(directory,'codebase-memory-index-lease.json'))};
 }

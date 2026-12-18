@@ -3,7 +3,7 @@ import {join} from 'node:path';
 
 interface IntakeReplyDocument {
  id:string;revision:number;ready:boolean;next:string;lastError?:string;
- continuationOf?:string;trackerNotice?:string;
+ continuationOf?:string;trackerNotice?:string;warnings?:string[];
  status?:{status:string};
  messages:{role:string;content:string}[];
  started?:{status?:string;message?:string;tickets?:{outcome:string;url?:string}[];ticketNotice?:string};
@@ -37,6 +37,7 @@ export function intakeReplyText(document:IntakeReplyDocument,file:string):string
  const lines=[reply,''];
  if(link)lines.push(link);
  if(document.trackerNotice)lines.push(document.trackerNotice);
+ lines.push(...document.warnings??[]);
  if(document.status)lines.push(`Goal is ${document.status.status}.`);
  if(document.started?.status==='waiting'&&document.started.message)lines.push(document.started.message);
  if(document.started?.ticketNotice)lines.push(document.started.ticketNotice);

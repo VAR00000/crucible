@@ -31,7 +31,7 @@ export const brief={outcome:'Use JSON.\n\n'+formatCaseBlock(cases),acceptance:[c
 export const routeQuestion='Suggested route: none (direct ticket). Reply proceed, skip, or name another route.';
 export const goAsk='Plan settled; waiting for your go. Reply "start" to start it.';
 
-export async function scenario(t){
+export async function scenario(t,{tool='codex',modules={}}={}){
   // Close everything before the fixture removes its directory: open handles block that removal on Windows.
   const closers=[];
   t.after(async()=>{for(const close of closers.reverse())await close();});
@@ -62,7 +62,7 @@ export async function scenario(t){
   assert.deepEqual(store.selectTemporalRoute(project.repo,taskQueue),[]);
   const token='sa_'+randomBytes(32).toString('base64url'),name='lookout';
   // The short leases in the queue unit tests can expire while a real CLI process starts under coverage.
-  queue.installSuperagent({name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...superagentDefaults});
+  queue.installSuperagent({name,tool,credential:randomUUID(),tokenHash:hashSuperagentToken(token),...superagentDefaults});
   // The CLI runs as installed.
   const run=cliDouble(state,{
     './backend-model-inspection.ts':`export async function inspectBackendModels(){ throw Error('Unexpected provider probe'); }`,
@@ -70,6 +70,7 @@ export async function scenario(t){
     ...Object.fromEntries(['temporal/console-turn.mjs','temporal/delegate-intake.mjs'].map(parent=>[parent+'|./worker-startup.mjs',`
       export * from ${src('temporal/worker-startup.mjs')};
       export async function ensureTemporalWorker(){ return ${JSON.stringify(binding)}; }`])),
+    ...modules,
   },token,state,{HERDR_TEMPORAL_ADDRESS:server.address,HERDR_TEMPORAL_NAMESPACE:server.namespace});
 
   // Scripted Orchestrator replies, one per planning turn; delivery roles wait until the scenario ends.

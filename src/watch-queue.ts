@@ -1371,6 +1371,8 @@ export class WatchQueue {
         const now=Date.now();
         if(actor&&now>=heartbeatAt){
           const superagent=this.superagents.heartbeat(actor,now);
+          // A `--timeout 0` drain is not a listener: only a wait that can block counts (public #85).
+          if(timeoutMs>0)this.superagents.noteListenerRead(actor.name,now);
           heartbeatAt=now+Math.min(5_000,superagent.listeningMs/2,superagent.leaseMs/2);
         }
         claim=this.claimRead(name,false,token,actor?.run);
@@ -1898,6 +1900,36 @@ export class WatchQueue {
           last_delivery=coalesce(?,last_delivery) WHERE name=?`).run(reason,failure?claim.attempt:0,failure?retryAt:0,failure?null:now,claim.name);
       }
       this.db.prepare('UPDATE watch_superagent_chats SET lease=NULL,lease_until=0 WHERE name=?').run(claim.name);
+    });
+  }
+
+  /** How an identity is reached now, and the chat session recorded for it, for the check made when a goal starts. */
+  startReach(name:string,now=Date.now()){
+    const registration=this.superagents.registrations(now).find(item=>item.name===name);
+    if(!registration?.superagent)return;
+    const chat=this.chatConnection(name);
+    // Only a waiting read counts as a listening session here: this command's own heartbeat says nothing about whether anything listens.
+    const reach=superagentReach({paused:registration.paused,chat:registration.chat,
+      superagent:{...registration.superagent,listening:this.superagents.listenerReading(name,now)}});
+    return {reach,tool:this.superagents.credential(name).tool,
+      chat:chat?{session:chat.session,sessionId:chat.session_id,generation:chat.generation,lastDelivery:chat.last_delivery,failure:chat.failure,leased:chat.lease_until>now}:undefined};
+  }
+
+  /**
+   * Records that a connected chat's session looked missing to a command reading the listing in its own environment, and makes the
+   * next delivery due at once: the watcher's own lookup confirms the failure (and then owes the catch-up and drops the owed endings)
+   * or clears it by delivering. Returns false when the chat reconnected (generation), changed, already failed or has a send in flight.
+   */
+  markChatSessionMissing(name:string,session:string,sessionId:string|null,generation:string,reason:string,now=Date.now(),lastDelivery?:number|null){
+    return this.change(()=>{
+      const chat=this.chatConnection(name);
+      if(!chat||chat.failure||chat.lease_until>now||chat.generation!==generation||chat.session!==session||(chat.session_id??null)!==sessionId||
+        // A delivery that succeeded while the listing was read proves the chat is there.
+        lastDelivery!==undefined&&(chat.last_delivery??null)!==lastDelivery)return false;
+      const text=this.output.text(reason).slice(0,400);
+      this.audit('chat-send-failed',{name,session,...(sessionId?{sessionId}:{}),eventId:'chat-check',attempt:1,failure:text});
+      this.db.prepare('UPDATE watch_superagent_chats SET failure=?,attempts=1,retry_at=? WHERE name=?').run(text,now,name);
+      return true;
     });
   }
 

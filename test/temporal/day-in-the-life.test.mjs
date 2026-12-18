@@ -82,8 +82,11 @@ async function day(t){
       worktreeGit(invocation.cwd,'add','-A');
       worktreeGit(invocation.cwd,'commit','-m','Add the part');
       const mode=graphModes[graphRuns.length%graphModes.length];
-      graphRuns.push({label:`${goal?.slice(0,8)} developer ${mode}`,directory:invocation.directory,cwd:invocation.cwd,mode,
-        steps:await afterDeveloperCommit(invocation.directory,invocation.id,invocation.cwd,mode)});
+      const steps=await afterDeveloperCommit(invocation.directory,invocation.id,invocation.cwd,mode);
+      // The worker's graph answers for the commit it ended at. Crucible may later move the same worktree (integrating a moved target, #943),
+      // and that later commit is not this worker's to index.
+      graphRuns.push({label:`${goal?.slice(0,8)} developer ${mode}`,directory:invocation.directory,cwd:invocation.cwd,mode,steps,
+        head:worktreeGit(invocation.cwd,'rev-parse','HEAD')});
       write('stdout.log',{message:'Done.'});
     }else if(role==='verifier'){
       if(!invocation.finalReviewAttempt&&vanishes(vanishVerifier,goal)){log.push(`${goal?.slice(0,8)} verifier vanished`);return {state:'interrupted',directory:invocation.directory};}
@@ -185,7 +188,7 @@ async function day(t){
     for(const deadline=Date.now()+graceMs;;await delay(1000)){
       view=await tick();
       const events=s.queue.superagents.snapshot(now()).events;
-      const graphs=graphRuns.flatMap(run=>{try{return [readGraphRecord(run.label,run.directory,run.cwd)];}catch{return [];}});
+      const graphs=graphRuns.flatMap(run=>{try{return [readGraphRecord(run.label,run.directory,run.cwd,{head:run.head})];}catch{return [];}});
       const health=await healthOf(view,verify);
       problems=[...stuckStates({view,store:s.store,events,settling:new Set(settling),audit:await auditFor(),staleGrants:await staleGrants(),graphs,health}),...ledger.loops(view)];
       if(!problems.length||Date.now()>deadline)break;
@@ -921,7 +924,7 @@ test('day in the life: an owner and a superagent across three days of one instal
 function assertGraphRuns(runs){
   assert.ok(runs.length>0,'a Developer ran with a ready graph');
   for(const run of runs){
-    const record=readGraphRecord(run.label,run.directory,run.cwd),state=record.refresh;
+    const record=readGraphRecord(run.label,run.directory,run.cwd,{head:run.head}),state=record.refresh;
     assert.equal(record.leaseLeft,false,`${run.label}: no lease is left`);
     assert.equal(record.startup.status,'indexed',`${run.label}: the startup receipt keeps its own state`);
     if(run.mode==='timeout'){

@@ -25,6 +25,8 @@ export type SuperagentPermission=typeof superagentPermissions[number];
 export type SuperagentTool='codex'|'claude'|'copilot';
 export type SuperagentActor={name:string;run?:string;credential?:string};
 type Limits={pickupMs:number;handlingMs:number;leaseMs:number;listeningMs:number};
+/** How long after its last waiting read an identity still counts as listening for the warning when work starts. */
+export const readGraceMs=300_000;
 export const superagentDefaults:Limits={pickupMs:600_000,handlingMs:3_600_000,leaseMs:120_000,listeningMs:120_000};
 export type SuperagentLauncher={executable:string;args:string[];cwd:string;protocol:boolean};
 export const wakeDefaults={minIntervalMs:60_000,runsPerHour:6,runsPerDay:24,maxRunMs:900_000};
@@ -883,6 +885,16 @@ export class SuperagentQueue {
     this.db.prepare('UPDATE watch_superagent_waking SET paused_reason=?,cooldown=NULL WHERE name=?').run(reason,name);
     this.append({superagent:'system',event:event.id,action:'pause waking',decision:reason,reason:name,result:'paused'},now);
     escalate(event,name,reason,now);
+  }
+
+  /**
+   * A waiting `crucible watch wait --as` is a listening session; any other command's heartbeat only shows the identity was used. A
+   * listener busy handling an event is between waits, so a wait that ended within `readGraceMs` still counts for the start-time reach warning.
+   */
+  noteListenerRead(name:string,now:number){this.setMetaValue('read-beat:'+name,now);}
+  listenerReading(name:string,now:number){
+    const beat=this.metaValue('read-beat:'+name);
+    return beat!==undefined&&now>=Number(beat)&&now-Number(beat)<Math.max(this.credential(name).listening,readGraceMs);
   }
 
   heartbeat(actor:SuperagentActor,now=Date.now()){
