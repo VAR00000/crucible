@@ -509,7 +509,7 @@ test('the native context offers the route suggestion only on the first turn of a
     const session = randomUUID();
     const intake = store.createNativeIntake('fixture', { session, owner });
     const file = join(root, 'binding.json');
-    writeFileSync(file, JSON.stringify({ state: root, project: 'fixture', intake: intake.id, session, ...owner }));
+    writeFileSync(file, JSON.stringify({ state: root, project: 'fixture', intake: intake.id, session, ...owner, environmentMcp: { attached: ['azure-mcp'], unavailable: [] } }));
     const factory = openNativeFactory(file);
     try {
       const answer = factory.tools.find(tool => tool.name === 'factory-answer')!;

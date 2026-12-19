@@ -320,7 +320,7 @@ function waitForRecordedOwner(record:string,idPattern=/^[a-zA-Z0-9-]+$/){
 }
 function recordOwner(record:string,job:string,owner:ProcessRef){
   const staging=`${record}.${randomUUID()}`;
-  writeFileSync(staging,[job,String(owner.pid),owner.identity].join('\n')+'\n');
+  writeFileSync(staging,[job,String(owner.pid),owner.identity].join('\n')+'\n',{flag:'wx',mode:0o600});
   renameSync(staging,record);
 }
 function holdExclusiveCheck(owner:ProcessRef,key:string,job:string){

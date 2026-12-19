@@ -123,14 +123,26 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Prepare the Temporal CLI
-        env:
-          # Match the native fixture version documented in src/temporal/README.md.
-          HERDR_TEMPORAL_CLI_VERSION: '1.10.0'
+        # The version is pinned in upstream.json.
         run: npm run update -- temporal-cli
       - name: Prepare Herdr Core
-        # Pinned with its checksums in src/herdr-core-fixture.ts. The harness also installs it on
+        # Pinned with its checksums in upstream.json. The harness also installs it on
         # hosted CI and fails the shard when it cannot, so Herdr Core tests never skip here.
         run: npm run update -- herdr-core
+      - name: Record the tool versions this run uses
+        # The release notes' "Tested with" section reads this artifact. Shard 1 records for the run.
+        if: ${{ matrix.shard == 1 }}
+        shell: pwsh
+        run: |
+          $env:HERDR_CORE_PATH = (Join-Path (Get-Location) '.factory/herdr-core/cli/hc.exe')
+          node scripts/upstream.mjs record (Join-Path $env:RUNNER_TEMP 'tested-with.json') | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+      - uses: actions/upload-artifact@v7
+        if: ${{ matrix.shard == 1 }}
+        with:
+          name: tested-with
+          path: ${{ runner.temp }}/tested-with.json
+          if-no-files-found: error
+          overwrite: true
       - name: Select profile-local test scratch
         run: |
           "CRUCIBLE_CI_TEMP=$(Join-Path $env:LOCALAPPDATA 'Temp')" >> $env:GITHUB_ENV
@@ -195,11 +207,49 @@ jobs:
         run: |
           node test/fixtures/ci-release-upgrade.mjs 2>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'crucible-upgrade.log')
           exit $LASTEXITCODE
+      # The legs below share this job's runner and checkout (#909, #910), so they add no job slot. They are informational until they
+      # prove themselves on a runner: drop continue-on-error from both once three consecutive CI runs on `next` pass them (see docs/ENGINEERING.md).
+      # Until then the report step below names a failed leg, and publish-public refuses to promote past one without --override-legs.
+      - name: Update with a goal in flight on the previous release
+        id: in_flight
+        continue-on-error: true
+        timeout-minutes: 40
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node test/fixtures/ci-update-in-flight.mjs 2>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'crucible-in-flight.log')
+          exit $LASTEXITCODE
+      # One candidate install serves both shells; the driver starts pwsh 7 and Windows PowerShell 5.1 itself, so this step's own shell does not matter.
+      - name: Owner CLI smoke through the npm shims under pwsh 7 and Windows PowerShell 5.1
+        id: shims
+        continue-on-error: true
+        timeout-minutes: 40
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node test/fixtures/ci-shim-shells.mjs pwsh powershell 2>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'crucible-shims.log')
+          exit $LASTEXITCODE
+      - name: Report the informational legs
+        id: legs
+        if: ${{ always() }}
+        timeout-minutes: 5
+        env:
+          IN_FLIGHT_OUTCOME: ${{ steps.in_flight.outcome }}
+          SHIMS_OUTCOME: ${{ steps.shims.outcome }}
+        run: node test/fixtures/ci-legs-report.mjs $env:RUNNER_TEMP
       - uses: actions/upload-artifact@v7
-        if: failure()
+        if: ${{ always() && steps.legs.outputs.failed == 'true' }}
+        with:
+          name: windows-legs-failed-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/crucible-legs-failed.txt
+          if-no-files-found: ignore
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        if: ${{ failure() || steps.in_flight.outcome == 'failure' || steps.shims.outcome == 'failure' }}
         with:
           name: upgrade-failures
-          path: ${{ runner.temp }}/crucible-upgrade.log
+          path: ${{ runner.temp }}/crucible-*.log
+          if-no-files-found: ignore
           overwrite: true
 
   linux:
@@ -225,8 +275,6 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Prepare the Temporal CLI
-        env:
-          HERDR_TEMPORAL_CLI_VERSION: '1.10.0'
         run: npm run update -- temporal-cli
       - name: Prepare Herdr Core
         run: npm run update -- herdr-core

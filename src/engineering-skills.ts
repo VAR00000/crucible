@@ -39,8 +39,8 @@ export function nativeAgentPrompt(snapshot:InstructionSnapshot):string{
   return guidance.contractFirst?role.trimEnd()+'\n\n'+guidance.prompt:'Bundled intake workflow:\n'+guidance.prompt+'\n\n'+role;
 }
 type SnapshotFile={path:string;sha256:string};
-const digest=(content:string)=>createHash('sha256').update(content).digest('hex');
-const readText=(path:string)=>readFileSync(path,'utf8').replaceAll('\r\n','\n');
+export const digest=(content:string)=>createHash('sha256').update(content).digest('hex');
+export const readText=(path:string)=>readFileSync(path,'utf8').replaceAll('\r\n','\n');
 function readInstructionManifest(snapshot:InstructionSnapshot){
   const manifest=JSON.parse(readFileSync(join(snapshot.directory,'instructions.json'),'utf8')) as {files:SnapshotFile[]};
   if(!Array.isArray(manifest.files)||digest(JSON.stringify(manifest.files))!==snapshot.revision)
@@ -150,17 +150,27 @@ export function nativeSkillRoot(snapshot:InstructionSnapshot):string{
   return capturedSkillRoot(instructionRoot(snapshot),snapshot);
 }
 
+/** The skills a Developer lists: its profile's embedded and reference skills plus the code graph. */
+export function developerSkillNames(snapshot:InstructionSnapshot):Set<string>{
+  const own=JSON.parse(readFileSync(join(instructionRoot(snapshot),'profiles.json'),'utf8')).developer;
+  return new Set<string>([...own.embedded,...own.references,'codebase-memory']);
+}
+
 // Native skill discovery reads plugin skills/, independently of the prompt bundle.
-export function installNativeSkills(plugin:string,snapshot:InstructionSnapshot):void{
+// A Developer lists only its own profile's skills and the code graph: every installed skill description is read on every turn.
+export function installNativeSkills(plugin:string,snapshot:InstructionSnapshot,role?:string):void{
   const root=instructionRoot(snapshot),source=join(root,matt),active=capturedSkillRoot(root,snapshot);
   const bundle=JSON.parse(readFileSync(join(source,'bundle.json'),'utf8')) as Bundle;
+  const wanted=role==='developer'?developerSkillNames(snapshot):undefined;
   for(const [name,files] of Object.entries(bundle.skills))for(const file of files){
+    if(wanted&&!wanted.has(name))continue;
     const target=join(plugin,'skills',name,file.path);
     readPinned(join(source,'.github','skills',name,file.path),bundle.revision,file.blob);
     const content=readText(join(active,name,file.path));
     mkdirSync(dirname(target),{recursive:true});writeFileSync(target,content);
   }
   for(const name of factorySkills){
+    if(wanted&&!wanted.has(name))continue;
     const directory=join(active,name);if(!existsSync(join(directory,'SKILL.md')))continue; // An older capture predates the skill.
     for(const path of skillFiles(directory)){const target=join(plugin,'skills',name,path);mkdirSync(dirname(target),{recursive:true});writeFileSync(target,readText(join(directory,path)));}
   }

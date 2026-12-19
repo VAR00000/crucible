@@ -70,7 +70,7 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
   const cancelledStart=!!goal?.deliveryStartNeedsOwner&&goal.reason===deliveryCancelledBeforeStart,repeated=!!actor&&!!context.repeatedQuestion&&holdType==='planning';
   if(actionable&&hold&&!cancelledStart&&!repeated&&(holdType==='ticket'&&(!refusesRuling||offersAnswers)||holdType==='planning'&&(planningAnswer||pendingDecision?.action==='answer')||holdType==='final-review'&&offersAnswers)&&(!permissions||permissions.includes('answer')))
     commands.push(`crucible superagent answer ${id} decision.json${suffix}`);
-  if(actionable&&hold&&(holdType==='final-review'||current&&ticket?.needsOwner==='recheck'||pendingDecision?.action==='recheck')&&(!permissions||permissions.includes('recheck')))
+  if(actionable&&hold&&(holdType==='final-review'||current&&ticket?.needsOwner==='recheck'&&!ticket.recheckWithheld||pendingDecision?.action==='recheck'&&!(current&&ticket?.recheckWithheld))&&(!permissions||permissions.includes('recheck')))
     commands.push(`crucible superagent recheck ${id} --reason "<reason>"${suffix}`);
   // A ruling the person types in the chat answers a ticket hold as {"decision":...} under the amend grant (#767).
   const ruling=actionable&&hold&&holdType==='ticket'?refusesRuling
@@ -99,7 +99,7 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
       question:holdType==='planning'?goal.openPlanningQuestion??goal.question:undefined,finalReview:goal.finalReview,aggregateHold:goal.aggregateHold}:null,
     ticket:ticket?{key:ticket.key,title:ticket.title,label:ticket.ticket?.label,state:ticket.state,step:ticket.step,reason:ticket.reason,
       holdClass:ticket.holdClass,acceptance:ticket.checklist}:null,
-    reviews:ticket?.reviews??[],rulingReviews:ticket?.rulingSteps??[],findings:ticket?.findings??[],holdFindings:ticket?.holdFindings??[],proposal:proposal??null,
+    reviews:ticket?.reviews??[],rulingReviews:ticket?.rulingSteps??[],findings:ticket?.findings??[],holdFindings:ticket?.holdFindings??[],recheckWithheld:current&&!!ticket?.recheckWithheld,proposal:proposal??null,
     resumeCondition:ticket?.finalReviewResumeCondition??(current||holdType==='final-review'?goal?.aggregateHold?.resumeCondition:undefined)??null,
     whyNotApplied:current?ticket?.autoApply?.reason??proposal?.failedAnswer?.reason??proposal?.review?.objection??ticket?.reason??null:null,
     waitingBehind,priorOwnerDecisions,steering,permissions,commands,ownerRound:round??null,...asOwner&&hold&&orchestrator&&!round?{orchestrator:{route:orchestrator.route,sessions:orchestrator.sessions,ask:orchestrator.ask}}:{},ruling,rulingRefused:refusesRuling,pendingDecision,notes:actor?superagents.notes(actor.name):[]};

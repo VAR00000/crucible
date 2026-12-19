@@ -427,3 +427,8 @@ export async function announceDashboard(state:string):Promise<void> {
   // Only the explicit crucible dashboard command shows the owner link; automatic starts (and the logs they write to) get the address.
   if (result?.started) console.error(`Factory dashboard: ${result.url} (to act on it, open the link crucible dashboard prints)`);
 }
+
+/** The instance id of the dashboard serving this state, or undefined when no record names one. */
+export function servingDashboardInstance(state:string,env:NodeJS.ProcessEnv=process.env):string|undefined {
+  try{return readStateDashboardRecord(dashboardCredentials(state,env.LOCALAPPDATA),state)?.instance;}catch{return undefined;}
+}

@@ -6,11 +6,12 @@ import {copyFileSync,existsSync,statSync,mkdirSync,mkdtempSync,readdirSync,readF
 import {homedir,tmpdir} from 'node:os';
 import {isAbsolute,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {downloadFile,downloadVerifiedAsset,latestReleaseVersion,sha256File as sha256} from './github-release.ts';
+import {downloadFile,downloadVerifiedAsset,sha256File as sha256} from './github-release.ts';
+import {isNewerVersion,readUpstreamPins} from './upstream-pins.ts';
 import type {CliBackend} from './backend-config.ts';
 import {processIdentity} from './process-identity.ts';
 import {linuxLocalAppData} from './local-app-data.ts';
-import {resolveCodebaseMemoryLimits,runWithProgress,storedGraphCount,type CodebaseMemoryLimits} from './codebase-memory-limits.ts';
+import {resolveCodebaseMemoryLimits,runWithProgress,smallRepositoryReason,storedGraphCount,type CodebaseMemoryLimits} from './codebase-memory-limits.ts';
 import {insidePath} from './path-identity.ts';
 
 export const CODEBASE_MEMORY_SERVER='herdr_factory_codebase_memory_mcp';
@@ -90,8 +91,8 @@ export function codebaseMemoryProviderArgs(cli:CliBackend,cwd:string,executable:
  }}})];
 }
 
-export interface CodebaseMemoryStatus {status:'disabled'|'degraded'|'ready';reason?:string;version?:string;executable?:string;workspace?:string}
-export interface CodebaseMemorySetupOptions {localAppData?:string;downloadTimeoutMs?:number;releases?:string}
+export interface CodebaseMemoryStatus {status:'disabled'|'degraded'|'skipped'|'ready';reason?:string;version?:string;executable?:string;workspace?:string}
+export interface CodebaseMemorySetupOptions {localAppData?:string;/** Overrides codebaseMemoryLimits.minTrackedFiles. */minTrackedFiles?:number;/** Limit for the tracked-file listing; the worker passes what its deadline leaves. */listingTimeoutMs?:number;downloadTimeoutMs?:number;releases?:string;/** Install this release instead of the one upstream.json pins (tests). */version?:string}
 export interface CodebaseMemoryInstall {version:string;executable:string;sha256:string}
 export interface CodebaseMemoryRuntimeStatus {status:'starting'|'ready'|'failed'|'cancelled';reason?:string}
 export interface CodebaseMemoryExpectation {executable:string;workspace:string;cache:string;runtime:string;project?:string;providerArgs?:string[]}
@@ -204,12 +205,15 @@ export async function installCodebaseMemory(localAppData:string,version?:string,
  const arch=process.arch==='x64'?'x64':process.arch==='arm64'?'arm64':undefined;
  if(!arch)throw Error('unsupported-Windows-architecture:'+process.arch);
  const releases=options.releases??CODEBASE_MEMORY_RELEASES,timeoutMs=options.downloadTimeoutMs??60000;
- const resolved=version??await latestReleaseVersion(releases,timeoutMs);
+ const resolved=version??options.version??readUpstreamPins().codebaseMemory.version;
  const scratch=mkdtempSync(join(tmpdir(),'herdr-cbm-')),unpacked=join(scratch,'unpacked');
  try{
   mkdirSync(unpacked,{recursive:true});
   const windows=process.platform==='win32';
-  const archive=await downloadVerifiedAsset(releases,resolved,(windows?ARCHIVES:LINUX_ARCHIVES)[arch],scratch,timeoutMs);
+  const asset=(windows?ARCHIVES:LINUX_ARCHIVES)[arch];
+  const archive=await downloadVerifiedAsset(releases,resolved,asset,scratch,timeoutMs);
+  const pinned=readUpstreamPins().codebaseMemory,want=resolved===pinned.version?pinned.sha256?.[asset]:undefined;
+  if(want&&archive.sha256!==want)throw Error(`${resolved} archive SHA-256 ${archive.sha256} differs from the pinned ${want}`);
   await run(windows?windowsTar():'tar',[windows?'-xf':'-xzf',archive.path,'-C',unpacked],{windowsHide:true,timeout:120000});
   const binary=findBinary(unpacked);if(!binary)throw Error('release archive has no '+codebaseMemoryBinary());
   const reported=await run(binary,['--version'],{windowsHide:true,timeout:15000});
@@ -224,11 +228,13 @@ export async function installCodebaseMemory(localAppData:string,version?:string,
  }finally{rmSync(scratch,{recursive:true,force:true});}
 }
 
-/** Move the recorded install to the publisher's latest release. */
-export async function updateCodebaseMemory(localAppData=codebaseMemoryAppData(),options:CodebaseMemorySetupOptions={}):Promise<{status:'current'|'updated';version:string;previous?:string}>{
+/** Move the recorded install to the release upstream.json pins; an install already newer than the pin is kept. */
+export async function updateCodebaseMemory(localAppData=codebaseMemoryAppData(),options:CodebaseMemorySetupOptions={}):Promise<{status:'current'|'updated'|'newer';version:string;previous?:string}>{
  if(!localAppData)throw Error('LOCALAPPDATA is unavailable');
- const current=await installedCodebaseMemory(localAppData),latest=await latestReleaseVersion(options.releases??CODEBASE_MEMORY_RELEASES,options.downloadTimeoutMs);
+ const current=await installedCodebaseMemory(localAppData),latest=options.version??readUpstreamPins().codebaseMemory.version;
  if(current?.version===latest)return {status:'current',version:latest};
+ // An install newer than the pin (the unpinned code installed the latest release) is kept: an update never downgrades.
+ if(current&&isNewerVersion(latest,current.version))return {status:'newer',version:current.version};
  await installCodebaseMemory(localAppData,latest,options);
  return {status:'updated',version:latest,...(current?{previous:current.version}:{})};
 }
@@ -236,10 +242,13 @@ export async function updateCodebaseMemory(localAppData=codebaseMemoryAppData(),
 const exportedGraphReason='existing-exported-graph-may-be-rewritten; preserving source and using current-source investigation';
 const hasExportedGraph=(workspace:string)=>existsSync(join(workspace,'.codebase-memory','graph.db.zst'));
 
-/** Prepare the recorded executable (installing the latest release when none exists) and Factory's runtime directory. */
+/** Prepare the recorded executable (installing the pinned release when none exists) and Factory's runtime directory. */
 export async function prepareCodebaseMemory(cwd:string,enabled=true,options:CodebaseMemorySetupOptions={}):Promise<CodebaseMemoryStatus>{
  if(!enabled)return {status:'disabled',reason:'disabled-by-project',workspace:cwd};
  const localAppData=options.localAppData??codebaseMemoryAppData();
+ // A small repository is read faster with the shell than with a graph: nothing is installed or indexed, and roles are told there is no graph.
+ const small=await smallRepositoryReason(cwd,options.minTrackedFiles??resolveCodebaseMemoryLimits(localAppData).minTrackedFiles,options.listingTimeoutMs);
+ if(small)return {status:'skipped',reason:small,workspace:cwd};
  if(!localAppData)return {status:'degraded',reason:'LOCALAPPDATA is unavailable; use current-source investigation',workspace:cwd};
  // Indexing can rewrite an already-exported artifact. Preserve it and use direct source.
  if(hasExportedGraph(cwd))return {status:'degraded',reason:exportedGraphReason,workspace:cwd};
@@ -258,42 +267,40 @@ export async function prepareCodebaseMemory(cwd:string,enabled=true,options:Code
 }
 
 /** Excludes concurrent Factory index writers for one exact project in the canonical account cache. */
-/** Why the last acquireCodebaseMemoryIndexLease call in this process returned no lease, for the skipped refresh's reason. */
-let lastIndexLeaseRefusal='';
-export const indexLeaseRefusal=()=>lastIndexLeaseRefusal;
+/** The outcome of one lease attempt: the lease, or why none was granted (for the skipped refresh's reason). Per call, so concurrent attempts never share a reason. */
+export type IndexLeaseAcquisition={lease:CodebaseMemoryIndexLease;refusal?:undefined}|{lease?:undefined;refusal:string};
 function leaseHolder(path:string):string{
  try{const held=JSON.parse(readFileSync(path,'utf8')) as Partial<CodebaseMemoryIndexLease>;return `pid ${held.ownerPid}, invocation ${held.invocation}`;}
  catch{return 'unreadable lease';}
 }
 export async function acquireCodebaseMemoryIndexLease(directory:string,invocation:string,workspace:string,executable:string,
- environment:NodeJS.ProcessEnv=process.env,remainingMs?:()=>number):Promise<CodebaseMemoryIndexLease|undefined>{
+ environment:NodeJS.ProcessEnv=process.env,remainingMs?:()=>number):Promise<IndexLeaseAcquisition>{
  const identityBudget=remainingMs&&(()=>Math.min(15_000,remainingMs()));
- lastIndexLeaseRefusal='this process identity could not be read';
- const identity=processIdentity(process.pid,identityBudget);if(!identity)return;
+ const refuse=(refusal:string):IndexLeaseAcquisition=>({refusal});
+ const identity=processIdentity(process.pid,identityBudget);if(!identity)return refuse('this process identity could not be read');
  const project=codebaseMemoryProjectId(workspace),cache=codebaseMemoryCacheRoot(environment),runtime=codebaseMemoryRuntimeRoot(environment);
  const executableSha256=await sha256(executable,remainingMs&&Math.min(30_000,remainingMs()));
  remainingMs?.();
  const path=codebaseMemoryIndexLeasePath(cache,project),leaseDirectory=join(cache,'herdr-factory-index-leases');
  mkdirSync(leaseDirectory,{recursive:true});
- lastIndexLeaseRefusal='the graph lease lock is busy'+(activeIndexLeaseLocks.size?` (this process holds ${activeIndexLeaseLocks.size} graph lease lock${activeIndexLeaseLocks.size>1?'s':''})`:'');
  const database=beginIndexLeaseLock(cache,project);
  if(!database){
-  if(lastLockOpenError){lastIndexLeaseRefusal='the graph lease lock could not be opened: '+lastLockOpenError;return;}
+  if(lastLockOpenError)return refuse('the graph lease lock could not be opened: '+lastLockOpenError);
   // The lock is held for a lease's whole life: a live lease file means another process is indexing (skip at once); without one the lock is
   // only held for a moment (a hook reading the graph, a retirement), which a refresh may wait out.
-  if(existsSync(path)&&indexLeaseIsLive(path,identityBudget))lastIndexLeaseRefusal=`another Factory process holds this workspace graph lease (${leaseHolder(path)})`;
-  return;
+  if(existsSync(path)&&indexLeaseIsLive(path,identityBudget))return refuse(`another Factory process holds this workspace graph lease (${leaseHolder(path)})`);
+  return refuse('the graph lease lock is busy'+(activeIndexLeaseLocks.size?` (this process holds ${activeIndexLeaseLocks.size} graph lease lock${activeIndexLeaseLocks.size>1?'s':''})`:''));
  }
  const lease:CodebaseMemoryIndexLease={path,token:randomUUID(),invocation,workspace:resolve(workspace),project,cache,runtime:resolve(runtime),executable:resolve(executable),
   executableSha256,ownerPid:process.pid,ownerIdentity:identity};
  try{
   if(existsSync(path)){
-   if(indexLeaseIsLive(path,identityBudget)){lastIndexLeaseRefusal=`another Factory process holds this workspace graph lease (${leaseHolder(path)})`;return;}
+   if(indexLeaseIsLive(path,identityBudget))return refuse(`another Factory process holds this workspace graph lease (${leaseHolder(path)})`);
    unlinkSync(path);
   }
   writeFileSync(path,JSON.stringify(lease),{flag:'wx'});
-  try{writeFileSync(join(directory,'codebase-memory-index-lease.json'),JSON.stringify(lease),{flag:'wx'});activeIndexLeaseLocks.set(lease.token,{database,token:lease.token});return lease;}
-  catch{lastIndexLeaseRefusal='this invocation already records a graph lease';try{const current=JSON.parse(readFileSync(path,'utf8')) as CodebaseMemoryIndexLease;if(current.token===lease.token&&current.ownerIdentity===identity)unlinkSync(path);}catch{}return;}
+  try{writeFileSync(join(directory,'codebase-memory-index-lease.json'),JSON.stringify(lease),{flag:'wx'});activeIndexLeaseLocks.set(lease.token,{database,token:lease.token});return {lease};}
+  catch{try{const current=JSON.parse(readFileSync(path,'utf8')) as CodebaseMemoryIndexLease;if(current.token===lease.token&&current.ownerIdentity===identity)unlinkSync(path);}catch{}return refuse('this invocation already records a graph lease');}
  }finally{if(!activeIndexLeaseLocks.has(lease.token))finishIndexLeaseLock(database,false);}
 }
 
@@ -354,6 +361,7 @@ export function codebaseMemoryToolName(cli:'claude'|'codex'|'copilot',tool:strin
  return cli==='copilot'?`${CODEBASE_MEMORY_SERVER}-${tool}`:`mcp__${CODEBASE_MEMORY_SERVER}__${tool}`;
 }
 export function codebaseMemoryGuidance(status:CodebaseMemoryStatus,project?:string,indexed=false,cli?:'claude'|'codex'|'copilot'):string{
+ if(status.status==='skipped')return `Codebase Memory is skipped: ${status.reason??'small repo'}. No graph index exists for this workspace and its tools are not available; do not call or claim them. Read source with the ordinary search, read and shell tools.`;
  if(status.status!=='ready')return `Codebase Memory capability is ${status.status}: ${status.reason??'unavailable'}. The graph and its tools are unavailable in this session; do not call them. Continue with current-source investigation; do not claim graph use.`;
  const projectId=project??codebaseMemoryProjectId(status.workspace!);
  const state=indexed?'Factory-indexed graph project':'Graph may be missing or stale for project';

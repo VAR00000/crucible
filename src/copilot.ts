@@ -1,3 +1,5 @@
+import {environmentMcpAllUnavailable,environmentMcpReasons,planEnvironmentMcp} from './environment-mcp.ts';
+import type {CliBackend} from './backend-config.ts';
 import {environmentsLine} from './environments.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -115,7 +117,8 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
     timeouts: invocationTimeouts(project),
     base: job.workspace!.base, candidate: job.candidate,
     ...(job.workspace!.missingToolsAtSetup?.length?{missingToolsAtWorkspaceSetup:job.workspace!.missingToolsAtSetup}:{}),
-    checks: scheduledChecks,
+    // The Developer runs a check by its `command` (also in checkScheduler); the raw executable and args repeat it.
+    checks: role==='developer'?scheduledChecks.map(check=>{const {executable:_e,args:_a,...rest}=check as Record<string,unknown>;return 'command' in rest?rest:check;}):scheduledChecks,
     checkScheduler: role==='developer'?scheduledChecks.flatMap(check=>'command' in check?[check.command]:[]):[],
     development: job.development ?? [], feedbackEvidence: job.feedbackEvidence ?? [],
     evidence: job.evidence ?? [],
@@ -153,8 +156,14 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
   };
 };
 
-export const copilotIntakeCommand: IntakeCommand = (intake, project, job, jobs = job ? [job] : [], store) => {
-  const snapshot=job?.instructions??intake.instructions,root=instructionRoot(snapshot);
+/**
+ * The headless planning turn for the configured Orchestrator CLI. Only Copilot's turn runs with the owner's own MCP
+ * servers (with each profile server it must not use disabled); a Claude or Codex turn attaches none, so every profile
+ * `mcp` tool is unavailable there (#855).
+ */
+export const copilotIntakeCommand: IntakeCommand = (intake, project, job, jobs, store) => intakeCommandFor('copilot', intake, project, job, jobs, store);
+export function intakeCommandFor(cli: CliBackend, ...[intake, project, job, jobs = job ? [job] : [], store]: Parameters<IntakeCommand>): ReturnType<IntakeCommand> {
+  const snapshot=job?.instructions??intake.instructions,root=instructionRoot(snapshot),mcp=planEnvironmentMcp(project.environments,'copilot',project.repo);
   // A follow-up on a running goal runs no route: every method is a reference there. An older capture keeps its embedded methods.
   const skills=job?engineeringGuidance('intake',snapshot,{embed:[]}):engineeringMethods('intake',snapshot,{embed:['architecture']});
   const instructions = readFileSync(join(root,snapshot?'roles':rolePromptsDirectory,'orchestrator.md'), 'utf8');
@@ -205,14 +214,15 @@ export const copilotIntakeCommand: IntakeCommand = (intake, project, job, jobs =
   return { ...policy, ...(approvedRules?{planningArchitectureRules:{files:approvedRules,settings:project.architecture}}:{}),
     executable: process.env.COPILOT_EXECUTABLE ?? 'copilot.exe', stdin: `${planning}\n\nThis turn:\n`
       + [routeSuggestion(intake, project).line, intakeSteeringInstruction(intake, project, store), architectureRulesLine(project,undefined,rules),
-        environmentsLine(project.environments), store ? planningBudgetLine(store, intake) : undefined].filter(Boolean).join(' ')
+        environmentsLine(project.environments,cli==='copilot'?environmentMcpReasons(project.environments,mcp.unavailable):environmentMcpAllUnavailable(project.environments)), store ? planningBudgetLine(store, intake) : undefined].filter(Boolean).join(' ')
       + (readLessons(project.repo) ? ` Project lessons (read in full): ${join(project.repo,'.factory','lessons.md')}.` : '')
       + sourceInstructions
       + `\n\nPinned methods:\n${skills.prompt}\nContext:\n${JSON.stringify({ project, intake, ...(()=>{const projectGoals=store?projectGoalsContext(store as Pick<FactoryStore,'intakes'|'tickets'>,stateLocation(store.filename),intake):undefined;return projectGoals?.length?{projectGoals}:{};})() }, null, 2)}`,
     args: [...copilotSessionArgs(project.repo,'orchestrator',{preferences:project.modelPreferences}),'--no-ask-user', '--output-format', 'json', '--yolo', '--trust-folder',
+    ...(cli==='copilot'?mcp.args:[]),
     '--add-dir', project.repo,
     '--add-dir', skills.directory,
     ...sourceDirectories.flatMap(directory => ['--add-dir', directory]),
     ...[...new Set(rules.map(path => dirname(path)))].flatMap(directory => ['--add-dir', directory]),
   ] };
-};
+}

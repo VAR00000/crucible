@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "herdrCore": {
+    "version": "0.1.23",
+    "sha256": {
+      "windows-x86_64": "453e31fdb4827b087ae0e8e596e73882fe66be0d6c9e9d27afe4a90f8b31d723",
+      "linux-x86_64": "c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d",
+      "linux-aarch64": "7ea2d4a3ed1d5b8b93331f72666aabf6e219dc73c1791a84ab4ff4a6ef93483d"
+    }
+  },
+  "temporalCli": {
+    "version": "1.10.0",
+    "sha256": {
+      "temporal_cli_1.10.0_windows_amd64.zip": "b95695d08a564621b02322592bbb525a924f76cc892084fc3dd7d2e90f42b8bd",
+      "temporal_cli_1.10.0_windows_arm64.zip": "708572645c2f2985e7cff268405f8b2b37faefc39a84a05c53d95f2e015e1cec",
+      "temporal_cli_1.10.0_linux_amd64.tar.gz": "521f461f3d108902763bb71e85cd0fd382dc9357b59604ae03da6ae734d16890",
+      "temporal_cli_1.10.0_linux_arm64.tar.gz": "6e526d2f089bf5acead2129f1f63e303b848410d5d9d86b9255359dcea6eaaa8"
+    }
+  },
+  "codebaseMemory": {
+    "version": "0.13.0",
+    "sha256": {
+      "codebase-memory-mcp-windows-amd64.zip": "8b73424bf60e94f74ab8a87476d69f999c6285400ef9e3e42cf391e7ad5f5f1e",
+      "codebase-memory-mcp-windows-arm64.zip": "5408391ec265530c1bd7c6f50a7f913ab9db9aafdc69ad8a2968c65d20377a27",
+      "codebase-memory-mcp-linux-amd64.tar.gz": "599b1acb8330842e7a696265e33fbf00b9a251a52feb7e95fbb8fc84c9d20b89",
+      "codebase-memory-mcp-linux-arm64.tar.gz": "22343bfbdb9736aee4ea86d210c0340109ac342f8dafc9ef7339be4d0a18393a"
+    }
+  },
+  "images": {
+    "temporalServer": {
+      "repository": "temporalio/server",
+      "tag": "1.33.0",
+      "digest": "sha256:186e82429c2c22489a82cd1ef38f22b101d3b9e06a4e1d88b662061587182518"
+    },
+    "adminTools": {
+      "repository": "temporalio/admin-tools",
+      "tag": "1.33.0",
+      "digest": "sha256:6a92ffde3fd4d949204e3216b0c749bcc536b2902ec808ea665059762fcca27f"
+    },
+    "ui": {
+      "repository": "temporalio/ui",
+      "tag": "2.61.0",
+      "digest": "sha256:182cf87609221e4629beb63e81642c04933b4527681f2ac0a669188e4cd2901a"
+    },
+    "postgres": {
+      "repository": "postgres",
+      "tag": "16.16-alpine",
+      "digest": "sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"
+    }
+  }
+}

@@ -1,4 +1,4 @@
-import {resolveCodebaseMemoryLimits} from './codebase-memory-limits.ts';
+import {resolveCodebaseMemoryLimits,smallRepositoryReason} from './codebase-memory-limits.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {remoteWriterRunnerLabel} from './remote-writer-runner.ts';
 import {join} from 'node:path';
@@ -237,6 +237,9 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     project:id??null,state,readyWithDefaults,
     /** The Codebase Memory call limits in force; change them under codebaseMemoryLimits in the global config.json. */
     codebaseMemoryLimits:resolveCodebaseMemoryLimits(localAppData),
+    /** `skipped: small repo` when the repository has too few tracked files for a graph (codebaseMemoryLimits.minTrackedFiles); workers then read source with shell tools. */
+    codebaseMemoryIndex:config?.codebaseMemory===false?'disabled by project':
+      await smallRepositoryReason(path,resolveCodebaseMemoryLimits(localAppData).minTrackedFiles).then(reason=>reason?'skipped: '+reason:'enabled',()=>'enabled'),
     repository:{...stage(repositoryStatus,'repository','id','repo','target'),
       state:containsCode===undefined?'unknown':containsCode?'existing code':git&&!file&&!registered?'plain git':'empty',
       path,configFile:file??null,git,registered:!!registered,containsCode:containsCode??null,target:target??null,

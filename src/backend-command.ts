@@ -1,8 +1,9 @@
-import {copilotCommand,copilotIntakeCommand} from './copilot.ts';
+import {copilotCommand,copilotIntakeCommand,intakeCommandFor} from './copilot.ts';
 import type {BackendConfiguration,CliBackend} from './backend-config.ts';
 import type {CliCommand} from './cli-runtime.ts';
 import type {AgentCommand,IntakeCommand} from './role-command.ts';
 import {nativeModelArgs} from './native-model.ts';
+import {environmentMcpHeadlessArgs} from './environment-mcp.ts';
 
 function frozenCopilotLaunch(command:CliCommand,roleArgs:string[]){
  // Legacy Copilot role arguments already include its required unattended mode.
@@ -23,7 +24,7 @@ export function backendIntakeCommand(configuration:BackendConfiguration|undefine
  return (intake,project,job,jobs,store)=>{
   const backend=configuration.roles.orchestrator,command=commands[backend.cli];
   if(!command?.executable)throw Error(`No qualified ${backend.cli} executable is available`);
-  const supplied={...copilotIntakeCommand(intake,project,job,jobs,store),...launch};
+  const supplied={...intakeCommandFor(backend.cli,intake,project,job,jobs,store),...launch};
   // Background intake and coordination turns use the print-mode Claude worker; its final answer is the intake JSON.
   if(backend.cli==='claude')return {...supplied,executable:command.executable,args:claudeRoleArgs(command,backend,supplied.args),backend,backendCommand:command};
   // Native workers collect their root final answer through the provider journal,
@@ -31,7 +32,7 @@ export function backendIntakeCommand(configuration:BackendConfiguration|undefine
   const args=supplied.args.filter((arg,index,all)=>arg!=='--output-format'&&all[index-1]!=='--output-format');
   return backend.cli==='copilot'?{...supplied,backend,backendCommand:command,nativeCopilot:true,executable:command.executable,
    args:[...command.args,...nativeModelArgs(args,{modelId:backend.model,reasoningEffort:backend.reasoning})]}
-   :{...supplied,executable:command.executable,args:[...command.args],backend,backendCommand:command};
+   :{...supplied,executable:command.executable,args:[...command.args,...environmentMcpHeadlessArgs(project.environments,'codex',project.repo)],backend,backendCommand:command};
  };
 }
 

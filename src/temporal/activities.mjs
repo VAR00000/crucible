@@ -589,7 +589,13 @@ export async function reconcileAmendedPublication(owner,review){
     if(!existsSync(database)){publicationOwnership(null,review.temporalRoute);return {base:review.base};}
     lock=new DatabaseSync(database);lock.exec('PRAGMA busy_timeout=1000');
     const retained=()=>JSON.parse(lock.prepare('SELECT document FROM ownership WHERE id=1').get()?.document??'null');
-    const document=retained(),{reservation}=publicationOwnership(document,review.temporalRoute);
+    // The repository has one publication slot. Another goal publishing there now is not this ticket's interrupted publication:
+    // leave its reservation alone and reconcile only this ticket's own effects (#946).
+    const ours=value=>{
+      const {reservation:held}=publicationOwnership(value,review.temporalRoute);
+      return held&&[owner,...(review.priorOwners??[])].some(item=>held.state===item.directory)?held:undefined;
+    };
+    const document=retained(),reservation=ours(document);
     const receipt=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):undefined;
     let completedEffect;
     if(!reservation&&!receipt){
@@ -625,7 +631,8 @@ export async function reconcileAmendedPublication(owner,review){
     if(observation.state==='running')throw Error('Prior publication still owns a live native process');
     await git.command(owner.cwd,'merge-base','--is-ancestor',review.base,effect.candidate);
     lock.exec('BEGIN IMMEDIATE');
-    if(!isDeepStrictEqual(retained(),document))throw Error('Publication ownership changed during amendment reconciliation');
+    // Another goal may take or release the slot meanwhile; only this ticket's own reservation must be as it was read.
+    if(reservation?!isDeepStrictEqual(retained(),document):ours(retained()))throw Error('Publication ownership changed during amendment reconciliation');
     const base=await git.target(review.project);
     if(base!==effect.base&&base!==effect.candidate)throw Error('Target moved beyond the interrupted publication');
     await git.command(owner.cwd,'merge-base','--is-ancestor',base,await git.candidate(owner.cwd));

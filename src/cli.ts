@@ -725,6 +725,17 @@ if(startupCommand==='dashboard'&&options.has('ensure')){
     const result=await ensureServingDashboard(state,temporal,createInstallerSystem({}),{retry:autostartTemporalRetry(state)});
     console.log(jsonOutput?output().json(result):result.status==='waiting'?result.message:
       (result.status==='started'?'Dashboard started at ':'Dashboard already serving at ')+result.url);
+    // Boot step, after the result is printed: the connected chats learn about the restart without polling (public #55 item E).
+    // A failure here only logs: the dashboard is already serving.
+    if(result.status!=='waiting'){
+      try{
+        const {queueBootResume}=await import('./superagent-boot.ts');
+        const {servingDashboardInstance}=await import('./dashboard-launch.ts');
+        queueBootResume(state,servingDashboardInstance(state),autostartTemporalRetry(state).log);
+      }catch(error){
+        try{autostartTemporalRetry(state).log('The resume digest could not be queued: '+(error instanceof Error?error.message:String(error)));}catch{/* The boot goes on. */}
+      }
+    }
   } catch(error) {
     const message=error instanceof Error?error.message:String(error);
     if(jsonOutput)console.log(output().json({status:'error',state,message}));
@@ -1033,7 +1044,7 @@ try {
     console.log(setArchived(state,id,args[1]==='archive')?(args[1]==='archive'?id+' is archived; its history stays.':id+' is back on the dashboard.'):id+' was already '+(args[1]==='archive'?'archived.':'shown.'));
     store.close();process.exit(0);
   } else if (command === 'project' && args[1]==='remove') {
-    const id=args[2]!,{previewProjectRemoval,formatRemovalPreview,removeProject,RemovalRefused}=await import('./project-removal.ts');
+    const id=args[2]!,{previewProjectRemoval,formatRemovalPreview,removeProject,RemovalRefused,keptIdentityNotice}=await import('./project-removal.ts');
     const identities=(options.get('remove-identity')??'').split(',').map(item=>item.trim()).filter(Boolean);
     if(!store.projects().some(item=>item.id===id)&&!existsSync(join(state,'project-removals')))throw Error(`Project ${id} is not registered.`);
     // Removing identities acts across projects: owner authority for all projects does it, as the owner (#929).
@@ -1048,7 +1059,8 @@ try {
         if(options.get('confirm')!==id)throw new RemovalRefused(`Removing a project is permanent. Repeat the project ID to confirm: crucible project remove ${id} --confirm ${id} (add --dry-run to see what goes first).`);
         const result=await removeProject(state,store,id,settings);
         console.log(jsonOutput?output().json(result,2):output().text(`Project ${id} is removed: ${result.goals} goal(s), ${result.branches.length} branch(es), ${result.directories.length} folder(s).\n`+
-          `Database backup: ${result.backups.join(', ')||'none'}\nThe repository and its files were not touched. The ID can be registered again as a new project.`));
+          `Database backup: ${result.backups.join(', ')||'none'}\nThe repository and its files were not touched. The ID can be registered again as a new project.`+
+          (result.identitiesKept.length?'\n'+keptIdentityNotice(id,result.identitiesKept):'')));
       }
     }catch(error){
       if(error instanceof RemovalRefused)throw delegatedOwner?new SuperagentStartRefused(error.message):error;

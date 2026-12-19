@@ -5,17 +5,13 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {windowsTar} from './codebase-memory.ts';
 import {downloadFile,sha256File} from './github-release.ts';
+import {readUpstreamPins} from './upstream-pins.ts';
 
 /**
- * The Herdr Core build the Factory's own tests run against on CI. The archive checksums are pinned
- * here, so a changed release fails the install. HERDR_CORE_VERSION picks another release, checked
- * against that release's own manifest instead.
+ * The Herdr Core build the Factory's own tests run against on CI, with its archive checksums, read from upstream.json.
+ * A changed release fails the install. HERDR_CORE_VERSION picks another release, checked against that release's own manifest instead.
  */
-export const pinnedHerdrCore={version:'0.1.23',sha256:{
- 'windows-x86_64':'453e31fdb4827b087ae0e8e596e73882fe66be0d6c9e9d27afe4a90f8b31d723',
- 'linux-x86_64':'c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d',
- 'linux-aarch64':'7ea2d4a3ed1d5b8b93331f72666aabf6e219dc73c1791a84ab4ff4a6ef93483d',
-} as Record<string,string>};
+export const pinnedHerdrCore=readUpstreamPins().herdrCore;
 const releases='https://releases.herdr.dev/core';
 
 function herdrCoreTarget(){

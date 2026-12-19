@@ -2,7 +2,7 @@ import './require-harness.ts';
 import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
@@ -181,7 +181,13 @@ test('the shared intake guidance carries the route table once and reaches the na
     assert.doesNotMatch(skipped.split('\nContext:\n')[0]!,/environments:/,'Only a project with environments gets the investigation line');
     const environments=[{name:'test',purpose:'Shared test tenant',level:'unattended' as const,tools:[{name:'azure-mcp',kind:'mcp' as const,access:'read' as const},
       {name:'deploy.ps1',kind:'cli' as const,access:'write' as const}],probe:{executable:'az',args:['account','show']}}];
-    const investigating=copilotIntakeCommand({...intake,instructions:snapshot},{...project,environments}).stdin!.split('\nContext:\n')[0]!;
+    // The owner's own Copilot configuration offers `azure-mcp`: the line names it available, whatever the host's real home holds.
+    const ownerHome=mkdtempSync(join(tmpdir(),'hf-intake-owner-')),savedHome={HOME:process.env.HOME,USERPROFILE:process.env.USERPROFILE,COPILOT_HOME:process.env.COPILOT_HOME};
+    mkdirSync(join(ownerHome,'.copilot'));writeFileSync(join(ownerHome,'.copilot','mcp-config.json'),JSON.stringify({mcpServers:{'azure-mcp':{command:'azure-mcp'}}}));
+    Object.assign(process.env,{HOME:ownerHome,USERPROFILE:ownerHome});delete process.env.COPILOT_HOME;
+    let investigating:string;
+    try{investigating=copilotIntakeCommand({...intake,instructions:snapshot},{...project,environments}).stdin!.split('\nContext:\n')[0]!;}
+    finally{for(const [key,value] of Object.entries(savedHome)){if(value===undefined)delete process.env[key];else process.env[key]=value;}rmSync(ownerHome,{recursive:true,force:true});}
     assert.match(investigating,/environments: test \[unattended\] read tools: azure-mcp \(mcp\)\. Investigation route: read an environment only through its read tools and `crucible env check <name>`, never a write tool/);
     assert.doesNotMatch(investigating,/deploy\.ps1/);
     assert.match(guidance,/\| Defect seen in a declared environment \| investigation \(`environments` line\), then diagnosing-bugs \|/);

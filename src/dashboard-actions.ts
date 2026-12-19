@@ -189,7 +189,7 @@ export async function performAction(state:string,request:ActionRequest,options:{
     } finally {store.close();}
   }
   if (request.kind==='remove-project') {
-    const {removeProject,RemovalRefused} = await import('./project-removal.ts');
+    const {removeProject,RemovalRefused,keptIdentityNotice} = await import('./project-removal.ts');
     const store = new FactoryStore(join(state,'factory.sqlite'));
     try {
       const project = store.projects().find(item=>item.id===request.project);
@@ -200,7 +200,7 @@ export async function performAction(state:string,request:ActionRequest,options:{
       try {
         const result = await removeProject(state,store,project.id,{removeIdentities:Array.isArray(request.removeIdentities)?request.removeIdentities.filter(item=>typeof item==='string'):[],
           discardUnlanded:request.discardUnlanded===true});
-        return {ok:true,message:project.id+' is removed. Database backup: '+(result.backups.join(', ')||'none')+'. The repository was not touched.'};
+        return {ok:true,message:project.id+' is removed. Database backup: '+(result.backups.join(', ')||'none')+'. The repository was not touched.'+(result.identitiesKept.length?' '+keptIdentityNotice(project.id,result.identitiesKept).replace(/\n/g,' '):'')};
       } catch (error) {
         if (error instanceof RemovalRefused) return {ok:false,message:error.message};
         throw error;

@@ -42,7 +42,7 @@ import type {StoppedTemporalPublication,UnlaunchedTemporalPublication} from '../
 import {CHECK_FIXTURE_PREREQUISITE,CRUCIBLE_GUARD_DENIED,PLANNING_ARCHITECTURE_CHANGED,PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED,checkFixtureResumeCondition,costBudgetHold,temporalErrorSignatures} from '../temporal-evidence-signatures.ts';
 import {DEFAULT_MAX_REPAIR_ROUNDS,eligibleNarrowing,LoopController,MERGE_CONFLICT_STAGE,nextLoopAction,SENT_BACK_STAGE,submissionRejection,type LoopAction,type RepairKinds} from '../loop-controller.ts';
 import {recoveryDelay,finishTicket,startTicketAttempt,type TicketState} from './ticket-state.ts';
-import {busyCheckEndpoint,busyCheckOutput,ENVIRONMENT_UNAVAILABLE_EXIT,environmentUnavailableOutput,legacyBusyCheckOutput} from '../check-resource-output.ts';
+import {busyCheckEndpoint,busyCheckOutput,checkEnvironment,ENVIRONMENT_UNAVAILABLE_EXIT,environmentUnavailableOutput,escapedDefectNote,escapedDefectSuggestion,legacyBusyCheckOutput} from '../check-resource-output.ts';
 import {missingBuildStepHold,type BuildStepEvidence} from '../project-check-step.ts';
 import {artifactComponentStart,boundedPlanningResumeDirectory,suffixedArtifactDirectory} from '../temporal-planning-artifact.ts';
 import {correctPlanningReply,type PlanningReply} from '../planning-correction.ts';
@@ -208,6 +208,8 @@ export interface OwnerHold {kind:'recheck'|'decision'|'replan';reason:string;
   ownerOnly?:true;
   resumeCondition?:string;
   publication?:true;
+  /** Set when Re-check is not offered: the reviewer refused the same verdict again and nothing it reads has changed. */
+  recheckWithheld?:true;
   checkSetup?:true;
   /** Names this wait, so an answer can only settle the question it was given for. */
   id?:string;
@@ -858,12 +860,16 @@ function amendTicketInput(run:TicketRun,pending:string[],forwarded=pending){
   return {active,correction,base};
 }
 
+/** What a refused Re-check says when the hold withholds it (#906). */
+const recheckWithheldReason='Re-check is not offered for this hold: it failed the same way twice with nothing changed. Change the input first, as the hold says.';
+
 function recheckUnavailable(run:TicketRun,hold?:string){
   if((hold!==undefined||run.finalReviewHold)&&hold!==run.ownerNeed?.id)
     return 'That hold is no longer open.';
   if(run.amendments.instructions.length>run.amendments.applied||run.pendingAnswer||run.revokes.length)
     return 'An amendment or owner decision is being applied.';
   if(run.ownerNeed?.kind!=='recheck'||run.control.phase!=='Running')return 'There is no reviewed candidate waiting for checks.';
+  if(run.ownerNeed.recheckWithheld)return recheckWithheldReason;
   if(run.ownerNeed.resumeCondition&&run.inherited.paused)return 'Resume the goal before requesting Re-check.';
   if(run.recheckRequests>run.recheckHandled)return 'A Re-check request is already in progress.';
 }
@@ -958,7 +964,7 @@ function prepareRepair(run:TicketRun,outcome:InvocationOutcome,verification:Veri
   run.ticketState={phase:'repairing',rung:run.loop!.rung};
   const ledgerSection=ticketLedgerSection(run.ledgerView);
   // Findings in disjoint files may be repaired in parallel by contributions the owner integrates.
-  const sliceNote=nextReview.team&&repairVerification.findings.length>1
+  const sliceNote=nextReview.team&&repairVerification.findings.filter(finding=>!finding.startsWith('Escaped defect')).length>1
     ?'When the findings sit in disjoint files, you may delegate them as contributions in parallel and integrate them. ':'';
   const parsingNote=kind==='verifier'?'For an input-parsing repair, apply the rule in the accepted amendments. Otherwise state the rule you implement or return rulingRequest if the ticket leaves it undefined. Generate tests across the covered inputs through the real entry point. ':'';
   const diagnosis=ladder?.action==='focused-repair'
@@ -984,7 +990,7 @@ function developTicket(run:TicketRun,briefRevision:number,offerIntegration:Retur
   const review=ledgerSection&&run.currentReview?{...run.currentReview,invocation:withVerifierLedger(run.currentReview.invocation,ledgerSection)}:run.currentReview;
   return invocationAttempt(owner,run.loop,
     (waiting,deadline)=>escalate(run,{kind:'recheck',reason:waiting.reason,resumeCondition:waiting.resumeCondition,
-      ...(waiting.publication?{publication:true}:{}),...(waiting.acceptPass?{ask:acceptReviewerPass}:{})},{needs:'final-review',deadline}),
+      ...(waiting.publication?{publication:true}:{}),...(waiting.recheckWithheld?{recheckWithheld:true}:{}),...(waiting.acceptPass?{ask:acceptReviewerPass}:{})},{needs:'final-review',deadline}),
     run.repairs===0?run.children:[],review,run.repairs===0
     ?run.currentReview?.contributionLead&&!run.children.length?run.observation?.contributions:[]:run.contributions,run.observation,
     run.children.flatMap(child=>child.key?[child.key]:[]),
@@ -2647,6 +2653,22 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
             (checked.failure ? `${checked.failure}${exhausted?' '+exhausted:''}` : `Observed ${checked.state}, exit code ${checked.exitCode??'unavailable'}`)+contentionNote,checkProgress);
           else if(exhausted)observeStage?.('Unavailable',checked.execution??check,candidate,base,`${checked.failure}. ${exhausted}`);
           const gate=deterministicGate||fixtureGate;
+          // An environment check that fails after every local check passed is an escaped defect: record the local check that was missing.
+          // Its own finding entry, so the output tail never truncates it. Replay-safe without patched(): findings are not workflow commands.
+          // The owner learns of it through the ticket's suggested checks (the existing channel, recorded by the activity a verdict's
+          // suggestions already use). On this path that is a new activity call, so the suggestion is decided by the Review's recorded live patches (#920), requested only here.
+          const escapedDefect=():{checkSuggestions:string[]}|undefined=>{
+            const environment=checkEnvironment(requiredCheck);
+            if(!environment||checked.state!=='completed'||(checked.exitCode??-1)<=0)return;
+            // An unreachable environment is infrastructure, not a missing local check, whether or not a loop is bound.
+            if(checked.exitCode===ENVIRONMENT_UNAVAILABLE_EXIT&&!!checked.output&&environmentUnavailableOutput(checked.output))return;
+            // A run stops at its first failure, so every check scheduled before this one passed on this candidate.
+            const passed=selected.slice(0,position).filter(spec=>!checkEnvironment(spec)).map(spec=>spec.checkName??spec.id);
+            if(!passed.length)return;
+            const name=requiredCheck.checkName??check.id;
+            findings.push(escapedDefectNote(name,environment,passed));
+            return decidedPatch(decided,'escaped-defect-suggestion')?{checkSuggestions:[escapedDefectSuggestion(name,environment,passed)]}:undefined;
+          };
           const findings=[`Required check ${gate?(check.checkName??check.id):check.id} did not pass${gate?` (exit code ${checked.exitCode??'unavailable'})`:''}${checked.failure?`: ${checked.failure}`:''}${contentionNote?'.'+contentionNote:''}${checked.output?`${contentionNote?'':'.'} Its output ends:\n${checked.output}`:''}${checkoutNote}`];
           const receipt=checks.at(-1)!;
           const gateEnvironment=!!loop&&checked.failureCode!==CHECK_FIXTURE_PREREQUISITE&&(
@@ -2654,10 +2676,12 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
             !checked.failureCode&&!!checked.output&&(busyCheckOutput(checked.output)||busyCheckEndpoint(checked.output)||
               checked.exitCode===ENVIRONMENT_UNAVAILABLE_EXIT&&environmentUnavailableOutput(checked.output)));
           if(gate&&checked.failureCode!=='OBSOLETE_CHECK_INPUT'&&!gateEnvironment){
+            const escaped=escapedDefect();
             const exit=checked.exitCode??'unavailable';
             const buildHold=checked.buildSteps&&missingBuildStepHold(checked.buildSteps,check,selected.slice(0,position));
             return {checks,verification:{candidate,base,pass:false,status:'rejected',gateRejected:true,directory:check.directory,
               checkFailure:{name:check.checkName,tier:check.checkTier??'fast',stage:integration?'integration':'candidate'},
+              ...escaped,
               findings:[...findings,
                 ...(buildHold?[buildHold.reason]:[])],
               evidence:[`Observed ${checked.state}, exit code ${exit}`]}};
@@ -2667,10 +2691,12 @@ async function runChecks(loop:LoopController|undefined,owner:Invocation,candidat
           const buildHold=!environmental&&checked.buildSteps&&missingBuildStepHold(checked.buildSteps,check,selected.slice(0,position));
           if(buildHold)return {checks,verification:{candidate,base,pass:false,status:'unavailable',directory:check.directory,
             findings:[buildHold.reason,...findings],evidence:[`Observed exit code ${checked.exitCode}`],ownerHold:{...buildHold,findings}}};
+          const escaped=environmental?undefined:escapedDefect();
           const status=(!environmental&&(checked.state==='completed'&&(checked.exitCode??-1)>=0&&!checked.failure&&!checked.failureCode||
             deadlineRepair||repairableLauncher))?'rejected' as const:'unavailable' as const;
           return {checks,
           verification:{candidate,base:base,pass:false,status,
+            ...escaped,
             ...(status==='rejected'||environmental?{checkFailure:{name:requiredCheck.checkName,tier:requiredCheck.checkTier??'fast',stage:integration?'integration' as const:'candidate' as const}}:{}),
             findings,evidence:[`Observed ${checked.state}, exit code ${checked.exitCode??'unavailable'}`],directory:check.directory,
             ...(exhausted?{resumeCondition:exhausted}:checked.failureCode==='INVOCATION_DEADLINE'?
@@ -3832,7 +3858,7 @@ function aggregateReviewBinding(prepared: Awaited<ReturnType<typeof prepareAggre
 }
 
 /** `acceptPass` offers the answer that integrates on the reviewer's pass and the Verifier's recorded evidence (#61). */
-type ReviewWait=Pick<AssignmentWait,'reason'|'resumeCondition'>&{acceptPass?:true};
+type ReviewWait=Pick<AssignmentWait,'reason'|'resumeCondition'>&{acceptPass?:true;recheckWithheld?:true};
 type AwaitDeliveryEvidence=(waiting:ReviewWait&{publication?:true},deadline?:number)=>Promise<'recheck'|'expired'|'accepted'>;
 export type AwaitFinalReviewEvidence=(waiting:ReviewWait,deadline:number)=>Promise<'recheck'|'expired'|'accepted'>;
 
@@ -3854,6 +3880,10 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
   let deadline:number|undefined,stopPending:Invocation|undefined,unconfirmedStop=false;
   let prepared:Awaited<ReturnType<typeof prepareAggregateGoalReview>>|undefined;
   let failureCode:FinalReviewUnavailable['failureCode'];
+  // The candidate and target a prepare that succeeded in this attempt read, and the verdict refusal the reviewer repeated after
+  // its correction turn. Only a refusal of a completed review can repeat for the same inputs (#906); a failed prepare, a wait,
+  // a Verifier process failure, a stop or the 20-minute limit says nothing about them.
+  let attemptInputs:string|undefined,verdictRefusal:string|undefined,refusalFields='';
   // What the hold says about an unusable verdict (the missing fields and the reviewer run), and the read the owner may accept (#61).
   let failureNote='',acceptable:{binding:AggregateReviewBinding;directory:string}|undefined,accepted:FinalReviewResult|undefined,acceptNote='';
   const location=()=>prepared?{candidate:prepared.candidate,fingerprint:prepared.fingerprint,directory:prepared.invocation.directory}:{};
@@ -3876,7 +3906,7 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
     failureNote='';acceptable=undefined;
     for(let n=0;n<2;n++){
       if(boundary)await boundary();
-      failureCode=undefined;
+      failureCode=undefined;attemptInputs=undefined;verdictRefusal=undefined;
       try{
         prepared=retryIncomplete&&prepared?{...prepared,invocation:retryModelInvocation(prepared.invocation)}:
           await boundedFinalReviewActivities.prepareAggregateGoalReview(manifest,outcomes,uuid4(),unpublished,true,uuid4(),
@@ -3886,6 +3916,7 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
         failureReason=underlyingFailureMessage(error);
         continue;
       }
+      attemptInputs=`${prepared.candidate}@${prepared.target}|${prepared.invocation.backend?`${prepared.invocation.backend.cli}:${prepared.invocation.backend.model}`:''}`;
       if(boundary)await boundary();
       const invocation:Invocation=stopPending={...prepared.invocation,finalReviewAttempt:'single'};
       try{
@@ -3916,9 +3947,11 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
           if(boundary)await boundary();
           const redone=await executeVerifier(correction);
           if(redone.state==='completed')stopPending=undefined;
+          let reread=false;
           if(stopPending||redone.exitCode!==0||redone.failure||redone.failureCode){
             if(stopPending&&!await stop())return;
           }else{
+            reread=true;
             binding=aggregateReviewBinding({...prepared,invocation:correction});reviewed=redone.directory;
             if(boundary)await boundary();
             result=await boundedFinalReviewActivities.readAggregateGoalReview(manifest,binding,reviewed);
@@ -3927,6 +3960,9 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
             const missing=result.fields?.length?` Missing or malformed: ${result.fields.join(', ')}.`:'';
             failureNote=`${missing} The reviewer was asked to resubmit once. Reviewer run ${correction.id}, verdict in ${reviewed}.`;
             failureReason=result.reason??noVerdict;
+            // Only a refusal of the correction turn's own verdict, read again and still correctable, can repeat for the same inputs; a
+            // correction turn that failed leaves the first read, and an unreadable verdict or a moved candidate or target is not the reviewer's.
+            if(reread&&result.correctable){verdictRefusal=`${failureReason}|${(result.fields??[]).join(',')}`;refusalFields=(result.fields??[]).join(', ');}
             if(result.acceptable)acceptable={binding,directory:reviewed};
             return;
           }
@@ -3946,9 +3982,10 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
     if(!unpublished||!targetMoved||!patched('integrate-moved-target-before-final-review')||!await targetMoved())return;
     return {status:'unavailable',reason:'The target moved; the candidate is integrated onto the current target first.',...location()};
   };
-  let previousFailure:string|undefined;
+  let previousFailure:string|undefined,previousInputs:string|undefined,previousRefusal:string|undefined;
   for(;;){
     if(boundary)await boundary();
+    attemptInputs=undefined;verdictRefusal=undefined;
     const moved=await movedTarget();
     if(moved)return moved;
     let result:Awaited<ReturnType<typeof attempt>>;
@@ -3977,15 +4014,27 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
     // Patches are read only when the answer applies, so histories without it record no marker.
     const offer=!!acceptable&&!!acceptEvidence?.length&&!result?.waiting&&patched('final-review-accept-reviewer-pass')&&(!acceptPatch||patched(acceptPatch));
     // A re-check that fails again for the same reason changed nothing: say what must change instead of offering the same step.
-    if(previousFailure===reasonKey&&patched('final-review-repeated-failure')){
+    // When the reviewer refused the same verdict again on the same candidate and target, even after its correction turn, Re-check is
+    // withheld: only an answer or an amendment can change the outcome (#906). A wait for evidence, an unavailable reviewer, a
+    // stopped-Verifier fence, a failed prepare and the time limit keep Re-check: the environment may have changed.
+    const inputs=result?.waiting||stopPending?undefined:attemptInputs;
+    const refusal=inputs?verdictRefusal:undefined;
+    const repeated=previousFailure===reasonKey;
+    const withhold=repeated&&!!unpublished&&!!inputs&&inputs===previousInputs&&!!refusal&&refusal===previousRefusal&&patched('withhold-repeated-recheck');
+    if(withhold){
+      waiting={...waiting,recheckWithheld:true,resumeCondition:offer
+        ?'Re-check is not offered because it would fail the same way, the reviewer leaving out the same fields: accept the reviewer pass on the Verifier\'s recorded evidence, amend the ticket (an amendment with no code change runs the review again), or change the reviewer\'s model or backend.'
+        :`Re-check is not offered because it would fail the same way: the reviewer is reachable, but its verdict keeps missing ${(refusalFields||'required fields')}. Amend the ticket (an amendment with no code change runs the review again), or change the reviewer's model or backend.`};
+    }else if(repeated&&patched('final-review-repeated-failure')){
       waiting={...waiting,resumeCondition:offer
         ?'Re-checking again fails the same way: the reviewer left out the same fields. Accept the reviewer pass on the Verifier\'s recorded evidence, or restore the reviewer, then Re-check.'
         :'Re-checking again fails the same way. Change the input first: restore the reviewer or its evidence, or let a Developer repair the candidate, then Re-check.'};
-    }else if(previousFailure===reasonKey&&unpublished&&patched('integrate-moved-target-before-final-review')){
+    }else if(repeated&&unpublished&&patched('integrate-moved-target-before-final-review')){
       waiting={...waiting,resumeCondition:'Re-checking again fails the same way. Change the input first: restore the reviewer or its evidence, or let a Developer repair the candidate, then Re-check.'};
     }else if(offer){
       waiting={...waiting,resumeCondition:'Re-check runs the review again. Or accept the reviewer pass: integrate on its pass and the Verifier\'s recorded evidence.'};
     }
+    previousInputs=inputs;previousRefusal=refusal;
     previousFailure=reasonKey;
     if(failureNote)waiting={...waiting,reason:waiting.reason+failureNote};
     if(acceptNote){waiting={...waiting,reason:waiting.reason+acceptNote};acceptNote='';}

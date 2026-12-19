@@ -44,3 +44,12 @@ test('architecture check is a fast project check that fails over the word budget
   assert.match(run().stderr,/architecture must be/);
   assert.throws(()=>loadProject(join(repo,'crucible.json')),/architecture must be/);
 });
+
+test('comment stripping scans for markers: nested openers, unclosed comments and long runs stay linear',()=>{
+  assert.equal(architectureWords('a <!-- <!-- b --> c'),2);
+  assert.equal(architectureWords('a <!-- never closed b'),4);
+  assert.equal(architectureWords('a <!--> b'),2);
+  const started=Date.now();
+  assert.equal(architectureWords('<!--'.repeat(50000)),0);
+  assert.ok(Date.now()-started<2000);
+});

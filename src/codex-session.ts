@@ -39,7 +39,7 @@ export function validateCodexThreadDirectory(actual:unknown,expected:string):voi
   throw Error('Native Codex thread directory does not match the selected workspace');
 }
 export interface CodexSessionOptions {
- id:string;command:CliCommand;cwd:string;directory:string;binding:BackendBinding;prompt:string;session?:string;resumePath?:string;assignmentAtTurn?:boolean;workspace?:boolean;instructions?:InstructionSnapshot;
+ id:string;command:CliCommand;cwd:string;directory:string;binding:BackendBinding;prompt:string;session?:string;resumePath?:string;assignmentAtTurn?:boolean;workspace?:boolean;instructions?:InstructionSnapshot;role?:string;
  mvpHooks?:PreparedMvpHooks['codexHooks'];mvpHookCommand?:string;
  factoryPane?:FactoryPane;
  backgroundViewer?:boolean;
@@ -109,13 +109,13 @@ export function codexNetworkProfile(hosts:readonly string[]){
 
 /** Native thread configuration, shared by foregrounds and durable roles. */
 export async function prepareCodexThread(connection:Pick<CodexConnection,'request'>,
- options:Pick<CodexSessionOptions,'binding'|'cwd'|'prompt'|'session'|'workspace'|'instructions'>&Partial<Pick<CodexSessionOptions,'command'|'record'|'mvpHooks'>>&{yolo?:boolean}){
+ options:Pick<CodexSessionOptions,'binding'|'cwd'|'prompt'|'session'|'workspace'|'instructions'>&Partial<Pick<CodexSessionOptions,'directory'|'role'|'command'|'record'|'mvpHooks'>>&{yolo?:boolean}){
  const {binding}=options;
  if(binding.cli!=='codex'||!options.prompt.trim())throw Error('Invalid native Codex thread instructions');
  const yolo=options.yolo??options.command?.args.includes('--yolo')??false;
  const permissionSettings=options.command&&await qualifiedCodexPermissions(connection,options.cwd,options.command,yolo);
  if(options.instructions){
-  const skills=await configureCodexSkills(connection,options.cwd,options.instructions);options.record?.('native-skills',skills);
+  const skills=await configureCodexSkills(connection,options.cwd,options.instructions,{role:options.role,directory:options.directory});options.record?.('native-skills',skills);
  }
  // Hosts the project lets a sandboxed worker reach: Codex's managed network proxy allows exactly these domains.
  const hosts=!yolo&&options.workspace?options.command?.network??[]:[];

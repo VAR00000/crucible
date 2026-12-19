@@ -1,11 +1,11 @@
 # Temporal for the Factory, after Temporal's own Compose sample (github.com/temporalio/samples-server/tree/main/compose).
 # `docker compose up` applies the database schema (schema), starts the server, creates the default namespace (namespace)
-# and the UI. Server and admin-tools follow the same moving tag, so pulling newer images and running `up` again
-# upgrades the schema before the new server starts.
+# and the UI. Every image is pinned to an exact tag and digest that upstream.json holds (a test fails when they differ;
+# `npm run upstream:sync` rewrites them), so a bump upgrades the schema before the new server starts.
 name: herdr-factory-temporal
 x-temporal-port: &temporal-port "${HERDR_TEMPORAL_PORT-7233}"
-x-temporal-image: &temporal-image temporalio/server:1
-x-admin-tools-image: &admin-tools-image temporalio/admin-tools:1
+x-temporal-image: &temporal-image temporalio/server:1.33.0@sha256:186e82429c2c22489a82cd1ef38f22b101d3b9e06a4e1d88b662061587182518
+x-admin-tools-image: &admin-tools-image temporalio/admin-tools:1.33.0@sha256:6a92ffde3fd4d949204e3216b0c749bcc536b2902ec808ea665059762fcca27f
 x-database: &database
   DB: postgres12
   DB_PORT: "5432"
@@ -16,7 +16,7 @@ x-database: &database
 services:
   postgres:
     # Minor updates only: a PostgreSQL major upgrade needs a manual data migration. 16 is the newest major Temporal tests.
-    image: &postgres-image postgres:16-alpine
+    image: &postgres-image postgres:16.16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     environment:
       POSTGRES_USER: temporal
       POSTGRES_PASSWORD: "${HERDR_TEMPORAL_DB_PASSWORD:?Set HERDR_TEMPORAL_DB_PASSWORD}"
@@ -99,7 +99,7 @@ services:
     restart: "no"
 
   ui:
-    image: temporalio/ui:latest
+    image: temporalio/ui:2.61.0@sha256:182cf87609221e4629beb63e81642c04933b4527681f2ac0a669188e4cd2901a
     depends_on:
       namespace:
         condition: service_completed_successfully

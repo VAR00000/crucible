@@ -5,11 +5,23 @@ import {parseArchitectureSettings} from './architecture.ts';
 /** The default word budget of ARCHITECTURE.md, the one-page entry map (#562). */
 export const DEFAULT_ARCHITECTURE_WORDS=500;
 
+/** The text without its HTML comments, found by scanning for `<!--` and `-->`; an unclosed one stays as text. */
+function withoutComments(text:string):string{
+  let result='',at=0;
+  for(;;){
+    const open=text.indexOf('<!--',at);
+    if(open<0)return result+text.slice(at);
+    result+=text.slice(at,open);
+    const close=text.indexOf('-->',open+4);
+    if(close<0)return result+text.slice(open);
+    at=close+3;
+  }
+}
+
 /** Prose words of a Markdown page: fenced code (such as a Mermaid diagram), HTML comments and link targets do not count. */
 export function architectureWords(markdown:string):number{
-  const prose=markdown.replaceAll('\r\n','\n')
-    .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[^\n]*$|(?![\s\S]))/gm,'')
-    .replace(/<!--[\s\S]*?-->/g,'')
+  const prose=withoutComments(markdown.replaceAll('\r\n','\n')
+    .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[^\n]*$|(?![\s\S]))/gm,''))
     .replace(/\]\([^)]*\)/g,']');
   return prose.match(/[\p{L}\p{N}]+(?:['’.\-_/][\p{L}\p{N}]+)*/gu)?.length??0;
 }

@@ -336,7 +336,7 @@ export function formatRemovalPreview(preview:RemovalPreview):string{
   if(removes.watchers.length)lines.push(`  Watchers scoped to it: ${removes.watchers.join(', ')}`);
   if(removes.reminders.length)lines.push(`  Reminders and notes scoped to it: ${removes.reminders.map(item=>item.name).join(', ')}`);
   for(const identity of preview.identities)
-    lines.push(`  Superagent identity ${identity.name} is scoped only to this project. It is kept unless you also pass --remove-identity ${identity.name}.`);
+    lines.push(`  Superagent identity ${identity.name} is scoped only to this project. It is kept unless you also pass --remove-identity ${identity.name}; kept, it has no projects until you scope it again.`);
   lines.push('Stays:');
   lines.push(`  ${preview.keeps.text}`);
   for(const item of preview.mentioned)lines.push(`  Kept, it mentions the project but belongs to another scope: ${item.name} (${item.note.slice(0,80)})`);
@@ -372,6 +372,8 @@ export function formatRemovalPreview(preview:RemovalPreview):string{
 
 export interface RemovalResult {
   project:string;backups:string[];goals:number;branches:string[];worktrees:string[];directories:string[];identitiesRemoved:string[];
+  /** Identities kept that were scoped to this project: they have no projects now. */
+  identitiesKept:string[];
   records:{intakes:number;jobs:number;events:number;tickets:number;landings:number};resumed?:true;
 }
 
@@ -420,7 +422,7 @@ async function resumeRemoval(state:string,id:string):Promise<RemovalResult|undef
   const journal=JSON.parse(readFileSync(file,'utf8')) as Journal,done={directories:[] as string[]};
   await removeState(state,id,journal,done);
   rmSync(file,{force:true});
-  return {project:id,backups:[],goals:journal.goals.length,branches:[],worktrees:[],directories:done.directories,identitiesRemoved:[],
+  return {project:id,backups:[],goals:journal.goals.length,branches:[],worktrees:[],directories:done.directories,identitiesRemoved:[],identitiesKept:[],
     records:{intakes:0,jobs:0,events:0,tickets:0,landings:0},resumed:true};
 }
 
@@ -526,6 +528,7 @@ async function removeRegisteredProject(state:string,store:FactoryStore,id:string
 
   // 6. The watcher: identities the owner chose, then the project's events, grants, scopes and reminders.
   const identitiesRemoved:string[]=[];
+  let identitiesKept:string[]=[];
   if(existsSync(join(state,'watcher','queue.sqlite'))){
     const {WatchQueue}=await import('./watch-queue.ts');
     const queue=new WatchQueue(state,{busyMs:750,autoOwnerWake:false});
@@ -535,13 +538,18 @@ async function removeRegisteredProject(state:string,store:FactoryStore,id:string
         catch(error){if(!/No superagent|not installed|Unknown/i.test(String(error)))throw error;}
       }
       const actor=options.actor??'owner';
-      queue.removeProjectData(id,goals,{actor,authority:options.actor?'owner':undefined,reason:`Project ${id}`,
-        decision:`Removed ${goals.length} goal(s); backup ${paths.factory}`+(identitiesRemoved.length?`; removed identity ${identitiesRemoved.join(', ')}`:'')});
+      identitiesKept=queue.removeProjectData(id,goals,{actor,authority:options.actor?'owner':undefined,reason:`Project ${id}`,
+        decision:`Removed ${goals.length} goal(s); backup ${paths.factory}`+(identitiesRemoved.length?`; removed identity ${identitiesRemoved.join(', ')}`:'')}).keptIdentities;
     }finally{queue.close();}
   }
 
   // 7. The registration and every record of it.
   const records=store.removeProjectRecords(id,goals);
   rmSync(journalFile(state,id),{force:true});
-  return {project:id,backups,goals:goals.length,branches:removedBranches,worktrees:removedWorktrees,directories:done.directories,identitiesRemoved,records};
+  return {project:id,backups,goals:goals.length,branches:removedBranches,worktrees:removedWorktrees,directories:done.directories,identitiesRemoved,identitiesKept,records};
+}
+
+/** The sentence that tells the owner which identities were kept without a project. */
+export function keptIdentityNotice(project:string,kept:string[]):string{
+  return kept.map(name=>`${name} is kept but has no projects now: its project ${project} was removed. Scope it again with crucible superagent scope ${name} --project <id> (or remove it with crucible superagent remove ${name}).`).join('\n');
 }

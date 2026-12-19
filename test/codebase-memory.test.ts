@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
-import {existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {copyFileSync,existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {execFile,execFileSync} from 'node:child_process';
 import {homedir,tmpdir} from 'node:os';
@@ -58,11 +58,13 @@ function workerGraphFixture(t:TestContext,mismatch:boolean){
  writeFileSync(manifest,JSON.stringify({id,directory,cwd:workspace,executable:process.execPath,args:[provider],stdin:'Complete the assignment.',
   timeoutMs:mismatch?0:18000,nativeCopilot:true,backend:{cli:'copilot',model:testModel.modelId,reasoning:'low'},
   agent:{role:'developer',name:'Fixture'},mvpMode:'change',instructions:captureInstructions(directory)}));
+ // The fixture repository is nearly empty; index it regardless of the small-repository threshold.
+ const config=join(root,'config.json');writeFileSync(config,JSON.stringify({codebaseMemoryLimits:{minTrackedFiles:0}}));
  const launch=async()=>{
   try{
    await promisify(execFile)(process.execPath,[resolve('src/invocation-worker.ts'),manifest],{cwd:workspace,timeout:40000,windowsHide:true,
     env:{...process.env,LOCALAPPDATA:local,XDG_DATA_HOME:local,COPILOT_HOME:home,CBM_CACHE_DIR:join(root,'cache'),CBM_RUNTIME_DIR:join(root,'runtime'),
-     HERDR_CODEBASE_MEMORY_INDEX_TIMEOUT_MS:'60000',CRUCIBLE_MACHINE_LEASES:'1'}});
+     HERDR_CODEBASE_MEMORY_INDEX_TIMEOUT_MS:'60000',CRUCIBLE_MACHINE_LEASES:'1',CRUCIBLE_CONFIG:config}});
   }catch(cause){
    const receipt=join(directory,'result.json');
    if(existsSync(receipt))throw new Error(readFileSync(receipt,'utf8'),{cause});
@@ -297,7 +299,7 @@ test('graph retirement defers while the same workspace index lease is held',asyn
  const directory=join(root,'invocation'),workspace=join(root,'work'),executable=join(root,'cbm.exe');
  mkdirSync(directory);writeFileSync(executable,'fixture');
  const environment={CBM_CACHE_DIR:join(root,'cache'),CBM_RUNTIME_DIR:join(root,'runtime')};
- const lease=await acquireCodebaseMemoryIndexLease(directory,'indexing',workspace,executable,environment);
+ const {lease}=await acquireCodebaseMemoryIndexLease(directory,'indexing',workspace,executable,environment);
  assert.ok(lease);
  let calls=0;
  const list=async()=>{calls++;return {stdout:JSON.stringify({content:[{type:'text',text:'{"projects":[]}'}]})};};
@@ -317,9 +319,10 @@ test('a lease left by a stopped owner is reclaimed, a live owner keeps it',async
  const path=codebaseMemoryIndexLeasePath(cache,codebaseMemoryProjectId(workspace)),environment={CBM_CACHE_DIR:cache,CBM_RUNTIME_DIR:join(root,'runtime')};
  writeFileSync(path,JSON.stringify({token:'old',invocation:'old',ownerPid:process.pid,ownerIdentity:processIdentity(process.pid)}));
  const directory=join(root,'invocation');mkdirSync(directory);
- assert.equal(await acquireCodebaseMemoryIndexLease(directory,'next',workspace,executable,environment),undefined,'a live owner keeps its lease');
+ const refused=await acquireCodebaseMemoryIndexLease(directory,'next',workspace,executable,environment);
+ assert.equal(refused.lease,undefined,'a live owner keeps its lease');assert.match(refused.refusal!,/holds this workspace graph lease/);
  writeFileSync(path,JSON.stringify({token:'old',invocation:'old',ownerPid:process.pid,ownerIdentity:'stopped-process-identity'}));
- const lease=await acquireCodebaseMemoryIndexLease(directory,'next',workspace,executable,environment);
+ const {lease}=await acquireCodebaseMemoryIndexLease(directory,'next',workspace,executable,environment);
  assert.equal(lease?.invocation,'next');
  assert.equal(releaseCodebaseMemoryIndexLease(directory,'next'),true);
 });
@@ -353,13 +356,15 @@ test('concurrent index contenders with different runtime paths share one canonic
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const cache=join(root,'cache'),runtimeA=join(root,'runtime-a'),runtimeB=join(root,'runtime-b'),executable=join(root,'codebase-memory-mcp.exe');
  writeFileSync(executable,'pinned test executable');const dirs=[join(root,'invocation-a'),join(root,'invocation-b')];dirs.forEach(path=>mkdirSync(path,{recursive:true}));
- const leases=await Promise.all(dirs.map((directory,index)=>acquireCodebaseMemoryIndexLease(directory,`invocation-${index}`,workspace,executable,
+ const attempts=await Promise.all(dirs.map((directory,index)=>acquireCodebaseMemoryIndexLease(directory,`invocation-${index}`,workspace,executable,
   {CBM_CACHE_DIR:cache,CBM_RUNTIME_DIR:index===0?runtimeA:runtimeB})));
+ const leases=attempts.map(attempt=>attempt.lease);
+ assert.ok(attempts.every(attempt=>attempt.lease||attempt.refusal),'every attempt returns its own lease or refusal');
  assert.equal(leases.filter(Boolean).length,1,'different runtime directories cannot create concurrent writers for the same canonical cache project');
  const winner=leases.find(Boolean)!;assert.ok(winner.path.toLowerCase().startsWith(cache.toLowerCase()),'lease path is anchored to the canonical cache');
  const staleWorkspace=join(root,'work','cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd'),staleProject=codebaseMemoryProjectId(staleWorkspace),stalePath=codebaseMemoryIndexLeasePath(cache,staleProject);
  const staleBytes='ambiguous prior lease';writeFileSync(stalePath,staleBytes);
- assert.equal(await acquireCodebaseMemoryIndexLease(join(root,'invocation-stale'),'invocation-stale',staleWorkspace,executable,{CBM_CACHE_DIR:cache,CBM_RUNTIME_DIR:runtimeB}),undefined);
+ assert.equal((await acquireCodebaseMemoryIndexLease(join(root,'invocation-stale'),'invocation-stale',staleWorkspace,executable,{CBM_CACHE_DIR:cache,CBM_RUNTIME_DIR:runtimeB})).lease,undefined);
  assert.equal(readFileSync(stalePath,'utf8'),staleBytes,'a contender never unlinks or replaces an ambiguous prior lease');
  releaseCodebaseMemoryIndexLease(dirs[leases[0]===undefined?1:0]!,`invocation-${leases[0]===undefined?1:0}`);rmSync(root,{recursive:true,force:true});
 });
@@ -486,7 +491,7 @@ test('direct project listing uses the same Factory cache and runtime roots as th
  assert.equal(seen?.CBM_RUNTIME_DIR,codebaseMemoryRuntimeRoot(environment));
 });
 
-test('a missing install resolves the latest release, verifies it against the published checksums and records the version',async t=>{
+test('a missing install installs the pinned release, verifies it against the published checksums and records the version',async t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-cbm-release-')),local=join(root,'local'),staging=join(root,'staging');t.after(()=>rmSync(root,{recursive:true,force:true}));
  // node.exe stands in for the release binary: it reports its own version on --version.
  const windows=process.platform==='win32',binary=codebaseMemoryBinary(),arch=process.arch==='arm64'?'arm64':'amd64';
@@ -496,7 +501,7 @@ test('a missing install resolves the latest release, verifies it against the pub
  else execFileSync('tar',['-czf',join(root,asset),'-C',staging,binary]);
  const archive=readFileSync(join(root,asset));let checksum=createHash('sha256').update(archive).digest('hex');
  const server=createServer((request,response)=>{
-  if(request.url==='/latest'){response.writeHead(302,{location:`/tag/v${version}`});response.end();return;}
+  if(request.url==='/latest'){response.writeHead(500);response.end();return;}
   if(request.url===`/download/v${version}/checksums.txt`){response.end(`${checksum}  ${asset}\n`);return;}
   if(request.url===`/download/v${version}/${asset}`){response.end(archive);return;}
   response.writeHead(404);response.end();
@@ -505,12 +510,40 @@ test('a missing install resolves the latest release, verifies it against the pub
  const address=server.address();assert.ok(address&&typeof address!=='string');
  const releases=`http://127.0.0.1:${address.port}`,workspace=join(root,'work');
  checksum='0'.repeat(64);
- const rejected=await prepareCodebaseMemory(workspace,true,{localAppData:local,releases});
+ const rejected=await prepareCodebaseMemory(workspace,true,{localAppData:local,releases,version});
  assert.equal(rejected.status,'degraded');assert.match(rejected.reason!,/SHA-256/);
  checksum=createHash('sha256').update(archive).digest('hex');
- const ready=await prepareCodebaseMemory(workspace,true,{localAppData:local,releases});
+ const ready=await prepareCodebaseMemory(workspace,true,{localAppData:local,releases,version});
  assert.equal(ready.status,'ready');assert.equal(ready.version,version);
  assert.equal(resolve(ready.executable!),resolve(local,'Programs','codebase-memory-mcp',version,binary));
  assert.equal((await installedCodebaseMemory(local))?.version,version);
- assert.deepEqual(await updateCodebaseMemory(local,{releases}),{status:'current',version});
+ assert.deepEqual(await updateCodebaseMemory(local,{releases,version}),{status:'current',version});
+});
+
+test('an install newer than the pin is kept, never downgraded, by update and setup',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'hf-cbm-newer-')),local=join(root,'local'),seen:string[]=[];t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const install=join(local,'Programs','codebase-memory-mcp'),newer='99.0.0',executable=join(install,newer,codebaseMemoryBinary());
+ mkdirSync(join(install,newer),{recursive:true});copyFileSync(process.execPath,executable);
+ writeFileSync(join(install,'installed.json'),JSON.stringify({version:newer,executable,sha256:createHash('sha256').update(readFileSync(executable)).digest('hex')}));
+ const server=createServer((request,response)=>{seen.push(request.url??'');response.writeHead(404);response.end();});
+ await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>{server.closeAllConnections();server.close();});
+ const address=server.address();assert.ok(address&&typeof address!=='string');
+ const releases=`http://127.0.0.1:${address.port}`;
+ assert.deepEqual(await updateCodebaseMemory(local,{releases}),{status:'newer',version:newer});
+ const prepared=await prepareCodebaseMemory(join(root,'work'),true,{localAppData:local,releases});
+ assert.equal(prepared.status,'ready');assert.equal(prepared.version,newer);
+ assert.deepEqual(seen,[]);
+});
+
+test('setup and update request the release upstream.json pins, never the latest',async t=>{
+ const {readUpstreamPins}=await import('../src/upstream-pins.ts');
+ const root=mkdtempSync(join(tmpdir(),'hf-cbm-pin-')),seen:string[]=[];t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const server=createServer((request,response)=>{seen.push(request.url??'');response.writeHead(404);response.end();});
+ await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>{server.closeAllConnections();server.close();});
+ const address=server.address();assert.ok(address&&typeof address!=='string');
+ const releases=`http://127.0.0.1:${address.port}`,pinned=readUpstreamPins().codebaseMemory.version;
+ const prepared=await prepareCodebaseMemory(join(root,'work'),true,{localAppData:join(root,'local'),releases});
+ assert.equal(prepared.status,'degraded');
+ await assert.rejects(updateCodebaseMemory(join(root,'local'),{releases}));
+ assert.ok(seen.length>=2&&seen.every(url=>url===`/download/v${pinned}/checksums.txt`),seen.join(' '));
 });

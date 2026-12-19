@@ -21,7 +21,7 @@ function workerResults(state:string):{file:string;intake?:string}[]{
    if(existsSync(join(directory,'result.json'))&&existsSync(join(directory,'invocation.json')))found.push({file:join(directory,'result.json'),intake:intake.name});
    // Never walk a worktree, a Git directory or the guard's records.
    if(depth<ARTIFACT_DEPTH)for(const entry of children(directory))
-    if(!['work','mvp-guard','.git','node_modules'].includes(entry.name)&&!existsSync(join(directory,entry.name,'.git')))pending.push([join(directory,entry.name),depth+1]);
+    if(!['work','mvp-guard','.git','node_modules','codex-skills'].includes(entry.name)&&!existsSync(join(directory,entry.name,'.git')))pending.push([join(directory,entry.name),depth+1]);
   }
  }
  return found;

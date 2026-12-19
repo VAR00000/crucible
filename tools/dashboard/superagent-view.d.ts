@@ -12,3 +12,6 @@ export function superagentWarnings<T>(
   h:(tag:string,attrs:Record<string,string>,...contents:(T|string)[])=>T,
   snapshot?:SuperagentSnapshot,
 ):T[];
+
+export const reachStaleMs:number;
+export function reachFreshness(checkedAt:string|undefined,options?:{lastUpdate?:number;serverAt?:string|number;offline?:boolean;now?:number}):{stale:boolean;age:number|undefined;reason:string;text:string};

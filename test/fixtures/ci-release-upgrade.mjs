@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, writeFileSync} from 'node:fs';
 import {dirname, isAbsolute, join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -15,15 +15,15 @@ import {installationFile, pathKey} from '../../src/installation-profile.ts';
 
 import {config} from './ci-install-config.ts';
 
-const script = fileURLToPath(import.meta.url);
-const workspace = fileURLToPath(new URL('../../', import.meta.url));
-const npm = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
-const dashboardPort = 18240;
+export const script = fileURLToPath(import.meta.url);
+export const workspace = fileURLToPath(new URL('../../', import.meta.url));
+export const npm = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+export const dashboardPort = 18240;
 // A fresh-clone setup and the npx route each install and build a whole release in one command.
-const longCommand = 900_000;
+export const longCommand = 900_000;
 const skip = reason => console.log('SKIP | '+reason);
 
-function timing(label, started) {
+export function timing(label, started) {
   console.log('TIME | '+label+' | '+((performance.now() - started) / 1000).toFixed(1)+' s');
 }
 
@@ -109,8 +109,18 @@ async function fromInstalled(action, checkout, args) {
   const needsBootstrap = setup && source === checkout && !existsSync(installationFile(checkout));
   let reusedBootstrap = false;
   if (setup) skip('This runner lacks Herdr, a Temporal server and signed-in agents. Setup uses readiness fixtures.');
+  // The in-flight leg (#909) has no Herdr to relaunch a worker, so it names the candidate's scripted worker here: update still finds
+  // and stops the previous worker itself and calls the restart, which starts this one on the updated install.
+  const restart = !setup && process.env.CI_UPGRADE_RESTART_WORKER ? JSON.parse(process.env.CI_UPGRADE_RESTART_WORKER) : undefined;
   const result = await installer([action, ...args, '--install', checkout], {
     ...inventory,
+    ...restart ? {restartWorker: async (root, stopped) => {
+      console.log('RESTART | the updater restarts the worker of '+stopped.state+' as '+restart.label);
+      const log = openSync(join(restart.control, restart.label+'-worker.log'), 'a');
+      const child = spawn(process.execPath, [restart.script, root, stopped.state, restart.address, restart.namespace, restart.control, restart.label],
+        {cwd: root, detached: true, windowsHide: true, stdio: ['ignore', log, log], env: {...process.env, CI_WORKER_DETACHED: '1'}});
+      child.unref();
+    }} : {},
     run: (program, argv, cwd, extra) => {
       if (setup && program === 'docker') return {ok:false,text:'CI uses an existing Temporal profile.'};
       if (setup && program === 'hc' && (argv[0] === '--version' || argv.join(' ') === 'ls --json'))
@@ -150,7 +160,7 @@ async function fromInstalled(action, checkout, args) {
   return result;
 }
 
-function installation(root, checkout, remote) {
+export function installation(root, checkout, remote, port = dashboardPort) {
   const app = join(root, 'app');
   const state = join(app, 'crucible');
   const prefix = join(root, 'commands');
@@ -161,7 +171,7 @@ function installation(root, checkout, remote) {
   assert.ok(isAbsolute(npmCache), 'Expected the runner npm cache path');
   const env = {...process.env, LOCALAPPDATA:app, CRUCIBLE_INSTALL_STATE:state, CRUCIBLE_DEFAULT_STATE:state,
     CRUCIBLE_INSTALL_PREFIX:prefix, CRUCIBLE_INSTALL_CONFIG:configPath, npm_config_cache:npmCache,
-    CRUCIBLE_DASHBOARD_PORT:String(dashboardPort),
+    CRUCIBLE_DASHBOARD_PORT:String(port),
     GIT_CONFIG_COUNT:'1', GIT_CONFIG_KEY_0:'url.'+mirror+'.insteadOf', GIT_CONFIG_VALUE_0:repo,
     GIT_TERMINAL_PROMPT:'0', GCM_INTERACTIVE:'Never'};
   const installed = (args, capture = false, label, cwd = existsSync(checkout) ? checkout : root, timeout) =>
@@ -171,7 +181,7 @@ function installation(root, checkout, remote) {
   const cli = (args, capture = false, label) => installed([join(checkout, 'scripts', 'crucible.mjs'), ...args], capture, label);
   const gitAt = (cwd, ...args) => command('git', args, {cwd});
   const health = async () => {
-    const response = await fetch(`http://127.0.0.1:${dashboardPort}/api/health`, {signal:AbortSignal.timeout(5_000), redirect:'error'});
+    const response = await fetch(`http://127.0.0.1:${port}/api/health`, {signal:AbortSignal.timeout(5_000), redirect:'error'});
     assert.ok(response.ok, 'The dashboard must answer its health check');
     return response.json();
   };
@@ -209,11 +219,16 @@ function installation(root, checkout, remote) {
   return {state, configPath, env, installed, fixture, cli, verify, shutdown};
 }
 
-function answersFile(root) {
+/**
+ * The setup answers. `temporal` ({address, namespace}) is the Temporal service a leg that runs goals started first: the installed CLI
+ * applies the install's recorded Q3 over the environment, so a worker started elsewhere would be "bound to a different runtime".
+ * Without it Q3 points at a port nothing listens on, as the scenarios that run no goal never connect.
+ */
+export function answersFile(root, temporal, port = dashboardPort) {
   const answers = join(root, 'answers.json');
   writeFileSync(answers, JSON.stringify({
-    Q3:{mode:'existing',address:'127.0.0.1:1',namespace:'default'}, Q4:config.default, Q5:{},
-    Q6:config.permissions.yolo, Q9:{port:dashboardPort,open:false,access:'local'}, Q15:false,
+    Q3:{mode:'existing',address:temporal?.address ?? '127.0.0.1:1',namespace:temporal?.namespace ?? 'default'}, Q4:config.default, Q5:{},
+    Q6:config.permissions.yolo, Q9:{port,open:false,access:'local'}, Q15:false,
   }));
   return answers;
 }
@@ -224,6 +239,31 @@ function npxUpdate(at, remote, tag, args, label) {
   // Outside the install, so npm runs the fetched package and not the checkout's own bin.
   at.installed([npm, 'exec', '--yes', '--package='+spec, '--', 'crucible', 'update', tag, ...args], false, label, dirname(remote),
     longCommand);
+}
+
+/**
+ * Installs one published release (stable or canary) as the stable scenario does: a runner-local mirror whose main is that tag
+ * and which also holds the candidate tag at the tested commit, a clone of it as the install, and the release's own setup.
+ * Returns the install, so a leg can run goals on it and update it to the candidate with that release's own updater.
+ */
+export async function installRelease(scratch, tag, candidate, commit, {temporal, port = dashboardPort} = {}) {
+  const root = mkdtempSync(join(scratch, 'previous-'));
+  const remote = join(root, 'remote.git');
+  const checkout = join(root, 'install');
+  const baseRef = 'refs/tags/'+tag;
+  const gitAt = (cwd, ...args) => command('git', args, {cwd});
+  gitAt(root, 'init', '--quiet', '--bare', '--initial-branch=main', remote);
+  // The candidate's own tag installs the tested commit itself (the shim leg tests the candidate, not its predecessor).
+  const own = tag === candidate.tag;
+  gitAt(remote, 'fetch', '--no-tags', workspace, ...own ? [] : [baseRef+':'+baseRef], 'HEAD:refs/heads/candidate');
+  const base = own ? commit : gitAt(remote, 'rev-parse', '--verify', baseRef+'^{commit}');
+  gitAt(remote, 'update-ref', 'refs/heads/main', base);
+  gitAt(remote, 'tag', candidate.tag, commit);
+  gitAt(root, 'clone', '--quiet', '--branch', 'main', '--', remote, checkout);
+  const at = installation(root, checkout, remote, port);
+  at.installed([npm, 'ci'], false, 'npm ci for '+tag+' (setup bootstrap)');
+  await runStableSetup(() => at.fixture('setup', tag+' setup', '--use-existing', '--answers', answersFile(root, temporal, port)));
+  return {...at, root, remote, checkout, base, tag};
 }
 
 async function exerciseStable(scratch, stableTag, candidate, commit) {
@@ -374,18 +414,10 @@ function comparePredecessorSnapshot(tag) {
       'Refresh it with node scripts/refresh-predecessor.mjs '+tag+'.');
 }
 
-export async function main() {
-  if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' || !isAbsolute(process.env.RUNNER_TEMP ?? ''))
-    throw Error('Run release upgrade verification on a disposable Windows Actions runner.');
-  const [mode, action, checkout, ...args] = process.argv.slice(2);
-  if (mode === '--installed') return fromInstalled(action, checkout, args);
-  const scenarios = mode ? [mode] : ['stable', 'canary'];
-  assert.ok(scenarios.every(name => name === 'stable' || name === 'canary'), 'Choose the stable or canary scenario');
-  // The new release verifies ownership of the helper cache ancestors, including the volume root.
-  const scratch = mkdtempSync(join(process.env.LOCALAPPDATA, 'Temp', 'crucible-upgrade-'));
+/** Resolves the candidate tag the publisher would stage for the tested commit, and the releases it must upgrade (#875). */
+export async function releasePlan() {
   const commit = command('git', ['rev-parse','--verify','HEAD']);
   assert.equal(commit, process.env.GITHUB_SHA, 'Expected the exact CI candidate commit');
-  console.log('Candidate '+process.env.GITHUB_EVENT_NAME+' '+process.env.GITHUB_REF+' tree '+command('git', ['rev-parse', 'HEAD^{tree}']));
   const stable = await latestPublishedRelease('stable');
   assert.ok(compareReleaseVersions(stable, '1.3.0') >= 0, 'Stable must support release channels');
   const tags = command('git', ['tag', '--list', 'v*']).split(/\r?\n/).filter(tag => releaseVersion(tag));
@@ -396,7 +428,32 @@ export async function main() {
   assert.ok(packageVersion && releaseVersion(packageVersion)?.core === packageVersion, 'Expected a candidate package version');
   const day = new Date().toISOString().slice(0,10).replaceAll('-','');
   const version = candidateVersion(packageVersion, stable, canarySlot, day);
-  const candidate = {version, tag:'v'+version};
+  return {commit, stable, canary, tags, candidate:{version, tag:'v'+version}};
+}
+
+/** The workspace's dependencies and the Temporal CLI fixture for the legs that run the candidate's own test fixtures; the first leg installs them, the others reuse them. */
+export function prepareWorkspace() {
+  if (!existsSync(join(workspace, 'node_modules', '@temporalio', 'worker')))
+    command(process.execPath, [npm, 'ci'], {label: 'workspace npm ci', timeout: 900_000});
+  command(process.execPath, [npm, 'run', 'update', '--', 'temporal-cli'], {label: 'Temporal CLI',
+    env: {...process.env, HERDR_TEMPORAL_CLI_VERSION: '1.10.0'}, timeout: 900_000});
+}
+
+export function requireActionsRunner() {
+  if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' || !isAbsolute(process.env.RUNNER_TEMP ?? ''))
+    throw Error('Run release upgrade verification on a disposable Windows Actions runner.');
+}
+
+export async function main() {
+  requireActionsRunner();
+  const [mode, action, checkout, ...args] = process.argv.slice(2);
+  if (mode === '--installed') return fromInstalled(action, checkout, args);
+  const scenarios = mode ? [mode] : ['stable', 'canary'];
+  assert.ok(scenarios.every(name => name === 'stable' || name === 'canary'), 'Choose the stable or canary scenario');
+  // The new release verifies ownership of the helper cache ancestors, including the volume root.
+  const scratch = mkdtempSync(join(process.env.LOCALAPPDATA, 'Temp', 'crucible-upgrade-'));
+  const {commit, stable, canary, tags, candidate} = await releasePlan();
+  console.log('Candidate '+process.env.GITHUB_EVENT_NAME+' '+process.env.GITHUB_REF+' tree '+command('git', ['rev-parse', 'HEAD^{tree}']));
   // Every published tag must see the candidate as an upgrade, as publish-public checks before staging (#875).
   const sequence = releaseSequence(tags, candidate.tag);
   assert.deepEqual(sequence.blocking, [], 'The release sequence refuses the candidate');

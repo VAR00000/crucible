@@ -247,7 +247,7 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
         notice(identity(run,outcome.key,'prompt',outcome.since),'A worker needs a reply at its terminal.',ticket,!!outcome.since,'worker',undefined,outcome.key);
       const kind=outcome.parentHold?.kind??(freshProgress?outcome.needsOwner:undefined);
       if(kind) {
-        const reason=kind==='recheck'?'A ticket needs a re-check decision.':
+        const reason=kind==='recheck'?(outcome.recheckWithheld?'A ticket needs an owner decision: Re-check would fail the same way.':'A ticket needs a re-check decision.'):
           kind==='replan'?'A ticket needs a re-planning decision.':'A ticket needs an owner decision.';
         const hold=outcome.parentHold?.id??outcome.hold;
         const previousKey=identity(outcome.temporal??run,outcome.key,'hold',hold??outcome.since);

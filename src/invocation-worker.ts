@@ -32,8 +32,8 @@ import {admitVerifierTransportStartup} from './verifier-transport-dispatch.ts';
 import {assertExpectedCodebaseMemory,codebaseMemoryCacheRoot,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryProviderArgs,
  codebaseMemoryRuntimeRoot,prepareCodebaseMemory,admitIndexedCodebaseMemory} from './codebase-memory.ts';
 import {indexInvocationCodebaseMemory,previouslyIndexedHead} from './codebase-memory-hooks.ts';
-import {readRefreshState,refreshWaitMs,settleBackgroundRefresh,writeInvocationRecord} from './codebase-memory-refresh.ts';
-import {resolveCodebaseMemoryLimits,startupIndexBudgetMs} from './codebase-memory-limits.ts';
+import {readRefreshState,reconcileStartupRefresh,refreshWaitMs,settleBackgroundRefresh,writeInvocationRecord} from './codebase-memory-refresh.ts';
+import {resolveCodebaseMemoryLimits,startupIndexBudgetMs,trackedFileListingBudgetMs} from './codebase-memory-limits.ts';
 import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
 import {holdMachineWork} from './machine-leases.ts';
 import {machineLeasesEnabled} from './machine-lease-settings.ts';
@@ -235,11 +235,13 @@ let input:number|undefined;
 async function prepareMemory():Promise<void>{
  let indexed=false;
  const cli=invocation.backend?.cli??(invocation.nativeCopilot?'copilot':undefined);if(!cli)return;
- let memory=await prepareCodebaseMemory(invocation.cwd,invocation.codebaseMemory!==false);
+ let memory=await prepareCodebaseMemory(invocation.cwd,invocation.codebaseMemory!==false,{listingTimeoutMs:trackedFileListingBudgetMs(deadlineAt)});
  let providerArgs=memory.status==='ready'?codebaseMemoryProviderArgs(cli,invocation.cwd,memory.executable!,true,process.env,invocation.directory):[];
  const expected=invocation.expectedCodebaseMemory;
  if(memory.status==='ready'){
   if(expected)assertExpectedCodebaseMemory(memory,expected,process.env,providerArgs);
+  // A refresh runner an earlier worker of this invocation left behind would hold the graph lease for this worker's whole life.
+  try{reconcileStartupRefresh(invocation.directory,invocation.id);}catch{/* Optional graph evidence cannot fail the role. */}
   const index=await indexWorkerMemory(memory.executable!,startupIndexBudgetMs(indexTimeoutMs(),deadlineAt),true);
   indexed=index.indexed;
   ({memory,providerArgs}=admitIndexedCodebaseMemory(cli,memory,index,providerArgs));
@@ -332,7 +334,7 @@ try{
     const sessionName=(invocation.agent?.name??'Factory worker').replaceAll('"','')||'Factory worker';
     args=[...invocation.args,...(invocation.codebaseMemoryLaunchArgs??[]),
       ...(invocation.agent?.role==='verifier'||nativeBudget?['--excluded-tools','task','write_agent']:[]),
-      ...(mvp?['--plugin-dir',mvp.plugin]:[]),'--plugin-dir',nativeModelPlugin(invocation.directory,session,invocation.instructions),'--experimental','--session-id',session,
+      ...(mvp?['--plugin-dir',mvp.plugin]:[]),'--plugin-dir',nativeModelPlugin(invocation.directory,session,invocation.instructions,invocation.agent?.role),'--experimental','--session-id',session,
       ...(resuming?[]:['--name',sessionName]),'--add-dir',invocation.directory,'-i',prompt];
   }else if(invocation.mvpMode==='answer'&&!invocation.backend){
     const mvp=prepareMvpHooks(invocation)!;
