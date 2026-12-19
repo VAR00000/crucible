@@ -4,16 +4,20 @@ import {DatabaseSync} from 'node:sqlite';
 import {checkCredentialDirectory,checkCredentialPath,dashboardNotificationsFile} from './dashboard-auth.ts';
 import {wakeKinds} from './watch-events.ts';
 import {selectWatchItem,type WatchQueue} from './watch-queue.ts';
-import {generateVapidKeys,parsePushSubscription,sendWebPush,vapidAuthorization,type PushSender,type PushSubscription,type VapidKeys} from './web-push.ts';
+import {generateVapidKeys,parsePushSubscription,sendWebPush,vapidAuthorization,type PushMessage,type PushSender,type PushSubscription,type VapidKeys} from './web-push.ts';
 
 const kinds=wakeKinds.filter(kind=>kind!=='stalled');
 type NotificationKind=typeof kinds[number];
 type DeliveryKind=NotificationKind|'test';
 type DeliveryResult={at:string;status:'unconfirmed'|'accepted'|'expired'|'failed';code?:number};
-type Device={id:string;label:string;kinds:NotificationKind[];lastDelivery:DeliveryResult|null};
-type DeviceRow={id:string;label:string;kinds:string;last_result:string|null;generation:string;subscription:string;last_wake:number|null;last_test:number|null};
-type PendingWake={event:string;kind:NotificationKind;collapsed:number};
-type Delivery={device:DeviceRow;pending?:PendingWake};
+type Device={id:string;label:string;kinds:NotificationKind[];privateText:boolean;lastDelivery:DeliveryResult|null};
+type DeviceRow={id:string;label:string;kinds:string;last_result:string|null;generation:string;subscription:string;last_wake:number|null;last_test:number|null;private_text:number};
+/** What a push says about its event: kept beside the queued push so the message can name the goal and its need (#955). */
+export type WakeDetail={reason?:string;goal?:string;title?:string;ticket?:string;state?:string};
+export type ClaimedWake={event:string;kind:NotificationKind;collapsed:number;detail:WakeDetail};
+/** Goal titles the dashboard shows, so a push can name its goal. */
+export type GoalTitles=(goal:string)=>string|undefined;
+type Delivery={device:DeviceRow;pending?:ClaimedWake[];covered?:string[]};
 export type NotificationStatus={devices:Device[];lastDelivery:DeliveryResult|null;dropped:number};
 export type DispatchSummary={subscribed:number;sent:number;failed:number;queued:number;skipped:number;dropped:number};
 export const emptyDispatch=():DispatchSummary=>({subscribed:0,sent:0,failed:0,queued:0,skipped:0,dropped:0});
@@ -26,7 +30,60 @@ const body:Record<DeliveryKind,string>={
   escalation:'A Crucible event needs your attention.',
   test:'This is a Crucible test notification.',
 };
+const clip=(text:string,size:number)=>text.length>size?text.slice(0,size-1)+'…':text;
+const goalName=(detail:WakeDetail)=>detail.title?.trim().replace(/[.!]+$/,'')||detail.goal;
+const ended:Record<string,string>={delivered:'delivered',completed:'completed',superseded:'superseded',blocked:'blocked',
+  cancelled:'cancelled',terminated:'terminated',failed:'failed','timed-out':'timed out',unknown:'ended'};
+
+/**
+ * The push for one or more claimed wakes. It names the goal and what it needs, and opens that goal on the dashboard (#955). A device
+ * that keeps lock-screen text private gets the fixed sentence of the first wake's kind, and the same link.
+ */
+export function pushMessage(wakes:ClaimedWake[],privateText:boolean):PushMessage{
+  const [first]=wakes as [ClaimedWake,...ClaimedWake[]];
+  const goals=[...new Set(wakes.flatMap(wake=>wake.detail.goal?[wake.detail.goal]:[]))];
+  const url=goals.length===1?'/#detail='+encodeURIComponent(goals[0]!):'/';
+  // A run of the same warning counts its repeats; a digest names what it holds.
+  const count=wakes.length===1&&first.collapsed>1&&first.kind!=='idle'?` (${first.collapsed} events)`:'';
+  if(privateText)return {body:body[first.kind]+count,url};
+  const named=(detail:WakeDetail)=>{const name=goalName(detail);return name?clip(name,80):undefined;};
+  const ticket=(detail:WakeDetail)=>detail.ticket?` (${detail.ticket})`:'';
+  let title:string,text:string;
+  if(first.kind==='goal-ended'||first.kind==='idle'){
+    // One digest for the goals that ended together, and whether anything still runs.
+    const endings=wakes.filter(wake=>wake.kind==='goal-ended');
+    const states=new Map<string,string[]>();
+    for(const {detail} of endings){
+      const state=ended[detail.state??'unknown']??'ended';
+      states.set(state,[...states.get(state)??[],named(detail)??'A goal']);
+    }
+    const idle=wakes.some(wake=>wake.kind==='idle');
+    const parts=endings.length===1?[named(endings[0]!.detail)?`${named(endings[0]!.detail)}.`:body['goal-ended']]:
+      [...states].map(([state,names])=>names.length===1?`${names[0]} ${state}.`:`${names.length} goals ${state}: ${names.join(', ')}.`);
+    title=endings.length===1?`Goal ${ended[endings[0]!.detail.state??'unknown']??'ended'}`:endings.length?`${endings.length} goals ended`:'Crucible is idle';
+    text=[...parts,idle?'Nothing is running.':''].filter(Boolean).join(' ');
+  }else if(first.kind==='escalation'){
+    const names=[...new Set(wakes.flatMap(wake=>named(wake.detail)??[]))];
+    const tickets=[...new Set(wakes.flatMap(wake=>wake.detail.ticket??[]))];
+    title=names.length===1?`Escalation: ${names[0]}`:'Escalation';
+    text=(first.detail.reason??body.escalation)+
+      (names.length>1?` ${names.join(', ')}.`:'')+(tickets.length?` (${tickets.join(', ')})`:'');
+  }else if(first.kind==='banner'){
+    title='Warning';
+    text=first.detail.reason??body.banner;
+  }else{
+    const name=named(first.detail);
+    title=name?`Needs you: ${name}`:'Needs you';
+    text=(first.detail.reason??body['needs-owner'])+ticket(first.detail);
+  }
+  return {title:clip(title,100),body:clip(text,300)+count,url};
+}
+
 const minimumInterval=10_000;
+// A warning pushes only once it has shown this long: a restart's worker or Temporal coming up clears within a minute (#952).
+export const warningSettleMs=2*60_000;
+// Goal endings and the idle notice wait this long, so goals that end within a minute of each other are one digest (#954).
+export const newsGatherMs=60_000;
 const firstRetryDelay=30_000,maxRetryDelay=10*60_000;
 const failureBackoff=`failed_at=$now,retry_delay=min(${maxRetryDelay},max(${firstRetryDelay},retry_delay*2))`;
 const pushConcurrency=4;
@@ -42,10 +99,11 @@ export function escalationId(value:string){
 }
 
 function status(db:DatabaseSync):NotificationStatus{
-  const devices=db.prepare('SELECT id,label,kinds,last_result FROM push_devices ORDER BY added_at,id').all() as Pick<DeviceRow,'id'|'label'|'kinds'|'last_result'>[];
+  const devices=db.prepare('SELECT id,label,kinds,last_result,private_text FROM push_devices ORDER BY added_at,id').all() as Pick<DeviceRow,'id'|'label'|'kinds'|'last_result'|'private_text'>[];
   const result=db.prepare("SELECT value FROM push_meta WHERE key='last_delivery'").get();
   const dropped=Number(db.prepare("SELECT value FROM push_meta WHERE key='dropped'").get()?.value??0);
-  return {devices:devices.map(({id,label,kinds,last_result})=>({id,label,kinds:JSON.parse(kinds),lastDelivery:last_result?JSON.parse(last_result):null})),
+  return {devices:devices.map(({id,label,kinds,last_result,private_text})=>({id,label,kinds:JSON.parse(kinds),privateText:!!private_text,
+    lastDelivery:last_result?JSON.parse(last_result):null})),
     lastDelivery:result?JSON.parse(String(result.value)):null,dropped};
 }
 
@@ -63,8 +121,11 @@ export class OwnerNotifications{
   private readonly db:DatabaseSync;
   private readonly send:PushSender;
   private readonly now:()=>number;
+  private readonly settle:number;
+  private readonly gather:number;
 
-  constructor(directory:string,{send=sendWebPush,now=Date.now}:{send?:PushSender;now?:()=>number}={}){
+  constructor(directory:string,{send=sendWebPush,now=Date.now,settle=warningSettleMs,gather=newsGatherMs}:
+    {send?:PushSender;now?:()=>number;settle?:number;gather?:number}={}){
     checkCredentialPath(directory,true);
     const file=dashboardNotificationsFile(directory);
     if(!present(file)){
@@ -74,6 +135,8 @@ export class OwnerNotifications{
     checkCredentialPath(file);
     this.send=send;
     this.now=now;
+    this.settle=settle;
+    this.gather=gather;
     this.db=new DatabaseSync(file,{timeout:1000});
     try{
       this.transaction(()=>{
@@ -91,12 +154,15 @@ export class OwnerNotifications{
         CREATE INDEX IF NOT EXISTS push_delivered ON push_events(claimed) WHERE status='delivered';
         `);
         const columns=new Set(this.db.prepare('PRAGMA table_info(push_devices)').all().map(row=>row.name));
-        for(const [name,type] of [['failed_at','INTEGER'],['retry_delay','INTEGER NOT NULL DEFAULT 0'],['test_claim','INTEGER']] as const){
+        for(const [name,type] of [['failed_at','INTEGER'],['retry_delay','INTEGER NOT NULL DEFAULT 0'],['test_claim','INTEGER'],
+          ['private_text','INTEGER NOT NULL DEFAULT 0']] as const){
           if(!columns.has(name))this.db.exec(`ALTER TABLE push_devices ADD COLUMN ${name} ${type}`);
         }
         const eventColumns=new Set(this.db.prepare('PRAGMA table_info(push_events)').all().map(row=>row.name));
         if(!eventColumns.has('hold_seq'))this.db.exec('ALTER TABLE push_events ADD COLUMN hold_seq INTEGER');
         if(!eventColumns.has('collapsed'))this.db.exec('ALTER TABLE push_events ADD COLUMN collapsed INTEGER NOT NULL DEFAULT 1');
+        if(!eventColumns.has('detail'))this.db.exec('ALTER TABLE push_events ADD COLUMN detail TEXT');
+        if(!eventColumns.has('due_at'))this.db.exec('ALTER TABLE push_events ADD COLUMN due_at INTEGER');
         if(!eventColumns.has('reason_key'))this.db.exec('ALTER TABLE push_events ADD COLUMN reason_key TEXT');
         if(!eventColumns.has('standalone'))this.db.exec(`
           ALTER TABLE push_events ADD COLUMN standalone INTEGER NOT NULL DEFAULT 0;
@@ -154,12 +220,14 @@ export class OwnerNotifications{
     return id;
   }
 
-  setKinds(id:unknown,enabled:unknown){
-    if(typeof id!=='string'||!Array.isArray(enabled)||enabled.some(kind=>!kinds.includes(kind)))
+  /** A device's notification switches, and whether its pushes keep generic text that names no goal (for a lock screen others see). */
+  setKinds(id:unknown,enabled:unknown,privateText?:unknown){
+    if(typeof id!=='string'||!Array.isArray(enabled)||enabled.some(kind=>!kinds.includes(kind))||privateText!==undefined&&typeof privateText!=='boolean')
       throw new NotificationInputError('Choose valid notification kinds for a subscribed device.');
     this.transaction(()=>{
       const selected=JSON.stringify(kinds.filter(kind=>enabled.includes(kind)));
-      if(!this.db.prepare('UPDATE push_devices SET kinds=? WHERE id=?').run(selected,id).changes)
+      if(!this.db.prepare('UPDATE push_devices SET kinds=?,private_text=coalesce(?,private_text) WHERE id=?')
+        .run(selected,privateText===undefined?null:Number(privateText),id).changes)
         throw new NotificationInputError('This device is no longer subscribed.');
       this.db.prepare(`DELETE FROM push_events WHERE device=? AND status IN ('pending','failed')
         AND kind NOT IN (SELECT value FROM json_each(?))`).run(id,selected);
@@ -171,13 +239,14 @@ export class OwnerNotifications{
     this.db.prepare('DELETE FROM push_devices WHERE id=?').run(id);
   }
 
-  private enqueue(event:string,kind:NotificationKind,at:number,hold:number|null=null,reasonKey:string|null=null,standalone=0){
-    this.db.prepare(`INSERT OR IGNORE INTO push_events(device,event,kind,at,hold_seq,reason_key,standalone)
-      SELECT id,?,?,?,?,?,? FROM push_devices WHERE added_at<=? AND ? IN (SELECT value FROM json_each(kinds))`)
-      .run(event,kind,at,hold,reasonKey,standalone,at,kind);
+  private enqueue(event:string,kind:NotificationKind,at:number,hold:number|null=null,reasonKey:string|null=null,standalone=0,due:number|null=null,
+    detail:WakeDetail|null=null){
+    this.db.prepare(`INSERT OR IGNORE INTO push_events(device,event,kind,at,hold_seq,reason_key,standalone,due_at,detail)
+      SELECT id,?,?,?,?,?,?,?,? FROM push_devices WHERE added_at<=? AND ? IN (SELECT value FROM json_each(kinds))`)
+      .run(event,kind,at,hold,reasonKey,standalone,due,detail&&JSON.stringify(detail),at,kind);
   }
 
-  observe(queue:Pick<WatchQueue,'wakeEventsAfter'>){
+  observe(queue:Pick<WatchQueue,'wakeEventsAfter'>,titles:GoalTitles=()=>undefined){
     this.transaction(()=>{
       const read=this.db.prepare('SELECT value FROM push_meta WHERE key=?');
       const save=this.db.prepare('INSERT OR REPLACE INTO push_meta VALUES (?,?)');
@@ -210,38 +279,64 @@ export class OwnerNotifications{
       const liveHolds=JSON.stringify(live);
       const closedWarnings=JSON.stringify(batch.closedWarnings.map(hash));
       this.db.prepare(`DELETE FROM push_events WHERE status IN ('pending','failed') AND (${closed})`).run(liveHolds,closedWarnings);
+      // A warning that cleared before its push was due needed nothing from the owner.
+      this.db.prepare(`DELETE FROM push_events WHERE status IN ('pending','failed') AND kind='banner' AND due_at IS NOT NULL
+        AND event NOT IN (SELECT value FROM json_each(?))`).run(JSON.stringify(batch.showingWarnings.map(hash)));
       // Keep the in-flight claim until the request settles, but suppress retries after closure.
       this.db.prepare(`UPDATE push_events SET hold_seq=0 WHERE status='sending' AND hold_seq IS NOT 0 AND (${closed})`).run(liveHolds,closedWarnings);
       if(batch.cursor===cursor)return;
       for(const event of batch.events){
         if(event.hold===0||!event.ownerWake)continue;
         const reasonKey=event.kind==='banner'||event.kind==='idle'?hash(JSON.stringify([event.kind,event.reason])):null;
-        this.enqueue(hash(event.id),event.kind==='stalled'?'needs-owner':event.kind,Date.parse(event.time),event.hold,reasonKey,event.standalone);
+        const at=Date.parse(event.time);
+        const title=event.goal?titles(event.goal):undefined;
+        const detail=Object.fromEntries(Object.entries({reason:event.reason,goal:event.goal,title,ticket:event.ticket,state:event.state,
+          }).filter(([,value])=>typeof value==='string'&&value)) as WakeDetail;
+        this.enqueue(hash(event.id),event.kind==='stalled'?'needs-owner':event.kind,at,event.hold,reasonKey,event.standalone,
+          // A worker whose restarts fail is not passing: it pushes at once.
+          event.kind==='banner'&&event.reason!=='The Factory worker cannot restart.'?at+this.settle:event.kind==='goal-ended'||event.kind==='idle'?at+this.gather:null,detail);
       }
       save.run('watch_cursor',String(batch.cursor));
     });
   }
 
-  private claimWake(device:string,now:number,standalone:number):PendingWake|undefined{
+  private claimWake(device:string,now:number,standalone:number){
     // Standalone outage wakes have their own transport priority when ordinary pushes occupy the slots.
     const eligible=`device=$device AND status IN ('pending','failed')
-      AND (hold_seq>0 OR hold_seq IS NULL AND at>$expiry)
+      AND (hold_seq>0 OR hold_seq IS NULL AND coalesce(due_at,at)>$expiry) AND (due_at IS NULL OR due_at<=$now)
       AND ($standalone=0 OR standalone=1) AND kind IN (SELECT value FROM json_each(
         (SELECT kinds FROM push_devices WHERE id=$device)))`;
-    const bindings={$device:device,$expiry:now-wakeLifetime,$standalone:standalone};
+    const bindings={$device:device,$expiry:now-wakeLifetime,$standalone:standalone,$now:now};
     const feed=`SELECT rowid AS seq,event AS body,kind,hold_seq AS hold,0 AS acknowledged,collapsed AS weight,
       reason_key AS reason FROM push_events INDEXED BY push_feed WHERE ${eligible}`;
     const open="SELECT rowid FROM push_events WHERE device=$device AND status IN ('pending','failed') AND hold_seq>0";
     const item=selectWatchItem(this.db,{feed,bindings,open});
     if(!item||item.type==='resolved-hold')return;
-    if(item.seq>item.first)this.db.prepare(`DELETE FROM push_events WHERE ${eligible} AND rowid>=? AND rowid<?`)
-      .run(bindings,item.first,item.seq);
-    return this.claimWakeRow(item.seq,now,item.count);
+    const covered=item.seq>item.first?this.db.prepare(`DELETE FROM push_events WHERE ${eligible} AND rowid>=? AND rowid<? RETURNING event`)
+      .all(bindings,item.first,item.seq).map(row=>String(row.event)):[];
+    return this.claimWakeRow(device,item.seq,now,item.count,covered);
   }
 
-  private claimWakeRow(row:number,now:number,count?:number){
-    return this.db.prepare(`UPDATE push_events SET status='sending',claimed=?,collapsed=coalesce(?,collapsed)
-      WHERE rowid=? RETURNING event,kind,collapsed`).get(now,count??null,row) as PendingWake;
+  /**
+   * Claims one push and the news that goes with it: every queued goal ending and idle notice is one digest (#954), and escalations
+   * with the same reason are one push however many events raised them (#953). Holds that need the owner stay one push each.
+   */
+  private claimWakeRow(device:string,row:number,now:number,count?:number,covered:string[]=[]):{pending:ClaimedWake[];covered:string[]}{
+    const read=(value:unknown)=>({event:String((value as {event:string}).event),kind:(value as {kind:NotificationKind}).kind,
+      collapsed:Number((value as {collapsed:number}).collapsed),detail:JSON.parse(String((value as {detail:string|null}).detail??'{}'))});
+    const first=read(this.db.prepare(`UPDATE push_events SET status='sending',claimed=?,collapsed=coalesce(?,collapsed)
+      WHERE rowid=? RETURNING event,kind,collapsed,detail`).get(now,count??null,row));
+    const news=first.kind==='goal-ended'||first.kind==='idle';
+    // Escalations merge only with a known reason: a goal's and its goal-less copy, or two on the same goal and ticket.
+    const companions=news||first.kind==='escalation'&&first.detail.reason?this.db.prepare(`UPDATE push_events SET status='sending',claimed=$now
+      WHERE device=$device AND status IN ('pending','failed') AND hold_seq IS NOT 0 AND (hold_seq>0 OR coalesce(due_at,at)>$expiry)
+      AND (due_at IS NULL OR due_at<=$now${news?'+$gather':''}) AND kind IN (SELECT value FROM json_each((SELECT kinds FROM push_devices WHERE id=$device)))
+      AND ${news?"kind IN ('goal-ended','idle')":`kind='escalation' AND json_extract(detail,'$.reason')=$reason
+        AND ($goal IS NULL OR json_extract(detail,'$.goal') IS NULL
+          OR json_extract(detail,'$.goal')=$goal AND json_extract(detail,'$.ticket') IS $ticket)`}
+      RETURNING event,kind,collapsed,detail`).all({$now:now,$device:device,$expiry:now-wakeLifetime,
+        ...(news?{$gather:this.gather}:{$reason:first.detail.reason??null,$goal:first.detail.goal??null,$ticket:first.detail.ticket??null})}).map(read):[];
+    return {pending:[first,...companions],covered};
   }
 
   get canDeliver(){return activePushRequests<pushConcurrency;}
@@ -286,7 +381,7 @@ export class OwnerNotifications{
     this.db.prepare("DELETE FROM push_events WHERE status='delivered' AND claimed<=?").run(now-deliveredLifetime);
     this.db.prepare("DELETE FROM push_events WHERE status IN ('pending','failed') AND hold_seq=0").run();
     const dropped=Number(this.db.prepare(`DELETE FROM push_events
-      WHERE status IN ('pending','failed') AND hold_seq IS NULL AND at<=?`).run(now-wakeLifetime).changes);
+      WHERE status IN ('pending','failed') AND hold_seq IS NULL AND coalesce(due_at,at)<=?`).run(now-wakeLifetime).changes);
     if(dropped)this.db.prepare(`INSERT INTO push_meta VALUES ('dropped',?) ON CONFLICT(key) DO UPDATE SET value=push_meta.value+excluded.value`).run(dropped);
     return dropped;
   }
@@ -305,7 +400,7 @@ export class OwnerNotifications{
     const next=this.db.prepare(test?`SELECT d.* FROM push_devices d WHERE ${readyDevice}
       AND (d.last_test IS NULL OR d.last_test>$now OR d.last_test<=$ready) ORDER BY d.rowid LIMIT 1`
       :`SELECT d.*,e.standalone,CASE WHEN NOT ${cooledDown} OR ${Number(!!escalation?.exact)} THEN e.rowid END AS wake_row ${wakes}
-      AND e.status IN ('pending','failed') AND (e.hold_seq>0 OR e.at>$expiry) AND ${readyDevice}
+      AND e.status IN ('pending','failed') AND (e.hold_seq>0 OR coalesce(e.due_at,e.at)>$expiry) AND (e.due_at IS NULL OR e.due_at<=$now) AND ${readyDevice}
       ${escalation?.exact?'AND e.event=$event':escalation?`AND EXISTS (SELECT 1 FROM push_events requested WHERE requested.device=d.id AND requested.event=$event
         AND requested.status IN ('pending','failed') AND requested.hold_seq IS NOT 0
         AND (requested.hold_seq>0 OR requested.at>$expiry)
@@ -334,12 +429,12 @@ export class OwnerNotifications{
           const row=next.get(parameters) as (DeviceRow & {standalone?:number;wake_row?:number|null})|undefined;
           if(!row)return;
           const {standalone,wake_row,...device}=row;
-          const pending=test?undefined:wake_row!=null?this.claimWakeRow(wake_row,claimed)
+          const wake=test?undefined:wake_row!=null?this.claimWakeRow(device.id,wake_row,claimed)
             :this.claimWake(device.id,claimed,escalation?0:standalone??0);
-          if(!test&&!pending)return;
+          if(!test&&!wake)return;
           claimDevice.run({$claimed:claimed,$id:device.id});
           this.record(device,{at:new Date(claimed).toISOString(),status:'unconfirmed'});
-          return {device,pending};
+          return {device,...wake};
         });
         if(!delivery)break;
         remaining.delete(delivery.device.id);
@@ -364,24 +459,25 @@ export class OwnerNotifications{
     this.db.prepare('UPDATE push_devices SET last_result=? WHERE id=? AND generation=?').run(value,device.id,device.generation);
   }
 
-  private async sendDelivery({device,pending}:Delivery,claimed:number):Promise<boolean>{
+  private async sendDelivery({device,pending,covered=[]}:Delivery,claimed:number):Promise<boolean>{
     let code:number|undefined;
     try{
       const subscription=JSON.parse(device.subscription) as PushSubscription;
-      const message=body[pending?.kind??'test']+(pending&&pending.collapsed>1?` (${pending.collapsed} events)`:'');
-      code=await this.send(subscription,{body:message,url:'/'},this.authorization(subscription.endpoint));
+      const message=pending?pushMessage(pending,!!device.private_text):{body:body.test,url:'/'};
+      code=await this.send(subscription,message,this.authorization(subscription.endpoint),
+        {events:[...covered,...(pending??[]).map(wake=>wake.event)]});
     }
     catch{/* Request details and provider response bodies can contain the endpoint. */}
     const accepted=code!==undefined&&code>=200&&code<300,expired=code===404||code===410;
     this.transaction(()=>{
       const finished=this.now();
-      if(pending&&!this.db.prepare(`UPDATE push_events SET status=?,claimed=? WHERE device=? AND event=? AND status='sending' AND claimed=?
+      if(pending&&!this.db.prepare(`UPDATE push_events SET status=?,claimed=? WHERE device=? AND status='sending' AND claimed=?
         AND EXISTS(SELECT 1 FROM push_devices WHERE id=? AND generation=?)`)
-        .run(accepted?'delivered':'failed',accepted?finished:claimed,device.id,pending.event,claimed,device.id,device.generation).changes)return;
+        .run(accepted?'delivered':'failed',accepted?finished:claimed,device.id,claimed,device.id,device.generation).changes)return;
       if(!pending&&!this.db.prepare('UPDATE push_devices SET test_claim=NULL WHERE id=? AND generation=? AND test_claim=?')
         .run(device.id,device.generation,claimed).changes)return;
-      if(pending&&!accepted)this.db.prepare("DELETE FROM push_events WHERE device=? AND event=? AND hold_seq=0")
-        .run(device.id,pending.event);
+      if(pending&&!accepted)this.db.prepare("DELETE FROM push_events WHERE device=? AND status='failed' AND claimed=? AND hold_seq=0")
+        .run(device.id,claimed);
       this.record(device,{at:new Date(finished).toISOString(),status:accepted?'accepted':expired?'expired':'failed',code});
       if(expired)this.db.prepare('DELETE FROM push_devices WHERE id=? AND generation=?').run(device.id,device.generation);
       else if(accepted)this.db.prepare('UPDATE push_devices SET failed_at=NULL,retry_delay=0 WHERE id=?').run(device.id);

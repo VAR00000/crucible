@@ -5,7 +5,7 @@ import {dirname,join,resolve,sep} from 'node:path';
 import {samePath} from './path-identity.ts';
 import {randomUUID} from 'node:crypto';
 import {promisify} from 'node:util';
-import {CODEBASE_MEMORY_SERVER,acquireCodebaseMemoryIndexLease,indexLeaseRefusal,observeCodebaseMemoryProject,
+import {CODEBASE_MEMORY_SERVER,acquireCodebaseMemoryIndexLease,observeCodebaseMemoryProject,
  refreshCodebaseMemoryIndex,releaseCodebaseMemoryIndexLease,withCodebaseMemoryProjectLock,type CodebaseMemoryExpectation} from './codebase-memory.ts';
 import {resolveCodebaseMemoryLimits,type CodebaseMemoryLimits} from './codebase-memory-limits.ts';
 import {shellSegments,type HookProvider} from './mvp-hook.ts';
@@ -97,8 +97,8 @@ export async function indexInvocationCodebaseMemory(directory:string,invocation:
   const head=startup?undefined:previouslyIndexedHead(directory);
   if(head&&head===await readHead(workspace,remainingMs()))return {indexed:true,commit:head};
   releaseCodebaseMemoryIndexLease(directory,invocation,remainingMs);
-  const lease=await acquireCodebaseMemoryIndexLease(directory,invocation,workspace,executable,environment,remainingMs);
-  if(!lease)return fail('skipped',indexLeaseRefusal()||'another Factory process holds this workspace graph lease');
+  const {lease,refusal}=await acquireCodebaseMemoryIndexLease(directory,invocation,workspace,executable,environment,remainingMs);
+  if(!lease)return fail('skipped',refusal);
   try{
    const observe=()=>observeCodebaseMemoryProject(executable,workspace,environment,undefined,remainingMs,limits);
    // Reusing a startup receipt still requires confirming the graph belongs to this root.
@@ -183,3 +183,6 @@ export async function upstreamCodebaseMemoryContext(memory:CodebaseMemoryExpecta
   });
  }catch{return;}
 }
+
+/** The SessionStart note a worker receives once its worktree graph is indexed. */
+export const indexedGraphNote=(project:string)=>'The Factory indexed worktree graph '+project+'. Use the codebase-memory skill for structural discovery and coverage.';

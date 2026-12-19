@@ -48,6 +48,7 @@ import {chatMissedLine} from './watch-events.ts';
 import {inspectWatchSuperagents,inspectWatchQueue,isConnectedSuperagentChat,WatchQueue} from './watch-queue.ts';
 import {chatMarked,chatSessionIds} from './chat-cli.ts';
 import {chatCliAncestors} from './windows-job.ts';
+import {recordAppliedUpdate} from './update-applied.ts';
 import {checkSuperagentSkills,installSuperagent,refreshInstalledSuperagentSkills,skillUpdateMessage,superagentSkillSource} from './superagent-install.ts';
 import {nativeOwnerTokens,reportOutput} from './report-output.ts';
 import {superagentDefaults} from './superagent-queue.ts';
@@ -701,6 +702,12 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
         const owner=store.runnerIsAlive()?store.runnerOwner():undefined;
         const mismatch=owner&&await check('Worker launch environment',()=>nativeLaunchMismatch(owner,system.env),undefined,false);
         if(mismatch)rows.push({...row('Worker launch environment',false,state+' — '+mismatch,false),warning:true});
+        const {smallRepositoryReason}=await import('./codebase-memory-limits.ts');
+        const minTrackedFiles=resolveCodebaseMemoryLimits(system.env.LOCALAPPDATA).minTrackedFiles;
+        for(const project of store.projects())if(project.codebaseMemory!==false){
+          const small=await smallRepositoryReason(project.repo,minTrackedFiles).catch(()=>undefined);
+          if(small)rows.push({...row('Codebase Memory index',true,`${project.id} — skipped: ${small}; workers read source with shell tools.`,false),info:true});
+        }
         const {auditConsistency}=await import('./consistency-audit.ts');
         const {findings,unavailable}=await auditConsistency(store,{address:profile.answers.Q3.address,env,offline:opts.offline});
         for(const note of unavailable)rows.push({...row('Consistency audit',false,note,false),warning:true});
@@ -1223,6 +1230,9 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
     const log=system.run('git',['log','-10','--format=%s',(prior?.commit??before)+'..'+next],profile.root);
     return log.ok?log.text.split(/\r?\n/).filter(Boolean):[];
   }});
+  // The update covers every state it migrated, and each state's chats read their own record (#905).
+  const applied = {from: fromVersion ?? 'an unknown version', to: version, channel, at: new Date().toISOString()};
+  for (const state of new Map([profile.state, ...states].map(item => [pathKey(item), item])).values()) recordAppliedUpdate(state, applied);
   await refreshUpdatedInstallation(system, profile, states, repairLink, release?.commit===next ? channel : undefined);
   stopActivationBeat?.();
   // The file list buries the outcome (public #51): show it only with --verbose, otherwise a one-line summary.

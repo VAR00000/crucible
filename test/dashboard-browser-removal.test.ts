@@ -92,3 +92,24 @@ test('Remove project treats broken worktrees as blocking, focuses the ID field, 
     assert.equal(await dialog.getByRole('button',{name:'Remove project',exact:true}).isDisabled(),true,'broken worktrees block removal');
   } finally {await page.close();}
 });
+
+test('Remove project lists a scoped superagent identity, keeps it by default, and sends the ones the owner ticks (#925)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('desktop',{width:1280,height:800});
+  const identities=[{name:'lookout',note:'scoped to this project only'},{name:'scout',note:'scoped to this project only'}];
+  await page.route('**/api/project-removal?*',route=>route.fulfill({json:{preview:preview({identities}),text:'Remove project.'}}));
+  const desk = page.locator('#desktop');
+  try {
+    await desk.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button',{name:'Projects',exact:true}).click();
+    await fromMore(desk.locator('.desk-project-summary'),'Remove project');
+    const dialog = page.locator('dialog.remove-project');
+    await dialog.locator('pre.remove-preview').waitFor();
+    assert.equal(await dialog.locator('[data-identity]').count(),2);
+    assert.equal(await dialog.locator('[data-identity]:checked').count(),0,'an identity is kept unless the owner ticks it');
+    await dialog.locator('[data-identity="scout"]').check();
+    await dialog.getByLabel('Type the project ID to confirm').fill('fixture-toolkit');
+    await dialog.getByRole('button',{name:'Remove project',exact:true}).click();
+    await recordedAction('remove-project');
+    assert.deepEqual(recorded().at(-1),{kind:'remove-project',project:'fixture-toolkit',confirm:'fixture-toolkit',removeIdentities:['scout']});
+  } finally {await page.close();}
+});

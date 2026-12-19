@@ -1,0 +1,1 @@
+- Coming back to the dashboard tab or phone app after it was in the background no longer shows the not-answering line, the stale-state line or Offline while it reconnects: polls that failed while the page was hidden are not counted, the page says Connecting… for up to 30 s while it refreshes, and a start that fails says Offline only after 15 s (#960).

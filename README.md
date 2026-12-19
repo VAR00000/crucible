@@ -262,11 +262,11 @@ The **Superagent** page shows every identity: whether it is listening, its tool 
 
 <img src="docs/images/dashboard-phone.png" alt="The Now page on a phone, with the tab bar at the bottom" width="300">
 
-On a phone the same pages sit behind a tab bar at the bottom. Open the dashboard at its HTTPS address over Tailscale, sign in once, and install it as an app (on iPhone and iPad: **Add to Home Screen**). Then open **Notifications** and choose **Enable on this device** to get push notifications for holds, warnings, ended goals and superagent escalations, each switchable per device. [Owner notifications](docs/REFERENCE.md#owner-notifications)
+On a phone the same pages sit behind a tab bar at the bottom. Open the dashboard at its HTTPS address over Tailscale, sign in once, and install it as an app (on iPhone and iPad: **Add to Home Screen**). Then open **Notifications** and choose **Enable on this device** to get push notifications for holds, warnings, ended goals and superagent escalations, each switchable per device. A push names the goal and what it needs and opens that goal; **Hide goal names on the lock screen** keeps one device's text generic. [Owner notifications](docs/REFERENCE.md#owner-notifications)
 
 ### Other things on the dashboard
 
-- **Warnings** at the top name problems the Factory found, such as a stopped worker, Temporal being down, a stale `start` grant or a superagent that cannot be reached, each with what to do. **Mark handled** closes one.
+- **Warnings** at the top name problems the Factory found, such as a stopped worker, Temporal being down, a stale `start` grant or a superagent that cannot be reached, each with what to do. **Mark handled** closes one. A stopped worker, Temporal being down or a dashboard server that stops answering shows only once it has lasted a minute, since a start or restart clears those by itself; the connection state in the header covers those seconds. Coming back to the tab or the phone app after it was in the background reconnects quietly: the header says Connecting… while it refreshes, with no offline line for the time it was away.
 - **What's new** appears after an update with the release notes and any action the release needs from you.
 - **How to read this** explains every word and colour on the page.
 - The footer shows the state directory, installed release and channel, and any available update.

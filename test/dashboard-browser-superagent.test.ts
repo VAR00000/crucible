@@ -331,6 +331,7 @@ for(const width of [390,1440])test(`Superagent events and action log stay short 
     await line.getByText('Detected',{exact:true}).waitFor();
     // The log opens to 20 grouped entries, folds repeats and hides reads by default.
     await log.locator('> summary').click();
+    await log.locator('.superagent-log-entry').nth(19).waitFor();
     assert.equal(await log.locator('.superagent-log-entry').count(),20);
     assert.ok(await log.locator('.superagent-day').count()>=1);
     assert.equal(await log.getByText('watch list',{exact:false}).count(),0);
@@ -338,6 +339,7 @@ for(const width of [390,1440])test(`Superagent events and action log stay short 
     await log.getByText(/watch list × \d+/).first().waitFor();
     assert.equal(await log.locator('.superagent-log-entry').count(),20);
     await log.getByRole('button',{name:'Show 20 more'}).click();
+    await log.locator('.superagent-log-entry').nth(39).waitFor();
     assert.equal(await log.locator('.superagent-log-entry').count(),40);
     // Refusals stay in the default view.
     await log.getByRole('combobox',{name:'Show'}).selectOption({label:'Decisions and changes'});
@@ -404,5 +406,140 @@ test('a decision link opens the collapsed, filtered action log at its entry',asy
     await entry.waitFor();
     assert.equal(await entry.locator('details').evaluate(node=>(node as HTMLDetailsElement).open),true);
     assert.equal(await entry.isVisible(),true);
+  }finally{await page.close();}
+});
+
+test('the action log asks the server for each page and filter instead of holding the whole log (#926)',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const snapshot=longSnapshot();
+  const page=await open('phone-hold-after-replan',{width:1016,snapshot});
+  const asked:string[]=[];
+  page.on('request',request=>{if(request.url().includes('/api/superagent-log'))asked.push(new URL(request.url()).search);});
+  try{
+    const shipped=page.waitForResponse(response=>response.url().endsWith('/api/dashboard')&&response.ok());
+    await page.goto(base+'/superagent');
+    const body=JSON.parse(await (await shipped).text()).snapshot.superagent;
+    assert.equal(body.log.length,50,'a poll carries only the newest rows of the 500');
+    assert.equal(body.logTotal,500);
+    const log=page.locator('.superagent-log');
+    await log.waitFor();
+    assert.deepEqual(asked,[],'a closed log asks for nothing');
+    await log.locator('> summary').click();
+    await log.locator('.superagent-log-entry').nth(19).waitFor();
+    assert.match(asked.at(-1)!,/filter=changes/);
+    await log.getByRole('combobox',{name:'Show'}).selectOption({label:'Everything'});
+    await log.getByText(/watch list × \d+/).first().waitFor();
+    assert.match(asked.at(-1)!,/filter=all/);
+    await log.getByRole('button',{name:'Show 20 more'}).click();
+    await log.locator('.superagent-log-entry').nth(39).waitFor();
+    assert.match(asked.at(-1)!,/before=\d+/);
+    assert.match(asked.at(-1)!,/limit=20/);
+  }finally{await page.close();}
+});
+
+test('the Superagent page shows how old the reach answer is and marks it stale when old, when the page stopped polling, or when the server is gone (#928)',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const snapshot=superagentDashboardSnapshot(structuredClone(states['phone-hold-after-replan']!),now);
+  const page=await open('phone-hold-after-replan',{width:1016,snapshot});
+  try{
+    await page.goto(base+'/superagent');
+    const age=page.locator('.superagent-reach-age');
+    await age.waitFor();
+    await page.locator('.superagent-state[data-reach]').first().waitFor();
+    assert.match(await age.innerText(),/^Reach checked \d+ s ago\.$/);
+    assert.equal(await age.getAttribute('data-stale'),'false');
+    assert.doesNotMatch(await page.locator('.superagent-state[data-reach]').first().innerText(),/as of/);
+    // The server's answer is old: the page says so and no longer shows each state as current. (The page runs on the test clock.)
+    snapshot.superagent!.reachCheckedAt=new Date(now-10*60_000).toISOString();
+    writeFileSync(fixture,JSON.stringify(snapshot));
+    await nextDashboardPoll(page);
+    await page.locator('.superagent-reach-age[data-stale="true"]').waitFor();
+    assert.match(await age.innerText(),/Reach checked 10 min \d\d s ago\. Out of date: The server last checked this/);
+    assert.match(await page.locator('.superagent-state[data-reach]').first().innerText(),/\(as of 10 min/);
+    assert.equal(await page.locator('.superagent-state.stale').count(),await page.locator('.superagent-state[data-reach]').count());
+    // A fresh answer clears it.
+    snapshot.superagent!.reachCheckedAt=new Date(now).toISOString();
+    writeFileSync(fixture,JSON.stringify(snapshot));
+    await nextDashboardPoll(page);
+    await page.locator('.superagent-reach-age[data-stale="false"]').waitFor();
+    // The page stops hearing from the server: the last answer stays but is marked stale, and its age keeps counting.
+    await page.route('**/api/dashboard',route=>route.abort());
+    await page.clock.runFor(5_000);
+    assert.equal(await age.getAttribute('data-stale'),'false','one failed poll is not an outage: the connection indicator waits 30 s too');
+    await page.clock.runFor(30_000);
+    // The shell hides its content behind "Loading…" while the server is gone, so the mark is read from the page, not its pixels.
+    await page.locator('.superagent-reach-age[data-stale="true"]').waitFor({state:'attached'});
+    assert.match(await age.textContent()??'',/not answering/);
+    assert.match(await page.locator('.superagent-state[data-reach]').first().textContent()??'',/\(as of /);
+  }finally{await page.close();}
+});
+
+test('an old snapshot served again with a problem still reads as stale: the page ages the reach answer by the response time (#928)',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const snapshot=superagentDashboardSnapshot(structuredClone(states['phone-hold-after-replan']!),now);
+  const page=await open('phone-hold-after-replan',{width:1016,snapshot});
+  try{
+    await page.goto(base+'/superagent');
+    await page.locator('.superagent-reach-age[data-stale="false"]').waitFor();
+    // What a server that failed its last refreshes sends: the old snapshot, a problem, and a response stamped now.
+    snapshot.superagent!.reachCheckedAt=new Date(now-10*60_000).toISOString();
+    // A stamp cached inside the old snapshot (as the server once wrote it) would make it read fresh; the response's own time wins.
+    (snapshot.superagent as {reachServedAt?:string}).reachServedAt=snapshot.superagent!.reachCheckedAt;
+    writeFileSync(fixture,JSON.stringify(snapshot));
+    await page.route('**/api/dashboard',async route=>{
+      // The test process cannot resolve the page's *.localhost name: ask the loopback address under the same Host.
+      const request=route.request(),url=new URL(request.url()),
+        response=await route.fetch({url:'http://127.0.0.1:'+url.port+url.pathname,headers:{...request.headers(),host:url.host}}),body=await response.json();
+      await route.fulfill({status:200,body:JSON.stringify({...body,problem:'The dashboard could not read Factory state; showing the last snapshot.'}),
+        headers:{'content-type':'application/json; charset=utf-8','x-served-at':new Date(now).toISOString(),'cache-control':'no-store'}});
+    });
+    await nextDashboardPoll(page);
+    await page.locator('.superagent-reach-age[data-stale="true"]').waitFor();
+    assert.match(await page.locator('.superagent-reach-age').innerText(),/Out of date: The server last checked this 10 min/);
+  }finally{await page.close();}
+});
+
+test('a failed action log read is tried again with the next refresh, and so is a failed decision lookup (#926)',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const snapshot=longSnapshot();
+  snapshot.superagent!.log[400]={...snapshot.superagent!.log[400]!,id:7002,action:'note',event:'old-note',decision:'Old note'};
+  const page=await open('phone-hold-after-replan',{width:1016,snapshot});
+  try{
+    let failing=true;
+    await page.route('**/api/superagent-log*',route=>failing?route.fulfill({status:500,body:'{}'}):route.continue());
+    await page.goto(base+'/superagent');
+    const log=page.locator('.superagent-log');
+    await log.locator('> summary').click();
+    await log.getByText('The action log could not be read. It is tried again with the next refresh.').waitFor();
+    failing=false;
+    await nextDashboardPoll(page);
+    await log.locator('.superagent-log-entry').nth(5).waitFor();
+    // A decision link whose lookup failed on the first read is looked up again, with a quiet log.
+    failing=true;
+    await page.goto(base+'/superagent?decision=7002');
+    await page.locator('#superagent-decision').waitFor();
+    await page.getByText('Decision 7002 is not in the recent action log.').waitFor();
+    failing=false;
+    await nextDashboardPoll(page);
+    await page.locator('#superagent-decision pre',{hasText:'Old note'}).waitFor();
+  }finally{await page.close();}
+});
+
+test('a handled event keeps its outcome after its rows leave the log window, and a link resolved through answers still opens the log (#926)',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const snapshot=longSnapshot();
+  const sa=snapshot.superagent!;
+  sa.log[300]={...sa.log[300]!,id:7003,action:'escalate',result:'escalated',event:'bulk-5',decision:'Escalated it'};
+  const handled=sa.events.find(row=>row.event.id==='bulk-5')!;
+  handled.handledBy=undefined;
+  // The row a link names is in `answers` and far outside the 50-row window of the log.
+  sa.log[301]={...sa.log[301]!,id:7004,action:'note',event:'answered',decision:'Answered row'};
+  sa.answers=[sa.log[301]!];
+  const page=await open('phone-hold-after-replan',{width:1016,snapshot});
+  try{
+    await page.goto(base+'/superagent?decision=7004');
+    await page.locator('.superagent-log li[data-selected="true"]').waitFor();
+    await page.locator('.superagent-handled > summary').click();
+    assert.match(await page.locator('#superagent-event-bulk-5 > details > summary').innerText(),/Handled \(escalated\)/);
   }finally{await page.close();}
 });

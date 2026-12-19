@@ -107,8 +107,13 @@ test('a slow first load says Still connecting; a failed one says Offline and ret
   } catch (error) {await page.close();throw error;}
   const failing = await browser!.newPage({viewport:{width:390,height:844}});
   try {
+    await failing.clock.install({time:now});
     await failing.route('**/api/dashboard',route=>route.abort());
     await signIn(failing);
+    // A tab the system reloads on return often starts before the network: it keeps connecting for 15 s first (#960).
+    await failing.clock.runFor(5_000);
+    assert.equal(await failing.evaluate(()=>document.documentElement.classList.contains('boot-failed')),false);
+    await failing.clock.runFor(12_000);
     await failing.waitForFunction(()=>document.documentElement.classList.contains('boot-failed'));
     assert.equal(await failing.locator('#boot-status').innerText(),'Offline: the dashboard is not answering.');
     const retry = failing.getByRole('button',{name:'Retry'});

@@ -1446,7 +1446,7 @@ export function invocationDirectories(root:string, marker='invocation.json'):str
     let entries;
     try {entries = readdirSync(directory,{withFileTypes:true});} catch {return;}
     if (entries.some(entry=>entry.name===marker)) found.push(directory);
-    for (const entry of entries) if (entry.isDirectory() && !['work','mvp-guard','native-tmp','artifacts'].includes(entry.name)) walk(join(directory,entry.name));
+    for (const entry of entries) if (entry.isDirectory() && !['work','mvp-guard','native-tmp','artifacts','codex-skills'].includes(entry.name)) walk(join(directory,entry.name));
   };
   walk(root);
   return found;

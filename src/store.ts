@@ -975,6 +975,11 @@ export class FactoryStore {
     return JSON.parse(String(row.document)) as Intake;
   }
 
+  /** Every intake id, read without parsing a document. */
+  intakeIds(): string[] {
+    return this.database.prepare('SELECT id FROM intakes').all().map(row => String(row.id));
+  }
+
   intakes(project?: string, decoded?:Map<string,Intake>): Intake[] {
     // The dashboard treats these records as immutable. Compare complete documents so
     // writes that preserve an intake revision are still visible on the next poll.

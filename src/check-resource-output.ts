@@ -35,3 +35,30 @@ export const ENVIRONMENT_UNAVAILABLE_EXIT=75;
 /** Only the wrapper's own last line counts, so a check that merely prints the words is not mistaken for an unreachable environment. */
 export const environmentUnavailableOutput=(output:string)=>
   output.split(/\r?\n/).map(line=>line.trim()).filter(Boolean).at(-1)?.startsWith(environmentUnavailableMarker)===true;
+
+/**
+ * The escaped-defect note (#856): an environment check failed on a candidate whose local checks all passed, so a local
+ * check was missing. It is one of the at most two lessons a repair may add. The owner, who alone changes `checks`, is
+ * told through `escapedDefectSuggestion`, not through the Developer.
+ */
+export function escapedDefectNote(environmentCheck:string,environment:string,passedLocalChecks:readonly string[]):string{
+  return `Escaped defect: environment check ${environmentCheck} (${environment}) failed although every local check passed on this candidate (${passedLocalChecks.join(', ')||'none recorded'}). `+
+    'After fixing the cause, add one line to .factory/lessons.md (one of the at most two lessons, file within 40 lines) naming the local check that would have caught it, or the check that does not exist yet, and ending with this ticket. '+
+    'Never edit the project\'s `checks` yourself.';
+}
+
+/** The suggested check the owner sees on the ticket for the same escaped defect. */
+export function escapedDefectSuggestion(environmentCheck:string,environment:string,passedLocalChecks:readonly string[]):string{
+  return `Environment check ${environmentCheck} (${environment}) failed after the local checks passed (${passedLocalChecks.join(', ')}). Consider adding a local check that would catch this defect before the environment run.`.slice(0,500);
+}
+
+/**
+ * The environment profile an environment check runs against, read from the wrapper's own arguments, so the check's
+ * invocation (whose identity is compared against retained receipts) carries nothing extra for it.
+ */
+export function checkEnvironment(check:{args?:readonly string[]}):string|undefined{
+  const [wrapper,spec]=check.args??[];
+  if(!/[\\/]environment-check-cli\.(ts|js)$/.test(wrapper??'')||typeof spec!=='string')return;
+  try{const {environment}=JSON.parse(spec) as {environment?:unknown};return typeof environment==='string'?environment:undefined;}
+  catch{return;}
+}

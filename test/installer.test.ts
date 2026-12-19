@@ -25,6 +25,7 @@ import {readQuestions} from '../src/installer-questions.ts';
 import {installationFile, installationStateTask, knownInstallationStates, readInstallation, registerInstallation, registerInstallationState, samePath} from '../src/installation-profile.ts';
 import {writeNativeLaunch} from '../src/native-launch-environment.ts';
 import {processIdentity} from '../src/process-identity.ts';
+import {readAppliedUpdates} from '../src/update-applied.ts';
 import {FactoryStore} from '../src/store.ts';
 import {GitDelivery} from '../src/git.ts';
 import {codebaseMemoryProjectId} from '../src/codebase-memory.ts';
@@ -2293,6 +2294,11 @@ test('production scenario #870: update keeps a running 26-ticket goal when its w
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
   f.system.linked = () => ({root: f.root, valid: true});
+  const second = join(f.base, 'second state');
+  mkdirSync(second);
+  new FactoryStore(join(second, 'factory.sqlite')).close();
+  registerInstallationState(readInstallation(f.root)!, second);
+  f.system.knownStates = async () => [f.state, second];
   const goal = {workflowId: 'goal-26-tickets', state: f.state, title: 'Build the shop'};
   f.system.active = async () => [goal];
   const open = [goal.workflowId, 'goal-26-tickets/outcome/1'].map(workflowId => ({state: f.state, address: '127.0.0.1:7233',
@@ -2319,6 +2325,8 @@ test('production scenario #870: update keeps a running 26-ticket goal when its w
   assert.deepEqual(events, ['check 4.6.0', 'verify', 'activate', 'close'], 'checked again just before the worker stops');
   assert.deepEqual(carried, open, 'the activator lets exactly these goals stay open');
   assert.equal(readReleaseHistory(f.state).at(-1)?.version, '4.6.0');
+  // The update covers every state it migrated, so each state's chats are told about it (#905).
+  for (const state of [f.state, second]) assert.deepEqual(readAppliedUpdates(state).map(item => item.to), ['4.6.0'], state);
 
   // A goal that moved on since the preflight and no longer replays stops the update before anything is stopped.
   events.length = 0;

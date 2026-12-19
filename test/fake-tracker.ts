@@ -5,6 +5,7 @@ import {join} from 'node:path';
 export function fakeTrackerTools(root:string){
   const log=join(root,'calls.jsonl'),script=join(root,'fake-tracker.mjs');
   writeFileSync(script,`import {appendFileSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
 const [tool,...args]=process.argv.slice(2);let stdin='';
 try{stdin=readFileSync(0,'utf8');}catch{}
 const option=name=>args[args.indexOf(name)+1];
@@ -22,17 +23,20 @@ const parameters=flag=>{
 };
 if(tool==='az'&&args[0]==='devops'&&args[1]==='invoke'){
   const routes=parameters('--route-parameters'),query=parameters('--query-parameters');
-  const accepted={wiql:{POST:[['project'],[]]},workItemsBatch:{POST:[['project'],[]]},workItemTypes:{GET:[['project'],[]]},
+  const accepted={wiql:{POST:[['project'],[]]},workItemsBatch:{POST:[['project'],[]]},
+    commits:{GET:[['project','repositoryId'],['searchCriteria.itemVersion.versionType','searchCriteria.itemVersion.version','searchCriteria.$top','searchCriteria.includeWorkItems','searchCriteria.ids']]},workItemTypes:{GET:[['project'],[]]},
     workItemTypeStates:{GET:[['project','type'],[]]},comments:{GET:[['project','workItemId'],['continuationToken']]},
     workItems:{GET:[['project'],['ids','fields','errorPolicy']],POST:[['project','type'],['validateOnly']],PATCH:[['project','id'],[]]}}[resource]?.[method];
   const wrong=!accepted?['resource '+resource+' '+method]:[
     ...accepted[0].filter(name=>!(name in routes)).map(name=>'missing route parameter '+name),
     ...Object.keys(routes).filter(name=>!accepted[0].includes(name)).map(name=>'unknown route parameter '+name),
     ...Object.keys(query).filter(name=>!accepted[1].includes(name)).map(name=>'unknown query parameter '+name)];
-  if(option('--area')!=='wit')wrong.push('area '+option('--area'));
+  if(option('--area')!==(resource==='commits'?'git':'wit'))wrong.push('area '+option('--area'));
+  // The reference says commits ids "may not be combined with other parameters".
+  if(resource==='commits'&&'searchCriteria.ids' in query&&Object.keys(query).length>1)wrong.push('searchCriteria.ids combined with other parameters');
   if(wrong.length){process.stderr.write('fake az devops invoke: '+wrong.join(', '));process.exit(2);}
 }
-if(tool==='az'&&process.env.FAKE_AZ_SLEEP_MS)await new Promise(resolve=>setTimeout(resolve,Number(process.env.FAKE_AZ_SLEEP_MS)));
+if(tool==='az'&&process.env.FAKE_AZ_SLEEP_MS&&(!process.env.FAKE_AZ_SLEEP_ONLY||process.env.FAKE_AZ_SLEEP_ONLY===action))await new Promise(resolve=>setTimeout(resolve,Number(process.env.FAKE_AZ_SLEEP_MS)));
 // FAKE_AZ_FAIL_ONCE="<action>:<message>" fails the first call of that action (create, workItemTypes, ...) with the message.
 if(tool==='az'&&process.env.FAKE_AZ_FAIL_ONCE){
   const [once,...text]=process.env.FAKE_AZ_FAIL_ONCE.split(':'),marker=process.env.FAKE_TRACKER_LOG+'.failed-once';
@@ -184,6 +188,20 @@ if(tool==='gh'){
       await new Promise(resolve=>process.stdout.write(JSON.stringify(linked.map(id=>({id,url:org+'/_apis/wit/workItems/'+id}))),resolve));
       process.exit(0);
     }
+  }
+  // Commits' Development links (#933): FAKE_AZ_COMMIT_ITEMS maps a commit id to the work items whose ArtifactLink names it.
+  if(args[0]==='devops'&&option('--resource')==='commits'){
+    const linked=JSON.parse(process.env.FAKE_AZ_COMMIT_ITEMS??'{}'),query=parameters('--query-parameters');
+    if(query['searchCriteria.itemVersion.versionType']!=='commit'||!/^[0-9a-f]{40,64}$/.test(query['searchCriteria.itemVersion.version']??'')){
+      process.stderr.write('fake commits: itemVersion must be a commit id');process.exit(1);}
+    // History back from the version, as Azure Repos walks it: the fake reads the repository it runs in.
+    let history;
+    try{history=execFileSync('git',['rev-list','-n',query['searchCriteria.$top']??'100',query['searchCriteria.itemVersion.version']],{encoding:'utf8'}).split(/\\s+/).filter(Boolean);}
+    catch{process.stderr.write('TF401019: The Git commit does not exist or you are not authorized');process.exit(1);}
+    const include=query['searchCriteria.includeWorkItems']==='true';
+    await new Promise(resolve=>process.stdout.write(JSON.stringify({count:history.length,value:history.map(id=>({commitId:id,
+      ...(include?{workItems:(linked[id]??[]).map(item=>({id:String(item),url:'https://dev.azure.com/acme/_apis/wit/workItems/'+item}))}:{})}))}),resolve));
+    process.exit(0);
   }
   // Without a shared project the parent tree query (#79) finds only its root; it never reaches the work item writes below (#80).
   if(args[0]==='devops'&&option('--resource')==='wiql'){

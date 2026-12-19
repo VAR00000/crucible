@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import type {CodebaseMemoryExpectation} from './codebase-memory.ts';
 import {resolveCodebaseMemoryLimits,type CodebaseMemoryLimits} from './codebase-memory-limits.ts';
 import {processIdentity} from './process-identity.ts';
-import {workerJobMembership} from './windows-job.ts';
+import {stopOwnedProcess,workerJobMembership} from './windows-job.ts';
 import {indexInvocationCodebaseMemory,previouslyIndexedHead,readHead} from './codebase-memory-hooks.ts';
 
 /**
@@ -80,15 +80,39 @@ export function processAlive(pid:number|undefined,identity?:string,job?:string):
 }
 type Alive=(pid:number|undefined,identity?:string,job?:string)=>boolean;
 
+/**
+ * A recorded runner that is still the same process (pid and creation identity) but sits outside the worker's job: a hard crash of an earlier worker took its
+ * job away and left the runner running, where the job's own shutdown can never reach it. Only a verified runner is stopped, through the identity-matched stop
+ * (never a bare pid, never a parent-pid tree); anything else is left alone. Returns whether such a runner was found and stopped. Never throws.
+ */
+export function stopOrphanedRunner(pid:number|undefined,identity:string|undefined,job:string|undefined,
+ membership:(job:string,pid:number,identity:string)=>string=workerJobMembership,
+ stop:(pid:number,identity:string)=>string=stopOwnedProcess):boolean{
+ if(pid===undefined||identity===undefined||job===undefined)return false;
+ try{return membership(job,pid,identity)==='unowned'&&stop(pid,identity)==='stopped';}catch{return false;}
+}
+const ORPHAN_ERROR='The refresh runner was orphaned by an earlier worker that ended without stopping it; it was stopped (its identity was verified).';
+
 /** A `running` state whose runner has exited, or that outlived the ceiling, was interrupted (restart, kill): it becomes `failed`. */
 export function reconcileRefreshState(directory:string,limits:CodebaseMemoryLimits=resolveCodebaseMemoryLimits(),
- alive:Alive=processAlive,now=Date.now(),job?:string):RefreshState|undefined{
+ alive:Alive=processAlive,now=Date.now(),job?:string,stopOrphan:typeof stopOrphanedRunner=stopOrphanedRunner):RefreshState|undefined{
  const state=readRefreshState(directory);
  if(state?.status!=='running')return state;
  const outlived=now-state.startedAt>limits.ceilingMinutes*60_000+60_000;
  if(alive(state.pid,state.identity,job)&&!outlived)return state;
- const failed:RefreshState={...state,status:'failed',finishedAt:now,error:'The refresh runner is gone: it was interrupted before it finished (the worker restarted or stopped it).'};
+ // With a worker job (Windows), a live runner outside it is invisible to the check above; stop it rather than leave it holding the graph lease.
+ const orphaned=job!==undefined&&stopOrphan(state.pid,state.identity,job);
+ const failed:RefreshState={...state,status:'failed',finishedAt:now,error:orphaned?ORPHAN_ERROR:'The refresh runner is gone: it was interrupted before it finished (the worker restarted or stopped it).'};
  writeState(directory,failed);return failed;
+}
+
+/**
+ * Before a worker indexes: a refresh runner an earlier worker of this invocation left behind (Windows: alive but outside this worker's job)
+ * holds the graph lease, which would refuse the new worker's index for its whole life. It is reconciled and, if orphaned, stopped.
+ */
+export function reconcileStartupRefresh(directory:string,invocation:string,platform:NodeJS.Platform=process.platform,
+ alive:Alive=processAlive,stopOrphan:typeof stopOrphanedRunner=stopOrphanedRunner):RefreshState|undefined{
+ return reconcileRefreshState(directory,undefined,alive,Date.now(),platform==='win32'?invocation:undefined,stopOrphan);
 }
 
 /** What the worker is told after a commit: the graph's commit against HEAD, and what happened to the last refresh. */

@@ -35,6 +35,9 @@ if [ "$1" = api ]; then
       printf '{"tagName":"%s","isDraft":false,"isPrerelease":%s,"publishedAt":"2024-01-01T00:00:00Z"}\\n' "\${2##*/releases/tags/}" "$prerelease" ;;
     */actions/workflows/ci.yml/runs*)
       if [ -f "$FAKE_GH_LOG.ci-history" ]; then cat "$FAKE_GH_LOG.ci-history"; else printf '{"workflow_runs":[]}\\n'; fi ;;
+    */actions/runs/*/artifacts*)
+      if [ -f "$FAKE_GH_LOG.artifacts-failed" ]; then echo 'HTTP 500: Server Error' >&2; exit 1; fi
+      if [ -f "$FAKE_GH_LOG.artifacts" ]; then cat "$FAKE_GH_LOG.artifacts"; else printf '{"artifacts":[]}\\n'; fi ;;
     */actions/runs*)
       if [ -f "$FAKE_GH_LOG.workflow-runs" ]; then cat "$FAKE_GH_LOG.workflow-runs"; else printf '[]\\n'; fi ;;
     */releases)
@@ -144,6 +147,11 @@ class FakeGh {
         Console.WriteLine(File.Exists(log + ".ci-history") ? File.ReadAllText(log + ".ci-history") : "{\\"workflow_runs\\":[]}");
         return 0;
       }
+      if (args[1].Contains("/actions/runs/") && args[1].Contains("/artifacts")) {
+        if (File.Exists(log + ".artifacts-failed")) { Console.Error.WriteLine("HTTP 500: Server Error"); return 1; }
+        Console.WriteLine(File.Exists(log + ".artifacts") ? File.ReadAllText(log + ".artifacts") : "{\\"artifacts\\":[]}");
+        return 0;
+      }
       if (args[1].Contains("/actions/runs")) {
         Console.WriteLine(File.Exists(log + ".workflow-runs") ? File.ReadAllText(log + ".workflow-runs") : "[]");
         return 0;
@@ -235,9 +243,9 @@ export function fixture(t: TestContext, {published = true, smoke = true} = {}) {
   const checks = (names:(string|{name:string,bucket:string})[]) => writeFileSync(log+'.checks',
     JSON.stringify(names.map(check=>typeof check === 'string' ? {name:check,bucket:'pass'} : check)));
   checks(['ci']);
-  const ci = (branch: string, commit: string, status = 'completed', conclusion = 'success', watched = false) => {
+  const ci = (branch: string, commit: string, status = 'completed', conclusion = 'success', watched = false, attempt = 1) => {
     writeFileSync(log+'.ci.'+branch+'.'+commit+(watched ? '.watched' : ''), JSON.stringify([{
-      databaseId: 620, event: 'push', headBranch: branch, headSha: commit, status, conclusion,
+      attempt, databaseId: 620, event: 'push', headBranch: branch, headSha: commit, status, conclusion,
       url: 'https://example.test/public/actions/runs/620',
     }]));
   };

@@ -65,10 +65,11 @@ fi
 
 command -v cc >/dev/null 2>&1 || say "warning: no C compiler (cc); fixture builds will skip"
 
-# Herdr Core.
+# Herdr Core, at the version upstream.json pins (the install script honours HC_VERSION).
 if [ ! -x "$HOME/.local/bin/herdr-core" ]; then
-  say "installing Herdr Core"
-  curl -fsSL https://releases.herdr.dev/core/install.sh | sh
+  core=$(node -p "require('$repo/upstream.json').herdrCore.version")
+  say "installing Herdr Core $core"
+  curl -fsSL https://releases.herdr.dev/core/install.sh | HC_VERSION="$core" sh
 fi
 
 cd "$repo"

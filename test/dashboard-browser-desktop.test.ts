@@ -578,9 +578,11 @@ for (const width of [390,1440]) {
     for (const path of ['/', '/projects']) {
       const page = await open('running',{...options,path,snapshot});
       try {
+        // A stopped worker shows once it has lasted a minute (#958).
+        await page.clock.runFor(61_000);
         const fold = page.locator('#banners .banner-fold');
         const summary = fold.locator('summary');
-        assert.equal(await summary.innerText(),'2 warnings');
+        await page.waitForFunction(()=>document.querySelector('#banners .banner-fold summary')?.textContent==='2 warnings');
         const banners = fold.locator('.banner');
         assert.equal(await banners.first().isVisible(),false);
         await summary.click();

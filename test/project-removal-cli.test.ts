@@ -85,3 +85,40 @@ test('a superagent with owner authority previews and removes its project with --
   assert.match(bare.stderr,/--as/);
   assert.deepEqual(projects(),['other']);
 });
+
+// Public #69 follow-up (#925): an identity scoped only to the removed project is kept, and says so.
+test('a kept identity scoped to the removed project is logged, announced and listed as having no projects, for the owner and with --as',async t=>{
+  const {queue,run,projects,dismiss,token}=setup(t);
+  await queue.requirePrivateSuperagentQueue();
+  queue.installSuperagent({name:'sampler',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('sa_'+randomBytes(32).toString('base64url')),...limits,project:'sample'});
+  queue.installSuperagent({name:'roamer',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('sa_'+randomBytes(32).toString('base64url')),...limits,project:'other'});
+  const before=JSON.parse(run(['superagent','list','--json']).stdout) as {name:string;noProjects?:boolean}[];
+  assert.ok(before.every(item=>!item.noProjects),'no identity is flagged while its project exists');
+  dismiss();
+  queue.superagents.permissions('lookout',['owner'],[],{project:'sample'});
+  const done=run(['project','remove','sample','--confirm','sample'],'lookout');
+  assert.equal(done.status,0,done.stderr);
+  assert.match(done.stdout,/sampler is kept but has no projects now/);
+  assert.doesNotMatch(done.stdout,/roamer/);
+  assert.deepEqual(projects(),['other']);
+  const log=queue.superagents.log();
+  assert.ok(log.some(row=>row.action==='scope ended'&&row.superagent==='owner'&&/sampler/.test(row.reason??'')),JSON.stringify(log));
+  const listed=JSON.parse(run(['superagent','list','--json']).stdout) as {name:string;noProjects?:boolean}[];
+  assert.equal(listed.find(item=>item.name==='sampler')?.noProjects,true);
+  assert.equal(listed.find(item=>item.name==='roamer')?.noProjects,undefined);
+  // A goal-scoped identity whose goal does not exist hears nothing either.
+  queue.installSuperagent({name:'ghost',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('sa_'+randomBytes(32).toString('base64url')),...limits,project:'other',goal:'gone-goal'});
+  const ghost=run(['superagent','list']).stdout;
+  assert.match(ghost,/ghost[^\n]*\n[^\n]*no projects: its goal gone-goal no longer exists[^\n]*--goal <id> \(or --any-goal\)/);
+  const text=run(['superagent','list']).stdout;
+  assert.match(text,/sampler[^\n]*\n[^\n]*no projects: its project sample is not registered/);
+  assert.match(text,/crucible superagent scope sampler --project <id>/);
+  // The owner's own command says the same.
+  const second=setup(t);
+  second.queue.installSuperagent({name:'sampler',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('sa_'+randomBytes(32).toString('base64url')),...limits,project:'sample'});
+  second.dismiss();
+  const owner=second.run(['project','remove','sample','--confirm','sample','--json']);
+  assert.equal(owner.status,0,owner.stderr);
+  assert.deepEqual(JSON.parse(owner.stdout).identitiesKept,['sampler']);
+  assert.ok(token);
+});

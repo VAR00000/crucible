@@ -15,6 +15,9 @@ export interface ResumeDigest {
   ownerBlockers:{kind:'start-grant';project:string;detail:string;fix:string}[];
   /** Events the connected chat never got, which `superagent resume --as` shows and so clears from the warning (public #83). */
   missed?:{event:string;kind:string;goal:string|null}[];
+  /** Updates `crucible update` finished while the superagent was away, and a note when the dashboard sign-in ran out (public #55 item D). */
+  updates?:{from:string;to:string;at:string}[];
+  dashboardNote?:string;
   next:string;
 }
 
@@ -44,13 +47,15 @@ export function buildResume(snapshot:Pick<SuperagentSnapshot,'registrations'|'ev
 
 /** Adds what only the Factory store or the project files can tell: the verified commit of an ending and stale start grants. */
 export async function completeResume(digest:ResumeDigest,
-  sources:{commit:(goal:string)=>string|undefined;staleGrants:()=>Promise<ResumeDigest['ownerBlockers']>}):Promise<ResumeDigest> {
+  sources:{commit:(goal:string)=>string|undefined;staleGrants:()=>Promise<ResumeDigest['ownerBlockers']>;
+    updates?:()=>{from:string;to:string;at:string}[];dashboardNote?:()=>string|undefined}):Promise<ResumeDigest> {
   const ended=digest.ended.map(item=>{
     const commit=item.goal&&item.state==='delivered'?sources.commit(item.goal):undefined;
     return commit?{...item,commit}:item;
   });
   const ownerBlockers=await sources.staleGrants();
-  return {...digest,ended,ownerBlockers,next:nextAction({...digest,ownerBlockers})};
+  const updates=sources.updates?.()??[],dashboardNote=sources.dashboardNote?.();
+  return {...digest,ended,ownerBlockers,...updates.length?{updates}:{},...dashboardNote?{dashboardNote}:{},next:nextAction({...digest,ownerBlockers})};
 }
 
 function nextAction(digest:Pick<ResumeDigest,'name'|'decisions'|'ownerBlockers'>){
@@ -70,6 +75,8 @@ export function renderResume(digest:ResumeDigest):string {
   const factory=[...digest.factory.downtime.length?[`Factory was down ${duration(down)} (${[...new Set(digest.factory.downtime.map(item=>item.reason))].join(', ')}); deadlines did not run`]:[],
     ...digest.factory.workerExits.length?[`worker exits: ${digest.factory.workerExits.slice(-2).map(item=>`${item.at} ${item.reason}`).join('; ')}`]:[]];
   if(factory.length)lines.push(factory.join('. ')+'.');
+  if(digest.updates?.length)lines.push(`Update applied: ${digest.updates.slice(-2).map(item=>`${item.from} -> ${item.to}`).join('; ')}.`);
+  if(digest.dashboardNote)lines.push(digest.dashboardNote);
   const fixed=lines.join('\n').length+tail.length+digest.next.length+260;
   let room=chatMessageLimit-fixed;
   const list=(title:string,items:string[])=>{

@@ -110,6 +110,11 @@ export function readSuperagentSnapshot(state:string,goals:string[],now=Date.now(
   return readSuperagentQueue(state,copiedState,(queue,legacy)=>queue.snapshot(now,goals,legacy,true));
 }
 
+/** The whole action log, newest first, for the dashboard's paged reads (#926). */
+export function readSuperagentLog(state:string,{copiedState=false}={}){
+  return readSuperagentQueue(state,copiedState,(queue,legacy)=>legacy?[]:queue.log());
+}
+
 const registrationScope=`(project_scope IS NULL OR project_scope=$project)
   AND (goal_scope IS NULL OR goal_scope IN (SELECT value FROM json_each($goals)))`;
 const registrationScopes=`json_extract(r.document,'$.project') AS project_scope,json_extract(r.document,'$.goal') AS goal_scope`;
@@ -742,12 +747,14 @@ export class WatchQueue {
         candidate.outcome??null,candidate.holdType??null,candidate.recipient??null,bannerKey,occurredAt);
     this.setMeta('tail',seq);
     if(!replayOnly){
-      // Registration excludes earlier history. Delivery checks whether a queued ending is already old.
+      // Registration excludes earlier history. Delivery checks whether a queued ending is already old. The ending's time comes from
+      // the Temporal server and the registration's from this host, so an ending within two minutes of the registration counts as after it.
+      const margin=occurredAt&&Number.isFinite(Date.parse(occurredAt))?new Date(Date.parse(occurredAt)+2*60_000).toISOString():occurredAt;
       if(occurredAt)this.db.prepare(`INSERT INTO watch_priority_reads(name,seq)
         SELECT r.name,e.seq FROM watch_registrations r JOIN watch_events e ON e.seq=?
         WHERE r.created>? AND 'goal-ended' IN (SELECT value FROM json_each(r.document,'$.events'))
           AND (json_extract(r.document,'$.project') IS NULL OR json_extract(r.document,'$.project')=e.project)
-          AND (json_extract(r.document,'$.goal') IS NULL OR json_extract(r.document,'$.goal')=e.goal)`).run(seq,occurredAt);
+          AND (json_extract(r.document,'$.goal') IS NULL OR json_extract(r.document,'$.goal')=e.goal)`).run(seq,margin);
       if(event.kind==='goal-ended'&&event.goal)this.superagents.resumeDeferredForGoal(event.goal,Date.parse(time));
       this.superagents.observeEvent(seq,{...candidate,event},Date.parse(time),ownerNotice(event.kind)&&this.detectorRunning());
       if(ownerNotice(event.kind))this.recordOwnerWake(event.id,event.id);
@@ -1055,6 +1062,9 @@ export class WatchQueue {
       const result=removeWatchProject(this.db,project,goals);
       for(const identity of result.grants)
         this.superagents.append({superagent:'owner',action:'revoke owner',reason:`${identity} · ${project}`,decision:'Project removed',result:'ok'},now);
+      for(const identity of result.keptIdentities)
+        this.superagents.append({superagent:'owner',action:'scope ended',reason:`${identity} · ${project}`,
+          decision:'Project removed; the identity is kept with no projects until it is scoped again',result:'ok'},now);
       this.superagents.append({superagent:audit.actor,action:'project remove',reason:audit.reason,decision:audit.decision,result:'ok',
         ...audit.authority?{authority:audit.authority}:{}},now);
       return result;
@@ -1133,14 +1143,17 @@ export class WatchQueue {
   wakeEventsAfter(cursor:number,queuedHolds?:number[]){
     const tail=this.tail(),after=cursor>tail?0:cursor;
     const rows=this.db.prepare(`SELECT e.seq,e.id,e.kind,json_extract(e.body,'$.time') AS time,
-        json_extract(e.body,'$.reason') AS reason,${phoneHold} AS hold,
+        json_extract(e.body,'$.reason') AS reason,${phoneHold} AS hold,coalesce(e.goal,source.goal) AS goal,
+        coalesce(json_extract(e.body,'$.ticket'),json_extract(source.body,'$.ticket')) AS ticket,
+        json_extract(e.body,'$.state') AS state,
         e.kind='escalation' AND json_extract(e.body,'$.relatedEvent') IS NULL AS standalone,
         e.id IS (${holdWake}) AS ownerWake
       FROM watch_events e ${eventSource}
       WHERE e.seq<=$tail AND e.replay_only=0 AND e.kind IN (SELECT value FROM json_each($kinds))
         AND ${queuedHolds?'e.seq>$after':`(e.seq>$after OR e.kind IN ${ownerNoticeKinds} OR e.kind='escalation')`}
       ORDER BY e.seq`).all({$after:after,$tail:tail,$kinds:JSON.stringify(wakeKinds)}) as
-        {seq:number;id:string;kind:WakeKind;time:string;reason:string;hold:number|null;standalone:number;ownerWake:number}[];
+        {seq:number;id:string;kind:WakeKind;time:string;reason:string;hold:number|null;standalone:number;ownerWake:number;
+          goal:string|null;ticket:string|null;state:string|null}[];
     const live=queuedHolds?this.db.prepare(`SELECT e.seq FROM watch_events e
       WHERE e.seq IN (SELECT value FROM json_each(?))
       AND (EXISTS (SELECT 1 FROM watch_open_holds h WHERE h.seq=e.seq)
@@ -1148,7 +1161,12 @@ export class WatchQueue {
       .all(JSON.stringify(queuedHolds)).map(row=>Number(row.seq)):[];
     const closedWarnings=this.db.prepare(`SELECT e.id FROM watch_events e JOIN watch_superagent_work w USING(seq)
       WHERE e.replay_only=1 AND w.warning_handled_at IS NOT NULL`).all().map(row=>String(row.id));
-    return {cursor:tail,events:rows.filter(event=>event.seq>after),holds:rows.filter(event=>event.hold!==null),live,closedWarnings};
+    // Warnings the latest observation still shows: a phone push for a warning waits a while and is dropped if the warning clears first (#952).
+    const checkpoint=this.db.prepare('SELECT document FROM watch_checkpoint WHERE id=1').get();
+    const shown=checkpoint?(JSON.parse(String(checkpoint.document)) as ObservationState).edges.map(([key])=>createHash('sha256').update(key).digest('hex')):[];
+    const showingWarnings=this.db.prepare(`SELECT id FROM watch_events WHERE kind='banner' AND replay_only=0
+      AND banner_key IN (SELECT value FROM json_each(?))`).all(JSON.stringify(shown)).map(row=>String(row.id));
+    return {cursor:tail,events:rows.filter(event=>event.seq>after),holds:rows.filter(event=>event.hold!==null),live,closedWarnings,showingWarnings};
   }
 
   private prune(cutoff:string) {
@@ -1824,7 +1842,7 @@ export class WatchQueue {
     if(chat.lease_until>now)return 'connected';
     if(this.chatReplacement(name,now))return 'send';
     if(this.superagents.paused(name))return 'connected';
-    if(chat.retry_at<=now&&this.chatEvent(name))return 'send';
+    if(chat.retry_at<=now&&(this.chatEvent(name)||this.superagents.bootResumeDue(name)))return 'send';
     return chat.failure?'fallback':'connected';
   }
 
@@ -1834,11 +1852,14 @@ export class WatchQueue {
       if(!chat||chat.lease_until>now)return;
       const replacement=this.chatReplacement(name,now);
       if(!replacement&&chat.retry_at<=now&&!this.superagents.paused(name))this.dropUnclaimableChatEvents(name,now);
-      const event=!replacement&&chat.retry_at<=now&&!this.superagents.paused(name)?this.chatEvent(name):undefined;
-      if(!replacement&&!event)return;
+      const idle=!replacement&&chat.retry_at<=now&&!this.superagents.paused(name);
+      const event=idle?this.chatEvent(name):undefined;
+      // A boot owes the chat its digest even when nothing is queued (public #55 item E).
+      const boot=idle&&this.superagents.bootResumeDue(name);
+      if(!replacement&&!event&&!boot)return;
       let backlog=!replacement?this.chatBacklog(name):[];
       let digest:ResumeDigest|undefined;
-      if(backlog.length){
+      if(backlog.length||boot){
         // Only what the digest lists may be marked sent; anything else stays queued and goes out on its own.
         digest=this.resumeDigest(name,now);
         const listed=new Set([...digest.decisions.map(item=>item.event),...digest.ended.map(item=>item.event),...digest.waiting.map(item=>item.event)]);
@@ -1847,12 +1868,44 @@ export class WatchQueue {
       const lease=randomUUID();
       this.db.prepare('UPDATE watch_superagent_chats SET lease=?,lease_until=? WHERE name=?').run(lease,now+leaseMs,name);
       const claim={name,tool:this.superagents.credential(name).tool,lease,generation:chat.generation};
-      if(backlog.length>=chatSummaryMinimum||backlog.length>0&&this.superagents.resumePending(name))return {...claim,attempt:chat.attempts+1,session:chat.session,sessionId:chat.session_id,
-        summary:{events:backlog,digest:digest!},eventId:'chat-summary-'+backlog[0]!.id};
+      if(backlog.length>=chatSummaryMinimum||(backlog.length>0||boot)&&this.superagents.resumePending(name))return {...claim,attempt:chat.attempts+1,session:chat.session,sessionId:chat.session_id,
+        summary:{events:backlog,digest:digest!},eventId:'chat-summary-'+(backlog[0]?.id??'boot-'+(this.meta('boot-instance')??now))};
       if(replacement)return {...claim,attempt:replacement.attempts+1,session:replacement.session,sessionId:replacement.session_id,replacement:replacement.id,
         eventId:replacement.event_id??`chat-replacement-${replacement.id}`};
       return {...claim,attempt:chat.attempts+1,session:chat.session,sessionId:chat.session_id,seq:event!.seq,
         event:JSON.parse(this.output.text(event!.body)) as WatchEvent};
+    });
+  }
+
+  /**
+   * The boot step: the dashboard instance `key` came up, so every connected chat is owed one resume digest, sent by the delivery
+   * path that carries every chat message. It is owed only when the Factory was down since the last digest (a recorded downtime, the
+   * same measure `reportDetector` uses), so a dashboard restart without downtime queues nothing, and the same instance never queues
+   * it twice. Returns the chats it queued (public #55 item E, #905).
+   */
+  bootResume(key:string,now=Date.now()):string[] {
+    // Only a new instance reports: the 5-minute --ensure repeats this call with the same key.
+    if(this.meta('boot-instance')===key)return [];
+    // The dashboard's first detector report may not have happened yet; record the silence before it here, as that report would.
+    this.reportDetector(now);
+    return this.change(()=>{
+      if(this.meta('boot-instance')===key)return [];
+      this.setMeta('boot-instance',key);
+      const last=Number(this.meta('boot-digest')??0);
+      const downtime=this.superagents.downtime();
+      if(!downtime.some(item=>item.to>last))return [];
+      this.setMeta('boot-digest',now);
+      const downEnd=Math.max(...downtime.map(item=>item.to));
+      const queued:string[]=[];
+      const names=(this.db.prepare('SELECT name,last_delivery FROM watch_superagent_chats').all() as {name:string;last_delivery:number|null}[]);
+      for(const {name,last_delivery} of names){
+        // A chat that ran `superagent resume --as` after the downtime ended has already been told about it.
+        const covered=this.superagents.resumeCovered(name);
+        if(covered!==undefined&&covered>downEnd)continue;
+        this.superagents.noteBoot(name,Math.max(Number(last_delivery??0),covered??0)||this.superagents.resumeSince(name),now);
+        queued.push(name);
+      }
+      return queued;
     });
   }
 
@@ -1877,7 +1930,7 @@ export class WatchQueue {
       }else{
         if(!failure){
           const sent='summary' in claim?claim.summary.events:[{seq:claim.seq,kind:claim.event.kind}];
-          if('summary' in claim)this.superagents.clearResumePending(claim.name);
+          if('summary' in claim)this.superagents.clearResumePending(claim.name,now);
           else this.superagents.clearResumeGap(claim.name);
           for(const {seq,kind} of sent){
             this.db.prepare(`INSERT OR IGNORE INTO watch_superagent_chat_sent(name,seq)

@@ -100,21 +100,16 @@ const {DashboardData}=await import(from('src/dashboard-data.ts'));
 const {FactoryStore}=await import(from('src/store.ts'));
 const {WatchQueue}=await import(from('src/watch-queue.ts'));
 const {performAction}=await import(from('src/dashboard-actions.ts'));
-// Install Codebase Memory at a pinned release before setup, so the workers get a ready graph. Setup itself asks GitHub for the latest
-// release, which some networks refuse while they still serve a named release's download (such as cloud development containers).
+// Install Codebase Memory at the pinned release before setup, so the workers get a ready graph.
 if(!input['no-codebase-memory']){
-  const {installCodebaseMemory,installedCodebaseMemory,CODEBASE_MEMORY_RELEASES}=await import(from('src/codebase-memory.ts'));
+  const {installCodebaseMemory,installedCodebaseMemory}=await import(from('src/codebase-memory.ts'));
+  const {readUpstreamPins}=await import(from('src/upstream-pins.ts'));
   if(!await installedCodebaseMemory(env.LOCALAPPDATA)){
-    // Newest release first; a release whose binary does not run here (an older C library, say) gives way to the one before it.
-    const tags=input['codebase-memory-version']?[input['codebase-memory-version']]:execFileSync('git',['ls-remote','--tags','--refs',CODEBASE_MEMORY_RELEASES.replace(/\/releases$/,'')],{encoding:'utf8'})
-      .split('\n').map(line=>line.split('refs/tags/v')[1]).filter(tag=>/^\d+\.\d+\.\d+$/.test(tag??''))
-      .sort((a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Number);return y[0]-x[0]||y[1]-x[1]||y[2]-x[2];}).slice(0,4);
-    let installed,problem='no release tag was found';
-    for(const version of tags){
-      try{installed=await installCodebaseMemory(env.LOCALAPPDATA,version.replace(/^v/,''));break;}
-      catch(error){problem=`${version}: ${String(error).split('\n')[0].slice(0,300)}`;console.log(`${new Date().toISOString()} Codebase Memory ${problem}`);}
-    }
-    if(!installed)throw Error(`Codebase Memory could not be installed (${problem}); pass --codebase-memory-version or --no-codebase-memory.`);
+    // The release upstream.json pins, unless one is named.
+    const version=input['codebase-memory-version']??readUpstreamPins().codebaseMemory.version;
+    let installed;
+    try{installed=await installCodebaseMemory(env.LOCALAPPDATA,version.replace(/^v/,''));}
+    catch(error){throw Error(`Codebase Memory ${version} could not be installed (${String(error).split('\n')[0].slice(0,300)}); pass --codebase-memory-version or --no-codebase-memory.`);}
     console.log(`${new Date().toISOString()} Codebase Memory ${installed.version} installed`);
   }
 }

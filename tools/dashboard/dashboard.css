@@ -519,3 +519,6 @@ html.sheet-open, html.sheet-open body { overflow:hidden; overscroll-behavior:non
 .remove-project .remove-preview { white-space:pre-wrap; overflow-wrap:anywhere; max-width:100%; max-height:50vh; overflow:auto; margin:8px 0; }
 .remove-project label { display:flex; align-items:flex-start; gap:8px; margin:8px 0; overflow-wrap:anywhere; }
 .remove-project input[type=text] { width:100%; box-sizing:border-box; }
+.superagent-state.stale { color:var(--muted); font-style:italic; }
+.superagent-reach-age { margin:.1rem 0 0; }
+.superagent-reach-age.stale { color:var(--blocked); font-weight:650; }

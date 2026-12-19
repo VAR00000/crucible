@@ -3,7 +3,7 @@ import {desktopDashboard} from '/desktop.js';
 import {contractCheckRecord} from '/project-view.js';
 import {notificationSettings} from '/notifications.js';
 import {machineLeaseRow} from '/view.js';
-import {dashboardWarnings,superagentDecisionLink,renderSuperagentPage,startRoute} from '/superagent-view.js';
+import {dashboardWarnings,superagentDecisionLink,renderSuperagentPage,showReachFreshness,startRoute} from '/superagent-view.js';
 
 const $ = id => document.getElementById(id);
 // Cookie domains ignore ports. This second value stays in browser storage for this exact origin.
@@ -319,6 +319,7 @@ async function postAction(goal, kind, extra) {
     const result = await response.json().catch(()=>({ok:false,message:'The dashboard answered '+response.status+(response.statusText?' '+response.statusText:'')+' without a message. Try again.'}));
     if (epoch!==ownerEpoch) return false;
     if (result.signedOut) {
+      rememberPending(goal,kind,extra);
       expireSession(result);
       return false;
     }
@@ -336,6 +337,42 @@ async function postAction(goal, kind, extra) {
     return false;
   }
 }
+/** The action a click found no session for. It waits in this tab's sessionStorage and runs only after the owner confirms it again (#903). */
+const PENDING_KEY = 'hf-pending-action', PENDING_MS = 10*60_000;
+const PENDING_LABELS = {recheck:'Re-check',retry:'Run again',approve:'Approve',decline:'Decline',dismiss:'Dismiss',pause:'Pause',resume:'Resume'};
+function rememberPending(goal, kind, extra) {
+  try {sessionStorage.setItem(PENDING_KEY,JSON.stringify({kind,id:goal?.id,extra,at:Date.now()}));} catch {/* Storage may be disabled. */}
+}
+let pendingOffered = false;
+function offerPending() {
+  if (pendingOffered) return;
+  pendingOffered = true;
+  let saved;
+  try {saved = JSON.parse(sessionStorage.getItem(PENDING_KEY)??'null');sessionStorage.removeItem(PENDING_KEY);} catch {return;}
+  if (!saved || typeof saved.kind!=='string' || Date.now()-saved.at>PENDING_MS) return;
+  const goal = saved.id ? findGoal(saved.id) : undefined;
+  if (saved.id && !goal) {toast('Signed in. The action you clicked is no longer available.','ok');return;}
+  const label = PENDING_LABELS[saved.kind] ?? saved.kind.replace(/-/g,' ');
+  toast('Signed in. '+label+(goal?' on '+actionTargetLabel(goal):'')+' was waiting.','ok',
+    {label:'Run '+label,run:()=>{void act(goal,saved.kind,saved.extra??{});}},60_000);
+}
+/** Sign in from this browser when it runs on the Factory machine: a nonce, then a POST the server checks again (#903). */
+async function signInHere() {
+  try {
+    const nonce = await (await fetch('/api/local-signin',{cache:'no-store'})).json();
+    const response = await fetch('/api/local-signin',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({kind:'local-signin',nonce:nonce.nonce})});
+    const result = await response.json().catch(()=>({}));
+    if (!response.ok || !result.ok) {toast(result.message??'The dashboard did not sign this browser in.','error');return;}
+    try {localStorage.setItem('hf-owner-origin',result.proof);} catch {/* Storage may be disabled. */}
+    location.reload();
+  } catch {
+    toast('The dashboard did not answer. Is it still running?','error');
+  }
+}
+const localSignInPart = () => [h('p',null,'Or, if this browser is on the Factory machine: ',
+  h('button',{type:'button',class:'toast-action',onclick:()=>void signInHere()},'Sign in on this machine'),
+  ' This signs in whoever uses this machine\u2019s browser, so use it only on your own computer.')];
 function toast(text, tone, action, ms=6000) {
   const element = $('toast');
   element.replaceChildren(text,...(action?[' ',h('button',{type:'button',class:'toast-action',onclick:()=>{action.run();}},action.label)]:[]));
@@ -691,7 +728,12 @@ let refreshedAt;
 let superagentOwner = false;
 /** Reading without an owner session (a plain loopback read): the page says so and owner actions stay off (#53). */
 let readOnlyNote;
-let lastUpdate, failedSince;
+let lastUpdate, failedSince, servedAt;
+// Back from the background (#960): polls failed while the page was hidden or suspended, so the page reconnects quietly for this long.
+const resumeGraceMs = 30_000, bootGraceMs = 15_000;
+let resumedAt = -Infinity;
+const pageHidden = () => document.visibilityState==='hidden';
+const reconnecting = () => Date.now()-resumedAt<resumeGraceMs && (lastUpdate===undefined || lastUpdate<resumedAt);
 const expanded = new Set(), opened = new Set(JSON.parse(sessionStorage.getItem('opened')??'[]'));
 addEventListener('pagehide',()=>sessionStorage.setItem('opened',JSON.stringify([...opened])));
 const query = () => new URLSearchParams(location.search);
@@ -1368,7 +1410,8 @@ const booting = () => document.documentElement.classList.contains('booting') || 
 // A first load that takes long says so; one that fails says so and offers Retry, instead of a skeleton that never resolves.
 const slowBoot = setTimeout(()=>{if (booting() && !view) $('boot-status').textContent = 'Still connecting…';},4000);
 function bootFailed() {
-  if (view || !booting()) return;
+  // A tab the system reloads on return often starts before the network does: keep saying Connecting… for a while.
+  if (view || !booting() || Date.now()-(failedSince??Date.now())<bootGraceMs) return;
   document.documentElement.classList.add('boot-failed');
   $('boot-status').textContent = 'Offline: the dashboard is not answering.';
   $('boot-retry').hidden = false;
@@ -1388,6 +1431,8 @@ function showLoading() {
 // Back from the background: show the shell and refresh at once.
 function resume() {
   if (!view) return;
+  // Failures from while the page was away say nothing about the server now.
+  resumedAt = Date.now();failedSince = undefined;offline = '';
   showLoading();tick();
   void poll(true);
 }
@@ -1433,7 +1478,7 @@ function render() {
   if (!shared) desktop.unmount();
   if (PAGE==='whats-new') renderWhatsNew();
   else if(PAGE==='superagent')renderSuperagentPage($('superagent-page'),view.superagent,superagentOwner,
-    {decision:query().get('decision'),event:query().get('event')},{h,act,kept,actionAttrs,actionKey,
+    {decision:query().get('decision'),event:query().get('event')},{h,act,kept,actionAttrs,actionKey,fetchLog,freshness:reachClock,
       projects:(view.projects??[]).map(project=>project.id)});
   else {
     const blocks = projectBlocks(view,Date.now(),showArchived);
@@ -1474,19 +1519,23 @@ function showReadOnly(result) {
   const command = originConfigured ? 'crucible dashboard --origin '+location.origin : 'crucible dashboard';
   const key = JSON.stringify([location.origin,command,wrongOrigin]);
   readOnlyNote = {command};
-  if (box.dataset.key!==key) {
-    box.dataset.key = key;
+  const localKey = !!result.localSignIn;
+  if (box.dataset.key!==key+localKey) {
+    box.dataset.key = key+localKey;
     box.replaceChildren(h('h2',null,'Read-only: not signed in'),
       h('p',{class:'reason'},wrongOrigin
         ? ['This page is open at '+location.origin+', which has no owner session. Owner sessions belong to ',h('a',{href:canonicalOrigin+location.pathname+location.search},canonicalOrigin),'.']
         : 'This browser has no owner session for '+location.origin+', so you can read but not act.'),
-      h('p',null,h('strong',null,'Sign in to act: '),'on the Factory machine run ',h('code',null,command),' and open the printed link in this browser within five minutes.'));
+      h('p',null,h('strong',null,'Sign in to act: '),'on the Factory machine run ',h('code',null,command),' and open the printed link in this browser within five minutes.'),
+      ...(localKey?localSignInPart():[]));
   }
   box.hidden = false;
   lockOwnerActions();
 }
 function banners() {
-  dashboardWarnings($('banners'),h,view,{problem,offline,refreshedAt,
+  // While reconnecting after the background, the snapshot's age and failed polls are expected: no offline or stale-state line.
+  const quiet = reconnecting();
+  dashboardWarnings($('banners'),h,view,{problem,offline:quiet?'':offline,refreshedAt:quiet?new Date().toISOString():refreshedAt,
     handle:superagentOwner?event=>act(undefined,'superagent-handle-warning',{event}):undefined,
     direct:superagentOwner?sendDirect:undefined});
   lockOwnerActions();
@@ -1504,7 +1553,7 @@ function tick() {
   }
   const indicator = $('updated');
   const state = !$('signedout').hidden ? 'signed-out'
-    : failedSince!==undefined && Date.now()-(lastUpdate??failedSince)>=30_000 ? 'offline'
+    : failedSince!==undefined && Date.now()-(lastUpdate??failedSince)>=30_000 && !reconnecting() ? 'offline'
     : failedSince!==undefined || refreshing() || lastUpdate===undefined ? 'connecting' : 'online';
   if (indicator.dataset.state!==state) {
     indicator.dataset.state = state;
@@ -1512,6 +1561,7 @@ function tick() {
       offline:lastUpdate===undefined ? 'Offline' : 'Offline: last update '+new Date(lastUpdate).toTimeString().slice(0,5)};
     indicator.textContent = labels[state];
   }
+  if (PAGE==='superagent' && view?.superagent) showReachFreshness($('superagent-page'),view.superagent,reachClock);
   banners();
 }
 /** Signed out: say so plainly, why, and the way back in from this device, instead of empty sections. */
@@ -1558,6 +1608,7 @@ function signedOut(result) {
       :'This browser has no owner session for '+location.origin+': it expired after 30 days unused, was signed out, or every session was revoked.'),
     h('p',null,h('strong',null,'To sign in: '),'on the Factory machine run ',h('code',null,command),
       ' and open the printed link in this browser within five minutes. The session then lasts 30 days from the last visit.'),
+    ...(result.localSignIn?localSignInPart():[]),
     result.tailscaleLogin&&!result.tailscale?h('p',null,'Or sign in with Tailscale: add your Tailscale login to ',h('code',null,'dashboard.tailscaleUsers'),
       ' in config.json on the Factory machine; this page then opens without a link.'):null,
     result.tailscaleLogin&&result.tailscale?h('p',null,'Your Tailscale login is not on the allow-list of this dashboard (dashboard.tailscaleUsers).'):null].filter(Boolean));
@@ -1587,6 +1638,18 @@ async function signOut() {
 $('signout').dataset.actionKey = signOutKey;
 $('signout').addEventListener('click',()=>void withAction(signOutKey,signOut));
 const notifications=notificationSettings(ownerHeaders);
+/**
+ * What the Superagent page needs to judge its reach answer: this page's last good poll and whether the server has stopped answering, by the same 30 s rule as the connection indicator (#928).
+ */
+function reachClock() {
+  return {...(servedAt?{serverAt:servedAt}:{}),lastUpdate,offline:failedSince!==undefined && Date.now()-(lastUpdate??failedSince)>=30_000};
+}
+/** A page of the superagent action log, or one decision's row, from the server (#926). */
+async function fetchLog(params) {
+  const response = await fetch('/api/superagent-log?'+params,{headers:ownerHeaders(),cache:'no-store',signal:AbortSignal.timeout(15000)});
+  if (!response.ok) throw Error('The action log is unavailable.');
+  return response.json();
+}
 let pollSequence = 0, appliedPoll = 0;
 async function poll(once=false) {
   const sequence = ++pollSequence;
@@ -1611,22 +1674,26 @@ async function poll(once=false) {
         view = dashboardSnapshot(result.snapshot);
         render();
         if (booting() || refreshing()) booted();
+        if (superagentOwner) offerPending();
       }
       lastBody = text;
     }
     offline = '';
     if (response.ok || (response.status===401 && !$('signedout').hidden)) failedSince = undefined;
-    else {
+    else if (!pageHidden()) {
       failedSince ??= Date.now();
       showLoading();
       if (response.status!==401) bootFailed();
     }
     if (response.ok) {
       lastUpdate = Date.now();
+      servedAt = response.headers.get('X-Served-At') ?? undefined;
       $('updated').title = new Date(lastUpdate).toISOString();
     }
   } catch {
     if (sequence<appliedPoll) return;
+    // A hidden page's requests fail when the browser suspends it; that is not the server.
+    if (pageHidden()) return;
     failedSince ??= Date.now();
     showLoading();
     bootFailed();

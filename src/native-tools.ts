@@ -1,3 +1,4 @@
+import {environmentMcpMissing,environmentMcpReasons} from './environment-mcp.ts';
 import {environmentsLine} from './environments.ts';
 import {deliveryState} from './delivery-start.ts';
 import {readFileSync,writeFileSync} from 'node:fs';
@@ -35,7 +36,7 @@ import {copilotWorkflowReportInput} from './copilot-reports.ts';
 import {clearGoalRequested,clearablePhase} from './native-goal-clear.ts';
 import {GlassboxReviewLedger,openGlassboxReview,recoverGlassboxCompletions,resolveGlassboxComparison,type GlassboxLauncher} from './glassbox-review.ts';
 
-export interface NativeBinding { state:string; project:string; intake:string; session:string; pid:number; identity:string; token:string; bootstrap:string; nodeExecutable?:string;backend?:BackendBinding;backendConfiguration?:BackendConfiguration;initializing?:boolean;codexServer?:{pid:number;identity:string;endpoint?:string;token?:string};temporalEnvironment?:Record<string,string|null> }
+export interface NativeBinding { state:string; project:string; intake:string; session:string; pid:number; identity:string; token:string; bootstrap:string; nodeExecutable?:string;backend?:BackendBinding;backendConfiguration?:BackendConfiguration;initializing?:boolean;codexServer?:{pid:number;identity:string;endpoint?:string;token?:string};temporalEnvironment?:Record<string,string|null>;environmentMcp?:{attached:string[];unavailable:string[]} }
 export interface NativeTool {
   readOnly?:boolean;
   name:string; description:string; parameters:Record<string,unknown>; defer:'never';
@@ -340,7 +341,7 @@ async function call(name:string,args:any){
       sourceReadsPending:canReadSources&&!!sourceRoute&&!!pendingIssue(intake),turn:intake.native?.input?.id,glassboxReviews,
       ...(intake.lastError&&!intake.pending?{lastError:intake.lastError}:{}),
       architectureRules:architectureRulesLine(project),
-      ...(project.environments?.length?{environments:environmentsLine(project.environments)}:{}),
+      ...(project.environments?.length?{environments:environmentsLine(project.environments,environmentMcpReasons(project.environments,environmentMcpMissing(project.environments,b.environmentMcp?.attached)))}:{}),
       intakeWorkflow:[workflow,intakeSteeringInstruction(intake,project,store)].filter(Boolean).join(' '),
       ...(()=>{const costBudget=planningBudgetLine(store,intake);return costBudget?{costBudget}:{};})(),
       ...(()=>{const projectGoals=intake.temporalAdmission||intake.job?undefined:projectGoalsContext(store,b.state,intake);return projectGoals?.length?{projectGoals}:{};})(),

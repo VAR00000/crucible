@@ -119,7 +119,7 @@ async function missingEvidenceFinalReview(t,{corrects}){
     // Owner authority the owner delegated over the project gives it, recommended by no one.
     await s.owner(['superagent','permissions',s.name,'--grant','owner','--project','sample']);
     const repeated=JSON.parse((await s.superagent(['superagent','brief',second,'--json'])).stdout);
-    assert.match(repeated.resumeCondition,/fails the same way/);
+    assert.match(repeated.resumeCondition,/fail(s)? the same way/);
     assert.deepEqual(repeated.proposal.suggestions.map(item=>[item.id,item.recommended]),[['A1',undefined]]);
     assert.ok(repeated.commands.some(command=>command.startsWith('crucible superagent answer ')),JSON.stringify(repeated.commands));
     const answered=await s.run.async(['superagent','answer',second,file,'--json'],s.name);

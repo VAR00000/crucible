@@ -647,12 +647,21 @@ export async function superagentCommand(command:string,state:string,root:string,
           const freshness=await startGrantFreshness(state,name,grant);
           return !freshness?grant:'changes' in freshness?{...grant,stale:freshness}:{...grant,unverified:freshness.unverified};
         }));
-        const list=await Promise.all(superagents.registrations().flatMap(({superagent})=>superagent&&(!actor||superagent.name===actor.name)?[superagent]:[])
+        // An identity scoped to a project that is no longer registered hears nothing (#925): it is kept, and flagged here.
+        // A goal-scoped identity whose goal is gone hears nothing either.
+        const known=existsSync(join(state,'factory.sqlite'))?(()=>{
+          const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+          try{return {projects:new Set(store.projects().map(project=>project.id)),goals:new Set(store.intakeIds())};}finally{store.close();}
+        })():undefined;
+        const scopeGone=(project?:string,goal?:string):{noProjects:true;removedProject?:string;removedGoal?:string}|undefined=>!known?undefined:
+          project&&!known.projects.has(project)?{noProjects:true,removedProject:project}:goal&&!known.goals.has(goal)?{noProjects:true,removedGoal:goal}:undefined;
+        const list=await Promise.all(superagents.registrations().flatMap(({superagent,project,goal})=>superagent&&(!actor||superagent.name===actor.name)?[{...superagent,...scopeGone(project,goal)}]:[])
           .map(async({startGrants,...item})=>({...item,tokenFile:actor?undefined:superagentTokenFile(state,superagents.credential(item.name).credential),
             ...(startGrants?{startGrants:await checkGrants(item.name,startGrants)}:{})})));
         print(list,list.map(item=>`${item.name} (${item.tool}) ${item.listening?'listening':'not listening'}`+
           (item.tokenFile?`, token file ${item.tokenFile}`:'')+
           (item.lastHeartbeat?`, last heartbeat ${item.lastHeartbeat}`:'')+
+          (item.noProjects?`\n  no projects: its ${item.removedProject?`project ${item.removedProject} is not registered (removed, or never registered)`:`goal ${item.removedGoal} no longer exists`}, so it hears nothing. Scope it again with crucible superagent scope ${item.name} ${item.removedGoal?'--goal <id> (or --any-goal)':'--project <id>'}.`:'')+
           ownerScope(item.ownerProjects).map(line=>'\n  '+line).join('')+
           ((item.startGrants??[]) as ListedGrant[]).map(grant=>grant.stale?`\n  start for ${grant.project} is stale: ${staleChangeText(grant.stale.changes,grant.stale.checkChanges)}. `+
             grant.stale.fix:`\n  start for ${grant.project}`+(grant.unverified?` (not verified: ${grant.unverified})`:'')).join('')).join('\n')||'No superagents installed.');
@@ -719,7 +728,7 @@ export async function superagentCommand(command:string,state:string,root:string,
           if(missed.length)digest.missed=missed.map(({event,kind,goal})=>({event,kind,goal}));
           superagents.record({superagent:actor.name,action:'resume digest',result:'ok'});
           // The identity has read the catch-up, so the chat is not sent it again.
-          superagents.clearResumePending(actor.name);
+          superagents.clearResumePending(actor.name,Date.now());
           print(digest,renderResume(digest));
           if(missed.length)queue.clearMissedChatEvents(actor.name,'Shown by crucible superagent resume.',Date.now(),missed.map(item=>item.event));
           break;

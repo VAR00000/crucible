@@ -102,7 +102,7 @@ export interface OutcomeFacts {
     blockedBy?:string[]};
   paused?:boolean; pausing?:boolean; activityWait?:string;
   /** The workflow's owner request. Null means the workflow reports no open hold. */
-  needs?:{kind:'recheck'|'decision'|'replan'; reason:string; id?:string; ask?:OwnerAsk; class?:string; findings?:string[]; autoApply?:TriageAutoApplyDecision; resumeCondition?:string; publication?:true; rulingRefused?:true}|null;
+  needs?:{kind:'recheck'|'decision'|'replan'; reason:string; id?:string; ask?:OwnerAsk; class?:string; findings?:string[]; autoApply?:TriageAutoApplyDecision; resumeCondition?:string; publication?:true; rulingRefused?:true; recheckWithheld?:true}|null;
   /** An owner hold confirmed by the latest parent read. */
   parentHold?:Pick<TicketSupersessionHold,'kind'|'id'>;
   /** Ready to start but held by the machine's parallelism limit. */
@@ -281,6 +281,8 @@ export interface OutcomeView {
   holdClass?:string;
   /** The hold takes only its offered answers and Re-check from a scoped superagent; only the owner gives it a free-form ruling (public #45). */
   rulingRefused?:true;
+  /** The hold failed the same way twice with nothing changed: Re-check is not offered (#906). */
+  recheckWithheld?:true;
   holdFindings?:string[];
   /** The Orchestrator's question while the ticket waits for the owner. */
   ask?:OwnerAsk;
@@ -1203,7 +1205,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
       reason:needs.reason,needsOwner:needs.kind,...(needs.ask?{ask:needs.ask}:{}),...(needs.id?{hold:needs.id}:{}),
       ...(needs.publication?{publicationHold:true}:needs.resumeCondition?{finalReviewResumeCondition:needs.resumeCondition}:{}),
       ...(needs.autoApply?{autoApply:needs.autoApply}:{}),
-      ...(needs.rulingRefused?{rulingRefused:true as const}:{}),
+      ...(needs.rulingRefused?{rulingRefused:true as const}:{}),...(needs.recheckWithheld?{recheckWithheld:true as const}:{}),
       ...(needs.class?{holdClass:needs.class}:{}),...(needs.findings?.length?{holdFindings:needs.findings}:{}),
       next:missingStep?needs.reason.slice(missingProjectCheckStep.length+2):replacement?'Choose whether to close this ticket or run its original acceptance.':waitingForRunner?'Choose Re-check when a CI runner is available.':
         needs.publication?needs.resumeCondition:repositoryWait?'Once the blocking goal ends, choose Re-check to retry publication.':
@@ -1533,12 +1535,12 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     const approval = outcomes.find(outcome=>outcome.approval)?.approval;
     const worker = [...live,...waiting].some(outcome=>/^(Developer|Verifier)/.test(outcome.step)) || !!approval?.declineOnly;
     const control:Action[] = goal.paused ? ['resume','cancel'] : [...(approval&&!approval.answered?approval.declineOnly?['decline' as const]:['approve' as const,'decline' as const]:[]),
-      ...(owed?.needsOwner==='recheck'||goal.aggregateHold?['recheck' as const]:[]),'pause','cancel',...(worker?['open' as const]:[])];
+      ...(owed?.needsOwner==='recheck'&&!owed.recheckWithheld||goal.aggregateHold?['recheck' as const]:[]),'pause','cancel',...(worker?['open' as const]:[])];
     const openPlanningQuestion = !goal.superseded && !goal.dismissed && goal.ownerPending!==false ? goal.openPlanningQuestion : undefined;
     if(openPlanningQuestion)control.push('reply');
     return {...base,state:goal.paused?'waiting':state,step,since,rounds,pipeline,active:true,needsYou:!!attention||!!goal.aggregateHold,...(finalReview?{finalReview}:{}),
       ...(goal.aggregateHold?{aggregateHold:goal.aggregateHold}:{}),
-      ...(owed?.needsOwner==='recheck'?{recheck:owed.key}:{}),...(openPlanningQuestion?{openPlanningQuestion}:{}),
+      ...(owed?.needsOwner==='recheck'&&!owed.recheckWithheld?{recheck:owed.key}:{}),...(openPlanningQuestion?{openPlanningQuestion}:{}),
       reason:explain?.reason,next:explain?.next,tail:single?.tail,actions:control,...(approval&&!goal.paused?{approval}:{})};
   }
   if (goal.status==='RUNNING') return {...base,state:'unknown',step:'Run ended; refreshing',rounds,pipeline,active:false,needsYou:false,actions:[]};
@@ -1689,7 +1691,7 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
         why,
         ...(primary?{primary:true as const}:{})};
     });
-    const recheck=owed.needsOwner==='recheck'&&{label:'Re-check',action:'recheck' as const,outcome:owed.key,hold:owed.hold,why:'Runs its checks again on the same candidate; nothing is rebuilt.'};
+    const recheck=owed.needsOwner==='recheck'&&!owed.recheckWithheld&&{label:'Re-check',action:'recheck' as const,outcome:owed.key,hold:owed.hold,why:'Runs its checks again on the same candidate; nothing is rebuilt.'};
     const kind=owed.needsOwner==='recheck'?'re-check':owed.needsOwner==='replan'?'re-planning':'owner-decision';
     const autoApply={outcome:owed.key,...hold,...(owed.autoApply?{autoApply:owed.autoApply}:{})};
     const checkReason=recheck&&owed.reason?{recheckReason:owed.reason}:{};
@@ -1731,7 +1733,7 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
   }
   if (owed?.needsOwner==='recheck') return {kind:'re-check',...hold,ticket:label(owed),outcome:owed.key,
     summary:(label(owed)??owed.title)+' stopped: '+clip(plain(owed.reason),650).replace(/^Its /,'its ').replace(/\s*Re-check\?$/,''),
-    suggestions:ordered([{label:'Re-check',action:'recheck',outcome:owed.key,hold:owed.hold,primary:true,
+    suggestions:ordered([!owed.recheckWithheld&&{label:'Re-check',action:'recheck',outcome:owed.key,hold:owed.hold,primary:true,
       why:owed.publicationHold?owed.next:'Runs its checks again on the same candidate; nothing is rebuilt.'},
       ask(`${named(owed)} stopped: ${plain(owed.reason)} Look into it before I re-check.`)])};
   if (owed?.needsOwner==='decision') {

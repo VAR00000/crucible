@@ -228,6 +228,29 @@ export class ExitLedger {
 }
 
 /**
+ * Tracks goals that show the external wait "Pausing." with no way out. A pause finishes within seconds, by itself, once the running
+ * step has stopped; a goal that still reads Pausing after `checkpoints` checkpoints and `ms` has a step that never received its
+ * cancellation (a revoked decision or an Override on a running Developer left it so, #934). Call `checkpoint` once per checkpoint.
+ */
+export class PausingLedger {
+  since=new Map();
+  constructor({checkpoints=3,ms=60_000}={}){this.checkpoints=checkpoints;this.ms=ms;}
+  checkpoint(view,now=Date.now()){
+    const problems=[],seen=new Set();
+    for(const goal of goalsOf(view))for(const need of goal.needs??(goal.need?[goal.need]:[])){
+      if(need.answered||need.kind!=='external-wait'||!/^Pausing\.?$/.test(need.summary)||need.suggestions?.length)continue;
+      seen.add(goal.id);
+      const first=this.since.get(goal.id)??{at:now,count:0};
+      first.count++;this.since.set(goal.id,first);
+      if(first.count>=this.checkpoints&&now-first.at>=this.ms)
+        problems.push(`stuck at Pausing (#934): ${describe(goal)} has shown "${need.summary}" with no way out for ${first.count} checkpoints (${Math.round((now-first.at)/1000)} s)`);
+    }
+    for(const id of this.since.keys())if(!seen.has(id))this.since.delete(id);
+    return problems;
+  }
+}
+
+/**
  * What a worker's receipts say about its graph, for the oracle: the startup receipt, the refresh state, the worktree's own commit, whether the
  * worker has ended and whether an index lease receipt is left. `runnerAlive` is supplied when the caller knows a refresh runner is still working.
  * `head` is the commit the worker ended at, when the worktree may have moved on since (#943); by default the worktree's current commit.

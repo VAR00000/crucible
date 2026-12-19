@@ -232,6 +232,11 @@ function invoke(args:string[],{timeout=15000,remainingMs,env}:
   return withWindowsJobExecutable(path=>execFileSync(path,args,{windowsHide:true,encoding:'utf8',timeout:remainingMs?.()??timeout,env})).trim();
 }
 
+async function invokeAsync(args:string[],timeout=15000):Promise<string>{
+  const {stdout}=await withWindowsJobExecutable(path=>promisify(execFile)(path,args,{windowsHide:true,encoding:'utf8',timeout}));
+  return stdout.trim();
+}
+
 /** The lock owner handles deletion synchronously before it can observe pipe EOF. */
 export async function withWindowsCleanupGuard<T>(args:string[],action:(remove:(command:string[])=>Promise<number>)=>Promise<T>):Promise<T|'busy'>{
  const helper=withWindowsJobExecutable(path=>spawn(path,args,{windowsHide:true}));
@@ -520,13 +525,34 @@ export function leaseAncestry(requester:WorkerProcessIdentity,owner:WorkerProces
   return 'unverified';
 }
 
+/**
+ * Whether the process on the client end of a loopback connection (its port, and the listener's port) runs as this process's
+ * user, from the kernel's TCP table. A peer whose token cannot be read is 'unknown'.
+ */
+export type TcpPeer={user:'same'|'other'|'denied'|'unknown';pid?:number};
+export async function tcpPeerUser(peerPort:number,serverPort:number):Promise<TcpPeer>{
+  if(!Number.isInteger(peerPort)||!Number.isInteger(serverPort)||peerPort<=0||serverPort<=0||peerPort>65535||serverPort>65535)return {user:'unknown'};
+  const result=await invokeAsync(['tcp-peer-user',String(peerPort),String(serverPort)],5_000);
+  const match=/^(same|other|denied) ([1-9]\d*)$/.exec(result);
+  if(match)return {user:match[1] as 'same'|'other'|'denied',pid:Number(match[2])};
+  if(result==='unknown')return {user:'unknown'};
+  throw Error('Invalid TCP peer observation');
+}
+
 export function bindSuperagentWake(id:string,pid:number,identity:string){
   invoke(['bind-superagent-wake',id,String(pid),identity]);
 }
 
 export function inSuperagentWake(pid:number){
   if(process.platform!=='win32'&&process.platform!=='linux')return false;
-  const result=invoke(['in-superagent-wake',String(pid)]);
+  return wakeMembership(invoke(['in-superagent-wake',String(pid)]));
+}
+/** The same check without blocking the event loop, for a server's request path. */
+export async function inSuperagentWakeAsync(pid:number){
+  if(process.platform!=='win32'&&process.platform!=='linux')return false;
+  return wakeMembership(await invokeAsync(['in-superagent-wake',String(pid)]));
+}
+function wakeMembership(result:string){
   if(result!=='yes'&&result!=='no'&&result!=='marked')throw Error('Could not establish superagent wake membership.');
   return result!=='no';
 }
@@ -537,7 +563,14 @@ export function inSuperagentWake(pid:number){
  */
 export function chatCliAncestors(pid:number):{pid:number;identity:string}[]{
   if(process.platform!=='win32'&&process.platform!=='linux')return [];
-  const result=invoke(['chat-cli-ancestors',String(pid)]);
+  return parseAncestors(invoke(['chat-cli-ancestors',String(pid)]));
+}
+/** The same walk without blocking the event loop, for a server's request path. */
+export async function chatCliAncestorsAsync(pid:number):Promise<{pid:number;identity:string}[]>{
+  if(process.platform!=='win32'&&process.platform!=='linux')return [];
+  return parseAncestors(await invokeAsync(['chat-cli-ancestors',String(pid)]));
+}
+function parseAncestors(result:string):{pid:number;identity:string}[]{
   if(result==='none')return [];
   const ancestors=result.split(',').map(item=>/^([1-9]\d*) ([1-9]\d*)$/.exec(item));
   if(!ancestors.length||ancestors.some(match=>!match))throw Error('Could not establish chat CLI ancestry.');

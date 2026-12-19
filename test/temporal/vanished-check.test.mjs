@@ -11,6 +11,7 @@ import {fileURLToPath} from 'node:url';
 import {GitDelivery} from '../../src/git.ts';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import {livePatchIds} from '../../src/temporal/live-patches.ts';
+import {parseProjectChecks,projectCheckInvocations} from '../../src/project.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {executeFixtureCommand,factoryWorkflows,sharedTemporalService} from './service.mjs';
 
@@ -101,4 +102,20 @@ test('the receipt of a relaunched check matches the required check, with or with
     for(const bad of ['-vanished-','-vanished-/../x','-vanished-abc','-vanished-'+randomUUID()+'-x','-vanished-'+randomUUID().toUpperCase()])
       assert.equal(activities.matchingCheckExecution(spec,other(bad)),false,'malformed suffix '+bad);
   }
+});
+
+test('a receipt recorded before #856 still matches an environment check rebuilt by the current code',()=>{
+  const {checks}=parseProjectChecks({checks:[{name:'unit',executable:process.execPath,args:['-e','0']},
+    {name:'smoke',environment:'staging',executable:process.execPath,args:['-e','0']}],
+    environments:[{name:'staging',purpose:'Staging',level:'unattended',probe:{executable:process.execPath,args:['-e','0']}}]});
+  const [,spec]=projectCheckInvocations({id:'dev',directory:join(tmpdir(),'hf-env-receipt'),cwd:tmpdir()},checks,1000);
+  // Frozen from the invocation origin/main builds for the same project (before #856): exactly these keys and values, so any added field fails.
+  const directory=join(tmpdir(),'hf-env-receipt');
+  const recorded={id:'dev-check-1',directory:join(directory,'check-1'),cwd:tmpdir(),executable:process.execPath,
+    args:[spec.args[0],JSON.stringify({environment:'staging',level:'unattended',probe:{executable:process.execPath,args:['-e','0']},
+      command:{executable:process.execPath,args:['-e','0']}})],
+    timeoutMs:1000,checkName:'smoke',checkTier:'full'};
+  assert.match(spec.args[0],/environment-check-cli\.ts$/);
+  assert.deepEqual(JSON.parse(JSON.stringify(spec)),recorded);
+  assert.equal(activities.matchingCheckExecution(spec,recorded),true);
 });

@@ -5,7 +5,7 @@ import {mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {existingOutcomeTicket,openTracker,parseTrackerConfig,projectTracker,requestedIssueLine,requestedIssueNotice,resolveRequestedIssue,trackerFromRemote,trackerLinkHint} from '../src/tracker.ts';
+import {stripTags,existingOutcomeTicket,openTracker,parseTrackerConfig,projectTracker,requestedIssueLine,requestedIssueNotice,resolveRequestedIssue,trackerFromRemote,trackerLinkHint} from '../src/tracker.ts';
 import {loadProject} from '../src/project.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
@@ -246,4 +246,11 @@ test('the named item binds the goal\'s one outcome and no other',()=>{
   assert.equal(existingOutcomeTicket({...base,plan:[item('a'),item('b')]},{key:'a'},tracker),undefined);
   const other={...requestedIssue,tracker:'azure-devops' as const};
   assert.equal(existingOutcomeTicket({...base,requestedIssue:other},{key:'outcome'},tracker),undefined);
+});
+
+test('Azure description text keeps no tag, even one rebuilt by removing an inner tag',()=>{
+  assert.equal(stripTags('<div>Hello <b>world</b></div>'),'Hello world');
+  assert.equal(stripTags('<scr<b>ipt>alert(1)'),'ipt>alert(1)');
+  assert.equal(stripTags('a < b'),'a < b');
+  assert.equal(stripTags('<'.repeat(20000)+'x'),'<'.repeat(20000)+'x');
 });

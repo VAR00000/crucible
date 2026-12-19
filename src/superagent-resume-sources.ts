@@ -1,5 +1,7 @@
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
+import {dashboardCredentials,expiredDashboardSessions} from './dashboard-auth.ts';
+import {appliedSince} from './update-applied.ts';
 import {FactoryStore} from './store.ts';
 import {completeResume,type ResumeDigest} from './superagent-resume.ts';
 import {dashboardApprovalUrl,staleChangeText,startGrantFreshness} from './superagent-start.ts';
@@ -19,6 +21,13 @@ export async function completeResumeDigest(state:string,digest:ResumeDigest,gran
         try{
           return store?.tickets(goal).flatMap(binding=>binding.settlement?.outcome==='Delivered'&&!binding.settlement.pending
             ?[binding.settlement.commit??binding.settlement.deliveredCommits?.at(-1)]:[]).findLast(Boolean)??undefined;
+        }catch{return undefined;}
+      },
+      updates:()=>appliedSince(state,Date.parse(digest.since)),
+      dashboardNote:()=>{
+        try{
+          const expired=expiredDashboardSessions(dashboardCredentials(state),Date.parse(digest.since),Date.parse(digest.at));
+          return expired?'Dashboard sign-in expired while you were away; the owner opens a fresh link with: crucible dashboard, or clicks Sign in on this machine in a browser on the Factory machine':undefined;
         }catch{return undefined;}
       },
       staleGrants:async()=>(await Promise.all(grants.map(async grant=>{

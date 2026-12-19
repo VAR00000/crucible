@@ -42,7 +42,7 @@ When a probe fails, report the profile, its sign-in tool and account, and the pr
 
 ## Investigate a live defect
 
-The investigation route reads a declared environment instead of guessing: the Orchestrator gets each profile's level and `read` tools in its planning turn, runs the probe, reads through those tools only, and replies with what it observed (with evidence), what it ruled out and a proposed brief, usually a diagnosing-bugs ticket with an environment check. Name the route in the request ("investigation: …"). It never uses a `write` tool, and it never reads an `ask-first` environment itself: it asks the owner to check one and share what they see. MCP servers and connectors are only reachable when the Orchestrator's own session already has them.
+The investigation route reads a declared environment instead of guessing: the Orchestrator gets each profile's level and `read` tools in its planning turn, runs the probe, reads through those tools only, and replies with what it observed (with evidence), what it ruled out and a proposed brief, usually a diagnosing-bugs ticket with an environment check. Name the route in the request ("investigation: …"). It never uses a `write` tool, and it never reads an `ask-first` environment itself: it asks the owner to check one and share what they see. A `read` tool of kind `mcp` in an unattended or read-only profile names a server from the owner's own CLI configuration (Claude `~/.claude.json`, or an approved `.mcp.json` server; Codex `config.toml` `[mcp_servers.<name>]`; Copilot `~/.copilot/mcp-config.json`). Claude gets exactly those servers through a private temporary file removed when the session ends; Codex and Copilot already load the owner's servers, so Crucible disables every profile server it does not attach (an `ask-first` profile's, a `write` tool's, one the owner's configuration lacks). Crucible never stores a definition or credential. A server the owner's configuration lacks is listed as unavailable in the planning turn and the launch continues; headless planning turns attach none. Connectors are only reachable when the Orchestrator's own session already has them.
 
 ## Turn a live failure into an environment check
 
@@ -51,3 +51,7 @@ When a defect only shows in a real environment, propose an environment check in 
 ## Never in a shared environment
 
 Changing data in a shared environment and deploying to it stay with the owner or a supervised agent. Never run a `write` tool against an environment, at any level, unless the owner asked for that exact action.
+
+## Escaped defects
+
+When an environment check fails after every local check passed, its finding names those local checks and asks the Developer for a `.factory/lessons.md` line saying which local check would have caught it. The ticket also carries a suggested check naming the failing environment check and the passed local checks, which the owner sees with the ticket. An unreachable environment is not an escaped defect and records none of this. You never add it to `checks` yourself; the owner opts in.

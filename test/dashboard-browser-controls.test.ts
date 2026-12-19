@@ -295,12 +295,17 @@ for (const width of [390,1440]) {
       assert.equal(await page.locator('#state').isVisible(),true);
       assert.match(await page.locator('#state').innerText(),/Release 2026\.01\.15\.2 · stable channel · 3fcb2e4 · activated 11:40/);
       const banners = page.locator('#banners');
+      // A stopped worker shows once it has lasted a minute (#958).
+      await page.clock.runFor(61_000);
       await banners.getByText('3 warnings',{exact:true}).click();
       for (const warning of snapshot.banners) assert.ok(await banners.getByText(warning,{exact:false}).isVisible());
       await page.route('**/api/dashboard',route=>route.fulfill({json:{snapshot,signedIn:'session'}}));
       for (const warning of warnings.slice(1)) {
         snapshot.banners = health(warning);
         await page.clock.fastForward(2500);
+        // The next poll brings the new worker warning, which shows once it has lasted a minute (#958).
+        for (let waited=0;waited<120_000&&!await banners.getByText(warning,{exact:false}).isVisible();waited+=5_000)
+          await page.clock.runFor(5_000);
         await banners.getByText(warning,{exact:false}).waitFor();
       }
       await page.evaluate(key=>{location.hash='detail=m2&ticket='+key;},ticket.key);

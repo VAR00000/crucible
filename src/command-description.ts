@@ -25,14 +25,34 @@ const SEARCH=/^(?:grep|egrep|rg|ag|ack|findstr|Select-String|sls|find|fd|git\s+g
 // A redirect or a write cmdlet changes files, whatever the program is.
 const WRITES=/(?:^|[^<>2&])>{1,2}(?!&)|\b(?:Set-Content|Add-Content|Out-File|tee)\b/i;
 
+/**
+ * The subcommand of a `git` command line, after any `-C path`, `-c key=value` and `--option` words. Scanned one option at a time:
+ * a single nested-quantifier regex backtracks exponentially on `git -c ! -c ! ...`. Options start with `-` and the subcommand
+ * with a letter, so taking every option greedily finds the same subcommand.
+ */
+function gitSubcommand(command:string):string|undefined{
+  const start=/^git\s+/i.exec(command);
+  if(!start)return undefined;
+  const option=/(?:-[Cc]\s+\S+|--\S+)\s+/y,name=/[a-z][\w-]*/iy;
+  let at=start[0].length;
+  for(;;){
+    option.lastIndex=at;
+    const found=option.exec(command);
+    if(!found)break;
+    at+=found[0].length;
+  }
+  name.lastIndex=at;
+  return name.exec(command)?.[0];
+}
+
 /** The plain description of one shell command, e.g. "Running tests", "Git diff", "Reading src/a.ts", "Searching the code". */
 export function describeCommand(command:string):string{
   const first=action(command);
   if(TESTS.test(first))return 'Running tests';
   if(WRITES.test(first))return 'Running a command';
   if(SEARCH.test(first))return 'Searching the code';
-  const git=/^git\s+(?:(?:-C|-c)\s+\S+\s+|--\S+\s+)*([a-z][\w-]*)/i.exec(first);
-  if(git)return 'Git '+git[1]!.toLowerCase();
+  const git=gitSubcommand(first);
+  if(git)return 'Git '+git.toLowerCase();
   if(BUILD.test(first))return /\b(check|lint|biome|eslint|clippy|vet|typecheck|tsc)\b/i.test(first)?'Checking the build':'Building';
   if(READ.test(first)){
     const target=operand(first);

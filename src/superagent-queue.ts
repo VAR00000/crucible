@@ -60,8 +60,8 @@ export type SuperagentEventView={event:WatchEvent;status:'pending'|'claimed'|'ha
   /** A superagent parked this hold on purpose: it does not escalate until `goal` ends or `until` passes (#46). */
   deferred?:{by:string;since:string;reason:string;goal?:string;until?:string;
     hold?:{type:NonNullable<WatchCandidate['holdType']>;id?:string;outcome?:string}}};
-export type SuperagentSnapshot={detectorHeartbeat:string|null;registrations:SuperagentRegistration[];schedules:SuperagentSchedule[];
-  events:SuperagentEventView[];log:SuperagentAction[];answers?:SuperagentAction[];/** Owner warnings the queue raises itself (self-approvals, public #67). */notices?:string[];permissions?:readonly SuperagentPermission[]};
+export type SuperagentSnapshot={detectorHeartbeat:string|null;/** When the server computed every registration's `reach` (#928): the page shows its age and never presents an old answer as current. */reachCheckedAt?:string;/** The server's own time when it sent the snapshot, so the page never compares the server's clock with its own (#928). */reachServedAt?:string;registrations:SuperagentRegistration[];schedules:SuperagentSchedule[];
+  events:SuperagentEventView[];log:SuperagentAction[];/** With a windowed log (#926): how many rows the log holds and the newest id. */logTotal?:number;logHead?:number|null;/** The newest result per event over the whole log. */outcomes?:Record<string,string>;answers?:SuperagentAction[];/** Owner warnings the queue raises itself (self-approvals, public #67). */notices?:string[];permissions?:readonly SuperagentPermission[]};
 export type SuperagentEscalation=(event:WatchEvent,superagent:string,reason:string,now:number)=>void;
 const pickupMissed='Pick-up deadline missed.';
 /** How the action log names a claim's session run: a fingerprint, so the log never holds the chat's session-derived run itself (#76 review). */
@@ -903,7 +903,10 @@ export class SuperagentQueue {
       this.settleRegistration(actor.name,now);
       this.enrolMissed(actor.name,now);
       // The first contact after a long silence starts a new catch-up window at the last heartbeat before it (public #55).
-      const previous=this.db.prepare('SELECT heartbeat FROM watch_superagents WHERE name=?').get(actor.name)?.heartbeat;
+      const recorded=this.db.prepare('SELECT heartbeat FROM watch_superagents WHERE name=?').get(actor.name)?.heartbeat;
+      // A catch-up already sent or read covers everything before it, so the silence that preceded it is not measured again (#905).
+      const covered=Number(this.metaValue('resume-covered:'+actor.name)??NaN);
+      const previous=recorded!=null&&Number.isFinite(covered)?Math.max(Number(recorded),covered):recorded;
       if(previous!=null&&now-Number(previous)>listenerAwayMs){
         this.setMetaValue('resume-since:'+actor.name,Number(previous));
         // Silence between commands is not absence: the one catch-up message waits for a recorded Factory downtime, or for the chat to
@@ -1089,6 +1092,14 @@ export class SuperagentQueue {
         AND (json_extract(r.document,'$.project') IS NULL OR json_extract(r.document,'$.project')=?)
         AND (json_extract(r.document,'$.goal') IS NULL OR json_extract(r.document,'$.goal')=?)))`)
       .all({$kind:event.kind,$seq:seq},now,now,recipient??null,recipient??null,recipient??null,event.project,event.goal);
+    // Registration excludes earlier history, so a chat that connected after an ending that the identity's registration predates is not
+    // owed it and it is not missed: the chat is told nothing, and the reason is recorded in the queue and the watcher log (public #83 follow-up).
+    if(event.kind==='goal-ended')
+      for(const {name} of this.db.prepare(`SELECT c.name FROM watch_superagent_chats c
+        JOIN watch_priority_reads p ON p.name=c.name AND p.seq=?`).all(seq)){
+        this.db.prepare('INSERT OR IGNORE INTO watch_superagent_chat_sent(name,seq) VALUES (?,?)').run(String(name),seq);
+        this.filterChat?.(String(name),seq,(event as WatchEvent).id,'It ended before this superagent registered, which excludes earlier history.',now);
+      }
     let pickupDue=Infinity;
     // A delivered ending is information that needs no pick-up: it is settled now and never escalates (public #55 item B). Each chat
     // of a subscribed identity is still owed one message, paused or not; a chat whose session is gone gets the reason instead (#83).
@@ -1728,12 +1739,29 @@ export class SuperagentQueue {
 
   /** Whether the identity came back from a gap and has not yet been sent its one catch-up message. */
   resumePending(name:string){return this.metaValue('resume-pending:'+name)!==undefined;}
-  clearResumePending(name:string){this.db.prepare('DELETE FROM watch_meta WHERE key IN (?,?)').run('resume-pending:'+name,'resume-gap:'+name);}
+  /** The catch-up was sent or read: it covers every absence up to now, so the chat's next heartbeat or reconnect cannot ask for it again (#905). */
+  clearResumePending(name:string,now=Date.now()){
+    this.db.prepare('DELETE FROM watch_meta WHERE key IN (?,?,?)').run('resume-pending:'+name,'resume-gap:'+name,'resume-boot:'+name);
+    this.setMetaValue('resume-covered:'+name,Math.max(now,Number(this.metaValue('resume-covered:'+name)??0)));
+  }
+  /** When a sent or read digest last covered this identity's absences, if one ever did. */
+  resumeCovered(name:string):number|undefined{
+    const value=Number(this.metaValue('resume-covered:'+name)??NaN);
+    return Number.isFinite(value)?value:undefined;
+  }
+  /** A boot owes the chat its digest even when no event waits (public #55 item E); a sent digest, boot or contact, clears it. */
+  bootResumeDue(name:string){return this.metaValue('resume-boot:'+name)!==undefined&&this.resumePending(name);}
+  /** The Factory booted: this chat gets the one catch-up message without waiting for its next contact. */
+  noteBoot(name:string,since:number,now:number){
+    this.noteChatAway(name,since,now);
+    this.setMetaValue('resume-boot:'+name,now);
+  }
   /** A message that reached the chat ends the silence that preceded it; a later reconnect is not a resume because of it (review M4). */
   clearResumeGap(name:string){this.db.prepare('DELETE FROM watch_meta WHERE key=?').run('resume-gap:'+name);}
   /** A chat that connects after a silence longer than the away threshold is the identity coming back: it gets the one catch-up message. */
   noteChatReturn(name:string,now:number){
-    if(this.metaValue('resume-gap:'+name)!==undefined)this.setMetaValue('resume-pending:'+name,now);
+    const gap=this.metaValue('resume-gap:'+name),covered=Number(this.metaValue('resume-covered:'+name)??NaN);
+    if(gap!==undefined&&!(Number.isFinite(covered)&&covered>=Number(gap)))this.setMetaValue('resume-pending:'+name,now);
   }
   /** A chat that could not be reached missed events through no choice of its own, so its next message is the catch-up (public #55). */
   noteChatAway(name:string,since:number,now:number){
@@ -2096,7 +2124,7 @@ export class SuperagentQueue {
     });
     const answers=legacy?[]:this.db.prepare('SELECT body FROM watch_superagent_answers WHERE goal IN (SELECT value FROM json_each(?))').all(JSON.stringify(goals))
       .map(row=>JSON.parse(String(row.body)) as SuperagentAction);
-    return {detectorHeartbeat:detector?time(Number(detector.value)):null,registrations,schedules:legacy?[]:this.schedules(),events,log:legacy?[]:this.log(),answers,notices:legacy?[]:this.selfApprovalNotices(),
+    return {detectorHeartbeat:detector?time(Number(detector.value)):null,reachCheckedAt:iso(now),registrations,schedules:legacy?[]:this.schedules(),events,log:legacy?[]:this.log(),answers,notices:legacy?[]:this.selfApprovalNotices(),
       permissions:superagentPermissions};
   }
 }

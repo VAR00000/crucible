@@ -10,6 +10,7 @@ import {Client} from '@temporalio/client';
 import {NativeConnection} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import {GitDelivery} from '../../src/git.ts';
+import {escapedDefectSuggestion} from '../../src/check-resource-output.ts';
 import {checkRuns,checkTiming} from '../../src/check-budget.ts';
 import {parseProjectChecks} from '../../src/project.ts';
 import * as activities from '../../src/temporal/activities.mjs';
@@ -32,9 +33,10 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
     const runs=join(root,'runs.jsonl'),freed=join(root,'environment-free'),failures=join(root,'failures');
     const reviewed=join(root,'reviewed-');
     // flaky: the first run fails; environmental: fails until the environment is free; source: fails until the source is fixed.
+    const escaped=mode==='escaped defect after an environment check failure';
     const flaky=mode==='flaky full check'||mode==='two flaky full checks';
     const failure=name=>flaky?`!fs.existsSync(${JSON.stringify(failures+name)})&&(fs.writeFileSync(${JSON.stringify(failures+name)},'1'),true)`
-      :mode==='source repair after a check failure'?"!fs.existsSync('change.txt')||fs.readFileSync('change.txt','utf8')!=='fixed'"
+      :mode==='source repair after a check failure'||escaped?"!fs.existsSync('change.txt')||fs.readFileSync('change.txt','utf8')!=='fixed'"
       :`!fs.existsSync(${JSON.stringify(freed)})&&fs.existsSync('change.txt')`;
     // These failures start at integration, after the candidate gates and the review have passed.
     const developerCheckout=mode==='environmental fast check in the Developer checkout';
@@ -46,15 +48,25 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
     // An environment check (#615) whose environment is unreachable until it is freed: the real wrapper probes it first.
     const unreachable=mode==='unreachable environment in a goal';
     if(unreachable){
-      process.env.CRUCIBLE_ENVIRONMENT_PROBE_ATTEMPTS='1';
-      t.after(()=>{delete process.env.CRUCIBLE_ENVIRONMENT_PROBE_ATTEMPTS;});
+      // The Runner launches checks through Herdr Core with a fixed environment, so a setting in this process never reaches the
+      // wrapper. Hand it one probe attempt through an env file, or every unavailable round sleeps 20 s while it holds the
+      // exclusive check slot (#950). checkEnvironment (src/check-resource-output.ts) no longer finds the wrapper at args[0] then, which
+      // only turns off the escaped-defect note this mode never reaches (the check exits 75 or passes).
+      const probeSettings=join(root,'probe.env');
+      writeFileSync(probeSettings,'CRUCIBLE_ENVIRONMENT_PROBE_ATTEMPTS=1\n');
       checks.splice(0,checks.length,...parseProjectChecks({checks:[
         {name:'unit',executable:process.execPath,args:['-e','process.exit(0)']},
         {name:'system',environment:'staging',runOnIntegration:true,executable:process.execPath,
           args:['-e',`const fs=require('node:fs');fs.appendFileSync(${JSON.stringify(runs)},JSON.stringify(['system',fs.existsSync('change.txt'),fs.existsSync(${JSON.stringify(freed)})])+'\\n')`]}],
         environments:[{name:'staging',purpose:'Shared staging tenant',level:'unattended',
-          probe:{executable:process.execPath,args:['-e',`const fs=require('node:fs');process.exit(fs.existsSync('change.txt')&&!fs.existsSync(${JSON.stringify(freed)})?1:0)`]}}]}).checks);
+          probe:{executable:process.execPath,args:['-e',`const fs=require('node:fs');process.exit(fs.existsSync('change.txt')&&!fs.existsSync(${JSON.stringify(freed)})?1:0)`]}}]}).checks
+        .map(check=>check.environment?{...check,args:['--env-file='+probeSettings,...check.args]}:check));
     }
+    if(escaped)checks.splice(0,checks.length,...parseProjectChecks({checks:[
+      {name:'unit',executable:process.execPath,args:['-e','process.exit(0)']},
+      {name:'system',environment:'staging',runOnIntegration:true,executable:process.execPath,
+        args:['-e',common+`if(fs.existsSync(${JSON.stringify(reviewed)}+git('rev-parse','HEAD'))&&(${failure('system')})){console.error('staging rejected the save');process.exit(17);}`]}],
+      environments:[{name:'staging',purpose:'Shared staging tenant',level:'unattended',probe:{executable:process.execPath,args:['-e','process.exit(0)']}}]}).checks);
     const project={id:'after-review',repo,target:'main',checks,maxRepairRounds:1,...(developerCheckout?{cleanChecks:false}:{})};
     const base=await git.target(project);
     const id=randomUUID();
@@ -67,19 +79,22 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
         "console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass:true,findings:[],evidence:['Read the committed change']}));");
       // The goal's re-check ticket uses a team assignment to verify that Re-check reads the correct artifact.
       const team=goal&&name==='first'?{team:{id:'first',outcome:'Refresh data',acceptance:['The data refreshes'],directory:join(root,'first-team'),project}}:{};
-      return [author,[],{invocation:verifier,base,project,repair:true,deliver:true,concurrentDelivery:true,...team}];
+      // The ticket the check suggestions are recorded on; the activity below captures them instead of opening a store.
+      return [author,[],{invocation:verifier,base,project,repair:true,deliver:true,concurrentDelivery:true,checkSuggestionTicket:{state:root,intake:'intake',key:'first'},...team}];
     };
     const inputs=join(root,'repair-inputs.jsonl');
     const first=await outcome('first',`if(fs.existsSync('change.txt')){
         fs.appendFileSync(${JSON.stringify(inputs)},JSON.stringify(fs.readFileSync(0,'utf8'))+'\\n');
-        ${mode==='source repair after a check failure'?"fs.writeFileSync('change.txt','fixed');git('commit','-am','repair');":'/* Environmental: nothing to change. */'}
+        ${mode==='source repair after a check failure'||escaped?"fs.writeFileSync('change.txt','fixed');git('commit','-am','repair');":'/* Environmental: nothing to change. */'}
       }else{fs.writeFileSync('change.txt','submitted');git('add','change.txt');git('commit','-m','candidate');}`);
     const second=await outcome('second',"fs.writeFileSync('second.txt','second');git('add','second.txt');git('commit','-m','second outcome');");
     // An independent third outcome keeps the dependent from being the goal's final publisher.
     const third=await outcome('third',"fs.writeFileSync('third.txt','third');git('add','third.txt');git('commit','-m','third outcome');");
     const server=await startTemporal();
     const connection=await NativeConnection.connect({address:server.address});t.after(()=>connection.close());
+    const suggested=[];
     const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),activities:{...activities,
+      recordTicketCheckSuggestions:async(location,suggestions)=>{suggested.push({location,suggestions});},
       readGoalPlan:async()=>[{key:'first',effect:'change',dependencies:[]},{key:'second',effect:'change',dependencies:['first']},{key:'third',effect:'change',dependencies:[]}],
       readGoalConcurrency:async()=>undefined,acquireGoalSlot:async()=>true,releaseGoalSlot:async()=>{},
       prepareGoalOutcome:async(_manifest,item)=>({first,second,third})[item.key],
@@ -110,6 +125,7 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
       if(unreachable){
         assert.match(reports.needs.reason,/system.*exit code 75/);
         assert.match(reports.needs.reason,/Last output: Crucible environment unavailable: staging\. The probe failed with exit code 1\./);
+        assert.match(readFileSync(join(root,'first-developer','check-1','stdout.log'),'utf8'),/Probe attempt 1 of 1:/,'the wrapper reads the one-attempt setting');
         assert.ok(!executed().some(([,change,free])=>change&&!free),'the check command never runs while its environment is unreachable');
       }else{
         assert.match(reports.needs.reason,/system.*exit code 17/);
@@ -125,6 +141,11 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
       await child.signal('recheck');
       return server.connection.withDeadline(Date.now()+90_000,()=>handle.result());
     });
+    const patchMarkers=async workflowId=>{
+      const history=await client.workflow.getHandle(workflowId).fetchHistory();
+      return history.events.flatMap(event=>event.markerRecordedEventAttributes?.markerName==='core_patch'
+        ?[Buffer.from(event.markerRecordedEventAttributes.details?.['patch-data']?.payloads?.[0]?.data??'').toString().match(/"id":"([^"]+)"/)?.[1]]:[]);
+    };
     const repairInputs=existsSync(inputs)?readFileSync(inputs,'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line)):[];
     if(mode==='flaky full check'){
       assert.equal(result.delivery?.status,'delivered',JSON.stringify(result.verification));
@@ -145,6 +166,18 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
       assert.ok(result.integrationChecks.every(check=>check.flakyRetryOf));
       return;
     }
+    if(escaped){
+      // An environment check failed after every local check passed: the repair input names the passed checks and asks for the lesson.
+      assert.equal(result.delivery?.status,'delivered',JSON.stringify(result.verification));
+      assert.equal(repairInputs.length,1);
+      assert.match(repairInputs[0],/staging rejected the save/);
+      assert.match(repairInputs[0],/Escaped defect: environment check system \(staging\) failed although every local check passed on this candidate \(unit\)/);
+      assert.match(repairInputs[0],/\.factory\/lessons\.md/);
+      // The ticket's suggested checks hold the escaped-defect suggestion, and the history records the marker that guards it.
+      assert.deepEqual(suggested.flatMap(item=>item.suggestions),[escapedDefectSuggestion('system','staging',['unit'])]);
+      assert.ok((await patchMarkers(id)).includes('escaped-defect-suggestion'));
+      return;
+    }
     if(mode==='source repair after a check failure'){
       // The check failure itself cost nothing; the source change it led to used the single round, and that change passed.
       assert.equal(result.delivery?.status,'delivered',JSON.stringify(result.verification));
@@ -162,6 +195,11 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
     const firstResult=await client.workflow.getHandle(firstReceipt.workflowId).result();
     assert.equal(firstResult.repairKinds?.verifier??0,0);assert.equal(firstResult.repairKinds?.check??0,0);
     if(developerCheckout)assert.equal(firstResult.checks[0].checkWorkspace,'developer');
+    if(unreachable){
+      // An unreachable environment is not an escaped defect: no note, no suggested check and no marker for it.
+      assert.deepEqual(suggested,[]);
+      assert.ok(!(await patchMarkers(firstReceipt.workflowId)).includes('escaped-defect-suggestion'));
+    }
     if(unreachable)assert.ok(executed().some(([,change,free])=>change&&free),'the environment check ran once its environment was reachable');
     assert.equal(readFileSync(join(repo,'second.txt'),'utf8'),'second');
     assert.equal(readFileSync(join(repo,'change.txt'),'utf8'),'submitted');

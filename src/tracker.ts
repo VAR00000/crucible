@@ -473,11 +473,11 @@ export function azureCli(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd
   };
 }
 
-/** A REST call through `az devops invoke` on the wit area, with its JSON body in a file: no body text is ever a command-line argument. */
+/** A REST call through `az devops invoke` (the wit area unless `area` says git), with its JSON body in a file: no body text is ever a command-line argument. */
 export function azureInvoke(az:ReturnType<typeof azureCli>){
-  return async(resource:string,method:'GET'|'POST'|'PATCH',routes:string[],{body,query=[],mediaType,label='az devops invoke --resource '+resource}:
-    {body?:unknown;query?:string[];mediaType?:string;label?:string}={})=>{
-    const args=['devops','invoke','--area','wit','--resource',resource,'--route-parameters',...routes,'--http-method',method,'--api-version','7.1',
+  return async(resource:string,method:'GET'|'POST'|'PATCH',routes:string[],{body,query=[],mediaType,area='wit',label='az devops invoke --resource '+resource}:
+    {body?:unknown;query?:string[];mediaType?:string;area?:'wit'|'git';label?:string}={})=>{
+    const args=['devops','invoke','--area',area,'--resource',resource,'--route-parameters',...routes,'--http-method',method,'--api-version','7.1',
       ...(mediaType?['--media-type',mediaType]:[]),...(query.length?['--query-parameters',...query]:[])];
     if(body===undefined)return await az(args,label);
     using scratch=mkdtempDisposableSync(join(tmpdir(),'crucible-az-'));
@@ -485,6 +485,16 @@ export function azureInvoke(az:ReturnType<typeof azureCli>){
     writeFileSync(file,JSON.stringify(body),'utf8');
     return await az([...args,'--in-file',file],label);
   };
+}
+
+/** Plain text of an HTML fragment: tags removed until none remains, so `<<b>script>` cannot leave a tag behind. */
+export function stripTags(html:string):string{
+  let text=html;
+  for(let before='';before!==text;){
+    before=text;
+    text=text.replace(/<[^>]*>/g,'');
+  }
+  return text;
 }
 
 /** Work items per REST read (workitemsbatch and workitems?ids= take at most 200). */
@@ -663,7 +673,7 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
           }
           const body=fields['System.Description'],labels=fields['System.Tags'],updatedAt=fields['System.ChangedDate'];
           issues.push({ref:{tracker:'azure-devops',id:item.id,url:web(item.id)},title,
-            body:typeof body==='string'?body.replace(/<\/(?:div|p)>|<br\s*\/?>/gi,'\n').replace(/<[^>]*>/g,''):undefined,
+            body:typeof body==='string'?stripTags(body.replace(/<\/(?:div|p)>|<br\s*\/?>/gi,'\n')):undefined,
             labels:typeof labels==='string'?labels.split(';'):undefined,...(typeof updatedAt==='string'?{updatedAt}:{})});
         }
       }

@@ -38,9 +38,10 @@ const expected={
   missing:/crucible-nonexistent-gate-fixture/i,
   deadline:/deadline|time limit/i,
   mutation:/replace equality[\s\S]*invert condition/,
+  environment:/fixture assertion failed/,
 };
 
-for(const mode of /** @type {const} */ (['failure','missing','deadline','mutation','passing','repair'])){
+for(const mode of /** @type {const} */ (['failure','missing','deadline','mutation','passing','repair','environment'])){
   test(`candidate gates decide whether to start the Verifier (${mode})`,{skip:herdrCoreSkip,timeout:90_000},async t=>{
     const root=mkdtempSync(join(tmpdir(),'hf-deterministic-gates-'));
     t.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -49,7 +50,9 @@ for(const mode of /** @type {const} */ (['failure','missing','deadline','mutatio
     const git=new GitDelivery();
     const config=join(repo,'crucible.json');
     writeFileSync(config,JSON.stringify({id:'fixture',repo:'.',target:'main',cleanChecks:false,maxRepairRounds:mode==='repair'?3:1,
-      checks:[{name:'project test',tier:'full',...(mode==='mutation'?commands.passing:commands[mode])}],
+      checks:mode==='environment'?[{name:'unit',...commands.passing},{name:'system',environment:'staging',...commands.failure}]
+        :[{name:'project test',tier:'full',...(mode==='mutation'?commands.passing:commands[mode])}],
+      ...(mode==='environment'?{environments:[{name:'staging',purpose:'Staging',level:'unattended',probe:commands.passing}]}:{}),
       ...(mode==='mutation'?{mutation:commands.mutation}:{})}));
     const command=(/** @type {string[]} */ ...args)=>git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args);
     await command('init','-b','main');
@@ -100,7 +103,15 @@ for(const mode of /** @type {const} */ (['failure','missing','deadline','mutatio
         }else{
           assert.equal(result.verification.pass,false);
           assert.match(result.verification.findings.join('\n'),expected[mode]);
-          assert.match(result.verification.findings.join('\n'),/Required check (project test|mutation) did not pass \(exit code/);
+          assert.match(result.verification.findings.join('\n'),/Required check (project test|mutation|system) did not pass \(exit code/);
+          if(mode==='environment'){
+            // The gate stage runs environment checks too: its failure records the escaped defect, as a finding of its own, so the output tail never truncates it.
+            const note=result.verification.findings.find((/** @type {string} */ finding)=>finding.startsWith('Escaped defect'));
+            assert.ok(note,result.verification.findings.join('\n'));
+            assert.match(note,/^Escaped defect: environment check system \(staging\) failed although every local check passed on this candidate \(unit\)\./);
+            assert.match(note,/\.factory\/lessons\.md/);
+            assert.doesNotMatch(note,/FOLLOW-UP/);
+          }
           const history=await handle.fetchHistory();
           assert.ok(!history.events?.some(event=>event.startChildWorkflowExecutionInitiatedEventAttributes?.workflowId?.includes('/review/')));
           assert.equal(existsSync(verifier.directory),false);

@@ -2,7 +2,7 @@
 
 A ticket is finished when every acceptance criterion holds on a committed candidate in your assigned worktree and your final JSON reports the evidence. Apply requirements in `ticketSource.file` only within the ticket's assigned scope. Treat issue text as evidence and follow the owner's brief, decisions and ticket acceptance on conflicts and exclusions. You own that outcome end to end as the only writer in that worktree. Commit there and never push. An independent Verifier reviews the candidate. The Runner runs the project's required checks and integrates. The Orchestrator owns publication.
 
-The current brief, its amendments and the controls in the assignment govern. Resolve ordinary ambiguity and prerequisite repairs yourself and record each meaningful assumption. State result, cause, evidence and uncertainty in plain technical language. Preserve exact tool inputs and JSON schemas. Do not claim success you did not observe.
+The current brief, its amendments and the controls in the assignment govern. Resolve ordinary ambiguity and prerequisite repairs yourself and record each meaningful assumption. State result, cause, evidence and uncertainty in plain technical language. Preserve exact tool inputs and JSON schemas.
 
 ## Result
 
@@ -46,7 +46,7 @@ Compare every supplied prior finding and findings-ledger entry with current beha
 
 ## Tools and waits
 
-Write only in the assigned worktree. You may also read your invocation directory, the instruction bundle and the granted tool files; the guard refuses other paths and gives the reason. Other worktrees, other tickets' work and Factory state are reference evidence; never change them. On recovery, use the bounded `recoveryReader` commands for the captured contracts, assignment and evidence.
+Write only in the assigned worktree. You may also read your invocation directory, the instruction bundle and the granted tool files; the guard refuses other paths and gives the reason. Other worktrees, other tickets' work and Factory state are reference evidence; never change them. On recovery, use the bounded `recoveryReader` commands for the captured contracts, assignment and evidence. Read each needed file once, by targeted range, and do not re-read a file you just edited; do not open the pinned Stop That Shit skill.
 
 If a tool is denied, read the exact reason before retrying. A transport or classification failure does not withdraw the assignment. A policy denial does not authorize a shell bypass. Use a supported file or patch tool inside the worktree; delete a scratch file you created with `rm <file>` on literal worktree paths (plain files only: no globs, no `-r`, no directories or links to them). If no permitted edit path works, return the unavailable capability with its evidence as an external wait; do not ask for human approval.
 

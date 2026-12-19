@@ -1366,6 +1366,27 @@ test('the answer that integrates on the reviewer pass is offered to and accepted
   assert.equal(ownerOnlyAnswerRefusal(superagents,actor,'sample',accept),undefined);
 });
 
+// Public #57 follow-up (#906): a Re-check that would fail the same way is neither listed nor offered to a superagent.
+test('a hold that withholds Re-check lists no recheck command in the brief',async t=>{
+  const {buildSuperagentBrief}=await import('../src/superagent-brief.ts');
+  const {queue,superagents}=fixture(t);
+  install(queue,'lookout',{project:'sample'});
+  const event=hold(queue),actor={name:'lookout',run:randomUUID()};
+  const view=structuredClone(fixtureStates(start)['phone-hold-after-replan']!);
+  const goal=view.needsYou[0]!;
+  goal.project='sample';
+  Object.assign(goal.outcomes[0]!,{hold:'H2',needsOwner:'recheck',finalReviewResumeCondition:'Re-check is not offered: it would fail the same way.'});
+  const rechecks=(brief:{commands:string[]})=>brief.commands.filter(command=>command.startsWith('crucible superagent recheck '));
+  assert.equal(rechecks(buildSuperagentBrief(superagents,event,actor,view,[],start+1)).length,1,'offered while nothing is withheld');
+  Object.assign(goal.outcomes[0]!,{recheckWithheld:true});
+  for(const who of [actor,undefined]){
+    const brief=buildSuperagentBrief(superagents,event,who,view,[],start+1);
+    assert.deepEqual(rechecks(brief),[]);
+    assert.equal(brief.recheckWithheld,true);
+    assert.match(brief.resumeCondition??'',/Re-check is not offered/);
+  }
+});
+
 test('bounded notes and audit retain complete decisions on the answered ticket',async t=>{
   const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
   const {queue,superagents,state}=fixture(t);
