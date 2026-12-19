@@ -255,12 +255,12 @@ export function environmentCheckSpec(environments:readonly EnvironmentProfile[]|
  * The planning turn's `environments` line (#615): the investigation route reads a declared environment through its
  * profile's read tools and probe only, and proposes environment checks for defects that only show there.
  */
-export function environmentsLine(environments:readonly EnvironmentProfile[]|undefined):string|undefined{
+export function environmentsLine(environments:readonly EnvironmentProfile[]|undefined,unavailable:ReadonlySet<string>|ReadonlyMap<string,string>=new Set()):string|undefined{
   if(!environments?.length)return;
   const profiles=environments.map(profile=>{
     // An ask-first environment's every run needs the owner's go from their own terminal, which a planning turn cannot give.
     if(profile.level==='ask-first')return `${profile.name} [ask-first]`;
-    const read=profile.tools.filter(tool=>tool.access==='read').map(tool=>`${tool.name} (${tool.kind})`);
+    const read=profile.tools.filter(tool=>tool.access==='read').map(tool=>`${tool.name} (${tool.kind}${tool.kind==='mcp'&&unavailable.has(tool.name)?', unavailable in this session'+(unavailable instanceof Map?` (${unavailable.get(tool.name)})`:''):''})`);
     return `${profile.name} [${profile.level}]${read.length?' read tools: '+read.join(', '):''}`;
   });
   return `environments: ${profiles.join('; ')}. Investigation route: read an environment only through its read tools and \`crucible env check <name>\`, `+

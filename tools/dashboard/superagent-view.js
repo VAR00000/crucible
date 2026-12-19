@@ -1,4 +1,4 @@
-import {clock,staleness} from './view.js';
+import {clock,duration,staleness} from './view.js';
 
 const labels={'needs-owner':'Owner hold',banner:'Warning','goal-ended':'Goal finished',idle:'Factory idle',progress:'Progress',
   scheduled:'Scheduled reminder',escalation:'Escalation'};
@@ -11,11 +11,50 @@ const localWarnings=new WeakMap();
 const limitFields=[['minIntervalMs','Minimum interval (seconds)',1000,86400],['runsPerHour','Runs per hour',1,3600],
   ['runsPerDay','Runs per day',1,86400],['maxRunMs','Maximum duration (seconds)',1000,86400]];
 
+/**
+ * How current the server's reach answer is on this page (#928). The page never recomputes reachability: it shows the server's answer with
+ * the time the server checked it, and marks it stale when that time, this page's last successful poll, or the connection to the server is old.
+ */
+export const reachStaleMs=30_000;
+/**
+ * The age is the server's own: how long before its answer's poll it checked (`serverAt`, both on the server's clock), plus the time on this
+ * page's clock since that poll arrived (`lastUpdate`), so a skewed clock on either side cannot make a fresh answer look old.
+ */
+export function reachFreshness(checkedAt,{lastUpdate,serverAt,offline=false,now=Date.now()}={}){
+  const at=Date.parse(checkedAt??''),sent=typeof serverAt==='number'?serverAt:Date.parse(serverAt??'');
+  const age=!Number.isFinite(at)?undefined
+    :Number.isFinite(sent)&&lastUpdate!==undefined?Math.max(0,sent-at)+Math.max(0,now-lastUpdate):Math.max(0,now-at);
+  const polled=lastUpdate===undefined?undefined:Math.max(0,now-lastUpdate);
+  const reason=age===undefined?'The server did not say when it checked.'
+    :offline?'The dashboard server is not answering, so this is the last answer it gave.'
+    :polled!==undefined&&polled>reachStaleMs?'This page has not heard from the server for '+duration(polled)+'.'
+    :age>reachStaleMs?'The server last checked this '+duration(age)+' ago.':'';
+  return {stale:!!reason,age,reason,text:age===undefined?'Reach never checked':'Reach checked '+duration(age)+' ago'};
+}
+/** Updates the reach line and each listener's state in place, so the age moves and a stale answer is marked without redrawing the page. */
+export function showReachFreshness(page,snapshot,freshness){
+  const info=reachFreshness(snapshot?.reachCheckedAt,{serverAt:snapshot?.reachServedAt,...freshness?.()});
+  const line=page.querySelector('.superagent-reach-age');
+  if(line){
+    line.textContent=info.stale?info.text+'. Out of date: '+info.reason+' Do not rely on the listener states below.':info.text+'.';
+    line.classList.toggle('stale',info.stale);
+    line.dataset.stale=String(info.stale);
+  }
+  for(const state of page.querySelectorAll('.superagent-state[data-reach]')){
+    const stale=info.stale;
+    state.textContent=stale?state.dataset.reach+' (as of '+(info.age===undefined?'an unknown time':duration(info.age)+' ago')+')':state.dataset.reach;
+    state.className='superagent-state '+(stale?'stale':state.dataset.tone);
+  }
+  return info;
+}
+
 const pageKey='hf-superagent-page',scrollKey='hf-superagent-scroll',logStep=20;
-/** Read-only actions: the default action log view leaves them out, except when they were refused. */
-const readOnlyActions=new Set(['list','list schedules','heartbeat','status','watch','watch list','watch wait','watch ack','log','brief','show','notes']);
-const readOnly=row=>readOnlyActions.has(row.action)&&row.result!=='refused';
 let ui,scrollInstalled=false;
+/**
+ * The action log is paged on the server (#926): the snapshot carries only the newest rows, and the visible list comes from
+ * /api/superagent-log with the filter applied there. `rows` are the pages loaded so far, newest first; `next` is the cursor of the next older page.
+ */
+const logState={filter:null,limit:0,head:undefined,groups:[],total:0,next:null,loading:false,failed:false,linked:undefined,linkedKey:undefined,sequence:0,failedFor:undefined,retryLink:false};
 /** Open sections, the log filter and window, and the events cleared from this page live in this browser (localStorage). */
 function pageState(){
   if(ui)return ui;
@@ -108,6 +147,13 @@ function saveWarnings(mount,state){
   catch{/* Keep the page's warning state. */}
 }
 
+// Warnings a restart or a dropped connection raises and clears within a minute: the header's connection state covers those
+// seconds, and the page shows them only once they last (the phone waits two minutes for the same ones).
+const passingReasons=new Set(['Temporal is unreachable.','The Factory worker is down.','The dashboard could not refresh Factory state.']);
+// A worker whose restarts fail is not passing: that warning shows at once (src/watch-events.ts dashboardBanner).
+const passingLine=/^(Temporal is not reachable at |No Factory worker is running for this state\. (?!Factory worker restarts are failing\.|Factory worker restart is waiting because worker\.log could not record the attempt\.))/;
+export const warningSettleMs=60_000;
+
 export function dashboardWarnings(mount,h,view,options){
   const {problem,offline,refreshedAt,handle,direct,now=Date.now()}=options;
   const snapshot=view?.superagent;
@@ -139,7 +185,8 @@ export function dashboardWarnings(mount,h,view,options){
   }
   for(const {event} of events.values())
     if(dismissedEvents.has(event.id)||dismissedEvents.has(event.relatedEvent))events.delete(event.id);
-  const messages=new Set([...banners.keys(),problem,offline,view?staleness(refreshedAt??view.at,now):''].filter(Boolean));
+  // An unanswering server already says the state is old: one line for one problem.
+  const messages=new Set([...banners.keys(),problem,offline,view&&!offline?staleness(refreshedAt??view.at,now):''].filter(Boolean));
   const shown=[];
   for(const message of messages){
     const banner=banners.get(message),row=banner?.row;
@@ -158,6 +205,10 @@ export function dashboardWarnings(mount,h,view,options){
       }
     }
     if(record.handled||dismissedEvents.has(event?.id))continue;
+    const passing=message===problem||message===offline||passingReasons.has(event?.reason)||passingLine.test(message);
+    // Timed by this browser's clock from when it first saw the warning, so a skewed clock cannot skip or double the wait.
+    if(passing&&record.seen===undefined){record={...record,seen:now};local.set(message,record);}
+    if(passing&&now-record.seen<warningSettleMs)continue;
     if(event){
       const warning=escalations.get(event.id)??event;
       events.set(warning.id,{event:warning,message,time:record.time});
@@ -205,9 +256,17 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
   const {registrations=[],schedules=[],events=[],log=[],answers=[],permissions=[],detectorHeartbeat=null}=snapshot??{};
   // Owner authority is chosen per project below, never with one checkbox for every project (#828).
   const editablePermissions=permissions.filter(permission=>permission!=='start'&&permission!=='owner');
-  const key=JSON.stringify([registrations,schedules,events,log,answers,permissions,owner,selection,projects]);
+  const key=JSON.stringify([registrations,schedules,events,log,answers,permissions,owner,selection,projects,logState.groups,logState.total,logState.next,logState.failed,logState.linked]);
   const clockLine=()=>h('p',{class:'muted superagent-detector'},'Detector heartbeat ',date(h,detectorHeartbeat,'Unavailable'));
   if(page.dataset.key===key){
+    // A refresh that changed nothing still tries again what failed: the action log, and a decision link's lookup.
+    const again=logState.failedFor!==undefined&&ui.log&&deps.fetchLog&&!logState.loading,link=logState.retryLink&&selection.decision;
+    if(again||link){
+      logState.failedFor=undefined;logState.retryLink=false;
+      delete page.dataset.key;renderSuperagentPage(page,snapshot,owner,selection,deps);
+      return;
+    }
+    showReachFreshness(page,snapshot,deps.freshness);
     if(page.dataset.detector!==String(detectorHeartbeat))page.querySelector('.superagent-detector')?.replaceWith(clockLine());
     page.dataset.detector=String(detectorHeartbeat);
     return;
@@ -230,7 +289,8 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
   const data=entries=>h('dl',{class:'superagent-data'},entries.map(([label,value])=>h('div',null,h('dt',null,label),h('dd',null,value))));
   const block=(title,body,empty)=>h('section',{class:'superagent-section card'},h('h3',null,title),
     body.length?h('ul',{class:'superagent-items'},body):h('p',{class:'muted'},empty));
-  const title=(name,status,tone)=>h('div',{class:'superagent-item-title'},h('strong',null,name),h('span',{class:'superagent-state '+tone},status));
+  const title=(name,status,tone,reach)=>h('div',{class:'superagent-item-title'},h('strong',null,name),
+    h('span',{class:'superagent-state '+tone,...reach?{'data-reach':status,'data-tone':tone}:{}},status));
   const permissionEditor=(name,current,ownerProjects)=>{
     if(!owner)return null;
     const draft=drafts.get(name);
@@ -287,7 +347,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
     const reach=entry.reach,{chatUnreachable,stuck,resume}=reach,waking=superagent?.waking;
     const status=reachLabels[reach.state];
     return h('li',null,title(name,status,
-      reach.reachable?'listening':stuck||chatUnreachable?'unhandled':resume||superagent?'quiet':''),
+      reach.reachable?'listening':stuck||chatUnreachable?'unhandled':resume||superagent?'quiet':'',true),
       data([['Tool and wake method',[superagent?.tool,entry.method].filter(Boolean).join(' · ')],
         ['Scope',[entry.project,entry.goal].filter(Boolean).join(' / ')||'All goals'],['Events',entry.events.join(', ')],
         ['Last event',entry.lastEvent?h('a',{href:'/superagent?event='+encodeURIComponent(entry.lastEvent)},entry.lastEvent):'None'],
@@ -342,7 +402,8 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
   const eventRow=row=>h('li',{id:'superagent-event-'+row.event.id,
     class:selection.event===row.event.id?'superagent-selected':undefined},title(eventLabel(row),statuses[row.status],row.status),eventBody(row));
   // The newest outcome the log holds for an event, for the one-line summary of a handled one.
-  const outcomes=new Map();
+  // The server computes it over the whole log, which the snapshot carries only the newest rows of (#926).
+  const outcomes=new Map(Object.entries(snapshot?.outcomes??{}));
   for(const row of log)if(row.event&&!outcomes.has(row.event)&&row.action!=='claim')outcomes.set(row.event,row.result);
   const handledRow=row=>{
     const {event}=row,result=outcomes.get(event.id);
@@ -354,21 +415,63 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
   // A details element whose open state is kept in this browser.
   const fold=(attributes,field,...children)=>{
     const node=h('details',{...attributes,open:ui[field],ontoggle:()=>{
-      if(node.isConnected&&ui[field]!==node.open){ui[field]=node.open;savePageState();}}},...children);
+      if(node.isConnected&&ui[field]!==node.open){ui[field]=node.open;savePageState();if(field==='log'&&node.open)redo();}}},...children);
     return node;
   };
   const redo=()=>{delete page.dataset.key;renderSuperagentPage(page,snapshot,owner,selection,deps);};
+  // Asks the server for the visible part of the action log: the first `ui.limit` rows again when the filter, the window or the newest row changed,
+  // or the next older page (`more`). A newer answer than the one asked for is never overwritten by a slower one.
+  const loadLog=async(more=false)=>{
+    if(!deps.fetchLog||logState.loading&&!more)return;
+    const params=new URLSearchParams({filter:ui.filter,limit:String(more?logStep:Math.min(ui.limit,100))});
+    if(more&&logState.next!==null)params.set('before',String(logState.next));
+    const asked={filter:ui.filter,head:snapshot?.logHead??null},sequence=++logState.sequence;
+    logState.loading=true;
+    try{
+      const result=await deps.fetchLog(params);
+      if(!result||result.problem||!Array.isArray(result.groups))throw Error(result?.problem??'No log');
+      // A slower answer never overwrites a newer one, and an answer for a filter no longer shown is dropped.
+      if(asked.filter!==ui.filter||sequence!==logState.sequence)return;
+      const seen=new Set(logState.groups.flat().map(row=>row.id));
+      logState.groups=more?[...logState.groups,...result.groups.filter(group=>!seen.has(group[0].id))]:result.groups;
+      // An older page says nothing about the newest row: it never records the head, so a reload it overtook is asked for again by the next render.
+      Object.assign(logState,more?{limit:ui.limit,total:result.total,next:result.next}:{filter:asked.filter,head:asked.head,limit:ui.limit,total:result.total,next:result.next},
+        {failed:false,failedFor:undefined});
+    }catch{
+      // Nothing is recorded as read, and the page does not ask again by itself: the next refresh does, as it says.
+      if(sequence===logState.sequence){logState.failed=true;logState.failedFor=JSON.stringify([asked.filter,asked.head]);}
+    }
+    finally{if(sequence===logState.sequence)logState.loading=false;}
+    redo();
+  };
+
   const actionDetails=row=>h('div',{class:'superagent-action-detail'},
     row.decision?h('pre',null,row.decision):null,
     data([['Actor',row.superagent+(row.authority?' (as owner)':'')],['Result',row.result],['Time',date(h,row.time)],
       ...(row.event?[['Event',h('a',{href:'/superagent?event='+encodeURIComponent(row.event)},row.event)]]:[]),
       ...(row.reason?[['Reason',row.reason]]:[])]));
-  const selected=findDecision([...log,...answers],selection.decision);
-  const inLog=selected&&log.find(row=>row.id===selected.id);
+  // A decision link names a row the window may not hold: the server finds it, wherever it sits and whatever the filter hides (#926).
+  const known=findDecision([...log,...answers],selection.decision);
+  // `answers` can hold a row the log window no longer does: the server finds it too, so the action log can open on it.
+  const inWindow=known&&log.some(row=>row.id===known.id);
+  if(selection.decision&&!inWindow&&deps.fetchLog&&logState.linkedKey!==selection.decision){
+    logState.linkedKey=selection.decision;logState.linked=undefined;
+    // A row already known is asked for by its own id: an `event:action` key names the newest of several rows.
+    deps.fetchLog(new URLSearchParams({decision:known?String(known.id):selection.decision})).then(result=>{
+      if(!result||result.problem)throw Error(result?.problem??'No row');
+      logState.linked=result.row??null;redo();
+    },()=>{if(logState.linkedKey===selection.decision){logState.linkedKey=undefined;logState.retryLink=true;}});
+  }
+  const linked=logState.linkedKey===selection.decision?logState.linked:undefined;
+  const selected=known??linked??undefined;
+  const inLog=selected&&(inWindow||linked?.id===selected.id)?selected:undefined;
   const event=events.find(row=>row.event.id===selection.event);
   // A link to a decision opens the action log, whatever the owner had closed or filtered.
   const target=JSON.stringify([selection.decision,selection.event]);
-  if(inLog&&page.dataset.target!==target&&!ui.log){ui.log=true;savePageState();}
+  // The row may arrive after the first render of the link, so the log opens once per link, when its row is known.
+  if(inLog&&page.dataset.opened!==target){page.dataset.opened=target;if(!ui.log){ui.log=true;savePageState();}}
+  if(ui.log&&deps.fetchLog&&!logState.loading&&(logState.filter!==ui.filter||logState.head!==(snapshot?.logHead??null))
+    &&logState.failedFor!==JSON.stringify([ui.filter,snapshot?.logHead??null]))queueMicrotask(()=>loadLog());
   const present=new Set(events.map(row=>row.event.id));
   const stale=[...ui.cleared].filter(id=>!present.has(id));
   if(stale.length){for(const id of stale)ui.cleared.delete(id);savePageState();}
@@ -384,48 +487,45 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
       handled.length?clean('Clear handled',()=>{for(const row of handled)ui.cleared.add(row.event.id);savePageState();redo();}):null,
       hiddenCount?clean('Show cleared',()=>{ui.cleared.clear();savePageState();redo();}):null,
       hiddenCount?h('span',{class:'muted'},hiddenCount+' hidden from this page; nothing is deleted'):null):null);
-  // The action log: filtered, repeats folded into one row, grouped by day and shown 20 at a time.
-  const shown=log.filter(row=>ui.filter==='all'||!readOnly(row)||row===inLog);
-  const groups=[];
-  for(const row of shown){
-    const last=groups.at(-1)?.[0];
-    if(last&&row!==inLog&&last!==inLog&&last.superagent===row.superagent&&last.action===row.action&&last.result===row.result&&
-      !last.authority===!row.authority&&last.event===row.event&&last.decision===row.decision&&last.reason===row.reason)groups.at(-1).push(row);
-    else groups.push([row]);
-  }
-  const reach=Math.max(ui.limit,groups.findIndex(group=>group[0]===inLog)+1);
-  const visible=groups.slice(0,reach);
+  // The action log: the server filters and pages it; repeats are folded into one row and rows are grouped by day.
+  const groups=logState.filter===ui.filter?logState.groups:[];
+  const pinned=inLog&&!groups.some(group=>group.some(row=>row.id===inLog.id))?inLog:undefined;
   const logEntry=rows=>{
     const [row]=rows,who=row.superagent+(row.authority?' (as owner)':'');
     const count=rows.length>1?' × '+rows.length:'';
-    return h('li',{class:'superagent-log-entry'+(inLog?.id===row.id?' superagent-selected':''),
-      'data-selected':inLog?.id===row.id?'true':undefined},kept('superagent-log:'+row.id,inLog?.id===row.id?{open:true}:null,
+    const chosen=rows.some(item=>item.id===inLog?.id);
+    return h('li',{class:'superagent-log-entry'+(chosen?' superagent-selected':''),
+      'data-selected':chosen?'true':undefined},kept('superagent-log:'+row.id,chosen?{open:true}:null,
       h('summary',null,who+' · '+row.action+count+' · ',date(h,row.time)),
       rows.length>1?data([['Actor',who],['Action',row.action],['Result',row.result],['Entries',String(rows.length)],
         ['Latest',date(h,row.time)],['Earliest',date(h,rows.at(-1).time)]]):actionDetails(row)));
   };
   const days=[];
-  for(const group of visible){
+  for(const group of groups){
     const key=dayKey(group[0].time);
     if(days.at(-1)?.key!==key)days.push({key,label:dayLabel(group[0].time),items:[]});
     days.at(-1).items.push(logEntry(group));
   }
-  const logBlock=log.length?h('section',{class:'superagent-section card'},fold({class:'superagent-log'},'log',
+  const total=snapshot?.logTotal??log.length,newest=log.reduce((a,b)=>a>b.time?a:b.time,'');
+  const logBlock=total?h('section',{class:'superagent-section card'},fold({class:'superagent-log'},'log',
     h('summary',{'data-superagent-focus':'log'},h('h3',null,'Action log'),' ',
-      h('span',{class:'muted'},log.length+(log.length===1?' entry':' entries')+' · latest ',date(h,log.reduce((a,b)=>a>b.time?a:b.time,''))))
-    ,h('label',{class:'superagent-log-filter'},'Show ',h('select',{'aria-label':'Show','data-superagent-focus':'log-filter',
+      h('span',{class:'muted'},total+(total===1?' entry':' entries')+(newest?' · latest ':''),newest?date(h,newest):null)),
+    h('label',{class:'superagent-log-filter'},'Show ',h('select',{'aria-label':'Show','data-superagent-focus':'log-filter',
       onchange:change=>{ui.filter=change.target.value==='all'?'all':'changes';ui.limit=logStep;savePageState();redo();}},
       h('option',{value:'changes',selected:ui.filter==='changes'},'Decisions and changes'),
       h('option',{value:'all',selected:ui.filter==='all'},'Everything'))),
+    pinned?h('ul',{class:'superagent-items'},logEntry([pinned])):null,
     days.length?days.flatMap(day=>[h('h4',{class:'superagent-day'},day.label),h('ul',{class:'superagent-items'},day.items)])
-      :h('p',{class:'muted'},'No decisions or changes; choose Everything to see read-only actions.'),
-    groups.length>visible.length?h('p',{class:'superagent-more'},
+      :logState.failed?h('p',{class:'muted'},'The action log could not be read. It is tried again with the next refresh.')
+      :logState.filter===ui.filter&&!logState.loading?h('p',{class:'muted'},'No decisions or changes; choose Everything to see read-only actions.')
+      :h('p',{class:'muted'},'Reading the action log…'),
+    groups.length&&logState.next!==null?h('p',{class:'superagent-more'},
       h('button',{type:'button',class:'secondary','data-superagent-focus':'log-more',
-        onclick:()=>{ui.limit=reach+logStep;savePageState();redo();}},'Show '+logStep+' more'),' ',
-      h('span',{class:'muted'},(groups.length-visible.length)+' more')):null))
+        onclick:()=>{ui.limit=groups.length+logStep;savePageState();void loadLog(true);}},'Show '+logStep+' more'),' ',
+      h('span',{class:'muted'},Math.max(0,logState.total-groups.length)+' more')):null))
     :h('section',{class:'superagent-section card'},h('h3',null,'Action log'),h('p',{class:'muted'},'No actions recorded.'));
   const decisionCard=selection.decision?h('section',{class:'card superagent-selected superagent-decision',id:'superagent-decision',tabindex:'-1',
-    'aria-label':'Superagent decision'},h('h3',null,'Superagent decision'),
+    'aria-label':'Superagent decision','data-superagent-focus':'decision'},h('h3',null,'Superagent decision'),
     selected?[actionDetails(selected),h('p',{class:'superagent-decision-links'},
       selected.event?h('a',{href:'/superagent?event='+encodeURIComponent(selected.event)},'Event '+selected.event):null,
       selected.event&&selected.goal?' · ':null,
@@ -433,12 +533,14 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
     :h('p',null,'Decision '+selection.decision+' is not in the recent action log.')):null;
   const view=page.ownerDocument.defaultView,scrolled=view?.scrollY;
   page.replaceChildren(...[
-    h('header',{class:'superagent-heading'},h('h2',{id:'superagent-title',tabindex:'-1'},'Superagent'),clockLine()),
+    h('header',{class:'superagent-heading'},h('h2',{id:'superagent-title',tabindex:'-1'},'Superagent'),clockLine(),
+      h('p',{class:'muted superagent-reach-age',role:'status'})),
     decisionCard,
     event?block('Selected event',[eventRow(event)],''):null,
     h('div',{class:'superagent-grid'},h('div',null,block('Listeners',listeners,'No watcher registrations.'),block('Schedules',scheduleRows,'No schedules.')),
       h('div',null,eventsBlock,logBlock)),
   ].filter(Boolean));
+  showReachFreshness(page,snapshot,deps.freshness);
   if(view&&scrolled!==undefined)view.scrollTo(0,scrolled);
   trackScroll(page,view,!selection.decision&&!selection.event);
   // A new link target comes into view once; later live refreshes keep the owner's scroll position.
@@ -448,7 +550,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
       const card=page.querySelector('#superagent-decision')??page.querySelector('.superagent-selected');
       card?.focus({preventScroll:true});card?.scrollIntoView({block:'start'});
     }
-  }else delete page.dataset.target;
+  }else{delete page.dataset.target;delete page.dataset.opened;}
   if(focus)[...page.querySelectorAll('[data-superagent-focus]')].find(item=>item.dataset.superagentFocus===focus)?.focus({preventScroll:true});
 }
 

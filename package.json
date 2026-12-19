@@ -1,6 +1,6 @@
 {
   "name": "crucible",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "crucibleReleaseCapabilities": [
     "canary-sequence",
     "stable-release-request"
@@ -58,7 +58,9 @@
     "migrate-state": "node scripts/migrate-state.mjs",
     "link-cli": "node scripts/link-cli.mjs",
     "update": "node scripts/update.mjs",
-    "update:skills": "node scripts/update-pocock-skills.mjs"
+    "update:skills": "node scripts/update-pocock-skills.mjs",
+    "upstream:check": "node scripts/upstream.mjs check",
+    "upstream:sync": "node scripts/upstream.mjs sync"
   },
   "herdrFactoryShortChecks": [
     "check",

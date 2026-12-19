@@ -1,18 +1,23 @@
 import '../require-harness.ts';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {fakeTrackerTools} from '../fake-tracker.ts';
+import {caseOutcome} from '../case-fixture.ts';
 import {cliDouble} from '../superagent-fixture.ts';
+import {suppliedAssignment} from '../../src/invariant-verdict.ts';
+import {readInvocationInput} from '../../src/invocation-input.ts';
 import {formatCaseBlock} from '../../src/closed-cases.ts';
 import {readProjectTrackerQueue} from '../../src/dashboard-tracker.ts';
 import {initRepository} from '../../src/init.ts';
 import {loadProject} from '../../src/project.ts';
 import {FactoryStore} from '../../src/store.ts';
 import {superagentDefaults} from '../../src/superagent-queue.ts';
+import * as activities from '../../src/temporal/activities.mjs';
 import {assertDelivering,brief,cases,goAsk,grantedRequest,scenario,withWorker} from './prod-harness.mjs';
 
 // Production scenarios, continued from prod-scenarios-4.test.mjs.
@@ -282,3 +287,176 @@ test('prod scenario #83: a connected chat gets one message per delivered goal, i
   });
 });
 
+// Public #83 follow-up: the owner's goal had already ended when the identity registered, and its chat connected before the detector first
+// observed that ending. The chat was never owed it, and past the pick-up time the Superagent page and doctor listed it as never reaching
+// the chat, clearable only with `superagent brief` or `resume`. Registration excludes earlier history, so the ending is neither owed
+// nor missed; a goal that ends after the registration still reaches the chat once.
+test('prod scenario #83 follow-up: an ending raised before the identity registered is not owed to its chat and never shows as missed',{timeout:300_000},async t=>{
+  const s=await scenario(t);
+  const {WatchDelivery}=await import('../../src/watch-delivery.ts');
+  const {superagentListenerRow}=await import('../../src/installer.ts');
+  s.queue.verifyHooks=async()=>true;
+  const sent=[];
+  const delivery=new WatchDelivery(s.queue,{retryMs:10,lookupSessions:async()=>[],sendChat:async(session,text)=>{sent.push({session,text});}});
+  t.after(()=>delivery.stop());
+  const drain=async()=>{for(let before=-1;before!==sent.length;){before=sent.length;await delivery.pump();}};
+  const ending=(goal,occurredAt)=>s.queue.observe({time:new Date().toISOString(),complete:true,active:goal==='early'?['later']:[],uncertain:[],candidates:[{key:'ended-'+goal,
+    event:{kind:'goal-ended',goal,project:'sample',ticket:null,reason:'Goal delivered.',state:'delivered',commit:'c0ffee'+goal},stable:true,history:true,occurredAt}]});
+  await withWorker(s,async()=>{
+    s.queue.connectSuperagentChat({name:s.name},'owner-chat',Date.now());
+    s.queue.observe({time:new Date().toISOString(),complete:true,active:['early','later'],uncertain:[],candidates:[]});
+    await ending('early',new Date(Date.now()-3_600_000).toISOString());
+    await drain();
+    await ending('later',new Date().toISOString());
+    await drain();
+    const ids=goal=>s.queue.db.prepare("SELECT id,seq FROM watch_events WHERE kind='goal-ended' AND goal=?").get(goal);
+    const early=ids('early'),later=ids('later');
+    assert.equal(sent.filter(item=>item.text.includes(`(event ${early.id})`)).length,0,'the earlier history is not sent');
+    assert.equal(sent.filter(item=>item.text.includes(`(event ${later.id})`)).length,1,'the later ending is sent once');
+    const view=s.queue.superagents.snapshot(Date.now()+3*superagentDefaults.pickupMs);
+    assert.deepEqual(view.registrations.find(item=>item.name===s.name)?.chat?.missed??[],[]);
+    const {row}=await superagentListenerRow(s.state,async()=>true,true);
+    assert.equal(row.missed,undefined,row.note);
+    assert.ok(!view.events.some(item=>item.event.kind==='escalation'&&item.event.relatedEvent===early.id));
+  });
+});
+
+// Public #55 follow-up (dev #905): after a restart the connected chat learned about it only on its next contact, and only if something
+// was queued. The boot step beside the dashboard autostart now queues one resume digest per connected chat, which the delivery sends
+// without any command; the next contact adds no second copy, and an unreachable chat never fails the boot.
+test('prod scenario #905: the Factory restarts and the connected chat gets exactly one resume message without running a command',{timeout:300_000},async t=>{
+  const s=await scenario(t);
+  const {WatchDelivery}=await import('../../src/watch-delivery.ts');
+  const {queueBootResume}=await import('../../src/superagent-boot.ts');
+  const {recordAppliedUpdate}=await import('../../src/update-applied.ts');
+  s.queue.verifyHooks=async()=>true;
+  const sent=[];
+  let clock=Date.now();
+  const delivery=new WatchDelivery(s.queue,{now:()=>clock,retryMs:10,lookupSessions:async()=>[],sendChat:async(session,text)=>{sent.push({session,text});}});
+  t.after(()=>delivery.stop());
+  await withWorker(s,async()=>{
+    s.queue.connectSuperagentChat({name:s.name},'owner-chat',clock);
+    s.queue.superagents.heartbeat({name:s.name},clock+1_000);
+    s.queue.reportDetector(clock);
+    // The Factory is stopped for ten hours and an update is applied meanwhile; then the machine boots and autostart runs.
+    const stopped=clock;
+    clock+=10*3_600_000;
+    recordAppliedUpdate(s.state,{from:'1.2.0',to:'1.3.0',channel:'stable',at:new Date(stopped+3_600_000).toISOString()});
+    s.queue.reportDetector(clock);
+    const log=[];
+    assert.deepEqual(queueBootResume(s.state,'boot-1',line=>log.push(line),clock),[s.name],log.join('\n'));
+    assert.deepEqual(queueBootResume(s.state,'boot-1',line=>log.push(line),clock),[],'autostart running again changes nothing');
+    await delivery.pump();
+    await delivery.pump();
+    assert.equal(sent.length,1,sent.map(item=>item.text).join('\n---\n'));
+    assert.match(sent[0].text,/^Crucible: resume for /);
+    assert.match(sent[0].text,/Factory was down 10h/);
+    assert.match(sent[0].text,/Update applied: 1\.2\.0 -> 1\.3\.0/);
+    assert.equal(sent[0].session,'owner-chat');
+    // The chat's next contact does not send a second copy for the same boot.
+    clock+=60_000;
+    s.queue.superagents.heartbeat({name:s.name},clock);
+    s.queue.connectSuperagentChat({name:s.name},'owner-chat',clock);
+    await delivery.pump();
+    assert.equal(sent.length,1);
+    // A hold raised after that contact arrives as itself: the chat's heartbeat does not measure the silence before the digest again.
+    s.queue.observe({time:new Date(clock+1_000).toISOString(),complete:true,active:[],uncertain:[],candidates:[{key:'after-boot-hold',stable:true,
+      hold:'H2',outcome:'capture',holdType:'ticket',event:{kind:'needs-owner',project:'sample',goal:'late-goal',ticket:'#42',reason:'A ticket needs an owner decision.'}}]});
+    clock+=120_000;
+    s.queue.superagents.heartbeat({name:s.name},clock);
+    await delivery.pump();
+    await delivery.pump();
+    assert.equal(sent.filter(item=>item.text.startsWith('Crucible: resume')).length,1,sent.map(item=>item.text).join('\n---\n'));
+  });
+});
+
+// Public #57 follow-up (#906): the owner's final review hold offered Re-check again after a Re-check that failed the same way. When the
+// reviewer refused the same verdict again after its correction turn, on the same candidate, target and reviewer, the repeated hold now
+// offers no Re-check: the dashboard shows no action, the superagent brief lists no recheck command, a recheck request is refused, and
+// the hold names what must change. An unavailable reviewer, a wait for evidence and a Verifier stop keep Re-check.
+test('prod scenario #906: a reviewer that twice refuses the same verdict leaves a hold with no Re-check that names what must change',{timeout:600_000},async t=>{
+  // The delivery checks run under the Runner's contained check owner, which this Linux container's sandbox refuses ("outside its
+  // recorded containment"). The Temporal test in goal-history-replay.test.mjs covers the same flow here.
+  if(process.platform!=='win32'&&!process.env.CRUCIBLE_PROD_CHECKS)return t.skip('The contained check owner needs Windows');
+  const s=await scenario(t);
+  const git=(cwd,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd,encoding:'utf8'}).trim();
+  const respond=invocation=>{
+    const role=invocation.agent?.role;
+    const write=(name,value)=>writeFileSync(join(invocation.directory,name),typeof value==='string'?value:JSON.stringify(value));
+    write('invocation.json',invocation);
+    if(role==='developer'){
+      writeFileSync(join(invocation.cwd,'feature-'+randomUUID().slice(0,8)+'.txt'),'feature');
+      git(invocation.cwd,'add','-A');
+      git(invocation.cwd,'commit','-m','Add the feature');
+      write('stdout.log',{message:'Done.'});
+    }else if(role==='verifier'){
+      const candidate=git(invocation.cwd,'rev-parse','HEAD');
+      // The final reviewer answers every time, and its verdict (and its correction) leaves out the evidence arrays: the same
+      // refusal for the same candidate and target. An unavailable reviewer is not that, and keeps Re-check.
+      if(invocation.finalReviewAttempt==='single'){
+        write('stdout.log',{candidate,pass:true,findings:[]});
+        write('result.json',{id:invocation.id,completedAt:new Date().toISOString(),exitCode:0});
+        return {state:'completed',directory:invocation.directory,exitCode:0};
+      }
+      const task=suppliedAssignment(readInvocationInput(invocation));
+      write('stdout.log',{candidate,pass:true,findings:[],evidence:['Observed the change'],
+        criteria:(task?.acceptance??[]).map(()=>({met:true,note:'Verified'}))});
+    }else return activities.executeInvocation(invocation);
+    write('result.json',{id:invocation.id,completedAt:new Date().toISOString(),exitCode:0});
+    return {state:'completed',directory:invocation.directory,exitCode:0};
+  };
+  for(let n=0;n<14;n++)s.deliver.push(respond);
+  const goalBrief={outcome:'Add both parts',acceptance:['Both parts exist'],dependencies:[]};
+  const plan=[
+    {key:'first',outcome:caseOutcome('Add the first part','The first part exists'),acceptance:['The first part exists'],covers:[0],dependencies:[]},
+    {key:'second',outcome:caseOutcome('Add the second part','The second part exists'),acceptance:['The second part exists'],covers:[0],
+      dependencies:[{on:'first',reason:'Extends the file that the first part adds, so the second part file needs it first.'}]}];
+  const holdEvents=goal=>s.queue.superagents.snapshot().events.filter(item=>item.event.kind==='needs-owner'&&item.event.goal===goal&&item.status!=='handled');
+  await withWorker(s,async()=>{
+    await s.owner(['superagent','permissions',s.name,'--grant','recheck','--project','sample']);
+    s.replies.push({message:goAsk,notes:'Both parts.',brief:goalBrief,plan,ready:true,start:false,ownerPending:true});
+    await s.owner(['intake',s.config,s.request,'--json']);
+    const [goal]=s.store.intakes();
+    await s.owner(['delegate',goal.id,String(s.store.intake(goal.id).revision)]);
+    const first=await s.waitFor('the final review hold',async()=>{
+      const view=await s.poll();
+      return s.goalOf(view,goal.id)?.outcomes.find(item=>item.needsOwner==='recheck');
+    },300_000);
+    assert.equal(first.recheckWithheld,undefined,'the first hold offers Re-check');
+    const event=await s.waitFor('the hold reaches the superagent',()=>s.planningEvent(goal.id)??holdEvents(goal.id)[0]?.event.id);
+    await s.superagent(['superagent','claim',event]);
+    const offered=JSON.parse((await s.superagent(['superagent','brief',event,'--json'])).stdout);
+    assert.ok(offered.commands.some(command=>command.startsWith('crucible superagent recheck ')),JSON.stringify(offered.commands));
+    // The Re-check fails the same way, with nothing changed.
+    await s.superagent(['superagent','recheck',event,'--reason','The reviewer may be back.']);
+    const second=await s.waitFor('the repeated hold',async()=>{
+      await s.poll();
+      return holdEvents(goal.id).map(item=>item.event.id).filter(id=>id!==event).at(-1);
+    },240_000);
+    const held=await s.waitFor('the repeated hold on the dashboard',async()=>{
+      const view=await s.poll();
+      const outcome=s.goalOf(view,goal.id)?.outcomes.find(item=>item.needsOwner==='recheck'&&item.hold!==first.hold);
+      return outcome&&{outcome,goal:s.goalOf(view,goal.id)};
+    },120_000);
+    assert.equal(held.outcome.recheckWithheld,true,JSON.stringify([first.hold,held.outcome.hold,held.outcome.reason,held.outcome.finalReviewResumeCondition]));
+    assert.match(held.outcome.finalReviewResumeCondition,/Re-check is not offered because it would fail the same way/);
+    assert.ok(!held.goal.actions.includes('recheck'),JSON.stringify(held.goal.actions));
+    await s.superagent(['superagent','claim',second]);
+    const withheld=JSON.parse((await s.superagent(['superagent','brief',second,'--json'])).stdout);
+    assert.equal(withheld.recheckWithheld,true);
+    assert.ok(!withheld.commands.some(command=>command.startsWith('crucible superagent recheck ')),JSON.stringify(withheld.commands));
+    assert.match(withheld.resumeCondition,/Amend the ticket \(an amendment with no code change runs the review again\)/);
+    // A recheck request is refused with the reason, and the hold stays open.
+    const refused=await s.run.async(['superagent','recheck',second,'--reason','Again.'],s.name);
+    assert.notEqual(refused.status,0,refused.stdout);
+    assert.match(refused.stdout+refused.stderr,/Re-check is not offered/);
+    const asSuperagent=await s.run.async(['recheck','--intake',goal.id,held.outcome.key,'--reason','Again.'],s.name);
+    assert.notEqual(asSuperagent.status,0,asSuperagent.stdout);
+    assert.match(asSuperagent.stdout+asSuperagent.stderr,/Re-check is not offered/);
+    // The owner's own terminal is refused the same way: no identity can run a review that cannot change.
+    const owner=await s.run.async(['recheck','--intake',goal.id,held.outcome.key,'--reason','Again.']);
+    assert.notEqual(owner.status,0,owner.stdout);
+    assert.match(owner.stdout+owner.stderr,/Re-check is not offered/);
+    assert.ok(s.goalOf(await s.poll(),goal.id)?.outcomes.find(item=>item.recheckWithheld),'the hold is still open');
+  });
+});

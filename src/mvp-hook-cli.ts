@@ -5,7 +5,7 @@ import {evaluateMvpHook,mvpHookResponse,readMvpHookPolicy} from './mvp-hook.ts';
 import {guardCommandShape} from './guard-command-corpus.ts';
 import {beginCommitRefresh} from './codebase-memory-refresh.ts';
 import {codebaseMemoryHookUsagePath} from './codebase-memory-usage.ts';
-import {isCodebaseMemoryCommitTool,isCodebaseMemoryGraphTool,nativeHookToolCall,recordCodebaseMemoryUsage,upstreamCodebaseMemoryContext} from './codebase-memory-hooks.ts';
+import {indexedGraphNote,isCodebaseMemoryCommitTool,isCodebaseMemoryGraphTool,nativeHookToolCall,recordCodebaseMemoryUsage,upstreamCodebaseMemoryContext} from './codebase-memory-hooks.ts';
 
 const provider=process.argv[2],path=process.argv[3];
 if(provider!=='copilot'&&provider!=='codex'&&provider!=='claude')throw Error('Unsupported factory hook host');
@@ -35,7 +35,7 @@ try{
    if(!response&&typeof payload.cwd==='string'&&samePath(payload.cwd,memory.workspace))try{
     const index=JSON.parse(readFileSync(join(invocationDirectory,'codebase-memory-index.json'),'utf8'));
     if(index.status==='indexed'&&index.project===memory.project){
-     const additionalContext='The Factory indexed worktree graph '+memory.project+'. Use the codebase-memory skill for structural discovery and coverage.';
+     const additionalContext=indexedGraphNote(memory.project);
      response=provider==='copilot'?{additionalContext}:{hookSpecificOutput:{hookEventName:event,additionalContext}};
     }
    }catch{/* The prompt already carries the source fallback. */}

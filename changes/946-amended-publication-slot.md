@@ -1,0 +1,1 @@
+- A ticket resumed after an amendment (for example the owner keeping the acceptance after revoking a decision) no longer ends Blocked with "Amendment cannot reconcile unrelated publication ownership" when another goal is publishing to the same repository at that moment. The other goal keeps its publication slot and the amended ticket waits its turn (#946).

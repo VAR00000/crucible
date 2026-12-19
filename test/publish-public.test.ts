@@ -221,7 +221,7 @@ test('staged publication leaves a concurrently moved canary tip intact', t => {
   assert.equal(git(f.bare, 'tag'), '');
 });
 
-function requestingCandidate(t: TestContext) {
+function requestingCandidate(t: TestContext, prepare: (f: ReturnType<typeof fixture>) => void = () => {}) {
   const f = fixture(t);
   f.setClock('2026-12-30T12:00:00Z');
   const base = git(f.bare, 'rev-parse', 'main');
@@ -230,6 +230,7 @@ function requestingCandidate(t: TestContext) {
   f.put('.github/workflows/canary-release.yml', 'name: Canary release\n');
   f.put('changes/1-requested.md', '- A requested fragment.\n');
   f.put('README.md', 'staged candidate\n');
+  prepare(f);
   const revision = f.commit('Prepare candidate');
   const result = f.publish(revision, '--stage');
   assert.equal(result.status, 0, result.stderr);
@@ -264,6 +265,23 @@ test('a staged commit with the release workflow is published through a release r
   const again = f.publish(f.revision, '--channel', 'canary', '--override-smoke', reason);
   assert.equal(again.status, 0, again.stderr);
   assert.equal(git(f.bare, 'rev-parse', branch+'^'), f.staged);
+});
+
+test('the release notes carry a Tested with section from the pin file, and none without one', t => {
+  const plain = requestingCandidate(t);
+  plain.ci('next', plain.staged);
+  assert.equal(plain.publish(plain.revision, '--channel', 'canary', '--override-smoke', 'No smoke machine').status, 0);
+  assert.doesNotMatch(JSON.parse(git(plain.bare, 'show', 'release-request/'+tag+'-canary.20261231:RELEASE-REQUEST.json')).notes, /Tested with/);
+});
+
+test('a staged pin file adds its Tested with section to the release request notes', t => {
+  const pins = readFileSync(new URL('../upstream.json', import.meta.url), 'utf8');
+  const f = requestingCandidate(t, x => x.put('upstream.json', pins));
+  f.ci('next', f.staged);
+  const result = f.publish(f.revision, '--channel', 'canary', '--override-smoke', 'No smoke machine');
+  assert.equal(result.status, 0, result.stderr);
+  const body = JSON.parse(git(f.bare, 'show', 'release-request/'+tag+'-canary.20261231:RELEASE-REQUEST.json'));
+  assert.match(body.notes, /\n\n## Tested with\n\nPinned: Temporal server 1\.33\.0, admin-tools 1\.33\.0, UI 2\.61\.0, PostgreSQL 16\.16-alpine; Codebase Memory 0\.13\.0; Temporal CLI 1\.10\.0; Herdr Core 0\.1\.23\./);
 });
 
 // The staged tree without its PUBLISHED marker: what a CI export of the same private commit holds.
@@ -332,6 +350,63 @@ test('a release request with --tag --wait resumes and reports the release the wo
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, new RegExp('Published tag: '+daily.replaceAll('.', '\\.')));
   assert.equal(git(f.bare, 'rev-parse', 'release-request/'+daily+'^'), f.staged);
+});
+
+test('a release request refuses a CI run whose informational Windows leg failed unless the owner overrides it (#909, #910)', t => {
+  const f = requestingCandidate(t);
+  f.ci('next', f.staged);
+  const artifacts = (...names: [string, boolean?][]) => writeFileSync(f.log+'.artifacts',
+    JSON.stringify({artifacts: names.map(([name, expired = false]) => ({name, expired}))}));
+  const request = (...extra: string[]) => f.publish(f.revision, '--channel', 'canary', '--override-smoke', 'No smoke machine', ...extra);
+  const branches = () => git(f.bare, 'branch', '--list', 'release-request/*');
+  // The upgrade job's report step uploads this per-attempt artifact when a continue-on-error leg failed.
+  artifacts(['coverage-report'], ['windows-legs-failed-1', true]);
+  const refused = request();
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr, /CI run 620.*failed informational Windows leg.*--override-legs/s);
+  assert.match(readFileSync(f.log, 'utf8').replaceAll('\r', ''), /actions\/runs\/620\/artifacts\?per_page=100/);
+  assert.equal(branches(), '');
+  assert.equal(request('--override-legs', ' ').status, 1, 'an empty reason is no override');
+  const allowed = request('--override-legs', 'Runner image regression, owner checked the leg by hand');
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.match(allowed.stdout, /Windows leg override on CI run 620.*owner checked/);
+  const [branch] = branches().split('\n').map(name => name.replace(/^[* ]+/, ''));
+  assert.match(JSON.parse(git(f.bare, 'show', branch+':RELEASE-REQUEST.json')).notes, /Windows leg override: Runner image regression/);
+});
+
+test('a release request fails closed when the artifacts of the CI run cannot be listed, and a green rerun is not blocked by an older attempt (#909, #910)', t => {
+  const f = requestingCandidate(t);
+  const request = (...extra: string[]) => f.publish(f.revision, '--channel', 'canary', '--override-smoke', 'No smoke machine', ...extra);
+  const branches = () => git(f.bare, 'branch', '--list', 'release-request/*');
+  f.ci('next', f.staged);
+  writeFileSync(f.log+'.artifacts-failed', '');
+  const failed = request();
+  assert.equal(failed.status, 1, failed.stdout);
+  assert.match(failed.stderr, /ould not list artifacts of CI run 620; retry, or pass --override-legs/);
+  assert.equal(branches(), '');
+  rmSync(f.log+'.artifacts-failed');
+  writeFileSync(f.log+'.artifacts', 'not json');
+  assert.match(request().stderr, /ould not list artifacts of CI run 620/);
+  rmSync(f.log+'.artifacts');
+  // Attempt 1 failed a leg; attempt 2 of the same run is green, so only its own artifact name counts.
+  writeFileSync(f.log+'.artifacts', JSON.stringify({artifacts: [{name: 'windows-legs-failed-1', expired: false}]}));
+  f.ci('next', f.staged, 'completed', 'success', false, 2);
+  const rerun = request();
+  assert.equal(rerun.status, 0, rerun.stderr);
+  assert.notEqual(branches(), '');
+});
+
+test('a reused same-tree CI run is checked for failed Windows legs too (#909, #910)', t => {
+  const f = requestingCandidate(t);
+  writeFileSync(f.log+'.ci-history', JSON.stringify({workflow_runs: [{
+    id: 730, run_attempt: 1, event: 'push', head_branch: 'crucible/ci/cloud-1', head_sha: 'c'.repeat(40), status: 'completed',
+    conclusion: 'success', path: '.github/workflows/ci.yml', html_url: 'https://example.test/public/actions/runs/730',
+    head_commit: {id: 'c'.repeat(40), tree_id: unmarked(f.bare, f.staged)}}]}));
+  writeFileSync(f.log+'.artifacts', JSON.stringify({artifacts: [{name: 'windows-legs-failed-1', expired: false}]}));
+  const refused = f.publish(f.revision, '--channel', 'canary', '--override-smoke', 'No smoke machine');
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr, /CI run 730.*failed informational Windows leg/s);
+  assert.match(readFileSync(f.log, 'utf8'), /actions\/runs\/730\/artifacts/);
 });
 
 test('a release request is never made without green CI on the staged commit', t => {

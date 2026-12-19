@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -118,6 +118,7 @@ test('a check starts at once over the owner record, lock and job a power-off lef
   assert.ok(Date.now()-started<20_000,'the check did not wait for the dead owner');
   const owner=readFileSync(join(jobs,'checks',key+'.owner'),'utf8').trim().split('\n');
   assert.notEqual(owner[0],previous,'the record names the new check');
+  assert.equal(statSync(join(jobs,'checks',key+'.owner')).mode&0o777,0o600,'the staged record is private to its owner');
   assert.notEqual(owner[2],otherBoot);
   assert.equal(readdirSync(join(jobs,'locks')).filter(name=>name.includes(key)).length,0,'the lock was released');
 });

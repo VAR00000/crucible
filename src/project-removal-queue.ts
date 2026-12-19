@@ -72,7 +72,7 @@ export function watchFootprint(db:DatabaseSync,project:string,goals:string[]):Wa
  * Deletes everything of the footprint in the caller's transaction, and removes the project's goals from the detection checkpoint
  * so the observation loop never reports them as lost. Identities the owner chose to remove are removed by the caller beforehand.
  */
-export function removeWatchProject(db:DatabaseSync,project:string,goals:string[]):{events:number;watchers:number;grants:string[];reminders:number}{
+export function removeWatchProject(db:DatabaseSync,project:string,goals:string[]):{events:number;watchers:number;grants:string[];reminders:number;keptIdentities:string[]}{
   const list=JSON.stringify(goals);
   const eventSeqs=(extra='')=>`SELECT seq FROM watch_events WHERE project=? OR goal IN (SELECT value FROM json_each(?))${extra}`;
   const ids=db.prepare(`SELECT id FROM watch_events WHERE seq IN (${eventSeqs()})`).all(project,list).map(row=>String(row.id));
@@ -118,5 +118,9 @@ export function removeWatchProject(db:DatabaseSync,project:string,goals:string[]
   for(const item of reminderRows(db,project,goals).own)
     reminders+=Number(item.kind==='schedule'?db.prepare('DELETE FROM watch_schedules WHERE name=?').run(item.key).changes
       :db.prepare('DELETE FROM watch_superagent_notes WHERE id=?').run(item.key).changes);
-  return {events,watchers:watchers.length,grants,reminders};
+  // Identities still scoped to the project or one of its goals (the owner kept them) hear nothing now: the caller logs and announces it.
+  const keptIdentities=db.prepare('SELECT name,document FROM watch_registrations ORDER BY name').all()
+    .filter(item=>{const scope=scopeOf(item.document);return superagents.has(String(item.name))&&(scope.project===project||!!scope.goal&&goals.includes(scope.goal));})
+    .map(item=>String(item.name));
+  return {events,watchers:watchers.length,grants,reminders,keptIdentities};
 }

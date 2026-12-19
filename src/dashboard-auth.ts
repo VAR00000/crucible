@@ -145,6 +145,8 @@ const BOOTSTRAP_MS=5*60_000;
 // The launcher and dashboard can observe slightly different wall times.
 const BOOTSTRAP_CLOCK_SKEW_MS=1000;
 const sign=(key:string,parts:unknown[])=>createHmac('sha256',Buffer.from(key,'base64url')).update(JSON.stringify(parts)).digest('base64url');
+/** Purpose tag that keeps a local sign-in nonce from ever being accepted as a link token, and the other way round. */
+const LOCAL_SIGNIN='local-signin';
 export function ownerLink(origin:string,key:string,instance:string,now=Date.now()):string{
  const payload=randomBytes(32).toString('base64url')+'.'+(now+BOOTSTRAP_MS);
  const token=payload+'.'+sign(key,[instance,origin,payload]);
@@ -165,7 +167,7 @@ function cookieKey(request:Pick<IncomingMessage,'headers'>,cookieName:string):st
 /** A session lives this long and slides on use, so a phone stays signed in; renewal is written at most hourly. */
 export const SESSION_MS=30*86400_000;
 const RENEW_MS=3600_000;
-interface StoredSession {origin:string;expires:number;proof:string}
+interface StoredSession {origin:string;expires:number;proof:string;kind?:'local';created?:number;pid?:number}
 const digest=(value:string)=>createHash("sha256").update(value).digest("hex");
 function withSessionMutation<T>(file:string|undefined,change:()=>T):T{
  if(!file)return change();
@@ -210,11 +212,11 @@ export class DashboardSessions {
   renameSync(staging,this.file);
   const stat=statSync(this.file);this.stamp=stat.mtimeMs+":"+stat.size;
  }
- exchange(token:string,origin:string,now=Date.now()):{credential:string;proof:string}|undefined{
+ exchange(token:string,origin:string,now=Date.now(),purpose?:string,local?:{pid?:number}):{credential:string;proof:string}|undefined{
   const [nonce,expiry,signature,...rest]=token.split(".");
   const expires=Number(expiry);
   if(!nonce||!VALID_KEY.test(nonce)||!signature||rest.length||!/^\d+$/.test(expiry??"")||expires<=now||expires>now+BOOTSTRAP_MS+BOOTSTRAP_CLOCK_SKEW_MS
-    ||!same(signature,sign(this.key,[this.instance,origin,nonce+"."+expiry])))return;
+    ||!same(signature,sign(this.key,purpose?[this.instance,purpose,origin,nonce+"."+expiry]:[this.instance,origin,nonce+"."+expiry])))return;
   for(const [id,end] of this.used)if(end<=now)this.used.delete(id);
   if(this.used.has(nonce))return;
   this.used.set(nonce,expires);
@@ -222,10 +224,22 @@ export class DashboardSessions {
    this.load();
    const credential=randomBytes(32).toString("base64url");
    const proof=randomBytes(32).toString("base64url");
-   this.sessions.set(digest(credential),{origin,expires:now+SESSION_MS,proof:digest(proof)});
+   this.sessions.set(digest(credential),{origin,expires:now+SESSION_MS,proof:digest(proof),...(local?{kind:'local' as const,created:now,...(local.pid?{pid:local.pid}:{})}:{})});
    this.save(now);
    return {credential,proof};
   });
+ }
+ /** A single-use five-minute nonce for sign-in from the Factory machine's own browser; it opens no session by itself. */
+ localNonce(origin:string,now=Date.now()):string{
+  const payload=randomBytes(32).toString("base64url")+"."+(now+BOOTSTRAP_MS);
+  return payload+"."+sign(this.key,[this.instance,LOCAL_SIGNIN,origin,payload]);
+ }
+ exchangeLocal(nonce:string,origin:string,pid?:number,now=Date.now()){return this.exchange(nonce,origin,now,LOCAL_SIGNIN,{pid});}
+ /** Sessions opened from the page without a link in the last 24 hours that are still live, newest last: the owner's record of them. */
+ recentLocalSessions(now=Date.now()):{created:number;pid?:number}[]{
+  this.load();
+  return [...this.sessions.values()].filter(item=>item.kind==='local'&&Number.isFinite(item.created)&&item.expires>now&&now-item.created!<24*60*60_000&&item.created!<=now+60_000)
+   .map(item=>({created:item.created!,...(item.pid?{pid:item.pid}:{})})).sort((a,b)=>a.created-b.created);
  }
  private session(request:Pick<IncomingMessage,"headers">,cookieName:string,origin:string,requireProof:boolean,now=Date.now()){
   this.load();
@@ -265,6 +279,17 @@ export class DashboardSessions {
   });
  }
 }
+/**
+ * Whether an owner session ended in the window and none is left: the owner's devices are signed out until they open a fresh link.
+ * Reads the session file without changing it (expired entries stay there until the next sign-in rewrites it).
+ */
+export function expiredDashboardSessions(directory:string,since:number,now:number):boolean{
+ try{
+  const value=JSON.parse(readFileSync(sessionFile(directory),'utf8')) as Record<string,StoredSession>;
+  const expiries=Object.values(value).map(item=>Number(item?.expires)).filter(Number.isFinite);
+  return expiries.length>0&&expiries.every(end=>end<=now)&&expiries.some(end=>end>=since);
+ }catch{return false;}
+}
 /** Signs out every device of this state. */
 export function revokeSessions(directory:string):void{
  if(!lstatSync(directory,{throwIfNoEntry:false}))return;
@@ -290,6 +315,16 @@ export function fromLoopback(request:DashboardRequest):boolean{
  const origin=request.headers.origin;
  return ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(address)&&!FORWARDED.some(name=>request.headers[name]!==undefined)
   && loopbackHost(request.headers.host??'') && (origin===undefined||loopbackOrigin(origin));
+}
+
+/**
+ * Sign in from the Factory machine's own browser (#903): a loopback socket with no proxy header, the per-install owner
+ * origin as Host (a rebinding page keeps its own Host) and an Origin that is absent or that same origin.
+ * Never true for a configured external origin, whatever proxy carries it.
+ */
+export function localSignInAllowed(request:DashboardRequest,addressed:string,localOwnerOrigin:string):boolean{
+ return addressed===localOwnerOrigin&&fromLoopback(request)&&(request.headers.host??'').toLowerCase()===new URL(localOwnerOrigin).host
+  &&(request.headers.origin===undefined||request.headers.origin===localOwnerOrigin);
 }
 
 const loopbackHost=(host:string)=>/^(?:127\.0\.0\.1|localhost|hf-[a-f0-9]{16}\.localhost|\[::1\])(?::\d+)?$/i.test(host);

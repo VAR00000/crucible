@@ -19,6 +19,7 @@ import {restoreTemporalWorker} from './temporal-delegation.ts';
 import {nativeModelArgs} from './native-model.ts';
 import {attachWorkerJob} from './windows-job.ts';
 import {codebaseMemoryGuidance,codebaseMemoryProviderArgs,prepareCodebaseMemory} from './codebase-memory.ts';
+import {launchEnvironmentMcp,planEnvironmentMcp,sweepEnvironmentMcpDirectories} from './environment-mcp.ts';
 import {claudeForegroundLaunch,claudeForegroundResuming} from './claude-frontend.ts';
 import {finishNativeForegroundTurn} from './native-foreground-cost.ts';
 
@@ -72,7 +73,10 @@ export async function nativeChat(store:FactoryStore,project:Project,state:string
     writeFileSync(join(directory,'frontend-owner.json'),JSON.stringify({job:owner.job,pid:owner.pid,identity:owner.identity}));
   }
   const bootstrap=nativeBootstrap;
-  const binding:NativeBinding={state,project:project.id,intake:intake.id,session:native.session,...owner,bootstrap,nodeExecutable:process.execPath,backend,backendConfiguration:startup?.configuration};
+  // The servers this launch attaches or lacks are decided once and recorded, so the planning turn names what the session has.
+  const environmentPlan=planEnvironmentMcp(project.environments,provider,project.repo);
+  const binding:NativeBinding={state,project:project.id,intake:intake.id,session:native.session,...owner,bootstrap,nodeExecutable:process.execPath,backend,backendConfiguration:startup?.configuration,
+    ...(project.environments?.length?{environmentMcp:{attached:environmentPlan.attached,unavailable:environmentPlan.unavailable}}:{})};
   writeFileSync(bindingPath,JSON.stringify(binding));
   rmSync(join(directory,'mcp.json'),{force:true}); // Retire the previously generated factory transport on resume.
   const extension=import.meta.url.endsWith('.ts')?'ts':'js';
@@ -97,34 +101,43 @@ export async function nativeChat(store:FactoryStore,project:Project,state:string
   reportFactoryPane('Orchestrator','working',title);
   const memory=await prepareCodebaseMemory(project.repo,project.codebaseMemory!==false);
   writeFileSync(join(directory,'codebase-memory.json'),JSON.stringify(memory));
-  const nativeArgs=['--session-id',native.session,...(memory.status==='ready'?codebaseMemoryProviderArgs('copilot',project.repo,memory.executable!,true):[]),
+  sweepEnvironmentMcpDirectories(); // A directory a crashed session left, whichever CLI this launch uses.
+  for(const warning of environmentPlan.warnings)process.stderr.write('Orchestrator: '+warning+'\n');
+  let environmentMcp:ReturnType<typeof launchEnvironmentMcp>|undefined,status:ReturnType<typeof setInterval>|undefined;
+  const ignoreInterrupt=()=>{};
+  // One try/finally from the launch setup on, so a throw anywhere in it still releases the owner reservation and the credential file.
+  try{
+  environmentMcp=launchEnvironmentMcp(environmentPlan);
+  const nativeArgs=['--session-id',native.session,...(memory.status==='ready'?codebaseMemoryProviderArgs('copilot',project.repo,memory.executable!,true):[]),...(provider==='copilot'?environmentMcp.args:[]),
     ...(resuming?[]:['--name','Orchestrator · '+basename(project.repo)]),
     '--plugin-dir',plugin,'--plugin-dir',notifications,'--add-dir',workflow.directory,'--experimental','--agent','herdr-factory-ui:orchestrator',...copilotSessionArgs(project.repo,'orchestrator',{resume:resuming,foreground:true,preferences:store.project(project.id).modelPreferences}),'--yolo','-i',bootstrap+'\n\n'+codebaseMemoryGuidance(memory)];
   const selectedArgs=backend?nativeModelArgs(nativeArgs,{modelId:backend.model,reasoningEffort:backend.reasoning}):nativeArgs;
   const launch=provider==='claude'?claudeForegroundLaunch({directory,bindingPath,session:native.session,resuming,name:'Orchestrator · '+basename(project.repo),
     backend:backend!,command:command!,systemPrompt:nativeAgentPrompt(suppliedInstructions),initialPrompt:bootstrap+'\n\n'+codebaseMemoryGuidance(memory),
     // Claude asks to trust each new directory; the per-revision snapshot lives under one stable parent it trusts once.
-    addDirectories:[stableInstructionDirectory(state,workflow.directory)],...(memory.status==='ready'?{codebaseMemory:{executable:memory.executable!}}:{})})
+    environmentMcpArgs:environmentMcp.args,addDirectories:[stableInstructionDirectory(state,workflow.directory)],...(memory.status==='ready'?{codebaseMemory:{executable:memory.executable!}}:{})})
     :{executable:command?.executable??process.env.COPILOT_EXECUTABLE??'copilot.exe',args:[...(command?.args??[]),...selectedArgs]};
   const child=spawn(launch.executable,launch.args,
     {cwd:project.repo,env:provider==='claude'?process.env:copilotForegroundEnv(process.env,Boolean(process.stdout.isTTY)),stdio:'inherit',windowsHide:true});
   if(child.pid){const current=store.intake(intake.id);store.updateIntake(current.id,current.revision,{native:{...current.native!,owner:{...current.native!.owner!,childPid:child.pid,childIdentity:processIdentity(child.pid)}}});}
-  const ignoreInterrupt=()=>{};process.on('SIGINT',ignoreInterrupt);
+  process.on('SIGINT',ignoreInterrupt);
   let last='';
-  const status=setInterval(()=>{
+  status=setInterval(()=>{
     try{const selected=JSON.parse(readFileSync(bindingPath,'utf8')) as NativeBinding,front=store.intake(selected.intake).native;
       const needsUser=store.conversationJobs(store.intake(selected.intake)).some(job=>job.phase==='Waiting'&&job.waiting?.kind==='requirements');
       const state=front?.active?'working':needsUser?'blocked':'idle';if(state!==last){last=state;reportFactoryPane('Orchestrator',state,title);}}
     catch{ /* Metadata may be changing atomically during a new-goal switch. */ }
   },500);
-  try{
+  {
     const code=await new Promise<number>((resolve,reject)=>{child.once('error',reject);child.once('close',code=>resolve(code??1));});
     if(code)process.exitCode=code;
+  }
   }finally{
     clearInterval(status);process.removeListener('SIGINT',ignoreInterrupt);
     try{finishNativeForegroundTurn(bindingPath,owner.token);}
     catch(error){process.stderr.write('Orchestrator: Could not record foreground usage. '+String(error)+'\n');}
     for(const item of store.intakes().filter(item=>item.native?.owner?.token===owner.token))store.updateIntake(item.id,item.revision,{native:{...item.native!,owner:startup?item.native!.owner:undefined,active:false}});
     reportFactoryPane('Orchestrator','idle',title);
+    environmentMcp?.cleanup(); // The Claude credential file goes with the session, also when launch setup throws.
   }
 }

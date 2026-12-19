@@ -58,7 +58,7 @@ export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:
  const session=await openCodexSession({id:invocation.id,command:codexRoleCommand(invocation),
   backgroundViewer:!invocation.codexViewerRequired,
   ...(mvp?{mvpHooks:mvp.codexHooks,mvpHookCommand:mvp.command}:{}),
-  cwd:invocation.cwd,directory:invocation.directory,binding:invocation.backend,prompt:invocation.stdin,instructions:invocation.instructions,record,assignmentAtTurn:true,workspace:Boolean(invocation.agent),
+  cwd:invocation.cwd,directory:invocation.directory,binding:invocation.backend,prompt:invocation.stdin,instructions:invocation.instructions,role:invocation.agent?.role,record,assignmentAtTurn:true,workspace:Boolean(invocation.agent),
   factoryPane:invocation.agent?{role:invocation.agent.role==='verifier'?'Verifier':'Developer',title:invocation.agent.name,task:invocation.agent.task}:undefined,
   session:resuming?resume.session:undefined,resumePath:resuming?resume.path:undefined,
   threadReady:thread=>approvals.bindThread(thread),serverRequest:request=>approvals.decide(request),

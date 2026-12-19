@@ -29,6 +29,8 @@ export interface ClaudeForegroundOptions {
  directory:string;bindingPath:string;session:string;resuming:boolean;name:string;
  backend:BackendBinding;command:CliCommand;systemPrompt:string;initialPrompt:string;addDirectories:string[];
  codebaseMemory?:{executable:string};
+ /** Extra `--mcp-config` arguments for the investigation route's environment servers (#855). */
+ environmentMcpArgs?:string[];
 }
 
 /** Builds the per-session plugin, MCP configuration and argument vector without touching user Claude settings. */
@@ -48,7 +50,7 @@ export function claudeForegroundLaunch(options:ClaudeForegroundOptions):{executa
  return {executable:options.command.executable,args:[...options.command.args.filter(arg=>arg!=='--yolo'),
   '--model',options.backend.model,'--effort',options.backend.reasoning,
   ...(options.resuming?['--resume',options.session]:['--session-id',options.session,'--name',options.name]),
-  '--append-system-prompt-file',prompt,'--plugin-dir',plugin,'--mcp-config',mcp,'--strict-mcp-config',
+  '--append-system-prompt-file',prompt,'--plugin-dir',plugin,'--mcp-config',mcp,...(options.environmentMcpArgs??[]),'--strict-mcp-config',
   // The human attends the foreground: read-only investigation and factory controls run unprompted; anything else asks.
   '--permission-mode',bypass?'bypassPermissions':'default',
   '--allowedTools',`mcp__${CLAUDE_FACTORY_SERVER}`,`mcp__${CODEBASE_MEMORY_SERVER}`,'Read','Glob','Grep',

@@ -4,6 +4,7 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {appendFileSync,existsSync,lstatSync,readdirSync,readFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
+import {peerMayMintSession,peerRefusal} from './dashboard-peer.ts';
 import {DashboardData} from './dashboard-data.ts';
 import {readProjectTrackerQueue} from './dashboard-tracker.ts';
 import {FactoryStore} from './store.ts';
@@ -16,14 +17,15 @@ import {installationStateTask,readInstallation,samePath} from './installation-pr
 import {defaultStateDirectory} from './state-home.ts';
 import {WorkerSupervisor} from './worker-supervision.ts';
 import {watchObservation,type WatchObservation} from './watch-events.ts';
-import {readSuperagentSnapshot,watchBusy,WatchQueue} from './watch-queue.ts';
+import {readSuperagentLog,readSuperagentSnapshot,watchBusy,WatchQueue} from './watch-queue.ts';
 import {WatchDelivery} from './watch-delivery.ts';
+import {pageLog,findLogRow,windowLog} from './superagent-log-page.ts';
 import {dashboardStartRequest,dashboardSuperagentAction,dashboardSuperagentStartGrant,withSuperagentDashboard} from './dashboard-superagent.ts';
 import {nativeOwnerTokens,reportOutput} from './report-output.ts';
 import {readPackageVersion,recordStartedRelease} from './release.ts';
 import {dailyReleaseNotice} from './public-releases.ts';
 import {DashboardSessions,dashboardRequestConfig,dashboardCredentials,dashboardNotificationsFile,dashboardOrigins,dashboardPreview,
-  fromLoopback,ownerCookie,ownerKey,ownerLink,ownerOrigin,previewDashboardConfig,requestOrigin,sessionCookie,tailscaleOwner} from './dashboard-auth.ts';
+  fromLoopback,localSignInAllowed,ownerCookie,ownerKey,ownerLink,ownerOrigin,previewDashboardConfig,requestOrigin,sessionCookie,tailscaleOwner} from './dashboard-auth.ts';
 import {NotificationInputError,OwnerNotifications} from './owner-notifications.ts';
 import {withStallNotices} from './dashboard-stall-view.ts';
 
@@ -124,13 +126,18 @@ function watcherWarning() {
 }
 
 const notificationStore=()=>notifications??=new OwnerNotifications(keyDirectory!);
+/** The title the dashboard shows for a goal, so its phone push can name it (#955). */
+const goalTitle=(goal:string)=>{
+  const view=latestView;
+  return view&&[...view.needsYou,...view.running,...view.history,...view.drafts].find(item=>item.id===goal)?.title||undefined;
+};
 function advanceNotifications(queue:WatchQueue){
   if(watcherStopping||!keyDirectory)return;
   const failed=()=>{log('notification-error',{detail:'Phone notification delivery could not advance.'});};
   try{
     if(!notifications&&!lstatSync(dashboardNotificationsFile(keyDirectory),{throwIfNoEntry:false}))return;
     const store=notificationStore();
-    store.observe(queue);
+    store.observe(queue,goalTitle);
     if(!store.canDeliver)return;
     const pump=store.deliver().then(({sent,failed,queued})=>{
       if(queued&&(sent||failed))setImmediate(()=>advanceNotifications(queue));
@@ -195,22 +202,25 @@ async function availableRelease(view:DashboardView):Promise<Pick<DashboardView,'
 }
 
 async function serialize(view:DashboardView){
-  if(fixture)return output.json({...view,at:view.at==='now'?new Date().toISOString():view.at});
+  if(fixture)return output.json({...view,banners:[...view.banners,...recentLocalSignIns()],at:view.at==='now'?new Date().toISOString():view.at,...view.superagent?{superagent:windowLog({...view.superagent,...view.superagent.reachCheckedAt==='now'?{reachCheckedAt:new Date().toISOString(),reachServedAt:new Date().toISOString()}:{}})}:{}});
   const release=preview?undefined:await availableRelease(view);
   let superagent:DashboardView['superagent'];
   if(watcher||preview)try{
     if(watcher)openStalls=watcher.queue.openStalls();
     const ids=[...new Set([...view.running,...view.needsYou,...view.drafts,...view.history].map(goal=>goal.id))];
-    superagent=watcher?watcher.queue.superagents.snapshot(Date.now(),ids):
-      readSuperagentSnapshot(state,ids,Date.now(),{copiedState:true});
+    // Only the newest rows of the action log ride along; the Superagent page asks /api/superagent-log for older ones (#926).
+    superagent=windowLog(watcher?watcher.queue.superagents.snapshot(Date.now(),ids):
+      readSuperagentSnapshot(state,ids,Date.now(),{copiedState:true}));
   }catch(error){if(!watchBusy(error))log('watcher-error',{detail:'The dashboard could not read superagent state.'});}
-  const {detectorHeartbeat,...agents}=superagent??{};
+  const {detectorHeartbeat,reachCheckedAt,...agents}=superagent??{};
   const ownerTokens=nativeOwnerTokens(state,preview);
-  const inputs=[release,watcherOverflow,openStalls,agents,!!superagent,ownerTokens];
+  const signInNotices=recentLocalSignIns();
+  const inputs=[release,watcherOverflow,openStalls,agents,!!superagent,ownerTokens,signInNotices];
   if(serialized?.view!==view||!isDeepStrictEqual(serialized.inputs,inputs)){
     let decorated={...view,...release};
     if(preview)decorated={...decorated,banners:['Read-only preview of '+state+' (started '+previewSince+'): actions are not sent to the Factory.',...decorated.banners]};
     else if(watcherOverflow)decorated={...decorated,banners:[...decorated.banners,'Watcher queue unavailable. Oldest buffered observations were dropped.']};
+    if(signInNotices.length)decorated={...decorated,banners:[...decorated.banners,...signInNotices]};
     if(superagent)decorated=withSuperagentDashboard(decorated,superagent);
     const redact=reportOutput(state,{copiedState:preview,ownerTokens});
     const {superagent:metadata,...core}=withStallNotices(decorated,openStalls);
@@ -219,7 +229,7 @@ async function serialize(view:DashboardView){
   if(!serialized.superagent)return serialized.core;
   // The watcher heartbeat is live even when the dashboard and all other queue data are unchanged.
   return serialized.core.slice(0,-1)+',"superagent":'+serialized.superagent.slice(0,-1)+
-    ',"detectorHeartbeat":'+JSON.stringify(detectorHeartbeat??null)+'}}';
+    ',"detectorHeartbeat":'+JSON.stringify(detectorHeartbeat??null)+',"reachCheckedAt":'+JSON.stringify(reachCheckedAt??null)+'}}';
 }
 
 function update(watchTick=true):Promise<void> {
@@ -282,6 +292,21 @@ function failRequest(response:ServerResponse) {
   else response.destroy();
 }
 
+const peerVerdicts=new WeakMap<object,Promise<Awaited<ReturnType<typeof peerMayMintSession>>>>();
+/** The connection's peer, checked once and off the event loop: a socket's two ends do not change. A fixture dashboard (tests) skips the agent-ancestry guard only. */
+function peerOfSocket(socket:IncomingMessage['socket']){
+  let verdict=peerVerdicts.get(socket);
+  if(!verdict){
+    verdict=peerMayMintSession(socket,{lookup:process.env.HF_DASHBOARD_PEER_USER&&fixture?()=>({user:process.env.HF_DASHBOARD_PEER_USER as 'other',pid:process.pid}):undefined,
+      guard:fixture?()=>undefined:undefined});
+    peerVerdicts.set(socket,verdict);
+  }
+  return verdict;
+}
+/** A record, not a gate: sessions opened from the page without a link live in sessions.json, so the notice survives a restart and `crucible dashboard --revoke` clears it. */
+const recentLocalSignIns=()=>sessions.recentLocalSessions().map(item=>
+  `A browser on this machine signed in from the page at ${new Date(item.created).toISOString()} (process ${item.pid??'unknown'}, no link). If that was not you, run crucible dashboard --revoke.`);
+
 const dashboardPages=['/','/superagent','/projects','/project','/whats-new'];
 async function handle(request:IncomingMessage,response:ServerResponse) {
   response.setHeader('Cache-Control','no-store');
@@ -326,11 +351,32 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
   }
   const unlock = 'Open the dashboard with the link crucible dashboard prints to act on it.';
   // The page itself carries no data; every read and action goes through /api and needs the owner unless straight from loopback.
-  const signedOut = {signedOut:true,problem:unlock,canonicalOrigin:localOwnerOrigin,originConfigured:config.origins.includes(addressed),remote:!fromLoopback(request),tailscale:config.tailscaleUsers.length>0,
-    tailscaleLogin:typeof request.headers['tailscale-user-login']==='string'};
-  if (url.pathname.startsWith('/api/') && !owner && !fromLoopback(request) && url.pathname!=='/api/action') {json(401,signedOut);return;}
+  // Loopback, Host and Origin do not say who is calling, so /api/local-signin alone reads the peer's OS account (asynchronously, once per connection) (#903).
+  const localSignInPossible=()=>!preview&&localSignInAllowed(request,addressed,localOwnerOrigin);
+  const signedOutBody=()=>({signedOut:true,problem:unlock,canonicalOrigin:localOwnerOrigin,localSignIn:localSignInPossible(),originConfigured:config.origins.includes(addressed),remote:!fromLoopback(request),tailscale:config.tailscaleUsers.length>0,
+    tailscaleLogin:typeof request.headers['tailscale-user-login']==='string'});
+  if (url.pathname.startsWith('/api/') && !owner && !fromLoopback(request) && url.pathname!=='/api/action') {json(401,signedOutBody());return;}
+  // Sign in from a browser on the Factory machine (#903). GET only hands out a nonce; POST needs the page's Origin, JSON and that nonce.
+  if (url.pathname==='/api/local-signin') {
+    const peer=localSignInPossible()?await peerOfSocket(request.socket):undefined;
+    if (!peer?.ok) {
+      if (peer) log('local-signin',{ok:false,refused:peer.reason});
+      json(403,{ok:false,message:peer?peer.reason+' '+peerRefusal:'Signing in from the page works only in a browser on the Factory machine, at '+localOwnerOrigin+'. Run crucible dashboard instead.'});return;
+    }
+    if (request.method==='GET') {response.writeHead(200,{'Content-Type':'application/json; charset=utf-8'}).end(JSON.stringify({nonce:sessions.localNonce(addressed)}));return;}
+    if (request.method!=='POST') {response.writeHead(405,{Allow:'GET, POST'}).end();return;}
+    if (!sameOrigin(request,addressed)) {response.writeHead(403).end();return;}
+    const body=await readJson(request);
+    const exchanged=body?.kind==='local-signin'&&typeof body.nonce==='string'?sessions.exchangeLocal(body.nonce,addressed,peer.pid):undefined;
+    log('local-signin',{ok:!!exchanged,...(exchanged?{pid:peer.pid}:{})});
+    if (!exchanged) {json(409,{ok:false,message:'This sign-in expired or was already used. Try again.'});return;}
+    response.setHeader('Set-Cookie',sessionCookie(cookieName,exchanged.credential,secure));
+    // The page needs the proof as is, so this answer skips the credential redaction of json().
+    response.writeHead(200,{'Content-Type':'application/json; charset=utf-8'}).end(JSON.stringify({ok:true,proof:exchanged.proof}));
+    return;
+  }
   if(url.pathname==='/api/notifications'){
-    if(!owner){json(401,signedOut);return;}
+    if(!owner){json(401,signedOutBody());return;}
     if(preview||(!secure&&addressed!==localOwnerOrigin)){json(403,{problem:preview?'Notification settings are unavailable in preview.':'Open the signed-in dashboard over HTTPS to manage notifications.'});return;}
     if(request.method!=='GET'&&request.method!=='POST'){response.writeHead(405,{Allow:'GET, POST'}).end();return;}
     if(request.method==='POST'&&!sameOrigin(request,addressed)){response.writeHead(403).end();return;}
@@ -340,7 +386,7 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
       if(request.method==='POST'){
         const action=await readJson(request);
         if(action?.kind==='subscribe')device=store.subscribe(action.subscription,action.label);
-        else if(action?.kind==='preferences')store.setKinds(action.id,action.kinds);
+        else if(action?.kind==='preferences')store.setKinds(action.id,action.kinds,action.privateText);
         else if(action?.kind==='remove')store.remove(action.id);
         else throw new NotificationInputError('Choose a notification settings action.');
       }
@@ -360,7 +406,7 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
   }
   if (request.url==='/api/action' && request.method==='POST') {
     if (!sameOrigin(request,addressed)) {response.writeHead(403).end();return;}
-    if (!owner) {json(401,{ok:false,message:unlock,...signedOut});return;}
+    if (!owner) {json(401,{ok:false,message:unlock,...signedOutBody()});return;}
     const action = await readJson(request) as ActionRequest|undefined;
     if (!action) {json(400,{ok:false,message:'Malformed request.'});return;}
     const details = {kind:action.kind,intake:typeof action.intake==='string'?action.intake:undefined,
@@ -407,6 +453,21 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
     catch{json(200,{problem:'Project setup is unavailable.'});}
     return;
   }
+  if (url.pathname==='/api/superagent-log') {
+    if(request.method!=='GET'){response.writeHead(405,{Allow:'GET'}).end();return;}
+    response.setHeader('Cache-Control','no-store');
+    try{
+      const rows=fixture?(JSON.parse(readFileSync(fixture,'utf8')).superagent?.log??[]):
+        watcher?watcher.queue.superagents.log():readSuperagentLog(state,{copiedState:preview});
+      const decision=url.searchParams.get('decision');
+      const body=decision?{row:findLogRow(rows,decision)??null}:pageLog(rows,{filter:url.searchParams.get('filter'),before:url.searchParams.get('before'),limit:url.searchParams.get('limit')});
+      json(200,fixture?body:JSON.parse(reportOutput(state,{copiedState:preview,ownerTokens:nativeOwnerTokens(state,preview)}).json(body)));
+    }catch(error){
+      if(!watchBusy(error))log('watcher-error',{detail:'The dashboard could not read the superagent action log.'});
+      json(200,{problem:'The action log is unavailable.'});
+    }
+    return;
+  }
   if (url.pathname==='/api/project-removal') {
     if(request.method!=='GET'){response.writeHead(405,{Allow:'GET'}).end();return;}
     response.setHeader('Cache-Control','no-store');
@@ -439,11 +500,13 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
       if(refreshing&&!refreshingDetails)await refreshing;
       await update(false);
     }
-    response.writeHead(snapshotJson?200:503,{'Content-Type':'application/json; charset=utf-8'});
+    // The time of this response, per response: a snapshot served again after a failed refresh keeps its old reach answer, and the page
+    // measures that answer's age against this stamp (#928). In a header, so the cached body and the page's change check are untouched.
+    response.writeHead(snapshotJson?200:503,{'Content-Type':'application/json; charset=utf-8',...fixture?{}:{'X-Served-At':new Date().toISOString()}});
     const text = body || JSON.stringify({problem:'Reading Factory state…'});
     // Who the page is signed in as: a session it can sign out of, a Tailscale login, or a plain loopback read.
     const signedIn = session ? 'session' : tailscale ? 'tailscale' : owner ? 'owner' : 'loopback';
-    response.end(request.method==='HEAD' ? undefined : '{"signedIn":"'+signedIn+'","canonicalOrigin":"'+localOwnerOrigin+'","originConfigured":'+config.origins.includes(addressed)+','+(preview?'"notificationSettings":false,':'')+text.slice(1));
+    response.end(request.method==='HEAD' ? undefined : '{"signedIn":"'+signedIn+'","canonicalOrigin":"'+localOwnerOrigin+'","originConfigured":'+config.origins.includes(addressed)+',"localSignIn":'+(!owner&&localSignInPossible())+','+(preview?'"notificationSettings":false,':'')+text.slice(1));
     return;
   }
   const file = files.get((request.url??'').replace(/\?.*$/,''));

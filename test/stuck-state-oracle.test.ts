@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 // @ts-expect-error The oracle is a plain module shared with the Temporal scenarios.
-import {ExitLedger,stuckStates} from './temporal/stuck-state-oracle.mjs';
+import {ExitLedger,PausingLedger,stuckStates} from './temporal/stuck-state-oracle.mjs';
 
 /*
  * The stuck-state oracle (#907) on recorded shapes of the states public bugs left behind. The day-in-the-life test runs it
@@ -196,4 +196,15 @@ test('health checks agree with reality: doctor must not fail the listener row fo
     /health checks disagree with reality \(#74\): setup status --verify-checks reports "mutation" failing, but a delivery passed it/);
   assert.deepEqual(run({verify:{failing:['mutation'],passedInDelivery:['check']}}),[]);
   assert.deepEqual(run({}),[]);
+});
+
+// A goal that keeps showing "Pausing." with no way out is a stuck state (#934): it flags after three checkpoints and a minute, not before.
+test('the oracle reports a goal that stays at Pausing with no way out',()=>{
+  const pausing=(ways:unknown[])=>({running:[{id:'g1',title:'Use JSON.',state:'waiting',step:'Pausing',needs:[{kind:'external-wait',summary:'Pausing.',suggestions:ways}]}],needsYou:[],drafts:[],history:[]});
+  const ledger=new PausingLedger();
+  assert.deepEqual([0,20_000,40_000].flatMap(at=>ledger.checkpoint(pausing([]),1_000+at)),[]);
+  assert.match(ledger.checkpoint(pausing([]),61_000).join('\n'),/stuck at Pausing \(#934\)/);
+  assert.deepEqual(ledger.checkpoint({...pausing([]),running:[]},62_000),[]);
+  const later=new PausingLedger();
+  assert.deepEqual([0,30_000,61_000,90_000].flatMap(at=>later.checkpoint(pausing([{label:'Cancel',action:'cancel'}]),at)),[]);
 });

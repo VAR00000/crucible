@@ -44,6 +44,7 @@ export function guardDenialsByRelease(states:readonly string[],history:readonly 
    if(!lstatSync(directory).isDirectory())continue;
    for(const entry of readdirSync(directory,{withFileTypes:true})){
     if(!entry.isDirectory()||entry.isSymbolicLink())continue;
+    if(entry.name==='codex-skills')continue;
     if(entry.name!=='mvp-guard'){
      directories.push(join(directory,entry.name));
      continue;

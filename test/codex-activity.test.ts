@@ -42,6 +42,14 @@ test('684 a shell command reads as its kind of work, with the command as run kep
     ['grep -c foo src/a.ts 2>&1','Searching the code'],
   ];
   for(const [command,words] of cases)assert.equal(describeCommand(command),words,command);
+  for(const [command,words] of [['git status','Git status'],['git -C repo -c a=b --no-pager Diff --stat','Git diff'],['git\t-c\tx\tLog','Git log'],['git -c x','Running a command']] as const)
+    assert.equal(describeCommand(command),words,command);
+  // Exponential backtracking on repeated options (CodeQL): a long adversarial line is described at once.
+  const hostile='git\t'+'-c\t!\t'.repeat(20000);
+  const started=Date.now();
+  assert.equal(describeCommand(hostile+'!'),'Running a command');
+  assert.equal(describeCommand(hostile+'push'),'Git push');
+  assert.ok(Date.now()-started<2000,'the git option scan is linear');
   const wrapped='"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command \'Get-Content src/a.ts\'';
   assert.equal(describeCommand(wrapped),'Reading src/a.ts');
   assert.equal(rawCommand(wrapped),'Get-Content src/a.ts');

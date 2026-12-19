@@ -1,13 +1,13 @@
 import {execFileSync} from 'node:child_process';
 import {projectGitEnvironment} from './project-git-environment.ts';
 import {remoteIdentity} from './publication-readback.ts';
-import {azureCli,type TrackerConfig,type TrackerResult} from './tracker.ts';
+import {azureCli,azureInvoke,type TrackerConfig,type TrackerResult} from './tracker.ts';
 import type {TrackerScope} from './tracker-scope.ts';
 
 export {trackerScopeFromSpec} from './tracker-scope.ts';
 
 type AzureConfig=Extract<TrackerConfig,{type:'azure-devops'}>;
-const PULL_REQUESTS=10,COMMITS=200,ITEMS=20,DEPTH=8;
+const PULL_REQUESTS=10,COMMITS=200,ITEMS=20,DEPTH=8,COMMITS_CALL_MS=15_000;
 
 function git(repo:string,env:NodeJS.ProcessEnv,...args:string[]):string|undefined{
   try{return execFileSync('git',['-C',repo,...args],{env:projectGitEnvironment(env),encoding:'utf8',windowsHide:true,
@@ -21,13 +21,14 @@ const LOOKUP_FIELDS='System.Parent,System.AreaPath,System.TeamProject';
 
 /**
  * Infers the queue scope of an Azure DevOps tracker from the work items linked to this repository (#79): the items linked to its
- * recent pull requests and the `#123`/`AB#123` mentions in its recent commits, Azure Repos' Development links. Their nearest common
+ * recent pull requests, the work items linked to its recent commits (their Development links, through one GET commits call from the remote-tracking tip) and the `#123`/`AB#123`
+ * mentions in their messages. Their nearest common
  * parent work item wins (a linked item that is the parent of the others counts); otherwise their common area path below the project
  * root. Work items are read in batches, one call per level of parents, within an overall time budget. Best effort: any failure leaves
  * the scope unset.
  */
 export async function inferAzureScope(config:AzureConfig,repo:string,env:NodeJS.ProcessEnv=process.env,
-  {budgetMs=INFERENCE_BUDGET_MS,progress}:{budgetMs?:number;progress?:(line:string)=>void}={}):Promise<TrackerResult<TrackerScope>>{
+  {budgetMs=INFERENCE_BUDGET_MS,commitsMs=COMMITS_CALL_MS,progress}:{budgetMs?:number;commitsMs?:number;progress?:(line:string)=>void}={}):Promise<TrackerResult<TrackerScope>>{
   const deadline=Date.now()+budgetMs;
   const outOfTime={ok:false as const,reason:`Inferring the scope ran out of time after ${Math.round(budgetMs/1000)} s.`};
   // Each call gets the time left, so the budget holds however many calls there are.
@@ -37,10 +38,10 @@ export async function inferAzureScope(config:AzureConfig,repo:string,env:NodeJS.
     const result=await azureCli(config,repo,env,{timeoutMs:left})(args);
     return !result.ok&&/timed out/.test(result.reason)&&Date.now()>=deadline?undefined:result;
   };
-  let repository:string|undefined;
+  let repository:string|undefined,repositoryProject:string|undefined;
   try{
     const identity=remoteIdentity(git(repo,env,'remote','get-url','origin')?.trim()??'');
-    if(identity.provider==='azure')repository=identity.repository;
+    if(identity.provider==='azure'){repository=identity.repository;repositoryProject=identity.project;}
   }catch{/* A repository outside Azure Repos has no pull request links. */}
   const linked=new Set<string>();
   if(repository){
@@ -56,6 +57,26 @@ export async function inferAzureScope(config:AzureConfig,repo:string,env:NodeJS.
     }
   }
   const log=git(repo,env,'log','-n',String(COMMITS),'--format=%B')??'';
+  // Development links: the work items whose ArtifactLink points at one of these commits (vstfs:///Git/Commit/<project>%2F<repo>%2F<sha>).
+  // GET commits with includeWorkItems walks the history back from the remote-tracking tip of the target branch (never unpushed local
+  // commits, which Azure Repos does not know) and returns the links for the whole range, which WIQL cannot query. commitsBatch cannot
+  // be used: its `ids` may not be combined with other parameters. Best effort and capped at COMMITS_CALL_MS: a refusal or timeout leaves
+  // the pull request and message evidence.
+  // The tip is origin/HEAD, else origin/main, else origin/master; a configured upstream is accepted last and only under refs/remotes/origin/.
+  const resolve=(ref:string)=>git(repo,env,'rev-parse','--verify','-q',ref+'^{commit}')?.trim();
+  const upstream=git(repo,env,'rev-parse','--symbolic-full-name','@{upstream}')?.trim();
+  const tip=repository?['refs/remotes/origin/HEAD','refs/remotes/origin/main','refs/remotes/origin/master',
+    ...(upstream?.startsWith('refs/remotes/origin/')?[upstream]:[])]
+    .map(resolve).find(sha=>sha&&/^[0-9a-f]{40,64}$/.test(sha)):undefined;
+  const left=deadline-Date.now();
+  if(repository&&tip&&left>0){
+    progress?.(`Reading the work items linked to the up to ${COMMITS} commits…`);
+    const commits=await azureInvoke(azureCli(config,repo,env,{timeoutMs:Math.min(left,commitsMs)}))('commits','GET',
+      ['project='+(repositoryProject??config.project),'repositoryId='+repository],{area:'git',query:['searchCriteria.itemVersion.versionType=commit',
+        'searchCriteria.itemVersion.version='+tip,'searchCriteria.$top='+COMMITS,'searchCriteria.includeWorkItems=true']});
+    if(commits.ok&&Array.isArray(commits.value?.value))for(const commit of commits.value.value)
+      for(const item of Array.isArray(commit?.workItems)?commit.workItems:[])if(/^\d+$/.test(String(item?.id)))linked.add(String(item.id));
+  }
   for(const match of log.matchAll(/(?<![\w/])(?:AB)?#0*([1-9]\d*)\b/gi))linked.add(match[1]!);
 
   const shown=new Map<string,{parent?:string;area?:string}|undefined>();

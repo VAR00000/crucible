@@ -8,11 +8,11 @@ import {readBackendRebind} from './backend-rebind.ts';
 import type {CliBackend,FactoryRole} from './backend-config.ts';
 import type {Invocation} from './herdr.ts';
 
-export function nativeModelPlugin(directory:string,session:string,instructions?:InstructionSnapshot):string{
+export function nativeModelPlugin(directory:string,session:string,instructions?:InstructionSnapshot,role?:string):string{
   nativeDelegationSystemMessage(instructions); // Reject damaged guidance before launching Copilot; revalidate on extension join.
   const plugin=join(directory,'model-observer'),entry=join(plugin,'com.github.copilot/extensions/model-observer');
   mkdirSync(entry,{recursive:true});
-  if(instructions)installNativeSkills(plugin,instructions);
+  if(instructions)installNativeSkills(plugin,instructions,role);
   writeFileSync(join(plugin,'plugin.json'),JSON.stringify({$schema:'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',name:'herdr-worker-model',version:'0.1.0'}));
   writeFileSync(join(entry,'extension.mjs'),`
     import {joinSession} from '@github/copilot-sdk/extension';

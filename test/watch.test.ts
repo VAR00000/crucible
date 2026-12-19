@@ -523,9 +523,9 @@ test('listeners skip an older goal ending first observed after they register',as
   try{
     const start=Date.now();
     queue.installSuperagent({name:'existing',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('existing'),
-      ...superagentDefaults,events:['goal-ended']},start-3000);
+      ...superagentDefaults,events:['goal-ended']},start-400_000);
     const sample=snapshot([]);
-    queue.observe({...sample,time:new Date(start-2000).toISOString()});
+    queue.observe({...sample,time:new Date(start-399_000).toISOString()});
     t.mock.timers.enable({apis:['Date'],now:start});
     queue.register({name:'owner',events:['goal-ended']});
     const actor={name:'listener'};
@@ -534,7 +534,7 @@ test('listeners skip an older goal ending first observed after they register',as
     const ending=(id:string,offset:number)=>({key:id,stable:true as const,history:true as const,
       occurredAt:new Date(start+offset).toISOString(),
       event:{kind:'goal-ended' as const,project:'p',goal:id,ticket:null,reason:'Goal completed.'}});
-    queue.observe({...sample,time:new Date(start+2000).toISOString(),candidates:[ending('old',-1000),ending('new',1000)]});
+    queue.observe({...sample,time:new Date(start+2000).toISOString(),candidates:[ending('old',-180_000),ending('new',1000)]});
     assert.equal((await queue.wait('existing',{timeoutMs:0}))?.goal,'old');
     assert.equal((await queue.wait('owner',{timeoutMs:0}))?.goal,'new');
     assert.equal((await queue.wait(actor.name,{timeoutMs:0,actor}))?.goal,'new');
@@ -568,6 +568,23 @@ test('listeners skip an older goal ending first observed after they register',as
       assert.match(event?.reason??'',/^Goal already ended\./);
       assert.equal(await queue.wait(listener?.name??'owner',{timeoutMs:0,actor:listener}),undefined);
     }
+  }finally{queue.close();}
+});
+
+test('a plain listener receives an ending that occurred 60 s before it registered',async t=>{
+  const queue=new WatchQueue(state(t),{autoOwnerWake:false});
+  try{
+    const start=Date.now(),sample=snapshot([]);
+    queue.observe({...sample,time:new Date(start-120_000).toISOString()});
+    t.mock.timers.enable({apis:['Date'],now:start});
+    queue.register({name:'plain',events:['goal-ended']});
+    const ending=(id:string,offset:number)=>({key:id,stable:true as const,history:true as const,
+      occurredAt:new Date(start+offset).toISOString(),
+      event:{kind:'goal-ended' as const,project:'p',goal:id,ticket:null,reason:'Goal completed.'}});
+    // The ending's time is the Temporal server's and the registration's is this host's: 60 s of skew is inside the 2-minute margin.
+    queue.observe({...sample,time:new Date(start+2000).toISOString(),candidates:[ending('skewed',-60_000),ending('old',-180_000)]});
+    assert.equal((await queue.wait('plain',{timeoutMs:0}))?.goal,'skewed');
+    assert.equal(await queue.wait('plain',{timeoutMs:0}),undefined);
   }finally{queue.close();}
 });
 

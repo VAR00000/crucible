@@ -13,6 +13,7 @@ import {processIdentity} from './process-identity.ts';
 import {attachWorkerJob} from './windows-job.ts';
 import {captureInstructions,nativeAgentPrompt} from './engineering-skills.ts';
 import {openNativeFactory,type NativeBinding} from './native-tools.ts';
+import {planEnvironmentMcp,sweepEnvironmentMcpDirectories} from './environment-mcp.ts';
 import {nativeBootstrap} from './native-journal.ts';
 import {openCodexSession} from './codex-session.ts';
 import {codexInputObserver} from './codex-input.ts';
@@ -27,7 +28,7 @@ import {factoryPaneTitle,reportFactoryPane} from './terminal-appearance.ts';
 import {nativeLaunchEnvironment,temporalNativeEnvironment} from './native-launch-environment.ts';
 import {codebaseMemoryGuidance,codebaseMemoryProviderArgs,codebaseMemoryRuntimeStatus,prepareCodebaseMemory,type CodebaseMemoryStatus} from './codebase-memory.ts';
 
-export function codexFrontendCommand(command:CliCommand,bindingFile:string,environment:NodeJS.ProcessEnv=process.env,memory?:CodebaseMemoryStatus):CliCommand{
+export function codexFrontendCommand(command:CliCommand,bindingFile:string,environment:NodeJS.ProcessEnv=process.env,memory?:CodebaseMemoryStatus,environmentMcpArgs:string[]=[]):CliCommand{
  const extension=import.meta.url.endsWith('.ts')?'ts':'js',bridge=fileURLToPath(new URL('./codex-mcp.'+extension,import.meta.url));
  const selected=nativeLaunchEnvironment(environment);
  // Codex filters inherited MCP environment variables. Bind only Factory's explicit executable paths.
@@ -35,6 +36,7 @@ export function codexFrontendCommand(command:CliCommand,bindingFile:string,envir
   ['-c','mcp_servers.herdr_factory.env.'+name+'='+JSON.stringify(selected[name])]);
  return {...command,args:[...command.args,
   ...(memory?.status==='ready'?codebaseMemoryProviderArgs('codex',memory.workspace!,memory.executable!,true):[]),
+  ...environmentMcpArgs,
   '-c','mcp_servers.herdr_factory.command='+JSON.stringify(process.execPath),
   '-c','mcp_servers.herdr_factory.args='+JSON.stringify([bridge,bindingFile]),...paths]};
 }
@@ -129,6 +131,11 @@ export async function nativeCodexChat(store:FactoryStore,project:Project,state:s
  const ownedInputs=new Set<string>();
  process.on('SIGINT',ignoreInterrupt);
    const memory=await prepareCodebaseMemory(project.repo,project.codebaseMemory!==false);record('codebase-memory',memory);
+  // Codex loads every server the owner configured; the plan disables each profile server this session must not have.
+  const environmentPlan=planEnvironmentMcp(project.environments,'codex',project.repo);
+  sweepEnvironmentMcpDirectories(); // A directory a crashed Claude session left, whichever CLI this launch uses.
+  for(const warning of environmentPlan.warnings)process.stderr.write('Orchestrator: '+warning+'\n');
+  if(project.environments?.length)binding={...binding,environmentMcp:{attached:environmentPlan.attached,unavailable:environmentPlan.unavailable}};
   let selectedModel=backend.model,selectedEffort=backend.reasoning;
   const enforce=foregroundHasCostLimits(project,intake);
   cost=codexForegroundSessionCost(enforce,(params,busy)=>{
@@ -137,7 +144,7 @@ export async function nativeCodexChat(store:FactoryStore,project:Project,state:s
    return foregroundCodexUsage(store,intake,typeof params.model==='string'?params.model:selectedModel,
     typeof params.effort==='string'?params.effort:selectedEffort,busy,!enforce);
   },()=>binding.initializing?undefined:binding.session);
-  session=await openCodexSession({id:job,command:codexFrontendCommand(command,bindingFile,process.env,memory),cwd:project.repo,directory,factoryPane:{role:'Orchestrator',title},
+  session=await openCodexSession({id:job,command:codexFrontendCommand(command,bindingFile,process.env,memory,environmentPlan.args),cwd:project.repo,directory,factoryPane:{role:'Orchestrator',title},
    continueAfterNotificationError:true,foregroundCost:cost.foregroundCost,
    binding:backend,prompt:prompt+'\n\n'+codebaseMemoryGuidance(memory),instructions:suppliedInstructions,record:(name,value)=>{
     record(name,value);

@@ -778,13 +778,64 @@ test('a worker waiting for approval says what it asks under Needs you and answer
   await running.close();
 });
 
+test('coming back from the background reconnects quietly: no offline or stale line for the polls that failed while away (#960)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('running');
+  try {
+    const setVisibility=(state:'hidden'|'visible')=>page.evaluate(value=>{
+      Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>value});
+      document.dispatchEvent(new Event('visibilitychange'));
+    },state);
+    const quiet=async(when:string,header=/^(Connecting…|Online)$/)=>{
+      assert.doesNotMatch(await page.locator('#banners').textContent()??'',/not answering|has not refreshed/,when);
+      assert.match(await page.locator('#updated').textContent()??'',header,when);
+    };
+    await setVisibility('hidden');
+    // The phone suspends the page: every poll fails while it is away, here for ten minutes.
+    await page.route('**/api/dashboard',route=>route.abort());
+    await page.clock.runFor(10*60_000);
+    await setVisibility('visible');
+    await page.clock.runFor(100);
+    await quiet('right after coming back',/^Connecting…$/);
+    // The network takes a few seconds to wake up.
+    await page.clock.runFor(8_000);
+    await quiet('while the network wakes up',/^Connecting…$/);
+    await page.unroute('**/api/dashboard');
+    await page.clock.runFor(3_000);
+    await page.waitForFunction(()=>document.getElementById('updated')!.textContent==='Online');
+    await quiet('after reconnecting');
+    // A server that really stopped answering after the return is still reported, once the quiet reconnect has had its time.
+    await page.route('**/api/dashboard',route=>route.abort());
+    await page.clock.runFor(2*60_000);
+    await page.waitForFunction(()=>/not answering/.test(document.getElementById('banners')!.textContent!),undefined,{timeout:6000});
+    // Coming back while the server is really down: quiet at first, then the header says Offline within 15 s instead of after another 30.
+    await setVisibility('hidden');
+    await page.clock.runFor(10*60_000);
+    await setVisibility('visible');
+    await page.clock.runFor(8_000);
+    await quiet('coming back to a stopped server',/^Connecting…$/);
+    await page.clock.runFor(8_000);
+    await page.waitForFunction(()=>/^Offline/.test(document.getElementById('updated')!.textContent!),undefined,{timeout:6000});
+    // The banner follows after the minute every passing warning waits (#958).
+    await page.clock.runFor(61_000);
+    await page.waitForFunction(()=>/not answering/.test(document.getElementById('banners')!.textContent!),undefined,{timeout:6000});
+  } finally {await page.close();}
+});
+
 test('unavailable sources show a banner, and a project in the address shows only that project',async t=>{
   if (skip()) return t.skip(skip() as string);
   let page = await open('down');
+  // A restart's Temporal and worker warnings clear within a minute: the page shows them once they last that long.
+  assert.doesNotMatch(await page.locator('#banners').innerText(),/Temporal is not reachable/);
+  await page.clock.runFor(61_000);
   await page.locator('#banners summary').click();
   assert.match(await page.locator('#banners').innerText(),/Temporal is not reachable/);
   await page.route('**/api/dashboard',route=>route.abort());
+  await page.clock.runFor(5_000);
+  assert.doesNotMatch(await page.locator('#banners').innerText(),/not answering/);
+  await page.clock.runFor(61_000);
   await page.waitForFunction(()=>/not answering/.test(document.getElementById('banners')!.textContent!),undefined,{timeout:6000});
+  assert.doesNotMatch(await page.locator('#banners').innerText(),/has not refreshed/,'one line for one problem');
   await page.close();
   page = await open('busy',{width:800,path:'/?project=rust-workbench'});
   await tab(page,'Now');

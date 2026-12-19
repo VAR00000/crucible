@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {escapedDefectSuggestion} from '../src/check-resource-output.ts';
 import {exemptFixtureConsistency} from './suite-consistency.ts';
 import {checkRecordDirectory} from '../src/check-records.ts';
 import {testModel} from '../src/test-model.ts';
@@ -42,7 +43,7 @@ import {codexLog} from '../src/dashboard-activity.ts';
 import {windowsLongPathWarning} from '../src/windows-long-paths.ts';
 import {checkRuns,checkTiming} from '../src/check-budget.ts';
 import {attemptLabel,checkResults,dashboardTickets,ticketAttempts,ticketRuns,figure,goalStatus,graphNode,liveRows,nowBoard,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,projectGraphLayout,projectTickets,releaseFooter,staleness,statusHint,stepDuration,ticketFindings,trackerLinks} from '../tools/dashboard/view.js';
-import {dashboardWarnings,superagentWarnings} from '../tools/dashboard/superagent-view.js';
+import {dashboardWarnings,superagentWarnings,warningSettleMs} from '../tools/dashboard/superagent-view.js';
 import {contractCheckRecord,projectPage,projectStats} from '../tools/dashboard/project-view.js';
 import {landTicket} from '../src/land-cli.ts';
 import {addGateSetup,openTickets,settleObservedTickets,settleTicket} from '../src/tickets.ts';
@@ -722,7 +723,7 @@ test('connected superagent chat reports send failure and keeps the owner phone d
   await delivery.pump();
   const render=()=>{
     let contents:unknown[]=[];
-    const page={dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelectorAll:()=>[],
+    const page={dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelector:()=>null,querySelectorAll:()=>[],
       replaceChildren:(...children:unknown[])=>{contents=children;}};
     renderSuperagentPage(page,queue.superagents.snapshot(now),false,{},
       {h:(_tag:string,_attrs:unknown,...children:unknown[])=>children,kept:(_key:string,_attrs:unknown,...children:unknown[])=>children});
@@ -784,7 +785,7 @@ test('a connected chat whose session cannot be found shows as unreachable with o
   await delivery.pump();
   const text=(snapshot:ReturnType<typeof queue.superagents.snapshot>)=>{
     let contents:unknown[]=[];
-    const page={dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelectorAll:()=>[],
+    const page={dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelector:()=>null,querySelectorAll:()=>[],
       replaceChildren:(...children:unknown[])=>{contents=children;}};
     renderSuperagentPage(page,snapshot,false,{},
       {h:(_tag:string,_attrs:unknown,...children:unknown[])=>children,kept:(_key:string,_attrs:unknown,...children:unknown[])=>children});
@@ -1656,7 +1657,7 @@ test('superagent dashboard controls share watcher state with the CLI',async t=>{
   const {renderSuperagentPage}=await import(new URL('../tools/dashboard/superagent-view.js',import.meta.url).href);
   const rendered=(view:typeof snapshot)=>{
     let contents:unknown[]=[];
-    renderSuperagentPage({dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelectorAll:()=>[],
+    renderSuperagentPage({dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelector:()=>null,querySelectorAll:()=>[],
       replaceChildren:(...children:unknown[])=>{contents=children;}},view,false,{},
     {h:(_tag:string,_attrs:unknown,...children:unknown[])=>children,kept:(_key:string,_attrs:unknown,...children:unknown[])=>children});
     return contents.flat(Infinity).filter(value=>typeof value==='string');
@@ -4014,7 +4015,7 @@ test('a completed goal updates its existing wake when CI delivery evidence arriv
     assert.deepEqual(first.events.map(({kind,reason})=>[kind,reason]),[['goal-ended','Goal run completed.']]);
     queue.observe(watchObservation(dashboardView([delivered],context)));
     assert.deepEqual(queue.wakeEventsAfter(first.cursor).events,[]);
-    assert.deepEqual(queue.wakeEventsAfter(0).events.map(item=>({...item})),[{...first.events[0],reason:'Goal delivered.'}]);
+    assert.deepEqual(queue.wakeEventsAfter(0).events.map(item=>({...item})),[{...first.events[0],reason:'Goal delivered.',state:'delivered'}]);
     const updated=await queue.wait('owner',{timeoutMs:0,write:()=>{}});
     assert.deepEqual([updated?.id,updated?.state],[first.events[0]?.id,'delivered']);
   } finally {queue.close();}
@@ -5006,7 +5007,8 @@ test('dashboard polling reuses history and snapshots while the watcher observes 
     const poll=async()=>{
       const response=await fetch('http://127.0.0.1:'+port+'/api/dashboard',{signal:AbortSignal.timeout(10_000)});
       assert.equal(response.status,200);
-      return await response.json() as {snapshot:DashboardView;problem?:string;servedAt:string;refreshedAt?:string};
+      const served=response.headers.get('x-served-at');
+      return {...await response.json() as {snapshot:DashboardView;problem?:string;servedAt:string;refreshedAt?:string},served};
     };
     const first=await poll();
     const steady=await command();
@@ -5026,6 +5028,9 @@ test('dashboard polling reuses history and snapshots while the watcher observes 
     await t.test('a refresh failure keeps the last good serialized snapshot',()=>{
       assert.ok(failed.problem);
       assert.deepEqual(failed.snapshot,repeated.snapshot);
+      // The old snapshot is served again, but the page measures its reach answer against this response's own time (#928).
+      assert.ok(repeated.served&&failed.served&&Date.parse(failed.served)>Date.parse(repeated.served),'each response carries its own time');
+      assert.equal((failed.snapshot.superagent as {reachServedAt?:string}|undefined)?.reachServedAt,undefined,'the cached snapshot carries no served time');
     });
     await command({offset:20_000,clockOnly:true});
     const before=await command({offset:20_000});
@@ -7573,6 +7578,30 @@ test('a final review hold for a verdict missing its evidence names the fields an
     [['Re-check','recheck',undefined],['Integrate on the reviewer pass and the recorded evidence','amend','A1'],['Ask the Orchestrator','compose',undefined]]);
 });
 
+// Public #57 follow-up (#906): a Re-check that would fail the same way again is not offered, on the card or in the goal's actions.
+test('a final review hold that withholds Re-check offers no Re-check action and keeps its other answers',async()=>{
+  const {needOf} = await import('../src/dashboard-model.ts');
+  const reason='Final review could not run: The owner report is missing.';
+  const needs={kind:'recheck' as const,id:'H3',reason,
+    resumeCondition:'Re-check is not offered because it would fail the same way: amend the ticket so a Developer repairs the candidate.',
+    recheckWithheld:true as const};
+  const withheld=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs,events:[event('NeedsOwner',1)]})]}),NOW);
+  const need=needOf(withheld)!;
+  assert.equal(need.kind,'re-check');
+  assert.deepEqual(need.suggestions.map(item=>item.action),['compose']);
+  assert.match(need.summary,/Re-check is not offered/);
+  assert.match(need.summary,/amend the ticket/);
+  assert.ok(!withheld.actions.includes('recheck'));
+  assert.equal(withheld.recheck,undefined);
+  const offered=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{...needs,recheckWithheld:undefined,resumeCondition:'Re-checking again fails the same way.'},
+    events:[event('NeedsOwner',1)]})]}),NOW);
+  assert.ok(offered.actions.includes('recheck'));
+  assert.deepEqual(needOf(offered)!.suggestions.map(item=>item.action).slice(0,1),['recheck']);
+  const accept={id:'A1',label:'Integrate on the reviewer pass and the recorded evidence',consequence:'Delivers.',acceptFinalReview:true as const,amendment:'Owner: integrate.'};
+  const withAnswer=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{...needs,ask:{question:'Integrate?',suggestions:[accept]}},events:[event('NeedsOwner',1)]})]}),NOW);
+  assert.deepEqual(needOf(withAnswer)!.suggestions.map(item=>[item.action,item.answer]),[['amend','A1'],['compose',undefined]]);
+});
+
 test('a Verifier that vanished twice holds with its own reason and the answer to run the review again, not an Orchestrator question',async()=>{
   const {needOf} = await import('../src/dashboard-model.ts');
   const reason='The Verifier ended without a result twice: its process was interrupted, for example by a host restart or a stop.';
@@ -7921,19 +7950,29 @@ test('slow phone pushes leave the dashboard and watcher responsive with a fixed 
   mkdirSync(state);
   new FactoryStore(join(state,'factory.sqlite')).close();
   const watcher=queue=new WatchQueue(state,{autoOwnerWake:false}),directory=dashboardCredentials(state,scratch);
-  const notifications=new OwnerNotifications(directory);
+  const now=Date.now();
+  // Subscribed before the warning first showed, so its push reaches every device.
+  const notifications=new OwnerNotifications(directory,{now:()=>now-4*60_000});
   const devices=24,point=createECDH('prime256v1').generateKeys().toString('base64url');
   try{
     for(let i=0;i<devices;i++)notifications.subscribe({endpoint:`https://fcm.googleapis.com/fcm/send/fixture-${i}`,
       keys:{auth:randomBytes(16).toString('base64url'),p256dh:point}});
   }finally{notifications.close();}
-  const now=Date.now();
-  const wake=(kind:'banner'|'escalation')=>watcher.observe({time:new Date(now).toISOString(),complete:true,active:[],uncertain:[],candidates:[
+  // The warning has shown for three minutes, so its push is due (#952).
+  const wake=(kind:'banner'|'escalation')=>watcher.observe({time:new Date(now-(kind==='banner'?3*60_000:0)).toISOString(),complete:true,active:[],uncertain:[],candidates:[
     {key:kind,event:{kind,project:null,goal:null,ticket:null,reason:'Fixture wake.'}},
   ]});
   wake('banner');
   writeFileSync(preload,`import {OwnerNotifications} from ${JSON.stringify(new URL('../src/owner-notifications.ts',import.meta.url).href)};
     import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard-data.ts',import.meta.url).href)};
+    import {WatchQueue} from ${JSON.stringify(new URL('../src/watch-queue.ts',import.meta.url).href)};
+    // The dashboard's own snapshot has no fixture warning: keep reporting it as shown so its queued pushes stay.
+    const showing=new Set(),wakeEventsAfter=WatchQueue.prototype.wakeEventsAfter;
+    WatchQueue.prototype.wakeEventsAfter=function(...args){
+      const batch=wakeEventsAfter.apply(this,args);
+      for(const event of batch.events)if(event.kind==='banner')showing.add(event.id);
+      return {...batch,showingWarnings:[...batch.showingWarnings,...showing]};
+    };
     // Keep the per-device cooldown independent of the host's scheduling and the HTTP deadline.
     Date.now=()=>${now};
     DashboardData.prototype.observeTemporal=async function(){this.health={value:{runs:new Set()}};};
@@ -7958,7 +7997,7 @@ test('slow phone pushes leave the dashboard and watcher responsive with a fixed 
     const sendDelivery=OwnerNotifications.prototype.sendDelivery;
     OwnerNotifications.prototype.sendDelivery=async function(delivery,claimed){
       const accepted=await sendDelivery.call(this,delivery,claimed);
-      if(!stopping&&accepted&&delivery.pending?.kind==='escalation')process.send({escalationDelivered:true});
+      if(!stopping&&accepted&&delivery.pending?.[0]?.kind==='escalation')process.send({escalationDelivered:true});
       return accepted;
     };
     let requests=0,inFlight=0;
@@ -9177,6 +9216,28 @@ test('the setup ticket comes first and dashboard details retain missing mutation
   assert.equal(held.outcomes[0]?.pipeline.find(step=>step.name==='Verifier')?.state,'todo');
 });
 
+test('an escaped defect shows on the ticket as a suggested check naming the environment check and the passed local checks',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-escaped-dashboard-'));
+  const {repo}=fixtureGit(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  const project={id:'fixture',repo,target:'main',checks:[],bootstrap:true as const};
+  const draft=store.createIntake(project.id,'Export a file',{project,brief:{outcome:caseOutcome('Export a file','The file has a header'),
+    acceptance:['The file has a header'],dependencies:[]}});
+  const intake=addGateSetup(store,draft,project);
+  await openTickets(store,intake.id);
+  const suggestion=escapedDefectSuggestion('system','staging',['unit','lint']);
+  store.recordTicketCheckSuggestions(intake.id,'outcome',[suggestion]);
+  const admitted=store.updateIntake(intake.id,store.intake(intake.id).revision,{pending:false,temporalAdmission:{
+    workflowId:'goal',runId:'fixture-run',revision:intake.revision,namespace:'default',taskQueue:'fixture',fingerprint:'fixture'}});
+  const facts=await new DashboardData(state,'http://127.0.0.1:1/').goalFacts(store,admitted,'Fixture');
+  const feature=goalView(facts,NOW).outcomes.find(item=>item.key==='outcome');
+  assert.ok(feature);
+  const lines=ticketFindings(feature).lines;
+  assert.ok(lines.includes('Note: '+suggestion),lines.join('\n'));
+  assert.match(suggestion,/system \(staging\).*\(unit, lint\)/);
+});
+
 test('planning holds vague tickets until the owner answers or explicitly dispatches as is',async t=>{
   const {state,store,project,data,snapshot}=await dependentRerunFixture(t);
   t.after(()=>data.close());
@@ -9460,6 +9521,29 @@ test('starting a plan that waited for the go leaves Needs you and closes its pla
   assert.equal((await observe()).needsYou.find(goal=>goal.id===retried.id)?.question,question);
   assert.ok(planningHold(retried.id));
   }finally{queue.close();}
+});
+
+test('a restart\'s Temporal and worker warnings and a server that stops answering show only once they last a minute',t=>{
+  fixtureWarningStorage(t);
+  const mount=warningMount(),at=new Date(NOW).toISOString();
+  const temporal='Temporal is not reachable at 127.0.0.1:7233; progress shown is the last confirmed state. Start the Temporal compose stack.';
+  const worker='No Factory worker is running for this state. Automatically restarting the Factory worker.';
+  const offline='The dashboard server is not answering. It starts again with the next factory command, or run crucible dashboard.';
+  const view={...fixtureStates(NOW).idle!,at,banners:[temporal,worker,'Fixture warning']};
+  const shown=()=>JSON.stringify(mount.items);
+  dashboardWarnings(mount,warningElement,view,{now:NOW});
+  assert.match(shown(),/Fixture warning/);
+  assert.doesNotMatch(shown(),/Temporal|Factory worker/);
+  dashboardWarnings(mount,warningElement,view,{now:NOW+warningSettleMs});
+  assert.match(shown(),/Temporal is not reachable/);
+  assert.match(shown(),/No Factory worker/);
+  // The server stopped answering: its line waits a minute too, and the stale-state line does not repeat it.
+  const quiet={...view,banners:[]};
+  dashboardWarnings(mount,warningElement,quiet,{now:NOW+warningSettleMs,offline});
+  assert.doesNotMatch(shown(),/not answering/);
+  dashboardWarnings(mount,warningElement,quiet,{now:NOW+2*warningSettleMs,offline});
+  assert.match(shown(),/not answering/);
+  assert.doesNotMatch(shown(),/has not refreshed/);
 });
 
 test('a single warning can be handled on a read-only dashboard connection',t=>{
@@ -9850,10 +9934,132 @@ test('the Superagent page shows each listener status from the one reach function
     entry('silent'),
   ];
   let contents:unknown[]=[];
-  const page={dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelectorAll:()=>[],replaceChildren:(...children:unknown[])=>{contents=children;}};
+  const page={dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelector:()=>null,querySelectorAll:()=>[],replaceChildren:(...children:unknown[])=>{contents=children;}};
   renderSuperagentPage(page,{detectorHeartbeat:time,registrations,schedules:[],events:[],log:[],permissions:[]},false,{},
     {h:(_tag:string,_attrs:unknown,...children:unknown[])=>children,kept:(_key:string,_attrs:unknown,...children:unknown[])=>children});
   const text=contents.flat(Infinity).filter(value=>typeof value==='string') as string[];
   for(const status of ['Chat connected','Chat unreachable','Paused','Listening','Wakes automatically','Cannot be woken','Not listening'])
     assert.ok(text.includes(status),status+' in '+JSON.stringify(text));
+});
+
+// Public #70 follow-up (#926): the action log is paged on the server.
+test('the dashboard ships only the newest action log rows and pages older ones with the filter applied on the server (#926)',async t=>{
+  const {pageLog,windowLog,findLogRow,logWindow}=await import('../src/superagent-log-page.ts');
+  const {superagentDefaults,hashSuperagentToken}=await import('../src/superagent-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-log-page-')),queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('test credential'),...superagentDefaults});
+  for(let index=0;index<140;index++)
+    queue.superagents.append({superagent:'lookout',action:index%2?'watch list':'note',decision:index%2?undefined:'Note '+index,result:'ok'},NOW+index);
+  queue.superagents.append({superagent:'lookout',action:'watch list',reason:'denied',result:'refused'},NOW+500);
+  const full=queue.superagents.log();
+  assert.ok(full.length>logWindow*2);
+  const snapshot=windowLog(queue.superagents.snapshot(NOW+600));
+  assert.equal(snapshot.log.length,logWindow,'the poll carries only the newest rows');
+  assert.equal(snapshot.logTotal,full.length);
+  assert.equal(snapshot.logHead,full[0]!.id);
+  assert.deepEqual(snapshot.log.map(row=>row.id),full.slice(0,logWindow).map(row=>row.id));
+  // The default filter leaves reads out on the server, keeps the refusal, and counts only what matches.
+  const changes=pageLog(full,{filter:'changes',limit:'20'});
+  assert.ok(changes.groups.flat().every(row=>row.action!=='watch list'||row.result==='refused'));
+  assert.equal(changes.groups[0]![0]!.result,'refused');
+  assert.equal(changes.groups.length,20);
+  assert.equal(changes.total,full.filter(row=>row.action!=='watch list'||row.result==='refused').length);
+  assert.notEqual(changes.next,null);
+  // The cursor continues without a repeat or a gap, and the last page ends with no cursor.
+  const seen=new Set(changes.groups.flat().map(row=>row.id));
+  let page=changes;
+  while(page.next!==null){
+    page=pageLog(full,{filter:'changes',limit:'20',before:String(page.next)});
+    for(const row of page.groups.flat()){assert.equal(seen.has(row.id),false);seen.add(row.id);}
+  }
+  assert.equal(seen.size,changes.total);
+  // Everything keeps the reads, and identical neighbours fold into one group on the server.
+  const everything=pageLog(full,{filter:'all',limit:'100'});
+  assert.equal(everything.all,full.length);
+  assert.ok(everything.groups.some(group=>group.length>1)===false||everything.groups.every(group=>group.every(row=>row.action===group[0]!.action)));
+  assert.equal(pageLog(full,{limit:'0'}).groups.length,20,'a bad limit falls back to one page');
+  assert.equal(pageLog(full,{limit:'5000'}).groups.length<=100,true);
+  assert.equal(findLogRow(full,String(full[130]!.id))?.id,full[130]!.id,'a decision link finds a row outside the window');
+  assert.equal(findLogRow(full,'999999'),undefined);
+  // A handled event's outcome is computed over the whole log, so it survives the window cutting its rows.
+  const olderEvent=full[130]!;
+  assert.equal(snapshot.log.some(row=>row.id===olderEvent.id),false);
+});
+
+test('the log window ships the newest outcome per event from the whole log, and a claim is not an outcome (#926)',async()=>{
+  const {windowLog,logWindow}=await import('../src/superagent-log-page.ts');
+  const row=(id:number,event:string,action:string,result:string)=>({id,event,action,result,superagent:'lookout',time:new Date(NOW).toISOString()});
+  const log=[...Array.from({length:logWindow+10},(_,index)=>row(1000-index,'busy-'+index,'note','ok')),
+    row(500,'old','claim','ok'),row(499,'old','escalate','escalated'),row(498,'old','claim','ok')];
+  const windowed=windowLog({log} as never) as {log:unknown[];outcomes:Record<string,string>};
+  assert.equal(windowed.log.length,logWindow);
+  assert.equal(windowed.outcomes.old,'escalated','an event whose rows left the window keeps its outcome');
+});
+
+test('reach age is the server\'s own age at its poll plus this page\'s time since, so a skewed clock cannot make it look old (#928)',async()=>{
+  const {reachFreshness}=await import('../tools/dashboard/superagent-view.js');
+  const checked=new Date(NOW).toISOString(),served=new Date(NOW+2000).toISOString();
+  // The page's clock is ten minutes behind or ahead of the server's: the age still counts only server time and elapsed local time.
+  for(const skew of [-600_000,600_000]){
+    const info=reachFreshness(checked,{lastUpdate:NOW+skew,serverAt:served,now:NOW+skew+3000});
+    assert.equal(info.age,5000);
+    assert.equal(info.stale,false);
+  }
+});
+
+test('the dashboard serves /api/superagent-log pages and a single decision, and the poll carries only the log window (#926)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-log-api-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const fixture=join(state,'fixture.json'),view=structuredClone(fixtureStates(NOW)['phone-hold-after-replan']!);
+  const {superagentDashboardSnapshot}=await import('./superagent-dashboard-fixture.ts');
+  const seeded=superagentDashboardSnapshot(view,NOW),base=seeded.superagent!.log[0]!;
+  seeded.superagent!.log=Array.from({length:300},(_,index)=>({...base,id:300-index,action:index%4?'note':'watch list',event:'e'+index,decision:'Row '+index,
+    time:new Date(NOW-index*1000).toISOString(),goal:undefined,outcome:undefined}));
+  writeFileSync(fixture,JSON.stringify(seeded));
+  const child=spawn(process.execPath,['--no-warnings',fileURLToPath(new URL('../src/dashboard.ts',import.meta.url)),
+    '--state',state,'--fixture',fixture,'--port','0'],{env:{...process.env,LOCALAPPDATA:state,USERPROFILE:state},windowsHide:true,stdio:['ignore','pipe','inherit']});
+  const exited=once(child,'close');
+  try{
+    const address=await Promise.race([once(child.stdout,'data').then(([chunk])=>/http:\/\/127\.0\.0\.1:\d+/.exec(String(chunk))?.[0]),exited.then(()=>undefined)]);
+    assert.ok(address);
+    const get=async(path:string)=>(await fetch(address+path,{signal:AbortSignal.timeout(5000)})).json() as Promise<any>;
+    const poll=(await get('/api/dashboard')).snapshot.superagent;
+    assert.equal(poll.log.length,50);
+    assert.equal(poll.logTotal,300);
+    assert.equal(poll.logHead,300);
+    const first=await get('/api/superagent-log?filter=changes&limit=20');
+    assert.equal(first.groups.length,20);
+    assert.ok(first.groups.flat().every((row:{action:string})=>row.action==='note'),'the server dropped the reads');
+    assert.equal(first.total,225);
+    const second=await get('/api/superagent-log?filter=changes&limit=20&before='+first.next);
+    assert.ok(second.groups[0][0].id<first.next);
+    assert.equal((await get('/api/superagent-log?filter=all&limit=20')).total,300);
+    assert.equal((await get('/api/superagent-log?decision=5')).row.id,5,'a row far outside the window is found by its link key');
+    assert.equal((await get('/api/superagent-log?decision=9999')).row,null);
+  }finally{child.kill();await exited;}
+});
+
+// Public #72 follow-up (#928): the page shows the age of the server's reach answer and marks an old one stale.
+test('the superagent snapshot says when the server checked reach, and the page judges its age without recomputing reach (#928)',async t=>{
+  const {reachFreshness,reachStaleMs}=await import('../tools/dashboard/superagent-view.js');
+  const {superagentDefaults,hashSuperagentToken}=await import('../src/superagent-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-reach-')),queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('test credential'),...superagentDefaults});
+  const snapshot=queue.superagents.snapshot(NOW);
+  assert.equal(snapshot.reachCheckedAt,new Date(NOW).toISOString(),'the server stamps the one moment it computed every registration\'s reach');
+  const checked=snapshot.reachCheckedAt;
+  assert.deepEqual({...reachFreshness(checked,{lastUpdate:NOW,now:NOW+5000})},{stale:false,age:5000,reason:'',text:'Reach checked 5 s ago'});
+  const old=reachFreshness(checked,{lastUpdate:NOW+reachStaleMs,now:NOW+reachStaleMs+1000});
+  assert.equal(old.stale,true,'an answer the server checked long ago is stale');
+  assert.match(old.reason,/server last checked this 31 s ago/);
+  const quiet=reachFreshness(checked,{lastUpdate:NOW-reachStaleMs-5000,now:NOW});
+  assert.equal(quiet.stale,true,'a page whose last good poll is old cannot call its answer current');
+  assert.match(quiet.reason,/has not heard from the server/);
+  const offline=reachFreshness(checked,{lastUpdate:NOW,offline:true,now:NOW+1000});
+  assert.equal(offline.stale,true,'an unreachable server leaves only the last answer');
+  assert.match(offline.reason,/not answering/);
+  assert.equal(reachFreshness(undefined,{now:NOW}).stale,true,'an answer without a time is never current');
+  assert.equal(reachFreshness('not a time',{now:NOW}).text,'Reach never checked');
 });

@@ -11,6 +11,8 @@ export function superagentDashboardSnapshot(view:DashboardView,now:number) {
   goal.superagentAnswer=answer;
   view.superagent={
     detectorHeartbeat:time,
+    // 'now' is the moment the fixture is served; a test sets an older time to see a stale answer (#928).
+    reachCheckedAt:'now',
     registrations:([
       {name:'lookout',method:'superagent',project:goal.project,events:['needs-owner'],paused:false,lastEvent:event.id,lastWake:time,lastWakeResult:'timed-out',
         superagent:{name:'lookout',tool:'codex',createdBy:'owner',createdAt:time,permissions:['watch','answer'],listening:true,lastHeartbeat:time,

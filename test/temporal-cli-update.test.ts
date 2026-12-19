@@ -29,6 +29,7 @@ function runUpdate(t: TestContext, failure: 'none' | 'cleanup' | 'download-and-c
     const stubs = new Map([
       ['../deploy/temporal/compose-service.mjs', 'export const updateTemporalDeployment = () => { throw Error("Unexpected deployment"); }'],
       ['../src/state-home.ts', 'export const factoryHome = () => { throw Error("Unexpected state access"); }'],
+      ['../src/upstream-pins.ts', 'export const readUpstreamPins = () => ({temporalCli: {version: "1.10.0", sha256: {}}});'],
       ['../src/herdr-core-fixture.ts', 'export const installHerdrCoreFixture = () => { throw Error("Unexpected Herdr Core install"); }'],
       ['../src/codebase-memory.ts', 'export const windowsTar = () => "mock-tar", updateCodebaseMemory = () => { throw Error("Unexpected install"); }'],
       ['../src/github-release.ts', 'export const latestReleaseVersion = () => { throw Error("Unpinned download"); };' +
@@ -58,7 +59,7 @@ function runUpdate(t: TestContext, failure: 'none' | 'cleanup' | 'download-and-c
     await import(pathToFileURL(process.argv[1]).href);
   `, script, 'temporal-cli'], { encoding: 'utf8', windowsHide: true,
     env: { ...process.env, TEMP: scratch, TMP: scratch, TMPDIR: scratch,
-      HERDR_TEMPORAL_CLI_VERSION: '1.10.0', HF_TEST_CLI_UPDATE_FAIL: failure } });
+      HF_TEST_CLI_UPDATE_FAIL: failure } });
   assert.ifError(run.error);
   return { run, root, scratch };
 }

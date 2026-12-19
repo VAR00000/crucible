@@ -152,7 +152,7 @@ export function prepareClaudePlugin(invocation:Invocation):string{
  mkdirSync(join(plugin,'.claude-plugin'),{recursive:true});
  writeFileSync(join(plugin,'.claude-plugin','plugin.json'),JSON.stringify({name:'herdr-factory-worker',version:'0.1.0',
   description:'Crucible worker skills and scope guard for one invocation'}));
- if(invocation.instructions)installNativeSkills(plugin,invocation.instructions);
+ if(invocation.instructions)installNativeSkills(plugin,invocation.instructions,invocation.agent?.role);
  const mvp=prepareMvpHooks(invocation);
  if(mvp){mkdirSync(join(plugin,'hooks'),{recursive:true});writeFileSync(join(plugin,'hooks','hooks.json'),JSON.stringify(mvp.claudeHooks));}
  return plugin;

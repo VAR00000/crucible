@@ -3,8 +3,10 @@ import * as webPush from 'web-push';
 
 export type PushSubscription={endpoint:string;keys:{auth:string;p256dh:string}};
 export type VapidKeys={publicKey:string;privateKey:string};
-export type PushMessage={body:string;url:'/'};
-export type PushSender=(subscription:PushSubscription,message:PushMessage,authorization:string)=>Promise<number>;
+/** `url` is a dashboard path: `/`, or `/#detail=<goal>` for the goal the push is about. */
+export type PushMessage={title?:string;body:string;url:string};
+/** `about` lists the queued events (hashed IDs) a push covers; only tests read it. */
+export type PushSender=(subscription:PushSubscription,message:PushMessage,authorization:string,about?:{events:string[]})=>Promise<number>;
 export const generateVapidKeys=():VapidKeys=>webPush.generateVAPIDKeys();
 export const vapidAuthorization=(audience:string,{publicKey,privateKey}:VapidKeys)=>
   webPush.getVapidHeaders(audience,'https://github.com/VAR00000/crucible',publicKey,privateKey,'aes128gcm').Authorization;

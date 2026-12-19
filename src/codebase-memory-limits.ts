@@ -1,4 +1,5 @@
-import {spawn} from 'node:child_process';
+import {execFile,spawn} from 'node:child_process';
+import {projectGitEnvironment} from './project-git-environment.ts';
 import {readdirSync,readFileSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {globalConfigFile} from './state-home.ts';
@@ -23,8 +24,13 @@ export interface CodebaseMemoryLimits {
   * so no hook timeout applies to it.
   */
  hookRefreshSeconds:number;
+ /**
+  * A repository with fewer tracked files (`git ls-files`) than this is not indexed: shell reads are cheaper than a graph there, and roles are told no graph
+  * exists. Zero indexes every repository.
+  */
+ minTrackedFiles:number;
 }
-export const DEFAULT_CODEBASE_MEMORY_LIMITS:CodebaseMemoryLimits={stallSeconds:60,perGraphSeconds:1,ceilingMinutes:30,attempts:3,hookRefreshSeconds:60};
+export const DEFAULT_CODEBASE_MEMORY_LIMITS:CodebaseMemoryLimits={stallSeconds:60,perGraphSeconds:1,ceilingMinutes:30,attempts:3,hookRefreshSeconds:60,minTrackedFiles:100};
 const LIMIT_KEYS=Object.keys(DEFAULT_CODEBASE_MEMORY_LIMITS) as (keyof CodebaseMemoryLimits)[];
 
 export function parseCodebaseMemoryLimits(value:unknown):Partial<CodebaseMemoryLimits>{
@@ -32,9 +38,9 @@ export function parseCodebaseMemoryLimits(value:unknown):Partial<CodebaseMemoryL
  const result:Partial<CodebaseMemoryLimits>={};
  for(const [key,setting] of Object.entries(value)){
   if(!(LIMIT_KEYS as string[]).includes(key))throw Error(`codebaseMemoryLimits.${key} is not a setting (${LIMIT_KEYS.join(', ')})`);
-  const whole=key==='attempts';
-  if(typeof setting!=='number'||!Number.isFinite(setting)||(key==='perGraphSeconds'?setting<0:setting<=0)||whole&&!Number.isInteger(setting))
-   throw Error(`codebaseMemoryLimits.${key} must be ${whole?'a positive whole number':key==='perGraphSeconds'?'zero or a positive number of seconds':'a positive number'}`);
+  const whole=key==='attempts'||key==='minTrackedFiles',zeroAllowed=key==='perGraphSeconds'||key==='minTrackedFiles';
+  if(typeof setting!=='number'||!Number.isFinite(setting)||(zeroAllowed?setting<0:setting<=0)||whole&&!Number.isInteger(setting))
+   throw Error(`codebaseMemoryLimits.${key} must be ${key==='minTrackedFiles'?'zero or a positive whole number of files':whole?'a positive whole number':key==='perGraphSeconds'?'zero or a positive number of seconds':'a positive number'}`);
   (result as Record<string,number>)[key]=setting;
  }
  return result;
@@ -51,7 +57,7 @@ export function resolveCodebaseMemoryLimits(localAppData:string|undefined=proces
 }
 
 export const codebaseMemoryLimitsText=(limits:CodebaseMemoryLimits)=>
- `stall ${limits.stallSeconds}s + ${limits.perGraphSeconds}s per stored graph without progress, ceiling ${limits.ceilingMinutes} min, ${limits.attempts} attempts for the graph check, exit refresh ${limits.hookRefreshSeconds}s${limits.hookRefreshSeconds>limits.ceilingMinutes*60?` (capped by the ${limits.ceilingMinutes} min ceiling)`:''}; the refresh after a commit runs in the background and is not held by a hook timeout`;
+ `stall ${limits.stallSeconds}s + ${limits.perGraphSeconds}s per stored graph without progress, ceiling ${limits.ceilingMinutes} min, ${limits.attempts} attempts for the graph check, exit refresh ${limits.hookRefreshSeconds}s${limits.hookRefreshSeconds>limits.ceilingMinutes*60?` (capped by the ${limits.ceilingMinutes} min ceiling)`:''}; the refresh after a commit runs in the background and is not held by a hook timeout; repositories under ${limits.minTrackedFiles} tracked files are not indexed${limits.minTrackedFiles?'':' (never skipped)'}`;
 
 export interface WatchedRun {cwd?:string;env?:NodeJS.ProcessEnv;windowsHide?:boolean;signal?:AbortSignal;maxBuffer?:number;
  stallMs:number;ceilingMs:number;/** Cache directory whose file changes count as progress. */cacheDir?:string;pollMs?:number}
@@ -132,4 +138,30 @@ export function runWithProgress(executable:string,args:string[],options:WatchedR
 export const UNBOUNDED_ROLE_STARTUP_MS=5*60_000;
 export function startupIndexBudgetMs(ceilingMs:number,deadlineAt:number|null,now=Date.now()):number{
  return deadlineAt===null?Math.min(ceilingMs,UNBOUNDED_ROLE_STARTUP_MS):Math.max(1,Math.min(ceilingMs,Math.floor((deadlineAt-now)/4)));
+}
+
+/** The worker's `git ls-files` limit: the usual 15 seconds, and at most a tenth of what the role's deadline leaves (never under one second). */
+export function trackedFileListingBudgetMs(deadlineAt:number|null,now=Date.now()):number{
+ return deadlineAt===null?15_000:Math.max(1_000,Math.min(15_000,Math.floor((deadlineAt-now)/10)));
+}
+
+/**
+ * How many files Git tracks in `cwd`, or undefined when that cannot be told (not a Git repository, Git missing, a timeout). A listing too large for the
+ * buffer is a large repository, so it reads as `Infinity`. Never throws.
+ */
+export function trackedFileCount(cwd:string,timeoutMs=15_000):Promise<number|undefined>{
+ return new Promise(accept=>{
+  execFile('git',['-c','core.longpaths=true','ls-files','-z'],{cwd,env:projectGitEnvironment(),windowsHide:true,timeout:timeoutMs,maxBuffer:8*1024*1024,encoding:'buffer'},(error,stdout)=>{
+   if(error)return accept((error as NodeJS.ErrnoException).code==='ERR_CHILD_PROCESS_STDIO_MAXBUFFER'?Infinity:undefined);
+   let count=0;for(const byte of stdout)if(byte===0)count++;
+   accept(count);
+  });
+ });
+}
+
+/** The small-repository decision: the reason text when `cwd` has fewer tracked files than the threshold, otherwise undefined. */
+export async function smallRepositoryReason(cwd:string,minTrackedFiles:number,timeoutMs?:number):Promise<string|undefined>{
+ if(minTrackedFiles<=0)return;
+ const count=await trackedFileCount(cwd,timeoutMs);
+ return count!==undefined&&count<minTrackedFiles?`small repo: ${count} tracked file${count===1?'':'s'}, under the ${minTrackedFiles}-file indexing threshold (codebaseMemoryLimits.minTrackedFiles)`:undefined;
 }

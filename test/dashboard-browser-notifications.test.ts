@@ -25,7 +25,10 @@ for(const width of [390,1440]){
       await dialog.getByRole('textbox',{name:'Device name'}).fill(`Fixture ${width}`);
       await dialog.getByRole('button',{name:'Enable on this device'}).click({timeout:5000});
       await dialog.getByRole('group',{name:`Fixture ${width}`}).waitFor();
-      assert.equal(await dialog.getByRole('checkbox').count(),5);
+      const device=dialog.getByRole('group',{name:`Fixture ${width}`});
+      // Five kinds and the lock-screen switch (#955).
+      assert.equal(await device.getByRole('checkbox').count(),6);
+      assert.equal(await device.getByRole('checkbox',{name:'Hide goal names on the lock screen'}).isChecked(),false);
       assert.equal(await dialog.getByRole('checkbox',{name:'Superagent escalations'}).isChecked(),true);
       await Promise.all([page.waitForResponse(response=>response.url().endsWith('/api/notifications')&&response.request().method()==='POST'),
         dialog.getByRole('checkbox',{name:'Warnings'}).uncheck()]);
@@ -35,6 +38,10 @@ for(const width of [390,1440]){
       const warnings=dialog.getByRole('checkbox',{name:'Warnings'});
       await warnings.waitFor();
       assert.equal(await warnings.isChecked(),false);
+      const hide=dialog.getByRole('checkbox',{name:'Hide goal names on the lock screen'});
+      await Promise.all([page.waitForResponse(response=>response.url().endsWith('/api/notifications')&&response.request().method()==='POST'),hide.check()]);
+      assert.equal(await hide.isChecked(),true);
+      assert.equal(await warnings.isChecked(),false,'the switch keeps the device\'s kinds');
       assert.equal(await overflow(page),0);
       await dialog.getByRole('button',{name:'Remove device'}).click();
       await dialog.getByRole('group',{name:`Fixture ${width}`}).waitFor({state:'detached'});

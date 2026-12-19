@@ -8,16 +8,18 @@ import {compareReleaseVersions,releaseVersion} from '../src/release-version.ts';
 import {legacySequenceNote,releaseSequence} from '../src/release-sequence.ts';
 import {hasSmokeDelivery,recordReleaseSmoke} from '../src/release-smoke.ts';
 import {defaultStateDirectory} from '../src/state-home.ts';
+import {parseTestedWithRecord, testedWithSection, validateUpstreamPins} from '../src/upstream-pins.ts';
 import {createPublicScan, isPublishedPath, loadPublicDenylist, parsePublishExclusions, publishExcludeFile, reportHits} from './public-scan.mjs';
 import {passedOnTree, requestFile, requestPrefix, requestWorkflow, unmarkedTree} from './canary-release.mjs';
 
 const main = 'refs/heads/main';
 const nextRef = 'refs/heads/next';
 const marker = 'PUBLISHED';
+const legsFailedArtifact = 'windows-legs-failed';
 const sequenceCapability = 'canary-sequence';
 const stableRequestCapability = 'stable-release-request';
 const sequenceMarker = '<!-- crucible-capabilities: '+sequenceCapability+' -->';
-const usage = 'Usage: npm run publish-public -- <commit-or-branch> --public <clone> [--channel stable|canary] [--canary-sequence <one-line reason> | --urgent-canary <one-line reason>] [--override-smoke <one-line reason>] [--message <one line>] [--stage | --merge | --tag [--json]] [--wait] [--first-publication] [--hotfix install|data-loss|security] [--dry-run]';
+const usage = 'Usage: npm run publish-public -- <commit-or-branch> --public <clone> [--channel stable|canary] [--canary-sequence <one-line reason> | --urgent-canary <one-line reason>] [--override-smoke <one-line reason>] [--override-legs <one-line reason>] [--message <one line>] [--stage | --merge | --tag [--json]] [--wait] [--first-publication] [--hotfix install|data-loss|security] [--dry-run]';
 
 function options([ref, ...args]) {
   const parsed = {ref};
@@ -37,6 +39,7 @@ function options([ref, ...args]) {
     else if (option === '--urgent-canary' && parsed.urgentCanary === undefined) parsed.urgentCanary = args.shift() ?? '';
     else if (option === '--canary-sequence' && parsed.canarySequence === undefined) parsed.canarySequence = args.shift() ?? '';
     else if (option === '--override-smoke' && parsed.overrideSmoke === undefined) parsed.overrideSmoke = args.shift() ?? '';
+    else if (option === '--override-legs' && parsed.overrideLegs === undefined) parsed.overrideLegs = args.shift() ?? '';
     else if (option === '--message' && parsed.message === undefined) parsed.message = args.shift() ?? '';
     else throw Error(usage);
   }
@@ -54,6 +57,9 @@ function options([ref, ...args]) {
   if (parsed.overrideSmoke !== undefined && (parsed.stage || !parsed.overrideSmoke.trim() ||
       parsed.overrideSmoke.startsWith('--') || /[\r\n\x00]/.test(parsed.overrideSmoke)))
     throw Error('--override-smoke requires publication and one nonempty line.');
+  if (parsed.overrideLegs !== undefined && (parsed.stage || !parsed.overrideLegs.trim() ||
+      parsed.overrideLegs.startsWith('--') || /[\r\n\x00]/.test(parsed.overrideLegs)))
+    throw Error('--override-legs requires publication and one nonempty line.');
   if (parsed.urgentCanary !== undefined && parsed.canarySequence !== undefined)
     throw Error('Choose either --urgent-canary or --canary-sequence.');
   for (const [flag,reason] of [['--urgent-canary',parsed.urgentCanary],['--canary-sequence',parsed.canarySequence]]) {
@@ -346,6 +352,7 @@ function publish(settings, scratch, createScratch, report) {
     ...(settings.urgentCanary !== undefined ? ['--urgent-canary',settings.urgentCanary] : []),
     ...(settings.canarySequence !== undefined ? ['--canary-sequence',settings.canarySequence] : []),
     ...(settings.overrideSmoke !== undefined ? ['--override-smoke',settings.overrideSmoke] : []),
+    ...(settings.overrideLegs !== undefined ? ['--override-legs',settings.overrideLegs] : []),
     '--tag', ...(settings.json ? ['--json'] : [])].map(shellArgument).join(' ');
   const pushed = resume => { if (!settings.dryRun) report.resume = resume; };
   if (source(['remote']).split(/\r?\n/).includes('origin')) {
@@ -418,10 +425,12 @@ function publish(settings, scratch, createScratch, report) {
   const urgentNote = settings.urgentCanary && 'Urgent canary: '+settings.urgentCanary;
   const sequenceNote = settings.canarySequence && 'Same-day canary: '+settings.canarySequence;
   const smokeNote = settings.overrideSmoke && 'Release smoke override: '+settings.overrideSmoke;
+  const legsNote = settings.overrideLegs && 'Windows leg override: '+settings.overrideLegs;
   if (settings.message) hits.push(...scan.scanText('release-message', settings.message));
   if (urgentNote) hits.push(...scan.scanText('release-notes', urgentNote));
   if (sequenceNote) hits.push(...scan.scanText('release-notes', sequenceNote));
   if (smokeNote) hits.push(...scan.scanText('release-notes', smokeNote));
+  if (legsNote) hits.push(...scan.scanText('release-notes', legsNote));
   if (hits.length) {
     reportHits(hits);
     throw Error('Public scan rejected the release.');
@@ -555,7 +564,7 @@ function publish(settings, scratch, createScratch, report) {
   }
   function requireMergedCi(merged) {
     const listed = run('gh', ['run','list',...repo,'--workflow','ci.yml','--branch',publicBranch,'--commit',merged,
-      '--event','push','--limit','1','--json','databaseId,event,headBranch,headSha,status,conclusion,url'],publicRoot,{write:true});
+      '--event','push','--limit','1','--json','attempt,databaseId,event,headBranch,headSha,status,conclusion,url'],publicRoot,{write:true});
     if (settings.dryRun) return null;
     const runInfo = JSON.parse(listed)[0];
     const targetCommit = 'origin/'+publicBranch+' at '+merged;
@@ -568,13 +577,31 @@ function publish(settings, scratch, createScratch, report) {
       throw Object.assign(Error(name+' for '+targetCommit+' is '+state+'.'+retry), {ciRun:runInfo});
     }
     if (!settings.json) print('Verified '+name+' for '+targetCommit+'.');
+    requireLegs(runInfo);
     return runInfo;
+  }
+  // The upgrade job's informational legs (#909, #910) are continue-on-error, so a failed leg leaves `ci` green. The job's
+  // final step then uploads `windows-legs-failed-<run_attempt>`, and promotion refuses unless the owner overrides it. The
+  // artifacts API lists every attempt, so only the run's current attempt counts: a green rerun is not blocked.
+  function requireLegs(info) {
+    if (settings.dryRun || !info?.databaseId) return;
+    const name = 'CI run '+info.databaseId+' ('+info.url+')';
+    const unlisted = Error('Could not list artifacts of CI run '+info.databaseId+'; retry, or pass --override-legs with a reason.');
+    const listed = run('gh',['api',...api('actions/runs/'+info.databaseId+'/artifacts?per_page=100')],publicRoot,{allowFailure:true});
+    let names;
+    try { names = JSON.parse(listed).artifacts.map(artifact=>artifact.name); }
+    catch { if (settings.overrideLegs !== undefined) return; throw unlisted; }
+    if (!names.includes(legsFailedArtifact+'-'+(info.attempt ?? 1))) return;
+    if (settings.overrideLegs === undefined)
+      throw Error(name+' passed with a failed informational Windows leg (update with a goal in flight, or the npm shim smoke); its `windows-legs-failed` artifact names it. '+
+        'Fix the leg and rerun CI, or for an authorized override pass --override-legs with a reason.');
+    if (!settings.json) print('Windows leg override on '+name+': '+settings.overrideLegs);
   }
   // Stable promotion keeps the exact-commit rule; only a canary may reuse a passed run on the same tree (#819).
   function requireStagedCi(staged, subject = 'staged commit', wait = settings.wait, reuse = canary) {
     const list = () => {
       const listed = run('gh',['run','list',...repo,'--workflow','ci.yml','--commit',staged,'--limit','100',
-        '--json','databaseId,event,headBranch,headSha,status,conclusion,url'],publicRoot,{write:true});
+        '--json','attempt,databaseId,event,headBranch,headSha,status,conclusion,url'],publicRoot,{write:true});
       // Pull request runs can check out a synthetic merge instead of the reported head.
       return settings.dryRun ? [] : JSON.parse(listed).filter(info=>
         info.headSha===staged && ['push','workflow_dispatch'].includes(info.event));
@@ -589,6 +616,7 @@ function publish(settings, scratch, createScratch, report) {
       if (reused) {
         if (!settings.json) print('Verified CI run '+reused.databaseId+' ('+reused.url+') for '+subject+' '+staged+
           ': it passed on commit '+reused.headSha+', which holds the same tree without the PUBLISHED marker.');
+        requireLegs(reused);
         return reused;
       }
     }
@@ -601,6 +629,7 @@ function publish(settings, scratch, createScratch, report) {
     const green = runs.find(success);
     if (green) {
       if (!settings.json) print('Verified CI run '+green.databaseId+' ('+green.url+') for '+subject+' '+staged+'.');
+      requireLegs(green);
       return green;
     }
     const info = runs.find(pending) ?? runs[0];
@@ -619,7 +648,29 @@ function publish(settings, scratch, createScratch, report) {
     try { runs = JSON.parse(listed ?? '{}').workflow_runs ?? []; } catch {}
     const found = runs.find(info => passedOnTree(info, tree));
     return found && {databaseId:found.id,event:found.event,headBranch:found.head_branch,headSha:found.head_sha,
-      status:found.status,conclusion:found.conclusion,url:found.html_url,reused:true};
+      status:found.status,conclusion:found.conclusion,url:found.html_url,attempt:found.run_attempt,reused:true};
+  }
+  // "Tested with": the exact versions upstream.json pins in this release, plus what Windows CI recorded when that run
+  // uploaded its tested-with artifact (a run from before the artifact existed, or an unreadable one, adds nothing).
+  function testedWithNote(ciRun) {
+    const text = publishedText('upstream.json');
+    if (!text) return '';
+    let pins, record;
+    try { pins = validateUpstreamPins(JSON.parse(text)); } catch { return ''; }
+    if (ciRun?.databaseId && !settings.dryRun) {
+      const directory = join(tmpdir(),'crucible-tested-with-'+randomUUID());
+      try {
+        run('gh',['run','download',String(ciRun.databaseId),...repo,'--name','tested-with','--dir',directory],publicRoot);
+        record = parseTestedWithRecord(readFileSync(join(directory,'tested-with.json'),'utf8'));
+      } catch {} finally { rmSync(directory,{recursive:true,force:true}); }
+    }
+    const note = '\n\n'+testedWithSection(pins,record);
+    const hits = scan.scanText('release-notes', note);
+    if (hits.length) {
+      reportHits(hits);
+      throw Error('Public scan rejected the release notes.');
+    }
+    return note;
   }
   function ciNote(ciRun) {
     if (!ciRun?.reused) return '';
@@ -644,7 +695,7 @@ function publish(settings, scratch, createScratch, report) {
     const summary = settings.message ?? ('Crucible '+version+(canary ? ' canary (pre-release of '+version+')' : ''));
     const capability = Array.isArray(crucibleReleaseCapabilities) && crucibleReleaseCapabilities.includes(sequenceCapability)
       ? '\n'+sequenceMarker : '';
-    const notes = [summary+capability, urgentNote, sequenceNote, smokeNote, canaryChangelog(changelogSection(markdown, version, pending), previousCanaryEntries(git, previous), version)]
+    const notes = [summary+capability, urgentNote, sequenceNote, smokeNote, legsNote, canaryChangelog(changelogSection(markdown, version, pending), previousCanaryEntries(git, previous), version)]
       .filter(Boolean).join('\n\n');
     const noteHits = scan.scanText('release-notes', notes);
     if (noteHits.length) {
@@ -682,7 +733,7 @@ function publish(settings, scratch, createScratch, report) {
     if (!exists) requireReleaseSequence(tag);
     const tagRef = tagPrefix+tag, title = 'Crucible '+tag.slice(1);
     const ciRun = staged ? requireStagedCi(merged) : requireMergedCi(merged);
-    const releaseBody = notes+ciNote(ciRun);
+    const releaseBody = notes+testedWithNote(ciRun)+ciNote(ciRun);
     if (!exists) {
       git(['-c', 'tag.gpgSign=false', 'tag', '--annotate', '--message', title, tag, merged], {write: true, overrides: identity});
       git(['push', '--no-follow-tags', '--recurse-submodules=no',
@@ -719,7 +770,7 @@ function publish(settings, scratch, createScratch, report) {
     const branch = requestPrefix+tag, branchRef = 'refs/heads/'+branch;
     const release = canary ? 'prerelease' : 'release';
     // requestedAt makes every request a new commit, so pushing it again always starts the workflow.
-    const body = JSON.stringify({version:1, channel:settings.channel, tag, commit, title, notes:notes+ciNote(ciRun),
+    const body = JSON.stringify({version:1, channel:settings.channel, tag, commit, title, notes:notes+testedWithNote(ciRun)+ciNote(ciRun),
       ...(ciRun?.reused ? {ciRun:ciRun.databaseId} : {}), requestedAt:new Date().toISOString()}, null, 2)+'\n';
     const pending = remoteTip(branchRef);
     if (pending && !settings.dryRun) {

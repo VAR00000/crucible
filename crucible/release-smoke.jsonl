@@ -2,3 +2,7 @@
 {"commit":"9569894afc3d37ae6e5e19da2811b90c5270dc84","at":"2026-12-14T20:19:25.261Z","override":"No Windows smoke machine; owner-authorized, full Windows CI is the evidence","channel":"stable"}
 {"commit":"9569894afc3d37ae6e5e19da2811b90c5270dc84","at":"2026-12-14T21:07:22.033Z","override":"No Windows smoke machine; owner-authorized, full Windows CI is the evidence","channel":"stable"}
 {"commit":"36b1f57dac9d18a4e7502e69c42d7a548675bddf","at":"2026-12-17T11:40:47.445Z","override":"No Windows release smoke machine; full public Windows CI and a clean live day-in-the-life run stand in","channel":"canary"}
+{"commit":"714391b499194dd67691e6bb0128caa9c4e5dd15","at":"2026-12-18T04:25:39.853Z","override":"No Windows release runner; full public Windows CI passed on the staged commit","channel":"stable"}
+{"commit":"714391b499194dd67691e6bb0128caa9c4e5dd15","at":"2026-12-18T04:54:13.509Z","override":"No Windows release runner; full public Windows CI passed on the staged commit","channel":"stable"}
+{"commit":"714391b499194dd67691e6bb0128caa9c4e5dd15","at":"2026-12-18T04:56:46.861Z","override":"No Windows release runner; full public Windows CI passed on the staged commit","channel":"stable"}
+{"commit":"714391b499194dd67691e6bb0128caa9c4e5dd15","at":"2026-12-18T05:44:54.377Z","override":"No Windows release runner; full public Windows CI passed on the staged commit","channel":"stable"}

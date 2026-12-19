@@ -40,6 +40,11 @@ export function notificationSettings(ownerHeaders){
         });
         label.append(input,text);field.append(label);
       }
+      // Pushes name the goal and its need; a phone whose lock screen others see can keep the text generic (#955).
+      const privacy=element('label'),hide=element('input');
+      hide.type='checkbox';hide.checked=!!device.privateText;
+      hide.addEventListener('change',()=>void run(()=>request({kind:'preferences',id:device.id,kinds:device.kinds,privateText:hide.checked})));
+      privacy.append(hide,'Hide goal names on the lock screen');field.append(privacy);
       const remove=element('button','Remove device');
       remove.type='button';remove.className='secondary';
       remove.addEventListener('click',()=>void run(async()=>{

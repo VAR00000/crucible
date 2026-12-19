@@ -484,6 +484,186 @@ test('a Re-check after the target moved integrates the candidate onto it and run
   }
 });
 
+// Two Re-checks of one unpublished candidate on one target that each fail for the same reason; `fail` shapes what the reviewer does.
+async function repeatedRecheck(t,fail){
+  if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');
+  const [{Client},{NativeConnection},{factoryWorkflows,service},{createFactoryWorker}]=await Promise.all([
+    import('@temporalio/client'),import('@temporalio/worker'),import('./service.mjs'),import('../../src/temporal/create-worker.mjs'),
+  ]);
+  const server=await service(mkdtempSync(join(tmpdir(),'hf-final-review-moved-')));
+  let connection;
+  try{
+    connection=await NativeConnection.connect({address:server.address});
+    const taskQueue=randomUUID(),client=new Client({connection:server.connection, namespace: server.namespace});
+    const base='a'.repeat(40),first='b'.repeat(40),integrated='d'.repeat(40),policyHash='fixture';
+    const project={id:'fixture',repo:'repo',target:'main',checks:[]};
+    const spec=(id,cwd=id)=>({id,cwd,directory:id,executable:'node',args:[]});
+    const reviews=[],reconciled=[];
+    let head=base,candidate=first,published=0;
+    const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue,...await factoryWorkflows(),activities:{
+      readGoalPlan:()=>[{key:'first',effect:'change',dependencies:[]},{key:'second',effect:'change',dependencies:['first']}],
+      readGoalConcurrency:()=>1,
+      acquireGoalSlot:()=>true,releaseGoalSlot:()=>{},goalSlotYielded:()=>{},
+      prepareGoalOutcome:(_manifest,{key})=>[spec(key),[],{invocation:spec(key+'-verifier',key),base,project,deliver:true,concurrentDelivery:true}],
+      acquireDispatchSlot:()=>({admitted:true}),releaseDispatchSlot:()=>{},
+      executeInvocation:invocation=>{
+        if(invocation.id.startsWith('reconcile'))candidate=integrated;
+        if(fail.correctionFails&&invocation.directory.endsWith('-correction'))return {state:'completed',exitCode:1,failure:'The reviewer stopped',directory:invocation.directory};
+        if(invocation.finalReviewAttempt==='single'&&fail.unavailable)return {state:'completed',exitCode:1,failure:'The reviewer is unavailable',directory:invocation.directory};
+        return {state:'completed',exitCode:0,directory:invocation.directory};
+      },
+      readDeliveryBase:()=>head,
+      prepareReconciledReview:()=>undefined,
+      prepareSourceReconciliation:(_invocation,_project,target)=>{reconciled.push(target);return spec('reconcile-'+target.slice(0,4));},
+      reviewCandidate:invocation=>({candidate:invocation.cwd==='second'?candidate:head}),
+      preparePolicy:()=>({checks:[],policyHash}),
+      readVerification:(invocation,commit)=>({candidate:commit,base:head,pass:true,status:'passed',findings:[],evidence:[],directory:invocation.directory}),
+      prepareAggregateGoalReview:(_manifest,outcomes,_identity,unpublished,_retained,id,options)=>{
+        reviews.push({outcomes,unpublished,options});
+        return {invocation:spec(id),candidate:unpublished.candidate,target:unpublished.base,fingerprint:id,ownerResponseTimeoutMs:workflowTimeoutMs};
+      },
+      readAggregateGoalReview:(_manifest,prepared,directory)=>fail.waiting
+        ?{waiting:{kind:'external',reason:'The owner report is missing.',resumeCondition:'The owner uploads the report.',evidence:['Report absent']}}
+        :{status:'invalid',candidate:prepared.candidate,fingerprint:prepared.fingerprint,directory,correctable:true,fields:['evidence','goalEvidence'],
+          reason:'The final review passed without observed evidence: nonempty "evidence" and "goalEvidence" arrays are required.'},
+      deliverCandidate:()=>{published++;return {status:'delivered',commit:candidate,base:head,policyHash};},
+    }});
+    await worker.runUntil(()=>withWorkflowProgress(server.connection,async({observe,until})=>{
+      const handle=await client.workflow.start('goalWorkflow',{workflowId:taskQueue,taskQueue,args:[{path:'fixture',sha256:'fixture'}]});
+      const ticket=client.workflow.getHandle(taskQueue+'/outcome/second');
+      const held=await until(async()=>{
+        const report=await ticket.query('workflowReports').catch(error=>{
+          if(!(error instanceof WorkflowNotFoundError))throw error;
+        });
+        return report?.needs;
+      });
+      assert.equal(held.id,'H1');
+      assert.equal(held.recheckWithheld,undefined,'the first hold offers Re-check');
+      assert.deepEqual(await ticket.executeUpdate('recheck',{args:[{hold:'H1'}]}),{status:'recheck-requested'});
+      const again=await until(async()=>{
+        const report=await ticket.query('workflowReports').catch(error=>{
+          if(!(error instanceof WorkflowNotFoundError))throw error;
+        });
+        return report?.needs?.id==='H2'?report.needs:undefined;
+      });
+      assert.equal(again.kind,'recheck');
+      const afterSecond=reviews.length;
+      assert.ok(afterSecond>=2);
+      const refused=await ticket.executeUpdate('recheck',{args:[{hold:'H2'}]});
+      if(fail.withheld){
+        assert.equal(again.recheckWithheld,true);
+        assert.match(again.resumeCondition,/Re-check is not offered because it would fail the same way: the reviewer is reachable, but its verdict keeps missing evidence, goalEvidence\. Amend the ticket \(an amendment with no code change runs the review again\), or change the reviewer's model or backend/);
+        assert.equal(refused.status,'not-applicable');
+        assert.match(refused.reason,/Re-check is not offered/);
+        await assert.rejects(ticket.executeUpdate('recheck',{args:[{hold:'H2',rejectIfUnavailable:true}]}),error=>/Re-check is not offered/.test(error.cause?.message??error.message));
+        assert.equal(reviews.length,afterSecond,'a refused Re-check runs no review');
+      }else{
+        assert.equal(again.recheckWithheld,undefined,'an environment failure keeps Re-check: the reviewer or its evidence may be back');
+        assert.match(again.resumeCondition,/Re-checking again fails the same way/);
+        assert.deepEqual(refused,{status:'recheck-requested'});
+      }
+      assert.equal(published,0);
+      await handle.terminate('test done');
+    }));
+  }finally{
+    try{await connection?.close();}
+    finally{await server.close();}
+  }
+}
+
+test('a Re-check refused again for the same verdict after the reviewer\'s correction turn leaves a hold that withholds Re-check (#906)', finalReviewTestOptions, async t=>{
+  await repeatedRecheck(t,{withheld:true});
+});
+
+test('a correction turn that fails twice does not withhold Re-check: the refusal was the first read, not a repeat (#906)', finalReviewTestOptions, async t=>{
+  await repeatedRecheck(t,{correctionFails:true});
+});
+
+test('a Re-check that fails again because the reviewer is unavailable still offers Re-check (#906)', finalReviewTestOptions, async t=>{
+  await repeatedRecheck(t,{unavailable:true});
+});
+
+test('a Re-check that finds the same evidence wait again still offers Re-check (#906)', finalReviewTestOptions, async t=>{
+  await repeatedRecheck(t,{waiting:true});
+});
+
+test('a merge conflict while a Re-check integrates the moved target reaches Developer repair (#906)', finalReviewTestOptions, async t=>{
+  if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');
+  const [{Client},{NativeConnection},{factoryWorkflows,service},{createFactoryWorker}]=await Promise.all([
+    import('@temporalio/client'),import('@temporalio/worker'),import('./service.mjs'),import('../../src/temporal/create-worker.mjs'),
+  ]);
+  const server=await service(mkdtempSync(join(tmpdir(),'hf-final-review-moved-')));
+  let connection;
+  try{
+    connection=await NativeConnection.connect({address:server.address});
+    const taskQueue=randomUUID(),client=new Client({connection:server.connection, namespace: server.namespace});
+    const base='a'.repeat(40),moved='c'.repeat(40),first='b'.repeat(40),policyHash='fixture';
+    const project={id:'fixture',repo:'repo',target:'main',checks:[]};
+    const spec=(id,cwd=id)=>({id,cwd,directory:id,executable:'node',args:[]});
+    const reviews=[],reconciled=[];
+    let head=base,candidate=first,published=0;
+    const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue,...await factoryWorkflows(),activities:{
+      readGoalPlan:()=>[{key:'first',effect:'change',dependencies:[]},{key:'second',effect:'change',dependencies:['first']}],
+      readGoalConcurrency:()=>1,
+      acquireGoalSlot:()=>true,releaseGoalSlot:()=>{},goalSlotYielded:()=>{},
+      prepareGoalOutcome:(_manifest,{key})=>[spec(key),[],{invocation:spec(key+'-verifier',key),base,project,deliver:true,concurrentDelivery:true}],
+      acquireDispatchSlot:()=>({admitted:true}),releaseDispatchSlot:()=>{},
+      executeInvocation:invocation=>{
+        if(invocation.id.startsWith('reconcile'))return {state:'completed',exitCode:1,failure:'Automatic merge failed; fix conflicts',directory:invocation.directory};
+        return {state:'completed',exitCode:0,directory:invocation.directory};
+      },
+      readDeliveryBase:()=>head,
+      prepareReconciledReview:()=>undefined,
+      prepareSourceReconciliation:(_invocation,_project,target)=>{reconciled.push(target);return spec('reconcile-'+target.slice(0,4));},
+      reviewCandidate:invocation=>({candidate:invocation.cwd==='second'?candidate:head}),
+      preparePolicy:()=>({checks:[],policyHash}),
+      readVerification:(invocation,commit)=>({candidate:commit,base:head,pass:true,status:'passed',findings:[],evidence:[],directory:invocation.directory}),
+      prepareAggregateGoalReview:(_manifest,outcomes,_identity,unpublished,_retained,id,options)=>{
+        reviews.push({outcomes,unpublished,options});
+        return {invocation:spec(id),candidate:unpublished.candidate,target:unpublished.base,fingerprint:id,ownerResponseTimeoutMs:workflowTimeoutMs};
+      },
+      readAggregateGoalReview:(_manifest,prepared,directory)=>reviews.length===1
+        ?{waiting:{kind:'external',reason:'The owner report is missing.',resumeCondition:'The owner uploads the report.',evidence:['Report absent']}}
+        :{status:'passed',pass:true,candidate:prepared.candidate,fingerprint:prepared.fingerprint,repairable:false,directory,findings:[],evidence:['Read the owner report']},
+      deliverCandidate:()=>{published++;return {status:'delivered',commit:candidate,base:head,policyHash};},
+    }});
+    await worker.runUntil(()=>withWorkflowProgress(server.connection,async({observe,until})=>{
+      const handle=await client.workflow.start('goalWorkflow',{workflowId:taskQueue,taskQueue,args:[{path:'fixture',sha256:'fixture'}]});
+      const ticket=client.workflow.getHandle(taskQueue+'/outcome/second');
+      const held=await until(async()=>{
+        const report=await ticket.query('workflowReports').catch(error=>{
+          if(!(error instanceof WorkflowNotFoundError))throw error;
+        });
+        return report?.needs;
+      });
+      assert.equal(held.id,'H1');
+      head=moved;// another goal delivered while the review waited
+      assert.deepEqual(await ticket.executeUpdate('recheck',{args:[{hold:held.id}]}),{status:'recheck-requested'});
+      const conflict=await until(async()=>{
+        const report=await ticket.query('workflowReports').catch(()=>undefined);
+        return report?.events.find(item=>item.stage==='Merge conflict');
+      });
+      const reviewsAtConflict=reviews.length;
+      // The Developer repair loop may retry the merge, so read what the first conflict showed, not a later count.
+      assert.equal(reconciled[0],moved,'the Runner tried to integrate the candidate onto the moved target');
+      assert.ok(reconciled.every(target=>target===moved));
+      assert.match(conflict.detail,/Reconcile the candidate with the current target/,'the existing merge repair wording reaches the Developer');
+      assert.equal(reviewsAtConflict,1,'no final review ran on the conflicted candidate');
+      assert.equal(published,0);
+      const report=await ticket.query('workflowReports');
+      assert.ok(!report.events.some(item=>item.stage==='Rejected'),'no review ran, so nothing was rejected');
+      assert.ok(!report.needs?.recheckWithheld,'a conflict is a repair, not a withheld Re-check');
+      // The fixture's goal ends by itself soon after the conflict (no delivery); a slow runner can reach this line after that end.
+      await handle.terminate('test done').catch(error=>{if(!(error instanceof WorkflowNotFoundError))throw error;});
+      assert.equal(published,0,'the conflicted candidate was never delivered');
+    }));
+  }finally{
+    try{await connection?.close();}
+    finally{await server.close();}
+  }
+});
+
+
 test('an unchanged last ticket still gets a final review, with CLI Re-check and bounded crash recovery', finalReviewTestOptions, async t=>{
   if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');
   const [{Client},{NativeConnection},{factoryWorkflows,service},{createFactoryWorker}]=await Promise.all([
@@ -758,8 +938,9 @@ test('a reviewer still missing its evidence holds with the fields and run named;
       assert.deepEqual(first.needs.ask.suggestions.map(item=>[item.id,item.acceptFinalReview]),[['A1',true]]);
       assert.deepEqual(await ticket.executeUpdate('recheck',{args:[{hold:'H1'}]}),{status:'recheck-requested'});
       const second=await holdWith('H2');
-      assert.match(second.needs.resumeCondition,/fails the same way/);
-      assert.match(second.needs.resumeCondition,/Accept the reviewer pass/);
+      assert.match(second.needs.resumeCondition,/would fail the same way/);
+      assert.match(second.needs.resumeCondition,/accept the reviewer pass/);
+      assert.equal(second.needs.recheckWithheld,true,'the repeat withholds Re-check; the offered answer stays');
       assert.equal(f.published(),0);
       await ticket.executeUpdate('answerHold',{args:[{hold:'H2',answer:'A1',expectedRevision:second.controlRevision}]});
       const result=await handle.result();
