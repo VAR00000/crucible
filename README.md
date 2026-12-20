@@ -1,4 +1,25 @@
-# Crucible
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/wordmark-dark.png">
+    <img src="docs/images/readme/wordmark-light.png" alt="Crucible" width="420">
+  </picture>
+</h1>
+
+<p align="center">
+  <a href="https://github.com/VAR00000/crucible/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/VAR00000/crucible/ci.yml?branch=main&logo=github&label=CI" alt="CI"></a>
+  <a href="https://github.com/VAR00000/crucible/releases/latest"><img src="https://img.shields.io/github/v/release/VAR00000/crucible?label=release&color=e2541a" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+  <br>
+  <img src="https://img.shields.io/badge/Windows-production-0078D4?logo=windows" alt="Windows: production">
+  <img src="https://img.shields.io/badge/Linux-development%20only-555?logo=linux&logoColor=white" alt="Linux: development only">
+  <img src="https://img.shields.io/badge/Node.js-%E2%89%A524.12-5FA04E?logo=nodedotjs&logoColor=white" alt="Node.js 24.12 or later">
+</p>
+
+<h3 align="center">Ask your agent in plain words. Crucible plans, builds, reviews, tests and merges the work.</h3>
+
+<p align="center">
+  <img src="docs/images/readme/hero.png" alt="A software factory on your machine: a superagent chat reports a delivered ticket that the Verifier accepted and the checks passed, in front of the Crucible dashboard's Now page">
+</p>
 
 Crucible is a local software factory. Give it a written request or links to existing GitHub issues for a project. Its Orchestrator turns the request into a plan of tickets with acceptance criteria. Coding agents implement each ticket in an isolated Git worktree, and independent agents review the result. The runtime runs the project's own checks on a clean checkout by default and merges verified work into the target branch. The owner answers decisions the agents cannot settle.
 
