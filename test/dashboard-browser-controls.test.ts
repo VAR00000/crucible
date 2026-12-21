@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {dashboardView} from '../src/dashboard-model.ts';
 import {writeFileSync} from 'node:fs';
-import {detail,fixture,fromMore,held,now,open,overflow,recorded,recordedAction,shot,skip,states,tab} from './dashboard-browser-fixture.ts';
+import {detail,fixture,now,offersInChat,open,overflow,shot,skip,states,tab} from './dashboard-browser-fixture.ts';
 
-for (const width of [390,1440]) test(`Continue dependent tickets asks for confirmation at ${width}px`,async t=>{
+for (const width of [390,1440]) test(`Continue dependent tickets is listed for the superagent chat at ${width}px`,async t=>{
   if (skip()) return t.skip(skip() as string);
   const snapshot=structuredClone(states.idle!);
   const delivered=snapshot.history[0]!;
@@ -19,60 +19,31 @@ for (const width of [390,1440]) test(`Continue dependent tickets asks for confir
   const page=await open('idle',{width,snapshot});
   try {
     await tab(page,'Needs you');
-    const action=page.getByRole('button',{name:'Continue 2 dependent tickets',exact:true});
-    await action.waitFor({timeout:5000});
-    assert.equal(await action.count(),1);
+    await offersInChat(page.locator('.desk-case').first(),'Continue 2 dependent tickets');
     assert.equal(await overflow(page),0);
-    const confirm=(accept:boolean)=>{
-      let prompt='';
-      page.once('dialog',async dialog=>{prompt=dialog.message();await (accept?dialog.accept():dialog.dismiss());});
-      return ()=>prompt;
-    };
-    const declined=confirm(false);
-    await action.click();
-    assert.match(declined(),/Continue 2 dependent tickets from .Publish reports./);
-    assert.match(declined(),/#32 Show the count on the panel\n#33 Add the count to the export/);
-    assert.deepEqual(recorded(),[]);
-    await page.route('**/api/action',route=>{
-      snapshot.needsYou=[];
-      delivered.needs=[];
-      delivered.actions=[];
-      delivered.needsYou=false;
-      delete delivered.dependentContinuation;
-      writeFileSync(fixture,JSON.stringify(snapshot));
-      return route.continue();
-    });
-    const accepted=confirm(true);
-    await action.click();
-    await recordedAction('continue-dependants');
-    assert.match(accepted(),/Continue 2 dependent tickets/);
-    assert.deepEqual(recorded(),[{kind:'continue-dependants',intake:delivered.id,offer:'fixture-offer'}]);
-    await action.waitFor({state:'hidden',timeout:5000});
   } finally {await page.close();}
 });
 
-for (const [state,action,goalId] of [['sibling-recheck','Re-check','t1'],['sibling-approval','Approve','a1']] as const) {
-  test(`round 2: ${action} is scoped to its unlabelled ticket`,async t=>{
+for (const [state,action] of [['sibling-recheck','Re-check'],['sibling-approval','Approve']] as const) {
+  test(`round 2: ${action} is listed on its unlabelled ticket only`,async t=>{
     if (skip()) return t.skip(skip() as string);
     const page = await open(state,{width:1440});
     const detail = page.locator('#desk-detail');
     try {
       await tab(page,'Now');
-      await page.getByRole('button',{name:/Unlabelled sibling/}).click();
+      // Work in progress names the goal; its one live ticket is the unlabelled sibling (#974).
+      await page.locator('#now-running .desk-ticket').click();
       await detail.waitFor();
-      assert.equal(await detail.getByRole('button',{name:action,exact:true}).count(),0);
+      assert.equal(await detail.locator('.need-options li',{hasText:action}).count(),0);
       await detail.getByRole('button',{name:'Open the whole request'}).click();
       if (state==='sibling-approval') assert.match(await detail.locator('.approval').innerText(),/on Pin the uv bootstrap/);
-      await detail.getByRole('button',{name:action,exact:true}).click();
-      await recordedAction(action==='Approve'?'approve':'recheck');
-      assert.deepEqual(recorded(),state==='sibling-recheck'?[{kind:'recheck',intake:goalId,outcome:'capture',hold:'H2'}]:
-        [{kind:'approve',intake:goalId,invocation:'inv-1',thread:'thread-1',request:0}]);
+      else await offersInChat(detail,action);
     } finally {await page.close();}
   });
 }
 
 for (const state of ['phone-hold','phone-hold-after-replan'] as const) {
-  test(`phone Needs you labels and opens the ticket that Re-check will target (${state})`,async t=>{
+  test(`phone Needs you labels and opens the ticket that Re-check targets (${state})`,async t=>{
     if (skip()) return t.skip(skip() as string);
     const page = await open(state,{width:390});
     try {
@@ -84,9 +55,7 @@ for (const state of ['phone-hold','phone-hold-after-replan'] as const) {
       await row.getByRole('button',{name:/^View (ticket|goal)$/}).click();
       assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('ticket'),'capture');
       assert.doesNotMatch(await page.locator('#sheet-title').innerText(),/#42/);
-      await page.locator('#sheet').getByRole('button',{name:'Re-check',exact:true}).click();
-      await recordedAction('recheck');
-      assert.deepEqual(recorded(),[{kind:'recheck',intake:'t1',outcome:'capture',hold:'H2'}]);
+      await offersInChat(page.locator('#sheet'),'Re-check');
     } finally {await page.close();}
   });
 }
@@ -98,15 +67,11 @@ test('phone Needs you keeps two unlabelled holds of the same kind separate',asyn
     await tab(page,'Needs you');
     const items = page.locator('.desk-case');
     assert.equal(await items.count(),2);
-    for (const item of await items.all()) {
-      await Promise.all([page.waitForResponse(response=>response.url().endsWith('/api/action')),
-        item.getByRole('button',{name:'Re-check',exact:true}).click()]);
-    }
-    assert.deepEqual(recorded().map(action=>[action.intake,action.outcome]),[['t1','capture'],['t1','second-hold']]);
+    for (const item of await items.all()) await offersInChat(item,'Re-check');
   } finally {await page.close();}
 });
 
-test('phone offers Open terminal on the split ticket card and sheet',async t=>{
+test('phone lists Open terminal on the split ticket card and sheet',async t=>{
   if (skip()) return t.skip(skip() as string);
   const snapshot = structuredClone(states['sibling-approval']!);
   const goal = snapshot.needsYou[0]!, outcome = goal.outcomes[0]!;
@@ -121,9 +86,9 @@ test('phone offers Open terminal on the split ticket card and sheet',async t=>{
   try {
     await tab(page,'Needs you');
     const card = page.locator('.desk-case');
-    assert.ok(await card.getByRole('button',{name:'Open terminal',exact:true}).isVisible());
+    await offersInChat(card,'Open terminal');
     await card.locator('.desk-case-title button').click();
-    assert.ok(await page.locator('#sheet-body').getByRole('button',{name:'Open terminal',exact:true}).isVisible());
+    await offersInChat(page.locator('#sheet-body'),'Open terminal');
   } finally {await page.close();}
 });
 
@@ -147,11 +112,11 @@ for (const width of [390,1440]) {
             .slice(0,16).map(({node,rect})=>[node.tagName,node.id,node.getAttribute('class'),rect.right,node.clientWidth,node.scrollWidth,getComputedStyle(node).overflowX])}));
         assert.fail(JSON.stringify({excess,detail}));
       }
-      assert.ok(await page.getByRole('button',{name:'Re-check',exact:true}).first().isVisible());
+      await offersInChat(page.locator('.desk-case').first(),'Re-check');
     } finally {await page.close();}
   });
 
-  test(`Re-check and a question on one ticket keep their own controls at ${width}px`,async t=>{
+  test(`Re-check and a question on one ticket keep their own cards at ${width}px`,async t=>{
     if (skip()) return t.skip(skip() as string);
     const snapshot = structuredClone(states['phone-hold-after-replan']!);
     const goal = snapshot.needsYou[0]!, outcome = goal.outcomes[0]!;
@@ -166,25 +131,24 @@ for (const width of [390,1440]) {
       const cards = page.locator('.desk-case');
       assert.equal(await cards.count(),2);
       assert.ok(await cards.nth(1).getByText('Which format?',{exact:true}).first().isVisible());
-      assert.ok(await cards.nth(1).getByRole('textbox').isVisible());
+      assert.equal(await page.getByRole('textbox').count(),0,'the page takes no reply');
       await cards.first().getByRole('button',{name:/View ticket/}).click();
       const body = page.locator('#sheet-body');
-      assert.ok(await body.getByRole('button',{name:'Re-check',exact:true}).isVisible());
+      await offersInChat(body,'Re-check');
       assert.ok(await body.getByText('Which format?',{exact:true}).first().isVisible());
-      assert.ok(await body.getByRole('textbox').isVisible());
       await page.keyboard.press('Escape');
       const question = goal.needs[1]!;
       question.answered = true;
       question.suggestions = [{label:'Use JSON',action:'reply',text:'JSON'}];
       await page.route('**/api/dashboard',route=>route.fulfill({json:{snapshot,signedIn:'session'}}));
       await page.clock.fastForward(2500);
-      await cards.nth(1).getByRole('button',{name:'Use JSON',exact:true}).waitFor({timeout:5000});
+      await cards.nth(1).getByText(/Use JSON/).first().waitFor({timeout:5000});
       assert.equal(await cards.first().locator('.desk-chip').innerText().then(text=>text.trim().endsWith('Needs you')),true);
       assert.equal(await cards.nth(1).locator('.desk-chip').innerText().then(text=>text.trim().endsWith('Waiting')),true);
     } finally {await page.close();}
   });
 
-  test(`a goal question keeps its reply form when ticket details are unavailable at ${width}px`,async t=>{
+  test(`a goal question shows where to answer it when ticket details are unavailable at ${width}px`,async t=>{
     if (skip()) return t.skip(skip() as string);
     const snapshot = structuredClone(states.question!);
     Reflect.deleteProperty(snapshot.needsYou[0]!,'outcomes');
@@ -193,8 +157,8 @@ for (const width of [390,1440]) {
       await tab(page,'Needs you');
       const card = page.locator('.desk-case').first();
       await card.locator('.desk-case-title button').click();
-      const reply = page.locator('#sheet-body').getByRole('textbox');
-      await reply.waitFor({timeout:5000});
+      await page.locator('#sheet-body .answer-in-chat').first().waitFor({timeout:5000});
+      assert.equal(await page.locator('#sheet-body').getByRole('textbox').count(),0);
     } finally {await page.close();}
   });
 }
@@ -225,30 +189,16 @@ test('phone approval row and chip say Needs you until its current step says Wait
 });
 
 for (const width of [390,1440]) {
-  test(`a pending Pause disables it on sibling tickets at ${width}px`,async t=>{
+  test(`a running ticket offers no Pause button at ${width}px`,async t=>{
     if (skip()) return t.skip(skip() as string);
     const page = await open('multi',{width});
-    let release!:()=>void, posts = 0;
-    const gate = new Promise<void>(resolve=>{release=resolve;});
-    const pause = page.locator('#sheet-body').getByRole('button',{name:'Pause',exact:true});
     try {
       const goal = states.multi!.running.find(item=>item.id==='m1')!;
-      const [first,second] = goal.outcomes.slice(1);
-      const select = async (ticket:string)=>{
-        await page.evaluate(key=>{location.hash='detail=m1&ticket='+key;},ticket);
-        await page.locator('#sheet-body').getByText(goal.outcomes.find(item=>item.key===ticket)!.title,{exact:true}).first().waitFor();
-      };
-      await page.route('**/api/action',async route=>{posts++;await gate;await route.continue().catch(()=>{});});
-      await select(first!.key);
-      await pause.click({timeout:2000});
-      await select(second!.key);
-      assert.equal(await pause.isDisabled({timeout:2000}),true);
-      await pause.evaluate(button=>(button as HTMLButtonElement).click());
-      assert.equal(posts,1);
-      release();
-      await recordedAction('pause');
-      assert.deepEqual(recorded(),[{kind:'pause',intake:'m1'}]);
-    } finally {release();await page.close();}
+      const ticket = goal.outcomes[1]!;
+      await page.evaluate(key=>{location.hash='detail=m1&ticket='+key;},ticket.key);
+      await page.locator('#sheet-body').getByText(ticket.title,{exact:true}).first().waitFor();
+      assert.equal(await page.locator('#sheet-body').getByRole('button',{name:/^(Pause|Resume|Cancel)$/}).count(),0);
+    } finally {await page.close();}
   });
 }
 
@@ -264,7 +214,7 @@ test('phone keeps a removed ticket need as a read-only card of the goal',async t
     assert.equal(await card.count(),1);
     assert.equal(await card.getByRole('heading',{level:3}).innerText(),goal.title);
     assert.ok(await card.getByText('This ticket is no longer in the plan',{exact:true}).isVisible());
-    assert.equal(await card.locator('.action-bar button').count(),0);
+    assert.equal(await card.locator('.answer-in-chat').count(),0);
     await card.locator('.desk-case-title button').click();
     const body = page.locator('#sheet-body');
     assert.ok(await body.getByText('This ticket is no longer in the plan',{exact:true}).isVisible());
@@ -273,7 +223,7 @@ test('phone keeps a removed ticket need as a read-only card of the goal',async t
 });
 
 for (const width of [390,1440]) {
-  test(`Release C dashboard details and actions at ${width}px`,async t=>{
+  test(`Release C dashboard details at ${width}px`,async t=>{
     if (skip()) return t.skip(skip() as string);
     const snapshot = structuredClone(states.blocked!);
     const delivered = structuredClone(states['multi-done']!.history.find(goal=>goal.id==='m2')!);
@@ -314,36 +264,6 @@ for (const width of [390,1440]) {
       await body.locator('.acceptance li.met').first().waitFor();
       assert.equal(await body.locator('.acceptance li.met').count(),2);
       assert.match(await body.innerText(),/5 graph calls[\s\S]*20 shell reads \(0\.25 per shell read\)/);
-      await page.keyboard.press('Escape');
-      await tab(page,'Needs you');
-      const cards = page.locator('.desk-case');
-      await cards.first().waitFor();
-      page.once('dialog',dialog=>void dialog.accept());
-      await fromMore(cards.first(),'Dismiss');
-      await page.locator('#toast button',{hasText:'Undo'}).waitFor();
-      snapshot.needsYou = [];
-      await page.clock.fastForward(10_000);
-      await recordedAction('dismiss');
-      assert.equal(recorded().at(-1)?.kind,'dismiss');
-      await cards.first().waitFor({state:'hidden'});
-
-      const settled = structuredClone(states.question!.needsYou[0]!);
-      settled.state = 'finished';
-      settled.title = 'Settled conversation';
-      settled.step = 'Conversation settled';
-      settled.needsYou = false;
-      settled.actions = ['discard'];
-      delete settled.need;
-      delete settled.needs;
-      snapshot.history.unshift(settled);
-      await page.clock.fastForward(2500);
-      await detail(page,'Settled conversation','History');
-      assert.match(await body.locator('.desk-current').innerText(),/Conversation settled/);
-      await body.locator('details.more-menu > summary').last().waitFor();
-      page.once('dialog',dialog=>void dialog.accept());
-      await fromMore(body,'Discard');
-      await recordedAction('discard');
-      assert.equal(recorded().at(-1)?.kind,'discard');
     } finally {await page.close();}
   });
 }
@@ -430,72 +350,18 @@ for (const width of [1440,390]) {
   });
 }
 
-test('round 2: held Ctrl+Enter posts Start work once',async t=>{
+test('round 2: the page has no Start work form or Pause button',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('desktop',{width:1440});
-  let release!:()=>void;
-  const gate = new Promise<void>(resolve=>{release=resolve;});
-  let posts = 0;
-  try {
-    await page.route('**/api/action',async route=>{posts++;await gate;await route.continue().catch(()=>{});});
-    await page.getByRole('button',{name:'Start work',exact:true}).click();
-    await page.locator('#start-text').fill('Review the budget export');
-    await page.keyboard.down('Control');
-    for (let press=0;press<4;press++) await page.keyboard.down('Enter');
-    await page.keyboard.up('Enter');
-    await page.keyboard.up('Control');
-    release();
-    await recordedAction('new');
-    assert.equal(posts,1);
-    assert.equal(recorded().length,1);
-  } finally {release();await page.close();}
-});
-
-test('Start work sends the Existing work item field with the request (public #47)',async t=>{
-  if (skip()) return t.skip(skip() as string);
-  const page = await open('desktop',{width:1440});
-  try {
-    await page.getByRole('button',{name:'Start work',exact:true}).click();
-    await page.locator('#start-text').fill('Deliver work item 123');
-    await page.getByLabel('Existing work item').fill('  https://dev.azure.com/acme/Shop/_workitems/edit/123 ');
-    await page.getByRole('button',{name:'Send to the Orchestrator'}).click();
-    await recordedAction('new');
-    assert.deepEqual(recorded().map(({kind,text,issue})=>({kind,text,issue})),
-      [{kind:'new',text:'Deliver work item 123',issue:'https://dev.azure.com/acme/Shop/_workitems/edit/123'}]);
-    await page.getByRole('button',{name:'Start work',exact:true}).click();
-    await page.locator('#start-text').fill('Something else');
-    assert.equal(await page.getByLabel('Existing work item').inputValue(),'','a new request starts without the earlier item');
-    await page.getByRole('button',{name:'Send to the Orchestrator'}).click();
-    for (let attempt=0; attempt<100 && recorded().length<2; attempt++) await new Promise(resolve=>setTimeout(resolve,50));
-    assert.equal(recorded().at(-1)?.issue,undefined,'an empty field sends no item');
-  } finally {await page.close();}
-});
-
-test('round 2: Pause stays disabled across detail tabs through the refresh',async t=>{
-  if (skip()) return t.skip(skip() as string);
-  const page = await open('desktop',{width:1440});
-  let release!:()=>void, posts = 0;
-  const gate = new Promise<void>(resolve=>{release=resolve;});
-  let refresh!:()=>void;
   try {
     await tab(page,'Now');
-    await page.route('**/api/action',async route=>{posts++;await gate;await route.continue().catch(()=>{});});
+    assert.equal(await page.getByRole('button',{name:'Start work',exact:true}).count(),0);
+    assert.equal(await page.locator('#start-text').count(),0);
     await page.getByRole('button',{name:/#8 Add --version/}).click();
-    const detail = page.locator('#desk-detail'), pause = detail.getByRole('button',{name:'Pause',exact:true});
-    await pause.click();
-    await detail.getByRole('tab',{name:'Evidence'}).click();
-    const disabledOnTab = await pause.isDisabled();
-    await pause.evaluate(button=>(button as HTMLButtonElement).click());
-    refresh = await held(page);
-    release();
-    await recordedAction('pause');
-    await detail.getByRole('tab',{name:'Pipeline'}).click();
-    assert.equal(disabledOnTab,true,'the replacement during POST is disabled');
-    assert.equal(await pause.isDisabled(),true,'the replacement during refresh is disabled');
-    assert.equal(posts,1);
-    refresh();
-    await page.waitForFunction(()=>![...document.querySelectorAll<HTMLButtonElement>('#desk-detail button')].find(button=>button.textContent==='Pause')?.disabled);
-  } finally {release();refresh?.();await page.close();}
+    const detail = page.locator('#desk-detail');
+    await detail.getByRole('tab',{name:'Evidence'}).waitFor();
+    assert.equal(await detail.getByRole('button',{name:'Pause',exact:true}).count(),0);
+  } finally {await page.close();}
 });
 
 test('round 2: a worker update patches its row without replacing its neighbors',async t=>{

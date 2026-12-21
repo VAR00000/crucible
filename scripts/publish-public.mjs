@@ -1,6 +1,6 @@
 import {execFileSync} from 'node:child_process';
-import {createHash, randomUUID} from 'node:crypto';
-import {lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {changelogFragments, isChangelogFragment, parseChangelog} from '../src/changelog.ts';
@@ -291,7 +291,7 @@ function mergedRelease(git, ref, revision, entries, branch) {
   return merged;
 }
 
-function publish(settings, scratch, createScratch, report) {
+function publish(settings, scratch, report) {
   const denylist = loadPublicDenylist({required:true});
   const canary = settings.channel === 'canary';
   const publicBranch = canary ? 'canary' : 'main';
@@ -392,7 +392,6 @@ function publish(settings, scratch, createScratch, report) {
   const baseRef = initialCanary ? main : publicRef;
 
   if (!settings.dryRun) {
-    createScratch();
     mkdirSync(hooks);
     mkdirSync(exported);
   }
@@ -658,11 +657,12 @@ function publish(settings, scratch, createScratch, report) {
     let pins, record;
     try { pins = validateUpstreamPins(JSON.parse(text)); } catch { return ''; }
     if (ciRun?.databaseId && !settings.dryRun) {
-      const directory = join(tmpdir(),'crucible-tested-with-'+randomUUID());
+      let directory;
       try {
+        directory = mkdtempSync(join(tmpdir(),'crucible-tested-with-'));
         run('gh',['run','download',String(ciRun.databaseId),...repo,'--name','tested-with','--dir',directory],publicRoot);
         record = parseTestedWithRecord(readFileSync(join(directory,'tested-with.json'),'utf8'));
-      } catch {} finally { rmSync(directory,{recursive:true,force:true}); }
+      } catch {} finally { if (directory) rmSync(directory,{recursive:true,force:true}); }
     }
     const note = '\n\n'+testedWithSection(pins,record);
     const hits = scan.scanText('release-notes', note);
@@ -1035,12 +1035,12 @@ let settings, result;
 const report = {};
 try {
   settings = options(process.argv.slice(2));
-  if (settings.dryRun) result = publish(settings,'<scratch>',undefined,report);
+  if (settings.dryRun) result = publish(settings,'<scratch>',report);
   else {
-    const scratch = join(tmpdir(),'crucible-public-'+randomUUID());
-    let created = false;
-    try { result = publish(settings,scratch,()=>{mkdirSync(scratch);created=true;},report); }
-    finally { if (created) rmSync(scratch,{recursive:true,force:true}); }
+    // A private directory (mkdtemp creates it with mode 0700) holds every scratch file of the publish.
+    const scratch = mkdtempSync(join(tmpdir(),'crucible-public-'));
+    try { result = publish(settings,scratch,report); }
+    finally { rmSync(scratch,{recursive:true,force:true}); }
   }
 } catch (error) {
   const message = error.message+(report.resume ? '\n'+report.resume : '');

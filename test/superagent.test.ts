@@ -160,10 +160,10 @@ line({type:'result',is_error:false,result:'CRUCIBLE_MESSAGE_DELIVERED'});`);
     assert.equal(agent.chatMatch,'process');
   }
   assert.equal(sameSession!.status,1);
-  assert.match(sameSession!.stderr,/counts as the connected chat of superagent.*same .*process.*After \/clear the window is still the connected chat.*dashboard Superagent page/s);
+  assert.match(sameSession!.stderr,/counts as the connected chat of superagent.*same .*process.*After \/clear the window is still the connected chat.*owner runs it in their own terminal/s);
   assert.equal(refused!.status,1);
   assert.match(refused!.stderr,/without --as would act as owner/);
-  assert.match(refused!.stderr,/counts as the connected chat of superagent.*process ancestry.*dashboard Superagent page/s);
+  assert.match(refused!.stderr,/counts as the connected chat of superagent.*process ancestry.*owner runs it in their own terminal/s);
   assert.ok(!queue.superagents.get('superagent').permissions.includes('amend'));
   // A window with no recorded process match and another session ID is another chat, reported as elsewhere by status and allowed by the guard.
   const [elsewhere]=insideClaudeCode(state,[at(cleared).command(['setup','status','--json'])]);
@@ -727,7 +727,8 @@ test('every superagent JSON report redacts planted credentials while keeping eve
   const requested=hold(queue,Date.now(),'recheck',followup.id);
   read('superagent','claim',requested,'--json');
   read('recheck','--intake',followup.id,'capture','--event',requested,'--reason','Recheck the file.');
-  read('superagent','recheck',requested,'--reason','Recheck the file.','--json');
+  const recheck=join(state,'recheck.json');writeFileSync(recheck,JSON.stringify({answer:'recheck',reason:'Recheck the file.'}));
+  read('superagent','answer',requested,recheck,'--json');
   read('superagent','log','--json');
   scan('retained events and audit',JSON.stringify(queue.superagents.snapshot(now+1000)));
   scan('watcher log',readFileSync(join(state,'watcher.log'),'utf8'));
@@ -1298,7 +1299,7 @@ test('the brief is scoped to the event, includes the named hold and presents new
   const brief=buildSuperagentBrief(superagents,event,actor,view,['CONTEXT.md'],start+1);
   assert.equal(brief.ticket?.key,'capture');
   assert.deepEqual(brief.notes.map(note=>note.text),['Latest note.','First note.']);
-  assert.ok(brief.commands.some(command=>command.includes('superagent recheck')));
+  assert.ok(brief.ways.some(way=>way.answer==='recheck'));
   assert.ok(!JSON.stringify(brief).includes('Private to the other superagent'));
   const foreign=hold(queue,start+2,'foreign','t2','different');
   assert.throws(()=>buildSuperagentBrief(superagents,foreign,actor,view,[],start+2),/scope/i);
@@ -1319,7 +1320,9 @@ test('a hold that refuses a superagent ruling offers it only to the owner and to
   const answers=(brief:{commands:string[]})=>brief.commands.some(command=>command.startsWith('crucible superagent answer '));
   const scoped=buildSuperagentBrief(superagents,event,actor,view,[],start+1);
   assert.equal(scoped.rulingRefused,true);
-  assert.ok(!answers(scoped),JSON.stringify(scoped.commands));
+  // Its only answer is the Re-check way out (#973): no offered answer and no ruling.
+  assert.deepEqual(scoped.ways.map(way=>way.answer),['recheck'],JSON.stringify(scoped.ways));
+  assert.equal(scoped.proposal,null);
   assert.match(scoped.ruling??'',/owner/);
   assert.match(scoped.ruling??'',/crucible notify escalate/);
   assert.doesNotMatch(scoped.ruling??'',/--grant amend/);
@@ -1348,7 +1351,7 @@ test('the answer that integrates on the reviewer pass is offered to and accepted
   Object.assign(goal.outcomes[0]!,{hold:'H2',needsOwner:'recheck',rulingRefused:true,finalReviewResumeCondition:'Re-checking again fails the same way: the reviewer left out the same fields.',ask:{question:'Integrate?',why:'Re-check asks again.',suggestions:[accept]}});
   const answers=(brief:{commands:string[]})=>brief.commands.some(command=>command.startsWith('crucible superagent answer '));
   const scoped=buildSuperagentBrief(superagents,event,actor,view,[],start+1);
-  assert.ok(!answers(scoped),JSON.stringify(scoped.commands));
+  assert.deepEqual(scoped.ways.map(way=>way.answer),['recheck'],JSON.stringify(scoped.ways));
   assert.deepEqual(scoped.proposal?.suggestions??[],[],'a superagent without owner authority is not offered it');
   assert.match(scoped.resumeCondition??'',/fails the same way/,'the brief carries the final review hold\'s resume condition');
   assert.equal((accept as {recommended?:true}).recommended,undefined);
@@ -1376,7 +1379,7 @@ test('a hold that withholds Re-check lists no recheck command in the brief',asyn
   const goal=view.needsYou[0]!;
   goal.project='sample';
   Object.assign(goal.outcomes[0]!,{hold:'H2',needsOwner:'recheck',finalReviewResumeCondition:'Re-check is not offered: it would fail the same way.'});
-  const rechecks=(brief:{commands:string[]})=>brief.commands.filter(command=>command.startsWith('crucible superagent recheck '));
+  const rechecks=(brief:{ways:{answer:string}[]})=>brief.ways.filter(way=>way.answer==='recheck');
   assert.equal(rechecks(buildSuperagentBrief(superagents,event,actor,view,[],start+1)).length,1,'offered while nothing is withheld');
   Object.assign(goal.outcomes[0]!,{recheckWithheld:true});
   for(const who of [actor,undefined]){

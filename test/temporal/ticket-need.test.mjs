@@ -40,7 +40,7 @@ async function ticketScenario(t,scenario='normal'){
   writeFileSync(join(repo,'present.txt'),'present');
   await command('add','present.txt');
   await command('commit','-m','Existing delivery');
-  const project={id:'need',repo,target:'main',concurrency:1,triage:{autoApply:true},
+  const project={id:'need',repo,target:'main',concurrency:1,
     parallelism:{maxParallelTickets:1,maxAgentsPerTicket:2,maxLocalJobs:2},
     tracker:{type:'github',repo:'acme/widgets'},checks:[
       {name:'fast',kind:'test',executable:process.execPath,args:['-e',
@@ -84,12 +84,12 @@ async function ticketScenario(t,scenario='normal'){
   assert.equal(bound.tickets.filter(item=>item.ticket&&!item.created).length,plan.length);
   const codex={cli:'codex',model:testModel.modelId,reasoning:'low'},claude={cli:'claude',model:'claude-haiku-5-5',reasoning:'low'};
   // Only short Node fixtures run. Neither a provider executable nor a real tracker is reachable here.
-  const backend={configuration:{version:1,roles:{orchestrator:codex,developer:codex,verifier:claude,triage:codex,rulingReview:claude}},
+  const backend={configuration:{version:1,roles:{orchestrator:codex,developer:codex,verifier:claude,triage:codex}},
     commands:{codex:{executable:process.execPath,args:[]},claude:{executable:process.execPath,args:[]}}};
   const manifest=await captureGoalManifest(store,intake.id,intake.revision,join(state,'artifacts'),backend);
   const queue=randomUUID(),server=await startTemporal(),connection=await connectTemporalWorker(server.address);
   t.after(()=>connection.close());
-  const client=new Client({connection:server.connection, namespace: server.namespace}),authors=[],probes=[],reviewed=[],slots=[],checks=[];
+  const client=new Client({connection:server.connection, namespace: server.namespace}),authors=[],probes=[],slots=[],checks=[];
   const verificationStarted=new EventEmitter();
   let advanced=false,preflightVerdicts=0,preflightCheckFailures=0;
   const print=value=>`console.log(${JSON.stringify(JSON.stringify(value))})`;
@@ -164,13 +164,6 @@ async function ticketScenario(t,scenario='normal'){
           catch{return {state:'needed',reason:`${path} is absent from the committed tree`};}
         }));
         return perform(spec,print({ticketCheck:{target,criteria}}));
-      }
-      if(spec.decisionRole==='rulingReview'){
-        assert.match(spec.stdin,/shared\.txt/);
-        reviewed.push(spec.stdin);
-        const verdict={verdict:'no-conflict',conflicts:[],citations:[acceptance[1]],
-          permitsForbidden:'no',bounded:'yes',changesPublicBehavior:'no',settles:'yes'};
-        return perform(spec,print({type:'assistant.message',provider:'claude',final:true,data:{content:JSON.stringify(verdict)}}));
       }
       if(spec.checkName){
         checks.push([spec.checkName,spec.checkAdmission.candidate]);
@@ -358,8 +351,8 @@ async function ticketScenario(t,scenario='normal'){
     assert.equal(await command('show','main:second.txt'),'second');
     assert.ok(checks.some(([name,candidate])=>name==='fast'&&candidate===baseline));
     assert.ok(checks.some(([name,candidate])=>name==='full'&&candidate===baseline));
-    assert.equal(reviewed.length,1);
-    assert.deepEqual(authors[1].acceptance,[acceptance[2]]);
+    // A partly done ticket keeps its whole acceptance: narrowing it is the owner's decision (#970).
+    assert.deepEqual(authors[1].acceptance,acceptance.slice(1));
     assert.deepEqual(probes.filter(item=>item.phase==='planning').map(item=>item.key),['present','first','second']);
     const second=probes.find(item=>item.phase==='dispatch'&&item.key==='second');
     assert.notEqual(second.target,baseline);
@@ -374,7 +367,8 @@ async function ticketScenario(t,scenario='normal'){
     assert.ok(tracker.calls().some(call=>call.args[1]==='comment'&&call.stdin.includes('Required checks passed')));
     assert.deepEqual(partial.needChecks.map(item=>item.outcome),['still-needed','partly-done']);
     assert.deepEqual(partial.needChecks.at(-1).remaining,[acceptance[2]]);
-    assert.equal(partial.needChecks.at(-1).applied,true);
+    assert.equal(partial.needChecks.at(-1).applied,undefined);
+    assert.match(partial.needChecks.at(-1).detail,/without owner approval/);
   }));
 }
 

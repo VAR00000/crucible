@@ -163,10 +163,10 @@ export function stuckStates({view,store,events,settling=new Set(),now=Date.now()
       }
     }
   }
-  // #67: a stale start grant always names the owner's one-click way out, and the self-approval route when the identity holds owner authority
+  // #67: a stale start grant always names the owner's own command, and the self-approval route when the identity holds owner authority
   // for the project, or says the owner can grant owner authority when it does not. Otherwise the superagent is stuck in its chat.
   for(const grant of staleGrants){
-    if(!/dashboard Superagent page/.test(grant.fix))problems.push(`stale start grant for ${grant.project} names no way out for the owner (#52): ${grant.fix}`);
+    if(!/owner can re-approve with crucible superagent permissions \S+ --grant start/.test(grant.fix))problems.push(`stale start grant for ${grant.project} names no way out for the owner (#52): ${grant.fix}`);
     if(grant.owner&&!(grant.fix.includes(`--grant start --project`)&&grant.fix.includes(`--as ${grant.name}`)&&/--reason/.test(grant.fix)&&/--state /.test(grant.fix)))
       problems.push(`${grant.name} holds owner authority for ${grant.project} but its stale start grant does not name the self-approval route (#67): ${grant.fix}`);
     if(!grant.owner&&!/--grant owner/.test(grant.fix))

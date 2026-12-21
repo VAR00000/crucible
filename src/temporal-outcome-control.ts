@@ -1,4 +1,4 @@
-import type {PauseAcknowledgement} from './temporal/invocation-workflow.ts';
+import type {PauseAcknowledgement} from './temporal/invocation-types.ts';
 
 export type RevisionedControl =
   {kind:'pause'|'resume';expectedRevision:number} |

@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {isAbsolute, join, resolve} from 'node:path';
 import {parse} from 'yaml';
-import {BACKEND_ROLES, CLI_BACKENDS, modelFamily, parseBackendLayer, resolveBackendConfiguration, sameBackendBinding,
+import {BACKEND_ROLES, CLI_BACKENDS, parseBackendLayer, resolveBackendConfiguration, sameBackendBinding,
   triageBindings, type BackendBinding, type CliBackend} from './backend-config.ts';
 import {parseDashboardConfig} from './dashboard-auth.ts';
 import {distributionRoot, type DashboardSettings, type InstallAnswers, type TemporalSettings} from './installation-profile.ts';
@@ -25,7 +25,7 @@ const roleNames: Record<Role,string> = {
   rulingReview: 'the person checking that decision',
 };
 // One rule for every CLI (#784): planning roles and the Developer get the CLI's general coding model, and the
-// Verifier and ruling review get its strongest review model. Each list must have a bundled price (src/cost-budget.ts).
+// Verifier gets its strongest review model. Each list must have a bundled price (src/cost-budget.ts).
 const claudeOpus = ['claude-opus-5-5', 'opus'];
 const openAIReview = ['gpt-6.3-astra', 'gpt-6.2-astra'];
 const openAIGeneral = ['gpt-6.2-sol', 'gpt-6.1-sol'];
@@ -35,11 +35,11 @@ export const productModels: Record<CliBackend, {general: string[]; review: strin
   codex: {general: openAIGeneral, review: openAIReview},
   claude: {general: ['claude-sonnet-5-5', 'sonnet', ...claudeOpus], review: claudeOpus},
 };
-const reviewRoles: readonly Role[] = ['verifier', 'rulingReview'];
+const reviewRoles: readonly Role[] = ['verifier'];
 const claudeModel = (id: string) => /claude|opus|sonnet|fable|haiku/i.test(id);
 /**
  * The same effort policy on every CLI, by model line: Claude models start at medium; any other model starts at high
- * in the Verifier and ruling-review roles and at medium elsewhere.
+ * in the Verifier role and at medium elsewhere.
  */
 export function recommendedEfforts(model: string, role: Role): string[] {
   return !claudeModel(model) && reviewRoles.includes(role) ? ['high', 'xhigh', 'max', 'medium', 'low'] :
@@ -243,18 +243,15 @@ export async function collectAnswers(questions: Question[], supplied: Partial<Re
       case 'Q5': {
         const overrides = supplied.Q5 === undefined ? undefined : object(supplied.Q5, [...BACKEND_ROLES]);
         result.Q5 = {};
-        for (const role of BACKEND_ROLES) {
+        // The ruling review was removed (#970): the owner decides every triage proposal, so setup no longer asks for it.
+        for (const role of BACKEND_ROLES.filter(role => role !== 'rulingReview')) {
           const defaultBinding = result.Q4;
-          const alternate = role === 'rulingReview' && defaultBinding ? candidates.find(item =>
-            modelFamily(item) !== modelFamily(result.Q5.triage?.cli ? result.Q5.triage as BackendBinding :
-              result.Q5.orchestrator?.cli ? result.Q5.orchestrator as BackendBinding : defaultBinding)) : undefined;
-          const hint = alternate ? ` Another model family is available through ${alternate.cli}.` : '';
-          const inherited = role === 'rulingReview' ? result.Q5.verifier ?? defaultBinding : defaultBinding;
+          const inherited = defaultBinding;
           const recommended = recommendRoles && defaultBinding && role !== 'triage' ? preferred(defaultBinding.cli, catalogs, role) : undefined;
           const fallback = recommended && !sameBackendBinding(recommended, inherited as BackendBinding | undefined) ? recommended : 'inherit';
           const binding = await pick(q, current?.Q5?.[role] ?? fallback,
             value => value === 'inherit' || value === null ? undefined : backend(value, catalogs, role),
-            overrides ? (overrides[role] ?? 'inherit') : undefined, q.ask.replace('{role}', roleNames[role]) + hint,
+            overrides ? (overrides[role] ?? 'inherit') : undefined, q.ask.replace('{role}', roleNames[role]),
             current?.Q5?.[role] ? 'kept' : 'default');
           if (binding) result.Q5[role] = binding;
         }

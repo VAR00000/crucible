@@ -20,14 +20,14 @@ async function replayAtHold(handle){
   await Worker.runReplayHistory(await factoryWorkflows(),history,handle.workflowId);
 }
 
-test('five Verifier rejections use one triage turn and open one owner hold', {timeout:120_000},async t=>{
+test('three Verifier rejections use one triage turn and open one owner hold', {timeout:120_000},async t=>{
   const holds=new Set();
   const result=await triageScenario(t,{...fixtureTriageCommands,roundFindings:findings,passWhen,trackedGoal:true,
     drive:async(handle,{needs},root,{triages})=>{
       if(!needs||holds.has(needs.id))return false;
       holds.add(needs.id);
       assert.equal(needs.kind,'decision');
-      assert.equal(countReviews(root),5);
+      assert.equal(countReviews(root),3);
       assert.equal(triages.length,1);
       assert.equal(triages[0].stop,'replan');
       await replayAtHold(handle);
@@ -99,7 +99,7 @@ test('amending during an owner hold restarts the ladder with triage available', 
 
 for(const historical of [false,true])test(historical
   ?'a historical-only contribution hold goes straight to the owner'
-  :'a repeated spent contribution goes to the owner after one automatic triage', {timeout:120_000},async t=>{
+  :'a repeated spent contribution goes to the owner after one triage', {timeout:120_000},async t=>{
   const finding=historical?'The original RED run was never captured':'The helper still needs a source fix';
   const suggestion='Add a regression check for the helper output.';
   const {result,triages,checkSuggestions}=await triageScenario(t,{...fixtureTriageCommands,passWhen,trackedGoal:true,
@@ -110,7 +110,7 @@ for(const historical of [false,true])test(historical
       assert.match(needs.reason,/^Contribution helper:/);
       assert.deepEqual(needs.findings,[finding]);
       assert.equal(triages.length,historical?0:1);
-      assert.equal(decided?.length??0,historical?0:1);
+      assert.equal(decided?.length??0,0);
       await handle.signal('amend',passWhen);
       return true;
     }});

@@ -148,7 +148,7 @@ export class ProjectRegistrationMoved extends Error {
 function moveGuidance(store:FactoryStore,state:string,name:string,{registered,changes}:ProjectRegistrationMoved,file?:string):string{
   if(changes.every(change=>change.startsWith('target ')))
     return `After reviewing the project configuration, the owner can move project ${registered.id} to the new target and `+
-      `re-approve with one click on ${dashboardApprovalUrl}, or with ${approvalCommand(state,name,registered.id)}`;
+      `re-approve with ${approvalCommand(state,name,registered.id)}`;
   const owner=file&&projectFileId(file);
   if(owner&&owner!==registered.id&&store.projects().some(project=>project.id===owner))
     return `The project file now belongs to project ${owner}. The owner can revoke start for ${registered.id} with `+
@@ -167,8 +167,9 @@ async function captureStartPolicy(store:FactoryStore,state:string,registered:Pro
   if(moved.length&&!(followTarget&&moved.every(change=>change.startsWith('target '))))throw new ProjectRegistrationMoved(registered,moved);
   const tracker=projectTracker(project);
   if(tracker.type==='github'&&!tracker.repo)throw Error('Set tracker.repo or a GitHub origin to bind the ticket destination.');
+  // triage.autoApply was removed (#970); start grants made before it hashed autoApply:false, so it stays in the captured policy.
   const captured:ProjectAdmission={...admission,project:{...project,repo:registered.repo,tracker,
-    triage:{...project.triage,autoApply:admission.triageAutoApply}}};
+    triage:{...project.triage,autoApply:false}}};
   const instructions=captureInstructions(state);
   const selected=inspect??(granting?grantInspection:undefined);
   const backend=await resolveAdmissionBackend(store,captured.project,{},file,instructions,undefined,
@@ -252,7 +253,6 @@ export function carriesBootstrapChecks(store:FactoryStore,grant:ProjectStartGran
   }catch{return false;}
 }
 
-export const dashboardApprovalUrl='the dashboard Superagent page (/superagent; crucible dashboard opens it)';
 
 /** Which check differs, old against new, for a grant whose checks changed; undefined when the checks still hold. */
 function checkChangeLines(state:string,grant:ProjectStartGrant,captured:ProjectStartGrant,registered?:Project,file?:string):string[]|undefined{
@@ -287,8 +287,7 @@ export async function startGrantFreshness(state:string,name:string,grant:Project
       const captured=(await captureStartPolicy(store,state,registered,file,{inspect})).grant;
       const changes=grantChanges(grant,captured,carriesBootstrapChecks(store,grant,captured));
       const checkChanges=changes.includes('checks')?checkChangeLines(state,grant,captured,registered,file):undefined;
-      return changes.length?{changes,...(checkChanges?.length?{checkChanges}:{}),fix:`After reviewing the project configuration, the owner can re-approve with one click on ${dashboardApprovalUrl}, `+
-        `or with ${approvalCommand(state,name,grant.project)}`+selfApprovalHint(state,name,grant.project)}:undefined;
+      return changes.length?{changes,...(checkChanges?.length?{checkChanges}:{}),fix:`After reviewing the project configuration, the owner can re-approve with ${approvalCommand(state,name,grant.project)}`+selfApprovalHint(state,name,grant.project)}:undefined;
     }catch(error){
       if(error instanceof ProjectRegistrationMoved)return {changes:error.changes,fix:moveGuidance(store,state,name,error,file)};
       throw error;
@@ -317,7 +316,7 @@ function selfApprovalHint(state:string,name:string,project:string):string{
 export class SuperagentStartRefused extends Error {}
 
 /** Whether text holds a superagent token or an owner credential, which must never reach a superagent's request or chat. */
-export function containsStartCredential(state:string,text:string):boolean{
+function containsStartCredential(state:string,text:string):boolean{
   return containsSuperagentToken(text)||containsRegisteredSuperagentToken(state,text)||
     nativeOwnerTokens(state).some(owner=>text.includes(owner))||containsDashboardOwnerKey(state,text);
 }
@@ -337,7 +336,7 @@ function requireStartGrant(queue:WatchQueue,state:string,actor:SuperagentActor,p
   if(scope.goal||scope.project&&scope.project!==project)
     throw new SuperagentStartRefused(`Project ${project} is outside this superagent’s start scope.`);
   const grant=queue.superagents.get(actor.name).startGrants?.find(item=>item.project===project);
-  if(!grant)throw new SuperagentStartRefused(`Missing permission 'start' for project ${project}. The owner can grant it with one click on ${dashboardApprovalUrl}, or run ${approvalCommand(state,actor.name,project)}`+
+  if(!grant)throw new SuperagentStartRefused(`Missing permission 'start' for project ${project}. The owner can grant it with ${approvalCommand(state,actor.name,project)}`+
     (ownsProject(queue.superagents,actor.name,project)?`. ${actor.name} holds owner authority for ${project}, so it grants it itself: crucible superagent permissions ${actor.name} --grant start --project ${quote(project)} --as ${actor.name}`:''));
   return grant;
 }
@@ -348,7 +347,7 @@ function assertStartGrant(queue:WatchQueue,state:string,actor:SuperagentActor,ca
   const checkChanges=changes.includes('checks')&&grant.checkPolicy&&captured.checkPolicy?describeCheckChanges(grant.checkPolicy,captured.checkPolicy):undefined;
   if(changes.length)throw new SuperagentStartRefused(
     `${changes.join(' and ')} changed${checkChanges?.length?` (${checkChanges.join('; ')})`:''} for project ${captured.project}. After reviewing the project configuration, `+
-    `the owner can re-approve with one click on ${dashboardApprovalUrl}, or with ${approvalCommand(state,actor.name,captured.project)}`);
+    `the owner can re-approve with ${approvalCommand(state,actor.name,captured.project)}`);
 }
 
 function projectFileId(file:string):string|undefined{
@@ -387,7 +386,7 @@ export async function captureSuperagentStart(store:FactoryStore,state:string,act
       if(error instanceof ProjectRegistrationMoved)
         throw new SuperagentStartRefused(`${error.message} ${moveGuidance(store,state,actor.name,error,filename)}`);
       throw new SuperagentStartRefused(`Cannot verify the project configuration and worker permissions. ${error instanceof Error?error.message:String(error)} `+
-        `The owner can review the configuration and re-approve with one click on ${dashboardApprovalUrl}, or with ${approvalCommand(state,actor.name,project.id)}`);
+        `The owner can review the configuration and re-approve with ${approvalCommand(state,actor.name,project.id)}`);
     }
     // Checks that the project's own delivered setup ticket declared carry the grant over once (#42); anything else stays stale.
     const stored=queue.superagents.get(actor.name).startGrants?.find(item=>item.project===project.id);

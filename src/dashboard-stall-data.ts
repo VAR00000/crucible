@@ -213,7 +213,10 @@ export async function collectStalls(goal:GoalView,report:TemporalReportSnapshot,
   await Promise.all(work.map(async child=>{
     const outcome=goal.outcomes.find(item=>item.key===child.key);
     for(const event of child.events)represented.add(event.invocation);
-    if(child.paused||child.pausing||child.needs||report.ticketHolds?.[child.key]||outcome?.approval&&!outcome.approval.answered||
+    // The ticket's own record says whether it waits on its owner or a pause (#972); a report from a worker build before
+    // that record (PR 988) still carries the same facts as fields.
+    const waiting=child.status?child.status.state==='waiting':child.paused||child.pausing||!!child.needs;
+    if(waiting||report.ticketHolds?.[child.key]||outcome?.approval&&!outcome.approval.answered||
       outcome?.step.endsWith(' waiting at a terminal prompt'))return;
     const events=child.events.filter(event=>event.revision===child.revision);
     const ci=await ciSample(events,child.key,project,options);

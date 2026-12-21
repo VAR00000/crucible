@@ -1,7 +1,6 @@
 import type {FactoryStore} from './store.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
 import {finalReviewCouldNotRun,type FinalReviewHold} from './final-review.ts';
-import type {TriageAutoApplyDecision} from './orchestrator-triage.ts';
 import type {TicketNeedCheck,TicketSupersessionHold} from './ticket-need.ts';
 import {readPendingNativeApprovals} from './native-command-approvals.ts';
 import {readScopedInvocationArtifact} from './invocation-input.ts';
@@ -21,11 +20,13 @@ export interface TemporalProgress {
  key:string;workflowId:string;runId:string;revision:number;controlRevision:number;paused:boolean;
  executionStatus?:string;
  events:TemporalLifecycleEvent[];invocation?:{id:string;directory:string};
+ /** The workflow's own status of a running ticket (#972); absent from workflows of older workers and finished tickets. */
+ status?:import('./ticket-status.ts').TicketStatus;
  ticketIntegration?:TicketIntegrationStep;
  pausing?:true;
  /** The outcome waits in its workflow for the owner: a re-check, a decision or re-planning. */
  needs?:{kind:'recheck'|'decision'|'replan';reason:string;id?:string;class?:string;findings?:string[];resumeCondition?:string;publication?:true;rulingRefused?:true;recheckWithheld?:true;
-  ask?:import('./dashboard-model.ts').OwnerAsk;autoApply?:TriageAutoApplyDecision};
+  ask?:import('./dashboard-model.ts').OwnerAsk};
  /** Decisions the Orchestrator applied to the ticket without the owner. */
  decided?:import('./dashboard-model.ts').Decided[];
  activityWait?:{name:string;at?:string};
@@ -70,9 +71,9 @@ const checkVerbs:Partial<Record<string,string>>={
 export const inspectTemporalReport:TemporalReportReader=async(...args)=>(await import('./temporal-assignment-status.ts')).inspectTemporalGoalReports(...args);
 
 /** Augment the exact Workflow observation with the Windows slot receipt. */
-export function observeTemporalCheckStarts<T extends Pick<TemporalProgress,'events'|'revision'|'paused'>>(progress:T):T {
+export function observeTemporalCheckStarts<T extends Pick<TemporalProgress,'events'|'revision'|'paused'|'status'>>(progress:T):T {
  if(progress.paused)return progress;
- return {...progress,events:progress.events.map(event=>{
+ const events=progress.events.map(event=>{
   if(event.revision!==progress.revision||event.stage!=='Checking'||!event.check)return event;
   try{
    const read=(name:string)=>JSON.parse(readScopedInvocationArtifact(event.directory,join(event.directory,name),name,'Verification start').toString('utf8'));
@@ -83,7 +84,11 @@ export function observeTemporalCheckStarts<T extends Pick<TemporalProgress,'even
     return {...event,check:{...event.check,startedAt}};
   }catch{/* The native check can still be queued. */}
   return event;
- })};
+ });
+ // The workflow cannot see a native check start, so its record says queued; the observed start makes it running (#972).
+ const last=events.at(-1),status=progress.status;
+ const started=status?.state==='running'&&/ queued$/.test(status.step)&&last?.check?.startedAt&&last!==progress.events.at(-1)?last.check.startedAt:undefined;
+ return {...progress,events,...(started?{status:{...status!,step:status!.step.replace(/ queued$/,' running'),since:started}}:{})};
 }
 
 interface TerminalCheck {invocation:string;directory:string;state?:string;exitCode?:number;failure?:string;reusedFrom?:string;carriedFrom?:unknown;stage?:string;tier?:'fast'|'full';name?:string;mutation?:true;coverage?:true;checkWorkspace?:'clean'|'developer';

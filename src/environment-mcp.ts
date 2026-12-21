@@ -33,11 +33,6 @@ function profileNames(environments:readonly EnvironmentProfile[]|undefined){
  return {all:[...all],candidates:[...candidates],blocked};
 }
 
-/** Names of the `mcp` read tools an unattended or read-only profile gives the investigation route (before availability). */
-export function environmentMcpNames(environments:readonly EnvironmentProfile[]|undefined):string[]{
- const {candidates,blocked}=profileNames(environments);
- return candidates.filter(name=>!blocked.has(name));
-}
 
 /** Headless turns attach no servers: every profile `mcp` read tool is unavailable there. */
 export const environmentMcpAllUnavailable=(environments:readonly EnvironmentProfile[]|undefined):Set<string>=>new Set(profileNames(environments).all);

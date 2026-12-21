@@ -12,25 +12,20 @@ import {fixture,fixtureGit,limits} from './superagent-fixture.ts';
 import {requireHookFixtureRoot} from './watch-fixtures.ts';
 
 const source=(file:string)=>readFileSync(new URL('../src/'+file,import.meta.url),'utf8');
-const matches=(text:string,pattern:RegExp)=>[...text.matchAll(pattern)].map(match=>match[1]!);
 
-/** The action kinds the dashboard server's dispatcher performs for the owner (POST /api/action). */
-function dashboardActions(){
-  const server=source('dashboard.ts'),actions=source('dashboard-actions.ts'),superagent=source('dashboard-superagent.ts');
-  const perform=actions.slice(actions.indexOf('export async function performAction'));
-  const page=superagent.slice(superagent.indexOf('export function dashboardSuperagentAction'),superagent.indexOf('export async function dashboardSuperagentStartGrant'));
-  // Whitespace-tolerant, so a reformatted dispatcher keeps every action in the set.
-  return new Set([...matches(server,/\baction\.kind\s*===\s*['"]([a-z-]+)['"]/g),...matches(perform,/request\.kind\s*===?\s*['"]([a-z-]+)['"]/g),
-    ...matches(perform,/\bcase\s+['"]([a-z-]+)['"]\s*:/g),...matches(page,/\bcase\s+['"]([a-z-]+)['"]\s*:/g)]);
-}
+const page=(file:string)=>readFileSync(new URL('../tools/dashboard/'+file,import.meta.url),'utf8');
 
-test('every dashboard owner action has a CLI route an identity with owner authority runs with --as (#76)',async t=>{
-  const actions=dashboardActions();
-  assert.ok(actions.has('superagent-handle-warning')&&actions.has('dismiss')&&actions.has('superagent-start-grant'),[...actions].join(', '));
-  const missing=[...actions].filter(kind=>!Object.hasOwn(dashboardActionCli,kind));
-  assert.deepEqual(missing,[],'a dashboard action without a CLI route: add the command and its entry in src/dashboard-action-cli.ts');
-  assert.deepEqual(Object.keys(dashboardActionCli).filter(kind=>!actions.has(kind)),[],'a mapping entry for an action the dashboard no longer has');
-
+test('the dashboard changes nothing, and every former dashboard action has a CLI route an identity with owner authority runs with --as (#976, #76)',async t=>{
+  // The server has no action route, and the page posts only its own session and notification settings.
+  const server=source('dashboard.ts');
+  assert.doesNotMatch(server,/\/api\/action|performAction|dashboardSuperagentAction/);
+  const files=['dashboard.js','desktop.js','superagent-view.js','project-view.js','rules-view.js','notifications.js','view.js'];
+  for(const file of files)assert.doesNotMatch(page(file),/\/api\/action/,file);
+  // Every POST belongs to the fetch before it, whatever sits between them.
+  const posts=files.flatMap(file=>page(file).split(/\bfetch\(/).slice(1).filter(call=>/method:\s*['"]POST['"]/.test(call))
+    .map(call=>/^\s*['"`]([^'"`?]+)/.exec(call)?.[1]??'(computed URL)'));
+  assert.deepEqual([...new Set(posts)].sort(),['/api/local-signin','/api/notifications','/api/signout'],
+    'the page sends only sign-in, sign-out and this device\'s own notification settings');
   // Each mapped command is a CLI command, and owner authority for all projects authorizes it with --as.
   const cli=source('cli.ts'),table=cli.slice(cli.indexOf('const commands: Record<string, CommandSyntax>'));
   const {queue,state}=fixture(t,requireHookFixtureRoot()),token='sa_'+randomBytes(32).toString('base64url');
@@ -38,17 +33,16 @@ test('every dashboard owner action has a CLI route an identity with owner author
   queue.installSuperagent({name:'scout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('sa_'+randomBytes(32).toString('base64url')),...limits});
   queue.superagents.permissions('lookout',['owner'],[],{project:'*'});
   await queue.requirePrivateSuperagentQueue();
-  const commands=new Set(Object.values(dashboardActionCli).flatMap(entry=>'cli' in entry?entry.cli:[]));
+  const commands=new Set(Object.values(dashboardActionCli).flatMap(entry=>entry.cli));
   for(const command of commands){
     const key=command.includes(' ')||command.includes('-')?`'${command}'`:command;
     assert.match(table,new RegExp(`\\n\\s*${key.replace(/[-]/g,'\\-')}\\s*:\\s*\\{\\s*usage`),`crucible ${command} is a CLI command`);
     const operands=command.startsWith('superagent ')||command.startsWith('schedule ')?['scout']:['goal'];
     await assert.doesNotReject(authorizeSuperagent(state,command,'lookout',token,randomUUID(),new Map(),operands,[]),`crucible ${command} --as lookout under owner authority`);
   }
-  for(const [kind,entry] of Object.entries(dashboardActionCli))if('excluded' in entry)assert.ok(entry.excluded.length>20,`${kind} names why it has no route`);
 });
 
-test('a project-scoped identity runs each Needs you and warning action of its project under owner authority, and not another project\'s (#76 review)',async t=>{
+test('a project-scoped identity runs each former Needs you and warning action of its project under owner authority, and not another project\'s (#76 review)',async t=>{
   const {queue,state}=fixture(t,requireHookFixtureRoot()),token='sa_'+randomBytes(32).toString('base64url'),farToken='sa_'+randomBytes(32).toString('base64url');
   const {repo}=fixtureGit(state);
   const store=new FactoryStore(join(state,'factory.sqlite'));
@@ -87,7 +81,6 @@ test('a project-scoped identity runs each Needs you and warning action of its pr
     'archive','unarchive','remove-project','superagent-handle-warning','superagent-release'];
   for(const kind of projectScoped){
     const entry=dashboardActionCli[kind]!;
-    assert.ok('cli' in entry,kind);
     const command=entry.cli.find(item=>Object.hasOwn(routes,item));
     assert.ok(command,`${kind} has a route a project-scoped identity runs: ${entry.cli.join(', ')}`);
     const {operands,fields=none,owner}=routes[command]!;

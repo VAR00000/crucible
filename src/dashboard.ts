@@ -1,17 +1,15 @@
 import './local-app-data.ts';
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {appendFileSync,existsSync,lstatSync,readdirSync,readFileSync} from 'node:fs';
+import {existsSync,lstatSync,readdirSync,readFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {peerMayMintSession,peerRefusal} from './dashboard-peer.ts';
 import {DashboardData} from './dashboard-data.ts';
 import {readProjectTrackerQueue} from './dashboard-tracker.ts';
-import {FactoryStore} from './store.ts';
 import {readDashboardProject} from './dashboard-project.ts';
 import type {DashboardView} from './dashboard-model.ts';
 import {codeIdentity,factoryRoot,recordDashboard,type DashboardPreviewReady} from './dashboard-launch.ts';
-import {performAction,type ActionRequest,type ActionResult} from './dashboard-actions.ts';
 import {dashboardLogger,errorStack} from './dashboard-log.ts';
 import {installationStateTask,readInstallation,samePath} from './installation-profile.ts';
 import {defaultStateDirectory} from './state-home.ts';
@@ -20,7 +18,7 @@ import {watchObservation,type WatchObservation} from './watch-events.ts';
 import {readSuperagentLog,readSuperagentSnapshot,watchBusy,WatchQueue} from './watch-queue.ts';
 import {WatchDelivery} from './watch-delivery.ts';
 import {pageLog,findLogRow,windowLog} from './superagent-log-page.ts';
-import {dashboardStartRequest,dashboardSuperagentAction,dashboardSuperagentStartGrant,withSuperagentDashboard} from './dashboard-superagent.ts';
+import {withSuperagentDashboard} from './dashboard-superagent.ts';
 import {nativeOwnerTokens,reportOutput} from './report-output.ts';
 import {readPackageVersion,recordStartedRelease} from './release.ts';
 import {dailyReleaseNotice} from './public-releases.ts';
@@ -47,6 +45,7 @@ const files = new Map<string,[string,string]>([
   ['/desktop.css',[join(assets,'desktop.css'),'text/css; charset=utf-8']],
   ['/desktop.js',[join(assets,'desktop.js'),'text/javascript; charset=utf-8']],
   ['/project-view.js',[join(assets,'project-view.js'),'text/javascript; charset=utf-8']],
+  ['/rules-view.js',[join(assets,'rules-view.js'),'text/javascript; charset=utf-8']],
   ['/manifest.webmanifest',[join(assets,'manifest.webmanifest'),'application/manifest+json; charset=utf-8']],
   ...['favicon-16.png','favicon-32.png','apple-touch-icon.png','logo-64.png','logo-128.png','icon-192.png','icon-512.png']
     .map(name=>['/'+name,[join(assets,'icons',name),'image/png']] as [string,[string,string]]),
@@ -349,13 +348,13 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
     const renewed = sessions.renew(request,cookieName,addressed);
     if (renewed) response.setHeader('Set-Cookie',sessionCookie(cookieName,renewed,secure));
   }
-  const unlock = 'Open the dashboard with the link crucible dashboard prints to act on it.';
-  // The page itself carries no data; every read and action goes through /api and needs the owner unless straight from loopback.
+  const unlock = 'Open the dashboard with the link crucible dashboard prints to sign in.';
+  // The page itself carries no data; every read goes through /api (the page changes nothing: owner actions go through the superagent) and needs the owner unless straight from loopback.
   // Loopback, Host and Origin do not say who is calling, so /api/local-signin alone reads the peer's OS account (asynchronously, once per connection) (#903).
   const localSignInPossible=()=>!preview&&localSignInAllowed(request,addressed,localOwnerOrigin);
   const signedOutBody=()=>({signedOut:true,problem:unlock,canonicalOrigin:localOwnerOrigin,localSignIn:localSignInPossible(),originConfigured:config.origins.includes(addressed),remote:!fromLoopback(request),tailscale:config.tailscaleUsers.length>0,
     tailscaleLogin:typeof request.headers['tailscale-user-login']==='string'});
-  if (url.pathname.startsWith('/api/') && !owner && !fromLoopback(request) && url.pathname!=='/api/action') {json(401,signedOutBody());return;}
+  if (url.pathname.startsWith('/api/') && !owner && !fromLoopback(request)) {json(401,signedOutBody());return;}
   // Sign in from a browser on the Factory machine (#903). GET only hands out a nonce; POST needs the page's Origin, JSON and that nonce.
   if (url.pathname==='/api/local-signin') {
     const peer=localSignInPossible()?await peerOfSocket(request.socket):undefined;
@@ -404,42 +403,7 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
     json(done?200:401,{ok:done,message:done?'Signed out on this device.':'This device was not signed in.'});
     return;
   }
-  if (request.url==='/api/action' && request.method==='POST') {
-    if (!sameOrigin(request,addressed)) {response.writeHead(403).end();return;}
-    if (!owner) {json(401,{ok:false,message:unlock,...signedOutBody()});return;}
-    const action = await readJson(request) as ActionRequest|undefined;
-    if (!action) {json(400,{ok:false,message:'Malformed request.'});return;}
-    const details = {kind:action.kind,intake:typeof action.intake==='string'?action.intake:undefined,
-      outcome:typeof action.outcome==='string'?action.outcome:undefined};
-    let result:ActionResult;
-    let stack:string|undefined;
-    try {
-      if (preview) result = {ok:false,message:'Read-only preview: "'+action.kind+'" was not sent to the Factory.'};
-      else if (fixture) {
-        appendFileSync(fixture+'.actions.jsonl',JSON.stringify(action)+'\n');
-        result = {ok:true,message:'Done (fixture).'};
-      } else if(action.kind==='superagent-start-grant') result=await dashboardSuperagentStartGrant(state,action);
-      else if(action.kind==='start-request') result=await dashboardStartRequest(state,action);
-      else if(action.kind.startsWith('superagent-')) result=dashboardSuperagentAction(state,action);
-      else result = await performAction(state,action,{active:runId=>data!.activeInvocations(runId),
-        report:runId=>data!.reports.get(runId)?.value,
-        busy:project=>{
-          let stalls=openStalls;
-          try{stalls=watcher?.queue.openStalls()??stalls;}catch{/* Use the last readable stall notices. */}
-          const view=latestView&&withStallNotices(latestView,stalls);
-          return view?.running?.some(goal=>goal.project===project) ? 'it has work running.' : view?.needsYou?.some(goal=>goal.project===project) ? 'something waits for you there.' : undefined;
-        },onError:error=>{stack=errorStack(error);}});
-    } catch (error) {
-      log('action',{...details,ok:false,stack:errorStack(error)});
-      failRequest(response);
-      return;
-    }
-    log('action',{...details,...result,stack});
-    json(result.ok?200:409,result);
-    if(hasDemand())void update(false);
-    return;
-  }
-  if (request.method!=='GET' && request.method!=='HEAD') {response.writeHead(405,{Allow:'GET, HEAD, POST'}).end();return;}
+  if (request.method!=='GET' && request.method!=='HEAD') {response.writeHead(405,{Allow:'GET, HEAD'}).end();return;}
   if (url.pathname==='/api/project') {
     if(request.method!=='GET'){response.writeHead(405,{Allow:'GET'}).end();return;}
     response.setHeader('Cache-Control','no-store');
@@ -449,7 +413,7 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
       json(200,JSON.parse(readFileSync(fixture,'utf8')).projectDetails?.[project]??{problem:'Project setup is unavailable.'});
       return;
     }
-    try{json(200,await readDashboardProject(state,project,{copiedState:preview}));}
+    try{json(200,await readDashboardProject(state,project,{copiedState:preview,...(latestView?{view:latestView}:{})}));}
     catch{json(200,{problem:'Project setup is unavailable.'});}
     return;
   }
@@ -466,20 +430,6 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
       if(!watchBusy(error))log('watcher-error',{detail:'The dashboard could not read the superagent action log.'});
       json(200,{problem:'The action log is unavailable.'});
     }
-    return;
-  }
-  if (url.pathname==='/api/project-removal') {
-    if(request.method!=='GET'){response.writeHead(405,{Allow:'GET'}).end();return;}
-    response.setHeader('Cache-Control','no-store');
-    const project=url.searchParams.get('project');
-    if(!project||!publishedProjects.some(item=>item.id===project)){json(404,{problem:'Project is unavailable.'});return;}
-    if(fixture||preview){json(200,{problem:'Removal is not available in this view.'});return;}
-    try{
-      const {previewProjectRemoval,formatRemovalPreview}=await import('./project-removal.ts');
-      const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
-      try{const result=await previewProjectRemoval(state,store,project);json(200,{preview:result,text:formatRemovalPreview(result)});}
-      finally{store.close();}
-    }catch(error){json(200,{problem:error instanceof Error?error.message:'The removal preview is unavailable.'});}
     return;
   }
   if (url.pathname==='/api/project-tracker') {

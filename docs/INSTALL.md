@@ -97,7 +97,23 @@ $Reply.messages | Select-Object -Last 1
 $Reply.next
 ```
 
-Expect exit 0, an `id`, a final assistant message (`role` and `content`), and a `next` command. `lastError` reports a failed turn, `ready` means the plan is settled, and `started` indicates delivery began. If work starts during this planning-only turn, stop and inspect that intake in the dashboard. When the human wants to start the draft, pass the arguments shown in `next` to `& $CrucibleCommand`. A normal implementation request starts once the brief is settled. Open `& $CrucibleCommand dashboard` and follow **Drafts**, **Now**, **Needs you**, then **History**. Relay a hold to the human, submit their answer in **Needs you**, and continue with the same intake ID. Check the dashboard and the local delivery commit before reporting delivery.
+Expect exit 0, an `id`, a final assistant message (`role` and `content`), and a `next` command. `lastError` reports a failed turn, `ready` means the plan is settled, and `started` indicates delivery began. If work starts during this planning-only turn, stop and inspect that intake in the dashboard. When the human wants to start the draft, pass the arguments shown in `next` to `& $CrucibleCommand`. A normal implementation request starts once the brief is settled. Open `& $CrucibleCommand dashboard` and follow **Drafts**, **Now**, **Needs you**, then **History**. Relay a hold to the human, submit their answer with the `crucible intake` answer command, and continue with the same intake ID. Check the dashboard and the local delivery commit before reporting delivery.
+
+## Non-admin Windows account
+
+Crucible runs on a standard Windows account. State, leases, the install registry and Herdr Core live under `%LOCALAPPDATA%`, and the dashboard task is per user. `crucible setup` and `crucible doctor` print a `Windows account` INFO row that says whether the run is elevated. For a standard user they also print a "Needs an administrator" list under the table (also `details` of that row in `doctor --json`), one request per item that you can send to IT.
+
+What needs an administrator once:
+
+- Docker Desktop and membership of `docker-users`, for bundled Temporal (setup question Q3, bundled). This route stays fully supported: after IT installs Docker Desktop and adds your account to `docker-users`, sign out and in. When Docker is installed but its engine is denied, the Docker engine row says to ask for `docker-users`.
+- The `LongPathsEnabled` registry key. Without it deep worktrees can fail.
+- Git and GitHub CLI, unless you install them per user: the Git for Windows installer offers "Only for me", and `gh` ships as a zip release to unpack into a folder on your PATH.
+
+Without Docker, choose an existing Temporal server in Q3 and run `temporal server start-dev` on this machine. When Q3 names a loopback address that nothing answers, setup (and `doctor --fix`) offers to install the pinned Temporal CLI for this account into `%LOCALAPPDATA%\Programs\temporal-cli` and prints the command that starts the dev server on your port with its database under the state folder. Nothing starts it for you: run it in its own terminal, or register it yourself.
+
+When Herdr Core is missing at its default path, setup and `doctor --fix` offer (default no; `setup --yes` approves this offer and the Temporal CLI offer above, so it installs both per-user; `--dry-run` only says what it would do) to install the pinned (`upstream.json`, never `HERDR_CORE_VERSION`), checksum-verified Herdr Core into `%LOCALAPPDATA%\Programs\herdr-core`. Crucible installs nothing else without an administrator: Node already runs setup, and Git, GitHub CLI and Docker are listed for you or IT.
+
+Two differences at runtime. A standard account has no start at boot, so the dashboard and Temporal stay down after an unattended reboot until you sign in. And an installation first set up from an elevated shell owns an Administrators-owned lease table that an unelevated run refuses; set up the installation from the account that will use it.
 
 ## Update
 

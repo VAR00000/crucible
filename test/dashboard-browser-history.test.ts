@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {base,browser,detail,fromMore,open,overflow,recorded,recordedAction,shot,skip,tab,use} from './dashboard-browser-fixture.ts';
+import {base,browser,detail,now,offersInChat,open,overflow,shot,skip,states,tab,use} from './dashboard-browser-fixture.ts';
 
 test('accessibility smoke: landmarks, one h1, labelled controls, keyboard reach and status colour contrast',async t=>{
   if (skip()) return t.skip(skip() as string);
@@ -37,39 +37,31 @@ test('accessibility smoke: landmarks, one h1, labelled controls, keyboard reach 
     let reached = false;
     for (let index=0; index<60 && !reached; index++) {
       await page.keyboard.press('Tab');
-      reached = await page.evaluate(()=>document.activeElement?.textContent==='Proceed');
+      reached = await page.evaluate(()=>/^View (ticket|goal)$/.test(document.activeElement?.textContent??''));
     }
-    assert.ok(reached,'the quick reply is reachable by keyboard');
+    assert.ok(reached,'a Needs you case is reachable by keyboard');
     if (!dark) await shot(page,'busy-wide');
     else await shot(page,'busy-wide-dark');
     await page.close();
   }
 });
 
-test('actions read the same everywhere: one primary first, equal secondary buttons, the rare ones behind More',async t=>{
+test('ways out read the same everywhere: listed with their reasons, the primary first, and where to answer them',async t=>{
   if (skip()) return t.skip(skip() as string);
   for (const width of [360,390,430,1016]) for (const state of ['busy','repair-cap','approval','question'] as const) {
     const page = await open(state,{width});
     try {
       await tab(page,'Needs you');
-      const bars = await page.locator('.desk-case .action-bar').all();
-      assert.ok(bars.length,state+' has actions');
-      for (const bar of bars) {
-        assert.ok(await bar.locator('.action-primary').count()<=1,'at most one primary');
-        assert.equal(await bar.locator('button.primary').count(),1,'exactly one primary');
-        const primary = await bar.locator('.action-primary > button').boundingBox(), whole = await bar.boundingBox();
-        if (width<760) assert.ok(Math.abs(primary!.width-whole!.width)<1,'the primary spans the width on a phone');
-        const boxes = await bar.locator('.action-secondary > button, .action-secondary > .more-menu > summary').evaluateAll(items=>items.map(item=>{
-          const box = item.getBoundingClientRect();return {w:Math.round(box.width),h:Math.round(box.height),text:item.textContent};}));
-        assert.equal(new Set(boxes.map(box=>box.w)).size<=1,true,`${state} at ${width}: equal widths ${JSON.stringify(boxes)}`);
-        assert.equal(new Set(boxes.map(box=>box.h)).size<=1,true,`${state} at ${width}: equal heights ${JSON.stringify(boxes)}`);
-        assert.ok(boxes.every(box=>box.h>=44),'44 px targets');
-        assert.ok(boxes.filter(box=>!/More/.test(box.text??'')).length<=3,'at most three secondaries before More');
-        const more = bar.locator('.more-menu');
-        if (await more.count()) assert.ok(await more.evaluate(node=>!node.nextElementSibling),'More comes last');
-        // Labels are never cut mid-word.
-        assert.ok(await bar.locator('button, summary').evaluateAll(items=>items.every(item=>item.scrollWidth<=item.clientWidth+1)));
+      const lists = await page.locator('.desk-case .answer-in-chat').all();
+      assert.ok(lists.length,state+' lists its ways out');
+      for (const list of lists) {
+        assert.match(await list.innerText(),/(Answer in your superagent chat(: .+)?|No superagent chat connected\. .+, then answer there)\.$/);
+        const items = list.locator('.need-options li');
+        assert.ok(await list.locator('.need-options li.primary').count()<=1,'at most one primary');
+        if (await list.locator('.need-options li.primary').count())
+          assert.equal(await items.first().getAttribute('class'),'primary','the primary comes first');
       }
+      assert.equal(await page.locator('.desk-case .action-bar, .desk-case .more-menu').count(),0,'no action buttons');
       assert.equal(await overflow(page),0);
       if (state==='busy' && width===390) await shot(page,'needs-phone');
     } finally {await page.close();}
@@ -122,7 +114,7 @@ test('every pipeline step and the repair badge explain themselves, and the page 
   const page = await open('busy');
   // A ticket links to the whole request and its dependency order.
   await tab(page,'Now');
-  await page.locator('#now-running .desk-ticket',{hasText:'Budgets file parser'}).click();
+  await page.locator('#now-running .desk-ticket',{hasText:'Monthly budgets per category'}).click();
   await page.getByRole('button',{name:'Open the whole request'}).click();
   const body = page.locator('#sheet-body');
   await body.locator('article').first().waitFor();
@@ -137,48 +129,18 @@ test('every pipeline step and the repair badge explain themselves, and the page 
   await page.close();
 });
 
-test('each project offers Start work, its Orchestrator and its graph from the project menu, and says why the Orchestrator cannot open',async t=>{
+test('each project offers only its graph from the project menu: starting work and the Orchestrator go through the superagent chat',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('idle');
   await tab(page,'Projects');
   const block = page.locator('.desk-project-summary');
-  const project = page.getByRole('combobox',{name:'Project',exact:true});
-  await fromMore(block,'Open Orchestrator');
-  await page.waitForFunction(()=>document.getElementById('toast')!.classList.contains('show'));
-  assert.deepEqual(recorded().at(-1),{kind:'orchestrator',project:'fixture-toolkit'});
-  await project.selectOption('rust-workbench');
-  const rust = block;
-  await rust.locator('details.more-menu > summary').click();
-  assert.match(await rust.getByRole('menuitem',{name:/^Open Orchestrator/}).innerText(),/claude CLI is not signed in/);
-  await rust.getByRole('menuitem',{name:/^Open Orchestrator/}).click();
-  await page.waitForFunction(()=>/claude CLI is not signed in/.test(document.getElementById('toast')!.textContent!));
-  const toast = page.locator('#toast[data-tone="error"]');
-  assert.deepEqual(await toast.evaluate(node=>getComputedStyle(node).transitionProperty.split(/,\s*/)),['opacity','transform']);
-  const contrast = await toast.evaluate(async node=>{
-    await Promise.all(node.getAnimations().map(animation=>animation.finished));
-    const luminance = (color:string) => color.match(/[\d.]+/g)!.slice(0,3).map(Number)
-      .map(value=>value/255).map(value=>value<=0.04045?value/12.92:((value+0.055)/1.055)**2.4)
-      .reduce((sum,value,index)=>sum+value*[0.2126,0.7152,0.0722][index]!,0);
-    const style = getComputedStyle(node);
-    const values = [luminance(style.color),luminance(style.backgroundColor)];
-    return (Math.max(...values)+0.05)/(Math.min(...values)+0.05);
-  });
-  assert.ok(contrast>=4.5,`error toast contrast is ${contrast.toFixed(2)}:1`);
-  assert.equal(recorded().at(-1).project,'fixture-toolkit','nothing was sent for the blocked one');
-  // Start work opens in the sheet for that project and sends to its Orchestrator.
-  await project.selectOption('fixture-toolkit');
-  await fromMore(block,'Start work');
-  await page.locator('#start-text').waitFor();
-  assert.equal(await page.locator('#start-project').inputValue(),'fixture-toolkit');
-  assert.equal(await page.evaluate(()=>document.activeElement?.id),'start-text');
-  await page.locator('#start-text').fill('Add a --since option to the report');
-  await page.getByRole('button',{name:'Send to the Orchestrator'}).click();
-  await recordedAction('new');
-  assert.deepEqual(recorded().at(-1),{kind:'new',project:'fixture-toolkit',text:'Add a --since option to the report'});
-  await page.locator('#sheet').waitFor({state:'hidden'});
-  await tab(page,'Now');
-  assert.match(await page.locator('.desk-sending').innerText(),/Handing the goal to the Orchestrator[\s\S]*Add a --since option/);
-  await shot(page,'orchestrator-menu');
+  for (const id of ['fixture-toolkit','rust-workbench']) {
+    await page.getByRole('combobox',{name:'Project',exact:true}).selectOption(id);
+    assert.equal(await block.getByRole('button',{name:'Project graph',exact:true}).count(),1);
+    assert.equal(await block.locator('details.more-menu').count(),0);
+    assert.equal(await block.getByRole('button',{name:/Start work|Open Orchestrator|Archive/}).count(),0);
+  }
+  await shot(page,'project-menu');
   await page.close();
 });
 
@@ -246,7 +208,7 @@ test('a ticket stopped by the repair cap leads with its verdict and shows one ro
   const page = await open('repair-cap');
   await tab(page,'Needs you');
   const item = page.locator('.desk-case').first();
-  assert.deepEqual(await item.locator('.action-bar button.primary').allInnerTexts(),['Re-plan'],'the same rule six times: re-plan, not another run');
+  assert.deepEqual(await item.locator('.need-options li.primary strong').allInnerTexts(),['Re-plan'],'the same rule six times: re-plan, not another run');
   assert.equal(await item.locator('.need-findings li').count(),2);
   const body = await detail(page,/./,'Needs you');
   const card = body.locator('article').first();
@@ -287,8 +249,8 @@ test('a blocked ticket and the tickets that only wait for it read differently, a
   assert.equal(await page.locator('.desk-nav .desk-count').innerText(),'1','one root cause, not three');
   assert.equal(await page.locator('.desk-case').count(),1);
   const item = page.locator('.desk-case');
-  assert.equal(await item.locator('.more-menu .more-why').first().textContent(),
-    'Runs #31 again unchanged. The same rule failed 6 times in a row. After delivery, look for the continuation on the rerun.');
+  assert.match(await item.locator('.need-options li',{hasText:'Runs #31 again'}).innerText(),
+    /Runs #31 again unchanged\. The same rule failed 6 times in a row\. After delivery, look for the continuation on the rerun\.$/);
   const body = await detail(page,/./,'Needs you');
   await body.getByRole('button',{name:'Open the whole request'}).click();
   const card = body.locator('article');
@@ -313,7 +275,7 @@ test('a blocked ticket and the tickets that only wait for it read differently, a
 test('waiting on a running prerequisite, on something outside the Factory and on a stopped ticket are three different states',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('split-partly');
-  const body = await detail(page,'Registry adapter');
+  const body = await detail(page,'Deliver the Stage 2 data path');
   await body.getByRole('button',{name:'Open the whole request'}).click();
   const rows = body.locator('article .desk-request-tickets li');
   assert.match(await rows.nth(1).locator('.desk-chip').first().innerText(),/Repairing/);
@@ -373,7 +335,7 @@ test('at phone widths nothing is wider than the screen, on the tabs and in a det
     }
     if (state==='split-partly') {
       await tab(page,'Now');
-      await page.locator('.desk-ticket',{hasText:'Registry adapter'}).click();
+      await page.locator('#now-running .desk-ticket',{hasText:'Deliver the Stage 2 data path'}).click();
       await page.locator('#sheet-body').getByRole('button',{name:'Open the whole request'}).click();
       const summarySize = await page.locator('#sheet-body .split-line').evaluate(node=>parseFloat(getComputedStyle(node).fontSize));
       assert.ok(summarySize>=15,`split-request summary at ${width} px has body text at ${summarySize} px`);
@@ -444,7 +406,7 @@ test('session expiry after a successful poll stays signed out through later tick
 
 /** Arrows that pass behind a ticket they do not belong to, sampled along each path. */
 
-test('a page first opened at 127.0.0.1 moves to the owner origin, where the session works, and a page without a session says so before any action (#53)',async t=>{
+test('a page first opened at 127.0.0.1 moves to the owner origin, where the session works, and a page without a session says how to sign in (#53)',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('question',{width:1200});
   const port = new URL(base).port;
@@ -457,15 +419,10 @@ test('a page first opened at 127.0.0.1 moves to the owner origin, where the sess
     assert.equal(await page.locator('#signedout').isVisible(),false);
   }
   await tab(page,'Needs you');
-  const button = page.locator('.desk-case',{hasText:'Show entry count'}).getByRole('button',{name:'Proceed'});
-  await button.waitFor();
-  assert.equal(await button.isDisabled(),false);
-  await button.click();
-  await recordedAction('reply');
-  assert.equal(recorded().at(-1)?.kind,'reply','an action from a page first opened at 127.0.0.1 reaches the Factory');
+  await offersInChat(page.locator('.desk-case',{hasText:'Show entry count'}),'Proceed');
   await page.close();
 
-  // A browser with no owner session: readable, but it says so first and its owner actions are off.
+  // A browser with no owner session: readable, and it says how to sign in.
   const bare = await browser!.newPage({viewport:{width:1200,height:900}});
   await bare.goto(base+'/');
   await tab(bare,'Needs you');
@@ -475,27 +432,75 @@ test('a page first opened at 127.0.0.1 moves to the owner origin, where the sess
   assert.match(await note.innerText(),/run crucible dashboard and open/);
   assert.doesNotMatch(await note.innerText(),/null/);
   await bare.locator('#desktop .desk-heading').first().waitFor();
-  const enabled = await bare.evaluate(()=>[...document.querySelectorAll('button[data-action-key]:not(#signout)')].filter(item=>!(item as HTMLButtonElement).disabled).map(item=>item.textContent));
-  assert.deepEqual(enabled,[],'no owner action is enabled without a session');
-  assert.ok(await bare.locator('button[data-action-key]:not(#signout)').count()>0,'the owner actions are still shown, labelled');
-  assert.match(await bare.locator('button[data-action-key]:not(#signout)').first().getAttribute('title') ?? '',/Sign in to act: crucible dashboard/);
   await bare.close();
 });
 
-test('a click that finds no session shows the sign-in text without placeholders, at the origin the session lives on',async t=>{
+test('a poll that finds no session shows the sign-in text without placeholders, at the origin the session lives on',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('question',{width:1200});
   await tab(page,'Needs you');
-  const button = page.locator('.desk-case',{hasText:'Show entry count'}).getByRole('button',{name:'Proceed'});
-  await button.waitFor();
   await page.context().clearCookies();
   await page.evaluate(()=>localStorage.clear());
-  await page.route('**/api/action',route=>route.fulfill({status:401,json:{ok:false,message:'Open the dashboard',signedOut:true,canonicalOrigin:base,originConfigured:false,remote:false,tailscale:false,tailscaleLogin:false}}));
-  await button.click();
+  await page.route('**/api/dashboard',route=>route.fulfill({status:401,json:{signedOut:true,problem:'Open the dashboard',canonicalOrigin:base,originConfigured:false,remote:false,tailscale:false,tailscaleLogin:false}}));
+  await page.clock.fastForward(2500);
   const box = page.locator('#signedout');
   await box.waitFor();
   const text = await box.innerText();
   assert.doesNotMatch(text,/null|undefined/);
   assert.match(text,/run crucible dashboard and open/);
   await page.close();
+});
+
+// Shift left (#974, #980): the portal walk asks "what was delivered, what failed and what was decided for you since you last looked?".
+// The answer sits right below Needs you, from this browser's own last look, and reading it changes nothing.
+for (const width of [1440,390]) test(`Since you last looked, below Needs you, says what was delivered, failed and decided for you, at ${width}px`,async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const ago = (minutes:number) => new Date(now-minutes*60_000).toISOString();
+  const snapshot = structuredClone(states.blocked!);
+  snapshot.at = ago(0);
+  snapshot.superagent = {detectorHeartbeat:null,registrations:[],schedules:[],events:[],answers:[],log:[
+    {id:2,time:ago(10),superagent:'lookout',event:null,action:'act as owner',decision:'crucible pause b1',reason:'Project fixture-toolkit',result:'ok',authority:'owner'},
+    {id:1,time:ago(300),superagent:'lookout',event:null,action:'act as owner',decision:'crucible resume h3',reason:'Project fixture-toolkit',result:'ok',authority:'owner'}]};
+  const page = await open('blocked',{width,snapshot});
+  const writes:string[] = [];
+  page.on('request',request=>{if (request.method()!=='GET') writes.push(request.method()+' '+request.url());});
+  try {
+    const feed = page.getByRole('region',{name:'Since you last looked',exact:true});
+    // A first look from this browser covers the last 24 hours.
+    await feed.getByText(/^First look from this browser: the last 24 hours/).waitFor();
+    // A reload is the same first visit: it keeps the last 24 hours.
+    await page.waitForFunction(()=>localStorage.getItem('hf-last-looked'));
+    await page.reload();
+    await feed.getByText(/^First look from this browser: the last 24 hours/).waitFor();
+    // This browser last looked two hours ago (a new visit in this tab): only what happened since.
+    await page.evaluate(time=>{localStorage.setItem('hf-last-looked',time);sessionStorage.removeItem('hf-looked-since');},ago(120));
+    await page.reload();
+    await feed.locator('.now-since-item').first().waitFor();
+    const order = await page.evaluate(()=>{
+      const [needs,since,running] = ['now-needs','now-since','now-running'].map(id=>document.getElementById(id)) as HTMLElement[];
+      return [needs!.compareDocumentPosition(since!),since!.compareDocumentPosition(running!)].map(value=>!!(value&Node.DOCUMENT_POSITION_FOLLOWING));
+    });
+    assert.deepEqual(order,[true,true],'the feed sits directly below Needs you');
+    assert.match(await feed.locator('.now-since-when').innerText(),/1 delivered · 1 failed · 1 decided for you/);
+    const items = feed.locator('.now-since-item');
+    assert.deepEqual(await items.evaluateAll(nodes=>nodes.map(node=>(node as HTMLElement).dataset.sinceKind)),['decided','failed','delivered']);
+    const [decided,failed,delivered] = [items.nth(0),items.nth(1),items.nth(2)];
+    assert.match(await decided.innerText(),/Decided for you[\s\S]*crucible pause b1[\s\S]*lookout as owner/);
+    assert.match(await decided.getByRole('link',{name:'crucible pause b1'}).getAttribute('href')??'',/^\/superagent\?decision=2$/);
+    assert.match(await failed.innerText(),/Failed[\s\S]*#18 Add --format json to the report/);
+    assert.match(await delivered.innerText(),/Delivered[\s\S]*#16 Add --quiet option to suppress skipped-row warnings/);
+    assert.doesNotMatch(await feed.innerText(),/Median expense|crucible resume h3/,'what was seen before the last look stays out');
+    // An item opens what it is about; nothing in the feed changes the Factory.
+    await failed.getByRole('button',{name:/Add --format json to the report/}).click();
+    await page.locator('#sheet:not([hidden]) #desk-detail').waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await overflow(page),0);
+    await shot(page,'since-last-looked-'+width);
+    // A reload, like Back from the action log, is the same visit; coming back from another tab or app is the next look.
+    await page.reload();
+    await feed.locator('.now-since-item[data-since-kind="decided"]').waitFor();
+    await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    await feed.getByText('Nothing new since you last looked.',{exact:true}).waitFor();
+    assert.deepEqual(writes,[]);
+  } finally {await page.close();}
 });

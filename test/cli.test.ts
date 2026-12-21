@@ -175,7 +175,6 @@ const operands: Record<string, string[]> = {
   'superagent brief': ['event'],
   'superagent note': ['note','--as','fixture'],
   'superagent answer': ['event','decision.json'],
-  'superagent recheck': ['event','--reason','checked'],
   'superagent limits': ['fixture','--runs-per-day','4'],
   'superagent scope': ['fixture','--project','sample'],
   'superagent reset-session': ['fixture'],

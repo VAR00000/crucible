@@ -61,7 +61,8 @@ export function cliDouble(state:string,modules:Record<string,string>,token:strin
   });
   return Object.assign((args:string[],name?:string)=>{
     const {args:argv,cwd,env}=command(args,name);
-    return spawnSync(process.execPath,argv,{cwd,env,encoding:'utf8',windowsHide:true,timeout:15_000});
+    // A CLI call that opens a project's route takes more than 15 s on a loaded Windows runner (#968); the limit only catches a hang.
+    return spawnSync(process.execPath,argv,{cwd,env,encoding:'utf8',windowsHide:true,timeout:60_000});
   },{command,async:runAsync});
 }
 

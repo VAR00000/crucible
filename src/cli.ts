@@ -96,7 +96,6 @@ const commands: Record<string, CommandSyntax> = {
   'contract check': {usage: ' [project] [--json]', operands: [0,1], options: ['json']},
   'env list': {usage: ' [project] [--json]'+superagentUsage, operands: [0,1], options: ['json']},
   'env check': {usage: ' <name> [project] [--yes] [--json]'+superagentUsage, operands: [1,2], options: ['yes','json']},
-  'triage report': {usage: ' [--json]', options: ['json']},
   'architecture check': {usage: ' [directory] [--words <n>]', operands: [0,1], options: ['words']},
   open: {usage: ' <intake-id>', operands: [1,1]},
   config: {usage: ' [project.json] [--json]'+permissionUsage, operands: [0,1], options: ['json',...permissions]},
@@ -143,13 +142,12 @@ const commands: Record<string, CommandSyntax> = {
   'superagent log': {usage:superagentUsage+jsonUsage,options:['json']},
   'superagent claim': {usage:' <event> --as <name>'+jsonUsage,operands:[1,1],requires:'as',options:['json']},
   'superagent release': {usage:' <event>'+superagentUsage+jsonUsage,operands:[1,1],options:['json']},
-  'superagent complete': {usage:' <event> --as <name> --reason <text> [--intake <id>]'+jsonUsage,operands:[1,1],requires:'as',options:['reason','intake','json']},
+  'superagent complete': {usage:' <event> --as <name> --reason <text>'+jsonUsage,operands:[1,1],requires:'as',options:['reason','json']},
   'superagent defer': {usage:' <event> --as <name> --reason <text> (--until-goal <goal-id> | --until <time>)'+jsonUsage,operands:[1,1],requires:'as',
     options:['reason','until-goal','until','json']},
   'superagent brief': {usage:' <event>'+superagentUsage+jsonUsage,operands:[1,1],options:['json']},
   'superagent note': {usage:' <text> --as <name>'+jsonUsage,operands:[1,1],requires:'as',options:['json']},
   'superagent answer': {usage:' <event> <decision.json>'+superagentUsage+jsonUsage,operands:[2,2],options:['json']},
-  'superagent recheck': {usage:' <event> --reason <text>'+superagentUsage+jsonUsage,operands:[1,1],requires:'reason',options:['reason','json']},
   'superagent limits': {usage:' <name>'+wakeLimitUsage+jsonUsage,operands:[1,1],options:[...wakeLimitOptions,'json']},
   'superagent scope': {usage:' <name> [--project <id>|--all-projects] [--goal <id>|--any-goal] [--events <a,b>]'+jsonUsage,operands:[1,1],
     options:['project','all-projects','goal','any-goal','events','json']},
@@ -252,7 +250,7 @@ function parseCommandLine(input: string[]) {
   const setupAction='setup '+words.slice(0,2).join(' ');
   const actionWords=base==='setup'&&Object.hasOwn(commands,setupAction)?2:1;
   const child = base+' '+words.slice(0,actionWords).join(' ');
-  const grouped=['watch','project','contract','env','architecture','triage','notify','lease','superagent','schedule','remote-run'].includes(base??'');
+  const grouped=['watch','project','contract','env','architecture','notify','lease','superagent','schedule','remote-run'].includes(base??'');
   const subcommand = (grouped||base==='setup')&&Object.hasOwn(commands,child);
   const name = subcommand ? child : base;
   if (subcommand) words.splice(0,actionWords);
@@ -383,7 +381,7 @@ const missingIntakeIdentity='Intake without --as would act as owner. Use --as <n
 /** Owner commands that a connected superagent chat may not run without --as: goal and hold control and permission changes. */
 const ownerControlCommands=new Set(['intake','submit','delegate','send','amend','pause','resume','cancel','retry','narrow','recheck','run','discard','dismiss','land',
   'revoke','continue-dependants','notify handled','schedule pause','schedule resume',
-  'superagent answer','superagent recheck','superagent permissions','superagent remove','superagent limits','superagent scope','superagent reset-session',
+  'superagent answer','superagent permissions','superagent remove','superagent limits','superagent scope','superagent reset-session',
   'superagent pause','superagent resume','schedule add','schedule remove','watch register','watch unregister','remote-run cancel-request','project archive','project unarchive','project remove','promote-lesson']);
 /** Why a chat counts as the connected one, in the owner's words (#42). */
 const chatMatchReason=(blocking:{name:string;match:ChatMatch}|undefined)=>{
@@ -395,12 +393,12 @@ const chatMatchReason=(blocking:{name:string;match:ChatMatch}|undefined)=>{
     :match==='session'?'its session ID is the one the chat connected with.'
     :match==='unrecorded'?'the connection recorded no session ID, so this chat cannot be ruled out.'
     :'it runs in a chat CLI without a session ID, so any connected chat may be it.')+
-    ' The owner can do this without a command on the dashboard Superagent page (crucible dashboard).';
+    ' The owner runs it in their own terminal.';
 };
 const ownerOnlyInChat=(command:string,blocking?:{name:string;match:ChatMatch})=>`${command[0]!.toUpperCase()+command.slice(1)} without --as would act as owner, and a connected superagent chat `+
   'cannot act as owner without its identity, even when the person approves it in the chat. Use --as <name>: with owner authority (crucible superagent permissions <name> --grant owner, '+
-  'from the owner\'s terminal, the dashboard or setup) the identity runs every owner command as the owner would, for the projects its owner authority covers. For a ruling on a held ticket, '+
-  'answer the hold with {"decision":"<ruling>"} under the identity\'s amend permission. Otherwise ask the owner to run this command in the dashboard or their own terminal.'+
+  'from the owner\'s terminal or setup) the identity runs every owner command as the owner would, for the projects its owner authority covers. For a ruling on a held ticket, '+
+  'answer the hold with {"decision":"<ruling>"} under the identity\'s amend permission. Otherwise ask the owner to run this command in their own terminal.'+
   chatMatchReason(blocking);
 class OwnerRefusal extends Error {}
 let ownerConnect=false;
@@ -455,7 +453,7 @@ if(startupCommand==='cleanup'&&options.has('scratch')&&!asSuperagent){
 const stateOption = options.get('state');
 const explicitState = stateOption ?? stateOverride();
 const previewDashboard = startupCommand==='dashboard'&&dashboardPreview();
-const readOnly = previewDashboard||['status','version','--version','whatsnew','config','conversation','watch','backfill-acceptance','triage'].includes(startupCommand);
+const readOnly = previewDashboard||['status','version','--version','whatsnew','config','conversation','watch','backfill-acceptance'].includes(startupCommand);
 let installation: Installation | undefined;
 try {
   installation = readInstallation(distributionRoot);
@@ -807,7 +805,7 @@ try{
   }
 }catch(error){console.error(String(error));process.exit(1);}
 if(!superagentContext&&explicitState===undefined&&((startupCommand==='chat'&&!args[1])||temporalIntakeCommand||
-  ['status','conversation','watch','open','send','cleanup','dashboard','notify','project','discard','dismiss','continue-dependants','land','backfill-acceptance','triage'].includes(startupCommand))){
+  ['status','conversation','watch','open','send','cleanup','dashboard','notify','project','discard','dismiss','continue-dependants','land','backfill-acceptance'].includes(startupCommand))){
   state=await repositoryState(process.cwd(),state);
 }
 if(commandName==='env list'||commandName==='env check'){
@@ -815,13 +813,6 @@ if(commandName==='env list'||commandName==='env check'){
   const context={identity:superagentContext?.actor.name,scopeProject:superagentContext?.scope.project,ownerGo:options.has('yes'),
     discoverState:explicitState===undefined&&!superagentContext,goalOnly:!!superagentContext?.scope.goal&&!superagentContext.scope.project};
   process.exit(commandName==='env list'?await envList(state,args[2],jsonOutput,context):await envCheck(state,args[2]!,args[3],jsonOutput,context));
-}
-if(commandName==='triage report'){
-  // What automatic triage would have applied, next to the owner's answers (#593). Read-only.
-  const {formatTriageDryRunReport,readTriageDryRun,triageDryRunReport}=await import('./triage-dry-run.ts');
-  const report=triageDryRunReport(readTriageDryRun(join(state,'factory.sqlite')));
-  console.log(jsonOutput?output().json(report,2):output().text(formatTriageDryRunReport(report)));
-  process.exit(0);
 }
 if(commandName==='contract check'){
   const {contractCheck}=await import('./contract-cli.ts');
@@ -931,7 +922,7 @@ try {
   if(superagentContext){
     const intake=options.get('intake')??(['conversation','delegate','discard','dismiss'].includes(command)?args[1]:undefined);
     const {superagentSees}=await import('./superagent-cli.ts');
-    if(intake&&!superagentSees(superagentContext,store.intake(intake)))throw Error(`That goal is outside this superagent's scope (${[superagentContext!.scope.project&&'project '+superagentContext!.scope.project,superagentContext!.scope.goal&&'goal '+superagentContext!.scope.goal].filter(Boolean).join(', ')}). The owner can widen it with crucible superagent scope or on the dashboard Superagent page.`);
+    if(intake&&!superagentSees(superagentContext,store.intake(intake)))throw Error(`That goal is outside this superagent's scope (${[superagentContext!.scope.project&&'project '+superagentContext!.scope.project,superagentContext!.scope.goal&&'goal '+superagentContext!.scope.goal].filter(Boolean).join(', ')}). The owner can widen it with crucible superagent scope.`);
     const event=options.get('event');
     if(event&&command==='run'){
       const {WatchQueue}=await import('./watch-queue.ts');
@@ -1317,17 +1308,8 @@ try {
     } else if (command === 'cancel') {
       console.log(output().json(await requestTemporalControl(store,intake,address,{kind:'cancel',outcome:args[3]}),2));
     } else if (command === 'retry') {
-      const {inspectTemporalGoalReceipts}=await import('./temporal-assignment-status.ts');
-      const {CRUCIBLE_GUARD_DENIED}=await import('./temporal-evidence-signatures.ts');
-      const {performAction}=await import('./dashboard-actions.ts');
-      const outcome=args[3]!;
-      const report=await inspectTemporalGoalReceipts(store,intake,address);
-      const fault=report.receipts.find(receipt=>receipt.key===outcome&&receipt.status==='Blocked'&&
-        !receipt.cancelled&&receipt.failureCode===CRUCIBLE_GUARD_DENIED);
-      if(!fault)throw Error('Choose a ticket stopped by a Crucible fault.');
-      const result=await performAction(state,{kind:'retry',intake,outcome,text:fault.reason},{report:()=>report});
-      if(!result.ok)throw Error(result.message);
-      console.log(output().text(result.message));
+      const {retryFaultedTicket}=await import('./owner-ways.ts');
+      console.log(output().text(await retryFaultedTicket(state,store,intake,args[3]!,address)));
     } else if (command === 'narrow') {
       console.log(output().json(await requestTemporalNarrowing(store,intake,address,args[3]!),2));
     } else if (command === 'revoke') {
@@ -1412,16 +1394,8 @@ try {
     }
   } else if (command === 'continue-dependants') {
     // The owner's Continue on Needs you: the retained plan of a delivered rerun's dependent tickets starts with their original briefs (#76).
-    const {performAction}=await import('./dashboard-actions.ts'),{dependentOffers}=await import('./dependent-tickets.ts');
-    const {retainedTicketReports}=await import('./ticket-verdict.ts'),{ownerStartsPlan}=await import('./superagent-actions.ts');
-    const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
-    const rerun=store.intake(args[1]!),reports=retainedTicketReports(state);
-    const offer=dependentOffers(store,store.intakes(rerun.project),runId=>reports?.[runId]?.value).get(rerun.id);
-    if(!offer||'reason' in offer)throw Error(offer&&'reason' in offer?offer.reason:'This goal has no dependent tickets waiting to continue.');
-    const result=await performAction(state,{kind:'continue-dependants',intake:rerun.id,offer:offer.summary.id},{launch:async([,id,revision])=>
-      ownerStartsPlan(state,store,id!,false,ownerStart=>delegateSelectedTemporalIntake(store,state,id!,Number(revision),yoloFlag,false,ownerStart),ownerActor())});
-    if(!result.ok)throw Error(result.message);
-    console.log(output().text(result.message));
+    const {continueDependants}=await import('./owner-ways.ts');
+    console.log(output().text(await continueDependants(state,store,args[1]!,ownerActor(),yoloFlag)));
   } else if (command === 'discard' || command === 'dismiss') {
     const result=await retireIntake(store,store.intake(args[1]!),command);
     if(!result.ok)throw Error(result.message);

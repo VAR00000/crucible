@@ -16,7 +16,6 @@ import {ApplicationFailure} from '@temporalio/common';
 import {temporalFixtureCli} from '../../src/temporal-fixture-path.ts';
 import {FactoryStore} from '../../src/store.ts';
 import {GitDelivery} from '../../src/git.ts';
-import {performAction} from '../../src/dashboard-actions.ts';
 import {DashboardData} from '../../src/dashboard-data.ts';
 import {watchObservation} from '../../src/watch-events.ts';
 import {assignmentFingerprint} from '../../src/temporal/assignment-client.ts';
@@ -669,7 +668,7 @@ test('an unchanged last ticket still gets a final review, with CLI Re-check and 
   const [{Client},{NativeConnection},{factoryWorkflows,service},{createFactoryWorker}]=await Promise.all([
     import('@temporalio/client'),import('@temporalio/worker'),import('./service.mjs'),import('../../src/temporal/create-worker.mjs'),
   ]);
-  const {requestTemporalSuperagentDecision}=await import('../../src/temporal-assignment-status.ts');
+  const {requestTemporalSuperagentDecision,requestTemporalRecheck}=await import('../../src/temporal-assignment-status.ts');
   const root=mkdtempSync(join(tmpdir(),'hf-review-cli-')),repo=join(root,'repo'),state=join(root,'state');
   mkdirSync(repo);mkdirSync(state);
   await new GitDelivery().command(repo,'init','-b','main');
@@ -747,8 +746,8 @@ test('an unchanged last ticket still gets a final review, with CLI Re-check and 
     phase='external again';
     await recheck(external.intake);
     await hold(external.handle,'H2');
-    const stale=await performAction(state,{kind:'recheck',intake:external.intake.id,hold:'H1'});
-    assert.deepEqual(stale,{ok:false,message:'That final review hold is no longer open.'});
+    const stale=await requestTemporalRecheck(store,external.intake.id,server.address,undefined,'H1');
+    assert.deepEqual(stale,{status:'not-applicable',reason:'That final review hold is no longer open.'});
     const decide=(hold,updateId)=>requestTemporalSuperagentDecision(store,external.intake.id,server.address,undefined,hold,updateId,
       {action:'recheck',decision:'Re-check',reason:'The report is available.'},true,()=>{});
     await external.handle.executeUpdate('setAssignmentPaused',{args:[{paused:true,expectedRevision:0}]});

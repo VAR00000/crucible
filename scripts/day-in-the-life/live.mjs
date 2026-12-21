@@ -33,8 +33,9 @@ import {parseArgs} from 'node:util';
  * A power-off stops every process the run owns: the dashboard and worker trees, and any process whose command line (or, on
  * Linux, working directory or environment) names this run's --root. Nothing else is stopped.
  *
- * Codebase Memory is on for the fixture project (--no-codebase-memory turns it off). The report's `graph` section lists graph, native and shell reads by
- * role and each run's graph and refresh receipts; a role without a ready graph, a refresh that did not finish after a Developer's commit and a run in which
+ * Codebase Memory is on for the fixture project (--no-codebase-memory turns it off), with codebaseMemoryLimits.minTrackedFiles 1 so the
+ * 4-file fixture is indexed despite the small-repo threshold (a --config that sets the threshold keeps its own). The report's `graph`
+ * section lists graph, native and shell reads by role and each run's graph and refresh receipts; a role without a ready graph, a refresh that did not finish after a Developer's commit and a run in which
  * no worker queries a ready graph are findings. The `callers` ticket asks for a graph lookup, so a graph that is never used there shows plainly.
  */
 
@@ -87,7 +88,13 @@ collect(JSON.parse(config));
 const offModel=bindings.filter(item=>(item.cli??'claude')!=='claude'||item.model!=='claude-haiku-5-5'||item.reasoning!=='low');
 if(!bindings.length||offModel.length&&!input['production-models'])
   throw Error(`The config binds ${offModel.length?JSON.stringify(offModel):'no model'}: live runs use claude-haiku-5-5 at low effort (AGENTS.md). Pass --production-models only when the owner asked for them.`);
-writeFileSync(join(state,'config.json'),config);
+// The fixture repository has 4 tracked files, under Codebase Memory's small-repo threshold (#927, default 100), so every worker would
+// skip the graph and the graph report would only find that. Index it anyway, so the graph path (and the `callers` lookup) stays covered,
+// unless the given config sets its own threshold.
+const written=JSON.parse(config);
+if(!input['no-codebase-memory']&&written.codebaseMemoryLimits?.minTrackedFiles===undefined)
+  written.codebaseMemoryLimits={...written.codebaseMemoryLimits,minTrackedFiles:1};
+writeFileSync(join(state,'config.json'),JSON.stringify(written));
 writeFileSync(join(state,'gitconfig'),'[user]\n\tname = Day Owner\n\temail = owner@example.invalid\n[init]\n\tdefaultBranch = main\n');
 // The oracle and the dashboard reader run in this process against the same state.
 Object.assign(process.env,{LOCALAPPDATA:env.LOCALAPPDATA,CRUCIBLE_CONFIG:env.CRUCIBLE_CONFIG,HERDR_TEMPORAL_ADDRESS:input.address,
@@ -99,7 +106,6 @@ const {stuckStates}=await import(from('test/temporal/stuck-state-oracle.mjs'));
 const {DashboardData}=await import(from('src/dashboard-data.ts'));
 const {FactoryStore}=await import(from('src/store.ts'));
 const {WatchQueue}=await import(from('src/watch-queue.ts'));
-const {performAction}=await import(from('src/dashboard-actions.ts'));
 // Install Codebase Memory at the pinned release before setup, so the workers get a ready graph.
 if(!input['no-codebase-memory']){
   const {installCodebaseMemory,installedCodebaseMemory}=await import(from('src/codebase-memory.ts'));
@@ -135,6 +141,35 @@ const must=async(args,as)=>{
   return result;
 };
 const file=(name,text)=>{const path=join(root,'messages',randomUUID()+'-'+name);mkdirSync(join(root,'messages'),{recursive:true});writeFileSync(path,text);return path;};
+
+/**
+ * The owner's way out of a need. The dashboard is read-only (#976), so the owner acts in the superagent chat: each way is the CLI
+ * command the chat runs as the owner, and an answer to a hold goes through the hold's superagent event.
+ */
+const ownerWay=async(goal,need,way,events)=>{
+  const outcome=way.outcome??need.outcome;
+  const answer=value=>{
+    const event=events.find(item=>item.event.kind==='needs-owner'&&item.event.goal===goal.id&&item.status!=='handled');
+    if(!event)return {status:1,stdout:'',stderr:'the hold raised no superagent event to answer it through'};
+    return cli(['superagent','answer',event.event.id,file('answer.json',JSON.stringify({answer:value,reason:'The owner took the offered way.'})),'--json']);
+  };
+  switch(way.action){
+    case 'amend':return answer(way.answer);
+    case 'approve':case 'decline':return answer(way.action);
+    case 'answer':case 'reply':return cli(['intake',project,file('reply.txt',goal.replies?.[0]??reply(goal.id)),goal.id,'--json']);
+    case 'recheck':return cli(['recheck','--intake',goal.id,...outcome?[outcome]:[]]);
+    case 'continue-dependants':return cli(['continue-dependants',goal.id]);
+    case 'start':return cli(['delegate',goal.id,String(goal.revision)]);
+    case 'dispatch-as-is':return cli(['delegate',goal.id,String(goal.revision),'--dispatch-as-is']);
+    case 'pause':case 'resume':{
+      const status=await cli(['status','--intake',goal.id,'--json']);
+      const revision=status.status===0?JSON.parse(status.stdout).controlRevision:undefined;
+      if(revision===undefined)return {status:1,stdout:'',stderr:'status --intake gave no control revision: '+status.stderr};
+      return cli([way.action,'--intake',goal.id,String(revision),randomUUID(),...outcome?[outcome]:[]]);
+    }
+  }
+  return {status:1,stdout:'',stderr:`no command for ${way.action}`};
+};
 
 // The fixture project: a small Node package with a real test check, its crucible.json committed on main.
 writeFileSync(join(repo,'package.json'),JSON.stringify({name:'day-fixture',type:'module',private:true,scripts:{test:'node --test'}},null,2)+'\n');
@@ -320,9 +355,13 @@ const unblock=async({view,events})=>{
       if(result.status!==0)finding(`the superagent's offered ${label} on ${event.goal} was refused: ${(result.stderr||result.stdout).trim().slice(0,600)}`);
       else note(`superagent ${label} on ${event.goal}`);
     };
-    if(brief.commands?.some(command=>command.startsWith('crucible superagent recheck ')))
-      await take(['superagent','recheck',event.id,'--reason','Day-in-the-life run: re-check as offered.'],'Re-check');
-    else if(brief.commands?.some(command=>command.startsWith('crucible superagent answer '))){
+    if(brief.ways?.some(way=>way.answer==='recheck')){
+      const file=join(root,randomUUID()+'.json');
+      writeFileSync(file,JSON.stringify({answer:'recheck',reason:'Day-in-the-life run: re-check as offered.'}));
+      await take(['superagent','answer',event.id,file],'Re-check');
+    }
+    // A way out alone (Run again, Continue) is the owner's: only an offered answer or a planning reply is taken here.
+    else if(brief.commands?.some(command=>command.startsWith('crucible superagent answer '))&&(brief.proposal||brief.holdType==='planning')){
       const offered=brief.proposal?.suggestions?.[0];
       const question=String(brief.goal?.question??'');
       const asked=event.goal,times=answered.get(asked)??0;
@@ -355,11 +394,9 @@ const unblock=async({view,events})=>{
       events.some(item=>item.event.goal===goal.id&&item.status!=='handled'&&!released.has(item.event.id)))continue;
     handled.add(key);
     ownerActed.set(goal.id,Date.now());
-    const text=way.action==='answer'||way.action==='reply'?(goal.replies?.[0]??reply(goal.id)):undefined;
-    const result=await performAction(state,{kind:way.action==='answer'?'reply':way.action,intake:goal.id,outcome:way.outcome??need.outcome,
-      hold:way.hold,answer:way.answer,revision:goal.revision,text},{launch:args=>must(args)});
-    if(result.ok)note(`owner ${way.label} on ${goal.id}`);
-    else finding(`the owner's offered ${way.label} on ${goal.id} was refused: ${result.message}`);
+    const result=await ownerWay(goal,need,way,events);
+    if(result.status===0)note(`owner ${way.label} on ${goal.id}`);
+    else finding(`the owner's offered ${way.label} on ${goal.id} was refused: ${(result.stderr||result.stdout).trim()}`);
   }
 };
 

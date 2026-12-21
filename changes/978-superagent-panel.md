@@ -1,0 +1,1 @@
+- The dashboard's Superagent page opens with **Who answers for you**: each superagent's connection, chat, backend, when it last reached Crucible, permissions, owner authority and last three actions. While no superagent is connected or none reached Crucible in the last 24 hours, that one line sits on top of every dashboard page (#978).

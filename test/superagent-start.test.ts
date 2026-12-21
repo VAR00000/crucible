@@ -36,7 +36,8 @@ function startFixture(t:TestContext,settings:Record<string,unknown>={}){
   writeFileSync(request,'Use JSON.');
   writeFileSync(brief,JSON.stringify({outcome:'Use JSON.',acceptance:['The response is JSON.']}));
   const token='sa_'+randomBytes(32).toString('base64url'),name='lookout';
-  queue.installSuperagent({name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits});
+  // No test here waits a claim out, and a loaded Windows runner spends more than the fixture's 5 s lease between a claim and its check (#968).
+  queue.installSuperagent({name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits,leaseMs:120_000});
   const tracker=fakeTrackerTools(state);
   const run=cliDouble(state,{
     './backend-model-inspection.ts':`export async function inspectBackendModels(){ throw Error('Unexpected provider probe'); }`,
@@ -159,7 +160,7 @@ test('superagent start uses the registered project file and refuses caller copie
   assert.equal(existsSync(f.dispatch),false);
 });
 
-test('a project start grant binds the effective tracker, architecture rules and triage auto-apply',t=>{
+test('a project start grant binds the effective tracker, architecture rules and triage settings',t=>{
   const f=startFixture(t,{architecture:{rules:'rules.md'}}),rule=join(f.repo,'rules.md');
   writeFileSync(rule,'Keep the API stable.');
   writeFileSync(join(f.repo,'other.md'),'Do not read this alternate rules file.');
@@ -169,7 +170,7 @@ test('a project start grant binds the effective tracker, architecture rules and 
   f.refuse(f.submit,/worker permissions changed/i);
   f.configure({architecture:{rules:'other.md'}});
   f.refuse(f.intake,/worker permissions changed/i);
-  f.configure({triage:{autoApply:true}});
+  f.configure({triage:{narrowingRounds:3}});
   f.refuse(f.submit,/worker permissions changed/i);
   f.configure();
   writeFileSync(rule,'A changed house rule.');
@@ -178,17 +179,13 @@ test('a project start grant binds the effective tracker, architecture rules and 
   f.git('remote','set-url','origin','https://github.com/acme/other.git');
   f.refuse(f.submit,/worker permissions changed/i);
   f.git('remote','set-url','origin','https://github.com/acme/widgets.git');
-  const global=join(f.state,'crucible','config.json');
-  mkdirSync(join(f.state,'crucible'));
-  writeFileSync(global,JSON.stringify({version:1,triage:{autoApply:true}}));
-  f.refuse(f.submit,/worker permissions changed/i);
   assert.deepEqual(f.store.intakes(),[]);
   assert.deepEqual(f.tracker.calls(),[]);
-  assert.notEqual(f.grant().permissionsHash,original.permissionsHash);
+  assert.equal(f.grant().permissionsHash,original.permissionsHash,'restoring the project file restores the approved policy');
   const result=f.run(f.submit,f.name);
   assert.equal(result.status,0,result.stderr);
   assert.deepEqual(f.store.intakes()[0]?.temporalProject?.tracker,{type:'github',repo:'acme/widgets'});
-  assert.deepEqual(f.store.intakes()[0]?.temporalProject?.triage,{autoApply:true});
+  assert.deepEqual(f.store.intakes()[0]?.temporalProject?.triage,{autoApply:false});
   assert.equal(f.tracker.calls().filter(call=>call.args.includes('create')).length,1);
 });
 
@@ -355,8 +352,8 @@ test('checks declared by the project\'s own delivered setup ticket carry a boots
   const delivered=commitProjectFile(f,'Declare checks');
   assert.equal(registration().status,'missing');
   assert.match(registration().reason,/stale: checks/);
-  assert.match(registration().reason,/Superagent page.*or with crucible superagent permissions lookout --grant start/s);
-  f.refuse(f.intake,/checks changed.*Superagent page/s);
+  assert.match(registration().reason,/owner can re-approve with crucible superagent permissions lookout --grant start/s);
+  f.refuse(f.intake,/checks changed.*re-approve with crucible superagent permissions/s);
   // A ticket that is not the Crucible-assigned setup ticket, or not delivered, does not count.
   const goal=f.store.createIntake(f.original.id,'Set up the project.');
   const setupItem={key:'gate-setup',gateSetup:true as const,outcome:'Set up project checks',acceptance:[],covers:[],dependencies:[]};
@@ -1049,7 +1046,7 @@ test('a delivery that changes the checks queues a stale start grant notice and r
   assert.equal(rest.length,0);
   assert.equal(notice.recipient,f.name);
   assert.equal(notice.kind,'escalation');
-  assert.match(notice.reason,/start grant for lookout is now stale.*lint added.*Superagent page.*--grant start --project 'sample'/s);
+  assert.match(notice.reason,/start grant for lookout is now stale.*lint added.*re-approve with crucible superagent permissions lookout --grant start --project 'sample'/s);
   // Settling again, or delivering a goal that leaves the checks alone, adds nothing.
   await settleTicket(f.store,goal.id,'feature',{outcome:'Delivered',commit});
   assert.equal(watchEvents(f.state).length,1);

@@ -1,5 +1,5 @@
 // Drives the dashboard in a real browser (installed Edge or Chrome through playwright-core) against fixture mode:
-// canned /api/dashboard states and a recording action backend. HF_DASHBOARD_SHOTS=<directory> also saves screenshots.
+// canned /api/dashboard states (the page is read-only, #976). HF_DASHBOARD_SHOTS=<directory> also saves screenshots.
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {after,before} from 'node:test';
@@ -10,7 +10,7 @@ import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import type {Browser,Page} from 'playwright-core';
+import type {Browser,Locator,Page} from 'playwright-core';
 import {dashboardFixturePort,fixtureStates} from './dashboard-fixtures.ts';
 import {dashboardCredentials,ownerCookie,ownerLink,ownerOrigin} from '../src/dashboard-auth.ts';
 import {type DashboardView} from '../src/dashboard-model.ts';
@@ -19,7 +19,6 @@ import type {ProjectTrackerQueue} from '../src/dashboard-tracker.ts';
 export const root = fileURLToPath(new URL('../',import.meta.url));
 export const directory = mkdtempSync(join(tmpdir(),'hf-dashboard-browser-'));
 export const fixture = join(directory,'state.json');
-const actions = fixture+'.actions.jsonl';
 export const shots = process.env.HF_DASHBOARD_SHOTS;
 // Fixture times and the page clock start from one fixed local noon, so a run that crosses midnight renders the same.
 export const now = new Date(2026,0,15,12,0).getTime();
@@ -61,12 +60,7 @@ after(async()=>{
     } finally {rmSync(directory,{recursive:true,force:true});}
   }
 });
-export function use(state:keyof typeof states) {writeFileSync(fixture,JSON.stringify(states[state]));rmSync(actions,{force:true});}
-/** Waits until the action backend recorded an action of this kind; a click reaches it asynchronously. */
-export async function recordedAction(kind:string) {
-  for (let attempt=0; attempt<100 && recorded().at(-1)?.kind!==kind; attempt++) await new Promise(resolve=>setTimeout(resolve,50));
-}
-export const recorded = () => existsSync(actions) ? readFileSync(actions,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line)) : [];
+export function use(state:keyof typeof states) {writeFileSync(fixture,JSON.stringify(states[state]));}
 export async function open(state:keyof typeof states,options:{width?:number;height?:number;dark?:boolean;path?:string;mobile?:boolean;
   errors?:string[];snapshot?:DashboardView;fixedTime?:boolean;deviceScaleFactor?:number;
   trackerQueue?:ProjectTrackerQueue|((project:string)=>Promise<ProjectTrackerQueue>)}={}):Promise<Page> {
@@ -147,10 +141,18 @@ export async function detail(page:Page,text:string|RegExp,where:'Now'|'Needs you
   await page.locator('#sheet:not([hidden]) #desk-detail').waitFor();
   return page.locator('#sheet-body');
 }
-/** Picks an action from a More menu. */
-export async function fromMore(scope:ReturnType<Page['locator']>,name:string) {
-  await scope.locator('details.more-menu > summary').last().click();
-  await scope.getByRole('menuitem',{name:new RegExp('^'+name)}).click();
+/**
+ * The page is read-only (#976): a way out is listed by name with the superagent chat to answer in, or that none is connected (#977),
+ * never offered as a button.
+ * `scope` is a card, the sheet or the detail pane.
+ */
+export async function offersInChat(scope:Locator,label:string) {
+  const answer = scope.locator('.answer-in-chat').first();
+  await answer.waitFor({timeout:5000});
+  const text = await answer.innerText();
+  assert.ok(text.includes(label),`"${label}" is not listed in: ${text}`);
+  assert.match(text,/Answer in your superagent chat(: |\.)|No superagent chat connected\. Connect one from your chat with crucible superagent connect/);
+  assert.equal(await scope.getByRole('button',{name:label,exact:true}).count(),0,`"${label}" is a button`);
 }
 export const overflow = (page:Page) => page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
 

@@ -9,7 +9,7 @@ import {FactoryStore} from './store.ts';
 import {applyRemoteWriterReport,remoteWriterRunners,type RemoteWriterInput,type RemoteWriterReport,type RemoteWriterRequest} from './remote-writer.ts';
 import {initializeWatchDatabase,initializeWatchSchema} from './watch-schema.ts';
 import {unknownListItem} from './option-list.ts';
-import {chatSessionMissing,chatUnreachableLine,matchesWatchKind,ownerNotice,startRequestLimit,ownerNoticeKinds,remoteWriterChatKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
+import {chatSessionMissing,chatUnreachableLine,matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
 import {allProjects,chatSessionGone,closeHandledWatchWarning,confirmedObservation,containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentEventOpen,superagentName,SuperagentQueue,unreadBanner,unreadWatchEvent,
   type SuperagentActor,type SuperagentInstall,type SuperagentTool,type WakeOwner,type WakeResult,type WakeRun} from './superagent-queue.ts';
@@ -1631,36 +1631,6 @@ export class WatchQueue {
         reason,remoteWriter:{runBranch,repositoryUrl,brief,...(input.runner?{runner}:{}),...(input.model?{model:input.model}:{}),
           ...(input.codexEnvironment?{codexEnvironment:input.codexEnvironment}:{})}}},request.createdAt,false,request.id);
       return request;
-    });
-  }
-
-  /**
-   * Queues the owner's Start work text for a connected superagent chat that holds the start grant for the project.
-   * The event goes through the same claim, pick-up deadline and escalation as any other event (#41).
-   */
-  requestStart(input:{superagent:string;project:string;text:string;goal?:string;ticket?:string;issue?:string},now=Date.now()):WatchEvent{
-    return this.change(()=>{
-      const {superagent,project,goal,ticket,issue}=input,text=input.text.trim();
-      if(!text)throw Error('Describe the goal first.');
-      if(text.length>startRequestLimit)throw Error(`Keep the request under ${startRequestLimit} characters.`);
-      if([goal,ticket].some(value=>value!==undefined&&(typeof value!=='string'||value.length>200)))throw Error('Name the source goal and ticket by their IDs.');
-      // Only the URL the dashboard resolved against the project's tracker reaches the chat's intake command as --issue.
-      if(issue!==undefined&&(typeof issue!=='string'||issue.length>2000||!/^https:\/\/\S+$/.test(issue)))
-        throw Error('Name the existing work item by its resolved https URL.');
-      if(containsSuperagentToken(text)||issue&&containsSuperagentToken(issue))throw Error('Remove the credential from the request before sending it.');
-      const row=this.row(superagent);
-      const registration=row?JSON.parse(row.document) as Registration:undefined;
-      const granted=!!registration&&!!this.superagents.get(superagent,now).startGrants?.some(grant=>grant.project===project);
-      if(!granted)
-        throw Error(`${superagent} holds no start grant for ${project}.`);
-      if(registration.project&&registration.project!==project||registration.goal)throw Error(`${superagent} does not watch ${project}.`);
-      if(this.superagents.paused(superagent))throw Error(`${superagent} is paused.`);
-      if(!this.chatConnection(superagent))throw Error(`${superagent} has no connected chat.`);
-      const id=randomUUID();
-      this.emit({key:id,recipient:superagent,event:{kind:'start-request',project,goal:null,ticket:null,
-        reason:'The owner asks to start work: '+text.replace(/\s+/g,' ').slice(0,120),
-        startRequest:{text,...(goal?{goal}:{}),...(ticket?{ticket}:{}),...(issue?{issue}:{})}}},new Date(now).toISOString(),false,id);
-      return JSON.parse(String(this.db.prepare('SELECT body FROM watch_events WHERE id=?').get(id)!.body));
     });
   }
 

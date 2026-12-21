@@ -149,12 +149,12 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const ownerScope=` --grant owner --project ${id??'<project>'}`;
   const ownerStatus=holder?item('done',`${holder.name} may act as owner for ${holder.owner==='all'?'every project':'this project'}.`):
     declined.includes('owner')?item('declined','The owner chose not to let a superagent act as owner. '+
-      'Goal and hold control stay with the owner in the dashboard or their own terminal.'):
+      'Goal and hold control stay with the owner in their own terminal.'):
     !agents?.length?item('missing','Register a superagent first, then ask whether it should act as owner.'):
     connectedHere.length?item('missing',`${ownerIdentity} is connected but cannot act as owner, and a connected chat cannot grant that to `+
       'itself. Ask the owner whether it should act as them (cancel, pause, resume and re-plan goals, answer holds). On yes, the owner runs '+
-      `crucible superagent permissions ${ownerIdentity}${ownerScope} in their own terminal (omit --project for every project) `+
-      'or grants it on the dashboard Superagent page. On no, run crucible setup decline owner.'):
+      `crucible superagent permissions ${ownerIdentity}${ownerScope} in their own terminal (omit --project for every project). `+
+      'On no, run crucible setup decline owner.'):
     item('missing',`Before connecting the chat, ask the owner whether ${ownerIdentity} should act as them (cancel, pause, resume and `+
       're-plan goals, answer holds) for this project or every project; a connected chat cannot grant this later. On yes, run '+
       `crucible superagent permissions ${ownerIdentity}${ownerScope} (omit --project for every project). On no, run crucible setup decline owner.`);

@@ -102,9 +102,10 @@ async function missingEvidenceFinalReview(t,{corrects}){
     await s.superagent(['superagent','claim',event]);
     // The answer that integrates on the reviewer's pass is the owner's alone: a default superagent is offered only Re-check.
     const unoffered=JSON.parse((await s.superagent(['superagent','brief',event,'--json'])).stdout);
-    assert.ok(!unoffered.commands.some(command=>command.startsWith('crucible superagent answer ')),JSON.stringify(unoffered.commands));
+    assert.equal(unoffered.proposal,null,JSON.stringify(unoffered.proposal));
+    assert.deepEqual(unoffered.ways.map(way=>way.answer),['recheck'],JSON.stringify(unoffered.ways));
     // A Re-check that fails the same way says so on the new hold's event; the brief names it by its resume condition.
-    await s.superagent(['superagent','recheck',event,'--reason','The reviewer may resubmit.']);
+    await s.superagent(['superagent','answer',event,s.wayFile('recheck','The reviewer may resubmit.')]);
     const second=await s.waitFor('the repeated hold',async()=>{
       await s.poll();
       return s.queue.superagents.snapshot().events.filter(item=>item.event.kind==='needs-owner'&&item.event.goal===goal.id&&item.status!=='handled'&&

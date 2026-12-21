@@ -24,7 +24,7 @@ import { roleResult } from '../role-result.ts';
 import { namesCandidate } from '../source-verdict.ts';
 import { invocationTimeouts } from '../timeouts.ts';
 import { MILLISECONDS_PER_HOUR } from '../owner-hold.ts';
-import { readTriageAutoApply, resolveNarrowingRounds, resolveOwnerTimeoutHours, type BackendSelection } from '../backend-config.ts';
+import { resolveNarrowingRounds, resolveOwnerTimeoutHours, type BackendSelection } from '../backend-config.ts';
 import { GitDelivery } from '../git.ts';
 import { validatePlan } from '../planning.ts';
 import type { Project } from '../project.ts';
@@ -198,7 +198,7 @@ export async function prepareGoalTicketCheck(manifest:GoalManifest,key:string,ph
   const team={project,backend};
   const brief={outcome:withoutCaseBlocks(item.outcome),acceptance};
   const context:TriageContext={stop:'decision',reason:'The ticket may already be satisfied in part',brief,ledger:'',verdicts:[],
-    autonomy:project.autonomy??'conservative',rulings:0,bounded:true,autoApply:readTriageAutoApply(process.env.LOCALAPPDATA,project.triage)};
+    rulings:0,bounded:true,ownerDecides:true};
   const prepared={target,acceptance,location,owner,team,context};
   if(!intake.instructions||project.bootstrap||item.documents?.length||item.changesDecision?.length||item.prototype){
     return {...prepared,finding:'The ticket has intake changes or setup that require normal delivery.'};

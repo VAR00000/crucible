@@ -51,8 +51,8 @@ export const fixtureTriageCommands={executeCheck:executeFixtureCommand,prepareRe
 }};
 
 /** Runs one ticket until it gets the expected rule or owner answer. */
-export async function triageScenario(t,{decision=ruling,review=noConflict,passWhen='Settled by Orchestrator (conservative)',
-  triageScript,drive,contradict=false,undefinedTerm=false,developerAsks=false,boundRoles=false,
+export async function triageScenario(t,{decision=ruling,review=noConflict,passWhen='Settled by the owner',
+  triageScript,drive,acceptProposals=!drive,contradict=false,undefinedTerm=false,developerAsks=false,boundRoles=false,
   ticketOutcome='Capture Feed releases inside the window',ticketAcceptance=acceptance,
   term='dated item',finding='A new pubDate corner is accepted',className=mechanism,roundFindings,oversizedAdr=false,missingRules,
   autoApply=true,exclusiveFull=false,trackedGoal=false,narrowingRounds,bindRemainder=activities.bindSplitRemainder,
@@ -84,7 +84,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     ...(environmentalCheck?{tier:'full'}:{}),
     ...(checkTimeoutMs?{timeoutMs:checkTimeoutMs}:{}),
     ...(exclusiveFull?{tier:'full',exclusive:true}:{})}],maxRepairRounds,
-    ...(autoApply===null?{}:{triage:{autoApply,...(narrowingRounds===undefined?{}:{narrowingRounds})}}),
+    ...(narrowingRounds===undefined?{}:{triage:{narrowingRounds}}),
     ...(trackedGoal?{tracker:{type:'github',repo:'acme/widgets'}}:{}),...(missingRules?{architecture:{rules:missingRules}}:{})};
   const tracker=trackedGoal?fakeTrackerTools(root):undefined;
   if(tracker)for(const key of ['GH_EXECUTABLE','FAKE_TRACKER_LOG']){
@@ -99,7 +99,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   const role=(name,script)=>({id:id+'-'+name,directory:join(root,name),cwd:workspace.path,executable:process.execPath,args:['-e',common+script],timeoutMs:120000});
   const author=role('developer',`const input=fs.readFileSync(0,'utf8');fs.appendFileSync(${JSON.stringify(inputs)},JSON.stringify(input)+'\\n');
     ${scopedCheck&&environmentalCheck===true?`if(input.includes('Reopen the check.'))fs.writeFileSync(${JSON.stringify(environmentReady)},'ready');`:''}
-    if(${developerAsks}&&input.includes('Repair attempt')&&!input.includes('Settled by Orchestrator')){
+    if(${developerAsks}&&input.includes('Repair attempt')&&!input.includes('Settled by ')){
       console.log(JSON.stringify({rulingRequest:{class:${JSON.stringify(className)},term:${JSON.stringify(term)},inputClass:'dates with uncertain zone or year format'}}));
       process.exit(0);
     }
@@ -116,7 +116,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     const file=${JSON.stringify(verifierInputs)},round=fs.existsSync(file)?fs.readFileSync(file,'utf8').trim().split('\\n').length:0;
     fs.appendFileSync(file,JSON.stringify(input)+'\\n');
     const rounds=${JSON.stringify(roundFindings)},current=rounds?.[round];
-    const decision=${contradict}&&input.includes('Settled by Orchestrator (conservative)')?/"decision":"(D-[0-9a-f-]+)"/.exec(input)?.[1]:undefined;
+    const decision=${contradict}&&input.includes('Settled by ')?/"decision":"(D-[0-9a-f-]+)"/.exec(input)?.[1]:undefined;
     const amended=input.includes(${JSON.stringify(passWhen)});
     if(${trackedGoal}&&amended&&input.includes('narrow this ticket'))require('node:assert/strict').equal(fs.readFileSync('publish_releases','utf8').trim(),'off');
     console.log(JSON.stringify(amended||rounds&&!current?{candidate:head,pass:true,findings:[],evidence:['judged by the rule'],criteria:${JSON.stringify(passingCriteria)}}
@@ -242,6 +242,10 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     prepareOrchestratorTriage:async request=>{
       prepareAttempts++;
       const real=await activities.prepareOrchestratorTriage(request);
+      // autoApply:false replays the triage context a workflow started before 1.4.3 recorded (#970): ruling review and dry run.
+      if(autoApply===false&&real.context){delete real.context.ownerDecides;real.context.autoApply=false;}
+      // 'legacy-apply' is the context of a workflow started before 1.4.3 with triage.autoApply on: it still applies (#970).
+      if(autoApply==='legacy-apply'&&real.context){delete real.context.ownerDecides;real.context.autoApply=true;real.context.autonomy='conservative';}
       triages.push(real.context);
       if(oversizedAdr||missingRules&&real.finding?.includes(missingRules))return real;
       const proposed=typeof decision==='function'?await decision(real.context):decision;
@@ -298,6 +302,20 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     ...(exclusiveFull||trackedGoal?{deliver:true}:{})};
   const seen=[];
   let handle,goal;
+  // Since #970 only the owner applies a proposal. With acceptProposals (the default without a drive), the owner accepts
+  // each recommended proposal once, before the test's own drive sees the reports.
+  const accepted=new Set(),own=drive;
+  if(acceptProposals&&autoApply!==false&&autoApply!=='legacy-apply')drive=async(handle,reports,...rest)=>{
+    const hold=reports.needs,proposal=hold?.ask?.suggestions.find(item=>item.recommended&&item.decision);
+    // A report polled before the answer landed still shows the answered hold.
+    if(hold?.id&&accepted.has(hold.id))return false;
+    if(hold?.id&&proposal){
+      accepted.add(hold.id);
+      await handle.executeUpdate('answerHold',{args:[{hold:hold.id,answer:proposal.id,expectedRevision:reports.controlRevision}]});
+      return true;
+    }
+    return own?await own(handle,reports,...rest):false;
+  };
   pollingWorker=await createFactoryWorker({...workerOptions,...await factoryWorkflows()});
   polling=pollingWorker.runUntil(async()=>{
     let sibling;

@@ -11,13 +11,13 @@ import {Context} from '@temporalio/activity';
 import * as activities from '../../src/temporal/activities.mjs';
 import {recoverPlanningTurns,watchPlanningTurns} from '../../src/temporal/planning-recovery.ts';
 import {watchObservation} from '../../src/watch-events.ts';
+import {withSuperagentDashboard} from '../../src/dashboard-superagent.ts';
+import {withStallNotices} from '../../src/dashboard-stall-view.ts';
 import {suppliedAssignment} from '../../src/invariant-verdict.ts';
 import {readInvocationInput} from '../../src/invocation-input.ts';
 import {caseOutcome} from '../case-fixture.ts';
-import {dashboardSuperagentStartGrant} from '../../src/dashboard-superagent.ts';
 import {loadProject} from '../../src/project.ts';
 import {startGrantFreshness} from '../../src/superagent-start.ts';
-import {performAction} from '../../src/dashboard-actions.ts';
 import {brief,goAsk,routeQuestion,scenario} from './prod-harness.mjs';
 import {ExitLedger,PausingLedger,readGraphRecord,stuckStates} from './stuck-state-oracle.mjs';
 import {OwnerAttention,glanceProblems} from './owner-attention-oracle.mjs';
@@ -190,6 +190,7 @@ async function day(t){
     }
     return health;
   };
+  let captured=0;
   const checkpoint=async(label,settling=[],{verify=false}={})=>{
     let view,problems;
     step=label;
@@ -206,6 +207,12 @@ async function day(t){
     ledger.settle(view);
     problems.push(...pausingGoals.checkpoint(view));
     for(const problem of problems)findings.push(`${at(label)}: ${problem}`);
+    // The portal walk (scripts/portal-walk/walk.mjs) serves each checkpoint's owner view, with the superagent records, to a browsing agent.
+    if(process.env.PORTAL_WALK_CAPTURE){
+      const superagent=s.queue.superagents.snapshot(now(),[...view.needsYou,...view.running,...view.drafts,...view.history].map(goal=>goal.id));
+      writeFileSync(join(process.env.PORTAL_WALK_CAPTURE,`${String(++captured).padStart(2,'0')}.json`),
+        JSON.stringify({label:at(label),view:{...withStallNotices(withSuperagentDashboard(view,superagent),s.queue.openStalls()),superagent}}));
+    }
     // Each phone push was worth reading: about a goal under Needs you, and not the same hold again.
     findings.push(...attention.take());
     return view;
@@ -303,6 +310,42 @@ async function day(t){
         return results.find(result=>result.status!==0)??results.at(-1);
       }finally{await s.owner(['superagent','permissions',s.name,'--revoke','owner',...scope]);}
     };
+    /**
+     * The owner's way out of a hold. The dashboard is read-only (#976): the owner answers in the superagent chat, so the way is a CLI
+     * command, run by the owner or, on the clicks' coin, by the superagent under owner authority (#76). An answer to the hold
+     * goes through the hold's superagent event, which every owner hold raises.
+     */
+    const ownerWay=async(goal,need,way,event)=>{
+      const bySuperagent=click()<0.5,outcome=way.outcome??need.outcome;
+      const answer=async value=>{
+        if(!event)return {status:1,stderr:'the hold raised no superagent event to answer it through'};
+        const file=join(s.state,randomUUID()+'.json');
+        writeFileSync(file,JSON.stringify({answer:value,reason:'The owner chose this way out.'}));
+        const claim=['superagent','claim',event.event.id],respond=['superagent','answer',event.event.id,file,'--json'];
+        // The owner answers without claiming; the superagent claims first.
+        return bySuperagent?asOwner(true,[claim,respond],'sample'):s.run.async(respond);
+      };
+      // A way out is also an answer on the event (#973): a coin picks the answer verb or the way's own command.
+      if(event&&['recheck','continue-dependants'].includes(way.action)&&click()<0.5){
+        const respond=['superagent','answer',event.event.id,s.wayFile(way.action,'The owner chose this way out.'),'--json'];
+        return bySuperagent?asOwner(true,[['superagent','claim',event.event.id],respond],'sample'):s.run.async(respond);
+      }
+      switch(way.action){
+        case 'amend':return answer(way.answer);
+        case 'approve':return answer('approve');
+        case 'recheck':return asOwner(bySuperagent,['recheck','--intake',goal.id,...outcome?[outcome]:[]],'sample');
+        case 'continue-dependants':return asOwner(bySuperagent,['continue-dependants',goal.id],'sample');
+        case 'start':return asOwner(bySuperagent,['delegate',goal.id,String(goal.revision)],'sample');
+        case 'dispatch-as-is':return asOwner(bySuperagent,['delegate',goal.id,String(goal.revision),'--dispatch-as-is'],'sample');
+        case 'pause':case 'resume':{
+          const status=await s.run.async(['status','--intake',goal.id,'--json']);
+          const revision=status.status===0?JSON.parse(status.stdout).controlRevision:undefined;
+          if(revision===undefined)return {status:1,stderr:'status --intake gave no control revision: '+status.stderr.trim()};
+          return asOwner(bySuperagent,[way.action,'--intake',goal.id,String(revision),randomUUID(),...outcome?[outcome]:[]],'sample');
+        }
+      }
+      return {status:1,stderr:`no command for ${way.action}`};
+    };
     // Goals by the request that opened them; a request that waited starts under its own or a continuation's id.
     const goals=new Map(),trail=[],squashed=new Map(),changing=new Set(),revokes=new Set();
     const admitted=root=>{const intake=current(root);return intake.temporalAdmission?.runId?intake.id:undefined;};
@@ -319,7 +362,7 @@ async function day(t){
         .map(need=>({goal,need})));
       if(!open.length)return 'no open hold';
       const {goal,need}=pick(open);
-      // A final review whose reviewer omitted its evidence arrays offers Integrate on the reviewer pass (a dashboard amend with answer A1).
+      // A final review whose reviewer omitted its evidence arrays offers Integrate on the reviewer pass (an owner answer A1).
       const accept=omitReviews.has(goal.id)?need.suggestions.find(item=>item.action==='amend'&&item.answer):undefined;
       // A Developer or Verifier that a power-off killed again and again holds with an answer that runs it again.
       const again=!accept&&need.suggestions.find(item=>item.action==='amend'&&item.answer&&(/^Run the (?:Developer|review) again$/.test(item.label)||
@@ -336,7 +379,7 @@ async function day(t){
       // The coin is drawn every time, so a seed replays the same walk.
       const bySuperagent=random()<0.5;
       if(again){
-        // Either may answer it: the superagent with `superagent answer` {answer}, or the owner on the dashboard.
+        // Either may answer it: the superagent with `superagent answer` {answer}, or the owner through the superagent route.
         if(event&&bySuperagent&&(await s.run.async(['superagent','claim',event.event.id],s.name)).status===0){
           const file=join(s.state,randomUUID()+'.json');
           writeFileSync(file,JSON.stringify({answer:again.answer,reason:'The offered way out is the one that fits the held ticket.'}));
@@ -344,15 +387,14 @@ async function day(t){
           if(answered.status!==0)findings.push(`${at('walk '+seed)}: the superagent's offered ${way.label} on ${goal.id} was refused: ${answered.stderr.trim()}`);
           return `superagent ${way.label} on ${goal.id}`;
         }
-        const result=await performAction(s.state,{kind:'amend',intake:goal.id,outcome:way.outcome,hold:way.hold,answer:way.answer,revision:goal.revision},
-          {launch:args=>s.owner(args)});
-        if(!result.ok)findings.push(`${at('walk '+seed)}: the owner's offered ${way.label} on ${goal.id} was refused: ${result.message}`);
+        const result=await ownerWay(goal,need,way,event);
+        if(result.status!==0)findings.push(`${at('walk '+seed)}: the owner's offered ${way.label} on ${goal.id} was refused: ${result.stderr.trim()}`);
         return `owner ${way.label} on ${goal.id}`;
       }
       if(accept){
         omitReviews.delete(goal.id);
         // The answer is the owner's alone: a superagent without owner authority is refused it and escalates; with the authority
-        // the owner delegated (granted for this answer and revoked after) it takes the answer, as the owner's dashboard does.
+        // the owner delegated (granted for this answer and revoked after) it takes the answer, as the owner's own answer does.
         if(event&&bySuperagent&&(await s.run.async(['superagent','claim',event.event.id],s.name)).status===0){
           const file=join(s.state,randomUUID()+'.json');
           writeFileSync(file,JSON.stringify({answer:accept.answer,reason:'The reviewer passed; the source review recorded its evidence.'}));
@@ -364,9 +406,8 @@ async function day(t){
           if(answered.status!==0)findings.push(`${at('walk '+seed)}: the superagent's delegated ${way.label} on ${goal.id} was refused: ${answered.stderr.trim()}`);
           return `superagent with owner authority: ${way.label} on ${goal.id}`;
         }
-        const result=await performAction(s.state,{kind:'amend',intake:goal.id,outcome:way.outcome,hold:way.hold,answer:way.answer,revision:goal.revision},
-          {launch:args=>s.owner(args)});
-        if(!result.ok)findings.push(`${at('walk '+seed)}: the owner's offered ${way.label} on ${goal.id} was refused: ${result.message}`);
+        const result=await ownerWay(goal,need,way,event);
+        if(result.status!==0)findings.push(`${at('walk '+seed)}: the owner's offered ${way.label} on ${goal.id} was refused: ${result.stderr.trim()}`);
         return `owner ${way.label} on ${goal.id}`;
       }
       // Continue on Needs you has its CLI route (#76): the superagent runs it under owner authority for the project, on the clicks' own coin.
@@ -376,14 +417,12 @@ async function day(t){
         return `superagent with owner authority: ${way.label} on ${goal.id}`;
       }
       if(way.action==='recheck'&&event&&bySuperagent&&(await s.run.async(['superagent','claim',event.event.id],s.name)).status===0){
-        const done=await s.run.async(['superagent','recheck',event.event.id,'--reason','The reviewer is back.'],s.name);
+        const done=await s.run.async(['superagent','answer',event.event.id,s.wayFile('recheck','The reviewer is back.')],s.name);
         if(done.status!==0)findings.push(`${at('walk '+seed)}: the superagent's offered ${way.label} on ${goal.id} was refused: ${done.stderr.trim()}`);
         return `superagent ${way.label} on ${goal.id}`;
       }
-      const result=await performAction(s.state,{kind:way.action==='answer'?'reply':way.action,intake:goal.id,outcome:way.outcome??need.outcome,
-        hold:way.hold,answer:way.answer,revision:goal.revision},
-        {launch:args=>s.owner(args)});
-      if(!result.ok)findings.push(`${at('walk '+seed)}: the owner's offered ${way.label} on ${goal.id} was refused: ${result.message}`);
+      const result=await ownerWay(goal,need,way,event);
+      if(result.status!==0)findings.push(`${at('walk '+seed)}: the owner's offered ${way.label} on ${goal.id} was refused: ${result.stderr.trim()}`);
       return `owner ${way.label} on ${goal.id}`;
     };
     // The superagent's next request is refused while its start grant is stale, so a stale grant is left first, by whichever way the coin picks.
@@ -393,7 +432,7 @@ async function day(t){
       if(freshness&&'changes' in freshness)await reapprove(random()<0.5,`walk ${seed}`);
     };
     // The ticket of a running goal has a decision on record (the Orchestrator's ruling is written to the ticket's ledger by the
-    // production activity that records it), and the owner overrides it with `revoke --intake`, from the dashboard's Override or, on
+    // production activity that records it), and the owner overrides it with `revoke --intake`, from the superagent chat or, on
     // a coin, as the superagent under owner authority (#76, public follow-up #934). The ticket returns to the owner, whose
     // way out the end of the walk takes; the oracle reads the state after it.
     const revokeDecision=async bySuperagent=>{
@@ -509,13 +548,13 @@ async function day(t){
         await s.run.async(['superagent','claim',asked],s.name);
         const escalated=await s.run.async(['notify','escalate',asked],s.name);
         if(escalated.status!==0)findings.push(`${at('walk '+seed)}: the superagent could not escalate the repeated question of ${opened.id}: ${escalated.stderr.trim()}`);
-        // The owner answers on the dashboard: the plan settles and starts.
+        // The owner answers the escalated question with their own reply (crucible intake <file> <message> <goal>): the plan settles and starts.
         s.replies.push({message:'Settled.',notes:'Use JSON.',brief,ready:true,start:true,ownerPending:false});
-        let launched='';
-        const result=await performAction(s.state,{kind:'reply',intake:current(opened.id).id,text:'Use JSON, and start it.',revision:current(opened.id).revision},
-          {launch:args=>s.owner(args).catch(error=>{launched=error.message;throw error;})});
-        if(!result.ok)findings.push(`${at('walk '+seed)}: the owner's answer to the escalated question of ${opened.id} was refused: ${result.message} ${launched.slice(-600)}`);
-        return `superagent escalates ${opened.id} after the same answer 3 times; owner ${result.ok?'answers':'is refused'}`;
+        const reply=join(s.state,randomUUID()+'.txt');
+        writeFileSync(reply,'Use JSON, and start it.');
+        const result=await s.run.async(['intake',s.config,reply,current(opened.id).id,'--json']);
+        if(result.status!==0)findings.push(`${at('walk '+seed)}: the owner's answer to the escalated question of ${opened.id} was refused: ${result.stderr.trim().slice(-600)}`);
+        return `superagent escalates ${opened.id} after the same answer 3 times; owner ${result.status===0?'answers':'is refused'}`;
       },
       // A grill-with-docs round is the owner's (public #77): the superagent's own answer is refused, with or without owner authority,
       // and the owner's decision for each question, relayed in one answer, settles and starts the plan.
@@ -593,7 +632,7 @@ async function day(t){
         checksChanged=true;
         return `${id} will add the ${name} check`;
       },
-      // The stale grant is left by the owner on the dashboard or by the superagent itself under owner authority, whichever the coin picks.
+      // The stale grant is left by the owner's re-grant or by the superagent itself under owner authority, whichever the coin picks.
       reapprove:async()=>{
         if(![...changing].some(id=>delivered.has(current(id).id)))return 'no delivered goal changed the checks';
         const identity=s.queue.superagents.get(s.name),grant=identity.startGrants?.find(item=>item.project==='sample');
@@ -643,7 +682,7 @@ async function day(t){
         goals.set(id,{});
         return `${bySuperagent?'superagent under owner authority':'owner'} removes the finished project and the next request registers it again (${id})`;
       },
-      // #76: what the owner clicks away on the dashboard, from a terminal: an owner-authority notice and an escalation marked handled
+      // #76: what the owner clears from a terminal: an owner-authority notice and an escalation marked handled
       // (an escalation of a sample hold claimed and completed by the superagent under owner authority for sample), and a schedule paused
       // and resumed (owner authority for all projects). The owner or the superagent acts, whichever the clicks' coin picks.
       clicks:async()=>{
@@ -799,7 +838,7 @@ async function day(t){
   };
   /**
    * Leaves a stale start grant by the way the grant offers: the superagent re-approves it itself from its chat when the owner granted it
-   * owner authority (granted for this and revoked after), or the owner approves on the dashboard (#67, #42).
+   * owner authority (granted for this and revoked after), or the owner re-grants it with `superagent permissions` (#67, #42).
    */
   const reapprove=async(bySuperagent,label)=>{
     if(bySuperagent){
@@ -809,8 +848,8 @@ async function day(t){
       if(done.status!==0)findings.push(`${at(label)}: the superagent's self-approval was refused: ${done.stderr.trim()}`);
       await s.owner(['superagent','permissions',s.name,'--revoke','owner','--project','sample']);
     }else{
-      const granted=await dashboardSuperagentStartGrant(s.state,{kind:'superagent-start-grant',name:s.name,project:'sample'});
-      if(!granted.ok)findings.push(`${at(label)}: the owner's dashboard re-approval was refused: ${granted.message}`);
+      const granted=await s.run.async(['superagent','permissions',s.name,'--grant','start','--project','sample']);
+      if(granted.status!==0)findings.push(`${at(label)}: the owner's re-approval was refused: ${granted.stderr.trim()}`);
     }
     checksChanged=false;
     await checkpoint(`${label}: start grant re-approved`);
@@ -898,7 +937,7 @@ test('day in the life: an owner and a superagent across three days of one instal
       await d.checkpoint('goal C delivered');
 
       // Goal D, started by the superagent, changes the project's checks. Its delivery makes the start grant stale: the
-      // superagent and the owner are told, the next start is refused with what changed, and the owner re-approves on the dashboard.
+      // superagent and the owner are told, the next start is refused with what changed, and the owner re-approves it.
       goalD=await d.request('goal D');
       d.edits.set(goalD,cwd=>{
         const file=join(cwd,'crucible.json');
@@ -919,7 +958,7 @@ test('day in the life: an owner and a superagent across three days of one instal
       s.replies.length=0;
       await d.checkpoint('stale start grant');
       // The owner granted the superagent owner authority for the project: it re-approves the grant itself from its chat.
-      // (The random walk takes the owner's dashboard way out as well.)
+      // (The random walk takes the owner's own way out as well.)
       await d.reapprove(true,'goal D');
       assert.equal(s.queue.superagents.log().filter(row=>row.action==='self-approve start').length,1,'the self-approval is in the action log');
 
@@ -947,7 +986,7 @@ test('day in the life: an owner and a superagent across three days of one instal
       await s.superagent(['superagent','claim',event]);
       d.heldReviews.delete(goalE);
       d.ledger.took(goalE,hold.need,'the superagent\'s Re-check');
-      await s.superagent(['superagent','recheck',event,'--reason','The reviewer is back.']);
+      await s.superagent(['superagent','answer',event,s.wayFile('recheck','The reviewer is back.')]);
       await d.delivered(goalE);
       await d.checkpoint('goal E delivered after its re-check');
       d.advance(6);
@@ -1031,7 +1070,7 @@ const seeds=listed.length?listed:explore?Array.from({length:explore},()=>Math.fl
 for(const seed of seeds)test(`day in the life: random walk, seed ${seed}`,{timeout:600_000},async t=>{
   if(process.platform!=='win32'&&!process.env.CRUCIBLE_PROD_CHECKS)return t.skip('The contained check owner needs Windows');
   const d=await day(t);
-  // Dashboard actions reach the scenario's Temporal service and namespace.
+  // In-process Temporal reads reach the scenario's Temporal service and namespace.
   const binding={HERDR_TEMPORAL_ADDRESS:d.s.binding.address,HERDR_TEMPORAL_NAMESPACE:d.s.binding.namespace};
   const previous=Object.fromEntries(Object.keys(binding).map(name=>[name,process.env[name]]));
   Object.assign(process.env,binding);

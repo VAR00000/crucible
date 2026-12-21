@@ -80,14 +80,19 @@ test('distinct in-scope review rounds lead to one narrowing question and a track
   assert.equal(result.reports.decided[0].approvedFor.briefRevision,1);
 });
 
-test('the owner can request early narrowing and a cleared auto-apply project proceeds',{timeout:90_000},async t=>{
-  let requested=false;
+test('the owner can request early narrowing and approve the proposal it brings (#970)',{timeout:90_000},async t=>{
+  let requested=false,approved=false;
   const {result,reviews,triages,verifier,trackerCalls}=await triageScenario(t,{
-    ...tracked,autoApply:true,narrowingRounds:4,passWhen:'Settled by Orchestrator (conservative): narrow',
+    ...tracked,narrowingRounds:4,passWhen:'Settled by the owner: narrow',
     review:{...noConflict,citations:[kept,deferred],cases:[{finding:'F1',decided:'The follow-up verifies publication retries.'},
       {finding:'F2',decided:'The follow-up verifies publication destination.'}]},
-    drive:async(_handle,reports,root,{intake,address})=>{
-      assert.equal(reports.needs,undefined);
+    drive:async(handle,reports,root,{intake,address})=>{
+      const proposal=reports.needs?.ask?.suggestions.find(item=>item.recommended&&item.decision?.kind==='narrow');
+      if(proposal&&!approved){
+        approved=true;
+        await handle.executeUpdate('answerHold',{args:[{hold:reports.needs.id,answer:proposal.id,expectedRevision:reports.controlRevision}]});
+        return true;
+      }
       if(requested)return false;
       requested=true;
       const cli=fileURLToPath(new URL('../../src/cli.ts',import.meta.url));
@@ -100,8 +105,9 @@ test('the owner can request early narrowing and a cleared auto-apply project pro
   assert.ok(requested);
   const rounds=triages[0]?.narrowing.rounds;
   assert.ok(rounds>0&&rounds<4,'manual consideration happens below the configured threshold');
+  assert.ok(approved,'the owner approved the narrowing');
   assert.equal(verifier.length,rounds+1);
-  assert.equal(reviews.length,1);
+  assert.equal(reviews.length,0,'no ruling review runs');
   assert.equal(result.goal[0].status,'Delivered');
   assert.ok(result.goal[0].narrowed.followUp.url);
   assert.equal(trackerCalls.filter(call=>call.args[1]==='create').length,1);
@@ -157,8 +163,8 @@ test('a lost worker acknowledgement recovers the owner-approved follow-up before
   assert.equal(result.goal[0].narrowed.followUp.url,'https://github.com/acme/widgets/issues/41');
 });
 
-test('a cleared narrowing still needs a final passing result for every kept criterion',{timeout:90_000},async t=>{
-  const {result,trackerCalls}=await triageScenario(t,{...tracked,autoApply:true,passWhen:'Settled by Orchestrator (conservative): narrow',
+test('an approved narrowing still needs a final passing result for every kept criterion',{timeout:90_000},async t=>{
+  const {result,trackerCalls}=await triageScenario(t,{...tracked,passWhen:'Settled by the owner: narrow',
     roundFindings:[{...findings[0],acceptance:kept,finding:'Capture omits eligible releases'},findings[1]],
     passingCriteria:[{met:false,note:'The final candidate did not establish release capture.'},passingCriteria[1]],
   });

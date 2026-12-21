@@ -178,17 +178,15 @@ test('public #84 review 2: a goal command on an owner project outside the scope 
   assert.equal(row!.authority,'owner');
 });
 
-test('public #84 review 2: unticking a project on the dashboard releases the claims it alone reached',async t=>{
-  const {state,queue,ok}=setup(t);
+test('public #84 review 2: revoking owner authority for a project releases the claims it alone reached',async t=>{
+  const {queue,ok}=setup(t);
   await queue.requirePrivateSuperagentQueue();
-  const {dashboardSuperagentAction}=await import('../src/dashboard-superagent.ts');
   queue.observe({time:new Date().toISOString(),complete:true,active:['g-other'],uncertain:[],candidates:[{key:'g-other-hold',stable:true,hold:'H2',outcome:'capture',holdType:'ticket',
     event:{kind:'needs-owner',project:'other',goal:'g-other',ticket:'#42',reason:'A ticket needs an owner decision.'}}]});
   const hold=queue.superagents.snapshot().events.find(item=>item.event.goal==='g-other')!.event.id;
   ok(['superagent','permissions','lookout','--grant','owner','--project','other']);
   ok(['superagent','claim',hold]);
   assert.equal(queue.superagents.event(hold).work?.claim_name,'lookout');
-  const result=dashboardSuperagentAction(state,{kind:'superagent-permissions',name:'lookout',grant:[],revoke:[],ownerProjects:['sample']});
-  assert.equal(result.ok,true,result.message);
+  ok(['superagent','permissions','lookout','--revoke','owner','--project','other']);
   assert.equal(queue.superagents.event(hold).work?.claim_name??null,null);
 });

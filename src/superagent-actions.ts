@@ -126,17 +126,6 @@ export function recordOwnerHold(state:string,goal:string,outcome:string|undefine
   };
 }
 
-export function recordWorkerApproval(state:string,goal:string,key:string,action:'approve'|'decline'){
-  const decision=action==='approve'?'Approved the worker request.':'Declined the worker request.';
-  try{
-    existingQueue(state,({superagents})=>{
-      const event=superagents.workerApprovalEvent(goal,key);
-      if(event)superagents.ownerAnswered(event,action,decision,undefined);
-      else if(superagents.hasSuperagents())superagents.record({superagent:'owner',action,decision,goal,result:'ok'});
-    });
-  }catch{console.error('Could not record the owner’s action in the watcher queue.');}
-}
-
 /**
  * The owner starts a settled plan that waited for the go. Once that answer is given, it settles the plan's planning hold
  * for every superagent event raised for it (#38). A refused start leaves the hold and its claim alone.

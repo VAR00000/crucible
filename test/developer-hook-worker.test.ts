@@ -14,7 +14,8 @@ import {GitDelivery} from '../src/git.ts';
 import {readInvocationResult,type Invocation} from '../src/herdr.ts';
 import {roleInvocationPolicy} from '../src/role-invocation-policy.ts';
 import {roleResult} from '../src/role-result.ts';
-import {invocationProof,type InvocationOutcome} from '../src/temporal/invocation-workflow.ts';
+import {invocationProof} from '../src/temporal/invocation-workflow.ts';
+import {type InvocationOutcome} from '../src/temporal/invocation-types.ts';
 import {bundledNpmCli} from '../src/npm-cli.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';

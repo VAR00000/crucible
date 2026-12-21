@@ -4,7 +4,7 @@ import {recordSetupCheckResults} from './setup-checks.ts';
 import {loadProject,requiredProjectChecks,type Project} from './project.ts';
 import {localProjectGit} from './project-setup-findings.ts';
 import type {FactoryStore} from './store.ts';
-import {approvalCommand,dashboardApprovalUrl,describeCheckChanges,contentHash,recoverApprovedChecks,registeredFile,startCheckPolicy} from './superagent-start.ts';
+import {approvalCommand,describeCheckChanges,contentHash,recoverApprovedChecks,registeredFile,startCheckPolicy} from './superagent-start.ts';
 import {invocationTimeouts} from './timeouts.ts';
 import {WatchQueue} from './watch-queue.ts';
 
@@ -55,7 +55,7 @@ export async function noticeStaleStartGrants(state:string,store:FactoryStore,{go
       const id=createHash('sha256').update(JSON.stringify([name,project,commit,hash])).digest('hex').slice(0,32);
       const reason=`The start grant for ${name} is now stale: goal ${goal} delivered a change to the checks of project ${project} `+
         `(${detail}). The next intake will be refused until the owner re-approves. Tell the owner now. After reviewing the checks, `+
-        `the owner can re-approve with one click on ${dashboardApprovalUrl}, or with ${approvalCommand(state,name,project)}`;
+        `the owner can re-approve with ${approvalCommand(state,name,project)}`;
       if(queue.noticeStaleStartGrant({id,superagent:name,project,goal,reason}))sent++;
     }
   }finally{queue.close();}

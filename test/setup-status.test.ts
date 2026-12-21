@@ -163,7 +163,7 @@ test('setup status distinguishes empty, existing code without checks, ready and 
     queue.superagents.permissions('listener',['start'],[],{project:'sample',snapshot:{project:'sample'} as ProjectStartGrant});
     const connected=await read('sample');
     assert.equal(connected.superagent.owner.status,'missing');
-    assert.match(connected.superagent.owner.reason,/listener is connected but cannot act as owner.*in their own terminal.*dashboard Superagent page.*crucible setup decline owner/);
+    assert.match(connected.superagent.owner.reason,/listener is connected but cannot act as owner.*in their own terminal.*crucible setup decline owner/);
     queue.superagents.permissions('listener',['owner'],[],{project:'sample'});
     const owner=await read('sample');
     assert.equal(owner.superagent.owner.status,'done');

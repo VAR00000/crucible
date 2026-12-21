@@ -13,4 +13,6 @@ export function projectPage(h:(tag:string,attributes:unknown,...children:unknown
   details?:Awaited<ReturnType<typeof readDashboardProject>>;
   snapshot:DashboardView;id:string;days:7|30;now:number;windowControl?:unknown;selection?:string;
   selectMetric?:(id:string)=>void;openTicket?:(target:{detail:string;ticket?:string;check?:string})=>void;
+  /** The Rules section's tab and selection; without it the section is left out. */
+  rulesState?:import('./rules-view.js').RulesState;selectRules?:(change:Partial<Record<'rules'|'rule'|'delivery'|'checks',string>>)=>void;
 }):unknown[];

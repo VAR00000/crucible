@@ -12,7 +12,6 @@ import * as activities from '../../src/temporal/activities.mjs';
 import {suppliedAssignment} from '../../src/invariant-verdict.ts';
 import {coverlet} from '../coverlet-report.ts';
 import {readInvocationInput} from '../../src/invocation-input.ts';
-import {performAction} from '../../src/dashboard-actions.ts';
 import {HerdrAdapter} from '../../src/herdr.ts';
 import {brief,goAsk,routeQuestion,scenario,withWorker} from './prod-harness.mjs';
 
@@ -188,8 +187,12 @@ test('prod scenario: a power-off kills the Verifier, the Factory is paused and r
     },180_000);
     assert.ok(reviews.length>=2,'the Verifier ran again before the hold: '+reviews.length);
     const way=(need.needs??[need.need]).flatMap(item=>item.suggestions).find(item=>item.label==='Run the review again');
-    const result=await performAction(s.state,{kind:'amend',intake:goal.id,outcome:way.outcome,hold:way.hold,answer:way.answer,revision:need.revision},{launch:args=>s.owner(args)});
-    assert.ok(result.ok,result.message);
+    // The owner answers the hold in the superagent chat (the dashboard is read-only, #976): `crucible superagent answer` on its event.
+    const event=s.queue.superagents.snapshot().events.find(item=>item.event.kind==='needs-owner'&&item.event.goal===goal.id&&item.status!=='handled');
+    assert.ok(event,'the hold raised a superagent event');
+    const file=join(s.state,'run-review-again.json');
+    writeFileSync(file,JSON.stringify({answer:way.answer,reason:'Run the review again.'}));
+    await s.owner(['superagent','answer',event.event.id,file,'--json']);
     // The answer runs the review again, and it passes.
     await s.waitFor('the review to pass after the answer',async()=>s.goalOf(await s.poll(),goal.id)?.outcomes?.some(outcome=>outcome.reviews?.some(review=>review.pass))||undefined,120_000);
     assert.equal(reviews.length,5,'the Verifier ran four times (all vanished) and once more on the owner\'s answer');

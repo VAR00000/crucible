@@ -67,10 +67,15 @@ export function securitySectionFindings(review:unknown,verdict:Record<string,unk
 }
 
 /** What the conformance review at a stage boundary (the final review of a planned goal) looks for (#562). */
-export const conformanceKinds=['drift','vacuous-check','scaling-risk'] as const;
+export const conformanceKinds=['drift','vacuous-check','scaling-risk','uncovered'] as const;
 export interface ConformanceFinding {kind:typeof conformanceKinds[number];summary:string;acceptance:string}
 
-export const conformanceGuidance='\nThis final review closes a stage, so it is also its conformance review. Compare the delivered code with ARCHITECTURE.md, the decision records and .factory/contract.yaml where they exist. Add top-level "conformance":[{"kind":"drift|vacuous-check|scaling-risk","summary":"one line","acceptance":"the observable result that fixes it"}] (use [] when you find none): drift is a documented rule, interface or decision the code no longer matches; vacuous-check a configured check or test that cannot fail for the rule it claims; scaling-risk a cost that grows past its budget with expected data or load, or past a growth estimate ARCHITECTURE.md records. These are not findings; the Factory files each as a follow-up ticket. Report a regression or acceptance failure in findings as usual.';
+export const conformanceGuidance='\nThis final review closes a stage, so it is also its conformance review. Compare the delivered code with ARCHITECTURE.md, the decision records and .factory/contract.yaml where they exist. Add top-level "conformance":[{"kind":"drift|vacuous-check|scaling-risk|uncovered","summary":"one line","acceptance":"the observable result that fixes it"}] (use [] when you find none): drift is a documented rule, interface or decision the code no longer matches; vacuous-check a configured check or test that cannot fail for the rule it claims; scaling-risk a cost that grows past its budget with expected data or load, or past a growth estimate ARCHITECTURE.md records; uncovered a new behaviour this stage added that no configured check, invariant in scope or eval would catch if it broke (for example a new module outside every invariant scope, or a new model prompt with no eval). These are not findings; the Factory files each as a follow-up ticket. Report a regression or acceptance failure in findings as usual.';
+
+/** How a filed follow-up ticket names what the conformance review found. */
+export const conformanceDescriptions:Record<ConformanceFinding['kind'],string>={drift:'drift between the documents and the code',
+  'vacuous-check':'a check that cannot fail for the rule it claims','scaling-risk':'a scaling risk',
+  uncovered:'new behaviour that no check, invariant or eval would catch if it broke'};
 
 /** The verdict's conformance list, or undefined when it is missing or malformed. */
 export function conformanceFindings(value:unknown):ConformanceFinding[]|undefined{
@@ -116,8 +121,7 @@ export async function fileConformanceTickets(project:{repo:string;tracker?:Track
       if(!found.ok){filed.push({...item,failed:found.reason});continue;}
       if(found.value){filed.push({...item,url:found.value.url});continue;}
       const created=await tracker.create({title:item.summary.split(/(?<=[.!?])\s/,1)[0]!.slice(0,200),acceptance:[item.acceptance],
-        body:[`The conformance review at the end of a stage found ${item.kind==='drift'?'drift between the documents and the code'
-          :item.kind==='vacuous-check'?'a check that cannot fail for the rule it claims':'a scaling risk'}.`,item.summary,
+        body:[`The conformance review at the end of a stage found ${conformanceDescriptions[item.kind]}.`,item.summary,
         acceptanceSection([item.acceptance]),marker].join('\n\n')});
       filed.push(created.ok?{...item,url:created.value.url}:{...item,failed:created.reason});
     }catch(error){filed.push({...item,failed:String(error)});}

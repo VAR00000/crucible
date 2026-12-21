@@ -22,7 +22,7 @@
 - The dashboard is first-class: the owner follows the Factory there. Any change to goal, assignment, outcome or ticket state keeps the dashboard correct and is covered by a test in `test/dashboard.test.ts`.
 - Work test-first: observe a meaningful failing test before production changes. Exercise real temporary Git repositories and SQLite stores where relevant.
 - A fix for an owner-reported bug (public issue) also adds a production scenario in `test/temporal/prod-scenarios*.test.mjs` (the newest file; start another before one nears the 15-minute per-file limit) that replays the reported steps end to end. See [production scenarios](docs/ENGINEERING.md#production-scenarios).
-- A new owner or superagent action, hold kind or way out joins the day-in-the-life random walk, and a reported stuck state becomes a stuck-state oracle rule. Before a canary, the live day-in-the-life run on the candidate ends with no findings: one run per canary candidate, not per change, which is the live scenario that closes a canary's evidence gap. See [day in the life](docs/ENGINEERING.md#day-in-the-life).
+- A new owner or superagent action, hold kind or way out joins the day-in-the-life random walk, and a reported stuck state becomes a stuck-state oracle rule. Before a canary, the live day-in-the-life run on the candidate ends with no findings: one run per canary candidate, not per change, which is the live scenario that closes a canary's evidence gap. Run the [portal walk](docs/ENGINEERING.md#portal-walk) (`scripts/portal-walk/walk.mjs`) with each candidate's live run, or on request, and triage every wrong answer: a dashboard bug gets a ticket and a scripted test; a question or grading bug is fixed in the script. See [day in the life](docs/ENGINEERING.md#day-in-the-life).
 - Use `npm run test:changed` for focused development verification. Preview it with `npm run test:changed -- --dry-run`. If the selection is broad or misses the changed behavior, name focused files through the harness (`npm test -- test/example.test.ts`). Run one test command at a time.
 - The Runner executes the fast and complete suite gates through configured checks, using hosted CI where configured. `npm run check` and `npx tsc -p src/temporal/tsconfig.json --noEmit` must pass. For manual pre-merge or activation verification, see [manual suite gates](docs/ENGINEERING.md#manual-suite-gates).
 - Skip tests that lack a required SDK, CLI or sign-in and report the reason. Fix a test file that takes more than a few minutes without extending its timeout.
@@ -35,6 +35,10 @@
 - Maintain one writer per assignment, isolated concurrent worktrees, accountable integration ownership, fenced stale invocations and durable recovery. Preserve existing work, permissions and explicit pauses across restart.
 - Reuse existing recovery mechanisms and evidence. Do not duplicate implemented fixes or relaunch successful work without a concrete regression.
 - Never reset, overwrite or force-push over user or concurrent work.
+
+## Review
+
+- Reviewers of a pull request to this repository read [REVIEW.md](REVIEW.md) first: what counts as failure here, the known regression areas, the evidence a finding needs and what to skip. Keep it short and current, and explain why for each rule.
 
 ## Resource and inference discipline
 
@@ -49,7 +53,7 @@
 A routine run from Claude cloud (the owner schedules it; never create a scheduled task from here) keeps `upstream.json` current. Each week, in a work branch of a separate worktree:
 
 1. Run `npm run upstream:check` and bump what it lists in `upstream.json` (Codebase Memory, Herdr Core with checksums from `releases.herdr.dev/core/<version>/manifest.json`, Temporal CLI, the four Temporal images with digests). Run `npm run upstream:sync`. Keep PostgreSQL on its major.
-2. Check what the report does not cover: new 24.x Node patches (CI picks them up; flag a new LTS major for a deliberate bump), the newest Claude, Codex and Copilot CLI versions (run the backend tests against them), `npm run update:skills` (flag changed upstream originals of skills and worker adaptations for review), and new Claude models for `claudePrices` in `src/cost-budget.ts`.
+2. Check what the report does not cover: new 24.x Node patches (CI picks them up; flag a new LTS major for a deliberate bump), the newest Claude, Codex and Copilot CLI versions (run the backend tests against them), `npm run update:skills` (flag changed upstream originals of skills and worker adaptations for review), and new Claude models for `claudePrices` in `src/cost-budget.ts`. When the default worker model changes, run the [prompt audit](docs/ENGINEERING.md#role-prompt-budgets-and-audit).
 3. Include the open Dependabot groups (npm, GitHub Actions, compose images). A Dependabot compose PR changes `compose.yaml` but not `upstream.json`: update `upstream.json` in the same PR (`npm run upstream:sync` goes the other way), because `test/upstream-pins.test.ts` stays red until both agree. Run the full Windows CI export, review with Opus, and merge on green under the normal ticket rules. The bump ships with the next canary. Doctor and setup never warn about version drift.
 
 ## Releasing a canary
@@ -69,4 +73,4 @@ Publish only when the owner asks. The full flow, stable promotion and the smoke 
 - Keep instructions short, direct, current and actionable. Replace obsolete rules; never append dated overrides, incident history or completed milestones.
 - Inline the minimum relevant rules and exact contracts from referenced documents when needed for routine execution. Do not embed whole documents, repeat shared guidance or require unnecessary reference reads.
 - Define shared rules once in the common guidance actually supplied to the relevant agents; retain role-specific authority, tool contracts and output schemas. Do not assume a reference is automatically loaded.
-- Remove redundant prose when adding instructions; preserve behavior and check affected prompt contracts.
+- Remove redundant prose when adding instructions; preserve behavior and check affected prompt contracts. Capped prompts are listed by `npm run prompt:budget`.

@@ -61,7 +61,7 @@ export type SuperagentEventView={event:WatchEvent;status:'pending'|'claimed'|'ha
   deferred?:{by:string;since:string;reason:string;goal?:string;until?:string;
     hold?:{type:NonNullable<WatchCandidate['holdType']>;id?:string;outcome?:string}}};
 export type SuperagentSnapshot={detectorHeartbeat:string|null;/** When the server computed every registration's `reach` (#928): the page shows its age and never presents an old answer as current. */reachCheckedAt?:string;/** The server's own time when it sent the snapshot, so the page never compares the server's clock with its own (#928). */reachServedAt?:string;registrations:SuperagentRegistration[];schedules:SuperagentSchedule[];
-  events:SuperagentEventView[];log:SuperagentAction[];/** With a windowed log (#926): how many rows the log holds and the newest id. */logTotal?:number;logHead?:number|null;/** The newest result per event over the whole log. */outcomes?:Record<string,string>;answers?:SuperagentAction[];/** Owner warnings the queue raises itself (self-approvals, public #67). */notices?:string[];permissions?:readonly SuperagentPermission[]};
+  events:SuperagentEventView[];log:SuperagentAction[];/** With a windowed log (#926): how many rows the log holds and the newest id. */logTotal?:number;logHead?:number|null;/** The newest result per event over the whole log. */outcomes?:Record<string,string>;/** Each actor's newest decisions and changes over the whole log (#978). */recentActions?:Record<string,SuperagentAction[]>;answers?:SuperagentAction[];/** Owner warnings the queue raises itself (self-approvals, public #67). */notices?:string[];permissions?:readonly SuperagentPermission[]};
 export type SuperagentEscalation=(event:WatchEvent,superagent:string,reason:string,now:number)=>void;
 const pickupMissed='Pick-up deadline missed.';
 /** How the action log names a claim's session run: a fingerprint, so the log never holds the chat's session-derived run itself (#76 review). */
@@ -574,9 +574,9 @@ export class SuperagentQueue {
     return rows.map(row=>{
       const body=JSON.parse(row.body) as SuperagentAction,project=/^Project (.*)$/m.exec(body.decision??'')?.[1]??'a project',weakened=/^Weakened: (.*)$/m.exec(body.decision??'')?.[1];
       if(body.action==='act as owner')
-        return `Action log entry #${row.id}: Superagent ${row.superagent} used owner authority: ${body.decision??'an owner command'}. Review it in the action log on the Superagent page, then mark this notice handled.`;
+        return `Action log entry #${row.id}: Superagent ${row.superagent} used owner authority: ${body.decision??'an owner command'}. Review it in the action log on the Superagent page, then mark this notice handled with crucible notify handled.`;
       return `Action log entry #${row.id}: Superagent ${row.superagent} used owner authority: ${body.action==='self-approve start'?(/^First start grant$/m.test(body.decision??'')?'granted itself a start grant':'re-approved its own start grant'):'changed its own permissions'} for ${project}. `+
-        (weakened?`Checks weakened: ${weakened}. `:'')+`Review it in the action log on the Superagent page, then mark this notice handled.`;
+        (weakened?`Checks weakened: ${weakened}. `:'')+`Review it in the action log on the Superagent page, then mark this notice handled with crucible notify handled.`;
     });
   }
 
@@ -678,7 +678,7 @@ export class SuperagentQueue {
 
   require(name:string,permission:SuperagentPermission,action:string=permission,event?:string,now=Date.now(),who?:string){
     if(this.get(name,now).permissions.includes(permission))return;
-    this.refuse(name,action,`Missing permission '${permission}'. The owner can run: crucible superagent permissions ${name} --grant ${permission}, or tick it on the dashboard Superagent page.`+
+    this.refuse(name,action,`Missing permission '${permission}'. The owner can run: crucible superagent permissions ${name} --grant ${permission}.`+
       (who?' '+who:''),event,now);
   }
 
@@ -1208,6 +1208,28 @@ export class SuperagentQueue {
       throw Error(`Already resolved by ${resolution.actor} at ${resolution.at}: ${resolution.decision}`);
   }
 
+  /** Before a way out is taken on a needs-owner event (#973): it is open, and a superagent holds its claim; the owner needs none. */
+  beginOwnerWay(id:string,actor:SuperagentActor|undefined,now=Date.now()){
+    return this.withWork(id,actor,now,({event,work,resolution})=>{
+      this.assertNotResolvedByAnother(resolution,actor);
+      if(event.kind!=='needs-owner'||!event.goal)throw Error('Only an owner hold of a goal takes this answer.');
+      if(work?.handled!=null)throw Error('This event was already handled.');
+      if(actor)this.requireClaim(work,actor,now);
+      return event;
+    });
+  }
+
+  /** After the way out ran: the event is handled, its claim cleared, and a claimant told who resolved it. */
+  finishOwnerWay(id:string,by:string,way:string,reason:string,delegated:boolean,now=Date.now()){
+    this.withWork(id,undefined,now,({seq,event,work})=>{
+      this.db.prepare(`INSERT INTO watch_superagent_work(seq,handled) VALUES (?,?) ON CONFLICT(seq) DO UPDATE SET handled=excluded.handled WHERE handled IS NULL`)
+        .run(seq,now);
+      this.clearClaim(seq);
+      const record=this.append({superagent:by,event:id,action:'superagent answer',decision:way,reason,result:'handled',...delegated?{authority:'owner' as const}:{}},now);
+      this.recordResolution(seq,event,work,record,now);
+    });
+  }
+
   private recordResolution(seq:number,event:WatchEvent,work:Work|undefined,record:SuperagentAction,now:number){
     const resolution:EventResolution={actor:record.superagent,at:record.time,decision:record.decision??record.reason??''};
     this.db.prepare('UPDATE watch_superagent_work SET resolution=?,displaced_claim=NULL WHERE seq=?').run(this.output.json(resolution),seq);
@@ -1485,10 +1507,8 @@ export class SuperagentQueue {
   }
 
   /** For an escalation, `openHold` names the owner hold it escalated when that hold is still open (#76 review). */
-  complete(id:string,actor:SuperagentActor,reason:string,now=Date.now(),intake?:string):{openHold?:string}{
+  complete(id:string,actor:SuperagentActor,reason:string,now=Date.now()):{openHold?:string}{
     return this.withWork(id,actor,now,({seq,event,work,resolution})=>{
-      if(intake!==undefined&&(event.kind!=='start-request'||!/^[A-Za-z0-9_-]{1,80}$/.test(intake)))
-        throw Error('Only a start-request completes with the ID of the intake it started.');
       this.assertNotResolvedByAnother(resolution,actor);
       this.requireClaim(work,actor,now);
       if(event.kind==='escalation'){
@@ -1504,8 +1524,6 @@ export class SuperagentQueue {
       if(event.kind==='needs-owner')throw Error('An owner hold is completed through its decision or by the owner.');
       if(work?.handled!=null)throw Error('This event was already handled.');
       this.db.prepare('UPDATE watch_superagent_work SET handled=? WHERE seq=?').run(now,seq);
-      // The dashboard links the request to the goal it started through the event's own record.
-      if(intake!==undefined)this.db.prepare(`UPDATE watch_events SET body=json_set(body,'$.startRequest.intake',?) WHERE seq=?`).run(intake,seq);
       closeHandledWatchWarning(this.db,id,now,true);
       this.clearClaim(seq);
       const record=this.append({superagent:actor.name,event:id,action:'complete',reason,result:'handled'},now);
@@ -1547,13 +1565,6 @@ export class SuperagentQueue {
   /** The watch keys an event was raised under, so an answer can find the request behind it. */
   eventKeys(id:string):string[]{
     return (this.db.prepare('SELECT s.key FROM watch_seen s JOIN watch_events e USING(seq) WHERE e.id=?').all(id) as {key:string}[]).map(row=>row.key);
-  }
-
-  workerApprovalEvent(goal:string,key:string){
-    // The stable key still identifies the request if the watcher has closed it since the answer was written.
-    const row=this.db.prepare(`SELECT e.id FROM watch_seen s JOIN watch_events e USING(seq)
-      WHERE s.key=? AND e.goal=? AND e.kind='needs-owner' AND e.hold_type='worker'`).get(key,goal);
-    return row?String(row.id):undefined;
   }
 
   record(input:ActionInput,now=Date.now()){return this.transact(()=>this.append(input,now));}
@@ -1629,7 +1640,7 @@ export class SuperagentQueue {
       this.db.prepare(`INSERT INTO watch_superagent_work(seq,warning_handled_at)
         SELECT seq,? FROM watch_events WHERE id=? ON CONFLICT(seq) DO UPDATE SET warning_handled_at=excluded.warning_handled_at
         WHERE warning_handled_at IS NULL`).run(now,source);
-      // The owner dealt with a missed Start work request (sent it directly, or dropped it): a late pick-up must not start it twice.
+      // A Start work request left from before the read-only dashboard (#976): once the owner dealt with it, a late pick-up must not start it twice.
       this.db.prepare(`UPDATE watch_superagent_work SET handled=?,claim_name=NULL,claim_run=NULL,lease_until=NULL
         WHERE handled IS NULL AND seq=(SELECT seq FROM watch_events WHERE id=? AND kind='start-request')`).run(now,source);
       this.append({superagent:by,event:id,action:'mark warning handled',result:'handled',...reason?{reason}:{},...by!=='owner'?{authority:'owner' as const}:{}},now);

@@ -1,23 +1,13 @@
 // The Orchestrator proposes a decision for a stopped ticket. The runtime validates it and asks an independent reviewer
-// to check a proposed rule against the captured requirements before it can apply automatically.
+// to check a proposed rule against the captured requirements; the owner decides every rule, split and narrowing (#970).
 
 import {closedCaseBlock,formatCaseBlock,type ClosedCase} from './closed-cases.ts';
 
 export type TriageStop = 'replan'|'decision'|'recheck'|'repairs-spent'|'narrowing';
-export type Autonomy = 'ask'|'conservative';
 export const DEFAULT_NARROWING_ROUNDS = 2;
-export interface TriageSettings {autoApply?:boolean;narrowingRounds?:number}
-export interface TriageAutoApplyDecision {wouldApply:boolean;reason:string}
+/** autoApply is always false when present: only start grants made before #970 carry it. */
+export interface TriageSettings {narrowingRounds?:number;autoApply?:false}
 
-export function parseTriageSettings(value:unknown):TriageSettings {
-  const settings=value as Record<string,unknown>;
-  if(!settings||typeof settings!=='object'||Array.isArray(settings)||Object.keys(settings).some(key=>key!=='autoApply'&&key!=='narrowingRounds')||
-    settings.autoApply!==undefined&&typeof settings.autoApply!=='boolean')throw Error('triage.autoApply must be a boolean');
-  const rounds=settings.narrowingRounds;
-  if(rounds!==undefined&&(typeof rounds!=='number'||!Number.isSafeInteger(rounds)||rounds<1))
-    throw Error('triage.narrowingRounds must be a positive integer');
-  return {autoApply:settings.autoApply as boolean|undefined,...(rounds===undefined?{}:{narrowingRounds:rounds as number})};
-}
 
 export interface NarrowingFinding {id:string;summary:string;acceptance:string}
 export interface NarrowingEvidence {rounds:number;findings:NarrowingFinding[]}
@@ -35,13 +25,18 @@ export interface TriageContext {
   checkSetup?:true;
   /** The project's architecture document, ADRs and house rules, bounded. */
   architecture?:string;
-  recurringClass?:string; autonomy:Autonomy;
+  recurringClass?:string;
+  /** Recorded only by workflows started before 1.4.3 (#970); replay of those histories reads it. */
+  autonomy?:'ask'|'conservative';
   requireCaseList?:true;
   caseList?:ClosedCase[]|null;
   /** Orchestrator decisions already made on this ticket, across its reruns. */
   rulings:number;
   bounded?:true;
+  /** Recorded only by workflows started before 1.4.3, always false there (#970); replay of those histories reads it. */
   autoApply?:boolean;
+  /** Set by current workflows (#970): the owner decides every proposal, with no ruling review or dry run before it. */
+  ownerDecides?:true;
   afterRuling?:true;
   priorRules?:string[];
   contradiction?:{decision:string;cites:string;finding:string};
@@ -143,7 +138,7 @@ export function triagePrompt(context:TriageContext):string {
     'Return one JSON object with "decision" set to exactly one of:',
     '- "recheck" {why}: only for a check failure that is environmental.',
     '- "rule" {title, mechanism, rule, readingPoint, test, verifier, narrows, conservative, nowRejected, nowAccepted, acceptanceLinesTouched,',
-    ...(context.bounded?['  invariantsTouched, verifierScope}: settles the class. Only conservative rules can apply automatically. They preserve all obligations and the public contract.']
+    ...(context.bounded?['  invariantsTouched, verifierScope}: settles the class. Propose conservative rules: the owner decides each one. They preserve all obligations and the public contract.']
       :['  invariantsTouched, verifierScope}: settles the repeated class. Allowed only when conservative: it narrows accepted input or behaviour in',
         '  the direction the architecture and ADRs already chose, weakens no invariant, check or acceptance criterion, and changes no public contract.']),
     context.bounded?'  rule: the rule in a few lines; readingPoint: where the shared rule is used; test: a generated test through the'
@@ -152,7 +147,7 @@ export function triagePrompt(context:TriageContext):string {
     '  nowRejected: what was accepted before and is refused after; nowAccepted: what is newly accepted ([] if conservative);',
     context.bounded?'  acceptanceLinesTouched and invariantsTouched: verbatim lines clarified or made stricter. Preserve every obligation.'
       :'  acceptanceLinesTouched: acceptance lines it reinterprets, verbatim ([] if conservative); invariantsTouched ([] if conservative);',
-    '  verifierScope: what the Verifier stops or starts judging. An independent reviewer checks the ruling against the brief before it applies.',
+    '  verifierScope: what the Verifier stops or starts judging. The owner approves the ruling before it applies.',
     ...(context.requireCaseList?[
       'For a rule, split or narrowing that settles the repeated class, include caseBlock as a string containing one fenced crucible-cases JSON block.',
       formatCaseBlock([{id:'short-id',text:'One concrete case the ticket must satisfy'}]),
@@ -352,14 +347,14 @@ function weakening(decision:Ruling|Split, {brief,bounded}:TriageContext):string|
 /** One owner question whose recommended answer is the Orchestrator's proposal, carrying it as the decision to record. */
 export function askAbout(decision:Ruling|Split, context:TriageContext, problem:string, recommend=true):AskOwner {
   const bounded=decision.kind==='rule'&&context.bounded;
-  const autoApplyOff=problem==='automatic application is off';
+  const ownerDecides=problem==='automatic application is off';
   const estimate=(items:string[],verb:string)=>items.length?`${verb} ${items.join(', ').replace(/\.$/,'')}.`:'';
   const plainReason=/newly accepts/.test(problem)?'The proposed rule would allow something previously refused.'
     :/already works/.test(problem)?'The proposed rule changes how the product works today.'
     :/same model family|unavailable|model identity/.test(problem)?'The proposal still needs an independent check.'
     :problem==='unbounded'?'The proposal leaves the inputs it covers open-ended.'
     :/widens the scope/.test(problem)?'The proposal expands what the current rule covers.'
-    :autoApplyOff?'This proposal needs your decision.'
+    :ownerDecides?'This proposal needs your decision.'
     :/project asks/.test(problem)?'This project leaves the choice to you.'
     :/already settled/.test(problem)?'The project has already tried several changes to the rules.'
     :'The review could not confirm that the proposal preserves the existing rules.';
@@ -374,7 +369,7 @@ export function askAbout(decision:Ruling|Split, context:TriageContext, problem:s
       decision.scope?.residualRisk?`Remaining risk: ${decision.scope.residualRisk}`:'',
       `Where it applies: ${decision.readingPoint}`,`How to test it: ${decision.test}`,decision.verifier,decision.narrows].filter(Boolean).join('\n\n'),
     why:plainReason,
-  }:decision.kind!=='rule'&&context.autoApply===false&&recommend?{
+  }:decision.kind!=='rule'&&context.autoApply!==true&&recommend?{
     summary:[decision.title,`This ticket keeps ${decision.acceptance.join(' ')}`,`A separate ticket covers ${decision.remainder.outcome}.`],
     fullRule:[['This ticket keeps',...decision.acceptance].join('\n'),
       ['Separate ticket',decision.remainder.outcome,...decision.remainder.acceptance].join('\n'),decision.separable].join('\n\n'),
@@ -403,7 +398,6 @@ export function triageOwnerReason(context:TriageContext,decision?:Ruling|Split):
   const reason=decision&&decision.kind!=='narrow'?weakening(decision,context):undefined;
   if(reason)return reason;
   if(context.rulings>=MAX_ORCHESTRATOR_RULINGS)return `the Orchestrator already settled ${context.rulings} points of this ticket`;
-  if(context.autonomy==='ask')return 'the project asks the owner before the Orchestrator settles anything';
 }
 
 const continueAcceptance=(narrowing:boolean):Suggestion=>({id:'',label:'Keep the acceptance',recommended:true,

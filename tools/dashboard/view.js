@@ -231,6 +231,32 @@ function approvalControls(approval) {
   ];
 }
 
+const chatTools = {claude:'Claude',codex:'Codex',copilot:'Copilot'};
+export const connectCommand = 'crucible superagent connect --session "<chat name>" --as <superagent>';
+/** The chats that hold the needs under Needs you, from the view model (#977), each once; undefined when no need says (superagent state unread). */
+export function needChats(view) {
+  const seen = new Map();
+  let known = false;
+  for (const goal of list(view?.needsYou)) for (const need of [goal?.need,...list(goal?.needs),...list(goal?.outcomes).map(outcome=>outcome?.need)]) {
+    if (Array.isArray(need?.chats)) known = true;
+    for (const chat of list(need?.chats)) if (chat?.session) seen.set(JSON.stringify([chat.tool,chat.session]),chat);
+  }
+  return known ? [...seen.values()] : undefined;
+}
+/**
+ * Where the owner answers (#977): the backend and name of each superagent chat that holds it, or that no chat is connected and how to
+ * connect one, or just the chat when superagent state could not be read (chats undefined). `h` builds the element, so both layouts and the tests share the words.
+ */
+export function answerWhere(h, chats) {
+  // Unread superagent state is not "none connected".
+  if (chats===undefined) return h('p',{class:'answer-where','data-chat':'unknown'},'Answer in your superagent chat.');
+  const held = list(chats).filter(chat=>chat?.session);
+  if (!held.length) return h('p',{class:'answer-where','data-chat':'none'},'No superagent chat connected. Connect one from your chat with ',
+    h('code',null,connectCommand),', then answer there.');
+  const names = [...new Set(held.map(chat=>(chatTools[chat.tool]??'Superagent')+' chat “'+chat.session+'”'))];
+  return h('p',{class:'answer-where','data-chat':'connected'},'Answer in your superagent chat: '+names.join(' or ')+'.');
+}
+
 /**
  * Needs you contract for both layouts.
  * R1. One case per need, keyed by goal ID, outcome key (or "goal"), and need ID (or kind).
@@ -415,7 +441,6 @@ export function pipelineLanes(item={}, card) {
   if (rulingInProgress) {
     const pending = steps.findIndex(step=>step.state==='todo');
     const future = [{name:'Waiting for you',state:'todo'}];
-    if (value.label==='Preparing a ruling') future.unshift({name:'Ruling review',state:'todo'});
     steps.splice(pending<0?steps.length:pending,0,...future);
   }
   const decisions=new Map();
@@ -685,16 +710,6 @@ export function activitySummary(activity, currentRole='') {
   if (activity.role==='Developer') return 'working on the ticket';
   return 'working';
 }
-/** What one live ticket does now, in a few words: "repair round 2", "reviewing", "check 2 of 3 running". */
-function doing(item,step='') {
-  if (item.phase==='repairing') return 'repair round '+(item.rounds||1);
-  if (/approval/.test(step)) return 'waits for your approval';
-  if (/terminal prompt/.test(step)) return 'waits at a terminal prompt';
-  if (item.state==='waiting') return 'waits for '+lower(step.replace(/^Waiting:\s*/i,'').replace(/^Waiting for\s+/i,''));
-  if (/^Verifier/.test(step)) return 'reviewing';
-  if (/^Developer working/.test(step)) return 'implementing';
-  return lower(step.replace(/^(Developer|Verifier|Orchestrator) /,''));
-}
 /** What runs now: one row per live ticket of a request (a split request can run several), with its role, what it does, since when and its worker's latest activity. */
 export function liveRows(goal) {
   const cases = ownerCases(goal), outcomes = list(goal.outcomes);
@@ -705,7 +720,6 @@ export function liveRows(goal) {
     const tickets = list(goal.tickets);
     return [{goal,ownerCase:card,ticket:tickets.map(ticket=>ticket.label).join(' '),title:tickets.length?tickets.map(ticket=>ticket.title).join(' · '):goal.title,phase,value,
       role:roleOf(value.stepStatus)||(goal.state==='planning'?'Orchestrator':''),
-      doing:goal.state==='planning'?lower(value.stepStatus.replace(/^Orchestrator /,'')):doing(goal,value.stepStatus),
       since:goal.since??goal.startedAt,tail:goal.tail}];
   }
   return live.flatMap(outcome=>{
@@ -714,12 +728,12 @@ export function liveRows(goal) {
     const card = outcomeCase(goal,outcome,cases), value = outcomeStatus(outcome,card);
     // The ticket column holds only a tracker label; an untracked ticket shows its title once, in the title column.
     const lead = {goal,outcome,ownerCase:card,ticket:trackerLabelOf(outcome)??'',title:outcome.title||outcome.key,phase,value,
-      role:owner?'':roleOf(outcome.step),doing:owner?value.stepStatus:doing({...outcome,phase},outcome.step),
+      role:owner?'':roleOf(outcome.step),
       since:outcome.since??goal.since,tail:owner?undefined:outcome.tail??(outcomes.length===1?goal.tail:undefined),
       ...(outcome.decided?{decided:outcome.decided}:{})};
     // A ticket with a team: its contributors run in parallel, each on a sub-row with its own live line.
     return [lead,...(owner?[]:list(outcome.team)).map(member=>({goal,outcome,ticket:'',title:'↳ '+member.name,phase,value,
-      role:member.tail?.role??'Developer',doing:'contributing',since:lead.since,tail:member.tail,sub:true}))];
+      role:member.tail?.role??'Developer',since:lead.since,tail:member.tail,sub:true}))];
   });
 }
 const spendNumber = new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
@@ -743,13 +757,16 @@ export function spendText(total, cap, hasRecords=true) {
   return pending.length?value+' · '+pending.join(', '):value;
 }
 
+/** The first line of the goal's own title, cut near 80 characters. */
+function goalTitleLine(goal) {
+  const line = (text(goal.title)??'').split(/\r?\n/)[0].trim();
+  return line.length>80 ? line.slice(0,79).replace(/\s+\S*$/,'')+'…' : line;
+}
 /** A goal's own row: one ticket stands for it; otherwise it is labelled Goal and named by its tickets, never the planning sentence (#677). */
 export function goalRowLabel(goal) {
   const outcomes = list(goal.outcomes), single = outcomes.length===1 ? outcomes[0] : undefined;
   const titles = [...new Set(outcomes.map(item=>text(item.title,trackerLabelOf(item))).filter(Boolean))];
-  const line = (text(goal.title)??'').split(/\r?\n/)[0].trim();
-  const title = titles.length ? titles.slice(0,3).join(' · ')+(titles.length>3?' · +'+(titles.length-3)+' more':'')
-    : line.length>80 ? line.slice(0,79).replace(/\s+\S*$/,'')+'…' : line;
+  const title = titles.length ? titles.slice(0,3).join(' · ')+(titles.length>3?' · +'+(titles.length-3)+' more':'') : goalTitleLine(goal);
   const tracked = list(goal.tickets).length===1 ? text(goal.tickets[0]?.label) : undefined;
   return {ticket:single&&trackerLabelOf(single)||(!outcomes.length&&tracked)||(goal.draft?'Draft':'Goal'),title};
 }
@@ -767,15 +784,48 @@ export function queueRow(goal, outcome, live) {
     : tail ? tail.role+' '+activitySummary(tail,live?.role) : chip.headlineText ?? chip.stepStatus;
   return {id:goal.id+'/'+(outcome?.key??'')+(live?.sub?'/'+live.title:''),goal,outcome,chip,ticket,ticketIdentity,startedAt,
     project:goal.project,projectName:goal.projectName,currentStep:item.step,title:live?.title??(outcome ? outcome.title||ticketLabel(outcome) : own.title),status:chip.rowStatus,
-    role:live?.role??'',doing:live?.doing,since:live?.since,activity,updated:live?.tail?.at??item.tail?.at??goal.endedAt??item.since??goal.since??goal.startedAt,
+    role:live?.role??'',since:live?.since,activity,updated:live?.tail?.at??item.tail?.at??goal.endedAt??item.since??goal.since??goal.startedAt,
     running:outcome ? outcome.state==='running' : goal.state==='running'||(!!live&&goal.state==='planning'),
     active:outcome ? working(outcome) : goal.state==='planning'||!!live?.tail,
     ...(live?.sub?{sub:true}:{})};
 }
 
+/** The goal's recorded spend so far in a few characters: estimated dollars, tokens when no price is known (#979). */
+export function spendShort(total) {
+  if (!total) return 'None recorded';
+  if (total.costStatus==='unknown') return total.usageStatus==='unknown' ? 'Unknown' : spendAmount('tokens',total.tokens);
+  return spendAmount('usd',total.usd)+(total.costStatus==='partly unknown'?'+':'');
+}
+/** Who works on a live step: the agent role and its model, the Runner for checks, Crucible for a merge, or nobody while it waits. */
+function whoOf(goal, item, step) {
+  if (item.state==='waiting') return 'Nobody: it waits';
+  const role = roleOf(step) || (goal.state==='planning' ? 'Orchestrator' : '');
+  if (role==='Checks') return 'Runner';
+  if (role==='Merge') return 'Crucible';
+  const worker = list(goal.workers).find(worker=>worker.role===role.toLowerCase());
+  return role ? role+(worker?.model?' · '+worker.model:'') : 'Crucible';
+}
+/**
+ * Work in progress: one row per running goal (#979). Each live ticket adds its stage and who works on it; the row keeps the
+ * first one's time in that stage, opens the ticket when only one is live and the whole goal otherwise.
+ */
+function workRow(goal, entries, stalled) {
+  const lines = entries.map(({row,outcome})=>({row,ticket:outcome?trackerLabelOf(outcome)??ticketLabel(outcome):'',
+    stage:row.currentStep,who:whoOf(goal,outcome??goal,row.currentStep)}));
+  const lead = lines[0].row, single = lines.length===1, split = list(goal.outcomes).length>1;
+  const label = (line,text) => split&&line.ticket ? line.ticket+' '+text : text;
+  const own = goalRowLabel(goal), title = goalTitleLine(goal)||own.title;
+  // The Goal column names the goal; a goal of several tickets keeps them in the stage and who columns (#974).
+  return {...lead,id:goal.id,...(single?{}:{outcome:undefined}),...(split?{ticket:own.ticket,title}:{}),
+    currentStep:lines.map(line=>label(line,line.stage)).join(' · '),who:lines.map(line=>label(line,line.who)).join(' · '),
+    spend:spendShort(goal.spend),spendTitle:goal.spend?spendText(goal.spend):'No spend recorded for this goal yet.',
+    // The goal reads as running while any of its tickets is worked.
+    chip:stalled?{...lead.chip,label:'Stuck',tone:'blocked'}:lines.find(line=>line.row.chip.tone==='live')?.row.chip??lead.chip};
+}
+
 const nowSections = [
   ['needs','Needs you','inbox','attention'],
-  ['running','Running','pulse','live'],
+  ['running','Work in progress','pulse','live'],
   ['queued','Up next','wait','quiet'],
   ['delivered','Delivered in the last 24 hours','check','done'],
 ];
@@ -790,6 +840,41 @@ export function nowBoard(snapshot,blocks,trackers=new Map(),now=Date.parse(snaps
   });
 }
 
+/** Goal results the feed reports as failed; a cancel or a superseded run is the owner's own choice, not a failure. */
+const failedResults=new Set(['blocked','failed','terminated','timed-out']);
+/**
+ * Since you last looked (#980): what was delivered, what failed and what a superagent decided under owner authority after `since`,
+ * the snapshot time this browser last showed (kept in its local storage). Without one it reads the last 24 hours.
+ * Everything comes from the goal history and the superagent action log the snapshot already carries.
+ */
+export function sinceLastLooked(snapshot,since,blocks,limit=8) {
+  const from=Date.parse(since??'')||(Date.parse(snapshot.at)||Date.now())-86400_000;
+  const visible=new Set(list(blocks).map(block=>block.id)),goals=new Map(),items=[];
+  for(const goal of [...list(snapshot.needsYou),...list(snapshot.running),...list(snapshot.history)])if(!goals.has(goal.id))goals.set(goal.id,goal);
+  const after=time=>Date.parse(time??'')>from;
+  for(const goal of goals.values()){
+    const kind=goal.result==='delivered'?'delivered':failedResults.has(goal.result)?'failed':undefined;
+    if(!kind||!visible.has(goal.project)||!after(goal.endedAt))continue;
+    const row=queueRow(goal);
+    items.push({kind,at:goal.endedAt,goal:goal.id,project:goal.project,projectName:goal.projectName,ticket:row.ticket,title:row.title,text:goal.step});
+  }
+  const seen=new Set(),log=snapshot.superagent;
+  for(const row of [...list(log?.log),...list(log?.answers)]){
+    // Intents, claims and the owner's own rows are not decisions taken for the owner.
+    if(seen.has(row.id)||row.authority!=='owner'||row.superagent==='owner'||row.result==='requested'||/claim$/.test(row.action)||!after(row.time))continue;
+    seen.add(row.id);
+    const goal=row.goal?goals.get(row.goal):undefined;
+    if(goal&&!visible.has(goal.project))continue;
+    const target=goal&&queueRow(goal,list(goal.outcomes).find(outcome=>outcome.key===row.outcome));
+    items.push({kind:'decided',at:row.time,goal:goal?.id,outcome:target?.outcome?.key,project:goal?.project,projectName:goal?.projectName,
+      ticket:target?.ticket??'',title:target?.title??row.decision??row.action,text:row.decision??row.action,superagent:row.superagent,row});
+  }
+  items.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
+  const counts={delivered:0,failed:0,decided:0};
+  for(const item of items)counts[item.kind]++;
+  return {first:!Date.parse(since??''),since:new Date(from).toISOString(),counts,items:items.slice(0,limit),more:Math.max(0,items.length-limit)};
+}
+
 function nowRows(snapshot,blocks,trackers,now) {
   const results=new Map();
   const add=(row,bucket)=>{if(!results.has(row.id))results.set(row.id,{...row,bucket});};
@@ -797,10 +882,15 @@ function nowRows(snapshot,blocks,trackers,now) {
   const stalls=list(snapshot.stalls);
   const stallIds=new Set(stalls.map(stall=>stall.id));
   const stalled=(goal,outcome)=>stalls.some(stall=>stall.goal===goal.id&&stall.outcome===outcome?.key);
+  const working=new Map();
   const running=(goal,outcome,live)=>{
     const row=queueRow(goal,outcome,live);
+    // A ticket already listed under Needs you is the owner's, not part of the goal's work in progress.
+    if(results.has(row.id))return;
     const since=row.since??outcome?.since??goal.since??goal.startedAt;
-    add({...row,since,chip:stalled(goal,outcome)?{...row.chip,label:'Stuck',tone:'blocked'}:row.chip},'running');
+    const entries=working.get(goal)??[];
+    if(!entries.some(entry=>entry.outcome===outcome))entries.push({row:{...row,since},outcome,stalled:stalled(goal,outcome)});
+    working.set(goal,entries);
   };
   for(const block of blocks)for(const card of block.attention){
     if(card.answered||stallIds.has(card.content.id)||!(card.reply||card.controls.length||card.approvalControls.length))continue;
@@ -838,6 +928,15 @@ function nowRows(snapshot,blocks,trackers,now) {
     }else if(goal.active&&['not-started','waits-for-ticket'].includes(phase)&&!outcome.ticket?.closed){
       add(queueRow(goal,outcome),'queued');
     }
+  }
+  for(const [goal,entries] of working)add(workRow(goal,entries,entries.some(entry=>entry.stalled)),'running');
+  // A settled plan that waits for another goal to land is next in line, not only a draft (#974).
+  const goals=[...list(snapshot.running),...list(snapshot.needsYou),...list(snapshot.history)];
+  for(const block of blocks)for(const goal of list(block.drafts)){
+    if(!goal.waitsForGoal)continue;
+    const other=text(goals.find(item=>item.id===goal.waitsForGoal)?.title)?.split(/\r?\n/)[0].trim();
+    const row=queueRow(goal),step=other?`Plan settled; waiting for goal ${other} to land`:goal.step;
+    add({...row,ticket:'Goal',currentStep:step,activity:step,status:'Queued',chip:{...row.chip,label:'Queued',rowStatus:'Queued',stepBadge:'Queued'}},'queued');
   }
   const byTicket=new Map([...results.values()].filter(row=>row.bucket==='queued'&&row.outcome?.ticket)
     .map(row=>[JSON.stringify([row.project,trackerIdentityOf(row.outcome)]),row]));
@@ -998,12 +1097,13 @@ export function projectBlocks(view, now=Date.now(), showArchived=false) {
       tickets.length?count('delivered')+' of '+plural(tickets.length,'ticket')+' delivered':'',
       !activeGoals&&last?'last '+goalStatus(last).label.toLowerCase()+' '+ago(last.endedAt??last.since,now):'',
       info?.parallelism].filter(Boolean).join(' · ');
-    return {id,name,canStart:info?.canStart??false,orchestrator:info?.orchestrator,warnings:info?.warnings??[],running,attention,history,drafts,line,details,needsCount,
+    return {id,name,warnings:info?.warnings??[],running,attention,history,drafts,line,details,needsCount,
       nowCount:live+running.filter(goal=>goal.state==='planning').length,
       idle:!activeGoals,archived:!!info?.archived,
       mark:(name??'').replace(/\(.*?\)/g,'').trim().split(/[-_\s.]+/).filter(Boolean).map(part=>part[0].toUpperCase()).join('').slice(0,2)||'?'};
   });
-  return blocks.filter(block=>showArchived||!block.archived).sort((a,b)=>Number(a.idle)-Number(b.idle));
+  // An archived project with work running or waiting for the owner stays in view: nothing that needs the owner is hidden away.
+  return blocks.filter(block=>showArchived||!block.archived||!block.idle||block.needsCount>0).sort((a,b)=>Number(a.idle)-Number(b.idle));
 }
 /** How many projects are archived. */
 export const archivedCount = view => list(view?.projects).filter(project=>project.archived).length;
@@ -1020,10 +1120,6 @@ export function withEarlier(goal, history) {
   const earlier = labels.size ? list(history).filter(item=>item.id!==goal.id&&item.project===goal.project&&
     Date.parse(item.startedAt??'')<start&&trackerLabels(item).some(label=>labels.has(label))) : [];
   return {...goal,earlier};
-}
-
-export function goalActionState(goal) {
-  return [goal.step,goal.since,goal.question].join('|');
 }
 
 export function splitProgress(goal) {

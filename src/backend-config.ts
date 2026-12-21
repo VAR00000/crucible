@@ -3,14 +3,14 @@ import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
-import {loadProject,projectFileCandidates,type Project} from './project.ts';
+import {loadProject,parseTriageSettings,projectFileCandidates,type Project} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
 import {parsePermissions,permissionsSection,resolvePermissionLayers} from './permissions.ts';
 import {parseDashboardOrigins} from './dashboard-auth.ts';
 import {ConfigurationRuleError,configurationFileProblem,ConfigurationFileError,parseConfigurationJson,withConfigurationFile} from './configuration-file-error.ts';
 import {globalConfigFile} from './state-home.ts';
 import {projectGitEnvironment} from './project-git-environment.ts';
-import {DEFAULT_NARROWING_ROUNDS,parseTriageSettings,type TriageSettings} from './orchestrator-triage.ts';
+import {DEFAULT_NARROWING_ROUNDS,type TriageSettings} from './orchestrator-triage.ts';
 import {parseCodebaseMemoryLimits,resolveCodebaseMemoryLimits} from './codebase-memory-limits.ts';
 import {DEFAULT_OWNER_TIMEOUT_HOURS,parseHoldSettings,type HoldSettings} from './owner-hold.ts';
 
@@ -100,9 +100,6 @@ export function readGlobalBackendLayer(localAppData:string):BackendLayer|undefin
  return readGlobalConfiguration(localAppData)?.backend;
 }
 
-export function readTriageAutoApply(localAppData:string|undefined,project?:TriageSettings):boolean{
- return project?.autoApply??(localAppData?readGlobalConfiguration(localAppData)?.triage?.autoApply:undefined)??false;
-}
 
 export function resolveNarrowingRounds(localAppData:string|undefined,project?:TriageSettings):number{
  return project?.narrowingRounds??(localAppData?readGlobalConfiguration(localAppData)?.triage?.narrowingRounds:undefined)??DEFAULT_NARROWING_ROUNDS;
@@ -254,8 +251,7 @@ export function readProjectAdmission(localAppData:string,file:string,state?:stri
  const text=readFileSync(file,'utf8');
  const project=loadProject(file,text,state);
  const global=readGlobalConfiguration(localAppData);
- return {project,...admissionConfiguration(global,file,JSON.parse(text)),
-  triageAutoApply:project.triage?.autoApply??global?.triage?.autoApply??false};
+ return {project,...admissionConfiguration(global,file,JSON.parse(text))};
 }
 
 function admissionConfiguration(global:ReturnType<typeof readGlobalConfiguration>,projectFile:string|undefined,project:ReturnType<typeof readProjectConfiguration>,yolo?:boolean){
@@ -294,7 +290,7 @@ export function repositoryProjectFile(repo:string):string|undefined{
  return projectFileCandidates(resolve(repo)).find(file=>existsSync(file));
 }
 
-type SetupBackendFields={backend?:unknown;permissions?:unknown;costBudgets?:unknown;triage?:unknown;autonomy?:unknown};
+type SetupBackendFields={backend?:unknown;permissions?:unknown;costBudgets?:unknown;triage?:unknown};
 
 /** Inspect shared configuration bytes once, while keeping validation failures local to each setting. */
 export function inspectSetupBackend(localAppData:string,project:SetupBackendFields|undefined,projectFile?:string){
@@ -318,9 +314,7 @@ export function inspectSetupBackend(localAppData:string,project:SetupBackendFiel
  const triage=read(projectFile??globalFile,()=>{
   const local=project?.triage===undefined?undefined:parseTriageSettings(project.triage);
   const defaults=fields?.triage===undefined?undefined:withConfigurationFile(globalFile,()=>parseTriageSettings(fields.triage));
-  return {autonomy:project?.autonomy==='conservative'?'conservative' as const:'ask' as const,
-   autoApply:local?.autoApply??defaults?.autoApply??false,
-   narrowingRounds:local?.narrowingRounds??defaults?.narrowingRounds??DEFAULT_NARROWING_ROUNDS};
+  return {narrowingRounds:local?.narrowingRounds??defaults?.narrowingRounds??DEFAULT_NARROWING_ROUNDS};
  });
  const layers=read(projectFile??globalFile,()=>({
   global:withConfigurationFile(globalFile,()=>setupRoleLayer(fields,globalFile,'global')),

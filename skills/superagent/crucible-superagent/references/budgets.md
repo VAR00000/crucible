@@ -20,7 +20,7 @@ At 80 % of a limit the dashboard shows a warning and watchers get a banner event
 
 When you report a budget hold, name the recorded spend, the usage-unknown runs and the in-flight runs, and offer the owner two ways out:
 
-1. **Raise the limit and Re-check.** The owner raises the limit (`crucible setup budget --goal <limit> --day <limit>`, or `costBudgets` in `crucible.json`), then presses **Re-check** on the ticket or runs `crucible recheck --intake <goal>`. The held work resumes.
+1. **Raise the limit and Re-check.** The owner raises the limit (`crucible setup budget --goal <limit> --day <limit>`, or `costBudgets` in `crucible.json`), then Re-check runs (`crucible recheck --intake <goal>`). The held work resumes.
 2. **Stop.** The owner cancels the goal; delivered tickets stay delivered.
 
 Never raise a limit yourself, and never re-check a budget hold without the owner's new limit: the same limit holds again at once.

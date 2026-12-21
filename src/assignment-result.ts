@@ -83,12 +83,3 @@ export function resultVerdictMatches(job:Job):boolean{
 
 export function verifiedResult(job:Job):boolean{return job.phase==='Completed'&&resultVerdictMatches(job);}
 
-export function captureResult(value:unknown,job:Job):AssignmentResult{
-  const report=value as Partial<AssignmentResult>|undefined;
-  if(!report||typeof report.summary!=='string'||!report.summary.trim()||!Array.isArray(report.findings)
-    ||report.findings.some(item=>typeof item!=='string'||!item.trim())||!evidenceStrings(report.evidence))
-    throw Error('A result needs a summary, concrete findings and observed evidence');
-  const content={summary:report.summary,findings:report.findings,evidence:report.evidence,authorFeedback:[...(job.feedback??[])]};
-  const candidate=job.workspace!.base,briefRevision=job.briefRevision??1;
-  return {...content,candidate,briefRevision,fingerprint:fingerprint(job,content),invocation:job.invocation!.spec.id,directory:job.invocation!.spec.directory};
-}

@@ -3,6 +3,7 @@ import { ApplicationFailure } from '@temporalio/activity';
 import { prototypeBootstrapRefusal } from '../prototype-delivery.ts';
 import { PROTOTYPE_BOOTSTRAP_REFUSED } from '../temporal-evidence-signatures.ts';
 import {suppliesScopedInvariants} from '../invariant-verdict.ts';
+import {reviewGuideAt} from '../review-guide.ts';
 import {readInvocationInput} from '../invocation-input.ts';
 import { dirname, join } from 'node:path';
 import { caseTickets, caseWasOverridden } from '../case-dispatch.ts';
@@ -145,9 +146,11 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
     if(typeof body==='string')caseList=closedCaseBlock(body);
   }
   const verifier=make('verifier');
+  const reviewGuide=reviewGuideAt(workspace.path,root.base);
   return [make('developer'), [], {
     invocation: verifier, base: root.base, project, repair: true, deliver: true,
     ...(suppliesScopedInvariants(readInvocationInput(verifier)) ? {scopedInvariants: true as const} : {}),
+    ...(reviewGuide ? {reviewGuide} : {}),
     team: { ...resultBrief, project, directory: join(root.directory, 'team'), owner: job.id,
       ...(caseList!==undefined?{caseList}:{}),
       ...(root.workspaceRoot ? {workspaceRoot:root.workspaceRoot} : {}),

@@ -6,6 +6,8 @@ import {parseCheckBudget} from './check-budget.ts';
 import {ConfigurationRuleError,configurationFileProblem,parseConfigurationJson} from './configuration-file-error.ts';
 import {contractPurpose,latestContractCoverage,noContract,optionalProjectContract,
   type InvariantCoverage} from './contract-coverage.ts';
+import type {DashboardView} from './dashboard-model.ts';
+import {readProjectRules} from './dashboard-rules-data.ts';
 import {samePath} from './path-identity.ts';
 import {modelSelection} from './copilot-session.ts';
 import {normalizedCostState,readCostLedger} from './cost-budget.ts';
@@ -27,7 +29,9 @@ function displayTracker(tracker:ReturnType<typeof projectTracker>){
   }catch{return {...tracker,organization:undefined};}
 }
 
-type SetupOptions={copiedState?:boolean;at?:string;localAppData?:string};
+type SetupOptions={copiedState?:boolean;at?:string;localAppData?:string;
+  /** The dashboard snapshot the Rules section reads verdicts and check runs from (#989). */
+  view?:Pick<DashboardView,'running'|'needsYou'|'history'>};
 type SetupConfiguration=NonNullable<Parameters<typeof inspectSetupBackend>[1]>&Parameters<typeof parseProjectChecks>[0]&
   Parameters<typeof parseProjectOptions>[0]&Pick<Project,'timeouts'>&
   {tracker?:unknown;id?:unknown;repo?:unknown;target?:unknown;checkBudget?:unknown;setup?:{declined?:unknown}};
@@ -86,7 +90,7 @@ export async function readProjectSetup(repo:string,file:string|undefined,registe
   const tracker=displayTracker(projectTracker({repo,tracker:trackerConfig}));
   const trackerDeclined=trackerConfig?.type==='none';
   const readiness=projectSetupFindings({repo,checks,tracker:trackerConfig},listing,{includeReady:true});
-  const backend=inspectSetupBackend(localAppData,config??(!file?{triage:registered?.triage,autonomy:registered?.autonomy}:undefined),file);
+  const backend=inspectSetupBackend(localAppData,config??(!file?{triage:registered?.triage}:undefined),file);
   const roles:SetupRole[]=[],roleProblems:{role:SetupRole['role'];reason:string}[]=[];
   const bindings=new Map<FactoryRole,ReturnType<typeof inspectSetupRole>>();
   if(!configurationProblem&&backend.layers?.value)for(const role of BACKEND_ROLES)try{
@@ -170,11 +174,21 @@ function readCoverage(store: FactoryStore, state: string, project: ReturnType<Fa
   }
 }
 
-export async function readDashboardProject(state:string,id:string,{copiedState=false,at=new Date().toISOString(),localAppData=process.env.LOCALAPPDATA??'.'}:SetupOptions={}){
+export async function readDashboardProject(state:string,id:string,{copiedState=false,at=new Date().toISOString(),localAppData=process.env.LOCALAPPDATA??'.',view}:SetupOptions={}){
   const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true,copiedState});
   try {
-    return await dashboardProject(store,state,id,at,localAppData,copiedState);
+    const details=await dashboardProject(store,state,id,at,localAppData,copiedState);
+    return view?{...details,rules:projectRules(store.project(id),details.contractCoverage,view,Date.parse(at))}:details;
   } finally {store.close();}
+}
+
+/** The project's Rules section at its registered repository and target; contract coverage supplies tagged-test enforcement. */
+function projectRules(project:Project,coverage:DashboardContractCoverage,view:NonNullable<SetupOptions['view']>,now:number){
+  try{
+    const tags=new Map((optionalProjectContract(project.repo)?.invariants??[]).flatMap(item=>item.kind==='testable'?[[item.id,item.test_tag]]:[]));
+    const contract=coverage.invariants?.map(({id,status})=>({id,status,...(tags.get(id)?{tag:tags.get(id)}:{})}));
+    return readProjectRules({project,view,...(contract?{contract}:{}),now});
+  }catch{return {problem:'The rules could not be read.'};}
 }
 
 async function dashboardProject(store:FactoryStore,state:string,id:string,at:string,localAppData:string,copiedState:boolean) {

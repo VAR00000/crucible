@@ -138,9 +138,6 @@ function indexLeaseIsLive(path:string,remainingMs?:()=>number):boolean{
  }catch{return true;}
 }
 
-function replaceLeaseFile(path:string,lease:CodebaseMemoryIndexLease):void{
- const temporary=`${path}.${randomUUID()}.tmp`;writeFileSync(temporary,JSON.stringify(lease),{flag:'wx'});renameSync(temporary,path);
-}
 
 /** Last startup state per required server, fenced to the acknowledged native thread. */
 export function nativeMcpStartupStatus(observations:NativeMcpStartupObservation[],threadId:string,servers:string[]):
@@ -338,13 +335,6 @@ export function releaseCodebaseMemoryIndexLease(directory:string,invocation:stri
  }catch{return false;}
 }
 
-/** Update the exact held lease after the full cache listing completed under its exclusivity. */
-export function bindCodebaseMemoryIndexLeaseObservation(directory:string,lease:CodebaseMemoryIndexLease,priorStatus:CodebaseMemoryIndexLease['priorStatus']):CodebaseMemoryIndexLease{
- const current=JSON.parse(readFileSync(lease.path,'utf8')) as CodebaseMemoryIndexLease;
- if(current.token!==lease.token||current.invocation!==lease.invocation||current.ownerIdentity!==lease.ownerIdentity)
-  throw Error('Codebase Memory index lease changed during project observation');
- const updated={...lease,priorStatus};replaceLeaseFile(lease.path,updated);replaceLeaseFile(join(directory,'codebase-memory-index-lease.json'),updated);return updated;
-}
 
 function findBinary(directory:string):string|undefined{
  for(const entry of readdirSync(directory,{withFileTypes:true})){

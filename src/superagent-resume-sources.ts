@@ -4,7 +4,7 @@ import {dashboardCredentials,expiredDashboardSessions} from './dashboard-auth.ts
 import {appliedSince} from './update-applied.ts';
 import {FactoryStore} from './store.ts';
 import {completeResume,type ResumeDigest} from './superagent-resume.ts';
-import {dashboardApprovalUrl,staleChangeText,startGrantFreshness} from './superagent-start.ts';
+import {staleChangeText,startGrantFreshness} from './superagent-start.ts';
 import type {ProjectStartGrant} from './superagent-start.ts';
 
 /**
@@ -33,7 +33,7 @@ export async function completeResumeDigest(state:string,digest:ResumeDigest,gran
       staleGrants:async()=>(await Promise.all(grants.map(async grant=>{
         const freshness=await startGrantFreshness(state,digest.name,grant);
         return freshness&&'changes' in freshness?[{kind:'start-grant' as const,project:grant.project,
-          detail:`start grant for ${grant.project} is stale (${staleChangeText(freshness.changes,freshness.checkChanges)}). Re-approve it with one click on ${dashboardApprovalUrl}`,
+          detail:`start grant for ${grant.project} is stale (${staleChangeText(freshness.changes,freshness.checkChanges)}). The owner re-approves it with the permissions command its fix names`,
           fix:freshness.fix}]:[];
       }))).flat(),
     });

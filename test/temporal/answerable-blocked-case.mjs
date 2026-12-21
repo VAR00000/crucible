@@ -18,7 +18,7 @@ import * as activities from '../../src/temporal/activities.mjs';
 import {executeFixtureCommand,factoryWorkflows,sharedTemporalService} from './service.mjs';
 import {connectTemporalWorker} from '../../src/temporal/worker-connection.mjs';
 import {assignmentFingerprint} from '../../src/temporal/assignment-client.ts';
-import {performAction} from '../../src/dashboard-actions.ts';
+import {requestTemporalRecheck} from '../../src/temporal-assignment-status.ts';
 import {fakeTrackerTools} from '../fake-tracker.ts';
 import {runningGoals} from '../../scripts/activate.mjs';
 import {openTickets} from '../../src/tickets.ts';
@@ -54,7 +54,7 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
   const project={id:'recheck',repo,target:'main',maxRepairRounds:1,concurrency:1,checks:[{name:deadEnd?'lint':'full',kind:'test',tier:deadEnd?'fast':'full',executable:process.execPath,
     args:['-e',amend||linkedTerm?'':`${deadEnd?traceCheck(checkRuns):''}if(!require('node:fs').existsSync(${JSON.stringify(permit)})){console.error(${JSON.stringify(deadEnd?missingOutput:'fixture check failed')});process.exit(1);}`]}],
     ...(checkConfig?{configFile:checkConfig}:{}),
-    ...(trackerTools?{tracker:{type:'github',repo:'acme/widgets'}}:{}),...(rulingCap||linkedTerm?{triage:{autoApply:false}}:{})};
+    ...(trackerTools?{tracker:{type:'github',repo:'acme/widgets'}}:{}),...(rulingCap||linkedTerm?{triage:{narrowingRounds:2}}:{})};
   if(checkConfig){
     writeFileSync(checkConfig,JSON.stringify(project));
     await command('add','crucible.json');await command('commit','-m','Capture the original check command');
@@ -241,9 +241,9 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
       writeFileSync(permit,'ready');
     }else if(!rulingCap)writeFileSync(permit,'ready');
     if(rulingCap){
-      assert.equal(report.needs.autoApply?.wouldApply,false);
+      assert.equal(report.needs.autoApply,undefined);
       assert.equal(triages[0].context.bounded,true);
-      assert.equal(triages[0].context.autoApply,false);
+      assert.equal(triages[0].context.ownerDecides,true);
       assert.equal(report.needs.ask?.ruleCard?.fullRule,amendment);
       const reviewed=await git.candidate(first[0].cwd);
       try{
@@ -310,17 +310,14 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
         workflow.executeUpdate=async(name,...input)=>{if(name==='recheck')await apply();return update(name,...input);};
         return workflow;
       });
-      const previousAddress=process.env.HERDR_TEMPORAL_ADDRESS;
       const previousNamespace=process.env.HERDR_TEMPORAL_NAMESPACE;
-      process.env.HERDR_TEMPORAL_ADDRESS=server.address;
       process.env.HERDR_TEMPORAL_NAMESPACE=server.namespace;
       try{
-        const response=await performAction(state,{kind:'recheck',intake:intake.id,outcome:'first',hold:report.needs.id},{launch:async()=>{}});
-        assert.equal(response.ok,false,'the dashboard must report the amendment won the race');
-        assert.match(response.message,/amendment|no reviewed candidate|hold is no longer open/i);
+        const response=await requestTemporalRecheck(store,intake.id,server.address,'first',report.needs.id);
+        assert.notEqual(response.status,'recheck-requested','the Re-check must report the amendment won the race');
+        assert.match(response.reason,/amendment|no reviewed candidate|hold is no longer open/i);
       }finally{
         hook.mock.restore();
-        if(previousAddress===undefined)delete process.env.HERDR_TEMPORAL_ADDRESS;else process.env.HERDR_TEMPORAL_ADDRESS=previousAddress;
         if(previousNamespace===undefined)delete process.env.HERDR_TEMPORAL_NAMESPACE;else process.env.HERDR_TEMPORAL_NAMESPACE=previousNamespace;
       }
     }else if(!amend&&!conflict){

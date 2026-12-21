@@ -26,7 +26,7 @@ import {SuperagentDecisionRefused} from './superagent-actions.ts';
 import type {Decision} from './superagent-queue.ts';
 import type {RecheckRequest,RecheckResult} from './owner-hold.ts';
 import type {OutcomeControlRequest,OutcomeControlResult,OutcomeControlState} from './temporal-outcome-control.ts';
-import type {PauseAcknowledgement} from './temporal/invocation-workflow.ts';
+import type {PauseAcknowledgement} from './temporal/invocation-types.ts';
 import {deliveryAdmissionStalled,deliveryCancelledBeforeStart,deliveryNeverStarted,deliveryNotStartedYet,deliveryStartProblem,
   deliveryState} from './delivery-start.ts';
 import {CRUCIBLE_GUARD_DENIED} from './temporal-evidence-signatures.ts';

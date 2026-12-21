@@ -151,6 +151,14 @@ export function verdictFindings(value:unknown):string[]{
   return Array.isArray(value)?value.flatMap(item=>findingText(item)??[]):[];
 }
 
+/** A Verifier's non-blocking notes are kept to this many, highest impact first (the prompt ranks them). */
+export const FOLLOW_UP_CAP=5;
+/** The first {@link FOLLOW_UP_CAP} distinct notes, and how many more were dropped. */
+export function capFollowUps(notes:readonly string[]):{followUps:string[];dropped:number}{
+  const distinct=[...new Set(notes.map(note=>note.trim()).filter(Boolean))];
+  return {followUps:distinct.slice(0,FOLLOW_UP_CAP),dropped:Math.max(0,distinct.length-FOLLOW_UP_CAP)};
+}
+
 /** Convert findings together only when a structured verdict establishes all acceptance criteria. */
 export function classifyCaseFindings(result:Record<string,unknown>,input:string|undefined):
   {verdict:Record<string,unknown>;notes:string[]} {

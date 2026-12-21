@@ -12,6 +12,7 @@ import {FactoryStore} from '../src/store.ts';
 import {GitDelivery} from '../src/git.ts';
 import {captureInstructions,engineeringGuidance,instructionRoot} from '../src/engineering-skills.ts';
 import {intakeRoutes} from '../src/intake-workflow.ts';
+import {measurePromptBudgets,promptBudgets} from '../src/prompt-budgets.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 
 test('the pinned Pocock bundle includes the approved skills, licences and every intake route',t=>{
@@ -94,7 +95,7 @@ test('Verifier guidance limits rejection to acceptance, regressions, ordinary-us
   assert.match(bar,/\*\*Ordinary-use defect\.\*\*[^\r\n]*ordinary input or call and the wrong result/);
   assert.match(bar,/- \*\*Recorded rule\.\*\*[^\r\n]*supplied architecture invariant[^\r\n]*project decision record[^\r\n]*this ticket adopts or that governs the changed behaviour[^\r\n]*exact rule[^\r\n]*ordinary case/);
   assert.match(bar,/notes, including defects requiring constructed, adversarial or exotic inputs/);
-  assert.match(bar,/List every concern you examined and judged below the bar as a note, one line each, in `followUps`[^\r\n]*`FOLLOW-UP`/);
+  assert.match(bar,/List every concern you examined and judged below the bar as a note, at most 5 ranked by impact, one line each, in `followUps`[^\r\n]*`FOLLOW-UP`/);
   assert.match(bar,/report environment or pipeline problems \(missing check receipts, busy ports, timeouts under load\)[^\r\n]*outside `findings`/i);
   assert.match(bar,/If the class remains unfixed and still qualifies, report it once[\s\S]*If fixed as stated[\s\S]*independently meets the bar/);
   assert.match(bar,/With no qualifying finding, return `pass:true` and `findings:\[\]`/);
@@ -103,7 +104,7 @@ test('Verifier guidance limits rejection to acceptance, regressions, ordinary-us
   assert.match(verifier,/Only an Acceptance finding sets `acceptance`: the exact criterion violated\./);
   assert.match(verifier,/Acceptance: `acceptance` with the exact current criterion\. Regression: `existing-contract`, `required-check` or `observed-defect`[^\r\n]*Ordinary-use defect: `observed-defect` or `material-risk` with the ordinary input or call and the wrong result\. Recorded rule: `existing-contract` with the exact rule/);
   // #767 added the RED rule for new subjects and rules that already hold.
-  assert.ok(verifier.length<=11_200,`${verifier.length} characters exceeds the prompt budget`);
+  assert.ok(verifier.length<=promptBudgets.verifier.characters,`${verifier.length} characters exceeds the prompt budget`);
   assert.match(verifier,/Add top-level `goalEvidence` as a nonempty array of nonblank strings/);
   assert.doesNotMatch(verifier,/"kind":"requirements"/);
 });
@@ -224,7 +225,7 @@ test('Verifier guidance applies one rejection bar while reviewing recurring caus
   assert.doesNotMatch(verifier,/Give the kind/);
   assert.match(verifier,/one `ledger` note per finding[^\r\n]*`class` gives the category \(criterion, boundary or consequence\) and the mechanism[^\r\n]*"class":"boundary: Feed pubDate parsing"[^\r\n]*"readingPoint":"publication_instant"[^\r\n]*`repeatOf` for an earlier finding with the same class and reading point or term[^\r\n]*`historicalUnavailable:true`/);
   assert.match(verifier,/Runner owns command execution for required checks[^\r\n]*separately authorized focused probes through the supplied `checkScheduler`[^\r\n]*wait and retry/);
-  assert.match(readFileSync(resolve('src/temporal/invocation-workflow.ts'),'utf8'),/Do not re-raise a settled point \(settled-by-owner or settled-by-orchestrator\) unless it contradicts a cited acceptance line or invariant/);
+  assert.match(readFileSync(resolve('src/temporal/ticket-decisions.ts'),'utf8'),/Do not re-raise a settled point \(settled-by-owner or settled-by-orchestrator\) unless it contradicts a cited acceptance line or invariant/);
   assert.match(verifier,/historicalUnavailable:true[^\r\n]*only blocker[^\r\n]*owner/);
   assert.match(verifier,/Accept reconstructed behavioral RED only on the pre-fix revision or with only the fix reverted\./);
   assert.match(verifier,/Where no pre-fix RED can exist \(a new subject, or a rule that already held\), accept a stub failing on its assertion or a labelled break of the finished code; never demand impossible RED\./);
@@ -450,4 +451,15 @@ test('retained legacy guidance remains recoverable and an unmanifested quality f
     writeFileSync(join(directory,'vendor/unclebob/ub-mode/SKILL.md'),'Changed historical contract');
     assert.throws(()=>engineeringGuidance('developer',legacy),/differs from its assigned revision/);
   }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+test('the prompt budget report measures every capped prompt from the working tree (#940)',()=>{
+  const rows=measurePromptBudgets();
+  assert.deepEqual(rows.map(row=>row.name),Object.keys(promptBudgets));
+  for(const row of rows){
+    assert.equal(row.cap,promptBudgets[row.name].characters,row.name);
+    assert.equal(row.room,row.cap-row.characters,row.name);
+    assert.ok(row.characters>0&&row.room>=0,`${row.label}: ${row.characters} of ${row.cap} characters`);
+  }
+  assert.equal(rows.find(row=>row.name==='verifier')!.characters,readFileSync(resolve('prompts/roles/verifier.md'),'utf8').length);
 });

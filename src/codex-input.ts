@@ -78,8 +78,9 @@ export function codexInputObserver(factory:ReturnType<typeof openNativeFactory>,
    const {intake}=context(),input=intake.native?.input;
    if(intake.native?.owner?.retiring||intake.native?.codexGoalPaused||!input||input.completed||input.kind==='bootstrap'||intake.native?.response)return;
    context('model');
+   if(prompt===nativeStopContinuation&&!factory.holdTurn(intake.id))return;
    starting=true;
-   await continuation.submit(prompt===nativeStopContinuation?factory.continuePlanning(intake):prompt);
+   await continuation.submit(prompt===nativeStopContinuation?factory.continuePlanning(factory.store.intake(intake.id)):prompt);
   }).catch(error=>{
    if(error instanceof Error&&error.message===nativeGoalPausedMessage){starting=false;return;}
    if(error instanceof CodexRpcError&&error.code===codexBudgetHeld){starting=false;budgetHeldPrompt=prompt;}

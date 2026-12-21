@@ -9,7 +9,7 @@ import {readProjectTrackerQueue} from '../src/dashboard-tracker.ts';
 import {ticketLink} from '../src/dashboard-data.ts';
 import {FactoryStore} from '../src/store.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
-import {base,browser,detail,directory,fromMore,nextDashboardPoll,open,overflow,recorded,recordedAction,resizeDashboard,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
+import {base,browser,detail,directory,nextDashboardPoll,offersInChat,open,overflow,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
 
 test('the project graph shows the read-only tracker queue, reconciles retained states and survives a failed read',async t=>{
   if(skip())return t.skip(skip() as string);
@@ -79,7 +79,6 @@ test('the project graph shows the read-only tracker queue, reconciles retained s
       assert.equal(await queued.count(),0);
       assert.equal(await graph.locator('.project-node[data-node="#41"].repairing').count(),1);
       assert.equal(await graph.locator('.project-node[data-node="#42"].delivered').count(),1);
-      assert.deepEqual(recorded(),[]);
     }finally{await page.close();}
   }
   assert.ok(fake.calls().length>=4);
@@ -99,8 +98,10 @@ const hiddenArrows = (graph:ReturnType<Page['locator']>, nodeSelector='.graph-no
 
 /** Opens the split request of the graph fixtures in the sheet and returns its card. */
 async function stage2(page:Page) {
-  const body = await detail(page,'Registry adapter');
-  await body.getByRole('button',{name:'Open the whole request'}).click();
+  // Two tickets of the goal run, so its one work-in-progress row opens the whole goal (#979).
+  await tab(page,'Now');
+  await page.locator('#now-running [data-desk-row="g7"] .desk-ticket').click();
+  const body = page.locator('#sheet-body');
   const card = body.locator('article',{hasText:'Deliver the Stage 2 data path'});
   await card.waitFor();
   return card;
@@ -208,7 +209,8 @@ test('on a phone a ticket pipeline connects only reached steps within a round an
   if (skip()) return t.skip(skip() as string);
   for (const width of [360,390,430]) {
     const page = await open('split-partly',{width});
-    const ticket = (await detail(page,'Registry adapter')).locator('#desk-detail');
+    // The Registry adapter is its goal's one live ticket; the row names the goal (#974).
+    const ticket = (await detail(page,'Deliver the Stage 2 data path')).locator('#desk-detail');
     const strip = ticket.locator('.desk-lanes');
     const groups = strip.locator('.desk-lane').filter({has:page.getByRole('heading',{name:/^Round/})});
     assert.deepEqual(await groups.getByRole('heading').allTextContents(),['Round 1 · initial attempt','Round 2 · repair 1']);
@@ -469,30 +471,6 @@ test('a ticket amended and resumed shows its repairs and holds in order',async t
   }
 });
 
-test('Start work keeps the chosen project and the draft when the page redraws, as on a phone turned sideways',async t=>{
-  if (skip()) return t.skip(skip() as string);
-  const page = await open('busy',{width:390,height:844});
-  try {
-    // The graph preference makes a width change redraw open details.
-    await page.evaluate(()=>localStorage.setItem('hf-request-view','graph'));
-    await page.reload();
-    await page.locator('.desk-heading').waitFor();
-    await tab(page,'Now');
-    await page.getByRole('button',{name:'Start work',exact:true}).click();
-    await page.locator('#start-text').waitFor();
-    assert.equal(await page.locator('#start-project').inputValue(),'fixture-toolkit');
-    await page.locator('#start-project').selectOption('rust-workbench');
-    await page.locator('#start-text').fill('Port the ledger to Rust');
-    await resizeDashboard(page,844,390);
-    await resizeDashboard(page,390,844);
-    assert.equal(await page.locator('#start-project').inputValue(),'rust-workbench','the chosen project survives the redraw');
-    assert.equal(await page.locator('#start-text').inputValue(),'Port the ledger to Rust');
-    await page.getByRole('button',{name:'Send to the Orchestrator'}).click();
-    await recordedAction('new');
-    assert.deepEqual(recorded().at(-1),{kind:'new',project:'rust-workbench',text:'Port the ledger to Rust'});
-  } finally {await page.close();}
-});
-
 test('signing out closes an open detail and its focus trap; old #running, #needs and #history links land on the right tab',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('busy',{width:390,height:844});
@@ -518,48 +496,16 @@ test('signing out closes an open detail and its focus trap; old #running, #needs
   } finally {await page.close();}
 });
 
-test('Run again sends the ticket that stopped',async t=>{
+test('Run again and Dismiss are listed for the superagent chat, never sent from the page',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('blocked');
   try {
     await tab(page,'Needs you');
     const item = page.locator('.desk-case').first();
-    assert.equal(await item.locator('.action-why').first().innerText(),'Starts a new request for #18.');
-    page.once('dialog',dialog=>void dialog.accept());
-    await item.getByRole('button',{name:'Run again',exact:true}).click();
-    await recordedAction('retry');
-    assert.equal(recorded().at(-1).outcome,'outcome','the blocked ticket\'s own outcome key');
+    await offersInChat(item,'Run again');
+    await offersInChat(item,'Dismiss');
   } finally {await page.close();}
 });
-
-test('Run again and Dismiss ask first, naming the ticket; a dismissal can be undone before it is sent',async t=>{
-  if (skip()) return t.skip(skip() as string);
-  const page = await open('blocked');
-  try {
-    await tab(page,'Needs you');
-    const item = page.locator('.desk-case').first();
-    const runAgain = page.waitForEvent('dialog').then(async dialog=>{await dialog.dismiss();return dialog.message();});
-    await item.getByRole('button',{name:'Run again',exact:true}).click();
-    assert.match(await runAgain,/^Run #18 again\?/);
-    assert.equal(recorded().length,0,'a declined confirmation runs nothing');
-    let asked = '';
-    page.on('dialog',dialog=>{asked=dialog.message();void dialog.accept();});
-    await fromMore(item,'Dismiss');
-    await page.locator('#toast button',{hasText:'Undo'}).waitFor();
-    assert.match(asked,/^Dismiss #18 from Needs you\?/);
-    await page.locator('#toast button',{hasText:'Undo'}).click();
-    assert.match(await page.locator('#toast').innerText(),/^Kept #18 under Needs you\./);
-    await page.clock.runFor(10_000);
-    await nextDashboardPoll(page);
-    assert.equal(recorded().length,0,'an undone dismissal is never sent');
-    await fromMore(item,'Dismiss');
-    await page.locator('#toast button',{hasText:'Undo'}).waitFor();
-    await page.clock.fastForward(10_000);
-    await recordedAction('dismiss');
-    assert.deepEqual(recorded().map(entry=>entry.kind),['dismiss']);
-  } finally {await page.close();}
-});
-
 
 test('a ticket opened over the full-page graph closes with Close, Back, Esc and a pull after the phone turns, and the graph stays full page',async t=>{
   if (skip()) return t.skip(skip() as string);

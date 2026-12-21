@@ -111,9 +111,6 @@ test('a change to existing behavior, a non-conservative ruling, or an exhausted 
   assert.equal(settleTriage(parseTriageDecision({ ...rule, conservative: false }), context()).kind, 'ask-owner');
   assert.equal(settleTriage(parseTriageDecision({ ...rule, amendsAcceptance: [1] }), context()).kind, 'ask-owner');
   assert.equal(settleTriage(parseTriageDecision(rule), context({ rulings: 2 })).kind, 'ask-owner', 'at most two rulings per ticket');
-  const asked = settleTriage(parseTriageDecision(rule), context({ autonomy: 'ask' }));
-  assert.equal(asked.kind, 'ask-owner', 'autonomy ask turns the ruling into the recommended suggestion');
-  if (asked.kind === 'ask-owner') assert.match(asked.suggestions.find(item => item.recommended)!.amendment, /One accepted pubDate format/);
 });
 
 test('narrowing keeps every obligation and independently accounts for the open findings',()=>{

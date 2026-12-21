@@ -314,10 +314,16 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
 
 /**
  * Each failing test's TAP diagnostics (error, expected, actual, stack), capped per test and per file. Workflow
- * commands are paused around it, so test output cannot end the group or issue its own commands.
+ * commands are paused around it, so test output cannot end the group or issue its own commands. A fixture consistency
+ * audit fails the file after every test passed, so its report (on stderr, not in TAP) is shown first.
  */
 export function failureDiagnostics(file:string,output:string,perTest=40,perFile=200):string{
  const lines=output.split(/\r?\n/),shown:string[]=[];
+ const audit=lines.findIndex(line=>line.includes('ERR_FIXTURE_CONSISTENCY'));
+ if(audit>=0){
+  const end=lines.findIndex((line,n)=>n>audit&&/^\s*(?:not )?ok \d+ |^# Subtest/.test(line));
+  shown.push(...lines.slice(audit,Math.min(end<0?lines.length:end,audit+perTest)));
+ }
  for(let n=0;n<lines.length&&shown.length<perFile;n++){
   if(!/^\s*not ok \d+ /.test(lines[n]!))continue;
   const block=[lines[n]!];

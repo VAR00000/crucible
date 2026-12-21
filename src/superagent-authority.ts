@@ -55,7 +55,7 @@ export const commandAuthority:Readonly<Record<string,CommandAuthority>>={
   'superagent complete':{permission:'watch',does:'Closes a claimed event with a reason.',skill:watchers},
   'superagent defer':{permission:'watch',does:'Defers a claimed event until a goal ends or a time.',skill:holds},
   'notify escalate':{permission:'watch',does:'Hands an event to the owner.',effects:'Raises an escalation on the dashboard.',skill:holds},
-  'notify handled':{ownerProject:true,does:'Mark handled on a warning, notice or escalation.',
+  'notify handled':{ownerProject:true,does:'Closes a warning, notice or escalation for everyone.',
     effects:'An installation-wide one needs owner authority for all projects; a notice of the identity\'s own owner-authority action is closed with any owner authority it still holds.',skill:authority},
   'schedule list':{permission:'watch',does:'The identity\'s schedules.',skill:watchers},
   'schedule add':{permission:'schedule',does:'Adds a schedule that wakes the identity.',skill:watchers},
@@ -71,10 +71,9 @@ export const commandAuthority:Readonly<Record<string,CommandAuthority>>={
   // Starting and steering work.
   intake:{permission:'start',ownerProject:true,does:'Starts a request; under owner authority also continues or retries one.',effects:'Starting work may record the identity\'s chat as unreachable and warn that it cannot be reached.',skill:intake},
   submit:{permission:'start',ownerProject:true,does:'Starts a settled brief.',effects:'Starting work may record the identity\'s chat as unreachable and warn that it cannot be reached.',skill:commands},
-  delegate:{ownerProject:true,does:'Starts a settled draft (the dashboard\'s Start).',effects:'Starting work may record the identity\'s chat as unreachable and warn that it cannot be reached.',skill:commands},
+  delegate:{ownerProject:true,does:'Starts a settled draft (Start on Needs you).',effects:'Starting work may record the identity\'s chat as unreachable and warn that it cannot be reached.',skill:commands},
   send:{ownerProject:true,does:'Asks the goal\'s live Orchestrator.',skill:commands},
-  'superagent answer':{permission:'answer',does:'Answers a hold with a decision file.',skill:holds},
-  'superagent recheck':{permission:'recheck',does:'Re-checks a held review.',skill:commands},
+  'superagent answer':{permission:'answer',does:'Answers a Needs you item with a decision file: an offered answer, a ruling, or a way out (a `recheck` answer needs permission `recheck` instead of `answer`; `retry` and `continue-dependants` need owner authority).',skill:holds},
   recheck:{permission:'recheck',ownerProject:true,does:'Re-checks a goal or outcome.',skill:holds},
   run:{permission:'restart',ownerProject:true,does:'Restarts a goal\'s worker; under owner authority `--intake` also starts a settled plan that was never started.',effects:'Starting a plan may record the identity\'s chat as unreachable and warn that it cannot be reached.',skill:commands},
   land:{permission:'answer',ownerProject:true,does:'Records a delivery that landed outside Crucible.',skill:commands},
@@ -123,10 +122,17 @@ export function whoMayRun(command:string):string{
 /** The refusal's last sentence: who may run this command (public #84). */
 export const authorityRefusal=(command:string)=>`Who may run crucible ${command} --as: ${whoMayRun(command)}.`;
 
-/** The command table of the skill reference, generated from the model. */
+/** The command table of the skill reference, generated from the model. Owner authority for all projects runs every
+ * command (the grant table above it says so), so a row names it only when nothing else allows the command (#991). */
 export function authorityTable():string{
-  const rows=Object.entries(commandAuthority).map(([command,entry])=>`| \`crucible ${command}\` | ${entry.does} | ${whoMayRun(command)} | ${
-    [entry.effects,entry.notice?'Under owner authority: an owner notice.':undefined].filter(Boolean).join(' ')||'—'} | [skill](../../${entry.skill}) |`);
+  // The table sits in crucible-superagent/references, so its siblings link by file name (#991).
+  const where=(skill:string)=>{
+    const sibling=skill.match(/^crucible-superagent\/references\/([^/]+)\.md$/)?.[1];
+    return sibling?`[${sibling}](${sibling}.md)`:`[${skill.replace(/^crucible-|\/SKILL\.md$/g,'')}](../../${skill})`;
+  };
+  const who=(command:string)=>whoMayRun(command).replace(/; owner authority for all projects$/,'');
+  const rows=Object.entries(commandAuthority).map(([command,entry])=>`| \`crucible ${command}\` | ${entry.does} | ${who(command)} | ${
+    [entry.effects,entry.notice?'Under owner authority: an owner notice.':undefined].filter(Boolean).join(' ')||'—'} | ${where(entry.skill)} |`);
   return ['| Command | What it does | Who may run it with `--as` | Side effects | Where |','| --- | --- | --- | --- | --- |',...rows].join('\n');
 }
 

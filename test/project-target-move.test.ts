@@ -53,7 +53,7 @@ test('a plan approved before the move is planned again instead of starting on ei
   const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href);
   await assert.rejects(delegateTemporalIntake(f.store,f.root,f.before.id,f.before.revision,async()=>{
     throw Error('Fixture reached goal worker startup');
-  }),/The project moved to dev after this plan was approved for main\. Start work again to plan it on the new target\./);
+  }),/The project moved to dev after this plan was approved for main\. Start a new request to plan it on the new target\./);
   // An admission recorded before the move keeps its target: the refusal is only for plans not admitted yet.
   const admitted=f.store.updateIntake(f.before.id,f.before.revision,{temporalAdmission:{revision:f.before.revision,cancelStartRequested:true} as never});
   await assert.rejects(delegateTemporalIntake(f.store,f.root,admitted.id,admitted.revision,async()=>{

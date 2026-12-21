@@ -22,10 +22,9 @@ import {activationNeedsRecovery, checkUpdateCommandLinks, commandLinksMatch, cre
   readJson, repairMovedCommandLink, stateWritable, temporalComposeArgs, temporalComposeEnvironment,
   temporalPasswordFile, type CarryOver, type Goal, type Health, type InstallerSystem} from './installer-system.ts';
 import {parsePermissions} from './permissions.ts';
-import {parseTriageSettings} from './orchestrator-triage.ts';
 import {parseHoldSettings} from './owner-hold.ts';
 import {codebaseMemoryLimitsText,parseCodebaseMemoryLimits,resolveCodebaseMemoryLimits} from './codebase-memory-limits.ts';
-import {parseParallelism} from './project.ts';
+import {parseParallelism,parseTriageSettings} from './project.ts';
 import {projectCheckWarnings} from './project-check-warnings.ts';
 import {environmentDoctorRows,parseEnvironments} from './environments.ts';
 import {selectProject} from './project-selection.ts';
@@ -36,6 +35,7 @@ import {FactoryStore} from './store.ts';
 import {ciBranch} from './ci-check.ts';
 import {parseTrackerConfig} from './tracker.ts';
 import {windowsLongPathWarning} from './windows-long-paths.ts';
+import {offerHerdrCore,offerTemporalCli,windowsAdmin} from './windows-admin.ts';
 import {activeRelease,checkReleaseLocations,formatVersion,moveLegacyReleaseBackups,packagedSourceCommit,readPackageVersion,readReleaseHistory,
   recordInstalledRelease,releaseLock,releaseBackupDirectory,releaseBackupPath,activatedReleaseDatabaseManifest,releaseDatabasePaths,releaseDatabaseSchema,type ReleaseBackup} from './release.ts';
 import {releaseRepository as publicRepository} from './public-releases.ts';
@@ -107,7 +107,7 @@ function options(args: string[]) {
 }
 
 interface Destination {root: string; state: string; config: string; prefix: string}
-interface Row {name: string; ok: boolean; note: string; required: boolean; info?: true; warning?: true; availableVersion?:string;check?:string;paused?:{name:string;by:string;at:string|null}[]}
+export interface Row {details?: string[]; name: string; ok: boolean; note: string; required: boolean; info?: true; warning?: true; availableVersion?:string;check?:string;paused?:{name:string;by:string;at:string|null}[]}
 const row = (name: string, ok: boolean, note: string, required = true): Row => ({name, ok, note, required});
 const errorDetail = (error:unknown):string => error instanceof Error ? error.message||error.name : String(error);
 const failedCheck = (name:string,error:unknown,required=true):Row =>
@@ -116,6 +116,8 @@ const rowStatus = ({info, ok, required, warning}: Row) => info ? 'INFO' : ok ? '
 function table(system: InstallerSystem, title: string, rows: Row[]): boolean {
   system.print(title + '\nStatus | Requirement | Result');
   for (const entry of rows) system.print(`${rowStatus(entry)} | ${entry.name} | ${entry.note}`);
+  const needs = rows.flatMap(item => item.details ?? []);
+  if (needs.length) system.print('Needs an administrator:\n' + needs.map(line => '- ' + line).join('\n'));
   return rows.every(item => item.ok || !item.required);
 }
 
@@ -244,8 +246,8 @@ function baseRows(system: InstallerSystem, profile: Installation, bundled = prof
     probe('Git',()=>system.run('git',['--version']).ok,'Installed.','Install Git for Windows and reopen the terminal.'),
     longPaths,
   ];
-  if (skipProbes) return [...base, row('Docker, Compose, Herdr and GitHub probes', false,
-    'These checks require live tools and services.', false)];
+  if (skipProbes) return windowsAdmin(system, [...base, row('Docker, Compose, Herdr and GitHub probes', false,
+    'These checks require live tools and services.', false)]);
   const docker=probe('Docker',()=>system.run('docker',['--version']).ok,'Installed.',
     'Install Docker Desktop on a supported Windows client, or use Docker Engine in WSL2 with a Windows Docker CLI and DOCKER_HOST.'+temporalAlternative,bundled);
   const compose=probe('Docker Compose',()=>system.run('docker',['compose','version']).ok,'Compose is available.',
@@ -259,9 +261,9 @@ function baseRows(system: InstallerSystem, profile: Installation, bundled = prof
   const gh=probe('GitHub CLI',()=>system.run('gh',['--version']).ok,'Installed.','Install GitHub CLI and reopen the terminal.',!!profile.answers.Q11);
   const ghAuth=probe('GitHub sign-in',()=>gh.ok&&system.run('gh',['auth','status','--hostname','github.com']).ok,
     'Signed in.','Run gh auth login --hostname github.com.',!!profile.answers.Q11);
-  return [...base,
+  return windowsAdmin(system, [...base,
     docker,compose,engine,...(unattended?[unattended]:[]),hc,running,gh,ghAuth,
-  ];
+  ]);
 }
 
 export const dockerDesktopSignIn = 'Docker Desktop starts only when you sign in to Windows, so after an unattended reboot ' +
@@ -336,7 +338,9 @@ function configuration(previous: Record<string, unknown>, answers: InstallAnswer
   // Keep additional origins and logins when the owner accepts the displayed existing defaults.
   const sameAccess = answers.Q9.origin === previousAccess.origins[0] &&
     isDeepStrictEqual(answers.Q9.logins ?? [], previousAccess.tailscaleUsers);
-  return {...previous, version: 1, default: answers.Q4, roles: answers.Q5,
+  // Setup no longer asks for rulingReview (#970); an existing binding stays so start grants approved before keep their hash.
+  const rulingReview = (previous.roles as Record<string, unknown> | undefined)?.rulingReview;
+  return {...previous, version: 1, default: answers.Q4, roles: {...answers.Q5, ...(rulingReview ? {rulingReview} : {})},
     permissions: {...previous.permissions as object | undefined, yolo: answers.Q6},
     dashboard: sameAccess && previous.dashboard ? previous.dashboard :
       {origins: answers.Q9.origin ? [answers.Q9.origin] : [], tailscaleUsers: answers.Q9.logins ?? []},
@@ -570,7 +574,7 @@ export async function superagentListenerRow(state:string,goalsRunning:()=>Promis
       const item=reach.get(name);
       if(!item||item.reachable||pause)return [];
       return [item.chatUnreachable?` ${name}: its chat is unreachable. Reconnect it from the chat with crucible superagent connect --session "<current name>" --as ${name}.`
-        :item.stuck?` ${name}: automatic waking is paused. Resume it on the Superagent page.`
+        :item.stuck?` ${name}: automatic waking is paused. Resume it with crucible superagent resume ${name}.`
         :` ${name}: no chat is connected and no listener is running. Connect a chat with crucible superagent connect --as ${name}, or run crucible watch wait --name ${name} --as ${name}.`];
     }).join('');
     // A subscribed event older than its pick-up time that a connected chat never got: the chat would wait for it forever (public #83).
@@ -590,6 +594,9 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   let configValid = false;
   let driftDeclined = false;
   let bindings: Record<string, BackendBinding> = {};
+  // --json keeps stdout for the report: offers print to stderr and are never asked.
+  const offers = opts.json ? {...system, print: (line: string) => { process.stderr.write(line + '\n'); }} : system;
+  if (opts.fix) await offerHerdrCore(offers, {ask: !opts.json});
   const rows = baseRows(system, profile, undefined, opts.offline);
   const check=async <T>(name:string,run:()=>T|Promise<T>,fallback:T,required=true):Promise<T>=>{
     try{return await run();}
@@ -622,7 +629,7 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     const output=reportOutput(undefined,{ownerTokens});
     const ok=rows.every(item => item.ok || !item.required);
     system.print(output.json({ok, state: profile.state, ...details, readGuard:{mode,releases},rows,
-      checks: rows.map(entry => ({name: entry.name, status: rowStatus(entry), detail: entry.note, required: entry.required}))}));
+      checks: rows.map(entry => ({name: entry.name, status: rowStatus(entry), detail: entry.note, required: entry.required, details: entry.details}))}));
     return ok ? 0 : 1;
   };
   let configurationFailure:unknown;
@@ -642,7 +649,9 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
         throw Error('Invalid project defaults for codebase memory or first-pass Verifiers.');
     }
     const resolved = resolveBackendConfiguration(config.default || config.roles ? layer : undefined, undefined).configuration;
-    bindings = resolved ? {...resolved.roles, ...triageBindings(resolved)} : effectiveRoles(profile.answers);
+    // Only goals started before 1.4.3 use a rulingReview binding (#970), so doctor no longer checks one.
+    const {rulingReview: _, ...activeRoles} = resolved?.roles ?? {};
+    bindings = resolved ? {...activeRoles, triage: triageBindings(resolved).triage} : effectiveRoles(profile.answers);
     if (defaults?.tracker.type === 'github' && !profile.answers.Q11)
       for (const entry of rows.filter(item => item.name.startsWith('GitHub'))) entry.required = true;
     configValid = true;
@@ -851,6 +860,8 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     }
   }
   rows.push(...await portRows(system,profile,temporal.reachable,health,dashboardPort));
+  if (opts.fix && profile.answers.Q3.mode === 'existing' && !temporal.reachable)
+    await offerTemporalCli(offers, profile.answers.Q3, profile.state, {ask: !opts.json});
   rows.push(row('Temporal server', temporal.reachable, temporal.reachable ? profile.answers.Q3.address :
     'Start the selected server or verify its address and firewall settings.'));
   rows.push(row('Temporal namespace', temporal.namespace, temporal.namespace ? profile.answers.Q3.namespace :
@@ -1464,6 +1475,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
   const questions = readQuestions();
   const supplied = opts.answers ? readAnswers(opts.answers, questions) : {};
   const placeholder = previous ?? profileFor(system, paths);
+  await offerHerdrCore(system, {dry, yes: !!opts.yes, ask: interactive});
   const base = baseRows(system, placeholder, false, dry);
   const found = dry ? undefined : await catalogs(system);
   if (interactive) table(system, 'Setup machine checks', base);
@@ -1515,6 +1527,8 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
   if (checkout && !previous && !dry) refuseCheckoutUsers(system, profile);
   const health = await system.health(answers.Q9.port);
   const connected = answers.Q3.mode === 'existing' || previous?.temporalProject ? await system.temporal(answers.Q3) : undefined;
+  if (answers.Q3.mode === 'existing' && !connected?.reachable)
+    await offerTemporalCli(system, answers.Q3, profile.state, {dry, yes: !!opts.yes, ask: interactive});
   const rows = [...baseRows(system, profile, answers.Q3.mode === 'bundled', dry),
     ...(found ? backendRows(effectiveRoles(answers), found) : [row('Backend probes', false,
       'not checked in a dry run: backend availability, sign-in, model and reasoning support, or defaults based on those probes.', false)]),

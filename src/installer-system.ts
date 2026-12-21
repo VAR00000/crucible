@@ -132,7 +132,7 @@ function invoke(env: NodeJS.ProcessEnv, command: string, args: string[], cwd?: s
     try { command = cwd ? installedGit(cwd) : installedGit(); }
     catch (error) { return {ok:false,text:(error as Error).message}; }
   }
-  if (command === 'reg.exe' || command === 'where.exe') command = join(env.SystemRoot ?? 'C:/Windows', 'System32', command);
+  if (command === 'reg.exe' || command === 'where.exe' || command === 'whoami.exe') command = join(env.SystemRoot ?? 'C:/Windows', 'System32', command);
   if (command === 'hc') {
     command = env.HERDR_CORE_PATH ?? defaultHerdrCorePath(env);
   }

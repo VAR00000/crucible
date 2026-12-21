@@ -1,4 +1,4 @@
-import {existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 
@@ -64,7 +64,6 @@ export function factoryPausedLine(record:Pick<FactoryPauseRecord,'since'|'by'>):
   return `Factory paused since ${record.since} by ${record.by}`;
 }
 
-export const factoryPauseExists=(state:string)=>existsSync(factoryPauseFile(state));
 
 export interface GoalControl {state:string;intake:string;title?:string;pausedByUser:boolean}
 export interface OnceOnlyStep {intake:string;title?:string;step:string}

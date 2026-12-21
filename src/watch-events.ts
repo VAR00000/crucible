@@ -6,21 +6,16 @@ import type {OwnerRound} from './intake-workflow.ts';
 
 export const wakeKinds=['needs-owner','stalled','banner','goal-ended','idle','escalation'] as const;
 export type WakeKind=typeof wakeKinds[number];
+// `start-request` carried the dashboard's Start work to a superagent until the dashboard became read-only (#976). Nothing raises it
+// any more; it stays a kind so registrations saved with it still load.
 export const watchKinds=[...wakeKinds,'progress','scheduled','hold-resolved','start-request'] as const;
 export type WatchKind=typeof watchKinds[number];
 export const remoteWriterKinds=['remote-writer-request','remote-writer-cancelled'] as const;
 export const remoteWriterChatKinds="('"+remoteWriterKinds.join("','")+"')";
 type EventKind=WatchKind|typeof remoteWriterKinds[number];
-/**
- * An owner's request to start work, queued for the connected superagent; `issue` is the resolved URL of the existing work item
- * it names (public #47), and `intake` is the goal it started once completed (#41).
- */
-export type StartRequest={text:string;goal?:string;ticket?:string;issue?:string;intake?:string};
-export const startRequestLimit=20_000;
 export type EventResolution={actor:string;at:string;decision:string};
 type EventDetails={kind:EventKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';commit?:string;
   schedule?:string;note?:string;detail?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;grantHolder?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
-  startRequest?:StartRequest;
   /** A planning round of a human-facing skill route: its questions are the owner's to answer, in full (public #77). */
   route?:string;audience?:'owner';
   remoteWriter?:Pick<RemoteWriterInput,'runBranch'|'repositoryUrl'|'brief'|'runner'|'model'|'codexEnvironment'>;remoteWriterSession?:string};

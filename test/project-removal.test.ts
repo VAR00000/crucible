@@ -341,7 +341,7 @@ test('a worktree that lost its .git file inside another git work tree is reporte
   assert.equal(store.projects().some(item=>item.id===DOOMED),true);
 });
 
-test('a project whose worktrees hold only ignored build output is removed end to end through the dashboard action (public #75)',async t=>{
+test('a project whose worktrees hold only ignored build output is removed end to end (public #75)',async t=>{
   const state=mkdtempSync(join(tmpdir(),'crucible-remove-build-output-'));
   const {git,store,path,branch}=worktreeFixture(t,state,state);
   t.after(()=>rmSync(state,{recursive:true,force:true}));
@@ -355,14 +355,11 @@ test('a project whose worktrees hold only ignored build output is removed end to
   assert.deepEqual(preview.removes.dirty,[]);
   assert.deepEqual(preview.removes.leftovers.map(item=>item.path),[path],'the build output is what stands in the way');
   assert.ok(preview.removes.worktrees[0]!.bytes>0);
-  const {performAction}=await import('../src/dashboard-actions.ts');
-  // The dashboard dialog sends no discard flag until the owner ticks the box: removal is refused and nothing is removed.
-  const refused=await performAction(state,{kind:'remove-project',project:DOOMED,confirm:DOOMED},{busy:()=>undefined});
-  assert.equal(refused.ok,false);
-  assert.match(refused.message,/untracked or ignored files/);
+  // Without the discard flag, removal is refused and nothing is removed.
+  await assert.rejects(removeProject(state,store,DOOMED,{finished:async()=>true}),
+    (error:Error)=>error instanceof RemovalRefused&&/untracked or ignored files/.test(error.message));
   assert.equal(existsSync(join(path,'bin','Debug','App.dll')),true);
-  const done=await performAction(state,{kind:'remove-project',project:DOOMED,confirm:DOOMED,discardUnlanded:true},{busy:()=>undefined});
-  assert.equal(done.ok,true,done.message);
+  await removeProject(state,store,DOOMED,{finished:async()=>true,discardUnlanded:true});
   assert.equal(existsSync(path),false,'the worktree and its build output are gone');
   assert.equal(git('branch','--list',branch).trim(),'');
   const after=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});

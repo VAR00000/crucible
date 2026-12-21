@@ -8,8 +8,6 @@ const statuses={pending:'Pending',claimed:'Claimed',handled:'Handled',unhandled:
 const date=(h,value,empty='Never')=>value?h('time',{dateTime:value,title:value},clock(value)):empty;
 const dashboardWarningsKey='hf-dashboard-warnings';
 const localWarnings=new WeakMap();
-const limitFields=[['minIntervalMs','Minimum interval (seconds)',1000,86400],['runsPerHour','Runs per hour',1,3600],
-  ['runsPerDay','Runs per day',1,86400],['maxRunMs','Maximum duration (seconds)',1000,86400]];
 
 /**
  * How current the server's reach answer is on this page (#928). The page never recomputes reachability: it shows the server's answer with
@@ -48,6 +46,41 @@ export function showReachFreshness(page,snapshot,freshness){
   return info;
 }
 
+/** A superagent that has not reached Crucible for a day is not seen recently (#978). Listening means it is reaching Crucible now. */
+export const superagentSeenMs=24*3_600_000;
+const backends={claude:'Claude',codex:'Codex',copilot:'Copilot'};
+const ownerScope=projects=>projects.map(project=>project==='*'?'all projects':project).join(', ')||'none';
+/**
+ * The Superagent panel (#978), read from what the superagent records already hold: each identity's reach, chat, backend, last contact
+ * (its heartbeat, which every command under `--as` records), permissions, owner authority and last actions. `down` is the one line the
+ * page shows on top when no superagent is connected or none was seen recently, and '' otherwise. Ages are measured on the server's clock.
+ */
+export function superagentPanel(snapshot){
+  if(!snapshot)return undefined;
+  const checked=Date.parse(snapshot.reachCheckedAt??''),at=Number.isFinite(checked)?checked:Date.now();
+  const agents=(snapshot.registrations??[]).filter(entry=>entry.superagent).map(entry=>{
+    const identity=entry.superagent,seen=Date.parse(identity.lastHeartbeat??'');
+    return {name:entry.name,connected:!!entry.reach?.reachable,state:reachLabels[entry.reach?.state]??'',chat:entry.chat?.session??null,
+      backend:backends[identity.tool]??identity.tool,lastSeen:identity.lastHeartbeat,
+      recent:!!identity.listening||Number.isFinite(seen)&&at-seen<superagentSeenMs,
+      permissions:identity.permissions??[],ownerProjects:identity.ownerProjects??[],
+      // The server keeps each actor's newest decisions and changes over the whole log (src/superagent-log-page.ts windowLog).
+      actions:snapshot.recentActions?.[entry.name]??[]};
+  });
+  const connected=agents.filter(agent=>agent.connected);
+  const ago=agent=>agent.lastSeen?'last reached Crucible '+duration(at-Date.parse(agent.lastSeen))+' ago':'has never reached Crucible';
+  const down=!agents.length?'Superagent: none connected. No superagent is set up, so nothing answers for you.'
+    :!connected.length?'Superagent: not connected. '+agents.map(agent=>agent.name+': '+(agent.state||'Not listening')).join('; ')+'.'
+    :!connected.some(agent=>agent.recent)?'Superagent: not seen recently. '+connected.map(agent=>agent.name+' '+ago(agent)).join('; ')+'.'
+    :'';
+  return {agents,down};
+}
+/** The panel's one line on top of every page while the superagent is down; nothing while it is up. */
+export function superagentDownLine(h,snapshot){
+  const down=superagentPanel(snapshot)?.down;
+  return down?h('p',{class:'superagent-down',role:'status'},down,' ',h('a',{href:'/superagent'},'Superagent page')):null;
+}
+
 const pageKey='hf-superagent-page',scrollKey='hf-superagent-scroll',logStep=20;
 let ui,scrollInstalled=false;
 /**
@@ -71,12 +104,6 @@ function savePageState(){
 const dayKey=time=>{const day=new Date(time);return day.getFullYear()+'-'+day.getMonth()+'-'+day.getDate();};
 const dayLabel=time=>new Date(time).toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long',year:'numeric'});
 
-/** The goal a superagent started from an owner's Start work request, linked back to the request (#41). */
-export function superagentRequestLink(h,request){
-  return request?h('p',{class:'superagent-attribution'},'Requested through ',h('strong',null,request.superagent),' · ',
-    h('a',{href:'/superagent?event='+encodeURIComponent(request.event)},'Start request')):null;
-}
-
 /** A link key that outlives log trimming: the event and the action, falling back to the row id for rows without an event. */
 export const decisionKey=row=>row.event?row.event+':'+row.action:String(row.id);
 export function superagentDecisionLink(h,answer){
@@ -89,21 +116,6 @@ export function findDecision(rows,key){
   return rows.filter(row=>String(row.id)===key||decisionKey(row)===key).sort((a,b)=>b.id-a.id)[0];
 }
 
-/**
- * Where Start work goes for a project: `{superagent}` when a connected superagent holds its start grant, `{fallback,reason}` when one
- * holds it but cannot take the request now (the composer says why), nothing without a start grant (#41).
- */
-export function startRoute(snapshot,project){
-  const holders=(snapshot?.registrations??[]).filter(row=>row.superagent?.startGrants?.some(grant=>grant.project===project)&&
-    (!row.project||row.project===project)&&!row.goal);
-  const ready=holders.find(row=>!row.paused&&!row.superagent.pause&&row.chat&&!row.chat.failure);
-  if(ready)return {superagent:ready.name};
-  const row=holders[0];
-  if(!row)return undefined;
-  const reason=row.paused||row.superagent.pause?row.name+' is paused':row.chat?.failure?row.name+' is unreachable':row.name+' has no connected chat';
-  return {fallback:row.name,reason};
-}
-
 export function superagentWarningEvents(snapshot){
   const rows=snapshot?.events??[],escalations=rows.filter(row=>row.event.kind==='escalation');
   const reported=new Set(escalations.map(row=>row.event.relatedEvent));
@@ -112,22 +124,16 @@ export function superagentWarningEvents(snapshot){
     .map(row=>row.event);
 }
 
-function warningRow(h,event,message,handle,now,time=event.time,direct=undefined){
+function warningRow(h,event,message,handle,now,time=event.time){
   return h('p',{class:'banner superagent-warning'},
     h('time',{dateTime:time,title:time},clock(time,now)),' ',
     message??(event.kind==='escalation'
       ? 'Superagent escalation'+(event.superagent?' for '+event.superagent:'')+' · '+event.reason
       : 'Superagent event unhandled: '+event.reason),' ',
     h('a',{href:'/superagent?event='+encodeURIComponent(event.id)},'View event'+(event.ticket?' '+event.ticket:'')),
-    direct?h('button',{type:'button',class:'desk-link',onclick:direct},'Send to the Orchestrator directly'):null,
-    handle?h('button',{type:'button',class:'desk-link',onclick:()=>handle(event.id)},'Mark handled'):null);
+    handle?h('button',{type:'button',class:'desk-link',onclick:()=>handle(event.id)},'Hide'):null);
 }
 
-/** A missed start-request's text, for the direct send the owner is offered; the escalation names its request. */
-const startOf=(rows,event)=>{
-  const source=event.startRequest?event:rows.get(event.relatedEvent)?.event;
-  return source?.startRequest?source:undefined;
-};
 
 export function superagentWarnings(h,snapshot){
   return superagentWarningEvents(snapshot).map(event=>warningRow(h,event));
@@ -155,7 +161,7 @@ const passingLine=/^(Temporal is not reachable at |No Factory worker is running 
 export const warningSettleMs=60_000;
 
 export function dashboardWarnings(mount,h,view,options){
-  const {problem,offline,refreshedAt,handle,direct,now=Date.now()}=options;
+  const {problem,offline,refreshedAt,now=Date.now()}=options;
   const snapshot=view?.superagent;
   const rows=new Map((snapshot?.events??[]).map(row=>[row.event.id,row]));
   const events=new Map(superagentWarningEvents(snapshot).map(event=>[event.id,{event}]));
@@ -234,29 +240,27 @@ export function dashboardWarnings(mount,h,view,options){
     dashboardWarnings(mount,h,view,options);
   };
   const warnings=[...events.values()];
-  const key=JSON.stringify([shown.map(([message,time])=>[message,time,clock(time,now)]),!!handle,!!direct,
+  const key=JSON.stringify([shown.map(([message,time])=>[message,time,clock(time,now)]),
     warnings.map(row=>[row,clock(row.time??row.event.time,now)])]);
   if(mount.dataset.key===key)return;
   mount.dataset.key=key;
   const expanded=mount.querySelector('details')?.open??false;
-  const items=[...warnings.map(({event,message,time})=>warningRow(h,event,message,handle??(()=>
-    dismiss(message??event.id,message===undefined?{eventId:event.id,time:event.time}:undefined)),now,time,
-    direct&&startOf(rows,event)?()=>direct(startOf(rows,event),event):undefined)),
+  const items=[...warnings.map(({event,message,time})=>warningRow(h,event,message,()=>
+    dismiss(message??event.id,message===undefined?{eventId:event.id,time:event.time}:undefined),now,time)),
     ...shown.map(([message,time])=>h('p',{class:'banner'},h('time',{dateTime:time,title:time},clock(time,now)),
       ' ',h('span',{class:'warning-message'},message),
-      h('button',{type:'button',class:'desk-link',onclick:()=>dismiss(message)},'Mark handled')))];
+      h('button',{type:'button',class:'desk-link',onclick:()=>dismiss(message)},'Hide')))];
   mount.replaceChildren(...(items.length>1
     ?[h('details',{class:'banner-fold',open:expanded},h('summary',null,items.length+' warnings'),items)]
     :items));
 }
 
 export function renderSuperagentPage(page,snapshot,owner,selection,deps){
-  const {h,act,kept,actionAttrs,actionKey,projects=[]}=deps;
+  const {h,kept}=deps;
   const ui=pageState();
   const {registrations=[],schedules=[],events=[],log=[],answers=[],permissions=[],detectorHeartbeat=null}=snapshot??{};
-  // Owner authority is chosen per project below, never with one checkbox for every project (#828).
-  const editablePermissions=permissions.filter(permission=>permission!=='start'&&permission!=='owner');
-  const key=JSON.stringify([registrations,schedules,events,log,answers,permissions,owner,selection,projects,logState.groups,logState.total,logState.next,logState.failed,logState.linked]);
+  const panel=superagentPanel(snapshot);
+  const key=JSON.stringify([registrations,schedules,events,log,answers,permissions,snapshot?.recentActions,panel?.down,owner,selection,logState.groups,logState.total,logState.next,logState.failed,logState.linked]);
   const clockLine=()=>h('p',{class:'muted superagent-detector'},'Detector heartbeat ',date(h,detectorHeartbeat,'Unavailable'));
   if(page.dataset.key===key){
     // A refresh that changed nothing still tries again what failed: the action log, and a decision link's lookup.
@@ -271,77 +275,15 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
     page.dataset.detector=String(detectorHeartbeat);
     return;
   }
-  const drafts=new Map([...page.querySelectorAll('.superagent-permission-form')].filter(form=>form.dataset.draft==='true')
-    .map(form=>{
-      const current=JSON.parse(form.dataset.permissions),values=new FormData(form),selected=values.getAll('permission');
-      return [form.dataset.name,{grant:selected.filter(permission=>!current.includes(permission)),
-        revoke:current.filter(permission=>!selected.includes(permission)),ownerProjects:values.getAll('owner-project')}];
-    }));
-  const limitDrafts=new Map([...page.querySelectorAll('.superagent-limit-form')].filter(form=>form.dataset.draft==='true')
-    .map(form=>[form.dataset.name,new FormData(form)]));
   const active=page.ownerDocument.activeElement;
   const focus=page.contains(active)?active.dataset.superagentFocus:undefined;
   page.dataset.key=key;page.dataset.detector=String(detectorHeartbeat);
 
-  const command=(label,kind,extra,confirmText)=>owner?h('button',{type:'button',class:'secondary',
-    ...actionAttrs(actionKey(undefined,kind,extra)),'data-superagent-focus':label,
-    onclick:()=>{if(!confirmText||confirm(confirmText))void act(undefined,kind,extra);}},label):null;
   const data=entries=>h('dl',{class:'superagent-data'},entries.map(([label,value])=>h('div',null,h('dt',null,label),h('dd',null,value))));
   const block=(title,body,empty)=>h('section',{class:'superagent-section card'},h('h3',null,title),
     body.length?h('ul',{class:'superagent-items'},body):h('p',{class:'muted'},empty));
   const title=(name,status,tone,reach)=>h('div',{class:'superagent-item-title'},h('strong',null,name),
     h('span',{class:'superagent-state '+tone,...reach?{'data-reach':status,'data-tone':tone}:{}},status));
-  const permissionEditor=(name,current,ownerProjects)=>{
-    if(!owner)return null;
-    const draft=drafts.get(name);
-    const selected=new Set([...current,...(draft?.grant??[])].filter(permission=>!draft?.revoke.includes(permission)));
-    const ownerSelected=new Set(draft?.ownerProjects??ownerProjects);
-    // Owner authority is separate from the listening scope, so every project is offered (public #84).
-    const ownerChoices=permissions.includes('owner')?[...new Set([...projects,'*',...ownerProjects])]:[];
-    const form=h('form',{class:'superagent-permission-form','data-name':name,'data-permissions':JSON.stringify(current),'data-draft':String(!!draft),
-      onchange:()=>{form.dataset.draft='true';},onsubmit:async event=>{
-        event.preventDefault();
-        const data=new FormData(form),values=data.getAll('permission'),chosen=data.getAll('owner-project');
-        const grant=values.filter(value=>!current.includes(value)),revoke=current.filter(value=>!values.includes(value));
-        const ownerChanged=chosen.length!==ownerProjects.length||chosen.some(project=>!ownerProjects.includes(project));
-        form.dataset.draft='false';
-        if(!await act(undefined,'superagent-permissions',{name,grant,revoke,...ownerChanged?{ownerProjects:chosen}:{}}))form.dataset.draft='true';
-      }},h('div',{class:'superagent-permission-options'},editablePermissions.map(permission=>h('label',null,
-        h('input',{type:'checkbox',name:'permission',value:permission,checked:selected.has(permission),
-          'data-superagent-focus':name+' '+permission}),' ',permission))),
-      ownerChoices.length?h('fieldset',{class:'superagent-owner-projects'},h('legend',null,'Owner authority'),
-        h('div',{class:'superagent-permission-options'},ownerChoices.map(project=>h('label',null,
-          h('input',{type:'checkbox',name:'owner-project',value:project,checked:ownerSelected.has(project),
-            'data-superagent-focus':name+' owner '+project}),' ',project==='*'?'all projects':project)))):null,
-      h('button',{type:'submit',class:'secondary'},'Save permissions'));
-    return kept('superagent-permissions:'+name,null,h('summary',null,'Change permissions'),form);
-  };
-  // Start is granted per project, and a stale grant is re-approved by granting it again from the project as it is now (#42).
-  const startEditor=(name,grants,{project,goal})=>{
-    if(!owner||goal)return null;
-    const approved=new Set(grants.map(grant=>grant.project));
-    const choices=(project?[project]:projects).filter(item=>!approved.has(item));
-    return h('div',{class:'superagent-start-grants'},
-      grants.map(grant=>command('Re-approve start for '+grant.project,'superagent-start-grant',{name,project:grant.project},
-        `Approve the current checks and worker permissions of ${grant.project} for ${name}?`)),
-      choices.map(item=>command('Grant start for '+item,'superagent-start-grant',{name,project:item},
-        `Let ${name} start work in ${item} with its current checks and worker permissions?`)));
-  };
-  const limitEditor=(name,limits)=>{
-    if(!owner)return null;
-    const draft=limitDrafts.get(name);
-    const form=h('form',{class:'superagent-limit-form','data-name':name,'data-draft':String(!!draft),
-      oninput:()=>{form.dataset.draft='true';},onsubmit:async e=>{
-        e.preventDefault();
-        const values=new FormData(form);
-        const limits=Object.fromEntries(limitFields.map(([key,,scale])=>[key,Number(values.get(key))*scale]));
-        form.dataset.draft='false';
-        if(!await act(undefined,'superagent-limits',{name,limits}))form.dataset.draft='true';
-      }},h('div',{class:'superagent-limit-fields'},limitFields.map(([key,label,scale,max])=>h('label',null,label,
-        h('input',{type:'number',name:key,min:1,max,required:true,value:draft?.get(key)??limits[key]/scale,
-          'data-superagent-focus':name+' '+key})))),h('button',{type:'submit',class:'secondary'},'Save wake limits'));
-    return kept('superagent-limits:'+name,null,h('summary',null,'Change wake limits'),form);
-  };
   const listeners=registrations.map(entry=>{
     const {name,superagent,paused}=entry;
     const reach=entry.reach,{chatUnreachable,stuck,resume}=reach,waking=superagent?.waking;
@@ -370,34 +312,21 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
       entry.chat?.replacementFailures?.map(({session,reason})=>h('p',{class:'superagent-escalated'},
         'Previous chat '+session+' unreachable: '+reason)),
       waking?.pausedReason?h('p',{class:'superagent-escalated'},waking.pausedReason):null,
-      superagent?permissionEditor(name,superagent.permissions.filter(permission=>permission!=='start'&&permission!=='owner'),
-        superagent.ownerProjects??[]):null,
-      superagent?startEditor(name,superagent.startGrants??[],entry):null,
-      waking?limitEditor(name,waking.limits):null,
-      owner?h('div',{class:'superagent-controls'},command((resume?'Resume ':'Pause ')+name,'superagent-pause',{name,paused:!resume}),
-        waking?command('Reset standing session','superagent-reset-session',{name}):null,
-        superagent?command('Remove '+name,'superagent-remove',{name},superagent.adopted
-          ?`Remove the superagent identity for ${name}?`:`Remove ${name}, its registration and its schedules?`):null):null);
+      superagent?h('p',{class:'muted'},'Owner authority: '+((superagent.ownerProjects??[]).map(project=>project==='*'?'all projects':project).join(', ')||'none')):null);
   });
   const scheduleRows=schedules.map(item=>h('li',null,title(item.name,item.paused?'Paused':item.nextRun?'Scheduled':'Finished','quiet'),
     data([['Listener',item.registration],['Time',item.cron?item.cron+' (UTC)':date(h,item.at)],
       ['Next run',date(h,item.nextRun,'Finished')],['Last run',date(h,item.lastRun)]]),
-    item.note?h('p',null,item.note):null,
-    command((item.paused?'Resume schedule ':'Pause schedule ')+item.name,'superagent-schedule-pause',{name:item.name,paused:!item.paused})));
+    item.note?h('p',null,item.note):null));
   const eventBody=({event,status,claim,escalatedAt,escalation,handledAt,handledBy,registrations:names})=>[
     h('p',null,event.reason),event.note?h('p',null,event.note):null,
     data([['Event',h('code',null,event.id)],['Detected',date(h,event.time)],
       ...(event.relatedEvent?[['Related event',h('a',{href:'/superagent?event='+encodeURIComponent(event.relatedEvent)},event.relatedEvent)]]:[]),
-      ...(event.startRequest?[['Request',event.startRequest.text],
-        ...(event.startRequest.goal?[['Asked from',[event.startRequest.goal,event.startRequest.ticket].filter(Boolean).join(' / ')]]:[]),
-        ...(event.startRequest.issue?[['Existing work item',h('a',{href:event.startRequest.issue,target:'_blank',rel:'noopener noreferrer'},event.startRequest.issue)]]:[]),
-        ...(event.startRequest.intake?[['Started goal',h('a',{href:'/#detail='+encodeURIComponent(event.startRequest.intake)},event.startRequest.intake)]]:[])]:[]),
       ...(event.project||event.goal||event.ticket?[['Scope',[event.project,event.goal,event.ticket].filter(Boolean).join(' / ')]]:[]),
       ...(names.length?[['Listeners',names.join(', ')]]:[])]),
     claim?h('p',null,'Claimed by '+claim.name,' since ',date(h,claim.since),' · lease until ',date(h,claim.until)):null,
     escalatedAt?h('p',{class:'superagent-escalated'},escalation+' Escalated ',date(h,escalatedAt)):null,
-    handledAt?h('p',null,'Warning marked handled by '+handledBy+' ',date(h,handledAt)):null,
-    claim?command('Release '+event.id,'superagent-release',{event:event.id}):null];
+    handledAt?h('p',null,'Warning marked handled by '+handledBy+' ',date(h,handledAt)):null];
   const eventLabel=({event})=>event.schedule??labels[event.kind]??event.kind;
   const eventRow=row=>h('li',{id:'superagent-event-'+row.event.id,
     class:selection.event===row.event.id?'superagent-selected':undefined},title(eventLabel(row),statuses[row.status],row.status),eventBody(row));
@@ -531,10 +460,24 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
       selected.event&&selected.goal?' · ':null,
       selected.goal?h('a',{href:'/#detail='+encodeURIComponent(selected.goal)+(selected.outcome?'&ticket='+encodeURIComponent(selected.outcome):'')},'Goal '+selected.goal):null)]
     :h('p',null,'Decision '+selection.decision+' is not in the recent action log.')):null;
+  // The panel (#978): who answers for the owner, on which chat and backend, when it last reached Crucible, what it may do and did last.
+  const actionRow=row=>h('li',null,h('a',{href:'/superagent?decision='+encodeURIComponent(decisionKey(row))},
+    row.action+(row.authority?' (as owner)':'')),' · '+row.result+' · ',date(h,row.time));
+  const panelBlock=panel&&h('section',{class:'superagent-section superagent-panel card','aria-labelledby':'superagent-panel-title'},
+    h('h3',{id:'superagent-panel-title'},'Who answers for you'),
+    panel.down?h('p',{class:'superagent-down',role:'status'},panel.down)
+      :h('p',{class:'superagent-up'},'Superagent: connected. Answer Needs you and give instructions in its chat.'),
+    panel.agents.length?h('ul',{class:'superagent-items'},panel.agents.map(agent=>h('li',null,
+      title(agent.name,agent.connected?'Connected':'Not connected',agent.connected?agent.recent?'listening':'quiet':'unhandled'),
+      data([['Chat',agent.chat??'No chat connected'],['Backend',agent.backend],
+        ['Last reached Crucible',date(h,agent.lastSeen)],['Permissions',agent.permissions.join(', ')||'None'],
+        ['Owner authority',ownerScope(agent.ownerProjects)],
+        ['Last actions',agent.actions.length?h('ul',{class:'superagent-actions'},agent.actions.map(actionRow)):'None']])))):null);
   const view=page.ownerDocument.defaultView,scrolled=view?.scrollY;
   page.replaceChildren(...[
     h('header',{class:'superagent-heading'},h('h2',{id:'superagent-title',tabindex:'-1'},'Superagent'),clockLine(),
       h('p',{class:'muted superagent-reach-age',role:'status'})),
+    panelBlock,
     decisionCard,
     event?block('Selected event',[eventRow(event)],''):null,
     h('div',{class:'superagent-grid'},h('div',null,block('Listeners',listeners,'No watcher registrations.'),block('Schedules',scheduleRows,'No schedules.')),

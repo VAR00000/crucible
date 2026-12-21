@@ -10,14 +10,14 @@ Use it in intake once product decisions are settled. Grounded means every conseq
 ## 1. Understand first
 
 - **Mode.** New project (empty or bootstrap repository): design from the workload. Existing code: first record from the source what is there (components, stack, data, entry points, check commands), then propose only the needed change. An `ARCHITECTURE.md` exists: draft its updated text and supersede affected decision records; never a second document.
-- **Purpose and workload.** What is being built and for whom; triggers and inputs; state and long-running steps; data and its volume; integrations; scale; hosting and organizational constraints; team conventions. Ask only what the request and repository do not answer, in one round with recommendations.
+- **Purpose and workload.** Users, inputs, state and long-running steps, data volume, integrations, scale, hosting constraints and team conventions. Ask only what the request and repository do not answer, in one round with recommendations.
 - **House rules.** Read the owner's house-rules files named in your context. They outrank your defaults; still verify their version-sensitive items.
 
 ## 2. Choose the stack and its idiom
 
-Choose the platform, language and runtime that fit, and the platform's own way to solve the problem: its built-in feature before your own mechanism (for example durable orchestration for long-running work on a function platform, not hand-rolled state).
+Choose the platform, language and runtime that fit, and use the platform's built-in feature before your own mechanism (for example durable orchestration for long-running work on a function platform, not hand-rolled state).
 
-Answer each question for the chosen stack:
+Answer for the chosen stack:
 
 1. Runtime and version: which is current and supported, and until when?
 2. Hosting and deployment: which model, and its limits (timeouts, scale, networking)?
@@ -31,7 +31,7 @@ Answer each question for the chosen stack:
 
 ## 3. Research at intake
 
-Answer version- and capability-sensitive questions from primary sources (official docs, release and support pages, package registries). Record each source URL with today's date. Without web access, say so and mark those items `unverified`; never present them as checked.
+Answer version- and capability-sensitive questions from primary sources (official docs, release and support pages, package registries), recording each URL with today's date. Without web access, mark those items `unverified`.
 
 ## 4. Use before build
 
@@ -42,22 +42,22 @@ Name the platform feature or maintained library that provides each capability. W
 
 ## 5. Decide
 
-Only for the few consequential decisions (hard to reverse, surprising without context, a real trade-off): give the options considered and the reason for the choice. Recommend; do not survey.
+For the few consequential decisions (hard to reverse, surprising without context, a real trade-off), give the options considered and the reason for the choice.
 
 ## 6. Draft, agree, hand over
 
 Before showing the draft, check it once for authoritative versus derived values, clean-checkout checks, minimal foundation, stateful behaviour without a model, rules used but unstated, and measured versus assumed. Check each `scope:` against the rule's callers: a scope too narrow lets a ticket skip the rule.
 
-Show both complete artifacts in the design reply, never a summary first. Agree them with the human. Intake hands off complete, unchanged files in the foundation outcome's `documents`. The factory commits them verbatim before the foundation Developer starts. The foundation Verifier checks that agreed rules, formulas and decisions survive.
+Show both complete artifacts in the design reply, never a summary first, and agree them with the human. Intake hands them off unchanged in the foundation outcome's `documents`; the factory commits them verbatim before the foundation Developer starts.
 
 `ARCHITECTURE.md` is the one-page entry point a newcomer reads before a ticket. Keep it within the agreed word budget (default 500; `architecture.words` sets another), held by the `fast` check `crucible architecture check` or an equal project test.
 1. Under `## Invariants`, give numbered rules only where separately built parts could diverge, and keep the reviewed list as short as the project needs. Prefer an automated check to a review obligation. Write each as `N. **Title.** rule`, continuing the numbers, or under its own `## LEDGER-001` heading in `docs/invariants/<area>.md`, keeping that ID across moves. Give each a real caller and one breaking example. For each invariant, name the check and its tier (`check: <test or lint> (<fast or full>)`) or explain why review alone can catch violations. State what remains for review (`review: <obligation and why>`), or `review: none (check-backed)` when the check fully enforces the rule; check-backed rules don't count toward the reviewed list.
-   A rule that governs only part of the code gets its own line `scope: <directory/>, <file>` under it: a directory ends in `/`, any other path is one file. Only tickets that change a path in its scope answer for it; a rule without `scope:` applies to every ticket. Scope a rule to every path that can break it, never only where it is implemented.
+   A rule that governs only part of the code gets its own line `scope: <directory/>, <file>` under it: a directory ends in `/`, any other path is one file. Only tickets that change a path in its scope answer for it; a rule without `scope:` applies to every ticket. Scope a rule to every path that can break it, never only where it is implemented. The owner's Rules page groups named rules by file and ID prefix (the area) and numbered ones as Project-wide, and shows a check or test tag named after a rule's ID (`Rule <n>` for a numbered rule) as its proof, so name each rule's check after it.
 2. State the purpose and show a module map with owners and public interfaces. Mark what exists today, what is a fixture assumption, and what is deferred.
 
 Detail belongs in decision records and tickets. Use the bundled domain-modeling ADR format in `docs/adr/` for consequential choices, versions, dated sources, `unverified` items, trade-offs, detailed boundaries and state models (Mermaid diagrams welcome).
 
-Record test strategy and non-functional requirements with the relevant decision or ticket. Run `fast` checks (unit tests, lints, architecture) on every candidate and `full` checks (integration where a seam needs it) before merge. Give each tier a time budget (default fast under 2 minutes, full under 10). Project check scripts enforce them: each run keeps a per-revision receipt (warm fresh-worktree durations, peak memory, budget left) and fails on an overrun. Promoting a fixture implementation to unattended operation needs one growth estimate against them.
+Record non-functional requirements with the relevant decision or ticket. Run `fast` checks (unit tests, lints, architecture) on every candidate and `full` checks (integration where a seam needs it) before merge. Give each tier a time budget (default fast under 2 minutes, full under 10). Project check scripts enforce them: each run keeps a per-revision receipt (warm fresh-worktree durations, peak memory, budget left) and fails on an overrun. Promoting a fixture implementation to unattended operation needs one growth estimate against them.
 
 ## 7. Tickets
 

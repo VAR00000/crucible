@@ -3,7 +3,7 @@ import {testModel} from '../src/test-model.ts';
 import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
 import {test} from 'node:test';
-import {base,fixture,nextDashboardPoll,now,open,overflow,recorded,recordedAction,skip,states,useWebKit} from './dashboard-browser-fixture.ts';
+import {base,fixture,nextDashboardPoll,now,open,overflow,skip,states,useWebKit} from './dashboard-browser-fixture.ts';
 
 useWebKit();
 
@@ -28,7 +28,7 @@ test('Now fits an iPhone in WebKit and the shared dashboard pages satisfy CSP',a
     assert.equal(await overflow(page),0);
     const sections=page.locator('[data-now-section]');
     assert.deepEqual(await sections.locator('h2').allTextContents(),
-      ['Needs you','Running','Up next','Delivered in the last 24 hours']);
+      ['Needs you','Work in progress','Up next','Delivered in the last 24 hours']);
     const cards=page.locator('.desk-metric');
     const queued=page.locator('#now-queued [data-desk-row]',{hasText:issue.title});
     await queued.waitFor();
@@ -51,19 +51,13 @@ test('Now fits an iPhone in WebKit and the shared dashboard pages satisfy CSP',a
     await warnings.locator('summary').tap();
     assert.equal(await warnings.locator('p:visible').count(),2);
     assert.deepEqual(await warnings.locator('time').allInnerTexts(),['yesterday 21:10','yesterday 21:10']);
-    await warnings.getByRole('button',{name:'Mark handled'}).first().tap();
-    await recordedAction('superagent-handle-warning');
-    assert.deepEqual(recorded().at(-1),{kind:'superagent-handle-warning',event:'worker-warning'});
-    Object.assign(snapshot.superagent.events[0]!,{status:'handled',handledBy:'owner',handledAt:new Date(now).toISOString()});
-    writeFileSync(fixture,JSON.stringify(snapshot));
-    await nextDashboardPoll(page);
+    // Hide is this browser's choice; the owner closes the warning itself with crucible notify handled (#976).
+    await warnings.getByRole('button',{name:'Hide'}).first().tap();
     const remaining=page.locator('#banners .banner');
     assert.equal(await remaining.count(),1);
     assert.match(await remaining.innerText(),/yesterday 21:10.*A tracker warning/);
-    await Promise.all([page.waitForResponse(response=>response.url().endsWith('/api/action')),
-      remaining.getByRole('button',{name:'Mark handled'}).tap()]);
-    assert.deepEqual(recorded().at(-1),{kind:'superagent-handle-warning',event:'tracker-warning'});
-    Object.assign(snapshot.superagent.events[1]!,{status:'handled',handledBy:'owner',handledAt:new Date(now).toISOString()});
+    for(const event of snapshot.superagent.events.slice(0,2))
+      Object.assign(event,{status:'handled',handledBy:'owner',handledAt:new Date(now).toISOString()});
     writeFileSync(fixture,JSON.stringify(snapshot));
     await nextDashboardPoll(page);
     assert.equal(await remaining.count(),0);
@@ -118,7 +112,7 @@ test('the project list opens a readable Project page on an iPhone',async t=>{
   const snapshot={...structuredClone(states['phone-run']!),projectDetails:{'fixture-toolkit':{
     setup:{repo,target:'main',tracker:{type:'none'},roles:[{role:'developer',backend:'codex',model:testModel.modelId,effort:testModel.reasoningEffort}],
       checks:[{name:'mutation',stage:'full',executable:'npm'}],parallelism:'auto',maxRepairRounds:5,
-      triage:{autonomy:'ask',autoApply:false,narrowingRounds:2},budgets:{projectDay:{tokens:100},machineDay:{tokens:200}},caseListRequired:false},
+      triage:{narrowingRounds:2},budgets:{projectDay:{tokens:100},machineDay:{tokens:200}},caseListRequired:false},
     readiness:[{kind:'architecture',line:'Readable architecture invariants found in ARCHITECTURE.md.'}],
     spend:{7:usage,30:usage,today:usage,machineToday:{...usage,hasRecords:true},goals:[]},
   }}};

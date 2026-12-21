@@ -2,6 +2,12 @@ import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {watchObservation} from '../../src/watch-events.ts';
+import {execFileSync} from 'node:child_process';
+import {readFileSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import * as activities from '../../src/temporal/activities.mjs';
+import {readInvocationInput} from '../../src/invocation-input.ts';
+import {suppliedAssignment} from '../../src/invariant-verdict.ts';
 import {scenario,src,routeQuestion,goAsk,brief,withWorker} from './prod-harness.mjs';
 
 // Production scenarios, continued from prod-scenarios-6.test.mjs.
@@ -84,3 +90,58 @@ test('prod scenario: setup status reads named invariant files with intro prose a
     assert.doesNotMatch(bad,/needs ## AREA-001 headings/);
   });
 });
+
+// Public-facing feature #939: a project commits a review guide (REVIEW.md) with a rule. The Developer's candidate breaks the rule, and the
+// Verifier's input carries the guide, read at the base commit and appended at review time. The stand-in Verifier of each backend reads that input
+// and answers with a finding that cites the rule and a file:line; the goal records it as a repair finding and the repaired candidate passes.
+const guideRule='Every exported function checks its input with assertNumber before it uses it.';
+for(const tool of ['claude','codex','copilot'])
+  test(`prod scenario: a ${tool} Verifier receives the project's review guide and files a finding citing its rule with a file:line`,{timeout:600_000},async t=>{
+    const s=await scenario(t,{tool});
+    const repo=join(s.config,'..'),git=(cwd,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd,encoding:'utf8'}).trim();
+    writeFileSync(join(repo,'REVIEW.md'),`# Review guide\n\n## ASSERT-001\n${guideRule}\n`);
+    git(repo,'add','REVIEW.md');git(repo,'commit','-m','Add the review guide');
+    const reviews=[];
+    const respond=invocation=>{
+      const role=invocation.agent?.role;
+      const write=(name,value)=>writeFileSync(join(invocation.directory,name),typeof value==='string'?value:JSON.stringify(value));
+      if(role==='developer'){
+        // The first candidate breaks ASSERT-001; a repair (its input names the finding) obeys it.
+        const repaired=(invocation.stdin??'').includes('ASSERT-001');
+        writeFileSync(join(invocation.cwd,'divide.js'),repaired?'exports.divide=(a,b)=>{assertNumber(a);assertNumber(b);return a/b;};\n':'exports.divide=(a,b)=>a/b;\n');
+        git(invocation.cwd,'add','-A');
+        git(invocation.cwd,'commit','-m','Add divide');
+        write('stdout.log',{message:'Done.'});
+      }else if(role==='verifier'){
+        const input=readInvocationInput(invocation)??'',candidate=git(invocation.cwd,'rev-parse','HEAD');
+        const code=readFileSync(join(invocation.cwd,'divide.js'),'utf8'),broken=!code.includes('assertNumber');
+        reviews.push({input,broken});
+        const task=suppliedAssignment(input);
+        write('stdout.log',broken
+          ?{candidate,pass:false,findings:['divide.js:1 breaks review guide rule ASSERT-001: divide uses its arguments without assertNumber.'],
+            evidence:['Read divide.js:1'],criteria:(task?.acceptance??[]).map(()=>({met:false,note:'Rule ASSERT-001 is broken'}))}
+          :{candidate,pass:true,findings:[],evidence:['divide.js:1 checks both arguments'],criteria:(task?.acceptance??[]).map(()=>({met:true,note:'Verified'}))});
+      }else return activities.executeInvocation(invocation);
+      write('result.json',{id:invocation.id,completedAt:new Date().toISOString(),exitCode:0});
+      return {state:'completed',directory:invocation.directory,exitCode:0};
+    };
+    const always=invocation=>{s.deliver.unshift(always);return respond(invocation);};
+    s.deliver.push(always);
+    await withWorker(s,async()=>{
+      s.replies.push({message:goAsk,notes:'Use JSON.',brief,ready:true,start:false,ownerPending:true});
+      await s.owner(['intake',s.config,s.request,'--json']);
+      const [goal]=s.store.intakes();
+      await s.owner(['delegate',goal.id,String(s.store.intake(goal.id).revision)]);
+      await s.waitFor('the repaired candidate to pass review',()=>reviews.some(review=>!review.broken)||undefined,240_000);
+      const [first,second]=reviews;
+      assert.ok(first.broken&&first.input.includes('Project review guide (REVIEW.md'),'the first review carries the guide: '+first.input.slice(0,400));
+      assert.ok(first.input.includes(guideRule),'the guide text reaches the Verifier');
+      assert.match(first.input,/never lowers the blocking bar/);
+      assert.ok(second.input.includes(guideRule),'the next review carries it too');
+      const view=await s.waitFor('the finding on the dashboard',async()=>{
+        const polled=await s.poll(),outcome=s.goalOf(polled,goal.id)?.outcomes?.[0];
+        return outcome?.repairs?.some(repair=>repair.findings.some(finding=>/divide\.js:1.*ASSERT-001/.test(finding)))?polled:undefined;
+      },60_000);
+      assert.ok(view);
+    });
+  });

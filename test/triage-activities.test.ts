@@ -243,34 +243,27 @@ test('a configured requirement file must exist in the pinned tree',async t=>{
   assert.match(result.finding,/rules\/required\.md.*pinned/);
 });
 
-test('the project triage switch overrides the global switch in both directions',async t=>{
+test('triage contexts say the owner decides, and narrowingRounds still layers project over global (#970)',async t=>{
   const root=scratch(t),app=join(root,'app'),config=join(app,'crucible','config.json'),file=join(root,'crucible.json');
   const previous=process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA=app;
   t.after(()=>{if(previous===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=previous;});
   mkdirSync(join(app,'crucible'),{recursive:true});
-  const prepare=async(autoApply?:boolean)=>{
-    writeFileSync(file,JSON.stringify({id:'fixture',repo:'.',target:'main',checks:[{name:'unit',executable:'node',args:[]}],
-      ...(autoApply===undefined?{}:{triage:{autoApply}})}));
-    const project=loadProject(file);
-    const prepared=await prepareOrchestratorTriage({id:'p',directory:join(root,'proposal'),owner:{cwd:root},bounded:true,
-      team:{project,outcome:ctx.brief.outcome,acceptance:ctx.brief.acceptance},
-      location:{state:join(root,'factory.sqlite'),intake:'i',key:'t'},stop:'replan',reason:ctx.reason,verdicts:[]});
-    return prepared.context.autoApply;
-  };
-  assert.equal(await prepare(),false,'default with no configuration');
+  writeFileSync(file,JSON.stringify({id:'fixture',repo:'.',target:'main',checks:[{name:'unit',executable:'node',args:[]}]}));
+  const project=loadProject(file);
+  const prepared=await prepareOrchestratorTriage({id:'p',directory:join(root,'proposal'),owner:{cwd:root},bounded:true,
+    team:{project,outcome:ctx.brief.outcome,acceptance:ctx.brief.acceptance},
+    location:{state:join(root,'factory.sqlite'),intake:'i',key:'t'},stop:'replan',reason:ctx.reason,verdicts:[]});
+  assert.equal(prepared.context.ownerDecides,true);
+  assert.equal('autoApply' in prepared.context,false);
   assert.equal(resolveNarrowingRounds(app),2);
-  for(const autoApply of [false,true]){
-    writeFileSync(config,JSON.stringify({version:1,triage:{autoApply,narrowingRounds:4}}));
-    assert.equal(readBackendConfiguration(app),undefined,'triage alone leaves the built-in backend in force');
-    assert.equal(await prepare(),autoApply);
-    assert.equal(await prepare(!autoApply),!autoApply);
-    assert.equal(resolveNarrowingRounds(app),4);
-    assert.equal(resolveNarrowingRounds(app,{narrowingRounds:3}),3);
-  }
-  writeFileSync(config,JSON.stringify({version:1,triage:{autoApply:'yes'}}));
-  assert.throws(()=>readBackendConfiguration(app),/triage\.autoApply/);
-  assert.throws(()=>loadProject(file,JSON.stringify({id:'fixture',repo:'.',target:'main',bootstrap:true,checks:[],triage:{autoApply:'yes'}})),/triage\.autoApply/);
+  writeFileSync(config,JSON.stringify({version:1,triage:{autoApply:false,narrowingRounds:4}}));
+  assert.equal(readBackendConfiguration(app),undefined,'triage alone leaves the built-in backend in force');
+  assert.equal(resolveNarrowingRounds(app),4);
+  assert.equal(resolveNarrowingRounds(app,{narrowingRounds:3}),3);
+  writeFileSync(config,JSON.stringify({version:1,triage:{autoApply:true}}));
+  assert.throws(()=>readBackendConfiguration(app),/triage\.autoApply was removed/);
+  assert.throws(()=>loadProject(file,JSON.stringify({id:'fixture',repo:'.',target:'main',bootstrap:true,checks:[],triage:{autoApply:'yes'}})),/triage\.autoApply was removed/);
   assert.throws(()=>loadProject(file,JSON.stringify({id:'fixture',repo:'.',target:'main',bootstrap:true,checks:[],triage:{narrowingRounds:0}})),/triage\.narrowingRounds/);
 });
 

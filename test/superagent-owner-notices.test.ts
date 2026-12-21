@@ -54,7 +54,7 @@ test('owner authority covering an escalation claims and completes it, its own in
   ok(['superagent','claim',escalation.id]);
   // The hold it escalated is still open: closing the escalation, as the dashboard's Mark handled does, says so and names its answer.
   const closed=ok(['superagent','complete',escalation.id,'--reason','The owner asked me in the chat to close it.']);
-  assert.match(closed.stdout,new RegExp(`Handled ${escalation.id}\\. The hold ${source} it escalated is still open: answer it with crucible superagent answer ${source} <decision\\.json> --as lookout, or on the dashboard's Needs you\\.`));
+  assert.match(closed.stdout,new RegExp(`Handled ${escalation.id}\\. The hold ${source} it escalated is still open: answer it with crucible superagent answer ${source} <decision\\.json> --as lookout, or ask the owner\\.`));
   assert.equal(superagentWarnings<string>(()=>'',queue.superagents.snapshot()).length,0,'the owner holds nothing more');
   const handled=queue.superagents.log('lookout').find(row=>row.action==='mark warning handled')!;
   assert.equal(handled.event,escalation.id);
@@ -272,8 +272,9 @@ test('revoke and continue-dependants run under owner authority for the goal\'s p
     './temporal-assignment-status.ts':`${record}
       export const activeWorkerIntake=async()=>undefined;
       export const requestTemporalAnswer=async(_store,intake,_address,outcome,answer,audit)=>{record({kind:'revoke',intake,outcome,...answer});audit?.('revoke',answer.decision);return 'override';};`,
-    './dependent-tickets.ts':`export const dependentOffers=(_store,intakes)=>new Map(intakes.map(item=>[item.id,{summary:{id:'offer-'+item.id}}]));`,
-    './dashboard-actions.ts':`${record}
+    // continue-dependants runs in owner-ways.ts, shared with superagent answer (#973).
+    'owner-ways.ts|./dependent-tickets.ts':`export const dependentOffers=(_store,intakes)=>new Map(intakes.map(item=>[item.id,{summary:{id:'offer-'+item.id}}]));`,
+    'owner-ways.ts|./dashboard-actions.ts':`${record}
       export const performAction=async(_state,request)=>{record(request);return {ok:true,message:'Continued the dependent tickets.'};};`,
   },token,queue.state);
   const commands=[['revoke','--intake',goal.id,'capture','D1'],['continue-dependants',goal.id]];

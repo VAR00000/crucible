@@ -14,11 +14,6 @@ export function contributionInterface(effect:Brief['effect']){
    acceptance:['Observed evidence required from this contribution'],dependencies:[]}]}};
 }
 
-export function verifiedContribution(job:Job):boolean{
-  return job.phase==='Contributed'&&!!job.assignment&&job.effect!=='result'&&!!job.candidate
-    &&job.verification?.candidate===job.candidate&&job.verification.base===job.workspace?.base
-    &&job.verification.briefRevision===(job.briefRevision??1)&&job.verification.policyHash===job.verificationPolicy;
-}
 
 export function validateAssignments(value:unknown,parent:Job,retainedKeys:readonly string[]=[]):asserts value is Assignment[]{
   if(!Array.isArray(value)||!value.length)throw Error('Assignments require scoped contributions');

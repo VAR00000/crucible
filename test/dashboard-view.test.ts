@@ -8,7 +8,7 @@ import {runInNewContext} from 'node:vm';
 import {activitySummary,ago,checkResults,clock,duration,figure,filtered,goalStatus,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,queueRow,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
 import {dashboardView,goalView,type Approval,type DashboardView,type GoalFacts,type GoalView,type Need,type NeedKind,type OutcomeFacts,type OutcomeView} from '../src/dashboard-model.ts';
 import {deliveredDetailFacts,fixtureStates} from './dashboard-fixtures.ts';
-import {outcomeStatus,ownerCases,pipelineLanes,queueGroups,ticketStatusItem} from '../tools/dashboard/view.js';
+import {nowBoard,outcomeStatus,ownerCases,pipelineLanes,queueGroups,spendShort,ticketStatusItem} from '../tools/dashboard/view.js';
 
 test('the shared What’s new page renders each release as an article with its changes and actions',()=>{
   class Element {
@@ -31,7 +31,7 @@ test('the shared What’s new page renders each release as an article with its c
     {version:'2.1.0',changes:['Another change'],actions:[]},
   ]}};
   runInNewContext(`${helper}\n${render}\nrenderWhatsNew();`,{
-    $:()=>page, document:{createElement:(tag:string)=>new Element(tag)}, view, actionAttrs:()=>({}), actionKey:()=>'',
+    $:()=>page, document:{createElement:(tag:string)=>new Element(tag)}, view, whatsNew:()=>view.whatsNew,
   });
   const articles = page.children.slice(1);
   assert.deepEqual(articles.map(child=>child instanceof Element?child.tag:child),['article','article']);
@@ -351,7 +351,7 @@ test('a partial dashboard snapshot keeps the project usable and marks unavailabl
     pipeline:[{name:'Checks',state:'unrecognized'}],need:{kind:'re-check',outcome:'capture',summary:'Check stopped'}};
   const unknownKind = {...missingSuggestions,key:'other',need:{kind:'unrecognized',outcome:'other',summary:'Unknown hold',suggestions:[]}};
   const snapshot = {running:[{...goal('partial','a'),outcomes:undefined},{...goal('split','a'),outcomes:[missingSuggestions,unknownKind]}],
-    needsYou:[],history:[],projects:[{id:'a',name:'A',canStart:true}]} as unknown as Pick<DashboardView,'running'|'needsYou'|'history'|'projects'>;
+    needsYou:[],history:[],projects:[{id:'a',name:'A'}]} as unknown as Pick<DashboardView,'running'|'needsYou'|'history'|'projects'>;
   const split = snapshot.running[1]!;
   await t.test('missing outcomes',()=>{
     assert.equal(projectTickets(snapshot,'a').tickets.length,2);
@@ -653,12 +653,12 @@ test('the main page reads one row per live ticket, one figure per request and on
       outcome('c',{ticket:{label:'#21',url:'',title:''},dependsOn:['b'],phase:'waits-for-ticket',step:'Waiting for #26'})]});
   const rows = liveRows(split);
   assert.equal(rows.length,1,'only the live ticket');
-  assert.deepEqual([rows[0]!.ticket,rows[0]!.title,rows[0]!.role,rows[0]!.doing,rows[0]!.since],['#26','Remove ambient timezone lookup','Developer','repair round 1',before(12)]);
+  assert.deepEqual([rows[0]!.ticket,rows[0]!.title,rows[0]!.role,rows[0]!.since],['#26','Remove ambient timezone lookup','Developer',before(12)]);
   assert.match(rows[0]!.tail!.text,/^Running rg -n/);
   const planning = liveRows(goal('p','ledger-lab',{state:'planning',active:true,step:'Orchestrator planning (turn 2)',since:before(1)}));
-  assert.deepEqual([planning[0]!.role,planning[0]!.doing],['Orchestrator','planning (turn 2)']);
+  assert.equal(planning[0]!.role,'Orchestrator');
   const verifying = liveRows(goal('v','testbed',{state:'running',active:true,step:'Verifier reviewing',outcomes:[outcome('o',{state:'running',phase:'running',step:'Verifier reviewing'})]}));
-  assert.deepEqual([verifying[0]!.role,verifying[0]!.doing],['Verifier','reviewing']);
+  assert.equal(verifying[0]!.role,'Verifier');
   assert.equal(figure(split,now),'1 of 3 delivered · 1 waiting for #26');
   // #677: a goal whose tickets all wait for a slot says so with the count.
   const queued = goal('q','ledger-lab',{state:'waiting',active:true,step:'Queued: machine limit',
@@ -667,7 +667,7 @@ test('the main page reads one row per live ticket, one figure per request and on
   assert.equal(figure(goal('d','x',{rounds:2,outcomes:[outcome('o',{state:'delivered',rounds:2})],endedAt:before(5)}),now),'after 2 repairs · 5 min ago');
   assert.equal(figure(goal('b','x',{state:'blocked',outcomes:[outcome('o',{state:'blocked',rounds:3})]}),now),'blocked after 3 repairs');
   assert.equal(figure(goal('q','x',{state:'question',actions:['reply']}),now),'waits for your answer');
-  const view = {projects:[{id:'ledger-lab',name:'ledger-lab',canStart:true},{id:'ledger-web',name:'ledger-web',canStart:true}],
+  const view = {projects:[{id:'ledger-lab',name:'ledger-lab'},{id:'ledger-web',name:'ledger-web'}],
     running:[split],needsYou:[],drafts:[],history:[goal('h','ledger-lab',{startedAt:before(300),outcomes:[outcome('z',{ticket:{label:'#5',url:'',title:''},state:'delivered',phase:'delivered'})]})]};
   const blocks = projectBlocks(view,now);
   assert.deepEqual(blocks.map(block=>[block.id,block.mark,block.line]),[
@@ -763,4 +763,131 @@ test('694 an unknown goal shows its own status and reason, not its single ticket
   assert.ok(notes.includes('Temporal at 127.0.0.1:7233 is unreachable.'),JSON.stringify(notes));
   // A goal that is merely starting still shows its single ticket.
   assert.equal(ticketStatusItem({...goal,step:'Starting',reason:undefined} as unknown as GoalView),outcome);
+});
+
+// #979: work in progress is one list with one row per running goal. The portal walk (#974) asks, per running goal: which
+// ticket, which step, which agent, for how long; this checks the page model answers each, plus the goal's spend so far.
+test('work in progress has one row per running goal with its stage, who works on it, time in stage and spend',()=>{
+  const snapshot = structuredClone(fixtureStates(now).busy!);
+  const spent = (usd:number,extra={}) => ({tokens:usd*100_000,input:0,output:0,cached:0,cacheCreation:0,unknown:0,unreported:0,inFlight:0,usd,
+    unknownCost:0,unpriced:0,unpricedModels:[],usageStatus:'complete' as const,costStatus:'complete' as const,...extra});
+  const byId = new Map(snapshot.running.map(goal=>[goal.id,goal]));
+  byId.get('r1')!.spend = spent(0.42);
+  byId.get('r2')!.spend = spent(1.5,{costStatus:'partly unknown'});
+  byId.get('r1')!.workers = [{id:'w',role:'developer',cli:'claude',model:'claude-haiku-5-5'}];
+  const board = nowBoard(snapshot,projectBlocks(snapshot,now),new Map(),now);
+  const rows = board.find(section=>section.id==='running')!.rows;
+  assert.equal(board.find(section=>section.id==='running')!.label,'Work in progress');
+  assert.deepEqual(rows.map(row=>row.id).sort(),['m1','p1','r1','r2','w1'],'one row per running goal, keyed by the goal');
+  const row = (id:string) => {
+    const {ticket,currentStep,who,since,spend} = rows.find(item=>item.id===id)!;
+    return {ticket,stage:currentStep,who,since,spend};
+  };
+  const at = (minutes:number) => new Date(now-minutes*60_000).toISOString();
+  assert.deepEqual(row('r1'),{ticket:'#8',stage:'Developer working',who:'Developer · claude-haiku-5-5',since:at(5.5),spend:'$0.42'});
+  assert.deepEqual(row('r2'),{ticket:'#17',stage:'Developer repairing (round 1)',who:'Developer',since:at(3.8),spend:'$1.50+'});
+  // m1 has several tickets and one live: the row names the goal, the ticket goes with its stage (#974).
+  assert.deepEqual(row('m1'),{ticket:'Goal',stage:'#21 Check 2 of 3 running',who:'#21 Runner',since:at(1.2),spend:'None recorded'});
+  assert.equal(row('w1').who,'Nobody: it waits');
+  assert.match(row('w1').stage??'',/^Waiting for provider limit, resumes/);
+  assert.equal(row('p1').who,'Orchestrator');
+  assert.equal(spendShort(spent(0,{costStatus:'unknown',usageStatus:'unknown'})),'Unknown');
+  assert.equal(spendShort(spent(0.3,{costStatus:'unknown'})),'30,000 tokens');
+  // A goal with two live tickets is still one row: each ticket's stage and who, the first one's time.
+  const split = structuredClone(fixtureStates(now)['phone-run']!);
+  const [wip] = nowBoard(split,projectBlocks(split,now),new Map(),now).find(section=>section.id==='running')!.rows;
+  assert.equal(nowBoard(split,projectBlocks(split,now),new Map(),now).find(section=>section.id==='running')!.rows.length,1);
+  assert.deepEqual([wip!.id,wip!.ticket,wip!.currentStep,wip!.who],
+    ['phone-run','Goal','#101 Fast check (clean checkout) running · #102 Verifier reviewing','#101 Runner · #102 Verifier']);
+  assert.equal(wip!.outcome,undefined,'the row opens the whole goal');
+});
+
+// The portal walk (#974) found a multi-ticket goal titled by one of its tickets on Now, and a settled plan waiting on
+// another goal shown only under Drafts.
+test('a multi-ticket goal\'s work-in-progress row carries the goal\'s title, with each live ticket in its stage',()=>{
+  const split = structuredClone(fixtureStates(now)['phone-run']!);
+  const wip = (view:DashboardView) => nowBoard(view,projectBlocks(view,now),new Map(),now).find(section=>section.id==='running')!.rows;
+  assert.deepEqual(wip(split).map(row=>[row.ticket,row.title]),[['Goal','Prepare the reporting repository']]);
+  // With one live ticket left the row still names the goal; the ticket stays in the stage column.
+  const goal = split.running.find(item=>item.id==='phone-run')!;
+  goal.outcomes[1] = {...goal.outcomes[0]!,...goal.outcomes[2]!};
+  const [row] = wip(split);
+  assert.deepEqual([row!.ticket,row!.title],['Goal','Prepare the reporting repository']);
+  assert.match(row!.currentStep??'',/^#101 /);
+});
+
+test('a settled plan waiting on another goal to land shows under Up next with the goal it waits for',()=>{
+  const view = structuredClone(fixtureStates(now)['phone-run']!);
+  const base = view.running.find(item=>item.id==='phone-run')!;
+  view.drafts.push({...base,id:'both',title:'Add both parts',state:'waiting',draft:true,active:false,needsYou:false,outcomes:[],tickets:[],
+    step:'Plan settled; waiting on goal phone-run to land',waitsForGoal:'phone-run',actions:['cancel'],since:new Date(now-60_000).toISOString()} as GoalView);
+  const board = nowBoard(view,projectBlocks(view,now),new Map(),now);
+  const queued = board.find(section=>section.id==='queued')!;
+  const row = queued.rows.find(item=>item.goal?.id==='both');
+  assert.ok(row,JSON.stringify(queued.rows.map(item=>item.id)));
+  assert.deepEqual([row.ticket,row.title,row.chip.label,row.currentStep],
+    ['Goal','Add both parts','Queued','Plan settled; waiting for goal Prepare the reporting repository to land']);
+  assert.equal(board.find(section=>section.id==='needs')!.rows.some(item=>item.goal?.id==='both'),false);
+});
+
+test('a ticket listed under Needs you stays out of its goal\'s work-in-progress row',()=>{
+  const snapshot = fixtureStates(now)['split-partly']!;
+  const board = nowBoard(snapshot,projectBlocks(snapshot,now),new Map(),now);
+  const title = 'Validated dataset from the owner capture';
+  const held = board.find(section=>section.id==='needs')!.rows.find(row=>row.title===title)!;
+  assert.ok(held,'the held ticket is under Needs you');
+  const wip = board.find(section=>section.id==='running')!.rows.filter(row=>row.goal?.id===held.goal!.id);
+  assert.ok(wip.every(row=>!/owner's capture|Validated dataset/.test([row.title,row.currentStep].join(' '))),JSON.stringify(wip.map(row=>row.currentStep)));
+});
+
+test('since you last looked lists deliveries, failures and owner-authority decisions after this browser last looked (#980)',async()=>{
+  const {sinceLastLooked}=await import('../tools/dashboard/view.js');
+  const start=Date.UTC(2026,0,15,12),at=(minutes:number)=>new Date(start-minutes*60_000).toISOString();
+  const view={...structuredClone(fixtureStates(start).blocked!),at:at(0)};
+  const row=(id:number,minutes:number,extra:Record<string,unknown>)=>({id,time:at(minutes),superagent:'lookout',event:null,action:'superagent answer',
+    decision:null,reason:null,result:'handled',...extra});
+  view.superagent={detectorHeartbeat:null,registrations:[],schedules:[],events:[],log:[
+    row(5,10,{action:'act as owner',authority:'owner',result:'ok',decision:'crucible pause h1'}),
+    row(4,20,{action:'claim',authority:'owner',result:'ok'}),
+    row(3,30,{authority:'owner',result:'requested',decision:'As owner',goal:'b1'}),
+    row(2,40,{action:'answer',decision:'Use JSON',goal:'b1',result:'handled'}),
+    row(1,300,{authority:'owner',decision:'Integrate',goal:'h3'})],
+  // A decision the log window no longer holds still arrives with the goal's answers.
+  answers:[row(6,45,{authority:'owner',decision:'Run Developer again',goal:'b1',outcome:'outcome'})]};
+  const blocks=projectBlocks(view,start);
+  const feed=sinceLastLooked(view,at(120),blocks);
+  assert.equal(feed.first,false);
+  assert.equal(feed.since,at(120));
+  assert.deepEqual(feed.items.map((item:{kind:string;title:string})=>[item.kind,item.title]),[
+    ['decided','crucible pause h1'],
+    ['decided','Add --format json to the report'],
+    ['failed','Add --format json to the report'],
+    ['delivered','Add --quiet option to suppress skipped-row warnings'],
+  ]);
+  const decided=feed.items[1]!;
+  assert.equal(decided.superagent,'lookout');
+  assert.equal(decided.text,'Run Developer again');
+  assert.equal(decided.goal,'b1');
+  assert.equal(feed.items[2]!.goal,'b1');
+  assert.deepEqual(feed.counts,{delivered:1,failed:1,decided:2});
+  // A first look from this browser reads the last 24 hours; the newest look shows nothing new.
+  const first=sinceLastLooked(view,undefined,blocks);
+  assert.equal(first.first,true);
+  assert.equal(first.counts.delivered,3);
+  assert.deepEqual(sinceLastLooked(view,view.at,blocks).items,[]);
+  // A project the page hides (?project=) leaves its goals out.
+  assert.deepEqual(sinceLastLooked(view,at(120),[]).items.map((item:{kind:string})=>item.kind),['decided']);
+});
+
+test('Needs you says no chat is connected only when superagent state was read',async ()=>{
+  const {answerWhere,needChats} = await import('../tools/dashboard/view.js');
+  const h = (_tag:string,attrs:Record<string,string>,...children:unknown[]) => ({chat:attrs['data-chat'],
+    text:children.map(child=>typeof child==='string'?child:(child as {text:string}).text).join('')});
+  const code = (_tag:string,_attrs:unknown,text:string) => ({text});
+  const build = (tag:string,attrs:any,...children:unknown[]) => tag==='code'?code(tag,attrs,children[0] as string):h(tag,attrs,...children);
+  const unread = {needsYou:[{need:{kind:'question'}}]} as unknown as DashboardView, none = {needsYou:[{need:{kind:'question',chats:[]}}]} as unknown as DashboardView;
+  assert.equal(needChats(unread),undefined);
+  assert.deepEqual(answerWhere(build,needChats(unread)),{chat:'unknown',text:'Answer in your superagent chat.'});
+  assert.deepEqual(needChats(none),[]);
+  assert.match((answerWhere(build,needChats(none)) as {text:string}).text,/^No superagent chat connected\. Connect one from your chat with crucible superagent connect/);
 });

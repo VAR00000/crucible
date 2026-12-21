@@ -157,7 +157,7 @@ test('#65, #66: a delivery warning needs a `crucible land` way out that Crucible
   assert.match(audit([missing()],()=>'No ticket matches this goal and outcome.').join('\n'),/way out is refused \(#65\).*No ticket matches/);
 });
 test('#67: a stale start grant names the owner route, the self-approval route under owner authority, and the owner-authority offer otherwise',()=>{
-  const owner='the owner can re-approve with one click on the dashboard Superagent page (/superagent)';
+  const owner='the owner can re-approve with crucible superagent permissions lookout --grant start --project sample --state \'/s\'';
   const self='. lookout holds owner authority for sample, so it can also approve it itself from its connected chat: crucible superagent permissions lookout --grant start --project sample --reason "<why>" --as lookout --state \'/s\'';
   const offer='. Or the owner can grant lookout owner authority for sample (crucible superagent permissions lookout --grant owner --project sample)';
   const grant=(fix:string,fields:Record<string,unknown>={})=>({name:'lookout',project:'sample',fix,owner:false,...fields});

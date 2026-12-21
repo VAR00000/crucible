@@ -46,13 +46,23 @@ export function findLogRow(rows:SuperagentAction[],key:string|null|undefined){
 }
 
 /** The snapshot's window: the newest rows, with how many the log holds and the newest id, so the page knows when to ask again. */
-export type WindowedLog={logTotal:number;logHead:number|null;/** The newest result per event over the whole log, which the window cuts. */outcomes:Record<string,string>};
+export type WindowedLog={logTotal:number;logHead:number|null;/** The newest result per event over the whole log, which the window cuts. */outcomes:Record<string,string>;
+  /** Each actor's newest decisions and changes over the whole log, for the Superagent panel (#978). */recentActions:Record<string,SuperagentAction[]>};
+/** How many of an actor's last actions the Superagent panel shows. */
+export const recentActionCount=3;
 export function windowLog<T extends {log:SuperagentAction[]}>(snapshot:T):T&WindowedLog;
 export function windowLog<T extends {log:SuperagentAction[]}>(snapshot:T|undefined):(T&WindowedLog)|undefined;
 export function windowLog<T extends {log:SuperagentAction[]}>(snapshot:T|undefined){
   if(!snapshot)return snapshot;
   // Handled events summarize their newest outcome (a claim is not one); older events keep theirs although their rows leave the window.
   const outcomes:Record<string,string>={};
-  for(const row of snapshot.log)if(row.event&&row.action!=='claim'&&!Object.hasOwn(outcomes,row.event))outcomes[row.event]=row.result;
-  return {...snapshot,log:snapshot.log.slice(0,logWindow),logTotal:snapshot.log.length,logHead:snapshot.log[0]?.id??null,outcomes};
+  const recentActions:Record<string,SuperagentAction[]>={};
+  for(const row of snapshot.log){
+    if(row.event&&row.action!=='claim'&&!Object.hasOwn(outcomes,row.event))outcomes[row.event]=row.result;
+    // Read-only calls (status, watch wait) are contact, not actions: the panel's last-contact time covers them.
+    if(readOnlyAction(row))continue;
+    const rows=recentActions[row.superagent]??=[];
+    if(rows.length<recentActionCount)rows.push(row);
+  }
+  return {...snapshot,log:snapshot.log.slice(0,logWindow),logTotal:snapshot.log.length,logHead:snapshot.log[0]?.id??null,outcomes,recentActions};
 }

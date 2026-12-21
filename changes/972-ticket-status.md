@@ -1,0 +1,1 @@
+- Internal: the ticket workflow now states a running ticket's status (step, since, who it waits on, its hold) itself, and the portal shows that step instead of rebuilding it from events (#972).

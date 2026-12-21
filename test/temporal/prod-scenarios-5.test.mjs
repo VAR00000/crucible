@@ -426,9 +426,9 @@ test('prod scenario #906: a reviewer that twice refuses the same verdict leaves 
     const event=await s.waitFor('the hold reaches the superagent',()=>s.planningEvent(goal.id)??holdEvents(goal.id)[0]?.event.id);
     await s.superagent(['superagent','claim',event]);
     const offered=JSON.parse((await s.superagent(['superagent','brief',event,'--json'])).stdout);
-    assert.ok(offered.commands.some(command=>command.startsWith('crucible superagent recheck ')),JSON.stringify(offered.commands));
+    assert.ok(offered.ways.some(way=>way.answer==='recheck'),JSON.stringify(offered.ways));
     // The Re-check fails the same way, with nothing changed.
-    await s.superagent(['superagent','recheck',event,'--reason','The reviewer may be back.']);
+    await s.superagent(['superagent','answer',event,s.wayFile('recheck','The reviewer may be back.')]);
     const second=await s.waitFor('the repeated hold',async()=>{
       await s.poll();
       return holdEvents(goal.id).map(item=>item.event.id).filter(id=>id!==event).at(-1);
@@ -444,10 +444,10 @@ test('prod scenario #906: a reviewer that twice refuses the same verdict leaves 
     await s.superagent(['superagent','claim',second]);
     const withheld=JSON.parse((await s.superagent(['superagent','brief',second,'--json'])).stdout);
     assert.equal(withheld.recheckWithheld,true);
-    assert.ok(!withheld.commands.some(command=>command.startsWith('crucible superagent recheck ')),JSON.stringify(withheld.commands));
+    assert.ok(!withheld.ways.some(way=>way.answer==='recheck'),JSON.stringify(withheld.ways));
     assert.match(withheld.resumeCondition,/Amend the ticket \(an amendment with no code change runs the review again\)/);
     // A recheck request is refused with the reason, and the hold stays open.
-    const refused=await s.run.async(['superagent','recheck',second,'--reason','Again.'],s.name);
+    const refused=await s.run.async(['superagent','answer',second,s.wayFile('recheck','Again.')],s.name);
     assert.notEqual(refused.status,0,refused.stdout);
     assert.match(refused.stdout+refused.stderr,/Re-check is not offered/);
     const asSuperagent=await s.run.async(['recheck','--intake',goal.id,held.outcome.key,'--reason','Again.'],s.name);

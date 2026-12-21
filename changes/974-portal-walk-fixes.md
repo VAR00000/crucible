@@ -1,0 +1,2 @@
+- Now's **Work in progress** names a goal of several tickets by the goal's own title, with each live ticket's label before its stage, also when only one of its tickets is live (it showed that ticket's title).
+- Now's **Up next** lists a goal whose plan is settled but waits for another goal to land, with that goal's title; it was only under Drafts. Both found by the portal walk (#974).

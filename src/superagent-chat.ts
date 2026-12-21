@@ -54,28 +54,18 @@ export function chatMessage(claim:ChatClaim) {
   // The owner's copy of this superagent's own escalation: plain text for the owner, nothing to claim or answer (public #59).
   if(kind==='escalation'&&claim.event.superagent===claim.name)
     return [`Crucible: needs you (escalation ${id}${relatedEvent?` for event ${relatedEvent}`:''})`,`Project: ${project}`,`Goal: ${clip(goal??'none',120)}`,
-      `Reason: ${clip(reason,600)}`,'Superagent '+claim.name+' handed this decision to the owner. Tell the owner now. It is not yours to claim or answer; the owner decides on the dashboard.'].join('\n');
+      `Reason: ${clip(reason,600)}`,'Superagent '+claim.name+' handed this decision to the owner. Tell the owner now. It is not yours to claim or answer; the owner decides it in this chat or their own terminal.'].join('\n');
   // A start grant that a delivery made stale: the holder did not raise it (public #52). Owner authority for the project re-approves it (#67, #929).
   if(kind==='escalation'&&claim.event.grantHolder===claim.name)
     return [`Crucible: your start grant went stale (event ${id})`,`Project: ${project}`,`Goal: ${clip(goal??'none',120)}`,
       `What changed: ${clip(reason,420)}`,
-      'With owner authority for this project, re-approve it yourself with the command the brief names. Otherwise tell the owner now: they re-approve it on the dashboard Superagent page or with the permissions command. Until then intakes are refused.',
+      'With owner authority for this project, re-approve it yourself with the command the brief names. Otherwise tell the owner now: they re-approve it with the permissions command in their own terminal. Until then intakes are refused.',
       `crucible superagent brief ${id} --as ${claim.name}`].join('\n');
   if(kind==='remote-writer-cancelled'){
     const session=claim.event.remoteWriterSession;
     return [...lines,`Request event: ${relatedEvent}`,
       session?`Hosted session: ${session}\nStop this hosted session.`:
         'Stop any hosted session you launched for this request, including a launch still in progress.'].join('\n');
-  }
-  if(kind==='start-request'&&claim.event.startRequest){
-    const {text,goal:sourceGoal,ticket:sourceTicket,issue}=claim.event.startRequest;
-    // The brief carries the whole request; the message stays short.
-    return [...lines.slice(0,2),`Request: ${clip(text.replace(/\s+/g,' '),360)}`,
-      ...sourceGoal?[`From goal: ${clip(sourceGoal.replace(/\s+/g,' '),60)}${sourceTicket?` (ticket ${clip(sourceTicket.replace(/\s+/g,' '),60)})`:''}`]:[],
-      ...issue?[`Existing work item: ${clip(issue,300)} (pass --issue with it to crucible intake)`]:[],
-      `crucible superagent brief ${id} --as ${claim.name}`,
-      'Follow the crucible-intake skill: claim, run crucible intake with the request (or ask the owner), then',
-      `crucible superagent complete ${id} --intake <id> --reason "<result>" --as ${claim.name}`].join('\n');
   }
   // A delivered goal's ending is information: the chat acts on it (the owner's next step), with nothing to claim (public #83).
   if(kind==='goal-ended'&&claim.event.state==='delivered')

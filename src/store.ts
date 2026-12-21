@@ -53,6 +53,8 @@ export interface Brief {
 export interface NativeInput {
   clarification?:{request:string;toolCall:string;question:string;replyTo:string};
   planningCorrection?:{refusals:string[];returned?:true};
+  /** End-of-turn holds spent on this input; at three the hold gives up and `stopGaveUp` records it. */
+  stopBlocks?:number; stopGaveUp?:true;
   id: string; prompt: string; kind: 'bootstrap' | 'delegate' | 'control' | 'message'; completed?: boolean;
   source?: 'hook' | 'journal' | 'retained'; recorded?: boolean; event?: string; newGoal?: boolean; newGoalConsumed?: true; human?:true;
   intentRevisions: Record<string, number>;

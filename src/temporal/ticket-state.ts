@@ -1,5 +1,5 @@
 import type {LoopController} from '../loop-controller.ts';
-import type {InvocationOutcome,OwnerHold} from './invocation-workflow.ts';
+import type {InvocationOutcome,OwnerHold} from './invocation-types.ts';
 
 /** Internal workflow phase. The pause protocol and outward reports have their own contracts. */
 export type TicketState=

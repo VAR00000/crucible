@@ -50,8 +50,6 @@ function structuredReply(content: string, parse = parseObject): Record<string, u
   return undefined;
 }
 
-/** Whether a final message carries the structured JSON result the role contract requires. */
-export function hasStructuredReply(content: string): boolean { return structuredReply(content) !== undefined; }
 
 /** A ruling reviewer must end with one verdict object, optionally fenced. */
 export function finalReviewVerdict(content:string):Record<string,unknown>|undefined{

@@ -264,11 +264,6 @@ export function unlock(name:string,owner=selfRef()):void {
   if(readLock(path)===`${owner.pid} ${owner.identity}`)unlinkSync(path);
 }
 
-export function lockHeld(name:string):boolean {
-  const current=readLock(lockPath(name));
-  const holder=current&&lockHolder(current);
-  return !!holder&&alive(holder);
-}
 
 export function processExited(ref:ProcessRef):boolean {return !alive(ref);}
 

@@ -84,7 +84,7 @@ export function retainedGoalCapture(state:string,intake:Intake):{intake:Intake;p
 const sameTarget=(a:Project,b:Project)=>a.id===b.id&&a.repo===b.repo&&a.target===b.target;
 const isCommit=(value:unknown):value is string=>typeof value==='string'&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value);
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const problem=(reason:string):ContinuationProblem=>({reason:`${reason} Use Start work to plan the remaining tickets.`});
+const problem=(reason:string):ContinuationProblem=>({reason:`${reason} Start a new request for the remaining tickets.`});
 
 function deliveredCommit(binding?:TicketBinding,progress?:TemporalProgress):string|undefined{
   const settlement=binding?.settlement;

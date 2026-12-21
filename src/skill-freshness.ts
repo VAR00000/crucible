@@ -231,24 +231,6 @@ export async function deliverSkillFreshnessNotice(stateDirectory:string,log:(mes
  }catch(error){if(retryIdentity)failedNoticeRetry.set(`${stateDirectory}\0${retryIdentity}`,Date.now()+60_000);throw error;
  }finally{releaseStateLock(lock);}
 }
-export type SkillFreshnessNoticeClaim={token:string;message:string};
-export function claimSkillFreshnessNotice(stateDirectory:string):SkillFreshnessNoticeClaim|undefined{
- const file=join(stateDirectory,'freshness.json'),lock=acquireStateLock(stateDirectory);if(!lock)return;
- try{const state=readState(file);if(state.pendingNotice&&Date.now()-state.pendingNotice.createdAt<60_000)return;
-  const notice=noticeFor(state);if(!notice)return;
-  const token=randomUUID();writeState(file,{...state,pendingNotice:{token,kind:notice.kind,createdAt:Date.now(),message:notice.message}});return {token,message:notice.message};
- }finally{releaseStateLock(lock);}
-}
-export function acknowledgeSkillFreshnessNotice(stateDirectory:string,token:string):boolean{
- const file=join(stateDirectory,'freshness.json'),lock=acquireStateLock(stateDirectory);if(!lock)return false;
- try{const state=readState(file),pending=state.pendingNotice;if(!pending||pending.token!==token)return false;
-  writeState(file,acknowledgedState(state,pending.kind));return true;
- }finally{releaseStateLock(lock);}
-}
-export function releaseSkillFreshnessNotice(stateDirectory:string,token:string):void{
- const file=join(stateDirectory,'freshness.json'),lock=acquireStateLock(stateDirectory);if(!lock)return;
- try{const state=readState(file);if(state.pendingNotice?.token===token)writeState(file,{...state,pendingNotice:undefined});}finally{releaseStateLock(lock);}
-}
 function noticeFor(state:State,currentBundleIdentity?:string):{kind:NoticeKind;message:string;identity:string}|undefined{
  const report=state.report;if(!report)return;
  if(currentBundleIdentity&&(state.bundle!==currentBundleIdentity||report.bundleIdentity!==currentBundleIdentity))return;

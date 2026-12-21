@@ -37,7 +37,7 @@ test('a superagent holding recheck re-checks a held ticket with no enrolled even
   await queue.requirePrivateSuperagentQueue();
   const refused=run(['recheck','--intake',goal.id,'capture','--reason','Evidence restored.'],'lookout');
   assert.equal(refused.status,1,refused.stdout);
-  assert.match(refused.stderr,/Missing permission 'recheck'.*dashboard/s);
+  assert.match(refused.stderr,/Missing permission 'recheck'.*crucible superagent permissions lookout --grant recheck/s);
   queue.superagents.permissions('lookout',['recheck'],[]);
   const missingReason=run(['recheck','--intake',goal.id,'capture'],'lookout');
   assert.equal(missingReason.status,1);
@@ -57,7 +57,7 @@ test('a project-scoped superagent is refused a re-check outside its scope, namin
   await queue.requirePrivateSuperagentQueue();
   const refused=run(['recheck','--intake',goal.id,'capture','--reason','Try.'],'lookout');
   assert.equal(refused.status,1,refused.stdout);
-  assert.match(refused.stderr,/scope.*elsewhere.*owner.*superagent scope.*dashboard/s);
+  assert.match(refused.stderr,/scope.*elsewhere.*owner.*superagent scope/s);
 });
 
 test('owner authority lets a superagent send to the Orchestrator, owner-only otherwise',async t=>{
@@ -68,7 +68,7 @@ test('owner authority lets a superagent send to the Orchestrator, owner-only oth
   const args=['send',goal.id,randomUUID(),randomUUID(),message,'--reason','Reviewer evidence is missing.'];
   const refused=run(args,'lookout');
   assert.equal(refused.status,1,refused.stdout);
-  assert.match(refused.stderr,/Missing permission 'owner'.*dashboard/s);
+  assert.match(refused.stderr,/Missing permission 'owner'.*from their own terminal/s);
   queue.superagents.permissions('lookout',['owner'],[],{project:'sample'});
   const owned=run(args,'lookout');
   assert.equal(owned.status,0,owned.stderr+owned.stdout);
@@ -185,4 +185,35 @@ test('a decision superseded after it applied is a recorded failure, not "nothing
     assert.ok(error instanceof Error,String(resolver));
     assert.ok(recordedDecisionFailures.has(error),`${resolver}: ${error.message}`);
   }
+});
+
+// #973: every way out of a Needs you item is an answer on its event. Re-check keeps the recheck permission; the others are the owner's.
+test('superagent answer takes a way out: recheck needs its permission, continue-dependants needs owner authority',async t=>{
+  const {state,queue,goal,run}=setup(t);
+  await queue.requirePrivateSuperagentQueue();
+  const event=hold(queue,goal.id);
+  const way=(answer:string)=>{
+    const file=join(state,randomUUID()+'.json');
+    writeFileSync(file,JSON.stringify({answer,reason:'The person chose it in the chat.'}));
+    return file;
+  };
+  queue.superagents.permissions('lookout',[],['recheck']);
+  const noRecheck=run(['superagent','answer',event,way('recheck'),'--json'],'lookout');
+  assert.equal(noRecheck.status,1,noRecheck.stdout);
+  assert.match(noRecheck.stderr,/Missing permission 'recheck'/);
+  const noOwner=run(['superagent','answer',event,way('continue-dependants'),'--json'],'lookout');
+  assert.equal(noOwner.status,1,noOwner.stdout);
+  assert.match(noOwner.stderr,/Continue is the owner's\. Missing owner authority for project sample/);
+  queue.superagents.permissions('lookout',['owner'],[],{project:'sample'});
+  const unclaimed=run(['superagent','answer',event,way('continue-dependants'),'--json'],'lookout');
+  assert.equal(unclaimed.status,1,unclaimed.stdout);
+  assert.match(unclaimed.stderr,/Claim this event/);
+  assert.equal(run(['superagent','claim',event,'--json'],'lookout').status,0);
+  const unoffered=run(['superagent','answer',event,way('continue-dependants'),'--json'],'lookout');
+  assert.equal(unoffered.status,1,unoffered.stdout);
+  assert.match(unoffered.stderr,/Continue is not offered on this event\. Read a fresh brief/);
+  queue.superagents.permissions('lookout',['recheck'],['owner'],{project:'sample'});
+  const rechecked=run(['superagent','answer',event,way('recheck'),'--json'],'lookout');
+  assert.equal(rechecked.status,0,rechecked.stderr);
+  assert.match(rechecked.stdout,/"status":"handled"/);
 });

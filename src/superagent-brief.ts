@@ -12,6 +12,7 @@ import {offeredAnswersOnly} from './hold-ruling.ts';
 import {deliveryCancelledBeforeStart} from './delivery-start.ts';
 import {goalOrchestrator,type GoalOrchestrator} from './goal-orchestrator.ts';
 import {projectFile} from './dashboard-actions.ts';
+import {isOwnerWay} from './owner-ways.ts';
 
 /** A settled plan whose start ended: a start answer issues the start again from the same plan (public #64). */
 export const restartReplyShape='The settled plan\'s delivery start ended before any workflow was issued. Write {"decision":"start","reason":"<evidence>"} and use the answer command to start it again from the same settled plan; the owner starts it with crucible run --intake <goal>. Or discard the draft and send the request again.';
@@ -70,13 +71,19 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
   const cancelledStart=!!goal?.deliveryStartNeedsOwner&&goal.reason===deliveryCancelledBeforeStart,repeated=!!actor&&!!context.repeatedQuestion&&holdType==='planning';
   if(actionable&&hold&&!cancelledStart&&!repeated&&(holdType==='ticket'&&(!refusesRuling||offersAnswers)||holdType==='planning'&&(planningAnswer||pendingDecision?.action==='answer')||holdType==='final-review'&&offersAnswers)&&(!permissions||permissions.includes('answer')))
     commands.push(`crucible superagent answer ${id} decision.json${suffix}`);
-  if(actionable&&hold&&(holdType==='final-review'||current&&ticket?.needsOwner==='recheck'&&!ticket.recheckWithheld||pendingDecision?.action==='recheck'&&!(current&&ticket?.recheckWithheld))&&(!permissions||permissions.includes('recheck')))
-    commands.push(`crucible superagent recheck ${id} --reason "<reason>"${suffix}`);
+  // Every way out of the Needs you item is an answer too (#973): {"answer":"<way>","reason":"<evidence>"}.
+  const recheckable=actionable&&!!hold&&(holdType==='final-review'||current&&ticket?.needsOwner==='recheck'&&!ticket.recheckWithheld||pendingDecision?.action==='recheck'&&!(current&&ticket?.recheckWithheld))&&(!permissions||permissions.includes('recheck'));
+  const cards=goal?(goal.needs??(goal.need?[goal.need]:[])).filter(card=>!card.answered&&(outcome===undefined||card.outcome===undefined||card.outcome===outcome)):[];
+  const ways=[...new Map(cards.flatMap(card=>card.suggestions).filter(item=>isOwnerWay(item.action))
+    .filter(item=>item.action==='recheck'?recheckable:actionable&&(!actor||asOwner&&(!permissions||permissions.includes('answer'))))
+    .map(item=>[item.action,{answer:item.action,label:item.label,why:item.why??null,outcome:item.outcome??null}])).values()];
+  if(recheckable&&!ways.some(way=>way.answer==='recheck'))ways.unshift({answer:'recheck',label:'Re-check',why:null,outcome:outcome??null});
+  if(ways.length&&!commands.some(command=>command.startsWith('crucible superagent answer ')))commands.push(`crucible superagent answer ${id} decision.json${suffix}`);
   // A ruling the person types in the chat answers a ticket hold as {"decision":...} under the amend grant (#767).
   const ruling=actionable&&hold&&holdType==='ticket'?refusesRuling
     ?(offersAnswers?`This hold takes only its offered answers from a superagent: ${offeredAnswersOnly} Answer with {"answer":"<offered answer id>"}. `
       :'This hold offers no answer and takes no ruling from a superagent. ')+
-      (commands.some(command=>command.startsWith('crucible superagent recheck '))?'Use the recheck command when the same candidate can be checked again. ':'')+
+      (recheckable?'Answer {"answer":"recheck"} when the same candidate can be checked again. ':'')+
       `A ruling that is not an offered answer needs the owner: escalate it with crucible notify escalate ${id}${actor?' --as '+quote(actor.name):''} --reason "<the ruling and evidence>".`
     :asOwner
     ?'For a ruling that is not an offered answer, write {"decision":"<the person\'s ruling>","reason":"<evidence>"} and use the answer command; it applies under the owner authority the owner delegated to you.'
@@ -90,9 +97,7 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
     commands.push(orchestrator.ask.via==='send'?`crucible send ${event.goal} message.txt --reason "<why>"${suffix}`
       :`crucible intake ${quote(registeredFile??'<project.json>')} message.txt${suffix}`);
   if(actor&&work&&work.handled==null&&!ownerNotice(event.kind)&&permissions?.includes('watch')){
-    if(event.kind==='start-request'&&permissions.includes('start'))
-      commands.push(`crucible intake ${registeredFile?quote(registeredFile):'<project.json>'} message.txt${event.startRequest?.issue?' --issue '+quote(event.startRequest.issue):''}${suffix}`,`crucible superagent complete ${id} --intake <intake-id> --reason "<reason>"${suffix}`);
-    else commands.push(`crucible superagent complete ${id} --reason "<reason>"${suffix}`);
+    commands.push(`crucible superagent complete ${id} --reason "<reason>"${suffix}`);
   }
   return {event,hold:hold??null,holdType:holdType??null,handled:work?.handled!=null,resolution,
     goal:goal?{id:goal.id,project:goal.project,title:goal.title,state:goal.state,step:goal.step,reason:goal.reason,
@@ -101,8 +106,8 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
       holdClass:ticket.holdClass,acceptance:ticket.checklist}:null,
     reviews:ticket?.reviews??[],rulingReviews:ticket?.rulingSteps??[],findings:ticket?.findings??[],holdFindings:ticket?.holdFindings??[],recheckWithheld:current&&!!ticket?.recheckWithheld,proposal:proposal??null,
     resumeCondition:ticket?.finalReviewResumeCondition??(current||holdType==='final-review'?goal?.aggregateHold?.resumeCondition:undefined)??null,
-    whyNotApplied:current?ticket?.autoApply?.reason??proposal?.failedAnswer?.reason??proposal?.review?.objection??ticket?.reason??null:null,
-    waitingBehind,priorOwnerDecisions,steering,permissions,commands,ownerRound:round??null,...asOwner&&hold&&orchestrator&&!round?{orchestrator:{route:orchestrator.route,sessions:orchestrator.sessions,ask:orchestrator.ask}}:{},ruling,rulingRefused:refusesRuling,pendingDecision,notes:actor?superagents.notes(actor.name):[]};
+    whyNotApplied:current?proposal?.failedAnswer?.reason??proposal?.review?.objection??ticket?.reason??null:null,
+    waitingBehind,priorOwnerDecisions,steering,permissions,commands,ways,ownerRound:round??null,...asOwner&&hold&&orchestrator&&!round?{orchestrator:{route:orchestrator.route,sessions:orchestrator.sessions,ask:orchestrator.ask}}:{},ruling,rulingRefused:refusesRuling,pendingDecision,notes:actor?superagents.notes(actor.name):[]};
 }
 
 export async function superagentBrief(state:string,superagents:SuperagentQueue,id:string,actor?:SuperagentActor,

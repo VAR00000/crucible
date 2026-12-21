@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {writeFileSync} from 'node:fs';
-import {base,browser,detail,fixture,fixtureLink,fromMore,nextDashboardPoll,now,open,overflow,recorded,recordedAction,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
+import {base,browser,detail,fixture,fixtureLink,nextDashboardPoll,now,offersInChat,open,overflow,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
 import type {Locator} from 'playwright-core';
 
 for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`,async t=>{
@@ -29,16 +29,16 @@ for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`
     assert.equal(await sections.nth(1).innerText(),'Needs you');
     assert.equal(await sections.nth(0).getAttribute('aria-current'),'page');
     const tiles = page.locator('.desk-metric');
-    assert.deepEqual((await tiles.allInnerTexts()).map(label=>label.replace(/\s+\d+$/,'')),['Needs you','Running','Up next','Delivered in the last 24 hours']);
-    const start = page.getByRole('button',{name:'Start work',exact:true});
+    assert.deepEqual((await tiles.allInnerTexts()).map(label=>label.replace(/\s+\d+$/,'')),['Needs you','Work in progress','Up next','Delivered in the last 24 hours']);
+    assert.equal(await page.getByRole('button',{name:'Start work',exact:true}).count(),0,'work starts in the superagent chat');
     const row = page.locator('[data-desk-row]',{has:page.getByRole('button',{name:/#8 Add --version/})});
-    assert.equal(await row.locator('td').count(),6);
+    assert.equal(await row.locator('td').count(),7,'work in progress adds the Spend column');
     const ticket = row.locator('.desk-ticket');
     if (phone) {
       assert.equal(await row.locator('.desk-field-label').count(),0);
       assert.equal((await tiles.nth(0).boundingBox())!.y,(await tiles.nth(1).boundingBox())!.y);
       assert.ok((await tiles.nth(2).boundingBox())!.y>(await tiles.nth(0).boundingBox())!.y);
-      for (const control of [...await sections.all(),start,ticket,...await tiles.all()]) {
+      for (const control of [...await sections.all(),ticket,...await tiles.all()]) {
         const bounds = (await control.boundingBox())!;
         assert.ok(bounds.width>=44&&bounds.height>=44);
       }
@@ -82,18 +82,15 @@ test('a phone shows current work and keeps project and worker details reachable'
   const page = await open('phone-run',{width:390,height:844,mobile:true,dark:true,fixedTime:true});
   try {
     const block = page.locator('#now-running');
-    assert.equal(await block.locator('[data-desk-row]').count(),2);
+    assert.equal(await block.locator('[data-desk-row]').count(),1,'one row for the running goal');
     assert.equal(await page.locator('#now-queued [data-desk-row]').count(),3);
-    const checking = block.locator('[data-desk-row="phone-run/#101"]');
-    assert.match(await checking.locator('.now-step-chip').innerText(),/Check/i);
+    const goal = block.locator('[data-desk-row="phone-run"]');
+    assert.match(await goal.locator('.now-step-chip').innerText(),/^#101 Fast check.* running · #102 Verifier reviewing$/);
+    assert.equal(await goal.locator('.desk-cell-role').innerText(),'#101 Runner · #102 Verifier');
     assert.doesNotMatch(await block.innerText(),/Get-ChildItem|CPU 95%|11 of 16/);
     assert.equal(await overflow(page),0);
     await shot(page,'crucible-phone-current-work');
-    await checking.locator('button').click();
-    const sheet = page.locator('#sheet-body .activity');
-    await sheet.waitFor();
-    assert.match(await sheet.innerText(),/Get-ChildItem.*C:\\fixture/);
-    await page.getByRole('button',{name:'Open the whole request'}).click();
+    await goal.locator('button').click();
     assert.match(await page.locator('.desk-request-progress').innerText(),/0 of 5 delivered · 2 running · 3 queued/);
     await page.keyboard.press('Escape');
     await tab(page,'Projects');
@@ -104,110 +101,53 @@ test('a phone shows current work and keeps project and worker details reachable'
   } finally {await page.close();}
 });
 
-for (const width of [390,1440]) test(`running queue rows stay put across refreshes at ${width}px`,async t=>{
+for (const width of [390,1440]) test(`a running goal keeps one work-in-progress row while its tickets change at ${width}px`,async t=>{
   if (skip()) return t.skip(skip() as string);
   const phone = width===390;
   const snapshot = structuredClone(states['phone-run']!);
   const goal = snapshot.running[0]!;
   const [first,second] = goal.outcomes;
-  const firstId = goal.id+'/'+first!.key, secondId = goal.id+'/'+second!.key;
   first!.tail!.at = new Date(now-1_000).toISOString();
   second!.tail!.at = new Date(now-2_000).toISOString();
   const page = await open('phone-run',{width,height:phone?844:900,mobile:phone,snapshot});
-  const rows = page.locator('#now-running [data-desk-row]').filter({has:page.locator('.desk-ticket-number',{hasText:/^#10[12]$/})});
-  const order = () => rows.evaluateAll(items=>items.map(row=>row.getAttribute('data-desk-row')));
-  const ticket = page.locator('[data-desk-row]').filter({has:page.locator('.desk-ticket-number',{hasText:/^#101$/})}).locator('.desk-ticket');
+  const rows = page.locator('#now-running [data-desk-row]');
+  const row = page.locator(`#now-running [data-desk-row="${goal.id}"]`);
+  const ticket = row.locator('.desk-ticket');
   const refresh = async () => {
     writeFileSync(fixture,JSON.stringify(snapshot));
     await nextDashboardPoll(page);
   };
   try {
     await tab(page,'Now');
-    assert.deepEqual(await order(),[firstId,secondId]);
+    assert.equal(await rows.count(),1);
     await ticket.scrollIntoViewIfNeeded();
     const target = await ticket.boundingBox();
     assert.ok(target);
 
-    second!.tail!.text = 'Said: Prepared the report pages';
+    second!.step = 'Waiting for CI';
+    second!.state = 'waiting';
+    second!.phase = 'external-wait';
+    first!.since = new Date(now).toISOString();
     await refresh();
-    assert.equal(await rows.getByText('Developer shared an update',{exact:true}).count(),1);
-    assert.deepEqual(await order(),[firstId,secondId]);
-
-    second!.since = new Date(now).toISOString();
-    await refresh();
-    const updated = rows.locator(`time[datetime="${second!.since}"]`);
-    await updated.waitFor();
-    assert.deepEqual(await order(),[firstId,secondId]);
-    assert.deepEqual(await ticket.boundingBox(),target);
-    await shot(page,`running-queue-${width}`);
-    const click = phone ? page.touchscreen.tap.bind(page.touchscreen) : page.mouse.click.bind(page.mouse);
-    await click(target.x+target.width/2,target.y+target.height/2);
-    await page.locator('#desk-detail').waitFor();
-    assert.equal(await page.locator('#desk-detail').getAttribute('aria-label'),first!.title);
-    await page.keyboard.press('Escape');
-
-    first!.state = 'waiting';
-    first!.phase = 'needs-owner';
-    first!.step = 'Waiting for your decision';
-    await refresh();
-    assert.deepEqual(await order(),[secondId]);
-    first!.state = 'running';
-    first!.phase = 'running';
-    first!.step = 'Developer working';
-    first!.tail!.at = new Date(now+1_000).toISOString();
-    await refresh();
-    assert.deepEqual(await order(),[firstId,secondId]);
-  } finally {await page.close();}
-});
-
-for (const width of [390,1440]) test(`a changed step keeps the running ticket and its request reachable at ${width}px`,async t=>{
-  if (skip()) return t.skip(skip() as string);
-  const phone = width===390;
-  const snapshot = structuredClone(states['phone-run']!);
-  const goal = snapshot.running[0]!;
-  const [first,waiting] = goal.outcomes;
-  const firstId = goal.id+'/'+first!.key, waitingId = goal.id+'/'+waiting!.key;
-  waiting!.state = 'waiting';
-  waiting!.phase = 'external-wait';
-  waiting!.step = 'Waiting for CI';
-  waiting!.tail!.at = new Date(now-2_000).toISOString();
-  goal.since = new Date(now-1_000).toISOString();
-  const page = await open('phone-run',{width,height:phone?844:900,mobile:phone,snapshot});
-  const firstRow = page.locator(`[data-desk-row="${firstId}"]`);
-  const waitingRow = page.locator(`[data-desk-row="${waitingId}"]`);
-  const order = () => firstRow.or(waitingRow).evaluateAll(rows=>rows.map(row=>row.getAttribute('data-desk-row')));
-  const targetButton = firstRow.locator('.desk-ticket');
-  const refresh = async () => {
-    writeFileSync(fixture,JSON.stringify(snapshot));
-    await nextDashboardPoll(page);
-  };
-  try {
-    await tab(page,'Now');
-    assert.deepEqual(await order(),[firstId,waitingId]);
-    await targetButton.scrollIntoViewIfNeeded();
-    const target = await targetButton.boundingBox();
-    assert.ok(target);
-
-    waiting!.since = new Date(now).toISOString();
-    waiting!.tail!.text = 'Said: The check is still queued';
-    await refresh();
-    await waitingRow.locator(`time[datetime="${waiting!.since}"]`).waitFor();
-    assert.deepEqual(await order(),[firstId,waitingId]);
-    assert.deepEqual(await targetButton.boundingBox(),target);
+    await row.locator(`time[datetime="${first!.since}"]`).waitFor();
+    assert.match(await row.locator('.now-step-chip').innerText(),/ · #102 Waiting for CI$/);
+    assert.equal(await row.locator('.desk-cell-role').innerText(),'#101 Runner · #102 Nobody: it waits');
+    assert.equal(await rows.count(),1);
+    assert.deepEqual(await ticket.boundingBox(),target,'the row stays put');
     await shot(page,`running-goal-summary-${width}`);
     const click = phone ? page.touchscreen.tap.bind(page.touchscreen) : page.mouse.click.bind(page.mouse);
     await click(target.x+target.width/2,target.y+target.height/2);
     await page.locator('#desk-detail').waitFor();
-    await page.getByRole('button',{name:'Open the whole request'}).click();
-    assert.equal(await page.locator('#desk-detail').getAttribute('aria-label'),goal.title);
+    assert.equal(await page.locator('#desk-detail').getAttribute('aria-label'),goal.title,'the row opens the whole goal');
     await page.keyboard.press('Escape');
 
-    first!.state = goal.state = 'waiting';
-    first!.phase = 'external-wait';
-    first!.step = goal.step = 'Waiting for CI';
+    // A ticket that turns to the owner leaves for Needs you; the goal keeps one row for the other.
+    first!.state = 'waiting';
+    first!.phase = 'needs-owner';
+    first!.step = 'Waiting for your decision';
     await refresh();
-    assert.equal(await firstRow.locator('.now-step-chip').textContent(),'Waiting for CI');
-    assert.deepEqual(await order(),[firstId,waitingId]);
+    await row.locator('.now-step-chip',{hasText:/^#102 Waiting for CI$/}).waitFor();
+    assert.equal(await rows.count(),1);
   } finally {await page.close();}
 });
 
@@ -324,7 +264,7 @@ test('a long proposed rule stays readable at phone width',async t=>{
     const card=page.locator('.desk-case .need-rule');
     assert.deepEqual(await card.locator('.need-summary').allInnerTexts(),[
       'Secrets in imported text kept getting through.','Check imported text for three supported forms.','Would refuse: files that contain a password.']);
-    assert.deepEqual(await card.locator('button.primary').allInnerTexts(),['Use the proposed rule']);
+    assert.deepEqual(await card.locator('.need-options li.primary strong').allInnerTexts(),['Use the proposed rule']);
     assert.match(await card.innerText(),/concrete rule[\s\S]*last ticket/);
     assert.doesNotMatch(await card.innerText(),/acceptance|finding class|boundary:|hold H1|End of rule/);
     const disclosure=card.getByText('Show the full rule',{exact:true});
@@ -333,9 +273,7 @@ test('a long proposed rule stays readable at phone width',async t=>{
     const textWidth=(await card.locator('.need-summary').first().boundingBox())!.width;
     assert.ok((await card.locator('.full-rule').boundingBox())!.width>=textWidth-2);
     assert.equal(await overflow(page),0);
-    await card.getByRole('button',{name:'Use the proposed rule'}).click();
-    await recordedAction('amend');
-    assert.equal(recorded().at(-1)?.answer,'A1');
+    await offersInChat(card,'Use the proposed rule');
   }finally{await page.close();}
 });
 
@@ -380,7 +318,7 @@ test('dashboard connection stays steady across successful polls and recovers aft
   } finally {await page.close();}
 });
 
-test('Now shows live work in Running and Needs you shows its empty state',async t=>{
+test('Now shows live work in Work in progress and Needs you shows its empty state',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('running');
   try {
@@ -393,7 +331,7 @@ test('Now shows live work in Running and Needs you shows its empty state',async 
     const row = group.locator('[data-desk-row]').first();
     assert.equal(await row.locator('.now-step-chip').innerText(),'Developer working');
     assert.equal(await row.locator('.desk-ticket-number').innerText(),'#8');
-    assert.equal(await row.locator('.desk-cell-role').isVisible(),false);
+    assert.equal(await row.locator('.desk-cell-role').innerText(),'Developer');
     assert.match(await row.locator('time').innerText(),/\d+ min/);
     assert.equal(await row.locator('.desk-activity-cell').isVisible(),false);
     assert.doesNotMatch(await row.innerText(),/src\/report\.js|Add --quiet option/);
@@ -531,65 +469,25 @@ test('Needs you navigation reaches the owner cases from Now',async t=>{
   } finally {await page.close();}
 });
 
-test('a different owner card can change while a reply keeps its text, focus and selection',async t=>{
-  if (skip()) return t.skip(skip() as string);
-  const page = await open('question');
-  try {
-    await tab(page,'Needs you');
-    const box = page.locator('.desk-case',{hasText:'Export the report as CSV'}).getByRole('textbox');
-    await box.fill('Keep this reply');
-    await box.evaluate(node=>(node as HTMLTextAreaElement).setSelectionRange(5,9));
-    const snapshot = states.question!;
-    writeFileSync(fixture,JSON.stringify({...snapshot,needsYou:snapshot.needsYou.filter(goal=>goal.id!=='q1')}));
-    await nextDashboardPoll(page);
-    assert.equal(await page.locator('.desk-case',{hasText:'Show entry count'}).count(),0);
-    assert.equal(await box.inputValue(),'Keep this reply');
-    assert.deepEqual(await box.evaluate(node=>{
-      const field = node as HTMLTextAreaElement;
-      return [field===document.activeElement,field.selectionStart,field.selectionEnd];
-    }),[true,5,9]);
-  } finally {await page.close();}
-});
-
-test('a route question is answered with one tap from Needs you and a typed answer survives the live refresh',async t=>{
+test('route questions, a grilling round and a settled plan list their answers for the superagent chat',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('question');
   await tab(page,'Needs you');
   const route = page.locator('.desk-case',{hasText:'Show entry count'});
   assert.match(await route.locator('.need-summary').innerText(),/^The Orchestrator asks: Suggested route/);
-  await route.getByRole('button',{name:'Proceed'}).click();
-  await recordedAction('reply');
-  assert.deepEqual(recorded().map(item=>[item.kind,item.intake,item.text]),[['reply','q1','proceed']]);
-  const grilling = page.locator('.desk-case',{hasText:'Export the report as CSV'});
-  assert.equal(await grilling.getByRole('button',{name:'Accept all'}).count(),1);
-  await grilling.getByRole('button',{name:'Answer',exact:true}).click();
-  const box = page.locator('#sheet-body').getByRole('textbox',{name:'Your reply to the Orchestrator'});
-  await page.waitForFunction(()=>document.activeElement?.tagName==='TEXTAREA');
-  await box.pressSequentially('Q1 yes, Q2 yes, Q3: always write to --out');
-  await nextDashboardPoll(page);
-  assert.equal(await box.inputValue(),'Q1 yes, Q2 yes, Q3: always write to --out','typing survives a poll');
-  assert.equal(await box.evaluate(element=>element===document.activeElement),true,'focus survives a poll');
-  await box.press('Control+Enter');
-  for (let attempt=0; attempt<100 && recorded().at(-1)?.intake!=='q2'; attempt++) await new Promise(resolve=>setTimeout(resolve,50));
-  assert.deepEqual(recorded().at(-1),{kind:'reply',intake:'q2',text:'Q1 yes, Q2 yes, Q3: always write to --out'});
-  await page.keyboard.press('Escape');
-  const settled = page.locator('.desk-case',{hasText:'Category totals'});
-  await settled.getByRole('button',{name:'Start delivery'}).click();
-  await recordedAction('start');
-  assert.deepEqual(recorded().at(-1),{kind:'start',intake:'q3',revision:7});
-  page.once('dialog',dialog=>void dialog.accept());
-  await detail(page,/./,'History');
-  await page.locator('#sheet-close').click();
+  await offersInChat(route,'Proceed');
+  await offersInChat(page.locator('.desk-case',{hasText:'Export the report as CSV'}),'Accept all');
+  await offersInChat(page.locator('.desk-case',{hasText:'Category totals'}),'Start delivery');
+  assert.equal(await page.getByRole('textbox').count(),0,'the page takes no reply');
   await tab(page,'Drafts');
   await page.locator('.desk-ticket').first().click();
-  await fromMore(page.locator('#sheet-body .need'),'Discard');
-  await recordedAction('discard');
-  assert.equal(recorded().at(-1).kind,'discard');
+  await page.locator('#sheet-body .need').waitFor();
+  assert.equal(await page.locator('#sheet-body').getByRole('button',{name:'Discard'}).count(),0);
   await shot(page,'question-wide');
   await page.close();
 });
 
-test('a running goal shows its live step and worker, ticks without reload, and can be paused or cancelled',async t=>{
+test('a running goal shows its live step and worker, and ticks without reload',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('running');
   const card = (await detail(page,'Add --version')).locator('article');
@@ -603,17 +501,7 @@ test('a running goal shows its live step and worker, ticks without reload, and c
     return !!current&&current!==previous;
   },first,{timeout:5000});
   assert.notEqual(await elapsed.innerText(),first,'durations tick');
-  await card.getByRole('button',{name:'Pause'}).click();
-  await recordedAction('pause');
-  await Promise.all([
-    page.waitForEvent('dialog').then(dialog=>dialog.dismiss()),
-    card.getByRole('button',{name:'Cancel goal'}).click(),
-  ]);
-  assert.deepEqual(recorded().map(item=>item.kind),['pause'],'a dismissed confirmation cancels nothing');
-  page.once('dialog',dialog=>void dialog.accept());
-  await card.getByRole('button',{name:'Cancel goal'}).click();
-  await recordedAction('cancel');
-  assert.deepEqual(recorded().map(item=>item.kind),['pause','cancel']);
+  assert.equal(await card.getByRole('button',{name:/^(Pause|Cancel goal)$/}).count(),0);
   await shot(page,'running-wide');
   await page.close();
 });
@@ -621,9 +509,10 @@ test('a running goal shows its live step and worker, ticks without reload, and c
 test('a multi-ticket goal shows a line per live ticket and, opened, each ticket with its own step and what it waits for',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('multi');
-  const liveTicket = page.locator('[data-desk-row]',{has:page.locator('.desk-ticket-number',{hasText:'#21'})});
-  assert.match(await liveTicket.innerText(),/#21[\s\S]*check 2 of 3 running/i);
-  await page.locator('.desk-ticket',{hasText:'#21'}).click();
+  // The row names the goal; its live ticket goes with the stage (#974).
+  const liveTicket = page.locator('#now-running [data-desk-row]',{hasText:'Monthly budgets per category'});
+  assert.match(await liveTicket.innerText(),/#21 check 2 of 3 running/i);
+  await liveTicket.locator('.desk-ticket').click();
   assert.match(await page.locator('#sheet-body .in-request').innerText(),/In request:/);
   await page.locator('#sheet-body').getByRole('button',{name:'Open the whole request'}).click();
   const card = page.locator('#desk-detail');
@@ -669,12 +558,7 @@ test('repair, blocked and provider-limit states say what happened and what comes
   await tab(page,'Needs you');
   const item = page.locator('.desk-case').first();
   assert.match(await item.locator('.need-summary').innerText(),/^The last review rejected it/);
-  page.once('dialog',dialog=>void dialog.accept());
-  await fromMore(item,'Dismiss');
-  await page.locator('#toast button',{hasText:'Undo'}).waitFor();
-  await page.clock.fastForward(10_000);
-  await recordedAction('dismiss');
-  assert.equal(recorded().at(-1).kind,'dismiss');
+  await offersInChat(item,'Dismiss');
   body = await detail(page,'format json','Needs you');
   await body.getByRole('tab',{name:'Evidence'}).click();
   assert.match(await body.innerText(),/Blocked after \d+ repair rounds?: the last review rejected it[\s\S]*Next:/i);
@@ -739,22 +623,21 @@ test('the browser drops the bootstrap and keeps the owner cookie off ordinary lo
   } finally {await first.close();await second.close();}
 });
 
-test('a worker waiting for approval says what it asks under Needs you and answers through the dashboard',async t=>{
+test('a worker waiting for approval says what it asks under Needs you and shows the whole command',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('approval');
   await tab(page,'Needs you');
   const item = page.locator('.desk-case').first();
   assert.equal(await item.locator('.need-summary').innerText(),'Developer on #24 asks to run a command.');
   assert.equal(await item.getByRole('button',{name:'Approve'}).count(),0,'the line never approves blind');
-  await item.getByRole('button',{name:'Review',exact:true}).click();
+  await item.getByRole('button',{name:/^View (ticket|goal)$/}).click();
   const body = page.locator('#sheet-body');
   const command = body.locator('.approval .command').first();
   await command.waitFor();
-  // The exact command, whole: monospace, wrapped, not clipped; then Approve.
+  // The exact command, whole: monospace, wrapped, not clipped. It is answered in the superagent chat or the worker terminal.
   assert.equal(await command.innerText(),`python -c "import urllib.request,json; urllib.request.urlopen('https://pypi.org/pypi/uv/0.10.12/json')"`);
   assert.ok(await command.evaluate(node=>getComputedStyle(node).fontFamily.toLowerCase().includes('mono') && node.scrollHeight<=node.clientHeight+1 && node.scrollWidth<=node.clientWidth+1));
-  const approve = body.getByRole('button',{name:'Approve',exact:true});
-  assert.ok(await command.evaluate((node,button)=>!!(node.compareDocumentPosition(button!)&Node.DOCUMENT_POSITION_FOLLOWING),await approve.elementHandle()),'Approve comes after the command');
+  assert.equal(await body.getByRole('button',{name:/^(Approve|Decline)$/}).count(),0);
   const text = await body.innerText();
   assert.match(text,/Developer on #24 asks for approval[\s\S]*urlopen\('https:\/\/pypi\.org\/pypi\/uv\/0\.10\.12\/json'\)[\s\S]*Reason: May I retrieve the official PyPI artifact metadata/);
   assert.match(text,/Declined automatically at \d\d:\d\d if nobody answers/);
@@ -764,13 +647,6 @@ test('a worker waiting for approval says what it asks under Needs you and answer
   assert.equal(await approvalRow.locator('.desk-chip').innerText(),'Needs you');
   await approvalRow.locator('.desk-ticket').click();
   assert.equal(await body.locator('.mode.sandboxed').innerText(),'sandboxed');
-  await approve.click();
-  await recordedAction('approve');
-  assert.deepEqual(recorded().at(-1),{kind:'approve',intake:'a1',invocation:'inv-1',thread:'thread-1',request:0});
-  await body.locator('.approval').getByRole('button',{name:'Decline'}).click();
-  await recordedAction('decline');
-  assert.equal(recorded().at(-1).kind,'decline');
-  assert.equal(await body.getByRole('button',{name:'Approve'}).count(),1,'each action once in the sheet');
   await shot(page,'approval');
   await page.close();
   const running = await open('running');
@@ -848,4 +724,45 @@ test('unavailable sources show a banner, and a project in the address shows only
   assert.equal(Number(await page.locator('.desk-metric.live strong').innerText()),await page.locator('#now-running [data-desk-row]').count());
   await shot(page,'busy-narrow');
   await page.close();
+});
+
+// Shift left for the portal walk (#974): its work-in-progress question, per running goal "which ticket, which step, which
+// agent, for how long", plus spend so far (#979), is answered by the page on every PR, on desktop first and on a phone.
+for (const width of [1440,390]) test(`work in progress answers, per running goal, ticket, stage, who, time in stage and spend at ${width}px`,async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const phone = width===390;
+  const snapshot = structuredClone(states.busy!);
+  const total = (usd:number) => ({tokens:usd*100_000,input:0,output:0,cached:0,cacheCreation:0,unknown:0,unreported:0,inFlight:1,usd,
+    unknownCost:0,unpriced:0,unpricedModels:[],usageStatus:'complete' as const,costStatus:'complete' as const});
+  const goals = new Map(snapshot.running.map(goal=>[goal.id,goal]));
+  goals.get('r1')!.spend = total(0.42);
+  goals.get('r1')!.workers = [{id:'w',role:'developer',cli:'codex',model:'gpt-6.2-sol'}];
+  goals.get('r2')!.spend = total(1.5);
+  const page = await open('busy',{width,height:phone?844:900,mobile:phone,snapshot});
+  try {
+    const section = page.locator('#now-running');
+    assert.equal(await section.getByRole('heading').innerText(),'Work in progress');
+    if (!phone) assert.deepEqual(await section.getByRole('columnheader').allInnerTexts(),['Goal','Project','Stage','Who','Latest activity','In stage','Spend']);
+    const rows = section.locator('[data-desk-row]');
+    assert.deepEqual((await rows.evaluateAll(items=>items.map(row=>row.getAttribute('data-desk-row')))).sort(),['m1','p1','r1','r2','w1'],
+      'one row per running goal');
+    const read = async (id:string) => {
+      const row = section.locator(`[data-desk-row="${id}"]`);
+      return {ticket:await row.locator('.desk-ticket-number').innerText(),stage:await row.locator('.now-step-chip').innerText(),
+        who:await row.locator('.desk-cell-role').innerText(),time:await row.locator('.desk-cell-updated time').innerText(),
+        spend:await row.locator('.desk-cell-spend').innerText()};
+    };
+    const r1 = await read('r1');
+    assert.deepEqual({...r1,time:undefined},{ticket:'#8',stage:'Developer working',who:'Developer · gpt-6.2-sol',time:undefined,spend:'$0.42'});
+    assert.match(r1.time,/^\d+ min/);
+    assert.deepEqual({...await read('r2'),time:undefined},{ticket:'#17',stage:'Developer repairing (round 1)',who:'Developer',time:undefined,spend:'$1.50'});
+    const multi = await read('m1');
+    assert.deepEqual([multi.ticket,multi.stage,multi.who,multi.spend],['Goal','#21 Check 2 of 3 running','#21 Runner','None recorded']);
+    assert.match((await read('w1')).stage,/^Waiting for provider limit, resumes ~\d\d:\d\d$/);
+    assert.equal((await read('w1')).who,'Nobody: it waits');
+    assert.equal(await section.locator('[data-desk-row="r1"] .desk-cell-spend .desk-cell-value').getAttribute('title'),
+      '42,000 tokens / $0.42 (estimated) · 1 run in flight');
+    assert.equal(await overflow(page),0);
+    await shot(page,`work-in-progress-${width}`);
+  } finally {await page.close();}
 });

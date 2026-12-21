@@ -83,7 +83,6 @@ for(const mode of ['retry passes','retry fails','retry interrupted','retry deadl
             return globalThis[Symbol.for('fixture.remote-ci.activities')];
           };
           export const isCancellation=()=>false;
-          export const patched=()=>true;
           export const uuid4=()=> '00000000-0000-4000-8000-000000000002';
           export const CancellationScope={}, condition=()=>true, sleep=()=>{};
         `),shortCircuit:true};
@@ -688,7 +687,6 @@ for(const outcome of ['passed','failed'] as const){
       if(specifier==='@temporalio/workflow'&&context.parentURL?.includes('/ci-workflow.ts?fixture=')){
         const source=`export const proxyActivities=()=>globalThis[Symbol.for('fixture.remote-ci.activities')];
           export const CancellationScope={nonCancellable:fn=>fn(),current:()=>({consideredCancelled:false})};
-          export const patched=()=>true;
           export const isCancellation=()=>false,condition=()=>true,uuid4=()=>{throw Error('Unexpected CI retry');},
             sleep=()=>{throw Error('Unexpected CI retry')};`;
         return {url:'data:text/javascript,'+encodeURIComponent(source),shortCircuit:true};

@@ -15,6 +15,7 @@ import {deliveryMatch} from './delivery-match.ts';
 import {affectedChecksForCandidate} from './startup.ts';
 import {verificationPolicyHash} from './verification-policy.ts';
 import {lstatSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,statSync,watch,writeFileSync,type FSWatcher} from 'node:fs';
+import {mutationReportLimit} from './mutation-check.ts';
 import {basename,dirname,isAbsolute,join,relative} from 'node:path';
 import {canonicalPath,samePath} from './path-identity.ts';
 import {promisify} from 'node:util';
@@ -34,9 +35,8 @@ import {ticketDecisions,ticketLedgerName} from './ticket-verdict.ts';
 import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
 import type {IntegratedDelivery} from './temporal/ticket-integration.ts';
 import {projectFile} from './dashboard-actions.ts';
-import {capacityProblem,fileProject,liveOrchestrator,prerequisiteStatus,orchestratorButton} from './dashboard-orchestrator.ts';
 import {checkRuns,checkTiming} from './check-budget.ts';
-import {currentEvidence,dashboardView,goalView,goalViewExpiry,markSuperseded,shortTitle,verdictView,type CheckTime,type DashboardView,type GoalFacts,type GoalSpendMap,type GoalView,type Health,type OutcomeFacts,type Repair,type StepView,type TicketLink,type TimedEvent,type TriageTurnView} from './dashboard-model.ts';
+import {currentEvidence,dashboardView,goalView,goalViewExpiry,markSuperseded,shortTitle,verdictView,type CheckMeasure,type CheckTime,type DashboardView,type GoalFacts,type GoalSpendMap,type GoalView,type Health,type OutcomeFacts,type Repair,type StepView,type TicketLink,type TimedEvent,type TriageTurnView} from './dashboard-model.ts';
 import {lastWorkerExit,readWorkerLog,workerLogger} from './worker-log.ts';
 import {workerStartCommand,type WorkerSupervisor} from './worker-supervision.ts';
 import {liveWorkerModel} from './native-worker-model.ts';
@@ -85,6 +85,35 @@ function json<T>(path:string):T|undefined {
     if (statSync(path).size>4*1024*1024) return;
     return JSON.parse(readFileSync(path,'utf8').replace(/^﻿/,''));
   } catch {return;}
+}
+/** A finished check's retained report never changes, so its reading is kept per directory. */
+const checkMeasures=new Map<string,CheckMeasure|null>();
+/**
+ * What finished coverage and mutation checks measured (#989): the coverage summary the check wrote beside its logs, and the
+ * number of surviving mutants in a mutation command's JSON report. A missing or malformed report leaves the event as it was.
+ */
+export function measuredChecks(native:string,events:TimedEvent[]):TimedEvent[] {
+  return events.map(event=>{
+    if(!event.check||!(event.check.coverage||event.check.mutation)||!['CheckPassed','CheckFailed'].includes(event.stage))return event;
+    let measured=checkMeasures.get(event.directory);
+    if(measured===undefined){
+      measured=null;
+      if(contains(native,event.directory)){
+        if(event.check.coverage){
+          const summary=json<{format?:unknown;total?:{lines?:{percent?:unknown}};minimums?:{lines?:unknown}}>(join(event.directory,'coverage.json'));
+          const lines=summary?.total?.lines?.percent,minimum=summary?.minimums?.lines;
+          if(summary&&(lines===null||typeof lines==='number'))measured={coverage:{lines:lines as number|null,
+            ...(typeof minimum==='number'?{minimum}:{}),...(typeof summary.format==='string'?{format:summary.format}:{})}};
+        }else try{
+          const report=join(event.directory,'stdout.log');
+          const survivors=statSync(report).size<=mutationReportLimit?JSON.parse(readFileSync(report,'utf8')):undefined;
+          if(Array.isArray(survivors)&&survivors.every(item=>typeof item==='string'))measured={mutation:{survivors:survivors.length}};
+        }catch{/* No readable report: nothing measured. */}
+      }
+      if(measured||event.stage==='CheckPassed')checkMeasures.set(event.directory,measured);
+    }
+    return measured?{...event,check:{...event.check,measured}}:event;
+  });
 }
 function contains(root:string,path:string) {
   try {
@@ -1070,20 +1099,15 @@ export class DashboardData {
         machineLeases,machineLeasesUnavailable:leasesEnabled&&!machineLeases,
         whatsNew:watchOnly?undefined:pendingWhatsNew(this.state,release??null),
         projects:watchOnly?[]:await Promise.all(projects.map(async project=>{
-          // The Open Orchestrator button: shown when one runs, blocked with the first missing prerequisite, otherwise open.
           const file = projectFile(this.state,project);
           let configured=project;
           if(file)try{configured=loadProject(file,undefined,this.state);}catch{/* Keep the registered project visible. */}
           const warnings=projectSetupFindings(configured,await projectSetupFiles(configured.repo)).map(finding=>finding.line);
-          const summary={id:project.id,name:names.get(project.id)!,canStart:!!file,...(warnings.length?{warnings}:{})};
+          const summary={id:project.id,name:names.get(project.id)!,...(warnings.length?{warnings}:{})};
           if(options.readOnly)return summary;
-          const capacity = capacityProblem(fileProject(file) ?? project);
-          const running=await liveOrchestrator(store,project.id,undefined,intakes).catch(()=>undefined);
-          const button=orchestratorButton(running,running?[]:capacity?[capacity]:prerequisiteStatus(file));
           // The scheduler's last decision for this project, while it is recent.
           const scheduled = readParallelism(this.state,project.id), fresh = scheduled && Date.now()-Date.parse(scheduled.at)<10*60_000;
-          return {...summary,orchestrator:{state:button.state,...(button.state==='blocked'?{reason:button.reason}:{})},
-            ...(fresh?{parallelism:scheduled.line}:{}),...(archived.includes(project.id)?{archived:true as const}:{})};
+          return {...summary,...(fresh?{parallelism:scheduled.line}:{}),...(archived.includes(project.id)?{archived:true as const}:{})};
         }))};
       const guardInfo=release?this.guardSummary?.line:undefined;
       const previous=this.views.get(watchOnly),at=new Date(sampled).toISOString();
@@ -1265,7 +1289,7 @@ export class DashboardData {
           }
         }
       }
-      const events = [...earlierInvocations(native,deliveryEvents,project?.repo),...deliveryEvents];
+      const events = measuredChecks(native,[...earlierInvocations(native,deliveryEvents,project?.repo),...deliveryEvents]);
       // Every Developer invocation after the first is a repair, numbered in the order they ran, resumes included.
       const repairs:Repair[] = [];
       const developers = [...new Set(events.filter(event=>event.stage==='Working'&&/^developer/.test(basename(event.directory))).map(event=>event.directory))];
@@ -1348,7 +1372,7 @@ export class DashboardData {
           ...(receipt.replacement?{replacement:receipt.replacement}:{}),
           ...(receipt.narrowed?{narrowed:receipt.narrowed}:{}),
           ...(receipt.blockedBy?.length?{blockedBy:receipt.blockedBy}:{})}}:{}),
-        paused:child?.paused,pausing:child?.pausing,activityWait:child?.activityWait?(child.activityWait.at??now()):undefined,
+        paused:child?.paused,pausing:child?.pausing,...(child?.status?{status:child.status}:{}),activityWait:child?.activityWait?(child.activityWait.at??now()):undefined,
         ...(ticketHold?{needs:ticketHold}:child?{needs:child.needs??null}:{}),...(team.length?{team}:{}),
         ...(ticketHold&&sample&&!sample.unavailable&&!endpointUnavailable?{parentHold:{kind:ticketHold.kind,id:ticketHold.id}}:{}),
         ...(machinePause?{queued:'machine pressure' as const,machinePausedAt:machinePause.at}:queued?{queued:'machine limit' as const}:{}),

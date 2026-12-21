@@ -12,7 +12,7 @@ import {parseTrackerConfig,type TrackerConfig} from './tracker.ts';
 import {parseArchitectureSettings,type ArchitectureSettings} from './architecture.ts';
 import {parseCheckBudget,type CheckBudget,type CheckTier} from './check-budget.ts';
 import {parsePermissions,type Permissions} from './permissions.ts';
-import {parseTriageSettings,type TriageSettings} from './orchestrator-triage.ts';
+import type {TriageSettings} from './orchestrator-triage.ts';
 import {parseHoldSettings,type HoldSettings} from './owner-hold.ts';
 import {parseCiCheck,type CiCheck} from './ci-check.ts';
 import {ConfigurationRuleError} from './configuration-file-error.ts';
@@ -90,8 +90,8 @@ export interface Project extends GitProject {
   permissions?:Permissions;
   /** firstPassVerifiers (default 1): independent Verifier passes on the first review, findings unioned. */
   review?:{firstPassVerifiers?:number;allowPartialVerifiers?:boolean};
-  /** With triage auto-apply enabled, conservative allows validated decisions and ask still requires the owner. */
-  autonomy?:'ask'|'conservative';
+  /** Ignored since #970 (the owner decides every triage proposal). Kept as loaded so start grants approved before keep their hash. */
+  autonomy?:string;
   triage?:TriageSettings;
   holds?:HoldSettings;
   /** auto (default): the scheduler sizes itself from the machine; explicit caps bound it. */
@@ -308,7 +308,7 @@ export function parseCoverageSetting(value:unknown):CoverageSpec&{executable:str
     ...(coverage.baseline===undefined?{}:{baseline:coverage.baseline as string})};
 }
 
-type ProjectOptions=Partial<Pick<Project,'concurrency'|'codebaseMemory'|'cleanChecks'|'cleanup'|'review'|'autonomy'|
+type ProjectOptions=Partial<Pick<Project,'concurrency'|'codebaseMemory'|'cleanChecks'|'cleanup'|'review'|
   'parallelism'|'maxRepairRounds'|'intake'|'planning'|'architecture'|'holds'|'stall'>>&
   {quality?:unknown;remoteWriterProtectedPaths?:unknown;remoteWriters?:unknown};
 
@@ -345,7 +345,6 @@ export function parseProjectOptions(value:ProjectOptions){
     throw new ConfigurationRuleError('review must be {"firstPassVerifiers":1} with 1 to 3 passes');
   if(value.review?.allowPartialVerifiers!==undefined&&typeof value.review.allowPartialVerifiers!=='boolean')
     throw new ConfigurationRuleError('review.allowPartialVerifiers must be a boolean');
-  if(value.autonomy!==undefined&&value.autonomy!=='ask'&&value.autonomy!=='conservative')throw new ConfigurationRuleError('autonomy must be "ask" or "conservative"');
   const parallelism=value.parallelism===undefined?undefined:parseParallelism(value.parallelism);
   if(value.maxRepairRounds!==undefined&&(!Number.isSafeInteger(value.maxRepairRounds)||value.maxRepairRounds<1))throw new ConfigurationRuleError('maxRepairRounds must be a positive integer');
   if(value.intake!==undefined&&(!value.intake||typeof value.intake!=='object'||!['suggest','skip','auto'].includes(value.intake.workflow)))
@@ -393,10 +392,23 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
       ...(value.review.allowPartialVerifiers===undefined?{}:{allowPartialVerifiers:value.review.allowPartialVerifiers as boolean}),
     }}:{}),
     ...(tracker?{tracker}:{}),...(architecture?{architecture}:{}),...(timeBudget?{checkBudget:timeBudget}:{}),...(permissions?{permissions}:{}),...(value.intake?{intake:{workflow:value.intake.workflow as IntakeWorkflow}}:{}),
-    ...(value.autonomy?{autonomy:value.autonomy as 'ask'|'conservative'}:{}),...(triage?{triage}:{}),...(holds?{holds}:{}),...(parallelism?{parallelism}:{}),
+    ...(typeof value.autonomy==='string'&&value.autonomy?{autonomy:value.autonomy}:{}),...(triage?{triage}:{}),...(holds?{holds}:{}),...(parallelism?{parallelism}:{}),
     ...(environments?.length?{environments}:{}) };
   assertNotFactoryRepository(project.repo,undefined,false,state);
   const timeouts = invocationTimeouts(project);
   for (const check of project.checks) checkBudget(check, timeouts.check);
   return project;
+}
+
+export function parseTriageSettings(value:unknown):TriageSettings {
+  const settings=value as Record<string,unknown>;
+  if(!settings||typeof settings!=='object'||Array.isArray(settings)||Object.keys(settings).some(key=>key!=='autoApply'&&key!=='narrowingRounds'))
+    throw Error('triage accepts only narrowingRounds');
+  // triage.autoApply was removed (#970): the owner decides every proposal. A leftover false changes nothing; true no longer has a meaning.
+  if(settings.autoApply!==undefined&&settings.autoApply!==false)
+    throw new ConfigurationRuleError('triage.autoApply was removed: Crucible always asks you before it applies a ruling, split or narrowing. Delete the setting.');
+  const rounds=settings.narrowingRounds;
+  if(rounds!==undefined&&(typeof rounds!=='number'||!Number.isSafeInteger(rounds)||rounds<1))
+    throw Error('triage.narrowingRounds must be a positive integer');
+  return rounds===undefined?{}:{narrowingRounds:rounds as number};
 }

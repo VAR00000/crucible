@@ -125,6 +125,12 @@ export async function scenario(t,{tool='codex',modules={}}={}){
     writeFileSync(file,JSON.stringify({decision,reason:'The person asked for it in the chat.'}));
     return superagent(['superagent','answer',event,file,'--json']);
   };
+  /** A decision file that takes a way out of a Needs you item, such as {"answer":"recheck"} (#973). */
+  const wayFile=(answer,reason)=>{
+    const file=join(state,randomUUID()+'.json');
+    writeFileSync(file,JSON.stringify({answer,reason}));
+    return file;
+  };
   // A timeout names the last machine admission decision for the project, which can queue a goal.
   const admissionNote=()=>{try{return '\nadmission: '+readFileSync(join(state,'parallelism','sample.json'),'utf8');}catch{return '';}};
   const waitFor=async(label,check,timeoutMs=60_000)=>{
@@ -140,7 +146,7 @@ export async function scenario(t,{tool='codex',modules={}}={}){
   return {binding,state,store,queue,git,run,token,data,client:new Client({connection:server.connection,namespace:server.namespace}).workflow,worker,config,request,name,
     /** Another worker on the same task queue, as the activated release starts after an update. */
     newWorker:()=>createFactoryWorker(workerOptions),
-    replies,prompts,roles,deliver,poll,owner,superagent,planningEvent,decide,waitFor,goalOf};
+    replies,prompts,roles,deliver,poll,owner,superagent,planningEvent,decide,wayFile,waitFor,goalOf};
 }
 
 /** Runs the scenario with the worker polling, then stops every goal it started, so the worker shuts down cleanly. */

@@ -62,7 +62,8 @@ function sessionHeaders(opened:Awaited<ReturnType<typeof call>>,name=cookieName)
   assert.match(originProof,/^[A-Za-z0-9_-]{43}$/,'bootstrap did not issue the origin proof');
   return {cookie:cookie!,'x-hf-owner-origin':originProof};
 }
-const action = (headers:Record<string,string>) => call('/api/action',{method:'POST',body:JSON.stringify({kind:'approve',intake:'a1'}),
+/** An owner-only write: the page changes no Factory state (#976), so owner notification settings stand in for "acting as the owner". */
+const action = (headers:Record<string,string>) => call('/api/notifications',{method:'POST',body:JSON.stringify({kind:'remove',id:'none'}),
   headers:{'content-type':'application/json',host:localHost(),origin:local(),...headers}});
 
 test('a bootstrap still exchanges when the dashboard clock is slightly behind the launcher',()=>{
@@ -85,6 +86,11 @@ test('a bootstrap is single-use and exchanges for a separate HttpOnly, SameSite=
   assert.match(cookie,/^hf_owner_[0-9a-f]{16}=[^;]+; HttpOnly; SameSite=Strict; Path=\//);
   assert.equal((await action({cookie:session.cookie})).status,401,'a cookie forwarded from a different port cannot act by itself');
   assert.equal((await action(session)).status,200);
+  for(const path of ['/api/action','/api/project-removal','/api/dashboard']){
+    const refused=await call(path,{method:'POST',body:'{}',headers:{'content-type':'application/json',host,origin:local(),...session}});
+    assert.equal(refused.status,405,`${path} takes no POST: the page is read-only (#976)`);
+    assert.equal(refused.headers.allow,'GET, HEAD');
+  }
   assert.equal((await call('/'+query,{headers:{host}})).headers['set-cookie'],undefined);
   assert.ok(!cookie.includes(key),'the durable key is absent from the session');
   assert.equal((await action({cookie:cookieName+'='+key})).status,401,'the durable key is not a session');
@@ -110,7 +116,7 @@ test('external Host, Origin and proxies require an origin-bound session',async()
   assert.equal((await call('/api/dashboard',{headers:{...external,...session}})).status,200);
   assert.equal((await action({...external,...session,origin:remoteOrigin})).status,200,'actions work through the configured origin');
   assert.equal((await action(session)).status,401,'the remote session cannot act at the loopback origin');
-  assert.equal((await action({...external,cookie,origin:'https://other.example.com'})).status,403);
+  assert.equal((await action({...external,cookie,origin:'https://other.example.com'})).status,401,'a foreign Origin is refused');
   assert.throws(()=>parseDashboardOrigins({origins:['https://desk.example.com/path']}),/bare origin/);
 });
 
@@ -139,21 +145,6 @@ test('a malformed or garbage credential is no credential and cannot take the das
     assert.equal((await call('/api/dashboard',{headers:{cookie,'x-forwarded-for':'192.0.2.2'}})).status,401);
   }
   assert.equal((await call('/api/dashboard')).status,200,'the server still answers');
-});
-
-test('a failed action handler logs its stack and leaves the HTTP listener healthy',async()=>{
-  const log = join(directory,'dashboard','dashboard.log');
-  const session = sessionHeaders(await call('/'+bootstrap(local()),{headers:{host:localHost()}}));
-  const journal = fixture+'.actions.jsonl';
-  rmSync(journal,{force:true});
-  mkdirSync(journal);
-  try {
-    assert.equal((await action(session)).status,500);
-    assert.equal((await call('/api/health')).status,200);
-    const output = readFileSync(log,'utf8');
-    assert.match(output,/"event":"start".*"build":"[a-f0-9]+".*"port":\d+/);
-    assert.match(output,/"event":"action".*"kind":"approve".*"intake":"a1".*"ok":false.*"stack":".*(EISDIR|EPERM|EACCES)/);
-  } finally {rmSync(journal,{recursive:true,force:true});}
 });
 
 test('a snapshot serialization error leaves the poll loop and listener running',async()=>{
@@ -601,15 +592,10 @@ test('a read-only preview answers every action itself and admits its own origin 
     });
     sent.once('error',reject);sent.end(options.body);
   });
-  const recorded = fixture+'.actions.jsonl';
-  rmSync(recorded,{force:true});
   const preview = await start({HF_DASHBOARD_PREVIEW:'1'}), plain = await start({});
   try {
     assert.equal((await ask(preview.at,'/api/dashboard')).status,200,'the preview origin and login read without a link');
-    const acted = await ask(preview.at,'/api/action',{method:'POST',body:JSON.stringify({kind:'cancel',intake:'a1'})});
-    assert.equal(acted.status,409);
-    assert.match(JSON.parse(acted.body).message,/^Read-only preview: "cancel" was not sent to the Factory\.$/);
-    assert.equal(existsSync(recorded),false,'nothing reached the action backend');
+    assert.equal((await ask(preview.at,'/api/notifications')).status,403,'the preview changes no settings');
     assert.equal((await ask(plain.at,'/api/dashboard')).status,403,'without HF_DASHBOARD_PREVIEW the extra origin is ignored');
   } finally {
     for (const {child} of [preview,plain]) {const exited = once(child,'close');child.kill();await exited;}
@@ -647,7 +633,7 @@ test('a browser on the Factory machine signs in from the page: loopback peer, ow
   assert.equal(signedOut.localSignIn,true,'the page is told it may offer the button');
   const first=await nonce();
   assert.match(first,/^[A-Za-z0-9_-]{43}\.\d+\.[A-Za-z0-9_-]+$/);
-  assert.equal((await call('/api/action',{method:'POST',headers:{'content-type':'application/json',host:localHost(),origin:local()},body:'{"kind":"approve","intake":"a1"}'})).status,401,'a nonce alone is no session');
+  assert.equal((await action({})).status,401,'a nonce alone is no session');
   const done=await signIn({},{kind:'local-signin',nonce:first});
   assert.equal(done.status,200);
   const proof=JSON.parse(done.body).proof as string;

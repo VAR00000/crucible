@@ -221,7 +221,7 @@ function settlementText(result:TicketResult,target:string,items:AcceptanceItem[]
     return `Not started: this ticket waits for ${result.waitsFor.join(' and ')}, which Crucible stopped (${result.reason}). Nothing is wrong with this ticket; it stays open.`;
   return result.outcome==='Blocked'
     ?`Crucible stopped this outcome (Blocked): ${result.reason}. The ticket stays open.${missing}`+
-      (result.ownerHoldExpired?'\n\nThis attempt expired waiting for the owner. Once the blocker is resolved, choose **Run again** on this ticket in the Crucible dashboard.':'')
+      (result.ownerHoldExpired?'\n\nThis attempt expired waiting for the owner. Once the blocker is resolved, ask your superagent to run it again (`crucible retry`).':'')
     :`Crucible cancelled this outcome: ${result.reason}. The ticket stays open.`;
 }
 /** Map the verdict back to the original ticket acceptance, keeping changed criteria unchecked. */

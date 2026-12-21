@@ -1,5 +1,6 @@
-import {ActivityFailure,ApplicationFailure,CancellationScope,ChildWorkflowFailure,condition,defineQuery,defineUpdate,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,TimeoutFailure,
+import {ActivityFailure,ApplicationFailure,CancellationScope,ChildWorkflowFailure,condition,defineQuery,defineUpdate,getExternalWorkflowHandle,isCancellation,proxyActivities,setHandler,TimeoutFailure,
   sleep,startChild,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
+import {retiredPatch} from './retired-patches.ts';
 import {CRUCIBLE_GUARD_DENIED,PROTOTYPE_BOOTSTRAP_REFUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../temporal-evidence-signatures.ts';
 import type {GoalRoleInvocationIds} from '../native-model.ts';
 import type {GoalOutcomeReceipt} from '../assignment-result.ts';
@@ -15,9 +16,11 @@ import {admissionActivityOptions} from './admission-activity-options.ts';
 import {integrationCollectionMs,integrationMessageMs,integrationPublicationHold,integrationRunMs,integrationSettlementMs,offerTicketIntegration,
   overlappingTickets,ticketIntegrationUpdate,withdrawTicketIntegration,type IntegratedDelivery,type IntegrationPublicationHold,type IntegrationUpdate,
   type TicketIntegrationGroup,type TicketIntegrationMember,type TicketIntegrationStep} from './ticket-integration.ts';
-import {acknowledgeGoalPause,amendInstruction,goalPrerequisites,holdResumeGranted,inheritGoalPause,outcomeHold,
-  acceptedEvidence,acceptReviewerPass,invocationProof,runFinalGoalReview,setAssignmentPaused,
-  type AwaitFinalReviewEvidence,type GoalManifest,type GoalOutcome,type InvocationOutcome,type PauseAcknowledgement} from './invocation-workflow.ts';
+import {acknowledgeGoalPause,invocationProof} from './invocation-workflow.ts';
+import {runFinalGoalReview} from './final-goal-review.ts';
+import {amendInstruction,goalPrerequisites,holdResumeGranted,inheritGoalPause,outcomeHold,setAssignmentPaused} from './invocation-activities.ts';
+import {acceptedEvidence,acceptReviewerPass} from './ticket-decisions.ts';
+import {type AwaitFinalReviewEvidence,type GoalManifest,type GoalOutcome,type InvocationOutcome,type PauseAcknowledgement} from './invocation-types.ts';
 
 const goalPreparation=proxyActivities<{
   readGoalPlan(manifest:GoalManifest,includeTrackerTickets?:true):Promise<GoalOutcome[]>;
@@ -64,10 +67,10 @@ function pendingControl({revision,paused,instructions}:PendingControl):PendingOu
 }
 
 export async function goalWorkflow(manifest:GoalManifest) {
-  let canPublish=false,retainedPublication=false;
+  let retainedPublication=false;
   const record=async (outcome:GoalPublicationOutcome)=>{
-    // Replay the earlier cleanup command where it was already recorded.
-    if(!(retainedPublication||canPublish&&workflowInfo().unsafe.isReplaying)||!patched('record-goal-publication-outcome'))return;
+    if(!retainedPublication)return;
+    retiredPatch('record-goal-publication-outcome');
     try{await CancellationScope.nonCancellable(()=>publicationOutcome.recordGoalPublicationOutcome(manifest,outcome));}
     catch(error){
       // The exact-run sweep can reclaim ownership after the goal closes.
@@ -75,7 +78,7 @@ export async function goalWorkflow(manifest:GoalManifest) {
     }
   };
   let result:Awaited<ReturnType<typeof runGoal>>;
-  try{result=await runGoal(manifest,held=>{canPublish=true;retainedPublication||=held===true;});}
+  try{result=await runGoal(manifest,held=>{retainedPublication||=held===true;});}
   catch(error){
     await record({status:isCancellation(error)?'CANCELLED':'FAILED',reason:error instanceof Error?error.message:String(error)});
     throw error;
@@ -85,10 +88,8 @@ export async function goalWorkflow(manifest:GoalManifest) {
 }
 
 async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)=>void) {
-  // Early versions recorded the patch at startup. Consume that marker in place
-  // on replay and record a new marker only when a goal reaches affected work.
-  const startedWithPendingWorkPatch=workflowInfo().unsafe.isReplaying&&patched('interruptible-pending-outcome-work');
-  const interruptiblePendingWork=()=>startedWithPendingWorkPatch||patched('interruptible-pending-outcome-work-at-use');
+  // The marker is read where a goal reaches affected work (a live run never recorded the older startup marker).
+  const interruptiblePendingWork=()=>retiredPatch('interruptible-pending-outcome-work-at-use');
   let pausedByUser=false,controlRevision=0,activeStages=0,unconfirmedVerifierStop=false;
   let aggregateHold:FinalReviewHold|undefined,holdSequence=0,recheckRequested=false,acceptRequested=false;
   // The Verifier's recorded evidence of each delivered outcome: what an owner's acceptance of the final reviewer's pass stands on (#61).
@@ -148,7 +149,8 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   };
   setHandler(defineUpdate<FinalReviewAnswerResult,[FinalReviewAnswer]>('answerFinalReview'),(request:FinalReviewAnswer):FinalReviewAnswerResult=>{
     acceptRequested=true;
-    return patched('final-review-answer-result')?{status:'answer-accepted'}:{status:'recheck-requested'};
+    retiredPatch('final-review-answer-result');
+    return {status:'answer-accepted'};
   },{validator:(request:FinalReviewAnswer)=>{
     const reason=acceptUnavailable(request);
     if(reason)throw new Error(reason);
@@ -379,16 +381,16 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   };
   const integrate=async(members:TicketIntegrationMember[])=>{
     const identity=uuid4(),workflowId=`${workflowInfo().workflowId}/integration/${identity}`;
-    const pausableDeadline=patched('pausable-joint-publication-deadline');
-    const group:TicketIntegrationGroup={workflowId,expiresAt:Date.now()+integrationRunMs,...(pausableDeadline?{pausableDeadline:true}:{})};
-    const scope=new CancellationScope({cancellable:true,...(!pausableDeadline?{timeout:integrationRunMs}:{})});
+    retiredPatch('pausable-joint-publication-deadline');
+    const group:TicketIntegrationGroup={workflowId,expiresAt:Date.now()+integrationRunMs,pausableDeadline:true};
+    const scope=new CancellationScope({cancellable:true});
     const run:NonNullable<typeof integrationRun>=integrationRun={members,scope};
     activeStages++;
     let step:TicketIntegrationStep|undefined,delivery:IntegratedDelivery|undefined,reason:string|undefined;
     let publicationHeld=false;
     // The parent owns the deadline so the child can keep its verified candidate across a hold.
     const timer=new CancellationScope();
-    const deadline=pausableDeadline?timer.run(async()=>{
+    const deadline=timer.run(async()=>{
       for(;;){
         if(publicationHeld){await condition(()=>!publicationHeld);continue;}
         const expiresAt=group.expiresAt;
@@ -397,7 +399,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
         scope.cancel();
         return;
       }
-    }).catch(error=>{if(!isCancellation(error))throw error;}):undefined;
+    }).catch(error=>{if(!isCancellation(error))throw error;});
     try{
       await scope.run(async()=>{
         const prepared=await integrationPreparation.prepareGoalIntegration(manifest,members,identity,{developer:uuid4(),verifier:uuid4()});
@@ -409,7 +411,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
           directory:owner.directory,startedAt:new Date().toISOString(),deadlineAt:new Date(group.expiresAt).toISOString()};
         await Promise.all(members.map(member=>reply(member,{finished:false,step})));
         if(scope.consideredCancelled)return await scope.cancelRequested;
-        if(pausableDeadline)run.publicationHold=async request=>{
+        run.publicationHold=async request=>{
           if(!step||request.workflowId!==workflowId||scope.consideredCancelled||publicationHeld===request.held)return;
           publicationHeld=request.held;
           if(!request.held)group.expiresAt=request.expiresAt;
@@ -417,7 +419,6 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
           await Promise.all(members.map(member=>reply(member,{finished:false,step,publicationHeld:request.held})));
         };
         const child=startChild(invocationProof,{workflowId,args:[owner,team,review&&{...review,integrationGroup:group},undefined,false,undefined,false,true],
-          ...(!pausableDeadline?{workflowExecutionTimeout:Math.max(1,group.expiresAt-Date.now())}:{}),
           cancellationType:'WAIT_CANCELLATION_REQUESTED'});
         children.set(workflowId,child);
         const result=await (await child).result();
@@ -436,7 +437,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
         error instanceof Error?(error.cause instanceof Error?error.cause.message:error.message):String(error);
     }finally{
       try{
-        if(deadline!==undefined){timer.cancel();await deadline;}
+        timer.cancel();await deadline;
         // A timeout leaves the Git effect uncertain. Only a completed settlement can release the tickets.
         while(!delivery){
           try{
@@ -522,7 +523,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
         ?await Promise.race([dependencyWork,condition(()=>!!stopped()).then(()=>undefined)]):await dependencyWork;
       if(stopped())return stopped()!;
       const setupPrerequisite=plan.find(item=>item.gateSetup&&prerequisites.includes(item.key));
-      const setup=setupPrerequisite&&patched('require-delivered-setup-ticket')?setupPrerequisite:undefined;
+      const setup=setupPrerequisite&&retiredPatch('require-delivered-setup-ticket')?setupPrerequisite:undefined;
       const blockers=dependencies!.filter(receipt=>receipt.status==='Blocked'||receipt.status==='Cancelled'||
         receipt.key===setup?.key&&receipt.status!=='Delivered');
       if(blockers.length)return settle({key:item.key,status:'Blocked',blockedBy:blockers.map(receipt=>receipt.key),reason:blockers

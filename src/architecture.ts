@@ -76,10 +76,6 @@ function hasDecisionRecords(directory:string):boolean{
 }
 
 const SECTION=/^#{2,3}\s+(?:\d+\.\s*)?Invariants\s*\n([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/m;
-/** The whole invariants section of ARCHITECTURE.md text. */
-export function invariantsSection(document:string):string|undefined{
-  return SECTION.exec(document.replaceAll('\r\n','\n'))?.[1]?.trim()||undefined;
-}
 
 /**
  * Every numbered invariant of an ARCHITECTURE.md, ordered by number: the items of its Invariants section, then bold-titled
@@ -262,7 +258,8 @@ export const isNamedRuleFile=(path:string)=>{
   return normal.startsWith(moduleDirectory+'/')&&/\.md$/i.test(normal);
 };
 
-function committedRules(cwd:string,commit:string){
+/** Every rule of a commit (numbered and named, full text) with the reader's warnings; `moduleError` when docs/invariants is unreadable. */
+export function committedRules(cwd:string,commit:string){
   if(!/^[a-f\d]{7,64}$/i.test(commit))throw Error('Expected a commit.');
   const git=repositoryGit(cwd,installedGit(cwd));
   const entries=git(['ls-tree','-z',commit,'--',moduleDirectory+'/']).split('\0');

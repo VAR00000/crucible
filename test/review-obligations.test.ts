@@ -7,7 +7,7 @@ import {test} from 'node:test';
 import {GitDelivery} from '../src/git.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
 import {validateIntakeReply} from '../src/planning.ts';
-import {conformanceFindings,fileConformanceTickets,securityAssignment,securitySectionFindings,validSecurity,type SecurityReview} from '../src/review-obligations.ts';
+import {conformanceDescriptions,conformanceFindings,conformanceGuidance,fileConformanceTickets,securityAssignment,securitySectionFindings,validSecurity,type SecurityReview} from '../src/review-obligations.ts';
 
 type Verdict={pass:boolean;status:string;findings:string[]};
 const activities:string='../src/temporal/activities.mjs';
@@ -85,6 +85,10 @@ test('conformance findings are read strictly, shown as follow-ups and filed once
   assert.equal(conformanceFindings(undefined),undefined);
   assert.equal(conformanceFindings([{...drift,kind:'style'}]),undefined);
   assert.equal(conformanceFindings([{...drift,acceptance:''}]),undefined);
+  const uncovered={kind:'uncovered',summary:'The new CSV export has no test, invariant scope or eval.',acceptance:'A check fails when the export drops a column'};
+  assert.deepEqual(conformanceFindings([uncovered]),[uncovered],'new behaviour nothing would catch is a conformance kind (#998)');
+  assert.match(conformanceGuidance,/uncovered a new behaviour/);
+  assert.match(conformanceDescriptions.uncovered,/new behaviour that no check, invariant or eval would catch/);
   const directory=mkdtempSync(join(tmpdir(),'hf-conformance-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const filed=await fileConformanceTickets({repo:directory,tracker:{type:'none'}},'goal',directory,[drift as never]);
   assert.deepEqual(filed,[{...drift,local:true}]);

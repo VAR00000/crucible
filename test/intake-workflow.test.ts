@@ -13,6 +13,7 @@ import {copilotIntakeCommand} from '../src/copilot.ts';
 import {backendIntakeCommand} from '../src/backend-command.ts';
 import {captureInstructions,nativeAgentPrompt} from '../src/engineering-skills.ts';
 import {validateIntakeReply} from '../src/planning.ts';
+import {nativeOrchestratorPromptSize,promptBudgets} from '../src/prompt-budgets.ts';
 import {planShapes} from '../src/planning-correction.ts';
 import {FactoryStore} from '../src/store.ts';
 import {evaluateMvpHook,readMvpHookPolicy} from '../src/mvp-hook.ts';
@@ -154,7 +155,7 @@ test('the shared intake guidance carries the route table once and reaches the na
   assert.ok(native.startsWith('# Native factory Orchestrator\n'),'The role contract opens the prompt');
   assert.ok(native.indexOf('## Start condition')<700&&native.indexOf('Work starts when you save `ready:true` with a valid `brief` through `factory-answer`')<1000,'The start rule leads the native prompt');
   assert.match(native,/your reply's JSON is the `result` of `factory-answer`, the `intakeWorkflow` and `environments` lines are those fields in `factory-context`/);
-  assert.ok(native.replaceAll(snapshot.directory.replaceAll('\\','/'),'<capture>').length<=32000,'The native Orchestrator prompt stays at most 32,000 characters');
+  assert.ok(nativeOrchestratorPromptSize(snapshot)<=promptBudgets.nativeOrchestrator.characters,'The native Orchestrator prompt stays within its character budget');
   assert.match(native,/\[diagnosing-bugs\]\([^)]+SKILL\.md\)/,'Every route skill is an exact bundled reference');
   const store=new FactoryStore(join(root,'factory.sqlite'));
   try{
@@ -259,7 +260,7 @@ test('the planning turn states its start condition first and once, and stays unr
     assert.match(controlled,/include reconciling `ARCHITECTURE\.md` and the affected ADR in acceptance/);
     assert.match(controlled,/state model before writing tickets, even when intake skips a route/);
     assert.match(controlled,/never authority to execute/);assert.match(controlled,/Keep credentials out of notes, briefs and tickets/);
-    assert.ok(readFileSync(resolve('prompts/roles/planning.md'),'utf8').length<=11200,'The planning contract stays short');
+    assert.ok(readFileSync(resolve('prompts/roles/planning.md'),'utf8').length<=promptBudgets.planning.characters,'The planning contract stays short');
     assert.doesNotMatch(controlled,/intake\.sources/,'Source rules are supplied only with sources');
     const sourced=copilotIntakeCommand({...intake,sources:[{url:'https://example.invalid/1',message:0,status:'unavailable',directory:root}]} as typeof intake,project).stdin!;
     assert.match(sourced.split('\nContext:\n')[0]!,/Read the latest relevant issue snapshots in intake\.sources\.[^\n]*report the cause and ask for pasted text or a restored link/);

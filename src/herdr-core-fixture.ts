@@ -33,13 +33,20 @@ const installedVersion=(directory:string):string|undefined=>{
 };
 
 /** Installs the pinned Herdr Core into the checkout's .factory; returns what changed. */
-export async function installHerdrCoreFixture(root:string,env:NodeJS.ProcessEnv=process.env):Promise<string>{
+export const installHerdrCoreFixture=(root:string,env:NodeJS.ProcessEnv=process.env):Promise<string>=>
+ installHerdrCoreInto(join(root,'.factory','herdr-core','cli'),env);
+
+/**
+ * Downloads, verifies and installs the pinned Herdr Core as hc(.exe) with its ConPTY folder into one directory,
+ * which is replaced as a whole. Setup uses it for the per-user install at defaultHerdrCorePath; returns what changed.
+ */
+export async function installHerdrCoreInto(directory:string,env:NodeJS.ProcessEnv=process.env):Promise<string>{
  const chosen=env.HERDR_CORE_VERSION;
  if(chosen!==undefined&&!/^\d+\.\d+\.\d+$/.test(chosen))throw Error('HERDR_CORE_VERSION must be a major.minor.patch version');
  const version=chosen??pinnedHerdrCore.version,target=herdrCoreTarget();
- const directory=join(root,'.factory','herdr-core','cli');
+ const installedBinary=join(directory,process.platform==='win32'?'hc.exe':'hc');
  const current=installedVersion(directory);
- if(current===version&&existsSync(herdrCoreFixturePath(root)))return `already at ${version}`;
+ if(current===version&&existsSync(installedBinary))return `already at ${version}`;
  const scratch=mkdtempSync(join(tmpdir(),'herdr-core-fixture-')),unpacked=join(scratch,'unpacked');
  let failed=false;
  try{
@@ -73,12 +80,12 @@ export async function installHerdrCoreFixture(root:string,env:NodeJS.ProcessEnv=
   try{
    if(existsSync(directory)){
     try{renameSync(directory,retired);}
-    catch(error){throw Error(`The Herdr Core test fixture at ${directory} is in use: ${(error as Error).message}`);}
+    catch(error){throw Error(`Herdr Core at ${directory} is in use: ${(error as Error).message}`);}
    }
    try{renameSync(staged,directory);}
    catch(error){
     // Another installer may have just put the same version in place.
-    if(installedVersion(directory)===version&&existsSync(herdrCoreFixturePath(root)))return `already at ${version}`;
+    if(installedVersion(directory)===version&&existsSync(installedBinary))return `already at ${version}`;
     throw error;
    }
   }finally{

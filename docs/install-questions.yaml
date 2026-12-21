@@ -29,7 +29,7 @@
   change: Edit default in global config.json before starting a new conversation.
 - id: Q5
   ask: Which tool and model should handle {role}?
-  explain: Using a different model family to review a ruling gives it an independent second opinion.
+  explain: Each role can use its own tool and model; a strong review model makes the Verifier a better independent check.
   default: {}
   default_explain: Keep your saved choice, or use the role recommendation shown for the selected tool. Choose inherit to use the usual fallback.
   input: 'inherit, or {cli: TOOL, model: MODEL, reasoning: EFFORT}.'

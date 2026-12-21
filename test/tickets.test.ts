@@ -402,7 +402,7 @@ test('a ticket that never started because a prerequisite stopped says so and nam
     const comments=calls().slice(before).map(call=>call.args.includes('--body')?call.args[call.args.indexOf('--body')+1]!:call.stdin??'');
     assert.equal(comments.length,3);
     assert.match(comments[0]!,/^Crucible stopped this outcome \(Blocked\)/);
-    assert.match(comments[0]!,/expired waiting for the owner[\s\S]*Run again/);
+    assert.match(comments[0]!,/expired waiting for the owner[\s\S]*run it again \(`crucible retry`\)/);
     assert.equal(store.tickets(intake.id).find(item=>item.outcome==='registry')?.settlement?.reason,reason);
     for(const body of comments.slice(1)){
       const comment=body.split('\n\n<!-- Crucible settlement ')[0]!;

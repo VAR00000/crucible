@@ -1,0 +1,43 @@
+# Quality setup: checks, invariants and evals
+
+A project's configured checks are its whole quality policy: the Runner runs them on a clean checkout of every candidate and delivers nothing that fails them. Invariants add rules the Verifier reports on, and evals are checks for behaviour a model produces. Use this guide when recommending what a project should have, at setup or when the owner asks how to make delivery safer. Recommend; the owner opts in to every gate.
+
+## What to recommend, in order of value
+
+Recommend the first layers for every project with code. Recommend the later layers only when the project has what they protect.
+
+| Layer | When it is worth it | How it is set up |
+| --- | --- | --- |
+| Tests | Always. | Inferred at init or `crucible setup checks add tests -- <command>`. `fast` tier. |
+| Type check | Typed languages without a compiler step in the tests (TypeScript `tsc --noEmit`, Python `mypy` or `pyright`). | An ordinary `fast` check. |
+| Lint | Always; offer the `checks.suggestions` lint. | `crucible setup checks add lint -- <command>`. |
+| Coverage with a baseline | Projects past their first tickets. A total more than 0.5 points below the baseline committed on the target branch fails; add a minimum only when the owner wants a floor. | `crucible setup coverage --report <path> --baseline coverage-baseline.json -- <command>`. |
+| Dependency audit and secret scan | Anything with third-party dependencies, credentials or a public repository (`npm audit --omit=dev --audit-level=high`, `pip-audit`, `gitleaks detect`). | An ordinary check; a `full` check when it needs the network. |
+| Mutation testing | Core logic where a test that cannot fail would be costly (money, data, permissions). It runs on the changed files only. | The top-level `mutation` setting with the tool's wrapper script and `maxSurvivors`. |
+| End-to-end tests | User-facing flows, APIs or anything needing a service. | A `full` check; `exclusive` when it needs a shared port, database or device. |
+| Hosted CI | The project already has a pipeline that must pass. | A check with `"kind": "ci"`. |
+| Invariants | Only where separately built parts could diverge. Prefer a rule a check proves. | The architecture intake route, below. |
+| `REVIEW.md` | The project has known regression areas or a review bar the Verifier should know. | A short file at the repository root. |
+| Evals | The project has behaviour a model produces: a prompt, classifier, extractor or generated text. | An ordinary check, below. |
+
+A tool that is not installed never becomes a saved check: send its install as a request through intake, whose ticket adds the tool and declares the check. Mutation testing and evals need a script in the repository, so they go through intake too. A check's `tier`, `exclusive` or `kind` has no setup command: apply it as an approved setup edit to `crucible.json`. A configured tool that is missing fails its check, never silently passes.
+
+## Invariants
+
+Use the architecture route of the [intake skill](../../crucible-intake/SKILL.md). Keep the reviewed list as short as the project needs. Give each rule a `scope:` covering every path that can break it, a real caller, one breaking example, and the check that proves it with its tier, or why review alone can catch it. A rule a check fully enforces needs no review obligation.
+
+## Evals
+
+An eval is an ordinary check, so no Crucible setting is needed:
+
+- A small fixed set of cases (inputs with expected results or grading rules) committed to the repository.
+- A script that runs them against a pinned model and effort, prints the pass rate and exits non-zero below a stated threshold. Grade by code where possible; use a model grader only where code cannot.
+- Declared as a `full` check, so it runs once per integration, and `exclusive` when it calls a paid model, so runs take turns. Keep the case set small, because every integration pays for it.
+- It is the one kind of check that may call the outside world: its pinned model, with credentials from the environment, never the repository.
+
+## New features stay covered
+
+- Every ticket is test-first. The coverage baseline fails a total more than 0.5 points below it, and `mutation` (when set) runs on the changed files.
+- A ticket that adds behaviour a model produces gets eval cases in its acceptance.
+- A planned goal's final review files, as follow-up tickets, drift from the recorded rules, vacuous checks, scaling risks and **uncovered** behaviour: something the stage added that no check, invariant in scope or eval would catch if it broke. Report those links to the owner and recommend running them.
+- When a new area needs a rule, extend an invariant's `scope:` or propose a new rule through the architecture route; changing a recorded rule is the owner's decision.

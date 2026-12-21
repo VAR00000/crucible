@@ -1,5 +1,4 @@
-import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { readInvocationResult, type HerdrAdapter, type Invocation } from './herdr.ts';
@@ -45,38 +44,7 @@ export async function fixtureCheckReady(spec:Pick<Invocation,'id'|'directory'|'c
   return !!ready&&ready!==initial;
 }
 
-export function retainedCheckFailure(spec: Pick<Invocation,'id'|'directory'>): string|undefined {
-  try {
-    const observed = readInvocationResult(spec);
-    if (observed.state !== 'completed' || !observed.exitCode) return;
-    const paths = ['stdout.log','stderr.log'].map(name => join(spec.directory,name));
-    const logs = paths.map(path => statSync(path));
-    if (logs.some(log => !log.isFile() || log.size > 1024 * 1024) || logs.every(log => !log.size)) return;
-    const digest = createHash('sha256').update(String(observed.exitCode));
-    const [stdout,stderr] = paths.map(path => readFileSync(path));
-    digest.update(createHash('sha256').update(nodeSpecFailures(stdout!)).digest());
-    digest.update(createHash('sha256').update(stderr!).digest());
-    return digest.digest('hex');
-  } catch {
-    // Without comparable failure evidence, ask the owner to diagnose the new failure.
-  }
-}
 
-function nodeSpecFailures(stdout: Buffer): Buffer|string {
-  const text = stdout.toString('utf8').replaceAll('\r\n','\n');
-  const header = '\n✖ failing tests:\n';
-  const start = text.lastIndexOf(header);
-  if (start < 0) return stdout;
-  const count = Number(text.slice(0,start).match(/^ℹ fail (\d+)$/m)?.[1]);
-  const failures = text.slice(start + header.length);
-  if (!count || Array.from(failures.matchAll(/^✖ .+ \(\d+(?:\.\d+)?ms\)$/gm)).length !== count) return stdout;
-  // The complete spec report lists the failed tests. Timing and disposable
-  // Temporal fixture locations vary independently of their assertions.
-  return failures
-    .replace(/^(✖ .+) \(\d+(?:\.\d+)?ms\)$/gm,'$1')
-    .replace(/^(\s*Error: Temporal fixture startup failed at 127\.0\.0\.1:)\d+(?=\. Error:)/gm,'$1<port>')
-    .replace(/(herdr-factory-tests[/\\])[0-9a-f-]{36}([/\\]tmp[/\\]hf-temporal-[\w-]+-)[a-z0-9]{6}(?=[/\\])/gi,'$1<suite>$2<fixture>');
-}
 
 export function hasPassingCheckReceipt(spec: Invocation, allowUnfingerprinted = false, current=spec): boolean {
   return !checkReceiptRefusal(spec,allowUnfingerprinted,current);
@@ -101,11 +69,3 @@ export function checkReceiptRefusal(spec: Invocation, allowUnfingerprinted = fal
   }
 }
 
-export function checkElapsedMs(spec: Pick<Invocation,'id'|'directory'>): number|undefined {
-  try{
-    const started=JSON.parse(readFileSync(join(spec.directory,'started.json'),'utf8'));
-    const result=JSON.parse(readFileSync(join(spec.directory,'result.json'),'utf8'));
-    const elapsed=result.verificationTiming?.runMs ?? Date.parse(result.completedAt)-Date.parse(started.startedAt);
-    if(started.id===spec.id&&result.id===spec.id&&Number.isSafeInteger(elapsed)&&elapsed>=0)return elapsed;
-  }catch{/* Historical receipts may lack timings. */}
-}

@@ -19,14 +19,14 @@ test('setup asks one superagent question for the selected tool and defaults to y
 });
 
 test('setup recommends every role on every CLI by one rule, and every recommended model has a bundled price (#781, #784)', () => {
-  const roles = ['orchestrator', 'developer', 'verifier', 'triage', 'rulingReview'] as const;
+  const roles = ['orchestrator', 'developer', 'verifier', 'triage'] as const;
   for (const cli of ['codex', 'copilot', 'claude'] as const) {
     for (const id of [...productModels[cli].general, ...productModels[cli].review])
       assert.ok(bundledPrice(cli, id), `${cli} ${id} has no bundled price`);
     for (const role of roles) {
       const binding = preferred(cli, undefined, role);
       assert.ok(binding && bundledPrice(cli, binding.model), `${cli} ${role}`);
-      const review = role === 'verifier' || role === 'rulingReview';
+      const review = role === 'verifier';
       assert.equal(binding.model, (review ? productModels[cli].review : productModels[cli].general)[0]);
       assert.equal(binding.reasoning, review && cli !== 'claude' ? 'high' : 'medium', `${cli} ${role}`);
     }
@@ -36,7 +36,7 @@ test('setup recommends every role on every CLI by one rule, and every recommende
   const catalog = (ids: string[]) => ({present: true, signedIn: true, models: ids.map(id => ({id, reasoning: efforts}))});
   const off = {present: false, signedIn: false, models: []};
   const copilot = (ids: string[]) => ({copilot: catalog(ids), codex: off, claude: off});
-  assert.deepEqual(preferred('copilot', copilot(['gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra', 'claude-opus-5.5']), 'rulingReview'),
+  assert.deepEqual(preferred('copilot', copilot(['gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra', 'claude-opus-5.5']), 'verifier'),
     {cli: 'copilot', model: 'gpt-6.2-astra', reasoning: 'high'});
   // The same model gets the same effort on every CLI: Claude Opus reviews at medium, also through Copilot.
   assert.deepEqual(preferred('copilot', copilot(['gpt-6.1-sol', 'claude-opus-5.5']), 'verifier'),

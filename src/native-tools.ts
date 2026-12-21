@@ -1,8 +1,8 @@
 import {environmentMcpMissing,environmentMcpReasons} from './environment-mcp.ts';
 import {environmentsLine} from './environments.ts';
 import {deliveryState} from './delivery-start.ts';
-import {readFileSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {appendFileSync,readFileSync,writeFileSync} from 'node:fs';
+import {dirname,join} from 'node:path';
 import {publicationEvidence} from './publication-evidence.ts';
 import {publicationReadback} from './publication-readback.ts';
 import {GitDelivery} from './git.ts';
@@ -24,7 +24,7 @@ import {nextIssue,temporalIssueSourceViews} from './issues.ts';
 import {applyCasePlanning} from './case-dispatch.ts';
 import {planningRequiresSecurity,securitySignalKinds} from './review-obligations.ts';
 import {validateIntakeReply,isInformationalReply} from './planning.ts';
-import {MAX_PLAN_REFUSALS,MISSING_PLAN_RESULT,planShapes,planningCorrection,planningFailure} from './planning-correction.ts';
+import {MAX_PLAN_REFUSALS,MAX_STOP_BLOCKS,MISSING_PLAN_RESULT,planShapes,planningCorrection,planningFailure} from './planning-correction.ts';
 import {intakeProject,intakeSteeringInstruction,routeSuggestion} from './intake-workflow.ts';
 import {planningBudgetLine} from './invocation-cost.ts';
 import {projectGoalsContext} from './goal-dependencies.ts';
@@ -675,12 +675,26 @@ async function call(name:string,args:any){
   }
   throw Error('Unknown factory tool: '+name);
 }
+/** Spends one end-of-turn hold on the open input. After MAX_STOP_BLOCKS it gives up: the turn may end and the input stays
+ * open. The owner is in that chat and sees the turn end, so the give-up is only noted in claude-stop-hook.log. */
+function holdTurn(id:string):boolean{
+  const intake=store.intake(id),input=intake.native!.input!,spent=input.stopBlocks??0;
+  if(spent<MAX_STOP_BLOCKS){
+    store.updateIntake(intake.id,intake.revision,{native:{...intake.native!,input:{...input,stopBlocks:spent+1}}});
+    return true;
+  }
+  if(input.stopGaveUp)return false;
+  store.updateIntake(intake.id,intake.revision,{native:{...intake.native!,input:{...input,stopGaveUp:true}}});
+  try{appendFileSync(join(dirname(filename),'claude-stop-hook.log'),
+    `${new Date().toISOString()} The model ended its turn ${spent} times without answering the owner's input; the turn is no longer held.\n`);}catch{/* Best effort. */}
+  return false;
+}
 function stop(reason:string,agentId?:string){
   if(agentId)return;
   const {intake}=context(),ended=store.updateIntake(intake.id,intake.revision,{native:{...intake.native!,active:false}});
   if(ended.native?.owner?.retiring)return;
-  if(reason==='end_turn'&&ended.native?.input&&!ended.native.input.completed&&!ended.native.response)
-    return {decision:'block',reason:continuePlanning(ended)};
+  if(reason==='end_turn'&&ended.native?.input&&!ended.native.input.completed&&!ended.native.response&&holdTurn(ended.id))
+    return {decision:'block',reason:continuePlanning(store.intake(ended.id))};
 }
 const commands:NativeTool[]=tools.map(tool=>({name:'factory-'+tool.name,description:tool.description,parameters:tool.inputSchema,defer:'never',
   readOnly:tool.name==='context'||('readOnly' in tool&&tool.readOnly===true),
@@ -689,7 +703,7 @@ const commands:NativeTool[]=tools.map(tool=>({name:'factory-'+tool.name,descript
     catch(error){return {resultType:'failure',textResultForLlm:String(error),error:String(error)};}
   }}));
 const {observeDelegation,...hooks}=nativeHelperHooks(store,context);
-return {store,binding,boundContext,context,capture,stop,continuePlanning,tools:commands,hooks,observeDelegation,instructions:(session:string)=>{
+return {store,binding,boundContext,context,capture,stop,holdTurn,continuePlanning,tools:commands,hooks,observeDelegation,instructions:(session:string)=>{
   const current=boundContext();
   if(current.binding.session!==session||current.intake.native?.session!==session)throw Error('The native conversation session has changed');
   return current.intake.native.suppliedInstructions;
