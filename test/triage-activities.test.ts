@@ -169,6 +169,19 @@ test('a duplicate key invalidates the proposer answer in either output format',a
   }
 });
 
+test('a proposal refused again after its correction is read as an owner question (#1005)',async t=>{
+  const directory=scratch(t);
+  const {scope:_,...unscoped}=ruling as Record<string,unknown>;
+  const answer=JSON.stringify({...unscoped,decision:'rule',changesPublicBehavior:false,problemSummary:'Reports stopped.',proposalSummary:'Require approval.'});
+  writeFileSync(join(directory,'stdout.log'),answer);
+  const first=await readOrchestratorTriage(directory,ctx);
+  assert.deepEqual([first.kind,first.finding,first.previousAnswer],['invalid','unbounded',answer]);
+  const second=await readOrchestratorTriage(directory,{...ctx,previousError:first.finding,previousAnswer:first.previousAnswer});
+  assert.equal(second.kind,'ask-owner');
+  assert.match(second.question,/my rule "Imported reports" could not be offered \(it leaves the inputs it covers open-ended\)\?$/);
+  assert.equal(second.suggestions.length,1);
+});
+
 for(const cli of ['codex','claude'] as const)test(`${cli} cannot clear an interim, ambiguous or mismatched verdict`,async t=>{
   const root=scratch(t),model=cli==='codex'?testModel.modelId:'claude-opus-5-5';
   const proposed={id:'p',directory:join(root,'proposal'),backend:cli==='codex'?claude:codex};

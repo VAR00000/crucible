@@ -10,7 +10,7 @@ import {isRuling,ledgerForRun,ledgerText,revokeRuling,rulingsView,upsertDecision
 import {briefCaseList} from '../closed-cases.ts';
 import {GitDelivery} from '../git.ts';
 import {machineLeasesEnabled} from '../machine-lease-settings.ts';
-import {judgeRulingReview,parseTriageDecision,rulingReviewPrompt,settleTriage,triagePrompt} from '../orchestrator-triage.ts';
+import {judgeRulingReview,parseTriageDecision,refusedProposalQuestion,rulingReviewPrompt,settleTriage,triagePrompt} from '../orchestrator-triage.ts';
 import {finalReviewVerdict,RoleFormatError,roleResult} from '../role-result.ts';
 import {FactoryStore} from '../store.ts';
 import {commentTicketDecision,createRemainderTicket} from '../tickets.ts';
@@ -219,7 +219,10 @@ export async function readOrchestratorTriage(directory,context){
   }
   if(!raw)return {kind:'invalid',finding:'The Orchestrator returned no decision'};
   const decision=settleTriage(parseTriageDecision(raw,context.bounded===true,context.narrowing,context.canNarrow,!!context.narrowingRequest),context);
-  return decision.kind==='invalid'&&context.bounded?{...decision,previousAnswer:JSON.stringify(raw).slice(0,10_000)}:decision;
+  if(decision.kind!=='invalid')return decision;
+  // The second refusal of a proposal becomes an owner question naming it (#1005).
+  const asked=context.bounded?refusedProposalQuestion(raw,decision.finding,context):undefined;
+  return asked??(context.bounded?{...decision,previousAnswer:JSON.stringify(raw).slice(0,10_000)}:decision);
 }
 
 /** The reviewer's answer as the runtime checked it: citations verbatim, every case of the class decided. */

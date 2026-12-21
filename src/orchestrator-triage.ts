@@ -108,6 +108,7 @@ const text = (value:unknown, length=600) => typeof value==='string' && value.tri
 const normal = (line:string) => line.replace(/\s+/g,' ').trim().toLowerCase();
 const wholeLines = (value:unknown) => Array.isArray(value)?value.filter((item):item is string=>typeof item==='string'&&!!item.trim()).map(item=>item.trim()):[];
 const legacyLines = (value:unknown) => Array.isArray(value)?value.flatMap(item=>text(item,500)??[]):[];
+const unboundedCorrection='the rule is unbounded: scope needs outOfScope as one text, risk, complete forms or a test with domain and predicate, residualRisk unless risk is ordinary, and no open-ended wording such as "any encoding"';
 const ownerQuestionContract='Use a narrowing proposal to defer acceptance. An owner question takes only question and why.';
 
 export function triagePrompt(context:TriageContext):string {
@@ -170,7 +171,7 @@ export function triagePrompt(context:TriageContext):string {
     ...(context.checkSetup?['Use "ask-owner" for missing check prerequisites. Name the failed check and suggest restoring its tool or adding an install step to the project check. Ask the owner to correct the setup before Re-check. Preserve the required checks and acceptance.']:[]),
     'Prefer "rule" when the class exists because an input format, state model or boundary was never decided.',
     ...(context.bounded?[
-      'For a rule also return scope:{forms:[],test:{domain,predicate},outOfScope,risk,residualRisk}, changesPublicBehavior (boolean), problemSummary and proposalSummary.',
+      'For a rule also return scope:{forms:[],test:{domain,predicate},outOfScope,risk,residualRisk}, changesPublicBehavior (boolean), problemSummary and proposalSummary. outOfScope is one text.',
       'List the complete supported forms in forms, or give a decidable test with its input domain and true/false predicate. State which cases are out of scope and not findings.',
       'Set risk to ordinary, security or robustness. For security and robustness state the accepted residualRisk. Open-ended forms and tests are unbounded.',
       'Set changesPublicBehavior for changes to existing product behavior beyond defining or tightening this gap. State nowRejected and nowAccepted as product effects in plain words.',
@@ -179,7 +180,7 @@ export function triagePrompt(context:TriageContext):string {
     ]:[]),
     ...(context.afterRuling?['A rule already covers this class. Return a scope decision: keep or narrow supported forms, explicitly exclude the new case if permitted, or split or ask the owner. For a rule set scopeDecision:true. Do not widen the rule.',
       'Earlier decisions:',...(context.priorRules??[])]:[]),
-    ...(context.previousError?[`Correct the previous answer and return a complete JSON decision. It was rejected because: ${context.previousError}.`]:[]),
+    ...(context.previousError?[`Correct the previous answer and return a complete JSON decision. It was rejected because: ${context.previousError==='unbounded'?unboundedCorrection:context.previousError}.`]:[]),
     ...(context.previousAnswer?['Previous answer:',context.previousAnswer]:[]),
     '',
     ...material(context),
@@ -231,7 +232,10 @@ export function parseTriageDecision(raw:unknown,bounded=true,narrowing?:Narrowin
     if (impact.some(field=>!Array.isArray(value[field])||bounded&&wholeLines(value[field]).length!==(value[field] as unknown[]).length))
       return invalid('The ruling lacks its impact statement (nowRejected, nowAccepted, acceptanceLinesTouched, invariantsTouched)');
     const rawScope=value.scope as Record<string,unknown>|undefined;
-    const forms=wholeLines(rawScope?.forms),outOfScope=text(rawScope?.outOfScope,2000);
+    // Models often answer outOfScope as a list like forms (#1005): its lines are read as one text.
+    const excluded=rawScope?.outOfScope,excludedLines=wholeLines(excluded);
+    const forms=wholeLines(rawScope?.forms),outOfScope=text(Array.isArray(excluded)
+      ?excludedLines.length===excluded.length?excludedLines.map(line=>line.replace(/[.;]+$/,'')).join('; '):undefined:excluded,2000);
     const rawTest=rawScope?.test as Record<string,unknown>|undefined;
     const domain=text(rawTest?.domain,1000),predicate=text(rawTest?.predicate,2000);
     const test=domain&&predicate?{domain,predicate}:undefined;
@@ -342,6 +346,27 @@ function weakening(decision:Ruling|Split, {brief,bounded}:TriageContext):string|
   if(added)return `the split adds new acceptance "${clip(added,120)}"`;
   const lost=[...original].find(line=>!kept.has(line));
   if(lost)return `the split does not preserve "${clip(lost,120)}"`;
+}
+
+/**
+ * A proposal still refused after its one correction goes to the owner as a question that names it and the refusal (#1005),
+ * instead of vanishing into a hold with no offered answer. The offered answer continues under the current acceptance.
+ */
+export function refusedProposalQuestion(raw:unknown,finding:string,context:TriageContext):AskOwner|undefined {
+  const value=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw as Record<string,unknown>:undefined;
+  const kind=value?.decision;
+  if(!context.previousError||context.stop==='recheck'||context.checkSetup||context.narrowingRequest||(kind!=='rule'&&kind!=='split'&&kind!=='narrow'))return;
+  // The refused title is shown, never applied; one that claims authority is left out.
+  const title=text(value!.title,160)?.replace(hiddenFormatting,''),named=title&&!claimedAuthority.test(title)?title:undefined;
+  const noun=kind==='rule'?'rule':kind==='split'?'split':'narrowing';
+  const refusal=finding==='unbounded'?'It leaves the inputs it covers open-ended.':/[.!?]$/.test(finding)?finding:finding+'.';
+  // The dashboard shows the question's first sentence, so the question is one sentence that names the proposal and the refusal.
+  const inline=(part:string,length:number)=>clip(part,length).replace(/[.!?]+$/,'').replace(/[.!?]+(?=\s)/g,';');
+  const {recommended:_,why:__,...keep}=continueAcceptance(!!context.narrowing);
+  return {kind:'ask-owner',
+    question:`Keep the acceptance as written, since my ${noun}${named?` "${inline(named,50)}"`:''} could not be offered (${inline(refusal.charAt(0).toLowerCase()+refusal.slice(1),90)})?`,
+    why:`Crucible refused the Orchestrator's corrected proposal, a ${noun}${named?` ("${named}")`:''}: ${clip(refusal,300)}`,
+    suggestions:[{...keep,id:'A1'}]};
 }
 
 /** One owner question whose recommended answer is the Orchestrator's proposal, carrying it as the decision to record. */

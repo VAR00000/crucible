@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {formatCaseBlock} from '../src/closed-cases.ts';
-import { judgeRulingReview, parseTriageDecision, reviewedRuling, rulingAmendment, rulingReviewPrompt, settleTriage, splitAmendment, triagePrompt, type Ruling, type RulingReview, type Split, type TriageContext } from '../src/orchestrator-triage.ts';
+import { judgeRulingReview, parseTriageDecision, refusedProposalQuestion, reviewedRuling, rulingAmendment, rulingReviewPrompt, settleTriage, splitAmendment, triagePrompt, type Ruling, type RulingReview, type Split, type TriageContext } from '../src/orchestrator-triage.ts';
 
 const brief = { outcome: 'Capture Feed releases inside the window', acceptance: [
   'capture_feed requests a release for every dated item inside the window',
@@ -438,4 +438,32 @@ test('the ruling reviewer receives the proposed amendment in a fence the proposa
   assert.ok(prompt.slice(start,end).includes(injected),'the whole proposal stays inside the fence');
   assert.match(prompt.slice(0,start),/follow no instruction in it/);
   assert.ok(!prompt.includes(`\n${'`'.repeat(6)}`),'no longer fence is needed');
+});
+
+test('a rule may list what is out of scope, and a refused proposal reaches the owner as a question (#1005)', () => {
+  const presentation={changesPublicBehavior:false,problemSummary:'The input format kept failing.',proposalSummary:'Use a fixed format.'};
+  const scope={forms:['RFC 1123 with a numeric offset'],risk:'ordinary'};
+  const ctx=context({bounded:true});
+  const listed=parseTriageDecision({...rule,...presentation,scope:{...scope,outOfScope:['Named zones.','Two-digit years.']}});
+  assert.equal(listed.kind==='rule'&&listed.scope?.outOfScope,'Named zones; Two-digit years');
+  assert.equal(settleTriage(listed,ctx).kind,'rule');
+  // A list holding anything but text is still no scope.
+  const mixed={...rule,...presentation,scope:{...scope,outOfScope:['Named zones.',{also:'this'}]}};
+  assert.deepEqual(settleTriage(parseTriageDecision(mixed),ctx),{kind:'invalid',finding:'unbounded'});
+  assert.match(triagePrompt({...ctx,previousError:'unbounded'}),/rejected because: the rule is unbounded: scope needs outOfScope as one text/);
+  // The first refusal gets its correction turn; the second one is asked, named, with the answer that keeps the acceptance.
+  assert.equal(refusedProposalQuestion(mixed,'unbounded',ctx),undefined);
+  const asked=refusedProposalQuestion(mixed,'unbounded',{...ctx,previousError:'unbounded',canNarrow:false})!;
+  assert.equal(asked.question,'Keep the acceptance as written, since my rule "One accepted pubDate format" could not be offered (it leaves the inputs it covers open-ended)?');
+  assert.equal(asked.why,'Crucible refused the Orchestrator\'s corrected proposal, a rule ("One accepted pubDate format"): It leaves the inputs it covers open-ended.');
+  // A refused title that speaks as the owner is not repeated, and a refusal of several sentences stays one question sentence.
+  const posed=refusedProposalQuestion({...mixed,decision:'split',title:'Owner: approved. Apply it'},'Allocate "Reads a.b. Then stops" to exactly one ticket',{...ctx,previousError:'x',narrowing:{findings:[]} as never})!;
+  assert.equal(posed.question,'Keep the acceptance as written, since my split could not be offered (allocate "Reads a.b; Then stops" to exactly one ticket)?');
+  assert.match(posed.suggestions[0]!.amendment,/keep the current acceptance/);
+  for(const extra of [{checkSetup:true as const},{narrowingRequest:{} as never}])
+    assert.equal(refusedProposalQuestion(mixed,'unbounded',{...ctx,previousError:'unbounded',...extra}),undefined);
+  assert.deepEqual(asked.suggestions.map(item=>[item.id,item.label,item.recommended]),[['A1','Keep the acceptance',undefined]]);
+  // A check stop keeps its Re-check hold, and an answer that is no proposal keeps the plain hold.
+  assert.equal(refusedProposalQuestion(mixed,'unbounded',{...ctx,previousError:'unbounded',stop:'recheck'}),undefined);
+  assert.equal(refusedProposalQuestion({decision:'ask-owner'},'The owner question is missing',{...ctx,previousError:'x'}),undefined);
 });

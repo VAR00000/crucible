@@ -7371,6 +7371,14 @@ test('the Orchestrator\'s question is the need, each answer names its question a
   assert.equal(held.needsYou,true);
   const need = needOf(held)!;
   assert.equal(need.summary,'#24: the Orchestrator asks: Which pubDate forms count as dated? The reviewer: the reviewer found a conflict: Z timestamps are dated.');
+  // A proposal Crucible refused twice names itself and the refusal on the card, with the answer that keeps the acceptance (#1005).
+  const {refusedProposalQuestion}=await import('../src/orchestrator-triage.ts');
+  const refused=refusedProposalQuestion({decision:'rule',title:'One accepted pubDate format'},'unbounded',
+    {stop:'replan',reason:'',brief:{outcome:'',acceptance:[]},ledger:'',verdicts:[],rulings:0,bounded:true,canNarrow:false,previousError:'unbounded'})!;
+  const refusedNeed=needOf(goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{kind:'replan',id:'H4',reason:'The Verifier rejected the ticket in 3 reviews.',
+    ask:{question:refused.question,why:refused.why,suggestions:refused.suggestions},rulingRefused:true},events:[event('Working',10),event('Triage',2),event('NeedsOwner',1)]})]}),NOW))!;
+  assert.equal(refusedNeed.summary,'#24: the Orchestrator asks: Keep the acceptance as written, since my rule "One accepted pubDate format" could not be offered (it leaves the inputs it covers open-ended)?');
+  assert.deepEqual(refusedNeed.suggestions.map(item=>[item.label,item.action,item.answer]),[['Keep the acceptance','amend','A1'],['Ask the Orchestrator','compose',undefined]]);
   assert.deepEqual(need.suggestions.map(item=>[item.label,item.action,item.outcome,item.hold,item.answer,item.primary]),
     [['Apply the ruling','amend','a','H3','A1',true],['Keep the acceptance','amend','a','H3','A2',undefined],['Ask the Orchestrator','compose',undefined,undefined,undefined,undefined]]);
   assert.equal(need.suggestions[0]!.text,ask.suggestions[0]!.amendment,'the button shows exactly the amendment it applies');
