@@ -26,6 +26,13 @@ const at = name => import(pathToFileURL(join(checkout, 'src', name)).href);
 const installed = createRequire(join(checkout, 'package.json'));
 // Activities must see the same module instance as the checkout's own code, or Context.current() has no context.
 const {Context, ApplicationFailure} = await import(pathToFileURL(installed.resolve('@temporalio/activity')).href);
+// The installed CLI applies its installation record to its environment (CRUCIBLE_CONFIG, the dashboard state and port, the Temporal
+// UI) before it compares launch settings with the worker's. A worker that claimed the runner without them looks like one started
+// from another shell: on Windows the CLI stops it and starts a real one through Herdr Core, which CI lacks (#1008).
+const installationProfile = await at('installation-profile.ts');
+// A plain checkout (the unit test's) has no record; an installed release always does.
+const recorded = installationProfile.readInstallation(checkout);
+if (recorded) installationProfile.applyInstallationEnvironment(recorded);
 process.env.HERDR_TEMPORAL_ADDRESS = address;
 process.env.HERDR_TEMPORAL_NAMESPACE = namespace;
 process.env.HERDR_TEMPORAL_FACTORY_STATE = state;
@@ -34,7 +41,7 @@ const activities = await at('temporal/activities.mjs');
 const {createFactoryWorker} = await at('temporal/create-worker.mjs');
 const {connectTemporalWorker} = await at('temporal/worker-connection.mjs');
 const {FactoryStore} = await at('store.ts');
-const {factoryTaskQueue} = await at('worker-queue.ts');
+const {stateTaskQueue} = await at('worker-queue.ts');
 const {canonicalPath} = await at('path-identity.ts');
 const {workerInstallation} = await at('worker-ownership.ts');
 const {completeNativeLaunchEnvironment} = await at('native-launch-environment.ts');
@@ -99,8 +106,10 @@ const executeInvocation = async invocation => {
 };
 
 const store = new FactoryStore(join(state, 'factory.sqlite'));
-// Intake commands bind the route queue of the state file; a state restart binds the state queue. One worker polls both.
-const taskQueue = factoryTaskQueue(store.filename);
+// Intake commands bind the route queue of the state file, a state restart the state queue: both name the state's real path, lowercased
+// on Windows. The raw path differs there (a runner's TEMP holds a short 8.3 name), and the CLI then finds the worker "bound to a
+// different runtime" (#1008).
+const taskQueue = stateTaskQueue(store.filename);
 const binding = {address, namespace, taskQueue, identity: 'herdr-'+randomUUID()};
 const releaseRunner = store.claimRunner(binding, canonicalPath(workerInstallation), {
   state: canonicalPath(state), launchEnvironment: completeNativeLaunchEnvironment(),

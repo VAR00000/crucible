@@ -145,3 +145,33 @@ export function legReport(directory, outcomes) {
     summary: rows.map(row => `- ${row.status === 'failed' ? 'FAILED' : row.status === 'skipped' ? 'skipped' : 'passed'}: ${row.label}${row.detail ? ' — '+row.detail : ''}`),
   };
 }
+
+/**
+ * Runs `work` while the install's global configuration names no agent CLI, then puts the file back, also when `work` throws.
+ * Setup records a Codex binding from its readiness fixtures, and with it `crucible intake` and `delegate` look for that CLI, which
+ * a hosted runner lacks ("orchestrator: codex CLI is unavailable", #1008). Without backend settings they take the built-in
+ * default and probe nothing; the legs' scripted worker runs the roles either way.
+ */
+export function withoutAgentBinding(configPath, work) {
+  const saved = readFileSync(configPath, 'utf8');
+  const {default: _, roles: __, ...rest} = JSON.parse(saved);
+  writeFileSync(configPath, JSON.stringify(rest, null, 2)+'\n');
+  const restore = () => writeFileSync(configPath, saved);
+  let result;
+  try { result = work(); } catch (error) { restore(); throw error; }
+  if (typeof result?.then === 'function') return result.finally(restore);
+  restore();
+  return result;
+}
+
+/** The fixture project of both legs: one `node -v` check and no required case lists, so a scripted plan of one line settles. */
+export function legProject(node) {
+  return {id: 'sample', repo: '.', target: 'main', planning: {requireCaseBlock: false}, parallelism: {maxParallelTickets: 3},
+    checks: [{name: 'check', executable: node, args: ['-v']}]};
+}
+
+/** Whether the only required doctor row that fails is Superagent listeners (goals wait and no superagent listens). */
+export function doctorOnlyWantsListener(doctor) {
+  const failing = (doctor?.rows ?? []).filter(row => !row.ok && row.required);
+  return failing.length > 0 && failing.every(row => row.check === 'superagent-listeners');
+}

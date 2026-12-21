@@ -439,6 +439,14 @@ export function prepareWorkspace() {
     env: {...process.env, HERDR_TEMPORAL_CLI_VERSION: '1.10.0'}, timeout: 900_000});
 }
 
+/** Stages the pinned Herdr Core test build in the workspace, as the suite shards do, and returns its hc.exe. */
+export function prepareHerdrCore() {
+  command(process.execPath, [npm, 'run', 'update', '--', 'herdr-core'], {label: 'Herdr Core', timeout: 900_000});
+  const executable = join(workspace, '.factory', 'herdr-core', 'cli', 'hc.exe');
+  assert.ok(existsSync(executable), 'The Herdr Core test build must be at '+executable);
+  return executable;
+}
+
 export function requireActionsRunner() {
   if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' || !isAbsolute(process.env.RUNNER_TEMP ?? ''))
     throw Error('Run release upgrade verification on a disposable Windows Actions runner.');

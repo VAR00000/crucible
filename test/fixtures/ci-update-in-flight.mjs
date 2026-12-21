@@ -4,8 +4,8 @@ import {mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {command, installRelease, prepareWorkspace, releasePlan, requireActionsRunner, timing, workspace} from './ci-release-upgrade.mjs';
-import {findingsLedger, newerRelease, protocolChange, readRoles, settled, workersByRole, writeLegResult} from './ci-windows-legs.mjs';
+import {command, installRelease, prepareHerdrCore, prepareWorkspace, releasePlan, requireActionsRunner, timing, workspace} from './ci-release-upgrade.mjs';
+import {findingsLedger, legProject, newerRelease, protocolChange, readRoles, settled, withoutAgentBinding, workersByRole, writeLegResult} from './ci-windows-legs.mjs';
 
 /*
  * CI leg of #909: crucible update with a goal in flight on the previous release. Public #13, #24, #51 and #64 came from updates over
@@ -94,6 +94,7 @@ async function run() {
   console.log(`Previous release ${previousTag}; candidate ${plan.candidate.tag} at ${plan.commit}`);
   // The leg runs the candidate's workspace code (the Temporal service fixture, the oracle) and needs its dependencies and the Temporal CLI.
   prepareWorkspace();
+  const herdrCore = prepareHerdrCore();
   const {service} = await import('../temporal/service.mjs');
   const {stuckStates} = await import('../temporal/stuck-state-oracle.mjs');
   const {installedWorkerProtocol, workerProtocol} = await import('../../src/update-carry-over.ts');
@@ -159,8 +160,7 @@ async function run() {
     mkdirSync(repo);
     gitAt('init', '--quiet', '--initial-branch=main');
     const config = join(repo, 'crucible.json');
-    writeFileSync(config, JSON.stringify({id: 'sample', repo: '.', target: 'main', parallelism: {maxParallelTickets: 3},
-      checks: [{name: 'check', executable: process.execPath, args: ['-v']}]}));
+    writeFileSync(config, JSON.stringify(legProject(process.execPath)));
     gitAt('add', 'crucible.json');
     gitAt('commit', '--quiet', '-m', 'Configure Crucible');
     const request = join(scratch, 'request.txt');
@@ -171,12 +171,19 @@ async function run() {
       message: 'Plan settled; waiting for your go. Reply "start" to start it.', notes: 'One marker file.',
       brief: {outcome, acceptance: ['The marker exists'], dependencies: []}, ready: true, start: false, ownerPending: true}));
 
+    // The goal's required check and its delivery run for real, through Herdr Core: the worker, the CLI and the worker the updater
+    // restarts all get the pinned test build. It is a launch setting, so it is set before the first worker claims the runner (#1008).
+    previous.env.HERDR_CORE_PATH = herdrCore;
     worker = startWorker(previous, install, temporal.address, temporal.namespace, control, 'previous');
     await worker.ready;
-    previous.cli(['intake', config, request, '--json'], false, 'previous intake');
-    const open = read().intakes.at(-1);
-    assert.ok(open, 'The previous release recorded no request');
-    previous.cli(['delegate', open.id, String(open.revision)], false, 'previous delegate');
+    // The runner has no agent CLI: the request and its start run without the Codex binding setup recorded (#1008).
+    const open = withoutAgentBinding(previous.configPath, () => {
+      previous.cli(['intake', config, request, '--json'], false, 'previous intake');
+      const opened = read().intakes.at(-1);
+      assert.ok(opened, 'The previous release recorded no request');
+      previous.cli(['delegate', opened.id, String(opened.revision)], false, 'previous delegate');
+      return opened;
+    });
     const goal = open.id;
     await waitFor('the goal to run its Developer on the previous release', () =>
       readRoles(control).some(row => row.role === 'developer' && row.phase === 'started' && row.label === 'previous'));

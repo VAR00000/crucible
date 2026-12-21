@@ -5,7 +5,7 @@ import {delimiter, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {command, installRelease, npm, prepareWorkspace, releasePlan, requireActionsRunner, timing} from './ci-release-upgrade.mjs';
-import {hostileText, prependPath, raw, shellInvocation, shells, versionProbe, writeLegResult} from './ci-windows-legs.mjs';
+import {doctorOnlyWantsListener, hostileText, legProject, prependPath, raw, shellInvocation, shells, versionProbe, withoutAgentBinding, writeLegResult} from './ci-windows-legs.mjs';
 
 /*
  * CI leg of #910: the owner CLI smoke through the npm global shim, under pwsh 7 and under Windows PowerShell 5.1. Public #6, #7, #8,
@@ -30,7 +30,7 @@ const smokeProject = 'sample';
 const lister = 'lookout';
 
 /** The commands of one shell, through both shims. Returns the number of shim commands that passed. */
-function smoke({shell, scratch, prefix, env, plan, repo, requestFile, name}) {
+function smoke({shell, scratch, prefix, env, plan, repo, requestFile, name, configPath, requestOpened}) {
   let ran = 0;
   for (const form of ['cmd', 'ps1']) {
     const shim = join(prefix, 'crucible.'+form);
@@ -49,10 +49,18 @@ function smoke({shell, scratch, prefix, env, plan, repo, requestFile, name}) {
     const identity = name+form;
     // 1. The install itself: the shim reaches this checkout's commit, and the install's doctor passes.
     assert.equal(run('version --json', ['version', '--json']).commit, plan.commit);
-    assert.equal(run('doctor --offline --json', ['doctor', '--offline', '--json']).ok, true);
+    // Once an earlier command opened the request, its plan waits for the owner and a superagent setup installed has no listener: that
+    // one required row then fails by design, so only it is allowed.
+    const doctor = run('doctor --offline --json', ['doctor', '--offline', '--json']);
+    assert.ok(doctor.ok || (requestOpened.value && doctorOnlyWantsListener(doctor)), 'doctor: '+JSON.stringify(doctor.rows?.filter(row => !row.ok)));
     run('setup status --json', ['setup', 'status', '--json']);
     // 2. Intake: a path with spaces, on the scripted worker. The request opens once per shell, through the first shim.
-    if (form === 'cmd') assert.ok(JSON.stringify(run('intake --json', ['intake', join(repo, 'crucible.json'), requestFile, '--json'])).length > 2, 'intake printed nothing');
+    // The runner has no agent CLI: the request runs without the Codex binding setup recorded (#1008).
+    if (form === 'cmd') {
+      assert.ok(JSON.stringify(withoutAgentBinding(configPath,
+        () => run('intake --json', ['intake', join(repo, 'crucible.json'), requestFile, '--json']))).length > 2, 'intake printed nothing');
+      requestOpened.value = true;
+    }
     // 3. Superagent install and permissions with comma lists typed bare: Windows PowerShell 5.1 hands each to Node as one space-joined argument.
     const installed = run('superagent install', ['superagent', 'install', identity, '--tool', 'claude', '--project', smokeProject, '--events', raw('needs-owner,stalled'), '--json']);
     assert.equal(installed.name, identity);
@@ -105,6 +113,9 @@ export async function main() {
   // The skills a superagent install writes go to this profile, not the runner's.
   const home = join(scratch, 'profile');
   mkdirSync(home);
+  // Git reads its global settings from this profile, so the job's `git config --global core.longpaths true` is repeated here:
+  // doctor requires it (#1008).
+  writeFileSync(join(home, '.gitconfig'), '[core]\n\tlongpaths = true\n');
   const env = {...prependPath(at.env, prefix, delimiter), HOME: home, USERPROFILE: home, HERDR_TEMPORAL_ADDRESS: temporal.address, HERDR_TEMPORAL_NAMESPACE: temporal.namespace};
 
   const control = join(scratch, 'control');
@@ -130,15 +141,15 @@ export async function main() {
     mkdirSync(repo);
     const gitAt = (...args) => command('git', ['-c', 'user.name=Owner', '-c', 'user.email=owner@example.invalid', ...args], {cwd: repo});
     gitAt('init', '--quiet', '--initial-branch=main');
-    writeFileSync(join(repo, 'crucible.json'), JSON.stringify({id: smokeProject, repo: '.', target: 'main',
-      checks: [{name: 'check', executable: process.execPath, args: ['-v']}]}));
+    writeFileSync(join(repo, 'crucible.json'), JSON.stringify(legProject(process.execPath)));
     gitAt('add', 'crucible.json');
     gitAt('commit', '--quiet', '-m', 'Configure Crucible');
+    const requestOpened = {value: false};
     for (const shell of chosen) {
       const requestFile = join(spaced, 'request '+shell+' '+hostileText.replace(/[\\/:*?"<>|]/g, '_')+'.txt');
       writeFileSync(requestFile, 'Add a marker file for '+shell+'.');
       try {
-        const ran = smoke({shell, scratch, prefix, env, plan, repo, requestFile, name: lister+shell});
+        const ran = smoke({shell, scratch, prefix, env, plan, repo, requestFile, name: lister+shell, configPath: at.configPath, requestOpened});
         console.log(`${ran} shim commands passed under ${shells[shell].label}`);
         if (process.env.RUNNER_TEMP) writeLegResult(process.env.RUNNER_TEMP, 'shim-'+shell, 'passed');
       } catch (error) {

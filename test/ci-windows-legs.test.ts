@@ -8,7 +8,7 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {parse} from 'yaml';
 // @ts-expect-error The fixtures are plain modules.
-import {findingsLedger, hostileText, legReport, newerRelease, powershellLiteral, prependPath, protocolChange, raw, readRoles, roleLog, settled, shellInvocation, shells, versionProbe, workersByRole, writeLegResult} from './fixtures/ci-windows-legs.mjs';
+import {doctorOnlyWantsListener, findingsLedger, hostileText, legProject, legReport, newerRelease, powershellLiteral, prependPath, protocolChange, raw, readRoles, roleLog, settled, shellInvocation, shells, versionProbe, withoutAgentBinding, workersByRole, writeLegResult} from './fixtures/ci-windows-legs.mjs';
 import {FactoryStore} from '../src/store.ts';
 import {samePath} from '../src/path-identity.ts';
 import {compareReleaseVersions} from '../src/release-version.ts';
@@ -109,6 +109,24 @@ test('the final report names each failed leg, counts a driver that died as faile
   } finally { rmSync(scratch, {recursive: true, force: true}); }
 });
 
+test('a leg runs its request without the agent binding of setup and puts the configuration back, and its project needs no case lists (#1008)', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'crucible-legs-binding-'));
+  t.after(() => rmSync(directory, {recursive: true, force: true}));
+  const file = join(directory, 'config.json');
+  const saved = JSON.stringify({version: 1, default: {cli: 'codex', model: 'm', reasoning: 'medium'}, roles: {verifier: {cli: 'codex'}}, permissions: {yolo: false}});
+  writeFileSync(file, saved);
+  const during = () => JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(withoutAgentBinding(file, during), {version: 1, permissions: {yolo: false}});
+  assert.equal(readFileSync(file, 'utf8'), saved);
+  assert.throws(() => withoutAgentBinding(file, () => { throw Error('refused'); }), /refused/);
+  assert.equal(readFileSync(file, 'utf8'), saved);
+  assert.deepEqual(await withoutAgentBinding(file, async () => during()), {version: 1, permissions: {yolo: false}});
+  assert.equal(readFileSync(file, 'utf8'), saved);
+  const project = legProject(process.execPath);
+  assert.equal(project.planning.requireCaseBlock, false);
+  assert.deepEqual(project.checks, [{name: 'check', executable: process.execPath, args: ['-v']}]);
+});
+
 test('the legs refuse an ordinary host and name the missing shell', () => {
   for (const [name, args] of [['ci-update-in-flight.mjs', []], ['ci-shim-shells.mjs', ['pwsh']]] as const) {
     const run = spawnSync(process.execPath, [fixture(name), ...args], {encoding: 'utf8', env: {...process.env, GITHUB_ACTIONS: 'false'}});
@@ -193,4 +211,11 @@ test('a detached scripted worker, as the updater\'s restart starts it, ignores i
   writeFileSync(join(control, 'stop-candidate'), 'stop\n');
   await exited;
   assert.equal(store.runnerIsAlive(), false);
+});
+
+test('a later shell\'s doctor may fail only on the listener row an earlier request makes required', () => {
+  const listener = {name: 'Superagent listeners', ok: false, required: true, check: 'superagent-listeners'};
+  assert.equal(doctorOnlyWantsListener({ok: false, rows: [listener, {name: 'Owner channel', ok: false, required: false}]}), true);
+  assert.equal(doctorOnlyWantsListener({ok: false, rows: [listener, {name: 'Git long paths', ok: false, required: true}]}), false);
+  assert.equal(doctorOnlyWantsListener({ok: false, rows: []}), false);
 });
