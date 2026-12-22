@@ -322,7 +322,8 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
     ...checks.configured.map(check=>'  '+check.stage+' · '+check.name+('executable' in check?' · '+check.executable:'')),
     ...checks.candidates.map(check=>'  Candidate · '+check.stage+' · '+[check.executable,...check.args].join(' ')),
     ...checks.suggestions.map(suggestion=>{
-      const command=suggestion.check??suggestion.coverage!;
+      const command=suggestion.check??suggestion.coverage;
+      if(!command)return '  Suggested '+suggestion.kind+' · '+suggestion.tool+' · not set up: '+suggestion.install;
       return '  Suggested '+suggestion.kind+' · '+suggestion.tool+' · '+[command.executable,...command.args].join(' ')+
         (suggestion.coverage?' · report '+suggestion.coverage.report:'')+(suggestion.installed?'':' · not installed: '+suggestion.install);
     }),

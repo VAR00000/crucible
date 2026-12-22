@@ -103,6 +103,13 @@ function isRecoverableCoreRestart(error: unknown): boolean {
   }
 }
 
+/** Herdr Core 0.1.13 added `--outlive-parent`; an earlier one would take the flag for the program to run. */
+const outlivesParent=(version:unknown)=>typeof version==='string'&&!!releaseVersion(version)&&compareReleaseVersions(version,'0.1.13')>=0;
+
+function coreErrorKind(error:unknown):unknown {
+  try{return JSON.parse((error as {stderr:string}).stderr).error?.kind;}catch{/* Not a structured Core error. */}
+}
+
 /** Only the mkdir before manifest inspection and Core dispatch can raise this error. */
 export class InvocationDirectoryError extends Error {
   constructor(cause: NodeJS.ErrnoException) {
@@ -162,7 +169,7 @@ export class HerdrAdapter {
   }
 
   async launch(invocation: Invocation, beforeStart?: () => void | Promise<void>, retryDispatch = false,
-    onRetained?:()=>void): Promise<Handle> {
+    onRetained?:()=>void, listedUnder:readonly string[]=[]): Promise<Handle> {
     if (invocation.timeoutMs !== undefined && (!Number.isSafeInteger(invocation.timeoutMs) || invocation.timeoutMs < 0 || invocation.timeoutMs > MAX_TIMEOUT_MS)) {
       throw new Error(`Invocation timeout must be integer milliseconds from 0 to ${MAX_TIMEOUT_MS}; 0 means no deadline`);
     }
@@ -200,25 +207,54 @@ export class HerdrAdapter {
     const task=invocation.agent?.task?.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,13);
     const name=retryDispatch ? `verify-${createHash('sha256').update(invocation.id).digest('hex').slice(0,25)}` :
       invocation.agent?[invocation.agent.role,task,invocation.id.slice(0,8)].filter(Boolean).join('-'):undefined;
+    const parent=await this.listedParent(listedUnder);
     if(beforeStart)await beforeStart();
     if(invocationStartupDecision(invocation)==='cancel')throw Error('Invocation startup was cancelled');
-    const terminal = await this.command([
+    const run=(parent?:string)=>this.command([
       'run', '--json', '--bg',
       // Core permits one live terminal with this name. Finished terminals can be
       // removed because the wrapper retains the exact process and result records.
       ...(retryDispatch?['--rm']:[]),
-      // Never a Core sub-agent of the Orchestrator: Herdr App lists sub-agents in their parent's tab. Viewing is explicit (herdr-view.ts).
-      '--no-parent',
+      // Herdr lists a sub-agent under its parent in Agents without opening a pane; a click peeks at it. The connected
+      // superagent chat is that parent. The worker outlives the chat, and Core types no notes about it into the chat.
+      ...(parent?['--parent',parent,'--outlive-parent','--no-notify']:['--no-parent']),
       ...(name?['--name',name]:[]),
       '--cwd', invocation.cwd,
       '--label', `factory-invocation=${invocation.id}`,
       ...(invocation.agent?['--label',`factory-role=${invocation.agent.role}`]:[]),
       process.execPath, launcher,
     ]);
+    // Core resolves the parent before it creates anything, so a chat that just closed leaves nothing behind to duplicate.
+    const terminal=await run(parent).catch(error=>{
+      if(!parent||coreErrorKind(error)!=='not_found')throw error;
+      return run();
+    });
     if (typeof terminal.address !== 'string') throw new Error('Herdr returned no terminal address');
     const handle={ id: invocation.id, address: terminal.address, directory: invocation.directory };
     await this.waitForWorkerContainment(handle);
     return handle;
+  }
+
+  /** The version of the executable that parses our flags, which can differ from the running Core's. */
+  private async clientVersion():Promise<string|undefined>{
+    const {stdout}=await execute(this.executable,['--version'],{windowsHide:true,timeout:15000,env:this.environment});
+    return /^hc (\S+)/.exec(stdout)?.[1];
+  }
+
+  /**
+   * The first of these terminals that Herdr lists as an agent: live, and reporting a status. A plain shell shows nothing
+   * under it. Where a worker is listed never decides whether it starts.
+   */
+  private async listedParent(terminals:readonly string[]):Promise<string|undefined>{
+    if(!terminals.length)return;
+    if(!outlivesParent(await this.clientVersion().catch(()=>undefined)))return;
+    for(const terminal of terminals){
+      try{
+        const {state,status}=await this.command(['get','--json',terminal]);
+        if(state==='live'&&status)return terminal;
+      }
+      catch{/* A closed or unknown terminal lists nothing. */}
+    }
   }
 
   fenceUnstartedInvocation(invocation: Pick<Invocation,'id'|'directory'>): boolean {
@@ -543,6 +579,7 @@ export class HerdrAdapter {
     if(existsSync(failurePath))unlinkSync(failurePath);
   }
 }
+import {compareReleaseVersions,releaseVersion} from '../contracts/release-version.ts';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';

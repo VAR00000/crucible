@@ -80,6 +80,8 @@ test('configured mixed roles retain the complete assignment and select exact nat
 test('a missing qualified executable fails instead of using an environment or provider fallback',()=>{
  const f=fixture();try{
   assert.throws(()=>backendAgentCommand(f.configuration,{})('developer',f.job,f.project),/qualified codex executable/);
+  const {cli}=f.configuration.roles.orchestrator,intake=f.store.createIntake(f.project.id,'Plan a change.');
+  assert.throws(()=>backendIntakeCommand(f.configuration,{})(intake,f.project,undefined,[],f.store),new RegExp(`No qualified ${cli} executable`));
  }finally{f.store.close();}
 });
 

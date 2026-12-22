@@ -119,7 +119,7 @@ function checkCheckoutRegistration(repo:string,expected:string[]):void{
  let output:string;
  try{
   output=execFileSync(installedGit(repo),['worktree','list','--porcelain','-z'],
-   {cwd:repo,encoding:'utf8',env:projectGitEnvironment(),timeout:60000,stdio:['ignore','pipe','pipe']});
+   {cwd:repo,encoding:'utf8',env:projectGitEnvironment(),timeout:60000,windowsHide:true,stdio:['ignore','pipe','pipe']});
  }catch(error){throw Error('Cannot verify Git worktree registration: '+(error as Error).message);}
  const path=expected[0]!,wanted=expected.join('\0');
  for(const record of output.split('\0\0').filter(Boolean)){

@@ -129,6 +129,17 @@ for(const [scenario,expected] of [
  assert.equal(f.records.has('claude-completion'),false);
 });
 
+test('an answer given while a background task runs is not the final one',()=>{
+ const session=randomUUID(),stream=new ClaudeStream(session),accept=(event:object)=>stream.accept(JSON.stringify({session_id:session,...event}));
+ const result=(text:string)=>accept({type:'result',subtype:'success',result:text}),tasks=(...ids:string[])=>accept({type:'system',subtype:'background_tasks_changed',tasks:ids.map(task_id=>({task_id}))});
+ accept({type:'system',subtype:'init',cwd:'x',model:'m',claude_code_version:'2.1.332',permissionMode:'bypassPermissions'});
+ result('interim');tasks('child');
+ assert.throws(()=>stream.completion(),/background tasks outstanding: child/);
+ tasks();
+ assert.throws(()=>stream.completion(),/before completing its assigned turn/,'the interim answer does not come back when the task ends');
+ result('final');assert.equal(stream.completion(),'final');
+});
+
 test('stream normalization rejects foreign sessions and alias matching never crosses families',()=>{
  const stream=new ClaudeStream(randomUUID());
  stream.accept(JSON.stringify({type:'system',subtype:'init',session_id:randomUUID(),cwd:'x',model:'m',claude_code_version:'2.1.332',permissionMode:'bypassPermissions'}));

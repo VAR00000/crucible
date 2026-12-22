@@ -196,7 +196,7 @@ test('physical invocation inspection requires a matching Windows host and sessio
   }
 });
 
-test('a role worker is never a Core sub-agent of the Orchestrator terminal, so only the Orchestrator shows in its space',async()=>{
+test('a role worker without a connected superagent chat has no parent terminal and no pane',async()=>{
  const directory=mkdtempSync(join(tmpdir(),'hf-launch-no-parent-')),id=crypto.randomUUID(),adapter=new HerdrAdapter();
  const invocation:Invocation={id,directory,cwd:directory,executable:process.execPath,args:[],
   agent:{role:'developer',name:'Developer · task',task:'task',parent:'orchestrator-terminal'}};
@@ -210,6 +210,38 @@ test('a role worker is never a Core sub-agent of the Orchestrator terminal, so o
   assert.ok(run?.includes('--no-parent'),'The worker terminal has no parent');
   assert.ok(!run?.includes('--parent')&&!run?.includes('orchestrator-terminal'));
   assert.ok(!run?.some(arg=>arg.startsWith('herdr.')),'No Herdr App space or tab label places it in a window');
+ }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+test('a role worker is listed under the first live superagent chat terminal, outlives it and types nothing into it',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'hf-launch-listed-')),id=crypto.randomUUID(),adapter=new HerdrAdapter();
+ const invocation:Invocation={id,directory,cwd:directory,executable:process.execPath,args:[],
+  agent:{role:'developer',name:'Developer · task',task:'task'}};
+ const states:Record<string,object>={closed:{state:'finished'},shell:{state:'live',status:null},chat:{state:'live',status:{state:'idle'}},other:{state:'live',status:{state:'idle'}}};
+ const runs:string[][]=[];let gone=false,version='0.1.13';
+ let run:string[]|undefined;
+ lookupAdapter(adapter,async args=>{
+  if(args[0]==='ls')return {terminals:[]};
+  if(args[0]==='get'){const state=states[args[2]!];if(!state)throw Error('no terminal');return state as Record<string,unknown>;}
+  run=args;runs.push(args);
+  if(gone&&args.includes('--parent'))throw Object.assign(Error('gone'),{stderr:JSON.stringify({error:{kind:'not_found',message:'no terminal'}})});
+  throw Error('launch observed');
+ });
+ (adapter as unknown as {clientVersion:()=>Promise<string>}).clientVersion=async()=>version;
+ const launch=async(terminals:string[])=>{run=undefined;
+  await assert.rejects(adapter.launch(invocation,undefined,false,undefined,terminals),/launch observed/);return run!;};
+ try{
+  const listed=await launch(['unknown','closed','shell','chat','other']);
+  assert.equal(listed[listed.indexOf('--parent')+1],'chat');
+  assert.ok(listed.includes('--outlive-parent')&&listed.includes('--no-notify')&&!listed.includes('--no-parent'));
+  assert.ok(!listed.some(arg=>arg.startsWith('herdr.')),'No label opens a tab for it');
+  const alone=await launch(['unknown','closed']);
+  assert.ok(alone.includes('--no-parent')&&!alone.includes('--parent'),'A closed chat never stops a worker from starting');
+  runs.length=0;gone=true;
+  const raced=await launch(['chat']);
+  assert.ok(raced.includes('--no-parent')&&runs.length===2,'A chat removed just before the launch leaves the worker unlisted, started once');
+  gone=false;version='0.1.12';
+  assert.ok((await launch(['chat'])).includes('--no-parent'),'An older Core cannot keep the worker running after its parent');
  }finally{rmSync(directory,{recursive:true,force:true});}
 });
 

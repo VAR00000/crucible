@@ -19,7 +19,7 @@
 | Docker and Compose | For bundled Temporal, run `docker compose version` and `docker info`. Use [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) on a supported Windows client, or [Docker Engine in WSL2](#docker-engine-in-wsl2) with the Windows Docker CLI. You can also choose an existing Temporal server in Q3. |
 | Herdr Core | Run `hc ls --json`. Start Herdr, install the Core if missing, or point `HERDR_CORE_PATH` to its executable. |
 | Agent tool | Use setup's native CLI and sign-in results. Run `codex login`, open `copilot.exe` and complete sign-in, or run `claude auth login` as applicable. A GitHub CLI login does not verify Copilot sign-in. |
-| GitHub tickets | Run `gh auth status --hostname github.com`. For GitHub issue binding, install [GitHub CLI](https://cli.github.com/) and sign in with `gh auth login --hostname github.com`. |
+| GitHub tickets | Run `gh auth status --hostname github.com`. For GitHub issue binding, install [GitHub CLI](https://cli.github.com/) and sign in with `gh auth login --hostname github.com`. Version 2.99 or newer can also put app screenshots into pull requests. |
 | TCP ports | Setup checks the chosen ports. The defaults are 7233 for Temporal, 8233 for its web UI and 8240 for the dashboard. Ask the owner of any competing listener to free its port or select different ports. |
 
 Use `setup --yes` for current defaults. To supply answers, create a YAML mapping keyed by question ID and run `setup --answers <file>`. Omitted answers use the displayed defaults, and the closing **Setup decisions** summary names each one as a default. For example, on a machine with signed-in Codex:
@@ -63,7 +63,7 @@ $Project = (Get-Location).Path
 & $CrucibleCommand init $Project
 ```
 
-Expect the config path, current delivery branch and detected checks. For a first example use a disposable Git repository the human authorizes, with a known passing test and one small change to request. Confirm that checks install their own dependencies, work without outside services, use `exclusive: true` if they own a port, and have realistic budgets. Check that secret files are git-ignored with `git check-ignore -v -- <path>`.
+Expect the config path, current delivery branch and detected checks. For a first example use a disposable Git repository the human authorizes, with a known passing test and one small change to request. Confirm that checks install their own dependencies, work without outside services, use `exclusive: true` if they own a port, and have realistic budgets. Check that secret files are git-ignored with `git check-ignore -v -- <path>`. `init` also lists optional checks it does not turn on: lint, coverage and, for a repository with a user interface, [screenshots of the running app](REFERENCE.md#running-app-evidence).
 
 To prepare a sample with an existing Git identity, run the following before `crucible init`. Expect one passing test and a clean Git branch. If a command fails, check Git identity, Node and the test output before continuing.
 

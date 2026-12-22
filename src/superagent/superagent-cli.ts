@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 import {existsSync,readFileSync,realpathSync,statSync} from 'node:fs';
 import {isAbsolute,join,resolve} from 'node:path';
 import {chatCliAncestors,readLiveProcessIdentity} from '../platform/windows-job.ts';
-import {chatSessionId,chatSessionIds,chatToolName} from '../contracts/chat-cli.ts';
+import {chatSessionId,chatSessionIds,chatTerminal,chatToolName} from '../contracts/chat-cli.ts';
 import type {ChatSender} from './superagent-chat.ts';
 import {superagentText,readSuperagentDecision,runSuperagentDecision,SuperagentDecisionRefused,recordedDecisionFailures} from './superagent-actions.ts';
 import {planningReplyShape,superagentBrief} from './superagent-brief.ts';
@@ -187,6 +187,8 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
     const grant=command==='superagent resume'&&!operands.length?'identity':reanswer==='recheck'?'recheck':Object.hasOwn(grants,command)?grants[command]:undefined;
     if(!stored)await queue.requirePrivateSuperagentQueue();
     queue.superagents.heartbeat(actor);
+    const chatSession=tool&&chatSessionId(tool),terminal=chatTerminal();
+    if(chatSession&&terminal)try{queue.noteChatTerminal(name,chatSession,terminal);}catch{/* Where workers are listed never blocks a command. */}
     // A chat's run comes from its session, so every shell of the chat shares it. An explicit run that differs would make later commands in
     // another shell fail with a claim held by "another run", so it is refused here. Automatic wakes set the variable on purpose (public #50).
     if(command==='superagent claim'&&run!==undefined&&!process.env.CRUCIBLE_SUPERAGENT_WAKE){
@@ -651,7 +653,7 @@ export async function superagentCommand(command:string,state:string,root:string,
               'approve "Launch extension crucible-chat" (always allow it in any folder), then connect again.':failure;
           };
         }
-        const result=await queue.verifySuperagentChat(actor!,found?.name??session,verify,tool==='copilot'?found?.id:ownId??found?.id,{ancestors,live});
+        const result=await queue.verifySuperagentChat(actor!,found?.name??session,verify,tool==='copilot'?found?.id:ownId??found?.id,{ancestors,live,terminal:sourceId?chatTerminal():undefined});
         const warning=inbound&&claudeInboundWarning(inbound);
         print({...result,tool,...(inbound?{inbound:inbound.state,...(inbound.changed?{inboundSettings:inbound.path}:{})}:{}),
           ...(extension?{extension:extension.path}:{}),...(warning?{warning}:{})},
@@ -740,6 +742,7 @@ export async function superagentCommand(command:string,state:string,root:string,
         print(limits,'Wake limits for '+name+' '+JSON.stringify(limits));
         break;
       }
+      // biome-ignore lint/suspicious/noFallthroughSwitchClause: with a name, resume is the opposite of pause and shares its code.
       case 'resume':
         if(!args.length){
           // The catch-up digest a connect sends once, on demand: read-only and chat-safe (public #55).

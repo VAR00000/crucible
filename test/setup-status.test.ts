@@ -621,6 +621,19 @@ test('setup offers lint and coverage, saves coverage with setup coverage and ver
   const passing=status('--verify-checks').checks;
   assert.deepEqual(passing.results.find((result:{name:string})=>result.name==='coverage'),{name:'coverage',exitCode:0});
   assert.match(passing.reason,/Commit "crucible.json"/);
+
+  // The running-app check is offered once the project shows users something, until the owner sets it or turns it off.
+  writeFileSync(join(repo,'index.html'),'<h1>Sample</h1>');
+  execFileSync('git',['add','index.html'],{cwd:repo,stdio:'pipe'});
+  const kinds=()=>status().checks.suggestions.map((item:{kind:string})=>item.kind);
+  assert.deepEqual(kinds(),['lint','app evidence']);
+  const listed=spawnSync(process.execPath,[cli,'setup','status',repo,'--state',state],{cwd:repo,encoding:'utf8',env:{...process.env,LOCALAPPDATA:root}});
+  assert.match(listed.stdout,/Suggested app evidence · capture script · not set up: Write a script/);
+  const saved=JSON.parse(readFileSync(file,'utf8'));
+  for(const appEvidence of [{when:'off'},{executable:'node',args:['scripts/evidence.mjs'],paths:['index.html']}]){
+    writeFileSync(file,JSON.stringify({...saved,appEvidence}));
+    assert.deepEqual(kinds(),['lint']);
+  }
 });
 
 test('setup status says a request is not linked when the remote has a tracker but the project keeps tickets local (public #47)',async t=>{

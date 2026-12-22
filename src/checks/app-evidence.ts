@@ -28,12 +28,13 @@ export const appEvidenceCli=fileURLToPath(new URL(import.meta.url.endsWith('.ts'
 
 const settingKeys=['executable','args','when','paths','maxImages','timeoutMs','environment'];
 
-/** The top-level `appEvidence` object. Without it the feature is off. */
-export function parseAppEvidenceSetting(value:unknown):AppEvidenceSetting{
+/** The top-level `appEvidence` object. Without it the feature is off; `{"when":"off"}` alone records that the owner declined it. */
+export function parseAppEvidenceSetting(value:unknown):AppEvidenceSetting|undefined{
   const setting=value as Record<string,unknown>;
   const invalid=(problem:string)=>new ConfigurationRuleError(`appEvidence ${problem}`);
   if(!setting||typeof setting!=='object'||Array.isArray(setting)||Object.keys(setting).some(key=>!settingKeys.includes(key)))
     throw invalid(`accepts only ${settingKeys.join(', ')}`);
+  if(setting.when==='off'&&Object.keys(setting).length===1)return;
   const command=parseEnvironmentCommand({executable:setting.executable,args:setting.args},'appEvidence');
   const when=setting.when===undefined?'matching':setting.when as AppEvidenceSetting['when'];
   if(!appEvidenceWhen.includes(when))throw invalid('when must be off, matching or all');

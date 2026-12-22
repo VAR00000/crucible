@@ -15,7 +15,7 @@ import {parseHoldSettings} from '../contracts/owner-hold.ts';
 import {parseCiCheck,type CiCheck} from '../checks/ci-check.ts';
 import {ConfigurationRuleError} from '../platform/configuration-file-error.ts';
 import type {CoverageSpec} from '../checks/coverage-check.ts';
-import {appEvidenceCheckName,appEvidenceCli,parseAppEvidenceSetting,type AppEvidence,type AppEvidenceSpec} from '../checks/app-evidence.ts';
+import {appEvidenceCheckName,appEvidenceCli,parseAppEvidenceSetting,type AppEvidence,type AppEvidenceSetting,type AppEvidenceSpec} from '../checks/app-evidence.ts';
 import {environmentCheckCli,environmentCheckSpec,parseEnvironments,type EnvironmentProfile} from '../checks/environments.ts';
 import type {CheckCommand,Project,StallSettings,ParallelismCaps,Parallelism,IntakeWorkflow} from '../contracts/project-types.ts';
 export type {CheckCommand,Project,StallSettings,ParallelismCaps,Parallelism,IntakeWorkflow} from '../contracts/project-types.ts';
@@ -132,7 +132,7 @@ function environmentCheck(check:Omit<CheckCommand,'kind'>&{kind:'test'},environm
 }
 
 /** A capture starts the app, so it runs as a full, exclusive check on the delivered ticket, not on contributions. */
-function appEvidenceCheck(setting:ReturnType<typeof parseAppEvidenceSetting>,environments:()=>EnvironmentProfile[]):CheckCommand{
+function appEvidenceCheck(setting:AppEvidenceSetting,environments:()=>EnvironmentProfile[]):CheckCommand{
   const {executable,args,timeoutMs,environment,when,paths,maxImages}=setting;
   const declared={executable,args},evidence={when:when as AppEvidence['when'],...(paths?{paths}:{}),maxImages};
   const wrapped=environment===undefined?undefined:environmentCheckSpec(environments(),environment,declared);
@@ -220,7 +220,7 @@ export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mut
   }
   if(value.appEvidence!==undefined){
     const setting=parseAppEvidenceSetting(value.appEvidence);
-    if(setting.when!=='off'&&(declaredChecks.length||bootstrap))checks.push(appEvidenceCheck(setting,environments));
+    if(setting&&setting.when!=='off'&&(declaredChecks.length||bootstrap))checks.push(appEvidenceCheck(setting,environments));
   }
   if(checks.length&&checks.every(check=>check.environment))throw new ConfigurationRuleError('An environment check requires at least one local check');
   // Environment checks run after every local check passes, in their declared order; the capture runs last of all.

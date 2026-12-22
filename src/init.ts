@@ -222,17 +222,23 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     messages.push(`Created the GitHub repository ${options.github.repository ?? config.id} (${options.github.visibility ?? 'private'}) and pushed ${target.out}.`);
   }
   messages.push(...findings.map(finding=>finding.line));
-  if(suggestions.length)messages.push(qualitySuggestionLine(suggestions));
+  messages.push(...qualitySuggestionLines(suggestions));
   return {repo, file, changed: true, bootstrap, messages, findings, suggestions};
 }
 
 /** Names each suggestion with its command, and what a setup ticket adds for a tool the repository lacks. */
-export function qualitySuggestionLine(suggestions:QualitySuggestion[]):string{
-  return 'Optional lint and coverage checks: '+suggestions.map(suggestion=>{
-    const command=suggestion.check??suggestion.coverage!;
-    return suggestion.kind+' with '+suggestion.tool+' ('+[command.executable,...command.args].join(' ')+
-      (suggestion.coverage?', report '+suggestion.coverage.report:'')+')'+(suggestion.installed?'':', not installed yet: '+suggestion.install);
-  }).join('; ')+'. Add them with crucible setup checks add lint and crucible setup coverage, or ask Crucible to install a missing tool.';
+function qualitySuggestionLines(suggestions:QualitySuggestion[]):string[]{
+  const commands=suggestions.flatMap(suggestion=>{
+    const command=suggestion.check??suggestion.coverage;
+    return command?[suggestion.kind+' with '+suggestion.tool+' ('+[command.executable,...command.args].join(' ')+
+      (suggestion.coverage?', report '+suggestion.coverage.report:'')+')'+(suggestion.installed?'':', not installed yet: '+suggestion.install)]:[];
+  });
+  return [
+    ...(commands.length?['Optional lint and coverage checks: '+commands.join('; ')+
+      '. Add them with crucible setup checks add lint and crucible setup coverage, or ask Crucible to install a missing tool.']:[]),
+    ...(suggestions.some(suggestion=>suggestion.kind==='app evidence')?['Optional running-app check: for each ticket that changes what users see, '+
+      'Crucible starts the app and saves screenshots for the Verifier. A pull request you ask for can show them too. Ask Crucible to set it up.']:[]),
+  ];
 }
 
 const usage='Usage: crucible init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private|--public] [--no-yolo] [--force] [--yes] [--dry-run] [--json]';

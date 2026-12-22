@@ -1,5 +1,5 @@
-import { lstatSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { TEMPORAL_ISSUE_SOURCE_UNAVAILABLE, temporalErrorSignatures } from '../contracts/temporal-evidence-signatures.ts';
 import { matchDiagnosis } from '../work/temporal-diagnosis.ts';
 import { migratedLocation } from '../platform/state-home.ts';
@@ -64,6 +64,34 @@ function repairAttempt(attempt, superseded, artifact) {
   };
 }
 
+const subdirectories = directory => readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isDirectory())
+  .map(entry => join(directory, entry.name));
+
+/**
+ * The running-app screenshots (#897) of the delivered commit, for a requested pull request. A joint delivery ran its own
+ * checks beside its author's files, so the ticket's receipts show an earlier commit than the one delivered. An author that
+ * resumed has a new directory next to the recorded one.
+ */
+function deliveredScreenshots({ checks, integrationChecks, delivery, ticketIntegration }, readArtifact) {
+  if (delivery?.status !== 'delivered') return;
+  const joint = ticketIntegration?.state === 'delivered' ? readArtifact(dirname(ticketIntegration.directory)) : undefined;
+  const directories = [
+    ...[...(checks ?? []), ...(integrationChecks ?? [])].map(check => readArtifact(check.directory)).filter(item => item.available)
+      .map(item => item.directory),
+    ...(joint?.available ? subdirectories(joint.directory).flatMap(subdirectories) : []),
+  ];
+  const found = directories.flatMap(directory => {
+    const file = join(directory, 'evidence.json');
+    try {
+      const { candidate, images } = JSON.parse(readFileSync(file, 'utf8'));
+      return candidate === delivery.commit && images.length
+        ? [{ at: statSync(file).mtimeMs, directory, images }] : [];
+    } catch { return []; }
+  });
+  const latest = found.sort((a, b) => b.at - a.at)[0];
+  return latest && { commit: delivery.commit, directory: latest.directory, images: latest.images };
+}
+
 // Read the existing outcome without interpreting stored claims as fresh evidence.
 export function evidenceReferences({ workflowId, runId }, outcome, { artifactRoot, revision } = {}) {
   const readArtifact = artifactRoot ? scopedArtifacts(artifactRoot) : artifact;
@@ -80,6 +108,7 @@ export function evidenceReferences({ workflowId, runId }, outcome, { artifactRoo
     ...checks.filter(matchesVerification).slice(0, checkLimit),
     ...checks.filter(check => !matchesVerification(check)).slice(0, checkLimit),
   ].slice(0, checkLimit);
+  const screenshots = deliveredScreenshots(outcome, readArtifact);
   const attempts = repairHistory?.attempts.map((attempt, index) => ({
     ...repairAttempt(attempt, index < repairHistory.attempts.length - 1, readArtifact),
     ...(revision ? { matchesRevision: matchesRevision(attempt) } : {}),
@@ -121,6 +150,7 @@ export function evidenceReferences({ workflowId, runId }, outcome, { artifactRoo
       matchesVerification: matchesVerification(check), artifact: readArtifact(check.directory),
     })),
     remainingChecks: checks.length - selected.length,
+    ...(screenshots ? { screenshots } : {}),
     ...(repairHistory ? {
       attempts,
       omittedAttempts: repairHistory.omitted,

@@ -1,0 +1,1 @@
+- Running Developers and Verifiers are listed under your superagent chat in Herdr's Agents list, without opening a pane. Click one to look at its terminal. The chat must run in Herdr and be connected to Crucible. (#1037)

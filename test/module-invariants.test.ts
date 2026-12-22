@@ -1,0 +1,103 @@
+import './require-harness.ts';
+import assert from 'node:assert/strict';
+import {readdirSync,readFileSync} from 'node:fs';
+import {join,posix} from 'node:path';
+import {test} from 'node:test';
+import {closedCaseBlock} from '../src/contracts/case-blocks.ts';
+
+// The rules in docs/modules/, one file per source module: each names the tests that prove it, and the rules about how the
+// source is written (rather than how it behaves) are proven here.
+const {sourceFiles}=await import(new URL('../scripts/module-boundaries.mjs',import.meta.url).href) as {sourceFiles:()=>string[]};
+const root=join(import.meta.dirname,'..'),files=sourceFiles();
+const read=(path:string)=>readFileSync(join(root,path),'utf8');
+
+/** The modules a source text loads at run time. Type-only imports, `import('…').Type` included, are erased and do not count. */
+function loaded(text:string):string[]{
+  const statement=/^\s*(?:import|export)\b(?!\s+type\b)([^'";]*?)\bfrom\s*(['"])([^'"\n]+)\2|^\s*import\s*(['"])([^'"\n]+)\4|\b(?:await\s+import|require)\s*\(\s*(['"])([^'"\n]+)\6\s*\)/gm;
+  return [...text.matchAll(statement)].flatMap(match=>{
+    const names=/^\s*\{([^}]*)\}\s*$/.exec(match[1]??'')?.[1]?.split(',').filter(name=>name.trim());
+    return names?.length&&names.every(name=>/^\s*type\s/.test(name))?[]:[(match[3]??match[5]??match[7])!];
+  });
+}
+
+/** Every import chain from `entry` that ends in a package or Node module `allowed` does not accept, and the files it walked. */
+function outsideLoads(entry:string,allowed:(name:string)=>boolean):{chains:string[];walked:number}{
+  const from=new Map<string,string|undefined>([[entry,undefined]]),chains:string[]=[];
+  for(const file of from.keys())for(const name of loaded(read('src/'+file))){
+    if(name.startsWith('.')){
+      const target=posix.join(posix.dirname(file),name);
+      if(!from.has(target))from.set(target,file);
+    }else if(!allowed(name)){
+      const chain=[name];
+      for(let step:string|undefined=file;step;step=from.get(step))chain.unshift(step);
+      chains.push(chain.join(' -> '));
+    }
+  }
+  return {chains,walked:from.size};
+}
+
+/** Each call to one of `names` with its arguments, up to the matching parenthesis. */
+function calls(text:string,names:string):{line:number;call:string}[]{
+  return [...text.matchAll(new RegExp(`(?<![.\\w])(?:${names})\\(`,'g'))].map(match=>{
+    let depth=0,end=match.index+match[0].length-1;
+    for(;end<text.length;end++){
+      if(text[end]==='(')depth++;
+      else if(text[end]===')'&&!--depth)break;
+    }
+    return {line:text.slice(0,match.index).split('\n').length,call:text.slice(match.index,end+1)};
+  });
+}
+
+test('every module has its invariants, and each names existing tests',()=>{
+  const modules=(JSON.parse(read('scripts/module-map.json')) as {modules:{name:string}[]}).modules.map(module=>module.name).sort();
+  assert.deepEqual(readdirSync(join(root,'docs/modules')).sort(),modules.map(name=>name+'.md'),'one rule file per module of scripts/module-map.json');
+  for(const name of modules){
+    for(const rule of read(`docs/modules/${name}.md`).split(/^## /m).slice(1)){
+      const id=rule.split('\n',1)[0]!.trim();
+      assert.match(id,new RegExp(`^${name.toUpperCase()}-\\d{3}$`));
+      const checks=[...rule.matchAll(/^check: (\S+) "(.+)"$/gm)];
+      assert.ok(checks.length&&checks.length===rule.match(/^check:/gm)?.length,`${id} needs lines such as: check: test/<file> "<test name>"`);
+      for(const [,file,title] of checks)
+        assert.ok(read(file!).replaceAll("\\'","'").includes(title!),`${id} is proven by "${title}", which ${file} does not have. Point it at the test that proves it now.`);
+    }
+  }
+});
+
+test('the workflow bundle imports no Node module (TEMPORAL-001)',()=>{
+  const {chains,walked}=outsideLoads('temporal/workflows.ts',name=>name.startsWith('@temporalio/'));
+  assert.ok(walked>30,'the walk follows the imports of workflows.ts');
+  assert.deepEqual(chains,[],'move this work into an activity, or the pure part into its own file');
+});
+
+test('the decision and view modules do no I/O (DASHBOARD-002)',()=>{
+  const pure=files.filter(file=>/^dashboard\/(?:dashboard-model|dashboard-rules|.+-view)\.ts$/.test(file));
+  assert.ok(pure.length>=4);
+  // Calling a function of another file that does I/O is left to review: those files also hold pure functions the views need.
+  assert.deepEqual(pure.flatMap(file=>loaded(read('src/'+file)).filter(name=>name.startsWith('node:')).map(name=>`${file} loads ${name}`)),[]);
+});
+
+test('every child process started from src/ hides its Windows console (PLATFORM-003)',()=>{
+  // These run on Linux only.
+  const linux=new Set(['linux-job-cli.ts','platform/linux-job.ts']);
+  const open=files.filter(file=>!linux.has(file)).flatMap(file=>{
+    const text=read('src/'+file),aliases=[...text.matchAll(/\b(\w+)\s*=\s*promisify\(\s*(?:execFile|exec)\s*\)/g)].map(match=>match[1]!);
+    // A call that takes its options from a variable is followed by review, not by this scan.
+    return calls(text,['spawn','spawnSync','execFile','execFileSync','fork',...aliases].join('|'))
+      .filter(({call})=>!/\bwindowsHide\b(?!\s*:\s*false)|[,({]\s*(?:\.\.\.)?(?:options|nativeAclOptions)\s*[,)}(]/.test(call)).map(({line,call})=>`src/${file}:${line} ${call.slice(0,140)}`);
+  });
+  assert.deepEqual(open,[],'pass windowsHide:true');
+});
+
+test('only remote CI, the remote writer and init push to a remote (PROJECT-004)',()=>{
+  // A Git argument: not a CI event filter (`event:'push'`) or the name of a recorded step (`'push',true`).
+  const pushing=files.filter(file=>/(?<![:=]\s*)['"]push['"]\s*(?:,\s*(?!true\b)|\])|['"]--push['"]\s*\]/.test(read('src/'+file)));
+  assert.deepEqual(pushing,['agents/remote-writer.ts','checks/remote-ci.ts','init.ts'],'only these may publish; deliveries stay local');
+});
+
+test('a damaged or repeated case block never reads as absent (CONTRACTS-001)',()=>{
+  const block='```crucible-cases\n{"cases":[{"id":"a","text":"One"}]}\n```\n';
+  assert.deepEqual(closedCaseBlock(block),[{id:'a',text:'One'}]);
+  assert.equal(closedCaseBlock('No cases here.'),undefined);
+  for(const damaged of [block+block,block.replace('"id"','id'),block.replace('"One"','""'),block.slice(0,-4),'~~~crucible-cases\n~~~\n'])
+    assert.equal(closedCaseBlock(damaged),null,damaged);
+});

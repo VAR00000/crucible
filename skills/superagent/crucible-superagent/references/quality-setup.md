@@ -15,7 +15,7 @@ Recommend the first layers for every project with code. Recommend the later laye
 | Dependency audit and secret scan | Anything with third-party dependencies, credentials or a public repository (`npm audit --omit=dev --audit-level=high`, `pip-audit`, `gitleaks detect`). | An ordinary check; a `full` check when it needs the network. |
 | Mutation testing | Core logic where a test that cannot fail would be costly (money, data, permissions). It runs on the changed files only. | The top-level `mutation` setting with the tool's wrapper script and `maxSurvivors`. |
 | End-to-end tests | User-facing flows, APIs or anything needing a service. | A `full` check; `exclusive` when it needs a shared port, database or device. |
-| Running-app evidence | Users see the result (UI, command line output, service responses) and the code and tests alone would miss a broken one. | The top-level `appEvidence` setting and a capture script, below. |
+| Running-app evidence | Users see the result (UI, command line output, service responses) and the owner wants to see it in the pull request, or a visible bug got past the Verifier. | The top-level `appEvidence` setting and a capture script, below. |
 | Hosted CI | The project already has a pipeline that must pass. | A check with `"kind": "ci"`. |
 | Invariants | Only where separately built parts could diverge. Prefer a rule a check proves. | The architecture intake route, below. |
 | `REVIEW.md` | The project has known regression areas or a review bar the Verifier should know. | A short file at the repository root. |
@@ -35,7 +35,14 @@ The Verifier judges code and check results and cannot start the app. With `appEv
 "appEvidence": {"executable": "node", "args": ["scripts/evidence.mjs"], "when": "matching", "paths": ["src/ui/"], "maxImages": 6}
 ```
 
-Ask the owner which `when` they want: `matching` (the default; only tickets that change a file under `paths`), `all`, or `off`. It costs model tokens on each captured review, about 1,400 per 1280×800 screenshot, so keep `maxImages` small. It helps the Verifier catch what code review misses and guarantees nothing. `environment` names a profile when the app needs one.
+Ask the owner which `when` they want: `matching` (the default; only tickets that change a file under `paths`), `all`, or `off`. It costs model tokens on each captured review, about 1,400 per 1280×800 screenshot, so keep `maxImages` small. `environment` names a profile when the app needs one.
+
+Tell the owner plainly what it is good for:
+
+- **Seeing the result.** When the owner asks for a pull request, it gets the screenshots of the delivered version. In a public repository that happens only when the owner asks for screenshots, because anyone can open them. Otherwise the files stay on this machine beside the check's logs; the dashboard shows only whether the check passed.
+- **A second look for the Verifier, with no promise.** In a small trial, Opus and Sonnet Verifiers rejected all nine planted visible bugs from the code alone, so the screenshots caught nothing extra. They may help a weaker Verifier model or a large app, which the trial did not cover.
+
+The capture script must use sample data, never real customer data, because the screenshots can end up in a pull request.
 
 ## Evals
 

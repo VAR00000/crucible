@@ -1,0 +1,1 @@
+- Every source module now has its most costly rules written down, each with a test that fails when the rule is broken, and the linter covers more bug patterns and the dashboard's browser code. Developer tooling only; nothing changes for owners.

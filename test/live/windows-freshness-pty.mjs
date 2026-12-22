@@ -11,6 +11,7 @@ import {FactoryStore} from '../../src/store.ts';
 import {loadProject} from '../../src/project/project.ts';
 import {skillFreshnessDirectory} from '../../src/superagent/skill-freshness.ts';
 import {processIdentity} from '../../src/platform/process-identity.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 assert.equal(process.platform,'win32','Herdr PTY lifetime evidence requires native Windows');
 const install=fileURLToPath(new URL('../../',import.meta.url));

@@ -1,5 +1,5 @@
 import {costBanners,goalSpendBreakdown,normalizedCostState,readCostLedger,type CostPolicy} from '../checks/cost-budget.ts';
-import {openCostHolds,withCostHolds,type CostHold} from './cost-hold-view.ts';
+import {withCostHolds,type CostHold} from './cost-hold-view.ts';
 import {goalCostPolicy} from '../runtime/invocation-cost.ts';
 import {caseTickets,matchesCaseIdentity} from '../checks/case-dispatch.ts';
 import {withoutCaseBlocks} from '../checks/closed-cases.ts';
@@ -284,6 +284,11 @@ export function reviewedInvariants(directory:string,candidate?:string,repo?:stri
   }
   return committed.get(key)!;
 }
+
+/** The open budget waits of a state. A foreground Orchestrator session shows its own wait in its terminal; a re-checked one resumes. */
+export const openCostHolds=(state:string):CostHold[]=>readCostLedger(state,ledger=>ledger.holds(normalizedCostState(state))
+  .filter(hold=>!hold.recheck&&!hold.id.startsWith('foreground:'))
+  .map(hold=>({id:hold.id,...(hold.since?{since:hold.since}:{}),goal:hold.scope.goal,...(hold.scope.ticket?{ticket:hold.scope.ticket}:{}),reason:hold.reason})))??[];
 
 /** A Verifier's verdict JSON; a verdict recorded against the author's directory belongs to its sibling Verifier. */
 /** The largest Verifier log the dashboard parses; a larger one reads as no valid verdict. */

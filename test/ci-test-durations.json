@@ -132,6 +132,7 @@
   "test/merge-preservation.test.ts": 10,
   "test/metadata-ui-gate.test.ts": 58,
   "test/migrate-state.test.ts": 2,
+  "test/module-invariants.test.ts": 1,
   "test/mvp-fixture.test.ts": 2,
   "test/mvp-hook-cli.test.ts": 92,
   "test/mvp-hook.test.ts": 7,

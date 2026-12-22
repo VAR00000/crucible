@@ -32,7 +32,11 @@ export async function prepareSourceVerification(invocation,context,sourceMvp,con
     const stdin=sourceVerificationInput(guidance.length?(bound??'')+'\n\n'+guidance.join('\n\n'):bound,
       contributions,{...current,impact:fileScopeImpact(current.impact,current.lessonScopeExempt),
         contributions,...(repairReview?{repairReview}:{})});
-    return retainInvocationInput({...launch,stdin});
+    // The Verifier reads the logs, coverage and running-app evidence of these checks, which lie outside its worktree.
+    const checkOutput=[...new Set((context.checks??[]).map(check=>check.directory).filter(Boolean))];
+    const sources=launch.mvpReadSources;
+    return retainInvocationInput({...launch,stdin,...(checkOutput.length?{mvpReadSources:{...sources,
+      directories:[...new Set([...sources?.directories??[],...checkOutput])]}}:{})});
   }catch(error){return {finding:`Source verifier input is unresolved: ${error.message}`};}
 }
 

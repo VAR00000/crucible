@@ -1,13 +1,7 @@
-import {normalizedCostState,readCostLedger} from '../checks/cost-budget.ts';
 import type {DashboardView,GoalView,Need,OutcomeView} from './dashboard-model.ts';
 
 /** An agent turn that a cost budget stopped before it started: the goal waits until the owner raises the limit and re-checks. */
 export interface CostHold {id:string; since?:string; goal:string; ticket?:string; reason:string}
-
-/** The open budget waits of a state. A foreground Orchestrator session shows its own wait in its terminal; a re-checked one resumes. */
-export const openCostHolds=(state:string):CostHold[]=>readCostLedger(state,ledger=>ledger.holds(normalizedCostState(state))
-  .filter(hold=>!hold.recheck&&!hold.id.startsWith('foreground:'))
-  .map(hold=>({id:hold.id,...(hold.since?{since:hold.since}:{}),goal:hold.scope.goal,...(hold.scope.ticket?{ticket:hold.scope.ticket}:{}),reason:hold.reason})))??[];
 
 const step='Cost budget reached';
 

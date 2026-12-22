@@ -4,7 +4,7 @@
 
 ## Agent terminals
 
-Herdr is a separate application. It supplies the panes for the interactive Orchestrator and views of running Developers and Verifiers. `crucible open <intake-id>` opens the running workers from the Windows host. Crucible selects the Codex, Claude Code or Copilot CLI per role and retains the execution binding. Each CLI uses its own sign-in. See [backend settings](REFERENCE.md#global-cli-backend-selection).
+Herdr is a separate application. It supplies the panes for the interactive Orchestrator and views of running Developers and Verifiers. While a superagent chat that listens to the goal runs in Herdr, each running Developer and Verifier is listed under that chat in Herdr's **Agents** list, without opening a pane. Click one to look at its terminal, and use ✕ to close the view while the worker goes on. Closing the chat's pane, tab or space does not stop its workers; Herdr's own command to end a terminal with its sub-agents (**End Task** in the Win98 layout) does. Start a Codex chat with `codex --no-daemon`, because with the shared daemon its commands do not run in the chat's terminal and Crucible cannot tell where to list its workers. A worker is listed under the chat that was open when it started. This needs Herdr Core 0.1.13 or later; with an older one, workers start unlisted. `crucible open <intake-id>` opens the running workers as panes from the Windows host; closing such a pane ends the worker's terminal. Crucible selects the Codex, Claude Code or Copilot CLI per role and retains the execution binding. Each CLI uses its own sign-in. See [backend settings](REFERENCE.md#global-cli-backend-selection).
 
 ## Codebase Memory MCP
 

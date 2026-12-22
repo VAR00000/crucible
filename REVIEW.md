@@ -9,6 +9,7 @@ A finding is blocking when the change does one of these. Each rule exists becaus
 - **A Windows path is removed or degraded** ([invariant 11](ARCHITECTURE.md#invariants)). Production runs only on Windows, and Linux results never stand in for it. Linux behavior belongs beside the Windows path, chosen by platform.
 - **A backend parity gap** (invariant 12). Claude, Codex and Copilot are equal. A capability that works for one CLI and silently not for another is a defect the owner meets on whichever CLI they chose.
 - **A feature without its prose** (invariant 13). The superagent and the owner learn behavior only from role prompts, skills and docs, so a change whose prose is missing or stale is unfinished.
+- **A broken module invariant.** Read `docs/modules/<module>.md` for each module the change touches. A change that alters a rule updates it and the test its `check:` line names.
 - **An owner command without an owner-authority route** (invariant 14). A superagent with owner authority must be able to do what the owner can. Check `--as`, the entry in `src/superagent/superagent-authority.ts` and the skill text.
 - **A fix for an owner-reported bug without a production scenario** that replays the reported steps.
 

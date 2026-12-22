@@ -5,13 +5,21 @@ import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,symlinkSyn
 import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
+import {Context} from '@temporalio/activity';
+import {HerdrAdapter,type Invocation} from '../src/agents/herdr.ts';
+import {retainTemporalEvidenceReader} from '../src/checks/recovery-evidence.ts';
+import {FactoryStore} from '../src/store.ts';
 import {claudeSessionLookup,findClaudeSession,parseClaudeSessions,resolveClaudeSession} from '../src/agents/claude-sessions.ts';
 import {chatMessage,chatMessageLimit,claudeChatSender} from '../src/superagent/superagent-chat.ts';
 import {hashSuperagentToken,superagentDefaults} from '../src/superagent/superagent-queue.ts';
 import {WatchDelivery} from '../src/superagent/watch-delivery.ts';
+import {connectedChatTerminals} from '../src/runtime/chat-terminals.ts';
+import {chatTerminal} from '../src/contracts/chat-cli.ts';
 import {isConnectedSuperagentChat,readSuperagentSetup,WatchQueue} from '../src/superagent/watch-queue.ts';
 import {cliDouble} from './superagent-fixture.ts';
+import {exemptFixtureConsistency} from './suite-consistency.ts';
 import {dashboardBanner} from '../src/superagent/watch-events.ts';
 
 test('the built-in Claude sender streams a 60 KB remote writer brief and verifies its receipt',async t=>{
@@ -608,4 +616,55 @@ test('an unreachable chat does not hide a missed pick-up by another superagent t
   f.queue.tickSuperagent(f.tick(60*60_000));
   const escalations=f.queue.superagents.snapshot(f.now()).events.map(item=>item.event).filter(event=>event.kind==='escalation');
   assert.deepEqual(escalations.map(event=>event.superagent),['helper']);
+});
+
+test('a goal finds the Herdr terminals of the chats that listen to it, and a resumed chat moves with its session',t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-chat-terminal-'));
+  assert.deepEqual(connectedChatTerminals(state,'one','goal'),[]);
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const install=(name:string,project:string|undefined,fill:string)=>queue.installSuperagent({...superagentDefaults,name,credential:name,
+    tokenHash:hashSuperagentToken('sa_'+fill.repeat(43)),tool:'claude',project});
+  install('everything',undefined,'a');install('first','one','b');install('second','two','c');
+  const connect=(name:string,terminal?:string)=>queue.connectSuperagentChat({name},name+'-chat',undefined,name+'-id',{ancestors:[],terminal});
+  connect('everything','t1');connect('first','t2');connect('second');
+  assert.deepEqual(connectedChatTerminals(state,'one','goal'),['t2','t1'],'The chat of the project comes before one for all projects');
+  assert.deepEqual(connectedChatTerminals(state,'two','goal'),['t1'],'A chat outside Herdr has no terminal');
+  queue.noteChatTerminal('first','another-id','t8');
+  assert.deepEqual(connectedChatTerminals(state,'one','goal'),['t2','t1'],'Another session never moves the chat');
+  queue.noteChatTerminal('first','first-id','t9');
+  assert.deepEqual(connectedChatTerminals(state,'one','goal'),['t9','t1']);
+  connect('first');
+  assert.deepEqual(connectedChatTerminals(state,'one','goal'),['t1'],'A chat reconnected outside Herdr lists nothing');
+  assert.equal(chatTerminal({HC_TERMINAL_ID:'t5'}),'t5');
+  for(const HC_TERMINAL_ID of [undefined,'','box/t5','--name'])assert.equal(chatTerminal({HC_TERMINAL_ID}),undefined);
+});
+
+test('a role worker starts listed under the chat connected to its goal, and starts anyway when the queue cannot be read',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-chat-listed-')),store=new FactoryStore(join(state,'factory.sqlite'));
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  let open=true;
+  t.after(()=>{if(open)queue.close();store.close();rmSync(state,{recursive:true,force:true});});
+  store.registerProject({id:'one',repo:state,target:'main',checks:[]});
+  const intake=store.createIntake('one','Build it');
+  queue.installSuperagent({...superagentDefaults,name:'lookout',credential:'fixture',tokenHash:hashSuperagentToken('sa_'+'d'.repeat(43)),tool:'claude',project:'one'});
+  queue.connectSuperagentChat({name:'lookout'},'chat',undefined,'chat-id',{ancestors:[],terminal:'t7'});
+  t.mock.method(Context,'current',()=>({info:{workflowType:'invocationProof'},cancellationSignal:t.signal,heartbeat(){}}));
+  const listed:unknown[]=[];
+  t.mock.method(HerdrAdapter.prototype,'launch',async(...args:unknown[])=>{listed.push(args[4]);throw Error('launch observed');});
+  const {executeInvocation}=await import(new URL('../src/temporal/activities.mjs',import.meta.url).href) as {executeInvocation(invocation:Invocation):Promise<unknown>};
+  const start=(project:string)=>{
+    const id=randomUUID(),directory=join(state,id);
+    mkdirSync(directory);
+    const mvpEvidenceReader=retainTemporalEvidenceReader(directory,{state:store.filename,intake:intake.id,project,routeAttempt:'1',address:'127.0.0.1:1'});
+    return assert.rejects(executeInvocation({id,directory,cwd:state,executable:process.execPath,args:[],mvpEvidenceReader,
+      agent:{role:'developer',name:'Developer · task',task:'task'}}),/launch observed/);
+  };
+  await start('one');
+  await start('two');
+  queue.close();open=false;
+  writeFileSync(join(state,'watcher','queue.sqlite'),'not a database');
+  exemptFixtureConsistency(state,'The fixture deliberately plants a non-database queue.sqlite to prove a worker starts when the queue is unreadable.');
+  await start('one');
+  assert.deepEqual(listed,[['t7'],[],[]]);
 });

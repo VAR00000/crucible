@@ -55,7 +55,16 @@ The Verifier reads code and check results but cannot start the app. The optional
 
 It runs as a full, exclusive check named `app evidence`, after the other checks pass and not on contributions. A candidate that equals its base (setup verification, or a target that already satisfies the ticket) is always captured. The check fails when the command fails or saves nothing, and the Developer repairs it like any check. The files and their list, `evidence.json`, stay beside the check's logs. The Verifier reads them and cites them for behaviour criteria. Each screenshot costs about 1,400 model tokens at 1280×800. The command lives in your repository, and the Developer extends it when a ticket adds something users see. Removing the capture or narrowing `when` or `paths` counts as weakening the checks.
 
-Setup offers lint and coverage for the detected stack in `crucible init` messages, `init --json`, and `crucible setup status` under `checks.suggestions`. They are suggestions only. Nothing is added to a project without the owner's yes. A suggestion marked `installed: false` names a tool the repository does not declare yet. Its `install` text says what a ticket must add before the check can run.
+The dashboard shows whether the check passed, not the screenshots. When you ask for a pull request, the agent that opens it adds the screenshots of the delivered version, to the description on GitHub and in a comment on Azure DevOps:
+
+- They go through GitHub's or Azure DevOps's own upload, so nothing is committed and the repository does not grow. GitHub needs [GitHub CLI 2.99 or newer](https://docs.github.com/en/github-cli/github-cli/attaching-files-with-github-cli), signed in with `gh auth login` or a personal access token. GitHub Enterprise Server has no such upload.
+- In a private repository only people with access to it can open them. In a public repository anyone can, so there they are added only when you ask for screenshots.
+- Treat an upload as permanent, and let the capture script use sample data. The agent leaves out an image that shows personal data or credentials.
+- A failed upload does not hold up the pull request. The agent reports what is missing.
+
+Do not expect the check to catch many more bugs. In a small trial, Opus and Sonnet Verifiers rejected all nine planted visible bugs from the code alone, so the screenshots caught nothing extra. A weaker Verifier model or a large app may gain more; the trial did not cover them.
+
+Setup offers lint and coverage for the detected stack, and the running-app check when it finds user-interface files (such as `.tsx`, `.vue`, `.razor`, `.xaml` or `index.html`), in `crucible init` messages, `init --json`, and `crucible setup status` under `checks.suggestions`. They are suggestions only. Nothing is added to a project without the owner's yes. A suggestion marked `installed: false` names a tool the repository does not declare yet. Its `install` text says what a ticket must add before the check can run. The running-app check is offered until `appEvidence` is set. `"appEvidence": {"when": "off"}` declines it. You can ask for it in any project, also when setup does not offer it.
 
 | Stack | Lint | Coverage |
 | --- | --- | --- |
@@ -258,6 +267,7 @@ To try experimental enforcement, set `$env:CRUCIBLE_READ_GUARD = 'enforce'` in t
 | Retained issue files and house rules supplied to intake | The Orchestrator can resolve requirements from the named sources. |
 | Listed job worktrees and the retained coordination directory | The Orchestrator can inspect the assignments and evidence for the coordination request. |
 | Ticket owner's invocation directory | Triage can inspect the retained evidence for that ticket. |
+| Output directories of the checks under review | The Verifier can read their logs, coverage and running-app evidence. |
 | Assigned retained evidence | Developers and Verifiers can retrieve it through the bounded evidence reader. |
 
 The provider opens the path after the hook checks it. Project checks execute code that can read anything the worker's Windows identity can read. The Developer write-scope guard protects against accidental out-of-worktree writes in shell commands, and admitted project tests run with the worker's host permissions. In change mode the Developer may also delete worktree files with `rm` (and on Windows `Remove-Item`, `del` or `erase`): literal file paths inside the assigned worktree, outside Git metadata, with at most `-f` or `-Force`. Globs, `-r`/`-Recurse`, directories, symlinks or junctions to directories and paths outside the worktree are refused, and deleting a `package.json`, `package-lock.json` or `.npmrc` counts as a package-file write. A denied file operation names the route that works, in tool-neutral words (your file edit tool, or `rm <file>`), so it reads the same for Claude, Codex and Copilot. The separate restricted Windows worker identity ticket tracks OS-level isolation. [Security notes](SECURITY.md#worker-read-guard)

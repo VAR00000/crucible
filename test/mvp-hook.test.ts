@@ -168,6 +168,9 @@ test('PowerShell guard accepts Git inspection when each command is a scoped read
 test('malformed payloads do not grant authority',()=>{
  assert.equal(evaluateMvpHook(policy('review'),'copilot',{toolName:'edit',toolArgs:'{broken json'}).allowed,false);
  assert.equal(evaluateMvpHook(policy('review'),'codex',{hook_event_name:'PostToolUse',tool_name:'Bash',tool_input:{command:'rm app.ts'}}).allowed,false);
+ const read={toolName:'view',toolArgs:JSON.stringify({path:'src/app.ts'})};
+ for(const damaged of [{version:2},{mode:'any'},{cwd:''},{invocation:''},{snapshot:undefined},{allowedPaths:'src'}])
+  assert.equal(evaluateMvpHook({...policy('change'),...damaged} as never,'copilot',read).allowed,false,JSON.stringify(damaged));
 });
 
 test('native raw patches retain change authority and review/file boundaries',()=>{

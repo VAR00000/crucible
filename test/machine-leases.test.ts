@@ -329,6 +329,8 @@ test('an exclusive suite drains running work before any already queued ordinary 
   const suite=table.acquire({kind:'suite',exclusive:true,pid:30,signal:controller.signal});
   void ordinary.catch(()=>{});void suite.catch(()=>{});
   try{
+    assert.deepEqual(table.list().held.map(row=>row.kind),['build'],'the suite waits for work that already runs');
+    await assert.rejects(table.acquire({kind:'agent',work:'agent',pid:40,waitMs:0}),/Timed out/,'an agent takes no slot, but it waits for the queued suite');
     assert.ok(table.release(running.id,running));
     const granted=await Promise.race([ordinary,suite]);
     assert.equal(granted.kind,'suite');

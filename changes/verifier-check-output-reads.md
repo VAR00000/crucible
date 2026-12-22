@@ -1,0 +1,1 @@
+- With the experimental `CRUCIBLE_READ_GUARD=enforce`, the Verifier can open the screenshots, coverage and logs of the checks it reviews. Before, it was refused them and could review without the running-app evidence. In the default observe mode these reads no longer show up as would-be refusals.

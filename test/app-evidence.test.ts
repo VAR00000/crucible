@@ -8,9 +8,11 @@ import test,{type TestContext} from 'node:test';
 import {appEvidenceCli} from '../src/checks/app-evidence.ts';
 import {checkEnvironment,environmentUnavailableOutput} from '../src/checks/check-resource-output.ts';
 import {ENVIRONMENT_UNAVAILABLE_EXIT} from '../src/checks/environments.ts';
-import {checkNativeFileRead,ReadScope} from '../src/guard/mvp-read-scope.ts';
+import {captureReadGrants,checkNativeFileRead,ReadScope} from '../src/guard/mvp-read-scope.ts';
 import {loadProject,parseProjectChecks} from '../src/project/project.ts';
 import {selfApprovalWeakening} from '../src/checks/self-approval.ts';
+// @ts-expect-error The activity is plain JavaScript.
+import {prepareSourceVerification} from '../src/temporal/contribution-input.mjs';
 
 function scratch(t:TestContext,prefix:string){
   const root=mkdtempSync(join(tmpdir(),prefix));t.after(()=>rmSync(root,{recursive:true,force:true}));return root;
@@ -23,6 +25,7 @@ const checksOf=(config:object)=>parseProjectChecks({checks:[unit],...config}).ch
 test('appEvidence is off without the block, runs last, and defaults to tickets under its paths',()=>{
   assert.deepEqual(checksOf({}).map(check=>check.name),['tests']);
   assert.deepEqual(checksOf({appEvidence:{...capture,when:'off'}}).map(check=>check.name),['tests']);
+  assert.deepEqual(checksOf({appEvidence:{when:'off'}}).map(check=>check.name),['tests']);
   const checks=checksOf({appEvidence:{...capture,paths:['src/ui/']},coverage:{...capture,report:'lcov.info'},
     environments:[{name:'preview',purpose:'Local preview',level:'unattended',tools:[],probe:{executable:'node',args:['--version']}}]});
   assert.deepEqual(checks.map(check=>check.name),['tests','coverage','app evidence']);
@@ -110,6 +113,20 @@ test('Codex may open a granted screenshot',t=>{
   assert.throws(()=>checkNativeFileRead(scope,'view_image',{path:join(workspace,'..','outside.png')},workspace));
 });
 
+test('the Verifier may read the output of the checks it reviews, and nothing beside it',async t=>{
+  const root=scratch(t,'hf-evidence-grant-'),workspace=join(root,'work'),verifier=join(root,'verifier'),issue=join(root,'issue.md');
+  const check=join(root,'developer','check-1'),screenshot=join(check,'evidence','1-list.png'),transcript=join(root,'developer','stdout.log');
+  for(const directory of [workspace,verifier,join(check,'evidence')])mkdirSync(directory,{recursive:true});
+  for(const file of [screenshot,transcript,issue,join(check,'evidence.json')])writeFileSync(file,'x');
+  const prepared=await prepareSourceVerification({id:'v',directory:verifier,cwd:workspace,executable:'node',args:[],stdin:'Verify the brief.',
+    mvpReadSources:{files:[issue]}},{candidate:'b',author:'/author',contributions:[],
+    checks:[{name:'app evidence',invocation:'check-1',candidate:'b',base:'a',state:'completed',exitCode:0,directory:check}]});
+  assert.equal(prepared.finding,undefined);
+  const scope=new ReadScope(workspace,workspace,captureReadGrants(workspace,verifier,workspace,process.execPath,prepared.mvpReadSources));
+  for(const file of [join(check,'evidence.json'),screenshot,issue])checkNativeFileRead(scope,'read',{file_path:file},workspace);
+  assert.throws(()=>checkNativeFileRead(scope,'read',{file_path:transcript},workspace),/explicit read grants/);
+});
+
 test('narrowing or removing the capture counts as weaker checks',t=>{
   const root=scratch(t,'hf-evidence-approval-');
   execFileSync('git',['init','-qb','main'],{cwd:root,windowsHide:true});
@@ -147,4 +164,17 @@ test('an unreachable environment is recognised through the capture, so it waits'
     env:{...process.env,CRUCIBLE_EVIDENCE_DIR:join(directory,'evidence'),CRUCIBLE_ENVIRONMENT_PROBE_ATTEMPTS:'1'}});
   assert.equal(result.status,ENVIRONMENT_UNAVAILABLE_EXIT);
   assert.equal(environmentUnavailableOutput(result.stdout),true,result.stdout);
+});
+
+test('whoever opens a pull request is told how to add the screenshots, and never by committing them',()=>{
+  const read=(path:string)=>readFileSync(resolve(import.meta.dirname,'..',path),'utf8');
+  const operations=read('prompts/roles/engineering-operations.md'),section=operations.split('## Add screenshots to a PR')[1]?.split('\n## ')[0];
+  assert.ok(section);
+  assert.match(operations.split('## Add screenshots to a PR')[0]!,/\(#add-screenshots-to-a-pr\)/);
+  assert.match(section,/public one anyone can, so add screenshots there only when the human asked/);
+  assert.match(section,/never commit the images/);
+  for(const route of ['gh pr edit <number> --attach','/pullRequests/<id>/attachments/'])assert.ok(section.includes(route),route);
+  // The superagent has no factory-context; its command guide points at the same section.
+  const commands=read('skills/superagent/crucible-superagent/references/commands.md');
+  assert.match(commands,/\*\*Add screenshots to a PR\*\* in `prompts\/roles\/engineering-operations\.md`/);
 });

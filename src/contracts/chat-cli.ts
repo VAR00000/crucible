@@ -32,3 +32,12 @@ export function chatSessionIds(env:NodeJS.ProcessEnv=process.env):string[] {
 export function chatMarked(env:NodeJS.ProcessEnv=process.env):boolean {
   return chatMarkerVariables.some(name=>!!env[name]);
 }
+
+/** A terminal address on this computer. Another machine's (`box/t3`) is never the place to list local workers. */
+export const validTerminal=(terminal:string):boolean=>/^[A-Za-z0-9]{1,64}$/.test(terminal);
+
+/** The Herdr terminal that a chat's shell command runs in, when Herdr Core named one. */
+export function chatTerminal(env:NodeJS.ProcessEnv=process.env):string|undefined {
+  const terminal=env.HC_TERMINAL_ID;
+  return terminal&&validTerminal(terminal)?terminal:undefined;
+}

@@ -102,6 +102,12 @@ The update package leaves out `dist/src/temporal/`, so the check also fails when
 
 A path built from `import.meta.url` depends on its file's folder, and the built package sits one level deeper than the source. The same check resolves the literal ones, and compares a source and built pair from both layouts. The map's `fixed` list names files that another installed version or saved state reaches by path; they never move. `byHand` names files whose paths the check cannot follow: whoever moves one checks it and updates the line.
 
+### Module invariants
+
+Each module has a file in `docs/modules/` with the few rules that cost the owner most when they break: lost work, wrong authority, a stuck goal or a broken update. A rule is worth recording when a plausible change could break it unnoticed; what the types, the linter or the module map already refuse needs no rule. Rules that span modules stay in `ARCHITECTURE.md`. The module rules are not in `docs/invariants/` on purpose: Crucible supplies that folder in every prompt within one character budget, and fifty more rules would cut the project-wide ones down to their titles.
+
+A rule has a `check:` line for each test that guards it: `check: test/<file> "<test title>"`. Before adding one, break the code on purpose and see that test fail. `test/module-invariants.test.ts` fails when a module has no rule file or a named test was renamed or removed. It also holds the tests that read the source tree: no Node module in the workflow bundle, no I/O in the dashboard's view models, a hidden console for every child process and no Git push outside the remote CI and remote writer (`crucible init --github` aside).
+
 ## Manual suite gates
 
 When maintaining Crucible by hand, `npm run test:fast` gates every change. It runs the tests that need no Temporal server.
@@ -116,7 +122,7 @@ For a local workload, run `node scripts/profile-dashboard.mjs idle --state="<off
 
 ### Lint and coverage
 
-`npm run check` includes `biome lint`. The rule set in `biome.json` targets bugs, not formatting: floating and misused promises, unused variables and imports, unreachable code and `==`. Biome infers types itself, so the promise rules work with TypeScript 7, which typescript-eslint does not support. Test a promise that may be absent with `!== undefined`, not truthiness; the promise rule reports `if (promise)`. Suppress a false report with `// biome-ignore lint/<group>/<rule>: <reason>` on the line before.
+`npm run check` includes `biome lint`. The rule set in `biome.json` targets bugs, not formatting: floating and misused promises, unused variables and imports, unreachable code, `==`, undeclared names, `switch` cases that fall through, comparisons with a constant result and errors that are created but not thrown. It covers `tools/` as well, so the dashboard's browser code is linted too. Biome infers types itself, so the promise rules work with TypeScript 7, which typescript-eslint does not support. Test a promise that may be absent with `!== undefined`, not truthiness; the promise rule reports `if (promise)`. Suppress a false report with `// biome-ignore lint/<group>/<rule>: <reason>` on the line before.
 
 Every Windows CI suite shard records V8 coverage of all Node processes it starts (`NODE_V8_COVERAGE`) and compacts it to the `src/` scripts. After every job passes, the `ci` gate job merges the shards, uploads the `coverage-report` artifact (lcov and HTML) and fails when line or branch coverage falls more than 0.5 points below `coverage-baseline.json`. The baseline is the Windows CI measurement, set a little under the lowest recent run (Windows runs of the same tree vary by about 0.3 points); raise it in a deliberate commit when coverage grows. Without `coverage-baseline.json` the job reports the totals in a warning and passes. Workflow code runs in Temporal's bundled sandbox and code the tests reach through `dist/` is not mapped back to `src/`, so neither counts. `npm run coverage` measures locally, for example `npm run coverage -- test/dashboard.test.ts`; Linux skips Windows-only tests, so its totals are lower than CI's.
 

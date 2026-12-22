@@ -1,0 +1,1 @@
+- The README opens with a **Features** section: what Crucible does in one line per feature, each with a link to more detail, and a **(1.5)** mark on what needs Crucible 1.5. Its four charts are redrawn with fewer boxes and one colour per kind of part, and stay readable in dark mode and on a phone.

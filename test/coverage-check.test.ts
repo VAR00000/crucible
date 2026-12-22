@@ -188,6 +188,19 @@ test('setup suggests lint and coverage per stack and proposes tools the reposito
   assert.deepEqual(suggestQualityChecks(repo,['README.md']),[]);
 });
 
+test('setup offers the running-app check only where the repository has a user interface',t=>{
+  const repo=scratch(t,'hf-app-evidence-suggestion-');
+  const kinds=(...files:string[])=>suggestQualityChecks(repo,files).map(item=>item.kind);
+  for(const file of ['public/index.html','src/App.tsx','web/Home.vue','Pages/Index.razor','App/MainWindow.xaml'])
+    assert.deepEqual(kinds(file),['app evidence'],file);
+  // Generated documentation and plain code show users nothing.
+  assert.deepEqual(kinds('docs/index.html','packages/a/docs/index.html','coverage/index.html','test/fixtures/index.html','site/about.html','src/server.ts'),[]);
+  assert.deepEqual(kinds('go.mod','web/index.html'),['lint','coverage','app evidence']);
+  const [offer]=suggestQualityChecks(repo,['src/App.tsx']);
+  assert.equal(offer!.installed,false);
+  assert.match(offer!.install!,/top-level appEvidence/);
+});
+
 const coverletFile={path:'src\\Calculator.cs',lines:{covered:5,total:6},branches:{covered:1,total:2}};
 
 test('an unmodified coverlet report gives its line and branch totals (#73)',()=>{

@@ -174,8 +174,8 @@ export function readSuperagentSetup(state:string,project:string|undefined,goals:
  * session ID. Without a session ID (none known for the chat, or none set in a chat CLI process) any chat counts.
  * Undefined `ancestors` asks only whether any chat is connected.
  */
-/** Chat CLI processes ("pid identity") above a connect command, and which recorded ones are still alive. */
-export interface ChatProcesses {ancestors:string[];live?:(entry:string)=>boolean}
+/** Chat CLI processes ("pid identity") above a connect command, which recorded ones are still alive, and the chat's Herdr terminal. */
+export interface ChatProcesses {ancestors:string[];live?:(entry:string)=>boolean;terminal?:string}
 
 /**
  * How a recorded chat connection matches the asking command, the one rule behind both the owner-only guard and `setup status` (#42):
@@ -1545,7 +1545,7 @@ export class WatchQueue {
     return this.change(()=>{
       if(generation!==this.chatConnection(actor.name)?.generation)
         throw Error('The active chat changed while verifying this connection. Retry the connection.');
-      return {...this.recordChatConnection(actor,session,lastDelivery,sessionId,chatProcesses?.ancestors,exited),lastDelivery:new Date(lastDelivery).toISOString()};
+      return {...this.recordChatConnection(actor,session,lastDelivery,sessionId,chatProcesses?.ancestors,exited,chatProcesses?.terminal),lastDelivery:new Date(lastDelivery).toISOString()};
     });
   }
 
@@ -1558,7 +1558,15 @@ export class WatchQueue {
 
   connectSuperagentChat(actor:SuperagentActor,session:string,lastDelivery?:number,sessionId?:string,chatProcesses?:ChatProcesses){
     const exited=this.exitedChatProcesses(actor.name,chatProcesses);
-    return this.change(()=>this.recordChatConnection(actor,session,lastDelivery,sessionId,chatProcesses?.ancestors,exited));
+    return this.change(()=>this.recordChatConnection(actor,session,lastDelivery,sessionId,chatProcesses?.ancestors,exited,chatProcesses?.terminal));
+  }
+
+  /** A chat resumed in another Herdr terminal keeps its session ID, so any command it runs updates where it is shown. */
+  noteChatTerminal(name:string,sessionId:string,terminal:string){
+    const moved=this.db.prepare('SELECT 1 FROM watch_superagent_chats WHERE name=? AND session_id=? AND terminal IS NOT ?').get(name,sessionId,terminal);
+    if(moved)this.change(()=>{
+      this.db.prepare('UPDATE watch_superagent_chats SET terminal=? WHERE name=? AND session_id=?').run(terminal,name,sessionId);
+    });
   }
 
   /** Recorded chat processes that have exited, checked before the write so the process probes never hold the queue lock. */
@@ -1568,7 +1576,7 @@ export class WatchQueue {
   }
 
   /** Records the chat by name and, when known, by its stable session ID, which survives the CLI renaming the chat. */
-  private recordChatConnection(actor:SuperagentActor,session:string,lastDelivery?:number,sessionId?:string,ancestors:string[]=[],exited=new Set<string>()){
+  private recordChatConnection(actor:SuperagentActor,session:string,lastDelivery?:number,sessionId?:string,ancestors:string[]=[],exited=new Set<string>(),terminal?:string){
     this.assertChatConnection(actor,session);
     const {name}=actor;
     const current=this.chatConnection(name);
@@ -1584,15 +1592,15 @@ export class WatchQueue {
       if(lastDelivery!==undefined)this.db.prepare(`UPDATE watch_superagent_chats SET last_delivery=?,failure=NULL,
         attempts=0,retry_at=0 WHERE name=?`).run(lastDelivery,name);
       // A reconnect without an ID must not keep an earlier ID, or intake could not tell this chat apart.
-      this.db.prepare('UPDATE watch_superagent_chats SET session=?,session_id=?,process=? WHERE name=?').run(session,id,chatProcess,name);
+      this.db.prepare('UPDATE watch_superagent_chats SET session=?,session_id=?,process=?,terminal=? WHERE name=?').run(session,id,chatProcess,terminal??null,name);
       return result;
     }
     const registration=this.row(name)!;
-    this.db.prepare(`INSERT INTO watch_superagent_chats(name,session,session_id,process,generation,cursor,progress_cursor,last_delivery,connected_through)
-      VALUES (?,?,?,?,?,?,?,?,(SELECT coalesce(max(seq),0) FROM watch_events))
-      ON CONFLICT(name) DO UPDATE SET session=excluded.session,session_id=excluded.session_id,process=excluded.process,generation=excluded.generation,
+    this.db.prepare(`INSERT INTO watch_superagent_chats(name,session,session_id,process,terminal,generation,cursor,progress_cursor,last_delivery,connected_through)
+      VALUES (?,?,?,?,?,?,?,?,?,(SELECT coalesce(max(seq),0) FROM watch_events))
+      ON CONFLICT(name) DO UPDATE SET session=excluded.session,session_id=excluded.session_id,process=excluded.process,terminal=excluded.terminal,generation=excluded.generation,
         last_delivery=excluded.last_delivery,failure=NULL,attempts=0,retry_at=0,connected_through=excluded.connected_through`)
-      .run(name,session,id,chatProcess,randomUUID(),registration.cursor,registration.progress_cursor,lastDelivery??null);
+      .run(name,session,id,chatProcess,terminal??null,randomUUID(),registration.cursor,registration.progress_cursor,lastDelivery??null);
     if(current)this.db.prepare('INSERT INTO watch_superagent_chat_replacements(name,session,session_id,event_id) VALUES (?,?,?,?)')
       .run(name,current.session,current.session_id,current.generation);
     return result;

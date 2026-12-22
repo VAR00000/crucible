@@ -320,6 +320,9 @@ export function initializeSuperagentSchema(db:DatabaseSync){
   // The chat's CLI processes ("pid identity") when it connected from one; owner commands below them are refused.
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='process'").get())
     db.exec('ALTER TABLE watch_superagent_chats ADD COLUMN process TEXT');
+  // The Herdr terminal the chat runs in, so its running workers are listed under it in the Herdr window.
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='terminal'").get())
+    db.exec('ALTER TABLE watch_superagent_chats ADD COLUMN terminal TEXT');
   // The newest event when this chat connected: a later event in its scope that never reached it is a missed delivery (public #83).
   // A chat connected before this column existed counts from its first send, so a gap its cursor skipped since then still shows.
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='connected_through'").get())

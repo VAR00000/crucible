@@ -13,6 +13,7 @@ import {prepareProject} from '../src/project/startup.ts';
 import {ensureTemporalRoute} from '../src/project/temporal-route.ts';
 import {FactoryStore,type Intake} from '../src/store.ts';
 import {delegateSelectedTemporalIntake} from '../src/work/temporal-delegation.ts';
+import {setupCheckResults} from '../src/checks/setup-checks.ts';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import {prepareRootAssignment} from '../src/temporal/root-assignment.ts';
 
@@ -355,6 +356,7 @@ test('every project binding path refuses the Factory checkout',async(t)=>{
   try{
     await assert.rejects(prepareProject(installation,store),refusal);
     assert.throws(()=>ensureTemporalRoute(store,{id:'self',repo:installation,target:'main',checks:[]}),refusal);
+    assert.throws(()=>setupCheckResults(fixture.root,installation,file,[{name:'t',kind:'test',executable:'node',args:['-v']}],1000,true),refusal);
     assert.equal(store.projects().length,0);
     // A conversation retained from before the guard cannot be delegated either.
     store.registerProject({id:'self',repo:installation,target:'main',checks:[]});

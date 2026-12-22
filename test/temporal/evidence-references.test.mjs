@@ -1,6 +1,6 @@
 import '../require-harness.ts';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -20,6 +20,45 @@ test('outcome evidence reports a known source launch failure without its raw dia
     assert.equal(evidenceReferences(identity, { ...outcome, exitCode: 0 }).failureCode, outcome.failureCode);
     assert.equal(JSON.stringify(visible).includes(outcome.failure), false);
     assert.equal(evidenceReferences(identity, { ...outcome, failureCode: 'custom-code' }).failureCode, undefined);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('outcome evidence names the running-app screenshots of the delivered commit', () => {
+  const root = mkdtempSync(join(tmpdir(), 'hf-temporal-screenshots-'));
+  try {
+    const identity = { workflowId: 'goal/outcome/ui', runId: 'child' };
+    const capture = (directory, value) => {
+      mkdirSync(directory, { recursive: true });
+      if (value) writeFileSync(join(directory, 'evidence.json'), JSON.stringify(value));
+      return directory;
+    };
+    const check = (directory, candidate) => ({ stage: 'candidate', invocation: directory, candidate, base: 'base', exitCode: 0, directory });
+    // More checks than the report lists: the capture runs last and would be cut from the list.
+    const plain = Array.from({ length: 11 }, (_, index) => check(capture(join(root, 'plain-' + index)), 'ticket'));
+    const own = capture(join(root, 'developer', 'check-11-integration'), { candidate: 'ticket', images: ['evidence/1-list.png'], files: [] });
+    const outcome = { directory: root, checks: plain, integrationChecks: [check(own, 'ticket')],
+      verification: { directory: root, status: 'passed', candidate: 'ticket', base: 'base' },
+      delivery: { status: 'delivered', commit: 'ticket', base: 'base' } };
+    const shown = value => evidenceReferences(identity, value).screenshots;
+    // One long path, not one per image: evidence_for refuses a report above 12,000 bytes.
+    assert.deepEqual(shown(outcome), { commit: 'ticket', directory: own, images: ['evidence/1-list.png'] });
+    assert.equal(shown({ ...outcome, delivery: { status: 'refresh' } }), undefined);
+    assert.equal(shown({ ...outcome, delivery: undefined }), undefined);
+
+    // Tickets merged together are delivered as another commit, which the joint run captured itself.
+    const joint = join(root, 'joint', 'developer');
+    const together = capture(join(joint, 'check-11-integration'), { candidate: 'joint', images: ['evidence/1-list.png'], files: [] });
+    capture(join(joint, 'check-0'));
+    const merged = { ...outcome, delivery: { ...outcome.delivery, commit: 'joint' },
+      ticketIntegration: { state: 'delivered', workflowId: 'goal/integration/1', keys: ['ui'], files: [], directory: joint } };
+    assert.deepEqual(shown(merged), { commit: 'joint', directory: together, images: ['evidence/1-list.png'] });
+    capture(together, { candidate: 'joint', skipped: 'No changed file is under appEvidence paths (src/ui/).', images: [], files: [] });
+    assert.equal(shown(merged), undefined);
+
+    // A joint Developer that stopped and resumed writes beside its first directory, which the ticket still names.
+    const resumed = capture(join(root, 'joint', 'developer-resume-1-id', 'check-11-integration'), { candidate: 'joint', images: ['evidence/1-list.png'], files: [] });
+    assert.deepEqual(shown(merged), { commit: 'joint', directory: resumed, images: ['evidence/1-list.png'] });
+    assert.deepEqual(evidenceReferences(identity, merged, { artifactRoot: realpathSync.native(root) }).screenshots?.images, ['evidence/1-list.png']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

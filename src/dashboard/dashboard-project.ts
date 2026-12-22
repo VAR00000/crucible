@@ -76,10 +76,11 @@ export async function readProjectSetup(repo:string,file:string|undefined,registe
   if(listing.files)try{
     candidates.push(...inferChecks(repo,listing.files,{portable:true}).checks.map(candidateDetails));
   }catch{/* An uncertain inference needs an explicit command. */}
-  // Lint and coverage are opt-in: offered until configured, never added on their own.
+  // These checks are opt-in: offered until configured (the running-app check also until turned off), never added on their own.
   const configuredChecks=configured?.checks??[];
   const suggestions:QualitySuggestion[]=listing.files&&!checksProblem?suggestQualityChecks(repo,listing.files).filter(suggestion=>
     suggestion.kind==='coverage'?!configuredChecks.some(check=>check.coverage):
+    suggestion.kind==='app evidence'?config?.appEvidence===undefined&&!configuredChecks.some(check=>check.appEvidence):
       !configuredChecks.some(check=>check.name==='lint'||check.executable===suggestion.check!.executable&&
         isDeepStrictEqual(check.args,suggestion.check!.args))):[];
 

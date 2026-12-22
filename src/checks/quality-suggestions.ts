@@ -2,18 +2,19 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 
 /**
- * A ready-made lint check or coverage setting that setup offers. Installed suggestions name a tool the repository already
- * declares; the others say what a setup ticket would add, so setup never saves a command that cannot run yet.
+ * A ready-made lint check or coverage setting that setup offers, or the running-app check. Installed suggestions name a tool
+ * the repository already declares; the others say what a setup ticket would add, so setup never saves a command that cannot
+ * run yet.
  */
 export interface QualitySuggestion {
-  kind:'lint'|'coverage';
+  kind:'lint'|'coverage'|'app evidence';
   tool:string;
   installed:boolean;
   /** lint: an entry for `checks`. */
   check?:{name:string;executable:string;args:string[]};
   /** coverage: the top-level `coverage` object. */
   coverage?:{executable:string;args:string[];report:string};
-  /** For a tool the repository lacks: what the setup ticket adds. A coverage report path also belongs in .gitignore. */
+  /** For a tool or script the repository lacks: what the setup ticket adds. A coverage report path also belongs in .gitignore. */
   install?:string;
 }
 
@@ -24,8 +25,20 @@ const lint=(tool:string,executable:string,args:string[],installed=true,install?:
 const coverage=(tool:string,executable:string,args:string[],report:string,installed=true,install?:string):QualitySuggestion=>
   ({kind:'coverage',tool,installed,coverage:{executable,args,report},...(install?{install}:{})});
 
-/** Lint and coverage suggestions for the repository's stack. Commands are portable: no absolute paths, no shell. */
+// Files that show a user something, by type alone: a hint, not proof. Documentation, reports and test pages are not the app.
+const interfaceFile=/^(?!(?:.*\/)?(?:docs?|documentation|coverage|tests?|fixtures)\/).*(?:\.(?:[jt]sx|vue|svelte|astro|razor|cshtml|a?xaml)|(?:^|\/)index\.html)$/i;
+const appEvidence:QualitySuggestion={kind:'app evidence',tool:'capture script',installed:false,
+  install:'Write a script that starts the app and saves screenshots of its main screens, and set it as the top-level appEvidence command.'};
+
+/**
+ * Lint and coverage suggestions for the repository's stack, and the running-app check (#897) when it has a user interface.
+ * Commands are portable: no absolute paths, no shell.
+ */
 export function suggestQualityChecks(repo:string,files:string[]):QualitySuggestion[]{
+  return [...stackChecks(repo,files),...(files.some(file=>interfaceFile.test(file))?[appEvidence]:[])];
+}
+
+function stackChecks(repo:string,files:string[]):QualitySuggestion[]{
   const read:Read=file=>{try{return readFileSync(join(repo,file),'utf8');}catch{return '';}};
   const root=new Set(files.filter(file=>!file.includes('/')));
   if(root.has('package.json'))return node(read,root);

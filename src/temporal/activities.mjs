@@ -54,6 +54,7 @@ import {announceBlockedTicket as announceTicket,settleTicket} from '../work/tick
 import {ticketCriteriaMatchCommit,ticketCriterionEvidence} from '../work/ticket-verdict.ts';
 import {deliveryCheckNotes} from '../checks/check-budget.ts';
 import {temporalEvidenceScope} from '../checks/recovery-evidence.ts';
+import {connectedChatTerminals} from '../runtime/chat-terminals.ts';
 import {RECOVERED_VERIFIER_PAUSED,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED} from '../contracts/temporal-evidence-signatures.ts';
 import {temporalWorkflowTimeout} from '../work/temporal-rpc.ts';
 import {workerLogger} from '../runtime/worker-log.ts';
@@ -1180,13 +1181,15 @@ export async function executeInvocation(scheduled,admission){
   const invocation=temporalVerifierArtifactLocation(scheduled);
   const recovered=invocation!==scheduled;
   const execution=recovered?{execution:invocation}:{};
-  // A CLI-submitted goal joins the live Orchestrator's reports when its first role starts. The worker terminal
-  // is never that Orchestrator's sub-agent: only the Orchestrator is shown automatically. Presentation never owns execution.
+  // A CLI-submitted goal joins the live Orchestrator's reports when its first role starts. The worker is
+  // listed in Herdr under the superagent chat connected to its goal, without a pane. Presentation never owns execution.
+  let listedUnder=[];
   if(invocation.agent&&invocation.mvpEvidenceReader)try{
     const scope=temporalEvidenceScope(invocation.mvpEvidenceReader),store=new FactoryStore(scope.state);
     try{
       const source=store.intake(scope.intake),route=store.temporalRouteForIntake(source.id);
       if(source.project===scope.project&&route?.attempt===scope.routeAttempt&&route.state===scope.state)store.temporalWorkerForeground(source.id);
+      listedUnder=connectedChatTerminals(store.state,scope.project,scope.intake);
     }finally{store.close();}
   }catch{/* Foreground reporting is optional. */}
   const state=process.env.HERDR_TEMPORAL_FACTORY_STATE;
@@ -1326,7 +1329,7 @@ export async function executeInvocation(scheduled,admission){
           if(!recovered)throw dispatchUnavailable;
         }
       }
-    }:undefined,recovered,()=>{retained=true;}).catch(async error=>{
+    }:undefined,recovered,()=>{retained=true;},listedUnder).catch(async error=>{
       if(error===budgetBlocked)return budgetBlocked;
       if(error instanceof ArchitectureRulesChanged)admissionFailures.set(error,PLANNING_ARCHITECTURE_CHANGED);
       if(predecessor?.fenceDispatch)context.cancellationSignal.throwIfAborted();
