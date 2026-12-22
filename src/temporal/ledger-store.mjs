@@ -3,9 +3,9 @@ import {createHash} from 'node:crypto';
 import {closeSync,mkdirSync,openSync,readFileSync,renameSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 import {setTimeout} from 'node:timers/promises';
-import {stateLocation} from '../path-identity.ts';
+import {stateLocation} from '../platform/path-identity.ts';
 import {FactoryStore} from '../store.ts';
-import {isRuling,ledgerForRun,rulingsView} from '../findings-ledger.ts';
+import {isRuling,ledgerForRun,rulingsView} from '../checks/findings-ledger.ts';
 
 /** Where a ticket's findings ledger lives: keyed by its tracker URL, so reruns of the same ticket share it. */
 export function findingsLedgerPath({state,intake,key}){

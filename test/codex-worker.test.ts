@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,writeFileSync,appendFileSync,renameSync} from 'node:fs';
@@ -7,13 +7,13 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
-import {collectCodexRole,runCodexWorker} from '../src/codex-worker.ts';
-import {CodexRoleEvents} from '../src/codex-role-events.ts';
-import {readCodexFamily} from '../src/codex-family.ts';
+import {collectCodexRole,runCodexWorker} from '../src/agents/codex-worker.ts';
+import {CodexRoleEvents} from '../src/agents/codex-role-events.ts';
+import {readCodexFamily} from '../src/agents/codex-family.ts';
 import {receiptFixture} from './codex-receipt-fixture.ts';
-import {codexInstructionBoundary,readCodexResumeRollout} from '../src/codex-instructions.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {TicketCheckTokenBudget} from '../src/ticket-need-budget.ts';
+import {codexInstructionBoundary,readCodexResumeRollout} from '../src/agents/codex-instructions.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {TicketCheckTokenBudget} from '../src/contracts/ticket-need-budget.ts';
 
 test('a Codex probe aborts on the active thread’s token update before its answer',()=>{
  const events=new CodexRoleEvents('probe',()=>assert.fail('The probe exceeded its budget'),false,new TicketCheckTokenBudget(32));

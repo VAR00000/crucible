@@ -1,10 +1,10 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {mkdirSync,readFileSync,writeFileSync,readdirSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {promisify} from 'node:util';
-import type {CliCommand} from '../../src/cli-runtime.ts';
+import type {CliCommand} from '../../src/platform/cli-runtime.ts';
 import {publicPolicyDigest} from './public-provider-policy.ts';
 
 /** Test UI-launch hold. Native zero-inference proof also requires the production UI-ready fence and journal audit. */

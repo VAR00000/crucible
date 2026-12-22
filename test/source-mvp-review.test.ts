@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {bindSourceMvpReview} from '../src/copilot.ts';
+import {bindSourceMvpReview} from '../src/agents/copilot.ts';
 
 const evidence='\n\nBefore returning the role\'s JSON result, complete its evidence array with the name and supplied revision of each method actually applied, and the observed action/result that substantiates that use. Report unexecuted guidance as supplied only. This provenance accompanies the behavioral and quality evidence; it cannot substitute for it.';
 

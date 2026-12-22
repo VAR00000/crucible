@@ -22,10 +22,10 @@ function directory(t:import('node:test').TestContext){
 
 test('an abandoned or empty lock is taken over by exactly one of several racing waiters',linux,async t=>{
   const jobs=directory(t);
-  const {tryLock,linuxJobDirectory}=await import('../src/linux-job.ts');
+  const {tryLock,linuxJobDirectory}=await import('../src/platform/linux-job.ts');
   linuxJobDirectory();
   const path=join(jobs,'locks','race.lock');
-  const module=new URL('../src/linux-job.ts',import.meta.url).href;
+  const module=new URL('../src/platform/linux-job.ts',import.meta.url).href;
   // Each waiter is a separate process that sleeps until a shared start time, then tries the lock once.
   const script=`const {tryLock}=await import(${JSON.stringify(module)});
 const start=Number(process.argv[1]);while(Date.now()<start){}
@@ -55,8 +55,8 @@ process.stdout.write(tryLock('race')?'won':'lost');setInterval(()=>{},1000);`;
 
 test('a takeover left by a killed waiter is cleared, and a live one only makes waiters report busy',linux,async t=>{
   const jobs=directory(t);
-  const {tryLock,unlock,linuxJobDirectory}=await import('../src/linux-job.ts');
-  const {linuxProcessIdentity}=await import('../src/linux-process-identity.ts');
+  const {tryLock,unlock,linuxJobDirectory}=await import('../src/platform/linux-job.ts');
+  const {linuxProcessIdentity}=await import('../src/platform/linux-process-identity.ts');
   linuxJobDirectory();
   const path=join(jobs,'locks','killed.lock');
   writeFileSync(path,'1 1');
@@ -76,7 +76,7 @@ test('a takeover left by a killed waiter is cleared, and a live one only makes w
 
 test('a damaged job record fails instead of retrying forever',linux,async t=>{
   const jobs=directory(t);
-  const {jobMembers,linuxJobDirectory}=await import('../src/linux-job.ts');
+  const {jobMembers,linuxJobDirectory}=await import('../src/platform/linux-job.ts');
   linuxJobDirectory();
   writeFileSync(join(jobs,'damaged.job'),'{');
   const started=Date.now();
@@ -86,7 +86,7 @@ test('a damaged job record fails instead of retrying forever',linux,async t=>{
 
 test('the check record directory is private to the user on Linux',linux,async t=>{
   const jobs=directory(t);
-  const {checkRecordDirectory,checkRecordPath}=await import('../src/check-records.ts');
+  const {checkRecordDirectory,checkRecordPath}=await import('../src/checks/check-records.ts');
   assert.equal(checkRecordDirectory(),join(jobs,'checks'));
   assert.equal(checkRecordPath('x.owner'),join(jobs,'checks','x.owner'));
   for(const path of [jobs,join(jobs,'checks')])
@@ -98,8 +98,8 @@ test('the check record directory is private to the user on Linux',linux,async t=
 // The next check of the workspace takes the lock over, reclaims the record and runs; it does not wait for a dead owner.
 test('a check starts at once over the owner record, lock and job a power-off left behind, and records itself',linux,async t=>{
   const jobs=directory(t);
-  const {linuxJobDirectory}=await import('../src/linux-job.ts');
-  const {linuxProcessIdentity}=await import('../src/linux-process-identity.ts');
+  const {linuxJobDirectory}=await import('../src/platform/linux-job.ts');
+  const {linuxProcessIdentity}=await import('../src/platform/linux-process-identity.ts');
   linuxJobDirectory();
   const key='a'.repeat(64),previous='11111111-1111-4111-8111-111111111111',cwd=join(jobs,'..','workspace');
   mkdirSync(cwd);mkdirSync(join(jobs,'checks'),{mode:0o700});
@@ -125,8 +125,8 @@ test('a check starts at once over the owner record, lock and job a power-off lef
 
 test('a check owner record torn empty by a power-off is reclaimed, not kept as unproven for ever',linux,async t=>{
   const jobs=directory(t);
-  const {linuxJobDirectory}=await import('../src/linux-job.ts');
-  const {linuxProcessIdentity}=await import('../src/linux-process-identity.ts');
+  const {linuxJobDirectory}=await import('../src/platform/linux-job.ts');
+  const {linuxProcessIdentity}=await import('../src/platform/linux-process-identity.ts');
   linuxJobDirectory();
   const key='b'.repeat(64),cwd=join(jobs,'..','workspace');
   mkdirSync(cwd);mkdirSync(join(jobs,'checks'),{mode:0o700});

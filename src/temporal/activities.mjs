@@ -1,67 +1,67 @@
-import {clearInvocationCost,costBindingFile,finishInvocationCost,invocationCost} from '../invocation-cost.ts';
-import {assertTemporalIssueSources,captureGithubIssue,githubIssueRequest,retainIssue} from '../issues.ts';
-import {ArchitectureRulesChanged,assertArchitectureRules,committedRuleError,isNamedRuleFile} from '../architecture.ts';
-import {HerdrAdapter,INVOCATION_DEADLINE,InvocationDirectoryError,exceedsWindowsComponentLimit,invocationCostWait,invocationProgress,readInvocationResult} from '../herdr.ts';
-import {sharedCheckActive} from '../shared-check.ts';
-import {retainedNativeModel} from '../native-worker-model.ts';
-import {readNativeRoleCheckpoint} from '../native-role-resume.ts';
-import {readCodexResumeRollout} from '../codex-instructions.ts';
-import {nativeWorkerJournalPath} from '../native-worker.ts';
+import {clearInvocationCost,costBindingFile,finishInvocationCost,invocationCost} from '../runtime/invocation-cost.ts';
+import {assertTemporalIssueSources,captureGithubIssue,githubIssueRequest,retainIssue} from '../project/issues.ts';
+import {ArchitectureRulesChanged,assertArchitectureRules,committedRuleError,isNamedRuleFile} from '../checks/architecture.ts';
+import {HerdrAdapter,INVOCATION_DEADLINE,InvocationDirectoryError,exceedsWindowsComponentLimit,invocationCostWait,invocationProgress,readInvocationResult} from '../agents/herdr.ts';
+import {sharedCheckActive} from '../runtime/shared-check.ts';
+import {retainedNativeModel} from '../agents/native-worker-model.ts';
+import {readNativeRoleCheckpoint} from '../agents/native-role-resume.ts';
+import {readCodexResumeRollout} from '../agents/codex-instructions.ts';
+import {nativeWorkerJournalPath} from '../agents/native-worker.ts';
 import {ApplicationFailure,Context} from '@temporalio/activity';
 import {setTimeout} from 'node:timers/promises';
 import {executeRemoteWriter,stopRemoteWriter,usesRemoteWriter} from './remote-writer-activity.ts';
 import {existsSync,readFileSync,realpathSync,renameSync,writeFileSync,mkdirSync} from 'node:fs';
-import {classifyCaseFindings,ledgerForRun,recordRejection,recordRulings,rulingsView,verdictFindings} from '../findings-ledger.ts';
+import {classifyCaseFindings,ledgerForRun,recordRejection,recordRulings,rulingsView,verdictFindings} from '../checks/findings-ledger.ts';
 import {join} from 'node:path';
-import {insidePath} from '../path-identity.ts';
+import {insidePath} from '../platform/path-identity.ts';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {isDeepStrictEqual} from 'node:util';
 import {clearPublication,jointPublicationExpired,publicationGoalClosed,publicationOwnership,recordPublicationOutcome,reservePublication} from './publication-ownership.mjs';
-import {publicationGoal,sweepClosedPublication} from './publication-sweep.mjs';
+import {beginPublication,publicationGoal,sweepClosedPublication} from './publication-sweep.mjs';
 import {integrationMessageMs,ticketIntegrationAdmission} from './ticket-integration.ts';
 import {readGoal} from './goal-preparation.ts';
-import {GitDelivery,UncommittedChangesError} from '../git.ts';
-import {changedProjectFileError} from '../project-file-gate.ts';
+import {GitDelivery,UncommittedChangesError} from '../project/git.ts';
+import {changedProjectFileError} from '../guard/project-file-gate.ts';
 import {createHash} from 'node:crypto';
-import {validateIntakeReply} from '../planning.ts';
-import {publishInvocationArtifact,readInvocationInput,retainInvocationInput} from '../invocation-input.ts';
-import {hasNativeLaunchEvidence,invocationStartupDecision} from '../invocation-startup.ts';
+import {validateIntakeReply} from '../work/planning.ts';
+import {publishInvocationArtifact,readInvocationInput,retainInvocationInput} from '../contracts/invocation-input.ts';
+import {hasNativeLaunchEvidence,invocationStartupDecision} from '../agents/invocation-startup.ts';
 import {recoveryInput,verificationCandidateContext} from './contribution-context.ts';
-import {RoleFormatError,roleResult} from '../role-result.ts';
-import {assignmentWait,} from '../assignment-result.ts';
-import {validateMvpReview} from '../mvp-verdict.ts';
-import {invariantFindings,isArchitectureRecord,suppliedAssignment,suppliedInvariants} from '../invariant-verdict.ts';
-import {planningRequiresSecurity,securitySectionFindings} from '../review-obligations.ts';
-import {prototypeFindings} from '../prototype-delivery.ts';
-import {exceedsInlineSourceVerdict,namesCandidate,readRetainedSourceVerdict,retainedSourceEvidence,retainedSourceFindings,sourceVerdict} from '../source-verdict.ts';
-import {processIdentity} from '../process-identity.ts';
-import {isPublicationReservationOwner,isTemporalPublicationDirectoryAbsent,temporalPublicationProcess} from '../repository-ownership.ts';
-import {inspectWorkerJob,readWorkerJobScope} from '../windows-job.ts';
+import {RoleFormatError,roleResult} from '../checks/role-result.ts';
+import {assignmentWait,} from '../work/assignment-result.ts';
+import {validateMvpReview} from '../guard/mvp-verdict.ts';
+import {invariantFindings,isArchitectureRecord,suppliedAssignment,suppliedInvariants} from '../checks/invariant-verdict.ts';
+import {planningRequiresSecurity,securitySectionFindings} from '../checks/review-obligations.ts';
+import {prototypeFindings} from '../project/prototype-delivery.ts';
+import {exceedsInlineSourceVerdict,namesCandidate,readRetainedSourceVerdict,retainedSourceEvidence,retainedSourceFindings,sourceVerdict} from '../checks/source-verdict.ts';
+import {processIdentity} from '../platform/process-identity.ts';
+import {isPublicationReservationOwner,isTemporalPublicationDirectoryAbsent,temporalPublicationProcess} from '../state/repository-ownership.ts';
+import {inspectWorkerJob,readWorkerJobScope} from '../platform/windows-job.ts';
 import {preparePolicy} from './policy.mjs';
 import {matchesRemoteCiReceipt} from './ci-activities.mjs';
-import {ciBranch} from '../ci-check.ts';
-import {checkLocation,checkQueueInvocation,checksForStage,inCheckCheckout,isCheckCheckout} from '../check-stages.ts';
+import {ciBranch} from '../checks/ci-check.ts';
+import {checkLocation,checkQueueInvocation,checksForStage,inCheckCheckout,isCheckCheckout} from '../checks/check-stages.ts';
 import {assertRetainedContributionInvocation} from './contribution-input.mjs';
-import {checkReceiptRefusal,fixtureCheckReady,hasPassingCheckReceipt,retainedCheckEnvironment,retainedCheckInputs} from '../check-receipt.ts';
-import {checkInputFiles} from '../check-environment.ts';
-import {readAffectedPaths} from '../affected-checks.ts';
-import {failedCheckOutput} from '../check-output.ts';
-import {checkBuildStepEvidence} from '../npm-check-steps.ts';
-import {CHECK_FIXTURE_PREREQUISITE,PLANNING_ARCHITECTURE_CHANGED,PROVIDER_WAIT_PAUSED,costBudgetHold} from '../temporal-evidence-signatures.ts';
+import {checkReceiptRefusal,fixtureCheckReady,hasPassingCheckReceipt,retainedCheckEnvironment,retainedCheckInputs} from '../checks/check-receipt.ts';
+import {checkInputFiles} from '../checks/check-environment.ts';
+import {readAffectedPaths} from '../checks/affected-checks.ts';
+import {failedCheckOutput} from '../checks/check-output.ts';
+import {checkBuildStepEvidence} from '../checks/npm-check-steps.ts';
+import {CHECK_FIXTURE_PREREQUISITE,PLANNING_ARCHITECTURE_CHANGED,PROVIDER_WAIT_PAUSED,costBudgetHold} from '../contracts/temporal-evidence-signatures.ts';
 import {FactoryStore} from '../store.ts';
-import {announceBlockedTicket as announceTicket,settleTicket} from '../tickets.ts';
-import {ticketCriteriaMatchCommit,ticketCriterionEvidence} from '../ticket-verdict.ts';
-import {deliveryCheckNotes} from '../check-budget.ts';
-import {temporalEvidenceScope} from '../recovery-evidence.ts';
-import {RECOVERED_VERIFIER_PAUSED,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED} from '../temporal-evidence-signatures.ts';
-import {temporalWorkflowTimeout} from '../temporal-rpc.ts';
-import {workerLogger} from '../worker-log.ts';
-import {temporalVerifierArtifactLocation} from '../temporal-artifact-path.ts';
-import {effectiveProvider,recordBackendRebind} from '../backend-rebind.ts';
-import {suffixedArtifactDirectory} from '../temporal-planning-artifact.ts';
+import {announceBlockedTicket as announceTicket,settleTicket} from '../work/tickets.ts';
+import {ticketCriteriaMatchCommit,ticketCriterionEvidence} from '../work/ticket-verdict.ts';
+import {deliveryCheckNotes} from '../checks/check-budget.ts';
+import {temporalEvidenceScope} from '../checks/recovery-evidence.ts';
+import {RECOVERED_VERIFIER_PAUSED,VERIFIER_TRANSPORT_CONTROLS_UNAVAILABLE,VERIFIER_TRANSPORT_DEFERRED,VERIFIER_TRANSPORT_STALE,VERIFIER_TRANSPORT_STOPPED} from '../contracts/temporal-evidence-signatures.ts';
+import {temporalWorkflowTimeout} from '../work/temporal-rpc.ts';
+import {workerLogger} from '../runtime/worker-log.ts';
+import {temporalVerifierArtifactLocation} from '../work/temporal-artifact-path.ts';
+import {effectiveProvider,recordBackendRebind} from '../agents/backend-rebind.ts';
+import {suffixedArtifactDirectory} from '../work/temporal-planning-artifact.ts';
 import {claimVerifierTransport,inspectCandidate,verifierDispatchCancelled,verifierDispatchRecorded,verifierRevisionMatches,verifierRevisionReason,
-  verifierStartupCancelled,verifierStopReason,verifierStopRecorded} from '../verifier-transport-dispatch.ts';
+  verifierStartupCancelled,verifierStopReason,verifierStopRecorded} from '../checks/verifier-transport-dispatch.ts';
 // Windows paths compare case-insensitively; other filesystems keep the case Git reports.
 const foldCase=path=>process.platform==='win32'?path.toLowerCase():path;
 export {preparePolicy};
@@ -630,7 +630,7 @@ export async function reconcileAmendedPublication(owner,review){
     const observation=await adapter.observe(handle);
     if(observation.state==='running')throw Error('Prior publication still owns a live native process');
     await git.command(owner.cwd,'merge-base','--is-ancestor',review.base,effect.candidate);
-    lock.exec('BEGIN IMMEDIATE');
+    await beginPublication(lock,context.cancellationSignal);
     // Another goal may take or release the slot meanwhile; only this ticket's own reservation must be as it was read.
     if(reservation?!isDeepStrictEqual(retained(),document):ours(retained()))throw Error('Publication ownership changed during amendment reconciliation');
     const base=await git.target(review.project);
@@ -737,7 +737,8 @@ export async function settleIntegrationPublication({manifest,identity,group,memb
   const directory=group.settlementDirectory??join(goalDirectory,identity,'developer');
   const common=foldCase(realpathSync.native(await git.command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
   using lock=new DatabaseSync(join(common,'herdr-factory-owner.sqlite'));
-  lock.exec('PRAGMA busy_timeout=1000; BEGIN IMMEDIATE');
+  lock.exec('PRAGMA busy_timeout=1000');
+  await beginPublication(lock,undefined,2000);
   const retained=JSON.parse(lock.prepare('SELECT document FROM ownership WHERE id=1').get()?.document??'null');
   const {reservation}=publicationOwnership(retained,route);
   // A re-check can extend the deadline while settlement is racing a cancellation.
@@ -778,7 +779,7 @@ async function reconcileReservedPublication({lock,selected,reservation,owner,pro
     if((await adapter.observe(handle)).state==='running')throw Error('Reserved publication still owns a live native process');
   }
   const git=new GitDelivery();
-  lock.exec('BEGIN IMMEDIATE');
+  await beginPublication(lock);
   if(!isDeepStrictEqual(selected().reservation,reservation))throw Error('Reserved publication ownership changed');
   const target=await git.target(project);
   if(target!==candidate&&target!==base)throw Error('Target moved beyond the reserved publication');
@@ -802,7 +803,8 @@ export async function recordGoalPublicationOutcome(manifest,outcome){
   const database=join(common,'herdr-factory-owner.sqlite');
   if(!existsSync(database))return;
   using lock=new DatabaseSync(database);
-  lock.exec('PRAGMA busy_timeout=1000; BEGIN IMMEDIATE');
+  lock.exec('PRAGMA busy_timeout=1000');
+  await beginPublication(lock);
   const retained=JSON.parse(lock.prepare('SELECT document FROM ownership WHERE id=1').get()?.document??'null');
   if(!isDeepStrictEqual(retained?.admission==='temporal'?retained:retained?.route,route)){lock.exec('ROLLBACK');return;}
   const {reservation}=publicationOwnership(retained,route);
@@ -842,7 +844,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       ({reservation,route}=selected());
     }
     if(!reservation||jointPublicationExpired(reservation)){
-      lock.exec('BEGIN IMMEDIATE');
+      await beginPublication(lock,context.cancellationSignal);
       ({reservation,route}=selected());
       if(jointPublicationExpired(reservation)){
         const {workflowId,settlementDirectory}=reservation.integration;
@@ -985,7 +987,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       const handle=await adapter.find(previous)??{id:previous.id,directory:previous.directory,address:`retained:${previous.id}`};
       const observed=await adapter.observe(handle);
       if(observed.state==='running')throw Error('Prior publication still owns a live native process');
-      lock.exec('BEGIN IMMEDIATE');
+      await beginPublication(lock,context.cancellationSignal);
       if(!isDeepStrictEqual(selected().reservation,reservation))throw Error('Prior publication ownership changed');
       if(await git.target(project)!==candidate)throw Error('Prior publication effect is not the verified target');
       context.cancellationSignal.throwIfAborted();
@@ -1023,7 +1025,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     if(!receipt){
       if(review.integrationMembers&&!group&&observed.state!=='running'){
         // A terminal failure at the publication boundary lets the source tickets resume once the effect is known absent.
-        lock.exec('BEGIN IMMEDIATE');
+        await beginPublication(lock);
         ({reservation}=selected());
         if(reservation?.state===owner.directory&&isDeepStrictEqual(reservation.effect,effect)&&await git.target(project)!==candidate)
           clearPublication(lock,reservation);
@@ -1031,7 +1033,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       }
       throw Error('Native publication has no successful terminal evidence');
     }
-    lock.exec('BEGIN IMMEDIATE');
+    await beginPublication(lock);
     ({reservation}=selected());
     if(reservation&&(reservation.state!==owner.directory||!isDeepStrictEqual(reservation.effect,effect)))throw Error('Publication ownership changed');
     if(receipt.dirtyPaths?.length){
@@ -1082,7 +1084,7 @@ export async function prepareSourceReconciliation(owner,project,base,identity,co
     throw Error('Reconciliation belongs to another repository');
   return {id:identity,directory:join(owner.directory,'reconcile-'+identity),cwd:owner.cwd,executable:process.execPath,timeoutMs:300000,
     args:['-e',`const {execFileSync,spawnSync}=require('node:child_process');
-const {projectGitEnvironment}=require(${JSON.stringify(fileURLToPath(new URL('../project-git-environment.ts',import.meta.url)))});
+const {projectGitEnvironment}=require(${JSON.stringify(fileURLToPath(new URL('../platform/project-git-environment.ts',import.meta.url)))});
 const env=projectGitEnvironment();
 for(const role of ['AUTHOR','COMMITTER']){
   const probe=spawnSync('git',['var','GIT_'+role+'_IDENT'],{encoding:'utf8',windowsHide:true,env});

@@ -5,8 +5,8 @@ import {execFileSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {validateIntakeReply,validDocuments} from '../src/planning.ts';
-import {GitDelivery} from '../src/git.ts';
+import {validateIntakeReply,validDocuments} from '../src/work/planning.ts';
+import {GitDelivery} from '../src/project/git.ts';
 import {seedAgreedDocuments} from '../src/temporal/root-assignment.ts';
 
 const architecture = '# Architecture\n\n## Invariants\n\n1. Money is integer cents.\n2. A rate converts reference to currency: amount_currency = amount_reference * rate.\n';

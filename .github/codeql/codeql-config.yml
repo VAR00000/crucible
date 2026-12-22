@@ -14,6 +14,6 @@ query-filters:
       # "Outbound request depends on file data". Every flagged request goes to a fixed host or to loopback with
       # redirects refused: the dashboard health check (127.0.0.1, port from Crucible's own state), the local Codex
       # app server (ws://127.0.0.1 only, token from its own file), api.github.com Actions reads (repository name from
-      # project config, validated as owner/name in src/ci-check.ts) and upstream.json pins. Re-enable if a request
+      # project config, validated as owner/name in src/checks/ci-check.ts) and upstream.json pins. Re-enable if a request
       # ever takes its host or URL from a file, including a target repository's crucible.json.
       id: js/file-access-to-http

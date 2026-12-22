@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {spawn,execFileSync} from 'node:child_process';
@@ -11,12 +11,12 @@ import {once} from 'node:events';
 import {createServer,type Socket} from 'node:net';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
-import {callCodexFactoryTool} from '../src/codex-tool-call.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
+import {callCodexFactoryTool} from '../src/frontend/codex-tool-call.ts';
 import {client} from './mcp-client.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {codexInputObserver} from '../src/codex-input.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {codexInputObserver} from '../src/frontend/codex-input.ts';
 import {fromJsonSchema} from '@modelcontextprotocol/server';
 
 function fixture(options:{parent?:{pid:number;identity:string;endpoint?:string;token?:string};legacyJournal?:boolean;initializing?:boolean}={}){

@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { Client, WorkflowNotFoundError } from '@temporalio/client';
 import { connectWorker } from '../../../src/temporal/worker-startup.mjs';
 import { availableFixturePort } from '../service.mjs';
-import { readbackUnavailable } from '../../../src/temporal-rpc.ts';
+import { readbackUnavailable } from '../../../src/work/temporal-rpc.ts';
 import * as deployment from '../../../deploy/temporal/compose-service.mjs';
 import { persistenceFixture } from '../../fixtures/temporal/persistence-fixture.mjs';
 

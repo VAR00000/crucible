@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import {readFileSync,realpathSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {processIdentity} from '../../src/process-identity.ts';
-import {attachWorkerJob,inspectWorkerJob} from '../../src/windows-job.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {attachWorkerJob,inspectWorkerJob} from '../../src/platform/windows-job.ts';
 
 export interface FixtureControllerClaim {version:1;id:string;pid:number;identity:string;controlSha256:string}
 export interface PreparedFixtureController extends FixtureControllerClaim {environment:NodeJS.ProcessEnv;claimPath:string}

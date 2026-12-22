@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {BackendConfiguration} from '../src/backend-config.ts';
-import {missingPrerequisites,type PrerequisiteProbe} from '../src/prerequisites.ts';
-import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
+import type {BackendConfiguration} from '../src/agents/backend-config.ts';
+import {missingPrerequisites,type PrerequisiteProbe} from '../src/install/prerequisites.ts';
+import {defaultHerdrCorePath} from '../src/agents/herdr-core-path.ts';
 
 const claude={cli:'claude',model:'claude-sonnet-5-5',reasoning:'medium'} as const;
 const configuration={roles:{orchestrator:claude,developer:claude,verifier:claude}} as unknown as BackendConfiguration;

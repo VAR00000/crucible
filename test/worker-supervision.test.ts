@@ -9,15 +9,15 @@ import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {FactoryStore} from '../src/store.ts';
-import {lastWorkerExit,recordMissingWorkerExit,recordSupervisedWorkerExit,workerEvents,workerLogger,workerTerminalExit} from '../src/worker-log.ts';
-import {recoverMissingWorker,restartStatus,WorkerSupervisor} from '../src/worker-supervision.ts';
+import {lastWorkerExit,recordMissingWorkerExit,recordSupervisedWorkerExit,workerEvents,workerLogger,workerTerminalExit} from '../src/runtime/worker-log.ts';
+import {recoverMissingWorker,restartStatus,WorkerSupervisor} from '../src/runtime/worker-supervision.ts';
 import {activationInProgress,lockInstallationStartup,lockWorkerStartup,ownsWorker,workerInstallation} from '../src/worker-ownership.ts';
-import {canonicalPath} from '../src/path-identity.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {workerPaneName} from '../src/chat.ts';
-import {factoryTaskQueue} from '../src/worker-queue.ts';
-import {writeNativeLaunch} from '../src/native-launch-environment.ts';
-import {stopOwnedProcess} from '../src/windows-job.ts';
+import {canonicalPath} from '../src/platform/path-identity.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {workerPaneName} from '../src/agents/chat.ts';
+import {factoryTaskQueue} from '../src/runtime/worker-queue.ts';
+import {writeNativeLaunch} from '../src/platform/native-launch-environment.ts';
+import {stopOwnedProcess} from '../src/platform/windows-job.ts';
 
 const execute = promisify(execFile);
 const cli = fileURLToPath(new URL('../src/cli.ts',import.meta.url));
@@ -37,7 +37,7 @@ test('Core receives one executable and one launcher for a supervised worker',asy
     console.log(JSON.stringify({address:'fixture'}));
   `);
   const {stdout}=await execute(process.execPath,['--input-type=module','-e',`
-    import {launchFactoryProcess} from ${JSON.stringify(new URL('../src/chat.ts',import.meta.url).href)};
+    import {launchFactoryProcess} from ${JSON.stringify(new URL('../src/agents/chat.ts',import.meta.url).href)};
     const [state, entry] = process.argv.slice(1);
     console.log(await launchFactoryProcess(state,entry,[state],undefined,{...process.env,HERDR_CORE_PATH:process.execPath}));
   `,state,entry],{cwd:state,windowsHide:true});
@@ -98,7 +98,7 @@ test('an activation marker stops blocking worker start after its owner dies',asy
   const child=spawn(process.execPath,['--input-type=module','-e',`
     import {writeFileSync} from 'node:fs';
     import {lockInstallationStartup} from ${JSON.stringify(new URL('../src/worker-ownership.ts',import.meta.url).href)};
-    import {processIdentity} from ${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)};
+    import {processIdentity} from ${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)};
     const gate=await lockInstallationStartup(${JSON.stringify(root)});
     writeFileSync(${JSON.stringify(marker)},JSON.stringify({pid:process.pid,identity:processIdentity(process.pid)}));
     console.log('marked');setInterval(()=>{},1000);
@@ -231,8 +231,8 @@ test('status advises a worker only when the selected work needs one',async t=>{
     }finally{store.close();}
   })();
   workerLogger(state)('exit',{reason:'fixture worker stopped'});
-  const readback=new URL('../src/temporal-assignment-status.ts',import.meta.url).href;
-  const rpc=new URL('../src/temporal-rpc.ts',import.meta.url).href;
+  const readback=new URL('../src/work/temporal-assignment-status.ts',import.meta.url).href;
+  const rpc=new URL('../src/work/temporal-rpc.ts',import.meta.url).href;
   const temporal=import.meta.resolve('@temporalio/client');
   const fixture=join(state,'readback.mjs');
   writeFileSync(fixture,`
@@ -258,7 +258,7 @@ test('status advises a worker only when the selected work needs one',async t=>{
   writeFileSync(preload,`
     import {registerHooks} from 'node:module';
     registerHooks({resolve(specifier,context,nextResolve){
-      if(context.parentURL===${JSON.stringify(pathToFileURL(cli).href)} && specifier==='./temporal-assignment-status.ts')
+      if(context.parentURL===${JSON.stringify(pathToFileURL(cli).href)} && specifier.endsWith('/temporal-assignment-status.ts'))
         return nextResolve(${JSON.stringify(pathToFileURL(fixture).href)},context);
       return nextResolve(specifier,context);
     }});

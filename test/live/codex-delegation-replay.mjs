@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 // Opt-in replay of retained native events through real factory observation/storage/reporting; no inference.
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,mkdtempSync,mkdirSync} from 'node:fs';
@@ -6,10 +6,10 @@ import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {FactoryStore} from '../../src/store.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {openNativeFactory} from '../../src/native-tools.ts';
-import {codexDelegationObserver} from '../../src/codex-delegation.ts';
-import {relayDelegationReports} from '../../src/workflow-reports.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {openNativeFactory} from '../../src/frontend/native-tools.ts';
+import {codexDelegationObserver} from '../../src/frontend/codex-delegation.ts';
+import {relayDelegationReports} from '../../src/work/workflow-reports.ts';
 
 const source=resolve(process.argv[2]),events=readFileSync(join(source,'native-events.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
 const session=JSON.parse(readFileSync(join(source,'state/binding.json'),'utf8')).session;

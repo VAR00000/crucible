@@ -4,21 +4,23 @@
 import {DatabaseSync} from 'node:sqlite';
 import {realpathSync} from 'node:fs';
 import {join} from 'node:path';
-import {GitDelivery} from '../git.ts';
-import {admit,nextState,schedulerLimits} from '../parallelism.ts';
-import {sampleMachine} from '../machine-probe.ts';
+import {GitDelivery} from '../project/git.ts';
+import {admit,nextState,schedulerLimits} from '../runtime/parallelism.ts';
+import {sampleMachine} from '../runtime/machine-probe.ts';
 import {notifySlotChange} from './goal-admission.ts';
-import {MachineLeases} from '../machine-leases.ts';
-import {machineLeasesEnabled} from '../machine-lease-settings.ts';
-import {sweepClosedPublication} from './publication-sweep.mjs';
+import {MachineLeases} from '../runtime/machine-leases.ts';
+import {machineLeasesEnabled} from '../runtime/machine-lease-settings.ts';
+import {beginPublication,retryPublicationLock,sweepClosedPublication} from './publication-sweep.mjs';
 
 let state;
+const lockWaitMs=2000;
+const writeSlots=(database,operation)=>retryPublicationLock(database,operation,undefined,lockWaitMs);
 
 async function dispatchDatabase(repo){
   const common=realpathSync.native(await new GitDelivery().command(repo,'rev-parse','--path-format=absolute','--git-common-dir'));
   const database=new DatabaseSync(join(common,'herdr-factory-owner.sqlite'));
   try{
-    database.exec(`PRAGMA busy_timeout=2000;
+    database.exec(`PRAGMA busy_timeout=${lockWaitMs};
       CREATE TABLE IF NOT EXISTS ownership (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS dispatch_slots (owner TEXT PRIMARY KEY,kind TEXT NOT NULL,ticket TEXT NOT NULL,at INTEGER NOT NULL)`);
     return database;
@@ -33,9 +35,10 @@ export async function admitDispatch({repo,owner,kind,ticket,parallelism,sample,s
     if(stale){
       // Local admission does not wait on hosted workflows to validate its load.
       const rows=database.prepare("SELECT owner FROM dispatch_slots WHERE (kind='remote')=?").all(Number(kind==='remote'));
-      for(const row of rows)if(row.owner!==owner&&await stale(row.owner))database.prepare('DELETE FROM dispatch_slots WHERE owner=?').run(row.owner);
+      for(const row of rows)if(row.owner!==owner&&await stale(row.owner))
+        await writeSlots(database,()=>database.prepare('DELETE FROM dispatch_slots WHERE owner=?').run(row.owner));
     }
-    database.exec('BEGIN IMMEDIATE');
+    await beginPublication(database,undefined,lockWaitMs);
     try{
       if(database.prepare('SELECT owner FROM dispatch_slots WHERE owner=?').get(owner)){database.exec('COMMIT');return {admitted:true};}
       const count=(sql,...args)=>database.prepare(sql).get(...args).count;
@@ -70,7 +73,8 @@ export async function dispatchKind(repo,owner){
 export async function releaseDispatch({repo,owner}){
   const database=await dispatchDatabase(repo);
   try{
-    if(database.prepare('DELETE FROM dispatch_slots WHERE owner=?').run(owner).changes)notifySlotChange();
+    const {changes}=await writeSlots(database,()=>database.prepare('DELETE FROM dispatch_slots WHERE owner=?').run(owner));
+    if(changes)notifySlotChange();
   }
   finally{database.close();}
 }

@@ -7,10 +7,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
 import {test} from 'node:test';
-import {captureGlassboxSnapshot,completeGlassboxExport,GlassboxReviewLedger,openGlassboxReview,recoverGlassboxCompletions,resolveGlassboxComparison,type GlassboxComparison,type GlassboxLauncher} from '../src/glassbox-review.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {captureGlassboxSnapshot,completeGlassboxExport,GlassboxReviewLedger,openGlassboxReview,recoverGlassboxCompletions,resolveGlassboxComparison,type GlassboxComparison,type GlassboxLauncher} from '../src/checks/glassbox-review.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 import {FactoryStore} from '../src/store.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
 
 const execute=promisify(execFile);
 async function git(cwd:string,...args:string[]):Promise<string>{return (await execute('git',args,{cwd,windowsHide:true})).stdout.trim();}

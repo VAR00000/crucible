@@ -4,10 +4,10 @@ import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {GitDelivery} from '../src/git.ts';
-import {criteriaReminder,invariantFindings,listInvariants,missingInvariants,ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment} from '../src/invariant-verdict.ts';
-import {roleReminder,FORMAT_REMINDER} from '../src/role-result.ts';
-import {validateIntakeReply} from '../src/planning.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {criteriaReminder,invariantFindings,listInvariants,missingInvariants,ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment} from '../src/checks/invariant-verdict.ts';
+import {roleReminder,FORMAT_REMINDER} from '../src/checks/role-result.ts';
+import {validateIntakeReply} from '../src/work/planning.ts';
 
 type Verdict={pass:boolean;status:string;findings:string[]};
 const activities:string='../src/temporal/activities.mjs';

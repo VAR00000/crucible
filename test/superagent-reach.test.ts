@@ -5,10 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
-import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
-import {inspectWatchSuperagents,WatchQueue} from '../src/watch-queue.ts';
-import {superagentReach} from '../src/superagent-reach.ts';
-import {superagentListenerRow} from '../src/installer.ts';
+import {hashSuperagentToken,superagentDefaults} from '../src/superagent/superagent-queue.ts';
+import {inspectWatchSuperagents,WatchQueue} from '../src/superagent/watch-queue.ts';
+import {superagentReach} from '../src/superagent/superagent-reach.ts';
+import {superagentListenerRow} from '../src/install/installer.ts';
 
 const credential='11111111-1111-4111-8111-111111111111';
 

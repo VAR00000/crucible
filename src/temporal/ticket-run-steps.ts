@@ -1,19 +1,19 @@
 // Small workflow steps of a ticket run: patches, renewed directories, repair classification, slots, holds and amendments (#971).
-import {artifactComponentStart,boundedPlanningResumeDirectory} from '../temporal-planning-artifact.ts';
+import {artifactComponentStart,boundedPlanningResumeDirectory} from '../work/temporal-planning-artifact.ts';
 import {uuid4,workflowInfo,ActivityFailure,isCancellation,CancellationScope,upsertMemo,ApplicationFailure,getExternalWorkflowHandle,condition} from '@temporalio/workflow';
 import {retiredPatch} from './retired-patches.ts';
 import type {Review,TicketRun,Contribution,ResultBrief,InvocationOutcome,Verification,Policy,PassedCheckReview,VerifierRejection,LedgerLocation,InvocationAttemptOutcome,OwnerHold,PauseAcknowledgement,TriageDryRunAnswer,TriageAutoApplyDecision} from './invocation-types.ts';
 import type {LivePatch} from './live-patches.ts';
-import type {Invocation} from '../herdr.ts';
+import type {Invocation} from '../agents/herdr.ts';
 import {narrowingFiling,outcomeHold,dryRunRecorder,boundedFinalReviewActivities,type assessment,} from './invocation-activities.ts';
-import {nativeModelArgs} from '../native-model.ts';
-import {narrowedTicket,type Split,type NarrowingEvidence} from '../orchestrator-triage.ts';
-import {effectiveCaseList,briefCaseList} from '../closed-cases.ts';
+import {nativeModelArgs} from '../agents/native-model.ts';
+import {narrowedTicket,type Split,type NarrowingEvidence} from '../checks/orchestrator-triage.ts';
+import {effectiveCaseList,briefCaseList} from '../checks/closed-cases.ts';
 import {ticketLedgerSection,derivedArtifactDirectory,invocationLocation,repairKind,gateStopsHold,gateMinimumRepair,candidateCiGateRecovery,proposeNarrowing,carryNarrowing,captureOwnerNarrowing,} from './ticket-decisions.ts';
-import {DEFAULT_MAX_REPAIR_ROUNDS,nextLoopAction,eligibleNarrowing,type RepairKinds,type LoopAction} from '../loop-controller.ts';
-import type {SourceRejection} from '../source-repair-review.ts';
+import {DEFAULT_MAX_REPAIR_ROUNDS,nextLoopAction,eligibleNarrowing,type RepairKinds,type LoopAction} from '../work/loop-controller.ts';
+import type {SourceRejection} from '../checks/source-repair-review.ts';
 import {renewedInvocationId} from './session-identity.ts';
-import {classRepairInstruction,lessonInstruction,type LedgerView,type LedgerRejection} from '../findings-ledger.ts';
+import {classRepairInstruction,lessonInstruction,type LedgerView,type LedgerRejection} from '../checks/findings-ledger.ts';
 
 export function renewedArtifactDirectory(directory:string,suffix:string,planning?:{directory:string;id:string}):string {
   const path=directory+suffix;

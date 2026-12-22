@@ -46,7 +46,7 @@ A new registration listens for every event kind except `progress`: `needs-owner`
 
 Owner authority for all projects runs every command, so a row names it only when nothing else allows the command.
 
-<!-- authority table: generated from src/superagent-authority.ts; update it with npm run authority:table -->
+<!-- authority table: generated from src/superagent/superagent-authority.ts; update it with npm run authority:table -->
 | Command | What it does | Who may run it with `--as` | Side effects | Where |
 | --- | --- | --- | --- | --- |
 | `crucible status` | Goal and ticket state; `--intake <id> --json` gives `status` and `outcomeReceipts[].deliveredCommit`. | permission `status` | — | [commands](commands.md) |

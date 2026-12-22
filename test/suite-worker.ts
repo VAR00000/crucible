@@ -1,8 +1,8 @@
 import {spawn} from 'node:child_process';
 import {existsSync,readFileSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
-import {processIdentity} from '../src/process-identity.ts';
-import {workerJobMembership} from '../src/windows-job.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {workerJobMembership} from '../src/platform/windows-job.ts';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 
 // The controller attaches this waiting process to its Job Object before release.

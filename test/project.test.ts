@@ -5,14 +5,14 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { exclusiveCheckKey, loadProject, projectCheckInvocations, requiredProjectChecks } from '../src/project.ts';
-import { invocationTimeouts } from '../src/timeouts.ts';
-import { hasPassingCheckReceipt } from '../src/check-receipt.ts';
-import { checkInputFiles, failedCheckInputs } from '../src/check-environment.ts';
-import { serializedCheck } from '../src/serialized-check.ts';
-import { checkQueueInvocation } from '../src/check-stages.ts';
-import { busyCheckOutput } from '../src/shared-check.ts';
-import {bundledNpmCli} from '../src/npm-cli.ts';
+import { exclusiveCheckKey, loadProject, projectCheckInvocations, requiredProjectChecks } from '../src/project/project.ts';
+import { invocationTimeouts } from '../src/platform/timeouts.ts';
+import { hasPassingCheckReceipt } from '../src/checks/check-receipt.ts';
+import { checkInputFiles, failedCheckInputs } from '../src/checks/check-environment.ts';
+import { serializedCheck } from '../src/checks/serialized-check.ts';
+import { checkQueueInvocation } from '../src/checks/check-stages.ts';
+import { busyCheckOutput } from '../src/runtime/shared-check.ts';
+import {bundledNpmCli} from '../src/platform/npm-cli.ts';
 
 test('project stall thresholds accept partial overrides and reject invalid settings', () => {
   const config = join(tmpdir(), 'crucible-stall-config-fixture', 'crucible.json');
@@ -87,7 +87,7 @@ test('receipt reuse follows the Temporal executable launched through the npm lif
   });
   writeFileSync(join(cwd, 'check.mjs'), `
     import { execFileSync } from 'node:child_process';
-    import { temporalFixtureCli } from ${JSON.stringify(new URL('../src/temporal-fixture-path.ts', import.meta.url).href)};
+    import { temporalFixtureCli } from ${JSON.stringify(new URL('../src/platform/temporal-fixture-path.ts', import.meta.url).href)};
     const executable = temporalFixtureCli(process.cwd());
     console.log(execFileSync(executable, ['-p', 'process.execPath'], { encoding: 'utf8', windowsHide: true }).trim());
   `);

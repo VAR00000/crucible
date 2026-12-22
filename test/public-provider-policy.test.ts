@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
@@ -8,7 +8,7 @@ import {join,dirname,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {inspectWorkerJob} from '../src/windows-job.ts';
+import {inspectWorkerJob} from '../src/platform/windows-job.ts';
 import {publicPolicyDigest,publicProviderLauncherSource,claimPublicProviderRun} from './live/public-provider-policy.ts';
 
 test('generated public launcher checks policy before entering the CLI and always releases its lifetime',async t=>{

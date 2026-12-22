@@ -7,8 +7,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import type {TestContext} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {WatchQueue} from '../src/watch-queue.ts';
-import {readLiveProcessIdentity} from '../src/windows-job.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
+import {readLiveProcessIdentity} from '../src/platform/windows-job.ts';
 
 export const limits={pickupMs:10_000,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000};
 export function fixture(t:TestContext,root=tmpdir()){
@@ -24,7 +24,7 @@ export function cliDouble(state:string,modules:Record<string,string>,token:strin
   const preload=join(state,`cli-double-${run}.mjs`),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
   const urls=Object.fromEntries(Object.entries(modules).map(([name,code])=>[name,'data:text/javascript,'+encodeURIComponent(code)]));
   // The CLI can use a fixed scratch queue for its ACL probe and still check credentials and grants.
-  const queueFixture=checkedQueue?`import {WatchQueue} from ${JSON.stringify(new URL('../src/watch-queue.ts',import.meta.url).href)};
+  const queueFixture=checkedQueue?`import {WatchQueue} from ${JSON.stringify(new URL('../src/superagent/watch-queue.ts',import.meta.url).href)};
     WatchQueue.prototype.requirePrivateSuperagentQueue=async function(){
       if(this.state!==${JSON.stringify(checkedQueue)})throw Error('The scratch watcher queue changed.');
     };`:'';
@@ -33,12 +33,16 @@ export function cliDouble(state:string,modules:Record<string,string>,token:strin
     const urls=${JSON.stringify(urls)};
     registerHooks({resolve(specifier,context,next){
       // A key "<module under src>|<specifier>" replaces that import in that module only.
-      const scoped=Object.keys(urls).find(key=>key.includes('|')&&key.endsWith('|'+specifier)&&
-        context.parentURL?.endsWith('/src/'+key.slice(0,key.indexOf('|'))));
+      // Keys name files; the folder an import takes to reach one does not matter.
+      const base=path=>path.slice(path.lastIndexOf('/')+1);
+      const names=key=>key===specifier||specifier.startsWith('.')&&key.startsWith('.')&&base(key)===base(specifier);
+      const scoped=Object.keys(urls).find(key=>{const [module,imported]=key.split('|');
+        return imported&&names(imported)&&(module.includes('/')?context.parentURL?.endsWith('/src/'+module):context.parentURL?.includes('/src/')&&base(context.parentURL)===module);});
       if(scoped)return {url:urls[scoped],shortCircuit:true};
-      if(Object.hasOwn(urls,specifier)&&(/\\/src\\/(?:superagent-)?cli\\.ts$/.test(context.parentURL)||
-        specifier==='./backend-model-inspection.ts'&&context.parentURL.endsWith('/src/backend-startup.ts')))
-        return {url:urls[specifier],shortCircuit:true};
+      const whole=Object.keys(urls).find(key=>!key.includes('|')&&names(key));
+      if(whole&&(/\\/src\\/(?:cli|superagent\\/superagent-cli)\\.ts$/.test(context.parentURL)||
+        base(whole)==='backend-model-inspection.ts'&&context.parentURL.endsWith('/src/agents/backend-startup.ts')))
+        return {url:urls[whole],shortCircuit:true};
       return next(specifier,context);
     }});`);
   const command=(args:string[],name?:string):FixtureCommand=>{

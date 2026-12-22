@@ -6,6 +6,8 @@ const reachLabels={paused:'Paused',chat:'Chat connected','chat-unreachable':'Cha
   wakes:'Wakes automatically',stuck:'Cannot be woken',none:'Not listening'};
 const statuses={pending:'Pending',claimed:'Claimed',handled:'Handled',unhandled:'Unhandled'};
 const date=(h,value,empty='Never')=>value?h('time',{dateTime:value,title:value},clock(value)):empty;
+/** Only a chat that is gone is reconnected; a held message or a sender that is not signed in needs what its failure says. */
+const chatGone=/ not found\./;
 const dashboardWarningsKey='hf-dashboard-warnings';
 const localWarnings=new WeakMap();
 
@@ -60,17 +62,18 @@ export function superagentPanel(snapshot){
   const checked=Date.parse(snapshot.reachCheckedAt??''),at=Number.isFinite(checked)?checked:Date.now();
   const agents=(snapshot.registrations??[]).filter(entry=>entry.superagent).map(entry=>{
     const identity=entry.superagent,seen=Date.parse(identity.lastHeartbeat??'');
-    return {name:entry.name,connected:!!entry.reach?.reachable,state:reachLabels[entry.reach?.state]??'',chat:entry.chat?.session??null,
+    return {name:entry.name,connected:!!entry.reach?.reachable&&!entry.reach.chatUnreachable,unreachable:!!entry.reach?.chatUnreachable,failure:entry.chat?.failure??null,state:reachLabels[entry.reach?.state]??'',chat:entry.chat?.session??null,
       backend:backends[identity.tool]??identity.tool,lastSeen:identity.lastHeartbeat,
       recent:!!identity.listening||Number.isFinite(seen)&&at-seen<superagentSeenMs,
       permissions:identity.permissions??[],ownerProjects:identity.ownerProjects??[],
-      // The server keeps each actor's newest decisions and changes over the whole log (src/superagent-log-page.ts windowLog).
+      // The server keeps each actor's newest decisions and changes over the whole log (src/superagent/superagent-log-page.ts windowLog).
       actions:snapshot.recentActions?.[entry.name]??[]};
   });
   const connected=agents.filter(agent=>agent.connected);
   const ago=agent=>agent.lastSeen?'last reached Crucible '+duration(at-Date.parse(agent.lastSeen))+' ago':'has never reached Crucible';
   const down=!agents.length?'Superagent: none connected. No superagent is set up, so nothing answers for you.'
-    :!connected.length?'Superagent: not connected. '+agents.map(agent=>agent.name+': '+(agent.state||'Not listening')).join('; ')+'.'
+    :!connected.length?'Superagent: not connected. '+agents.map(agent=>agent.name+': '+(agent.state||'Not listening')).join('; ')+'.'+agents.filter(agent=>agent.unreachable&&agent.failure)
+      .map(agent=>' '+agent.failure+(chatGone.test(agent.failure)?` Reconnect it from the chat: crucible superagent connect --session "<current name>" --as ${agent.name}`:'')).join('')
     :!connected.some(agent=>agent.recent)?'Superagent: not seen recently. '+connected.map(agent=>agent.name+' '+ago(agent)).join('; ')+'.'
     :'';
   return {agents,down};
@@ -156,7 +159,7 @@ function saveWarnings(mount,state){
 // Warnings a restart or a dropped connection raises and clears within a minute: the header's connection state covers those
 // seconds, and the page shows them only once they last (the phone waits two minutes for the same ones).
 const passingReasons=new Set(['Temporal is unreachable.','The Factory worker is down.','The dashboard could not refresh Factory state.']);
-// A worker whose restarts fail is not passing: that warning shows at once (src/watch-events.ts dashboardBanner).
+// A worker whose restarts fail is not passing: that warning shows at once (src/superagent/watch-events.ts dashboardBanner).
 const passingLine=/^(Temporal is not reachable at |No Factory worker is running for this state\. (?!Factory worker restarts are failing\.|Factory worker restart is waiting because worker\.log could not record the attempt\.))/;
 export const warningSettleMs=60_000;
 
@@ -289,7 +292,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
     const reach=entry.reach,{chatUnreachable,stuck,resume}=reach,waking=superagent?.waking;
     const status=reachLabels[reach.state];
     return h('li',null,title(name,status,
-      reach.reachable?'listening':stuck||chatUnreachable?'unhandled':resume||superagent?'quiet':'',true),
+      reach.reachable&&!chatUnreachable?'listening':stuck||chatUnreachable?'unhandled':resume||superagent?'quiet':'',true),
       data([['Tool and wake method',[superagent?.tool,entry.method].filter(Boolean).join(' · ')],
         ['Scope',[entry.project,entry.goal].filter(Boolean).join(' / ')||'All goals'],['Events',entry.events.join(', ')],
         ['Last event',entry.lastEvent?h('a',{href:'/superagent?event='+encodeURIComponent(entry.lastEvent)},entry.lastEvent):'None'],
@@ -307,7 +310,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
         ]:[])]),
       paused&&superagent?h('p',{class:'muted'},'Paused by '+(superagent.pause?.by??'owner'),
         superagent.pause?.at?[' · ',date(h,superagent.pause.at)]:null):null,
-      entry.chat?.failure?h('p',{class:'superagent-escalated'},'chat unreachable: '+entry.chat.failure+(/ not found\./.test(entry.chat.failure)?
+      entry.chat?.failure?h('p',{class:'superagent-escalated'},'chat unreachable: '+entry.chat.failure+(chatGone.test(entry.chat.failure)?
         ' Reconnect it from the chat with: crucible superagent connect --session "<current name>" --as '+name:'')):null,
       entry.chat?.replacementFailures?.map(({session,reason})=>h('p',{class:'superagent-escalated'},
         'Previous chat '+session+' unreachable: '+reason)),
@@ -468,7 +471,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
     panel.down?h('p',{class:'superagent-down',role:'status'},panel.down)
       :h('p',{class:'superagent-up'},'Superagent: connected. Answer Needs you and give instructions in its chat.'),
     panel.agents.length?h('ul',{class:'superagent-items'},panel.agents.map(agent=>h('li',null,
-      title(agent.name,agent.connected?'Connected':'Not connected',agent.connected?agent.recent?'listening':'quiet':'unhandled'),
+      title(agent.name,agent.connected?'Connected':agent.unreachable?'Chat unreachable':'Not connected',agent.connected?agent.recent?'listening':'quiet':'unhandled'),
       data([['Chat',agent.chat??'No chat connected'],['Backend',agent.backend],
         ['Last reached Crucible',date(h,agent.lastSeen)],['Permissions',agent.permissions.join(', ')||'None'],
         ['Owner authority',ownerScope(agent.ownerProjects)],

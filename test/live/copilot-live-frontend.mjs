@@ -1,12 +1,12 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,existsSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {writeNativeLaunch} from '../../src/native-launch-environment.ts';
-import {handoverNativeFrontends} from '../../src/native-handover.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {inspectWorkerJob} from '../../src/windows-job.ts';
+import {writeNativeLaunch} from '../../src/platform/native-launch-environment.ts';
+import {handoverNativeFrontends} from '../../src/agents/native-handover.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../../src/platform/windows-job.ts';
 import {assertCopilotTestPolicy} from './copilot-test-policy.ts';
 import {assertCompletedCopilotSelection} from './copilot-foreground-policy.ts';
 import {cleanupCopilotForeground} from './copilot-foreground-cleanup.ts';
@@ -48,8 +48,8 @@ export function copilotLiveFrontend({store,control,directory,hc,until}){
    const boundary=events().length,attempt={name,label:control.root+':active-controls:'+name,job:randomUUID(),owner:join(directory,name+'-owner.json')};
    const request=join(directory,name+'-request.json'),entry=join(directory,name+'-entry.mjs');
    writeFileSync(request,JSON.stringify({state:control.state,project:control.project,intake:control.intake,startup:backend,startupRevision:store.selection().revision,cli:resolve('src/cli.ts')}));
-   writeFileSync(entry,`import {attachWorkerJob} from ${JSON.stringify(new URL('../../src/windows-job.ts',import.meta.url).href)};
-    import {processIdentity} from ${JSON.stringify(new URL('../../src/process-identity.ts',import.meta.url).href)};import {writeFileSync} from 'node:fs';
+   writeFileSync(entry,`import {attachWorkerJob} from ${JSON.stringify(new URL('../../src/platform/windows-job.ts',import.meta.url).href)};
+    import {processIdentity} from ${JSON.stringify(new URL('../../src/platform/process-identity.ts',import.meta.url).href)};import {writeFileSync} from 'node:fs';
     const identity=processIdentity(process.pid);attachWorkerJob(${JSON.stringify(attempt.job)},process.pid,identity);
     writeFileSync(${JSON.stringify(attempt.owner)},JSON.stringify({pid:process.pid,identity,job:${JSON.stringify(attempt.job)}}));
     await import(${JSON.stringify(new URL('../../src/native-frontend-worker.ts',import.meta.url).href)});`);

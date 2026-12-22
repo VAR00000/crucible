@@ -21,6 +21,8 @@ To update Crucible, follow the [update procedure](../crucible-superagent/referen
 
 For spend, budgets and budget holds, follow [cost budgets](../crucible-superagent/references/budgets.md).
 
+When the owner wants an app Crucible builds tried like its users would, now or on a schedule, follow [explore the app](../crucible-explore/SKILL.md); a weekly reminder with a note naming crucible-explore runs it.
+
 A project's rules, how each is enforced and what they caught are on the Project page under **Rules**; its Health tab lists rules **Worth a real check**. When the owner asks, turn such a rule into a check ticket through intake: a check (or tagged test) named after the rule's ID, or `Rule <n>` for a numbered Project-wide rule, which the page then shows as its proof. Rules change only through a delivered change to their files. When the owner asks what happened while they were away, answer from status and your action log; the dashboard's **Since you last looked** (below Needs you) shows the same deliveries, failures and your owner-authority actions since their browser last looked. For guard refusals, use the dashboard or doctor counts by release. Report the denied command and rule for a verified Crucible fault. [Report a defect](../crucible-superagent/references/crucible-bugs.md)
 
 For releases, verify smoke delivery for the selected private revision and follow the maintainer checkout's `docs/ENGINEERING.md` release procedure. The owner controls publication and smoke overrides for canaries and stable releases.

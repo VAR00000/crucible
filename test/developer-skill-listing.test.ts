@@ -4,12 +4,12 @@ import {mkdirSync,mkdtempSync,readdirSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {captureInstructions,developerSkillNames} from '../src/engineering-skills.ts';
-import {prepareClaudePlugin} from '../src/claude-worker.ts';
-import {nativeModelPlugin} from '../src/native-worker-model.ts';
-import {prepareCodexThread} from '../src/codex-session.ts';
-import {testModel} from '../src/test-model.ts';
-import type {Invocation} from '../src/herdr.ts';
+import {captureInstructions,developerSkillNames} from '../src/contracts/engineering-skills.ts';
+import {prepareClaudePlugin} from '../src/agents/claude-worker.ts';
+import {nativeModelPlugin} from '../src/agents/native-worker-model.ts';
+import {prepareCodexThread} from '../src/agents/codex-session.ts';
+import {testModel} from '../src/install/test-model.ts';
+import type {Invocation} from '../src/agents/herdr.ts';
 
 // Backend parity (invariant 12): every backend lists a Developer's own skills and the code graph, and every other role the whole catalog.
 const root=mkdtempSync(join(tmpdir(),'hf-skill-listing-')),instructions=captureInstructions(join(root,'state'));

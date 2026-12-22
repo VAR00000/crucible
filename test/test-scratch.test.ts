@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {dashboardNodeOptions} from '../src/dashboard-runtime.ts';
+import {dashboardNodeOptions} from '../src/dashboard/dashboard-runtime.ts';
 import assert from 'node:assert/strict';
 import childProcess,{execFile,spawn} from 'node:child_process';
 import {existsSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
@@ -11,9 +11,9 @@ import {test,type TestContext} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {once} from 'node:events';
 import {createSuiteScratch,finishSuiteScratch,reapStoppedSuites,reportBytes,reportLimit} from './suite-scratch.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {inspectTestLeftovers} from '../src/test-leftovers.ts';
-import {attachWorkerJob,inspectWorkerJob,stopOwnedProcess,workerJobMembership} from '../src/windows-job.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {inspectTestLeftovers} from '../src/install/test-leftovers.ts';
+import {attachWorkerJob,inspectWorkerJob,stopOwnedProcess,workerJobMembership} from '../src/platform/windows-job.ts';
 import {randomUUID} from 'node:crypto';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 import {buildHoldExecutable} from './hold-executable.ts';
@@ -511,7 +511,7 @@ test('options-only test commands preserve nested ownership and explicit test dir
   if(!await cleanupNestedTestScratch(root,controllers,owners,assertionsPassed))throw Error('Nested test invocation shutdown or assertions are uncertain; preserve fixture scratch');
  });
  mkdirSync(join(root,'test'));mkdirSync(join(root,'other'));
- const marker=join(root,'selected'),windowsJobUrl=new URL('../src/windows-job.ts',import.meta.url).href,identityUrl=new URL('../src/process-identity.ts',import.meta.url).href;
+ const marker=join(root,'selected'),windowsJobUrl=new URL('../src/platform/windows-job.ts',import.meta.url).href,identityUrl=new URL('../src/platform/process-identity.ts',import.meta.url).href;
  writeFileSync(join(root,'test/selected.test.ts'),`import {test} from 'node:test';import {writeFileSync} from 'node:fs';test('included',async()=>{const owner=process.env.HERDR_FACTORY_CHECK_OWNER!;const [id,ownerPid,ownerIdentity]=owner.split('|');const [{workerJobMembership},{processIdentity}]=await Promise.all([import(${JSON.stringify(windowsJobUrl)}),import(${JSON.stringify(identityUrl)})]);const observedIdentity=processIdentity(process.pid);const ownerObservedIdentity=processIdentity(Number(ownerPid));const ownMembership=observedIdentity?workerJobMembership(id!,process.pid,observedIdentity):'identity-unavailable';const ownerMembership=workerJobMembership(id!,Number(ownerPid),ownerIdentity!);const observation={ownerId:id,ownerPid:Number(ownerPid),ownerIdentity,ownerObservedIdentity,ownerMembership,pid:process.pid,identity:observedIdentity,membership:ownMembership};writeFileSync(${JSON.stringify(marker)},JSON.stringify(observation));if(ownerObservedIdentity!==ownerIdentity||ownerMembership!=='owned'||!observedIdentity||ownMembership!=='owned')throw Error('Nested test process lacks its exact owned containment: '+JSON.stringify(observation));});`);
  writeFileSync(join(root,'other/trap.test.mjs'),`import {test} from 'node:test';test('included',()=>{throw Error('Recursive discovery escaped the explicit test directory');});`);
  const env:NodeJS.ProcessEnv={...process.env,TEMP:root,TMP:root,TMPDIR:root};delete env.NODE_TEST_CONTEXT;

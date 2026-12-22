@@ -1,13 +1,13 @@
-import {lstatSync,mkdirSync,readFileSync,statSync} from 'node:fs';
+import {mkdirSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {FactoryStore,RunnerOwner,TemporalWorkerBinding} from './store.ts';
-import {canonicalPath,samePath} from './path-identity.ts';
-import {stateIdentity} from './state-home.ts';
-import {processIdentity} from './process-identity.ts';
-import {factoryTaskQueue} from './worker-queue.ts';
+import {canonicalPath,samePath} from './platform/path-identity.ts';
+import {stateIdentity} from './platform/state-home.ts';
+import {activationHeld,} from './platform/activation-marker.ts';
+import {factoryTaskQueue} from './runtime/worker-queue.ts';
 
 export const workerInstallation = fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'../':'../../',import.meta.url));
 
@@ -38,22 +38,10 @@ export function assertWorkerOwner(state:string,owner:RunnerOwner):void {
   if(!ownsWorker(state,owner)) throw Error('The Factory worker is owned by another checkout or its state ownership could not be verified');
 }
 
-export const activationMarker = (root:string) => join(root,'.factory','activate.lock');
+export {activationMarker} from './platform/activation-marker.ts';
 
 export function activationInProgress(root=workerInstallation):boolean {
-  const path=activationMarker(root);
-  const entry=lstatSync(path,{throwIfNoEntry:false});
-  if(!entry) return false;
-  // The old activator owns a directory marker. Unrecognized markers also belong to someone else.
-  if(!entry.isFile()||entry.size>1024) return true;
-  let marker:{pid?:number;identity?:string}|null;
-  try {marker=JSON.parse(readFileSync(path,'utf8'));}
-  catch(error) {
-    return (error as NodeJS.ErrnoException).code!=='ENOENT';
-  }
-  const pid=marker?.pid, identity=marker?.identity;
-  if(typeof pid!=='number'||!Number.isSafeInteger(pid)||pid<=0||typeof identity!=='string'||!/^\d+$/.test(identity)) return true;
-  return processIdentity(pid)===identity;
+  return activationHeld(root);
 }
 
 /** Separate SQLite lock, so the child can claim the runner and a killed launcher releases the startup gate. */

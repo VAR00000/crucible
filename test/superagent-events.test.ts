@@ -2,11 +2,11 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
-import type {WatchCandidate,WatchEvent} from '../src/watch-events.ts';
-import {chatMessage} from '../src/superagent-chat.ts';
-import {chatSessionRun} from '../src/superagent-cli.ts';
-import {hashSuperagentToken} from '../src/superagent-queue.ts';
-import type {WatchQueue} from '../src/watch-queue.ts';
+import type {WatchCandidate,WatchEvent} from '../src/superagent/watch-events.ts';
+import {chatMessage} from '../src/superagent/superagent-chat.ts';
+import {chatSessionRun} from '../src/superagent/superagent-cli.ts';
+import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
+import type {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {fixture,limits} from './superagent-fixture.ts';
 
 const start=Date.UTC(2026,11,15,8);

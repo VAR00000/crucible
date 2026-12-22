@@ -2,13 +2,13 @@ import {DatabaseSync} from 'node:sqlite';
 import {realpathSync} from 'node:fs';
 import {join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
-import {GitDelivery} from '../git.ts';
+import {GitDelivery} from '../project/git.ts';
 import {publicationOwnership} from './publication-ownership.mjs';
 import {sweepClosedPublication} from './publication-sweep.mjs';
 import {notifySlotChange} from './goal-admission.ts';
-import {MachineLeases} from '../machine-leases.ts';
-import {machineLeasesEnabled} from '../machine-lease-settings.ts';
-import {leaseAdmissionBlocker,MINIMUM_PRESSURE_PAUSE} from '../parallelism.ts';
+import {MachineLeases} from '../runtime/machine-leases.ts';
+import {machineLeasesEnabled} from '../runtime/machine-lease-settings.ts';
+import {leaseAdmissionBlocker,MINIMUM_PRESSURE_PAUSE} from '../runtime/parallelism.ts';
 
 const slotSchema=`CREATE TABLE IF NOT EXISTS temporal_outcome_slots (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL UNIQUE,route TEXT NOT NULL,

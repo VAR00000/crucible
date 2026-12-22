@@ -4,11 +4,11 @@ import {randomUUID} from 'node:crypto';
 import {mkdirSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
-import type {WatchCandidate} from '../src/watch-events.ts';
-import {factoryPaused,resumeGraceMs} from '../src/factory-downtime.ts';
-import {hashSuperagentToken} from '../src/superagent-queue.ts';
-import {renderResume} from '../src/superagent-resume.ts';
-import type {WatchQueue} from '../src/watch-queue.ts';
+import type {WatchCandidate} from '../src/superagent/watch-events.ts';
+import {factoryPaused,resumeGraceMs} from '../src/superagent/factory-downtime.ts';
+import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
+import {renderResume} from '../src/superagent/superagent-resume.ts';
+import type {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {fixture,limits} from './superagent-fixture.ts';
 
 const hour=3_600_000,start=Date.UTC(2026,11,14,18);

@@ -63,11 +63,11 @@ function skillListing(plugin){
 }
 
 export async function measureDeveloperContext({workspace}={}){
-  const {copilotCommand}=await import('../src/copilot.ts');
-  const {captureInstructions}=await import('../src/engineering-skills.ts');
-  const {loadProject}=await import('../src/project.ts');
-  const {installNativeSkills}=await import('../src/engineering-skills.ts');
-  const {indexedGraphNote}=await import('../src/codebase-memory-hooks.ts');
+  const {copilotCommand}=await import('../src/agents/copilot.ts');
+  const {captureInstructions}=await import('../src/contracts/engineering-skills.ts');
+  const {loadProject}=await import('../src/project/project.ts');
+  const {installNativeSkills}=await import('../src/contracts/engineering-skills.ts');
+  const {indexedGraphNote}=await import('../src/memory/codebase-memory-hooks.ts');
   const scratch=mkdtempSync(join(tmpdir(),'developer-context-state-'));
   const repo=workspace??fixtureWorkspace();
   try{

@@ -1,6 +1,6 @@
 import './require-harness.ts';
-import {checkRecordPath} from '../src/check-records.ts';
-import {testModel} from '../src/test-model.ts';
+import {checkRecordPath} from '../src/checks/check-records.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import {test} from 'node:test';
@@ -10,15 +10,15 @@ import {fileURLToPath} from 'node:url';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {HerdrAdapter,type Handle} from '../src/herdr.ts';
-import {serializedCheck,checkWorkspaceKey} from '../src/serialized-check.ts';
-import {inspectWorkerJob,stopOwnedProcess} from '../src/windows-job.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {nativeLaunchFingerprint,writeNativeLaunch} from '../src/native-launch-environment.ts';
+import {HerdrAdapter,type Handle} from '../src/agents/herdr.ts';
+import {serializedCheck,checkWorkspaceKey} from '../src/checks/serialized-check.ts';
+import {inspectWorkerJob,stopOwnedProcess} from '../src/platform/windows-job.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {nativeLaunchFingerprint,writeNativeLaunch} from '../src/platform/native-launch-environment.ts';
 import {claimFixtureController,prepareFixtureController} from './live/fixture-controller.ts';
 import {FactoryStore} from '../src/store.ts';
-import {assertRunnerNativeEnvironment} from '../src/chat.ts';
-import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
+import {assertRunnerNativeEnvironment} from '../src/agents/chat.ts';
+import {defaultHerdrCorePath} from '../src/agents/herdr-core-path.ts';
 
 const core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
 const coreSkip=herdrCoreSkip||(process.platform!=='win32'?'Requires native Windows':!existsSync(core)&&`Herdr Core CLI is missing at ${core}`);
@@ -95,7 +95,7 @@ test('stopping a check also contains its Core-created worker and preserves an un
  {skip:coreSkip},async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-check-core-')),workspace=join(root,'repo');mkdirSync(workspace);
  const marker=join(root,'worker.json'),payload=join(root,'payload.mjs');
- writeFileSync(payload,`import {HerdrAdapter} from ${JSON.stringify(new URL('../src/herdr.ts',import.meta.url).href)};
+ writeFileSync(payload,`import {HerdrAdapter} from ${JSON.stringify(new URL('../src/agents/herdr.ts',import.meta.url).href)};
  import {writeFileSync} from 'node:fs';
  const handle=await new HerdrAdapter(${JSON.stringify(core)}).launch({id:crypto.randomUUID(),directory:${JSON.stringify(join(root,'worker'))},
  cwd:${JSON.stringify(workspace)},executable:process.execPath,args:['-e','setInterval(()=>{},1000)'],timeoutMs:0});
@@ -135,9 +135,9 @@ test('an abruptly exited live fixture controller stops its Core worker without s
  const marker=join(root,'controller-worker.json'),script=join(root,'fixture-controller.mjs'),control={id:'lifecycle-test',mode:'codex'};
  writeFileSync(join(root,'control.json'),JSON.stringify(control,null,2));
  const workerId=crypto.randomUUID(),workerDirectory=join(root,'fixture-worker');
- writeFileSync(script,`import {HerdrAdapter} from ${JSON.stringify(new URL('../src/herdr.ts',import.meta.url).href)};
+ writeFileSync(script,`import {HerdrAdapter} from ${JSON.stringify(new URL('../src/agents/herdr.ts',import.meta.url).href)};
  import {claimFixtureController,prepareFixtureController} from ${JSON.stringify(new URL('./live/fixture-controller.ts',import.meta.url).href)};
- import {nativeLaunchFingerprint} from ${JSON.stringify(new URL('../src/native-launch-environment.ts',import.meta.url).href)};
+ import {nativeLaunchFingerprint} from ${JSON.stringify(new URL('../src/platform/native-launch-environment.ts',import.meta.url).href)};
  import {writeFileSync} from 'node:fs';
  const root=${JSON.stringify(root)},control=${JSON.stringify(control)},launchFingerprint=nativeLaunchFingerprint(),claim=prepareFixtureController(root,control);claimFixtureController(claim);const workerFingerprint=nativeLaunchFingerprint(claim.environment);
  if(nativeLaunchFingerprint()!==launchFingerprint)throw Error('Fixture controller changed the native launch environment');
@@ -196,7 +196,7 @@ test('normal fixture controller completion leaves no Core worker or watcher behi
  const control={id:'normal-completion-test'},script=join(root,'fixture-controller.mjs'),done=join(root,'done.json');
  writeFileSync(join(root,'control.json'),JSON.stringify(control,null,2));
  const workerId=crypto.randomUUID(),workerDirectory=join(root,'fixture-worker'),payload=join(root,'payload.txt');
- writeFileSync(script,`import {HerdrAdapter} from ${JSON.stringify(new URL('../src/herdr.ts',import.meta.url).href)};
+ writeFileSync(script,`import {HerdrAdapter} from ${JSON.stringify(new URL('../src/agents/herdr.ts',import.meta.url).href)};
  import {claimFixtureController,prepareFixtureController} from ${JSON.stringify(new URL('./live/fixture-controller.ts',import.meta.url).href)};
  import {writeFileSync} from 'node:fs';import {setTimeout as delay} from 'node:timers/promises';
  const root=${JSON.stringify(root)},control=${JSON.stringify(control)},claim=prepareFixtureController(root,control);claimFixtureController(claim);

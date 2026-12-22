@@ -6,8 +6,8 @@ import {mkdtempSync,writeFileSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {FactoryStore} from '../src/store.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 
 function fixture(){
  const root=mkdtempSync(join(tmpdir(),'hf-followup-goal-')),store=new FactoryStore(join(root,'factory.sqlite'));

@@ -48,6 +48,10 @@ The investigation route reads a declared environment instead of guessing: the Or
 
 When a defect only shows in a real environment, propose an environment check in the brief or setup: a check in `checks` with `"environment": "<profile>"` and a command that reproduces the failure, such as a smoke script. The Runner runs it after the local checks pass; its failure goes to the Developer as a finding, and an unreachable environment or a tool missing on the Runner is retried without using a repair round. Checks against one profile run one at a time. Only `unattended` and `read-only` profiles can have one, and a check against a `read-only` profile only reads. Saving it is a setup change the owner approves.
 
+## Explore the app
+
+A profile that lists a browser MCP server as a `read` tool, such as a local preview, lets the superagent walk the app's `docs/journeys.md` like its users ([explore](../../crucible-explore/SKILL.md)). Exploring only reads (no form submitted, no data changed) unless the profile is `unattended`, lists the browser tool as `write` and reaches an environment only this project uses; then the owner's request or the reminder they asked for covers acting as a user there. It never explores an `ask-first` profile.
+
 ## Never in a shared environment
 
 Changing data in a shared environment and deploying to it stay with the owner or a supervised agent. Never run a `write` tool against an environment, at any level, unless the owner asked for that exact action.

@@ -1,21 +1,21 @@
 // Decisions of the ticket workflow that use no Temporal API: plain functions, unit-tested without a server (#971).
-import type {Invocation} from '../herdr.ts';
+import type {Invocation} from '../agents/herdr.ts';
 import type {InvocationLocation,InvocationOutcome,TicketRun,ChangedFile,Review,OwnerHold,Verification,RejectedAttempt,Policy,RepairCheck,AttemptPhase,TriageAutoApplyDecision,TriageSettlement,Deadline,UnavailablePass,Delivery,TransportCause,CheckReceiptOrigin,CheckObservation,PassedCheckReview} from './invocation-types.ts';
-import {suffixedArtifactDirectory,artifactComponentStart} from '../temporal-planning-artifact.ts';
+import {suffixedArtifactDirectory,artifactComponentStart} from '../work/temporal-planning-artifact.ts';
 import {specificFinding} from './outcome-reason.ts';
-import {fileScopeImpact,type ChangeImpact} from '../change-impact.ts';
+import {fileScopeImpact,type ChangeImpact} from '../checks/change-impact.ts';
 import {waitAtPauseBoundary,} from './invocation-control.ts';
-import type {LedgerView} from '../findings-ledger.ts';
-import {answers,keptAcceptance,type NarrowingRequest,type NarrowingEvidence,type AskOwner,type RulingReview,type DecisionRecord,type Ruling,type Split} from '../orchestrator-triage.ts';
-import {PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,temporalErrorSignatures,CRUCIBLE_GUARD_DENIED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,CHECK_FIXTURE_PREREQUISITE,PLANNING_ARCHITECTURE_CHANGED} from '../temporal-evidence-signatures.ts';
-import {nativeModelArgs} from '../native-model.ts';
+import type {LedgerView} from '../checks/findings-ledger.ts';
+import {answers,keptAcceptance,type NarrowingRequest,type NarrowingEvidence,type AskOwner,type RulingReview,type DecisionRecord,type Ruling,type Split} from '../checks/orchestrator-triage.ts';
+import {PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,temporalErrorSignatures,CRUCIBLE_GUARD_DENIED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,CHECK_FIXTURE_PREREQUISITE,PLANNING_ARCHITECTURE_CHANGED} from '../contracts/temporal-evidence-signatures.ts';
+import {nativeModelArgs} from '../agents/native-model.ts';
 import {startTicketAttempt} from './ticket-state.ts';
-import type {TemporalLifecycleEvent} from '../temporal-workflow-reports.ts';
-import {MERGE_CONFLICT_STAGE,submissionRejection,SENT_BACK_STAGE,eligibleNarrowing,nextLoopAction,type RepairKinds} from '../loop-controller.ts';
-import {DEFAULT_OWNER_TIMEOUT_HOURS,MILLISECONDS_PER_HOUR} from '../owner-hold.ts';
-import type {SourceVerdictReference} from '../source-verdict.ts';
-import {checksForStage} from '../check-stages.ts';
-import {busyCheckOutput,busyCheckEndpoint,ENVIRONMENT_UNAVAILABLE_EXIT,environmentUnavailableOutput} from '../check-resource-output.ts';
+import type {TemporalLifecycleEvent} from '../work/temporal-workflow-reports.ts';
+import {MERGE_CONFLICT_STAGE,submissionRejection,SENT_BACK_STAGE,eligibleNarrowing,nextLoopAction,type RepairKinds} from '../work/loop-controller.ts';
+import {DEFAULT_OWNER_TIMEOUT_HOURS,MILLISECONDS_PER_HOUR} from '../contracts/owner-hold.ts';
+import type {SourceVerdictReference} from '../checks/source-verdict.ts';
+import {checksForStage} from '../checks/check-stages.ts';
+import {busyCheckOutput,busyCheckEndpoint,ENVIRONMENT_UNAVAILABLE_EXIT,environmentUnavailableOutput} from '../checks/check-resource-output.ts';
 import type {prepareAggregateGoalReview,AggregateReviewBinding} from './goal-preparation.ts';
 
 export const invocationOptions={startToCloseTimeout:'4 hours',heartbeatTimeout:'5 seconds',cancellationType:'WAIT_CANCELLATION_COMPLETED',

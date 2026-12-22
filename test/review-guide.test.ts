@@ -5,8 +5,8 @@ import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {readInvocationInput} from '../src/invocation-input.ts';
-import {reviewGuideAt} from '../src/review-guide.ts';
+import {readInvocationInput} from '../src/contracts/invocation-input.ts';
+import {reviewGuideAt} from '../src/checks/review-guide.ts';
 // @ts-expect-error The activity is plain JavaScript.
 import {prepareSourceVerification} from '../src/temporal/contribution-input.mjs';
 

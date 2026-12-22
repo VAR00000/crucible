@@ -6,10 +6,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {FactoryStore} from '../src/store.ts';
-import {copilotCommand,copilotIntakeCommand} from '../src/copilot.ts';
-import {backendAgentCommand,backendIntakeCommand} from '../src/backend-command.ts';
-import type {BackendConfiguration} from '../src/backend-config.ts';
-import {CODEBASE_MEMORY_TOOLS,codebaseMemoryCacheRoot,codebaseMemoryProviderArgs,codebaseMemoryRuntimeRoot} from '../src/codebase-memory.ts';
+import {copilotCommand,copilotIntakeCommand} from '../src/agents/copilot.ts';
+import {backendAgentCommand,backendIntakeCommand} from '../src/agents/backend-command.ts';
+import type {BackendConfiguration} from '../src/agents/backend-config.ts';
+import {CODEBASE_MEMORY_TOOLS,codebaseMemoryCacheRoot,codebaseMemoryProviderArgs,codebaseMemoryRuntimeRoot} from '../src/memory/codebase-memory.ts';
 
 function fixture(){
  const root=mkdtempSync(join(tmpdir(),'hf-backend-command-'));

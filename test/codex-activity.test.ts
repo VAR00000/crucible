@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {describeCodexItem} from '../src/codex-activity.ts';
+import {describeCodexItem} from '../src/agents/codex-activity.ts';
 
 test('Codex worker items read like the Claude tail',()=>{
  assert.equal(describeCodexItem({type:'commandExecution',command:'"C:\\WINDOWS\\powershell.exe" -Command \'npm test\''},false),'Running tests');
@@ -10,7 +10,7 @@ test('Codex worker items read like the Claude tail',()=>{
 });
 
 test('684 a shell command reads as its kind of work, with the command as run kept for the details',async()=>{
-  const {describeCommand,rawCommand}=await import('../src/command-description.ts');
+  const {describeCommand,rawCommand}=await import('../src/platform/command-description.ts');
   const cases:[string,string][]=[
     ['npm test -- test/a.test.ts','Running tests'],
     ['cd "D:/trees/id/work" && node --test test/a.test.ts','Running tests'],

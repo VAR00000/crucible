@@ -5,8 +5,8 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {test} from 'node:test';
-import {captureInstructions,readInstructionResource} from '../src/engineering-skills.ts';
-import {nativeModelPlugin} from '../src/native-worker-model.ts';
+import {captureInstructions,readInstructionResource} from '../src/contracts/engineering-skills.ts';
+import {nativeModelPlugin} from '../src/agents/native-worker-model.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 
 test('native worker plugin exposes adapted TDD and its pinned supporting files to native skill discovery',()=>{
@@ -32,11 +32,11 @@ test('adapted methods retain their assigned bytes across installation updates an
  const root=mkdtempSync(join(tmpdir(),'hf-adapted-skills-')),install=join(root,'install');
  try{
   mkdirSync(join(install,'src'),{recursive:true});
-  for(const module of ['engineering-skills.ts','remove-owned-directory.ts','path-identity.ts','windows-job.ts','project-git-environment.ts','windows-long-paths.ts','helper-executable.ts'])
-   cpSync(resolve('src',module),join(install,'src',module));
+  for(const module of ['contracts/engineering-skills.ts','platform/remove-owned-directory.ts','platform/path-identity.ts','platform/windows-job.ts','platform/project-git-environment.ts','platform/windows-long-paths.ts','platform/helper-executable.ts'])
+   cpSync(resolve('src',module),join(install,'src',module),{recursive:true});
   copyBuiltWindowsJob(install);
   for(const directory of ['prompts','skills'])cpSync(resolve(directory),join(install,directory),{recursive:true});
-  const methods=await import(pathToFileURL(join(install,'src/engineering-skills.ts')).href);
+  const methods=await import(pathToFileURL(join(install,'src/contracts/engineering-skills.ts')).href);
   const assigned=methods.captureInstructions(root),before=methods.engineeringMethods('developer',assigned).prompt;
   const path=join(install,'skills/worker/implement/SKILL.md'),original=readFileSync(path,'utf8');
   writeFileSync(path,original+'\nUpdated implementation method.\n');

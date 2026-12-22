@@ -1,16 +1,16 @@
 // The final goal review a ticket workflow runs for its goal (#971).
 import type {GoalManifest,InvocationOutcome,AwaitFinalReviewEvidence,ReviewWait} from './invocation-types.ts';
 import type {AggregateReviewOutcome,prepareAggregateGoalReview,AggregateReviewBinding,} from './goal-preparation.ts';
-import type {Invocation} from '../herdr.ts';
-import {finalReviewCorrection,finalReviewCouldNotRun,type FinalReviewResult,type FinalReviewUnavailable} from '../final-review.ts';
+import type {Invocation} from '../agents/herdr.ts';
+import {finalReviewCorrection,finalReviewCouldNotRun,type FinalReviewResult,type FinalReviewUnavailable} from '../work/final-review.ts';
 import {CancellationScope,upsertMemo,uuid4,isCancellation,patched} from '@temporalio/workflow';
 import {retiredPatch} from './retired-patches.ts';
 import {finalReviewStop,boundedFinalReviewActivities,stageConformanceActivities} from './invocation-activities.ts';
 import {invocationLocation,underlyingFailureMessage,incompleteModelTurn,incompleteTwice,aggregateReviewBinding,finalReviewWindow} from './ticket-decisions.ts';
-import type {AssignmentWait} from '../assignment-result.ts';
+import type {AssignmentWait} from '../work/assignment-result.ts';
 import {retryModelInvocation,decidedPatch,correctionInvocation} from './ticket-run-steps.ts';
-import {TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../temporal-evidence-signatures.ts';
-import {DEFAULT_OWNER_TIMEOUT_HOURS,MILLISECONDS_PER_HOUR} from '../owner-hold.ts';
+import {TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../contracts/temporal-evidence-signatures.ts';
+import {DEFAULT_OWNER_TIMEOUT_HOURS,MILLISECONDS_PER_HOUR} from '../contracts/owner-hold.ts';
 
 export async function runFinalGoalReview(manifest:GoalManifest,outcomes:AggregateReviewOutcome[],
   executeVerifier:(spec:Invocation)=>Promise<InvocationOutcome>,awaitEvidence:AwaitFinalReviewEvidence,

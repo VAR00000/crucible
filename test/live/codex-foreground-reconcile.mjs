@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 // Reconcile retained native observations after a fixture observation window.
 // Never starts a model turn; it resumes only an already-completed captured turn.
 import assert from 'node:assert/strict';
@@ -8,10 +8,10 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {FactoryStore} from '../../src/store.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {inspectWorkerJob} from '../../src/windows-job.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../../src/platform/windows-job.ts';
 import {nativeDiscussionEvidence} from './codex-foreground-evidence.ts';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 const root=resolve(process.argv[2]),json=file=>JSON.parse(readFileSync(file,'utf8')),state=join(root,'state');
 const store=new FactoryStore(join(state,'factory.sqlite')),run=promisify(execFile),core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();

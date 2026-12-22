@@ -2,8 +2,8 @@ import {createHash,randomBytes,createECDH} from 'node:crypto';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {OwnerNotifications} from '../../src/owner-notifications.ts';
-import {dashboardBanner} from '../../src/watch-events.ts';
+import {OwnerNotifications} from '../../src/superagent/owner-notifications.ts';
+import {dashboardBanner} from '../../src/superagent/watch-events.ts';
 
 /*
  * The owner-attention oracle: what the owner sees on the dashboard and on their phone, after every day-in-the-life step.
@@ -37,7 +37,7 @@ export function glanceProblems(view){
     if(!states.has(goal.state))problems.push(`status word the dashboard does not define: ${describe(goal)}`);
     // Two rows that disagree about the same goal: the owner cannot tell which one is true. The dashboard lists a goal's open question
     // under Needs you as its own "question" row beside the goal's running row, and a delivered goal with a need under Needs you
-    // beside its history row (src/dashboard-model.ts): those copies are the layout, not a second status.
+    // beside its history row (src/dashboard/dashboard-model.ts): those copies are the layout, not a second status.
     const words=new Set(seen.filter(row=>!(row.section==='needsYou'&&seen.length>1&&(row.goal.state==='question'||ended.has(row.goal.state))))
       .map(row=>row.goal.state));
     if(words.size>1)problems.push(`two statuses for one goal: ${id} shows ${seen.map(row=>`${row.goal.state} under ${row.section}`).join(' and ')}`);
@@ -121,13 +121,13 @@ export class OwnerAttention {
     const goalOf=new Map(queue.superagents.snapshot(now,[],false,true).events.map(item=>[item.event.id,item.event.goal]));
     const batch=queue.wakeEventsAfter(this.cursor);
     this.cursor=batch.cursor;
-    // A hold that closed before this poll never reaches the phone: the store drops it (src/owner-notifications.ts observe).
+    // A hold that closed before this poll never reaches the phone: the store drops it (src/superagent/owner-notifications.ts observe).
     const holds=batch.events.flatMap(event=>event.hold?[event.hold]:[]);
     const live=new Set(holds.length?queue.wakeEventsAfter(batch.cursor,holds).live:[]);
     const byId=new Map([...view.history,...view.drafts,...view.running,...view.needsYou].map(goal=>[goal.id,goal]));
     const polled=[];
     for(const event of batch.events){
-      // What the notification store enqueues for a phone: owner wakes whose hold is still open (src/owner-notifications.ts observe).
+      // What the notification store enqueues for a phone: owner wakes whose hold is still open (src/superagent/owner-notifications.ts observe).
       if(event.hold===0||!event.ownerWake||event.hold&&(event.kind==='needs-owner'||event.kind==='stalled')&&!live.has(event.hold))continue;
       const goalId=goalOf.get(event.id),goal=goalId&&byId.get(goalId);
       this.wakes.push({label,kind:event.kind,goal:goalId,reason:event.reason});

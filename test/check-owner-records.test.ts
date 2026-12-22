@@ -6,9 +6,9 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {pruneDeadCheckOwners} from '../src/check-owner-records.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {attachWorkerJob,inspectWorkerJob} from '../src/windows-job.ts';
+import {pruneDeadCheckOwners} from '../src/checks/check-owner-records.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {attachWorkerJob,inspectWorkerJob} from '../src/platform/windows-job.ts';
 
 /*
  * Live run: the host lost power while a check ran. After the reboot the check's owner record named a process that no longer existed

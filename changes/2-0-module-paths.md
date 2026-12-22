@@ -1,0 +1,1 @@
+- The source layout check also verifies paths built from a file's own folder, ahead of the module move. Developer tooling only.

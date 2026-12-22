@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {linkSync,mkdirSync,mkdtempSync,readFileSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
@@ -7,10 +7,10 @@ import {tmpdir} from 'node:os';
 import {basename,join,relative} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import type {Invocation} from '../src/herdr.ts';
-import {evaluateMvpHook,type HookProvider,type MvpHookPolicy} from '../src/mvp-hook.ts';
-import {prepareMvpHooks} from '../src/mvp-native-hooks.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import type {Invocation} from '../src/agents/herdr.ts';
+import {evaluateMvpHook,type HookProvider,type MvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {prepareMvpHooks} from '../src/guard/mvp-native-hooks.ts';
 import {runMvpHookFixture} from './mvp-hook-process-fixture.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';

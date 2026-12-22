@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {appendFileSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {codexLog,describeTool,replyProse,roleLog} from '../src/dashboard-activity.ts';
+import {codexLog,describeTool,replyProse,roleLog} from '../src/dashboard/dashboard-activity.ts';
 
 test('tool requests read as plain actions with worktree-relative paths',()=>{
   assert.equal(describeTool({name:'Bash',arguments:{command:'npm test -- test/a.test.ts\nsecond line'}}),'Running tests');
@@ -22,6 +22,7 @@ test('a reply keeps its prose and drops the trailing JSON result',()=>{
   assert.equal(replyProse('I passed candidate `031eda5` with no blocking findings.\n\n'+verdict),'I passed candidate `031eda5` with no blocking findings.');
   assert.equal(replyProse('Summary first.\n\n```json\n'+verdict+'\n```'),'Summary first.');
   assert.equal(replyProse(verdict),'Returned a passing verdict');
+  assert.equal(replyProse(String.raw`{"candidate":"abc","pass":true,"summary":"it\'s ok"}`),'Returned a passing verdict');
   assert.equal(replyProse(JSON.stringify({candidate:'abc',pass:false,findings:['a','b'],evidence:[]})),'Returned a rejecting verdict with 2 findings');
   assert.equal(replyProse(JSON.stringify({candidate:'0123456789'})),'Submitted candidate 0123456');
   assert.equal(replyProse('Plain status update.'),'Plain status update.');
@@ -69,7 +70,7 @@ test('stdout and the Codex journal retain substantive work across a skill announ
 test('a long Codex command stays the tail after its output pushes item/started beyond one read window, and growth is read incrementally',async()=>{
   const {mkdtempSync,writeFileSync,appendFileSync,rmSync}=await import('node:fs');
   const {tmpdir}=await import('node:os');const {join}=await import('node:path');
-  const {codexLog}=await import('../src/dashboard-activity.ts');
+  const {codexLog}=await import('../src/dashboard/dashboard-activity.ts');
   const directory=mkdtempSync(join(tmpdir(),'hf-codex-journal-'));
   try{
     const journal=join(directory,'codex-events.jsonl'),delta=JSON.stringify({method:'item/commandExecution/outputDelta',params:{threadId:'t',itemId:'b',delta:'x'.repeat(900)}})+'\n';
@@ -85,7 +86,7 @@ test('a long Codex command stays the tail after its output pushes item/started b
 });
 
 test('an unterminated journal record is never kept beyond its cap, and the next record still reads',async()=>{
-  const {codexLog,journalPartialBytes,JOURNAL_PARTIAL_LIMIT}=await import('../src/dashboard-activity.ts');
+  const {codexLog,journalPartialBytes,JOURNAL_PARTIAL_LIMIT}=await import('../src/dashboard/dashboard-activity.ts');
   const directory=mkdtempSync(join(tmpdir(),'hf-codex-partial-'));
   try{
     const journal=join(directory,'codex-events.jsonl');

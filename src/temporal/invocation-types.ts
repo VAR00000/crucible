@@ -1,33 +1,34 @@
 // Types of the ticket (assignment) workflow in invocation-workflow.ts (#971).
-import type {Invocation,VerificationTiming} from '../herdr.ts';
-import type {CostAdmission} from '../invocation-cost.ts';
-import type {TemporalLifecycleEvent} from '../temporal-workflow-reports.ts';
-import type {MvpReviewBinding} from '../mvp-verdict.ts';
-import type {ClosedCase} from '../closed-cases.ts';
-import type {TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,RECOVERED_VERIFIER_PAUSED} from '../temporal-evidence-signatures.ts';
-import type {TicketCriterionEvidence} from '../ticket-need.ts';
-import type {SourceVerdictReference} from '../source-verdict.ts';
-import type {LedgerNote,LedgerView,emptyLedger} from '../findings-ledger.ts';
+import type {Invocation,VerificationTiming} from '../agents/herdr.ts';
+import type {CostAdmission} from '../runtime/invocation-cost.ts';
+import type {TemporalLifecycleEvent} from '../work/temporal-workflow-reports.ts';
+import type {MvpReviewBinding} from '../guard/mvp-verdict.ts';
+import type {ClosedCase} from '../checks/closed-cases.ts';
+import type {TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,RECOVERED_VERIFIER_PAUSED} from '../contracts/temporal-evidence-signatures.ts';
+import type {TicketCriterionEvidence} from '../contracts/ticket-need.ts';
+import type {SourceVerdictReference} from '../checks/source-verdict.ts';
+import type {LedgerNote,LedgerView,emptyLedger} from '../checks/findings-ledger.ts';
 import type {invocationProof} from './invocation-workflow.ts';
-import type {Suggestion as TriageSuggestion,RulingReview,OwnerRuleCard,NarrowingEvidence,NarrowingRequest,TriageStop,TriageContext,NarrowedTicket,DecisionRecord,Split} from '../orchestrator-triage.ts';
-import type {CiCheck,CiReceipt} from '../ci-check.ts';
-import type {ChangeImpact} from '../change-impact.ts';
-import type {SourceRejection} from '../source-repair-review.ts';
-import type {Project} from '../project.ts';
-import type {BackendSelection} from '../backend-config.ts';
-import type {RecoveryReaderBinding} from '../recovery-evidence.ts';
-import type {Assignment} from '../assignments.ts';
+import type {Suggestion as TriageSuggestion,RulingReview,OwnerRuleCard,NarrowingEvidence,NarrowingRequest,TriageStop,TriageContext,NarrowedTicket,DecisionRecord,Split} from '../checks/orchestrator-triage.ts';
+import type {CiCheck,CiReceipt} from '../checks/ci-check.ts';
+import type {ChangeImpact} from '../checks/change-impact.ts';
+import type {SourceRejection} from '../checks/source-repair-review.ts';
+import type {Project} from '../project/project.ts';
+import type {BackendSelection} from '../agents/backend-config.ts';
+import type {RecoveryReaderBinding} from '../checks/recovery-evidence.ts';
+import type {Assignment} from '../state/assignments.ts';
 import type {AggregateOutcomeEvidence} from './goal-preparation.ts';
 import type {LivePatch} from './live-patches.ts';
 import type {TicketIntegrationGroup,TicketIntegrationMember,TicketIntegrationStep,IntegrationUpdate} from './ticket-integration.ts';
-import type {RepairKinds,LoopController} from '../loop-controller.ts';
-import type {CheckContention} from '../shared-check.ts';
-import type {BuildStepEvidence} from '../project-check-step.ts';
-import type {FinalReviewResult} from '../final-review.ts';
-import type {ModelChoice} from '../native-model.ts';
+import type {RepairKinds,LoopController} from '../work/loop-controller.ts';
+import type {CheckContention} from '../runtime/shared-check.ts';
+import type {BuildStepEvidence} from '../checks/project-check-step.ts';
+import type {FinalReviewResult} from '../work/final-review.ts';
+import type {ModelChoice} from '../agents/native-model.ts';
 import type {TicketState} from './ticket-state.ts';
 import type {CancellationScope,ChildWorkflowHandle,workflowInfo} from '@temporalio/workflow';
-import type {AssignmentWait} from '../assignment-result.ts';
+import type {AssignmentWait} from '../work/assignment-result.ts';
+export type {PauseAcknowledgement} from '../contracts/record-types.ts';
 
 export interface InvocationActivities {
   executeInvocation(invocation:Invocation,cost?:CostAdmission):Promise<Pick<InvocationOutcome,
@@ -194,8 +195,6 @@ export interface RejectedAttempt {outcome:InvocationOutcome;policyHash?:string;b
   sourceRejection?:SourceRejection&MvpReviewBinding}
 
 export interface PauseRequest { paused: boolean; expectedRevision: number }
-
-export interface PauseAcknowledgement { controlRevision: number; pausedByUser: boolean; phase: 'Running'|'Pausing'|'Paused' }
 
 export type HoldAnswer={answer:string;superagent?:true;recording?:Promise<OwnerHold|undefined>}|
   {instruction:string;superagent?:never;recording?:never};

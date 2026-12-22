@@ -9,9 +9,9 @@ import {request as httpRequest} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {ownerOrigin} from '../src/dashboard-auth.ts';
-import {linuxPeerUser,parseProcTcp,peerMayMintSession,peerRow} from '../src/dashboard-peer.ts';
-import {withWindowsJobExecutable} from '../src/windows-job.ts';
+import {ownerOrigin} from '../src/platform/dashboard-auth.ts';
+import {linuxPeerUser,parseProcTcp,peerMayMintSession,peerRow} from '../src/dashboard/dashboard-peer.ts';
+import {withWindowsJobExecutable} from '../src/platform/windows-job.ts';
 import {dashboardFixturePort,fixtureStates} from './dashboard-fixtures.ts';
 
 const root=fileURLToPath(new URL('../',import.meta.url));

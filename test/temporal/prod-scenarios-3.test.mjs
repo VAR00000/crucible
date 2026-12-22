@@ -4,15 +4,15 @@ import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {existsSync,readdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
-import {startGrantFreshness} from '../../src/superagent-start.ts';
+import {startGrantFreshness} from '../../src/superagent/superagent-start.ts';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Context} from '@temporalio/activity';
 import * as activities from '../../src/temporal/activities.mjs';
-import {suppliedAssignment} from '../../src/invariant-verdict.ts';
+import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
 import {coverlet} from '../coverlet-report.ts';
-import {readInvocationInput} from '../../src/invocation-input.ts';
-import {HerdrAdapter} from '../../src/herdr.ts';
+import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
 import {brief,goAsk,routeQuestion,scenario,withWorker} from './prod-harness.mjs';
 
 // Production scenarios, continued from prod-scenarios-2.test.mjs, which reached the per-file time limit (15 min on Windows CI).
@@ -32,7 +32,7 @@ async function stuckNote(s,goalId,checks){
     }
   }catch(error){note.push('workflow state unreadable: '+error);}
   try{
-    const {checkRecordDirectory}=await import('../../src/check-records.ts');
+    const {checkRecordDirectory}=await import('../../src/checks/check-records.ts');
     note.push('check owner records: '+JSON.stringify(readdirSync(checkRecordDirectory()).filter(name=>name.endsWith('.owner'))));
   }catch(error){note.push('check owner records unreadable: '+error);}
   note.push('roles: '+s.roles.map(item=>(item.agent?.role??'?')+' '+item.id).join(', '));
@@ -49,8 +49,8 @@ test('prod scenario: the host loses power while the checks start, reboots, and t
   if(process.platform!=='win32'&&!process.env.CRUCIBLE_PROD_CHECKS)return t.skip('The contained check owner needs Windows');
   const s=await scenario(t);
   const git=(cwd,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd,encoding:'utf8'}).trim();
-  const {checkRecordDirectory}=await import('../../src/check-records.ts');
-  const {pruneDeadCheckOwners}=await import('../../src/check-owner-records.ts');
+  const {checkRecordDirectory}=await import('../../src/checks/check-records.ts');
+  const {pruneDeadCheckOwners}=await import('../../src/checks/check-owner-records.ts');
   const checks=[];
   const owner=join(checkRecordDirectory(),'f'.repeat(64)+'.owner');
   const respond=async invocation=>{
@@ -158,8 +158,8 @@ test('prod scenario: a power-off kills the Verifier, the Factory is paused and r
   // Every role takes this path, however many runs the pauses and restarts make.
   const always=invocation=>{s.deliver.unshift(always);return respond(invocation);};
   s.deliver.push(always);
-  const {queueControls,runningGoalControls,setGoalPaused,onceOnlySteps}=await import('../../src/factory-pause-host.ts');
-  const {pauseFactory,resumeFactory}=await import('../../src/factory-pause.ts');
+  const {queueControls,runningGoalControls,setGoalPaused,onceOnlySteps}=await import('../../src/install/factory-pause-host.ts');
+  const {pauseFactory,resumeFactory}=await import('../../src/work/factory-pause.ts');
   const host={state:s.state,actor:'owner',now:()=>new Date(),sleep:ms=>delay(ms),print:()=>{},
     goals:()=>runningGoalControls([s.state]),pauseGoal:(goal,id)=>setGoalPaused(goal,true,id),resumeGoal:(goal,id)=>setGoalPaused(goal,false,id),
     onceOnly:()=>onceOnlySteps([s.state]),...queueControls(s.state,'owner'),
@@ -216,7 +216,7 @@ test('prod scenario: delivered local goals squash-merged outside Crucible are co
   // The delivery checks and the publication need the Runner's contained check owner, which this Linux container's sandbox refuses.
   if(process.platform!=='win32'&&!process.env.CRUCIBLE_PROD_CHECKS)return t.skip('The contained check owner needs Windows');
   const s=await scenario(t);
-  const {auditConsistency}=await import('../../src/consistency-audit.ts');
+  const {auditConsistency}=await import('../../src/install/consistency-audit.ts');
   const repo=dirname(s.config);
   const git=(cwd,...args)=>execFileSync('git',['-c','user.name=Owner','-c','user.email=owner@example.invalid',...args],{cwd,encoding:'utf8'}).trim();
   const respond=async invocation=>{
@@ -533,9 +533,9 @@ test('prod scenario: the owner removes a retired project with delivered goals an
 test('prod scenario: a Developer commits, the graph refresh takes longer than the old 5.5 s budget, and the worker is never held up by it',{timeout:600_000},async t=>{
   const s=await scenario(t);
   const {startGraph}=await import('./graph-refresh-sim.mjs');
-  const {codebaseMemoryProjectId,CODEBASE_MEMORY_SERVER}=await import('../../src/codebase-memory.ts');
-  const {readRefreshState,settleBackgroundRefresh}=await import('../../src/codebase-memory-refresh.ts');
-  const {DEFAULT_CODEBASE_MEMORY_LIMITS}=await import('../../src/codebase-memory-limits.ts');
+  const {codebaseMemoryProjectId,CODEBASE_MEMORY_SERVER}=await import('../../src/memory/codebase-memory.ts');
+  const {readRefreshState,settleBackgroundRefresh}=await import('../../src/memory/codebase-memory-refresh.ts');
+  const {DEFAULT_CODEBASE_MEMORY_LIMITS}=await import('../../src/memory/codebase-memory-limits.ts');
   const {spawnSync}=await import('node:child_process');
   const {existsSync,mkdirSync,mkdtempSync,readFileSync}=await import('node:fs');
   const {tmpdir}=await import('node:os');
@@ -669,7 +669,7 @@ test('prod scenario: a project whose coverage command writes a coverlet report i
 // function `doctor` uses (superagentListenerRow) with the goals the dashboard shows running.
 test('prod scenario: doctor does not fail the superagent listener row while the superagent chat is connected and a goal runs',{timeout:300_000},async t=>{
   const s=await scenario(t);
-  const {superagentListenerRow}=await import('../../src/installer.ts');
+  const {superagentListenerRow}=await import('../../src/install/installer.ts');
   const {DatabaseSync}=await import('node:sqlite');
   let goal;
   await withWorker(s,async()=>{

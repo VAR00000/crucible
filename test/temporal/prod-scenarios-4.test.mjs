@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {loadProject} from '../../src/project.ts';
+import {loadProject} from '../../src/project/project.ts';
 import {brief,scenario,withWorker} from './prod-harness.mjs';
 
 // Production scenarios, continued from prod-scenarios-3.test.mjs.
@@ -71,7 +71,7 @@ test('prod scenario: a superagent scoped to one project removes another project 
 // decides"), had no CLI for "mark this notice handled", and a complete from another shell of the same chat, minutes after its claim,
 // was refused with "Claim this event in the current session before acting."
 test('prod scenario: a superagent with owner authority for all projects closes escalations and notices itself, and routine notices do not escalate',{timeout:300_000},async t=>{
-  const {watchObservation}=await import('../../src/watch-events.ts');
+  const {watchObservation}=await import('../../src/superagent/watch-events.ts');
   const s=await scenario(t);
   // The dashboard's detector observes the view with the owner notices, as it does in production.
   const observe=async()=>{
@@ -131,7 +131,7 @@ test('prod scenario: a superagent with owner authority for all projects closes e
 // The round is the owner's: the event says so, the brief carries every question, and an answer needs the owner's decision for each,
 // with or without owner authority.
 test('prod scenario: a grill-with-docs round reaches the superagent marked for the owner, and only the owner\'s decision per question answers it',{timeout:300_000},async t=>{
-  const {chatMessage}=await import('../../src/superagent-chat.ts');
+  const {chatMessage}=await import('../../src/superagent/superagent-chat.ts');
   const s=await scenario(t);
   const round='Route: grill-with-docs.\n\nRound 1.\n\n'+Array.from({length:7},(_,index)=>
     `${index+1}. **Decision ${index+1}**: which way should the export handle case ${index+1}?\n   Recommended: the first option, because the glossary already names it.`).join('\n\n');

@@ -6,13 +6,13 @@ import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {claudeSessionLookup,findClaudeSession,parseClaudeSessions,resolveClaudeSession} from '../src/claude-sessions.ts';
-import {chatMessage,chatMessageLimit,claudeChatSender} from '../src/superagent-chat.ts';
-import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
-import {WatchDelivery} from '../src/watch-delivery.ts';
-import {isConnectedSuperagentChat,readSuperagentSetup,WatchQueue} from '../src/watch-queue.ts';
+import {claudeSessionLookup,findClaudeSession,parseClaudeSessions,resolveClaudeSession} from '../src/agents/claude-sessions.ts';
+import {chatMessage,chatMessageLimit,claudeChatSender} from '../src/superagent/superagent-chat.ts';
+import {hashSuperagentToken,superagentDefaults} from '../src/superagent/superagent-queue.ts';
+import {WatchDelivery} from '../src/superagent/watch-delivery.ts';
+import {isConnectedSuperagentChat,readSuperagentSetup,WatchQueue} from '../src/superagent/watch-queue.ts';
 import {cliDouble} from './superagent-fixture.ts';
-import {dashboardBanner} from '../src/watch-events.ts';
+import {dashboardBanner} from '../src/superagent/watch-events.ts';
 
 test('the built-in Claude sender streams a 60 KB remote writer brief and verifies its receipt',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-chat-stdin-')),script=join(root,'fake-claude.cjs');
@@ -36,11 +36,12 @@ test('the built-in Claude sender streams a 60 KB remote writer brief and verifie
     ]) console.log(JSON.stringify(row));
   `);
   const execute=childProcess.execFile;
-  let mismatch=false;
+  let mismatch=false,cheap:boolean|undefined;
   t.mock.method(childProcess,'execFileSync',()=>process.execPath);
   t.mock.method(childProcess,'execFile',(_executable:string,args:string[],options:ExecFileOptionsWithStringEncoding,
     callback:(error:Error|null,stdout:string,stderr:string)=>void)=>{
     assert.ok(args.includes('-p'));
+    cheap=args.includes('haiku');
     assert.ok(args.every(arg=>arg.length<100), 'The request must travel outside argv');
     return execute(process.execPath,[script,mismatch?'mismatch':'exact'],options,callback);
   });
@@ -55,6 +56,11 @@ test('the built-in Claude sender streams a 60 KB remote writer brief and verifie
   assert.equal(await send(session,request,new AbortController().signal),undefined);
   mismatch=true;
   assert.equal(await send(session,request,new AbortController().signal),'Claude Code SendMessage text did not match the Crucible message.');
+  assert.equal(cheap,true);
+  // Haiku copies a long text inexactly, so that goes through the owner's default model (#1016).
+  mismatch=false;
+  assert.equal(await send(session,'x'.repeat(9*1024),new AbortController().signal),undefined);
+  assert.equal(cheap,false);
 });
 
 test('a banner event carries the dashboard warning text and key into the connected chat',t=>{
@@ -145,7 +151,7 @@ test('connected chat remembers confirmed sends across restart and retries withou
   const connectTo=cliDouble(state,{'./superagent-chat.ts':`
     export const claudeChatSessions=()=>async()=>[{id:'first-id',name:'first-chat'}];
     export const claudeChatSender=()=>async (session,text)=>{
-      if(text!=='Crucible: connection test')throw Error('Missing connection test');
+      if(!text.startsWith('Crucible: connection test.'))throw Error('Missing connection test');
       if(session!=='first-chat')return 'Claude Code session not found.';
     };
   `},token,state,{CLAUDE_CODE_SESSION_ID:undefined});
@@ -261,7 +267,14 @@ test('the Claude sender builds a headless SendMessage call and reads its tool re
     const {toolResult,final,delayMs}=JSON.parse(require('node:fs').readFileSync(${JSON.stringify(outcome)},'utf8'));
     const prompt=require('node:fs').readFileSync(0,'utf8');
     const {session,text}=JSON.parse(prompt.slice(prompt.lastIndexOf('\\n')+1));
-    setTimeout(()=>{
+    if(toolResult==='signed out'){
+      console.log(JSON.stringify({type:'result',is_error:true,result:'Not logged in \u00b7 Please run /login'}));
+      process.exitCode=1;
+    }else if(toolResult==='sent, then failed'){
+      const message=text+' Not logged in, please run /login';
+      console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',name:'SendMessage',id:'send',input:{to:session,message}}]}}));
+      process.exitCode=1;
+    }else setTimeout(()=>{
       for(const row of [
         {type:'assistant',message:{content:[{type:'tool_use',name:'SendMessage',id:'send',input:{to:session,message:text}}]}},
         {type:'user',message:{content:[{type:'tool_result',tool_use_id:'send',content:toolResult}]}},
@@ -279,7 +292,7 @@ test('the Claude sender builds a headless SendMessage call and reads its tool re
 
   assert.equal(await run(json({success:true,message:'Message delivered to inbox.'})),undefined);
   const call=calls.at(-1)!;
-  assert.deepEqual(call.args,['-p','--allowedTools','SendMessage','--tools','SendMessage','--output-format','stream-json','--verbose']);
+  assert.deepEqual(call.args,['-p','--model','haiku','--effort','low','--allowedTools','SendMessage','--tools','SendMessage','--output-format','stream-json','--verbose']);
   assert.ok(!call.args.some(arg=>arg.includes('unique-message-marker')||arg.includes(session)),'The session and message travel on stdin');
 
   assert.equal(await run(json({success:false,message:"No agent named 'Crucible SUPERAGENT' is reachable. Did you mean: crucible-superagent, Crucible SUPERAGENT 2?"})),
@@ -293,6 +306,11 @@ test('the Claude sender builds a headless SendMessage call and reads its tool re
     'Claude Code session Crucible SUPERAGENT not found. Did you mean: crucible-chat?');
   assert.equal(await run('Delivered to inbox.'),undefined);
   assert.equal(await run('Delivered to inbox.','The message could not be confirmed.'),'Claude Code did not confirm delivery.');
+
+  // #1016: a sender that is not signed in says so instead of only "exited with code 1".
+  assert.match(await run('signed out')??'',/^Claude Code CLI is not signed in for the sender\. Run claude in a terminal and use \/login/);
+  // A message about signing in that was sent before the CLI failed is not a sign-in failure: a retry could deliver it twice.
+  assert.equal(await run('sent, then failed','unused'),'Chat send command exited with code 1.');
 
   assert.equal(await run(json({success:true}),'CRUCIBLE_MESSAGE_DELIVERED',{delayMs:5_000,signal:AbortSignal.timeout(200)}),
     'Chat send timed out or stopped.');

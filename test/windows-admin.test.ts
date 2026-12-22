@@ -1,8 +1,8 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {offerHerdrCore,offerTemporalCli,parseWhoami,windowsAdmin as admin} from '../src/windows-admin.ts';
-import type {Row} from '../src/installer.ts';
+import {offerHerdrCore,offerTemporalCli,parseWhoami,windowsAdmin as admin} from '../src/install/windows-admin.ts';
+import type {Row} from '../src/install/installer.ts';
 
 const standard='"BUILTIN\\Users","Alias","S-1-5-32-545","Mandatory group"\n"Mandatory Label\\Medium Mandatory Level","Label","S-1-16-8192","Mandatory group"\n';
 const elevated='"BUILTIN\\Administrators","Alias","S-1-5-32-544","Owner"\n"Mandatory Label\\High Mandatory Level","Label","S-1-16-12288","Mandatory group"\n';

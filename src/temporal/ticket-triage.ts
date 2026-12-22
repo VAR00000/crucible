@@ -1,9 +1,9 @@
 // Triage of a stopped ticket: the Orchestrator's proposal and what reaches the owner (#971).
 import type {TicketRun,InvocationOutcome,TriageRequest,OwnerHold,TriageSettlement,EscalationContext} from './invocation-types.ts';
-import type {Invocation} from '../herdr.ts';
+import type {Invocation} from '../agents/herdr.ts';
 import {runAssignmentChild,startNested} from './invocation-workflow.ts';
 import {workflowInfo,isCancellation,CancellationScope,uuid4,upsertMemo} from '@temporalio/workflow';
-import {triageOwnerReason,askAbout,reviewedRuling,triageAmendment,splitAmendment,type TriageContext,type TriageDecision,type TriageStop,type RulingReview,type DecisionRecord} from '../orchestrator-triage.ts';
+import {triageOwnerReason,askAbout,reviewedRuling,triageAmendment,splitAmendment,type TriageContext,type TriageDecision,type TriageStop,type RulingReview,type DecisionRecord} from '../checks/orchestrator-triage.ts';
 import {decisionActivities} from './invocation-activities.ts';
 import {observeStage,derivedArtifactDirectory,amend,triageQuestion,ruleRecordFields,narrowingRecordFields} from './ticket-decisions.ts';
 import {decisionId,bindRemainder,briefScope} from './ticket-run-steps.ts';

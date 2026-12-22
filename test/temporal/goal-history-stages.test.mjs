@@ -5,7 +5,7 @@ import {existsSync,mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {temporalFixtureCli} from '../../src/temporal-fixture-path.ts';
+import {temporalFixtureCli} from '../../src/platform/temporal-fixture-path.ts';
 import {finalReviewTestOptions,withWorkflowProgress} from './goal-history-progress.mjs';
 
 test('current histories replay while running, waiting for the owner, in final review and after completion', finalReviewTestOptions, async t=>{

@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {asyncLocalStorage} from '@temporalio/activity';
-import {GitDelivery} from '../../src/git.ts';
+import {GitDelivery} from '../../src/project/git.ts';
 import {reconcileAmendedPublication} from '../../src/temporal/activities.mjs';
 
 // #946 (day-in-the-life seed 2807601974): the owner answered a revoked-decision hold while another goal held the repository's

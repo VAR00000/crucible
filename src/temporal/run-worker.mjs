@@ -1,16 +1,16 @@
-import '../local-app-data.ts';
+import '../platform/local-app-data.ts';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { factoryTaskQueue } from './worker-queue.mjs';
-import { stateTaskQueue } from '../worker-queue.ts';
-import { windowsLongPathWarning } from '../windows-long-paths.ts';
+import { stateTaskQueue } from '../runtime/worker-queue.ts';
+import { windowsLongPathWarning } from '../platform/windows-long-paths.ts';
 import { activationInProgress, assertWorkerOwner, lockInstallationStartup, workerInstallation } from '../worker-ownership.ts';
-import { canonicalPath, samePath } from '../path-identity.ts';
-import { watchWorkerExit, workerEvents, workerLogger, workerTerminalExit } from '../worker-log.ts';
-import { errorStack } from '../dashboard-log.ts';
-import { pruneDeadCheckOwners } from '../check-owner-records.ts';
+import { canonicalPath, samePath } from '../platform/path-identity.ts';
+import { watchWorkerExit, workerEvents, workerLogger, workerTerminalExit } from '../runtime/worker-log.ts';
+import { errorStack } from '../platform/dashboard-log.ts';
+import { pruneDeadCheckOwners } from '../checks/check-owner-records.ts';
 import { codeIdentity } from '../dashboard-launch.ts';
-import { completeNativeLaunchEnvironment } from '../native-launch-environment.ts';
+import { completeNativeLaunchEnvironment } from '../platform/native-launch-environment.ts';
 
 if (process.platform !== 'win32' && process.platform !== 'linux') throw new Error('Factory worker ownership requires native Windows or Linux');
 const [state, intake, selectedAddress, selectedNamespace, mode] = process.argv.slice(2);

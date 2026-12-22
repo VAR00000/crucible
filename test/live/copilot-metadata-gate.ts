@@ -1,7 +1,7 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import {mkdirSync,realpathSync,writeFileSync} from 'node:fs';
 import {isAbsolute,join,resolve} from 'node:path';
-import type {CliCommand} from '../../src/cli-runtime.ts';
+import type {CliCommand} from '../../src/platform/cli-runtime.ts';
 import {publicPolicyDigest} from './public-provider-policy.ts';
 
 export interface CopilotMetadataBinding {
@@ -23,7 +23,7 @@ export function writeCopilotMetadataGate(directory:string,native:CliCommand,bind
   import {writeFileSync,renameSync,readFileSync,realpathSync} from 'node:fs';
   import {createHash} from 'node:crypto';
   import {isAbsolute} from 'node:path';
-  import {processIdentity} from ${JSON.stringify(new URL('../../src/process-identity.ts',import.meta.url).href)};
+  import {processIdentity} from ${JSON.stringify(new URL('../../src/platform/process-identity.ts',import.meta.url).href)};
   const native=${JSON.stringify(native)},receipt=${JSON.stringify(receipt)},binding=${JSON.stringify(binding)};
   const planningWorkspace=${JSON.stringify(planningWorkspace)};
   assert.equal(createHash('sha256').update(readFileSync(native.executable)).digest('hex'),${JSON.stringify(publicPolicyDigest(native.executable))});

@@ -5,15 +5,15 @@ import {appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import test, {type TestContext} from 'node:test';
-import {loadProject, parseProjectOptions, type Project} from '../src/project.ts';
-import {projectGitEnvironment} from '../src/project-git-environment.ts';
+import {loadProject, parseProjectOptions, type Project} from '../src/project/project.ts';
+import {projectGitEnvironment} from '../src/platform/project-git-environment.ts';
 import {applyRemoteWriterReport, intakeRemoteWriter, prepareRemoteWriterRun, remoteWriterPatch, remoteWriterPatchFile, remoteWriterRunBranch,
-  type RemoteWriterRequest, type RemoteWriterRunner} from '../src/remote-writer.ts';
-import {chatMessage} from '../src/superagent-chat.ts';
+  type RemoteWriterRequest, type RemoteWriterRunner} from '../src/agents/remote-writer.ts';
+import {chatMessage} from '../src/superagent/superagent-chat.ts';
 import {FactoryStore} from '../src/store.ts';
-import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
-import {WatchDelivery} from '../src/watch-delivery.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
+import {hashSuperagentToken,superagentDefaults} from '../src/superagent/superagent-queue.ts';
+import {WatchDelivery} from '../src/superagent/watch-delivery.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {cliDouble,insideClaudeCode} from './superagent-fixture.ts';
 import {randomUUID} from 'node:crypto';
 
@@ -507,7 +507,7 @@ test('a remote writer request reaches the connected chat once and accepts only m
   const modules={'./superagent-chat.ts':`
     export const claudeChatSessions=()=>async()=>undefined;
     export const claudeChatSender=()=>async (session,text)=>{
-      if(text!=='Crucible: connection test')throw Error('Missing connection test');
+      if(!text.startsWith('Crucible: connection test.'))throw Error('Missing connection test');
       if(!['connected-chat','unrelated-chat'].includes(session))return 'Claude Code session not found.';
     };
   `};

@@ -15,7 +15,7 @@ A restart can kill a running Developer or Verifier. Crucible runs it again by it
 
 ## When Crucible wakes you
 
-Start with the event ID in the prompt or the `Crucible:` peer message. The message gives the event kind, project, goal, ticket, reason, and claim and answer commands. For launcher wakes, Crucible sets the state, name, private credential and run UUID in your environment. Use `--as $env:CRUCIBLE_SUPERAGENT_NAME` on your Crucible commands. Keep the token in the environment. Keep it out of tool output, decisions, notes and files.
+Start with the event ID in the prompt or the `Crucible:` peer message. Never reply to its sender, which has already ended. The message gives the event kind, project, goal, ticket, reason, and claim and answer commands. For launcher wakes, Crucible sets the state, name, private credential and run UUID in your environment. Use `--as $env:CRUCIBLE_SUPERAGENT_NAME` on your Crucible commands. Keep the token in the environment. Keep it out of tool output, decisions, notes and files.
 
 1. After a restart or reconnect, handle the resume digest first, as above. Send `crucible superagent heartbeat --as $env:CRUCIBLE_SUPERAGENT_NAME --json`. Use the same identity and run UUID throughout this run.
 2. Run `crucible superagent claim <event> --as $env:CRUCIBLE_SUPERAGENT_NAME --json` before acting. If another run is handling it or it was already handled, leave it alone. For a read-only event, read its brief and use the read-only steps in the event guide.

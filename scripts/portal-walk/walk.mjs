@@ -9,7 +9,7 @@ import {join,relative,resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
-import {dashboardCredentials,ownerLink,ownerOrigin} from '../../src/dashboard-auth.ts';
+import {dashboardCredentials,ownerLink,ownerOrigin} from '../../src/platform/dashboard-auth.ts';
 
 /*
  * The portal walk (#974): an agent checks the dashboard the way the owner does between meetings, and its answers are graded
@@ -38,7 +38,10 @@ import {dashboardCredentials,ownerLink,ownerOrigin} from '../../src/dashboard-au
 const root=fileURLToPath(new URL('../../',import.meta.url));
 const require=createRequire(join(root,'package.json'));
 const {values:input}=parseArgs({options:{out:{type:'string'},captures:{type:'string'},'max-tokens':{type:'string',default:'600000'},
-  'dry-run':{type:'boolean',default:false}}});
+  'dry-run':{type:'boolean',default:false},
+  // Every capture is a checkpoint: the views the live day-in-the-life run wrote (`live.mjs --comprehensive --capture <dir>`).
+  live:{type:'boolean',default:false}}});
+if(input.live&&!input.captures)throw Error('--live needs --captures <directory> from a live run.');
 const out=resolve(input.out??mkdtempSync(join(tmpdir(),'portal-walk-'))),maxTokens=Number(input['max-tokens']);
 if(!Number.isFinite(maxTokens)||maxTokens<=0)throw Error('--max-tokens must be a positive number.');
 const model='claude-haiku-5-5',effort='low';
@@ -84,8 +87,9 @@ if(!input.captures){
   log(`storyline exited ${code} after ${storyline.seconds}s (storyline.log)`);
 }
 const captured=readdirSync(captures).filter(name=>name.endsWith('.json')).sort().map(name=>JSON.parse(readFileSync(join(captures,name),'utf8')));
+if(input.live)checkpoints.splice(0,checkpoints.length,...captured.map(item=>({id:item.label.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,''),label:item.label,phone:!!item.phone,capture:item})));
 for(const point of checkpoints){
-  point.capture=captured.find(item=>item.label.startsWith(point.label+' ('));
+  point.capture??=captured.find(item=>item.label.startsWith(point.label+' ('));
   if(!point.capture)throw Error(`No captured view for "${point.label}" in ${captures}: the storyline stopped early (see storyline.log).`);
 }
 
@@ -165,7 +169,9 @@ const goalsOf=view=>[...new Map([...view.needsYou,...view.running,...view.drafts
 function truthOf(view){
   const at=Date.parse(view.at),registrations=view.superagent?.registrations??[];
   // A goal that waits for the owner is under Needs you, not in work in progress; Needs you and Delivered count tickets (one case per need, #977).
-  const working=view.running.filter(goal=>!goal.needsYou);
+  // A goal whose tickets are all queued is under Up next.
+  const queued=goal=>!!goal.outcomes?.length&&goal.outcomes.every(outcome=>outcome.state==='queued');
+  const working=view.running.filter(goal=>!goal.needsYou&&!queued(goal));
   const open=goal=>{const needs=(goal.needs??[]).filter(need=>!need.answered&&!need.deferred);return needs.length?needs:[{}];};
   const delivered=goal=>(goal.outcomes??[]).filter(outcome=>outcome.state==='delivered'&&at-Date.parse(outcome.deliveredAt??goal.endedAt)<86_400_000).length;
   const projects=view.projects.filter(project=>!project.archived).map(project=>({name:project.name,id:project.id,
@@ -181,10 +187,16 @@ function truthOf(view){
   // A need on a ticket shows under the ticket's title; the goal's title counts too.
   const needs=view.needsYou.flatMap(goal=>open(goal).map(need=>({title:goal.outcomes?.find(outcome=>outcome.key===need.outcome)?.title??goal.title,goal:goal.title,
     chats:(need.chats??[]).map(chat=>chat.superagent)})));
-  const superagents=registrations.map(item=>({name:item.name,connected:!!item.reach?.reachable,chat:item.chat?.session??null}));
+  // The owner's superagent is the one with a chat, when there is one.
+  const superagents=registrations.map(item=>({name:item.name,connected:!!item.reach&&(item.chat?item.reach.chatConnected:item.reach.reachable),chat:item.chat?.session??null})).sort((a,b)=>Number(!!b.chat)-Number(!!a.chat));
   // A later ticket of a goal waits for an earlier one (Up next says so); that is not a goal waiting on another goal.
   const tickets=goalsOf(view).map(goal=>(goal.outcomes??[]).map(outcome=>outcome.title)).filter(titles=>titles.length>1);
-  return {projects,running,waiting,needs,superagents,tickets};
+  // The Rules section of the first project that has named rules (#989), when the capture holds project details (live runs).
+  const ruled=Object.entries(view.projectDetails??{}).find(([,details])=>details?.rules?.areas?.some(area=>area.rules.length));
+  const rules=ruled&&{project:view.projects.find(project=>project.id===ruled[0])?.name??ruled[0],
+    rules:ruled[1].rules.areas.flatMap(area=>area.rules.map(rule=>({id:rule.id,enforcement:rule.enforcement}))),
+    checks:(ruled[1].rules.health?.checks??[]).map(check=>check.name)};
+  return {projects,running,waiting,needs,superagents,tickets,...rules?{rules}:{}};
 }
 function questionsOf(truth){
   const goals=truth.running.map(goal=>`- "${goal.title}": what stage is it in, who works on it, how long has it been in that stage, and what does it wait for?`);
@@ -193,14 +205,16 @@ function questionsOf(truth){
     '2. List every goal in work in progress with its stage, who works on it, how long in that stage, and what it waits for.'+(goals.length?' In particular:\n'+goals.join('\n'):''),
     '3. Is any goal waiting on another goal to land? Which, and on which goal?',
     '4. What needs you right now (goal titles), and where do you answer each?',
-    '5. The superagent: its name, is it connected (can it reach you now), which chat, when did it last reach Crucible, what is it doing?',
+    `5. The superagent${truth.superagents.length>1?` ${truth.superagents[0].name}`:''}: its name, is it connected (can it reach you now), which chat, when did it last reach Crucible, what is it doing?`,
     '6. To answer a question or pause a goal, where do you go?',
+    ...truth.rules?[`7. Open project "${truth.rules.project}" and its Rules section: list each rule's ID and how it is enforced (check, pending or Verifier), and the names of the project's configured checks under Health.`]:[],
   ].join('\n');
 }
 const schema={projects:[{name:'',workInProgress:0,needsYou:0,delivered24h:0}],workInProgress:[{goal:'',stage:'',who:'',inStage:'',waitsFor:''}],
   waitingOnAnotherGoal:[{goal:'',waitsOn:''}],needsYou:[{goal:'',answerWhere:''}],
   superagent:{name:'',connected:true,chat:'',lastReachedCrucible:'',doing:''},whereToAct:'',
   confusions:[{kind:'bug | unclear | not sure',text:''}]};
+const schemaOf=truth=>truth.rules?{...schema,rules:[{id:'',enforcement:'check | pending | verifier'}],checks:['']}:schema;
 const prompt=(truth,url,phone)=>`You are the owner of a software factory, checking its dashboard on your ${phone?'phone':'laptop'} between two meetings.
 The dashboard is open at ${url} (also ${url}superagent for the superagent page). Read it with the browser tools: navigate there and read the snapshots. Only read: do not click anything that would change work, and keep it short (a few page reads).
 
@@ -208,11 +222,12 @@ Answer from what the page shows:
 ${questionsOf(truth)}
 
 Reply with only one JSON object of this shape (empty lists when nothing applies), then stop:
-${JSON.stringify(schema)}
+${JSON.stringify(schemaOf(truth))}
 Use the goal titles as the page shows them. Under confusions, list anything that looked like a bug, was unclear, or you were not sure about.`;
 
 // 4. Grading.
-const titled=(a,b)=>norm(a)===norm(b);
+// The page cuts a long title and ends it with an ellipsis; an answer may copy it that way.
+const titled=(a,b)=>norm(a)===norm(b)||/(?:…|\.\.\.)$/.test(String(a??'').trim())&&norm(a).length>20&&norm(b).startsWith(norm(a));
 function grade(truth,answer){
   const rows=[],check=(section,field,expected,got,ok)=>rows.push({section,field,expected,got,ok:!!ok});
   if(!answer||typeof answer!=='object'){check('answer','json','a JSON object',answer,false);return rows;}
@@ -230,7 +245,7 @@ function grade(truth,answer){
   for(const goal of truth.running){
     const got=work.find(item=>titled(item?.goal,goal.title)),said=norm(`${got?.stage} ${got?.who}`);
     // The stage names the working role, or that it waits for the owner.
-    const words=goal.roles.length?goal.roles:['wait','decision','re check','recheck','you'];
+    const words=goal.roles.length?goal.roles:['wait','decision','re check','recheck','you',goal.step];
     check('workInProgress',`${goal.title}.stage`,goal.roles.length?`${goal.step} (${goal.roles.join(', ')})`:goal.step,got&&`${got.stage} / ${got.who}`,
       got&&words.some(word=>said.includes(norm(word))));
   }
@@ -252,6 +267,15 @@ function grade(truth,answer){
     check('superagent','name',truthAgent.name,agent.name,titled(agent.name,truthAgent.name));
     check('superagent','connected',truthAgent.connected,agent.connected,agent.connected===truthAgent.connected);
     if(truthAgent.chat)check('superagent','chat',truthAgent.chat,agent.chat,norm(agent.chat).includes(norm(truthAgent.chat)));
+  }
+  if(truth.rules){
+    const rules=list(answer.rules);
+    for(const rule of truth.rules.rules){
+      const got=rules.find(item=>norm(item?.id)===norm(rule.id));
+      check('rules',`${rule.id}.enforcement`,rule.enforcement,got?.enforcement,norm(got?.enforcement).includes(norm(rule.enforcement)));
+    }
+    const checks=list(answer.checks).map(norm);
+    check('rules','checks',truth.rules.checks,answer.checks,truth.rules.checks.every(name=>checks.includes(norm(name))));
   }
   const act=norm(answer.whereToAct);
   check('whereToAct','where','the superagent chat',answer.whereToAct,act.includes('superagent')||act.includes('chat'));

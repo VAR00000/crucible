@@ -63,7 +63,7 @@ test('#58: plans whose waits loop back to themselves are reported, through two o
 test('#58: planning with no planning turn in flight is reported',()=>{
   const planning=view({drafts:[goal('a',{state:'planning',step:'Planning'})]});
   assert.match(check({view:planning,intakes:[{id:'a',project:'sample',messages:[],pending:false}]}).join('\n'),/planning with no planning turn \(#58\)/);
-  assert.deepEqual(check({view:planning,intakes:[{id:'a',project:'sample',messages:[],pending:true}]}),[]);
+  assert.deepEqual(check({view:planning,intakes:[{id:'a',project:'sample',messages:[],pending:true,temporalTurn:{runId:'run'}}]}),[]);
 });
 
 test('#50, #59, #38: open events for delivered goals, escalations back to their raiser, and holds that outlive their question',()=>{
@@ -207,4 +207,19 @@ test('the oracle reports a goal that stays at Pausing with no way out',()=>{
   assert.deepEqual(ledger.checkpoint({...pausing([]),running:[]},62_000),[]);
   const later=new PausingLedger();
   assert.deepEqual([0,30_000,61_000,90_000].flatMap(at=>later.checkpoint(pausing([{label:'Cancel',action:'cancel'}]),at)),[]);
+});
+
+test('#1015: a cost budget wait is always under Needs you',()=>{
+  const costHolds=[{id:'c1',goal:'a',reason:'Goal budget reached its limit.'}];
+  const run=(shown:unknown)=>stuckStates({view:shown,store:store(),events:[],costHolds}) as string[];
+  assert.match(run(view({running:[goal('a',{state:'running',step:'Verifier reviewing'})]})).join('\n'),/cost budget wait not under Needs you \(#1015\)/);
+  const held=goal('a',{state:'waiting',needsYou:true,needs:[need({kind:'cost-budget'})]});
+  assert.deepEqual(run(view({running:[held],needsYou:[held]})),[]);
+});
+
+test('#1018: a stale start grant notice closes once the grant is approved again',()=>{
+  const events=[{event:{id:'e1',kind:'escalation',goal:'a',project:'sample',grantHolder:'lookout',reason:'Stale.'},status:'unhandled',registrations:[]}];
+  const run=(staleGrants?:unknown[])=>stuckStates({view:view(),store:store(),events,staleGrants}) as string[];
+  assert.match(run([]).join('\n'),/outlives the re-approval \(#1018\)/);
+  assert.deepEqual(run(),[],'not judged when the caller did not read the grants');
 });

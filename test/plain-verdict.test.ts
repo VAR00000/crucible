@@ -4,16 +4,16 @@ import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {GitDelivery} from '../src/git.ts';
-import {ticketVerdictInGoal} from '../src/ticket-verdict.ts';
-import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
-import {closedCaseBlock} from '../src/closed-cases.ts';
-import {readInvocationInput} from '../src/invocation-input.ts';
-import {LESSONS_FILE} from '../src/lessons.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {ticketVerdictInGoal} from '../src/work/ticket-verdict.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/checks/invariant-verdict.ts';
+import {closedCaseBlock} from '../src/checks/closed-cases.ts';
+import {readInvocationInput} from '../src/contracts/invocation-input.ts';
+import {LESSONS_FILE} from '../src/checks/lessons.ts';
 import {sourceVerificationInput} from '../src/temporal/contribution-context.ts';
 import {preparePolicy} from '../src/temporal/policy.mjs';
-import type {ChangeImpact} from '../src/change-impact.ts';
-import type {Invocation} from '../src/herdr.ts';
+import type {ChangeImpact} from '../src/checks/change-impact.ts';
+import type {Invocation} from '../src/agents/herdr.ts';
 
 type Verdict={candidate?:string;pass:boolean;status:string;findings:string[];evidence:string[];followUps?:string[];checkSuggestions?:string[];outsideContribution?:true;ledger?:{finding:number;kind?:string;term?:string;acceptance?:string}[]};
 type ReadVerification=(invocation:{id:string;cwd:string;directory:string;stdin?:string},candidate:string,base:string,

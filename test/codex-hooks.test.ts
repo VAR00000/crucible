@@ -4,9 +4,9 @@ import {mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {readCodexHooks,admitCodexMvpHook} from '../src/codex-hooks.ts';
+import {readCodexHooks,admitCodexMvpHook} from '../src/agents/codex-hooks.ts';
 
-import type {PreparedMvpHooks} from '../src/mvp-native-hooks.ts';
+import type {PreparedMvpHooks} from '../src/guard/mvp-native-hooks.ts';
 
 const postMatcher='Bash|PowerShell';
 const sessionMatcher='startup|resume|clear|compact';

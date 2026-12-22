@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { dirname } from 'node:path';
-import { errorStack } from '../dashboard-log.ts';
-import { captureWorkerStderr, liveWorkerIdentity, recordSupervisedWorkerExit, watchWorkerExit } from '../worker-log.ts';
+import { errorStack } from '../platform/dashboard-log.ts';
+import { captureWorkerStderr, liveWorkerIdentity, recordSupervisedWorkerExit, watchWorkerExit } from '../runtime/worker-log.ts';
 
 const launcher = process.argv[2];
 const state = dirname(launcher);

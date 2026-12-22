@@ -5,8 +5,8 @@ import {mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
-import {captureInstructions,engineeringGuidance,nativeAgentPrompt} from '../src/engineering-skills.ts';
-import {validateIntakeReply,validatePlan} from '../src/planning.ts';
+import {captureInstructions,engineeringGuidance,nativeAgentPrompt} from '../src/contracts/engineering-skills.ts';
+import {validateIntakeReply,validatePlan} from '../src/work/planning.ts';
 
 test('the Orchestrator roles and the Verifier profile receive the captured planning Stop Ladder alongside the full pinned skill',()=>{
   const snapshot=captureInstructions(mkdtempSync(join(tmpdir(),'hf-planning-sts-')));
@@ -68,7 +68,7 @@ test('planning keeps acceptance light and diagnoses repeated rejections before d
 });
 
 test('the controlled and native Orchestrators receive the plan JSON shapes up front',async()=>{
-  const {planSchema}=await import('../src/native-tools.ts');
+  const {planSchema}=await import('../src/frontend/native-tools.ts');
   const shapes=[
     'dependencies:[{on:"<key>",reason:"needs <key>\'s code: <what> | edits the same files: <paths>"}]',
     'inputs:[{input,accepted,otherwise}]',

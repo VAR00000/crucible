@@ -4,13 +4,13 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {isNativeSessionUuid} from '../src/native-model.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {isNativeSessionUuid} from '../src/agents/native-model.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 import {FactoryStore,type NativeFrontend} from '../src/store.ts';
-import {hashSuperagentToken} from '../src/superagent-queue.ts';
-import {goalOrchestrator} from '../src/goal-orchestrator.ts';
-import {superagentBrief} from '../src/superagent-brief.ts';
-import {ensureTemporalRoute} from '../src/temporal-route.ts';
+import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
+import {goalOrchestrator} from '../src/work/goal-orchestrator.ts';
+import {superagentBrief} from '../src/superagent/superagent-brief.ts';
+import {ensureTemporalRoute} from '../src/project/temporal-route.ts';
 import {cliDouble,fixture,fixtureGit,limits} from './superagent-fixture.ts';
 import {requireHookFixtureRoot} from './watch-fixtures.ts';
 
@@ -39,7 +39,7 @@ function setup(t:Parameters<typeof fixture>[0],foregrounds:number){
     './temporal-assignment-status.ts':`export const activeWorkerIntake=async()=>undefined,inspectTemporalIntake=async()=>({status:'RUNNING'}),
       temporalConversationStatus=async()=>({status:'RUNNING'});`,
     './foreground-send.ts':`import {writeFileSync} from 'node:fs';
-      export {deliveredSendCount} from ${JSON.stringify(new URL('../src/foreground-send.ts',import.meta.url).href)};
+      export {deliveredSendCount} from ${JSON.stringify(new URL('../src/superagent/foreground-send.ts',import.meta.url).href)};
       export const sendForeground=async(_state,request)=>{writeFileSync(${JSON.stringify(log)},JSON.stringify(request));return {id:request.id,session:request.session,status:'accepted'};};`,
   },token,queue.state);
   return {state,queue,goal,run,sessions,owners,sent:()=>JSON.parse(readFileSync(log,'utf8')) as {intake:string;session:string;id:string;text:string}};

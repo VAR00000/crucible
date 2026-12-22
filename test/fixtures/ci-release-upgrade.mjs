@@ -6,14 +6,15 @@ import {dirname, isAbsolute, join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {inspectWindowsProcesses} from '../../src/installation-processes.ts';
-import {latestPublishedRelease, releaseRepository} from '../../src/public-releases.ts';
-import {compareReleaseVersions, releaseVersion} from '../../src/release-version.ts';
-import {legacySequenceNote, releaseSequence} from '../../src/release-sequence.ts';
-import {readPackageVersion, readReleaseHistory, releaseDatabaseManifest, releaseDatabaseSchema, releaseFile} from '../../src/release.ts';
-import {installationFile, pathKey} from '../../src/installation-profile.ts';
+import {inspectWindowsProcesses} from '../../src/install/installation-processes.ts';
+import {latestPublishedRelease, releaseRepository} from '../../src/install/public-releases.ts';
+import {compareReleaseVersions, releaseVersion} from '../../src/contracts/release-version.ts';
+import {legacySequenceNote, releaseSequence} from '../../src/install/release-sequence.ts';
+import {readPackageVersion, readReleaseHistory, releaseDatabaseManifest, releaseDatabaseSchema, releaseFile} from '../../src/platform/release.ts';
+import {installationFile, pathKey} from '../../src/platform/installation-profile.ts';
 
 import {config} from './ci-install-config.ts';
+import {sourceModule} from './source-module.mjs';
 
 export const script = fileURLToPath(import.meta.url);
 export const workspace = fileURLToPath(new URL('../../', import.meta.url));
@@ -96,7 +97,7 @@ async function fromInstalled(action, checkout, args) {
   assert.ok(setup || action === 'update');
   // Setup from a published tag runs that release's installer from its package, as npx does, and clones the install.
   const source = process.env.CRUCIBLE_UPGRADE_SOURCE || checkout;
-  const moduleAt = name => pathToFileURL(join(source, setup ? 'src' : 'dist/src', name+(setup ? '.ts' : '.js'))).href;
+  const moduleAt = name => pathToFileURL(sourceModule(join(source, setup ? 'src' : 'dist/src'), name+(setup ? '.ts' : '.js'))).href;
   const {installer} = await import(moduleAt('installer'));
   const {createInstallerSystem} = await import(moduleAt('installer-system'));
   // The stable release can still have a 15-second inventory limit on busy hosted runners.

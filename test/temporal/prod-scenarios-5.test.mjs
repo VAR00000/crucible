@@ -9,14 +9,14 @@ import {test} from 'node:test';
 import {fakeTrackerTools} from '../fake-tracker.ts';
 import {caseOutcome} from '../case-fixture.ts';
 import {cliDouble} from '../superagent-fixture.ts';
-import {suppliedAssignment} from '../../src/invariant-verdict.ts';
-import {readInvocationInput} from '../../src/invocation-input.ts';
-import {formatCaseBlock} from '../../src/closed-cases.ts';
-import {readProjectTrackerQueue} from '../../src/dashboard-tracker.ts';
+import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
+import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
+import {formatCaseBlock} from '../../src/checks/closed-cases.ts';
+import {readProjectTrackerQueue} from '../../src/dashboard/dashboard-tracker.ts';
 import {initRepository} from '../../src/init.ts';
-import {loadProject} from '../../src/project.ts';
+import {loadProject} from '../../src/project/project.ts';
 import {FactoryStore} from '../../src/store.ts';
-import {superagentDefaults} from '../../src/superagent-queue.ts';
+import {superagentDefaults} from '../../src/superagent/superagent-queue.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {assertDelivering,brief,cases,goAsk,grantedRequest,scenario,withWorker} from './prod-harness.mjs';
 
@@ -220,8 +220,8 @@ test('prod scenario #79: an Azure DevOps tracker queue lists only the repository
 // chat cursor moved past the endings, nothing recorded why, and the owner's next steps waited until the owner noticed by hand.
 test('prod scenario #83: a connected chat gets one message per delivered goal, in sequence, while a planning question waits',{timeout:300_000},async t=>{
   const s=await scenario(t);
-  const {WatchDelivery}=await import('../../src/watch-delivery.ts');
-  const {superagentListenerRow}=await import('../../src/installer.ts');
+  const {WatchDelivery}=await import('../../src/superagent/watch-delivery.ts');
+  const {superagentListenerRow}=await import('../../src/install/installer.ts');
   s.queue.verifyHooks=async()=>true;
   // The connected chat, as a stand-in that records every message it is sent.
   const sent=[];
@@ -293,8 +293,8 @@ test('prod scenario #83: a connected chat gets one message per delivered goal, i
 // nor missed; a goal that ends after the registration still reaches the chat once.
 test('prod scenario #83 follow-up: an ending raised before the identity registered is not owed to its chat and never shows as missed',{timeout:300_000},async t=>{
   const s=await scenario(t);
-  const {WatchDelivery}=await import('../../src/watch-delivery.ts');
-  const {superagentListenerRow}=await import('../../src/installer.ts');
+  const {WatchDelivery}=await import('../../src/superagent/watch-delivery.ts');
+  const {superagentListenerRow}=await import('../../src/install/installer.ts');
   s.queue.verifyHooks=async()=>true;
   const sent=[];
   const delivery=new WatchDelivery(s.queue,{retryMs:10,lookupSessions:async()=>[],sendChat:async(session,text)=>{sent.push({session,text});}});
@@ -326,9 +326,9 @@ test('prod scenario #83 follow-up: an ending raised before the identity register
 // without any command; the next contact adds no second copy, and an unreachable chat never fails the boot.
 test('prod scenario #905: the Factory restarts and the connected chat gets exactly one resume message without running a command',{timeout:300_000},async t=>{
   const s=await scenario(t);
-  const {WatchDelivery}=await import('../../src/watch-delivery.ts');
-  const {queueBootResume}=await import('../../src/superagent-boot.ts');
-  const {recordAppliedUpdate}=await import('../../src/update-applied.ts');
+  const {WatchDelivery}=await import('../../src/superagent/watch-delivery.ts');
+  const {queueBootResume}=await import('../../src/superagent/superagent-boot.ts');
+  const {recordAppliedUpdate}=await import('../../src/platform/update-applied.ts');
   s.queue.verifyHooks=async()=>true;
   const sent=[];
   let clock=Date.now();

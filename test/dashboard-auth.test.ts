@@ -14,11 +14,11 @@ import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
-import {DashboardSessions,SESSION_MS,localSignInAllowed,checkCredentialPath,checkDashboardCredentials,dashboardCredentials,ownerCookie,ownerKey,ownerLink,ownerOrigin,parseDashboardConfig,parseDashboardOrigins,revokeSessions,sessionCookie,tailscaleOwner} from '../src/dashboard-auth.ts';
+import {DashboardSessions,SESSION_MS,localSignInAllowed,checkCredentialPath,checkDashboardCredentials,dashboardCredentials,ownerCookie,ownerKey,ownerLink,ownerOrigin,parseDashboardConfig,parseDashboardOrigins,revokeSessions,sessionCookie,tailscaleOwner} from '../src/platform/dashboard-auth.ts';
 import {checkDashboard,codeIdentity,DEFAULT_PORT,ensureDashboard,readDashboardRecord,recordDashboard} from '../src/dashboard-launch.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 import {FactoryStore} from '../src/store.ts';
-import {stopOwnedProcess,workerJobMembership} from '../src/windows-job.ts';
+import {stopOwnedProcess,workerJobMembership} from '../src/platform/windows-job.ts';
 import {dashboardFixturePort,fixtureStates} from './dashboard-fixtures.ts';
 import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
 
@@ -152,7 +152,7 @@ test('a snapshot serialization error leaves the poll loop and listener running',
   mkdirSync(state);
   const store = new DatabaseSync(join(state,'factory.sqlite'));store.close();
   writeFileSync(preload,`
-    import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard-data.ts',import.meta.url).href)};
+    import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard/dashboard-data.ts',import.meta.url).href)};
     const snapshot = ${JSON.stringify(fixtureStates().approval)};
     let tick = 0;
     DashboardData.prototype.refresh = async () => {
@@ -532,7 +532,7 @@ test('revocation waits for an in-progress session mutation and removes its resul
   writeFileSync(sessions,'{}');
   const lock=new DatabaseSync(sessions+'.lock');
   lock.exec('BEGIN IMMEDIATE');
-  const module=new URL('../src/dashboard-auth.ts',import.meta.url).href;
+  const module=new URL('../src/platform/dashboard-auth.ts',import.meta.url).href;
   const child=spawn(process.execPath,['--input-type=module','-e',
     `import {revokeSessions} from ${JSON.stringify(module)}; console.log('revoking'); revokeSessions(process.argv[1]);`,credentials],
     {windowsHide:true,stdio:['ignore','pipe','pipe']});

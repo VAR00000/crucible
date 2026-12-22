@@ -1,0 +1,1 @@
+- A goal or ticket whose next agent turn a cost budget stops shows under **Needs you** as **Cost budget reached**, with the spend, the limit and the Re-check way out, and the superagent gets an event. Before, it kept its last step, such as "Verifier reviewing", with nothing running (#1015).

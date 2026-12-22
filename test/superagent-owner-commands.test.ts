@@ -5,8 +5,8 @@ import {join} from 'node:path';
 import {writeFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {ensureTemporalRoute} from '../src/temporal-route.ts';
-import {hashSuperagentToken} from '../src/superagent-queue.ts';
+import {ensureTemporalRoute} from '../src/project/temporal-route.ts';
+import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
 import {cliDouble,fixture,fixtureGit,limits} from './superagent-fixture.ts';
 import {requireHookFixtureRoot} from './watch-fixtures.ts';
 
@@ -168,7 +168,7 @@ test('an event-free re-check whose decision failed while applying keeps its deci
 });
 
 test('a decision superseded after it applied is a recorded failure, not "nothing changed" (review M2)',async()=>{
-  const {runSuperagentDecision,recordedDecisionFailures}=await import('../src/superagent-actions.ts');
+  const {runSuperagentDecision,recordedDecisionFailures}=await import('../src/superagent/superagent-actions.ts');
   const actor={name:'lookout',run:randomUUID()};
   const decision={action:'recheck' as const,decision:'Re-check the same candidate.',reason:'r'};
   const stub=(resolver?:string)=>({

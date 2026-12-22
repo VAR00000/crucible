@@ -1,0 +1,1 @@
+- Approving a stale start grant again marks the notice about it handled. Cancelling a goal that is still being planned or has not started says so and names what works (#1018).

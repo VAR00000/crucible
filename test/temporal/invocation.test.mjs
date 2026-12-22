@@ -11,8 +11,8 @@ import {Client} from '@temporalio/client';
 import {asyncLocalStorage} from '@temporalio/activity';
 import {NativeConnection} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import {HerdrAdapter} from '../../src/herdr.ts';
-import {retainInvocationInput} from '../../src/invocation-input.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
+import {retainInvocationInput} from '../../src/contracts/invocation-input.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {service,factoryWorkflows} from './service.mjs';
 

@@ -1,9 +1,9 @@
 import {basename} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {pathToFileURL} from 'node:url';
-import {releaseDatabaseManifest} from './release.ts';
-import {initializeFactorySchema} from './factory-schema.ts';
-import {initializeWatchDatabase} from './watch-schema.ts';
+import {releaseDatabaseManifest} from './platform/release.ts';
+import {initializeFactorySchema} from './state/factory-schema.ts';
+import {initializeWatchDatabase} from './superagent/watch-schema.ts';
 
 export function initializedReleaseDatabaseManifest(states:readonly string[]) {
   return releaseDatabaseManifest(states,file=>{

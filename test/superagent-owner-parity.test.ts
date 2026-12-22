@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {hashSuperagentToken} from '../src/superagent-queue.ts';
+import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
 import {cliDouble,fixture,fixtureGit,limits} from './superagent-fixture.ts';
 import {requireHookFixtureRoot} from './watch-fixtures.ts';
 

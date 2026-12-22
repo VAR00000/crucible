@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ticketStatus, type StepEvent } from '../src/ticket-status.ts';
+import { ticketStatus, type StepEvent } from '../src/work/ticket-status.ts';
 
 // The ticket workflow serves this status in its workflowReports query (#972); the portal shows its step words.
 const event = (stage: string, extra: Partial<StepEvent> = {}): StepEvent => ({ stage, directory: '/a/developer', at: '2026-12-20T10:00:00.000Z', ...extra });
@@ -33,7 +33,7 @@ test('a check start observed outside the workflow updates the record the readers
   const {mkdtempSync, writeFileSync} = await import('node:fs');
   const {tmpdir} = await import('node:os');
   const {join} = await import('node:path');
-  const {observeTemporalCheckStarts} = await import('../src/temporal-workflow-reports.ts');
+  const {observeTemporalCheckStarts} = await import('../src/work/temporal-workflow-reports.ts');
   const directory = mkdtempSync(join(tmpdir(), 'hf-check-start-'));
   const startedAt = '2026-12-20T10:05:00.000Z';
   writeFileSync(join(directory, 'verification-started.json'), JSON.stringify({id: 'check-1', startedAt}));

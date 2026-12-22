@@ -4,9 +4,9 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {checkIdentityReach} from '../src/superagent-start-reach.ts';
-import {hashSuperagentToken,readGraceMs,superagentDefaults} from '../src/superagent-queue.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
+import {checkIdentityReach} from '../src/superagent/superagent-start-reach.ts';
+import {hashSuperagentToken,readGraceMs,superagentDefaults} from '../src/superagent/superagent-queue.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
 
 function setup(t:import('node:test').TestContext,tool:'claude'|'codex'='claude'){
   const state=mkdtempSync(join(tmpdir(),'crucible-start-reach-'));

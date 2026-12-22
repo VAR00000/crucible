@@ -5,11 +5,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {execFileSync} from 'node:child_process';
-import {parsePermissions,resolvePermissions} from '../src/permissions.ts';
-import {describeBackendConfiguration,readBackendConfiguration} from '../src/backend-config.ts';
+import {parsePermissions,resolvePermissions} from '../src/guard/permissions.ts';
+import {describeBackendConfiguration,readBackendConfiguration} from '../src/agents/backend-config.ts';
 import {initRepository} from '../src/init.ts';
-import {loadProject} from '../src/project.ts';
-import {projectGitEnvironment} from '../src/project-git-environment.ts';
+import {loadProject} from '../src/project/project.ts';
+import {projectGitEnvironment} from '../src/platform/project-git-environment.ts';
 
 function fixture(global?:object,project?:object){
  const root=mkdtempSync(join(tmpdir(),'hf-permissions-'));

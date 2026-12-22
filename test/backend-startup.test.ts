@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
@@ -9,15 +9,16 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {tmpdir} from 'node:os';
 import {randomUUID} from 'node:crypto';
-import {sameBackendCommand,sameBackendSelection} from '../src/backend-config.ts';
+import {sameBackendCommand,sameBackendSelection} from '../src/agents/backend-config.ts';
 import {FactoryStore} from '../src/store.ts';
-import {GitDelivery} from '../src/git.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {configureStartupBackend,prepareStartupBackend,resolveAdmissionBackend,retainedIntakeBackend} from '../src/backend-startup.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import type {BackendConfiguration} from '../src/backend-config.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {resolveAdmissionBackend,retainedIntakeBackend} from '../src/agents/backend-startup.ts';
+import {configureStartupBackend,prepareStartupBackend} from '../src/work/startup-backend.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import type {BackendConfiguration} from '../src/agents/backend-config.ts';
 import {Connection,WorkflowClient} from '@temporalio/client';
-import {rememberProjectFile} from '../src/dashboard-actions.ts';
+import {rememberProjectFile} from '../src/dashboard/dashboard-actions.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
 test('legacy startup rejects a mismatched live Runner before publishing selection or inspecting a provider',async()=>{
@@ -192,7 +193,7 @@ for(const scenario of ['explicit','legacy','legacy-external','legacy-mismatch','
  process.env.LOCALAPPDATA=app;
  t.after(()=>{if(oldApp===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=oldApp;f.close();});
  const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href);
- const {loadProject}=await import('../src/project.ts');
+ const {loadProject}=await import('../src/project/project.ts');
  const config=join(f.project.repo,'.factory','project.json'),explicit=join(f.state,'custom.json');
  mkdirSync(join(f.project.repo,'.factory'));
  const captured={configuration:f.configuration,commands:{codex:{executable:'qualified-codex.exe',args:['--yolo'],network:['old.example'],approvalWaitMinutes:5}}};
@@ -334,7 +335,7 @@ test('two slow ticket bindings leave the first goal start a full RPC deadline',a
 
 test('running Temporal status reports provider launch evidence, excluding scheduled and finished work',async t=>{
  const f=await fixture(false);t.after(()=>f.close());
- const {routedAssignmentStatus}=await import('../src/temporal-assignment-status.ts');
+ const {routedAssignmentStatus}=await import('../src/work/temporal-assignment-status.ts');
  const attempt='status-fixture';
  assert.deepEqual(f.store.fenceDrainedRepository(f.project.repo,attempt),[]);
  assert.deepEqual(f.store.selectTemporalRoute(f.project.repo,attempt),[]);

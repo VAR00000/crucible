@@ -8,9 +8,9 @@ import {tmpdir} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import {promisify} from 'node:util';
 import {FactoryStore} from '../../src/store.ts';
-import {loadProject} from '../../src/project.ts';
-import {skillFreshnessDirectory} from '../../src/skill-freshness.ts';
-import {processIdentity} from '../../src/process-identity.ts';
+import {loadProject} from '../../src/project/project.ts';
+import {skillFreshnessDirectory} from '../../src/superagent/skill-freshness.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
 
 assert.equal(process.platform,'win32','Herdr PTY lifetime evidence requires native Windows');
 const install=fileURLToPath(new URL('../../',import.meta.url));
@@ -46,7 +46,7 @@ coreEnv.NODE_OPTIONS='--import='+pathToFileURL(preload).href;
 writeFileSync(loader,`
 import childProcess from 'node:child_process';
 import {syncBuiltinESMExports} from 'node:module';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 Object.assign(process.env,${JSON.stringify({LOCALAPPDATA:app,HERDR_CORE_PATH:core,HERDR_FACTORY_AUTO_UPDATE:'0',NODE_OPTIONS:'--import='+pathToFileURL(preload).href})});
 const spawn=childProcess.spawn;
 childProcess.spawn=(command,args,options)=>{

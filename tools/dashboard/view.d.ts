@@ -1,5 +1,5 @@
-import type {Approval,DashboardView,GoalView,Need,OutcomeView,StepView,Suggestion,TicketLink} from '../../src/dashboard-model.ts';
-import type {ProjectTrackerQueue} from '../../src/dashboard-tracker.ts';
+import type {Approval,DashboardView,GoalView,Need,OutcomeView,StepView,Suggestion,TicketLink} from '../../src/dashboard/dashboard-model.ts';
+import type {ProjectTrackerQueue} from '../../src/dashboard/dashboard-tracker.ts';
 
 export function duration(ms:number):string;
 export function checkSeconds(value?:number):string;

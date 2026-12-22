@@ -1,21 +1,22 @@
-import { deliveryState } from '../delivery-start.ts';
+import { deliveryState } from '../project/delivery-start.ts';
 import { join } from 'node:path';
 import { Client, Connection } from '@temporalio/client';
-import { caseBriefIdentity, caseQuestion, matchesCaseIdentity, missingCaseTicket } from '../case-dispatch.ts';
-import { captureInstructions } from '../engineering-skills.ts';
-import { resolveAdmissionBackend } from '../backend-startup.ts';
-import { repositoryProjectFile, sameBackendSelection } from '../backend-config.ts';
-import { recordedProjectFile } from '../dashboard-actions.ts';
-import { assertTemporalIssueSources } from '../issues.ts';
-import { intakeProject } from '../intake-workflow.ts';
-import { GoalDependencyRefused, returnedPlanQuestion, unresolvedGoalDependencies, waitingReceipt } from '../goal-dependencies.ts';
-import { addGateSetup, openTickets, ticketView } from '../tickets.ts';
+import { caseBriefIdentity, caseQuestion, matchesCaseIdentity, missingCaseTicket } from '../checks/case-dispatch.ts';
+import { captureInstructions } from '../contracts/engineering-skills.ts';
+import { resolveAdmissionBackend } from '../agents/backend-startup.ts';
+import { repositoryProjectFile, sameBackendSelection } from '../agents/backend-config.ts';
+import { recordedProjectFile } from '../project/project-file.ts';
+import { assertTemporalIssueSources } from '../project/issues.ts';
+import { intakeProject } from '../work/intake-workflow.ts';
+import { GoalDependencyRefused, returnedPlanQuestion, unresolvedGoalDependencies, waitingReceipt } from '../work/goal-dependencies.ts';
+import { addGateSetup, openTickets, ticketView } from '../work/tickets.ts';
 import { reconcileRoutedGoal, startRoutedGoal } from './assignment-client.ts';
 import { ensureTemporalWorker } from './worker-startup.mjs';
-import { GitDelivery } from '../git.ts';
+import { GitDelivery } from '../project/git.ts';
 import { bootstrapChecks } from './policy.mjs';
-import { prototypeBootstrapRefusal, refusesPrototypeOnBootstrap } from '../prototype-delivery.ts';
-import { temporalConnectTimeout, temporalRpc, temporalWorkflowTimeout } from '../temporal-rpc.ts';
+import { prototypeBootstrapRefusal, refusesPrototypeOnBootstrap } from '../project/prototype-delivery.ts';
+import { temporalConnectTimeout, temporalRpc, temporalWorkflowTimeout } from '../work/temporal-rpc.ts';
+import {assertContinuationScope} from '../work/continuation-scope.ts';
 
 /** A settled plan that never started and waits for the owner's go. */
 function waitsForGo(intake) {
@@ -41,7 +42,7 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
   if (initial.temporalAdmission?.cancelStartRequested) throw new Error('Delivery start cancellation is pending');
   const initialDelivery = deliveryState(initial);
   if (initialDelivery.kind === 'idle' || initialDelivery.kind === 'queued' || initialDelivery.kind === 'waiting' || initialDelivery.kind === 'ended' && !initialDelivery.admission) {
-    store.assertContinuationScope(initial);
+    assertContinuationScope(store,initial);
     assertTemporalIssueSources(initial.sources, 'goal delegation');
     // One rule for every plan approved before an in-place target move, bootstrap or not: it was planned against the old
     // target, so it is planned again instead of starting there or following the move unseen.

@@ -1,4 +1,4 @@
-import {readRecoveryEvidence,recoveryReaderBinding,temporalEvidenceScope,temporalEvidenceLookup} from './recovery-evidence.ts';
+import {readRecoveryEvidence,recoveryReaderBinding,temporalEvidenceScope,temporalEvidenceLookup} from './checks/recovery-evidence.ts';
 const [manifest,sha256,...args]=process.argv.slice(2);
 const temporal=args[0]==='--temporal';
 const [encoded]=temporal?args.slice(1):args;
@@ -8,7 +8,7 @@ const request=JSON.parse(Buffer.from(encoded,'base64').toString('utf8'));
 if(temporal){
  const scope=temporalEvidenceScope(binding),query=temporalEvidenceLookup(request);
  const {FactoryStore}=await import('./store.ts');
- const {inspectHistoricalTemporalEvidence}=await import('./temporal-assignment-status.ts');
+ const {inspectHistoricalTemporalEvidence}=await import('./work/temporal-assignment-status.ts');
  const store=new FactoryStore(scope.state,{readOnly:true});
  try{
   if(store.intake(scope.intake).project!==scope.project||store.temporalRouteForIntake(scope.intake)?.attempt!==scope.routeAttempt){

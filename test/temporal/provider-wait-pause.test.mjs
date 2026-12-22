@@ -1,5 +1,5 @@
 import '../require-harness.ts';
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
@@ -12,8 +12,8 @@ import {Client} from '@temporalio/client';
 import {Context} from '@temporalio/activity';
 import {DefaultLogger,NativeConnection,Runtime} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import {HerdrAdapter} from '../../src/herdr.ts';
-import {PROVIDER_WAIT_PAUSED} from '../../src/temporal-evidence-signatures.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
+import {PROVIDER_WAIT_PAUSED} from '../../src/contracts/temporal-evidence-signatures.ts';
 import {acquireDispatchSlot,executeInvocation,releaseDispatchSlot} from '../../src/temporal/activities.mjs';
 import {service} from './service.mjs';
 

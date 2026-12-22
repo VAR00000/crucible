@@ -1,1 +1,1 @@
-export {factoryTaskQueue} from '../worker-queue.ts';
+export {factoryTaskQueue} from '../runtime/worker-queue.ts';

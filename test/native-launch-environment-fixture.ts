@@ -1,4 +1,4 @@
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import type {TestContext} from 'node:test';
@@ -10,14 +10,14 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {FactoryStore} from '../src/store.ts';
-import {GitDelivery} from '../src/git.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {inspectWorkerJob} from '../src/windows-job.ts';
-import {nativeLaunchEnvironment,nativeLaunchFingerprint,writeNativeLaunch} from '../src/native-launch-environment.ts';
-import {rememberState} from '../src/startup.ts';
-import {canonicalPath} from '../src/path-identity.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../src/platform/windows-job.ts';
+import {nativeLaunchEnvironment,nativeLaunchFingerprint,writeNativeLaunch} from '../src/platform/native-launch-environment.ts';
+import {rememberState} from '../src/project/startup.ts';
+import {canonicalPath} from '../src/platform/path-identity.ts';
 import {workerInstallation} from '../src/worker-ownership.ts';
-import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
+import {defaultHerdrCorePath} from '../src/agents/herdr-core-path.ts';
 
 const execute=promisify(execFile);
 export const core=process.env.HERDR_CORE_PATH??defaultHerdrCorePath();
@@ -139,7 +139,7 @@ export async function projectStartupFixture(t:TestContext,address='fixture'){
  const waiting=join(f.root,'waiting.mjs');writeFileSync(waiting,'setInterval(()=>{},1000);');
  const staleTerminal=await launch(repo,process.execPath,waiting),staleCore=owners.get(staleTerminal)!;
  const staleJob=randomUUID(),staleOwner=join(f.root,'stale-owner.mjs');
- writeFileSync(staleOwner,`import {attachWorkerJob,readProcessIdentity} from ${JSON.stringify(new URL('../src/windows-job.ts',import.meta.url).href)};
+ writeFileSync(staleOwner,`import {attachWorkerJob,readProcessIdentity} from ${JSON.stringify(new URL('../src/platform/windows-job.ts',import.meta.url).href)};
  attachWorkerJob(${JSON.stringify(staleJob)},process.pid,readProcessIdentity(process.pid));
  setInterval(()=>{},1000);`);
  const survivingTerminal=await launch(repo,process.execPath,staleOwner),stale=owners.get(survivingTerminal)!;

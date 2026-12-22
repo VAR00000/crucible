@@ -4,7 +4,7 @@ import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {deliveryCheckNotes,checkRuns,checkTiming,checkTimingNotes,parseCheckBudget} from '../src/check-budget.ts';
+import {deliveryCheckNotes,checkRuns,checkTiming,checkTimingNotes,parseCheckBudget} from '../src/checks/check-budget.ts';
 
 function run(directory:string,candidate:string,exitCode:number,runMs:number){
   mkdirSync(directory,{recursive:true});
@@ -39,7 +39,7 @@ test('a check that fails and then passes on the identical candidate is recorded 
 });
 
 test('a project declares check tiers and an optional budget; existing projects without them keep loading',async t=>{
-  const {loadProject}=await import('../src/project.ts');
+  const {loadProject}=await import('../src/project/project.ts');
   const root=mkdtempSync(join(tmpdir(),'hf-check-tier-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
   const file=join(root,'herdr-factory.json'),write=(value:object)=>writeFileSync(file,JSON.stringify({id:'p',repo:'.',target:'main',...value}));
   write({checks:[{name:'unit',executable:'npm',args:['test']}]});
@@ -53,7 +53,7 @@ test('a project declares check tiers and an optional budget; existing projects w
 });
 
 test('selection keeps configured identities when full and fast checks are interleaved',async()=>{
-  const {checksForStage}=await import('../src/check-stages.ts');
+  const {checksForStage}=await import('../src/checks/check-stages.ts');
   const checks=[{id:'full',checkTier:'full' as const},{id:'default'},{id:'fast',checkTier:'fast' as const}];
   assert.deepEqual(checksForStage(checks,'candidate'),checks.slice(1));
   assert.deepEqual(checksForStage(checks,'integration'),checks);

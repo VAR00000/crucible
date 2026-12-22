@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {activitySummary,ago,checkResults,clock,duration,figure,filtered,goalStatus,GRAPH,graphLayers,graphLayout,graphNode,isLong,liveRows,phaseOf,PHASES,projectBlocks,projectTickets,queueRow,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
-import {dashboardView,goalView,type Approval,type DashboardView,type GoalFacts,type GoalView,type Need,type NeedKind,type OutcomeFacts,type OutcomeView} from '../src/dashboard-model.ts';
+import {dashboardView,goalView,type Approval,type DashboardView,type GoalFacts,type GoalView,type Need,type NeedKind,type OutcomeFacts,type OutcomeView} from '../src/dashboard/dashboard-model.ts';
 import {deliveredDetailFacts,fixtureStates} from './dashboard-fixtures.ts';
 import {nowBoard,outcomeStatus,ownerCases,pipelineLanes,queueGroups,spendShort,ticketStatusItem} from '../tools/dashboard/view.js';
 
@@ -160,7 +160,7 @@ test('the shared detail view reads the delivery and its retained evidence',async
   });
 });
 
-type MatrixKind = Exclude<NeedKind,'dependent-continuation'>;
+type MatrixKind = Exclude<NeedKind,'cost-budget'|'dependent-continuation'>;
 const kindFacts = {
   question:{},
   're-check':{needs:{kind:'recheck',reason:'The full check failed.'}},

@@ -1,16 +1,17 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import type {WorkflowClient} from '@temporalio/client';
-import {samePath,stateLocation} from '../path-identity.ts';
+import {samePath,stateLocation} from '../platform/path-identity.ts';
 import type {FactoryStore,Intake} from '../store.ts';
-import {WatchQueue} from '../watch-queue.ts';
-import {failedPlanningNotice,planningQuestionNotice} from '../watch-events.ts';
-import {workerLogger} from '../worker-log.ts';
-import {ownerRound} from '../intake-workflow.ts';
-import {reconcileIntakeTurn} from './intake-turn-client.ts';
-import {deliveryStartAgain,deliveryState} from '../delivery-start.ts';
-import {reconcileDeliveryStart} from '../temporal-assignment-status.ts';
-import {GoalDependencyRefused,openGoalQueue,unresolvedGoalDependencies} from '../goal-dependencies.ts';
-import {holdsAdmittingStartGrant,ownsProject} from '../superagent-start.ts';
+import {WatchQueue} from '../superagent/watch-queue.ts';
+import {failedPlanningNotice,planningQuestionNotice} from '../superagent/watch-events.ts';
+import {workerLogger} from '../runtime/worker-log.ts';
+import {ownerRound} from '../work/intake-workflow.ts';
+import {acknowledgeIntakeTurn,reconcileIntakeTurn} from './intake-turn-client.ts';
+import {failUnissuedTurn,unissuedAfter} from '../work/unissued-planning-turns.ts';
+import {deliveryStartAgain,deliveryState} from '../project/delivery-start.ts';
+import {reconcileDeliveryStart} from '../work/temporal-assignment-status.ts';
+import {GoalDependencyRefused,openGoalQueue,unresolvedGoalDependencies} from '../work/goal-dependencies.ts';
+import {holdsAdmittingStartGrant,ownsProject} from '../superagent/superagent-start.ts';
 
 function recoveredNotice(draft:Intake) {
   if(draft.pending||draft.dashboardDismissedAt)return;
@@ -29,20 +30,30 @@ type Binding={address:string;taskQueue:string};
 
 /** Recover planning results and stalled goal starts at startup and during worker observation. */
 export async function recoverPlanningTurns(store:FactoryStore,client:WorkflowClient,binding:Binding,signal:AbortSignal,
-  notifications?:{state:string;reported:Map<string,number>}){
+  notifications?:{state:string;reported:Map<string,number>;unacknowledged?:Map<string,{revision:number;since:number}>},now=Date.now()){
   const report=notifications?workerLogger(notifications.state):undefined;
   const drafts=store.intakes().filter(intake=>!intake.dashboardDismissedAt&&
     (!notifications||!intake.native&&!intake.temporalAdmission)&&
-    (intake.pending?!!intake.temporalTurn?.runId:
+    (intake.pending?!!(intake.temporalTurn?.runId||intake.temporalTurn?.startIssued):
       notifications&&notifications.reported.get(intake.id)!==intake.revision&&!!recoveredNotice(intake)));
   const notices=await Promise.all(drafts.map(async draft=>{
     if(signal.aborted)return;
     const turn=draft.temporalTurn;
     if(turn&&(turn.taskQueue!==binding.taskQueue||turn.namespace!==client.options.namespace||
       turn.address&&turn.address!==binding.address))return;
-    if(draft.pending&&turn?.runId)try{
+    if(draft.pending&&turn)try{
       const route=store.temporalRouteForIntake(draft.id);
       if(!route||!samePath(route.state,store.filename))return;
+      // The command that issued the start stopped before it recorded the run (#1014). A start Temporal does not know after 5 minutes never arrived.
+      if(!turn.runId&&!await client.withDeadline(Date.now()+5000,()=>acknowledgeIntakeTurn(client,store,draft,binding.address))){
+        const waiting=notifications?.unacknowledged,entry=waiting?.get(draft.id);
+        if(entry?.revision!==draft.revision)waiting?.set(draft.id,{revision:draft.revision,since:now});
+        else if(now-entry.since>=unissuedAfter){
+          waiting!.delete(draft.id);
+          failUnissuedTurn(store,draft);
+        }
+        return;
+      }
       draft=await client.withDeadline(Date.now()+5000,()=>reconcileIntakeTurn(client,store,draft.id));
     }catch(error){
       if(!signal.aborted){
@@ -182,7 +193,7 @@ function lostStartGrant(store:FactoryStore,queue:WatchQueue|undefined,intake:Int
 /** Reconcile acknowledged dashboard turns even when dashboard supervision is disabled. */
 export async function watchPlanningTurns(store:FactoryStore,state:string,client:WorkflowClient,
   binding:Binding,signal:AbortSignal):Promise<void> {
-  const log=workerLogger(state),notifications={state,reported:new Map<string,number>()};
+  const log=workerLogger(state),notifications={state,reported:new Map<string,number>(),unacknowledged:new Map<string,{revision:number;since:number}>()};
   while(!signal.aborted){
     try{await recoverPlanningTurns(store,client,binding,signal,notifications);}
     catch(error){if(!signal.aborted)log('observation-error',{detail:String(error)});}

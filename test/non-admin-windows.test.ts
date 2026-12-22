@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {test as nodeTest,type TestContext} from 'node:test';
-import {parseWhoami} from '../src/windows-admin.ts';
+import {parseWhoami} from '../src/install/windows-admin.ts';
 
 // Runs setup, doctor and a machine lease as a real temporary standard user (#984). Hosted Windows runners are elevated, so this needs one.
 // On GitHub Actions it never skips: an unreadable or missing elevation fails with a message. Locally it skips off Windows or when not elevated.

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {superagentDashboardSnapshot} from './superagent-dashboard-fixture.ts';
-import {superagentReach} from '../src/superagent-reach.ts';
+import {superagentReach} from '../src/superagent/superagent-reach.ts';
 import {base,browser,fixtureLink,fixture,nextDashboardPoll,now,open,overflow,shot,skip,states} from './dashboard-browser-fixture.ts';
 
 for(const width of [390,1440])test(`Superagent page shows state read-only, and the hold decision, at ${width}px`,async t=>{

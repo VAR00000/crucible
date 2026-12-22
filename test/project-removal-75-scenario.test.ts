@@ -37,7 +37,7 @@ test('public #75 scenario: archived compiled project, finished goals, worktrees 
     writeFileSync(join(path,'bin','Debug','net8.0','App.dll'),'built');writeFileSync(join(path,'obj','Debug','App.cache'),'built');
     worktrees.push(path);
   }
-  const {setArchived}=await import('../src/dashboard-archive.ts');
+  const {setArchived}=await import('../src/project/dashboard-archive.ts');
   setArchived(state,project.id,true);
   store.close();
 

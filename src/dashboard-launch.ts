@@ -6,20 +6,19 @@ import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
-import {checkCredentialPath,dashboardCredentials,dashboardPreview,dashboardRecordFile,legacyDashboardCredentials,ownerOrigin} from './dashboard-auth.ts';
+import {checkCredentialPath,dashboardCredentials,dashboardPreview,dashboardRecordFile,legacyDashboardCredentials,ownerOrigin} from './platform/dashboard-auth.ts';
 
 /** The address people open: the per-install owner origin, where the owner session lives. The listener itself stays on 127.0.0.1 for probes. */
 export const dashboardAddress=(state:string,port:number)=>ownerOrigin(state,port)+'/';
-import {dashboardNodeOptions} from './dashboard-runtime.ts';
-import {herdrCoreExecutable} from './herdr-view.ts';
-import {linuxListeners} from './linux-listeners.ts';
-import type {TemporalSettings} from './installation-profile.ts';
-import type {InstallerSystem} from './installer-system.ts';
-import {processIdentity} from './process-identity.ts';
-import {stopOwnedProcess,withWindowsJobExecutable} from './windows-job.ts';
+import {dashboardNodeOptions} from './dashboard/dashboard-runtime.ts';
+import {herdrCoreExecutable} from './agents/herdr-view.ts';
+import {linuxListeners} from './platform/linux-listeners.ts';
+import type {TemporalSettings} from './platform/installation-profile.ts';
+import {processIdentity} from './platform/process-identity.ts';
+import {stopOwnedProcess,withWindowsJobExecutable} from './platform/windows-job.ts';
 import {FactoryStore} from './store.ts';
 import {activationInProgress,lockInstallationStartup,ownsWorker} from './worker-ownership.ts';
-import {lockDashboardLaunch} from './dashboard-launch-lock.ts';
+import {lockDashboardLaunch} from './dashboard/dashboard-launch-lock.ts';
 
 export const factoryRoot = fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'../':'../../',import.meta.url));
 const entry = fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'./dashboard.ts':'./dashboard.js',import.meta.url));
@@ -239,9 +238,16 @@ export function autostartTemporalRetry(state:string):TemporalRetry{
   }};
 }
 
+/** The parts of the installer's system that this check reads. */
+export interface DashboardHost {
+  env:NodeJS.ProcessEnv;
+  health(port:number):Promise<{root:string;state:string;pid:number;instance:string}|undefined>;
+  temporal(settings:TemporalSettings):Promise<{reachable:boolean;namespace:boolean}>;
+}
+
 /** A scheduled check reuses any dashboard already serving the selected state. */
 export async function ensureServingDashboard(state:string, temporal:TemporalSettings,
-  system:Pick<InstallerSystem,'env'|'health'|'temporal'>,{start=ensureDashboard,root=factoryRoot,retry}:
+  system:DashboardHost,{start=ensureDashboard,root=factoryRoot,retry}:
   {start?:typeof ensureDashboard;root?:string;retry?:TemporalRetry}={}):Promise<DashboardEnsureResult> {
   if(dashboardPreview(system.env)){
     const {url}=await startDashboardPreview(state);

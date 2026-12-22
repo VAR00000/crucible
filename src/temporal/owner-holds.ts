@@ -1,13 +1,13 @@
 // Owner holds of a ticket run: publishing, waiting for and applying the owner's answer (#971).
 import type {TicketRun,OwnerHold,TriageDryRunAnswer,HoldAnswer,WaitEscalation,OutcomeEscalation,InvocationOutcome,Verification,RejectedAttempt,TriageSettlement,ContributionEscalation} from './invocation-types.ts';
-import {splitAmendment,type Suggestion as TriageSuggestion,type DecisionRecord} from '../orchestrator-triage.ts';
+import {splitAmendment,type Suggestion as TriageSuggestion,type DecisionRecord} from '../checks/orchestrator-triage.ts';
 import {revoke,ruleRecordFields,narrowingRecordFields,amend,captureOwnerNarrowing,carryNarrowing,deadlineFor,observeStage,completedRepairKinds,completedRepairHistory,gateStopsHold,gateMinimumRepair} from './ticket-decisions.ts';
 import {decisionActivities,assessment,blockedNotice} from './invocation-activities.ts';
 import {decisionId,bindRemainder,briefScope,recordDryRun,publishOwnerHold,yieldSlot,regainSlot,renewCheckAttempt} from './ticket-run-steps.ts';
 import {ActivityFailure,ApplicationFailure,CancellationScope,workflowInfo,condition} from '@temporalio/workflow';
 import {retiredPatch} from './retired-patches.ts';
 import {waitForInheritedResume} from './invocation-control.ts';
-import {expiredOwnerResponse} from '../owner-hold.ts';
+import {expiredOwnerResponse} from '../contracts/owner-hold.ts';
 
 /** Applies the owner's chosen answer: a revocation, a recorded owner decision (a split files its remainder first) or an amendment. */
 export async function applyAnswer(run:TicketRun,answer:TriageSuggestion,hold:OwnerHold,overridden:()=>boolean,confirmRecord:boolean):Promise<{reason:string}|'applied'|'overridden'>{

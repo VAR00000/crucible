@@ -5,11 +5,11 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
-import {superagentListenerRow} from '../src/installer.ts';
-import {chatMessage} from '../src/superagent-chat.ts';
-import {chatEndingOwedMs,hashSuperagentToken} from '../src/superagent-queue.ts';
-import {chatMissedLine,dashboardBanner,type WatchCandidate} from '../src/watch-events.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
+import {superagentListenerRow} from '../src/install/installer.ts';
+import {chatMessage} from '../src/superagent/superagent-chat.ts';
+import {chatEndingOwedMs,hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
+import {chatMissedLine,dashboardBanner,type WatchCandidate} from '../src/superagent/watch-events.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {fixture,limits} from './superagent-fixture.ts';
 
 // Public #83: a connected chat received needs-owner and escalation events but no goal-ended event, and its cursor passed them.

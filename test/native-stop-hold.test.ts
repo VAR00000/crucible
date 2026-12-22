@@ -7,8 +7,8 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 
 function open(){
  const root=mkdtempSync(join(tmpdir(),'hf-stop-hold-'));

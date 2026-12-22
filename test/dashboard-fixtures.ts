@@ -5,12 +5,12 @@ import {mkdirSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {pathToFileURL} from 'node:url';
-import {dashboardView,goalView,verdictView,type DashboardView,type GoalFacts,type OutcomeFacts,type TimedEvent} from '../src/dashboard-model.ts';
-import {DashboardData} from '../src/dashboard-data.ts';
-import {GitDelivery} from '../src/git.ts';
-import type {Project} from '../src/project.ts';
+import {dashboardView,goalView,verdictView,type DashboardView,type GoalFacts,type OutcomeFacts,type TimedEvent} from '../src/dashboard/dashboard-model.ts';
+import {DashboardData} from '../src/dashboard/dashboard-data.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import type {Project} from '../src/project/project.ts';
 import {FactoryStore} from '../src/store.ts';
-import {terminalEvents} from '../src/temporal-workflow-reports.ts';
+import {terminalEvents} from '../src/work/temporal-workflow-reports.ts';
 
 export const longRequestTitle = 'Validate the checksum for the example import and report failures for the record '.padEnd(200,'x');
 

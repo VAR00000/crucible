@@ -1,6 +1,6 @@
 import {closeSync,lstatSync,openSync,readdirSync,readFileSync,readSync,realpathSync} from 'node:fs';
 import {dirname,join} from 'node:path';
-import {openReadOnlyDatabase} from '../src/sqlite-read-only.ts';
+import {openReadOnlyDatabase} from '../src/platform/sqlite-read-only.ts';
 
 export const auditFailure='ERR_FIXTURE_CONSISTENCY';
 
@@ -76,7 +76,7 @@ async function auditSuiteDirectories(paths:string[],excluded:ReadonlyMap<string,
   const audit=async(state:string,database:string,kind:StateStore['kind'],copiedState:boolean)=>{
     if(kind==='watcher'&&checkedWatchers.has(state)||kind==='sqlite'&&!hasFactorySchema(database,copiedState))return;
     // The preload must leave execution modules available for tests to mock before their first import.
-    const {auditStateConsistency}=await import('../src/consistency-audit.ts');
+    const {auditStateConsistency}=await import('../src/install/consistency-audit.ts');
     const {FactoryStore}=await import('../src/store.ts');
     const store=kind==='sqlite'?new FactoryStore(database,{readOnly:true,copiedState,readTimeout:busyTimeout}):undefined;
     try{

@@ -10,7 +10,7 @@ import { Context } from '@temporalio/activity';
 import { Client } from '@temporalio/client';
 import { DefaultLogger, NativeConnection, Runtime, Worker } from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import { RECOVERED_VERIFIER_PAUSED } from '../../src/temporal-evidence-signatures.ts';
+import { RECOVERED_VERIFIER_PAUSED } from '../../src/contracts/temporal-evidence-signatures.ts';
 import { factoryWorkflows, sharedTemporalService } from './service.mjs';
 
 Runtime.install({ logger: new DefaultLogger('ERROR') });

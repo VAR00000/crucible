@@ -11,12 +11,12 @@ import {join} from 'node:path';
 import sqlite from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {dashboardCredentials, dashboardRecordFile, ownerKey, ownerOrigin} from '../src/dashboard-auth.ts';
+import {dashboardCredentials, dashboardRecordFile, ownerKey, ownerOrigin} from '../src/platform/dashboard-auth.ts';
 import {factoryRoot, recordDashboard} from '../src/dashboard-launch.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {loadProject} from '../src/project.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {loadProject} from '../src/project/project.ts';
 import {FactoryStore} from '../src/store.ts';
-import {ensureTemporalRoute} from '../src/temporal-route.ts';
+import {ensureTemporalRoute} from '../src/project/temporal-route.ts';
 import {cliDouble, fixtureGit} from './superagent-fixture.ts';
 
 const cli = new URL('../src/cli.ts', import.meta.url);
@@ -198,7 +198,7 @@ test('a non-wake Windows job permits owner commands when the native helper is un
   fs.cpSync(join(source, 'src'), join(root, 'src'), {recursive:true});
   fs.copyFileSync(join(source, 'package.json'), join(root, 'package.json'));
   fs.symlinkSync(join(source, 'node_modules'), join(root, 'node_modules'), 'junction');
-  const helper = new URL('../src/windows-job.ts', import.meta.url).href;
+  const helper = new URL('../src/platform/windows-job.ts', import.meta.url).href;
   const inJob = `
     import assert from 'node:assert/strict';
     import {spawnSync} from 'node:child_process';

@@ -1,13 +1,13 @@
 import {isDeepStrictEqual} from 'node:util';
 import {ApplicationFailure} from '@temporalio/activity';
-import {readInvocationInput,retainInvocationInput} from '../invocation-input.ts';
-import {bindSourceMvpReview} from '../copilot.ts';
-import {scopeVerifierArchitecture} from '../architecture.ts';
-import {repairReviewInstructions,sourceRepairReview} from '../source-repair-review.ts';
+import {readInvocationInput,retainInvocationInput} from '../contracts/invocation-input.ts';
+import {bindSourceMvpReview} from '../agents/copilot.ts';
+import {scopeVerifierArchitecture} from '../checks/architecture.ts';
+import {repairReviewInstructions,sourceRepairReview} from '../checks/source-repair-review.ts';
 import {isContributionInput,sourceVerificationInput} from './contribution-context.ts';
 import {bindContributionReview} from './assignments.mjs';
-import {fileScopeImpact} from '../change-impact.ts';
-import {reviewGuideSection} from '../review-guide.ts';
+import {fileScopeImpact} from '../checks/change-impact.ts';
+import {reviewGuideSection} from '../checks/review-guide.ts';
 
 export async function prepareSourceVerification(invocation,context,sourceMvp,contribution){
   try{

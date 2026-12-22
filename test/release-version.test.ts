@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {compareReleaseVersions,releaseVersion} from '../src/release-version.ts';
+import {compareReleaseVersions,releaseVersion} from '../src/contracts/release-version.ts';
 
 test('release versions preserve a canary sequence and its channel', () => {
   const version = '1.4.0-canary.20261204.2';

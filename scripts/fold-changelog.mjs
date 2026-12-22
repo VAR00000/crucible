@@ -5,7 +5,7 @@
 import {readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {changelogFragmentDirectory, changelogFragments, foldChangelog, isChangelogFragment} from '../src/changelog.ts';
+import {changelogFragmentDirectory, changelogFragments, foldChangelog, isChangelogFragment} from '../src/install/changelog.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const {version} = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));

@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {dashboardActionCli} from '../src/dashboard-action-cli.ts';
 import {authorityTable,authorityTableEnd,authorityTableStart,commandAuthority,commandPermissions,delegableOwnerCommands,noticedOwnerCommands,
-  selfWideningCommands,whoMayRun} from '../src/superagent-authority.ts';
+  selfWideningCommands,whoMayRun} from '../src/superagent/superagent-authority.ts';
 
 // Public #84: one authority model; every command a superagent can run with --as, and every dashboard action, has superagent skill text.
 const root=join(import.meta.dirname,'..'),skills=join(root,'skills','superagent');
@@ -26,7 +26,7 @@ function asCommands(){
 
 test('every command a superagent can run with --as, and every dashboard action, has an entry in the authority model (#84)',()=>{
   const missing=asCommands().filter(command=>!Object.hasOwn(commandAuthority,command));
-  assert.deepEqual(missing,[],'add these commands to src/superagent-authority.ts');
+  assert.deepEqual(missing,[],'add these commands to src/superagent/superagent-authority.ts');
   const actions=Object.entries(dashboardActionCli).flatMap(([action,entry])=>'cli' in entry?entry.cli.map(command=>[action,command] as const):[])
     .filter(([,command])=>!Object.hasOwn(commandAuthority,command));
   assert.deepEqual(actions,[],'dashboard actions whose commands the authority model lacks');

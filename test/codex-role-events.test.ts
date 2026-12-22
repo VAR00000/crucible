@@ -1,11 +1,11 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {CodexRoleEvents} from '../src/codex-role-events.ts';
+import {CodexRoleEvents} from '../src/agents/codex-role-events.ts';
 import {mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {roleResult} from '../src/role-result.ts';
+import {roleResult} from '../src/checks/role-result.ts';
 
 const answer={id:'answer',type:'agentMessage',phase:'final_answer',text:'{"candidate":"commit"}'};
 const event=(method:string,params:unknown)=>({method,params});

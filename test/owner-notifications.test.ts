@@ -7,16 +7,16 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {checkDashboardCredentials,dashboardCredentials,dashboardNotificationsFile,ownerKey} from '../src/dashboard-auth.ts';
-import {GitDelivery} from '../src/git.ts';
-import {inspectOwnerNotifications,OwnerNotifications} from '../src/owner-notifications.ts';
-import {rememberState} from '../src/startup.ts';
-import {runSuperagentDecision} from '../src/superagent-actions.ts';
+import {checkDashboardCredentials,dashboardCredentials,dashboardNotificationsFile,ownerKey} from '../src/platform/dashboard-auth.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {inspectOwnerNotifications,OwnerNotifications} from '../src/superagent/owner-notifications.ts';
+import {rememberState} from '../src/project/startup.ts';
+import {runSuperagentDecision} from '../src/superagent/superagent-actions.ts';
 import {FactoryStore} from '../src/store.ts';
-import {hashSuperagentToken,type Decision} from '../src/superagent-queue.ts';
-import {generateVapidKeys,sendWebPush,vapidAuthorization,type PushMessage} from '../src/web-push.ts';
-import type {WatchCandidate} from '../src/watch-events.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
+import {hashSuperagentToken,type Decision} from '../src/superagent/superagent-queue.ts';
+import {generateVapidKeys,sendWebPush,vapidAuthorization,type PushMessage} from '../src/platform/web-push.ts';
+import type {WatchCandidate} from '../src/superagent/watch-events.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {database,requireHookFixtureRoot,watchState} from './watch-fixtures.ts';
 
 const subscription=(label:string)=>({endpoint:'https://fcm.googleapis.com/fcm/send/'+label,keys:{
@@ -104,7 +104,7 @@ test('hold operations durably settle both deadlines before acting',async t=>{
       assert.equal(related().length,1);
       assert.equal(mark()?.escalatedAt,at);
     });
-    const {auditStateConsistency}=await import('../src/consistency-audit.ts');
+    const {auditStateConsistency}=await import('../src/install/consistency-audit.ts');
     assert.deepEqual((await auditStateConsistency(state,undefined,{offline:true})).findings,[]);
   }finally{pushes.close();queue.close();}
 });

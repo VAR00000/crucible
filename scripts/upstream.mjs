@@ -6,8 +6,8 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import os from 'node:os';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {latestReleaseVersion} from '../src/github-release.ts';
-import {composeDrift,imageKeys,isNewerVersion,newestTag,readUpstreamPins,writeSyncedCompose} from '../src/upstream-pins.ts';
+import {latestReleaseVersion} from '../src/project/github-release.ts';
+import {composeDrift,imageKeys,isNewerVersion,newestTag,readUpstreamPins,writeSyncedCompose} from '../src/platform/upstream-pins.ts';
 
 const composePath=fileURLToPath(new URL('../deploy/temporal/compose.yaml',import.meta.url));
 const timeout=20000;

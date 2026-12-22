@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {checkRecordPath} from '../src/check-records.ts';
+import {checkRecordPath} from '../src/checks/check-records.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
@@ -8,13 +8,13 @@ import {promisify} from 'node:util';
 import {setTimeout} from 'node:timers/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {evaluateMvpHook,type MvpHookPolicy} from '../src/mvp-hook.ts';
-import {serializedCheck,serializedCheckShell,checkWorkspaceKey} from '../src/serialized-check.ts';
-import {inspectWorkerJob} from '../src/windows-job.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {exclusiveCheckKey} from '../src/project.ts';
-import {observeSharedCheck} from '../src/shared-check.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {evaluateMvpHook,type MvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {serializedCheck,serializedCheckShell,checkWorkspaceKey} from '../src/checks/serialized-check.ts';
+import {inspectWorkerJob} from '../src/platform/windows-job.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {exclusiveCheckKey} from '../src/project/project.ts';
+import {observeSharedCheck} from '../src/runtime/shared-check.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 

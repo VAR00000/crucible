@@ -1,31 +1,32 @@
-import './local-app-data.ts';
+import './platform/local-app-data.ts';
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {existsSync,lstatSync,readdirSync,readFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
-import {peerMayMintSession,peerRefusal} from './dashboard-peer.ts';
-import {DashboardData} from './dashboard-data.ts';
-import {readProjectTrackerQueue} from './dashboard-tracker.ts';
-import {readDashboardProject} from './dashboard-project.ts';
-import type {DashboardView} from './dashboard-model.ts';
+import {peerMayMintSession,peerRefusal} from './dashboard/dashboard-peer.ts';
+import {DashboardData} from './dashboard/dashboard-data.ts';
+import {readProjectTrackerQueue} from './dashboard/dashboard-tracker.ts';
+import {readDashboardProject} from './dashboard/dashboard-project.ts';
+import type {DashboardView} from './dashboard/dashboard-model.ts';
 import {codeIdentity,factoryRoot,recordDashboard,type DashboardPreviewReady} from './dashboard-launch.ts';
-import {dashboardLogger,errorStack} from './dashboard-log.ts';
-import {installationStateTask,readInstallation,samePath} from './installation-profile.ts';
-import {defaultStateDirectory} from './state-home.ts';
-import {WorkerSupervisor} from './worker-supervision.ts';
-import {watchObservation,type WatchObservation} from './watch-events.ts';
-import {readSuperagentLog,readSuperagentSnapshot,watchBusy,WatchQueue} from './watch-queue.ts';
-import {WatchDelivery} from './watch-delivery.ts';
-import {pageLog,findLogRow,windowLog} from './superagent-log-page.ts';
-import {withSuperagentDashboard} from './dashboard-superagent.ts';
-import {nativeOwnerTokens,reportOutput} from './report-output.ts';
-import {readPackageVersion,recordStartedRelease} from './release.ts';
-import {dailyReleaseNotice} from './public-releases.ts';
+import {dashboardLogger,errorStack} from './platform/dashboard-log.ts';
+import {installationStateTask,readInstallation,samePath} from './platform/installation-profile.ts';
+import {defaultStateDirectory} from './platform/state-home.ts';
+import {WorkerSupervisor} from './runtime/worker-supervision.ts';
+import {watchObservation,type WatchObservation} from './superagent/watch-events.ts';
+import {readSuperagentLog,readSuperagentSnapshot,watchBusy,WatchQueue} from './superagent/watch-queue.ts';
+import {WatchDelivery} from './superagent/watch-delivery.ts';
+import {pageLog,findLogRow,windowLog} from './superagent/superagent-log-page.ts';
+import {withSuperagentDashboard} from './dashboard/dashboard-superagent.ts';
+import {nativeOwnerTokens,reportOutput} from './platform/report-output.ts';
+import {readPackageVersion,recordStartedRelease} from './platform/release.ts';
+import {dailyReleaseNotice} from './install/public-releases.ts';
 import {DashboardSessions,dashboardRequestConfig,dashboardCredentials,dashboardNotificationsFile,dashboardOrigins,dashboardPreview,
-  fromLoopback,localSignInAllowed,ownerCookie,ownerKey,ownerLink,ownerOrigin,previewDashboardConfig,requestOrigin,sessionCookie,tailscaleOwner} from './dashboard-auth.ts';
-import {NotificationInputError,OwnerNotifications} from './owner-notifications.ts';
-import {withStallNotices} from './dashboard-stall-view.ts';
+  fromLoopback,localSignInAllowed,ownerCookie,ownerKey,ownerLink,ownerOrigin,previewDashboardConfig,requestOrigin,sessionCookie,tailscaleOwner} from './platform/dashboard-auth.ts';
+import {NotificationInputError,OwnerNotifications} from './superagent/owner-notifications.ts';
+import {withStallNotices} from './dashboard/dashboard-stall-view.ts';
+import {unissuedPlanningTurns} from './work/unissued-planning-turns.ts';
 
 const assets = join(factoryRoot,'tools','dashboard');
 const files = new Map<string,[string,string]>([
@@ -180,6 +181,13 @@ function advanceWatch(view?:DashboardView,problem?:string) {
   } catch(error) {failed(error);}
 }
 
+const failUnissuedTurns=unissuedPlanningTurns(state);
+function settleUnissuedTurns(view:DashboardView){
+  if(!workerSupervisor||watcherStopping)return;
+  try{for(const goal of failUnissuedTurns(view.running))log('planning-turn-unissued',{goal});}
+  catch(error){log('poll-error',{stack:errorStack(error)});}
+}
+
 function stopWatch() {
   if(watcherStopping)return;
   watcherStopping=true;
@@ -248,7 +256,7 @@ function update(watchTick=true):Promise<void> {
         ? JSON.parse(readFileSync(fixture,'utf8'))
         : await data!.refresh(workerSupervisor,watcherWarning(),{readOnly:preview,copiedState:preview,
           watchStalls:watchTick&&!!workerSupervisor,mode:watchTick?(details?'both':'observe'):'publish'});
-      if(watchTick)advanceWatch(value);
+      if(watchTick){advanceWatch(value);settleUnissuedTurns(value);}
       if(details){
         snapshotJson=await serialize(value);
         publishedProjects=value.projects;
@@ -493,8 +501,8 @@ server.listen(port,'127.0.0.1',()=>{
         void (async()=>{
           const profile=readInstallation(factoryRoot);
           if (profile?.answers.Q15!==true || samePath(profile.state,state) || installationStateTask(profile,state)) return;
-          const {createInstallerSystem}=await import('./installer-system.ts');
-          const {dashboardTask}=await import('./dashboard-task.ts');
+          const {createInstallerSystem}=await import('./install/installer-system.ts');
+          const {dashboardTask}=await import('./dashboard/dashboard-task.ts');
           const task=dashboardTask(createInstallerSystem({}),profile,'install',state);
           if (task.status!=='correct') throw Error(`The dashboard task ${task.name} could not be recorded for ${state}.`);
         })().catch(error=>log('autostart-error',{stack:errorStack(error)}));

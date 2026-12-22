@@ -5,7 +5,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {Page} from 'playwright-core';
-import type {DashboardView} from '../src/dashboard-model.ts';
+import type {DashboardView} from '../src/dashboard/dashboard-model.ts';
 import {now,open,overflow,shot,skip,states} from './dashboard-browser-fixture.ts';
 import {rulesFixture} from './dashboard-rules-fixture.ts';
 

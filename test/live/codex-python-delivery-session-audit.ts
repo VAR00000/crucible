@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {existsSync,readdirSync,readFileSync,realpathSync} from 'node:fs';
 import {join,dirname,basename,relative,isAbsolute} from 'node:path';
 import {assertCodexExecutionBinding,type CodexExecutionBinding} from './codex-python-delivery-policy.ts';
-import {codexInstructionBoundary} from '../../src/codex-instructions.ts';
+import {codexInstructionBoundary} from '../../src/agents/codex-instructions.ts';
 
 interface Thread {id?:string;parentThreadId?:string|null;forkedFromId?:string|null;model?:string;reasoningEffort?:string;cwd?:string}
 interface Event {method?:string;params?:{thread?:Thread;threadId?:string;threadSettings?:{model?:string;reasoningEffort?:string};turn?:{id?:string;model?:string;reasoningEffort?:string}}}

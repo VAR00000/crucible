@@ -1,0 +1,1 @@
+- Source modules are regrouped and shared record types moved down, so fewer imports run the wrong way. Developer tooling only.

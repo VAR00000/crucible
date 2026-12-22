@@ -9,8 +9,8 @@ import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {latestReleaseVersion} from '../src/github-release.ts';
-import {pocockSkillsDirectory} from '../src/engineering-skills.ts';
+import {latestReleaseVersion} from '../src/project/github-release.ts';
+import {pocockSkillsDirectory} from '../src/contracts/engineering-skills.ts';
 
 const args=process.argv.slice(2),rootFlag=args.indexOf('--root');
 const root=rootFlag>=0?args.splice(rootFlag,2)[1]:fileURLToPath(new URL('..',import.meta.url));

@@ -16,7 +16,7 @@ With a limit set, the Orchestrator's planning turn names the limit and the spend
 
 ## At 80 % and at the limit
 
-At 80 % of a limit the dashboard shows a warning and watchers get a banner event. At the limit no new agent turn starts in that scope; running turns finish, and the goal is held for the owner with the spend so far and the reason.
+At 80 % of a limit the dashboard shows a warning and watchers get a banner event. At the limit no new agent turn starts in that scope; running turns finish, and the goal is held for the owner under Needs you (**Cost budget reached**) with the spend so far and the reason. You get a `needs-owner` event for it; it has no answer to give, only the two ways out below.
 
 When you report a budget hold, name the recorded spend, the usage-unknown runs and the in-flight runs, and offer the owner two ways out:
 

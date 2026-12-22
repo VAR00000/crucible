@@ -128,7 +128,7 @@ test('the suite audits scratch state before teardown without a fixture audit cal
   t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const preload=new URL('./suite-consistency-hook.ts',import.meta.url).href;
   const store=new URL('../src/store.ts',import.meta.url).href;
-  const queue=new URL('../src/watch-queue.ts',import.meta.url).href;
+  const queue=new URL('../src/superagent/watch-queue.ts',import.meta.url).href;
   const fixture=join(directory,'drift.test.mjs');
   writeFileSync(fixture,`
     import {mkdirSync,rmSync} from 'node:fs';

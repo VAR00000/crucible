@@ -9,22 +9,22 @@ import {registerHooks} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {withCiExportLock} from '../src/ci-export-lock.ts';
-import {auditConsistency,recoverRecordedResults} from '../src/consistency-audit.ts';
+import {withCiExportLock} from '../src/checks/ci-export-lock.ts';
+import {auditConsistency,recoverRecordedResults} from '../src/install/consistency-audit.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {test,type TestContext} from 'node:test';
 import type {WorkflowClient} from '@temporalio/client';
-import {loadProject, requiredProjectChecks} from '../src/project.ts';
-import {GitDelivery} from '../src/git.ts';
-import {ciEvidenceText,remoteCi,type CiProvider,type CiRunQuery} from '../src/remote-ci.ts';
-import {githubActionsCi} from '../src/github-actions-ci.ts';
-import {ciBranch,type CiCheck,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../src/ci-check.ts';
+import {loadProject, requiredProjectChecks} from '../src/project/project.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {ciEvidenceText,remoteCi,type CiProvider,type CiRunQuery} from '../src/checks/remote-ci.ts';
+import {githubActionsCi} from '../src/checks/github-actions-ci.ts';
+import {ciBranch,type CiCheck,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../src/checks/ci-check.ts';
 import {FactoryStore} from '../src/store.ts';
-import {openTickets,recordTicketCi} from '../src/tickets.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
+import {openTickets,recordTicketCi} from '../src/work/tickets.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import {startRoutedGoal} from '../src/temporal/assignment-client.ts';
 import {sourceVerificationInput} from '../src/temporal/contribution-context.ts';
-import {factoryTaskQueue} from '../src/worker-queue.ts';
+import {factoryTaskQueue} from '../src/runtime/worker-queue.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
 const local = {name:'unit', executable:'node', args:['--test']};
@@ -467,8 +467,8 @@ test('export CI classifies a failure using the workflow in the actual exported t
 
 function exportWorker({request,bare,denylist,shutdown}:Awaited<ReturnType<typeof exportFixture>>,identity=request.identity){
   const child=spawn(process.execPath,['--input-type=module','-e',`
-    import {remoteCi} from ${JSON.stringify(new URL('../src/remote-ci.ts',import.meta.url).href)};
-    import {githubActionsCi} from ${JSON.stringify(new URL('../src/github-actions-ci.ts',import.meta.url).href)};
+    import {remoteCi} from ${JSON.stringify(new URL('../src/checks/remote-ci.ts',import.meta.url).href)};
+    import {githubActionsCi} from ${JSON.stringify(new URL('../src/checks/github-actions-ci.ts',import.meta.url).href)};
     const request=${JSON.stringify({...request,identity,ticket:identity===request.identity?'#30':'#31'})},signal=new AbortController().signal;
     const driver=remoteCi({...githubActionsCi(),inspect:async ()=>{
       process.send('inspecting');

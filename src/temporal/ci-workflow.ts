@@ -1,7 +1,7 @@
 import {CancellationScope,condition,isCancellation,proxyActivities,sleep,uuid4} from '@temporalio/workflow';
 import {retiredPatch} from './retired-patches.ts';
-import {ciBranch,DEFAULT_CI_TIMEOUT_MS,type CiDestination,type CiExportResult,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../ci-check.ts';
-import {suffixedArtifactDirectory} from '../temporal-planning-artifact.ts';
+import {ciBranch,DEFAULT_CI_TIMEOUT_MS,type CiDestination,type CiExportResult,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../checks/ci-check.ts';
+import {suffixedArtifactDirectory} from '../work/temporal-planning-artifact.ts';
 
 export interface CiTicket {state:string; intake:string; key:string}
 

@@ -4,25 +4,25 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { checkActivationCredentials, inspectActivationPort } from '../src/activation-preflight.ts';
+import { checkActivationCredentials, inspectActivationPort } from '../src/install/activation-preflight.ts';
 import { dashboardListeners as readDashboardListeners, DEFAULT_PORT } from '../src/dashboard-launch.ts';
-import { deliveryState } from '../src/delivery-start.ts';
-import { processIdentity } from '../src/process-identity.ts';
+import { deliveryState } from '../src/project/delivery-start.ts';
+import { processIdentity } from '../src/platform/process-identity.ts';
 import { FactoryStore, TEMPORAL_WORKER_PROTOCOL } from '../src/store.ts';
-import { inspectWindowsProcesses, installationProcesses, workerRestartFailure } from '../src/installation-processes.ts';
-import { applyInstallationEnvironment, knownInstallationStates, pathKey, readInstallation } from '../src/installation-profile.ts';
-import { inspectActivationProcesses, restartInstallationWorkerInChild } from '../src/installer-system.ts';
-import { stopOwnedProcess } from '../src/windows-job.ts';
-import { installedGit } from '../src/windows-long-paths.ts';
-import { factoryHome, stateOverride } from '../src/state-home.ts';
-import { refreshInstalledSuperagentSkills } from '../src/superagent-install.ts';
-import { recordMissingWorkerExit, workerLogger } from '../src/worker-log.ts';
-import { workerStartCommand } from '../src/worker-supervision.ts';
+import { inspectWindowsProcesses, installationProcesses, workerRestartFailure } from '../src/install/installation-processes.ts';
+import { applyInstallationEnvironment, knownInstallationStates, pathKey, readInstallation } from '../src/platform/installation-profile.ts';
+import { inspectActivationProcesses, restartInstallationWorkerInChild } from '../src/install/installer-system.ts';
+import { stopOwnedProcess } from '../src/platform/windows-job.ts';
+import { installedGit } from '../src/platform/windows-long-paths.ts';
+import { factoryHome, stateOverride } from '../src/platform/state-home.ts';
+import { refreshInstalledSuperagentSkills } from '../src/superagent/superagent-install.ts';
+import { recordMissingWorkerExit, workerLogger } from '../src/runtime/worker-log.ts';
+import { workerStartCommand } from '../src/runtime/worker-supervision.ts';
 import { activationMarker, lockInstallationStartup } from '../src/worker-ownership.ts';
 import { activatedReleaseDatabaseManifest, checkReleaseLocations, formatVersion, installedCommit, legacyCheckoutStates, legacyReleaseBackup, moveLegacyReleaseBackups, readPackageVersion,
-  readReleaseHistory, recordRelease, releaseBackupPath, releaseDatabaseManifest, releaseDatabasePaths, releaseDatabaseSchema, releaseLock } from '../src/release.ts';
-import { compareReleaseVersions, releaseVersion } from '../src/release-version.ts';
-import { hasSmokeDelivery } from '../src/release-smoke.ts';
+  readReleaseHistory, recordRelease, releaseBackupPath, releaseDatabaseManifest, releaseDatabasePaths, releaseDatabaseSchema, releaseLock } from '../src/platform/release.ts';
+import { compareReleaseVersions, releaseVersion } from '../src/contracts/release-version.ts';
+import { hasSmokeDelivery } from '../src/install/release-smoke.ts';
 
 const installation = fileURLToPath(new URL('../', import.meta.url));
 const releaseBranch = 'main';
@@ -545,7 +545,7 @@ if (process.argv[1] && key(process.argv[1]) === key(fileURLToPath(import.meta.ur
       throw Error('Run activation from the Windows installation checkout.');
     if (profile) {
       applyInstallationEnvironment(profile);
-      const {checkUpdateCommandLinks,createInstallerSystem} = await import('../src/installer-system.ts');
+      const {checkUpdateCommandLinks,createInstallerSystem} = await import('../src/install/installer-system.ts');
       checkUpdateCommandLinks(createInstallerSystem({}), profile);
     }
     await activate(installation, target, { force: values.force, states, dashboardPort: profile?.answers.Q9.port });

@@ -1,5 +1,5 @@
 import '../require-harness.ts';
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {readFileSync} from 'node:fs';
@@ -10,7 +10,7 @@ import {promisify} from 'node:util';
 import {ApplicationFailure} from '@temporalio/common';
 import {bindSplitRemainder} from '../../src/temporal/triage-activities.mjs';
 import {updateFindingsLedger} from '../../src/temporal/ledger-store.mjs';
-import {recordRulings} from '../../src/findings-ledger.ts';
+import {recordRulings} from '../../src/checks/findings-ledger.ts';
 import {answerOnce,fixtureTriageCommands,noConflict,ruling,triageScenario} from './orchestrator-triage-case.mjs';
 
 const kept='Capture each release title in the configured window';

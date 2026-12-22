@@ -5,10 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {GitDelivery} from '../src/git.ts';
-import {publicationReadback} from '../src/publication-readback.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {publicationReadback} from '../src/project/publication-readback.ts';
 
 test('foreground closeout retains unavailable mergeability as pending instead of omitting it',async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-pr-readback-')),repo=join(root,'repo');mkdirSync(repo);const git=new GitDelivery();await git.command(repo,'init','-b','main');

@@ -1,0 +1,1 @@
+- More source files placed by what they import, and the remembered project file has its own module. Developer tooling only.

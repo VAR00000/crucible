@@ -17,7 +17,7 @@ test('cancelling a queued pane attachment does not wait for an unrelated desktop
   }});
   childProcess.execFile=command as unknown as typeof childProcess.execFile;syncBuiltinESMExports();
   try{
-    const {openInvocationView}=await import('../src/herdr-view.ts');
+    const {openInvocationView}=await import('../src/agents/herdr-view.ts');
     const first=openInvocationView('first','first-terminal');await entered;
     const abort=new AbortController(),second=openInvocationView('second','second-terminal',undefined,abort.signal);
     const rejected=assert.rejects(second,/cancelled pane/);

@@ -1,7 +1,7 @@
 /** Controller-owned live-test gate. A ready marker never permits completion. */
 export function controlGateSource(ready:string,heartbeat:string){
  return `import {writeFileSync,readFileSync,existsSync,renameSync} from 'node:fs';import {resolve} from 'node:path';
- import {processIdentity} from ${JSON.stringify(new URL('../../src/process-identity.ts',import.meta.url).href)};
+ import {processIdentity} from ${JSON.stringify(new URL('../../src/platform/process-identity.ts',import.meta.url).href)};
  if(process.argv[2]!=='1')throw Error('Unknown controller gate');
  const owner={pid:process.pid,identity:processIdentity(process.pid),workspace:resolve(process.argv[3])};
  if(!owner.identity)throw Error('No process identity');

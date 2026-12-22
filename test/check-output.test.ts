@@ -5,13 +5,13 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {Context} from '@temporalio/activity';
-import {failedCheckOutput} from '../src/check-output.ts';
-import {GitDelivery} from '../src/git.ts';
-import {HerdrAdapter,type Invocation} from '../src/herdr.ts';
-import {projectCheckInvocations} from '../src/project.ts';
-import {missingBuildStepHold} from '../src/project-check-step.ts';
+import {failedCheckOutput} from '../src/checks/check-output.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {HerdrAdapter,type Invocation} from '../src/agents/herdr.ts';
+import {projectCheckInvocations} from '../src/project/project.ts';
+import {missingBuildStepHold} from '../src/checks/project-check-step.ts';
 import {launchFixtureSync} from './fixture-process.ts';
-import {bundledNpmCli} from '../src/npm-cli.ts';
+import {bundledNpmCli} from '../src/platform/npm-cli.ts';
 
 test('a failed check hands the end of its own output to the repair',t=>{
   const directory=mkdtempSync(join(tmpdir(),'hf-check-output-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));

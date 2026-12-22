@@ -4,7 +4,7 @@ import {execFileSync,spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
-import {processIdentity} from '../src/process-identity.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 
 test('native identity matches retained Windows ticks and distinguishes a terminated process',{skip:process.platform!=='win32'&&'Windows process identity'},async()=>{
   const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{windowsHide:true,stdio:'ignore'});

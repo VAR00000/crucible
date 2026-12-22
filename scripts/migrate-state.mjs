@@ -5,9 +5,9 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_PORT, ensureDashboard } from '../src/dashboard-launch.ts';
-import { LEGACY_STATE_DIRECTORY } from '../src/state-home.ts';
-import { migrateStateHome, stateMigrationChecks } from '../src/state-migration.ts';
-import { stopOwnedProcess } from '../src/windows-job.ts';
+import { LEGACY_STATE_DIRECTORY } from '../src/platform/state-home.ts';
+import { migrateStateHome, stateMigrationChecks } from '../src/install/state-migration.ts';
+import { stopOwnedProcess } from '../src/platform/windows-job.ts';
 import { inspectInstallation } from './activate.mjs';
 
 const installation = fileURLToPath(new URL('../', import.meta.url));

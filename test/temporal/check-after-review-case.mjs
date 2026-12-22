@@ -9,10 +9,10 @@ import {test} from 'node:test';
 import {Client} from '@temporalio/client';
 import {NativeConnection} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import {GitDelivery} from '../../src/git.ts';
-import {escapedDefectSuggestion} from '../../src/check-resource-output.ts';
-import {checkRuns,checkTiming} from '../../src/check-budget.ts';
-import {parseProjectChecks} from '../../src/project.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import {escapedDefectSuggestion} from '../../src/checks/check-resource-output.ts';
+import {checkRuns,checkTiming} from '../../src/checks/check-budget.ts';
+import {parseProjectChecks} from '../../src/project/project.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {factoryWorkflows,sharedTemporalService} from './service.mjs';
 
@@ -50,7 +50,7 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
     if(unreachable){
       // The Runner launches checks through Herdr Core with a fixed environment, so a setting in this process never reaches the
       // wrapper. Hand it one probe attempt through an env file, or every unavailable round sleeps 20 s while it holds the
-      // exclusive check slot (#950). checkEnvironment (src/check-resource-output.ts) no longer finds the wrapper at args[0] then, which
+      // exclusive check slot (#950). checkEnvironment (src/checks/check-resource-output.ts) no longer finds the wrapper at args[0] then, which
       // only turns off the escaped-defect note this mode never reaches (the check exits 75 or passes).
       const probeSettings=join(root,'probe.env');
       writeFileSync(probeSettings,'CRUCIBLE_ENVIRONMENT_PROBE_ATTEMPTS=1\n');

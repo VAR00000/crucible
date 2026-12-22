@@ -5,8 +5,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {execFileSync} from 'node:child_process';
-import {openTracker} from '../src/tracker.ts';
-import {inferAzureScope} from '../src/tracker-scope-inference.ts';
+import {openTracker} from '../src/project/tracker.ts';
+import {inferAzureScope} from '../src/project/tracker-scope-inference.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
 /**

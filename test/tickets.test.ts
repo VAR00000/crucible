@@ -8,15 +8,16 @@ import {dirname,join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {FactoryStore} from '../src/store.ts';
-import {announceBlockedTicket,openTickets,settleTicket,settleObservedTickets} from '../src/tickets.ts';
-import type {Project} from '../src/project.ts';
+import {announceBlockedTicket,openTickets,settleTicket,settleObservedTickets} from '../src/work/tickets.ts';
+import type {Project} from '../src/project/project.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
-import {nextIssue} from '../src/issues.ts';
-import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
-import {setArchived} from '../src/dashboard-archive.ts';
+import {nextIssue} from '../src/project/issues.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/checks/invariant-verdict.ts';
+import {setArchived} from '../src/project/dashboard-archive.ts';
 import {bootstrapAcceptance} from '../src/temporal/root-assignment.ts';
-import {acceptanceSection} from '../src/acceptance-checklist.ts';
+import {acceptanceSection} from '../src/checks/acceptance-checklist.ts';
 import {exemptFixtureConsistency} from './suite-consistency.ts';
+import {assertContinuationScope} from '../src/work/continuation-scope.ts';
 
 function fixture(tracker?:Project['tracker'],remote?:string){
   const root=mkdtempSync(join(tmpdir(),'hf-tickets-')),repo=join(root,'repo');mkdirSync(repo);
@@ -205,10 +206,10 @@ for(const {tracker,original,alternate,other} of [
     const linked=store.createIntake('p',`Continue with ${alternate} and ${other}.`,{project});
     const continuation={...linked,continuationOf:parent.id,continuationMessageIndex:0,
       brief:{outcome:'Next goal',acceptance:['Next change'],dependencies:[],ticket:{ref:original}}};
-    assert.throws(()=>store.assertContinuationScope({...continuation,
+    assert.throws(()=>assertContinuationScope(store,{...continuation,
       brief:{...continuation.brief,ticket:{ref:alternate}}}),/already assigned/);
     const distinct={...continuation,brief:{...continuation.brief,ticket:{ref:other}}};
-    if(tracker.type==='github')assert.doesNotThrow(()=>store.assertContinuationScope(distinct));
+    if(tracker.type==='github')assert.doesNotThrow(()=>assertContinuationScope(store,distinct));
     else {
       const local=store.updateIntake(linked.id,linked.revision,{continuationOf:parent.id,continuationMessageIndex:0,
         ready:true,pending:false,brief:distinct.brief});
@@ -220,7 +221,7 @@ for(const {tracker,original,alternate,other} of [
     const close=calls().at(-1)!.args;
     if(tracker.type==='github')assert.equal(close[2]?.toLowerCase(),original);
     else assert.ok(close.includes('id=7'),'the work item is updated through the REST route');
-    assert.doesNotThrow(()=>store.assertContinuationScope(continuation));
+    assert.doesNotThrow(()=>assertContinuationScope(store,continuation));
   }finally{store.close();}
 });
 
@@ -244,7 +245,7 @@ test('a continuation cannot rebind the parent Azure work item after the configur
     const close=calls().at(-1)!.args;
     assert.equal(close[close.indexOf('--org')+1],tracker.organization);
     assert.ok(close.includes('id=7'));
-    assert.doesNotThrow(()=>store.assertContinuationScope(linked));
+    assert.doesNotThrow(()=>assertContinuationScope(store,linked));
   }finally{store.close();}
 });
 

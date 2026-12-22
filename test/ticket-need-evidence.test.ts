@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -9,13 +9,13 @@ import {registerHooks} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import type {BackendSelection} from '../src/backend-config.ts';
-import {codebaseMemoryAppData,codebaseMemoryProjectId} from '../src/codebase-memory.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {GitDelivery} from '../src/git.ts';
-import type {Invocation} from '../src/herdr.ts';
+import type {BackendSelection} from '../src/agents/backend-config.ts';
+import {codebaseMemoryAppData,codebaseMemoryProjectId} from '../src/memory/codebase-memory.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import type {Invocation} from '../src/agents/herdr.ts';
 import {FactoryStore} from '../src/store.ts';
-import {TicketCheckTokenBudget} from '../src/ticket-need-budget.ts';
+import {TicketCheckTokenBudget} from '../src/contracts/ticket-need-budget.ts';
 import {captureGoalManifest,prepareGoalTicketCheck,readGoalTicketCheck,removeGoalTicketProbe} from '../src/temporal/goal-preparation.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 

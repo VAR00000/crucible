@@ -1,25 +1,25 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { ApplicationFailure } from '@temporalio/activity';
-import { prototypeBootstrapRefusal } from '../prototype-delivery.ts';
-import { PROTOTYPE_BOOTSTRAP_REFUSED } from '../temporal-evidence-signatures.ts';
-import {suppliesScopedInvariants} from '../invariant-verdict.ts';
-import {reviewGuideAt} from '../review-guide.ts';
-import {readInvocationInput} from '../invocation-input.ts';
+import { prototypeBootstrapRefusal } from '../project/prototype-delivery.ts';
+import { PROTOTYPE_BOOTSTRAP_REFUSED } from '../contracts/temporal-evidence-signatures.ts';
+import {suppliesScopedInvariants} from '../checks/invariant-verdict.ts';
+import {reviewGuideAt} from '../checks/review-guide.ts';
+import {readInvocationInput} from '../contracts/invocation-input.ts';
 import { dirname, join } from 'node:path';
-import { caseTickets, caseWasOverridden } from '../case-dispatch.ts';
-import { backendAgentCommand } from '../backend-command.ts';
-import type { BackendSelection } from '../backend-config.ts';
-import { briefCaseList, closedCaseBlock, formatCaseBlock, omitCaseBlocks } from '../closed-cases.ts';
-import { factoryWorkspaceBranch, GitDelivery } from '../git.ts';
-import type { GoalRoleInvocationIds } from '../native-model.ts';
-import type { Invocation } from '../herdr.ts';
-import { validateSourceArtifact } from '../issues.ts';
-import { validatePlan } from '../planning.ts';
-import { bootstrapAcceptance, missingChecks, type Project } from '../project.ts';
-import { roleInvocationPolicy } from '../role-invocation-policy.ts';
-import { supplyTemporalEvidenceReader, type RecoveryReaderBinding } from '../recovery-evidence.ts';
+import { caseTickets, caseWasOverridden } from '../checks/case-dispatch.ts';
+import { backendAgentCommand } from '../agents/backend-command.ts';
+import type { BackendSelection } from '../agents/backend-config.ts';
+import { briefCaseList, closedCaseBlock, formatCaseBlock, omitCaseBlocks } from '../checks/closed-cases.ts';
+import { factoryWorkspaceBranch, GitDelivery } from '../project/git.ts';
+import type { GoalRoleInvocationIds } from '../agents/native-model.ts';
+import type { Invocation } from '../agents/herdr.ts';
+import { validateSourceArtifact } from '../project/issues.ts';
+import { validatePlan } from '../work/planning.ts';
+import { bootstrapAcceptance, missingChecks, type Project } from '../project/project.ts';
+import { roleInvocationPolicy } from '../guard/role-invocation-policy.ts';
+import { supplyTemporalEvidenceReader, type RecoveryReaderBinding } from '../checks/recovery-evidence.ts';
 import type { AgreedDocument, Intake, Job } from '../store.ts';
-import { invocationTimeouts } from '../timeouts.ts';
+import { invocationTimeouts } from '../platform/timeouts.ts';
 import type { invocationProof } from './workflows.ts';
 
 interface RootAssignment {
@@ -36,7 +36,7 @@ interface RootAssignment {
   ticketSource?: Job['ticketSource'];
 }
 
-export {bootstrapAcceptance} from '../project.ts';
+export {bootstrapAcceptance} from '../project/project.ts';
 
 const SEED_MESSAGE = 'Record the architecture agreed at intake';
 /**

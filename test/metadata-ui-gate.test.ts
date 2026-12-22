@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {spawn,execFile} from 'node:child_process';
@@ -11,19 +11,19 @@ import {promisify} from 'node:util';
 import {addAbortListener} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {writeMetadataUiGate} from './live/metadata-ui-gate.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {inspectWorkerJob} from '../src/windows-job.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../src/platform/windows-job.ts';
 
 test('metadata predecessor UI is held without entering the CLI while Low and app-server launches pass through',{timeout:180_000},async t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-metadata-gate-')),marker=join(root,'entered.txt'),fake=join(root,'native.cjs'),hang=join(root,'hang');
  writeFileSync(fake,`(async()=>{const fs=require('node:fs');if(fs.existsSync(${JSON.stringify(hang)})){
- const {processIdentity}=await import(${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)});
+ const {processIdentity}=await import(${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)});
  fs.writeFileSync(${JSON.stringify(marker)},JSON.stringify({pid:process.pid,identity:processIdentity(process.pid)}));setInterval(()=>{},1000);
  }else{fs.writeFileSync(${JSON.stringify(marker)},'entered');console.log('native forwarded')}})().catch(()=>process.exit(1))`);
  const gate=await writeMetadataUiGate(root,{executable:process.execPath,args:[fake]}),session='00000000-0000-4000-8000-000000000001';
  const supervisor=join(root,'supervisor.mjs');
- writeFileSync(supervisor,`import {attachWorkerJob} from ${JSON.stringify(new URL('../src/windows-job.ts',import.meta.url).href)};
- import {processIdentity} from ${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)};
+ writeFileSync(supervisor,`import {attachWorkerJob} from ${JSON.stringify(new URL('../src/platform/windows-job.ts',import.meta.url).href)};
+ import {processIdentity} from ${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)};
  import {execFileSync} from 'node:child_process';
  attachWorkerJob(process.argv[2],process.pid,processIdentity(process.pid));let result;
  const timeout=Number(process.argv[4]??0);

@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { asyncLocalStorage, type Context } from '@temporalio/activity';
-import { HerdrAdapter, type Invocation } from '../src/herdr.ts';
-import { claimInvocationStartup } from '../src/invocation-startup.ts';
+import { HerdrAdapter, type Invocation } from '../src/agents/herdr.ts';
+import { claimInvocationStartup } from '../src/agents/invocation-startup.ts';
 
 const activitiesModule = '../src/temporal/activities.mjs';
 

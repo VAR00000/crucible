@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {copyFileSync,existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
@@ -10,12 +10,12 @@ import {createHash,randomUUID} from 'node:crypto';
 import {test,type TestContext} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
-import {loadProject} from '../src/project.ts';
-import {acquireCodebaseMemoryIndexLease,assertExpectedCodebaseMemory,CODEBASE_MEMORY_SERVER,CODEBASE_MEMORY_TOOLS,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryRuntimeStatus,codebaseMemoryStartupDisposition,downloadPinnedArchive,nativeMcpStartupStatus,installedCodebaseMemory,windowsTar,codebaseMemoryBinary,observeCodebaseMemoryProject,prepareCodebaseMemory,updateCodebaseMemory,refreshCodebaseMemoryIndex,releaseCodebaseMemoryIndexLease,retireCodebaseMemoryProject,codebaseMemoryCacheRoot,codebaseMemoryIndexLeasePath,codebaseMemoryRuntimeRoot} from '../src/codebase-memory.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {codebaseMemoryProviderArgs} from '../src/codebase-memory.ts';
-import {isCodebaseMemoryCommitTool,refreshCodebaseMemoryForHead,upstreamCodebaseMemoryContext} from '../src/codebase-memory-hooks.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
+import {loadProject} from '../src/project/project.ts';
+import {acquireCodebaseMemoryIndexLease,assertExpectedCodebaseMemory,CODEBASE_MEMORY_SERVER,CODEBASE_MEMORY_TOOLS,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryRuntimeStatus,codebaseMemoryStartupDisposition,downloadPinnedArchive,nativeMcpStartupStatus,installedCodebaseMemory,windowsTar,codebaseMemoryBinary,observeCodebaseMemoryProject,prepareCodebaseMemory,updateCodebaseMemory,refreshCodebaseMemoryIndex,releaseCodebaseMemoryIndexLease,retireCodebaseMemoryProject,codebaseMemoryCacheRoot,codebaseMemoryIndexLeasePath,codebaseMemoryRuntimeRoot} from '../src/memory/codebase-memory.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {codebaseMemoryProviderArgs} from '../src/memory/codebase-memory.ts';
+import {isCodebaseMemoryCommitTool,refreshCodebaseMemoryForHead,upstreamCodebaseMemoryContext} from '../src/memory/codebase-memory-hooks.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 
 function profileScratch(prefix:string){
  const directory=join(homedir(),'AppData','Local','Temp');
@@ -536,7 +536,7 @@ test('an install newer than the pin is kept, never downgraded, by update and set
 });
 
 test('setup and update request the release upstream.json pins, never the latest',async t=>{
- const {readUpstreamPins}=await import('../src/upstream-pins.ts');
+ const {readUpstreamPins}=await import('../src/platform/upstream-pins.ts');
  const root=mkdtempSync(join(tmpdir(),'hf-cbm-pin-')),seen:string[]=[];t.after(()=>rmSync(root,{recursive:true,force:true}));
  const server=createServer((request,response)=>{seen.push(request.url??'');response.writeHead(404);response.end();});
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>{server.closeAllConnections();server.close();});

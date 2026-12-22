@@ -1,6 +1,6 @@
 import {existsSync, lstatSync, readFileSync, realpathSync, readdirSync, writeFileSync} from 'node:fs';
 import {basename, dirname, join, resolve} from 'node:path';
-import {guardCommandShape, isGuardCommand} from '../src/guard-command-corpus.ts';
+import {guardCommandShape, isGuardCommand} from '../src/guard/guard-command-corpus.ts';
 
 const [artifacts, output, ...extra] = process.argv.slice(2);
 if (!output || extra.length) throw Error('Usage: node scripts/extract-guard-commands.mjs <run artifacts> <private corpus.json>');

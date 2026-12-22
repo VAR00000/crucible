@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { evidenceReferences, historicalEvidenceReferences, matchingEvidenceReferences } from '../../src/temporal/evidence-references.mjs';
-import { GitDelivery } from '../../src/git.ts';
-import { temporalEvidenceLookup } from '../../src/recovery-evidence.ts';
-import { matchDiagnosis } from '../../src/temporal-diagnosis.ts';
+import { GitDelivery } from '../../src/project/git.ts';
+import { temporalEvidenceLookup } from '../../src/checks/recovery-evidence.ts';
+import { matchDiagnosis } from '../../src/work/temporal-diagnosis.ts';
 
 test('outcome evidence reports a known source launch failure without its raw diagnostic', () => {
   const root = mkdtempSync(join(tmpdir(), 'hf-temporal-launch-failure-'));

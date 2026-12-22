@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { FactoryStore } from '../src/store.ts';
-import type { Project } from '../src/project.ts';
-import { openTracker } from '../src/tracker.ts';
+import type { Project } from '../src/project/project.ts';
+import { openTracker } from '../src/project/tracker.ts';
 import { fakeTrackerTools } from './fake-tracker.ts';
-import type { DecisionRecord } from '../src/orchestrator-triage.ts';
+import type { DecisionRecord } from '../src/checks/orchestrator-triage.ts';
 // @ts-expect-error The activities are plain JavaScript.
 import { bindSplitRemainder, readTicketDecisions, recordTicketDecision } from '../src/temporal/triage-activities.mjs';
 

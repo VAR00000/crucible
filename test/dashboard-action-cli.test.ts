@@ -6,8 +6,8 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {dashboardActionCli} from '../src/dashboard-action-cli.ts';
 import {FactoryStore} from '../src/store.ts';
-import {authorizeSuperagent} from '../src/superagent-cli.ts';
-import {hashSuperagentToken} from '../src/superagent-queue.ts';
+import {authorizeSuperagent} from '../src/superagent/superagent-cli.ts';
+import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
 import {fixture,fixtureGit,limits} from './superagent-fixture.ts';
 import {requireHookFixtureRoot} from './watch-fixtures.ts';
 

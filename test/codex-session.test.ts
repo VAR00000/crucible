@@ -1,14 +1,14 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync,mkdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,win32} from 'node:path';
-import {CODEX_NETWORK_PROFILE,admitCodexWorkerViewer,prepareCodexThread,persistCodexThread,validateCodexThreadDirectory} from '../src/codex-session.ts';
-import {codexPermissionFingerprint} from '../src/codex-permissions.ts';
-import {codexRoleCommand} from '../src/codex-worker.ts';
+import {CODEX_NETWORK_PROFILE,admitCodexWorkerViewer,prepareCodexThread,persistCodexThread,validateCodexThreadDirectory} from '../src/agents/codex-session.ts';
+import {codexPermissionFingerprint} from '../src/agents/codex-permissions.ts';
+import {codexRoleCommand} from '../src/agents/codex-worker.ts';
 
 test('an authenticated worker can proceed while its viewer is still opening',async()=>{
  const binding={cli:'codex' as const,model:testModel.modelId,reasoning:'low'};

@@ -5,10 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
-import {formatRemovalPreview,previewProjectRemoval,removeProject,RemovalRefused,treeBytes,treeConcurrency} from '../src/project-removal.ts';
-import {hashSuperagentToken} from '../src/superagent-queue.ts';
+import {formatRemovalPreview,previewProjectRemoval,removeProject,RemovalRefused,treeBytes,treeConcurrency} from '../src/install/project-removal.ts';
+import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
 import {FactoryStore} from '../src/store.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {fixtureGit,limits} from './superagent-fixture.ts';
 import {spawnSync} from 'node:child_process';
 

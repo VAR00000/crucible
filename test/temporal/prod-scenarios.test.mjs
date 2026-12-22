@@ -12,23 +12,23 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import * as activities from '../../src/temporal/activities.mjs';
-import {formatCaseBlock} from '../../src/closed-cases.ts';
+import {formatCaseBlock} from '../../src/checks/closed-cases.ts';
 import {caseOutcome} from '../case-fixture.ts';
-import {withSuperagentDashboard} from '../../src/dashboard-superagent.ts';
-import {loadProject} from '../../src/project.ts';
+import {withSuperagentDashboard} from '../../src/dashboard/dashboard-superagent.ts';
+import {loadProject} from '../../src/project/project.ts';
 import {FactoryStore} from '../../src/store.ts';
-import {dashboardCredentials,ownerCookie,ownerKey,ownerLink,ownerOrigin} from '../../src/dashboard-auth.ts';
-import {hashSuperagentToken,superagentDefaults} from '../../src/superagent-queue.ts';
-import {watchObservation} from '../../src/watch-events.ts';
-import {formatWhatsNew,fragmentNotes,parseChangelog,precedingCommit,precedingVersion,releaseNotes,withFragmentNotes} from '../../src/changelog.ts';
-import {activeRelease,recordRelease} from '../../src/release.ts';
-import {lastWorkerExit,recordSupervisedWorkerExit,workerEvents,workerLogger} from '../../src/worker-log.ts';
-import {openWorkflows,replayOnRelease,temporalReader} from '../../src/update-carry-over.ts';
-import {suppliedAssignment} from '../../src/invariant-verdict.ts';
-import {readInvocationInput} from '../../src/invocation-input.ts';
+import {dashboardCredentials,ownerCookie,ownerKey,ownerLink,ownerOrigin} from '../../src/platform/dashboard-auth.ts';
+import {hashSuperagentToken,superagentDefaults} from '../../src/superagent/superagent-queue.ts';
+import {watchObservation} from '../../src/superagent/watch-events.ts';
+import {formatWhatsNew,fragmentNotes,parseChangelog,precedingCommit,precedingVersion,releaseNotes,withFragmentNotes} from '../../src/install/changelog.ts';
+import {activeRelease,recordRelease} from '../../src/platform/release.ts';
+import {lastWorkerExit,recordSupervisedWorkerExit,workerEvents,workerLogger} from '../../src/runtime/worker-log.ts';
+import {openWorkflows,replayOnRelease,temporalReader} from '../../src/install/update-carry-over.ts';
+import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
+import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
 import {cliDouble,fixture,insideClaudeCode} from '../superagent-fixture.ts';
-import {removeSuperagent} from '../../src/superagent-install.ts';
-import {settleTicket} from '../../src/tickets.ts';
+import {removeSuperagent} from '../../src/superagent/superagent-install.ts';
+import {settleTicket} from '../../src/work/tickets.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {decisionKey,findDecision} from '../../tools/dashboard/superagent-view.js';
 import {startGoalWaiters} from '../../src/temporal/planning-recovery.ts';
@@ -254,8 +254,8 @@ test('prod scenario: setup asks owner authority before the chat connects, and th
 // reconnect command, not one "Pick-up deadline missed" escalation per event, and a restart does not report the ending again.
 test('prod scenario: a renamed connected chat keeps receiving events, and a vanished one raises one banner with the reconnect command',{timeout:300_000},async t=>{
   const s=await scenario(t);
-  const {WatchDelivery}=await import('../../src/watch-delivery.ts');
-  const {chatUnreachableLine}=await import('../../src/watch-events.ts');
+  const {WatchDelivery}=await import('../../src/superagent/watch-delivery.ts');
+  const {chatUnreachableLine}=await import('../../src/superagent/watch-events.ts');
   const token='sa_'+randomBytes(32).toString('base64url'),chat='chatty';
   s.queue.installSuperagent({...superagentDefaults,name:chat,credential:randomUUID(),tokenHash:hashSuperagentToken(token),tool:'claude',
     project:'sample',events:['goal-ended','banner']});
@@ -940,8 +940,8 @@ test('prod scenario: a dashboard page opened at 127.0.0.1 moves to the owner ori
 
 // Public #60: one command pair pauses and resumes the whole Factory without cancelling, discarding or replaying work.
 test('prod scenario: crucible pause pauses a running goal and stops the worker, and resume continues the same goal where it was',{timeout:300_000},async t=>{
-  const {pauseFactory,resumeFactory,readFactoryPause,factoryPauseFile}=await import('../../src/factory-pause.ts');
-  const {onceOnlySteps,queueControls,runningGoalControls,setGoalPaused}=await import('../../src/factory-pause-host.ts');
+  const {pauseFactory,resumeFactory,readFactoryPause,factoryPauseFile}=await import('../../src/work/factory-pause.ts');
+  const {onceOnlySteps,queueControls,runningGoalControls,setGoalPaused}=await import('../../src/install/factory-pause-host.ts');
   const {existsSync}=await import('node:fs');
   const s=await scenario(t);
   const lines=[],processes=[];
@@ -1201,7 +1201,7 @@ test('prod scenario: a start refused for an unresolved goal dependency waits on 
 test('prod scenario: a chat connecting after delivered goals ended gets one backlog summary and no escalations for them',{timeout:300_000},async t=>{
   const s=await scenario(t);
   await withWorker(s,async()=>{
-    const {chatMessage}=await import('../../src/superagent-chat.ts');
+    const {chatMessage}=await import('../../src/superagent/superagent-chat.ts');
     const yesterday=Date.now()-24*3_600_000,goals=['g1','g2','g3','g4','g5'];
     const observe=(time,candidates,active)=>s.queue.observe({time:new Date(time).toISOString(),complete:true,active,uncertain:[],candidates});
     const ended=goal=>({key:goal+'-ended',event:{kind:'goal-ended',project:'sample',goal,ticket:null,state:goal<'g3'?'delivered':'failed',reason:'Goal ended.'}});
@@ -1249,7 +1249,7 @@ test('prod scenario: a chat connecting after delivered goals ended gets one back
 test('prod scenario: a hold raised while no chat listened is claimable, runs hold across shells, a refused complete is loud, own escalation stays with the owner',{timeout:300_000},async t=>{
   const s=await scenario(t);
   await withWorker(s,async()=>{
-    const {chatMessage}=await import('../../src/superagent-chat.ts');
+    const {chatMessage}=await import('../../src/superagent/superagent-chat.ts');
     const observe=(candidates,active)=>s.queue.observe({time:new Date().toISOString(),complete:true,active,uncertain:[],candidates});
     const hold=goal=>({key:goal+'-hold',stable:true,hold:'H2',outcome:'capture',holdType:'ticket',
       event:{kind:'needs-owner',project:'sample',goal,ticket:'#42',reason:'A ticket needs an owner decision.'}});
@@ -1311,7 +1311,7 @@ test('prod scenario: a hold raised while no chat listened is claimable, runs hol
 test('prod scenario: a next-day restart escalates nothing and the chat gets one resume message that matches superagent resume',{timeout:300_000},async t=>{
   const s=await scenario(t);
   await withWorker(s,async()=>{
-    const {chatMessage}=await import('../../src/superagent-chat.ts');
+    const {chatMessage}=await import('../../src/superagent/superagent-chat.ts');
     const hour=3_600_000,boot=Date.now(),t0=boot-10*hour,goals=['g1','g2','g3','g4','g5'];
     const observe=(time,candidates,active)=>s.queue.observe({time:new Date(time).toISOString(),complete:true,active,uncertain:[],candidates});
     const ended=goal=>({key:goal+'-ended',event:{kind:'goal-ended',project:'sample',goal,ticket:null,state:'delivered',reason:'Goal delivered.'}});

@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {privateTemporalService} from './service.mjs';
 import {Client} from '@temporalio/client';
-import {HerdrAdapter} from '../../src/herdr.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
 
 import {until,worker,stop} from './recovery-worker.mjs';
 

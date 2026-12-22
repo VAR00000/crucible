@@ -31,3 +31,4 @@ Read the selected skill's SKILL.md before recommending a step. Open only the ski
 | The owner asks which checks, invariants or evals a project should have, or how to make delivery safer | [Quality setup](../crucible-superagent/references/quality-setup.md) |
 | A remote writer request or cancellation arrives, or the owner asks about cloud execution | [Cloud execution](../crucible-cloud/SKILL.md) |
 | The owner wants to operate or troubleshoot the installation | [Installation operations](../crucible-operate/SKILL.md) |
+| The owner asks to explore or try the app like its users, or a reminder's note names crucible-explore | [Explore the app](../crucible-explore/SKILL.md) |

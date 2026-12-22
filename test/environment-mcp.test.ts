@@ -4,12 +4,12 @@ import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, s
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {backendIntakeCommand} from '../src/backend-command.ts';
-import {claudeForegroundLaunch} from '../src/claude-frontend.ts';
-import {codexFrontendCommand} from '../src/codex-frontend.ts';
-import {copilotIntakeCommand} from '../src/copilot.ts';
-import {environmentMcpLaunch, environmentMcpScratchRoot, environmentMcpMissing, environmentMcpReasons, environmentMcpUnavailable, planEnvironmentMcp, sweepEnvironmentMcpDirectories} from '../src/environment-mcp.ts';
-import {environmentsLine, parseEnvironments} from '../src/environments.ts';
+import {backendIntakeCommand} from '../src/agents/backend-command.ts';
+import {claudeForegroundLaunch} from '../src/agents/claude-frontend.ts';
+import {codexFrontendCommand} from '../src/frontend/codex-frontend.ts';
+import {copilotIntakeCommand} from '../src/agents/copilot.ts';
+import {environmentMcpLaunch, environmentMcpScratchRoot, environmentMcpMissing, environmentMcpReasons, environmentMcpUnavailable, planEnvironmentMcp, sweepEnvironmentMcpDirectories} from '../src/checks/environment-mcp.ts';
+import {environmentsLine, parseEnvironments} from '../src/checks/environments.ts';
 
 const SECRET = 'owner-server-value-1234';
 const profile = (fields: Record<string, unknown> = {}) => ({

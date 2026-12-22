@@ -6,8 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {architectureWords} from '../src/architecture-budget.ts';
-import {loadProject} from '../src/project.ts';
+import {architectureWords} from '../src/checks/architecture-budget.ts';
+import {loadProject} from '../src/project/project.ts';
 
 const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 

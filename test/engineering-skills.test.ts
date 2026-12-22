@@ -7,12 +7,12 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {test} from 'node:test';
-import {copilotCommand,copilotIntakeCommand} from '../src/copilot.ts';
+import {copilotCommand,copilotIntakeCommand} from '../src/agents/copilot.ts';
 import {FactoryStore} from '../src/store.ts';
-import {GitDelivery} from '../src/git.ts';
-import {captureInstructions,engineeringGuidance,instructionRoot} from '../src/engineering-skills.ts';
-import {intakeRoutes} from '../src/intake-workflow.ts';
-import {measurePromptBudgets,promptBudgets} from '../src/prompt-budgets.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {captureInstructions,engineeringGuidance,instructionRoot} from '../src/contracts/engineering-skills.ts';
+import {intakeRoutes} from '../src/work/intake-workflow.ts';
+import {measurePromptBudgets,promptBudgets} from '../src/install/prompt-budgets.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 
 test('the pinned Pocock bundle includes the approved skills, licences and every intake route',t=>{
@@ -356,7 +356,7 @@ test('missing skill support fails native startup before routing, changing select
     copyBuiltWindowsJob(install);
     symlinkSync(realpathSync(resolve('node_modules')),join(install,'node_modules'),'junction');
     const missing=join(install,'skills/third-party/matt-pocock/prototype/LOGIC.md');unlinkSync(missing);
-    const {nativeChat}=await import(pathToFileURL(join(install,'src/native-frontend.ts')).href);
+    const {nativeChat}=await import(pathToFileURL(join(install,'src/frontend/native-frontend.ts')).href);
     const store=new FactoryStore(join(root,'factory.sqlite'));
     try{
       const project={id:'p',repo:root,target:'main',checks:[]};store.registerProject(project);
@@ -405,13 +405,13 @@ test('fresh captures do not depend on retired UB files and require the shared pr
   const root=mkdtempSync(join(tmpdir(),'hf-pocock-install-')),install=join(root,'install');
   try{
     mkdirSync(join(install,'src'),{recursive:true});
-    for(const module of ['engineering-skills.ts','remove-owned-directory.ts','path-identity.ts','windows-job.ts','project-git-environment.ts','windows-long-paths.ts','helper-executable.ts'])
-      cpSync(resolve('src',module),join(install,'src',module));
+    for(const module of ['contracts/engineering-skills.ts','platform/remove-owned-directory.ts','platform/path-identity.ts','platform/windows-job.ts','platform/project-git-environment.ts','platform/windows-long-paths.ts','platform/helper-executable.ts'])
+      cpSync(resolve('src',module),join(install,'src',module),{recursive:true});
     copyBuiltWindowsJob(install);
     for(const folder of ['prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});
     rmSync(join(install,'skills/third-party/unclebob'),{recursive:true,force:true});
     rmSync(join(install,'prompts/roles/ub-mode.md'),{force:true});
-    const methods=await import(pathToFileURL(join(install,'src/engineering-skills.ts')).href);
+    const methods=await import(pathToFileURL(join(install,'src/contracts/engineering-skills.ts')).href);
     const snapshot=methods.captureInstructions(root);
     for(const profile of ['intake','native','developer','verifier'])
       assert.doesNotMatch(methods.engineeringGuidance(profile,snapshot).prompt,/ub-mode|unclebob/);

@@ -1,14 +1,14 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {claudeCatalogFrom,CLAUDE_MODELS} from '../src/claude-catalog.ts';
-import {collectClaudeCatalog} from '../src/claude-catalog.ts';
-import {validateBackendModels,validateBackendStartup,type BackendCatalog} from '../src/backend-preflight.ts';
-import type {BackendConfiguration} from '../src/backend-config.ts';
+import {claudeCatalogFrom,CLAUDE_MODELS} from '../src/agents/claude-catalog.ts';
+import {collectClaudeCatalog} from '../src/agents/claude-catalog.ts';
+import {validateBackendModels,validateBackendStartup,type BackendCatalog} from '../src/agents/backend-preflight.ts';
+import type {BackendConfiguration} from '../src/agents/backend-config.ts';
 
 test('the Claude catalog is inference-free metadata: version, login state and the pinned model list',()=>{
  const catalog=claudeCatalogFrom('2.1.332 (Claude Code)\n',JSON.stringify({loggedIn:true,authMethod:'claude.ai'}));

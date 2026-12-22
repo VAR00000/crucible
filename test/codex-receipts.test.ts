@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {test} from 'node:test';
-import {auditCodexResultReceipts} from '../src/codex-receipts.ts';
+import {auditCodexResultReceipts} from '../src/agents/codex-receipts.ts';
 import {receiptFixture} from './codex-receipt-fixture.ts';
 
 for(const problem of ['none','partial-text','summary-view'])test(`incomplete child receipt requires full completed native result: ${problem}`,async()=>{

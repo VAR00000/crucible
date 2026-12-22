@@ -5,12 +5,12 @@ import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
-import {expiredDashboardSessions} from '../src/dashboard-auth.ts';
-import {queueBootResume} from '../src/superagent-boot.ts';
-import {completeResumeDigest} from '../src/superagent-resume-sources.ts';
-import {hashSuperagentToken,type SuperagentTool} from '../src/superagent-queue.ts';
-import {recordAppliedUpdate} from '../src/update-applied.ts';
-import {WatchDelivery} from '../src/watch-delivery.ts';
+import {expiredDashboardSessions} from '../src/platform/dashboard-auth.ts';
+import {queueBootResume} from '../src/superagent/superagent-boot.ts';
+import {completeResumeDigest} from '../src/superagent/superagent-resume-sources.ts';
+import {hashSuperagentToken,type SuperagentTool} from '../src/superagent/superagent-queue.ts';
+import {recordAppliedUpdate} from '../src/platform/update-applied.ts';
+import {WatchDelivery} from '../src/superagent/watch-delivery.ts';
 import {fixture,limits} from './superagent-fixture.ts';
 import {exemptFixtureConsistency} from './suite-consistency.ts';
 
@@ -121,7 +121,7 @@ test('the digest says which update was applied and that the dashboard sign-in ex
   recordAppliedUpdate(state,{from:'1.1.0',to:'1.2.0',at:new Date(start-hour).toISOString()});
   const completed=await completeResumeDigest(state,digest);
   assert.deepEqual(completed.updates?.map(item=>`${item.from} -> ${item.to}`),['1.2.0 -> 1.3.0'],'only updates since the superagent was away');
-  const {renderResume}=await import('../src/superagent-resume.ts');
+  const {renderResume}=await import('../src/superagent/superagent-resume.ts');
   assert.match(renderResume(completed),/Update applied: 1\.2\.0 -> 1\.3\.0\./);
   const directory=join(state,'credentials');
   mkdirSync(directory);

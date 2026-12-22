@@ -1,13 +1,13 @@
 import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {watchObservation} from '../../src/watch-events.ts';
+import {watchObservation} from '../../src/superagent/watch-events.ts';
 import {execFileSync} from 'node:child_process';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import * as activities from '../../src/temporal/activities.mjs';
-import {readInvocationInput} from '../../src/invocation-input.ts';
-import {suppliedAssignment} from '../../src/invariant-verdict.ts';
+import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
+import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
 import {scenario,src,routeQuestion,goAsk,brief,withWorker} from './prod-harness.mjs';
 
 // Production scenarios, continued from prod-scenarios-6.test.mjs.
@@ -19,7 +19,7 @@ import {scenario,src,routeQuestion,goAsk,brief,withWorker} from './prod-harness.
 test('prod scenario: intake as an identity whose chat session is gone warns, marks the chat unreachable at once, and stays quiet once it is connected',{timeout:300_000},async t=>{
   // Claude Code lists only the current session; the recorded one is gone.
   const s=await scenario(t,{tool:'claude',modules:{
-    'superagent-start-reach.ts|./claude-sessions.ts':`export * from ${src('claude-sessions.ts')};
+    'superagent-start-reach.ts|./claude-sessions.ts':`export * from ${src('agents/claude-sessions.ts')};
       export const claudeSessionLookup=()=>async()=>[{id:'current-session-id',name:'Current session'}];`}});
   await s.owner(['superagent','permissions',s.name,'--grant','start','--project','sample']);
   s.queue.connectSuperagentChat({name:s.name},'Earlier session',undefined,'earlier-session-id');

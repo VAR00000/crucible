@@ -6,6 +6,7 @@ import {dirname, isAbsolute, relative, resolve, join, sep} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {FactoryStore} from '../src/store.ts';
+import {sourceModule} from '../test/fixtures/source-module.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const [mode, ...options] = process.argv.slice(2);
@@ -123,8 +124,8 @@ try {
     import {registerHooks} from 'node:module';
     import {writeFileSync} from 'node:fs';
     import {Worker} from 'node:worker_threads';
-    import {DashboardData} from ${JSON.stringify(pathToFileURL(join(checkout,'src','dashboard-data.ts')).href)};
-    import {WorkerSupervisor} from ${JSON.stringify(pathToFileURL(join(checkout,'src','worker-supervision.ts')).href)};
+    import {DashboardData} from ${JSON.stringify(pathToFileURL(sourceModule(join(checkout,'src'),'dashboard-data.ts')).href)};
+    import {WorkerSupervisor} from ${JSON.stringify(pathToFileURL(sourceModule(join(checkout,'src'),'worker-supervision.ts')).href)};
     if(${!!input})WorkerSupervisor.prototype.update=()=>undefined;
     const refresh=DashboardData.prototype.refresh;
     let completed=0,failed=0;
@@ -136,7 +137,7 @@ try {
       }catch(error){failed++;throw error;}
     };
     registerHooks({resolve(specifier,context,next){
-      if(context.parentURL?.endsWith('/src/dashboard-data.ts')&&specifier==='./temporal-assignment-status.ts')
+      if(context.parentURL?.endsWith('/dashboard-data.ts')&&specifier.endsWith('/temporal-assignment-status.ts'))
         return {url:${JSON.stringify(stub)},shortCircuit:true};
       return next(specifier,context);
     }});
@@ -182,7 +183,7 @@ try {
       process.send({...usage,refreshes:completed-startCount,failed,nodeOptions:process.execArgv.slice(0,process.execArgv.indexOf('--import'))});
     });`);
   // Use the launch settings of the measured checkout, including the defaults on older revisions.
-  const runtime=join(checkout,'src','dashboard-runtime.ts');
+  const runtime=sourceModule(join(checkout,'src'),'dashboard-runtime.ts');
   const nodeOptions=revision&&!lstatSync(runtime,{throwIfNoEntry:false})?[]:
     (await import(pathToFileURL(runtime).href)).dashboardNodeOptions;
   child = fork(join(checkout,'src','dashboard.ts'), ['--state',state,'--port','0'], {

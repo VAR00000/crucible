@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import childProcess,{execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
@@ -10,18 +10,18 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {runClaudeWorker} from '../src/claude-worker.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {CostLedger,budgetStatus,bundledPrice,costBanners,costLedgerFile,normalizedCostState,parseCostBudgets,priceSources,readCostPolicy,recommendCostBudgets,unpricedRoles,type CostScope} from '../src/cost-budget.ts';
-import {ProviderUsage} from '../src/provider-usage.ts';
-import {CodexRoleEvents} from '../src/codex-role-events.ts';
-import {parseBackendLayer} from '../src/backend-config.ts';
-import {costBindingFile,costInvocationId,invocationCost,invocationSpendReport,planningBudgetLine,workerUsage} from '../src/invocation-cost.ts';
-import type {Invocation} from '../src/herdr.ts';
-import {loadProject} from '../src/project.ts';
+import {runClaudeWorker} from '../src/agents/claude-worker.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {CostLedger,budgetStatus,bundledPrice,costBanners,costLedgerFile,normalizedCostState,parseCostBudgets,priceSources,readCostPolicy,recommendCostBudgets,unpricedRoles,type CostScope} from '../src/checks/cost-budget.ts';
+import {ProviderUsage} from '../src/agents/provider-usage.ts';
+import {CodexRoleEvents} from '../src/agents/codex-role-events.ts';
+import {parseBackendLayer} from '../src/agents/backend-config.ts';
+import {costBindingFile,costInvocationId,invocationCost,invocationSpendReport,planningBudgetLine,workerUsage} from '../src/runtime/invocation-cost.ts';
+import type {Invocation} from '../src/agents/herdr.ts';
+import {loadProject} from '../src/project/project.ts';
 import {FactoryStore} from '../src/store.ts';
-import {copilotIntakeCommand} from '../src/copilot.ts';
-import {canonicalPath} from '../src/path-identity.ts';
+import {copilotIntakeCommand} from '../src/agents/copilot.ts';
+import {canonicalPath} from '../src/platform/path-identity.ts';
 
 test('unlimited invocation admission and worker dispatch leave SQLite alone and usage is recorded',async t=>{
  const state=mkdtempSync(join(tmpdir(),'crucible-unlimited-cost-'));

@@ -1,6 +1,6 @@
 // Prints each capped role prompt's size, cap and room (#940). Exits 1 when a prompt is over its cap.
 // Part of the prompt audit in docs/ENGINEERING.md#role-prompt-budgets-and-audit.
-import {measurePromptBudgets} from '../src/prompt-budgets.ts';
+import {measurePromptBudgets} from '../src/install/prompt-budgets.ts';
 
 const rows=measurePromptBudgets();
 if(process.argv.includes('--json'))console.log(JSON.stringify(rows,null,2));

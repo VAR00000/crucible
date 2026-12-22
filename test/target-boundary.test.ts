@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {GitDelivery} from '../src/git.ts';
+import {GitDelivery} from '../src/project/git.ts';
 import {FactoryStore} from '../src/store.ts';
 import {assertTargetBoundary} from './live/target-boundary.ts';
 

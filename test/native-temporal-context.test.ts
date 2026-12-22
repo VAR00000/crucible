@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import {caseOutcome,optionalCasePlanning} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,13 +10,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Connection, WorkflowClient } from '@temporalio/client';
-import { configureStartupBackend } from '../src/backend-startup.ts';
-import { GitDelivery } from '../src/git.ts';
-import { captureNativeInput } from '../src/native-journal.ts';
-import { openNativeFactory } from '../src/native-tools.ts';
-import { processIdentity } from '../src/process-identity.ts';
+import { configureStartupBackend } from '../src/work/startup-backend.ts';
+import { GitDelivery } from '../src/project/git.ts';
+import { captureNativeInput } from '../src/agents/native-journal.ts';
+import { openNativeFactory } from '../src/frontend/native-tools.ts';
+import { processIdentity } from '../src/platform/process-identity.ts';
 import { FactoryStore } from '../src/store.ts';
-import { routedAssignmentStatus } from '../src/temporal-assignment-status.ts';
+import { routedAssignmentStatus } from '../src/work/temporal-assignment-status.ts';
 
 test('completed pending cancellation remains selectable and permits the next native intake',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-native-reduced-goal-'));

@@ -4,12 +4,12 @@ import {mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {setTimeout} from 'node:timers/promises';
-import {GitDelivery} from '../../src/git.ts';
-import {HerdrAdapter} from '../../src/herdr.ts';
-import {copilotCommand} from '../../src/copilot.ts';
-import {captureInstructions} from '../../src/engineering-skills.ts';
-import {invocationTimeouts} from '../../src/timeouts.ts';
-import {roleResult} from '../../src/role-result.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
+import {copilotCommand} from '../../src/agents/copilot.ts';
+import {captureInstructions} from '../../src/contracts/engineering-skills.ts';
+import {invocationTimeouts} from '../../src/platform/timeouts.ts';
+import {roleResult} from '../../src/checks/role-result.ts';
 import {testModelPreferences,requireTestModelSupport,assertTestLaunch,assertTestModelTree,testDelegatePlugin} from './model-policy.ts';
 
 await requireTestModelSupport();

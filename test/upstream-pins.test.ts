@@ -5,8 +5,8 @@ import {existsSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {pinnedHerdrCore} from '../src/herdr-core-fixture.ts';
-import {composeDrift,imageReference,isNewerVersion,newestTag,parseTestedWithRecord,readUpstreamPins,syncComposeImages,testedWithSection,validateUpstreamPins} from '../src/upstream-pins.ts';
+import {pinnedHerdrCore} from '../src/agents/herdr-core-fixture.ts';
+import {composeDrift,imageReference,isNewerVersion,newestTag,parseTestedWithRecord,readUpstreamPins,syncComposeImages,testedWithSection,validateUpstreamPins} from '../src/platform/upstream-pins.ts';
 
 const root=new URL('..',import.meta.url).pathname.replace(/^\/([A-Za-z]:)/,'$1');
 const pins=readUpstreamPins();
@@ -53,7 +53,7 @@ test('CI reads the pins: ci.yml keeps no second Temporal CLI version',()=>{
 test('the update script resolves no latest release',()=>{
  const update=readFileSync(join(root,'scripts','update.mjs'),'utf8');
  assert.doesNotMatch(update,/latestReleaseVersion/);
- const memory=readFileSync(join(root,'src','codebase-memory.ts'),'utf8');
+ const memory=readFileSync(join(root,'src','memory','codebase-memory.ts'),'utf8');
  assert.doesNotMatch(memory,/latestReleaseVersion/);
 });
 

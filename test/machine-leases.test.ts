@@ -11,10 +11,10 @@ import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {MachineLeases, machineLeasePath} from '../src/machine-leases.ts';
-import {leaseAdmissionBlocker} from '../src/parallelism.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {inspectWorkerJob,readLiveProcessIdentity,stopOwnedProcess} from '../src/windows-job.ts';
+import {MachineLeases, machineLeasePath} from '../src/runtime/machine-leases.ts';
+import {leaseAdmissionBlocker} from '../src/runtime/parallelism.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {inspectWorkerJob,readLiveProcessIdentity,stopOwnedProcess} from '../src/platform/windows-job.ts';
 import {withTestLease} from './test-lease.ts';
 import {administrators,readWatchAcl,sandboxGroup,watchAcl,watchState} from './watch-fixtures.ts';
 
@@ -628,7 +628,7 @@ test('a real holder expires after exit and a command shim sees the inherited lea
   else writeFileSync(shim,'#!/bin/sh\n[ "$1" = "two words" ] || exit 8\n[ -n "$CRUCIBLE_LEASE_ID" ] || exit 9\necho inherited\n',{mode:0o755});
   assert.match((await cli(env,'run','--kind','scenario','--',shim,'two words')).stdout,/inherited/);
   const child = spawn(process.execPath,['--no-warnings','--input-type=module','-e',
-    `import {MachineLeases} from ${JSON.stringify(new URL('../src/machine-leases.ts',import.meta.url).href)};
+    `import {MachineLeases} from ${JSON.stringify(new URL('../src/runtime/machine-leases.ts',import.meta.url).href)};
     await new MachineLeases().acquire({kind:'agent',exclusive:true}); console.log('holding'); setInterval(()=>{},1000);`],
     {env,windowsHide:true,stdio:['ignore','pipe','inherit']});
   const exited=once(child,'close');
@@ -744,7 +744,7 @@ test('a 1.4.0 agent lease refuses nested exclusive acquire and run before queuin
     import assert from 'node:assert/strict';
     import {spawnSync} from 'node:child_process';
     import {DatabaseSync} from 'node:sqlite';
-    import {MachineLeases} from ${JSON.stringify(new URL('../src/machine-leases.ts',import.meta.url).href)};
+    import {MachineLeases} from ${JSON.stringify(new URL('../src/runtime/machine-leases.ts',import.meta.url).href)};
     const table=new MachineLeases(),lease=await table.acquire({kind:'agent',work:'agent',waitMs:0});
     try{
       using db=new DatabaseSync(table.path,{readOnly:true});
@@ -817,7 +817,7 @@ for(const [kind,nested] of [['browser',false],['browser',true],['suite',true]] a
   const fixture=join(directory,'test','dashboard-browser-payload.test.ts');
   const table=JSON.stringify(machineLeasePath({CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:leasePath}));
   writeFileSync(fixture,`import assert from 'node:assert/strict';import {test} from 'node:test';
-    import {MachineLeases} from ${JSON.stringify(new URL('../src/machine-leases.ts',import.meta.url).href)};
+    import {MachineLeases} from ${JSON.stringify(new URL('../src/runtime/machine-leases.ts',import.meta.url).href)};
     test('only the lease is held',()=>{
       const {held}=new MachineLeases(${table}).list();
       assert.deepEqual(held.map(item=>[item.kind,item.exclusive]),[[${JSON.stringify(kind)},${kind==='suite'}]]);
@@ -947,7 +947,7 @@ test('a suite file has its full timeout after a contended inheritance check',asy
   writeFileSync(driver,`
     import {existsSync} from 'node:fs';import {DatabaseSync} from 'node:sqlite';
     import {setTimeout as delay} from 'node:timers/promises';
-    import {machineLeasePath} from ${JSON.stringify(new URL('../src/machine-leases.ts',import.meta.url).href)};
+    import {machineLeasePath} from ${JSON.stringify(new URL('../src/runtime/machine-leases.ts',import.meta.url).href)};
     import {withTestLease} from ${JSON.stringify(new URL('./test-lease.ts',import.meta.url).href)};
     import {runFullSuite} from ${JSON.stringify(new URL('./full-suite.ts',import.meta.url).href)};
     process.exitCode=await withTestLease('suite',async suiteLease=>{

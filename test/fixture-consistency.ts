@@ -1,4 +1,4 @@
-import {auditConsistency} from '../src/consistency-audit.ts';
+import {auditConsistency} from '../src/install/consistency-audit.ts';
 import type {FactoryStore} from '../src/store.ts';
 
 /** Call before fixture teardown, while the repository and Temporal namespace remain available. */

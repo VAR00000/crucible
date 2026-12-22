@@ -48,7 +48,7 @@ test('coverage of a child process reaches the src/ report and the ratchet compar
     if(github.summary!==undefined)process.env.GITHUB_STEP_SUMMARY=github.summary;
   });
   const raw=join(scratch,'raw'),merged=join(scratch,'merged'),reports=join(scratch,'reports');
-  const module=pathToFileURL(join(root,'src','path-identity.ts')).href;
+  const module=pathToFileURL(join(root,'src','platform','path-identity.ts')).href;
   const child=spawnSync(process.execPath,['--input-type=module','-e',`await import(${JSON.stringify(module)});`],
     {env:{...process.env,NODE_V8_COVERAGE:raw},encoding:'utf8',windowsHide:true});
   assert.equal(child.status,0,child.stderr);
@@ -58,7 +58,7 @@ test('coverage of a child process reaches the src/ report and the ratchet compar
   };
   assert.equal(report(merged,{ratchet:true,reportsDirectory:reports,baselineFile:join(scratch,'missing.json')}),0);
   const lcov=readFileSync(join(reports,'lcov.info'),'utf8');
-  assert.match(lcov,/^SF:src[\\/]path-identity\.ts$/m);
+  assert.match(lcov,/^SF:src[\\/]platform[\\/]path-identity\.ts$/m);
   assert.doesNotMatch(lcov,/^SF:(?:test|dist|node_modules)[\\/]/m);
   const total=JSON.parse(readFileSync(join(reports,'coverage-summary.json'),'utf8')).total;
   assert.ok(total.lines.pct>0&&total.lines.pct<100,JSON.stringify(total.lines));

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {formatCaseBlock} from '../src/closed-cases.ts';
-import { judgeRulingReview, parseTriageDecision, refusedProposalQuestion, reviewedRuling, rulingAmendment, rulingReviewPrompt, settleTriage, splitAmendment, triagePrompt, type Ruling, type RulingReview, type Split, type TriageContext } from '../src/orchestrator-triage.ts';
+import {formatCaseBlock} from '../src/checks/closed-cases.ts';
+import { judgeRulingReview, parseTriageDecision, refusedProposalQuestion, reviewedRuling, rulingAmendment, rulingReviewPrompt, settleTriage, splitAmendment, triagePrompt, type Ruling, type RulingReview, type Split, type TriageContext } from '../src/checks/orchestrator-triage.ts';
 
 const brief = { outcome: 'Capture Feed releases inside the window', acceptance: [
   'capture_feed requests a release for every dated item inside the window',

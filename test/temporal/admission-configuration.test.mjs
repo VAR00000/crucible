@@ -1,5 +1,5 @@
 import '../require-harness.ts';
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import {caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -14,9 +14,9 @@ import { promisify } from 'node:util';
 import { Client } from '@temporalio/client';
 import { NativeConnection } from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import { GitDelivery } from '../../src/git.ts';
+import { GitDelivery } from '../../src/project/git.ts';
 import { FactoryStore } from '../../src/store.ts';
-import { loadProject } from '../../src/project.ts';
+import { loadProject } from '../../src/project/project.ts';
 import { delegateTemporalIntake } from '../../src/temporal/delegate-intake.mjs';
 import { prepareGoalOutcome, readGoalPlan, readGoalConcurrency } from '../../src/temporal/goal-preparation.ts';
 import { acquireDispatchSlot, releaseDispatchSlot } from '../../src/temporal/activities.mjs';

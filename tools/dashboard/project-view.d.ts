@@ -1,6 +1,6 @@
-import type {readDashboardProject} from '../../src/dashboard-project.ts';
-import type {DashboardView,GoalView,OutcomeView} from '../../src/dashboard-model.ts';
-import type {InvariantCoverage} from '../../src/contract-coverage.ts';
+import type {readDashboardProject} from '../../src/dashboard/dashboard-project.ts';
+import type {DashboardView,GoalView,OutcomeView} from '../../src/dashboard/dashboard-model.ts';
+import type {InvariantCoverage} from '../../src/checks/contract-coverage.ts';
 
 export function contractCheckRecord(h:(tag:string,attributes:unknown,...children:unknown[])=>unknown,
   proof:Extract<InvariantCoverage['proof'],{kind:'check'}>):unknown;

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {ticketLink,timedEvents} from '../src/dashboard-data.ts';
-import {dashboardView,goalView,type DashboardView,type GoalFacts,type TimedEvent} from '../src/dashboard-model.ts';
+import {ticketLink,timedEvents} from '../src/dashboard/dashboard-data.ts';
+import {dashboardView,goalView,type DashboardView,type GoalFacts,type TimedEvent} from '../src/dashboard/dashboard-model.ts';
 import {deliveredDetailFacts,longRequestTitle,narrowingReply} from './dashboard-fixtures.ts';
 import {base,browser,detail,directory,fixture,held,nextDashboardPoll,now,offersInChat,open,overflow,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
 

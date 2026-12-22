@@ -7,10 +7,10 @@ import {syncBuiltinESMExports} from 'node:module';
 import {dirname,join,toNamespacedPath} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {pathToFileURL} from 'node:url';
-import {checkDashboardCredentials,ownerKey} from '../src/dashboard-auth.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
-import {checkHookSecurity,checkWatchQueueLocation,inspectHookSecurity,nativeReportParses} from '../src/watch-security.ts';
-import {windowsJobExecutable} from '../src/windows-job.ts';
+import {checkDashboardCredentials,ownerKey} from '../src/platform/dashboard-auth.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
+import {checkHookSecurity,checkWatchQueueLocation,inspectHookSecurity,nativeReportParses} from '../src/superagent/watch-security.ts';
+import {windowsJobExecutable} from '../src/platform/windows-job.ts';
 import {administrators,database,hold,readWatchAcls,snapshot,watchAcl,watchHookState,watchState} from './watch-fixtures.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 
@@ -35,14 +35,14 @@ ${entry}`);
 }
 
 async function helperInstallation(t:TestContext) {
-  const root=watchState(t),module=join(root,'src','windows-job.ts');
+  const root=watchState(t),module=join(root,'src','platform','windows-job.ts');
   const helper=join(root,'dist','src','windows-job.exe');
   mkdirSync(dirname(module),{recursive:true});
-  copyFileSync(new URL('../src/windows-job.ts',import.meta.url),module);
+  copyFileSync(new URL('../src/platform/windows-job.ts',import.meta.url),module);
   mkdirSync(join(root,'scripts'));
   copyFileSync(new URL('../scripts/windows-job.cs',import.meta.url),join(root,'scripts','windows-job.cs'));
   copyBuiltWindowsJob(root);
-  const runtime:typeof import('../src/windows-job.ts')=await import(pathToFileURL(module).href);
+  const runtime:typeof import('../src/platform/windows-job.ts')=await import(pathToFileURL(module).href);
   return {helper,...runtime};
 }
 

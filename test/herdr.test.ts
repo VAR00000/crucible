@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,15 +9,15 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
-import { HerdrAdapter, readInvocationResult, type Invocation } from '../src/herdr.ts';
-import { processIdentity } from '../src/process-identity.ts';
+import { HerdrAdapter, readInvocationResult, type Invocation } from '../src/agents/herdr.ts';
+import { processIdentity } from '../src/platform/process-identity.ts';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import {GitDelivery} from '../src/git.ts';
-import {attachWorkerJob,inspectWorkerJob,stopOwnedProcess,workerJobMembership} from '../src/windows-job.ts';
-import {nativeCompletion} from '../src/native-worker-completion.ts';
-import {roleInvocationPolicy} from '../src/role-invocation-policy.ts';
-import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {attachWorkerJob,inspectWorkerJob,stopOwnedProcess,workerJobMembership} from '../src/platform/windows-job.ts';
+import {nativeCompletion} from '../src/agents/native-worker-completion.ts';
+import {roleInvocationPolicy} from '../src/guard/role-invocation-policy.ts';
+import {defaultHerdrCorePath} from '../src/agents/herdr-core-path.ts';
 
 test('worker pane titles preserve complete Unicode characters at the display limit', () => {
   const outcome = 'a'.repeat(62) + '🚀 deployment';
@@ -217,7 +217,7 @@ test('a fresh launch returns only after its exact temporary worker joins the ker
  const directory=mkdtempSync(join(tmpdir(),'hf-fresh-launch-owner-')),id=crypto.randomUUID(),adapter=new HerdrAdapter();
  const invocation={id,directory,cwd:directory,executable:process.execPath,args:[]};
  const script=`import {existsSync,writeFileSync} from 'node:fs';import {setTimeout as delay} from 'node:timers/promises';
-  import {processIdentity} from ${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)};
+  import {processIdentity} from ${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)};
   const id=${JSON.stringify(id)},directory=${JSON.stringify(directory)};
   writeFileSync(directory+'/started.json',JSON.stringify({id,wrapperPid:process.pid,wrapperIdentity:processIdentity(process.pid),startedAt:new Date().toISOString()}));
   while(!existsSync(directory+'/attach-ready'))await delay(10);
@@ -497,7 +497,7 @@ for(const mode of ['complete','partial','retry','crash','display','exited-error'
   const quote=(value:string)=>"'"+value.replaceAll('\\','/').replaceAll("'","'\\''")+"'";
   writeFileSync(join(hooks,'post-merge'),`#!/bin/sh\n${quote(process.execPath)} ${quote(hook)}\n`,{mode:0o755});await git.command(repo,'config','core.hooksPath',hooks);
   const publisher=join(directory,'publish.mjs');
-  writeFileSync(publisher,`import {GitDelivery} from ${JSON.stringify(new URL('../src/git.ts',import.meta.url).href)};await new GitDelivery().publish(${JSON.stringify({repo,target:'main'})},${JSON.stringify(candidate)},${JSON.stringify(base)});`);
+  writeFileSync(publisher,`import {GitDelivery} from ${JSON.stringify(new URL('../src/project/git.ts',import.meta.url).href)};await new GitDelivery().publish(${JSON.stringify({repo,target:'main'})},${JSON.stringify(candidate)},${JSON.stringify(base)});`);
   // The retry exercises a live legacy root and its writer. Keep the Git hook
   // in the other cases, which exercise termination of a nested process tree.
   const args = mode === 'retry'
@@ -512,7 +512,7 @@ for(const mode of ['complete','partial','retry','crash','display','exited-error'
     writeFileSync(join(invocation.directory,'invocation.json'),JSON.stringify(invocation));
     const legacy=join(directory,'legacy-worker.mjs');
     writeFileSync(legacy,`import {spawn} from 'node:child_process';import {writeFileSync} from 'node:fs';
-      import {processIdentity} from ${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)};
+      import {processIdentity} from ${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)};
       const i=${JSON.stringify(invocation)};
       const started={id:i.id,wrapperPid:process.pid,wrapperIdentity:processIdentity(process.pid),startedAt:new Date().toISOString()};
       writeFileSync(i.directory+'/started.json',JSON.stringify(started));
@@ -547,7 +547,7 @@ for(const mode of ['complete','partial','retry','crash','display','exited-error'
       assert.notEqual((await adapter.observe(handle)).state,'running');
     }else if(mode==='crash'){
       const script=join(directory,'stop.mjs');
-      writeFileSync(script,`import {HerdrAdapter} from ${JSON.stringify(new URL('../src/herdr.ts',import.meta.url).href)};await new HerdrAdapter().stop(${JSON.stringify(handle)});`);
+      writeFileSync(script,`import {HerdrAdapter} from ${JSON.stringify(new URL('../src/agents/herdr.ts',import.meta.url).href)};await new HerdrAdapter().stop(${JSON.stringify(handle)});`);
       observer=spawn(process.execPath,[script],{env:environment,windowsHide:true,stdio:'ignore'});
       const stoppingDeadline=Date.now()+10000;
       while(!existsSync(stopStarted)&&Date.now()<stoppingDeadline)await setTimeout(100);

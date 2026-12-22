@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {cliDouble,fixture} from './superagent-fixture.ts';
-import {splitList} from '../src/option-list.ts';
+import {splitList} from '../src/platform/option-list.ts';
 
 // Public #44: PowerShell turns an unquoted `a,b,c` into an array, which npm's crucible.ps1 shim forwards as "a b c" or as separate arguments.
 test('a list accepts commas, whitespace or both as separators',()=>{

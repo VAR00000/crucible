@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {followupEvidence} from './followup-evidence.mjs';
-import {verifiedResult} from '../../dist/src/assignment-result.js';
+import {verifiedResult} from '../../dist/src/work/assignment-result.js';
 
 export async function verifyDurableReview({store,intake,git,root,repo,candidate,method,request,until,beforeProof}){
   const assignments=()=>store.conversationAssignments(store.intake(intake));

@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {dashboardView} from '../src/dashboard-model.ts';
+import {dashboardView} from '../src/dashboard/dashboard-model.ts';
 import {writeFileSync} from 'node:fs';
 import {detail,fixture,now,offersInChat,open,overflow,shot,skip,states,tab} from './dashboard-browser-fixture.ts';
 

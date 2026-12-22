@@ -1,23 +1,23 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
-import {goAfterStart,intakeProject,openIntakeQuestion,ownerRound,repeatedPlanningRounds,routeSuggestion} from '../src/intake-workflow.ts';
-import {chatMessage} from '../src/superagent-chat.ts';
-import {planningQuestionNotice} from '../src/watch-events.ts';
-import {copilotIntakeCommand} from '../src/copilot.ts';
-import {backendIntakeCommand} from '../src/backend-command.ts';
-import {captureInstructions,nativeAgentPrompt} from '../src/engineering-skills.ts';
-import {validateIntakeReply} from '../src/planning.ts';
-import {nativeOrchestratorPromptSize,promptBudgets} from '../src/prompt-budgets.ts';
-import {planShapes} from '../src/planning-correction.ts';
+import {goAfterStart,intakeProject,openIntakeQuestion,ownerRound,repeatedPlanningRounds,routeSuggestion} from '../src/work/intake-workflow.ts';
+import {chatMessage} from '../src/superagent/superagent-chat.ts';
+import {planningQuestionNotice} from '../src/superagent/watch-events.ts';
+import {copilotIntakeCommand} from '../src/agents/copilot.ts';
+import {backendIntakeCommand} from '../src/agents/backend-command.ts';
+import {captureInstructions,nativeAgentPrompt} from '../src/contracts/engineering-skills.ts';
+import {validateIntakeReply} from '../src/work/planning.ts';
+import {nativeOrchestratorPromptSize,promptBudgets} from '../src/install/prompt-budgets.ts';
+import {planShapes} from '../src/work/planning-correction.ts';
 import {FactoryStore} from '../src/store.ts';
-import {evaluateMvpHook,readMvpHookPolicy} from '../src/mvp-hook.ts';
-import {prepareMvpHooks} from '../src/mvp-native-hooks.ts';
+import {evaluateMvpHook,readMvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {prepareMvpHooks} from '../src/guard/mvp-native-hooks.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 
@@ -338,7 +338,7 @@ test('both planning and active replies retain the explicit owner-pending signal'
 });
 
 test('a bare go-ahead on a settled brief starts the work; anything more is a conversation',async()=>{
-  const {isGoAhead}=await import('../src/planning.ts');
+  const {isGoAhead}=await import('../src/work/planning.ts');
   for(const message of ['proceed','Proceed.','skip','go ahead','yes','just do it'])assert.equal(isGoAhead(message),true,message);
   for(const message of ['proceed, but keep floats',"don't proceed",'what does skip mean?',undefined])assert.equal(isGoAhead(message),false,String(message));
 });

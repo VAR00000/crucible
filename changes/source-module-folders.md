@@ -1,0 +1,1 @@
+- Source files moved from one flat `src/` folder into one folder per module. Entry points and the files that installed releases reach by path stay where they were. A `crucible` command or chat bridge that was already running during the update may need a restart, and retained verification receipts are re-run once.

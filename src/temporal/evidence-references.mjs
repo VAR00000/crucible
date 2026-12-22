@@ -1,8 +1,8 @@
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { TEMPORAL_ISSUE_SOURCE_UNAVAILABLE, temporalErrorSignatures } from '../temporal-evidence-signatures.ts';
-import { matchDiagnosis } from '../temporal-diagnosis.ts';
-import { migratedLocation } from '../state-home.ts';
+import { TEMPORAL_ISSUE_SOURCE_UNAVAILABLE, temporalErrorSignatures } from '../contracts/temporal-evidence-signatures.ts';
+import { matchDiagnosis } from '../work/temporal-diagnosis.ts';
+import { migratedLocation } from '../platform/state-home.ts';
 
 const checkLimit = 10;
 

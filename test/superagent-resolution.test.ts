@@ -4,8 +4,8 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
-import {recordOwnerHold} from '../src/superagent-actions.ts';
-import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
+import {recordOwnerHold} from '../src/superagent/superagent-actions.ts';
+import {hashSuperagentToken,superagentDefaults} from '../src/superagent/superagent-queue.ts';
 import {cliDouble,fixture} from './superagent-fixture.ts';
 
 function claimedHold(t:TestContext){

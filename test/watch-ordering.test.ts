@@ -2,9 +2,9 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
-import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
-import {type WatchCandidate} from '../src/watch-events.ts';
+import {hashSuperagentToken,superagentDefaults} from '../src/superagent/superagent-queue.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
+import {type WatchCandidate} from '../src/superagent/watch-events.ts';
 import {snapshot,watchState} from './watch-fixtures.ts';
 
 test('released warnings collapse by condition across intervening events',async t=>{

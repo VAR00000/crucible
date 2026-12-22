@@ -210,7 +210,7 @@ export function approvalRequester(goal) {
     item.approval.thread===approval.thread && item.approval.requestId===approval.requestId);
 }
 
-const needKinds = new Set(['question','re-check','approval','owner-decision','re-planning','blocked-after-repairs','blocked','crucible-fault','external-wait','dependent-continuation']);
+const needKinds = new Set(['question','re-check','approval','owner-decision','re-planning','blocked-after-repairs','blocked','crucible-fault','external-wait','cost-budget','dependent-continuation']);
 export const goalWideActions = new Set(['pause','resume','cancel','start','discard','dismiss','open','reply','continue-dependants']);
 
 // Goal actions can still be used after the ticket leaves the plan.

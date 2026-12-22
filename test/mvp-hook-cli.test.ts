@@ -7,17 +7,17 @@ import {join} from 'node:path';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {executeFixtureSync,launchFixtureSync} from './fixture-process.ts';
 import {fileURLToPath} from 'node:url';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import type {MvpHookPolicy} from '../src/mvp-hook.ts';
-import {CODEBASE_MEMORY_SERVER,codebaseMemoryProjectId} from '../src/codebase-memory.ts';
-import {readCodebaseMemoryUsage} from '../src/codebase-memory-usage.ts';
-import {prepareMvpHooks} from '../src/mvp-native-hooks.ts';
-import {evaluateMvpHook,readMvpHookPolicy} from '../src/mvp-hook.ts';
-import {serializedCheckShell} from '../src/serialized-check.ts';
-import {evidenceReadCommand,recoveryReaderBinding} from '../src/recovery-evidence.ts';
-import {blockedByMvpGuard} from '../src/mvp-guard-denial.ts';
-import {isGuardCommand} from '../src/guard-command-corpus.ts';
-import {roleInvocationPolicy} from '../src/role-invocation-policy.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import type {MvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {CODEBASE_MEMORY_SERVER,codebaseMemoryProjectId} from '../src/memory/codebase-memory.ts';
+import {readCodebaseMemoryUsage} from '../src/memory/codebase-memory-usage.ts';
+import {prepareMvpHooks} from '../src/guard/mvp-native-hooks.ts';
+import {evaluateMvpHook,readMvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {serializedCheckShell} from '../src/checks/serialized-check.ts';
+import {evidenceReadCommand,recoveryReaderBinding} from '../src/checks/recovery-evidence.ts';
+import {blockedByMvpGuard} from '../src/guard/mvp-guard-denial.ts';
+import {isGuardCommand} from '../src/guard/guard-command-corpus.ts';
+import {roleInvocationPolicy} from '../src/guard/role-invocation-policy.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 // Codex runs shell commands through PowerShell only on Windows, and the guard parses PowerShell with Windows PowerShell.

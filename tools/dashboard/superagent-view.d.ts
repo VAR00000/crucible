@@ -1,5 +1,5 @@
-import type {SuperagentAction,SuperagentSnapshot} from '../../src/superagent-queue.ts';
-import type {DashboardView} from '../../src/dashboard-model.ts';
+import type {SuperagentAction,SuperagentSnapshot} from '../../src/superagent/superagent-queue.ts';
+import type {DashboardView} from '../../src/dashboard/dashboard-model.ts';
 
 export function dashboardWarnings<T>(
   mount:{dataset:DOMStringMap;querySelector(selector:'details'):{open:boolean}|null;replaceChildren(...children:T[]):void},
@@ -19,6 +19,6 @@ export const reachStaleMs:number;
 export function reachFreshness(checkedAt:string|undefined,options?:{lastUpdate?:number;serverAt?:string|number;offline?:boolean;now?:number}):{stale:boolean;age:number|undefined;reason:string;text:string};
 
 export const superagentSeenMs:number;
-export type SuperagentPanelAgent={name:string;connected:boolean;state:string;chat:string|null;backend:string;lastSeen:string|null;recent:boolean;
+export type SuperagentPanelAgent={name:string;connected:boolean;unreachable:boolean;failure:string|null;state:string;chat:string|null;backend:string;lastSeen:string|null;recent:boolean;
   permissions:string[];ownerProjects:string[];actions:SuperagentAction[]};
 export function superagentPanel(snapshot?:SuperagentSnapshot):{agents:SuperagentPanelAgent[];down:string}|undefined;

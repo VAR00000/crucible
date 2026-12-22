@@ -5,7 +5,7 @@ import {chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync}
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
-import {copilotSessionJournal, runSuperagentLauncher} from '../src/superagent-launcher.ts';
+import {copilotSessionJournal, runSuperagentLauncher} from '../src/superagent/superagent-launcher.ts';
 
 // The fake Copilot CLI is a shebang script, which only a POSIX spawn runs directly. The receipt logic it exercises
 // is platform-neutral; Windows waking tests cover the launcher fixture there.

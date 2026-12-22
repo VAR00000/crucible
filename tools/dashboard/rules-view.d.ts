@@ -1,4 +1,4 @@
-import type {RulesView} from '../../src/dashboard-rules.ts';
+import type {RulesView} from '../../src/dashboard/dashboard-rules.ts';
 
 export interface RulesState {tab:'rules'|'health'|'deliveries'|'changes';rule:string;delivery:string;checks:string}
 export const RULE_TABS:[RulesState['tab'],string][];

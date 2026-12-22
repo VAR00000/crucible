@@ -3,17 +3,17 @@ import {existsSync,mkdirSync,readFileSync,rmSync} from 'node:fs';
 import {isAbsolute,join,resolve} from 'node:path';
 import {setTimeout} from 'node:timers/promises';
 import type {Context} from '@temporalio/activity';
-import {GitDelivery,type Workspace} from '../git.ts';
-import type {Invocation} from '../herdr.ts';
-import {publishInvocationArtifact,readInvocationInput} from '../invocation-input.ts';
-import {suppliedAssignment} from '../invariant-verdict.ts';
+import {GitDelivery,type Workspace} from '../project/git.ts';
+import type {Invocation} from '../agents/herdr.ts';
+import {publishInvocationArtifact,readInvocationInput} from '../contracts/invocation-input.ts';
+import {suppliedAssignment} from '../checks/invariant-verdict.ts';
 import {discardRemoteWriterRun,intakeRemoteWriter,prepareRemoteWriterRun,pushRemoteWriterRun,remoteWriterFallbackFile,type RemoteWriterRequest,
-  remoteWriterChecks,remoteWriterPatchFile,remoteWriterRunnerLabel,type RemoteWriterRun,type RemoteWriterRunner} from '../remote-writer.ts';
-import {configuredCheckCommand} from '../serialized-check.ts';
+  remoteWriterChecks,remoteWriterPatchFile,remoteWriterRunnerLabel,type RemoteWriterRun,type RemoteWriterRunner} from '../agents/remote-writer.ts';
+import {configuredCheckCommand} from '../checks/serialized-check.ts';
 import {FactoryStore} from '../store.ts';
-import {assertPrivateRemoteWriterOrigin,projectTracker} from '../tracker.ts';
-import {connectedRemoteWriterChat,readRemoteWriterRequests,WatchQueue} from '../watch-queue.ts';
-import {costBudgetHold} from '../temporal-evidence-signatures.ts';
+import {assertPrivateRemoteWriterOrigin,projectTracker} from '../project/tracker.ts';
+import {connectedRemoteWriterChat,readRemoteWriterRequests,WatchQueue} from '../superagent/watch-queue.ts';
+import {costBudgetHold} from '../contracts/temporal-evidence-signatures.ts';
 import {dispatchKind} from './dispatch-slots.mjs';
 
 type Writer = Invocation & {remoteWriter:NonNullable<Invocation['remoteWriter']>};

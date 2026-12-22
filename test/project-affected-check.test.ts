@@ -9,16 +9,16 @@ import {join,resolve} from 'node:path';
 import {promisify} from 'node:util';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
-import {hasPassingCheckReceipt} from '../src/check-receipt.ts';
-import {inCheckCheckout,type CheckCheckout} from '../src/check-stages.ts';
-import {GitDelivery} from '../src/git.ts';
-import {HerdrAdapter} from '../src/herdr.ts';
-import {loadProject,projectCheckInvocations,requiredProjectChecks} from '../src/project.ts';
-import {parseAffectedCheck,planAffectedCheck} from '../src/affected-checks.ts';
-import {verificationPolicyHash} from '../src/verification-policy.ts';
-import {serializedCheck} from '../src/serialized-check.ts';
+import {hasPassingCheckReceipt} from '../src/checks/check-receipt.ts';
+import {inCheckCheckout,type CheckCheckout} from '../src/checks/check-stages.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {HerdrAdapter} from '../src/agents/herdr.ts';
+import {loadProject,projectCheckInvocations,requiredProjectChecks} from '../src/project/project.ts';
+import {parseAffectedCheck,planAffectedCheck} from '../src/checks/affected-checks.ts';
+import {verificationPolicyHash} from '../src/checks/verification-policy.ts';
+import {serializedCheck} from '../src/checks/serialized-check.ts';
 import {FactoryStore,} from '../src/store.ts';
-import {CHECK_FIXTURE_PREREQUISITE} from '../src/temporal-evidence-signatures.ts';
+import {CHECK_FIXTURE_PREREQUISITE} from '../src/contracts/temporal-evidence-signatures.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 
 

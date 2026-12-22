@@ -12,16 +12,16 @@ import { promisify } from 'node:util';
 import { Client, defaultPayloadConverter } from '@temporalio/client';
 import { NativeConnection } from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import { GitDelivery } from '../../src/git.ts';
-import { HerdrAdapter } from '../../src/herdr.ts';
+import { GitDelivery } from '../../src/project/git.ts';
+import { HerdrAdapter } from '../../src/agents/herdr.ts';
 import { FactoryStore } from '../../src/store.ts';
-import { inspectTemporalIntake } from '../../src/temporal-assignment-status.ts';
+import { inspectTemporalIntake } from '../../src/work/temporal-assignment-status.ts';
 import { FixtureRunner } from '../mvp-fixture.ts';
 import { herdrCoreSkip } from '../fixture-prerequisites.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import { processConsoleTurn } from '../../src/temporal/console-turn.mjs';
 import {service,factoryWorkflows} from './service.mjs';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 function isolateCore(t) {
   const core = process.env.HERDR_CORE_PATH ?? (process.platform === 'win32'

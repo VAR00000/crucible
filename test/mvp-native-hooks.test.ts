@@ -1,23 +1,23 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,unlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {createHash} from 'node:crypto';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {prepareMvpHooks} from '../src/mvp-native-hooks.ts';
-import {evaluateMvpHook} from '../src/mvp-hook.ts';
-import type {Invocation} from '../src/herdr.ts';
-import {windowsMvpCommand} from '../src/mvp-command.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {GitDelivery} from '../src/git.ts';
-import {evidenceReadCommand,recoveryReaderBinding} from '../src/recovery-evidence.ts';
-import {codebaseMemoryCacheRoot,codebaseMemoryProjectId,codebaseMemoryRuntimeRoot,CODEBASE_MEMORY_SERVER} from '../src/codebase-memory.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {prepareMvpHooks} from '../src/guard/mvp-native-hooks.ts';
+import {evaluateMvpHook} from '../src/guard/mvp-hook.ts';
+import type {Invocation} from '../src/agents/herdr.ts';
+import {windowsMvpCommand} from '../src/guard/mvp-command.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {evidenceReadCommand,recoveryReaderBinding} from '../src/checks/recovery-evidence.ts';
+import {codebaseMemoryCacheRoot,codebaseMemoryProjectId,codebaseMemoryRuntimeRoot,CODEBASE_MEMORY_SERVER} from '../src/memory/codebase-memory.ts';
 import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
 import {runMvpHookFixture} from './mvp-hook-process-fixture.ts';
-import {windowsPowerShellEnvironment} from '../src/windows-powershell.ts';
+import {windowsPowerShellEnvironment} from '../src/platform/windows-powershell.ts';
 
 test('a hook fixture launch failure reports elapsed time and the OS error',()=>{
  assert.throws(()=>runMvpHookFixture(join(tmpdir(),'missing-hook-fixture.exe'),[]),error=>{
@@ -300,7 +300,7 @@ test('owned Windows transport rejects changed or missing script bytes before sta
 
 test('an unresponsive owned guard is denied and physically stopped inside the native hook deadline', {skip:process.platform!=='win32'},()=>{
  const stub=join(home,'slow.cjs'),owner=join(home,'slow-owner.json');
- writeFileSync(stub,`import(${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)}).then(({processIdentity})=>{require('node:fs').writeFileSync(${JSON.stringify(owner)},JSON.stringify({pid:process.pid,identity:processIdentity(process.pid)}));setInterval(()=>{},1000);});`);
+ writeFileSync(stub,`import(${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)}).then(({processIdentity})=>{require('node:fs').writeFileSync(${JSON.stringify(owner)},JSON.stringify({pid:process.pid,identity:processIdentity(process.pid)}));setInterval(()=>{},1000);});`);
  const run=runMvpHookFixture('powershell.exe',['-NoProfile','-NonInteractive','-Command',windowsMvpCommand(process.execPath,[stub],join(home,'slow-transport.ps1'))],
   {input:'{}'});
  assert.match(run.stderr,/inner command deadline/);

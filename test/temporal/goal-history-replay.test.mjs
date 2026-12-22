@@ -13,11 +13,11 @@ import {promisify} from 'node:util';
 import {Context} from '@temporalio/activity';
 import {WorkflowNotFoundError} from '@temporalio/client';
 import {ApplicationFailure} from '@temporalio/common';
-import {temporalFixtureCli} from '../../src/temporal-fixture-path.ts';
+import {temporalFixtureCli} from '../../src/platform/temporal-fixture-path.ts';
 import {FactoryStore} from '../../src/store.ts';
-import {GitDelivery} from '../../src/git.ts';
-import {DashboardData} from '../../src/dashboard-data.ts';
-import {watchObservation} from '../../src/watch-events.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import {DashboardData} from '../../src/dashboard/dashboard-data.ts';
+import {watchObservation} from '../../src/superagent/watch-events.ts';
 import {assignmentFingerprint} from '../../src/temporal/assignment-client.ts';
 import {finalReviewTestOptions,withWorkflowProgress,workflowTimeoutMs} from './goal-history-progress.mjs';
 
@@ -668,7 +668,7 @@ test('an unchanged last ticket still gets a final review, with CLI Re-check and 
   const [{Client},{NativeConnection},{factoryWorkflows,service},{createFactoryWorker}]=await Promise.all([
     import('@temporalio/client'),import('@temporalio/worker'),import('./service.mjs'),import('../../src/temporal/create-worker.mjs'),
   ]);
-  const {requestTemporalSuperagentDecision,requestTemporalRecheck}=await import('../../src/temporal-assignment-status.ts');
+  const {requestTemporalSuperagentDecision,requestTemporalRecheck}=await import('../../src/work/temporal-assignment-status.ts');
   const root=mkdtempSync(join(tmpdir(),'hf-review-cli-')),repo=join(root,'repo'),state=join(root,'state');
   mkdirSync(repo);mkdirSync(state);
   await new GitDelivery().command(repo,'init','-b','main');

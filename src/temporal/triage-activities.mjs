@@ -3,20 +3,20 @@
 import {existsSync,readFileSync,readdirSync,realpathSync,statSync} from 'node:fs';
 import {isAbsolute,join,relative,resolve} from 'node:path';
 import {ApplicationFailure} from '@temporalio/activity';
-import {architectureRules} from '../architecture.ts';
-import {CLI_BACKENDS,modelFamily,triageBindings} from '../backend-config.ts';
-import {applyBackendRebind} from '../backend-rebind.ts';
-import {isRuling,ledgerForRun,ledgerText,revokeRuling,rulingsView,upsertDecision} from '../findings-ledger.ts';
-import {briefCaseList} from '../closed-cases.ts';
-import {GitDelivery} from '../git.ts';
-import {machineLeasesEnabled} from '../machine-lease-settings.ts';
-import {judgeRulingReview,parseTriageDecision,refusedProposalQuestion,rulingReviewPrompt,settleTriage,triagePrompt} from '../orchestrator-triage.ts';
-import {finalReviewVerdict,RoleFormatError,roleResult} from '../role-result.ts';
+import {architectureRules} from '../checks/architecture.ts';
+import {CLI_BACKENDS,modelFamily,triageBindings} from '../agents/backend-config.ts';
+import {applyBackendRebind} from '../agents/backend-rebind.ts';
+import {isRuling,ledgerForRun,ledgerText,revokeRuling,rulingsView,upsertDecision} from '../checks/findings-ledger.ts';
+import {briefCaseList} from '../checks/closed-cases.ts';
+import {GitDelivery} from '../project/git.ts';
+import {machineLeasesEnabled} from '../runtime/machine-lease-settings.ts';
+import {judgeRulingReview,parseTriageDecision,refusedProposalQuestion,rulingReviewPrompt,settleTriage,triagePrompt} from '../checks/orchestrator-triage.ts';
+import {finalReviewVerdict,RoleFormatError,roleResult} from '../checks/role-result.ts';
 import {FactoryStore} from '../store.ts';
-import {commentTicketDecision,createRemainderTicket} from '../tickets.ts';
+import {commentTicketDecision,createRemainderTicket} from '../work/tickets.ts';
 import {readFindingsLedger,updateFindingsLedger} from './ledger-store.mjs';
 import {roleTurn} from './decision-role-turn.ts';
-import {remoteWriterFallbackFile} from '../remote-writer.ts';
+import {remoteWriterFallbackFile} from '../agents/remote-writer.ts';
 
 const read=(path,limit)=>{try{return readFileSync(path,'utf8').slice(0,limit);}catch{return '';}};
 const requirementLimit=8*1024*1024;
@@ -361,8 +361,8 @@ export async function acquireDispatchSlotWithSample(invocation,owner,workflowId,
       }
       if(!machineLeasesEnabled())return {admitted:true};
       // Some direct invocations have no repository slot store. The native wrapper still takes a machine reservation.
-      const {MachineLeases}=await import('../machine-leases.ts');
-      const {leaseAdmissionBlocker}=await import('../parallelism.ts');
+      const {MachineLeases}=await import('../runtime/machine-leases.ts');
+      const {leaseAdmissionBlocker}=await import('../runtime/parallelism.ts');
       const reason=leaseAdmissionBlocker(new MachineLeases().load());
       return reason?{admitted:false,reason:'queued: '+reason}:{admitted:true};
     }

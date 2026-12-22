@@ -8,7 +8,7 @@ import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {test,type TestContext} from 'node:test';
 import {githubCreateArgs,initCommand,initRepository,missingIdentity,parseCheckOption,parseInitArguments} from '../src/init.ts';
-import {loadProject,missingChecks} from '../src/project.ts';
+import {loadProject,missingChecks} from '../src/project/project.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
 const installation=fileURLToPath(new URL('../',import.meta.url));
@@ -267,7 +267,7 @@ test('init shows inferred checks before writing and commits them only with expli
 });
 
 async function doctorSetupFindings(root:string,repo:string,env:NodeJS.ProcessEnv,git:(cwd:string,...args:string[])=>string){
-  const {installer}=await import('../src/installer.ts');
+  const {installer}=await import('../src/install/installer.ts');
   const state=join(root,'state'),config=join(root,'config.json'),output:string[]=[];
   mkdirSync(state,{recursive:true});
   writeFileSync(config,'{}');
@@ -482,7 +482,7 @@ test('production scenario #864: a new project on an existing GitHub repository r
   const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
   try{assert.deepEqual(store.projects().map(project=>project.id),['catto']);}finally{store.close();}
   t.mock.method(process,'cwd',()=>repo);
-  const {readSetupStatus}=await import('../src/setup-status.ts');
+  const {readSetupStatus}=await import('../src/install/setup-status.ts');
   const status=await readSetupStatus(state,'catto',{localAppData:root});
   assert.equal(status.repository.status,'done');
   assert.equal(status.notice,undefined);

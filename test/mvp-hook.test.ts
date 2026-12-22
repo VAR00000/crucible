@@ -5,11 +5,11 @@ import {createHash} from 'node:crypto';
 import {mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {captureInstructions,engineeringGuidance} from '../src/engineering-skills.ts';
-import {GitDelivery} from '../src/git.ts';
-import {evaluateMvpHook,mvpHookResponse,type MvpHookPolicy} from '../src/mvp-hook.ts';
-import {CODEBASE_MEMORY_SERVER} from '../src/codebase-memory.ts';
-import {captureReadGrants} from '../src/mvp-read-scope.ts';
+import {captureInstructions,engineeringGuidance} from '../src/contracts/engineering-skills.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {evaluateMvpHook,mvpHookResponse,type MvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {CODEBASE_MEMORY_SERVER} from '../src/memory/codebase-memory.ts';
+import {captureReadGrants} from '../src/guard/mvp-read-scope.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 

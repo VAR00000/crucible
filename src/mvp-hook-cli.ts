@@ -1,11 +1,11 @@
 import {appendFileSync,readFileSync} from 'node:fs';
 import {dirname,join,} from 'node:path';
-import {samePath} from './path-identity.ts';
-import {evaluateMvpHook,mvpHookResponse,readMvpHookPolicy} from './mvp-hook.ts';
-import {guardCommandShape} from './guard-command-corpus.ts';
-import {beginCommitRefresh} from './codebase-memory-refresh.ts';
-import {codebaseMemoryHookUsagePath} from './codebase-memory-usage.ts';
-import {indexedGraphNote,isCodebaseMemoryCommitTool,isCodebaseMemoryGraphTool,nativeHookToolCall,recordCodebaseMemoryUsage,upstreamCodebaseMemoryContext} from './codebase-memory-hooks.ts';
+import {samePath} from './platform/path-identity.ts';
+import {evaluateMvpHook,mvpHookResponse,readMvpHookPolicy} from './guard/mvp-hook.ts';
+import {guardCommandShape} from './guard/guard-command-corpus.ts';
+import {beginCommitRefresh} from './memory/codebase-memory-refresh.ts';
+import {codebaseMemoryHookUsagePath} from './memory/codebase-memory-usage.ts';
+import {indexedGraphNote,isCodebaseMemoryCommitTool,isCodebaseMemoryGraphTool,nativeHookToolCall,recordCodebaseMemoryUsage,upstreamCodebaseMemoryContext} from './memory/codebase-memory-hooks.ts';
 
 const provider=process.argv[2],path=process.argv[3];
 if(provider!=='copilot'&&provider!=='codex'&&provider!=='claude')throw Error('Unsupported factory hook host');

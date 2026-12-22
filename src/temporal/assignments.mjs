@@ -1,19 +1,19 @@
 import {mkdirSync} from 'node:fs';
 import {join} from 'node:path';
-import {GitDelivery} from '../git.ts';
-import {roleResult} from '../role-result.ts';
-import {assignmentWait} from '../assignment-result.ts';
-import {blockedByMvpGuard} from '../mvp-guard-denial.ts';
-import {CRUCIBLE_GUARD_DENIED} from '../temporal-evidence-signatures.ts';
-import {validateAssignments} from '../assignments.ts';
-import {backendAgentCommand} from '../backend-command.ts';
-import {roleInvocationPolicy} from '../role-invocation-policy.ts';
-import {supplyTemporalEvidenceReader} from '../recovery-evidence.ts';
-import {invocationTimeouts} from '../timeouts.ts';
-import {ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment,suppliesScopedInvariants} from '../invariant-verdict.ts';
-import {readInvocationInput} from '../invocation-input.ts';
+import {GitDelivery} from '../project/git.ts';
+import {roleResult} from '../checks/role-result.ts';
+import {assignmentWait} from '../work/assignment-result.ts';
+import {blockedByMvpGuard} from '../guard/mvp-guard-denial.ts';
+import {CRUCIBLE_GUARD_DENIED} from '../contracts/temporal-evidence-signatures.ts';
+import {validateAssignments} from '../state/assignments.ts';
+import {backendAgentCommand} from '../agents/backend-command.ts';
+import {roleInvocationPolicy} from '../guard/role-invocation-policy.ts';
+import {supplyTemporalEvidenceReader} from '../checks/recovery-evidence.ts';
+import {invocationTimeouts} from '../platform/timeouts.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment,suppliesScopedInvariants} from '../checks/invariant-verdict.ts';
+import {readInvocationInput} from '../contracts/invocation-input.ts';
 import {livePatchIds} from './live-patches.ts';
-import {reviewGuideAt} from '../review-guide.ts';
+import {reviewGuideAt} from '../checks/review-guide.ts';
 
 export function bindContributionReview(input,base){
   const task=suppliedAssignment(input);

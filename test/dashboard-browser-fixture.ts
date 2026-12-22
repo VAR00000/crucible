@@ -12,9 +12,9 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import type {Browser,Locator,Page} from 'playwright-core';
 import {dashboardFixturePort,fixtureStates} from './dashboard-fixtures.ts';
-import {dashboardCredentials,ownerCookie,ownerLink,ownerOrigin} from '../src/dashboard-auth.ts';
-import {type DashboardView} from '../src/dashboard-model.ts';
-import type {ProjectTrackerQueue} from '../src/dashboard-tracker.ts';
+import {dashboardCredentials,ownerCookie,ownerLink,ownerOrigin} from '../src/platform/dashboard-auth.ts';
+import {type DashboardView} from '../src/dashboard/dashboard-model.ts';
+import type {ProjectTrackerQueue} from '../src/dashboard/dashboard-tracker.ts';
 
 export const root = fileURLToPath(new URL('../',import.meta.url));
 export const directory = mkdtempSync(join(tmpdir(),'hf-dashboard-browser-'));

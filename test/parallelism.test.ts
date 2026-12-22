@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { GB, admit, nextState, parallelismLine, schedulerLimits, type Load, type MachineSample, type SchedulerState } from '../src/parallelism.ts';
+import { GB, admit, nextState, parallelismLine, schedulerLimits, type Load, type MachineSample, type SchedulerState } from '../src/runtime/parallelism.ts';
 
 const machine = (extra: Partial<MachineSample> = {}): MachineSample => ({ cores: 4, totalMemory: 16 * GB, freeMemory: 10 * GB, cpu: 0.3, at: 0, ...extra });
 const idle: Load = { tickets: 0, agents: 0, local: 0 };

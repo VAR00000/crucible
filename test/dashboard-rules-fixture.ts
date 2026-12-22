@@ -1,10 +1,10 @@
 // A project with named and numbered rules, a scoped rule, a scope typo, a rule-named check, a pending test tag, coverage and
 // mutation, and seven deliveries (one older than the 30-day window), for the Rules section (#989). The model test and the
 // browser fixture both build it through the real rulesView.
-import {namedInvariantIndex} from '../src/architecture.ts';
-import type {CheckRunView,DashboardView,GoalView,InvariantResult,OutcomeView,StepView} from '../src/dashboard-model.ts';
-import {rulesView,type RuleCheckFact,type RulesFacts} from '../src/dashboard-rules.ts';
-import type {Invariant} from '../src/invariant-verdict.ts';
+import {namedInvariantIndex} from '../src/checks/architecture.ts';
+import type {CheckRunView,DashboardView,GoalView,InvariantResult,OutcomeView,StepView} from '../src/dashboard/dashboard-model.ts';
+import {rulesView,type RuleCheckFact,type RulesFacts} from '../src/dashboard/dashboard-rules.ts';
+import type {Invariant} from '../src/checks/invariant-verdict.ts';
 
 const DAY=86_400_000;
 const named=(id:string,source:string,text:string,scope?:string[]):Invariant=>({index:namedInvariantIndex(id),id,source,rule:`**${id}** ${text}`,...(scope?{scope}:{})});

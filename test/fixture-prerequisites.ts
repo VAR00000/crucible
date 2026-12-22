@@ -5,7 +5,7 @@ import {once} from 'node:events';
 import {existsSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {delimiter,join} from 'node:path';
-import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
+import {defaultHerdrCorePath} from '../src/agents/herdr-core-path.ts';
 
 const hosted = process.env.GITHUB_ACTIONS === 'true';
 const core = process.env.HERDR_CORE_PATH ?? defaultHerdrCorePath();

@@ -6,3 +6,5 @@
 {"commit":"714391b499194dd67691e6bb0128caa9c4e5dd15","at":"2026-12-18T04:54:13.509Z","override":"No Windows release runner; full public Windows CI passed on the staged commit","channel":"stable"}
 {"commit":"714391b499194dd67691e6bb0128caa9c4e5dd15","at":"2026-12-18T04:56:46.861Z","override":"No Windows release runner; full public Windows CI passed on the staged commit","channel":"stable"}
 {"commit":"714391b499194dd67691e6bb0128caa9c4e5dd15","at":"2026-12-18T05:44:54.377Z","override":"No Windows release runner; full public Windows CI passed on the staged commit","channel":"stable"}
+{"commit":"5a83986bf83e9ab2467e17cc179deacfac258fd1","at":"2026-12-21T18:42:39.521Z","override":"No Windows Runner is available; full Windows CI and a live day-in-the-life run passed on this change.","channel":"canary"}
+{"commit":"cc0b7a6c840f7773bd4e61a06b4e1e13d5cbd2cf","at":"2026-12-22T07:01:43.013Z","override":"No Windows Runner is available; full Windows CI passed. Model-only change on the previous canary.","channel":"canary"}

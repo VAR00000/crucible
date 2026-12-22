@@ -18,7 +18,9 @@ if (offenders.length) {
   const changed = new Set(git('diff', '--name-only', '--no-renames', '-z', base, 'HEAD', '--').split('\0'));
   const blocked = offenders.filter(([file]) => {
     const stem = file.split('/').at(-1).replace(/\.test\.[^.]+$/, '');
-    const sources = ledger.sources[file] ?? [`src/${stem}.ts`, `src/${stem}.mjs`];
+    // Without a listed source, the file of the same name in src/ or one module folder below it.
+    const sources = ledger.sources[file] ??
+      [...changed].filter(path => /^src\/(?:[^/]+\/)?[^/]+\.(?:ts|mjs)$/.test(path) && path.replace(/^.*\/|\.[^.]+$/g, '') === stem);
     return ![file, ...sources].some(path => changed.has(path));
   });
   if (blocked.length) {

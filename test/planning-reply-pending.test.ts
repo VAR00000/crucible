@@ -1,8 +1,8 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {answeredQuestion,goAfterStart} from '../src/intake-workflow.ts';
-import {replyOwnerPending} from '../src/planning.ts';
+import {answeredQuestion,goAfterStart} from '../src/work/intake-workflow.ts';
+import {replyOwnerPending} from '../src/work/planning.ts';
 
 const flags=(fields:Partial<Parameters<typeof replyOwnerPending>[0]>)=>({ready:true,start:false,starting:false,goAhead:false,ownerPending:undefined,...fields});
 const options=[true,false,undefined];

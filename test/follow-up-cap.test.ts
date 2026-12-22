@@ -1,8 +1,8 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {capFollowUps,FOLLOW_UP_CAP} from '../src/findings-ledger.ts';
-import {verdictView} from '../src/dashboard-model.ts';
+import {capFollowUps,FOLLOW_UP_CAP} from '../src/checks/findings-ledger.ts';
+import {verdictView} from '../src/dashboard/dashboard-model.ts';
 
 test('capFollowUps keeps the first five distinct notes and counts the rest',()=>{
   assert.deepEqual(capFollowUps(['a','a',' b ','c','d','e','f','g']),{followUps:['a','b','c','d','e'],dropped:2});

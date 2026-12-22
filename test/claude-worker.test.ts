@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
@@ -7,13 +7,13 @@ import {closeSync,existsSync,mkdirSync,mkdtempSync,openSync,readFileSync,writeFi
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {authorizeProviderRetry,ClaudeStream,claudeModelMatches,claudeTranscriptPath,prepareClaudePlugin,providerLimit,runClaudeWorker} from '../src/claude-worker.ts';
-import {roleResult} from '../src/role-result.ts';
-import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
-import {requestWorkerModelRead} from '../src/worker-model-observation.ts';
-import {readNativeRoleCheckpoint} from '../src/native-role-resume.ts';
-import type {Invocation} from '../src/herdr.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {authorizeProviderRetry,ClaudeStream,claudeModelMatches,claudeTranscriptPath,prepareClaudePlugin,providerLimit,runClaudeWorker} from '../src/agents/claude-worker.ts';
+import {roleResult} from '../src/checks/role-result.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/checks/invariant-verdict.ts';
+import {requestWorkerModelRead} from '../src/agents/worker-model-observation.ts';
+import {readNativeRoleCheckpoint} from '../src/agents/native-role-resume.ts';
+import type {Invocation} from '../src/agents/herdr.ts';
 
 const fake=fileURLToPath(new URL('./fixtures/fake-claude.mjs',import.meta.url));
 const state=mkdtempSync(join(tmpdir(),'hf-claude-worker-state-')),snapshot=captureInstructions(state);

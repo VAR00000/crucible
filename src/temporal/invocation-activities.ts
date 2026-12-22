@@ -2,22 +2,22 @@
 import {proxyActivities,defineSignal,defineUpdate} from '@temporalio/workflow';
 import type {InvocationActivities,TransportCause,InvocationLocation,VerifierTransportFailure,SourceMvpReview,Verification,Policy,InvocationOutcome,SourceVerificationContext,ResultBrief,AssignmentRequest,OwnerHold,Team,Contribution,CheckObservation,CheckReceiptOrigin,ReconciliationReviewOrigin,ReconciledReview,LedgerLocation,TriageRequest,Review,Delivery,GoalPrerequisites,PauseAcknowledgement,PauseRequest} from './invocation-types.ts';
 import {invocationOptions,replacementOptions,finalReviewWindow,finalReviewCleanupOptions,assessmentOptions} from './ticket-decisions.ts';
-import {ticketCheckExecutionOptions} from '../ticket-need.ts';
-import type {Invocation} from '../herdr.ts';
+import {ticketCheckExecutionOptions} from '../contracts/ticket-need.ts';
+import type {Invocation} from '../agents/herdr.ts';
 import {admissionActivityOptions} from './admission-activity-options.ts';
-import type {Project} from '../project.ts';
-import type {CheckCheckout} from '../check-stages.ts';
-import type {SharedCheckOwner} from '../shared-check.ts';
-import type {AssignmentWait} from '../assignment-result.ts';
-import type {CRUCIBLE_GUARD_DENIED} from '../temporal-evidence-signatures.ts';
-import type {ModelChoice} from '../native-model.ts';
+import type {Project} from '../project/project.ts';
+import type {CheckCheckout} from '../checks/check-stages.ts';
+import type {SharedCheckOwner} from '../runtime/shared-check.ts';
+import type {AssignmentWait} from '../work/assignment-result.ts';
+import type {CRUCIBLE_GUARD_DENIED} from '../contracts/temporal-evidence-signatures.ts';
+import type {ModelChoice} from '../agents/native-model.ts';
 import type {TicketIntegrationMember} from './ticket-integration.ts';
-import type {LedgerRejection,LedgerView} from '../findings-ledger.ts';
-import type {TriageContext,TriageDecision,Ruling,Split,RulingReview,DecisionRecord,Remainder} from '../orchestrator-triage.ts';
-import type {UnlaunchedTemporalPublication,StoppedTemporalPublication} from '../repository-ownership.ts';
+import type {LedgerRejection,LedgerView} from '../checks/findings-ledger.ts';
+import type {TriageContext,TriageDecision,Ruling,Split,RulingReview,DecisionRecord,Remainder} from '../checks/orchestrator-triage.ts';
+import type {UnlaunchedTemporalPublication,StoppedTemporalPublication} from '../state/repository-ownership.ts';
 import type {prepareAggregateGoalReview,readAggregateGoalReview,fileStageConformance} from './goal-preparation.ts';
-import type {IssueRequest,IssueSource} from '../issues.ts';
-import type {PlanningReply} from '../planning-correction.ts';
+import type {IssueRequest,IssueSource} from '../project/issues.ts';
+import type {PlanningReply} from '../work/planning-correction.ts';
 
 export const activities=proxyActivities<InvocationActivities>(invocationOptions);
 

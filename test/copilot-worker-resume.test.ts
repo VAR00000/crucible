@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
@@ -9,8 +9,8 @@ import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {inspectWorkerJob,readProcessIdentity} from '../src/windows-job.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
+import {inspectWorkerJob,readProcessIdentity} from '../src/platform/windows-job.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 
 for(const mode of ['acknowledged','early exit','rewritten journal'] as const)test(`the contained Copilot worker resumes with ${mode}`,async()=>{
  const acknowledged=mode!=='early exit',rewritten=mode==='rewritten journal',success=mode==='acknowledged';

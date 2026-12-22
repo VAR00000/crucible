@@ -3,12 +3,12 @@ import {createHash} from 'node:crypto';
 import {lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {isAbsolute, join, relative, resolve, sep} from 'node:path';
-import {changelogFragments, isChangelogFragment, parseChangelog} from '../src/changelog.ts';
-import {compareReleaseVersions,releaseVersion} from '../src/release-version.ts';
-import {legacySequenceNote,releaseSequence} from '../src/release-sequence.ts';
-import {hasSmokeDelivery,recordReleaseSmoke} from '../src/release-smoke.ts';
-import {defaultStateDirectory} from '../src/state-home.ts';
-import {parseTestedWithRecord, testedWithSection, validateUpstreamPins} from '../src/upstream-pins.ts';
+import {changelogFragments, isChangelogFragment, parseChangelog} from '../src/install/changelog.ts';
+import {compareReleaseVersions,releaseVersion} from '../src/contracts/release-version.ts';
+import {legacySequenceNote,releaseSequence} from '../src/install/release-sequence.ts';
+import {hasSmokeDelivery,recordReleaseSmoke} from '../src/install/release-smoke.ts';
+import {defaultStateDirectory} from '../src/platform/state-home.ts';
+import {parseTestedWithRecord, testedWithSection, validateUpstreamPins} from '../src/platform/upstream-pins.ts';
 import {createPublicScan, isPublishedPath, loadPublicDenylist, parsePublishExclusions, publishExcludeFile, reportHits} from './public-scan.mjs';
 import {passedOnTree, requestFile, requestPrefix, requestWorkflow, unmarkedTree} from './canary-release.mjs';
 

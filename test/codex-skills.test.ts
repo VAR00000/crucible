@@ -1,13 +1,13 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createHash} from 'node:crypto';
 import {mkdtempSync,mkdirSync,readFileSync,readdirSync,renameSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
-import {captureInstructions,engineeringMethods} from '../src/engineering-skills.ts';
-import {prepareCodexThread} from '../src/codex-session.ts';
+import {captureInstructions,engineeringMethods} from '../src/contracts/engineering-skills.ts';
+import {prepareCodexThread} from '../src/agents/codex-session.ts';
 
 for(const fault of ['none','resumed','no-record','legacy','missing','disabled','duplicate','foreign-cwd','lost-ack','tampered','extra-file','escaping-link','late-extra','catalog-error'])test(`captured native skill catalog: ${fault}`,async()=>{
  const cwd=mkdtempSync(join(tmpdir(),'hf-codex-skills-')),instructions=captureInstructions(join(cwd,'state'));

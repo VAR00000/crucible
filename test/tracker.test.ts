@@ -5,8 +5,8 @@ import {mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {stripTags,existingOutcomeTicket,openTracker,parseTrackerConfig,projectTracker,requestedIssueLine,requestedIssueNotice,resolveRequestedIssue,trackerFromRemote,trackerLinkHint} from '../src/tracker.ts';
-import {loadProject} from '../src/project.ts';
+import {stripTags,existingOutcomeTicket,openTracker,parseTrackerConfig,projectTracker,requestedIssueLine,requestedIssueNotice,resolveRequestedIssue,trackerFromRemote,trackerLinkHint} from '../src/project/tracker.ts';
+import {loadProject} from '../src/project/project.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
 test('the tracker is inferred from the origin remote: GitHub, dev.azure.com, visualstudio.com or none',()=>{

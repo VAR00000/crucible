@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
@@ -10,15 +10,15 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {WatchQueue} from '../src/watch-queue.ts';
-import {installSuperagent} from '../src/superagent-install.ts';
-import {hashSuperagentToken} from '../src/superagent-queue.ts';
-import {chatSessionRun} from '../src/superagent-cli.ts';
-import {chatCliAncestors} from '../src/windows-job.ts';
-import {loadProject} from '../src/project.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
+import {installSuperagent} from '../src/superagent/superagent-install.ts';
+import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
+import {chatSessionRun} from '../src/superagent/superagent-cli.ts';
+import {chatCliAncestors} from '../src/platform/windows-job.ts';
+import {loadProject} from '../src/project/project.ts';
 import {FactoryStore} from '../src/store.ts';
-import {ensureTemporalRoute} from '../src/temporal-route.ts';
-import {codexPermissionFingerprint} from '../src/codex-permissions.ts';
+import {ensureTemporalRoute} from '../src/project/temporal-route.ts';
+import {codexPermissionFingerprint} from '../src/agents/codex-permissions.ts';
 import {cliDouble,fixture,fixtureGit,insideClaudeCode,limits} from './superagent-fixture.ts';
 import {fixtureStates} from './dashboard-fixtures.ts';
 import {readWatchAcl,requireHookFixtureRoot,sandboxGroup,watchAcl,watchState} from './watch-fixtures.ts';
@@ -772,7 +772,7 @@ test('superagent CLI protects and revokes identity, denies missing grants, and n
     }`;
   writeFileSync(preload,`import {registerHooks} from 'node:module';
     registerHooks({resolve(specifier,context,next){
-      if(specifier==='./temporal-assignment-status.ts'&&context.parentURL?.endsWith('/src/superagent-cli.ts'))
+      if(specifier.endsWith('/temporal-assignment-status.ts')&&context.parentURL?.endsWith('/src/superagent/superagent-cli.ts'))
         return {url:${JSON.stringify('data:text/javascript,'+encodeURIComponent(double))},shortCircuit:true};
       return next(specifier,context);
     }});`);
@@ -934,7 +934,7 @@ test('a crashed claimant is offered the same event again after lease expiry (int
 });
 
 test('a retry after claimant expiry reuses the accepted Temporal update',async t=>{
-  const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
+  const {runSuperagentDecision}=await import('../src/superagent/superagent-actions.ts');
   const {queue,superagents,state}=fixture(t);
   install(queue,'first');install(queue,'second');
   const event=hold(queue),first={name:'first',run:randomUUID()},second={name:'second',run:randomUUID()};
@@ -966,7 +966,7 @@ test('a retry after claimant expiry reuses the accepted Temporal update',async t
 });
 
 test('only a refusal or an error before submission reads as "nothing changed"; a failure while applying is marked as recorded (public #50)',async t=>{
-  const {runSuperagentDecision,SuperagentDecisionRefused,recordedDecisionFailures}=await import('../src/superagent-actions.ts');
+  const {runSuperagentDecision,SuperagentDecisionRefused,recordedDecisionFailures}=await import('../src/superagent/superagent-actions.ts');
   const {queue,superagents}=fixture(t);
   install(queue,'lookout');
   const actor={name:'lookout',run:randomUUID()},event=hold(queue);
@@ -982,7 +982,7 @@ test('only a refusal or an error before submission reads as "nothing changed"; a
 
 for(const submission of ['saved','failed','accepted'] as const)test(
   'the owner can replace a claimant decision and the override is recorded ('+submission+')',async t=>{
-    const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
+    const {runSuperagentDecision}=await import('../src/superagent/superagent-actions.ts');
     const {queue,superagents}=fixture(t);
     install(queue,'lookout');
     const actor={name:'lookout',run:randomUUID()},event=hold(queue);
@@ -1012,8 +1012,8 @@ for(const submission of ['saved','failed','accepted'] as const)test(
 });
 
 test('an expired claimant’s saved intent is abandoned and fenced before the owner or a new claimant answers',async t=>{
-  const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
-  const {buildSuperagentBrief}=await import('../src/superagent-brief.ts');
+  const {runSuperagentDecision}=await import('../src/superagent/superagent-actions.ts');
+  const {buildSuperagentBrief}=await import('../src/superagent/superagent-brief.ts');
   const {queue,superagents}=fixture(t);
   install(queue,'first');install(queue,'second');
   const first={name:'first',run:randomUUID()},second={name:'second',run:randomUUID()};
@@ -1043,7 +1043,7 @@ test('an expired claimant’s saved intent is abandoned and fenced before the ow
 });
 
 test('a hold closed by the answer itself still counts as applied, while a claim displaced by another fails (live run)',async t=>{
-  const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
+  const {runSuperagentDecision}=await import('../src/superagent/superagent-actions.ts');
   const {queue,superagents}=fixture(t);
   install(queue,'scout');install(queue,'rival');
   const actor={name:'scout',run:randomUUID()},rival={name:'rival',run:randomUUID()};
@@ -1159,7 +1159,7 @@ test('removing an adopted identity preserves the original 1.4.0 registration and
 });
 
 test('two wait registrations wake for the same hold and one answer reaches the workflow (intended, test updated: both waits run before pick-up expires)',async t=>{
-  const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
+  const {runSuperagentDecision}=await import('../src/superagent/superagent-actions.ts');
   const {queue,state}=fixture(t),second=new WatchQueue(state);
   try{
     t.mock.method(Date,'now',()=>start);
@@ -1185,7 +1185,7 @@ test('two wait registrations wake for the same hold and one answer reaches the w
 });
 
 test('a failed attempt releases its lease and a retry uses the same durable decision and key',async t=>{
-  const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
+  const {runSuperagentDecision}=await import('../src/superagent/superagent-actions.ts');
   const {queue,superagents}=fixture(t);
   const identity=install(queue,'lookout'),event=hold(queue),actor={name:identity.name,run:randomUUID()};
   const decision={action:'answer' as const,answer:'json',decision:'Use JSON. Preserve line breaks.',reason:'The API reads JSON.'};
@@ -1193,7 +1193,7 @@ test('a failed attempt releases its lease and a retry uses the same durable deci
   const apply=async (key:string)=>{applied.add(key);throw Error('Connection lost after the server accepted the answer.');};
   superagents.claim(event,actor,start);
   await assert.rejects(runSuperagentDecision(superagents,event,actor,decision,apply,()=>start),/Connection lost/);
-  const {buildSuperagentBrief}=await import('../src/superagent-brief.ts');
+  const {buildSuperagentBrief}=await import('../src/superagent/superagent-brief.ts');
   assert.deepEqual(buildSuperagentBrief(superagents,event,actor,fixtureStates(start).idle!,[],start).pendingDecision,decision);
   const retry={...actor,run:randomUUID()};
   superagents.claim(event,retry,start+1);
@@ -1250,7 +1250,7 @@ test('the supervised tick durably escalates missed pick-up and abandoned handlin
   const next=hold(queue,start+131_000,'second','t2');
   tick(start+141_000);
   assert.equal((await escalation())?.relatedEvent,next);
-  const {auditStateConsistency}=await import('../src/consistency-audit.ts');
+  const {auditStateConsistency}=await import('../src/install/consistency-audit.ts');
   assert.deepEqual((await auditStateConsistency(state,undefined,{offline:true})).findings,[]);
 });
 
@@ -1285,7 +1285,7 @@ test('cron and once schedules persist, pause, and target only their registration
 });
 
 test('the brief is scoped to the event, includes the named hold and presents newest personal notes first',async t=>{
-  const {buildSuperagentBrief}=await import('../src/superagent-brief.ts');
+  const {buildSuperagentBrief}=await import('../src/superagent/superagent-brief.ts');
   const {queue,superagents}=fixture(t);
   install(queue,'lookout',{project:'sample'}); install(queue,'other');
   const event=hold(queue),actor={name:'lookout',run:randomUUID()};
@@ -1308,7 +1308,7 @@ test('the brief is scoped to the event, includes the named hold and presents new
 // Public #45: a goal ticket refuses a superagent's free-form ruling, which could cut scope past the reviewed narrowing path.
 // The owner's own ruling still applies, and so does one from an identity the owner delegated owner authority over the project.
 test('a hold that refuses a superagent ruling offers it only to the owner and to delegated owner authority',async t=>{
-  const {buildSuperagentBrief}=await import('../src/superagent-brief.ts');
+  const {buildSuperagentBrief}=await import('../src/superagent/superagent-brief.ts');
   const {queue,superagents}=fixture(t);
   install(queue,'lookout',{project:'sample'});
   superagents.setPermissionsAndOwnerProjects('lookout',['amend'],[],[],start);
@@ -1339,8 +1339,8 @@ test('a hold that refuses a superagent ruling offers it only to the owner and to
 // Public #61: the answer that integrates on a reviewer pass without its evidence arrays is the owner's. A default superagent is not
 // offered it and `superagent answer` refuses it; the owner and an identity with owner authority over the project give it.
 test('the answer that integrates on the reviewer pass is offered to and accepted from the owner only, and is not recommended',async t=>{
-  const {buildSuperagentBrief}=await import('../src/superagent-brief.ts');
-  const {ownerOnlyAnswerRefusal}=await import('../src/superagent-start.ts');
+  const {buildSuperagentBrief}=await import('../src/superagent/superagent-brief.ts');
+  const {ownerOnlyAnswerRefusal}=await import('../src/superagent/superagent-start.ts');
   const {queue,superagents}=fixture(t);
   install(queue,'lookout',{project:'sample'});
   const event=hold(queue),actor={name:'lookout',run:randomUUID()};
@@ -1371,7 +1371,7 @@ test('the answer that integrates on the reviewer pass is offered to and accepted
 
 // Public #57 follow-up (#906): a Re-check that would fail the same way is neither listed nor offered to a superagent.
 test('a hold that withholds Re-check lists no recheck command in the brief',async t=>{
-  const {buildSuperagentBrief}=await import('../src/superagent-brief.ts');
+  const {buildSuperagentBrief}=await import('../src/superagent/superagent-brief.ts');
   const {queue,superagents}=fixture(t);
   install(queue,'lookout',{project:'sample'});
   const event=hold(queue),actor={name:'lookout',run:randomUUID()};
@@ -1391,7 +1391,7 @@ test('a hold that withholds Re-check lists no recheck command in the brief',asyn
 });
 
 test('bounded notes and audit retain complete decisions on the answered ticket',async t=>{
-  const {runSuperagentDecision}=await import('../src/superagent-actions.ts');
+  const {runSuperagentDecision}=await import('../src/superagent/superagent-actions.ts');
   const {queue,superagents,state}=fixture(t);
   install(queue,'lookout');
   const event=hold(queue),actor={name:'lookout',run:randomUUID()};

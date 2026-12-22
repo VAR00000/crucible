@@ -1,7 +1,7 @@
 import {spawn} from 'node:child_process';
-import {MachineLeases,type MachineLease} from './machine-leases.ts';
-import {commandLaunch} from './windows-command.ts';
-import {readLiveProcessIdentity} from './windows-job.ts';
+import {MachineLeases,type MachineLease} from './runtime/machine-leases.ts';
+import {commandLaunch} from './platform/windows-command.ts';
+import {readLiveProcessIdentity} from './platform/windows-job.ts';
 
 // The lease runner hands off the process-bound lease and Job Object before sending the command.
 interface RunRequest {args:[string,...string[]];lease:MachineLease}

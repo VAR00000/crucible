@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {launchOptions} from '../src/launch-options.ts';
+import {launchOptions} from '../src/agents/launch-options.ts';
 
 test('yolo is opt-in and does not become the command or project path',()=>{
  assert.deepEqual(launchOptions([]),{args:[],plain:false,nativeRequested:false,yolo:false});

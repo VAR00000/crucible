@@ -10,7 +10,7 @@ import {test} from 'node:test';
 import {ApplicationFailure,defaultPayloadConverter} from '@temporalio/common';
 import {Client} from '@temporalio/client';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import {GitDelivery} from '../../src/git.ts';
+import {GitDelivery} from '../../src/project/git.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {factoryWorkflows,service} from './service.mjs';
 import {admitGoalSlot} from '../../src/temporal/goal-preparation.ts';

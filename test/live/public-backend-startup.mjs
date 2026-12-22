@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 // Opt-in Windows public-chat startup proof. No human/model turn is submitted.
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,realpathSync} from 'node:fs';
@@ -10,15 +10,15 @@ import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 import {FactoryStore,RUNNER_PROTOCOL} from '../../src/store.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {inspectWorkerJob} from '../../src/windows-job.ts';
-import {observesCodexFooter} from '../../src/codex-ui.ts';
-import {QUALIFIED_BACKEND_VERSIONS} from '../../src/backend-preflight.ts';
-import {validateNativeFrontendHandover,handoverNativeFrontends} from '../../src/native-handover.ts';
-import {findCliExecutable} from '../../src/cli-runtime.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../../src/platform/windows-job.ts';
+import {observesCodexFooter} from '../../src/agents/codex-ui.ts';
+import {QUALIFIED_BACKEND_VERSIONS} from '../../src/agents/backend-preflight.ts';
+import {validateNativeFrontendHandover,handoverNativeFrontends} from '../../src/agents/native-handover.ts';
+import {findCliExecutable} from '../../src/platform/cli-runtime.ts';
 import {writeNativeTestPolicy,probeNativeTestPolicy} from './codex-test-policy.ts';
 import {writeGuardedPublicCodex,assertGuardedPublicCodex} from './codex-public-policy.ts';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 const guardedMode=process.argv.includes('--guarded'),modelCutover=process.argv.includes('--model-cutover');
 assert.ok(!guardedMode||!modelCutover,'The guarded public test permits only test model/Low; High metadata qualification is a separate zero-turn mode');
@@ -53,8 +53,8 @@ function createLauncher(name,intake){
  const record={name,label:root+':'+name,job:randomUUID(),owner:join(root,name+'-owner.json'),file:join(root,name+'.mjs')};
  const args=[process.execPath,cli,'chat',projectFile,...(intake?[intake]:[]),'--state',state];
  writeFileSync(record.file,`
- import {attachWorkerJob} from ${JSON.stringify(new URL('../../src/windows-job.ts',import.meta.url).href)};
- import {processIdentity} from ${JSON.stringify(new URL('../../src/process-identity.ts',import.meta.url).href)};
+ import {attachWorkerJob} from ${JSON.stringify(new URL('../../src/platform/windows-job.ts',import.meta.url).href)};
+ import {processIdentity} from ${JSON.stringify(new URL('../../src/platform/process-identity.ts',import.meta.url).href)};
  import {writeFileSync,appendFileSync} from 'node:fs';
  ${guarded?`import {assertGuardedPublicCodex} from ${JSON.stringify(new URL('./codex-public-policy.ts',import.meta.url).href)};assertGuardedPublicCodex(${JSON.stringify(guarded)});`:''}
  const identity=processIdentity(process.pid);attachWorkerJob(${JSON.stringify(record.job)},process.pid,identity);

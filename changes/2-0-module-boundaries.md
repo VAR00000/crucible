@@ -1,0 +1,1 @@
+- Source files now belong to named modules with an enforced import order. Developer tooling only; nothing changes for owners.

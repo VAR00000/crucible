@@ -10,11 +10,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {updateTemporalDeployment} from '../deploy/temporal/compose-service.mjs';
-import {updateCodebaseMemory,windowsTar} from '../src/codebase-memory.ts';
-import {downloadVerifiedAsset} from '../src/github-release.ts';
-import {installHerdrCoreFixture} from '../src/herdr-core-fixture.ts';
-import {factoryHome} from '../src/state-home.ts';
-import {readUpstreamPins} from '../src/upstream-pins.ts';
+import {updateCodebaseMemory,windowsTar} from '../src/memory/codebase-memory.ts';
+import {downloadVerifiedAsset} from '../src/project/github-release.ts';
+import {installHerdrCoreFixture} from '../src/agents/herdr-core-fixture.ts';
+import {factoryHome} from '../src/platform/state-home.ts';
+import {readUpstreamPins} from '../src/platform/upstream-pins.ts';
 
 const root=fileURLToPath(new URL('..',import.meta.url));
 const failures=[];

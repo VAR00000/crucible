@@ -1,21 +1,21 @@
 import '../require-harness.ts';
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from '../fixture-prerequisites.ts';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {readCodexResumeRollout} from '../../src/codex-instructions.ts';
+import {readCodexResumeRollout} from '../../src/agents/codex-instructions.ts';
 import {setTimeout} from 'node:timers/promises';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {Client} from '@temporalio/client';
 import {NativeConnection,Worker} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import {HerdrAdapter} from '../../src/herdr.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {nativeWorkerJournalPath} from '../../src/native-worker.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {nativeWorkerJournalPath} from '../../src/agents/native-worker.ts';
 import {acquireDispatchSlot,prepareResume,releaseDispatchSlot} from '../../src/temporal/activities.mjs';
 import {service} from './service.mjs';
 

@@ -6,9 +6,9 @@ import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
-import {acquireCodebaseMemoryIndexLease,codebaseMemoryGuidance,prepareCodebaseMemory,releaseCodebaseMemoryIndexLease} from '../src/codebase-memory.ts';
-import {DEFAULT_CODEBASE_MEMORY_LIMITS,codebaseMemoryLimitsText,parseCodebaseMemoryLimits,smallRepositoryReason,trackedFileCount,trackedFileListingBudgetMs} from '../src/codebase-memory-limits.ts';
-import {processAlive,reconcileRefreshState,reconcileStartupRefresh,readRefreshState,runnerIdentity,stopOrphanedRunner,writeInvocationRecord} from '../src/codebase-memory-refresh.ts';
+import {acquireCodebaseMemoryIndexLease,codebaseMemoryGuidance,prepareCodebaseMemory,releaseCodebaseMemoryIndexLease} from '../src/memory/codebase-memory.ts';
+import {DEFAULT_CODEBASE_MEMORY_LIMITS,codebaseMemoryLimitsText,parseCodebaseMemoryLimits,smallRepositoryReason,trackedFileCount,trackedFileListingBudgetMs} from '../src/memory/codebase-memory-limits.ts';
+import {processAlive,reconcileRefreshState,reconcileStartupRefresh,readRefreshState,runnerIdentity,stopOrphanedRunner,writeInvocationRecord} from '../src/memory/codebase-memory-refresh.ts';
 
 const scratch=(t:TestContext,name:string,before?:()=>void)=>{const root=mkdtempSync(join(tmpdir(),name));t.after(()=>{before?.();rmSync(root,{recursive:true,force:true});});return root;};
 function repository(t:TestContext,files:number){

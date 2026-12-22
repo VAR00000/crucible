@@ -3,10 +3,10 @@ import {execFileSync} from 'node:child_process';
 import {existsSync,readFileSync,readdirSync,mkdirSync,writeFileSync,realpathSync} from 'node:fs';
 import {isAbsolute,join,relative,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import type {ModelPreferences} from '../../src/copilot-session.ts';
-import type {Invocation} from '../../src/herdr.ts';
-import type {AgentCommand,IntakeCommand} from '../../src/role-command.ts';
-import {testModel} from '../../src/test-model.ts';
+import type {ModelPreferences} from '../../src/agents/copilot-session.ts';
+import type {Invocation} from '../../src/agents/herdr.ts';
+import type {AgentCommand,IntakeCommand} from '../../src/agents/role-command.ts';
+import {testModel} from '../../src/install/test-model.ts';
 
 export {testModel};
 export function installedVersion(output:string){return /Copilot CLI (\d+\.\d+\.\d+)/.exec(output)?.[1];}

@@ -5,6 +5,7 @@ import {createRequire} from 'node:module';
 import {basename, dirname, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
+import {sourceModule} from './source-module.mjs';
 
 /*
  * A Factory worker whose models are scripted, run from one installed checkout (a published release, or the candidate after the
@@ -22,7 +23,7 @@ import {pathToFileURL} from 'node:url';
 
 const [checkout, state, address, namespace, control, label] = process.argv.slice(2);
 if (!label) throw Error('Usage: ci-scripted-worker.mjs <checkout> <state> <address> <namespace> <control directory> <label>');
-const at = name => import(pathToFileURL(join(checkout, 'src', name)).href);
+const at = name => import(pathToFileURL(sourceModule(join(checkout, 'src'), name)).href);
 const installed = createRequire(join(checkout, 'package.json'));
 // Activities must see the same module instance as the checkout's own code, or Context.current() has no context.
 const {Context, ApplicationFailure} = await import(pathToFileURL(installed.resolve('@temporalio/activity')).href);

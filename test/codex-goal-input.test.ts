@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,writeFileSync,appendFileSync,renameSync,truncateSync,linkSync,readFileSync} from 'node:fs';
@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join,toNamespacedPath} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {FactoryStore} from '../src/store.ts';
-import {captureNativeInput,syncNativeInput,nativeBootstrap} from '../src/native-journal.ts';
+import {captureNativeInput,syncNativeInput,nativeBootstrap} from '../src/agents/native-journal.ts';
 
 function fixture(){
  const root=mkdtempSync(join(tmpdir(),'hf-codex-goal-')),store=new FactoryStore(join(root,'factory.sqlite'));

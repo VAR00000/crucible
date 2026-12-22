@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {FactoryStore,} from '../src/store.ts';
-import {GitDelivery} from '../src/git.ts';
+import {GitDelivery} from '../src/project/git.ts';
 
 test('returned source contributors do not make a completed goal eligible for replacement',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-completed-tree-conversation-')),repo=join(root,'repo');mkdirSync(repo);

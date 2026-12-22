@@ -9,7 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {Client} from '@temporalio/client';
 import {NativeConnection} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import {GitDelivery} from '../../src/git.ts';
+import {GitDelivery} from '../../src/project/git.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {sharedTemporalService,factoryWorkflows} from './service.mjs';
 

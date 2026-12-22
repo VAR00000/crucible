@@ -1,19 +1,19 @@
 // Required check runs of a ticket attempt and after its review (#971).
-import type {LoopController} from '../loop-controller.ts';
-import type {Invocation} from '../herdr.ts';
+import type {LoopController} from '../work/loop-controller.ts';
+import type {Invocation} from '../agents/herdr.ts';
 import type {StartAssignmentChild,CheckReuse,ObserveStage,CheckRetry,Review,CheckObservation,Verification,InvocationOutcome} from './invocation-types.ts';
 import {derivedArtifactDirectory,deliverySuiteSpec,vanishedRole,vanishedCheckRuns,repairableCheckFailure,isEnvironmentalCheckFailure} from './ticket-decisions.ts';
-import {checksForStage,checkQueueInvocation,inCheckCheckout,checkLocation} from '../check-stages.ts';
+import {checksForStage,checkQueueInvocation,inCheckCheckout,checkLocation} from '../checks/check-stages.ts';
 import {uuid4,workflowInfo,CancellationScope,isCancellation,ChildWorkflowFailure,ActivityFailure,sleep,patched} from '@temporalio/workflow';
 import {retiredPatch} from './retired-patches.ts';
 import {assessment,peerProbe} from './invocation-activities.ts';
-import type {TemporalLifecycleEvent} from '../temporal-workflow-reports.ts';
+import type {TemporalLifecycleEvent} from '../work/temporal-workflow-reports.ts';
 import {runAssignmentChild} from './invocation-workflow.ts';
 import {decidedPatch} from './ticket-run-steps.ts';
-import {legacyBusyCheckOutput,busyCheckOutput,busyCheckEndpoint,checkEnvironment,ENVIRONMENT_UNAVAILABLE_EXIT,environmentUnavailableOutput,escapedDefectNote,escapedDefectSuggestion} from '../check-resource-output.ts';
-import {DEFAULT_COMMAND_TIMEOUT_MS,DEFAULT_CHECK_TIMEOUT_MS} from '../timeouts.ts';
-import {CHECK_FIXTURE_PREREQUISITE,checkFixtureResumeCondition} from '../temporal-evidence-signatures.ts';
-import {missingBuildStepHold} from '../project-check-step.ts';
+import {legacyBusyCheckOutput,busyCheckOutput,busyCheckEndpoint,checkEnvironment,ENVIRONMENT_UNAVAILABLE_EXIT,environmentUnavailableOutput,escapedDefectNote,escapedDefectSuggestion} from '../checks/check-resource-output.ts';
+import {DEFAULT_COMMAND_TIMEOUT_MS,DEFAULT_CHECK_TIMEOUT_MS} from '../platform/timeouts.ts';
+import {CHECK_FIXTURE_PREREQUISITE,checkFixtureResumeCondition} from '../contracts/temporal-evidence-signatures.ts';
+import {missingBuildStepHold} from '../checks/project-check-step.ts';
 
 export async function runChecks(loop:LoopController|undefined,owner:Invocation,candidate:string,base:string,required:Invocation[],integration=false,boundary?:()=>Promise<void>,
   startStage?:StartAssignmentChild,reuse?:CheckReuse,observeStage?:ObserveStage,checkout?:string,onlyIndex?:number,skip?:ReadonlySet<number>,retry?:CheckRetry,deterministicGate=false,decided?:Pick<Review,'livePatches'>):Promise<{checks:CheckObservation[];verification?:Verification}>{

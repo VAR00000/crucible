@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -9,7 +9,7 @@ import {spawn,execFileSync} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {once} from 'node:events';
 import {FactoryStore} from '../src/store.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 import {randomUUID} from 'node:crypto';
 
 test('simultaneous foreground startups reserve only one live owner through the SQLite boundary',async()=>{
@@ -17,7 +17,7 @@ test('simultaneous foreground startups reserve only one live owner through the S
  execFileSync('git',['init','-b','main'],{cwd:root,windowsHide:true,stdio:'ignore'});
  const store=new FactoryStore(file);store.registerProject({id:'p',repo:root,target:'main',checks:[]});
  const script=`import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
-  import {processIdentity} from ${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)};
+  import {processIdentity} from ${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)};
   import {randomUUID} from 'node:crypto';import {createInterface} from 'node:readline';
   const store=new FactoryStore(${JSON.stringify(file)}),lines=createInterface({input:process.stdin});console.log(JSON.stringify({ready:true}));
   for await(const line of lines){try{const intake=store.reserveNativeIntake('p',{session:randomUUID(),owner:{pid:process.pid,identity:processIdentity(process.pid),token:randomUUID()}});console.log(JSON.stringify({reserved:intake.id}));}

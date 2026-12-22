@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { FactoryStore } from '../src/store.ts';
+import {assertContinuationScope} from '../src/work/continuation-scope.ts';
 
 test('a file answer continues a delegated intake in an idempotent linked intake', () => {
   const directory = mkdtempSync(join(tmpdir(), 'hf-intake-continuation-'));
@@ -23,8 +24,8 @@ test('a file answer continues a delegated intake in an idempotent linked intake'
     assert.match(linked.notes,/Capture is agreed[\s\S]*already assigned[\s\S]*Capture/);
     assert.equal(linked.temporalAdmission,undefined);
     assert.equal(linked.brief,undefined);
-    assert.throws(()=>store.assertContinuationScope({...linked,brief:parent.brief}),/already assigned/);
-    assert.doesNotThrow(()=>store.assertContinuationScope({...linked,brief:{outcome:'Reporting',acceptance:['Exports JSON'],dependencies:[]}}));
+    assert.throws(()=>assertContinuationScope(store,{...linked,brief:parent.brief}),/already assigned/);
+    assert.doesNotThrow(()=>assertContinuationScope(store,{...linked,brief:{outcome:'Reporting',acceptance:['Exports JSON'],dependencies:[]}}));
     assert.deepEqual(store.intake(parent.id),parent);
     assert.equal(store.continueIntakePlanning(parent.id,parent.revision,'Use JSON.',project,null).id,linked.id);
   } finally {store.close();rmSync(directory,{recursive:true,force:true});}

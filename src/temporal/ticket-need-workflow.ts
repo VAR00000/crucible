@@ -1,10 +1,10 @@
 import {executeWithCostRecheck} from './cost-admission.ts';
-import type {CostAdmission} from '../invocation-cost.ts';
+import type {CostAdmission} from '../runtime/invocation-cost.ts';
 import {ActivityFailure,CancellationScope,TimeoutFailure,isCancellation,proxyActivities,uuid4} from '@temporalio/workflow';
-import {MAX_ORCHESTRATOR_RULINGS} from '../orchestrator-triage.ts';
-import type {Invocation} from '../herdr.ts';
-import type {DecisionRecord,Ruling,RulingReview,TriageContext} from '../orchestrator-triage.ts';
-import {TICKET_CHECK_TIMEOUT_MS,TICKET_CHECK_TOKEN_BUDGET,TICKET_CHECK_TOKEN_LIMIT,ticketCheckExecutionOptions,type TicketCheckPhase,type TicketNeedCheck} from '../ticket-need.ts';
+import {MAX_ORCHESTRATOR_RULINGS} from '../checks/orchestrator-triage.ts';
+import type {Invocation} from '../agents/herdr.ts';
+import type {DecisionRecord,Ruling,RulingReview,TriageContext} from '../checks/orchestrator-triage.ts';
+import {TICKET_CHECK_TIMEOUT_MS,TICKET_CHECK_TOKEN_BUDGET,TICKET_CHECK_TOKEN_LIMIT,ticketCheckExecutionOptions,type TicketCheckPhase,type TicketNeedCheck} from '../contracts/ticket-need.ts';
 import type {AggregateOutcomeEvidence,prepareGoalOutcome,prepareGoalTicketCheck,readGoalTicketCheck,recordGoalTicketChecks,removeGoalTicketProbe,
   settleSatisfiedGoalTicket,settleSupersededGoalTicket} from './goal-preparation.ts';
 import type {invocationProof} from './invocation-workflow.ts';

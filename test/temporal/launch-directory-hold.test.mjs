@@ -13,8 +13,8 @@ import { Client } from '@temporalio/client';
 import { DefaultLogger, NativeConnection, Runtime } from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import * as activities from '../../src/temporal/activities.mjs';
-import { HerdrAdapter } from '../../src/herdr.ts';
-import { suffixedArtifactDirectory } from '../../src/temporal-planning-artifact.ts';
+import { HerdrAdapter } from '../../src/agents/herdr.ts';
+import { suffixedArtifactDirectory } from '../../src/work/temporal-planning-artifact.ts';
 import { service } from './service.mjs';
 
 Runtime.install({ logger: new DefaultLogger('ERROR') });

@@ -10,8 +10,8 @@ import {parse} from 'yaml';
 // @ts-expect-error The fixtures are plain modules.
 import {doctorOnlyWantsListener, findingsLedger, hostileText, legProject, legReport, newerRelease, powershellLiteral, prependPath, protocolChange, raw, readRoles, roleLog, settled, shellInvocation, shells, versionProbe, withoutAgentBinding, workersByRole, writeLegResult} from './fixtures/ci-windows-legs.mjs';
 import {FactoryStore} from '../src/store.ts';
-import {samePath} from '../src/path-identity.ts';
-import {compareReleaseVersions} from '../src/release-version.ts';
+import {samePath} from '../src/platform/path-identity.ts';
+import {compareReleaseVersions} from '../src/contracts/release-version.ts';
 // @ts-expect-error The Temporal fixture is plain JavaScript.
 import {service} from './temporal/service.mjs';
 

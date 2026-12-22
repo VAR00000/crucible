@@ -4,7 +4,7 @@ import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {factoryPauseFile, factoryPausedLine, pauseFactory, readFactoryPause, resumeFactory, type FactoryHost, type OnceOnlyStep} from '../src/factory-pause.ts';
+import {factoryPauseFile, factoryPausedLine, pauseFactory, readFactoryPause, resumeFactory, type FactoryHost, type OnceOnlyStep} from '../src/work/factory-pause.ts';
 
 function fixture() {
   const state = mkdtempSync(join(tmpdir(), 'factory-pause-'));
@@ -90,10 +90,10 @@ test('resume after an unplanned shutdown with no record only starts the Factory 
 
 test('queue controls pause and resume schedules and superagent listeners through the real watcher queue, and doctor reports the pause (#60)', async t => {
   const {randomUUID} = await import('node:crypto');
-  const {WatchQueue} = await import('../src/watch-queue.ts');
-  const {hashSuperagentToken} = await import('../src/superagent-queue.ts');
-  const {queueControls} = await import('../src/factory-pause-host.ts');
-  const {pausedDoctorRows} = await import('../src/factory-pause.ts');
+  const {WatchQueue} = await import('../src/superagent/watch-queue.ts');
+  const {hashSuperagentToken} = await import('../src/superagent/superagent-queue.ts');
+  const {queueControls} = await import('../src/install/factory-pause-host.ts');
+  const {pausedDoctorRows} = await import('../src/work/factory-pause.ts');
   const {limits} = await import('./superagent-fixture.ts');
   const state = mkdtempSync(join(tmpdir(), 'factory-pause-queue-'));
   t.after(() => rmSync(state, {recursive: true, force: true}));
@@ -151,7 +151,7 @@ test('the pause record is written to and cleared from every named state (#60)', 
 });
 
 test('a pause that fails stays a pausing record, so deadlines keep running and resume can finish (#60)', async t => {
-  const {factoryPaused} = await import('../src/factory-downtime.ts');
+  const {factoryPaused} = await import('../src/superagent/factory-downtime.ts');
   const f = fixture(); t.after(f.cleanup);
   f.host.pauseGoal = async () => { throw Error('worker down'); };
   await assert.rejects(pauseFactory(f.host, {timeoutMs: 60_000}), /Could not pause every goal/);
@@ -160,10 +160,10 @@ test('a pause that fails stays a pausing record, so deadlines keep running and r
 });
 
 test('installation-wide pause, resume and stop-only are refused from a connected superagent chat (#767, #772)', async t => {
-  const {WatchQueue} = await import('../src/watch-queue.ts');
-  const {refuseFactoryControlFromChat} = await import('../src/installer.ts');
+  const {WatchQueue} = await import('../src/superagent/watch-queue.ts');
+  const {refuseFactoryControlFromChat} = await import('../src/install/installer.ts');
   const {randomUUID} = await import('node:crypto');
-  const {hashSuperagentToken} = await import('../src/superagent-queue.ts');
+  const {hashSuperagentToken} = await import('../src/superagent/superagent-queue.ts');
   const {limits} = await import('./superagent-fixture.ts');
   const state = mkdtempSync(join(tmpdir(), 'factory-pause-chat-'));
   t.after(() => rmSync(state, {recursive: true, force: true}));
@@ -181,10 +181,10 @@ test('installation-wide pause, resume and stop-only are refused from a connected
 });
 
 test('a chat connected to a non-default named state is refused installation-wide pause, resume and stop-only (review I1)', async t => {
-  const {WatchQueue} = await import('../src/watch-queue.ts');
-  const {refuseFactoryControlFromChat} = await import('../src/installer.ts');
+  const {WatchQueue} = await import('../src/superagent/watch-queue.ts');
+  const {refuseFactoryControlFromChat} = await import('../src/install/installer.ts');
   const {randomUUID} = await import('node:crypto');
-  const {hashSuperagentToken} = await import('../src/superagent-queue.ts');
+  const {hashSuperagentToken} = await import('../src/superagent/superagent-queue.ts');
   const {limits} = await import('./superagent-fixture.ts');
   const plain = mkdtempSync(join(tmpdir(), 'factory-pause-plain-')), chatState = mkdtempSync(join(tmpdir(), 'factory-pause-named-'));
   t.after(() => { rmSync(plain, {recursive: true, force: true}); rmSync(chatState, {recursive: true, force: true}); });

@@ -6,12 +6,12 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {describeEnvironment, environmentCheckCli, environmentsLine, environmentDoctorRows, environmentUnavailableOutput, parseEnvironments, runEnvironmentProbe, type EnvironmentProfile} from '../src/environments.ts';
-import {probeRefusal} from '../src/env-cli.ts';
-import {exclusiveCheckKey, loadProject, parseProjectChecks, projectCheckInvocations} from '../src/project.ts';
-import {routeSuggestion} from '../src/intake-workflow.ts';
-import {checkEnvironment, escapedDefectNote, escapedDefectSuggestion} from '../src/check-resource-output.ts';
-import {setupCheckResults} from '../src/setup-checks.ts';
+import {describeEnvironment, environmentCheckCli, environmentsLine, environmentDoctorRows, environmentUnavailableOutput, parseEnvironments, runEnvironmentProbe, type EnvironmentProfile} from '../src/checks/environments.ts';
+import {probeRefusal} from '../src/checks/env-cli.ts';
+import {exclusiveCheckKey, loadProject, parseProjectChecks, projectCheckInvocations} from '../src/project/project.ts';
+import {routeSuggestion} from '../src/work/intake-workflow.ts';
+import {checkEnvironment, escapedDefectNote, escapedDefectSuggestion} from '../src/checks/check-resource-output.ts';
+import {setupCheckResults} from '../src/checks/setup-checks.ts';
 
 const node = (code: string) => ({executable: process.execPath, args: ['-e', code]});
 const profile = (fields: Record<string, unknown> = {}) => ({

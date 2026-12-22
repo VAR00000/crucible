@@ -5,7 +5,7 @@ import {once} from 'node:events';
 import {createServer,type AddressInfo} from 'node:net';
 import {test} from 'node:test';
 import {dashboardListeners,helperListeners,mergeListeners,netstatListeners} from '../src/dashboard-launch.ts';
-import {withWindowsJobExecutable} from '../src/windows-job.ts';
+import {withWindowsJobExecutable} from '../src/platform/windows-job.ts';
 
 // Windows 11 build 26220 (#863): netstat printed garbled listener states and left the dashboard's socket out entirely,
 // while Get-NetTCPConnection showed it with a blank state. These lines replay that machine's output.

@@ -4,8 +4,8 @@ import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,existsSync} from 'node:
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {inspectCopilotCatalog} from '../src/copilot-catalog.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {inspectCopilotCatalog} from '../src/agents/copilot-catalog.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 
 test('installed Copilot SDK catalog metadata establishes readiness without creating model sessions',async()=>{
  const localAppData=mkdtempSync(join(tmpdir(),'hf-copilot-catalog-')),script=join(localAppData,'cli.mjs');
@@ -62,7 +62,7 @@ test('a timed-out delayed SDK startup cannot continue into auth or leave a nativ
   import {spawn} from 'node:child_process';
   import {appendFileSync,writeFileSync} from 'node:fs';
   import {setTimeout} from 'node:timers/promises';
-  import {processIdentity} from ${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)};
+  import {processIdentity} from ${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)};
   export class CopilotClient {
    async start(){
     this.child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{windowsHide:true,stdio:'ignore'});

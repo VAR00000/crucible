@@ -1,7 +1,7 @@
-import type {SuperagentRegistration} from '../src/superagent-queue.ts';
-import type {DashboardView} from '../src/dashboard-model.ts';
-import {superagentPermissions} from '../src/superagent-queue.ts';
-import {superagentReach} from '../src/superagent-reach.ts';
+import type {SuperagentRegistration} from '../src/superagent/superagent-queue.ts';
+import type {DashboardView} from '../src/dashboard/dashboard-model.ts';
+import {superagentPermissions} from '../src/superagent/superagent-queue.ts';
+import {superagentReach} from '../src/superagent/superagent-reach.ts';
 
 export function superagentDashboardSnapshot(view:DashboardView,now:number) {
   const time=new Date(now).toISOString(),goal=view.needsYou[0]!,outcome=goal.outcomes[0]!;

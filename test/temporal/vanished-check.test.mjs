@@ -8,10 +8,10 @@ import {test} from 'node:test';
 import {Client} from '@temporalio/client';
 import {NativeConnection,Worker} from '@temporalio/worker';
 import {fileURLToPath} from 'node:url';
-import {GitDelivery} from '../../src/git.ts';
+import {GitDelivery} from '../../src/project/git.ts';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import {livePatchIds} from '../../src/temporal/live-patches.ts';
-import {parseProjectChecks,projectCheckInvocations} from '../../src/project.ts';
+import {parseProjectChecks,projectCheckInvocations} from '../../src/project/project.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {executeFixtureCommand,factoryWorkflows,sharedTemporalService} from './service.mjs';
 
@@ -84,7 +84,7 @@ test('a check that vanishes again and again is bounded and ends as an unavailabl
 // The receipt of a check that ran again names the relaunched invocation as its execution. Publication and reuse validate the receipt
 // against the required check, so a relaunch that did not match the check's contract blocked a goal whose checks had all passed.
 test('the receipt of a relaunched check matches the required check, with or without a shared-resource admission',async()=>{
-  const {suffixedArtifactDirectory}=await import('../../src/temporal-planning-artifact.ts');
+  const {suffixedArtifactDirectory}=await import('../../src/work/temporal-planning-artifact.ts');
   for(const checkAdmission of [undefined,{}]){
     const directory=join(tmpdir(),'hf-vanished-receipt','check-0');
     const spec={id:'check-0',directory,cwd:tmpdir(),executable:process.execPath,args:['-v'],timeoutMs:1000,checkName:'check',...(checkAdmission?{checkAdmission}:{})};

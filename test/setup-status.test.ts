@@ -11,14 +11,14 @@ import {DatabaseSync} from 'node:sqlite';
 import {test,type TestContext} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {FactoryStore} from '../src/store.ts';
-import {loadProject} from '../src/project.ts';
-import {recordSetupCheckResults} from '../src/setup-checks.ts';
-import {invocationTimeouts} from '../src/timeouts.ts';
-import {grantProjectStart,type ProjectStartGrant} from '../src/superagent-start.ts';
-import {superagentDefaults} from '../src/superagent-queue.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
-import {readDashboardProject} from '../src/dashboard-project.ts';
-import {testModel} from '../src/test-model.ts';
+import {loadProject} from '../src/project/project.ts';
+import {recordSetupCheckResults} from '../src/checks/setup-checks.ts';
+import {invocationTimeouts} from '../src/platform/timeouts.ts';
+import {grantProjectStart,type ProjectStartGrant} from '../src/superagent/superagent-start.ts';
+import {superagentDefaults} from '../src/superagent/superagent-queue.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
+import {readDashboardProject} from '../src/dashboard/dashboard-project.ts';
+import {testModel} from '../src/install/test-model.ts';
 import {cliDouble,fixtureGit} from './superagent-fixture.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
@@ -47,7 +47,7 @@ test('setup status distinguishes empty, existing code without checks, ready and 
 
   const result=run('--json');
   assert.equal(result.status,0,result.stderr||result.stdout);
-  const {readSetupStatus,formatSetupStatus}=await import('../src/setup-status.ts');
+  const {readSetupStatus,formatSetupStatus}=await import('../src/install/setup-status.ts');
   const read=(project?:string)=>readSetupStatus(state,project,{localAppData});
   const empty=await read();
   assert.equal(empty.repository.state,'empty');
@@ -270,7 +270,7 @@ test('setup status requires a connected chat and a confirmed private origin for 
     store.registerProject(loadProject(file));
     goal=store.createIntake('remote-fixture','Write a fixture change.').id;
   }finally{store.close();}
-  const {readSetupStatus,formatSetupStatus}=await import('../src/setup-status.ts');
+  const {readSetupStatus,formatSetupStatus}=await import('../src/install/setup-status.ts');
   const status=()=>readSetupStatus(state,'remote-fixture',{localAppData:root});
   const read=async()=>(await status()).remoteWriters;
   assert.match((await read()).reason,/connected.*chat/i);
@@ -486,7 +486,7 @@ test('setup status keeps readable sections when individual settings are invalid'
     queue.installSuperagent({name:'listener',project:'sample',tool:'claude',credential,tokenHash:'fixture',...superagentDefaults});
     queue.connectSuperagentChat({name:'listener',credential},'fixture-session');
   }finally{queue.close();}
-  const {readSetupStatus,formatSetupStatus}=await import('../src/setup-status.ts');
+  const {readSetupStatus,formatSetupStatus}=await import('../src/install/setup-status.ts');
   const read=()=>readSetupStatus(state,'sample',{localAppData:root});
   const valid=await read();
   assert.equal(valid.permissions.status,'done');
@@ -635,7 +635,7 @@ test('setup status says a request is not linked when the remote has a tracker bu
   git('-c','user.name=t','-c','user.email=t@example.com','commit','-m','Configure Crucible');
   t.mock.method(process,'cwd',()=>repo);
   useGlobalConfig(t,join(root,'global.json'));
-  const {readSetupStatus,formatSetupStatus}=await import('../src/setup-status.ts');
+  const {readSetupStatus,formatSetupStatus}=await import('../src/install/setup-status.ts');
   const status=await readSetupStatus(state,undefined,{localAppData:root});
   assert.equal(status.repository.tracker.status,'declined');
   assert.match(status.repository.tracker.reason,/remote supports azure-devops.*not linked.*"tracker".*--issue/s);
@@ -661,7 +661,7 @@ test('setup status checks an Azure DevOps binding at bind time: the work item ty
     t.after(()=>previous===undefined?delete process.env[key]:process.env[key]=previous);
   }
   process.env.AZ_EXECUTABLE=env.AZ_EXECUTABLE;process.env.FAKE_TRACKER_LOG=env.FAKE_TRACKER_LOG;
-  const {readSetupStatus}=await import('../src/setup-status.ts');
+  const {readSetupStatus}=await import('../src/install/setup-status.ts');
   process.env.FAKE_AZ_TYPES='Epic,Feature,Product Backlog Item,Task,Bug';
   const scrum=await readSetupStatus(state,undefined,{localAppData:root});
   assert.match(scrum.repository.tracker.reason,/creates Product Backlog Item work items/);

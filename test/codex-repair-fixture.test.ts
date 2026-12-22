@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { GitDelivery } from '../src/git.ts';
+import { GitDelivery } from '../src/project/git.ts';
 import { client } from './mcp-client.ts';
 
 test('the Codex repair tool commits only the model-supplied README on the granted draft', async () => {

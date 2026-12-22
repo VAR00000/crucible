@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {existsSync,readFileSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
-import {processIdentity} from '../../src/process-identity.ts';
-import {inspectWorkerJob} from '../../src/windows-job.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../../src/platform/windows-job.ts';
 
 type Owner={pid:number;identity:string;job:string};
 type Attempt={label:string;job:string;owner:string};

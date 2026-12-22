@@ -1,22 +1,23 @@
 import { isDeepStrictEqual } from 'node:util';
-import { assertCaseDispatch, caseTickets, caseWasOverridden } from '../case-dispatch.ts';
-import { briefCaseList, omitCaseBlocks } from '../closed-cases.ts';
-import { suppliedAssignment } from '../invariant-verdict.ts';
-import { intakeProject } from '../intake-workflow.ts';
-import { bootstrapAcceptance } from '../project.ts';
-import { assignmentFingerprint } from '../assignment-fingerprint.ts';
+import { assertCaseDispatch, caseTickets, caseWasOverridden } from '../checks/case-dispatch.ts';
+import { briefCaseList, omitCaseBlocks } from '../checks/closed-cases.ts';
+import { suppliedAssignment } from '../checks/invariant-verdict.ts';
+import { intakeProject } from '../work/intake-workflow.ts';
+import { bootstrapAcceptance } from '../project/project.ts';
+import { assignmentFingerprint } from '../work/assignment-fingerprint.ts';
 import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError, type WorkflowClient, type WorkflowStartOptions } from '@temporalio/client';
-import { matchesTemporalAssignment, temporalClientAddress } from '../temporal-assignment-status.ts';
+import { matchesTemporalAssignment, temporalClientAddress } from '../work/temporal-assignment-status.ts';
 import { TEMPORAL_WORKER_PROTOCOL, type FactoryStore } from '../store.ts';
 import type { TemporalAdmission } from '../store.ts';
-import type { BackendSelection } from '../backend-config.ts';
+import type { BackendSelection } from '../agents/backend-config.ts';
 import { livePatchIds } from './live-patches.ts';
 import { captureGoalManifest, readGoal } from './goal-preparation.ts';
+import { retryLocked } from '../platform/repository-lock.ts';
 import type { goalWorkflow, intakeTurnWorkflow, invocationProof } from './workflows.ts';
-import { temporalReadbackRpc } from '../temporal-rpc.ts';
+import { temporalReadbackRpc } from '../work/temporal-rpc.ts';
 import { activationInProgress, lockInstallationStartup } from '../worker-ownership.ts';
 
-export { assignmentFingerprint } from '../assignment-fingerprint.ts';
+export { assignmentFingerprint } from '../work/assignment-fingerprint.ts';
 
 async function startRetainedWorkflow<T extends (...args:any[])=>Promise<any>>(
   client: WorkflowClient, workflowType: NonNullable<TemporalAdmission['workflowType']>,
@@ -123,8 +124,8 @@ async function startRoutedWorkflow<T extends (...args:any[])=>Promise<any>>(
 ) {
   const request = { revision, address:temporalClientAddress(client), namespace: client.options.namespace,
     taskQueue, workflowType, fingerprint: assignmentFingerprint(args) };
-  const retained = store.recordTemporalAdmission(intake, request);
-  const mayStart = !retained.runId && store.claimTemporalStart(intake, retained.workflowId);
+  const retained = await retryLocked(() => store.recordTemporalAdmission(intake, request));
+  const mayStart = !retained.runId && await retryLocked(() => store.claimTemporalStart(intake, retained.workflowId));
   const started = mayStart
     ? await temporalReadbackRpc('Temporal StartWorkflowExecution', () => startRetainedWorkflow<T>(client, workflowType,
       { workflowId: retained.workflowId, taskQueue, args }))
@@ -142,7 +143,7 @@ async function acknowledgeRoutedWorkflow<T extends (...args:any[])=>Promise<any>
         !matchesTemporalAssignment(execution, retained.taskQueue, retained.fingerprint, retained.workflowType)) {
       throw new Error('Temporal run does not match the retained intake assignment');
     }
-    store.recordTemporalAdmission(intake, { ...retained, address: temporalClientAddress(client) }, execution.runId);
+    await retryLocked(() => store.recordTemporalAdmission(intake, { ...retained, address: temporalClientAddress(client) }, execution.runId));
     return client.getHandle<T>(retained.workflowId, execution.runId, { followRuns: false });
   } catch (error) {
     if (!mayStart && error instanceof WorkflowNotFoundError) {

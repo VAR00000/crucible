@@ -11,12 +11,12 @@ import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {processIdentity} from '../src/process-identity.ts';
-import {watchKinds,watchObservation,type WatchEvent} from '../src/watch-events.ts';
-import {copyLegacyWatchQueue,selectWatchItem,WatchQueue} from '../src/watch-queue.ts';
-import {checkHookSecurity,checkWatchQueueLocation,inspectHookSecurity,prepareHookRegistration} from '../src/watch-security.ts';
-import {WatchDelivery} from '../src/watch-delivery.ts';
-import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {watchKinds,watchObservation,type WatchEvent} from '../src/superagent/watch-events.ts';
+import {copyLegacyWatchQueue,selectWatchItem,WatchQueue} from '../src/superagent/watch-queue.ts';
+import {checkHookSecurity,checkWatchQueueLocation,inspectHookSecurity,prepareHookRegistration} from '../src/superagent/watch-security.ts';
+import {WatchDelivery} from '../src/superagent/watch-delivery.ts';
+import {hashSuperagentToken,superagentDefaults} from '../src/superagent/superagent-queue.ts';
 import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
 import {administrators,assertProtectedWatcher,database,goal,hold,now,readWatchAcl,sandboxGroup,selectHookFixtureRoot,snapshot,up,watchAcl,watchCli,watchHookState,watchState as state} from './watch-fixtures.ts';
 

@@ -1,5 +1,5 @@
 // The project's Rules section (#989): Rules, Health, Deliveries and Changes. Read-only: rules change through the superagent.
-// The view model comes from /api/project (src/dashboard-rules.ts); this file only lays it out.
+// The view model comes from /api/project (src/dashboard/dashboard-rules.ts); this file only lays it out.
 import {clock,duration} from './view.js';
 
 export const RULE_TABS = [['rules','Rules'],['health','Health'],['deliveries','Deliveries'],['changes','Changes']];

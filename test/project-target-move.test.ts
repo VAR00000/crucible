@@ -4,10 +4,10 @@ import {test} from 'node:test';
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {GitDelivery} from '../src/git.ts';
-import {goalProject} from '../src/dependent-tickets.ts';
-import {retryOrigin} from '../src/intake-workflow.ts';
-import type {Project} from '../src/project.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {goalProject} from '../src/work/dependent-tickets.ts';
+import {retryOrigin} from '../src/work/intake-workflow.ts';
+import type {Project} from '../src/project/project.ts';
 import {FactoryStore} from '../src/store.ts';
 
 // #814: views, cleanup and refusals after an in-place project target move (#808).

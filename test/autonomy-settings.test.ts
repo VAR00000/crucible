@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { loadProject } from '../src/project.ts';
-import { resolveOwnerTimeoutHours } from '../src/backend-config.ts';
+import { loadProject } from '../src/project/project.ts';
+import { resolveOwnerTimeoutHours } from '../src/agents/backend-config.ts';
 
 const load = (extra: Record<string, unknown>) => {
   const root = mkdtempSync(join(tmpdir(), 'hf-autonomy-')), file = join(root, 'crucible.json');

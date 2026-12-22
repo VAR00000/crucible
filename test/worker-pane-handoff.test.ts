@@ -20,7 +20,7 @@ test('finished owned workers leave the pane and restore focused Orchestrator wit
   return {stdout:JSON.stringify(result),stderr:''};
  }}) as unknown as typeof childProcess.execFile;syncBuiltinESMExports();
  try{
-  const view=await import('../src/herdr-view.ts');
+  const view=await import('../src/agents/herdr-view.ts');
   await view.releaseInvocationView('invocation','worker','parent');
   assert.ok(commands.some(c=>c[1]==='terminal.park'));assert.ok(commands.some(c=>c[1]==='pane.focus'&&c[2]?.includes('parent-pane')));
   for(const scenario of ['live','foreign','unfocused']){

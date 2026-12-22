@@ -1,0 +1,1 @@
+- Every delivered ticket now sends its "Ticket delivered" event, also when closing it in the tracker failed, when the target already satisfied it, when it was landed by hand or when its delivery was not verified. Before, only a ticket labelled exactly "Delivered" sent one (#1011).

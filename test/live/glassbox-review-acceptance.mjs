@@ -6,10 +6,10 @@ import {join} from 'node:path';
 import {promisify} from 'node:util';
 import {randomUUID} from 'node:crypto';
 import {FactoryStore} from '../../src/store.ts';
-import {openNativeFactory} from '../../src/native-tools.ts';
-import {GlassboxReviewLedger,InstalledGlassboxLauncher} from '../../src/glassbox-review.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {attachWorkerJob,inspectWorkerJob,readProcessIdentity,workerJobMembership} from '../../src/windows-job.ts';
+import {openNativeFactory} from '../../src/frontend/native-tools.ts';
+import {GlassboxReviewLedger,InstalledGlassboxLauncher} from '../../src/checks/glassbox-review.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {attachWorkerJob,inspectWorkerJob,readProcessIdentity,workerJobMembership} from '../../src/platform/windows-job.ts';
 
 const execute=promisify(execFile),python=process.env.GLASSBOX_TEST_PYTHON ?? 'python';
 const owner={pid:process.pid,identity:processIdentity(process.pid),job:randomUUID()};

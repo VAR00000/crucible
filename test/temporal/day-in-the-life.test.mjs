@@ -10,14 +10,15 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {Context} from '@temporalio/activity';
 import * as activities from '../../src/temporal/activities.mjs';
 import {recoverPlanningTurns,watchPlanningTurns} from '../../src/temporal/planning-recovery.ts';
-import {watchObservation} from '../../src/watch-events.ts';
-import {withSuperagentDashboard} from '../../src/dashboard-superagent.ts';
-import {withStallNotices} from '../../src/dashboard-stall-view.ts';
-import {suppliedAssignment} from '../../src/invariant-verdict.ts';
-import {readInvocationInput} from '../../src/invocation-input.ts';
+import {watchObservation} from '../../src/superagent/watch-events.ts';
+import {withSuperagentDashboard} from '../../src/dashboard/dashboard-superagent.ts';
+import {withStallNotices} from '../../src/dashboard/dashboard-stall-view.ts';
+import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
+import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
 import {caseOutcome} from '../case-fixture.ts';
-import {loadProject} from '../../src/project.ts';
-import {startGrantFreshness} from '../../src/superagent-start.ts';
+import {openCostHolds} from '../../src/dashboard/cost-hold-view.ts';
+import {loadProject} from '../../src/project/project.ts';
+import {startGrantFreshness} from '../../src/superagent/superagent-start.ts';
 import {brief,goAsk,routeQuestion,scenario} from './prod-harness.mjs';
 import {ExitLedger,PausingLedger,readGraphRecord,stuckStates} from './stuck-state-oracle.mjs';
 import {OwnerAttention,glanceProblems} from './owner-attention-oracle.mjs';
@@ -146,8 +147,8 @@ async function day(t){
   const findings=[],ledger=new ExitLedger(),pausingGoals=new PausingLedger();
   /** What `crucible doctor` reports of deliveries (offline: the recorded receipts and the target), for the oracle's delivery-warning rules (#65, #66). */
   const auditFor=async()=>{
-    const {auditConsistency}=await import('../../src/consistency-audit.ts');
-    const {resolveLanding}=await import('../../src/land-cli.ts');
+    const {auditConsistency}=await import('../../src/install/consistency-audit.ts');
+    const {resolveLanding}=await import('../../src/work/land-cli.ts');
     const {findings:all}=await auditConsistency(s.store,{offline:true});
     return {findings:all.filter(finding=>finding.kind==='delivery-missing'),
       accepts:(goal,outcome)=>{try{resolveLanding(s.state,s.store,goal,outcome);}catch(error){return error.message;}},
@@ -176,7 +177,7 @@ async function day(t){
    * the owner can see work: a connected chat that is reachable, and a check a delivery passed.
    */
   const healthOf=async(view,verify)=>{
-    const {superagentListenerRow}=await import('../../src/installer.ts');
+    const {superagentListenerRow}=await import('../../src/install/installer.ts');
     const {row}=await superagentListenerRow(s.state,async()=>view.running.length+view.needsYou.length>0);
     const chats=s.queue.superagents.snapshot(now()).registrations.filter(item=>item.reach.chatConnected).map(item=>item.name);
     const health={doctor:{row,chats}};
@@ -199,7 +200,7 @@ async function day(t){
       const events=s.queue.superagents.snapshot(now()).events;
       const graphs=graphRuns.flatMap(run=>{try{return [readGraphRecord(run.label,run.directory,run.cwd,{head:run.head})];}catch{return [];}});
       const health=await healthOf(view,verify);
-      problems=[...stuckStates({view,store:s.store,events,settling:new Set(settling),audit:await auditFor(),staleGrants:await staleGrants(),graphs,health}),...ledger.loops(view),
+      problems=[...stuckStates({view,store:s.store,events,settling:new Set(settling),audit:await auditFor(),staleGrants:await staleGrants(),graphs,health,costHolds:openCostHolds(s.state)}),...ledger.loops(view),
         // The owner reads every goal's status at a glance on the dashboard.
         ...glanceProblems(view).filter(problem=>!settling.some(id=>problem.includes(id)))];
       if(!problems.length||Date.now()>deadline)break;
@@ -272,15 +273,15 @@ async function day(t){
     let host;
     const make=async()=>{
       if(host)return host;
-      const {queueControls,runningGoalControls,setGoalPaused,onceOnlySteps}=await import('../../src/factory-pause-host.ts');
+      const {queueControls,runningGoalControls,setGoalPaused,onceOnlySteps}=await import('../../src/install/factory-pause-host.ts');
       return host={state:s.state,actor:'owner',now:()=>new Date(now()),sleep:ms=>delay(ms),print:()=>{},
         goals:()=>runningGoalControls([s.state]),pauseGoal:(goal,id)=>setGoalPaused(goal,true,id),resumeGoal:(goal,id)=>setGoalPaused(goal,false,id),
         onceOnly:()=>onceOnlySteps([s.state]),...queueControls(s.state,'owner'),
         stopProcesses:async()=>['worker'],startProcesses:async()=>['worker'],setAutostart:async()=>[]};
     };
     return {
-      pause:async()=>(await import('../../src/factory-pause.ts')).pauseFactory(await make(),{timeoutMs:60_000,pollMs:500}),
-      resume:async()=>(await import('../../src/factory-pause.ts')).resumeFactory(await make()),
+      pause:async()=>(await import('../../src/work/factory-pause.ts')).pauseFactory(await make(),{timeoutMs:60_000,pollMs:500}),
+      resume:async()=>(await import('../../src/work/factory-pause.ts')).resumeFactory(await make()),
     };
   };
   /**
@@ -667,7 +668,7 @@ async function day(t){
           if(gone.has(item.event.goal)||item.event.project==='sample')findings.push(`${at('walk '+seed)}: the watcher still holds ${item.event.kind} ${item.event.id} of the removed project`);
         for(const banner of view.banners)if(mentions(JSON.stringify(banner)))findings.push(`${at('walk '+seed)}: a warning still names the removed project: ${JSON.stringify(banner).slice(0,200)}`);
         for(const item of [...view.needsYou,...view.running,...view.drafts,...view.history])if(gone.has(item.id))findings.push(`${at('walk '+seed)}: the dashboard still shows ${item.id}`);
-        const {auditConsistency}=await import('../../src/consistency-audit.ts');
+        const {auditConsistency}=await import('../../src/install/consistency-audit.ts');
         const audit=await auditConsistency(s.store,{address:s.binding.address,namespace:s.binding.namespace});
         for(const finding of audit.findings)if(mentions(finding.line))findings.push(`${at('walk '+seed)}: the consistency audit (doctor) still reports: ${finding.line}`);
         // The same ID registers again as a new project, and its first request starts as on day one.

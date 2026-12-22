@@ -6,7 +6,7 @@ import {mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {FactoryStore} from '../src/store.ts';
-import {ensureTemporalRoute} from '../src/temporal-route.ts';
+import {ensureTemporalRoute} from '../src/project/temporal-route.ts';
 
 test('a repository without a route is routed to Temporal at first startup and keeps that route',t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-temporal-route-')),repo=join(root,'repo');

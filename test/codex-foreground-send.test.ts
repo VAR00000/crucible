@@ -8,10 +8,10 @@ import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test,{type TestContext} from 'node:test';
-import type {CodexConnection} from '../src/codex-connection.ts';
-import {sendCodexForeground} from '../src/codex-foreground-send.ts';
-import {codexSessionNotifications} from '../src/codex-session.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import type {CodexConnection} from '../src/agents/codex-connection.ts';
+import {sendCodexForeground} from '../src/frontend/codex-foreground-send.ts';
+import {codexSessionNotifications} from '../src/agents/codex-session.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 import {FactoryStore} from '../src/store.ts';
 
 const fixture=(t:TestContext)=>{

@@ -9,14 +9,14 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import * as activities from '../../src/temporal/activities.mjs';
-import {formatCaseBlock} from '../../src/closed-cases.ts';
+import {formatCaseBlock} from '../../src/checks/closed-cases.ts';
 import {caseOutcome} from '../case-fixture.ts';
-import {loadProject} from '../../src/project.ts';
-import {suppliedAssignment} from '../../src/invariant-verdict.ts';
-import {readInvocationInput} from '../../src/invocation-input.ts';
+import {loadProject} from '../../src/project/project.ts';
+import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
+import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {startGoalWaiters} from '../../src/temporal/planning-recovery.ts';
-import {HerdrAdapter} from '../../src/herdr.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
 
 /*
  * Production scenarios: the flows the owner and a connected superagent run, end to end through the real CLI, a real
@@ -140,7 +140,7 @@ test('prod scenario: a final reviewer that still omits its evidence holds with i
 // Issue #62: a large Codebase Memory cache made `list_projects` slower than the fixed 15 s limit, so the check failed and finished goals' graphs were never removed.
 test('prod scenario: 32 stored graphs make listing slow, the check still succeeds, retirement deletes the finished goal graph and orphans are pruned (#62)',{timeout:120_000},async t=>{
   const {codebaseMemoryProjectId,observeCodebaseMemoryProject,retireCodebaseMemoryProject,pruneCodebaseMemoryGraphs,admitIndexedCodebaseMemory,codebaseMemoryGuidance,codebaseMemoryProviderArgs}=
-    await import('../../src/codebase-memory.ts');
+    await import('../../src/memory/codebase-memory.ts');
   const root=mkdtempSync(join(tmpdir(),'hf-cbm-62-')),state=join(root,'state'),scripts=join(root,'cli'),cache=join(root,'cache'),previous=process.cwd();
   mkdirSync(scripts,{recursive:true});mkdirSync(cache);
   t.after(()=>{process.chdir(previous);rmSync(root,{recursive:true,force:true});});
@@ -193,9 +193,9 @@ test('prod scenario: 32 stored graphs make listing slow, the check still succeed
 test('prod scenario: a superagent reads a held goal\'s brief, runs the offered crucible send and the Orchestrator gets the message',{timeout:600_000},async t=>{
   const s=await scenario(t);
   const {appendFileSync}=await import('node:fs');
-  const {drainCopilotInbox,foregroundSendInbox}=await import('../../src/copilot-chat.ts');
-  const {processIdentity}=await import('../../src/process-identity.ts');
-  const {nativeWorkerJournalPath}=await import('../../src/native-worker.ts');
+  const {drainCopilotInbox,foregroundSendInbox}=await import('../../src/superagent/copilot-chat.ts');
+  const {processIdentity}=await import('../../src/platform/process-identity.ts');
+  const {nativeWorkerJournalPath}=await import('../../src/agents/native-worker.ts');
   const copilotHome=process.env.COPILOT_HOME;
   process.env.COPILOT_HOME=join(s.state,'copilot-home');
   t.after(()=>{if(copilotHome===undefined)delete process.env.COPILOT_HOME;else process.env.COPILOT_HOME=copilotHome;});

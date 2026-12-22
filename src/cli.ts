@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import './local-app-data.ts';
-import {invocationSpendReport} from './invocation-cost.ts';
-import {installedGit} from './windows-long-paths.ts';
+import './platform/local-app-data.ts';
+import {invocationSpendReport} from './runtime/invocation-cost.ts';
+import {installedGit} from './platform/windows-long-paths.ts';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync,mkdirSync, readFileSync,statSync,writeFileSync } from 'node:fs';
 import {createHash,randomUUID} from 'node:crypto';
@@ -9,52 +9,54 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { FactoryStore } from './store.ts';
-import { GitDelivery } from './git.ts';
-import {deliveryProject,discardCreatedDelivery,retainCreatedDelivery} from './delivery-branch.ts';
-import { loadProject, projectFileName, type Project } from './project.ts';
-import {samePath} from './path-identity.ts';
-import { attachOrchestrator, callerCoreTerminal, chat } from './chat.ts';
-import { ensureTemporalRoute } from './temporal-route.ts';
-import { prepareProject, repositoryOrchestrator, repositoryState, rememberState } from './startup.ts';
-import {watchWorker} from './worker-watch.ts';
-import {openWorkerView} from './herdr-view.ts';
-import {failedTurn,intakeReplyText,writeIntakeReply} from './intake-output.ts';
-import {requestedIssueLine,requestedIssueNotice,resolveRequestedIssue} from './tracker.ts';
-import {answeredQuestion,goAfterStart,openIntakeQuestion,retireIntake,retryOrigin} from './intake-workflow.ts';
-import {activeRelease,formatVersion,installationRelease,installedCommit,readPackageVersion} from './release.ts';
-import {formatWhatsNew,fragmentNotes,precedingCommit,precedingVersion,readChangelog,releaseNotes,withFragmentNotes} from './changelog.ts';
-import {releaseVersion} from './release-version.ts';
-import {nativeChat} from './native-frontend.ts';
-import {nativeChildEnvironment} from './native-launch-environment.ts';
-import {describeBackendConfiguration,projectBackendLayer,readBackendConfiguration,sameBackendBinding,sameBackendSelection,startupProjectFile,type BackendConfiguration} from './backend-config.ts';
-import {installationSelfTarget} from './self-target.ts';
-import {configureStartupBackend,prepareStartupBackend,retainedIntakeBackend} from './backend-startup.ts';
-import {launchOptions} from './launch-options.ts';
-import {resolvePermissions} from './permissions.ts';
-import {splitList} from './option-list.ts';
-import {watchKinds} from './watch-events.ts';
-import {superagentPermissions} from './superagent-queue.ts';
-import {checkAndNotifySkillFreshness,launchSkillFreshnessCheck,shouldStartSkillFreshnessCheck} from './skill-freshness.ts';
-import {factoryHome,stateOverride} from './state-home.ts';
-import {dashboardPreview} from './dashboard-auth.ts';
-import {startupStateHome} from './state-migration.ts';
-import {windowsLongPathWarning} from './windows-long-paths.ts';
-import {assertRecoveredWorker,lockOrchestratorStartup,matchingOrchestrator,openOrchestrator,startupWorkerPath,validateOrchestratorLaunch,type OrchestratorLaunch} from './orchestrator-startup.ts';
+import { GitDelivery } from './project/git.ts';
+import {deliveryProject,discardCreatedDelivery,retainCreatedDelivery} from './project/delivery-branch.ts';
+import { loadProject, projectFileName, type Project } from './project/project.ts';
+import {samePath} from './platform/path-identity.ts';
+import { attachOrchestrator, callerCoreTerminal } from './agents/chat.ts';
+import {chat} from './frontend/console-chat.ts';
+import { ensureTemporalRoute } from './project/temporal-route.ts';
+import { prepareProject, repositoryOrchestrator, repositoryState, rememberState } from './project/startup.ts';
+import {watchWorker} from './runtime/worker-watch.ts';
+import {openWorkerView} from './agents/herdr-view.ts';
+import {failedTurn,intakeReplyText,writeIntakeReply} from './work/intake-output.ts';
+import {requestedIssueLine,requestedIssueNotice,resolveRequestedIssue} from './project/tracker.ts';
+import {answeredQuestion,goAfterStart,openIntakeQuestion,retireIntake,retryOrigin} from './work/intake-workflow.ts';
+import {activeRelease,formatVersion,installationRelease,installedCommit,readPackageVersion} from './platform/release.ts';
+import {formatWhatsNew,fragmentNotes,precedingCommit,precedingVersion,readChangelog,releaseNotes,withFragmentNotes} from './install/changelog.ts';
+import {releaseVersion} from './contracts/release-version.ts';
+import {nativeChat} from './frontend/native-frontend.ts';
+import {nativeChildEnvironment} from './platform/native-launch-environment.ts';
+import {describeBackendConfiguration,projectBackendLayer,readBackendConfiguration,sameBackendBinding,sameBackendSelection,startupProjectFile,type BackendConfiguration} from './agents/backend-config.ts';
+import {installationSelfTarget} from './platform/self-target.ts';
+import {retainedIntakeBackend} from './agents/backend-startup.ts';
+import {configureStartupBackend,prepareStartupBackend} from './work/startup-backend.ts';
+import {launchOptions} from './agents/launch-options.ts';
+import {resolvePermissions} from './guard/permissions.ts';
+import {splitList} from './platform/option-list.ts';
+import {watchKinds} from './superagent/watch-events.ts';
+import {superagentPermissions} from './superagent/superagent-queue.ts';
+import {checkAndNotifySkillFreshness,launchSkillFreshnessCheck,shouldStartSkillFreshnessCheck} from './superagent/skill-freshness.ts';
+import {factoryHome,stateOverride} from './platform/state-home.ts';
+import {dashboardPreview} from './platform/dashboard-auth.ts';
+import {startupStateHome} from './install/state-migration.ts';
+import {windowsLongPathWarning} from './platform/windows-long-paths.ts';
+import {assertRecoveredWorker,lockOrchestratorStartup,matchingOrchestrator,openOrchestrator,startupWorkerPath,validateOrchestratorLaunch,type OrchestratorLaunch} from './work/orchestrator-startup.ts';
 import {applyInstallationEnvironment, distributionRoot, readInstallation, registerInstallationState,
-  type Installation} from './installation-profile.ts';
+  type Installation} from './platform/installation-profile.ts';
 
-import {watchCommand,type WatchCommand} from './watch-cli.ts';
-import {connectedChatBlocking,drainOwnerWakes,isConnectedSuperagentChat,readRemoteWriterRequests,WatchQueue,type ChatMatch} from './watch-queue.ts';
-import type {RemoteWriterReport} from './remote-writer.ts';
-import {leaseKinds,type LeaseKind} from './machine-leases.ts';
-import {machineLeasesEnabled} from './machine-lease-settings.ts';
-import type {LeaseCommand} from './lease-cli.ts';
-import type {SuperagentInvocation} from './superagent-cli.ts';
-import {SuperagentTokenPathError} from './superagent-queue.ts';
-import {assertSuperagentStartText,captureSuperagentStart,retainSuperagentStart,SuperagentStartRefused} from './superagent-start.ts';
-import {chatCliAncestors,inSuperagentWake} from './windows-job.ts';
-import {chatMarked,chatSessionIds} from './chat-cli.ts';
-import {redactCredentials,reportOutput} from './report-output.ts';
+import {watchCommand,type WatchCommand} from './superagent/watch-cli.ts';
+import {connectedChatBlocking,drainOwnerWakes,isConnectedSuperagentChat,readRemoteWriterRequests,WatchQueue,type ChatMatch} from './superagent/watch-queue.ts';
+import type {RemoteWriterReport} from './agents/remote-writer.ts';
+import {leaseKinds,type LeaseKind} from './runtime/machine-leases.ts';
+import {machineLeasesEnabled} from './runtime/machine-lease-settings.ts';
+import type {LeaseCommand} from './runtime/lease-cli.ts';
+import type {SuperagentInvocation} from './superagent/superagent-cli.ts';
+import {SuperagentTokenPathError} from './superagent/superagent-queue.ts';
+import {assertSuperagentStartText,captureSuperagentStart,retainSuperagentStart,SuperagentStartRefused} from './superagent/superagent-start.ts';
+import {chatCliAncestors,inSuperagentWake} from './platform/windows-job.ts';
+import {chatMarked,chatSessionIds} from './contracts/chat-cli.ts';
+import {redactCredentials,reportOutput} from './platform/report-output.ts';
 
 interface CommandSyntax {
   usage: string;
@@ -373,7 +375,7 @@ const {args,options,spec,command:commandName,factoryWide,watcher,lease,commandAr
 const startupCommand = args[0]!;
 // A project check: it reads only the repository, before any Factory state or startup work.
 if(commandName==='architecture check'){
-  const {architectureCheck}=await import('./architecture-budget.ts');
+  const {architectureCheck}=await import('./checks/architecture-budget.ts');
   process.exit(architectureCheck(args[2],options.get('words')));
 }
 const asSuperagent=options.get('as'),superagentToken=process.env.CRUCIBLE_SUPERAGENT_TOKEN,superagentRun=process.env.CRUCIBLE_SUPERAGENT_RUN;
@@ -426,14 +428,14 @@ if(asSuperagent){
 // Installation-wide pause, resume and stop-only under --as run as the owner's, with owner authority for all projects (#929); checked once the state is known.
 const installationControl=asSuperagent!==undefined&&(factoryWide||commandName==='uninstall'&&options.has('stop-only'));
 if (spec.installer&&!asSuperagent) {
-  const {installer} = await import('./installer.ts');
+  const {installer} = await import('./install/installer.ts');
   const code=await installer(input);
   // When stdout is piped, console.log can return before the report has been written.
   await new Promise<void>((resolve,reject)=>process.stdout.write('',error=>error?reject(error):resolve()));
   process.exit(code);
 }
 if(lease&&!asSuperagent){
-  const {leaseCommand}=await import('./lease-cli.ts');
+  const {leaseCommand}=await import('./runtime/lease-cli.ts');
   let code=1;
   const operand=options.has('stale')?args[2]:args[2]?.toLowerCase();
   try{code=await leaseCommand(lease,options,operand,commandArgs);}
@@ -442,7 +444,7 @@ if(lease&&!asSuperagent){
 }
 if(startupCommand==='cleanup'&&options.has('scratch')&&!asSuperagent){
   try{
-    const {formatScratchCleanup,pruneTestScratch,scratchRegistries}=await import('./test-scratch.ts');
+    const {formatScratchCleanup,pruneTestScratch,scratchRegistries}=await import('./install/test-scratch.ts');
     writeFileSync(1,formatScratchCleanup(await pruneTestScratch(scratchRegistries(process.cwd())))+'\n');
     process.exit(0);
   }catch(error){
@@ -477,10 +479,10 @@ try{
 }catch(error){console.error(error instanceof Error?error.message:String(error));process.exit(1);}
 if(installationControl){
   try{
-    const {authorizeSuperagent,recordOwnerAct}=await import('./superagent-cli.ts');
+    const {authorizeSuperagent,recordOwnerAct}=await import('./superagent/superagent-cli.ts');
     const context=await authorizeSuperagent(state,`installation ${commandName}`,asSuperagent!,superagentToken,superagentRun,options,[],input,false,[]);
     if(context.owner!=='*')throw Error(`Installation-wide ${commandName} needs owner authority for all projects.`);
-    const {installer}=await import('./installer.ts');
+    const {installer}=await import('./install/installer.ts');
     // The installer reads the owner's own command line; the identity was authorized above.
     const owned=input.filter((arg,index)=>!(arg==='--as'||arg.startsWith('--as=')||input[index-1]==='--as'));
     const code=await installer(owned,{delegatedOwner:asSuperagent});
@@ -524,7 +526,7 @@ if((ownerControlCommands.has(commandName)||ownerGoCommand)&&!asSuperagent){
     const message=redactCredentials((error as Error).message);
     console.error(message);
     if(error instanceof OwnerRefusal){
-      const {auditSuperagentCommand}=await import('./superagent-actions.ts');
+      const {auditSuperagentCommand}=await import('./superagent/superagent-actions.ts');
       auditSuperagentCommand(state,'owner',commandName,undefined,'Refused in a connected superagent chat','refused');
     }
     process.exit(1);
@@ -584,14 +586,14 @@ if(asSuperagent||watcherCommand){
     if(explicitState===undefined&&(watcherCommand||commandName==='setup status'||commandName.startsWith('env ')||options.has('intake')||['status','conversation','discard','dismiss','notify','land','continue-dependants'].includes(startupCommand)))
       state=await repositoryState(process.cwd(),state);
     if(asSuperagent){
-      const {authorizeSuperagent,queueSuperagentEscalation}=await import('./superagent-cli.ts');
+      const {authorizeSuperagent,queueSuperagentEscalation}=await import('./superagent/superagent-cli.ts');
       superagentContext=await authorizeSuperagent(state,commandName,asSuperagent,superagentToken,superagentRun,options,args.slice(2),input,ownerConnect,
         args.slice(commandName.split(' ').length));
       // Owner authority the owner delegated to this identity runs the command as the owner would, audited under the identity (#826).
       if(superagentContext.owner){
         delegatedOwner=superagentContext;superagentContext=undefined;
         // A successful owner command that changes who may do what leaves the owner a notice (#929). It runs at exit, after the command.
-        const {recordOwnerAct}=await import('./superagent-cli.ts'),acting=delegatedOwner;
+        const {recordOwnerAct}=await import('./superagent/superagent-cli.ts'),acting=delegatedOwner;
         process.on('exit',code=>{if(code===0)try{recordOwnerAct(state,acting,commandName,args.slice(commandName.split(' ').length),options);}catch{/* The command's own log entry stays. */}});
         // Files the command reads go into goal text and prompts, so they must not carry credentials either (#828).
         assertDelegatedFiles(state,delegatedOwner.token,[...args.slice(commandName.split(' ').length),
@@ -599,7 +601,7 @@ if(asSuperagent||watcherCommand){
       }
       if(commandName==='notify escalate'&&superagentContext){
         const queued=queueSuperagentEscalation(state,args[2]!,superagentContext,options.get('reason'));
-        const {notifyCommand}=await import('./notify-command.ts');
+        const {notifyCommand}=await import('./superagent/notify-command.ts');
         const result=await notifyCommand(state,args[2],jsonOutput,queued,true);
         process.exit(await ownerWakeExit(result));
       }
@@ -635,7 +637,7 @@ if(asSuperagent||watcherCommand){
         if(!request)throw Error('No remote writer request with that ID is in scope.');
         if((request.runner??'claude')!=='codex')throw Error('Only a Codex request takes --patch.');
         if(request.state!=='started'&&request.state!=='finished')throw Error(`Cannot report finished for a ${request.state} remote writer request.`);
-        patch=(await import('./remote-writer-cli.ts')).storeRemoteWriterPatch(state,request.id,options.get('patch')!,request.state==='finished');
+        patch=(await import('./agents/remote-writer-cli.ts')).storeRemoteWriterPatch(state,request.id,options.get('patch')!,request.state==='finished');
       }
       const queue=new WatchQueue(state,{busyMs:750});
       try{
@@ -647,7 +649,7 @@ if(asSuperagent||watcherCommand){
       process.exit(0);
     }
     if(startupCommand==='superagent'||startupCommand==='schedule'){
-      const {superagentCommand,scheduleCommand}=await import('./superagent-cli.ts');
+      const {superagentCommand,scheduleCommand}=await import('./superagent/superagent-cli.ts');
       if(startupCommand==='superagent')await superagentCommand(args[1]!,state,root,options,args.slice(2),superagentContext,commandArgs,delegatedOwner?.actor.name);
       else scheduleCommand(args[1]!,state,options,args[2],superagentContext,delegatedOwner?.actor.name);
       process.exit(await ownerWakeExit(0,state));
@@ -661,7 +663,7 @@ if(asSuperagent||watcherCommand){
 }
 if(commandName==='setup status'){
   try{
-    const {readSetupStatus,formatSetupStatus}=await import('./setup-status.ts');
+    const {readSetupStatus,formatSetupStatus}=await import('./install/setup-status.ts');
     if(superagentContext?.scope.goal)throw Error('Setup status needs a project or installation scope.');
     const scope=superagentContext?.scope.project;
     if(scope&&args[2]&&args[2]!==scope)throw Error('Use the project ID assigned to this superagent.');
@@ -695,7 +697,7 @@ if(commandName.startsWith('setup ')){
     const selector=options.get('project');
     if(explicitState===undefined)state=await repositoryState(selector&&existsSync(selector)
       ?resolve(/\.json$/i.test(selector)?join(selector,'..'):selector):process.cwd(),state);
-    const {writeSetupSettings,syncSetupRecord}=await import('./setup-settings.ts');
+    const {writeSetupSettings,syncSetupRecord}=await import('./install/setup-settings.ts');
     const recorded=(fields:string[]|undefined)=>fields===undefined?'':fields.length?' The stored project record now matches it ('+fields.join(', ')+').':
       ' The stored project record already matched it.';
     if(commandName==='setup sync'){
@@ -716,7 +718,7 @@ if(commandName.startsWith('setup ')){
 }
 if(startupCommand==='dashboard'&&options.has('ensure')){
   try {
-    const {createInstallerSystem}=await import('./installer-system.ts');
+    const {createInstallerSystem}=await import('./install/installer-system.ts');
     const {autostartTemporalRetry,ensureServingDashboard}=await import('./dashboard-launch.ts');
     const temporal=installation?.answers.Q3??{mode:'existing' as const,address:process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233',
       namespace:process.env.HERDR_TEMPORAL_NAMESPACE??'default'};
@@ -727,7 +729,7 @@ if(startupCommand==='dashboard'&&options.has('ensure')){
     // A failure here only logs: the dashboard is already serving.
     if(result.status!=='waiting'){
       try{
-        const {queueBootResume}=await import('./superagent-boot.ts');
+        const {queueBootResume}=await import('./superagent/superagent-boot.ts');
         const {servingDashboardInstance}=await import('./dashboard-launch.ts');
         queueBootResume(state,servingDashboardInstance(state),autostartTemporalRetry(state).log);
       }catch(error){
@@ -783,7 +785,7 @@ try{
     // Layer 3 of shared memory: only the owner promotes a project lesson into the house rules.
     const explicit=args.length>2,file=explicit?resolve(args[1]!):startupProjectFile(undefined),selector=args.at(-1)!;
     if(!file)throw Error('Provide the project file to promote its lesson.');
-    const {promoteLesson}=await import('./lessons.ts');
+    const {promoteLesson}=await import('./checks/lessons.ts');
     const project=loadProject(file,undefined,state),rules=join(factoryHome(process.env.LOCALAPPDATA!),'architecture.md');
     console.log(`Promoted to ${rules}: ${promoteLesson(project.repo,selector,rules,project.id)}`);process.exit(0);
   }
@@ -809,25 +811,25 @@ if(!superagentContext&&explicitState===undefined&&((startupCommand==='chat'&&!ar
   state=await repositoryState(process.cwd(),state);
 }
 if(commandName==='env list'||commandName==='env check'){
-  const {envCheck,envList}=await import('./env-cli.ts');
+  const {envCheck,envList}=await import('./checks/env-cli.ts');
   const context={identity:superagentContext?.actor.name,scopeProject:superagentContext?.scope.project,ownerGo:options.has('yes'),
     discoverState:explicitState===undefined&&!superagentContext,goalOnly:!!superagentContext?.scope.goal&&!superagentContext.scope.project};
   process.exit(commandName==='env list'?await envList(state,args[2],jsonOutput,context):await envCheck(state,args[2]!,args[3],jsonOutput,context));
 }
 if(commandName==='contract check'){
-  const {contractCheck}=await import('./contract-cli.ts');
+  const {contractCheck}=await import('./checks/contract-cli.ts');
   process.exit(await contractCheck(state,args[2],jsonOutput,explicitState===undefined));
 }
 if(startupCommand==='land'){
   try{
-    const {landTicket}=await import('./land-cli.ts');
+    const {landTicket}=await import('./work/land-cli.ts');
     console.log(output().text(await landTicket(state,args[1]!,args[2],options.get('outcome'),superagentContext)));
   }catch(error){console.error(output().text((error as Error).message));process.exitCode=1;}
   process.exit();
 }
 if(commandName==='notify handled'){
   // The owner's Mark handled on a dashboard warning, notice banner or escalation; under --as, owner authority covering it (#76).
-  const {WatchQueue}=await import('./watch-queue.ts'),{superagentText}=await import('./superagent-actions.ts');
+  const {WatchQueue}=await import('./superagent/watch-queue.ts'),{superagentText}=await import('./superagent/superagent-actions.ts');
   try{
     const queue=new WatchQueue(state,{busyMs:750});
     try{
@@ -840,7 +842,7 @@ if(commandName==='notify handled'){
   process.exit(0);
 }
 if(startupCommand==='notify'){
-  const {notifyCommand}=await import('./notify-command.ts');
+  const {notifyCommand}=await import('./superagent/notify-command.ts');
   process.exit(await notifyCommand(state,args[2],jsonOutput));
 }
 const stateFile = join(state, 'factory.sqlite');
@@ -853,7 +855,7 @@ if(startupCommand==='send'){
     // `send <goal> <message.txt>` picks the goal's only live Orchestrator session (public #63); the long form names the session.
     if(args.length===4)throw Error('Usage: crucible send <intake-id> [<session-id> <request-uuid>] <message.txt>');
     const long=args.length===5,goal=args[1]!,messageFile=long?args[4]!:args[2]!,explicitId=long?args[3]!:options.get('request');
-    const {sendForeground,deliveredSendCount}=await import('./foreground-send.ts'),{resolveSendTarget}=await import('./goal-orchestrator.ts');
+    const {sendForeground,deliveredSendCount}=await import('./superagent/foreground-send.ts'),{resolveSendTarget}=await import('./work/goal-orchestrator.ts');
     const target=resolveSendTarget(state,goal,long?args[2]:undefined);
     if(target&&'status' in target){console.log(output().json({status:target.status,reason:target.reason,sessions:target.sessions,...target.instead?{instead:target.instead}:{}},2));process.exit(3);}
     const intake=target?.intake??goal,session=target?.session??args[2]!;
@@ -864,7 +866,7 @@ if(startupCommand==='send'){
       return `${hex.slice(0,8)}-${hex.slice(8,12)}-4${hex.slice(13,16)}-8${hex.slice(17,20)}-${hex.slice(20,32)}`;})();
     if(delegatedOwner){
       // Owner authority for the goal's project covers Ask the Orchestrator, as the dashboard offers it (public #54).
-      const {superagentText,auditSuperagentCommand}=await import('./superagent-actions.ts');
+      const {superagentText,auditSuperagentCommand}=await import('./superagent/superagent-actions.ts');
       const reason=superagentText(options.get('reason'),'The reason (--reason <text>)',delegatedOwner.token);
       assertSuperagentStartText(state,delegatedOwner.token,text);
       const result=await sendForeground(state,{intake,session,id,text});
@@ -891,7 +893,7 @@ if(readOnly&&!existsSync(stateFile)){
 if(!readOnly)mkdirSync(state, { recursive: true });
 if(startupCommand==='skill-freshness-check'){
   if(process.platform==='win32'){
-    const {attachWorkerJob,readProcessIdentity}=await import('./windows-job.ts');
+    const {attachWorkerJob,readProcessIdentity}=await import('./platform/windows-job.ts');
     const identity=readProcessIdentity(process.pid);
     if(!identity)throw Error('Skill freshness process identity is unavailable');
     attachWorkerJob(randomUUID(),process.pid,identity);
@@ -916,16 +918,16 @@ try {
   if(issueOption!==undefined&&caller)assertSuperagentStartText(state,caller.token,issueOption);
   // A delegated identity's request is already logged under its own name when it is authorized (#828).
   if(!superagentContext&&!delegatedOwner&&['status','conversation','run','pause','resume','cancel','discard','dismiss','submit','delegate'].includes(command)){
-    const {auditSuperagentCommand}=await import('./superagent-actions.ts');
+    const {auditSuperagentCommand}=await import('./superagent/superagent-actions.ts');
     auditSuperagentCommand(state,'owner',command,undefined,undefined,'requested');
   }
   if(superagentContext){
     const intake=options.get('intake')??(['conversation','delegate','discard','dismiss'].includes(command)?args[1]:undefined);
-    const {superagentSees}=await import('./superagent-cli.ts');
+    const {superagentSees}=await import('./superagent/superagent-cli.ts');
     if(intake&&!superagentSees(superagentContext,store.intake(intake)))throw Error(`That goal is outside this superagent's scope (${[superagentContext!.scope.project&&'project '+superagentContext!.scope.project,superagentContext!.scope.goal&&'goal '+superagentContext!.scope.goal].filter(Boolean).join(', ')}). The owner can widen it with crucible superagent scope.`);
     const event=options.get('event');
     if(event&&command==='run'){
-      const {WatchQueue}=await import('./watch-queue.ts');
+      const {WatchQueue}=await import('./superagent/watch-queue.ts');
       const queue=new WatchQueue(state,{busyMs:750});
       try{
         const target=queue.superagents.assertClaim(event,superagentContext.actor);
@@ -935,7 +937,7 @@ try {
   }
   if (command === 'chat') {
     if(!foregroundLaunch){
-      const {missingPrerequisites}=await import('./prerequisites.ts');
+      const {missingPrerequisites}=await import('./install/prerequisites.ts');
       const missing=missingPrerequisites(startupConfiguration);
       if(missing.length)throw Error(missing.join(' '));
     }
@@ -1031,11 +1033,11 @@ try {
     // Hides a project from the dashboard (or brings it back); its history stays. The dashboard itself refuses while work runs there.
     const id=args[2];
     if(!id||!store.projects().some(item=>item.id===id))throw Error('Usage: crucible project archive|unarchive <project-id>');
-    const {setArchived}=await import('./dashboard-archive.ts');
+    const {setArchived}=await import('./project/dashboard-archive.ts');
     console.log(setArchived(state,id,args[1]==='archive')?(args[1]==='archive'?id+' is archived; its history stays.':id+' is back on the dashboard.'):id+' was already '+(args[1]==='archive'?'archived.':'shown.'));
     store.close();process.exit(0);
   } else if (command === 'project' && args[1]==='remove') {
-    const id=args[2]!,{previewProjectRemoval,formatRemovalPreview,removeProject,RemovalRefused,keptIdentityNotice}=await import('./project-removal.ts');
+    const id=args[2]!,{previewProjectRemoval,formatRemovalPreview,removeProject,RemovalRefused,keptIdentityNotice}=await import('./install/project-removal.ts');
     const identities=(options.get('remove-identity')??'').split(',').map(item=>item.trim()).filter(Boolean);
     if(!store.projects().some(item=>item.id===id)&&!existsSync(join(state,'project-removals')))throw Error(`Project ${id} is not registered.`);
     // Removing identities acts across projects: owner authority for all projects does it, as the owner (#929).
@@ -1059,7 +1061,7 @@ try {
     }
   } else if (command === 'dashboard') {
     const {ensureDashboard,startDashboardPreview}=await import('./dashboard-launch.ts');
-    const {dashboardCredentials,dashboardOrigins,ownerKey,ownerLink,ownerOrigin,revokeSessions}=await import('./dashboard-auth.ts');
+    const {dashboardCredentials,dashboardOrigins,ownerKey,ownerLink,ownerOrigin,revokeSessions}=await import('./platform/dashboard-auth.ts');
     if(options.has('revoke')){
       if(previewDashboard)throw Error('Preview sessions expire when the preview stops.');
       // Every browser and phone signed in to this state's dashboard is signed out; the running dashboard notices at once.
@@ -1092,7 +1094,7 @@ try {
     if(origin===undefined&&!options.has('no-open'))spawn('cmd.exe',['/d','/c','start','',link],{detached:true,stdio:'ignore',windowsHide:true}).unref();
   } else if (command === 'open') {
     const intake=store.intakes().find(item=>item.id===args[1]);
-    if(intake?.temporalAdmission){const {openGoalWorkers}=await import('./herdr-view.ts');console.log(output().json(await openGoalWorkers(store,intake.id),2));}
+    if(intake?.temporalAdmission){const {openGoalWorkers}=await import('./work/goal-workers.ts');console.log(output().json(await openGoalWorkers(store,intake.id),2));}
     else console.log(await openWorkerView(store,state,args[1]!));
   } else if (command === 'intake') {
     const file=resolve(args[1]!);
@@ -1103,18 +1105,18 @@ try {
     const project=start?.project??loadProject(file,undefined,state);
     if(delegatedOwner)assertDelegatedProject(store,delegatedOwner.owner!,project);
     const actingAs=(superagentContext??delegatedOwner)?.actor.name;
-    const reachWarnings=actingAs?await (await import('./superagent-start-reach.ts')).checkIdentityReach(state,actingAs):[];
-    const {uncommittedProjectFile}=await import('./project-setup-findings.ts');
+    const reachWarnings=actingAs?await (await import('./superagent/superagent-start-reach.ts')).checkIdentityReach(state,actingAs):[];
+    const {uncommittedProjectFile}=await import('./project/project-setup-findings.ts');
     const uncommitted=uncommittedProjectFile(project.repo,file,project.target);
     if(uncommitted)console.error(output().text(
       `Warning: ${JSON.stringify(uncommitted.path)} differs from the committed version on ${project.target}. Commit it to align the project file with the delivery branch.`));
-    if(!start)(await import('./dashboard-actions.ts')).rememberProjectFile(state,project.id,file);
+    if(!start)(await import('./dashboard/dashboard-actions.ts')).rememberProjectFile(state,project.id,file);
     const previous = args[3] ? store.intake(args[3]) : undefined;
-    if(start&&previous)(await import('./superagent-start.ts')).retrySuperagentStart(state,start,previous);
+    if(start&&previous)(await import('./superagent/superagent-start.ts')).retrySuperagentStart(state,start,previous);
     const retried = options.get('retry-from');
     if(previous&&retried)throw Error('Run again starts a fresh intake.');
     const reportFile=options.get('retry-report');
-    let report:import('./temporal-workflow-reports.ts').TemporalReportSnapshot|undefined;
+    let report:import('./work/temporal-workflow-reports.ts').TemporalReportSnapshot|undefined;
     if(reportFile){
       if(!retried)throw Error('A retry report needs the original Run again goal and ticket.');
       try{report=JSON.parse(readFileSync(reportFile,'utf8'));}catch{/* The retained report may still be available. */}
@@ -1153,7 +1155,12 @@ try {
         store.completeSelection(request.revision, project.id);
       }
       if (previous && store.intake(previous.id).revision !== previous.revision) throw new Error('Stale intake revision');
-      const {recordOwnerHold}=await import('./superagent-actions.ts');
+      // A shell the worker does not match cannot run the planning turn: refuse before anything is stored (#1014).
+      if(!(continuing&&goAfterStart(previous!,message))){
+        const {assertRunnerNativeEnvironment}=await import('./agents/chat.ts');
+        assertRunnerNativeEnvironment(store);
+      }
+      const {recordOwnerHold}=await import('./superagent/superagent-actions.ts');
       const ownerReply=previous&&(continuing||!previous.pending)?recordOwnerHold(state,previous.id,undefined,undefined,'planning',ownerActor()):undefined;
       const selected=branch?await deliveryProject(store,project,branch):retainedProject;
       let intake = previous;
@@ -1182,7 +1189,7 @@ try {
       let result = intake;
       if(!intake.temporalAdmission){
         console.error(`Planning turn retained as intake ${intake.id}.`);
-        const {processTemporalConsoleTurn}=await import('./temporal-delegation.ts');
+        const {processTemporalConsoleTurn}=await import('./work/temporal-delegation.ts');
         result=await processTemporalConsoleTurn(store,state,intake.id,new AbortController().signal);
       }
       const { temporalTurnInvocation: _invocation, ...visible } = result;
@@ -1203,11 +1210,11 @@ try {
       };
       if (result.ready && result.start && !result.temporalAdmission) {
         // A settled brief the human asked to have built starts at once, as in the native Orchestrator.
-        const { delegateSelectedTemporalIntake } = await import('./temporal-delegation.ts');
+        const { delegateSelectedTemporalIntake } = await import('./work/temporal-delegation.ts');
         const receipt = await delegateSelectedTemporalIntake(store, state, result.id, result.revision, yoloFlag);
         printReply({ ...visible, started: receipt, next: `crucible status --intake ${result.id}${stateSuffix}` });
       } else if(result.temporalAdmission){
-        const {temporalConversationStatus}=await import('./temporal-assignment-status.ts');
+        const {temporalConversationStatus}=await import('./work/temporal-assignment-status.ts');
         const status=await temporalConversationStatus(store,result.id,process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233');
         printReply({...visible,started:status&&'tickets' in status?{tickets:status.tickets}:{},status,
           next:`crucible status --intake ${result.id}${stateSuffix}`});
@@ -1218,9 +1225,9 @@ try {
       }
     }
   } else if (command === 'conversation') {
-    const { temporalConversationStatus } = await import('./temporal-assignment-status.ts');
+    const { temporalConversationStatus } = await import('./work/temporal-assignment-status.ts');
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
-    const {superagentSees}=await import('./superagent-cli.ts');
+    const {superagentSees}=await import('./superagent/superagent-cli.ts');
     const conversations = await Promise.all((args[1] ? [store.intake(args[1])] : store.intakes())
       .filter(intake=>superagentSees(superagentContext,intake))
       .map(async intake => {
@@ -1231,34 +1238,34 @@ try {
     console.log(output().json(args[1] ? conversations[0] : conversations,2));
   } else if (command === 'delegate') {
     const revision = Number(args[2]);
-    const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
+    const {delegateSelectedTemporalIntake}=await import('./work/temporal-delegation.ts');
     const actingAs=(superagentContext??delegatedOwner)?.actor.name;
-    const reachWarnings=actingAs?await (await import('./superagent-start-reach.ts')).checkIdentityReach(state,actingAs):[];
+    const reachWarnings=actingAs?await (await import('./superagent/superagent-start-reach.ts')).checkIdentityReach(state,actingAs):[];
     for(const line of jsonOutput?[]:reachWarnings)console.error(output().text(line));
     const dispatchAsIs=options.has('dispatch-as-is'),delegate=(ownerStart:boolean)=>
       delegateSelectedTemporalIntake(store,state,args[1]!,revision,yoloFlag,dispatchAsIs,ownerStart);
     // The owner's start (dashboard or terminal) answers the plan's planning hold (#38).
-    const {ownerStartsPlan}=await import('./superagent-actions.ts');
+    const {ownerStartsPlan}=await import('./superagent/superagent-actions.ts');
     const delegated=superagentContext?await delegate(false):await ownerStartsPlan(state,store,args[1]!,dispatchAsIs,delegate,ownerActor());
     console.log(output().json(reachWarnings.length&&delegated&&typeof delegated==='object'&&!Array.isArray(delegated)?{...delegated,warnings:reachWarnings}:delegated,2));
   } else if (temporalIntakeCommand) {
     const intake = options.get('intake')!;
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
     const { historyUnavailable, inspectTemporalIntake, missingHistory, requestTemporalControl, requestTemporalNarrowing, requestTemporalRecheck,
-      statusReadbackUnavailable } = await import('./temporal-assignment-status.ts');
+      statusReadbackUnavailable } = await import('./work/temporal-assignment-status.ts');
     if (command === 'run') {
-      const { restoreTemporalWorker } = await import('./temporal-delegation.ts');
+      const { restoreTemporalWorker } = await import('./work/temporal-delegation.ts');
       const restored = await restoreTemporalWorker(store, state, intake);
       // A settled plan whose start was never issued or ended has no worker to restore: run starts it from the same plan (public #64).
-      const {unissuedStart}=await import('./intake-workflow.ts');
+      const {unissuedStart}=await import('./work/intake-workflow.ts');
       const plan = store.intake(intake);
       // Only the owner, or an identity the owner delegated this project to, starts it: a superagent's default `restart` permission
       // restores the worker and nothing more, and a start grant answers the plan's planning event.
       const planProject=store.projects().find(item=>item.id===plan.project);
       if (!superagentContext && unissuedStart(plan) && store.temporalRouteForIntake(intake)) {
         if (delegatedOwner) { if (!planProject) throw new Error(`The project of ${intake} is not registered, so the start cannot be checked against your owner authority.`); assertDelegatedProject(store, delegatedOwner.owner!, planProject); }
-        const {delegateSelectedTemporalIntake}=await import('./temporal-delegation.ts');
-        const reachWarnings=delegatedOwner?await (await import('./superagent-start-reach.ts')).checkIdentityReach(state,delegatedOwner.actor.name):[];
+        const {delegateSelectedTemporalIntake}=await import('./work/temporal-delegation.ts');
+        const reachWarnings=delegatedOwner?await (await import('./superagent/superagent-start-reach.ts')).checkIdentityReach(state,delegatedOwner.actor.name):[];
         if(!jsonOutput)for(const line of reachWarnings)console.error(output().text(line));
         try {
           const started = await delegateSelectedTemporalIntake(store, state, intake, plan.revision, yoloFlag);
@@ -1274,8 +1281,8 @@ try {
         console.log(output().json({engine:'temporal',intake,worker:'ready',...startNote},2));
       }
     } else if (command === 'status') {
-      const {noWorker,workerStartCommand}=await import('./worker-supervision.ts');
-      const {TemporalConnectionError}=await import('./temporal-rpc.ts');
+      const {noWorker,workerStartCommand}=await import('./runtime/worker-supervision.ts');
+      const {TemporalConnectionError}=await import('./work/temporal-rpc.ts');
       let goalRunning: boolean | undefined;
       let unreachable: string | undefined;
       const status = await inspectTemporalIntake(store, intake, address, args[3], {
@@ -1290,7 +1297,7 @@ try {
       });
       const {control,...details}='control' in status?status:{...status,control:undefined};
       const {controlRevision,revision:_appliedRevision,...controlState}=control??{};
-      const {goalOrchestrator}=await import('./goal-orchestrator.ts');
+      const {goalOrchestrator}=await import('./work/goal-orchestrator.ts');
       const report=output().json({...details,orchestrator:goalOrchestrator(store,intake),...(control?{controlRevision,control:controlState}:{}),release:activeRelease(state),...(jsonOutput?{cost:invocationSpendReport(state,store,[store.intake(intake)],!!(superagentContext?.scope?.project||superagentContext?.scope?.goal)),remoteWriterRequests:remoteWriterStatus(intake)}:{})},2);
       if (unreachable) {
         console.error(`Temporal is not reachable at ${unreachable}. Showing the last recorded state. Restore the Temporal connection first.`);
@@ -1300,7 +1307,7 @@ try {
         if (!store.runnerIsAlive()) console.error(unreachable
           ? `Then start the worker with ${workerStartCommand(state,intake)}.`
           : `${noWorker}. To start it, run ${workerStartCommand(state,intake)}.`);
-        const {lastWorkerExit,workerEvents}=await import('./worker-log.ts');
+        const {lastWorkerExit,workerEvents}=await import('./runtime/worker-log.ts');
         const lastExit=lastWorkerExit(workerEvents(state));
         if(lastExit) console.error(lastExit);
       }
@@ -1308,13 +1315,13 @@ try {
     } else if (command === 'cancel') {
       console.log(output().json(await requestTemporalControl(store,intake,address,{kind:'cancel',outcome:args[3]}),2));
     } else if (command === 'retry') {
-      const {retryFaultedTicket}=await import('./owner-ways.ts');
+      const {retryFaultedTicket}=await import('./superagent/owner-ways.ts');
       console.log(output().text(await retryFaultedTicket(state,store,intake,args[3]!,address)));
     } else if (command === 'narrow') {
       console.log(output().json(await requestTemporalNarrowing(store,intake,address,args[3]!),2));
     } else if (command === 'revoke') {
       // The owner's Override on a decided ticket: the decision is revoked and the ticket asks how to continue (#76).
-      const {requestTemporalAnswer}=await import('./temporal-assignment-status.ts'),{auditSuperagentCommand}=await import('./superagent-actions.ts');
+      const {requestTemporalAnswer}=await import('./work/temporal-assignment-status.ts'),{auditSuperagentCommand}=await import('./superagent/superagent-actions.ts');
       const applied=await requestTemporalAnswer(store,intake,address,args[3],{decision:args[4]!},
         (action,decision)=>auditSuperagentCommand(state,ownerActor(),action,undefined,decision,'ok',delegatedOwner?'owner':undefined));
       console.log(output().json({intake,outcome:args[3],decision:args[4],status:applied==='override'?'revoked':applied},2));
@@ -1324,7 +1331,7 @@ try {
         const event=options.get('event');
         if(!event){
           // The recheck permission covers a held ticket whether or not a watcher event was enrolled for this identity (public #56).
-          const {superagentText}=await import('./superagent-actions.ts'),{WatchQueue}=await import('./watch-queue.ts');
+          const {superagentText}=await import('./superagent/superagent-actions.ts'),{WatchQueue}=await import('./superagent/watch-queue.ts');
           const reason=superagentText(options.get('reason'),'The reason (--reason <text>)',superagentContext.token);
           const queue=new WatchQueue(state,{busyMs:750});
           let result:Awaited<ReturnType<typeof requestTemporalRecheck>>|undefined;
@@ -1338,7 +1345,7 @@ try {
               queue.superagents.record({superagent:superagentContext.actor.name,action:'recheck',decision:'Re-check the same candidate.',reason,
                 goal:intake,outcome,result:result.status==='recheck-requested'?'ok':'failed'});
             }else{
-              const {superagentRecheck}=await import('./superagent-cli.ts'),actor=superagentContext.actor;
+              const {superagentRecheck}=await import('./superagent/superagent-cli.ts'),actor=superagentContext.actor;
               // The permission and scope check already passed: enrol the caller even if the hold predates its registration.
               queue.superagents.enrolHold(held,actor);
               queue.superagents.claim(held,actor);
@@ -1349,7 +1356,7 @@ try {
                   goal:intake,outcome,result:'ok'});
               }catch(error){
                 // Only a refusal (or an error before the decision was recorded) leaves nothing in flight; a failure while it was being applied keeps the fence.
-                const {recordedDecisionFailures}=await import('./superagent-actions.ts');
+                const {recordedDecisionFailures}=await import('./superagent/superagent-actions.ts');
                 if(!(error&&typeof error==='object'&&recordedDecisionFailures.has(error))){
                   const work=queue.superagents.event(held,actor).work;
                   if(work?.claim_name===actor.name&&work.claim_run===actor.run&&work.handled==null)queue.superagents.release(held,actor);
@@ -1360,7 +1367,7 @@ try {
           }finally{queue.close();}
           if(result?.status==='not-applicable'){console.error(result.reason);process.exitCode=1;}
         }else{
-        const {WatchQueue}=await import('./watch-queue.ts'),{superagentRecheck}=await import('./superagent-cli.ts');
+        const {WatchQueue}=await import('./superagent/watch-queue.ts'),{superagentRecheck}=await import('./superagent/superagent-cli.ts');
         const queue=new WatchQueue(state,{busyMs:750});
         try{
           const target=queue.superagents.event(event,superagentContext.actor);
@@ -1369,7 +1376,7 @@ try {
         }finally{queue.close();}
         }
       }else{
-        const {recordOwnerHold}=await import('./superagent-actions.ts');
+        const {recordOwnerHold}=await import('./superagent/superagent-actions.ts');
         const record=recordOwnerHold(state,intake,outcome,undefined,outcome?'ticket':'final-review',ownerActor());
         const result=await requestTemporalRecheck(store,intake,address,outcome);
         console.log(output().json({...result,intake,outcome},2));
@@ -1387,29 +1394,29 @@ try {
       const control = command === 'amend'
         ? { kind: 'amend' as const, expectedRevision, updateId, instruction: readFileSync(args[5]!, 'utf8'), outcome: args[6] }
         : { kind: command as 'pause'|'resume', expectedRevision, updateId, outcome: args[5] };
-      const {recordOwnerHold}=await import('./superagent-actions.ts');
+      const {recordOwnerHold}=await import('./superagent/superagent-actions.ts');
       const record=control.kind==='amend'?recordOwnerHold(state,intake,control.outcome,undefined,'ticket',ownerActor()):undefined;
       console.log(output().json(await requestTemporalControl(store,intake,address,control),2));
       if(control.kind==='amend')record?.('amend',control.instruction,undefined);
     }
   } else if (command === 'continue-dependants') {
     // The owner's Continue on Needs you: the retained plan of a delivered rerun's dependent tickets starts with their original briefs (#76).
-    const {continueDependants}=await import('./owner-ways.ts');
+    const {continueDependants}=await import('./superagent/owner-ways.ts');
     console.log(output().text(await continueDependants(state,store,args[1]!,ownerActor(),yoloFlag)));
   } else if (command === 'discard' || command === 'dismiss') {
     const result=await retireIntake(store,store.intake(args[1]!),command);
     if(!result.ok)throw Error(result.message);
     console.log(output().text(result.message));
   } else if (command === 'status') {
-    const { activeWorkerIntake,temporalConversationStatus } = await import('./temporal-assignment-status.ts');
-    const {superagentSees}=await import('./superagent-cli.ts');
+    const { activeWorkerIntake,temporalConversationStatus } = await import('./work/temporal-assignment-status.ts');
+    const {superagentSees}=await import('./superagent/superagent-cli.ts');
     if(!store.runnerIsAlive()){
       const intake=await activeWorkerIntake(store).catch(error=>{
         console.error(`Could not confirm active work. ${String(error)}`);
       });
       if(intake &&superagentSees(superagentContext,store.intake(intake))&&!store.runnerIsAlive()){
-        const {noWorker,restartStatus,workerStartCommand}=await import('./worker-supervision.ts');
-        const {lastWorkerExit,workerEvents}=await import('./worker-log.ts');
+        const {noWorker,restartStatus,workerStartCommand}=await import('./runtime/worker-supervision.ts');
+        const {lastWorkerExit,workerEvents}=await import('./runtime/worker-log.ts');
         const events=workerEvents(state);
         const recovery=restartStatus(events);
         if(recovery) console.error(recovery);
@@ -1420,14 +1427,14 @@ try {
     }
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
     const visible=store.intakes().filter(intake=>superagentSees(superagentContext,intake));
-    const {goalOrchestrator}=await import('./goal-orchestrator.ts');
+    const {goalOrchestrator}=await import('./work/goal-orchestrator.ts');
     const goals=await Promise.all(visible.map(async intake => ({ intake: intake.id, project: intake.project,
       ...(intake.release?{release:intake.release}:{}),orchestrator:goalOrchestrator(store,intake.id),
       status: intake.temporalAdmission || (intake.pending && intake.temporalTurn)
         ? await temporalConversationStatus(store,intake.id,address,undefined,{readOnly}) : store.goalStatus(intake.id) })));
     console.log(output().json({release:activeRelease(state),goals,...(jsonOutput?{cost:invocationSpendReport(state,store,visible,!!(superagentContext?.scope?.project||superagentContext?.scope?.goal)),remoteWriterRequests:remoteWriterStatus()}:{})},2));
   } else if (command === 'backfill-acceptance') {
-    const {backfillTicketAcceptance}=await import('./tickets.ts');
+    const {backfillTicketAcceptance}=await import('./work/tickets.ts');
     const apply=applyBackfill;
     const changes=await backfillTicketAcceptance(store,{apply});
     if(!apply)console.log('Dry run. Use --apply to update the checkboxes shown below.');
@@ -1440,17 +1447,17 @@ try {
     console.log(lines.length?output().text(lines.join('\n')):'No acceptance boxes to update.');
   } else if (command === 'cleanup') {
     const project = args[1] ? loadProject(resolve(args[1]),undefined,state) : await prepareProject(process.cwd(), store);
-    const { cleanupProjectWorktrees, formatCleanupResults } = await import('./worktree-cleanup.ts');
+    const { cleanupProjectWorktrees, formatCleanupResults } = await import('./work/worktree-cleanup.ts');
     console.log(formatCleanupResults(await cleanupProjectWorktrees(store, state, project)));
     if (project.codebaseMemory !== false) {
-      const { pruneOrphanCodebaseMemory } = await import('./worktree-cleanup.ts');
+      const { pruneOrphanCodebaseMemory } = await import('./work/worktree-cleanup.ts');
       const pruned = await pruneOrphanCodebaseMemory(state, message => console.warn(message));
       if (pruned.length) console.log(`Removed ${pruned.length} orphaned Codebase Memory graph${pruned.length === 1 ? '' : 's'}.`);
     }
   } else if (command === 'release') {
     // Frees the repository from this state so another state folder can use it; refuses while work is unfinished.
     const project = loadProject(resolve(args[1] ?? projectFileName(process.cwd())),undefined,state);
-    const { releaseRepository } = await import('./repository-release.ts');
+    const { releaseRepository } = await import('./work/repository-release.ts');
     const result = await releaseRepository(store, project);
     console.log(result.reason);
     if (!result.released) process.exitCode = 1;
@@ -1475,7 +1482,7 @@ try {
     const project=start?.project??loadProject(file,undefined,state);
     if(delegatedOwner)assertDelegatedProject(store,delegatedOwner.owner!,project);
     const actingAs=(superagentContext??delegatedOwner)?.actor.name;
-    const reachWarnings=actingAs?await (await import('./superagent-start-reach.ts')).checkIdentityReach(state,actingAs):[];
+    const reachWarnings=actingAs?await (await import('./superagent/superagent-start-reach.ts')).checkIdentityReach(state,actingAs):[];
     if(reachWarnings.length&&!jsonOutput)for(const line of reachWarnings)console.error(output().text(line));
     ensureTemporalRoute(store, project);
     {
@@ -1491,7 +1498,7 @@ try {
           : store.createIntake(project.id,brief.outcome,{brief:capturedBrief,project:selected,requestedIssue});
       }catch(error){await discardCreatedDelivery(store,selected);throw error;}
       retainCreatedDelivery(selected);
-      const { delegateSelectedTemporalIntake } = await import('./temporal-delegation.ts');
+      const { delegateSelectedTemporalIntake } = await import('./work/temporal-delegation.ts');
       try {
         const receipt = await delegateSelectedTemporalIntake(store, state, intake.id, intake.revision, yoloFlag);
         const trackerNotice=requestedIssueNotice(project,intake.requestedIssue);
@@ -1508,9 +1515,9 @@ try {
 } catch (error) {
   const audited=superagentContext??delegatedOwner;
   if(audited){
-    const {auditError}=await import('./superagent-cli.ts');
+    const {auditError}=await import('./superagent/superagent-cli.ts');
     const message=auditError(error,audited.token);
-    const {auditSuperagentCommand}=await import('./superagent-actions.ts');
+    const {auditSuperagentCommand}=await import('./superagent/superagent-actions.ts');
     auditSuperagentCommand(state,audited.actor.name,commandName,options.get('event'),message,
       error instanceof SuperagentStartRefused?'refused':'failed',delegatedOwner?'owner':undefined);
     console.error(output().text(message));

@@ -1,13 +1,13 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { copilotCommand, copilotIntakeCommand } from '../src/copilot.ts';
-import { copilotSessionArgs } from '../src/copilot-session.ts';
-import { captureInstructions } from '../src/engineering-skills.ts';
-import { roleInvocationPolicy } from '../src/role-invocation-policy.ts';
-import { loadProject } from '../src/project.ts';
+import { copilotCommand, copilotIntakeCommand } from '../src/agents/copilot.ts';
+import { copilotSessionArgs } from '../src/agents/copilot-session.ts';
+import { captureInstructions } from '../src/contracts/engineering-skills.ts';
+import { roleInvocationPolicy } from '../src/guard/role-invocation-policy.ts';
+import { loadProject } from '../src/project/project.ts';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 

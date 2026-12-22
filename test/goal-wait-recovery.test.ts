@@ -6,12 +6,14 @@ import {randomBytes} from 'node:crypto';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {test,type TestContext} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
-import {deliveryState} from '../src/delivery-start.ts';
-import {unresolvedGoalDependencies} from '../src/goal-dependencies.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
+import {deliveryState} from '../src/project/delivery-start.ts';
+import {unresolvedGoalDependencies} from '../src/work/goal-dependencies.ts';
 import {startGoalWaiters} from '../src/temporal/planning-recovery.ts';
+import {startRoutedIntakeTurn} from '../src/temporal/assignment-client.ts';
 import {fixtureGit} from './superagent-fixture.ts';
 
 const binding={namespace:'fixture',taskQueue:'fixture',address:'127.0.0.1:7233'};
@@ -181,7 +183,7 @@ test('a start refused only by an activation in progress does not age while the u
 // Live run: "Once subtract is delivered, add divide" in the same project; the planner never saw the other goal and asked for its job ID every turn.
 test('the planning context lists the project\'s other open and recent goals with their status (live run)',async t=>{
   const {state,store,planned,running,deliver}=setup(t);
-  const {projectGoalsContext}=await import('../src/goal-dependencies.ts');
+  const {projectGoalsContext}=await import('../src/work/goal-dependencies.ts');
   const request=planned('Add divide, once subtract is delivered',[],false);
   const listed=()=>projectGoalsContext(store,state,store.intake(request.id));
   assert.deepEqual(listed()?.map(({id,status})=>({id,status})),[{id:running.id,status:'running'}],'the request itself is not listed');
@@ -200,7 +202,7 @@ test('the planning context lists the project\'s other open and recent goals with
 // Round-3 review of #61-64 (L2): the planner depends on a goal the context lists as planning; it has no admission yet.
 test('a plan that depends on a goal that is still planning waits for it and starts once it is delivered (live run)',async t=>{
   const {state,store,planned,running,deliver}=setup(t);
-  const {projectGoalsContext}=await import('../src/goal-dependencies.ts');
+  const {projectGoalsContext}=await import('../src/work/goal-dependencies.ts');
   const draft=planned('Subtract two numbers',[],false);
   const plan=planned('Divide, once subtract is delivered',[draft.id],true);
   assert.equal(projectGoalsContext(store,state,plan)?.find(goal=>goal.id===draft.id)?.status,'planning');
@@ -252,11 +254,45 @@ test('the owner starting a plan that already waits on the goal answers its go qu
 
 test('the planning context shows a goal whose delivery start was cancelled as ended, not running (live run)',async t=>{
   const {state,store,planned}=setup(t);
-  const {projectGoalsContext}=await import('../src/goal-dependencies.ts');
+  const {projectGoalsContext}=await import('../src/work/goal-dependencies.ts');
   const other=planned('Another goal',[],true),request=planned('Dependent',[],false);
   const admission=store.recordTemporalAdmission(other.id,{...binding,revision:other.revision,workflowType:'goalWorkflow',fingerprint:'cancelled'});
   assert.ok(store.claimTemporalStart(other.id,admission.workflowId));
   assert.ok(store.markDeliveryStartCancellation(store.intake(other.id)));
   assert.equal(store.intake(other.id).temporalAdmission?.cancelStartRequested,true,admission.workflowId);
   assert.equal(projectGoalsContext(store,state,store.intake(request.id))?.find(goal=>goal.id===other.id)?.status,'ended');
+});
+
+// A delivery holds this lock across awaits in the worker process that also starts goals. Each step of a start that waited
+// for it synchronously kept the delivery from ever releasing it (#1013).
+test('every step of a start lets a delivery holding the repository lock in the same process finish',async t=>{
+  const {repo,store}=setup(t);
+  using holder=new DatabaseSync(join(repo,'.git','herdr-factory-owner.sqlite'));
+  let released=0,timer:NodeJS.Timeout|undefined;
+  const hold=()=>{
+    holder.exec('BEGIN IMMEDIATE');
+    timer=setTimeout(()=>{holder.exec('COMMIT');released++;},100);
+  };
+  t.after(()=>{clearTimeout(timer);});
+  const {recordTemporalAdmission}=store;
+  let record=0;
+  store.recordTemporalAdmission=(...args)=>{
+    const recorded=recordTemporalAdmission.apply(store,args);
+    // The claim that follows the first record meets a new holder.
+    if(!record++)hold();
+    return recorded;
+  };
+  const runId='01920000-0000-7000-8000-000000000001';
+  let started:{workflowId:string;taskQueue:string;memo:unknown}|undefined;
+  const handle={describe:async()=>{hold();return {workflowId:started!.workflowId,runId,type:'intakeTurnWorkflow',taskQueue:started!.taskQueue,
+    memo:started!.memo,status:{name:'RUNNING'}};}};
+  const client={options:{namespace:'fixture'},connection:{options:{address:binding.address}},withDeadline:(_:number,run:()=>unknown)=>run(),
+    start:async(_type:string,request:NonNullable<typeof started>)=>{started=request;return handle;},getHandle:()=>handle,
+  } as unknown as Parameters<typeof startRoutedIntakeTurn>[0];
+  const intake=store.createIntake('fixture','Plan while another ticket delivers');
+  hold();
+  await startRoutedIntakeTurn(client,store,intake.id,intake.revision,'fixture',{id:'turn',directory:join(repo,'turn'),cwd:repo,executable:process.execPath,args:[],timeoutMs:1000});
+  assert.equal(released,3);
+  assert.equal(store.intake(intake.id).temporalTurn?.startIssued,true);
+  assert.equal(store.intake(intake.id).temporalTurn?.runId,runId);
 });

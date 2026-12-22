@@ -1,0 +1,1 @@
+- A role's JSON result that escapes an apostrophe as `\'` is read instead of being thrown away, so a passed review no longer blocks its goal. When a reply looks like JSON but does not parse, the reminder says what is wrong. (#1024)

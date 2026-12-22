@@ -6,6 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {command, installRelease, prepareHerdrCore, prepareWorkspace, releasePlan, requireActionsRunner, timing, workspace} from './ci-release-upgrade.mjs';
 import {findingsLedger, legProject, newerRelease, protocolChange, readRoles, settled, withoutAgentBinding, workersByRole, writeLegResult} from './ci-windows-legs.mjs';
+import {sourceModule} from './source-module.mjs';
 
 /*
  * CI leg of #909: crucible update with a goal in flight on the previous release. Public #13, #24, #51 and #64 came from updates over
@@ -31,7 +32,7 @@ const dashboardPort = 18241;
 
 /** The probe: what the owner reads from this install, printed as one JSON line. Runs as its own process per read. */
 async function probe(checkout, state) {
-  const at = name => import(pathToFileURL(join(checkout, 'src', name)).href);
+  const at = name => import(pathToFileURL(sourceModule(join(checkout, 'src'), name)).href);
   const {DashboardData} = await at('dashboard-data.ts');
   const {FactoryStore} = await at('store.ts');
   const data = new DashboardData(state, 'http://127.0.0.1/');
@@ -89,7 +90,7 @@ async function run() {
   requireActionsRunner();
   const started = performance.now();
   const plan = await releasePlan();
-  const {compareReleaseVersions} = await import('../../src/release-version.ts');
+  const {compareReleaseVersions} = await import('../../src/contracts/release-version.ts');
   const previousTag = newerRelease(plan.stable, plan.canary, compareReleaseVersions);
   console.log(`Previous release ${previousTag}; candidate ${plan.candidate.tag} at ${plan.commit}`);
   // The leg runs the candidate's workspace code (the Temporal service fixture, the oracle) and needs its dependencies and the Temporal CLI.
@@ -97,7 +98,7 @@ async function run() {
   const herdrCore = prepareHerdrCore();
   const {service} = await import('../temporal/service.mjs');
   const {stuckStates} = await import('../temporal/stuck-state-oracle.mjs');
-  const {installedWorkerProtocol, workerProtocol} = await import('../../src/update-carry-over.ts');
+  const {installedWorkerProtocol, workerProtocol} = await import('../../src/install/update-carry-over.ts');
 
   // The candidate's protocol must be readable (protocolChange throws otherwise). The previous release's comes from its tag when the
   // workspace holds it, which skips the whole install on a bump; otherwise the install is read once it exists.

@@ -7,9 +7,9 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {setTimeout} from 'node:timers/promises';
-import {inspectWorkerJob} from '../src/windows-job.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
+import {inspectWorkerJob} from '../src/platform/windows-job.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 
 test('completed native worker stops its owned child without terminal input',async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-native-shutdown-')),id=crypto.randomUUID();

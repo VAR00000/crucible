@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {RoutedCopilotPromptBinding} from './copilot-routed-prompt.ts';
@@ -19,7 +19,7 @@ export function copilotEffortPlugin(root:string,phase:EffortPhase,workspace:stri
   import {fileURLToPath} from 'node:url';
   import {createHash} from 'node:crypto';
   import {setTimeout as delay} from 'node:timers/promises';
-  const ownIdentity=async()=>{const {processIdentity}=await import(${JSON.stringify(new URL('../../src/process-identity.ts',import.meta.url).href)});return processIdentity(process.pid);};
+  const ownIdentity=async()=>{const {processIdentity}=await import(${JSON.stringify(new URL('../../src/platform/process-identity.ts',import.meta.url).href)});return processIdentity(process.pid);};
   const root=${JSON.stringify(diagnostics)},phase=${JSON.stringify(phase)},workspace=${JSON.stringify(workspace)};
   const routed=${JSON.stringify(routed)};
   const record=(name,value)=>{const file=join(root,phase+'-'+name+'.json');writeFileSync(file+'.tmp',JSON.stringify(value));renameSync(file+'.tmp',file);};

@@ -4,10 +4,10 @@ import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {GitDelivery} from '../src/git.ts';
-import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
-import {validateIntakeReply} from '../src/planning.ts';
-import {conformanceDescriptions,conformanceFindings,conformanceGuidance,fileConformanceTickets,securityAssignment,securitySectionFindings,validSecurity,type SecurityReview} from '../src/review-obligations.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/checks/invariant-verdict.ts';
+import {validateIntakeReply} from '../src/work/planning.ts';
+import {conformanceDescriptions,conformanceFindings,conformanceGuidance,fileConformanceTickets,securityAssignment,securitySectionFindings,validSecurity,type SecurityReview} from '../src/checks/review-obligations.ts';
 
 type Verdict={pass:boolean;status:string;findings:string[]};
 const activities:string='../src/temporal/activities.mjs';
@@ -99,9 +99,9 @@ test('conformance findings are read strictly, shown as follow-ups and filed once
 
 test('a ticket\'s Developer and Verifier receive the goal\'s security pass with their own rule',async t=>{
   const {FactoryStore}=await import('../src/store.ts');
-  const {captureInstructions}=await import('../src/engineering-skills.ts');
+  const {captureInstructions}=await import('../src/contracts/engineering-skills.ts');
   const {prepareRootAssignment}=await import('../src/temporal/root-assignment.ts');
-  const {suppliedAssignment}=await import('../src/invariant-verdict.ts');
+  const {suppliedAssignment}=await import('../src/checks/invariant-verdict.ts');
   const root=mkdtempSync(join(tmpdir(),'hf-security-assignment-')),repo=join(root,'repo');mkdirSync(repo);
   const store=new FactoryStore(join(root,'factory.sqlite'));
   t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
@@ -122,8 +122,8 @@ test('a ticket\'s Developer and Verifier receive the goal\'s security pass with 
 });
 
 test('a planner whose captured instructions ask for the security pass cannot settle a brief without it',async t=>{
-  const {captureInstructions}=await import('../src/engineering-skills.ts');
-  const {planningRequiresSecurity}=await import('../src/review-obligations.ts');
+  const {captureInstructions}=await import('../src/contracts/engineering-skills.ts');
+  const {planningRequiresSecurity}=await import('../src/checks/review-obligations.ts');
   const {retainIntakeReply}=await import(activities) as {retainIntakeReply:(directory:string)=>Promise<{finding?:string;correction?:true;path?:string}>};
   const root=mkdtempSync(join(tmpdir(),'hf-security-required-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
   const instructions=captureInstructions(root);

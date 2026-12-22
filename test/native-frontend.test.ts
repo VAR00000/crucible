@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -13,16 +13,16 @@ import {DatabaseSync} from 'node:sqlite';
 import {setTimeout} from 'node:timers/promises';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {GitDelivery} from '../src/git.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {GitDelivery} from '../src/project/git.ts';
 
-import {openNativeFactory} from '../src/native-tools.ts';
-import type {BackendSelection} from '../src/backend-config.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
+import type {BackendSelection} from '../src/agents/backend-config.ts';
 import {claimTestRunner as claimRunnerFor} from './runner-fixture.ts';
-import {currentSkillBundleIdentity,skillFreshnessDirectory} from '../src/skill-freshness.ts';
-import {MachineLeases} from '../src/machine-leases.ts';
+import {currentSkillBundleIdentity,skillFreshnessDirectory} from '../src/superagent/skill-freshness.ts';
+import {MachineLeases} from '../src/runtime/machine-leases.ts';
 
-const bridge=resolve('src/native-bridge.ts');
+const bridge=resolve('src/frontend/native-bridge.ts');
 
 for(const previousCli of ['copilot','codex'])test(`configured Copilot foreground uses its global tuple and owned lifetime after ${previousCli}`,async()=>{
  const f=await fixture(false),home=join(f.root,'copilot'),environment={COPILOT_HOME:home,COPILOT_EXECUTABLE:'must-not-use-env',HC_TERMINAL_ID:'owned-test-terminal',HERDR_APP_PATH:join(f.root,'no-desktop.exe')},release=claimRunnerFor(f.store,environment);
@@ -38,7 +38,7 @@ for(const previousCli of ['copilot','codex'])test(`configured Copilot foreground
   const selected=f.store.requestSelection(f.project,startup);f.store.completeSelection(selected.revision,f.project.id);
   const launched=join(f.root,'configured-launch.json');
   const script=`import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
-   import {nativeChat} from ${JSON.stringify(new URL('../src/native-frontend.ts',import.meta.url).href)};
+   import {nativeChat} from ${JSON.stringify(new URL('../src/frontend/native-frontend.ts',import.meta.url).href)};
    import childProcess from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';import {writeFileSync} from 'node:fs';
    Object.defineProperty(process.stdin,'isTTY',{value:true});Object.defineProperty(process.stdout,'isTTY',{value:true});
    const spawn=childProcess.spawn;childProcess.spawn=(executable,args,options)=>{writeFileSync(${JSON.stringify(launched)},JSON.stringify({executable,args}));return spawn(process.execPath,['--version'],options);};syncBuiltinESMExports();
@@ -71,7 +71,7 @@ test('an open Orchestrator can await delivery while an exclusive suite runs befo
  const foreground=`const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(ready)},'open');
    const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(delivery)}))clearInterval(timer);},20);`;
  const script=`import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
-   import {nativeChat} from ${JSON.stringify(new URL('../src/native-frontend.ts',import.meta.url).href)};
+   import {nativeChat} from ${JSON.stringify(new URL('../src/frontend/native-frontend.ts',import.meta.url).href)};
    import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';
    Object.defineProperty(process.stdin,'isTTY',{value:true});Object.defineProperty(process.stdout,'isTTY',{value:true});
    const spawn=cp.spawn;cp.spawn=(exe,args,options)=>exe==='mock-copilot.exe'?spawn(process.execPath,['-e',${JSON.stringify(foreground)}],options):spawn(exe,args,options);
@@ -154,8 +154,8 @@ for(const cli of ['copilot','codex'] as const)test(`a delayed ${cli} producer ca
   const other={...f.project,id:'q'},next=f.store.requestSelection(other,startup);f.store.completeSelection(next.revision,other.id);
   const selection=f.store.selection(),project=f.store.project(f.project.id),stale={...f.project,checks:[{...f.project.checks[0]!,name:'stale-check-must-not-win'}]};
   const script=`import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
-   import {nativeChat} from ${JSON.stringify(new URL('../src/native-frontend.ts',import.meta.url).href)};
-   import {nativeCodexChat} from ${JSON.stringify(new URL('../src/codex-frontend.ts',import.meta.url).href)};
+   import {nativeChat} from ${JSON.stringify(new URL('../src/frontend/native-frontend.ts',import.meta.url).href)};
+   import {nativeCodexChat} from ${JSON.stringify(new URL('../src/frontend/codex-frontend.ts',import.meta.url).href)};
    Object.defineProperty(process.stdin,'isTTY',{value:true});Object.defineProperty(process.stdout,'isTTY',{value:true});
    const store=new FactoryStore(${JSON.stringify(join(f.root,'factory.sqlite'))});
    try{${cli==='copilot'
@@ -326,7 +326,7 @@ for(const cli of ['copilot','claude'] as const)test(`${cli} Orchestrator launch 
    tools:[{name:'azure',kind:'mcp',access:'read'},{name:'absent',kind:'mcp',access:'read'},{name:'deployer',kind:'mcp',access:'write'}]}]};
   const launched=join(f.root,'launch.json');
   const script=`import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
-   import {nativeChat} from ${JSON.stringify(new URL('../src/native-frontend.ts',import.meta.url).href)};
+   import {nativeChat} from ${JSON.stringify(new URL('../src/frontend/native-frontend.ts',import.meta.url).href)};
    import childProcess from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';import {existsSync,readFileSync,writeFileSync} from 'node:fs';
    Object.defineProperty(process.stdin,'isTTY',{value:true});Object.defineProperty(process.stdout,'isTTY',{value:true});
    const spawn=childProcess.spawn;childProcess.spawn=(executable,args,options)=>{

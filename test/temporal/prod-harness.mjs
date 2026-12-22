@@ -9,12 +9,12 @@ import {Client} from '@temporalio/client';
 import * as activities from '../../src/temporal/activities.mjs';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import {connectTemporalWorker} from '../../src/temporal/worker-connection.mjs';
-import {formatCaseBlock} from '../../src/closed-cases.ts';
-import {DashboardData} from '../../src/dashboard-data.ts';
-import {loadProject} from '../../src/project.ts';
+import {formatCaseBlock} from '../../src/checks/closed-cases.ts';
+import {DashboardData} from '../../src/dashboard/dashboard-data.ts';
+import {loadProject} from '../../src/project/project.ts';
 import {FactoryStore} from '../../src/store.ts';
-import {hashSuperagentToken,superagentDefaults} from '../../src/superagent-queue.ts';
-import {watchObservation} from '../../src/watch-events.ts';
+import {hashSuperagentToken,superagentDefaults} from '../../src/superagent/superagent-queue.ts';
+import {watchObservation} from '../../src/superagent/watch-events.ts';
 import {cliDouble,fixture,fixtureGit} from '../superagent-fixture.ts';
 import {acquireFixtureGoalSlot,factoryWorkflows,service} from './service.mjs';
 
@@ -73,14 +73,15 @@ export async function scenario(t,{tool='codex',modules={}}={}){
     ...modules,
   },token,state,{HERDR_TEMPORAL_ADDRESS:server.address,HERDR_TEMPORAL_NAMESPACE:server.namespace});
 
-  // Scripted Orchestrator replies, one per planning turn; delivery roles wait until the scenario ends.
+  // Scripted Orchestrator replies, one per planning turn (or a function that returns one, or an invocation failure); delivery roles wait until the scenario ends.
   const replies=[],prompts=[],roles=[],deliver=[];
   const executeInvocation=async invocation=>{
     const context=Context.current();
     mkdirSync(invocation.directory,{recursive:true});
     // Planning turns run in <state>/invocations/<id>; delivery roles run under the goal's artifacts.
     if(basename(dirname(invocation.directory))==='invocations'){
-      const reply=replies.shift();
+      const scripted=replies.shift(),reply=typeof scripted==='function'?await scripted(invocation):scripted;
+      if(reply?.failureCode)return reply;
       if(!reply)throw ApplicationFailure.nonRetryable('No scripted planning reply is left');
       prompts.push(invocation.stdin??'');
       writeFileSync(join(invocation.directory,'stdout.log'),JSON.stringify(reply));

@@ -5,9 +5,9 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { LESSONS_FILE, lessonsOverCap, promoteLesson, readLessons } from '../src/lessons.ts';
-import { lessonInstruction } from '../src/findings-ledger.ts';
-import type { Project } from '../src/project.ts';
+import { LESSONS_FILE, lessonsOverCap, promoteLesson, readLessons } from '../src/checks/lessons.ts';
+import { lessonInstruction } from '../src/checks/findings-ledger.ts';
+import type { Project } from '../src/project/project.ts';
 import { preparePolicy } from '../src/temporal/policy.mjs';
 
 const lessons = (count: number) => '# Lessons\n' + Array.from({ length: count - 1 }, (_, index) => `- Lesson ${index + 1} (#${index + 1})`).join('\n') + '\n';

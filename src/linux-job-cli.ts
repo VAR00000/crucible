@@ -1,4 +1,4 @@
-import {checkRecordDirectory} from './check-records.ts';
+import {checkRecordDirectory} from './checks/check-records.ts';
 import {spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {closeSync,existsSync,lstatSync,readlinkSync,mkdirSync,openSync,readFileSync,readdirSync,renameSync,rmdirSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
@@ -6,8 +6,8 @@ import {hostname} from 'node:os';
 import {basename,dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {attachJob,inspectJob,jobMembers,jobMembership,keepJob,kernelName,linuxJobDirectory,lockAnyUntilExit,
-  processExited,unlock,waitForExit,type ProcessRef} from './linux-job.ts';
-import {linuxProcessEnded,linuxProcessStartedAt,linuxProcessIdentity,listLinuxProcesses,readLinuxProcess} from './linux-process-identity.ts';
+  processExited,unlock,waitForExit,type ProcessRef} from './platform/linux-job.ts';
+import {linuxProcessEnded,linuxProcessStartedAt,linuxProcessIdentity,listLinuxProcesses,readLinuxProcess} from './platform/linux-process-identity.ts';
 
 /*
  * Linux development implementation of the scripts/windows-job.cs command surface. Short commands run

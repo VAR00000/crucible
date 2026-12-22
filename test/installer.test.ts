@@ -1,6 +1,6 @@
 import './require-harness.ts';
 import {config as ciInstallConfig} from './fixtures/ci-install-config.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -13,33 +13,33 @@ import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {test as nodeTest,type TestContext} from 'node:test';
-import {bundledNpmCli} from '../src/npm-cli.ts';
+import {bundledNpmCli} from '../src/platform/npm-cli.ts';
 import {Connection} from '@temporalio/client';
-import {dashboardCredentials, dashboardRecordFile, legacyDashboardCredentials, ownerOrigin} from '../src/dashboard-auth.ts';
-import {dashboardTask} from '../src/dashboard-task.ts';
+import {dashboardCredentials, dashboardRecordFile, legacyDashboardCredentials, ownerOrigin} from '../src/platform/dashboard-auth.ts';
+import {dashboardTask} from '../src/dashboard/dashboard-task.ts';
 import {dashboardListeners} from '../src/dashboard-launch.ts';
-import {compareReleaseVersions} from '../src/release-version.ts';
-import {installer} from '../src/installer.ts';
-import {createInstallerSystem, type InstallerSystem} from '../src/installer-system.ts';
-import {readQuestions} from '../src/installer-questions.ts';
-import {installationFile, installationStateTask, knownInstallationStates, readInstallation, registerInstallation, registerInstallationState, samePath} from '../src/installation-profile.ts';
-import {writeNativeLaunch} from '../src/native-launch-environment.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {readAppliedUpdates} from '../src/update-applied.ts';
+import {compareReleaseVersions} from '../src/contracts/release-version.ts';
+import {installer} from '../src/install/installer.ts';
+import {createInstallerSystem, type InstallerSystem} from '../src/install/installer-system.ts';
+import {readQuestions} from '../src/install/installer-questions.ts';
+import {installationFile, installationStateTask, knownInstallationStates, readInstallation, registerInstallation, registerInstallationState, samePath} from '../src/platform/installation-profile.ts';
+import {writeNativeLaunch} from '../src/platform/native-launch-environment.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {readAppliedUpdates} from '../src/platform/update-applied.ts';
 import {FactoryStore} from '../src/store.ts';
-import {GitDelivery} from '../src/git.ts';
-import {codebaseMemoryProjectId} from '../src/codebase-memory.ts';
-import {rememberState} from '../src/startup.ts';
-import {githubActionsCi} from '../src/github-actions-ci.ts';
-import {remoteCi} from '../src/remote-ci.ts';
-import type {CiBranchCleanup} from '../src/ci-check.ts';
-import {readReleaseHistory, releaseLock} from '../src/release.ts';
-import {dailyReleaseNotice, latestPublishedRelease} from '../src/public-releases.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
-import {installSuperagent,removeSuperagent,superagentSkillLocation,superagentSkillSource} from '../src/superagent-install.ts';
-import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
-import {readWorkerLog,workerLogger} from '../src/worker-log.ts';
-import {windowsPowerShellEnvironment} from '../src/windows-powershell.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {codebaseMemoryProjectId} from '../src/memory/codebase-memory.ts';
+import {rememberState} from '../src/project/startup.ts';
+import {githubActionsCi} from '../src/checks/github-actions-ci.ts';
+import {remoteCi} from '../src/checks/remote-ci.ts';
+import type {CiBranchCleanup} from '../src/checks/ci-check.ts';
+import {readReleaseHistory, releaseLock} from '../src/platform/release.ts';
+import {dailyReleaseNotice, latestPublishedRelease} from '../src/install/public-releases.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
+import {installSuperagent,removeSuperagent,superagentSkillLocation,superagentSkillSource} from '../src/superagent/superagent-install.ts';
+import {hashSuperagentToken,superagentDefaults} from '../src/superagent/superagent-queue.ts';
+import {readWorkerLog,workerLogger} from '../src/runtime/worker-log.ts';
+import {windowsPowerShellEnvironment} from '../src/platform/windows-powershell.ts';
 import {requireHookFixtureRoot, watchAcl, watchHookState} from './watch-fixtures.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 import {exemptFixtureConsistency} from './suite-consistency.ts';
@@ -589,7 +589,7 @@ test('a newly serving secondary dashboard records its own autostart task', async
   mkdirSync(state);
   new FactoryStore(join(state, 'factory.sqlite')).close();
   assert.deepEqual(knownInstallationStates(f.root), []);
-  const module = JSON.stringify(new URL('../src/installation-profile.ts', import.meta.url).href);
+  const module = JSON.stringify(new URL('../src/platform/installation-profile.ts', import.meta.url).href);
   const mocks = {
     './installation-profile.ts': `export {installationStateTask,samePath} from ${module};
       import {readInstallation as read} from ${module}; export const readInstallation=()=>read(${JSON.stringify(f.root)});`,
@@ -613,7 +613,8 @@ test('a newly serving secondary dashboard records its own autostart task', async
     syncBuiltinESMExports();
     const mocks=${JSON.stringify(mocks)};
     registerHooks({resolve(specifier,context,next){
-      const source=specifier==='./windows-long-paths.ts'||context.parentURL?.endsWith('/src/dashboard.ts')?mocks[specifier]:undefined;
+      const key=specifier.startsWith('.')?'./'+specifier.slice(specifier.lastIndexOf('/')+1):specifier;
+      const source=key==='./windows-long-paths.ts'||context.parentURL?.endsWith('/src/dashboard.ts')?mocks[key]:undefined;
       return source?{url:'data:text/javascript;base64,'+Buffer.from(source).toString('base64'),shortCircuit:true}:next(specifier,context);
     }});`);
   const env: NodeJS.ProcessEnv = {...process.env, LOCALAPPDATA:f.base, CRUCIBLE_DEFAULT_STATE:f.state, CRUCIBLE_CONFIG:f.config,
@@ -712,7 +713,7 @@ test('doctor reads the task, fixes a legacy profile and reports the logon-only f
 });
 
 test('doctor consistency readback loads without source-only worker modules',()=>{
-  const audit=new URL('../src/consistency-audit.ts',import.meta.url).href;
+  const audit=new URL('../src/install/consistency-audit.ts',import.meta.url).href;
   const result=spawnSync(process.execPath,['--input-type=module','-e',`
     import {registerHooks} from 'node:module';
     registerHooks({resolve(specifier,context,next){

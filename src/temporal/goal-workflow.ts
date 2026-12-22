@@ -1,16 +1,16 @@
 import {ActivityFailure,ApplicationFailure,CancellationScope,ChildWorkflowFailure,condition,defineQuery,defineUpdate,getExternalWorkflowHandle,isCancellation,proxyActivities,setHandler,TimeoutFailure,
   sleep,startChild,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
 import {retiredPatch} from './retired-patches.ts';
-import {CRUCIBLE_GUARD_DENIED,PROTOTYPE_BOOTSTRAP_REFUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../temporal-evidence-signatures.ts';
-import type {GoalRoleInvocationIds} from '../native-model.ts';
-import type {GoalOutcomeReceipt} from '../assignment-result.ts';
+import {CRUCIBLE_GUARD_DENIED,PROTOTYPE_BOOTSTRAP_REFUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../contracts/temporal-evidence-signatures.ts';
+import type {GoalRoleInvocationIds} from '../agents/native-model.ts';
+import type {GoalOutcomeReceipt} from '../work/assignment-result.ts';
 import {specificFinding} from './outcome-reason.ts';
 import {staleControlRevision,type OutcomeControlRequest,type OutcomeControlResult,
-  type OutcomeControlState,type PendingOutcomeAcknowledgement} from '../temporal-outcome-control.ts';
-import {expiredOwnerResponse,type FinalReviewAnswerResult,type RecheckRequest,type RecheckResult} from '../owner-hold.ts';
-import type {FinalReviewAnswer,FinalReviewHold,FinalReviewResult} from '../final-review.ts';
+  type OutcomeControlState,type PendingOutcomeAcknowledgement} from '../work/temporal-outcome-control.ts';
+import {expiredOwnerResponse,type FinalReviewAnswerResult,type RecheckRequest,type RecheckResult} from '../contracts/owner-hold.ts';
+import type {FinalReviewAnswer,FinalReviewHold,FinalReviewResult} from '../work/final-review.ts';
 import type {AggregateOutcomeEvidence,AggregateReviewOutcome,prepareGoalIntegration} from './goal-preparation.ts';
-import type {TicketNeedCheck,TicketSupersessionAnswer,TicketSupersessionHold} from '../ticket-need.ts';
+import type {TicketNeedCheck,TicketSupersessionAnswer,TicketSupersessionHold} from '../contracts/ticket-need.ts';
 import {checkGoalTicket,inconclusive,ticketCheckActivities,type TicketCheckResult} from './ticket-need-workflow.ts';
 import {admissionActivityOptions} from './admission-activity-options.ts';
 import {integrationCollectionMs,integrationMessageMs,integrationPublicationHold,integrationRunMs,integrationSettlementMs,offerTicketIntegration,

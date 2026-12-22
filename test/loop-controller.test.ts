@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {LoopController,type RejectionSignals} from '../src/loop-controller.ts';
+import {LoopController,type RejectionSignals} from '../src/work/loop-controller.ts';
 
 const cases: {name:string;limit?:number;prior?:number;signals?:RejectionSignals;narrowing?:boolean;action:string;rung:string}[]=[
   {name:'first rejection',action:'repair',rung:'repair'},

@@ -6,9 +6,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {Client} from '@temporalio/client';
-import {GitDelivery} from '../../src/git.ts';
-import {readInvocationInput} from '../../src/invocation-input.ts';
-import {readRetainedSourceVerdict} from '../../src/source-verdict.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
+import {readRetainedSourceVerdict} from '../../src/checks/source-verdict.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {sharedTemporalService} from './service.mjs';
 

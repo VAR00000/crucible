@@ -2,21 +2,21 @@ import {spawnSync} from 'node:child_process';
 import {existsSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {basename,dirname,join,resolve} from 'node:path';
 import {createInterface} from 'node:readline';
-import {hasProjectCode,projectSetupConfiguration,projectSetupFindings,projectSetupFiles,type ProjectSetupFinding} from './project-setup-findings.ts';
-import {describeBackendConfiguration,parseBackendLayer} from './backend-config.ts';
-import {LEGACY_PROJECT_FILE,loadProject,parseParallelism,PROJECT_FILE} from './project.ts';
-import type {CheckCommand} from './project.ts';
-import {projectCheckWarnings} from './project-check-warnings.ts';
-import {assertNotFactoryRepository} from './self-target.ts';
-import {projectGitEnvironment} from './project-git-environment.ts';
-import {suggestQualityChecks,type QualitySuggestion} from './quality-suggestions.ts';
-import {inferChecks} from './startup.ts';
-import {parseTrackerConfig,trackerFromRemote} from './tracker.ts';
-import {describeTrackerScope,trackerScopeCommand} from './tracker-scope.ts';
-import {inferAzureScope} from './tracker-scope-inference.ts';
-import {resolvePermissions} from './permissions.ts';
-import {factoryHome,globalConfigFile} from './state-home.ts';
-import type {ProjectDefaults} from './installation-profile.ts';
+import {hasProjectCode,projectSetupConfiguration,projectSetupFindings,projectSetupFiles,type ProjectSetupFinding} from './project/project-setup-findings.ts';
+import {describeBackendConfiguration,parseBackendLayer} from './agents/backend-config.ts';
+import {LEGACY_PROJECT_FILE,loadProject,parseParallelism,PROJECT_FILE} from './project/project.ts';
+import type {CheckCommand} from './project/project.ts';
+import {projectCheckWarnings} from './checks/project-check-warnings.ts';
+import {assertNotFactoryRepository} from './platform/self-target.ts';
+import {projectGitEnvironment} from './platform/project-git-environment.ts';
+import {suggestQualityChecks,type QualitySuggestion} from './checks/quality-suggestions.ts';
+import {inferChecks} from './project/startup.ts';
+import {parseTrackerConfig,trackerFromRemote} from './project/tracker.ts';
+import {describeTrackerScope,trackerScopeCommand} from './project/tracker-scope.ts';
+import {inferAzureScope} from './project/tracker-scope-inference.ts';
+import {resolvePermissions} from './guard/permissions.ts';
+import {factoryHome,globalConfigFile} from './platform/state-home.ts';
+import type {ProjectDefaults} from './platform/installation-profile.ts';
 
 export interface InitOptions {
   state?:string;
@@ -327,7 +327,7 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
     const messages=result.messages.filter(message=>!lines.has(message));
     const draftable=!!project.bootstrap||project.checks.length>0;
     if(draftable){
-      const {registerSetupProject}=await import('./project-setup-drafts.ts');
+      const {registerSetupProject}=await import('./work/project-setup-drafts.ts');
       registerSetupProject(state,project);
     }
     if(json){
@@ -343,7 +343,7 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
       print(finding.line);
       if(finding.kind==='files'||!draftable||!await approve('Ask the Orchestrator to draft this for your review? [y/N]'))continue;
       try{
-        const {draftProjectSetup}=await import('./project-setup-drafts.ts');
+        const {draftProjectSetup}=await import('./work/project-setup-drafts.ts');
         const draft=await draftProjectSetup(state,project,finding);
         print(`Draft saved to ${draft}. Review it, then apply and commit the parts you approve.`);
       }catch(error){print(`Could not draft ${finding.kind}. ${(error as Error).message}`);}

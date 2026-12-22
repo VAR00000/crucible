@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
@@ -8,13 +8,13 @@ import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {claudeTranscriptPath} from '../src/claude-worker.ts';
-import {invocationSpendReport,requestCostRecheck} from '../src/invocation-cost.ts';
-import {nativeBootstrap} from '../src/native-journal.ts';
-import {observeFactory} from '../src/native-notifications.ts';
-import type {NativeBinding} from '../src/native-tools.ts';
-import {nativeWorkerJournalPath} from '../src/native-worker.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {claudeTranscriptPath} from '../src/agents/claude-worker.ts';
+import {invocationSpendReport,requestCostRecheck} from '../src/runtime/invocation-cost.ts';
+import {nativeBootstrap} from '../src/agents/native-journal.ts';
+import {observeFactory} from '../src/frontend/native-notifications.ts';
+import type {NativeBinding} from '../src/frontend/native-tools.ts';
+import {nativeWorkerJournalPath} from '../src/agents/native-worker.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 import {FactoryStore} from '../src/store.ts';
 
 for(const cli of ['claude','copilot'] as const)test(cli+' foreground records the current turn and blocks at 100%',async t=>{
@@ -69,7 +69,7 @@ for(const cli of ['claude','copilot'] as const)test(cli+' foreground records the
   assert.equal(submit('A follow-up',nextSession),undefined);
  }
  if(cli==='claude'){
-  const bridge=fileURLToPath(new URL('../src/native-bridge.ts',import.meta.url));
+  const bridge=fileURLToPath(new URL('../src/frontend/native-bridge.ts',import.meta.url));
   const hook=(mode:string,payload:object):Decision=>{
    const output=execFileSync(process.execPath,[bridge,mode,bindingPath],{input:JSON.stringify(payload),encoding:'utf8'});
    return output?JSON.parse(output):undefined;

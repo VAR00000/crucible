@@ -6,11 +6,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test as nodeTest,type TestContext} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {processIdentity} from '../src/process-identity.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 import {FactoryStore} from '../src/store.ts';
-import {WatchDelivery} from '../src/watch-delivery.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
-import {bindSuperagentWake,stopOwnedProcess} from '../src/windows-job.ts';
+import {WatchDelivery} from '../src/superagent/watch-delivery.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
+import {bindSuperagentWake,stopOwnedProcess} from '../src/platform/windows-job.ts';
 import {requireHookFixtureRoot} from './watch-fixtures.ts';
 // Automatic superagent waking is a Windows operation. Off Windows every test here reports that reason as its skip.
 const windowsOperation=process.platform!=='win32'&&'Automatic superagent waking is a Windows operation; Linux supports development only';
@@ -177,11 +177,11 @@ function fixture(t:TestContext){
     '  fence(); writeFileSync('+JSON.stringify(receipt)+',JSON.stringify({goal,outcome,hold,key,decision,actor}),{flag:"wx"});\n}'+
     'export async function requestTemporalControl(_store, goal) { return {goal,cancelled:true}; }';
   writeFileSync(preload,aclTraceSource+'import {registerHooks} from "node:module";\nregisterHooks({resolve(specifier,context,next){\n'+
-    '  if(specifier==="./temporal-delegation.ts"&&context.parentURL.endsWith("/src/cli.ts"))\n'+
+    '  if(specifier.endsWith("/temporal-delegation.ts")&&context.parentURL.endsWith("/src/cli.ts"))\n'+
     '    return {url:'+JSON.stringify('data:text/javascript,'+encodeURIComponent(`
       export function processTemporalConsoleTurn(){throw Error('Unexpected planning dispatch');}
       export function delegateSelectedTemporalIntake(){throw Error('Unexpected goal dispatch');}`))+',shortCircuit:true};\n'+
-    '  if(specifier==="./temporal-assignment-status.ts"&&/\\/src\\/(?:superagent-)?cli\\.ts$/.test(context.parentURL))\n'+
+    '  if(specifier.endsWith("/temporal-assignment-status.ts")&&/\\/src\\/(?:superagent\\/superagent-)?cli\\.ts$/.test(context.parentURL))\n'+
     '    return {url:'+JSON.stringify('data:text/javascript,'+encodeURIComponent(workflow))+',shortCircuit:true};\n'+
     '  return next(specifier,context);\n}});');
   const queue=new WatchQueue(state,{busyMs:750});

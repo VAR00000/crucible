@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {Page} from 'playwright-core';
-import {withSuperagentDashboard} from '../src/dashboard-superagent.ts';
+import {withSuperagentDashboard} from '../src/dashboard/dashboard-superagent.ts';
 import {superagentDashboardSnapshot} from './superagent-dashboard-fixture.ts';
 import {base,now,open,overflow,shot,skip,states,tab} from './dashboard-browser-fixture.ts';
 

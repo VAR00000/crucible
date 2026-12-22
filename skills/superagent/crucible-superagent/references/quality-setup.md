@@ -15,16 +15,27 @@ Recommend the first layers for every project with code. Recommend the later laye
 | Dependency audit and secret scan | Anything with third-party dependencies, credentials or a public repository (`npm audit --omit=dev --audit-level=high`, `pip-audit`, `gitleaks detect`). | An ordinary check; a `full` check when it needs the network. |
 | Mutation testing | Core logic where a test that cannot fail would be costly (money, data, permissions). It runs on the changed files only. | The top-level `mutation` setting with the tool's wrapper script and `maxSurvivors`. |
 | End-to-end tests | User-facing flows, APIs or anything needing a service. | A `full` check; `exclusive` when it needs a shared port, database or device. |
+| Running-app evidence | Users see the result (UI, command line output, service responses) and the code and tests alone would miss a broken one. | The top-level `appEvidence` setting and a capture script, below. |
 | Hosted CI | The project already has a pipeline that must pass. | A check with `"kind": "ci"`. |
 | Invariants | Only where separately built parts could diverge. Prefer a rule a check proves. | The architecture intake route, below. |
 | `REVIEW.md` | The project has known regression areas or a review bar the Verifier should know. | A short file at the repository root. |
 | Evals | The project has behaviour a model produces: a prompt, classifier, extractor or generated text. | An ordinary check, below. |
 
-A tool that is not installed never becomes a saved check: send its install as a request through intake, whose ticket adds the tool and declares the check. Mutation testing and evals need a script in the repository, so they go through intake too. A check's `tier`, `exclusive` or `kind` has no setup command: apply it as an approved setup edit to `crucible.json`. A configured tool that is missing fails its check, never silently passes.
+A tool that is not installed never becomes a saved check: send its install as a request through intake, whose ticket adds the tool and declares the check. Mutation testing, running-app evidence and evals need a script in the repository, so they go through intake too. A check's `tier`, `exclusive` or `kind` has no setup command: apply it as an approved setup edit to `crucible.json`. A configured tool that is missing fails its check, never silently passes.
 
 ## Invariants
 
 Use the architecture route of the [intake skill](../../crucible-intake/SKILL.md). Keep the reviewed list as short as the project needs. Give each rule a `scope:` covering every path that can break it, a real caller, one breaking example, and the check that proves it with its tier, or why review alone can catch it. A rule a check fully enforces needs no review obligation.
+
+## Running-app evidence
+
+The Verifier judges code and check results and cannot start the app. With `appEvidence`, the Runner starts it from each candidate after the other checks pass, and the Verifier reads what the script saved. Without the block it is off. Send the setup through intake: the ticket writes the capture script (for a UI, a Playwright script that opens the screens users use and saves screenshots; otherwise transcripts or responses as text files into `CRUCIBLE_EVIDENCE_DIR`), installs what it needs and adds the block:
+
+```json
+"appEvidence": {"executable": "node", "args": ["scripts/evidence.mjs"], "when": "matching", "paths": ["src/ui/"], "maxImages": 6}
+```
+
+Ask the owner which `when` they want: `matching` (the default; only tickets that change a file under `paths`), `all`, or `off`. It costs model tokens on each captured review, about 1,400 per 1280×800 screenshot, so keep `maxImages` small. It helps the Verifier catch what code review misses and guarantees nothing. `environment` names a profile when the app needs one.
 
 ## Evals
 

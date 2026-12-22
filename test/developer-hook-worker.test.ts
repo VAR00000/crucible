@@ -9,14 +9,14 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {CancellationScope,RootCancellationScope} from '@temporalio/workflow/lib/cancellation-scope';
 import {maybeGetActivator,setActivator} from '@temporalio/workflow/lib/global-attributes';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {GitDelivery} from '../src/git.ts';
-import {readInvocationResult,type Invocation} from '../src/herdr.ts';
-import {roleInvocationPolicy} from '../src/role-invocation-policy.ts';
-import {roleResult} from '../src/role-result.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {readInvocationResult,type Invocation} from '../src/agents/herdr.ts';
+import {roleInvocationPolicy} from '../src/guard/role-invocation-policy.ts';
+import {roleResult} from '../src/checks/role-result.ts';
 import {invocationProof} from '../src/temporal/invocation-workflow.ts';
 import {type InvocationOutcome} from '../src/temporal/invocation-types.ts';
-import {bundledNpmCli} from '../src/npm-cli.ts';
+import {bundledNpmCli} from '../src/platform/npm-cli.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 

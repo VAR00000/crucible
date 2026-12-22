@@ -1,0 +1,59 @@
+import {existsSync} from 'node:fs';
+import {dirname} from 'node:path';
+import {globalConfigFile} from '../platform/state-home.ts';
+import {canonicalPath} from '../platform/path-identity.ts';
+import {projectFileCandidates,type Project} from '../project/project.ts';
+import type {FactoryStore,Intake} from '../store.ts';
+import {hasCostLimits,normalizedCostState,plannedSpend,readCostLedger,readCostPolicy,type CostScope} from './cost-budget.ts';
+
+export const globalFile=()=>globalConfigFile(process.env.LOCALAPPDATA??'.');
+export const policyFor=(projectFile?:string)=>readCostPolicy(projectFile,globalFile());
+export const costProjectFile=(project:Project,intake?:Intake)=>intake?.projectConfigFile??project.configFile??projectFileCandidates(project.repo).find(existsSync);
+
+export function invocationScope(store:Pick<FactoryStore,'project'|'filename'>,intake:Intake,role:CostScope['role'],ticket?:string,repair?:number):CostScope{
+ const project=intake.temporalProject??store.project(intake.project);
+ const repository=canonicalPath(project.repo);
+ return {state:normalizedCostState(dirname(store.filename)),project:project.id,repository,goal:intake.id,role,ticket,repair};
+}
+
+const plainAmount=(unit:'tokens'|'usd',value:number)=>unit==='usd'?'USD '+Number(value.toFixed(2)):Math.round(value).toLocaleString('en-US')+' tokens';
+const amounts=(limit:{tokens?:number;usd?:number})=>
+ (['tokens','usd'] as const).filter(unit=>limit[unit]!==undefined).map(unit=>plainAmount(unit,limit[unit]!)).join(' and ');
+
+/** The cost policy that applies to a goal: its project file over the global config. */
+export function goalCostPolicy(store:Pick<FactoryStore,'project'>,intake:Intake){
+ return policyFor(costProjectFile(intake.temporalProject??store.project(intake.project),intake));
+}
+
+/**
+ * One line for the Orchestrator's planning turn when a cost budget applies: the limits, the spend so far and what to do when a
+ * plan probably needs more (#619). Without a limit there is no line.
+ */
+export function planningBudgetLine(store:Pick<FactoryStore,'project'|'filename'>,intake:Intake,at=new Date().toISOString()):string|undefined{
+ // The line informs planning; an unreadable budget file or a busy ledger never fails the planning turn.
+ let policy:ReturnType<typeof policyFor>;
+ try{policy=goalCostPolicy(store,intake);}catch{return;}
+ if(!hasCostLimits(policy))return;
+ const scope=invocationScope(store,intake,'orchestrator'),state=dirname(store.filename);
+ let spent:ReturnType<typeof plannedSpend>|undefined;
+ try{
+  spent=readCostLedger(state,ledger=>plannedSpend(ledger,scope.state,intake.id,scope.repository,policy.prices,at))??
+   plannedSpend(undefined,scope.state,intake.id,scope.repository,policy.prices,at);
+ }catch{spent=undefined;}
+ const used=(limit:{tokens?:number;usd?:number},total:NonNullable<typeof spent>['goal']|undefined)=>{
+  if(!total)return 'an unavailable amount';
+  const units=(['tokens','usd'] as const).filter(unit=>limit[unit]!==undefined);
+  const known=units.filter(unit=>(unit==='usd'?total.costStatus:total.usageStatus)!=='unknown'||!total[unit]);
+  const shown=amounts(Object.fromEntries(known.map(unit=>[unit,total[unit]])));
+  const unknown=units.filter(unit=>!known.includes(unit)).map(unit=>unit==='usd'?'unknown dollars':'unknown tokens');
+  return [shown,...unknown].filter(Boolean).join(' and ');
+ };
+ const lines=[
+  ...(policy.goal?[`this goal may spend ${amounts(policy.goal)}; it has used ${used(policy.goal,spent?.goal)} so far.`]:[]),
+  ...(policy.projectDay?[`This project may spend ${amounts(policy.projectDay)} per UTC day; ${used(policy.projectDay,spent?.projectDay)} used today.`]:[]),
+  ...(policy.machineDay?[`This machine may spend ${amounts(policy.machineDay)} per UTC day; ${used(policy.machineDay,spent?.machineDay)} used today.`]:[]),
+  ...(policy.goal?.usd!==undefined||policy.projectDay?.usd!==undefined||policy.machineDay?.usd!==undefined?['Dollar amounts are estimated from tokens.']:[]),
+ ];
+ return 'Cost budget: '+lines.join(' ')+' Plan within what is left. When the plan probably needs more, say so in your reply with a rough '+
+  'estimate and offer a smaller first ticket or a higher limit; at the limit Crucible holds the goal for the owner.';
+}

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {bundledPrice} from '../src/cost-budget.ts';
-import {collectAnswers, decisionSummary, preferred, productModels, readQuestions} from '../src/installer-questions.ts';
+import {bundledPrice} from '../src/checks/cost-budget.ts';
+import {collectAnswers, decisionSummary, preferred, productModels, readQuestions} from '../src/install/installer-questions.ts';
 
 test('setup asks one superagent question for the selected tool and defaults to yes', async () => {
   const prompts: string[] = [];

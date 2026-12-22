@@ -4,12 +4,12 @@ import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmdirSync,rmSy
 import {availableParallelism,tmpdir} from 'node:os';
 import {basename,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {machineLeasesEnabled} from '../src/machine-lease-settings.ts';
+import {machineLeasesEnabled} from '../src/runtime/machine-lease-settings.ts';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
-import {formatScratchCleanup,pruneTestScratch,scratchRegistries} from '../src/test-scratch.ts';
+import {formatScratchCleanup,pruneTestScratch,scratchRegistries} from '../src/install/test-scratch.ts';
 import {testLeaseAdmitted,testLeaseKind,type TestLeaseBinding} from './test-lease.ts';
 import {describeFlake,writeFlakeReport,type Flake} from './flake-report.ts';
-import {temporalFixtureCli} from '../src/temporal-fixture-path.ts';
+import {temporalFixtureCli} from '../src/platform/temporal-fixture-path.ts';
 
 const pythonFile='test/test_preserved_tests.py';
 const isUnit=(file:string)=>file.startsWith('test/')&&!file.startsWith('test/temporal/');

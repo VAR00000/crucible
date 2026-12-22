@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { exclusiveCheckKey, loadProject, projectCheckInvocations } from '../src/project.ts';
-import { serializedCheck } from '../src/serialized-check.ts';
+import { exclusiveCheckKey, loadProject, projectCheckInvocations } from '../src/project/project.ts';
+import { serializedCheck } from '../src/checks/serialized-check.ts';
 
 test('an exclusive check carries one lock identity for Runner checks and Developer runs', () => {
   const root = mkdtempSync(join(tmpdir(), 'hf-exclusive-'));
@@ -40,7 +40,7 @@ test('exclusive check holders never overlap and the lock is released when its ow
   const log = join(root, 'log.txt');
   // A private key: never the key of a real project check.
   const key = createHash('sha256').update(randomUUID()).digest('hex');
-  const module = new URL('../src/windows-job.ts', import.meta.url).href;
+  const module = new URL('../src/platform/windows-job.ts', import.meta.url).href;
   const holder = (name: string) => spawn(process.execPath, ['--input-type=module', '-e',
     `const {acquireExclusiveCheck}=await import(${JSON.stringify(module)});const fs=await import('node:fs');
      await acquireExclusiveCheck(${JSON.stringify(key)},'test-holder-${name}');
@@ -57,7 +57,7 @@ test('exclusive check holders never overlap and the lock is released when its ow
 });
 
 const windows = { skip: process.platform !== 'win32' && 'needs the native Windows job helper', timeout: 90_000 };
-const jobModule = new URL('../src/windows-job.ts', import.meta.url).href;
+const jobModule = new URL('../src/platform/windows-job.ts', import.meta.url).href;
 /** A child process that takes the exclusive check (optionally within a budget), logs, holds it, and exits. */
 const holderScript = (key: string, log: string, name: string, budget = 0, holdMs = 0, goneFile = '') => [
   `const {acquireExclusiveCheck}=await import(${JSON.stringify(jobModule)});const fs=await import('node:fs');`,
@@ -105,8 +105,8 @@ test('a queued Developer check whose requesting wrapper is gone never launches',
   // The native check outlives its requester, as it can when only the wrapper is stopped.
   const requester = spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)'], { stdio: 'ignore', windowsHide: true });
   await new Promise(done => setTimeout(done, 300));
-  const { readProcessIdentity, windowsJobExecutable } = await import('../src/windows-job.ts');
-  const { checkWorkspaceKey } = await import('../src/serialized-check.ts');
+  const { readProcessIdentity, windowsJobExecutable } = await import('../src/platform/windows-job.ts');
+  const { checkWorkspaceKey } = await import('../src/checks/serialized-check.ts');
   const inner = `require('node:fs').appendFileSync(${JSON.stringify(log)},'launched'+String.fromCharCode(10));`;
   const helper = spawn(windowsJobExecutable(), ['check', checkWorkspaceKey(workspace), workspace, process.execPath, '-e', inner],
     { cwd: workspace, stdio: 'ignore', windowsHide: true, env: { ...process.env, HERDR_FACTORY_EXCLUSIVE_CHECK: key,

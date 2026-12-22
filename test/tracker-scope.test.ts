@@ -5,8 +5,8 @@ import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {openTracker,parseTrackerConfig} from '../src/tracker.ts';
-import {inferAzureScope,trackerScopeFromSpec} from '../src/tracker-scope-inference.ts';
+import {openTracker,parseTrackerConfig} from '../src/project/tracker.ts';
+import {inferAzureScope,trackerScopeFromSpec} from '../src/project/tracker-scope-inference.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {cliDouble} from './superagent-fixture.ts';
 
@@ -130,7 +130,7 @@ test('setup tracker scope saves an explicit or inferred scope and setup status s
     process.env[key]=env[key];
   }
   const status=async()=>{
-    const {readSetupStatus,formatSetupStatus}=await import('../src/setup-status.ts');
+    const {readSetupStatus,formatSetupStatus}=await import('../src/install/setup-status.ts');
     const read=await readSetupStatus(state,repo,{localAppData:root});
     return {json:read.repository.tracker,text:formatSetupStatus(read)};
   };
@@ -220,7 +220,7 @@ test('setup status shows a tracker binding check it could not finish as unverifi
     const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
     Object.assign(process.env,{AZ_EXECUTABLE:env.AZ_EXECUTABLE,FAKE_TRACKER_LOG:env.FAKE_TRACKER_LOG},extra);
     try{
-      const {readSetupStatus}=await import('../src/setup-status.ts');
+      const {readSetupStatus}=await import('../src/install/setup-status.ts');
       return (await readSetupStatus(state,repo,{localAppData:root})).repository.tracker;
     }finally{for(const key of keys)previous[key]===undefined?delete process.env[key]:process.env[key]=previous[key];}
   };

@@ -10,12 +10,12 @@ import { test } from 'node:test';
 import { admitDispatch, dispatchKind, releaseDispatch } from '../src/temporal/dispatch-slots.mjs';
 // @ts-expect-error The dispatch activity is plain JavaScript.
 import { releaseDispatchSlot } from '../src/temporal/triage-activities.mjs';
-import { GB } from '../src/parallelism.ts';
-import { remoteWriterFallbackFile } from '../src/remote-writer.ts';
-import { RepositoryOwnership } from '../src/repository-ownership.ts';
-import { rememberState, repositoryState } from '../src/startup.ts';
+import { GB } from '../src/runtime/parallelism.ts';
+import { remoteWriterFallbackFile } from '../src/agents/remote-writer.ts';
+import { RepositoryOwnership } from '../src/state/repository-ownership.ts';
+import { rememberState, repositoryState } from '../src/project/startup.ts';
 import { FactoryStore } from '../src/store.ts';
-import { MachineLeases } from '../src/machine-leases.ts';
+import { MachineLeases } from '../src/runtime/machine-leases.ts';
 
 // Agent and local-job caps hold at the moment an invocation starts, counting what really runs.
 test('dispatch admits agents per ticket and local jobs up to their caps, and a release admits the next', async () => {
@@ -63,6 +63,28 @@ test('remote fallback releases its dispatch slot even when SQLite is busy', asyn
   assert.equal((await admitDispatch({ ...slot, kind: 'agent', sample })).admitted, true);
   assert.equal(await dispatchKind(repo, slot.owner), 'agent');
   assert.equal((await admitDispatch({ ...slot, owner: 't2/developer', ticket: 't2' })).admitted, true);
+});
+
+// A delivery holds this lock across awaits in the same worker process, so a waiter that blocks the event loop keeps the
+// holder from ever releasing it (#1010).
+test('a dispatch waiting for the repository lock lets its holder in the same process finish', async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'hf-dispatch-lock-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-b', 'main', repo], { stdio: 'ignore', windowsHide: true });
+  const sample = { cores: 4, totalMemory: 16 * GB, freeMemory: 10 * GB, cpu: 0.2, at: Date.now() };
+  const slot = { repo, owner: 't1/developer', ticket: 't1', kind: 'agent', sample };
+  await releaseDispatch(slot);
+  using holder = new DatabaseSync(join(repo, '.git', 'herdr-factory-owner.sqlite'));
+  const whileHeld = async (work: () => Promise<any>) => {
+    holder.exec('BEGIN IMMEDIATE');
+    const release = setTimeout(() => holder.exec('COMMIT'), 200);
+    try { return await work(); }
+    finally { clearTimeout(release); if (holder.isTransaction) holder.exec('ROLLBACK'); }
+  };
+  assert.equal((await whileHeld(() => admitDispatch(slot))).admitted, true);
+  assert.equal(await dispatchKind(repo, slot.owner), 'agent');
+  await whileHeld(() => releaseDispatch(slot));
+  assert.equal(await dispatchKind(repo, slot.owner), undefined);
 });
 
 test('dispatch upgrades a slot-only database without inventing an ownership record', async () => {

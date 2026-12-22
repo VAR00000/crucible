@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 // Model-free qualification of a retained native application-context resume.
 // The original attempt and its failed pre-fix assertion remain unchanged.
 import assert from 'node:assert/strict';
@@ -7,13 +7,13 @@ import {resolve,join} from 'node:path';
 import {homedir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {codexInstructionJournal} from '../../src/codex-instructions.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {inspectWorkerJob} from '../../src/windows-job.ts';
-import {roleResult} from '../../src/role-result.ts';
-import {collectCodexRole} from '../../src/codex-worker.ts';
-import {CodexRoleEvents} from '../../src/codex-role-events.ts';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {codexInstructionJournal} from '../../src/agents/codex-instructions.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../../src/platform/windows-job.ts';
+import {roleResult} from '../../src/checks/role-result.ts';
+import {collectCodexRole} from '../../src/agents/codex-worker.ts';
+import {CodexRoleEvents} from '../../src/agents/codex-role-events.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 const root=resolve(process.argv[2]),directory=join(root,'invocation');
 const json=file=>JSON.parse(readFileSync(file,'utf8')),hash=value=>createHash('sha256').update(value).digest('hex');
@@ -81,7 +81,7 @@ const usage=events.findLast(event=>event.method==='thread/tokenUsage/updated'&&e
 const proof={root,invocation:invocation.id,session:source.session,turn,instructions,usage,model:testModel.modelId,reasoning:'low',
  replayModelTurnsStarted:0,observedNativeTurns:1,currentCollectorReplay:true,originalHistoryPrefixPreserved:true,noUnknownAssignmentCopy:true,
  sourcePreserved:true,userConfigPreserved:true,stopped,containmentAbsent:true,terminalRemoved:true,
- readerSourceSha256:hash(readFileSync(resolve('src/codex-instructions.ts'))),
- collectorSourceSha256:hash(readFileSync(resolve('src/codex-worker.ts'))),
+ readerSourceSha256:hash(readFileSync(resolve('src/agents/codex-instructions.ts'))),
+ collectorSourceSha256:hash(readFileSync(resolve('src/agents/codex-worker.ts'))),
  scope:'Retained actual worker resume with changed native application context and current-reader replay. Original failed assertion remains retained. No foreground refresh, Runner-selected recovery, Verifier resume, cutover or delivered application qualified.'};
 writeFileSync(join(root,'application-resume-replay.json'),JSON.stringify(proof,null,2));console.log(JSON.stringify(proof));

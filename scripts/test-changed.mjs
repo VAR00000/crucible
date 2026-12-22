@@ -48,7 +48,7 @@ export function selectTests(paths,contents,changed){
    if(testSet.has(current))add(current,current===path?'changed test':`depends on ${path}`);
    for(const importer of importers.get(current)??[])queue.add(importer);
   }
-  if(/^tools\/dashboard\//.test(path)||/^src\/dashboard[^/]*\.ts$/.test(path)){
+  if(/^tools\/dashboard\//.test(path)||/^src\/(?:dashboard\/.*|dashboard[^/]*)\.ts$/.test(path)){
    for(const test of tests.filter(test=>/^test\/dashboard(?:-browser(?:-[^/]+)?)?\.test\.ts$/.test(test)))
     add(test,`dashboard coverage for ${path}`);
   }else if(/^test\/(?:run-tests|full-suite|suite-worker)\.ts$/.test(path)){
@@ -58,7 +58,10 @@ export function selectTests(paths,contents,changed){
   if(workflowChange.test(path)){
    for(const test of tests.filter(test=>workflowTests.test(test)))add(test,`workflow and replay coverage for ${path}`);
   }
+  if(/^scripts\/module-(?:map|exceptions)\.json$/.test(path))add('test/module-boundaries.test.ts',`module boundaries of ${path}`);
   if(!affected&&!prose.test(path))unmapped.push(path);
+  // The boundary test reads every source file, so no import leads to it. Selected last: it covers no behavior.
+  if(/^src\//.test(path))add('test/module-boundaries.test.ts',`module boundaries of ${path}`);
  }
  return {selected,unmapped};
 }

@@ -10,15 +10,15 @@ import {test} from 'node:test';
 import {asyncLocalStorage,type Context} from '@temporalio/activity';
 import {defaultPayloadConverter} from '@temporalio/client';
 import {captureGoalManifest,fileStageConformance,prepareAggregateGoalReview,prepareGoalOutcome,readAggregateGoalReview,type AggregateOutcomeEvidence} from '../src/temporal/goal-preparation.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {finalReviewReport} from '../src/final-review.ts';
-import type {ConformanceFinding} from '../src/review-obligations.ts';
-import {GitDelivery} from '../src/git.ts';
-import {assertTemporalIssueSources,captureGithubIssue,githubIssueArgs,githubIssueBudget} from '../src/issues.ts';
-import {suppliedAssignment} from '../src/invariant-verdict.ts';
-import {readInvocationInput} from '../src/invocation-input.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {finalReviewReport} from '../src/work/final-review.ts';
+import type {ConformanceFinding} from '../src/checks/review-obligations.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {assertTemporalIssueSources,captureGithubIssue,githubIssueArgs,githubIssueBudget} from '../src/project/issues.ts';
+import {suppliedAssignment} from '../src/checks/invariant-verdict.ts';
+import {readInvocationInput} from '../src/contracts/invocation-input.ts';
 import {FactoryStore} from '../src/store.ts';
-import type {GoalReview} from '../src/goal-review.ts';
+import type {GoalReview} from '../src/work/goal-review.ts';
 
 test('aggregate preparation reviews the retained scope after pending cancellation',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-reduced-final-review-'));

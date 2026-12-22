@@ -28,11 +28,11 @@ function runUpdate(t: TestContext, failure: 'none' | 'cleanup' | 'download-and-c
     writeFileSync(join(stale, 'marker'), 'keep');
     const stubs = new Map([
       ['../deploy/temporal/compose-service.mjs', 'export const updateTemporalDeployment = () => { throw Error("Unexpected deployment"); }'],
-      ['../src/state-home.ts', 'export const factoryHome = () => { throw Error("Unexpected state access"); }'],
-      ['../src/upstream-pins.ts', 'export const readUpstreamPins = () => ({temporalCli: {version: "1.10.0", sha256: {}}});'],
-      ['../src/herdr-core-fixture.ts', 'export const installHerdrCoreFixture = () => { throw Error("Unexpected Herdr Core install"); }'],
-      ['../src/codebase-memory.ts', 'export const windowsTar = () => "mock-tar", updateCodebaseMemory = () => { throw Error("Unexpected install"); }'],
-      ['../src/github-release.ts', 'export const latestReleaseVersion = () => { throw Error("Unpinned download"); };' +
+      ['../src/platform/state-home.ts', 'export const factoryHome = () => { throw Error("Unexpected state access"); }'],
+      ['../src/platform/upstream-pins.ts', 'export const readUpstreamPins = () => ({temporalCli: {version: "1.10.0", sha256: {}}});'],
+      ['../src/agents/herdr-core-fixture.ts', 'export const installHerdrCoreFixture = () => { throw Error("Unexpected Herdr Core install"); }'],
+      ['../src/memory/codebase-memory.ts', 'export const windowsTar = () => "mock-tar", updateCodebaseMemory = () => { throw Error("Unexpected install"); }'],
+      ['../src/project/github-release.ts', 'export const latestReleaseVersion = () => { throw Error("Unpinned download"); };' +
         'export function downloadVerifiedAsset() { if (process.env.HF_TEST_CLI_UPDATE_FAIL === "download-and-cleanup") throw Error("fixture checksum failed");' +
         'return {path: "mock-archive", sha256: "test-sha256"}; }'],
     ]);

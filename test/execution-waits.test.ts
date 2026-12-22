@@ -5,7 +5,7 @@ import {existsSync,mkdtempSync,readFileSync,rmSync,unlinkSync,writeFileSync} fro
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {captureInstructions,engineeringGuidance,readInstructionResource} from '../src/engineering-skills.ts';
+import {captureInstructions,engineeringGuidance,readInstructionResource} from '../src/contracts/engineering-skills.ts';
 
 // The Developer contract states its own wait rule and the native Orchestrator's operations reference repeats it;
 // the shared file goes to the remaining profile.

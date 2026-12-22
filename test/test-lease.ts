@@ -1,9 +1,9 @@
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
-import {MachineLeases,defaultLeaseWaitMs,leaseWaitMessage,machineLeasePath,type LeaseKind,type MachineLease} from '../src/machine-leases.ts';
-import {machineLeasesEnabled} from '../src/machine-lease-settings.ts';
-import {leaseContentionReason} from '../src/parallelism.ts';
-import {attachWorkerJob} from '../src/windows-job.ts';
+import {MachineLeases,defaultLeaseWaitMs,leaseWaitMessage,machineLeasePath,type LeaseKind,type MachineLease} from '../src/runtime/machine-leases.ts';
+import {machineLeasesEnabled} from '../src/runtime/machine-lease-settings.ts';
+import {leaseContentionReason} from '../src/runtime/parallelism.ts';
+import {attachWorkerJob} from '../src/platform/windows-job.ts';
 
 type TestLeaseKind = Extract<LeaseKind,'suite'|'browser'|'scenario'>;
 export interface TestLeaseBinding {id:string;directory:string}

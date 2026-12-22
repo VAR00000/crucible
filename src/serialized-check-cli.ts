@@ -1,10 +1,10 @@
 import {spawn} from 'node:child_process';
 import {realpathSync} from 'node:fs';
-import {readProcessIdentity,withWindowsJobExecutable} from './windows-job.ts';
-import {checkWorkspaceKey} from './serialized-check.ts';
-import {commandLaunch,windowsExecutablePath} from './windows-command.ts';
-import {observeSharedCheck} from './shared-check.ts';
-import {projectGitEnvironment} from './project-git-environment.ts';
+import {readProcessIdentity,withWindowsJobExecutable} from './platform/windows-job.ts';
+import {checkWorkspaceKey} from './checks/serialized-check.ts';
+import {commandLaunch,windowsExecutablePath} from './platform/windows-command.ts';
+import {observeSharedCheck} from './runtime/shared-check.ts';
+import {projectGitEnvironment} from './platform/project-git-environment.ts';
 
 if(process.platform!=='win32'&&process.platform!=='linux')throw Error('Serialized project checks require native Windows or Linux containment');
 const supplied=process.argv.slice(2);

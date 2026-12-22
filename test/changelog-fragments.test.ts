@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {changelogFragmentDirectory, changelogFragments, fragmentNotes, foldChangelog, formatWhatsNew, isChangelogFragment, releaseNotes} from '../src/changelog.ts';
+import {changelogFragmentDirectory, changelogFragments, fragmentNotes, foldChangelog, formatWhatsNew, isChangelogFragment, releaseNotes} from '../src/install/changelog.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
