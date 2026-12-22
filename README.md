@@ -25,63 +25,121 @@ Crucible is a local software factory. Give it a written request or links to exis
 
 You work with Crucible through your **superagent**: your own Claude Code, Codex or Copilot CLI chat with the Crucible skill. You tell it what you want; it starts and steers the work, answers what it is allowed to answer and brings you the rest. The dashboard is where you watch, approve and decide.
 
+## Features
+
+Everything Crucible does, one line each. Each name links to the full explanation. **(1.5)** marks a feature that needs Crucible 1.5 or later. While the latest stable release is older than that, you get it from the [canary channel](#stable-and-canary-releases).
+
+### Ask and decide
+
+- **[Superagent](#superagents):** ask for work in plain words, in your own Claude Code, Codex or Copilot chat. It starts the work, follows it and brings you what only you can decide.
+- **[Permissions](#what-it-is-allowed-to-do):** you choose what the superagent may do on its own, up to acting fully as you. Everything it does is logged.
+- **[Events, waking and reminders](#how-events-reach-it):** questions, warnings and finished work arrive in your chat. With no chat open, Crucible can wake the superagent itself, and you can schedule regular work such as a daily health check.
+- **[Guided setup](#get-started):** one command installs Crucible, then your agent walks you through setting up each project.
+- **[Exploring your app](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#exploring-the-app) (1.5):** the superagent uses your app in a browser the way a user would, and plans a fix for each bug it can repeat, for you to start.
+
+### Plan
+
+- **[Questions before work](#intake-routes):** the Orchestrator settles what is unclear first, by asking you, looking up facts or trying a prototype, and writes down what "done" means.
+- **[Tickets that fit together](#how-a-ticket-flows):** a big request becomes several tickets with their dependencies, and independent ones run in parallel.
+- **[Architecture rules](#what-steers-the-agents):** your written rules and decisions guide every agent, and the Verifier reports on each rule that applies.
+- **[Issue trackers](docs/INTEGRATIONS.md#ticket-trackers):** start from GitHub issues or Azure DevOps work items. Crucible comments on them and closes them when the work lands.
+
+### Build and review
+
+- **[Separate worktrees](#what-it-is-built-on):** every ticket is built in its own Git worktree, so parallel work never mixes.
+- **[Test-first development](#skills-by-role):** the Developer writes a failing test before the change and keeps the proof of both runs.
+- **[Independent review](#roles-models-and-personas):** a separate Verifier judges the committed result against the ticket. Up to three can review the first attempt.
+- **[Automatic repair](#how-a-ticket-flows):** rejected work goes back to the Developer, up to a limit you set. A ticket that stays stuck comes to you with a proposed way forward.
+- **[Any mix of models](#roles-models-and-personas):** give each role its own CLI, model and effort, so one provider's model can check another's work.
+- **[Joint merges](docs/REFERENCE.md#overlapping-tickets):** tickets that change the same files are merged, reviewed and checked together.
+- **[Security review](docs/REFERENCE.md#security-review):** when planning finds a risk, such as secrets or untrusted input, the review has to cover it.
+- **[Your review guide](https://github.com/VAR00000/crucible/blob/canary/README.md#what-steers-the-agents) (1.5):** a `REVIEW.md` in your project tells the Verifier where to look.
+- **[Code map](docs/INTEGRATIONS.md#codebase-memory-mcp):** an optional index helps agents find functions and their callers in larger repositories.
+- **[Hosted Developers](#budgets-capacity-and-time):** optionally build in Claude cloud, Codex cloud or Copilot. The result is still checked on your machine.
+
+### Check before delivery
+
+- **[Your own checks](#quality-gates-tests-lint-coverage-and-mutation):** tests, lint, coverage and mutation testing run on a clean checkout, and nothing that fails them is delivered.
+- **[Hosted CI](docs/REFERENCE.md#remote-ci-checks):** delivery can also wait for your pipeline on GitHub Actions to pass.
+- **[Real environments](docs/REFERENCE.md#environment-profiles):** run checks against a test or staging system and investigate problems there, within the access you set.
+- **[Running-app check](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#running-app-evidence) (1.5):** the Verifier also looks at screenshots or output of the running app. Off until you turn it on.
+- **[Final review](docs/REFERENCE.md#stage-conformance-review):** a goal with several tickets ends with one review of the whole result, and anything that drifted from your architecture becomes a follow-up ticket.
+
+### Watch
+
+- **[Dashboard](#the-dashboard):** every goal and ticket as it happens, with its current step, its full story and what it cost.
+- **[Needs you](#needs-you):** one list of everything that waits for your decision, with the answers you can choose from.
+- **[Phone app and notifications](#on-your-phone):** the same pages on your phone, with a push when something needs you.
+- **[Rules page](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#rules-section) (1.5):** each project rule, how it is enforced and what it caught recently.
+
+### Run it
+
+- **[Survives restarts](#what-it-is-built-on):** running work picks up where it was after a restart, a crash or a power cut.
+- **[Budgets and capacity](#budgets-capacity-and-time):** limit tokens or dollars per goal and per day, and how much runs at once. Work pauses at a limit.
+- **[Feature branch delivery](#deliver-follow-ups-to-one-pull-request):** collect several goals on one branch for a single pull request.
+- **[Stable and canary releases](#stable-and-canary-releases):** choose how early you get changes. Updating keeps your running goals going.
+- **[Health check](docs/REFERENCE.md#commands):** `crucible doctor` finds problems in the installation, and `--fix` repairs what it can.
+- **[Standard Windows accounts](https://github.com/VAR00000/crucible/blob/canary/docs/INSTALL.md#non-admin-windows-account) (1.5):** Crucible runs without admin rights and lists the few one-time steps that need an administrator.
+
 ## Architecture overview
 
+Orange is your side, grey is Crucible's own machinery, blue is an AI agent and green is your repository. The other charts on this page use the same colours.
+
 ```mermaid
+---
+config:
+  look: classic
+  fontFamily: ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif
+  themeCSS: ".edgeLabel p { padding: 1px 8px; border-radius: 6px; background: #57606a; } .labelBkg { background: transparent !important; }"
+  themeVariables: { lineColor: "#8b949e", edgeLabelBackground: "transparent" }
+  flowchart: { nodeSpacing: 24, rankSpacing: 30, diagramPadding: 8, wrappingWidth: 280, subGraphTitleMargin: { top: 6, bottom: 10 } }
+---
 flowchart TB
-    owner(("You"))
+    you("<b>You</b>"):::you
+    chat("<b>Superagent</b><br/>your agent chat"):::you
+    dash("<b>Dashboard</b><br/>browser or phone"):::you
 
-    subgraph yourside["Your side"]
-        chat["Superagent<br/>your Claude Code, Codex or Copilot CLI chat<br/>with the Crucible skill"]
-        browser["Dashboard<br/>browser or phone app"]
-    end
+    subgraph machine["<b>Crucible on your machine</b>"]
+        cli("<b>crucible CLI</b><br/>checks every permission"):::core
+        temporal("<b>Temporal</b><br/>durable workflows"):::core
+        db("<b>SQLite</b><br/>tickets and history"):::core
 
-    subgraph machine["Crucible installation on your machine"]
-        cli["crucible CLI<br/>checks the superagent's grants"]
-        dash["Dashboard server<br/>snapshots, watcher queue,<br/>events, push notifications"]
-        db[("SQLite<br/>projects, tickets, findings,<br/>decisions, spend")]
-
-        subgraph temporal["Temporal: durable workflows"]
-            server["Temporal server<br/>with PostgreSQL history"]
-            worker["Crucible worker<br/>goal, ticket, triage and<br/>delivery workflows"]
+        subgraph agents["<b>AI agents</b>, each on the CLI and model you pick"]
+            direction LR
+            orch("<b>Orchestrator</b><br/>plans the tickets"):::agent
+            dev("<b>Developer</b><br/>builds and repairs"):::agent
+            ver("<b>Verifier</b><br/>reviews the result"):::agent
+            tri("<b>Triage</b><br/>helps stuck tickets"):::agent
+            orch ~~~ dev
+            ver ~~~ tri
         end
 
-        subgraph agents["Agent roles: each on its own CLI, model and effort"]
-            orch["Orchestrator<br/>plans tickets"]
-            dev["Developer<br/>implements and repairs"]
-            ver["Verifier<br/>independent review"]
-            tri["Triage and ruling review<br/>settle stuck tickets"]
-        end
-
-        wt["Git worktree per ticket"]
-        runner["Runner<br/>project checks on a clean checkout:<br/>tests, lint, coverage, mutation"]
-        repo[("Target branch<br/>of your repository")]
+        runner("<b>Runner</b><br/>your checks, clean checkout"):::core
+        cli --> temporal
+        cli --> db
+        temporal --> agents
+        db ~~~ agents
+        agents --> runner
     end
 
-    tracker["Issue tracker<br/>GitHub or Azure DevOps"]
-    hosted["Hosted writers, optional<br/>Claude cloud, Codex cloud, Copilot"]
+    repo("<b>Your target branch</b><br/>verified work only"):::done
 
-    owner -->|asks in plain words| chat
-    owner -->|watches, approves, overrides| browser
-    chat -->|intake, answer, recheck as its identity| cli
-    cli --> server
-    server <--> worker
-    worker --> orch
-    worker --> dev
-    worker --> ver
-    worker --> tri
-    dev --> wt
-    dev -.-> hosted
-    ver -->|reads the committed candidate| wt
-    worker --> runner
-    runner --> wt
-    worker -->|delivers verified work| repo
-    worker <--> db
-    worker -->|binds and closes tickets| tracker
-    dash -->|reads goals and holds| worker
-    dash --> db
-    dash -->|events: holds, warnings, ended goals| chat
-    dash <--> browser
+    you -->|asks| chat
+    you -->|watches| dash
+    chat <-->|requests, events| machine
+    dash ---|live view| machine
+    machine --> repo
+    %% The empty last node keeps GitHub's zoom buttons off the chart on a phone.
+    repo ~~~ space[" <br/> "]:::space
+
+    classDef you fill:#c2410c,stroke:#c2410c,color:#fff,rx:10,ry:10
+    classDef agent fill:#1d4ed8,stroke:#1d4ed8,color:#fff,rx:10,ry:10
+    classDef core fill:#475569,stroke:#475569,color:#fff,rx:10,ry:10
+    classDef done fill:#15803d,stroke:#15803d,color:#fff,rx:10,ry:10
+    classDef space fill:none,stroke:none
+    linkStyle default color:#fff
+    classDef zone fill:#8b949e1a,stroke:#8b949e66,rx:12,ry:12
+    class machine,agents zone
 ```
 
 | Layer | What it does |
@@ -93,6 +151,8 @@ flowchart TB
 | **Agent roles** | Separate agents with separate prompts and skills: the Orchestrator plans, the Developer builds, the Verifier reviews independently, triage and ruling review settle stuck tickets. Each role can use a different CLI and model. [Roles, models and personas](#roles-models-and-personas) |
 | **Runner and worktrees** | Each ticket gets its own Git worktree. The Runner runs your project's checks on a clean checkout and nothing is delivered unless they pass and the Verifier accepts. |
 | **Dashboard** | Watches every goal, queues events for your superagents, sends push notifications and shows you what needs you. [The dashboard](#the-dashboard) |
+| **SQLite** | Keeps the projects, tickets, findings, decisions and spend that the dashboard shows. |
+| **Optional extras** | An issue tracker (GitHub or Azure DevOps) whose tickets Crucible binds and closes, and hosted writers (Claude cloud, Codex cloud or Copilot) that can take Developer turns. |
 
 ### Get started
 
@@ -106,15 +166,34 @@ flowchart TB
 A superagent is a named identity that your own agent uses to operate Crucible on your behalf. Crucible itself runs the Orchestrator, Developer and Verifier. The superagent sits on your side of the table: it writes requests, follows runs, answers the questions it is allowed to answer and tells you about the rest. It never edits product code itself. Changes always go through intake, so every change gets a plan, a reviewed candidate and the project's checks.
 
 ```mermaid
-flowchart LR
-    You -->|asks in chat| SA[Superagent<br/>your Claude Code, Codex or Copilot chat]
-    SA -->|intake --as| O[Orchestrator]
-    O --> T[Tickets: Developer and Verifier]
-    T -->|hold, warning, delivery| Q[Watcher queue]
-    Q -->|event| SA
-    SA -->|answer within its grants| T
-    SA -->|anything beyond its grants| You
-    You -->|dashboard or terminal| T
+---
+config:
+  look: classic
+  fontFamily: ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif
+  themeCSS: ".edgeLabel p { padding: 1px 8px; border-radius: 6px; background: #57606a; } .labelBkg { background: transparent !important; }"
+  themeVariables: { lineColor: "#8b949e", edgeLabelBackground: "transparent" }
+  flowchart: { nodeSpacing: 24, rankSpacing: 30, diagramPadding: 8, wrappingWidth: 280, subGraphTitleMargin: { top: 6, bottom: 10 } }
+---
+flowchart TB
+    you("<b>You</b>"):::you
+    sa("<b>Superagent</b><br/>your agent chat"):::you
+    q("<b>Event queue</b><br/>questions, warnings, results"):::core
+    t("<b>Tickets</b><br/>built, reviewed and checked"):::agent
+    o("<b>Orchestrator</b><br/>plans the tickets"):::agent
+    q -->|events| sa
+    you <-->|"asks, decides"| sa
+    sa -->|answers| t
+    sa -->|new work| o
+    o --> t
+    t --> q
+    %% The empty last node keeps GitHub's zoom buttons off the chart on a phone.
+    q ~~~ space[" <br/> "]:::space
+
+    classDef you fill:#c2410c,stroke:#c2410c,color:#fff,rx:10,ry:10
+    classDef agent fill:#1d4ed8,stroke:#1d4ed8,color:#fff,rx:10,ry:10
+    classDef core fill:#475569,stroke:#475569,color:#fff,rx:10,ry:10
+    classDef space fill:none,stroke:none
+    linkStyle default color:#fff
 ```
 
 ### What a superagent does
@@ -484,28 +563,66 @@ Keep the integration branch in `target`. Configure `"deliveryBranches": ["featur
 ## How a ticket flows
 
 ```mermaid
-flowchart TD
-    I[Intake] --> P[Validated plan]
-    P --> D[Developer]
-    D --> V[Independent review<br/>and fast checks]
-    V --> C[Integration checks<br/>including full tier]
-    C --> M[Delivery]
-    V -. findings .-> R[Repair]
-    C -. failure .-> R
-    R --> D
+---
+config:
+  look: classic
+  fontFamily: ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif
+  themeCSS: ".edgeLabel p { padding: 1px 8px; border-radius: 6px; background: #57606a; } .labelBkg { background: transparent !important; }"
+  themeVariables: { lineColor: "#8b949e", edgeLabelBackground: "transparent" }
+  flowchart: { nodeSpacing: 24, rankSpacing: 30, diagramPadding: 8, wrappingWidth: 280, subGraphTitleMargin: { top: 6, bottom: 10 } }
+---
+flowchart TB
+    i("<b>Intake</b><br/>your request"):::you
+    p("<b>Plan</b><br/>tickets with criteria"):::agent
+    c("<b>Integrate</b><br/>all checks, merged result"):::core
+    d("<b>Develop</b><br/>in its own worktree"):::agent
+    v("<b>Verify</b><br/>independent review"):::agent
+    m("<b>Deliver</b><br/>to your target branch"):::done
+    c -.->|failed check| d
+    v -.->|findings| d
+    i --> p --> d --> v --> c --> m
+    %% The empty last node keeps GitHub's zoom buttons off the chart on a phone.
+    m ~~~ space[" <br/> "]:::space
+
+    classDef you fill:#c2410c,stroke:#c2410c,color:#fff,rx:10,ry:10
+    classDef agent fill:#1d4ed8,stroke:#1d4ed8,color:#fff,rx:10,ry:10
+    classDef core fill:#475569,stroke:#475569,color:#fff,rx:10,ry:10
+    classDef done fill:#15803d,stroke:#15803d,color:#fff,rx:10,ry:10
+    classDef space fill:none,stroke:none
+    linkStyle default color:#fff
 ```
 
 A ticket that cannot be repaired stops. Triage tries to settle it before it reaches the owner:
 
 ```mermaid
-flowchart TD
-    S[Stopped ticket] --> T[Triage]
-    T -->|proposed ruling| U[Independent ruling review]
-    T -->|unresolved| O[Needs you]
-    U -->|cleared| B[Back to the Developer]
-    U -->|needs a decision| O
-    O -->|decision| B
-    O -->|re-check| K[Back to review and checks]
+---
+config:
+  look: classic
+  fontFamily: ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif
+  themeCSS: ".edgeLabel p { padding: 1px 8px; border-radius: 6px; background: #57606a; } .labelBkg { background: transparent !important; }"
+  themeVariables: { lineColor: "#8b949e", edgeLabelBackground: "transparent" }
+  flowchart: { nodeSpacing: 24, rankSpacing: 30, diagramPadding: 8, wrappingWidth: 280, subGraphTitleMargin: { top: 6, bottom: 10 } }
+---
+flowchart TB
+    s("<b>Stopped ticket</b>"):::core
+    t("<b>Triage</b><br/>proposes, a second agent reviews"):::agent
+    k("<b>Review and checks</b><br/>run again"):::core
+    o("<b>You decide</b><br/>in your superagent chat"):::you
+    d("<b>Developer</b><br/>continues the ticket"):::agent
+    s --> t
+    t -->|re-check| k
+    t -->|proposal| o
+    o -->|re-check| k
+    o -->|decision| d
+    d --> k
+    %% The empty last node keeps GitHub's zoom buttons off the chart on a phone.
+    k ~~~ space[" <br/> "]:::space
+
+    classDef you fill:#c2410c,stroke:#c2410c,color:#fff,rx:10,ry:10
+    classDef agent fill:#1d4ed8,stroke:#1d4ed8,color:#fff,rx:10,ry:10
+    classDef core fill:#475569,stroke:#475569,color:#fff,rx:10,ry:10
+    classDef space fill:none,stroke:none
+    linkStyle default color:#fff
 ```
 
 | Step | What happens |
