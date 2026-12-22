@@ -27,22 +27,25 @@ You work with Crucible through your **superagent**: your own Claude Code, Codex 
 
 ## Features
 
-Everything Crucible does, one line each. Each name links to the full explanation. **(1.5)** marks a feature that needs Crucible 1.5 or later. While the latest stable release is older than that, you get it from the [canary channel](#stable-and-canary-releases).
+What Crucible does, one line each. Each name links to more detail. **(1.5)** marks a feature that needs Crucible 1.5 or later. While the latest stable release is older than that, you get it from the [canary channel](#stable-and-canary-releases).
 
 ### Ask and decide
 
 - **[Superagent](#superagents):** ask for work in plain words, in your own Claude Code, Codex or Copilot chat. It starts the work, follows it and brings you what only you can decide.
 - **[Permissions](#what-it-is-allowed-to-do):** you choose what the superagent may do on its own, up to acting fully as you. Everything it does is logged.
+- **[Change of course](#operating-crucible):** ask your superagent to pause, resume, re-plan or cancel running work, within the permissions you gave it.
+- **[One superagent or several](#one-overall-superagent-or-one-per-project):** one chat for everything, or a separate one per project, each with its own permissions.
 - **[Events, waking and reminders](#how-events-reach-it):** questions, warnings and finished work arrive in your chat. With no chat open, Crucible can wake the superagent itself, and you can schedule regular work such as a daily health check.
-- **[Guided setup](#get-started):** one command installs Crucible, then your agent walks you through setting up each project.
-- **[Exploring your app](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#exploring-the-app) (1.5):** the superagent uses your app in a browser the way a user would, and plans a fix for each bug it can repeat, for you to start.
+- **[Guided setup](#get-started):** once the prerequisites are in place, one command installs Crucible, then your agent walks you through setting up each project.
+- **[Exploring your app](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#exploring-the-app) (1.5):** on request or on a schedule, the superagent uses your app in a browser the way a user would, and plans a fix for each bug it can repeat, for you to start.
 
 ### Plan
 
 - **[Questions before work](#intake-routes):** the Orchestrator settles what is unclear first, by asking you, looking up facts or trying a prototype, and writes down what "done" means.
 - **[Tickets that fit together](#how-a-ticket-flows):** a big request becomes several tickets with their dependencies, and independent ones run in parallel.
+- **[New projects](docs/REFERENCE.md#new-repositories-and-bootstrap):** start from an empty folder. The first ticket sets up the project's checks before feature work begins.
 - **[Architecture rules](#what-steers-the-agents):** your written rules and decisions guide every agent, and the Verifier reports on each rule that applies.
-- **[Issue trackers](docs/INTEGRATIONS.md#ticket-trackers):** start from GitHub issues or Azure DevOps work items. Crucible comments on them and closes them when the work lands.
+- **[Issue trackers](docs/INTEGRATIONS.md#ticket-trackers):** start from a GitHub issue, which Crucible reads, or link an Azure DevOps work item and describe it in your request. Crucible comments on them and closes them when the work lands.
 
 ### Build and review
 
@@ -51,39 +54,39 @@ Everything Crucible does, one line each. Each name links to the full explanation
 - **[Independent review](#roles-models-and-personas):** a separate Verifier judges the committed result against the ticket. Up to three can review the first attempt.
 - **[Automatic repair](#how-a-ticket-flows):** rejected work goes back to the Developer, up to a limit you set. A ticket that stays stuck comes to you with a proposed way forward.
 - **[Any mix of models](#roles-models-and-personas):** give each role its own CLI, model and effort, so one provider's model can check another's work.
-- **[Joint merges](docs/REFERENCE.md#overlapping-tickets):** tickets that change the same files are merged, reviewed and checked together.
-- **[Security review](docs/REFERENCE.md#security-review):** when planning finds a risk, such as secrets or untrusted input, the review has to cover it.
+- **[Joint merges](docs/REFERENCE.md#overlapping-tickets):** tickets that turn out to change the same files can be merged, reviewed and checked as one. Overlaps known at planning run one after the other.
+- **[Security review](docs/REFERENCE.md#security-review):** when planning calls for one, for example because the work touches secrets or untrusted input, the review must show evidence for each risk it named.
 - **[Your review guide](https://github.com/VAR00000/crucible/blob/canary/README.md#what-steers-the-agents) (1.5):** a `REVIEW.md` in your project tells the Verifier where to look.
 - **[Code map](docs/INTEGRATIONS.md#codebase-memory-mcp):** an optional index helps agents find functions and their callers in larger repositories.
-- **[Hosted Developers](#budgets-capacity-and-time):** optionally build in Claude cloud, Codex cloud or Copilot. The result is still checked on your machine.
+- **[Hosted Developers](#configuration):** optionally build in Claude cloud, Codex cloud or Copilot. The result is still checked on your machine.
 
 ### Check before delivery
 
-- **[Your own checks](#quality-gates-tests-lint-coverage-and-mutation):** tests, lint, coverage and mutation testing run on a clean checkout, and nothing that fails them is delivered.
+- **[Your own checks](#quality-gates-tests-lint-coverage-and-mutation):** the tests, lint, coverage and mutation testing you configure run on a clean checkout, and nothing that fails them is delivered.
 - **[Hosted CI](docs/REFERENCE.md#remote-ci-checks):** delivery can also wait for your pipeline on GitHub Actions to pass.
 - **[Real environments](docs/REFERENCE.md#environment-profiles):** run checks against a test or staging system and investigate problems there, within the access you set.
 - **[Running-app check](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#running-app-evidence) (1.5):** the Verifier also looks at screenshots or output of the running app. Off until you turn it on.
-- **[Final review](docs/REFERENCE.md#stage-conformance-review):** a goal with several tickets ends with one review of the whole result, and anything that drifted from your architecture becomes a follow-up ticket.
+- **[Final review](docs/REFERENCE.md#stage-conformance-review):** a goal with several tickets ends with one review of the whole result, and up to five places where it drifted from your architecture become follow-up tickets.
 
 ### Watch
 
 - **[Dashboard](#the-dashboard):** every goal and ticket as it happens, with its current step, its full story and what it cost.
-- **[Needs you](#needs-you):** one list of everything that waits for your decision, with the answers you can choose from.
+- **[Needs you](#needs-you):** one list of everything that waits for your decision, with the possible answers. You answer in your superagent chat.
 - **[Phone app and notifications](#on-your-phone):** the same pages on your phone, with a push when something needs you.
-- **[Rules page](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#rules-section) (1.5):** each project rule, how it is enforced and what it caught recently.
+- **[Project rules](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#rules-section) (1.5):** on each project's page, every rule, how it is enforced and what it caught recently.
 
 ### Run it
 
-- **[Survives restarts](#what-it-is-built-on):** running work picks up where it was after a restart, a crash or a power cut.
+- **[Survives restarts](docs/REFERENCE.md#dashboard-autostart):** running work continues after a restart, a crash or a power cut. A step that was cut off runs again.
 - **[Budgets and capacity](#budgets-capacity-and-time):** limit tokens or dollars per goal and per day, and how much runs at once. Work pauses at a limit.
 - **[Feature branch delivery](#deliver-follow-ups-to-one-pull-request):** collect several goals on one branch for a single pull request.
-- **[Stable and canary releases](#stable-and-canary-releases):** choose how early you get changes. Updating keeps your running goals going.
+- **[Stable and canary releases](#stable-and-canary-releases):** choose how early you get changes. An update carries running goals over, or names the ones that must finish first.
 - **[Health check](docs/REFERENCE.md#commands):** `crucible doctor` finds problems in the installation, and `--fix` repairs what it can.
 - **[Standard Windows accounts](https://github.com/VAR00000/crucible/blob/canary/docs/INSTALL.md#non-admin-windows-account) (1.5):** Crucible runs without admin rights and lists the few one-time steps that need an administrator.
 
 ## Architecture overview
 
-Orange is your side, grey is Crucible's own machinery, blue is an AI agent and green is your repository. The other charts on this page use the same colours.
+Orange is your side (you and your superagent), grey is Crucible's own machinery, blue is the work of its AI agents and green is your repository. The other charts on this page use the same colours.
 
 ```mermaid
 ---
@@ -102,7 +105,7 @@ flowchart TB
     subgraph machine["<b>Crucible on your machine</b>"]
         cli("<b>crucible CLI</b><br/>checks every permission"):::core
         temporal("<b>Temporal</b><br/>durable workflows"):::core
-        db("<b>SQLite</b><br/>tickets and history"):::core
+        db("<b>SQLite</b><br/>tickets, decisions, spend"):::core
 
         subgraph agents["<b>AI agents</b>, each on the CLI and model you pick"]
             direction LR
@@ -574,9 +577,9 @@ config:
 flowchart TB
     i("<b>Intake</b><br/>your request"):::you
     p("<b>Plan</b><br/>tickets with criteria"):::agent
-    c("<b>Integrate</b><br/>all checks, merged result"):::core
+    c("<b>Integrate</b><br/>full checks, merged result"):::core
     d("<b>Develop</b><br/>in its own worktree"):::agent
-    v("<b>Verify</b><br/>independent review"):::agent
+    v("<b>Verify</b><br/>review and fast checks"):::agent
     m("<b>Deliver</b><br/>to your target branch"):::done
     c -.->|failed check| d
     v -.->|findings| d
@@ -611,7 +614,7 @@ flowchart TB
     d("<b>Developer</b><br/>continues the ticket"):::agent
     s --> t
     t -->|re-check| k
-    t -->|proposal| o
+    t -->|proposal or question| o
     o -->|re-check| k
     o -->|decision| d
     d --> k
@@ -624,6 +627,8 @@ flowchart TB
     classDef space fill:none,stroke:none
     linkStyle default color:#fff
 ```
+
+With [`triage.autoApply`](#autonomy-repairs-and-holds) on, a proposal the second agent clears can go straight back to the Developer.
 
 | Step | What happens |
 | --- | --- |
