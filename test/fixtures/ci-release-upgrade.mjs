@@ -14,6 +14,7 @@ import {readPackageVersion, readReleaseHistory, releaseDatabaseManifest, release
 import {installationFile, pathKey} from '../../src/installation-profile.ts';
 
 import {config} from './ci-install-config.ts';
+import {sourceModule} from './source-module.mjs';
 
 const script = fileURLToPath(import.meta.url);
 const workspace = fileURLToPath(new URL('../../', import.meta.url));
@@ -96,7 +97,7 @@ async function fromInstalled(action, checkout, args) {
   assert.ok(setup || action === 'update');
   // Setup from a published tag runs that release's installer from its package, as npx does, and clones the install.
   const source = process.env.CRUCIBLE_UPGRADE_SOURCE || checkout;
-  const moduleAt = name => pathToFileURL(join(source, setup ? 'src' : 'dist/src', name+(setup ? '.ts' : '.js'))).href;
+  const moduleAt = name => pathToFileURL(sourceModule(join(source, setup ? 'src' : 'dist/src'), name+(setup ? '.ts' : '.js'))).href;
   const {installer} = await import(moduleAt('installer'));
   const {createInstallerSystem} = await import(moduleAt('installer-system'));
   // The stable release can still have a 15-second inventory limit on busy hosted runners.
