@@ -138,7 +138,7 @@ function toolResult(content:unknown,session:string,message:string):{failure?:str
 
 function claudeReceipt(stdout:string,session:string,text:string){
   let sendId:string|undefined;
-  let received=false,confirmed=false;
+  let received=false,succeeded=false,confirmed=false;
   for(const line of stdout.split(/\r?\n/)){
     if(!line.trim())continue;
     let item;
@@ -159,8 +159,11 @@ function claudeReceipt(stdout:string,session:string,text:string){
         if(result.failure)return result.failure;
         if(block.is_error)return 'Claude Code SendMessage failed.';
         received=true;
+        succeeded=result.success===true;
       }
     if(item?.type==='result'&&typeof item.result==='string'){
+      // The tool stated the success, so an explanation after the confirmation line (Haiku often adds one, #1034) is not read as a failure.
+      if(succeeded&&item.is_error===false&&item.result.trim().split(/\r?\n/)[0]!.trim()===confirmation){confirmed=true;continue;}
       const failure=deliveryFailure(item.result,session);
       if(failure)return failure;
       confirmed=received&&item.is_error===false&&item.result.trim()===confirmation;

@@ -307,6 +307,14 @@ test('the Claude sender builds a headless SendMessage call and reads its tool re
   assert.equal(await run('Delivered to inbox.'),undefined);
   assert.equal(await run('Delivered to inbox.','The message could not be confirmed.'),'Claude Code did not confirm delivery.');
 
+  // #1034: Haiku often explains itself after the confirmation; its words about a possible hold are not a failure of a send that succeeded.
+  const explained='CRUCIBLE_MESSAGE_DELIVERED\n\nThe message is in the inbox. The session has not read it yet, and a delivery notice will follow if that session holds the message because of its permission mode.';
+  assert.equal(await run(json({success:true,message:'Message delivered to inbox.'}),explained),undefined);
+  assert.equal(await run(json({success:true}),'Message held by permission mode.\nCRUCIBLE_MESSAGE_DELIVERED'),'Message held by permission mode.');
+  assert.equal(await run(json({success:true}),'CRUCIBLE_MESSAGE_DELIVERED was not reported.'),'Claude Code did not confirm delivery.');
+  // Without a stated success, only the bare confirmation counts.
+  assert.equal(await run('Delivered to inbox.',explained),'Message held by permission mode.');
+
   // #1016: a sender that is not signed in says so instead of only "exited with code 1".
   assert.match(await run('signed out')??'',/^Claude Code CLI is not signed in for the sender\. Run claude in a terminal and use \/login/);
   // A message about signing in that was sent before the CLI failed is not a sign-in failure: a retry could deliver it twice.

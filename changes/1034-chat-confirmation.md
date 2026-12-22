@@ -1,0 +1,1 @@
+- A message delivered to a connected Claude Code chat is no longer recorded as failed when the sender explains itself after confirming. The dashboard showed **Chat unreachable** for a working chat, and the chat got the message again (#1034).
