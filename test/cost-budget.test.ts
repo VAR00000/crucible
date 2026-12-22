@@ -12,7 +12,7 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {runClaudeWorker} from '../src/claude-worker.ts';
 import {captureInstructions} from '../src/engineering-skills.ts';
-import {CostLedger,budgetStatus,costBanners,costLedgerFile,normalizedCostState,parseCostBudgets,priceSources,readCostPolicy,recommendCostBudgets,unpricedRoles,type CostScope} from '../src/cost-budget.ts';
+import {CostLedger,budgetStatus,bundledPrice,costBanners,costLedgerFile,normalizedCostState,parseCostBudgets,priceSources,readCostPolicy,recommendCostBudgets,unpricedRoles,type CostScope} from '../src/cost-budget.ts';
 import {ProviderUsage} from '../src/provider-usage.ts';
 import {CodexRoleEvents} from '../src/codex-role-events.ts';
 import {parseBackendLayer} from '../src/backend-config.ts';
@@ -234,6 +234,7 @@ test('Claude prices cover dated, long-context and alias model names, and setup c
  const roles=[{backend:'claude' as const,model:'sonnet'},{backend:'claude' as const,model:'claude-opus-5-5[1m]'},
   {backend:'claude' as const,model:'claude-haiku-4-5-20251001'}];
  assert.deepEqual(unpricedRoles(roles,undefined),[]);
+ for(const model of ['claude-opus-5-6','claude-sonnet-5-6','opus','sonnet'])assert.ok(bundledPrice('claude',model),model);
  // Opus 5.5 output at 20 USD per million tokens is the highest rate.
  assert.deepEqual(recommendCostBudgets(roles,undefined),{goal:{usd:3,tokens:150_000},projectDay:{usd:10,tokens:500_000}});
  const unknown={backend:'claude' as const,model:'claude-unreleased-9'};
@@ -245,7 +246,7 @@ test('Claude prices cover dated, long-context and alias model names, and setup c
 test('Copilot is priced at its own AI Credit rates, including its Claude models, and Codex covers its catalog (#781)',()=>{
  const copilot=(model:string)=>({backend:'copilot' as const,model});
  // Copilot reports dotted IDs; display names with spaces resolve too.
- assert.deepEqual(unpricedRoles([copilot('claude-opus-5.5'),copilot('Claude Sonnet 5.5'),copilot('gpt-6.2-astra'),
+ assert.deepEqual(unpricedRoles([copilot('claude-opus-5.6'),copilot('claude-opus-5.5'),copilot('Claude Sonnet 5.6'),copilot('Claude Sonnet 5.5'),copilot('gpt-6.2-astra'),
   copilot('gemini-4-neon')],undefined),[]);
  // GitHub does not offer GPT-6.3 Astra in Copilot, so it has no Copilot price; Codex prices it at the OpenAI rate.
  assert.deepEqual(unpricedRoles([copilot('gpt-6.3-astra')],undefined),[copilot('gpt-6.3-astra')]);

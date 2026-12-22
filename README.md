@@ -373,7 +373,7 @@ Bind roles per project in `crucible.json`:
 ```json
 {
   "backend": {
-    "default": { "cli": "claude", "model": "claude-sonnet-5-5", "reasoning": "medium" },
+    "default": { "cli": "claude", "model": "claude-sonnet-5-6", "reasoning": "medium" },
     "roles": {
       "verifier": { "cli": "codex", "model": "gpt-6.3-astra", "reasoning": "high" }
     }

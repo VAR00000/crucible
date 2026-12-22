@@ -41,6 +41,14 @@ test('setup recommends every role on every CLI by one rule, and every recommende
   // The same model gets the same effort on every CLI: Claude Opus reviews at medium, also through Copilot.
   assert.deepEqual(preferred('copilot', copilot(['gpt-6.1-sol', 'claude-opus-5.5']), 'verifier'),
     {cli: 'copilot', model: 'claude-opus-5.5', reasoning: 'medium'});
+  assert.equal(preferred('copilot', copilot(['claude-opus-5.5', 'claude-opus-5.6']), 'verifier')?.model, 'claude-opus-5.6');
+  // Claude setup takes the 5.6 models first and keeps 5.5 where 5.6 is not offered.
+  const claude = (ids: string[]) => ({claude: catalog(ids), codex: off, copilot: off});
+  const older = ['claude-opus-5-5', 'claude-sonnet-5-5'], both = [...older, 'claude-opus-5-6', 'claude-sonnet-5-6'];
+  for (const [ids, version] of [[both, '5-6'], [older, '5-5']] as const) {
+    assert.deepEqual(preferred('claude', claude([...ids]), 'developer'), {cli: 'claude', model: `claude-sonnet-${version}`, reasoning: 'medium'});
+    assert.deepEqual(preferred('claude', claude([...ids]), 'verifier'), {cli: 'claude', model: `claude-opus-${version}`, reasoning: 'medium'});
+  }
   assert.deepEqual(preferred('copilot', copilot(['gpt-6.1-sol', 'claude-haiku-5.5']), 'developer'),
     {cli: 'copilot', model: 'gpt-6.1-sol', reasoning: 'medium'});
 });

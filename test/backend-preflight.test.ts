@@ -78,7 +78,7 @@ const decisionConfiguration:BackendConfiguration={version:1,roles:{
 }};
 const codexCatalog:BackendCatalog={cli:'codex',version:'0.166.0',authenticated:true,
  models:[{id:codexBinding.model,reasoning:['low'],enabled:true}]};
-const claudeCatalog=claudeCatalogFrom('2.1.332 (Claude Code)','{"loggedIn":true}');
+const claudeCatalog=claudeCatalogFrom('2.1.354 (Claude Code)','{"loggedIn":true}');
 
 test('model inspection discovers a provider used only by decision roles and inspects it once',async()=>{
  const inspection=new URL('../src/backend-model-inspection.ts',import.meta.url).href;
@@ -108,7 +108,7 @@ test('decision role models and reasoning are validated against their provider ca
  validateBackendModels(decisionConfiguration,catalogs);
  const roles=decisionConfiguration.roles;
  assert.throws(()=>validateBackendModels({...decisionConfiguration,roles:{...roles,triage:{...roles.triage!,model:'unknown'}}},catalogs),
-  /triage: claude model unknown is unavailable.*accepted model ids:.*claude-opus-5-5.*opus.*sonnet/i);
+  /triage: claude model unknown is unavailable.*accepted model ids:.*claude-opus-5-6.*claude-opus-5-5.*claude-sonnet-5-6.*opus.*sonnet/i);
  assert.throws(()=>validateBackendModels({...decisionConfiguration,roles:{...roles,rulingReview:{...roles.rulingReview!,reasoning:'extreme'}}},catalogs),
   /rulingReview: claude model sonnet does not support reasoning extreme/);
 });

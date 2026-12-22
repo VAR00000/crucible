@@ -63,7 +63,7 @@ const fixtureModels = {
   copilot: [{id: testModel.modelId, reasoning: ['low', 'medium', 'high']},
     {id: 'gpt-6.2-astra', reasoning: ['low', 'medium', 'high']}, {id: 'gpt-6.1-sol', reasoning: ['low', 'medium', 'high']}],
   claude: [{id: 'claude-haiku-5-5', reasoning: ['low']}, {id: 'haiku', reasoning: ['low']},
-    {id: 'claude-sonnet-5-5', reasoning: ['low', 'medium', 'high']}, {id: 'claude-opus-5-5', reasoning: ['low', 'medium', 'high']}],
+    {id: 'claude-sonnet-5-6', reasoning: ['low', 'medium', 'high']}, {id: 'claude-opus-5-6', reasoning: ['low', 'medium', 'high']}],
 };
 
 function runSchedulerScript(command: string, script: string, env: NodeJS.ProcessEnv, task: ScheduledTask | undefined, boot: boolean) {
@@ -1629,7 +1629,7 @@ test('setup reports failed prerequisites in a dry run', async t => {
 const expectedSetupModels = {
   codex: {default: testModel.modelId, developer: testModel.modelId, verifier: 'gpt-6.2-astra', rulingReview: 'gpt-6.2-astra'},
   copilot: {default: testModel.modelId, developer: testModel.modelId, verifier: 'gpt-6.2-astra', rulingReview: 'gpt-6.2-astra'},
-  claude: {default: 'claude-sonnet-5-5', developer: 'claude-sonnet-5-5', verifier: 'claude-opus-5-5', rulingReview: 'claude-opus-5-5'},
+  claude: {default: 'claude-sonnet-5-6', developer: 'claude-sonnet-5-6', verifier: 'claude-opus-5-6', rulingReview: 'claude-opus-5-6'},
 };
 
 for (const cli of ['codex', 'copilot', 'claude'] as const) {

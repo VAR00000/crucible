@@ -6,8 +6,15 @@ import {promisify} from 'node:util';
 
 const efforts=['low','medium','high','xhigh','max'];
 /** Claude has no inference-free model listing; this is the qualified selection surface. */
-export const CLAUDE_MODELS:BackendCatalog['models']=['claude-fable-5-2','claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5','fable','opus','sonnet','haiku']
+export const CLAUDE_MODELS:BackendCatalog['models']=['claude-fable-5-2','claude-opus-5-6','claude-opus-5-5','claude-sonnet-5-6','claude-sonnet-5-5','claude-haiku-5-5','fable','opus','sonnet','haiku']
  .map(id=>({id,reasoning:[...efforts],enabled:true}));
+
+/** Claude Code offers the 5.6 models from 2.1.354 on; an older CLI keeps the 5.5 models. */
+function offeredBy(version:string){
+ const [major=0,minor=0,patch=0]=version.split('.').map(Number);
+ const current=major!==2?major>2:minor!==1?minor>1:patch>=354;
+ return CLAUDE_MODELS.filter(model=>current||!model.id.endsWith('-5-6'));
+}
 
 export function claudeCatalogFrom(versionOutput:string,authOutput:string):BackendCatalog{
  const version=/^(\d+\.\d+\.\d+)\s+\(Claude Code\)/m.exec(versionOutput)?.[1];
@@ -16,7 +23,7 @@ export function claudeCatalogFrom(versionOutput:string,authOutput:string):Backen
  try{auth=JSON.parse(authOutput);}catch{throw Error('Invalid Claude authentication metadata');}
  const loggedIn=(auth as {loggedIn?:unknown}|null)?.loggedIn;
  if(typeof loggedIn!=='boolean')throw Error('Invalid Claude authentication metadata');
- return {cli:'claude',version,authenticated:loggedIn,models:loggedIn?CLAUDE_MODELS.map(model=>({...model,reasoning:[...model.reasoning]})):[]};
+ return {cli:'claude',version,authenticated:loggedIn,models:loggedIn?offeredBy(version).map(model=>({...model,reasoning:[...model.reasoning]})):[]};
 }
 
 export async function inspectClaudeCatalog(command:CliCommand,timeoutMs=15_000):Promise<BackendCatalog>{

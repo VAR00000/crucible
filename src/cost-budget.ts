@@ -112,8 +112,10 @@ const copilotPrices:Record<string,Price>={
  'claude-fable-5-2':credits(8,40,0.2,10),
  'claude-fable-5-1':credits(10,50,0.25,12.5),
  'claude-fable-5':credits(10,50,1,12.5),
+ 'claude-opus-5-6':credits(4,20,0.2,5),
  'claude-opus-5-5':credits(4,20,0.2,5),
  'claude-opus-4-8':credits(5,25,0.5,6.25),
+ 'claude-sonnet-5-6':credits(2,10,0.1,2.5),
  'claude-sonnet-5-5':credits(2,10,0.1,2.5),
  'claude-sonnet-5':credits(2,10,0.2,2.5),
  'claude-sonnet-4-6':credits(3,15,0.3,3.75),
@@ -149,11 +151,13 @@ const claudePrices:Record<string,Price>={
  'claude-mythos-5-1':claudeRate(10,50,0.25),
  'claude-fable-5':claudeRate(10,50,1),
  'claude-mythos-5':claudeRate(10,50,1),
+ 'claude-opus-5-6':claudeRate(4,20,0.2),
  'claude-opus-5-5':claudeRate(4,20,0.2),
  'claude-opus-5':claudeRate(5,25,0.5),
  'claude-opus-4-8':claudeRate(5,25,0.5),
  'claude-opus-4-7':claudeRate(5,25,0.5),
  'claude-opus-4-6':claudeRate(5,25,0.5),
+ 'claude-sonnet-5-6':claudeRate(2,10,0.1),
  'claude-sonnet-5-5':claudeRate(2,10,0.1),
  'claude-sonnet-5':claudeRate(2,10,0.2),
  'claude-sonnet-4-6':claudeRate(3,15,0.3),
@@ -161,7 +165,7 @@ const claudePrices:Record<string,Price>={
  'claude-haiku-4-5':claudeRate(1,5,0.1),
 };
 // Claude Code accepts family aliases, which select the current model of that family.
-const claudeAliases:Record<string,string>={fable:'claude-fable-5-2',opus:'claude-opus-5-5',sonnet:'claude-sonnet-5-5',haiku:'claude-haiku-5-5'};
+const claudeAliases:Record<string,string>={fable:'claude-fable-5-2',opus:'claude-opus-5-6',sonnet:'claude-sonnet-5-6',haiku:'claude-haiku-5-5'};
 
 /** Reported Claude IDs can carry a snapshot date or a context-window suffix, such as claude-haiku-4-5-20251001 or claude-opus-5-5[1m]. */
 function claudePrice(model:string){

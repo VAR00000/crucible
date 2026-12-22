@@ -26,14 +26,14 @@ const roleNames: Record<Role,string> = {
 };
 // One rule for every CLI (#784): planning roles and the Developer get the CLI's general coding model, and the
 // Verifier gets its strongest review model. Each list must have a bundled price (src/cost-budget.ts).
-const claudeOpus = ['claude-opus-5-5', 'opus'];
+const claudeOpus = ['claude-opus-5-6', 'claude-opus-5-5', 'opus'];
 const openAIReview = ['gpt-6.3-astra', 'gpt-6.2-astra'];
 const openAIGeneral = ['gpt-6.2-sol', 'gpt-6.1-sol'];
 export const productModels: Record<CliBackend, {general: string[]; review: string[]}> = {
   // Copilot model IDs use dots; GitHub does not offer GPT-6.3 Astra in Copilot, but does offer Claude models.
-  copilot: {general: openAIGeneral, review: ['gpt-6.2-astra', 'claude-opus-5.5']},
+  copilot: {general: openAIGeneral, review: ['gpt-6.2-astra', 'claude-opus-5.6', 'claude-opus-5.5']},
   codex: {general: openAIGeneral, review: openAIReview},
-  claude: {general: ['claude-sonnet-5-5', 'sonnet', ...claudeOpus], review: claudeOpus},
+  claude: {general: ['claude-sonnet-5-6', 'claude-sonnet-5-5', 'sonnet', ...claudeOpus], review: claudeOpus},
 };
 const reviewRoles: readonly Role[] = ['verifier'];
 const claudeModel = (id: string) => /claude|opus|sonnet|fable|haiku/i.test(id);
