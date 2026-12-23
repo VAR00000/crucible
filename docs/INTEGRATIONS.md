@@ -1,6 +1,6 @@
 # Integrations
 
-[Back to README](../README.md#what-it-is-built-on)
+[What Crucible is built on](HOW-IT-WORKS.md#what-it-is-built-on)
 
 ## Agent terminals
 

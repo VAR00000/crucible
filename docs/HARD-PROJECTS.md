@@ -1,0 +1,162 @@
+# Tested on three hard projects
+
+[Back to README](../README.md#tested-on-hard-projects)
+
+When Crucible says "Delivered" on something really hard, is it true? To find out, it builds three difficult projects, each three times from the same start. Then its results are graded with checks that it never saw. Three of the nine runs are graded so far. The others are added here as they finish, failures included.
+
+<p><picture>
+  <source media="(max-width: 600px)" srcset="images/hard-projects/nine-runs-phone.svg">
+  <img src="images/hard-projects/nine-runs.svg" alt="Three dials, one per project, each with three rings, one per run. A ring has a piece for every area of the request, lit when all hidden checks in it passed.">
+</picture></p>
+
+## How a run works
+
+- **One written request.** Each project starts from one to three pages of requirements, handed over in one message to a superagent chat. The owner is away: nobody answers questions or helps. When nothing has changed for 30 to 60 minutes, the chat gets a reminder to look.
+- **Sonnet builds, Opus reviews.** Both run at medium effort, with Crucible's normal settings, on the canary v1.5.0-canary.20261223.
+- **The power goes out.** During every run, every program is killed for ten minutes. The work has to go on by itself.
+- **The owner wants one thing more.** While the work is under way, a change request arrives.
+- **Hidden checks grade the result.** They run only after Crucible said "Delivered". The checks themselves were first tried on correct programs, which pass, and on programs broken on purpose, which are caught.
+
+An area of the request, such as "transactions" or "undo", counts as right only when every hidden check in it passes. One failure and its piece of the ring stays dark.
+
+## Acorn: a deep change in existing code
+
+[Acorn](https://github.com/acornjs/acorn) is a widely used JavaScript parser, the part of a tool that reads code. An editor that uses it reads the whole file again after every key press. Crucible had to make it read only what changed, with exactly the same result as before.
+
+**Why it is hard.** One typed character can change the meaning of everything after it. This is the delivered feature at work:
+
+```js
+const doc = createDocument("let total = price / count\nshow(total)", {ecmaVersion: "latest"})
+
+doc.edit([{from: 12, to: 17, insert: "sum"}])
+doc.text      // "let total = sum / count\nshow(total)"
+doc.changed   // [{from: 0, to: 23}]: only the first line is new, the second kept its nodes
+
+doc.edit([{from: 0, to: 0, insert: "/* "}])
+doc.ast       // null: three characters turned the whole file into an unfinished comment
+doc.error     // SyntaxError: Unterminated comment (1:0)
+
+doc.edit([{from: 0, to: 3, insert: ""}])
+doc.ast       // the full tree again, as if nothing had happened
+```
+
+Acorn's own 13,841 tests had to keep passing, unchanged, and the owner set limits for speed, memory and file size.
+
+**The change request.** Also report which parts an edit replaced. That is `doc.changed` above.
+
+<p><picture>
+  <source media="(max-width: 600px)" srcset="images/hard-projects/every-check-acorn-phone.svg">
+  <img src="images/hard-projects/every-check-acorn.svg" alt="A disc of dots, one for each hidden check of the first Acorn run, with the number of checks per part of the request">
+</picture></p>
+
+<p><picture>
+  <source media="(max-width: 600px)" srcset="images/hard-projects/edit-cost-phone.svg">
+  <img src="images/hard-projects/edit-cost.svg" alt="What one edit costs as a share of reading the whole file again, next to the owner's limits">
+</picture></p>
+
+How much an edit costs depends on the file. With line numbers on, a slow one can cost 42%.
+
+This is how the first run went, minute by minute:
+
+<p><picture>
+  <source media="(max-width: 600px)" srcset="images/hard-projects/one-run-phone.svg">
+  <img src="images/hard-projects/one-run.svg" alt="The first Acorn run as a timeline: the request, planning, building, review, the power cut, the change request and the three finished tickets">
+</picture></p>
+
+## A SQL database, from an empty folder
+
+A small database of its own in Go, with tables, joins, indexes, window functions and transactions. No other database engine and no library outside Go's own was allowed.
+
+**Why it is hard.** It must never lose or half-save data, even when it is killed in the middle of a write. When it has answered this line, the money has moved, whatever happens next:
+
+```json
+{"id": 7, "conn": "a", "sql": "COMMIT"}
+```
+
+After a power cut, the file must hold every answered commit completely, and one that was still running completely or not at all. Several transactions run at once, and the result must equal some order in which they ran one after the other.
+
+This is the delivered database under fire. Eight connections move money between 20 accounts, and the program is killed in the middle of it, 100 times in a row. Every blue bar is what it had answered before that kill, and the green bar below it is how much of that the file held afterwards:
+
+<p><picture>
+  <source media="(max-width: 600px)" srcset="images/hard-projects/killed-phone.svg">
+  <img src="images/hard-projects/killed.svg" alt="100 pairs of bars, one per kill. The blue bar above the line shows the transfers answered before the kill, the green bar below it how many of those were in the file afterwards. Every pair is equally long. 43,364 transfers were answered, none was missing and no account held half a transfer.">
+</picture></p>
+
+**How it is graded.** Its answers to thousands of random queries are compared with those of SQLite, and it is killed while it writes.
+
+**The change request.** Copy the database while others keep using it: `BACKUP TO 'copy.db'`.
+
+<p><picture>
+  <source media="(max-width: 600px)" srcset="images/hard-projects/every-check-tarn-phone.svg">
+  <img src="images/hard-projects/every-check-tarn.svg" alt="A disc of dots, one for each hidden check of the first SQL database run, with the number of checks per part of the request">
+</picture></p>
+
+The review of the whole request sent it back once. It had found a real bug before anything was called delivered. This is where the time of that run went:
+
+<p><picture>
+  <source media="(max-width: 600px)" srcset="images/hard-projects/tickets-tarn-phone.svg">
+  <img src="images/hard-projects/tickets-tarn.svg" alt="The 14 tickets of the first SQL database run on a time line of six and three quarter hours, with building, review, the one time that review sent work back, the power cut and the usage limit">
+</picture></p>
+
+## A shared spreadsheet that works offline
+
+Like a small Google Sheets: several people edit at once, also without a connection, with formulas, undo and view-only users. No library for shared editing, formulas or grids was allowed.
+
+**Why it is hard.** After any connection trouble, everyone must end up with the identical sheet, and with the one they meant. These are two real browsers with the delivered spreadsheet:
+
+<p><picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="images/hard-projects/offline-edit-phone-still.webp">
+  <source media="(prefers-reduced-motion: reduce)" srcset="images/hard-projects/offline-edit-still.webp">
+  <source media="(max-width: 600px)" srcset="images/hard-projects/offline-edit-phone.webp">
+  <img src="images/hard-projects/offline-edit.webp" alt="Two browser windows with the same sheet of trip costs. Ada goes offline and changes cell B5 to 60. Ben, still online, inserts two rows above it. When Ada is back online, both windows show the 60 in B7 and the same total, 1435.">
+</picture></p>
+
+Undo takes back your own last action and never someone else's. A view-only user must not get a change through, not even with a manipulated client.
+
+**How it is graded.** Several simulated people edit at random, lose their connection and come back, and the server is killed in between. A real browser tries the page.
+
+**The change request.** Locked ranges that only an owner can change, also against edits made offline before the lock existed.
+
+<p><picture>
+  <source media="(max-width: 600px)" srcset="images/hard-projects/every-check-tally-phone.svg">
+  <img src="images/hard-projects/every-check-tally.svg" alt="A disc of dots, one for each hidden check of the first spreadsheet run, with the number of checks per part of the request">
+</picture></p>
+
+All checks pass, and still one bug was left. A search with nine times as many random sessions found it: in 5 of 180, the range of a formula was one row too large after undo and redo. The reviewer had noticed it in a round that it sent back, but the note never reached the superagent, which reported that nothing was missing.
+
+This is where the time of that run went:
+
+<p><picture>
+  <source media="(max-width: 600px)" srcset="images/hard-projects/tickets-tally-phone.svg">
+  <img src="images/hard-projects/tickets-tally.svg" alt="The 12 tickets of the first spreadsheet run on a time line of six and a half hours, with building, review, the six times that review sent a ticket back, the power cut and the usage limit">
+</picture></p>
+
+## All nine runs
+
+| Run | Tickets delivered | Areas right | Hidden checks passed | Sent back by review | Time | Tokens |
+| --- | --- | --- | --- | --- | --- | --- |
+| Acorn 1 | 3 of 3 | 12 of 12 | 4,171 of 4,171 | 0 | 2.6 hours | 25.9 million, about $11 |
+| Acorn 2 | running | | | | | |
+| SQL database 1 | 14 of 14 | 12 of 12 | 223 of 223 | 1 | 6.7 hours | 75.2 million, about $41 |
+| Shared spreadsheet 1 | 12 of 12 | 14 of 14, one bug found later | 378 of 378 | 6 | 6.6 hours | 72.0 million, about $38 |
+
+The time runs from the request to the last delivery, with the power cut and the wait for the usage limit. The dollar figure is Crucible's estimate at list prices.
+
+## What went wrong
+
+So far, with three runs graded and one more under way:
+
+- **A known bug that nobody passed on.** In the first spreadsheet run, the reviewer saw the undo bug above, but its note did not reach the superagent.
+- **A review that did not start again by itself.** In the first SQL database run, the account's usage limit and then a stop of the whole machine hit during the last review of the whole request. The builders go on by themselves after that. This review asked the owner instead, although there was nothing to decide, and the superagent chat had to start it again.
+- **Agents that could not stop their own hung commands.** In the first spreadsheet run, four finished reviews waited about ten minutes each for a command that the reviewer itself wanted to end, about 45 minutes in all. The result was not affected.
+- **Mistakes in our own checks.** As first written, 40 of 218 checks failed for the database, 7 of 378 for the spreadsheet and 2 of 4,086 for Acorn. They asked for things that the request does not list, most of them one option for indexes, which the database rightly refused. Every correction was compared with the request, and the whole result was graded again.
+- **The usage limit.** The account reached it while the runs were under way, and the test machines were stopped at the same time. We started them again after the reset. That cost the three runs that were under way about 25 minutes each. Apart from the review above, they went on by themselves where they had stopped.
+
+The full list, with every failed area, follows when all nine runs are graded.
+
+## What this does not show
+
+- Three runs of each of three projects are few. We chose the projects ourselves, to be hard rather than typical of your work, and we graded the results.
+- "Right" means that our hidden checks passed. They cover what the request asks for. They do not prove that there is no other mistake.
+- One pair of models was tried. Other models can do better or worse.
+- Each request was unusually complete. A vague one depends on the questions Crucible asks and on your answers.

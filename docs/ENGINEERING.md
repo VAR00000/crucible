@@ -1,6 +1,6 @@
 # Engineering methods
 
-[Back to README](../README.md#develop-crucible)
+[How Crucible works](HOW-IT-WORKS.md#the-engineering-method)
 
 ## Ownership and review
 
