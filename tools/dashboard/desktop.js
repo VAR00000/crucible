@@ -150,6 +150,7 @@ export function desktopDashboard(root, ui) {
     setText(section.querySelector('.now-since-when'),
       (feed.first?'First look from this browser: the last 24 hours':'Since '+clock(feed.since))+(tally?' · '+tally:'')+'.');
     const empty = feed.first ? 'Nothing was delivered, failed or decided for you in the last 24 hours.' : 'Nothing new since you last looked.';
+    section.toggleAttribute('data-empty',!feed.items.length);
     section.querySelector('.now-since-list').replaceChildren(...(feed.items.length?feed.items.map(sinceItem):[h('li',{class:'muted'},empty)]),
       feed.more?h('li',{class:'muted'},feed.more+' more in History and the Superagent action log.'):'');
   }
@@ -166,8 +167,9 @@ export function desktopDashboard(root, ui) {
       words.every(word=>[row.ticket,row.title,row.summary,row.projectName,row.chip.label,row.status,row.role,row.who,row.currentStep,row.activity].join(' ').toLocaleLowerCase().includes(word));
     for (const {id,label,rows:all} of board) {
       const items = all.filter(matches), count = items.length;
-      setText(content.querySelector(`[data-desk-focus="metric:${label}"] strong`),String(count));
-      const section=content.querySelector('#now-'+id);
+      const card=content.querySelector(`[data-desk-focus="metric:${label}"]`), section=content.querySelector('#now-'+id);
+      setText(card.querySelector('strong'),String(count));
+      for (const part of [card,section]) part.toggleAttribute('data-empty',!count);
       const table=section.querySelector('table'), body=table.tBodies[0];
       table.hidden=!items.length;
       const message=section.querySelector('.now-empty');

@@ -46,6 +46,50 @@ test('accessibility smoke: landmarks, one h1, labelled controls, keyboard reach 
   }
 });
 
+test('what is active glows in its own colour, what is queued, a draft or empty does not, and the lit menu item stays readable (#1132)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const tones = ['live','attention','waiting','blocked','done'];
+  for (const [state,width] of [['busy',390],['busy',1440],['idle',1440]] as const) {
+    const page = await open(state,{width});
+    try {
+      const seen = await page.evaluate(tones=>{
+        const pen = document.createElement('canvas').getContext('2d',{willReadFrequently:true})!;
+        const paint = (...colours:string[]) => {pen.clearRect(0,0,1,1);for (const colour of colours) {pen.fillStyle = colour;pen.fillRect(0,0,1,1);}return [...pen.getImageData(0,0,1,1).data];};
+        const luminance = (pixel:number[]) => {const [r,g,b] = pixel.map(part=>part/255).map(c=>c<=.03928?c/12.92:((c+.055)/1.055)**2.4);return .2126*r!+.7152*g!+.0722*b!;};
+        const first = (value:string) => value.match(/(?:color|rgba?)\([^()]*\)/)?.[0];
+        /** Whether a part casts a light, and whether that light has the part's own colour. */
+        const light = (style:CSSStyleDeclaration,own:string) => {
+          const colour = style.boxShadow==='none' ? undefined : first(style.boxShadow);
+          return {lit:!!colour,own:!colour||paint(colour).slice(0,3).every((part,index)=>Math.abs(part-paint(own)[index]!)<=3)};
+        };
+        const shown = <T extends Element>(selector:string) => [...document.querySelectorAll<T & HTMLElement>(selector)].filter(node=>node.checkVisibility());
+        const toned = (node:Element) => tones.some(tone=>node.classList.contains(tone));
+        return {
+          chips:shown('.desk-chip').filter(node=>node.querySelector('i')).map(node=>
+            ({name:'chip '+node.textContent,active:toned(node),...light(getComputedStyle(node.querySelector('i')!),getComputedStyle(node).color)})),
+          counts:shown('.desk-metric').map(node=>{const icon = getComputedStyle(node.querySelector('svg')!);
+            return {name:'count '+node.textContent,active:toned(node)&&node.querySelector('strong')!.textContent!=='0',...light(icon,icon.color)};}),
+          marks:shown('.now-board h2').map(node=>{const mark = getComputedStyle(node,'::before'), section = node.closest('section')!;
+            return {name:'mark '+node.textContent,active:section.id!=='now-queued'&&!!section.querySelector('tbody tr,.now-since-item'),...light(mark,mark.backgroundColor)};}),
+          // The brightest spot the light can give: the first colour of the gradient over what is below it.
+          menu:shown('.desk-rail nav .desk-nav').map(node=>{
+            const style = getComputedStyle(node), glow = first(style.backgroundImage);
+            const below = luminance(paint(getComputedStyle(node.closest('.desk-rail')!).backgroundColor,style.backgroundColor,glow??'transparent'));
+            return {name:'menu '+node.textContent,active:node.getAttribute('aria-current')==='page',lit:!!glow,own:true,ratio:(luminance(paint(style.color))+.05)/(below+.05)};
+          }),
+        };
+      },tones);
+      const parts = [...seen.chips,...seen.counts,...seen.marks,...seen.menu], where = state+' at '+width+' px';
+      assert.deepEqual(parts.filter(part=>part.lit!==part.active).map(part=>part.name),[],where+': exactly the active parts glow');
+      assert.deepEqual(parts.filter(part=>!part.own).map(part=>part.name),[],where+': each in its own colour');
+      assert.ok(seen.menu.every(item=>item.ratio>=4.5),where+': the menu keeps at least 4.5:1 contrast: '+JSON.stringify(seen.menu));
+      for (const group of state==='busy' ? [seen.chips,seen.counts,seen.marks] : [seen.counts,seen.marks]) assert.ok(group.some(part=>!part.active),where+': shows a part at rest');
+      if (state==='busy') for (const group of [seen.chips,seen.counts,seen.marks]) assert.ok(group.some(part=>part.active),where+': shows an active part');
+      if (width===1440) await shot(page,state+'-small-lights');
+    } finally {await page.close();}
+  }
+});
+
 test('ways out read the same everywhere: listed with their reasons, the primary first, and where to answer them',async t=>{
   if (skip()) return t.skip(skip() as string);
   for (const width of [360,390,430,1016]) for (const state of ['busy','repair-cap','approval','question'] as const) {
