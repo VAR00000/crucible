@@ -1,2 +1,2 @@
-- The dashboard header shows **as of <time>**: when it last read every ticket's status from its workflow, the same record the superagent reads (#977).
-- **Needs you**, the first section of **Now**, names where to answer each item: **Answer in your superagent chat: <Backend> chat “<name>”** for the connected superagent chat that holds it, or **No superagent chat connected** with the `crucible superagent connect` command (#977).
+- The dashboard header shows **as of \<time>**: when it last read every ticket's status from its workflow, the same record the superagent reads (#977).
+- **Needs you**, the first section of **Now**, names where to answer each item: **Answer in your superagent chat: \<Backend> chat “\<name>”** for the connected superagent chat that holds it, or **No superagent chat connected** with the `crucible superagent connect` command (#977).

@@ -11,8 +11,11 @@ const linuxHelperModules=['linux-job.ts','linux-process-identity.ts'];
 export function copyWindowsJobImports(directory:string) {
   mkdirSync(directory,{recursive:true});
   for(const name of linuxHelperModules)copyFileSync(fileURLToPath(new URL('../src/platform/'+name,import.meta.url)),join(directory,name));
-  // The helper itself is an entry point at the root of src/, above the folder linux-job.ts sits in.
+  // The helper itself is an entry point at the root of src/, above the folder linux-job.ts sits in, and it
+  // imports the check record location from a sibling folder.
   copyFileSync(fileURLToPath(new URL('../src/linux-job-cli.ts',import.meta.url)),join(directory,'..','linux-job-cli.ts'));
+  mkdirSync(join(directory,'..','checks'),{recursive:true});
+  copyFileSync(fileURLToPath(new URL('../src/checks/check-records.ts',import.meta.url)),join(directory,'..','checks','check-records.ts'));
 }
 
 export function copyBuiltWindowsJob(root:string) {

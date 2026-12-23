@@ -10,7 +10,7 @@ import {acknowledgeIntakeTurn,reconcileIntakeTurn} from './intake-turn-client.ts
 import {failUnissuedTurn,unissuedAfter} from '../work/unissued-planning-turns.ts';
 import {deliveryStartAgain,deliveryState} from '../project/delivery-start.ts';
 import {reconcileDeliveryStart} from '../work/temporal-assignment-status.ts';
-import {GoalDependencyRefused,openGoalQueue,unresolvedGoalDependencies} from '../work/goal-dependencies.ts';
+import {PlanReturned,openGoalQueue,unresolvedGoalDependencies} from '../work/goal-dependencies.ts';
 import {holdsAdmittingStartGrant,ownsProject} from '../superagent/superagent-start.ts';
 
 function recoveredNotice(draft:Intake) {
@@ -30,7 +30,7 @@ type Binding={address:string;taskQueue:string};
 
 /** Recover planning results and stalled goal starts at startup and during worker observation. */
 export async function recoverPlanningTurns(store:FactoryStore,client:WorkflowClient,binding:Binding,signal:AbortSignal,
-  notifications?:{state:string;reported:Map<string,number>;unacknowledged?:Map<string,{revision:number;since:number}>},now=Date.now()){
+  notifications?:{state:string;reported:Map<string,number>;unacknowledged?:Map<string,{revision:number;since:number}>;startTried?:Map<string,number>},now=Date.now()){
   const report=notifications?workerLogger(notifications.state):undefined;
   const drafts=store.intakes().filter(intake=>!intake.dashboardDismissedAt&&
     (!notifications||!intake.native&&!intake.temporalAdmission)&&
@@ -79,18 +79,37 @@ export async function recoverPlanningTurns(store:FactoryStore,client:WorkflowCli
       }
   }
   const projects=new Map(store.projects().map(project=>[project.id,project]));
+  // The command that settled this plan ended before it admitted the start: a chat stops a command after a minute or two (#1128).
+  const leftBehind=(intake:Intake)=>{
+    const state=deliveryState(intake,projects.get(intake.project),now);
+    return state.kind==='queued'&&!state.stalled&&!intake.startWait&&!intake.temporalAdmission?.cancelStartRequested&&
+      now-(intake.deliveryStartAt??now)>=unissuedAfter;
+  };
   await Promise.all(store.intakes().filter(intake=>{
-    const state=deliveryState(intake,projects.get(intake.project));
-    return state.kind==='never-started'||state.kind==='queued'&&state.stalled||intake.temporalAdmission?.cancelStartRequested;
+    const state=deliveryState(intake,projects.get(intake.project),now);
+    return leftBehind(intake)&&now-(notifications?.startTried?.get(intake.id)??0)>=unissuedAfter||state.kind==='never-started'||state.kind==='queued'&&state.stalled||intake.temporalAdmission?.cancelStartRequested;
   }).map(async intake=>{
     if(signal.aborted)return;
     const retained=intake.temporalAdmission??intake.temporalTurn;
     if(retained&&(retained.taskQueue!==binding.taskQueue||retained.namespace!==client.options.namespace||
       retained.address&&retained.address!==binding.address))return;
     try{
+      if(leftBehind(intake)){
+        if(returnLostStart(store,intake))return;
+        notifications?.startTried?.set(intake.id,now);
+        const failure=await reissueStart(store,intake,binding,signal);
+        if(failure===true)return;
+        // The start keeps the age it had, so one that keeps failing still stalls and ends (public #64).
+        const current=store.intake(intake.id);
+        // An admission names the revision it was recorded at, so that one stays as it is.
+        if(current.start&&!current.temporalAdmission&&!current.deliveryStartFailure)
+          store.updateIntake(current.id,current.revision,{deliveryStartAt:intake.deliveryStartAt});
+        throw failure.error;
+      }
       // A start that has no record of an issued workflow is issued again from the settled plan before it ends (public #64).
       const again=!intake.temporalAdmission?.cancelStartRequested&&!intake.deliveryStartReissued&&deliveryState(intake,projects.get(intake.project)).kind==='queued';
       if(again){
+        if(returnLostStart(store,intake))return;
         const failure=await reissueStart(store,intake,binding,signal);
         if(failure===true)return;
         const current=store.intake(intake.id);
@@ -119,7 +138,7 @@ async function reissueStart(store:FactoryStore,intake:Intake,binding:Binding,sig
       id:string,revision:number,ensureWorker:()=>Promise<unknown>)=>Promise<unknown>};
     await delegateTemporalIntake(store,stateLocation(store.filename),intake.id,intake.revision,async()=>binding);
     return true;
-  }catch(error){return error instanceof GoalDependencyRefused||signal.aborted?true:{error};}
+  }catch(error){return error instanceof PlanReturned||signal.aborted?true:{error};}
 }
 
 /**
@@ -142,23 +161,30 @@ export async function startGoalWaiters(store:FactoryStore,state:string,binding:B
       const unresolved=unresolvedGoalDependencies(store,state,intake,shared);
       if(unresolved.length&&unresolved.every(item=>item.kind==='wait'))continue;
       try{
-        const lost=lostStartGrant(store,shared.queue,intake);
-        if(lost){
-          store.updateIntake(intake.id,intake.revision,{startWait:undefined,start:false,deliveryStartAt:undefined,
-            messages:[...intake.messages,{role:'assistant',content:lost,ownerPending:true}]});
-          continue;
-        }
+        if(returnToOwner(store,intake,lostStartGrant(store,shared.queue,intake)))continue;
         const {delegateTemporalIntake}=await import(new URL('./delegate-intake.mjs',import.meta.url).href) as {delegateTemporalIntake:(store:FactoryStore,state:string,
           id:string,revision:number,ensureWorker:()=>Promise<unknown>,client:undefined,yolo:undefined,dispatchAsIs:boolean,ownerStart:boolean)=>Promise<unknown>};
         await delegateTemporalIntake(store,state,intake.id,intake.revision,async()=>binding,undefined,undefined,false,!!intake.startWait!.ownerStart);
       }catch(error){
-        if(error instanceof GoalDependencyRefused||signal.aborted)continue;
+        if(error instanceof PlanReturned||signal.aborted)continue;
         startRetryTime(store,intake.id,error);
         if(report)report('observation-error',{detail:String(error)});
         else console.warn('Could not start a request that waited for a goal',error);
       }
     }
   }finally{shared.queue?.close();}
+}
+
+function returnToOwner(store:FactoryStore,intake:Intake,question:string|undefined):boolean{
+  if(question)store.returnStart(intake,question);
+  return !!question;
+}
+
+/** A start that a superagent admitted goes back to the owner once its grant no longer holds. */
+function returnLostStart(store:FactoryStore,intake:Intake):boolean{
+  if(!intake.superagent&&!intake.continuationOf)return false;
+  const queue=openGoalQueue(stateLocation(store.filename));
+  try{return returnToOwner(store,intake,lostStartGrant(store,queue,intake));}finally{queue?.close();}
 }
 
 /** An update refusing the start is not the start failing: its window does not age the start, so it ends only on another cause (public #64). */
@@ -174,7 +200,7 @@ export function startRetryTime(store:FactoryStore,id:string,error:unknown){
  * an owner start, a plan no superagent admitted, or a grant that still holds.
  */
 function lostStartGrant(store:FactoryStore,queue:WatchQueue|undefined,intake:Intake):string|undefined {
-  if(intake.startWait?.ownerStart)return undefined;
+  if(intake.startWait?.ownerStart||intake.ownerStart)return undefined;
   let root=intake;
   for(const seen=new Set([root.id]);root.continuationOf&&!seen.has(root.continuationOf);seen.add(root.id))root=store.intake(root.continuationOf);
   const admitted=root.superagent;
@@ -187,13 +213,13 @@ function lostStartGrant(store:FactoryStore,queue:WatchQueue|undefined,intake:Int
     const actor={name:admitted.name,credential:current.credential};
     if(holdsAdmittingStartGrant(store,superagents.get(admitted.name).startGrants,actor,intake))return undefined;
   }catch{/* the identity is gone */}
-  return why(`the start grant of superagent ${admitted.name} that admitted it no longer holds (revoked, changed, or the identity was replaced) while the request waited for another goal.`);
+  return why(`the start grant of superagent ${admitted.name} that admitted it no longer holds (revoked, changed, or the identity was replaced) by the time it could start.`);
 }
 
 /** Reconcile acknowledged dashboard turns even when dashboard supervision is disabled. */
 export async function watchPlanningTurns(store:FactoryStore,state:string,client:WorkflowClient,
   binding:Binding,signal:AbortSignal):Promise<void> {
-  const log=workerLogger(state),notifications={state,reported:new Map<string,number>(),unacknowledged:new Map<string,{revision:number;since:number}>()};
+  const log=workerLogger(state),notifications={state,reported:new Map<string,number>(),unacknowledged:new Map<string,{revision:number;since:number}>(),startTried:new Map<string,number>()};
   while(!signal.aborted){
     try{await recoverPlanningTurns(store,client,binding,signal,notifications);}
     catch(error){if(!signal.aborted)log('observation-error',{detail:String(error)});}

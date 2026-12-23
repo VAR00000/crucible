@@ -86,46 +86,15 @@ async function restartedWorker(control, label) {
 
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-async function run() {
-  requireActionsRunner();
-  const started = performance.now();
-  const plan = await releasePlan();
-  const {compareReleaseVersions} = await import('../../src/contracts/release-version.ts');
-  const previousTag = newerRelease(plan.stable, plan.canary, compareReleaseVersions);
-  console.log(`Previous release ${previousTag}; candidate ${plan.candidate.tag} at ${plan.commit}`);
-  // The leg runs the candidate's workspace code (the Temporal service fixture, the oracle) and needs its dependencies and the Temporal CLI.
-  prepareWorkspace();
-  const herdrCore = prepareHerdrCore();
-  const {service} = await import('../temporal/service.mjs');
+/**
+ * Runs a goal on `previous` (an install as installRelease returns it, or the linux-install job's), updates it to `plan.candidate` with
+ * the running release's updater while the Developer works, and requires the candidate's worker to deliver it. Stops both workers.
+ */
+export async function carryGoalAcrossUpdate({previous, plan, temporal, scratch, control, herdrCore, project = legProject(process.execPath)}) {
   const {stuckStates} = await import('../temporal/stuck-state-oracle.mjs');
-  const {installedWorkerProtocol, workerProtocol} = await import('../../src/install/update-carry-over.ts');
-
-  // The candidate's protocol must be readable (protocolChange throws otherwise). The previous release's comes from its tag when the
-  // workspace holds it, which skips the whole install on a bump; otherwise the install is read once it exists.
-  const candidateProtocol = workerProtocol(readFileSync(join(workspace, 'src', 'store.ts'), 'utf8'));
-  let previousProtocol;
-  try { previousProtocol = workerProtocol(command('git', ['show', 'refs/tags/'+previousTag+':src/store.ts'], {cwd: workspace})); } catch { /* not fetched here */ }
-  const early = previousProtocol === undefined ? undefined : protocolChange(previousProtocol, candidateProtocol);
-  if (early) {
-    console.log('SKIP | update with a goal in flight: '+early);
-    return 'skipped: '+early;
-  }
-
-  const scratch = mkdtempSync(join(process.env.LOCALAPPDATA, 'Temp', 'crucible-in-flight-'));
-  const control = join(scratch, 'control');
-  mkdirSync(control, {recursive: true});
-  // The Temporal service comes first: the release's setup records its address as Q3, the installed CLI applies that record over the
-  // environment, and the worker must be bound to the same runtime or the CLI refuses it as a different one.
-  const temporal = await service(scratch);
-  let previous, worker, candidateWorker;
+  const {checkout: install, state: home} = previous;
+  let worker, candidateWorker;
   try {
-    previous = await installRelease(scratch, previousTag, plan.candidate, plan.commit, {temporal, port: dashboardPort});
-    const {checkout: install, state: home} = previous;
-    const bumped = protocolChange(previousProtocol ?? installedWorkerProtocol(install), candidateProtocol);
-    if (bumped) {
-      console.log('SKIP | update with a goal in flight: '+bumped);
-      return 'skipped: '+bumped;
-    }
     const ledger = findingsLedger();
     /** One oracle read in the install's current release; findings count only when still there after the grace. */
     const read = () => {
@@ -161,7 +130,7 @@ async function run() {
     mkdirSync(repo);
     gitAt('init', '--quiet', '--initial-branch=main');
     const config = join(repo, 'crucible.json');
-    writeFileSync(config, JSON.stringify(legProject(process.execPath)));
+    writeFileSync(config, JSON.stringify(project));
     gitAt('add', 'crucible.json');
     gitAt('commit', '--quiet', '-m', 'Configure Crucible');
     const request = join(scratch, 'request.txt');
@@ -226,17 +195,57 @@ async function run() {
     assert.deepEqual([after?.workflowId, after?.runId], [admitted.workflowId, admitted.runId], 'The goal must keep its workflow id and run id across the update');
     ledger.assertClean();
   } finally {
-    try {
-      await worker?.stop();
-      // Written unconditionally: the updater's detached restart may have started a worker this run never saw ready.
-      writeFileSync(join(control, 'stop-candidate'), 'stop\n');
-      if (candidateWorker) {
-        for (const deadline = Date.now() + 60_000; alive(candidateWorker.pid) && Date.now() < deadline;) await delay(500);
-        if (alive(candidateWorker.pid)) process.kill(candidateWorker.pid);
-      }
-    } finally {
-      try { previous?.shutdown(); } finally { await temporal.close(); }
+    await worker?.stop();
+    // Written unconditionally: the updater's detached restart may have started a worker this run never saw ready.
+    writeFileSync(join(control, 'stop-candidate'), 'stop\n');
+    if (candidateWorker) {
+      for (const deadline = Date.now() + 60_000; alive(candidateWorker.pid) && Date.now() < deadline;) await delay(500);
+      if (alive(candidateWorker.pid)) process.kill(candidateWorker.pid);
     }
+  }
+}
+
+async function run() {
+  requireActionsRunner();
+  const started = performance.now();
+  const plan = await releasePlan();
+  const {compareReleaseVersions} = await import('../../src/contracts/release-version.ts');
+  const previousTag = newerRelease(plan.stable, plan.canary, compareReleaseVersions);
+  console.log(`Previous release ${previousTag}; candidate ${plan.candidate.tag} at ${plan.commit}`);
+  // The leg runs the candidate's workspace code (the Temporal service fixture, the oracle) and needs its dependencies and the Temporal CLI.
+  prepareWorkspace();
+  const herdrCore = prepareHerdrCore();
+  const {service} = await import('../temporal/service.mjs');
+  const {installedWorkerProtocol, workerProtocol} = await import('../../src/install/update-carry-over.ts');
+
+  // The candidate's protocol must be readable (protocolChange throws otherwise). The previous release's comes from its tag when the
+  // workspace holds it, which skips the whole install on a bump; otherwise the install is read once it exists.
+  const candidateProtocol = workerProtocol(readFileSync(join(workspace, 'src', 'store.ts'), 'utf8'));
+  let previousProtocol;
+  try { previousProtocol = workerProtocol(command('git', ['show', 'refs/tags/'+previousTag+':src/store.ts'], {cwd: workspace})); } catch { /* not fetched here */ }
+  const early = previousProtocol === undefined ? undefined : protocolChange(previousProtocol, candidateProtocol);
+  if (early) {
+    console.log('SKIP | update with a goal in flight: '+early);
+    return 'skipped: '+early;
+  }
+
+  const scratch = mkdtempSync(join(process.env.LOCALAPPDATA, 'Temp', 'crucible-in-flight-'));
+  const control = join(scratch, 'control');
+  mkdirSync(control, {recursive: true});
+  // The Temporal service comes first: the release's setup records its address as Q3, the installed CLI applies that record over the
+  // environment, and the worker must be bound to the same runtime or the CLI refuses it as a different one.
+  const temporal = await service(scratch);
+  let previous;
+  try {
+    previous = await installRelease(scratch, previousTag, plan.candidate, plan.commit, {temporal, port: dashboardPort});
+    const bumped = protocolChange(previousProtocol ?? installedWorkerProtocol(previous.checkout), candidateProtocol);
+    if (bumped) {
+      console.log('SKIP | update with a goal in flight: '+bumped);
+      return 'skipped: '+bumped;
+    }
+    await carryGoalAcrossUpdate({previous, plan, temporal, scratch, control, herdrCore});
+  } finally {
+    try { previous?.shutdown(); } finally { await temporal.close(); }
   }
   timing('update in flight', started);
   return 'passed';

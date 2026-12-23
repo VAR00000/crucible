@@ -1,7 +1,8 @@
 import type {ProviderUsage} from './provider-usage.ts';
 import {existsSync,writeSync} from 'node:fs';
 import type {Invocation} from './herdr.ts';
-import {openCodexSession} from './codex-session.ts';
+import {openCodexSession,type CodexSessionEnd} from './codex-session.ts';
+import {RoleProcessKilled,roleKilled} from './role-process.ts';
 import {auditCodexResultReceipts} from './codex-receipts.ts';
 import {readCodexFamily} from './codex-family.ts';
 import {CodexRoleEvents} from './codex-role-events.ts';
@@ -17,7 +18,7 @@ import {observeCodexWorkerModel} from './codex-worker-model.ts';
 import {prepareMvpHooks} from '../guard/mvp-native-hooks.ts';
 import {NativeCommandApprovals} from '../guard/native-command-approvals.ts';
 import {roleReminder} from '../checks/role-result.ts';
-import {authorizeProviderRetry,providerLimitWait,PROVIDER_CONTINUE_PROMPT} from './claude-worker.ts';
+import {authorizeProviderRetry,ProviderWaits,providerContinuePrompt,waitsForConnection} from './claude-worker.ts';
 import {TicketCheckTokenBudget} from '../contracts/ticket-need-budget.ts';
 import {CODEBASE_MEMORY_SERVER,codebaseMemoryProviderArgs,codebaseMemoryRuntimeStatus,codebaseMemoryStartupDisposition,nativeMcpStartupStatus,type NativeMcpStartupObservation} from '../memory/codebase-memory.ts';
 
@@ -39,7 +40,7 @@ export function codexRoleCommand(invocation:Invocation){
 }
 
 /** Called only by the already-contained invocation wrapper. */
-export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:number,record:(name:string,value:unknown)=>void,options:{usage?:ProviderUsage;admitFollowUp?:(signal:AbortSignal)=>void|Promise<void>}={}):Promise<void>{
+export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:number,record:(name:string,value:unknown)=>void,options:{usage?:ProviderUsage;admitFollowUp?:(signal:AbortSignal)=>void|Promise<void>;deadlineAt?:()=>number|null}={}):Promise<void>{
  if(invocation.backend?.cli!=='codex'||invocation.nativeCopilot||!invocation.stdin)throw Error('Invalid native Codex role binding');
  const resume=invocation.nativeResume;
  if(resume&&(resume.provider!=='codex'||!resume.session||!resume.path))throw Error('Invalid native Codex role resume binding');
@@ -89,7 +90,7 @@ export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:
     if(states.every(item=>item.status==='ready')){record('native-mcp-admission',{thread:session.thread,workspace:invocation.cwd,servers:states});break;}
     if(Date.now()>=deadline)throw Error(`Guarded Codebase Memory MCP readiness timed out: ${JSON.stringify(states)}`);
     await Promise.race([new Promise<void>(resolve=>setTimeout(resolve,100)),session.closed.then(end=>{
-     throw end.error??Error(`Native Codex ${end.component} exited before guarded MCP readiness (${end.code})`);
+     throw codexEnd(invocation,end,'guarded MCP readiness');
     })]);
    }
   }else if(invocation.codebaseMemoryStatus?.status==='ready'){
@@ -106,7 +107,7 @@ export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:
      break;
     }
     await Promise.race([new Promise<void>(resolve=>setTimeout(resolve,100)),session.closed.then(end=>{
-     throw end.error??Error(`Native Codex ${end.component} exited before MCP readiness (${end.code})`);
+     throw codexEnd(invocation,end,'MCP readiness');
     })]);
    }
   }
@@ -114,20 +115,30 @@ export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:
   if(invocation.instructions)events.observeResources({invocation:invocation.id,snapshot:invocation.instructions});
   if(!source)throw Error('Native Codex role instruction source is unavailable');
   await Promise.race([collectCodexRole(session.connection,session.thread,invocation.backend,events,record,{id:invocation.id,prompt:rolePrompt,source,resumed:!!resuming},
-   {input:invocation.stdin,decisionRole:invocation.decisionRole,singleTurn:!!budget,admitFollowUp:options.admitFollowUp&&(()=>options.admitFollowUp!(modelObservation.signal)),authorizeRetry:attempt=>authorizeProviderRetry(invocation,attempt,record)}),
+   {input:invocation.stdin,decisionRole:invocation.decisionRole,singleTurn:!!budget,waits:new ProviderWaits({waitsForConnection:waitsForConnection(invocation),deadlineAt:options.deadlineAt}),admitFollowUp:options.admitFollowUp&&(()=>options.admitFollowUp!(modelObservation.signal)),authorizeRetry:attempt=>authorizeProviderRetry(invocation,attempt,record)}),
    observeCodexWorkerModel(session.connection,session.thread,invocation.directory,record,modelObservation.signal),
-   session.closed.then(end=>{throw end.error??Error(`Native Codex ${end.component} exited before role completion (${end.code})`);}),
-   session.connection.ended.then(end=>{throw end.reason;})]);
+   codexRoleEnd(invocation,session.closed,session.connection.ended)]);
  }catch(error){throw budget?.failure??error;}
  finally{modelObservation.abort();session.close();}
 }
 
 
+const codexEnd=(invocation:Pick<Invocation,'agent'|'finalReviewAttempt'>,end:CodexSessionEnd,before:string):Error=>
+ end.error??(roleKilled(invocation,end)?new RoleProcessKilled('Codex',end):Error(`Native Codex ${end.component} exited before ${before} (${end.code})`));
+
+/** Rejects when the app-server or its connection ends first. A killed server loses its connection before its exit is known. */
+export async function codexRoleEnd(invocation:Pick<Invocation,'agent'|'finalReviewAttempt'>,closed:Promise<CodexSessionEnd>,ended:Promise<{reason:Error}>,exitMs=2_000):Promise<never>{
+ const first=await Promise.race([closed.then(end=>({end})),ended.then(({reason})=>({reason}))]);
+ const end='end' in first?first.end:await Promise.race([closed,new Promise<undefined>(resolve=>setTimeout(resolve,exitMs,undefined).unref())]);
+ if('reason' in first&&!(end&&!end.error&&roleKilled(invocation,end)))throw first.reason;
+ throw codexEnd(invocation,end!,'role completion');
+}
+
 /** The request boundary is native app-server RPC; events remain bound to its acknowledged root turn. */
 export async function collectCodexRole(connection:Pick<CodexConnection,'request'>,thread:string,backend:BackendBinding,events:CodexRoleEvents,
  record:(name:string,value:unknown)=>void,instructions?:{id:string;prompt:string;source:CodexInstructionSource;resumed?:boolean},
- followUp:{input?:string;decisionRole?:Invocation['decisionRole'];singleTurn?:boolean;admitFollowUp?:()=>void|Promise<void>;sleep?:(ms:number)=>Promise<void>;authorizeRetry?:(attempt:number)=>Promise<void>}={}):Promise<void>{
- const asked=new Set<string>();let waits=0,reminded=false;
+ followUp:{input?:string;decisionRole?:Invocation['decisionRole'];singleTurn?:boolean;waits?:ProviderWaits;admitFollowUp?:()=>void|Promise<void>;sleep?:(ms:number)=>Promise<void>;authorizeRetry?:(attempt:number)=>Promise<void>}={}):Promise<void>{
+ const asked=new Set<string>();let reminded=false;const waits=followUp.waits??new ProviderWaits({waitsForConnection:false});
  const expected=instructions?.prompt.trim(),sha256=instructions?createHash('sha256').update(instructions.prompt).digest('hex'):undefined;
  const observation=instructions?codexInstructionJournal(instructions.source,{applicationAssignment:instructions.resumed,validate:()=>{
   if(instructions.source.session!==thread)throw Error('Native Codex role instruction source belongs to another session');
@@ -178,14 +189,16 @@ export async function collectCodexRole(connection:Pick<CodexConnection,'request'
   first=false;events.bindTurn(turn.turn?.id);observe(turn.turn.id);observedTurn=turn.turn.id;await events.settled;
   if(events.error){
    if(followUp.singleTurn)throw Error(events.error);
-   // A usage limit is a wait, not a failure: the same thread continues after the reset.
-   const wait=providerLimitWait(events.error,++waits);
+   // A usage limit or a lost connection is a wait, not a failure: the same thread continues afterwards.
+   const wait=waits.next(events.error);
    if(!wait)throw Error(events.error);
-   record('provider-wait',{id:instructions?.id,provider:'codex',reason:wait.reason,since:new Date().toISOString(),resumeAt:new Date(Date.now()+wait.ms).toISOString(),attempt:waits});
-   await (followUp.sleep??(ms=>new Promise<void>(resolve=>setTimeout(resolve,ms))))(wait.ms);
-   await followUp.authorizeRetry?.(waits);
-   record('provider-wait-ended',{id:instructions?.id,provider:'codex',at:new Date().toISOString(),attempt:waits});
-   events.beginFollowUp();text=PROVIDER_CONTINUE_PROMPT;continue;
+   const {hold,ms,attempt}=wait;
+   record('provider-wait',{id:instructions?.id,provider:'codex',reason:hold.reason,...(hold.offline?{offline:true}:{}),since:new Date().toISOString(),
+    resumeAt:new Date(Date.now()+ms).toISOString(),attempt});
+   await (followUp.sleep??(ms=>new Promise<void>(resolve=>setTimeout(resolve,ms))))(ms);
+   await followUp.authorizeRetry?.(attempt);
+   record('provider-wait-ended',{id:instructions?.id,provider:'codex',at:new Date().toISOString(),attempt});
+   events.beginFollowUp();text=providerContinuePrompt(hold);continue;
   }
   observe(turn.turn.id);
   const targets=new Map<string,string>();

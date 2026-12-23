@@ -122,7 +122,7 @@ test('prod scenario: the owner starts a plan the superagent was asked about, and
 
 // Public #48, as the owner saw it with several projects on one machine: the grids named no project for a goal, so a goal in
 // one project could not be told from another's. Each goal in the dashboard data carries its own project's id and name (the repository folder).
-test('prod scenario: goals of two projects each carry their project name for the dashboard grids',{timeout:300_000},async t=>{
+test('prod scenario: goals of two projects each carry the project ID that commands take for the dashboard grids',{timeout:300_000},async t=>{
   const s=await scenario(t);
   await withWorker(s,async()=>{
     const repo=join(s.state,'second-repo');
@@ -144,7 +144,7 @@ test('prod scenario: goals of two projects each carry their project name for the
     }
     const view=await s.poll();
     const goals=s.store.intakes().map(intake=>s.goalOf(view,intake.id));
-    assert.deepEqual(goals.map(goal=>[goal?.project,goal?.projectName]).sort(),[['sample','repo'],['second','second-repo']]);
+    assert.deepEqual(goals.map(goal=>[goal?.project,goal?.projectName]).sort(),[['sample','sample'],['second','second']]);
   });
 });
 
@@ -312,7 +312,7 @@ test('prod scenario: a renamed connected chat keeps receiving events, and a vani
     const lines=s.queue.chatUnreachableLines();
     assert.equal(lines.length,1);
     assert.equal(lines[0],chatUnreachableLine(chat,'Claude Code session New name not found. Ask the superagent to reconnect its chat.'));
-    assert.ok(lines[0].includes(`crucible superagent connect --session "<current name>" --as ${chat}`));
+    assert.ok(lines[0].includes(`crucible superagent connect --as ${chat}`));
     // The dashboard poll (with the queue's chat warning, as the watcher adds it) raises exactly one banner for it.
     const view=await s.poll();
     s.queue.observe(watchObservation({...view,banners:[...view.banners,...lines]}));
@@ -320,7 +320,7 @@ test('prod scenario: a renamed connected chat keeps receiving events, and a vani
     const banners=s.queue.superagents.snapshot().events.map(item=>item.event)
       .filter(event=>event.kind==='banner'&&event.warningKey==='chat-unreachable:'+chat);
     assert.equal(banners.length,1);
-    assert.match(banners[0].detail,/crucible superagent connect --session "<current name>" --as chatty/);
+    assert.match(banners[0].detail,/crucible superagent connect --as chatty/);
     s.queue.tickSuperagent(Date.now()+24*60*60_000);
     assert.equal(s.queue.superagents.snapshot().events.filter(item=>item.event.kind==='escalation'&&item.event.superagent===chat).length,0,
       'pick-up deadlines fold into the banner');
@@ -1060,9 +1060,6 @@ test('prod scenario: a superagent re-checks a held ticket with no enrolled event
 // itself, runs the final review once on the integrated result and delivers: no second "Target moved" hold, no owner
 // action and no Orchestrator message.
 test('prod scenario: a Re-check after another goal moved the target integrates the candidate and reviews once',{timeout:600_000},async t=>{
-  // The delivery checks run under the Runner's contained check owner, which this Linux container's sandbox refuses ("outside its
-  // recorded containment"). The Temporal test in goal-history-replay.test.mjs covers the same flow here.
-  if(process.platform!=='win32'&&!process.env.CRUCIBLE_PROD_CHECKS)return t.skip('The contained check owner needs Windows');
   const s=await scenario(t);
   const git=(cwd,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd,encoding:'utf8'}).trim();
   const repo=dirname(s.config);

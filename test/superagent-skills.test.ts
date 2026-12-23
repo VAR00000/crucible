@@ -184,7 +184,10 @@ test('Claude installs the routing rules without replacing personal memory',t=>{
   }
   assert.match(router,/# Crucible\s+The superagent never edits product code or tests/);
   assert.match(router,/no command lines, flags or JSON keys/i);
-  assert.match(setup,/ListAgents.*This session is/);
+  // The chat's own name is a label, never the identity, and connect finds the chat without it (#1043).
+  assert.match(router,/Your identity is the superagent that Crucible connected to this chat, never the chat's own name\. `crucible superagent list` opens with "This chat is superagent …"/);
+  assert.match(router,/never install, connect or switch to an identity because it matches the chat's name/);
+  for(const skill of [router,setup])assert.doesNotMatch(skill,/superagent connect --session/);
   assert.match(setup,/readyWithDefaults/);
   assert.match(setup,/setup checks add/);
   assert.match(setup,/checks\.suggestions[\s\S]*setup coverage[\s\S]*installed: false[\s\S]*intake/);

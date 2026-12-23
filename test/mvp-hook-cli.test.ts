@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {test} from 'node:test';
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
+import {test,type TestContext} from 'node:test';
+import {chmodSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync,spawnSync} from 'node:child_process';
@@ -292,13 +292,35 @@ test('Developer shell recognition covers scoped check and Git forms on every pla
  ])assert.equal(observeCall(fixture,'exec_command',{command},'codex',true),'',command);
 });
 
-test('a quoted option value joined to its option is one argument on every platform',
- {todo:process.platform!=='win32'&&'Linux guard gap (#761): the Bash reader refuses --name="a b" as unbalanced'},()=>{
+test('a quoted option value joined to its option is one argument on every platform',()=>{
  const fixture=developerWorktree(),{cwd,git}=fixture;
  git(cwd,'commit','-m','candidate');
  writeLocalCheckFixtures(cwd);
  for(const command of ['npm test -- --test-name-pattern="fixture case"','node --test --test-name-pattern="fixture case" README.md'])
   assert.equal(observeCall(fixture,'exec_command',{command},'codex',true),'',command);
+});
+
+test('a joined quoted option value admits nothing that its whole-quoted spelling does not',
+ {skip:process.platform==='win32'&&'Windows reads these commands as PowerShell'},()=>{
+ const fixture=developerWorktree(),{cwd,git}=fixture;
+ git(cwd,'commit','-m','candidate');
+ writeLocalCheckFixtures(cwd);
+ const refused=(command:string)=>assert.match(observeCall(fixture,'exec_command',{command},'codex',true),/deny/,command);
+ for(const command of [
+  'node --test --test-name-pattern="fixture case README.md',
+  'node --test --test-name-pattern="fixture"case README.md',
+  `node --test --test-name-pattern="fixture"' case' README.md`,
+  'node --test --test-name-pattern="$(touch ../repo/out.txt)" README.md',
+  'node --test --test-name-pattern="`touch ../repo/out.txt`" README.md',
+  'node --test --test-name-pattern="$HOME" README.md',
+  'node --test name="fixture case" README.md',
+  'node --test --test-name-pattern="fixture case" > ../repo/out.txt',
+  'node --test --test-name-pattern="fixture case"; rm ../repo/private.txt',
+  'node --test --test-reporter-destination="../repo/output"',
+  'npm test --prefix="../repo"',
+  'npm test -- --test-name-pattern="fixture & touch ../repo/out.txt"',
+  'git diff --output="../repo/out.txt"',
+ ])refused(command);
 });
 
 test('Developer shell recognition preserves outside, state and ambiguous refusals',()=>{
@@ -568,27 +590,63 @@ test('Developer test runners use the assigned package and newly guarded writes f
   process.env.PATH=repo;
   assert.equal(evaluate('vitest run','.'),false);
   process.env.PATH=join(cwd,'node_modules','.bin');
-  // A bare vitest resolves to its Windows command shim. Off Windows the guard still refuses the POSIX shim (#761).
-  if(process.platform==='win32')assert.equal(evaluate('vitest run','.'),true); // Off Windows: see the todo test below (#761).
+  // A bare vitest resolves to its Windows command shim; off Windows see the bare vitest tests below.
+  if(process.platform==='win32')assert.equal(evaluate('vitest run','.'),true);
  }finally{
   if(path===undefined)delete process.env.PATH;
   else process.env.PATH=path;
  }
 });
 
-test('off Windows a bare vitest resolves to the assigned package shim',
- {todo:process.platform!=='win32'&&'Linux guard gap (#761): a bare POSIX vitest shim is refused'},()=>{
- const fixture=developerWorktree(),{cwd,policy}=fixture,change=readMvpHookPolicy(policy);
+// npm links node_modules/.bin/vitest to the package binary; Bash starts the first executable of that name on PATH.
+const posixOnly={skip:process.platform==='win32'&&'Windows resolves vitest through its command shims'};
+function bareVitest(t:TestContext){
+ const fixture=developerWorktree(),{cwd,policy,root}=fixture,change=readMvpHookPolicy(policy);
  writeLocalCheckFixtures(cwd);
+ const bin=join(cwd,'node_modules','.bin'),shim=join(bin,'vitest'),entry=join(cwd,'node_modules','vitest','vitest.mjs');
+ chmodSync(entry,0o755);
+ rmSync(shim);rmSync(join(bin,'vitest.cmd'));
+ if(process.platform!=='win32')symlinkSync('../vitest/vitest.mjs',shim);
  const path=process.env.PATH;
- try{
-  process.env.PATH=join(cwd,'node_modules','.bin');
-  assert.equal(evaluateMvpHook(change,'codex',{cwd,hook_event_name:'PreToolUse',tool_name:'exec_command',
-   tool_input:{command:'vitest run',workdir:'.'}},policy).allowed,true);
- }finally{
-  if(path===undefined)delete process.env.PATH;
-  else process.env.PATH=path;
- }
+ t.after(()=>{if(path===undefined)delete process.env.PATH;else process.env.PATH=path;});
+ process.env.PATH=bin;
+ const allowed=(command:string)=>evaluateMvpHook(change,'codex',
+  {cwd,hook_event_name:'PreToolUse',tool_name:'exec_command',tool_input:{command,workdir:'.'}},policy).allowed;
+ return {cwd,root,bin,shim,entry,allowed};
+}
+const executableFile=(path:string)=>{writeFileSync(path,'#!/bin/sh\n');chmodSync(path,0o755);};
+
+test('off Windows a bare vitest resolves to the assigned package shim',posixOnly,t=>{
+ const {shim,allowed}=bareVitest(t);
+ assert.equal(allowed('vitest run'),true,'npm symlink shim');
+ assert.equal(allowed('npx vitest run README.md'),true,'npx needs no Windows shim');
+ assert.equal(allowed('./node_modules/.bin/vitest run README.md'),true,'the shim by its path');
+ rmSync(shim);executableFile(shim);
+ assert.equal(allowed('vitest run'),true,'shell script shim');
+});
+
+test('off Windows a bare vitest is refused unless PATH starts the assigned package shim',posixOnly,t=>{
+ const {cwd,root,bin,shim,entry,allowed}=bareVitest(t),outside=join(root,'outside'),inside=join(cwd,'tools');
+ mkdirSync(outside);mkdirSync(inside);
+ executableFile(join(outside,'vitest'));
+ process.env.PATH=[outside,bin].join(':');
+ assert.equal(allowed('vitest run'),false,'a shim outside the project comes first');
+ executableFile(join(inside,'vitest'));
+ process.env.PATH=[inside,bin].join(':');
+ assert.equal(allowed('vitest run'),false,'another project program comes first');
+ executableFile(join(cwd,'vitest'));
+ process.env.PATH=['',bin].join(':');
+ assert.equal(allowed('vitest run'),false,'an empty PATH entry is the working directory');
+ process.env.PATH=bin;
+ assert.equal(allowed('vitest.cmd run'),false,'a Windows shim name');
+ assert.equal(allowed('VITEST run'),false,'another program on a case-sensitive file system');
+ chmodSync(entry,0o644);
+ assert.equal(allowed('vitest run'),false,'Bash skips a file that is not executable');
+ rmSync(shim);symlinkSync(join(outside,'vitest'),shim);
+ assert.equal(allowed('vitest run'),false,'the shim links out of the project');
+ assert.equal(allowed('npx vitest run'),false,'npx through a shim that links out of the project');
+ assert.equal(allowed('node_modules/.bin/vitest run'),false,'the path of a shim that links out of the project');
+ assert.equal(allowed('../outside/vitest run'),false,'a path outside the project');
 });
 
 test('native read tools observe scope refusals across providers',()=>{

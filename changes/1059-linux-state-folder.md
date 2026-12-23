@@ -1,0 +1,1 @@
+- On Linux, superagent wake-ups now work with the usual Ubuntu permission default (umask 002): setup creates the state folder so that only you can change it.

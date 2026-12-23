@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
-import {herdrCoreSkip} from './fixture-prerequisites.ts';
+import {coreJobDirectory,herdrCoreSkip} from './fixture-prerequisites.ts';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {join,} from 'node:path';
@@ -31,7 +31,7 @@ test('foreground startup failure stops its real owned process without waiting fo
   if(args[0]==='run'){
    // Execute a contained deterministic stand-in, never the generated model entry.
    const source=readFileSync(join(root,'initial-entry.mjs'),'utf8'),job=JSON.parse(/attachWorkerJob\(("[^"]+")/.exec(source)![1]!);
-   const stub=join(root,'stand-in.mjs');writeFileSync(stub,`import {attachWorkerJob} from ${JSON.stringify(new URL('../src/platform/windows-job.ts',import.meta.url).href)};
+   const stub=join(root,'stand-in.mjs');writeFileSync(stub,`${coreJobDirectory()}import {attachWorkerJob} from ${JSON.stringify(new URL('../src/platform/windows-job.ts',import.meta.url).href)};
     import {processIdentity} from ${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)};import {writeFileSync} from 'node:fs';
     const identity=processIdentity(process.pid);attachWorkerJob(${JSON.stringify(job)},process.pid,identity);
     writeFileSync(${JSON.stringify(join(root,'initial-owner.json'))},JSON.stringify({pid:process.pid,identity,job:${JSON.stringify(job)}}));setInterval(()=>{},1000);`);

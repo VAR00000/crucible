@@ -303,7 +303,7 @@ test('setup status requires a connected chat and a confirmed private origin for 
   const asking=(sessionId?:string)=>readSetupStatus(state,'remote-fixture',{localAppData:root,sessionIds:sessionId?[sessionId]:[]});
   const other=await asking('session-b');
   assert.equal(other.superagent.chat.status,'missing');
-  assert.match(other.superagent.chat.reason,/remote-listener go to another Claude Code chat.*superagent connect --session .* --as remote-listener/);
+  assert.match(other.superagent.chat.reason,/remote-listener go to another Claude Code chat.*superagent connect --as remote-listener/);
   assert.equal(other.superagent.agents.find(agent=>agent.name===actor.name)?.chatHere,false);
   assert.match(formatSetupStatus(other),/remote-listener · claude · chat connected \(another chat\)/);
   assert.doesNotMatch(JSON.stringify(other),/fixture-chat|session-a/,'the connected session stays private');
@@ -409,7 +409,7 @@ test('setup status verifies saved checks and recommends budgets for known models
   assert.deepEqual([verified.unverified,verified.results],[[],[{name:'passes',exitCode:0},{name:'added',exitCode:0}]]);
   assert.equal(readFileSync(output,'utf8'),'fail\npass\nadded\n');
   assert.deepEqual(checked.budgets.limits,{goal:{usd:3}});
-  assert.deepEqual(checked.budgets.recommendation,{goal:{usd:3,tokens:300_000},projectDay:{usd:10,tokens:1_000_000}});
+  assert.deepEqual(checked.budgets.recommendation,{goal:{usd:3},projectDay:{usd:10}});
 });
 
 test('setup recommends dollar limits for Claude roles and refuses a dollar limit it cannot price (#765)',t=>{
@@ -429,8 +429,8 @@ test('setup recommends dollar limits for Claude roles and refuses a dollar limit
   project('claude-haiku-5-5');
   const priced=status();
   assert.equal(priced.status,'missing');
-  // Opus 5.5 output at 20 USD per million tokens is the highest configured rate.
-  assert.deepEqual(priced.recommendation,{goal:{usd:3,tokens:150_000},projectDay:{usd:10,tokens:500_000}});
+  // No token count: it would have to guess how many of the tokens are cache reads (#1094).
+  assert.deepEqual(priced.recommendation,{goal:{usd:3},projectDay:{usd:10}});
   assert.deepEqual(priced.pricing,{estimated:true,unpriced:[],basis:['Anthropic API rates']});
   const saved=run(['setup','budget','--goal','usd:2','--day','usd:5','--project',repo]);
   assert.equal(saved.status,0,saved.stderr||saved.stdout);

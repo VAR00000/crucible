@@ -1,0 +1,2 @@
+- The bundled engineering skills from Matt Pocock are updated to 19 December. Grilling now asks for every fact to be looked up, and wayfinder for nothing to be left unspecified; Crucible still starts work once the request is settled. The Developer's test-first method now says that a mock may only do what the real dependency can, so tests are not written against behavior that does not exist.
+- `npm run update:skills` no longer moves the bundled skills back to an older release when they are already past it.

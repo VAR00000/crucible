@@ -1,13 +1,14 @@
 import {codexForegroundSessionCost} from '../agents/codex-foreground-cost.ts';
 import {foregroundCodexUsage,foregroundCostRechecked,foregroundHasCostLimits} from '../runtime/invocation-cost.ts';
 import {restoreTemporalWorker} from '../work/temporal-delegation.ts';
+import {projectLabel} from '../state/project-identity.ts';
 import type {FactoryStore,NativeFrontend} from '../store.ts';
 import type {Project} from '../project/project.ts';
 import type {CliCommand} from '../platform/cli-runtime.ts';
 import type {BackendConfiguration,BackendBinding,BackendSelection} from '../agents/backend-config.ts';
 import {randomUUID} from 'node:crypto';
 import {appendFileSync,existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
-import {basename,join} from 'node:path';
+import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {processIdentity} from '../platform/process-identity.ts';
 import {attachWorkerJob} from '../platform/windows-job.ts';
@@ -101,7 +102,7 @@ export async function nativeCodexChat(store:FactoryStore,project:Project,state:s
  let cost:ReturnType<typeof codexForegroundSessionCost>|undefined;
  const ignoreInterrupt=()=>{};
  const reporting=new AbortController();
- const title=factoryPaneTitle('Orchestrator',basename(project.repo));
+ const title=factoryPaneTitle('Orchestrator',projectLabel(project));
  try{
  reportFactoryPane('Orchestrator','working',title);
  const directory=join(state,'native',intake.id),bindingFile=join(directory,'binding.json');mkdirSync(directory,{recursive:true});

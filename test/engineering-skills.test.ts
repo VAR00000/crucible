@@ -20,7 +20,7 @@ test('the pinned Pocock bundle includes the approved skills, licences and every 
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const directory=resolve('skills/third-party/matt-pocock');
   const bundle=JSON.parse(readFileSync(join(directory,'bundle.json'),'utf8'));
-  assert.equal(bundle.revision,'9169c92c5e536f285f006f878095963b4afc675e');
+  assert.equal(bundle.revision,'6634aff3416b6cd9cc6ac825ab68349096ff35eb');
   assert.deepEqual(Object.keys(bundle.skills).sort(),[
     'ask-matt','code-review','codebase-design','diagnosing-bugs','domain-modeling','grill-with-docs','grilling',
     'handoff','implement','implement-spec','improve-codebase-architecture','pr','prototype','research','retro',
@@ -52,6 +52,8 @@ test('Developer guidance repairs defect classes and reconstructs RED',()=>{
     // RED that cannot exist on the pre-fix commit (#767).
     /stub that has the public interface and fails on its assertion, not with a missing-module or import failure/,
     /rule or invariant already holds before the change, show RED by deliberately breaking the finished code/,
+    // Mock drift, from the upstream tdd method.
+    /A mock or other stand-in may only return, raise or write what the real dependency can/,
   ])assert.match(tdd,rule);
   const implement=readFileSync(resolve('skills/worker/implement/SKILL.md'),'utf8');
   assert.match(implement,/report the defect class fixed/);
@@ -71,7 +73,7 @@ test('Developer guidance repairs defect classes and reconstructs RED',()=>{
 
 test('Developer guidance reserves requirements Waiting for a demonstrated exact two-string contradiction',()=>{
   const developer=readFileSync(resolve('prompts/roles/developer.md'),'utf8');
-  assert.match(developer,/Use requirements Waiting for a demonstrated contradiction\. Quote two distinct strings verbatim from the combined `outcome` and `acceptance` fields\./);
+  assert.match(developer,/Use requirements Waiting for a demonstrated contradiction\. In `conflicts`, quote two different passages verbatim from `outcome` or `acceptance`\./);
   assert.match(developer,/For any other missing decision, deliver the candidate and name the missing decision with evidence in `summary`\./);
   assert.match(developer,/The Runner reads the next two shapes only on a repair attempt: after a Verifier rejection or a failed required check of the current brief\./);
   assert.match(developer,/The external wait further below is read on every attempt\./);
@@ -79,7 +81,7 @@ test('Developer guidance reserves requirements Waiting for a demonstrated exact 
   assert.match(implement,/If blocked, follow the Developer's output contract\./);
 });
 
-test('Verifier guidance limits rejection to acceptance, regressions, ordinary-use defects and recorded rules',()=>{
+test('Verifier guidance limits rejection to acceptance, regressions, ordinary-use defects, recorded rules and the owner\'s request',()=>{
   const verifier=readFileSync(resolve('prompts/roles/verifier.md'),'utf8');
   const bar=verifier.split(/## Rejection bar\r?\n/)[1]?.split(/\r?\n## /)[0];
   assert.ok(bar);
@@ -88,12 +90,13 @@ test('Verifier guidance limits rejection to acceptance, regressions, ordinary-us
   assert.match(bar,/Review the whole candidate; report every blocking finding found, one per class, holding none for a later round\. Do not seek one per ground or add one to look thorough\. A concern blocks only if it clears this bar by showing one of:\r?\n\r?\n- \*\*Acceptance\.\*\*/);
   for(const text of [verifier,readFileSync(resolve('prompts/roles/developer.md'),'utf8')])
     assert.doesNotMatch(text,/\breasons? \d|\bfour\b|^\d\. \*\*/im,'grounds are named, never counted or numbered');
-  assert.match(readFileSync(resolve('prompts/roles/developer.md'),'utf8'),/The Verifier rejects only when a finding clears its rejection bar: a stated acceptance criterion is not met; behaviour that worked before is broken; the changed behaviour fails, loses data or is unsafe with ordinary input; or a recorded architecture invariant or project decision is violated\./);
+  assert.match(readFileSync(resolve('prompts/roles/developer.md'),'utf8'),/The Verifier rejects only when a finding clears its rejection bar: a stated acceptance criterion is not met; behaviour that worked before is broken; the changed behaviour fails, loses data or is unsafe with ordinary input; a recorded architecture invariant or project decision is violated; or a requirement in `ownerRequest` is missed\./);
   assert.match(bar,/\*\*Acceptance\.\*\*[^\r\n]*stated acceptance criterion fails\. Quote it exactly\./);
   assert.match(bar,/\*\*Acceptance\.\*\*[^\r\n]*Quote it exactly\. A criterion that names a committed test is met only by that test in the committed candidate\./);
   assert.match(bar,/\*\*Regression\.\*\*[^\r\n]*demonstrably worked on the target or a merged parent[^\r\n]*whether documented or undocumented\. Say what worked and how it breaks\./);
   assert.match(bar,/\*\*Ordinary-use defect\.\*\*[^\r\n]*ordinary input or call and the wrong result/);
   assert.match(bar,/- \*\*Recorded rule\.\*\*[^\r\n]*supplied architecture invariant[^\r\n]*project decision record[^\r\n]*this ticket adopts or that governs the changed behaviour[^\r\n]*exact rule[^\r\n]*ordinary case/);
+  assert.match(bar,/- \*\*Owner's request\.\*\*[^\r\n]*`ownerRequest`[^\r\n]*silent or looser does not settle it[^\r\n]*Quote the sentence exactly\./);
   assert.match(bar,/notes, including defects requiring constructed, adversarial or exotic inputs/);
   assert.match(bar,/List every concern you examined and judged below the bar as a note, at most 5 ranked by impact, one line each, in `followUps`[^\r\n]*`FOLLOW-UP`/);
   assert.match(bar,/report environment or pipeline problems \(missing check receipts, busy ports, timeouts under load\)[^\r\n]*outside `findings`/i);
@@ -101,8 +104,8 @@ test('Verifier guidance limits rejection to acceptance, regressions, ordinary-us
   assert.match(bar,/With no qualifying finding, return `pass:true` and `findings:\[\]`/);
   assert.match(verifier,/If a required behavior is impossible, return the candidate-bound verdict with `pass:false`\. Put the unmet criterion and one decision question in `findings`/);
   assert.match(verifier,/For contradictory requirements, quote both exact strings in `findings` and ask one amendment question/);
-  assert.match(verifier,/Only an Acceptance finding sets `acceptance`: the exact criterion violated\./);
-  assert.match(verifier,/Acceptance: `acceptance` with the exact current criterion\. Regression: `existing-contract`, `required-check` or `observed-defect`[^\r\n]*Ordinary-use defect: `observed-defect` or `material-risk` with the ordinary input or call and the wrong result\. Recorded rule: `existing-contract` with the exact rule/);
+  assert.match(verifier,/Only an Acceptance or Owner's request finding sets `acceptance`: the exact criterion or sentence violated\./);
+  assert.match(verifier,/Acceptance: `acceptance` with the exact current criterion\. Regression: `existing-contract`, `required-check` or `observed-defect`[^\r\n]*Ordinary-use defect: `observed-defect` or `material-risk` with the ordinary input or call and the wrong result\. Recorded rule or Owner's request: `existing-contract` with the exact rule or sentence/);
   // #767 added the RED rule for new subjects and rules that already hold.
   assert.ok(verifier.length<=promptBudgets.verifier.characters,`${verifier.length} characters exceeds the prompt budget`);
   assert.match(verifier,/Add top-level `goalEvidence` as a nonempty array of nonblank strings/);
@@ -159,7 +162,27 @@ test('Developer Waiting and Verifier rejection examples parse through the Tempor
   assert.equal(assignment.waiting?.kind,'requirements');
   assert.deepEqual(assignment.waiting?.conflicts,[outcome,criterion]);
   const unbound=await readAssignments(author,base,'change',[],{outcome:'Create the export',acceptance:[criterion]});
-  assert.match(unbound.finding??'',/two conflicting requirements quoted exactly/);
+  assert.match(unbound.finding??'',/two different passages in conflicts, each quoted exactly/);
+  assert.match(unbound.finding??'',/The reported contradiction: A header makes the export nonempty\. It can go on when: Permit a header/);
+  // Both sides can stand in one criterion (#1097); one passage said twice is not a contradiction.
+  const one={outcome:'Create the export',acceptance:[`${outcome}; ${criterion}, with\n  one line per column`]};
+  assert.deepEqual((await readAssignments(author,base,'change',[],one)).waiting?.conflicts,[outcome,criterion]);
+  const twice=invocation('developer-twice',waitExample.replace(criterion,outcome));
+  assert.match((await readAssignments(twice,base,'change',[],one)).finding??'',/two different passages/);
+  // A part of the other passage, or a scrap of one, is no second side; a report without evidence still says what it found.
+  const reported=(id:string,change:object)=>readAssignments(invocation(id,JSON.stringify({waiting:{...JSON.parse(waitExample).waiting,...change}})),base,'change',[],one);
+  assert.match((await reported('developer-nested',{conflicts:[criterion,'the header in the export']})).finding??'',/two different passages/);
+  assert.match((await reported('developer-scraps',{conflicts:[outcome,'column']})).finding??'',/two different passages/);
+  const japanese={outcome:'Create the export',acceptance:['エクスポートは空でなければならないがヘッダーを含める必要がある']},sides=['エクスポートは空でなければならない','ヘッダーを含める必要がある'];
+  assert.deepEqual((await readAssignments(invocation('developer-unspaced',JSON.stringify({waiting:{...JSON.parse(waitExample).waiting,conflicts:sides}})),base,'change',[],japanese)).waiting?.conflicts,sides);
+  assert.match((await reported('developer-pieces',{conflicts:['p the expor','der in the exp']})).finding??'',/two different passages/);
+  // Two whole requirements may contain each other, and a short passage of two words is enough.
+  const pair={outcome,acceptance:['Every export has a header',`Every export has a header except on port 80 and port 443`]};
+  for(const conflicts of [pair.acceptance,['port 80','port 443']]){
+    const said=invocation('developer-pair-'+conflicts[0]!.length,JSON.stringify({waiting:{...JSON.parse(waitExample).waiting,conflicts}}));
+    assert.deepEqual((await readAssignments(said,base,'change',[],pair)).waiting?.conflicts,conflicts);
+  }
+  assert.match((await reported('developer-bare',{evidence:[]})).finding??'',/observed evidence\. The report said: A header makes the export nonempty/);
 
   const verdict=await readVerification(invocation('verifier',rejectionExample.replace('the supplied full commit hash',candidate)),candidate,base);
   assert.equal(verdict.candidate,candidate);

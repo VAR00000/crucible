@@ -11,7 +11,7 @@ import type {ProjectStartGrant} from './superagent-start.ts';
 import type {Decision} from '../contracts/superagent-decision.ts';
 import {allProjects} from '../contracts/superagent-scope.ts';
 import {stateIdentity} from '../platform/state-home.ts';
-import {chatSessionMissing,matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,type EventResolution,type WatchCandidate,type WatchEvent,type WatchKind} from './watch-events.ts';
+import {chatSessionLost,chatSessionMissing,matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,type EventResolution,type WatchCandidate,type WatchEvent,type WatchKind} from './watch-events.ts';
 
 export const defaultSuperagentPermissions=['status','reports','watch','answer','recheck','restart','note'] as const;
 // amend: answer a ticket hold with a free-text ruling from the person, applied as an assignment amendment (#767).
@@ -320,9 +320,15 @@ export function initializeSuperagentSchema(db:DatabaseSync){
   // The chat's CLI processes ("pid identity") when it connected from one; owner commands below them are refused.
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='process'").get())
     db.exec('ALTER TABLE watch_superagent_chats ADD COLUMN process TEXT');
+  // The CLI process of the chat that is connected now. `process` also keeps outer and earlier ones, so it cannot say which chat this is (#1043).
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='own_process'").get())
+    db.exec('ALTER TABLE watch_superagent_chats ADD COLUMN own_process TEXT');
   // The Herdr terminal the chat runs in, so its running workers are listed under it in the Herdr window.
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='terminal'").get())
     db.exec('ALTER TABLE watch_superagent_chats ADD COLUMN terminal TEXT');
+  // How to start the chat again after Herdr lost its terminal (ReopenRecord in watch-queue.ts, #1063).
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='reopen'").get())
+    db.exec('ALTER TABLE watch_superagent_chats ADD COLUMN reopen TEXT');
   // The newest event when this chat connected: a later event in its scope that never reached it is a missed delivery (public #83).
   // A chat connected before this column existed counts from its first send, so a gap its cursor skipped since then still shows.
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='connected_through'").get())
@@ -785,6 +791,34 @@ export class SuperagentQueue {
     });
   }
 
+  /** The folder of the launcher that wakes the identity, when it has one. */
+  launcherFolder(name:string):string|undefined{
+    const config=this.wakeConfig(name);
+    return config&&(JSON.parse(config.launcher) as SuperagentLauncher).cwd;
+  }
+
+  /**
+   * The owner installed the superagent again with a launcher: from now on it is woken with this one (#1090). A pause ends, and a run that
+   * still goes on with the old launcher no longer counts against this one (finishWake). Returns the reason of the pause that ended.
+   * Runs inside the queue's transaction (WatchQueue.changeSuperagentLauncher).
+   */
+  setLauncher(name:string,launcher:SuperagentLauncher,limits:Partial<WakeLimits>={},now=Date.now()):string|undefined{
+    const config=this.wakeConfig(name),text=JSON.stringify(launcher);
+    if(!config)this.db.prepare('INSERT INTO watch_superagent_waking(name,launcher,limits) VALUES (?,?,?)').run(name,text,JSON.stringify(wakeLimits(wakeDefaults,limits)));
+    else{
+      // A session belongs to the folder it was opened in.
+      const moved=(JSON.parse(config.launcher) as SuperagentLauncher).cwd!==launcher.cwd;
+      this.db.prepare(`UPDATE watch_superagent_waking SET launcher=?,limits=?,failures=0,paused_reason=NULL,cooldown=NULL${moved?',session=NULL,epoch=epoch+1':''} WHERE name=?`)
+        .run(text,JSON.stringify(wakeLimits(JSON.parse(config.limits),limits)),name);
+    }
+    if(config?.launcher!==text){
+      const active=this.activeWake(name);
+      if(active)this.setMetaValue('launcher-replaced-during:'+name,active.id);
+      this.append({superagent:'owner',action:'change launcher',reason:name,result:'ok'},now);
+    }
+    return config?.paused_reason??undefined;
+  }
+
   resetSession(name:string,now=Date.now()){
     this.transact(()=>{
       if(!this.db.prepare('UPDATE watch_superagent_waking SET session=NULL,epoch=epoch+1 WHERE name=?').run(name).changes)
@@ -871,7 +905,7 @@ export class SuperagentQueue {
     return true;
   }
 
-  finishWake(run:WakeRun,result:WakeResult,now:number,escalate:SuperagentEscalation){
+  finishWake(run:WakeRun,result:WakeResult,now:number,escalate:SuperagentEscalation,reason?:string){
     this.settleRegistration(run.name,now);
     this.settleEventDeadlines(run.event,now);
     if(!this.db.prepare('UPDATE watch_superagent_runs SET finished=? WHERE id=? AND finished IS NULL').run(now,run.id).changes)return;
@@ -881,13 +915,15 @@ export class SuperagentQueue {
       WHERE name=? AND offered_run=?`).run(Number(result!=='finished'),run.name,run.id);
     if(!this.wakeCurrent(run))return;
     this.wake(run.name,run.event,run.started,result);
-    this.append({superagent:'system',event:run.event,action:'superagent wake',reason:run.name,result},now);
+    this.append({superagent:'system',event:run.event,action:'superagent wake',reason:run.name,result,...(result==='failed'&&reason?{decision:reason}:{})},now);
+    // The owner corrected the launcher while this run still used the old one: its end says nothing about the new one (#1090).
+    if(this.metaValue('launcher-replaced-during:'+run.name)===run.id)return;
     if(result==='timed-out')this.pauseWake(run.name,this.event(run.event,undefined,now).event,'The superagent exceeded its maximum run duration and was stopped.',now,escalate);
     if(result==='finished')this.db.prepare('UPDATE watch_superagent_waking SET failures=0 WHERE name=?').run(run.name);
     if(result==='failed'||result==='interrupted'){
       const failures=this.db.prepare('UPDATE watch_superagent_waking SET failures=failures+1 WHERE name=? RETURNING failures').get(run.name);
       if(Number(failures?.failures)>=wakeFailureLimit)
-        this.pauseWake(run.name,this.event(run.event,undefined,now).event,`The superagent launcher reached ${wakeFailureLimit} consecutive wake failures.`,now,escalate);
+        this.pauseWake(run.name,this.event(run.event,undefined,now).event,`The superagent launcher reached ${wakeFailureLimit} consecutive wake failures.${reason?' '+reason:''}`,now,escalate);
     }
   }
 
@@ -1117,7 +1153,7 @@ export class SuperagentQueue {
       this.autoSettle(seq,event as WatchEvent,now);
       for(const target of targets.filter(target=>target.chat)){
         const name=String(target.name);
-        if(chatSessionMissing(target.chat_failure as string|null))this.filterChat?.(name,seq,(event as WatchEvent).id,chatSessionGone,now);
+        if(chatSessionLost(target.chat_failure as string|null))this.filterChat?.(name,seq,(event as WatchEvent).id,chatSessionGone,now);
         else this.db.prepare('INSERT OR IGNORE INTO watch_superagent_chat_owed(name,seq,due) VALUES (?,?,?)').run(name,seq,now+chatEndingOwedMs);
       }
       return;

@@ -2,13 +2,13 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {FactoryStore} from '../src/store.ts';
-import {announceBlockedTicket,openTickets,settleTicket,settleObservedTickets} from '../src/work/tickets.ts';
+import {announceBlockedTicket,claimPlanTickets,openTickets,settleTicket,settleObservedTickets,takenTicketsQuestion} from '../src/work/tickets.ts';
 import type {Project} from '../src/project/project.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {nextIssue} from '../src/project/issues.ts';
@@ -84,8 +84,8 @@ test('a settled brief becomes one ticket before dispatch and is bound to its out
     assert.match(create.stdin,/## Acceptance\n- \[ \] A file spanning two years shows separate month totals/);
     assert.match(create.stdin,/closes this ticket when the outcome is delivered/);
     assert.deepEqual(store.tickets(intake.id),opened.tickets);
-    const again=await openTickets(store,intake.id,{env});
-    assert.equal(calls().length,1,'Delegation retries reuse the bound ticket');assert.deepEqual(again.tickets,opened.tickets);
+    const count=calls().length,again=await openTickets(store,intake.id,{env});
+    assert.equal(calls().length,count,'Delegation retries reuse the bound ticket');assert.deepEqual(again.tickets,opened.tickets);
   }finally{store.close();}
 });
 
@@ -167,13 +167,18 @@ test('a plan gets one ticket per outcome in dependency order, linking prerequisi
     const {tickets}=await openTickets(store,intake.id,{env});
     assert.deepEqual(tickets.map(item=>[item.outcome,item.ticket?.url]),
       [['export','https://github.com/acme/widgets/issues/41'],['email','https://github.com/acme/widgets/issues/42']]);
-    assert.equal(calls()[0]!.args[calls()[0]!.args.indexOf('--title')+1],'Export the report as CSV');
-    assert.match(calls()[1]!.stdin,/Depends on: https:\/\/github\.com\/acme\/widgets\/issues\/41/);
-    assert.match(calls()[1]!.stdin,/Changes recorded architecture decision: invariant 2\./,'a decision change is visible on its ticket');
-    assert.doesNotMatch(calls()[0]!.stdin,/Changes recorded architecture decision/);
-    assert.match(calls()[0]!.stdin,/Throwaway prototype: build and run the prototype only in the assignment's artifactDirectory/,
+    const creates=()=>calls().filter(call=>call.args[1]==='create');
+    assert.equal(creates()[0]!.args[creates()[0]!.args.indexOf('--title')+1],'Export the report as CSV');
+    assert.match(creates()[1]!.stdin,/Depends on: https:\/\/github\.com\/acme\/widgets\/issues\/41/);
+    assert.match(creates()[1]!.stdin,/Changes recorded architecture decision: invariant 2\./,'a decision change is visible on its ticket');
+    assert.doesNotMatch(creates()[0]!.stdin,/Changes recorded architecture decision/);
+    const numbered=settledIntake(store,{brief:{outcome:'Use floats',acceptance:['Uses floats'],dependencies:[],changesDecision:[2],
+      numberedRules:[{index:2,name:'**Amounts are integer cents.**'}]}});
+    await openTickets(store,numbered.id,{env});
+    assert.match(creates().at(-1)!.stdin,/invariant 2 \(Amounts are integer cents\.\)\. The delivery/,'the number alone can mean another rule later (#1048)');
+    assert.match(creates()[0]!.stdin,/Throwaway prototype: build and run the prototype only in the assignment's artifactDirectory/,
       'a prototype ticket says its code stays off the target');
-    assert.doesNotMatch(calls()[1]!.stdin,/Throwaway prototype/);
+    assert.doesNotMatch(creates()[1]!.stdin,/Throwaway prototype/);
   }finally{store.close();}
 });
 
@@ -716,8 +721,34 @@ test('delivery refuses a saved binding in a different GitHub repository',async()
     const delivery=await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met:[true]},{env});
     assert.equal(delivery?.settlement?.closed,false);
     assert.match(delivery?.settlement?.error??'',/tracker identity/i);
-    assert.equal(calls().length,before);
+    assert.ok(calls().slice(before).every(call=>call.args[0]==='api'),'only the two repository names are looked up (#1047)');
   }finally{store.close();}
+});
+
+test('a delivered ticket closes after its GitHub repository was renamed, and a reused name gets no write (#1047)',async()=>{
+  // The project names the repository's current name and the ticket its old one, or the other way round.
+  for(const {configured,stored} of [{configured:'acme/widgets',stored:'acme/gadgets'},{configured:'acme/gadgets',stored:'acme/widgets'}]){
+    const {store,env,calls}=fixture({type:'github',repo:configured});
+    const renamed={...env,FAKE_GH_RENAMED:JSON.stringify({'acme/gadgets':'acme/widgets'})},reused={...env,FAKE_GH_RENAMED:'{}'};
+    try{
+      const settle=async(using:NodeJS.ProcessEnv)=>{
+        const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance:['Export CSV'],dependencies:[]}});
+        const binding=(await openTickets(store,intake.id,{env:using})).tickets[0]!,before=calls().length;
+        store.saveTicket({...binding,ticket:{...binding.ticket!,id:'41',url:`https://github.com/${stored}/issues/41`}});
+        const settled=await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met:[true]},{env:using});
+        return {settlement:settled?.settlement,writes:calls().slice(before).filter(call=>call.args[0]!=='api').map(call=>call.args.slice(0,3))};
+      };
+      // Someone else took the name: the ticket is in another repository now, and nothing is written there.
+      const foreign=await settle(reused);
+      assert.equal(foreign.settlement?.closed,false);
+      assert.match(foreign.settlement?.error??'',/tracker identity/);
+      assert.deepEqual(foreign.writes,[]);
+      const {settlement,writes}=await settle(renamed);
+      assert.equal(settlement?.closed,true,settlement?.error);
+      assert.ok(writes.some(args=>args[1]==='close'));
+      assert.ok(writes.every(args=>args[2]===`https://github.com/${configured}/issues/41`),'every write names the configured repository: '+JSON.stringify(writes));
+    }finally{store.close();}
+  }
 });
 
 test('backfill refuses a saved binding in a different GitHub repository',async()=>{
@@ -733,7 +764,7 @@ test('backfill refuses a saved binding in a different GitHub repository',async()
       settlement:{outcome:'Delivered',closed:true,commit,at:'2026-12-01T20:00:00Z'}});
     const before=calls().length;
     assert.doesNotMatch(runBackfill(root,env,'--apply'),/Ticked/);
-    assert.equal(calls().length,before);
+    assert.ok(calls().slice(before).every(call=>call.args[0]==='api'),'only the two repository names are looked up (#1047)');
   }finally{store.close();}
 });
 
@@ -929,5 +960,112 @@ test('a rerun of an existing ticket binds that ticket even when the planner open
     assert.equal(opened.tickets[0]!.ticket?.url,'https://github.com/acme/widgets/issues/33');
     assert.equal(opened.tickets[0]!.created,false);
     assert.ok(!calls().some(call=>call.args.includes('create')),'no new ticket was opened');
+  }finally{store.close();}
+});
+
+const trackers=[{name:'GitHub',tool:'gh',label:'#7',url:'https://github.com/acme/widgets/issues/7',config:{type:'github' as const,repo:'acme/widgets'}},
+  {name:'Azure DevOps',tool:'az',label:'AB#7',url:'https://dev.azure.com/acme/Shop/_workitems/edit/7',
+    config:{type:'azure-devops' as const,organization:'https://dev.azure.com/acme',project:'Shop'}}];
+for(const {name,tool,label,url,config} of trackers){
+  const assigned=(root:string)=>{
+    const file=join(root,`calls.jsonl.${tool}.assigned`);
+    return existsSync(file)?JSON.parse(readFileSync(file,'utf8')) as Record<string,string[]>:undefined;
+  };
+  const existing={brief:{outcome:'Fix totals',acceptance:['Totals correct'],dependencies:[],ticket:{ref:url}}};
+
+  test(`a free ${name} ticket is assigned to the person who starts it, and starting it again changes nothing (#1113)`,async()=>{
+    const {store,env,calls,root}=fixture(config);
+    try{
+      const intake=settledIntake(store,existing);
+      assert.deepEqual(await claimPlanTickets(store,intake,{},{env}),{taken:[]});
+      assert.deepEqual(assigned(root),{7:['crucible']});
+      const writes=()=>calls().filter(call=>call.args.includes('POST')||call.args.includes('--assigned-to')).length;
+      assert.equal(writes(),1);
+      assert.deepEqual(await claimPlanTickets(store,intake,{},{env}),{taken:[]});
+      assert.equal(writes(),1,'a ticket the person already has is left as it is');
+    }finally{store.close();}
+  });
+
+  test(`a ${name} ticket that a teammate has is not taken, and its owner is asked by name (#1113)`,async()=>{
+    const {store,env,calls,root}=fixture(config);
+    try{
+      const intake=settledIntake(store,existing),held={...env,FAKE_TRACKER_ASSIGNED:'{"7":["bob"]}'};
+      const {taken,notice}=await claimPlanTickets(store,intake,{},{env:held});
+      assert.equal(notice,undefined);
+      assert.deepEqual(taken.map(ticket=>[ticket.label,ticket.holders]),[[label,['bob']]]);
+      assert.equal(takenTicketsQuestion(taken),`Plan settled, but it has not started: ${label} is assigned to bob, who may already be working on it. Start it anyway, or discard the plan.`);
+      assert.equal(assigned(root),undefined,'nothing was assigned');
+      // Started anyway: GitHub lists both people. A work item has one assignee and stays with the teammate.
+      assert.deepEqual(await claimPlanTickets(store,intake,{[taken[0]!.url]:['bob']},{env:held}),{taken:[]});
+      assert.deepEqual(assigned(root),tool==='gh'?{7:['bob','crucible']}:undefined);
+      // The owner agreed to work beside bob, not beside carol.
+      const count=calls().length;
+      const other=await claimPlanTickets(store,intake,{[taken[0]!.url]:['carol']},{env:{...held,FAKE_TRACKER_LOG:env.FAKE_TRACKER_LOG+'.other'}});
+      assert.deepEqual(other.taken.map(ticket=>ticket.holders),[['bob']]);
+      assert.equal(calls().length,count);
+    }finally{store.close();}
+  });
+
+  test(`a ${name} failure while assigning a ticket is one notice and never stops the start (#1113)`,async()=>{
+    const {store,env}=fixture(config);
+    try{
+      const intake=settledIntake(store,existing);
+      const failed=await claimPlanTickets(store,intake,{},{env:{...env,FAKE_TRACKER_FAIL:'HTTP 403: no access'}});
+      assert.deepEqual(failed.taken,[]);
+      assert.match(failed.notice??'',new RegExp(`^Crucible could not assign ${label} to you: .*no access.* Delivery continues\\.$`,'s'));
+      const two=settledIntake(store,{brief:{outcome:'Export',acceptance:['CSV','JSON'],dependencies:[]},plan:['7','8'].map((id,index)=>
+        ({key:'t'+id,outcome:'Export '+id,acceptance:['CSV'],covers:[index],dependencies:[],ticket:{ref:url.replace(/7$/,id)}}))});
+      assert.equal((await claimPlanTickets(store,two,{},{env:{...env,FAKE_TRACKER_FAIL:'HTTP 403: no access'}})).notice,failed.notice,'one reason is told once');
+    }finally{store.close();}
+  });
+
+  test(`a ${name} ticket that Crucible files is assigned to the person who starts it (#1113)`,async()=>{
+    const {store,env,root}=fixture(config);
+    try{
+      const intake=settledIntake(store,{brief:{outcome:'Fix totals',acceptance:['Totals correct'],dependencies:[]}});
+      const {tickets,notice}=await openTickets(store,intake.id,{env});
+      assert.equal(notice,undefined);
+      assert.deepEqual(assigned(root),{[tickets[0]!.ticket!.id]:['crucible']});
+    }finally{store.close();}
+  });
+}
+
+test('two people who start one GitHub issue in the same moment do not both get it (#1113)',async()=>{
+  const {store,env,root}=fixture({type:'github',repo:'acme/widgets'});
+  try{
+    const intake=settledIntake(store,{brief:{outcome:'Fix totals',acceptance:['Totals correct'],dependencies:[],ticket:{ref:'#7'}}});
+    const {taken}=await claimPlanTickets(store,intake,{},{env:{...env,FAKE_GH_ASSIGN_RACE:'bob'}});
+    assert.deepEqual(taken.map(ticket=>ticket.holders),[['bob']]);
+    assert.deepEqual(JSON.parse(readFileSync(join(root,'calls.jsonl.gh.assigned'),'utf8')),{7:['bob']},'the second one gives the issue back');
+  }finally{store.close();}
+});
+
+test('GitHub leaves out an account without write access, and the notice says so (#1113)',async()=>{
+  const {store,env}=fixture({type:'github',repo:'acme/widgets'});
+  try{
+    const ignored={...env,FAKE_GH_ASSIGN_IGNORED:'1'};
+    const intake=settledIntake(store,{brief:{outcome:'Fix totals',acceptance:['Totals correct'],dependencies:[],ticket:{ref:'#7'}}});
+    assert.match((await claimPlanTickets(store,intake,{},{env:ignored})).notice??'',/could not assign #7 to you: GitHub did not assign it to crucible, who needs triage or write access/);
+    const plan=settledIntake(store,{brief:{outcome:'Export',acceptance:['CSV','JSON'],dependencies:[]},plan:['CSV','JSON'].map((format,index)=>
+      ({key:format,outcome:'Export '+format,acceptance:[format],covers:[index],dependencies:[]}))});
+    const {tickets,notice}=await openTickets(store,plan.id,{env:ignored});
+    assert.equal(tickets.filter(item=>item.ticket).length,2,'the tickets are filed all the same');
+    assert.equal(notice?.match(/could not assign/g)?.length,1,'one reason is reported once');
+  }finally{store.close();}
+});
+
+test('no ticket of a plan is assigned while a teammate has one of them (#1113)',async()=>{
+  const {store,env,root}=fixture({type:'github',repo:'acme/widgets'});
+  try{
+    const intake=settledIntake(store,{requestedIssue:{url:'https://github.com/acme/widgets/issues/9',id:'9',tracker:'github'},
+      brief:{outcome:'Export',acceptance:['CSV','JSON'],dependencies:[]},plan:[
+        {key:'csv',outcome:'Export CSV',acceptance:['CSV'],covers:[0],dependencies:[],ticket:{ref:'#7'}},
+        {key:'json',outcome:'Export JSON',acceptance:['JSON'],covers:[1],dependencies:[]}]});
+    const {taken}=await claimPlanTickets(store,intake,{},{env:{...env,FAKE_TRACKER_ASSIGNED:'{"9":["bob","carol"]}'}});
+    assert.deepEqual(taken.map(ticket=>[ticket.label,ticket.holders]),[['#9',['bob','carol']]],'the issue the request named counts when no outcome binds it');
+    assert.match(takenTicketsQuestion(taken),/#9 is assigned to bob and carol, who may/);
+    assert.equal(existsSync(join(root,'calls.jsonl.gh.assigned')),false,'#7 stays free');
+    assert.deepEqual(await claimPlanTickets(store,intake,{},{env}),{taken:[]});
+    assert.deepEqual(JSON.parse(readFileSync(join(root,'calls.jsonl.gh.assigned'),'utf8')),{7:['crucible'],9:['crucible']});
   }finally{store.close();}
 });

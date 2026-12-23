@@ -38,6 +38,11 @@ function commonDirectory(repo: string, allowUninitialized = false): string | und
   }
 }
 
+/** Whether two folders are one Git repository: the same folder, or two worktrees of it. */
+export function sameRepository(a: string, b: string): boolean {
+  try { return commonDirectory(a) === commonDirectory(b); } catch { return false; }
+}
+
 function repositoryRecords(database: DatabaseSync, common: string): { registered: boolean; jobs: Job[]; intakes: Intake[] } {
   const read = <T>(table: 'projects' | 'jobs' | 'intakes'): T[] =>
     database.prepare(`SELECT document FROM ${table} ORDER BY rowid`).all()

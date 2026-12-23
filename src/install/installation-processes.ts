@@ -1,9 +1,11 @@
 import {dashboardOptionCount} from '../dashboard/dashboard-runtime.ts';
 import {spawnSync} from 'node:child_process';
-import {readFileSync} from 'node:fs';
+import {readdirSync, readFileSync, readlinkSync, realpathSync, statSync} from 'node:fs';
 import {basename, dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {pathKey, samePath} from '../platform/installation-profile.ts';
+import {quotedWord} from '../platform/shell-quote.ts';
+import {linuxProcessEnded, listLinuxProcesses, readLinuxProcess} from '../platform/linux-process-identity.ts';
 import {processIdentity} from '../platform/process-identity.ts';
 import {windowsPowerShellEnvironment} from '../platform/windows-powershell.ts';
 
@@ -11,6 +13,8 @@ export interface ProcessRow {
   pid: number;
   created: string;
   commandLine: string | null;
+  /** The exact arguments, where the system reports them (Linux). Windows has only the command line. */
+  argv?: string[];
   executable?: string | null;
   cwd?: string | null;
 }
@@ -25,8 +29,7 @@ export interface InstallationProcess {
 }
 
 export function workerRestartCommand(root: string, worker: InstallationProcess): string {
-  const quote = (value: string) => "'" + value.replaceAll("'", "''") + "'";
-  return `node ${quote(join(root, 'src', 'cli.ts'))} run --intake ${quote(worker.workerArgs?.[1] || '<retained-intake>')} --state ${quote(worker.state)}`;
+  return `node ${quotedWord(join(root, 'src', 'cli.ts'))} run --intake ${quotedWord(worker.workerArgs?.[1] || '<retained-intake>')} --state ${quotedWord(worker.state)}`;
 }
 
 export function workerRestartFailure(root: string, worker: InstallationProcess, error: unknown): string {
@@ -147,6 +150,60 @@ export function inspectWindowsProcesses(pid?: number, checkout = false): Process
   return output ? [JSON.parse(output)].flat() : [];
 }
 
+const linuxLink = (pid: number, name: 'exe' | 'cwd') => {
+  try { return readlinkSync(`/proc/${pid}/${name}`).replace(/ \(deleted\)$/, ''); } catch { return null; }
+};
+
+/**
+ * Other processes of this user that run in, map or hold open one of these files or folders. A link named here is
+ * renamed as the link itself, so only its parent is resolved.
+ */
+export function linuxPathHolders(paths: string[]): number[] {
+  const real = paths.map(path => {
+    try { return join(realpathSync(dirname(path)), basename(path)); } catch { return path; }
+  });
+  const inside = (file: string) => real.some(path => file === path || file.startsWith(path + '/'));
+  return [...listLinuxProcesses().values()].filter(entry => {
+    if (entry.pid === process.pid || linuxProcessEnded(entry)) return false;
+    try {
+      const directory = `/proc/${entry.pid}`;
+      if (statSync(directory).uid !== process.getuid!()) return false;
+      if (['cwd', 'exe'].some(name => inside(linuxLink(entry.pid, name as 'cwd' | 'exe') ?? ''))) return true;
+      if (readFileSync(directory + '/maps', 'utf8').split('\n').some(line => line.includes('/') && inside(line.slice(line.indexOf('/'))))) return true;
+      return readdirSync(directory + '/fd').some(fd => {
+        try { return inside(readlinkSync(`${directory}/fd/${fd}`)); } catch { return false; }
+      });
+    } catch { return false; }
+  }).map(entry => entry.pid);
+}
+
+/** This user's processes from /proc, in the shape of the Windows inventory. Kernel threads and exited processes are left out. */
+export function inspectLinuxProcesses(pid?: number, checkout = false): ProcessRow[] {
+  if (pid !== undefined && (!Number.isSafeInteger(pid) || pid <= 0)) throw Error('Invalid PID for process inspection.');
+  const uid = process.getuid!();
+  const entries = pid === undefined ? [...listLinuxProcesses().values()] : [readLinuxProcess(pid)];
+  return entries.flatMap(entry => {
+    if (!entry || linuxProcessEnded(entry)) return [];
+    let argv: string[];
+    try {
+      if (statSync(`/proc/${entry.pid}`).uid !== uid) return [];
+      argv = readFileSync(`/proc/${entry.pid}/cmdline`, 'utf8').split('\0').slice(0, -1);
+    } catch { return []; }
+    if (!argv.length) return [];
+    const executable = linuxLink(entry.pid, 'exe');
+    // Managed installation processes run as Node. Any executable can use a checkout as its working directory.
+    if (pid === undefined && !checkout && ![executable, argv[0]].some(name => basename(name ?? '') === 'node')) return [];
+    const commandLine = argv.map(word => `"${word.replaceAll('"', '\\"')}"`).join(' ');
+    return [{pid: entry.pid, created: entry.identity, commandLine, argv,
+      ...(checkout ? {executable, cwd: linuxLink(entry.pid, 'cwd')} : {})}];
+  });
+}
+
+/** The processes that can belong to an installation, or with `checkout` every process that can use its checkout. */
+export function inspectProcesses(pid?: number, checkout = false): ProcessRow[] {
+  return process.platform === 'linux' ? inspectLinuxProcesses(pid, checkout) : inspectWindowsProcesses(pid, checkout);
+}
+
 export function checkoutProcesses(root: string, rows: ProcessRow[]) {
   const checkout = pathKey(root);
   const usesCheckout = (path: string) => {
@@ -160,7 +217,7 @@ export function checkoutProcesses(root: string, rows: ProcessRow[]) {
     }
     if (/^\\\\\?\\UNC\\/i.test(word)) word = '\\\\' + word.slice(8);
     else word = word.replace(/^\\\\\?\\/, '');
-    if (isAbsolute(word) && (cwd || /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(word))) return resolve(cwd ?? word, word);
+    if (isAbsolute(word) && (cwd || process.platform !== 'win32' || /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(word))) return resolve(cwd ?? word, word);
     if (cwd && !/[:*?"'<>|]/.test(word) && /[\\/]/.test(word)) return resolve(cwd, word);
   };
   const inspectScript = (file: string, visited: Set<string>): boolean => {
@@ -174,7 +231,7 @@ export function checkoutProcesses(root: string, rows: ProcessRow[]) {
         const imports = [];
         for (const [, literal] of source.matchAll(/\b(?:import\s*(?:\(\s*(?:new\s+URL\(\s*)?)?|from\s+|require\s*\(\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/g)) {
           const value = literal![0] === '"' ? JSON.parse(literal!) : literal!.slice(1, -1).replaceAll('\\\\', '\\');
-          if (!/^(?:file:|[a-z]:[\\/]|\\\\|\.\.?[\\/])/i.test(value)) continue;
+          if (!(process.platform !== 'win32' && isAbsolute(value)) && !/^(?:file:|[a-z]:[\\/]|\\\\|\.\.?[\\/])/i.test(value)) continue;
           const path = resolveReference(value, dirname(file));
           if (path) imports.push(path);
         }
@@ -184,6 +241,9 @@ export function checkoutProcesses(root: string, rows: ProcessRow[]) {
     const imports = scriptImports.get(key);
     return imports?.some(path => usesCheckout(path) || inspectScript(path, visited)) ?? false;
   };
+  const embeddedPath = process.platform === 'win32'
+    ? /'([^']+)'|(?:^|[\s(=])((?:file:\/|[a-z]:[\\/]|\\\\)[^\s()"';<>|]+)/gi
+    : /'([^']+)'|(?:^|[\s(="])((?:file:\/)?\/[^\s()"';<>|]+)/gi;
   let uninspected = 0;
   const users = rows.filter(row => {
     if (row.pid === process.pid) return false;
@@ -192,11 +252,12 @@ export function checkoutProcesses(root: string, rows: ProcessRow[]) {
     if ((executable && usesCheckout(executable)) || (cwd && usesCheckout(cwd))) return true;
     const commandLine = row.commandLine?.trim();
     const visited = new Set<string>();
-    const referenced = commandLine && Array.from(commandLine.matchAll(/"([^"]*)"|'([^']*)'|[^\s"'<>|]+/g), match => match[1] ?? match[2] ?? match[0])
+    const referenced = commandLine && (row.argv ??
+      Array.from(commandLine.matchAll(/"([^"]*)"|'([^']*)'|[^\s"'<>|]+/g), match => match[1] ?? match[2] ?? match[0]))
       .some(word => {
         const equal = word.indexOf('=');
         const references = equal < 0 ? [word] : [word, word.slice(equal + 1)];
-        for (const match of word.matchAll(/'([^']+)'|(?:^|[\s(=])((?:file:\/|[a-z]:[\\/]|\\\\)[^\s()"';<>|]+)/gi))
+        for (const match of word.matchAll(embeddedPath))
           references.push((match[1] ?? match[2])!);
         return references.some(value => {
           const path = resolveReference(value, cwd);
@@ -217,7 +278,7 @@ export function installationProcesses(root: string, rows: ProcessRow[], {default
   const commandShims = ['crucible.mjs', 'herdr-factory.mjs'].map(name => join(root, 'scripts', name));
   const workers = ['src/temporal', 'experiments/temporal'].map(directory => join(root, directory, 'run-worker.mjs'));
   for (const row of rows) {
-    const words = commandWords(row.commandLine ?? '');
+    const words = row.argv ? [...row.argv] : commandWords(row.commandLine ?? '');
     if (!['node.exe', 'node'].includes(basename(words.shift() ?? '').toLowerCase())) continue;
     const dashboardOptions=dashboardOptionCount(words);
     if (dashboardOptions) words.splice(0,dashboardOptions);

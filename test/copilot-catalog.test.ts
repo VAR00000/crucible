@@ -7,9 +7,18 @@ import {test} from 'node:test';
 import {inspectCopilotCatalog} from '../src/agents/copilot-catalog.ts';
 import {processIdentity} from '../src/platform/process-identity.ts';
 
+const windows=process.platform==='win32';
+/** Where the CLI unpacks its SDK: LOCALAPPDATA on Windows, the XDG cache directory on Linux. */
+function installedSdk(root:string){
+ if(windows)return join(root,'copilot/pkg','win32-'+process.arch,'9.9.9/copilot-sdk');
+ for(const name of ['COPILOT_PKG_CACHE_HOME','COPILOT_CACHE_HOME','COPILOT_HOME'])delete process.env[name];
+ process.env.XDG_CACHE_HOME=join(root,'cache');
+ return join(root,'cache/copilot/pkg','linux-'+process.arch,'9.9.9/copilot-sdk');
+}
+
 test('installed Copilot SDK catalog metadata establishes readiness without creating model sessions',async()=>{
  const localAppData=mkdtempSync(join(tmpdir(),'hf-copilot-catalog-')),script=join(localAppData,'cli.mjs');
- const sdk=join(localAppData,'copilot/pkg/win32-x64/9.9.9/copilot-sdk'),log=join(localAppData,'calls.jsonl');
+ const sdk=installedSdk(localAppData),log=join(localAppData,'calls.jsonl');
  mkdirSync(sdk,{recursive:true});
  writeFileSync(script,"console.log('GitHub Copilot CLI 9.9.9.');");
  writeFileSync(join(sdk,'package.json'),'{"type":"module"}');
@@ -38,7 +47,7 @@ test('installed Copilot SDK catalog metadata establishes readiness without creat
 
 test('oversized worker output is reported as a response limit rather than a timeout',async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-copilot-large-')),script=join(root,'cli.mjs');
- const sdk=join(root,'copilot/pkg/win32-x64/9.9.9/copilot-sdk');
+ const sdk=installedSdk(root);
  mkdirSync(sdk,{recursive:true});writeFileSync(script,"console.log('GitHub Copilot CLI 9.9.9.');");
  writeFileSync(join(sdk,'package.json'),'{"type":"module"}');
  writeFileSync(join(sdk,'index.js'),`
@@ -55,7 +64,7 @@ test('oversized worker output is reported as a response limit rather than a time
 
 test('a timed-out delayed SDK startup cannot continue into auth or leave a native child',async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-copilot-late-')),script=join(root,'cli.mjs');
- const sdk=join(root,'copilot/pkg/win32-x64/9.9.9/copilot-sdk'),log=join(root,'calls.txt'),pidFile=join(root,'startup-child.json');
+ const sdk=installedSdk(root),log=join(root,'calls.txt'),pidFile=join(root,'startup-child.json');
  mkdirSync(sdk,{recursive:true});writeFileSync(script,"console.log('GitHub Copilot CLI 9.9.9.');");
  writeFileSync(join(sdk,'package.json'),'{"type":"module"}');
  writeFileSync(join(sdk,'index.js'),`
@@ -87,5 +96,27 @@ test('a timed-out delayed SDK startup cannot continue into auth or leave a nativ
    const retained=JSON.parse(readFileSync(pidFile,'utf8'));
    if(retained.identity&&processIdentity(retained.pid)===retained.identity)process.kill(retained.pid);
   }
+ }
+});
+
+test('the Copilot SDK is found in each directory the Linux CLI unpacks into',{skip:windows&&'Windows has the one LOCALAPPDATA directory'},async t=>{
+ const root=mkdtempSync(join(tmpdir(),'hf-copilot-cache-')),script=join(root,'cli.mjs'),home=join(root,'home');
+ const names=['HOME','XDG_CACHE_HOME','COPILOT_PKG_CACHE_HOME','COPILOT_CACHE_HOME','COPILOT_HOME'],previous=names.map(name=>process.env[name]);
+ t.after(()=>names.forEach((name,index)=>{if(previous[index]===undefined)delete process.env[name];else process.env[name]=previous[index];}));
+ writeFileSync(script,"console.log('GitHub Copilot CLI 9.9.9.');");
+ const places:[string|undefined,string][]=[
+  ['COPILOT_PKG_CACHE_HOME','pkg/linux-'+process.arch],['COPILOT_CACHE_HOME','pkg/linux-'+process.arch],
+  [undefined,'.cache/copilot/pkg/linux-'+process.arch],['COPILOT_HOME','pkg/universal'],[undefined,'.copilot/pkg/universal'],
+ ];
+ for(const [index,[variable,path]] of places.entries()){
+  for(const name of names.slice(1))delete process.env[name];
+  process.env.HOME=join(home,String(index));
+  const base=variable?join(root,variable):process.env.HOME,sdk=join(base,path,'9.9.9/copilot-sdk');
+  if(variable)process.env[variable]=base;
+  mkdirSync(sdk,{recursive:true});
+  writeFileSync(join(sdk,'package.json'),'{"type":"module"}');
+  writeFileSync(join(sdk,'index.js'),`export class CopilotClient {
+   async start(){} async getAuthStatus(){return {isAuthenticated:false};} async stop(){return [];} async forceStop(){} }`);
+  assert.equal((await inspectCopilotCatalog({executable:process.execPath,args:[script]},join(root,'data'))).version,'9.9.9',path);
  }
 });

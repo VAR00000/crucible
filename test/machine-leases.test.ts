@@ -21,6 +21,8 @@ import {administrators,readWatchAcl,sandboxGroup,watchAcl,watchState} from './wa
 process.env.CRUCIBLE_MACHINE_LEASES='1';
 
 const execute = promisify(execFile);
+// Windows keeps these fixtures under the user profile; elsewhere the harness temporary directory is private already.
+const scratchRoot=process.platform==='win32'?join(homedir(),'AppData','Local','Temp'):tmpdir();
 const cli = (env:NodeJS.ProcessEnv,...args:string[]) => execute(process.execPath,['--no-warnings','src/cli.ts','lease',...args],{env,windowsHide:true,timeout:15_000});
 const sourceCli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 function reportHarnessFailure(t:TestContext,error:ExecException&{stdout?:string;stderr?:string}):never{
@@ -812,7 +814,7 @@ test('a native check waits visibly beyond its command timeout and then runs',asy
 });
 
 for(const [kind,nested] of [['browser',false],['browser',true],['suite',true]] as const)test(`the ${nested?'nested ':''}harness shares only the wrapped ${kind} lease`,async t=>{
-  const directory=mkdtempSync(join(homedir(),'AppData','Local','Temp','hf-m-'));
+  const directory=mkdtempSync(join(scratchRoot,'hf-m-'));
   t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const leasePath=join(directory,'leases');
   mkdirSync(join(directory,'test'));
@@ -845,7 +847,7 @@ for(const [kind,nested] of [['browser',false],['browser',true],['suite',true]] a
 });
 
 for(const enabled of [false,true])test(`a fast suite leaves the account default untouched with machine leases ${enabled?'enabled':'disabled'}`,async t=>{
-  const directory=mkdtempSync(join(homedir(),'AppData','Local','Temp','hf-m-'));
+  const directory=mkdtempSync(join(scratchRoot,'hf-m-'));
   t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const env:NodeJS.ProcessEnv={...process.env,TEMP:directory,TMP:directory,TMPDIR:directory,GITHUB_ACTIONS:'false',LOCALAPPDATA:directory,
     ProgramData:join(directory,'ProgramData'),CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(directory,'shared'),
@@ -861,7 +863,7 @@ for(const enabled of [false,true])test(`a fast suite leaves the account default 
 });
 
 test('plain fast suites with leases enabled serialize and preserve their reports',async t=>{
-  const directory=mkdtempSync(join(homedir(),'AppData','Local','Temp','hf-m-'));
+  const directory=mkdtempSync(join(scratchRoot,'hf-m-'));
   t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const env:NodeJS.ProcessEnv={...process.env,TEMP:directory,TMP:directory,TMPDIR:directory,GITHUB_ACTIONS:'false',
     LOCALAPPDATA:join(directory,'account'),ProgramData:join(directory,'ProgramData')};

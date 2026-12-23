@@ -193,27 +193,33 @@ function repoWithRemote(remote?:string){
   return repo;
 }
 
-test('a request names an existing item: bound through the tracker, or kept as a link when the project has no tracker (public #47)',()=>{
+test('a request names an existing item: bound through the tracker, or kept as a link when the project has no tracker (public #47)',async()=>{
   const azure='https://dev.azure.com/acme/Shop/_git/widgets';
   const bound=repoWithRemote(azure);
-  assert.deepEqual(resolveRequestedIssue({repo:bound},'123'),
+  assert.deepEqual(await resolveRequestedIssue({repo:bound},'123'),
     {url:'https://dev.azure.com/acme/Shop/_workitems/edit/123',id:'123',tracker:'azure-devops'});
-  assert.deepEqual(resolveRequestedIssue({repo:bound},'AB#123'),resolveRequestedIssue({repo:bound},'123'));
-  assert.throws(()=>resolveRequestedIssue({repo:bound},'not an item'),/not a azure-devops issue or work item/);
+  assert.deepEqual(await resolveRequestedIssue({repo:bound},'AB#123'),await resolveRequestedIssue({repo:bound},'123'));
+  await assert.rejects(resolveRequestedIssue({repo:bound},'not an item'),/not a azure-devops issue or work item/);
   const github=repoWithRemote('https://github.com/acme/widgets.git');
-  assert.deepEqual(resolveRequestedIssue({repo:github},'#7'),{url:'https://github.com/acme/widgets/issues/7',id:'7',tracker:'github'});
+  assert.deepEqual(await resolveRequestedIssue({repo:github},'#7'),{url:'https://github.com/acme/widgets/issues/7',id:'7',tracker:'github'});
   // Another repository's issue is not this project's: binding it would comment on and close it.
-  assert.throws(()=>resolveRequestedIssue({repo:github},'https://github.com/other/repo/issues/7'),/not a github issue or work item of this project/);
-  assert.throws(()=>resolveRequestedIssue({repo:bound},'https://dev.azure.com/other/Shop/_workitems/edit/5'),/not a azure-devops issue or work item of this project/);
+  const {env,calls}=fakeTrackerTools(mkdtempSync(join(tmpdir(),'hf-tracker-rename-')));
+  const renamed={...env,FAKE_GH_RENAMED:JSON.stringify({'acme/gadgets':'acme/widgets'})};
+  await assert.rejects(resolveRequestedIssue({repo:github},'https://github.com/other/repo/issues/7',renamed),/not a github issue or work item of this project/);
+  // The same repository under its name from before a rename is this project's (#1047).
+  assert.deepEqual(await resolveRequestedIssue({repo:github},'https://github.com/Acme/gadgets/issues/7',renamed),
+    {url:'https://github.com/acme/widgets/issues/7',id:'7',tracker:'github'});
+  assert.ok(calls().every(call=>call.args[0]==='api'&&call.args.includes('GET')));
+  await assert.rejects(resolveRequestedIssue({repo:bound},'https://dev.azure.com/other/Shop/_workitems/edit/5'),/not a azure-devops issue or work item of this project/);
 
   // The owner's report: tracker "none" on a repository whose remote is Azure DevOps.
   const project={repo:bound,tracker:{type:'none'} as const};
   const link='https://dev.azure.com/acme/Shop/_workitems/edit/123#comments';
-  assert.deepEqual(resolveRequestedIssue(project,link),{url:'https://dev.azure.com/acme/Shop/_workitems/edit/123'});
-  assert.throws(()=>resolveRequestedIssue(project,'123'),/full https URL.*azure-devops.*"tracker"/s);
-  assert.throws(()=>resolveRequestedIssue(project,'http://tracker.example/items/1'),/full https URL/);
-  assert.throws(()=>resolveRequestedIssue(project,'https://'+'user:secret'+'@tracker.example/items/1'),/full https URL/);
-  assert.throws(()=>resolveRequestedIssue({repo:repoWithRemote(),tracker:{type:'none'}},'12'),/full https URL/);
+  assert.deepEqual(await resolveRequestedIssue(project,link),{url:'https://dev.azure.com/acme/Shop/_workitems/edit/123'});
+  await assert.rejects(resolveRequestedIssue(project,'123'),/full https URL.*azure-devops.*"tracker"/s);
+  await assert.rejects(resolveRequestedIssue(project,'http://tracker.example/items/1'),/full https URL/);
+  await assert.rejects(resolveRequestedIssue(project,'https://'+'user:secret'+'@tracker.example/items/1'),/full https URL/);
+  await assert.rejects(resolveRequestedIssue({repo:repoWithRemote(),tracker:{type:'none'}},'12'),/full https URL/);
 });
 
 test('a project with tracker none on a repository whose remote has a tracker says the request is not linked and how to configure it',()=>{

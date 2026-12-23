@@ -15,6 +15,7 @@ import { conformanceFindings, conformanceGuidance, fileConformanceTickets, secur
 import { withoutCaseBlocks } from '../checks/closed-cases.ts';
 import type { BoundedFinalReviewRead } from '../work/final-review.ts';
 import type { GoalReview } from '../work/goal-review.ts';
+import { ownerRequest } from '../work/owner-request.ts';
 import type { Invocation } from '../agents/herdr.ts';
 import { publishInvocationArtifact, readScopedInvocationArtifact, retainInvocationInput } from '../contracts/invocation-input.ts';
 import { isGoalRoleInvocationIds, isNativeSessionUuid, type GoalRoleInvocationIds } from '../agents/native-model.ts';
@@ -33,7 +34,7 @@ import { RepositoryOwnership, type TemporalRoute } from '../state/repository-own
 import { retainTemporalEvidenceReader, supplyTemporalEvidenceReader } from '../checks/recovery-evidence.ts';
 import { FactoryStore, type Intake, type Job } from '../store.ts';
 import { refreshInferredNodeChecks } from '../project/startup.ts';
-import { boundTicketIdentity, openTracker, projectTracker, validatedTicketRef } from '../project/tracker.ts';
+import { boundTicketIdentity, confirmedTicketRef, openTracker, projectTracker, validatedTicketRef } from '../project/tracker.ts';
 import { bootstrapAcceptance, loadProject, projectFileCandidates, requiredProjectChecks } from '../project/project.ts';
 import { remoteWriterChecks, type RemoteWriterRunner } from '../agents/remote-writer.ts';
 
@@ -70,6 +71,8 @@ interface GoalInput {
   parent?: string;
   backend?: BackendSelection;
   route: TemporalRoute;
+  /** The owner's own messages at admission; a goal captured by an older release has none (#1076). */
+  ownerRequest?: string[];
 }
 
 function evidenceReader(goal:GoalInput){
@@ -119,7 +122,7 @@ export async function captureGoalManifest(store: FactoryStore, id: string, revis
   const selectedProject=intake.temporalProject??refreshInferredNodeChecks(currentProject,store);
   const goal: GoalInput = {
     intake: approvedIntake,project:selectedProject,
-    directory,backend,parent:intake.native?.owner?.terminal,route,
+    directory,backend,parent:intake.native?.owner?.terminal,route,ownerRequest:ownerRequest(intake),
   };
   planFor(goal);
   const bytes = JSON.stringify(goal);
@@ -211,16 +214,16 @@ export async function prepareGoalTicketCheck(manifest:GoalManifest,key:string,ph
   try{binding=store.tickets(intake.id).find(entry=>entry.outcome===key&&entry.created!==true&&!entry.settlement);}
   finally{store.close();}
   const tracker=binding?.ticket&&openTracker(projectTracker(project),cwd);
-  const ref=tracker&&binding?.ticket&&validatedTicketRef(tracker,binding.ticket);
+  const ref=tracker&&binding?.ticket&&await confirmedTicketRef(tracker,binding.ticket);
   if(!tracker||!ref)return {...prepared,finding:'The tracker binding could not be read.'};
-  context.rulings=(ticketDecisions(stateLocation(route.state),ref.url)??[]).filter(item=>item.by==='orchestrator').length;
+  context.rulings=(ticketDecisions(stateLocation(route.state),binding!.ticket!.url)??[]).filter(item=>item.by==='orchestrator').length;
   const current=await tracker.read(ref);
   if(!current.ok)return {...prepared,finding:'The bound tracker ticket could not be read.'};
   const body=current.value.body;
   const refs=new Map<string,typeof ref>();
   for(const match of body.slice(0,8_000).matchAll(/https:\/\/[^\s<>()\]"']+|\bAB#\d+|#\d+/g)){
-    const linked=tracker.parseRef(match[0]);
-    if(linked&&linked.url!==ref.url&&validatedTicketRef(tracker,linked))refs.set(linked.url,linked);
+    const named=tracker.parseRef(match[0]),linked=named&&await confirmedTicketRef(tracker,named);
+    if(linked&&linked.url!==ref.url)refs.set(linked.url,linked);
     if(refs.size===3)break;
   }
   const links=await Promise.all([...refs.values()].map(async ref=>{
@@ -485,6 +488,8 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
     id: identity, base, directory, workspaceRoot, planKey: outcome.key, parent: goal.parent, backend: goal.backend, evidenceReader:evidenceReader(goal), roleIds,
     ...(applicable?.outcome==='partly-done'&&applicable.applied?{remainingAcceptance:applicable.remaining}:{}),
     ticketSource: ticketSources.get(outcome.key),
+    // One ticket of a split goal cannot tell what belongs to another, so there only the final review gets the request.
+    ...((goal.intake.plan?.length ?? 1) < 2 ? {ownerRequest: goal.ownerRequest} : {}),
   });
   if (!review?.team) throw ApplicationFailure.nonRetryable('Goal outcome needs its prepared review and team');
   const store = new FactoryStore(goal.route.state,{readOnly:true});
@@ -999,7 +1004,8 @@ export async function prepareAggregateGoalReview(
     ...parentEvidence,...supersessionEvidence,...cancellationEvidence,...contractEvidence };
   const instructions = intake.instructions!;
   const job: Job = { id: identity, project: project.id, ...original, dependencies: [], phase: 'Verifying', revision: 0,
-    generation: 1, candidate, workspace: {...workspace, base: target}, instructions, goalReview, sources: intakeSources, context: intake.notes };
+    generation: 1, candidate, workspace: {...workspace, base: target}, instructions, goalReview, sources: intakeSources, context: intake.notes,
+    ownerRequest: goal.ownerRequest };
   const commandForRole = backendAgentCommand(goal.backend?.configuration, goal.backend?.commands ?? {}, goal.backend?.admitted, goal.backend?.frozenPermissions);
   const command = commandForRole('verifier', job, reviewProject);
   const repairGuidance = unpublished

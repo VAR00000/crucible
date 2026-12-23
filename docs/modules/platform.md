@@ -23,3 +23,8 @@ check: test/module-invariants.test.ts "every child process started from src/ hid
 
 **A captured launch environment holds no secrets.** It records tool locations and named settings only, never tokens or the whole caller environment.
 check: test/native-launch-environment.test.ts "native launch clears stale selectors and retains its captured environment without serializing credentials"
+
+## PLATFORM-005
+
+**Linux job records and locks stay out of the temporary directory.** They live in one directory per user and machine under the data root, the same for every way a process is started: systemd cleans `/tmp` while long jobs run, and a lost record makes a live process look unowned.
+check: test/linux-job.test.ts "job records live under the per-user data root, whatever TMPDIR, XDG_RUNTIME_DIR or the start of the process"

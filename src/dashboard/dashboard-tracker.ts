@@ -3,10 +3,11 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
 import {FactoryStore} from '../store.ts';
-import {openTracker,parseTrackerConfig,projectTracker,ticketIdentity} from '../project/tracker.ts';
+import {boundTicketIdentity,confirmedTicketRef,openTracker,parseTrackerConfig,projectTracker,ticketIdentity} from '../project/tracker.ts';
+import {githubIssueUrl} from '../contracts/ticket-binding.ts';
 import {projectFile} from './dashboard-actions.ts';
 import type {Project} from '../project/project.ts';
-import type {TrackerConfig} from '../project/tracker.ts';
+import type {TicketRef,TrackerConfig} from '../project/tracker.ts';
 import {trackerScopeCommand} from '../project/tracker-scope.ts';
 import type {TicketLink} from './dashboard-model.ts';
 import {projectGitEnvironment} from '../platform/project-git-environment.ts';
@@ -47,6 +48,23 @@ const runGit=promisify(execFile);
 /** Listing refs grows with the branches a repository keeps, and a timeout hides external branch tickets, so the limit is generous. */
 export const REF_LISTING_TIMEOUT_MS=60_000;
 
+const fillerWords=new Set(['fix','add','update','remove','make','use','the','for','and']);
+const wordsOf=(text:string)=>text.toLowerCase().split(/[^\p{L}\p{N}]+/u);
+/**
+ * The tickets a branch name can mean. A number after a ticket word or `#` (`work-12`, `issue/12`) or standing alone (`fix/12`) is a
+ * ticket. In `12-login-form` it may be part of a name, as in `2-factor-login` or `404-page`, so `word` must be in the ticket's
+ * title. In a version or date (`release/24-1`) it is none (#1049).
+ */
+export function branchTickets(branch:string):{number:string;word?:string}[]{
+  return [...branch.matchAll(/(?:^|\/)(?:(?:(work|issues?|ticket|gh|ab)|fix)[-/#]?)?(#)?(\d+)(?=$|[-_/])([^/]*)/gi)].flatMap(match=>{
+    const [,ticketWord,hash,digits,rest]=match,number=String(BigInt(digits!));
+    if(ticketWord||hash)return [{number}];
+    if(!rest)return /(?:^|\/)(?:releases?|versions?)$/i.test(branch.slice(0,match.index))?[]:[{number}];
+    const word=wordsOf(rest).find(item=>/^\p{L}{3,}/u.test(item)&&!fillerWords.has(item));
+    return word?[{number,word}]:[];
+  });
+}
+
 async function externalBranchTickets(repo:string,target:string,env:NodeJS.ProcessEnv){
   const git=installedGit(repo);
   const run=async (...args:string[])=>{
@@ -65,8 +83,7 @@ async function externalBranchTickets(repo:string,target:string,env:NodeJS.Proces
     const ref=line.split('\t')[1];
     if(ref?.startsWith('refs/heads/'))branches.push(ref.slice('refs/heads/'.length));
   }
-  return new Set(branches.filter(branch=>branch!==target&&branch!=='main'&&!branch.startsWith('factory/')).flatMap(branch=>
-    [...branch.matchAll(/(?:^|\/)(?:(?:work|issue|ticket|fix|gh|ab)[-/#]?)?#?(\d+)(?=$|[-_/])/gi)].map(match=>String(BigInt(match[1]!)))));
+  return branches.filter(branch=>branch!==target&&branch!=='main'&&!branch.startsWith('factory/')).flatMap(branchTickets);
 }
 
 /**
@@ -85,7 +102,7 @@ function currentTracker(state:string,project:Project):TrackerConfig|undefined{
 export async function readProjectTrackerQueue(state:string,id:string,env:NodeJS.ProcessEnv=process.env,copiedState=false):Promise<ProjectTrackerQueue>{
   try{
     const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true,copiedState});
-    let project,landings,config,include:string[]=[];
+    let project,landings,config,include:string[]=[],bound:TicketRef[]=[];
     try{
       project=store.project(id);landings=store.ticketLandings(id);
       // The setting in force is the project file's (#78).
@@ -95,6 +112,8 @@ export async function readProjectTrackerQueue(state:string,id:string,env:NodeJS.
         include=store.intakes(id).flatMap(intake=>[...store.tickets(intake.id).map(binding=>binding.ticket?.url),intake.requestedIssue?.url])
           .filter(url=>url!==undefined);
       }
+      if(config.type==='github')bound=[...store.intakes(id).flatMap(intake=>store.tickets(intake.id).flatMap(({ticket})=>ticket?[ticket]:[])),
+        ...[...landings.keys()].map(url=>({tracker:'github' as const,url,id:githubIssueUrl.exec(url)?.[2]??''}))];
     }finally{store.close();}
     const tracker=openTracker(config,project.repo,env);
     if(!tracker)return {issues:[]};
@@ -102,10 +121,21 @@ export async function readProjectTrackerQueue(state:string,id:string,env:NodeJS.
     const result=await tracker.listOpen(config.type==='azure-devops'?{include:own}:undefined);
     if(!result.ok)return unavailable;
     const note=config.type==='azure-devops'&&!config.scope&&!config.areaPath?{note:unscopedNote}:{};
-    const external=result.value.length?await externalBranchTickets(project.repo,project.target,env):new Set<string>();
+    const external=result.value.length?await externalBranchTickets(project.repo,project.target,env):[];
+    // A stored ticket keeps the repository name of its day. After a rename its queue item takes that name's identity, so the
+    // goal and the queue still show one ticket (#1047).
+    const earlier=new Map<string,TicketRef>(),names=new Set(bound.map(({url})=>url));
+    if(result.value.length)for(const ticket of bound){
+      const current=await confirmedTicketRef(tracker,ticket);
+      if(current&&!names.has(current.url))earlier.set(current.url,ticket);
+    }
+    const identityOf=(ref:TicketRef)=>{
+      const stored=earlier.get(ref.url);
+      return stored?boundTicketIdentity(stored):ticketIdentity(tracker,ref);
+    };
     const seen=new Set<string>();
     const ranked=result.value.flatMap(({ref,title,body='',labels=[],updatedAt})=>{
-      const identity=ticketIdentity(tracker,ref);
+      const identity=identityOf(ref);
       if(!identity||seen.has(identity))return [];
       seen.add(identity);
       const number=BigInt(ref.id);
@@ -115,13 +145,13 @@ export async function readProjectTrackerQueue(state:string,id:string,env:NodeJS.
       const rank=explicit??(position?BigInt(position):number);
       const dependencies=[...body.matchAll(/\bDepends on\s+#(0*[1-9]\d*)(?![\w-]|\.\d)/gi)].flatMap(([,dependency])=>{
         const target=tracker.parseRef('#'+dependency);
-        const key=target&&ticketIdentity(tracker,target);
+        const key=target&&identityOf(target);
         return key&&key!==identity?[key]:[];
       });
-      const landing=landings.get(ref.url);
-      const summary=ticketSummary(body);
+      const landing=landings.get(earlier.get(ref.url)?.url??ref.url);
+      const summary=ticketSummary(body),titleWords=wordsOf(title);
       const issue={identity,title,url:ref.url,...(summary?{summary}:{}),label:(ref.tracker==='github'?'#':'AB#')+ref.id,dependencies:[...new Set(dependencies)],
-        ...((landing&&!landing.commit||external.has(String(number)))?{inProgressElsewhere:true as const}:{}),
+        ...((landing&&!landing.commit||external.some(branch=>branch.number===String(number)&&(!branch.word||titleWords.includes(branch.word))))?{inProgressElsewhere:true as const}:{}),
         ...(updatedAt&&Number.isFinite(Date.parse(updatedAt))?{updatedAt}:{})};
       return [{group,rank,number,issue:{...issue,priority:[group,String(rank),String(number)] as [number,string,string]}}];
     });

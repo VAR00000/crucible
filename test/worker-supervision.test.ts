@@ -8,7 +8,10 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
-import {FactoryStore} from '../src/store.ts';
+import {registerHooks} from 'node:module';
+import {DatabaseSync} from 'node:sqlite';
+import {FactoryStore,TEMPORAL_WORKER_PROTOCOL} from '../src/store.ts';
+import {stateTaskQueue} from '../src/runtime/worker-queue.ts';
 import {lastWorkerExit,recordMissingWorkerExit,recordSupervisedWorkerExit,workerEvents,workerLogger,workerTerminalExit} from '../src/runtime/worker-log.ts';
 import {recoverMissingWorker,restartStatus,WorkerSupervisor} from '../src/runtime/worker-supervision.ts';
 import {activationInProgress,lockInstallationStartup,lockWorkerStartup,ownsWorker,workerInstallation} from '../src/worker-ownership.ts';
@@ -90,6 +93,55 @@ test('a copied main-era worker record cannot fence the original worker',async()=
     await exited;
     rmSync(root,{recursive:true,force:true});
   }
+});
+
+test('startup replaces an owned worker that runs an older protocol',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-worker-protocol-')),state=join(root,'state');
+  mkdirSync(state);
+  const file=join(state,'factory.sqlite');
+  const store=new FactoryStore(file);
+  const binding={address:'127.0.0.1:1',namespace:'default',taskQueue:stateTaskQueue(store.filename),identity:'fixture'};
+  const child=spawn(process.execPath,['--input-type=module','-e',`
+    import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
+    new FactoryStore(${JSON.stringify(file)}).claimRunner(${JSON.stringify(binding)},${JSON.stringify(canonicalPath(workerInstallation))},{state:${JSON.stringify(state)}});
+    console.log('ready');setInterval(()=>{},1000);
+  `],{windowsHide:true,stdio:['ignore','pipe','inherit']});
+  const exited=once(child,'exit');
+  let release:(()=>void)|undefined;
+  const launches:string[][]=[],key=Symbol.for('protocol replacement launch');
+  (globalThis as Record<symbol,unknown>)[key]=(args:string[])=>{
+    launches.push(args);
+    release=store.claimRunner(binding,canonicalPath(workerInstallation),{state});
+  };
+  const startup=new URL(workerStartup.href+'?protocol').href;
+  const stubs=new Map([
+    ['@temporalio/client','export const Connection={lazy:()=>({ensureConnected:async()=>{},close:async()=>{}})};export const Client=class{};'],
+    ['./worker-readiness.ts','export async function probeTemporalStartup(){};export async function waitForWorkerReady(){};'],
+    ['../agents/chat.ts',`export function assertRunnerNativeEnvironment(){};export function inspectFactoryTerminal(){};
+      export function runnerNativeEnvironmentError(){return Error('mismatch');};
+      export async function launchFactoryProcess(state,entry,args){globalThis[Symbol.for('protocol replacement launch')](args);return 'fixture';}`],
+  ]);
+  const hooks=registerHooks({resolve(specifier,context,nextResolve){
+    const stub=context.parentURL===startup?stubs.get(specifier):undefined;
+    return stub?nextResolve('data:text/javascript,'+encodeURIComponent(stub),context):nextResolve(specifier,context);
+  }});
+  t.after(async()=>{
+    hooks.deregister();release?.();store.close();
+    delete (globalThis as Record<symbol,unknown>)[key];
+    child.kill();await exited;
+    rmSync(root,{recursive:true,force:true});
+  });
+  await Promise.race([once(child.stdout!,'data'),exited.then(()=>{throw Error('Worker fixture exited early');})]);
+  const database=new DatabaseSync(file);
+  database.exec("UPDATE runner_lock SET owner = json_set(owner, '$.protocol', "+(TEMPORAL_WORKER_PROTOCOL-1)+")");
+  database.close();
+  const {ensureTemporalWorker}=await import(startup);
+  const worker=await ensureTemporalWorker(store,state,'',{environment:{...process.env,
+    HERDR_TEMPORAL_ADDRESS:binding.address,HERDR_TEMPORAL_NAMESPACE:binding.namespace}});
+  assert.equal(worker.address,binding.address);
+  assert.equal(launches.length,1);
+  await exited;
+  assert.ok(workerEvents(state).some(event=>event.event==='stop-request'&&event.pid===child.pid));
 });
 
 test('an activation marker stops blocking worker start after its owner dies',async()=>{

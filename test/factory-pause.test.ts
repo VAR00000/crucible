@@ -132,8 +132,9 @@ test('bare pause and resume are installation-wide, while --intake keeps the per-
   for (const key of ['CRUCIBLE_SUPERAGENT_TOKEN', 'CRUCIBLE_SUPERAGENT_RUN', 'CRUCIBLE_SUPERAGENT_NAME', 'CRUCIBLE_SUPERAGENT_SESSION']) delete env[key];
   const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], {encoding: 'utf8', env});
   assert.match(run('pause', '--help').stdout + run('pause', '--help').stderr, /crucible pause \[--timeout <seconds>\].*whole Factory/);
-  const wide = run('resume');
-  assert.doesNotMatch(wide.stderr + wide.stdout, /--intake is required/);
+  // A bare resume would start the Factory of this machine's own installation, so name a checkout that does not exist.
+  const wide = run('resume', '--install', join(tmpdir(), 'no-such-checkout'));
+  assert.match(wide.stderr + wide.stdout, /Select the Crucible checkout/);
   assert.match(run('pause', '--intake', 'nope', '0', 'req').stderr, /Unknown intake/);
   assert.match(run('pause', '0', 'req').stderr, /--intake is required|Unexpected/);
 });

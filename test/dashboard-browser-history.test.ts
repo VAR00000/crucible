@@ -129,16 +129,17 @@ test('every pipeline step and the repair badge explain themselves, and the page 
   await page.close();
 });
 
-test('each project offers only its graph from the project menu: starting work and the Orchestrator go through the superagent chat',async t=>{
+test('a project shows its graph and its details, and nothing to start or change: that goes through the superagent chat',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('idle');
   await tab(page,'Projects');
-  const block = page.locator('.desk-project-summary');
+  const content = page.locator('.desk-content'), projects = page.getByRole('navigation',{name:'Projects'});
   for (const id of ['fixture-toolkit','rust-workbench']) {
-    await page.getByRole('combobox',{name:'Project',exact:true}).selectOption(id);
-    assert.equal(await block.getByRole('button',{name:'Project graph',exact:true}).count(),1);
-    assert.equal(await block.locator('details.more-menu').count(),0);
-    assert.equal(await block.getByRole('button',{name:/Start work|Open Orchestrator|Archive/}).count(),0);
+    await projects.getByRole('button',{name:new RegExp('^\\S*\\s*'+id)}).click();
+    await projects.locator('[aria-current=page]',{hasText:id}).waitFor();
+    assert.equal(await content.getByRole('region',{name:'Project graph',exact:true}).count(),1);
+    assert.equal(await content.getByRole('link',{name:'Project details'}).getAttribute('href'),'/project?project='+id);
+    assert.equal(await content.getByRole('button',{name:/Start work|Open Orchestrator|Archive/}).count(),0);
   }
   await shot(page,'project-menu');
   await page.close();
@@ -364,7 +365,7 @@ test('a browser without a session is told plainly that it is signed out and how 
     assert.doesNotMatch(await box.innerText(),/null|--origin/);
     assert.equal(await page.locator('#home').isVisible(),false,'no empty tabs');
     assert.equal(await page.locator('#updated').innerText(),'Signed out');
-    assert.doesNotMatch(await page.locator('#banners').innerText(),/crucible dashboard prints/);
+    assert.doesNotMatch(await page.locator('#warnings').innerText(),/crucible dashboard prints/);
     assert.equal(await overflow(page),0);
     if (!query) await shot(page,'signed-out-phone');
     await page.close();

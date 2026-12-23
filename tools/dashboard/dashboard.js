@@ -1,4 +1,4 @@
-import {answerWhere,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,graphLayers,graphNode,isLong,outcomeCase,outcomeStatus,ownerCases,phaseOf,primaryOwnerCase,PHASES,projectBlocks,projectGraphLayout,projectTicketReason,releaseFooter,richText,since,splitProgress,stepDuration,ticketFindings,ticketLabel,attemptLabel,ticketAttempts,ticketRuns,trackerLabelOf,withEarlier,workerOutput,working,wrapLayers} from '/view.js';
+import {answerWhere,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,graphLayers,graphNode,isLong,ownerCases,primaryOwnerCase,PHASES,projectBlocks,releaseFooter,richText,since,splitProgress,stepDuration,ticketFindings,ticketLabel,attemptLabel,ticketAttempts,ticketRuns,withEarlier,workerOutput,wrapLayers} from '/view.js';
 import {desktopDashboard} from '/desktop.js';
 import {contractCheckRecord} from '/project-view.js';
 import {notificationSettings} from '/notifications.js';
@@ -86,6 +86,7 @@ function helpFor(name) {
   if (/^Repair(?: \d+)?$/.test(name)) return 'The same Developer fixes what the step before it rejected. '+HELP.repair;
   if (/^(Waiting for|Not started: waits for) #/.test(name)) return 'This ticket can start after its prerequisite tickets are delivered.';
   if (/^Waiting for provider limit\b/.test(name)) return 'The Factory resumes this ticket automatically when the provider limit resets.';
+  if (/^Waiting for the provider connection\b/.test(name)) return 'The worker could not reach its provider. The Factory tries again by itself and the ticket goes on where it stopped.';
   return HELP[name] ?? '';
 }
 const stepAnchor = (owner, step) => 'step-'+owner+'-'+step.id;
@@ -397,21 +398,23 @@ let openAttempts = '';
 const attemptsSaid = (runs, earlier) => runs>1 ? attemptLabel(runs)+(earlier.length?' (earlier: '+earlier.map(item=>item.word+(item.reason?': '+item.reason:'')).join('; ')+')':'') : '';
 const attemptsBadge = (id, runs) => h('span',{class:'graph-runs','data-runs':id,title:'Tap for the earlier attempts'},'↻ '+attemptLabel(runs));
 /** How each earlier attempt of a ticket ended: end state and one line why, oldest first. */
-function attemptsList(label, earlier) {
+function attemptItems(earlier) {
   const day = at => at ? new Date(at).toLocaleDateString('en-GB',{day:'numeric',month:'short'}) : '';
+  return earlier.map((item,index)=>h('li',null,h('span',{class:'attempt-number'},attemptLabel(index+1).replace(/ attempt$/,'')+': '),
+    h('strong',null,item.word),item.reason?' · '+item.reason:'',
+    item.request||item.at?h('span',{class:'muted'},' · '+[item.request,day(item.at)].filter(Boolean).join(', ')):null));
+}
+function attemptsList(label, earlier) {
   return h('section',{class:'graph-attempts','aria-label':'Earlier attempts of '+label},
     h('header',null,h('strong',null,'Earlier attempts of '+label),
-      h('button',{type:'button',class:'text-button',onclick:()=>{openAttempts='';desktop.invalidate?.();render();}},'Close')),
-    h('ol',null,earlier.map((item,index)=>h('li',null,h('span',{class:'attempt-number'},attemptLabel(index+1).replace(/ attempt$/,'')+': '),
-      h('strong',null,item.word),item.reason?' · '+item.reason:'',
-      item.request||item.at?h('span',{class:'muted'},' · '+[item.request,day(item.at)].filter(Boolean).join(', ')):null))));
+      h('button',{type:'button',class:'text-button',onclick:()=>{openAttempts='';render();}},'Close')),
+    h('ol',null,attemptItems(earlier)));
 }
 /** A tap on the badge lists the earlier attempts instead of opening the ticket. */
 function tappedAttempts(event, id) {
   if (!event.target.closest?.('[data-runs]')) return false;
   event.stopPropagation();
   openAttempts = openAttempts===id ? '' : id;
-  desktop.invalidate?.();
   render();
   return true;
 }
@@ -589,11 +592,6 @@ function route() {
 }
 const fullscreen = () => document.fullscreenElement===document.documentElement;
 
-/** The project's one link besides its tickets: every ticket as one graph. Archive and remove go through the superagent (#976). */
-function projectMenu(block, openGraph) {
-  return h('div',{class:'project-menu'},h('button',{type:'button',class:'secondary',title:'Every ticket of the project as one graph.',
-    onclick:openGraph??(()=>{location.href = '/projects?project='+encodeURIComponent(block.id);})},'Project graph'));
-}
 const ACCENTS = 6;
 /** Each project keeps its colour: its place among the registered projects. */
 const accentOf = id => {const index = view?.projects.findIndex(project=>project.id===id) ?? -1;return 'var(--accent-'+((index<0?view.projects.length:index)%ACCENTS)+')';};
@@ -813,129 +811,7 @@ addEventListener('keydown',event=>{
 // Links to a step inside a detail scroll to it; they never change the address, which holds the open sheet.
 $('sheet-body').addEventListener('click',event=>{const link = event.target.closest?.('a[href^="#"]');if (link) event.preventDefault();},true);
 
-// ---------- the Projects page: one project, all its tickets as one graph ----------
-const views = new Map();
-const PAD = 24;
-/** Group by request: remembered on this device; on by default where there is room (a desktop or a phone on its side). */
-const GROUP_KEY = 'hf-group-requests';
-const grouping = portrait => {try {const saved = localStorage.getItem(GROUP_KEY);return saved ? saved==='on' : !portrait;} catch {return !portrait;}};
-const setGrouping = on => {try {localStorage.setItem(GROUP_KEY,on?'on':'off');} catch {/* Storage may be disabled. */}};
-function reasonOf(entry, text) {
-  if (!text) return null;
-  // A wait names its blocker; tapping the name brings the blocker into view.
-  return entry.waitsFor?.length && /^waits for/.test(text)
-    ? h('span',{class:'node-reason waits','data-pan':entry.waitsFor[0]},text+' →')
-    : h('span',{class:'node-reason'+(/^holds up/.test(text)?' holds':'')},text);
-}
-function graphPanel(block, tickets, portrait, selected, requests=[], trackerNote) {
-  const busy = entry => !['delivered','open','not-started','waits-for-ticket','stopped'].includes(phaseOf(entry.outcome));
-  const order = entry => Number((trackerLabelOf(entry.outcome)??entry.key).replace(/\D/g,''))||0;
-  const layout = projectGraphLayout(tickets.map(entry=>({key:entry.key,deps:entry.deps,order:order(entry),busy:busy(entry),queued:!entry.goal,entry})),portrait);
-  const entries = new Map(tickets.map(entry=>[entry.key,entry]));
-  // What holds whom up: a waiting ticket's open prerequisites, by their latest state.
-  const holds = new Map();
-  for (const entry of tickets) for (const blocker of entry.waitsFor??[]) (holds.get(blocker) ?? holds.set(blocker,[]).get(blocker)).push(entry.key);
-  const names = new Map(tickets.map(entry=>[entry.key,ticketLabel(entry.outcome)]));
-  const top = portrait?PAD:PAD+34;
-  const size = {w:layout.width+PAD*2,h:layout.height+top+PAD};
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns,'svg');
-  svg.setAttribute('class','project-edges');svg.setAttribute('aria-hidden','true');
-  svg.setAttribute('width',String(size.w));svg.setAttribute('height',String(size.h));
-  const group = document.createElementNS(ns,'g');group.setAttribute('transform',`translate(${PAD} ${top})`);svg.append(group);
-  for (const edge of layout.edges) {
-    const met = phaseOf(entries.get(edge.from).outcome)==='delivered';
-    const blocking = (entries.get(edge.to).waitsFor??[]).includes(edge.from);
-    for (const [d,kind] of [[edge.d,'project-edge '+(met?'met':'open')+(blocking?' blocking':'')],[edge.head,'project-head'+(blocking?' blocking':'')]]) {
-      const path = document.createElementNS(ns,'path');
-      if (edge.offsetX) path.setAttribute('transform',`translate(${edge.offsetX} 0)`);
-      path.setAttribute('d',d);path.setAttribute('class',kind);path.dataset.from = edge.from;path.dataset.to = edge.to;group.append(path);
-    }
-  }
-  const nodes = layout.nodes.map(node=>{
-    const entry = node.item.entry, phase = phaseOf(entry.outcome);
-    const shown = outcomeStatus(entry.outcome,entry.goal?outcomeCase(entry.goal,entry.outcome):undefined);
-    const live = working(entry.outcome);
-    const rounds = entry.outcome.rounds, round = rounds && live ? 'round '+rounds : '';
-    const rejected = entry.outcome.repairKinds?.verifier ?? (entry.outcome.reviews??[]).filter(review=>!review.pass&&review.by==='Verifier').length;
-    const request = requests.find(item=>item.tag===entry.request);
-    const why = projectTicketReason(entry,holds,names);
-    const title = entry.outcome.title?.trim(), name = names.get(entry.key).trim();
-    const label = title?.startsWith(name) && !/^[\p{L}\p{M}\p{N}_]/u.test(title.slice(name.length)) ? '' : name;
-    const said = [label,title,shown.graphWord,why,round?'repair '+round:'',rejected?'rejected by the Verifier '+(rejected===1?'once':rejected+' times'):'',
-      attemptsSaid(entry.runs,entry.earlier??[]),live?'running now':'',request?'from the request '+request.goal.title:''].filter(Boolean).join(', ');
-    const id = entry.goal ? entry.goal.id+'~'+entry.outcome.key : undefined;
-    const attrs = entry.goal ? {type:'button','aria-pressed':String(selected===id),'data-detail':id,onclick:event=>{
-      if (tappedAttempts(event,id)) return;
-      const pan = event.target.closest?.('[data-pan]');
-      if (pan) {event.stopPropagation();event.currentTarget.closest('.graph-panel')?.querySelector('.graph-viewport')?.panTo?.(pan.dataset.pan);return;}
-      openSheet({detail:entry.goal.id,ticket:entry.outcome.key});
-    }} : {href:entry.outcome.ticket.url,target:'_blank',rel:'noreferrer'};
-    return h(entry.goal?'button':'a',{...attrs,class:'graph-node project-node '+phase+(live?' current':''),'data-node':entry.key,'aria-label':said,title:said,
-      'data-desk-focus':'node:'+entry.key,
-      style:`left:${node.x+PAD}px;top:${node.y+top}px;width:${node.w}px;height:${node.h}px`},
-      h('span',{class:'graph-top','aria-hidden':'true'},h('span',{class:'graph-icon'},shown.graphIcon),
-        label?h('span',{class:'graph-label'},label):null,
-        rejected||entry.runs>1||live?h('span',{class:'node-counters'},
-          rejected?h('span',{class:'node-rejected'},'✕'+rejected):null,entry.runs>1?attemptsBadge(id,entry.runs):null,
-          live?h('span',{class:'graph-now'},'NOW'):null):null),
-      title?h('span',{class:'node-title','aria-hidden':'true'},title):null,
-      h('span',{class:'node-foot','aria-hidden':'true'},h('span',{class:'graph-state'},shown.graphWord),round?h('span',{class:'graph-round'},' · '+round):null),
-      reasonOf(entry,why));
-  });
-  // Which request a ticket came from: a quiet caption above the request's first ticket, when there is room for it.
-  const captions = grouping(portrait) ? requests.flatMap(request=>{
-    const first = layout.nodes.filter(node=>node.item.entry.request===request.tag).sort((a,b)=>a.x-b.x||a.y-b.y)[0];
-    if (!first) return [];
-    const day = request.goal.startedAt ? new Date(request.goal.startedAt).toLocaleDateString('en-GB',{day:'numeric',month:'short'}) : '';
-    const title = request.goal.title.length>34 ? request.goal.title.slice(0,33).replace(/\s+\S*$/,'')+'…' : request.goal.title;
-    return [h('span',{class:'request-caption',title:request.goal.title,style:`left:${first.x+PAD}px;top:${first.y+top-24}px;width:${first.w}px`},title+(day?' · '+day:''))];
-  }) : [];
-  const stages = !portrait ? [...new Set(layout.nodes.map(node=>node.x))].sort((a,b)=>a-b).map((x,i)=>
-    h('span',{class:'desk-stage',style:'left:'+(x+PAD)+'px'},'Stage '+(i+1))) : [];
-  const key = block.id+'|'+(portrait?'portrait':'wide')+'|'+tickets.map(entry=>entry.key).join(',')+'|'+
-    document.documentElement.classList.contains('graph-full');
-  const known = views.get(key);
-  // Born small: a canvas wider than a phone never widens the page before its scale is set.
-  const canvas = h('div',{class:'graph-canvas',style:`width:${size.w}px;height:${size.h}px;transform:${known?`translate(${known.x}px,${known.y}px) scale(${known.s})`:'scale(0.05)'}`},svg,stages,captions,nodes);
-  const viewport = h('div',{class:'graph-viewport',tabindex:'0','aria-label':'Graph of '+block.name+'. Drag to pan; pinch, Ctrl+wheel or the zoom buttons to zoom.'},canvas);
-  const zoom = (label, factor, text) => h('button',{type:'button',class:'secondary zoom','aria-label':label,'data-zoom':String(factor)},text);
-  const fit = h('button',{type:'button',class:'secondary zoom','aria-label':'Fit to width'},'Fit');
-  const full = document.documentElement.classList.contains('graph-full');
-  const bar = h('div',{class:'graph-bar'},
-    full ? h('span',{class:'graph-bar-title'},block.name) : h('span',{class:'graph-hint'},portrait?'⟲ Rotate for the wide view':'Drag to pan · pinch or Ctrl+wheel to zoom'),
-    h('div',{class:'zoom-tools'},h('button',{type:'button',class:'secondary zoom group-toggle','aria-pressed':String(grouping(portrait)),
-        onclick:()=>{setGrouping(!grouping(portrait));desktop.invalidate();render();}},'Group by request'),
-      zoom('Zoom out',0.8,'−'),fit,zoom('Zoom in',1.25,'+'),
-      full ? h('button',{type:'button',id:'graph-exit',class:'primary',onclick:exitFull},'Exit') : h('button',{type:'button',id:'graph-full',class:'secondary',onclick:enterFull},'Full screen')),
-    trackerNote?h('p',{class:'graph-tracker-note muted',role:'status'},trackerNote):null);
-  const legend = h('ul',{class:'graph-legend','aria-label':'Legend'},
-    Object.keys(PHASES).filter(phase=>tickets.some(entry=>phaseOf(entry.outcome)===phase)).map(phase=>h('li',{class:'legend-item '+phase},h('span',{class:'legend-swatch','aria-hidden':'true'},PHASES[phase].icon),LEGEND[phase])),
-    layout.edges.length?h('li',null,'A → B: B waits for A'):null,
-    group.querySelector('.project-edge.blocking')?h('li',{class:'legend-blocking'},h('span',{class:'legend-swatch','aria-hidden':'true'},'⇢'),
-      'Amber dashed arrow: what a waiting ticket still waits for'):null,
-    nodes.some(node=>node.querySelector('.node-rejected'))?h('li',null,'✕ Verifier rejections'):null,
-    nodes.some(node=>node.querySelector('.graph-runs'))?h('li',null,'↻ Attempts of the ticket; tap one for how the earlier ones ended'):null,
-    captions.length?h('li',null,'A caption above a ticket: the request it came from'):null);
-  const listeners = new AbortController();
-  queueMicrotask(()=>panZoom(viewport,canvas,size,key,portrait,full,bar,fit,listeners.signal));
-  const highlightNode = highlight(viewport,nodes.find(node=>node.dataset.detail===selected)?.dataset.node);
-  const attempts = tickets.find(entry=>entry.goal&&openAttempts===entry.goal.id+'~'+entry.outcome.key&&entry.runs>1);
-  const panel = h('div',{class:'graph-panel'+(full?' full':'')+' desk-graph'},bar,viewport,
-    attempts?attemptsList(names.get(attempts.key)??attempts.key,attempts.earlier??[]):null,full?null:legend);
-  panel.dispose = ()=>listeners.abort();
-  panel.selectDetail = id=>{
-    if (selected===id) return;
-    selected = id;
-    const node = nodes.find(node=>node.dataset.detail===id);
-    for (const other of nodes) if (other.hasAttribute('aria-pressed')) other.setAttribute('aria-pressed',String(other===node));
-    highlightNode(node?.dataset.node);
-  };
-  return panel;
-}
-function disposeGraphs(container) {
-  for (const panel of container.querySelectorAll('.graph-panel')) panel.dispose?.();
-}
+// ---------- full screen of the Projects page's graph ----------
 function enterFull() {
   const params = hashParams();params.set('full','1');
   if (document.fullscreenEnabled && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(()=>{});
@@ -948,111 +824,21 @@ function exitFull() {
 }
 // Leaving the browser's own full screen (its Esc, a swipe) leaves the full-page graph too.
 document.addEventListener('fullscreenchange',()=>{if (!fullscreen() && hashParams().get('full')==='1') leave(['full','detail','ticket']);});
-/** Hovering or focusing a ticket, or the one open in the sheet, lights its arrows and neighbours and dims the rest. */
-function highlight(viewport, chosen) {
-  const set = key => {
-    viewport.classList.toggle('lit',!!key);
-    const near = new Set([key]);
-    for (const path of viewport.querySelectorAll('.project-edges path')) {
-      const on = !!key && (path.dataset.from===key||path.dataset.to===key);
-      path.classList.toggle('on',on);
-      if (on) {near.add(path.dataset.from);near.add(path.dataset.to);}
-    }
-    for (const node of viewport.querySelectorAll('.project-node')) node.classList.toggle('near',!!key&&near.has(node.dataset.node));
-  };
-  queueMicrotask(()=>set(chosen));
-  viewport.addEventListener('pointerover',event=>{const node = event.target.closest?.('.project-node');if (node && event.pointerType==='mouse') set(node.dataset.node);});
-  viewport.addEventListener('pointerout',event=>{const node = event.target.closest?.('.project-node');if (node && event.pointerType==='mouse' && !node.contains(event.relatedTarget)) set(chosen);});
-  viewport.addEventListener('focusin',event=>{const node = event.target.closest?.('.project-node');if (node) set(node.dataset.node);});
-  viewport.addEventListener('focusout',()=>set(chosen));
-  return key=>{chosen=key;set(key);};
-}
-/** Drag to pan, two fingers to pinch, Ctrl+wheel or the buttons to zoom; a drag never counts as a tap, and only the canvas moves. */
-const READABLE_SCALE = .75;
-function panZoom(viewport, canvas, size, key, portrait, full, bar, fitButton, signal) {
-  if (!viewport.isConnected) return;
-  const box = () => viewport.getBoundingClientRect();
-  const MARGIN = 12;
-  const fitWidth = () => Math.min(1,(box().width-2*MARGIN)/size.w);
-  // Upright on a phone the graph opens with readable node text and pans; Fit still shows every node (#677).
-  const opening = () => portrait&&!full ? Math.max(fitWidth(),READABLE_SCALE) : fitWidth();
-  const fit = () => Math.min(1,(box().width-2*MARGIN)/size.w,(box().height-2*MARGIN)/size.h);
-  const fitted = () => {const s = fit(), {width,height:tall} = box();return {s,x:Math.max(MARGIN,(width-size.w*s)/2),y:Math.max(MARGIN,(tall-size.h*s)/2)};};
-  const height = full ? innerHeight-bar.getBoundingClientRect().height-16
-    : portrait ? Math.min(size.h*opening()+2*MARGIN,innerHeight*.68) : innerHeight-box().top-16-(innerWidth>=1000?40:0);
-  viewport.style.height = Math.max(portrait?260:220,Math.round(height))+'px';
-  let state = views.get(key);
-  if (!state) {
-    const initial = fitted();
-    if ((!portrait||!full) && initial.s<opening()) {
-      initial.s = opening();
-      initial.x = Math.max(MARGIN,(box().width-size.w*initial.s)/2);
-      initial.y = MARGIN;
-    }
-    views.set(key,state=initial);
-  }
-  const clamp = () => {
-    const {width,height:tall} = box(), w = size.w*state.s, hgt = size.h*state.s;
-    state.x = w<=width ? Math.min(Math.max(state.x,0),width-w) : Math.min(40,Math.max(width-w-40,state.x));
-    state.y = hgt<=tall ? Math.min(Math.max(state.y,0),tall-hgt) : Math.min(40,Math.max(tall-hgt-40,state.y));
-  };
-  const apply = () => {clamp();canvas.style.transform = `translate(${state.x}px,${state.y}px) scale(${state.s})`;};
-  const zoomAt = (factor, cx, cy) => {const s = Math.min(2,Math.max(.12,state.s*factor));state.x = cx-(cx-state.x)*s/state.s;state.y = cy-(cy-state.y)*s/state.s;state.s = s;apply();};
-  apply();
-  const pointers = new Map();let start, moved = false;
-  const begin = () => {start = {...state,list:[...pointers.values()].map(point=>({...point}))};};
-  viewport.addEventListener('pointerdown',event=>{pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});if (pointers.size===1) moved = false;begin();});
-  const move = event=>{
-    if (!viewport.isConnected) {removeEventListener('pointermove',move);removeEventListener('pointerup',end);removeEventListener('pointercancel',end);return;}
-    if (!pointers.has(event.pointerId)) return;
-    pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
-    const list = [...pointers.values()], origin = box();
-    if (list.length===1 && start.list.length===1) {
-      const dx = list[0].x-start.list[0].x, dy = list[0].y-start.list[0].y;
-      if (Math.hypot(dx,dy)>6) moved = true;
-      if (moved) {state.x = start.x+dx;state.y = start.y+dy;apply();}
-    } else if (list.length>=2 && start.list.length>=2) {
-      moved = true;
-      const d0 = Math.hypot(start.list[0].x-start.list[1].x,start.list[0].y-start.list[1].y), d1 = Math.hypot(list[0].x-list[1].x,list[0].y-list[1].y);
-      const m0 = {x:(start.list[0].x+start.list[1].x)/2-origin.left,y:(start.list[0].y+start.list[1].y)/2-origin.top};
-      const m1 = {x:(list[0].x+list[1].x)/2-origin.left,y:(list[0].y+list[1].y)/2-origin.top};
-      const s = Math.min(2,Math.max(.12,start.s*d1/d0));
-      state.s = s;state.x = m1.x-(m0.x-start.x)*s/start.s;state.y = m1.y-(m0.y-start.y)*s/start.s;apply();
-    }
-  };
-  const end = event=>{if (pointers.delete(event.pointerId)) begin();};
-  addEventListener('pointermove',move,{signal});
-  addEventListener('pointerup',end,{signal});
-  addEventListener('pointercancel',end,{signal});
-  viewport.addEventListener('click',event=>{if (moved) {event.stopPropagation();event.preventDefault();moved = false;}},true);
-  viewport.addEventListener('wheel',event=>{if (!event.ctrlKey) return;event.preventDefault();const origin = box();zoomAt(event.deltaY<0?1.12:1/1.12,event.clientX-origin.left,event.clientY-origin.top);},{passive:false});
-  viewport.addEventListener('keydown',event=>{
-    const step = {ArrowLeft:[40,0],ArrowRight:[-40,0],ArrowUp:[0,40],ArrowDown:[0,-40]}[event.key];
-    if (step && event.target===viewport) {event.preventDefault();state.x += step[0];state.y += step[1];apply();}
-    if ((event.key==='+'||event.key==='-') && event.target===viewport) {const {width,height:tall} = box();zoomAt(event.key==='+'?1.25:.8,width/2,tall/2);}
-  });
-  for (const button of bar.querySelectorAll('[data-zoom]')) button.addEventListener('click',()=>{const {width,height:tall} = box();zoomAt(Number(button.dataset.zoom),width/2,tall/2);});
-  fitButton.addEventListener('click',()=>{Object.assign(state,fitted());apply();});
-  // Bring one ticket to the middle of the view, at a readable size, and focus it.
-  viewport.panTo = key => {
-    const node = canvas.querySelector(`.project-node[data-node="${CSS.escape(key)}"]`);
-    if (!node) return;
-    const {width,height:tall} = box(), s = Math.max(state.s,Math.min(1,.8));
-    const cx = parseFloat(node.style.left)+parseFloat(node.style.width)/2, cy = parseFloat(node.style.top)+parseFloat(node.style.height)/2;
-    Object.assign(state,{s,x:width/2-cx*s,y:tall/2-cy*s});apply();
-    node.focus({preventScroll:true});
-  };
-}
 let resizing;
 addEventListener('resize',()=>{
   clearTimeout(resizing);
-  resizing = setTimeout(()=>{if (PAGE==='projects'||requestView==='graph'&&!$('sheet').hidden) render();},150);
+  resizing = setTimeout(()=>{if (requestView==='graph'&&!$('sheet').hidden) render();},150);
 });
 
 // ---------- render ----------
+/** What the failed loading screen covers takes no focus: Retry is the first stop of the Tab key. */
+function underBoot(inert) {
+  for (const part of document.body.children) if (part.id!=='boot') part.inert = inert;
+}
 /** Dismiss the shell after rendering the snapshot or signed-out answer. */
 function booted() {
   document.documentElement.classList.remove('booting','boot-failed','refreshing');
+  underBoot(false);
   clearTimeout(slowBoot);
 }
 const booting = () => document.documentElement.classList.contains('booting') || document.documentElement.classList.contains('boot-failed');
@@ -1062,6 +848,7 @@ function bootFailed() {
   // A tab the system reloads on return often starts before the network does: keep saying Connecting… for a while.
   if (view || !booting() || performance.now()-pageStartedAt<bootGraceMs) return;
   document.documentElement.classList.add('boot-failed');
+  underBoot(true);
   $('boot-status').textContent = 'Offline: the dashboard is not answering.';
   $('boot-retry').hidden = false;
 }
@@ -1130,6 +917,9 @@ function render() {
   $('whats-new-page').hidden = PAGE!=='whats-new';
   $('superagent-page').hidden = PAGE!=='superagent';
   if (!shared) desktop.unmount();
+  // The header takes its final height first: it can wrap on a phone, and a page restores its scroll position below it.
+  showAsOf();
+  $('whats-new-link').hidden = !whatsNew() || PAGE==='whats-new';
   if (PAGE==='whats-new') renderWhatsNew();
   else if(PAGE==='superagent')renderSuperagentPage($('superagent-page'),view.superagent,superagentOwner,
     {decision:query().get('decision'),event:query().get('event')},{h,kept,fetchLog,freshness:reachClock,
@@ -1141,12 +931,10 @@ function render() {
   }
   looked();
   renderSheet();
-  showAsOf();
   $('state').textContent = 'State '+view.state+' · '+releaseFooter(view.release,view.versionLabel,view.updateAvailable,view.releaseChannel);
-  $('whats-new-link').hidden = !whatsNew() || PAGE==='whats-new';
   renderMachineLeases();
   renderSuperagentDown();
-  banners();
+  warnings();
 }
 /**
  * The time of the snapshot the page shows (#977): the dashboard read every ticket's status from its workflow (#972) then, so the
@@ -1223,28 +1011,60 @@ function showReadOnly(result) {
   }
   box.hidden = false;
 }
-function banners() {
+/** The header's words for a serious state, from the last look at the warnings. */
+let trouble = '';
+// Read out once per visit: a reload and the way to the Superagent page and back do not repeat what is known.
+const ANNOUNCED_KEY = 'hf-announced-warnings';
+let announced = JSON.parse(stored(sessionStorage,ANNOUNCED_KEY)??'[]');
+function warnings() {
   // While reconnecting after the background, the snapshot's age and failed polls are expected: no offline or stale-state line.
-  const quiet = reconnecting();
-  dashboardWarnings($('banners'),h,view,{problem,offline:quiet?'':offline,refreshedAt:quiet?new Date().toISOString():refreshedAt});
+  const quiet = reconnecting(), list = $('warnings');
+  const focused = document.activeElement, row = focused?.closest?.('#warnings > li')?.dataset.warning;
+  showBell(dashboardWarnings(list,h,view,{problem,offline:quiet?'':offline,refreshedAt:quiet?new Date().toISOString():refreshedAt,quiet,
+    hidden:left=>{showBell(left);(list.querySelector('button')??$('notification-close')).focus();}}));
+  // A changed list draws its rows again: the keyboard stays on the warning it was on.
+  if (row!==undefined && !focused.isConnected)
+    ([...list.children].find(item=>item.dataset.warning===row)?.querySelector(focused.localName)??$('notification-close')).focus();
+}
+/** The bell counts the listed warnings (#1104); a new one is read out, because the list itself opens only on request. */
+function showBell({listed,serious,trouble:words}) {
+  trouble = words;
+  const bell = $('bell'), count = $('bell-count'), number = listed.length, panel = $('notifications');
+  bell.hidden = !$('signedout').hidden;
+  if (bell.hidden && panel.open) panel.close();
+  count.hidden = !number;
+  count.textContent = number>9 ? '9+' : String(number);
+  count.dataset.serious = String(serious);
+  bell.setAttribute('aria-label','Notifications'+(number?', '+number+(number===1?' warning':' warnings'):''));
+  $('no-warnings').hidden = !!number;
+  const fresh = listed.filter(({key})=>!announced.includes(key));
+  // The open panel is modal: only what lies in it is read out then.
+  const [heard,silent] = panel.open ? ['new-warning-open','new-warning'] : ['new-warning','new-warning-open'];
+  if (fresh.length || !number) $(heard).textContent = fresh.length>1 ? fresh.length+' new warnings' : fresh[0]?.text??'';
+  $(silent).textContent = '';
+  // Until the first snapshot nothing is listed; that does not end the warnings of the page before a reload.
+  if (view && (fresh.length || listed.length!==announced.length)) {
+    announced = listed.map(({key})=>key);
+    try {sessionStorage.setItem(ANNOUNCED_KEY,JSON.stringify(announced));} catch {/* Storage may be disabled; a reload then reads them out again. */}
+  }
 }
 function tick() {
   for (const element of document.querySelectorAll('[data-since]')) {
     const value = since(element.dataset.since,Date.now(),element.dataset.compact==='true');
     if (value) element.textContent = element.dataset.prefix+value+element.dataset.suffix;
   }
+  warnings();
   const indicator = $('updated');
   const state = !$('signedout').hidden ? 'signed-out'
     : serverOffline() ? 'offline'
-    : failedSince!==undefined || refreshing() || lastUpdate===undefined ? 'connecting' : 'online';
-  if (indicator.dataset.state!==state) {
+    : failedSince!==undefined || refreshing() || lastUpdate===undefined ? 'connecting' : trouble ? 'trouble' : 'online';
+  if (indicator.dataset.state!==state || state==='trouble' && indicator.textContent!==trouble) {
     indicator.dataset.state = state;
-    const labels = {connecting:'Connecting…',online:'Online','signed-out':'Signed out',
-      offline:lastUpdate===undefined ? 'Offline' : 'Offline: last update '+new Date(lastUpdate).toTimeString().slice(0,5)};
+    const labels = {connecting:'Connecting…',online:'Online','signed-out':'Signed out',trouble,offline:'Offline'};
     indicator.textContent = labels[state];
+    if (state==='offline' && lastUpdate!==undefined) indicator.append(h('span',null,': last update '+new Date(lastUpdate).toTimeString().slice(0,5)));
   }
   if (PAGE==='superagent' && view?.superagent) showReachFreshness($('superagent-page'),view.superagent,reachClock);
-  banners();
 }
 /** Signed out: say so plainly, why, and the way back in from this device, instead of empty sections. */
 function signedOut(result) {
@@ -1258,7 +1078,7 @@ function signedOut(result) {
     $('superagent-page').replaceChildren();delete $('superagent-page').dataset.key;
     desktop.unmount(true);
     for (const id of ['desktop','superagent-page','whats-new-page','superagent-down']) $(id).hidden = true;
-    opened.clear();expanded.clear();views.clear();
+    opened.clear();expanded.clear();
     focusAfter = '';
     $('state').textContent = '';$('updated').removeAttribute('title');renderMachineLeases();
     $('toast').classList.remove('show','actionable');$('toast').replaceChildren();
@@ -1398,9 +1218,8 @@ function navigateDesktop(name, project) {
   if(PAGE==='project'&&(name!=='project'||project!==next.get('project')))next.delete('days');
   if (name==='projects'||name==='project') {
     if (project!==undefined) next.set('project',project);
-    if (name==='project')next.delete('delivered');
   } else {
-    if (PAGE==='projects'||PAGE==='project') {next.delete('project');next.delete('delivered');}
+    if (PAGE==='projects'||PAGE==='project') next.delete('project');
     section = name;
   }
   const path = name==='projects'||name==='project'?'/'+name:'/';
@@ -1410,7 +1229,7 @@ function navigateDesktop(name, project) {
   route();
 }
 const desktop = desktopDashboard($('desktop'),{
-  h,empty,external,needBlock,ownerTarget,decidedLine,projectMenu,accentOf,archivedLink,openSheet,graphPanel,hashParams,query,
+  h,empty,external,needBlock,ownerTarget,decidedLine,accentOf,archivedLink,openSheet,attemptItems,enterFull,exitFull,hashParams,query,
   archived:()=>showArchived,lookedSince:()=>lookedSince,render,navigate:navigateDesktop,activityBlock,requestTickets,splitLine,helpFor,
   statsWindow(days) {
     const next=query(),params=hashParams();
@@ -1450,13 +1269,7 @@ const desktop = desktopDashboard($('desktop'),{
     return {issues:[],note:'Could not read the tracker queue. Showing retained work.'};
   },
   decisionDetail,reviewList,story,stepAnchor,acceptanceList,invariantList,checkResultsBlock,finishedWorkerBlock,findingsBlock,memoryUsageLine,guardObservationLine,conversation,
-  withEarlier:goal=>withEarlier(goal,view.history),commitLink,live,kept,replaceKeepingScroll,disposeGraphs,
-  hideDelivered(hide) {
-    const next = query();
-    hide ? next.set('delivered','hide') : next.delete('delivered');
-    history.replaceState(history.state,'',location.pathname+(next.size?'?'+next:'')+location.hash);
-    render();
-  },
+  withEarlier:goal=>withEarlier(goal,view.history),commitLink,live,kept,replaceKeepingScroll,
 });
 if (PAGE==='home') desktop.initialProject(query().get('project'));
 syncPageLink();

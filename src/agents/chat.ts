@@ -9,6 +9,7 @@ import {writeNativeLaunch,nativeLaunchMismatch} from '../platform/native-launch-
 import {workerLogger} from '../platform/dashboard-log.ts';
 import {herdrApp} from './herdr-view.ts';
 import {canonicalPath,samePath} from '../platform/path-identity.ts';
+import {readLinuxProcess} from '../platform/linux-process-identity.ts';
 import {windowsPowerShellEnvironment} from '../platform/windows-powershell.ts';
 import {defaultHerdrCorePath} from './herdr-core-path.ts';
 
@@ -95,6 +96,11 @@ export async function callerCoreTerminal():Promise<string|undefined>{
   const detail=await liveCoreTerminal(terminal),root=detail?.pid;
   if(detail?.address!==terminal||typeof root!=='number'||!Number.isSafeInteger(root)||root<=0)return;
   if(root===process.pid)return terminal;
+  if(process.platform==='linux'){
+    // A live parent cannot be a reused PID, so walking /proc needs no creation-time check.
+    for(let pid=readLinuxProcess(process.pid)?.ppid;pid;pid=readLinuxProcess(pid)?.ppid)if(pid===root)return terminal;
+    return;
+  }
   const powershell=join(process.env.SystemRoot!,'System32/WindowsPowerShell/v1.0/powershell.exe');
   try{
     const {stdout}=await execute(powershell,['-NoProfile','-NonInteractive','-Command',`

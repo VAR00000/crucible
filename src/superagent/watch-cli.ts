@@ -3,6 +3,7 @@ import {resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {defaultStateDirectory,stateOverride} from '../platform/state-home.ts';
 import {repositoryState} from '../project/startup.ts';
+import {assertRegisteredScope} from './registered-scope.ts';
 import type {WatchEvent,WatchKind} from './watch-events.ts';
 import {copyLegacyWatchQueue,WatchDetectorOffline,WatchQueue,type WatchWake} from './watch-queue.ts';
 import {prepareHookRegistration} from './watch-security.ts';
@@ -66,6 +67,7 @@ export async function watchCommand(command:WatchCommand,fields:ReadonlyMap<strin
     switch(command) {
       case 'register': {
         const events=fields.has('events')?splitList(fields.get('events')) as WatchKind[]:undefined;
+        assertRegisteredScope(state,{project:fields.get('project'),goal:fields.get('goal')});
         queue.register({name:name!,project:fields.get('project'),goal:fields.get('goal'),events,wake});
         break;
       }

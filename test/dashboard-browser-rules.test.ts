@@ -3,8 +3,9 @@
 // named delivery; an untouched rule shows under "Not tested lately", never under "never sent back".
 import './require-harness.ts';
 import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
 import {test} from 'node:test';
-import type {Page} from 'playwright-core';
+import type {Locator,Page} from 'playwright-core';
 import type {DashboardView} from '../src/dashboard/dashboard-model.ts';
 import {now,open,overflow,shot,skip,states} from './dashboard-browser-fixture.ts';
 import {rulesFixture} from './dashboard-rules-fixture.ts';
@@ -16,6 +17,15 @@ const snapshot=()=>({...structuredClone(states['phone-run']!),projectDetails:{[p
   readiness:[],rules:rulesFixture(now,project),
 }}}) as unknown as DashboardView;
 const section=(page:Page)=>page.getByRole('region',{name:'Rules',exact:true});
+/** The one guide link in this part of the page opens a document this repository publishes, in a new tab. */
+async function guideLink(part:Locator){
+  const link=part.getByRole('link',{name:'Rule or check? How to choose'});
+  assert.equal(await link.count(),1);
+  const url=await link.getAttribute('href');
+  const path=/^https:\/\/github\.com\/VAR00000\/crucible\/blob\/canary\/(docs\/[\w-]+\.md)$/.exec(url??'')?.[1];
+  assert.ok(path&&existsSync(new URL('../'+path,import.meta.url)),String(url));
+  assert.equal(await link.getAttribute('target'),'_blank');
+}
 
 test('the Rules section shows each rule\'s area, enforcement and what it did on each delivery, read-only (#989)',async t=>{
   if(skip())return t.skip(skip() as string);
@@ -27,6 +37,7 @@ test('the Rules section shows each rule\'s area, enforcement and what it did on 
     await rules.getByText('read-only: change rules through your superagent.').waitFor();
     assert.equal(await rules.getByRole('tab').count(),4);
     assert.equal(await rules.getByRole('tab',{selected:true}).innerText(),'Rules');
+    await guideLink(rules);
     // Areas come from the rule file or ID prefix; the numbered rules are Project-wide.
     for(const area of ['Ledger rules','Access rules','Billing rules','Project-wide rules'])await rules.getByRole('table',{name:area}).waitFor();
     const ledger=rules.getByRole('table',{name:'Ledger rules'});
@@ -59,6 +70,12 @@ test('the Rules section shows each rule\'s area, enforcement and what it did on 
     await quiet.getByRole('button',{name:/Rule 1/}).waitFor();
     await lists.getByRole('region',{name:'Worth a real check'}).getByRole('button',{name:/LEDGER-002/}).waitFor();
     const checks=lists.getByRole('table',{name:'This project’s checks'});
+    await guideLink(lists.getByRole('region',{name:'This project’s checks'}));
+    // The full tier runs again at integration; hosted CI runs once on the change, and integration carries its result over.
+    const when=(name:RegExp)=>checks.getByRole('row',{name}).getByRole('cell').first().innerText();
+    assert.equal(await when(/^lint/),'Every change');
+    assert.equal(await when(/^integration/),'Every change and at merge');
+    assert.equal(await when(/^GitHub Actions/),'Every change');
     await checks.getByText('npm run lint → eslint src --max-warnings 0').waitFor();
     assert.match(await checks.getByRole('row',{name:/^lint/}).innerText(),/\b9\b[\s\S]*\b0\b/);
     await checks.getByText('Proves LEDGER-001').waitFor();
@@ -70,6 +87,8 @@ test('the Rules section shows each rule\'s area, enforcement and what it did on 
     await first.getByText('mutation: 0 survivors in changed files (max 1)').waitFor();
     await first.getByRole('button',{name:/Show checks and tools/}).click();
     await rules.getByRole('list',{name:'Checks of #151'}).getByText('failed, then passed after the fix (round 1)',{exact:false}).waitFor();
+    assert.deepEqual(await rules.getByRole('list',{name:'Checks of #151'}).locator('.rules-tier').allTextContents(),
+      ['Every change (fast)','Every change and at merge (full)','Every change (hosted CI)']);
     await rules.getByRole('tabpanel').getByRole('listitem').filter({hasText:'Allow reversal entries'}).first().getByText('mutation: not configured').waitFor();
 
     await rules.getByRole('tab',{name:'Changes'}).click();

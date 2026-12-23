@@ -29,15 +29,21 @@ const dashboardPort = 18242;
 const smokeProject = 'sample';
 const lister = 'lookout';
 
-/** The commands of one shell, through both shims. Returns the number of shim commands that passed. */
-function smoke({shell, scratch, prefix, env, plan, repo, requestFile, name, configPath, requestOpened}) {
+/** npm's shims in a Windows command folder, as `forms` of the smoke. */
+const windowsShims = prefix => ['cmd', 'ps1'].map(form => ({id: form, file: 'crucible.'+form, path: join(prefix, 'crucible.'+form)}));
+
+/**
+ * The commands of one shell, through both shims. Returns the number of shim commands that passed. The linux-install job (#1059) runs
+ * the same commands through the npm command links: it names those as `forms`, its shell in `label` and its quoting in `invocation`.
+ */
+export function smoke({shell, scratch, prefix, env, plan, repo, requestFile, name, configPath, requestOpened,
+  forms = windowsShims(prefix), invocation = shellInvocation, label: shellLabel = shells[shell]?.label}) {
   let ran = 0;
-  for (const form of ['cmd', 'ps1']) {
-    const shim = join(prefix, 'crucible.'+form);
+  for (const {id: form, file, path: shim} of forms) {
     const run = (label, args, {json = true} = {}) => {
-      const {program, args: argv} = shellInvocation(shell, shim, args);
+      const {program, args: argv} = invocation(shell, shim, args);
       const result = spawnSync(program, argv, {cwd: scratch, env, encoding: 'utf8', windowsHide: true, timeout: 5 * minute, maxBuffer: 16 * 1024 * 1024});
-      const where = `${shells[shell].label} via crucible.${form}: crucible ${label}`;
+      const where = `${shellLabel} via ${file}: crucible ${label}`;
       assert.equal(result.status, 0, `${where}\n${result.stdout}\n${result.stderr}`);
       console.log('PASS | '+where);
       ran++;
@@ -56,7 +62,7 @@ function smoke({shell, scratch, prefix, env, plan, repo, requestFile, name, conf
     run('setup status --json', ['setup', 'status', '--json']);
     // 2. Intake: a path with spaces, on the scripted worker. The request opens once per shell, through the first shim.
     // The runner has no agent CLI: the request runs without the Codex binding setup recorded (#1008).
-    if (form === 'cmd') {
+    if (form === forms[0].id) {
       assert.ok(JSON.stringify(withoutAgentBinding(configPath,
         () => run('intake --json', ['intake', join(repo, 'crucible.json'), requestFile, '--json']))).length > 2, 'intake printed nothing');
       requestOpened.value = true;

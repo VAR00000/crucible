@@ -1,0 +1,1 @@
+- A Developer that finds a contradiction can quote both sides from one acceptance criterion. Crucible refused such a report in every repair round and then asked the owner to decide without saying what the contradiction was; a refused report now carries the Developer's reason (#1097).

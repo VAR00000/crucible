@@ -1,0 +1,1 @@
+- Planning sees every open goal of the project. Before, it saw at most 12 and dropped the newest, so a request such as "once X is delivered" could fail to find X (#1050).

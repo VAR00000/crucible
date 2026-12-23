@@ -6,8 +6,7 @@ import {linuxJobDirectory} from '../platform/linux-job.ts';
 /**
  * Where exclusive and serialized check owners and the shared-check overlap database live.
  * Windows keeps the per-user temporary directory that the native helper (scripts/windows-job.cs) uses.
- * Linux uses the private, owner-checked job directory, because /tmp is shared and TMPDIR differs between
- * shells, Herdr Core terminals and test runs.
+ * Linux uses the private, owner-checked job directory (platform/linux-job.ts).
  */
 export function checkRecordDirectory():string{
   const directory=process.platform==='win32'?join(tmpdir(),'herdr-factory-checks'):join(linuxJobDirectory(),'checks');

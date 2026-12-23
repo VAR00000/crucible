@@ -80,6 +80,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Prepare the Temporal CLI
+        run: npm run update -- temporal-cli
       - name: Select profile-local test scratch
         run: |
           "CRUCIBLE_CI_TEMP=$(Join-Path $env:LOCALAPPDATA 'Temp')" >> $env:GITHUB_ENV
@@ -253,17 +255,14 @@ jobs:
           overwrite: true
 
   linux:
-    # Herdr Core tests on Linux, where Claude develops Crucible (#798). Windows stays the required result: this job is
-    # not in ci's needs. It runs only for releases (pushes to next and canary) and on dispatch, so the 8 extra runners
-    # never compete with CI candidate runs under GitHub Free's 20-job limit.
-    if: github.repository == 'VAR00000/crucible' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/next' || github.ref == 'refs/heads/canary')
+    # The full suite on Linux, required like the Windows one (#1052). Shards that wait for one of the account's 20
+    # runners start when the short Windows jobs end, and finish before the upgrade job does.
+    if: github.repository == 'VAR00000/crucible'
     runs-on: ubuntu-latest
-    # Informational: a failed shard must not fail the run that the release publisher waits for.
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        linux-shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        linux-shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -284,8 +283,14 @@ jobs:
         id: tests
         env:
           CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY: ${{ runner.temp }}/crucible-leases
+          CRUCIBLE_TEST_FLAKE_REPORT: ${{ runner.temp }}/flakes.json
           SUITE_SHARD: ${{ matrix.linux-shard }}/${{ strategy.job-total }}
         run: node test/run-tests.ts --shard "$SUITE_SHARD"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        with:
+          name: test-flakes-linux-${{ matrix.linux-shard }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/flakes.json
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
@@ -293,11 +298,55 @@ jobs:
           path: /tmp/herdr-factory-tests/reports/full-suite-shard-*-latest.log
           overwrite: true
 
+  linux-install:
+    # Install, update and uninstall on Linux (#1059), what `check` and `upgrade` do on Windows. The fixture needs Docker, which hosted
+    # runners have, for the bundled Temporal server, and no secret.
+    if: github.repository == 'VAR00000/crucible'
+    # The oldest system docs/INSTALL.md names, so that a download needing a newer glibc fails here. The suite shards run on the newest.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      npm_config_prefer_offline: 'true'
+      # Skipped for speed only. The audit step of `check` covers the same lockfile.
+      npm_config_audit: 'false'
+      npm_config_fund: 'false'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '>=24.12.0 <25'
+          cache: npm
+      - run: npm ci
+      - name: Prepare Herdr Core
+        run: npm run update -- herdr-core
+      - name: Install and start the pinned Codebase Memory
+        run: npm run update -- codebase-memory
+      - name: Install, upgrade and uninstall on Linux
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        # Start at boot needs the runner's systemd user manager, which lingering starts.
+        run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          timeout 60 bash -c 'until systemctl --user show-environment > /dev/null; do sleep 1; done'
+          node test/fixtures/ci-linux-install.mjs 2>&1 | tee "$RUNNER_TEMP/crucible-linux-install.log"
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: linux-install-failures
+          path: ${{ runner.temp }}/crucible-linux-install.log
+          if-no-files-found: ignore
+          overwrite: true
+
   ci:
     name: ci
     # The coverage merge runs here instead of in its own job, so the run waits for one runner after the shards, not two.
     if: ${{ always() && github.repository == 'VAR00000/crucible' }}
-    needs: [check, suite, upgrade]
+    needs: [check, suite, upgrade, linux, linux-install]
     runs-on: windows-latest
     steps:
       - name: Require each CI job to succeed

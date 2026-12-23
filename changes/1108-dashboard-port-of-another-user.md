@@ -1,0 +1,1 @@
+- On a Linux machine with several users, each user's dashboard now starts: without a recorded port it takes the next one when another user or a root process already listens on 8240. Before, every dashboard after the first stopped with "could not verify ownership of its listener" (#1108).

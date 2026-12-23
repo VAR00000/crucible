@@ -9,6 +9,7 @@ import { findHelperExecutable, pathExecutables } from '../platform/helper-execut
 import { publishInvocationArtifact, readScopedInvocationArtifact } from '../contracts/invocation-input.ts';
 import { insidePath, samePath } from '../platform/path-identity.ts';
 import { TEMPORAL_ISSUE_SOURCE_UNAVAILABLE } from '../contracts/temporal-evidence-signatures.ts';
+import { githubIssueUrl } from '../contracts/ticket-binding.ts';
 import type { Intake } from '../store.ts';
 import type {IssueRequest,RetainedIssue,IssueSource} from '../contracts/record-types.ts';
 export type {IssueRequest,RetainedIssue,IssueSource} from '../contracts/record-types.ts';
@@ -128,7 +129,8 @@ function githubReadEnvironment(cwd:string):NodeJS.ProcessEnv {
 
 function parseBoundIssue(bytes:Buffer,url:string) {
   const issue=parseIssue(bytes.toString('utf8'));
-  if(issue.url.toLowerCase()!==url.toLowerCase()||String(issue.number)!==url.split('/').at(-1))
+  // GitHub answers for exactly this URL. After a repository rename the issue's own URL has the new name (#1047).
+  if(!githubIssueUrl.test(issue.url)||[issue.url.split('/').at(-1),String(issue.number)].some(number=>number!==url.split('/').at(-1)))
     throw Error('Issue response does not match the bound ticket');
   return issue;
 }

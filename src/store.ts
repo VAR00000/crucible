@@ -2,9 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 export const RUNNER_PROTOCOL=81;
 export const TEMPORAL_WORKER_PROTOCOL=106;
 import { DatabaseSync } from 'node:sqlite';
-import { dirname } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import type {Workspace} from './contracts/record-types.ts';
+import {canonicalPath,insidePath,samePath} from './platform/path-identity.ts';
 import { processIdentity } from './platform/process-identity.ts';
 import {inspectWorkerJob} from './platform/windows-job.ts';
 import type {CopilotRole} from './contracts/record-types.ts';
@@ -24,8 +25,9 @@ import type {Project} from './contracts/project-types.ts';
 import {boundTicketIdentity} from './contracts/ticket-binding.ts';
 import type {CiBranchCleanup,CiExportScope} from './contracts/ci.ts';
 import {validatePlan,isInformationalReply} from './state/plan-validation.ts';
+import {assertProjectFolder} from './state/project-identity.ts';
 import {deliveryState} from './state/delivery-state.ts';
-import {openIntakeQuestion} from './state/intake-question.ts';
+import {isGoAhead,isStartWord,openIntakeQuestion} from './state/intake-question.ts';
 import {goalReview,type GoalReview} from './state/goal-review.ts';
 import {RepositoryOwnership} from './state/repository-ownership.ts';
 import {verifiedResult,type AssignmentResult,type AssignmentWait} from './state/verified-result.ts';
@@ -145,6 +147,13 @@ export interface TemporalAdmission {
 
 /** A planning reply recorded from a superagent decision. `start` marks a reply under the start grant that admitted the request. */
 export type SuperagentReply={key:string;start:boolean};
+/** What a new message makes of a plan asked for without its execution (#1125). Only the owner's go-ahead on the settled plan starts it. */
+function planOnlyAfter({planOnly,ready}:Intake,message:string,owner:boolean):Pick<Intake,'planOnly'>{
+  if(planOnly===undefined)return {};
+  // A planning turn that failed leaves the go-ahead it was given; a later message takes it back.
+  if(!owner||!ready&&planOnly===true||!isGoAhead(message))return {planOnly:true};
+  return {planOnly:isStartWord(message)?false:'answered'};
+}
 const superagentReplyFields=(reply:SuperagentReply|undefined)=>
   !reply?{}:reply.start?{superagentStart:reply.key}:{superagentDecision:reply.key};
 
@@ -158,6 +167,8 @@ export interface Intake {
   temporalAdmission?: TemporalAdmission;
   temporalGoalManifest?: {revision:number;path:string;sha256:string;routeAttempt:string};
   temporalProject?: Project;
+  /** Where the project's folder went after this goal recorded it (`moveProject`); the goal's manifest keeps the old place. */
+  movedTo?: Pick<Project,'repo'|'configFile'>;
   planningArchitectureRules?: import('./contracts/invocation.ts').ArchitectureRuleSnapshot;
   projectConfigFile?: string;
   temporalForeground?: string;
@@ -186,6 +197,8 @@ export interface Intake {
   notes: string;
   sources?: IssueSource[];
   brief?: Omit<Brief, 'project' | 'context'> & { ticket?: TicketSpec; documents?: AgreedDocument[]; inputs?: InputForm[];
+    /** The numbered rules of ARCHITECTURE.md when a `changesDecision` of this brief or its plan was approved (#1048). */
+    numberedRules?: {index:number;name:string}[];
     /** The planning security pass for the whole goal (#576). */
     security?: import('./contracts/review.ts').SecurityReview };
   plan?: PlannedOutcome[];
@@ -196,9 +209,18 @@ export interface Intake {
   ready: boolean;
   /** The settled brief may start without a further human instruction. */
   start?: boolean;
+  /**
+   * The owner asked for a plan without its execution (#1125). While the planner reads the owner's go-ahead on the settled plan it is
+   * false, or 'answered' after a bare "yes" or "skip", which may answer another question.
+   */
+  planOnly?: boolean|'answered';
+  /** The owner started this plan, with a command or in a reply to the planner, so the start needs no superagent's grant. */
+  ownerStart?: 'command'|'reply';
   deliveryStartAt?: number;
   /** The approved start was refused because the plan depends on another goal that has not landed (public #58). */
   startWait?: {goal:string;title:string;since:string;ownerStart?:true;landed?:true};
+  /** The question, by message index, that returned the plan because other people have its tickets, with their names by ticket URL. `startAnyway` once the owner started it all the same (#1113). */
+  ticketsTaken?: {message:number;holders:Record<string,string[]>;startAnyway?:true};
   deliveryStartFailure?: string;
   /** Why the one automatic re-issue of a stalled start failed; the next stall ends the start (public #64). */
   deliveryStartReissued?: string;
@@ -305,6 +327,8 @@ export interface Job extends Brief {
   goalReview?: GoalReview;
   goal?: { intake: string; key: string; outcome: string; acceptance: string[] | {index: number; text: string}[]; covers: number[] };
   ticketSource?: RetainedIssue;
+  /** The owner's own messages, for the roles whose work or verdict covers the whole goal (#1076). */
+  ownerRequest?: string[];
   id: string;
   phase: string;
   revision: number;
@@ -1037,6 +1061,13 @@ export class FactoryStore {
       temporalAdmission:undefined,temporalGoalManifest:undefined});
   }
 
+  /** Gives a start back to the owner with a question. A request that changed meanwhile keeps its start: issuing one does not advance the revision. */
+  returnStart(intake:Intake,question:string):boolean {
+    return this.replaceIntakeRecord(intake,{...intake,revision:intake.revision+1,start:false,ownerStart:undefined,startWait:undefined,deliveryStartAt:undefined,
+      // An admission that never issued its start names the old revision: the owner's own start makes a new one.
+      temporalAdmission:undefined,temporalGoalManifest:undefined,messages:[...intake.messages,{role:'assistant',content:question,ownerPending:true}]});
+  }
+
   /** Native observation changes activity only; concurrent human/control data stays authoritative. */
   observeCodexActivity(id:string,session:string,ownerToken:string,active:boolean):Intake {
     this.database.exec('BEGIN IMMEDIATE');
@@ -1061,7 +1092,8 @@ export class FactoryStore {
       ...(temporal ? { temporalBackend: temporal.backend, ...(temporal.project ? { temporalProject: temporal.project,
         projectConfigFile: current.projectConfigFile??temporal.project.configFile } : {}) } : {}),
       pending: true, ready: false, temporalTurn: undefined, temporalTurnInvocation: undefined, temporalTurnIssue: undefined, retryAfter: undefined, lastError: undefined,
-      start:false,startWait:undefined,deliveryStartAt:undefined,deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,deliveryStartReissued:undefined,
+      ...planOnlyAfter(current,message,!temporal?.superagent||temporal.superagent.start),
+      start:false,ownerStart:undefined,startWait:undefined,deliveryStartAt:undefined,deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,deliveryStartReissued:undefined,
       intentRevision: current.job ? (this.get(current.job).controlRevision ?? 0) : undefined,
       intentRevisions: Object.fromEntries(this.conversationAssignments(current).map(job => [job.id, job.controlRevision ?? 0])) });
   }
@@ -1424,20 +1456,46 @@ export class FactoryStore {
     for (const id of jobs.keys()) visit(id);
   }
 
+  /** Registers a project or refreshes its record. An ID stays with its repository (`moveProjects` is the one way to change it). */
   registerProject(project: Project,{ifAbsent=false}={}): void {
-    if(ifAbsent){
-      this.database.prepare('INSERT OR IGNORE INTO projects VALUES (?, ?)').run(project.id,JSON.stringify(project));
-      return;
-    }
     const row = this.database.prepare('SELECT document FROM projects WHERE id = ?').get(project.id);
     if (row) {
       const previous = JSON.parse(String(row.document)) as Project;
+      assertProjectFolder(previous,project);
+      if(ifAbsent)return;
       project={...project,modelPreferences:previous.modelPreferences??project.modelPreferences};
       if ((previous.repo !== project.repo || previous.target !== project.target) && this.list(project.id).length) {
         throw new Error('Use a new project identity when changing an existing assignment repository or target');
       }
     }
-    this.database.prepare('INSERT OR REPLACE INTO projects VALUES (?, ?)').run(project.id, JSON.stringify(project));
+    if(ifAbsent)this.database.prepare('INSERT OR IGNORE INTO projects VALUES (?, ?)').run(project.id,JSON.stringify(project));
+    else this.database.prepare('INSERT OR REPLACE INTO projects VALUES (?, ?)').run(project.id, JSON.stringify(project));
+  }
+
+  /**
+   * Moves a project whose folder was renamed or moved, with every other ID of that folder. Their goals follow: what they recorded about
+   * the old folder names the new one. The caller has established that the old folder is gone and that no unfinished goal works there.
+   */
+  moveProjects(project:Project):void{
+    this.database.exec('BEGIN IMMEDIATE');
+    try{
+      const from=this.project(project.id).repo;
+      const moved=<T extends string|undefined>(path:T):T=>(path!==undefined&&insidePath(from,path)?join(project.repo,relative(canonicalPath(from),canonicalPath(path))):path) as T;
+      for(const registered of this.projects().filter(item=>samePath(item.repo,from))){
+        const next=registered.id===project.id?project:{...registered,repo:project.repo,configFile:moved(registered.configFile)};
+        if(this.list(next.id).length)throw Error(`Project ${next.id} has legacy Runner assignments, so it cannot move. Rename its folder back to ${from}.`);
+        this.database.prepare('UPDATE projects SET document=? WHERE id=?').run(JSON.stringify(next),next.id);
+        for(const intake of this.intakes(next.id)){
+          const captured=intake.temporalProject,rules=intake.planningArchitectureRules;
+          if(captured&&!samePath(captured.repo,from))continue;
+          this.database.prepare('UPDATE intakes SET document=? WHERE id=?').run(JSON.stringify({...intake,movedTo:{repo:next.repo,configFile:next.configFile},
+            ...(intake.projectConfigFile?{projectConfigFile:moved(intake.projectConfigFile)}:{}),
+            ...(rules?{planningArchitectureRules:rules.map(([path,hash])=>[canonicalPath(moved(path)),hash])}:{}),
+            ...(captured?{temporalProject:{...captured,repo:next.repo,configFile:moved(captured.configFile)}}:{})} satisfies Intake),intake.id);
+        }
+      }
+      this.database.exec('COMMIT');
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
   /**

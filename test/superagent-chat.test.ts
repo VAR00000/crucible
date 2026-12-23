@@ -502,7 +502,8 @@ test('a reconnect keeps the chat\'s live Claude Code process and an owner comman
 });
 
 /** A connected chat on a fake sender and listing, so a rename is a change of what the listing and the sender accept. */
-function renameFixture(t:import('node:test').TestContext,{listing,accepts}:{listing:()=>{id:string;name?:string;names?:string[]}[]|undefined;accepts:()=>string[]}){
+function renameFixture(t:import('node:test').TestContext,{listing,accepts,refuse=session=>`Claude Code session ${session} not found.`}:
+  {listing:()=>{id:string;name?:string;names?:string[]}[]|undefined;accepts:()=>string[];refuse?:(session:string)=>string}){
   const state=mkdtempSync(join(tmpdir(),'hf-chat-rename-'));
   const actor={name:'lookout'};
   let now=Date.now();
@@ -510,7 +511,7 @@ function renameFixture(t:import('node:test').TestContext,{listing,accepts}:{list
   const queue=new WatchQueue(state,{autoOwnerWake:false});
   t.mock.method(queue,'verifyHooks',async()=>true);
   const delivery=new WatchDelivery(queue,{now:()=>now,retryMs:100,lookupSessions:async()=>listing(),
-    sendChat:async session=>{sent.push(session);return accepts().includes(session)?undefined:`Claude Code session ${session} not found.`;}});
+    sendChat:async session=>{sent.push(session);return accepts().includes(session)?undefined:refuse(session);}});
   t.after(async()=>{await delivery.stop();queue.close();rmSync(state,{recursive:true,force:true});});
   queue.installSuperagent({...superagentDefaults,name:actor.name,credential:'fixture',tokenHash:hashSuperagentToken('sa_'+'d'.repeat(43)),
     tool:'claude',project:'fixture',events:['banner']},now);
@@ -561,7 +562,7 @@ test('a session the listing no longer knows raises one chat-unreachable banner w
   const lines=f.queue.chatUnreachableLines();
   assert.equal(lines.length,1);
   assert.match(lines[0]!,/Claude Code session Old name not found\./);
-  assert.ok(lines[0]!.includes('crucible superagent connect --session "<current name>" --as lookout'));
+  assert.ok(lines[0]!.includes('crucible superagent connect --as lookout'));
   // The detector turns the line into exactly one banner, however many events missed their pick-up deadline.
   const view={time:new Date(f.now()).toISOString(),complete:true,active:[],uncertain:[],candidates:[dashboardBanner(lines[0]!)]};
   f.queue.observe(view);
@@ -667,4 +668,35 @@ test('a role worker starts listed under the chat connected to its goal, and star
   exemptFixtureConsistency(state,'The fixture deliberately plants a non-database queue.sqlite to prove a worker starts when the queue is unreadable.');
   await start('one');
   assert.deepEqual(listed,[['t7'],[],[]]);
+});
+
+const sharedName='Claude Code session lookout not found. 2 open sessions have that name, so no message can pick this chat. Rename one of them with /rename.';
+
+test('a send refused because several chats have the name says how to get out of it (#1043)',async t=>{
+  const {root}=fakeClaude(t,`
+    const prompt=require('node:fs').readFileSync(0,'utf8'),{session,text}=JSON.parse(prompt.slice(prompt.lastIndexOf('\\n')+1));
+    const refusal={success:false,message:"2 agents are named '"+session+"'. Re-send with the ref of the one you mean:\\n  lookout [d58583]\\n  lookout [fcd908]"};
+    for(const row of [
+      {type:'assistant',message:{content:[{type:'tool_use',name:'SendMessage',id:'send',input:{to:session,message:text}}]}},
+      {type:'user',message:{content:[{type:'tool_result',tool_use_id:'send',content:[{type:'text',text:JSON.stringify(refusal)}]}]}},
+      {type:'result',is_error:false,result:'The message was not sent.'},
+    ])console.log(JSON.stringify(row));`);
+  const send=claudeChatSender({LOCALAPPDATA:root});
+  assert.equal(await send('lookout','Crucible: test',AbortSignal.timeout(20_000)),sharedName);
+});
+
+test('two chats with one name are reported as unreachable with the way out, until one is renamed (#1043)',async t=>{
+  const listing=[{id:'stable-id',name:'lookout'},{id:'other-id',name:'lookout'}],unique=(name:string)=>listing.filter(item=>item.name===name).length===1;
+  let reads=0;
+  const f=renameFixture(t,{listing:()=>{reads++;return listing;},accepts:()=>listing.map(item=>item.name).filter(unique),refuse:()=>sharedName});
+  f.queue.connectSuperagentChat(f.actor,'lookout',undefined,'stable-id');
+  f.emit('while both have the name');
+  await f.delivery.pump();
+  assert.equal(reads,1,'no second look for another name: a failed one would count the chat as gone and drop what waits for it');
+  assert.match(f.queue.chatUnreachableLines()[0]!,/Superagent lookout chat is unreachable\. .*Rename one of them with \/rename\./);
+  listing[0]!.name='Nightwatch';
+  f.tick(60*60_000);
+  await f.delivery.pump();
+  assert.deepEqual(f.queue.chatUnreachableLines(),[]);
+  assert.equal(f.queue.superagents.registrations()[0]!.chat!.session,'Nightwatch');
 });

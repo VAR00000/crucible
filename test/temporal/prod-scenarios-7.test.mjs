@@ -3,11 +3,15 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {watchObservation} from '../../src/superagent/watch-events.ts';
 import {execFileSync} from 'node:child_process';
+import {randomBytes,randomUUID} from 'node:crypto';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import * as activities from '../../src/temporal/activities.mjs';
 import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
 import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
+import {WatchDelivery} from '../../src/superagent/watch-delivery.ts';
+import {hashSuperagentToken,superagentDefaults} from '../../src/superagent/superagent-queue.ts';
+import {cliDouble} from '../superagent-fixture.ts';
 import {scenario,src,routeQuestion,goAsk,brief,withWorker} from './prod-harness.mjs';
 
 // Production scenarios, continued from prod-scenarios-6.test.mjs.
@@ -32,7 +36,7 @@ test('prod scenario: intake as an identity whose chat session is gone warns, mar
     const started=await s.superagent(['intake',s.config,s.request,'--json']);
     const document=JSON.parse(started.stdout);
     assert.equal(document.warnings?.length,1,started.stdout);
-    assert.match(document.warnings[0],/crucible superagent connect --session "<this chat's current session name>" --as lookout/);
+    assert.match(document.warnings[0],/crucible superagent connect --as lookout/);
     assert.match(document.warnings[0],/Earlier session/);
     assert.equal(s.store.intakes().length,1,'the intake is not refused');
 
@@ -56,7 +60,7 @@ test('prod scenario: intake as an identity whose chat session is gone warns, mar
     const delegated=await s.superagent(['delegate',planned.id,String(s.store.intake(planned.id).revision)]);
     const delegation=JSON.parse(delegated.stdout);
     assert.equal(delegation.warnings?.length,1,delegated.stdout);
-    assert.match(delegation.warnings[0],/crucible superagent connect --session/);
+    assert.match(delegation.warnings[0],/crucible superagent connect --as lookout/);
 
     // Connected to the current session, the next intake carries no warning.
     s.queue.connectSuperagentChat({name:s.name},'Current session',undefined,'current-session-id');
@@ -145,3 +149,54 @@ for(const tool of ['claude','codex','copilot'])
       assert.ok(view);
     });
   });
+
+// Dev #1043 (owner report, 2026-12-22): naming a chat confused the superagent about who it is. In a chat renamed like another superagent, the agent took
+// that name as its identity after a restart, connected as it, and left its own identity's holds to no one.
+test('prod scenario: a chat renamed like another superagent stays the superagent it was connected as and keeps receiving its holds (#1043)',{timeout:300_000},async t=>{
+  const s=await scenario(t),here='owner-chat-id',listing=join(s.state,'sessions.json');
+  const rename=name=>writeFileSync(listing,JSON.stringify([{id:here,name}]));
+  const inChat=(name,token)=>{
+    const run=cliDouble(s.state,{'./superagent-chat.ts':`import {readFileSync} from 'node:fs';
+      const sessions=()=>JSON.parse(readFileSync(${JSON.stringify(listing)},'utf8'));
+      export const claudeChatSessions=()=>async()=>sessions();
+      export const claudeChatSender=()=>async session=>sessions().some(item=>item.name===session)?undefined:'Claude Code session '+session+' not found.';`},
+    token,s.state,{CLAUDECODE:'1',CLAUDE_CODE_SESSION_ID:here});
+    return (...args)=>run([...args],name);
+  };
+  const [boss,reviewer]=['boss','reviewer'].map(name=>{
+    const token='sa_'+randomBytes(32).toString('base64url');
+    s.queue.installSuperagent({...superagentDefaults,name,credential:randomUUID(),tokenHash:hashSuperagentToken(token),tool:'claude',project:'sample'});
+    return inChat(name,token);
+  });
+  const ok=result=>{assert.equal(result.status,0,result.stderr);return JSON.parse(result.stdout);};
+  rename('My chat');
+  assert.equal(ok(boss('superagent','connect','--json')).session,'My chat');
+
+  // The owner renames the chat to the other superagent's name. Its agent restarts and takes that name for its own.
+  rename('reviewer');
+  const mistaken=reviewer('superagent','connect','--json');
+  assert.equal(mistaken.status,1,mistaken.stdout);
+  assert.match(mistaken.stderr,/This chat is superagent boss: use --as boss\./);
+  const setup=ok(reviewer('setup','status','sample','--json'));
+  assert.match(setup.superagent.chat.reason,/^This chat is superagent boss: use --as boss\./);
+  assert.deepEqual(ok(boss('superagent','connect','--json')).session,'reviewer');
+  const chats=()=>Object.fromEntries(s.queue.superagents.registrations().map(item=>[item.name,item.chat?.session]));
+  assert.deepEqual(chats(),{boss:'reviewer',lookout:undefined,reviewer:undefined});
+
+  // Renamed again, the next question still reaches this chat, for the identity it has had all along.
+  rename('Night shift');
+  s.queue.verifyHooks=async()=>true;
+  const sent=[],delivery=new WatchDelivery(s.queue,{retryMs:10,lookupSessions:async()=>JSON.parse(readFileSync(listing,'utf8')),
+    sendChat:async(session,text)=>{sent.push([session,text]);return undefined;}});
+  t.after(()=>delivery.stop());
+  await withWorker(s,async()=>{
+    s.replies.push({message:routeQuestion,notes:'Suggest a route.',ready:false,ownerPending:true});
+    await s.owner(['intake',s.config,s.request,'--json']);
+    await s.poll();
+    await delivery.pump();
+    const [session,text]=sent.at(-1)??[];
+    assert.equal(session,'Night shift');
+    assert.match(text,/superagent claim .* --as boss/);
+    assert.deepEqual(chats(),{boss:'Night shift',lookout:undefined,reviewer:undefined});
+  });
+});

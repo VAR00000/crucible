@@ -2,7 +2,7 @@ import './require-harness.ts';
 import {dashboardNodeOptions} from '../src/dashboard/dashboard-runtime.ts';
 import assert from 'node:assert/strict';
 import childProcess,{execFile,spawn} from 'node:child_process';
-import {existsSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import fs,{existsSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {syncBuiltinESMExports} from 'node:module';
 import {basename,dirname,join,resolve} from 'node:path';
@@ -122,8 +122,12 @@ test('a wrapper with unreadable membership leaves the job and scratch in place',
  writeFileSync(join(run.root,'start'),gate);
  writeFileSync(join(run.temporary,'started.json'),JSON.stringify({id:job,wrapperPid:member.pid,wrapperIdentity:member.identity}));
  writeFileSync(join(run.temporary,'check-owner.json'),JSON.stringify({owner:gate}));
- const executeSync=childProcess.execFileSync;
- const mock=t.mock.method(childProcess,'execFileSync',(file:string,args?:string[],...options:unknown[])=>{
+ const executeSync=childProcess.execFileSync,readSync=fs.readFileSync;
+ // Windows asks a helper for the membership, Linux reads the job's own record (#1096).
+ const mock=process.platform==='linux'?t.mock.method(fs,'readFileSync',(...input:unknown[])=>{
+  if(String(input[0]).includes(job))throw Error('Fixture membership probe denied');
+  return Reflect.apply(readSync,fs,input);
+ }):t.mock.method(childProcess,'execFileSync',(file:string,args?:string[],...options:unknown[])=>{
   if(args?.[0]==='member'&&args[1]===job)throw Error('Fixture membership probe denied');
   return Reflect.apply(executeSync,childProcess,[file,args,...options]);
  });

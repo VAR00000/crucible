@@ -19,6 +19,7 @@ import {WatchDelivery} from '../src/superagent/watch-delivery.ts';
 import {hashSuperagentToken,superagentDefaults} from '../src/superagent/superagent-queue.ts';
 import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
 import {administrators,assertProtectedWatcher,database,goal,hold,now,readWatchAcl,sandboxGroup,selectHookFixtureRoot,snapshot,up,watchAcl,watchCli,watchHookState,watchState as state} from './watch-fixtures.ts';
+import {registerProject} from './superagent-fixture.ts';
 
 test('hook fixtures use the first private root in temp, LocalAppData, checkout order',()=>{
   const roots=['temp','local','checkout'] as const;
@@ -708,6 +709,26 @@ test('a late registration receives each open hold and follows the live stream',a
   } finally {queue.close();}
 });
 
+// Live run, day 6: a detector reading that began before a question was applied after it, closed the question as handled and
+// opened it again as a replay, so the superagent left it alone.
+test('a reading that began before a hold was raised neither closes nor replays it (#1126)',async t=>{
+  const queue=new WatchQueue(state(t)),start=Date.now(),at=(seconds:number)=>new Date(start+seconds*1000).toISOString();
+  const reading=(seconds:number,goals:Parameters<typeof snapshot>[0])=>queue.observe({...snapshot(goals),time:at(seconds)});
+  const events=()=>queue.superagents.snapshot(start+60_000).events.filter(item=>item.event.kind==='needs-owner');
+  try{
+    queue.register({name:'reader'});
+    reading(0,[goal('g','p')]);
+    reading(7,[hold('H1')]);
+    reading(1,[goal('g','p')]);
+    assert.deepEqual(events().map(item=>item.status==='handled'),[false],'the older reading leaves the question open');
+    reading(12,[hold('H1')]);
+    assert.equal(events().length,1,'the next reading does not raise it again');
+    assert.equal((await queue.wait('reader',{timeoutMs:0}))?.kind,'needs-owner');
+    reading(20,[goal('g','p')]);
+    assert.deepEqual(events().map(item=>item.status==='handled'),[true],'a later reading without it closes it');
+  }finally{queue.close();}
+});
+
 test('restart reconciles known endings and expired history before emitting idle',async t=>{
   const directory=state(t);
   let queue=new WatchQueue(directory);
@@ -994,6 +1015,8 @@ test('watch CLI uses only its own state and returns a single JSON line or nothin
   const directory=state(t),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
   const run=(...args:string[])=>promisify(execFile)(process.execPath,['--no-warnings',cli,'watch',...args,'--state',directory],{timeout:8000});
   assert.equal((await run('wait','--name','implicit','--timeout','0','--no-detector-check')).stdout,'');
+  assert.equal(existsSync(join(directory,'factory.sqlite')),false);
+  registerProject(directory,'p');
   await run('register','--name','scoped','--project','p','--events','needs-owner,progress');
   const queue=new WatchQueue(directory);
   try {queue.reportDetector();queue.observe(snapshot([hold('H1')]));} finally {queue.close();}
@@ -1005,7 +1028,6 @@ test('watch CLI uses only its own state and returns a single JSON line or nothin
   assert.equal((await run('wait','--name','scoped','--timeout','0')).stdout,'');
   assert.deepEqual(JSON.parse((await run('list')).stdout).map((item:{name:string})=>item.name),['implicit','scoped']);
   await run('unregister','--name','scoped');
-  assert.equal(existsSync(join(directory,'factory.sqlite')),false);
 });
 
 test('watch register preserves help flags passed to the executable after --',async t=>{

@@ -30,6 +30,7 @@ import {readRemoteWriterRequests} from '../superagent/watch-queue.ts';
 import {remoteWriterFallbackFile} from '../agents/remote-writer.ts';
 import {RepositoryOwnership} from '../state/repository-ownership.ts';
 import {ticketCloseFailure,type TicketBinding} from '../work/tickets.ts';
+import {missingProjectFolder,projectLabel} from '../state/project-identity.ts';
 import {boundTicketIdentity} from '../project/tracker.ts';
 import type {GoalOutcomeReceipt} from '../work/assignment-result.ts';
 import {ticketDecisions,ticketLedgerName} from '../work/ticket-verdict.ts';
@@ -86,6 +87,15 @@ function json<T>(path:string):T|undefined {
     if (statSync(path).size>4*1024*1024) return;
     return JSON.parse(readFileSync(path,'utf8').replace(/^﻿/,''));
   } catch {return;}
+}
+/** The wait that a worker records in its directory until it ends: its provider's usage limit, or no connection to it. */
+export function providerWait(directory:string):TimedEvent|undefined {
+  const wait = json<{provider?:string;reason?:string;offline?:boolean;resumeAt?:string;since?:string;attempt?:number}>(join(directory,'provider-wait.json'));
+  const ended = json<{attempt?:number}>(join(directory,'provider-wait-ended.json'));
+  if (!wait?.attempt || wait.attempt<=(ended?.attempt??0)) return;
+  const cause = wait.offline ? (wait.provider==='codex'?'Codex':'Claude')+' cannot be reached: ' : 'Provider usage limit: ';
+  return {stage:'Waiting',directory,...(validTime(wait.since)?{at:wait.since}:{}),detail:cause+(wait.reason??'reached'),
+    ...(wait.offline?{offline:true}:{}),...(validTime(wait.resumeAt)?{resumeAt:wait.resumeAt}:{})};
 }
 /** A finished check's retained report never changes, so its reading is kept per directory. */
 const checkMeasures=new Map<string,CheckMeasure|null>();
@@ -870,7 +880,7 @@ export class DashboardData {
     checkTrends(current);
     const selected=current.filter(goal=>goal.admitted||goal.turns.length||goal.pending||goal.starting||goal.startWait||goal.deliveryStartProblem||
       goal.caseHold||goal.caseOverrides?.length||
-      goal.continuedDependants&&goal.ready);
+      goal.ready&&(goal.continuedDependants||goal.ticketsTaken));
     const goals=selected.map(goal=>goalView(goal,at));
     const expires=selected.reduce((expiry,goal)=>Math.min(expiry,goalViewExpiry(goal,at)),Infinity);
     if(reuse)this.classified={facts,changes,goals,at,expires};
@@ -1073,10 +1083,10 @@ export class DashboardData {
       }
       if(!options.readOnly&&(!reuse||this.needsRetention))this.needsRetention=!this.retain();
       const log=readWorkerLog(this.state);
-      const health:Health = {temporal:this.health.unavailable?'down':this.health.value?'up':'unknown',worker,longPathWarning:this.longPathWarning,watcherWarning,
+      const health:Health = {temporal:this.health.unavailable?'down':this.health.value?'up':'unknown',temporalAddress:this.runtime.address,worker,longPathWarning:this.longPathWarning,watcherWarning,
         workerRecovery:worker==='down'?this.recovery:undefined,lastWorkerExit:lastWorkerExit(log.events,{includeClean:false}),
         workerLogWarning:log.unavailable?'Worker log unavailable.':undefined};
-      const names = new Map(projects.map(project=>[project.id,basename(project.repo)||project.id]));
+      const names = new Map(projects.map(project=>[project.id,projectLabel(project)]));
       const sampled=Date.now();
       const bindings=store.dashboardTickets();
       const facts=await this.readFacts(store,intakes,projects,names,bindings,reuse,sampled,watchOnly);
@@ -1100,7 +1110,7 @@ export class DashboardData {
       if(!options.copiedState)try{
         this.costHolds=openCostHolds(this.state);
         budgetBanners=readCostLedger(this.state,ledger=>costBanners(ledger,normalizedCostState(this.state),new Date(sampled).toISOString(),
-          projects.map(project=>canonicalPath(project.repo))))??[];
+          projects.map(project=>canonicalPath(project.repo)),new Set([...goals.filter(goal=>goal.endedAt||goal.hidden),...intakes.filter(intake=>intake.dashboardDismissedAt)].map(goal=>goal.id))))??[];
       }catch{budgetBanners=['Agent spend is unavailable.'];}
       const spend=options.copiedState?undefined:this.spendByGoal(store,intakes,sampled);
       const context={budgetBanners,...(spend?{spend}:{}),...(this.costHolds.length?{costHolds:this.costHolds}:{}),state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
@@ -1111,8 +1121,9 @@ export class DashboardData {
           const file = projectFile(this.state,project);
           let configured=project;
           if(file)try{configured=loadProject(file,undefined,this.state);}catch{/* Keep the registered project visible. */}
-          const warnings=projectSetupFindings(configured,await projectSetupFiles(configured.repo)).map(finding=>finding.line);
-          const summary={id:project.id,name:names.get(project.id)!,...(warnings.length?{warnings}:{})};
+          const missing=missingProjectFolder(project);
+          const warnings=missing?[missing]:projectSetupFindings(configured,await projectSetupFiles(configured.repo)).map(finding=>finding.line);
+          const summary={id:project.id,name:names.get(project.id)!,...(warnings.length?{warnings}:{}),...(missing?{missing:true as const}:{})};
           if(options.readOnly)return summary;
           // The scheduler's last decision for this project, while it is recent.
           const scheduled = readParallelism(this.state,project.id), fresh = scheduled && Date.now()-Date.parse(scheduled.at)<10*60_000;
@@ -1307,13 +1318,10 @@ export class DashboardData {
         const evidence = repairEvidence(directory);
         if (evidence) repairs.push({round:index+1,at:events.find(event=>event.directory===directory&&event.stage==='Working')?.at,...evidence});
       });
-      // A worker waiting for its provider's usage limit records it; the dashboard shows the wait and its reset.
       const working = events.at(-1);
       if (report?.status==='RUNNING' && !receipt && working && contains(native,working.directory)) {
-        const wait = json<{reason?:string;resumeAt?:string;since?:string;attempt?:number}>(join(working.directory,'provider-wait.json'));
-        const ended = json<{attempt?:number}>(join(working.directory,'provider-wait-ended.json'));
-        if (wait?.attempt && wait.attempt>(ended?.attempt??0)) events.push({stage:'Waiting',directory:working.directory,
-          ...(validTime(wait.since)?{at:wait.since}:{}),detail:'Provider usage limit: '+(wait.reason??'reached'),...(validTime(wait.resumeAt)?{resumeAt:wait.resumeAt}:{})});
+        const wait = providerWait(working.directory);
+        if (wait) events.push(wait);
       }
       const last = events.at(-1);
       // Every live invocation of this ticket, the Developer's delegated team members included.
@@ -1426,6 +1434,7 @@ export class DashboardData {
       ...(intake.release?{release:intake.release}:{}),
       ...(intake.continuationOf?{continuationOf:intake.continuationOf}:{}),
       ...(intake.continuedDependantsOf?{continuedDependants:true}:{}),
+      ...(intake.ticketsTaken?{ticketsTaken:true}:{}),
       ...(workers.length?{workers}:{}),
       pending:intake.pending,planningClosed:!!intake.temporalTurn?.runId&&
         (this.turnEnds.has(intake.temporalTurn.runId)||this.turnMissing.has(intake.temporalTurn.runId)),

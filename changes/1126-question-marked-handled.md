@@ -1,0 +1,1 @@
+- On a busy machine a new question could be marked as handled the moment it was asked, so the superagent never answered it. It stays open now (#1126).

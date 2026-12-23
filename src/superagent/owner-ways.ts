@@ -33,7 +33,7 @@ export async function continueDependants(state:string,store:FactoryStore,goal:st
   const offer=dependentOffers(store,store.intakes(rerun.project),runId=>reports?.[runId]?.value).get(rerun.id);
   if(!offer||'reason' in offer)throw Error(offer&&'reason' in offer?offer.reason:'This goal has no dependent tickets waiting to continue.');
   const result=await performAction(state,{kind:'continue-dependants',intake:rerun.id,offer:offer.summary.id},{launch:async([,id,revision])=>
-    ownerStartsPlan(state,store,id!,false,ownerStart=>delegateSelectedTemporalIntake(store,state,id!,Number(revision),yolo,false,ownerStart),by)});
+    ownerStartsPlan(state,store,id!,false,()=>delegateSelectedTemporalIntake(store,state,id!,Number(revision),yolo,false,true),by)});
   if(!result.ok)throw Error(result.message);
   return result.message;
 }

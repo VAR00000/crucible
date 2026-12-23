@@ -28,10 +28,10 @@ test('a ready machine has no missing prerequisites',()=>{
 });
 
 test('each missing prerequisite is one actionable sentence',()=>{
-  assert.deepEqual(missingPrerequisites(configuration,env,tools({coreRunning:false})),['Herdr Core is not running; start the Herdr app, then run crucible again.']);
+  assert.deepEqual(missingPrerequisites(configuration,env,tools({coreRunning:false}),'win32'),['Herdr Core is not running; start the Herdr app, then run crucible again.']);
   assert.ok(missingPrerequisites(configuration,env,tools({core:false}))[0]!.startsWith(`Herdr Core is not installed (expected ${defaultHerdrCorePath(env)}); install Herdr`));
-  assert.deepEqual(missingPrerequisites(configuration,env,tools({docker:'down'})),['Docker is not running; start Docker Desktop (it runs the local Temporal server), then run crucible again.']);
-  assert.match(missingPrerequisites(configuration,env,tools({docker:'missing'}))[0]!,/^Docker is not installed or not on PATH/);
+  assert.deepEqual(missingPrerequisites(configuration,env,tools({docker:'down'}),'win32'),['Docker is not running; start Docker Desktop (it runs the local Temporal server), then run crucible again.']);
+  assert.match(missingPrerequisites(configuration,env,tools({docker:'missing'}),'win32')[0]!,/^Docker is not installed or not on PATH/);
   assert.deepEqual(missingPrerequisites(configuration,env,tools({claude:'missing'})),['The configured claude CLI is not installed or not on PATH; install it, then run crucible again.']);
   assert.deepEqual(missingPrerequisites(configuration,env,tools({claude:'out'})),['The claude CLI is not signed in; run claude auth login, then run crucible again.']);
 });
@@ -53,4 +53,14 @@ test('Claude requires a successful status command and an explicit signed-in resu
       'Could not verify Claude sign-in. Run claude auth status --json and resolve the error before restarting Crucible.',
     ]);
   }
+});
+
+test('on Linux the fixes name Docker Engine and the Herdr Core server, not the desktop apps',()=>{
+  const found=[{coreRunning:false,docker:'down' as const},{docker:'missing' as const}]
+    .flatMap(state=>missingPrerequisites(configuration,env,tools(state),'linux'));
+  assert.deepEqual(found,[
+    `Herdr Core is not running; run ${defaultHerdrCorePath(env)} server start, then run crucible again.`,
+    'Docker is not running or this user may not use it (it runs the local Temporal server); run sudo systemctl start docker, check your docker group, then run crucible again.',
+    'Docker is not installed or not on PATH; install Docker Engine (it runs the local Temporal server), then run crucible again.',
+  ]);
 });

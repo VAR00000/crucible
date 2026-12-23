@@ -26,6 +26,7 @@
   <link rel="apple-touch-startup-image" href="/splash/splash-1290x2796-dark.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
   <link rel="apple-touch-startup-image" href="/splash/splash-1320x2868-dark.png" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
   <script src="/boot.js"></script>
+  <link rel="preload" href="/fonts/source-serif-4-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/dashboard.css">
   <link rel="stylesheet" href="/desktop.css">
   <script type="module" src="/dashboard.js"></script>
@@ -44,10 +45,14 @@
       <div class="top-tools">
         <span id="updated" class="updated" role="status" aria-live="polite" data-state="connecting">Connecting…</span>
         <span id="as-of" class="as-of" hidden></span>
-        <button type="button" id="notification-settings" class="ghost" aria-haspopup="dialog" hidden>Notifications</button>
+        <button type="button" id="bell" class="ghost" aria-haspopup="dialog" aria-label="Notifications" title="Notifications" hidden>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.5a6 6 0 0 1 12 0c0 4.6 1.9 6.2 1.9 7H4.1c0-.8 1.9-2.4 1.9-7Z"/><path d="M10 19.7a2.2 2.2 0 0 0 4 0"/></svg>
+          <span id="bell-count" aria-hidden="true" hidden></span>
+        </button>
         <details class="help" id="help"><summary aria-label="How to read this"><span>How to read this</span><span class="help-symbol" aria-hidden="true">?</span></summary>
           <div class="help-panel" role="note">
             <p><strong>Now</strong> shows what needs you, what's running, what's next and what was delivered in the last 24 hours. Tap a row for its details.</p>
+            <p>The bell holds the warnings and its number counts them. When work can't run or this page can't be trusted, the number turns red and the status beside it says why.</p>
             <p>A green tick marks a passed step, a red cross marks a rejection or failure, and a pulsing blue dot marks a running step. Amber means waiting for you. A grey dot marks a proposal or a step with no recorded result. A hollow circle marks a step still ahead.</p>
             <p>Grey connectors join reached steps within a round. Each attempt has its own labelled lane; triage, your decision and a re-check stay in the attempt they followed. A grey square marks a step that was stopped, with the reason. The current step carries the ticket's status. Open a rejection to read its evidence.</p>
             <dl>
@@ -60,7 +65,8 @@
               <dt>Temporal run</dt><dd>The raw run history in Temporal, the engine that runs the factory durably.</dd>
             </dl>
             <div class="desk-help">
-              <p>On desktop, sort by a column heading. Use / to search, J and K to move, Enter to open, and Esc to close. On Projects, drag to pan and use the zoom buttons or Ctrl+wheel.</p>
+              <p>On desktop, sort by a column heading. Use / to search, J and K to move, Enter to open, and Esc to close.</p>
+              <p>On Projects, drag to move the graph, pinch or Ctrl+wheel to zoom, and tap a ticket for its card. The ring round a ticket grows with each step and closes when it merges.</p>
             </div>
           </div>
         </details>
@@ -69,7 +75,7 @@
     </div>
   </header>
   </div>
-  <div id="banners" class="banners" role="alert"></div>
+  <p id="new-warning" class="visually-hidden" role="alert"></p>
   <main id="main" tabindex="-1">
     <section id="signedout" class="card signed-out" role="alert" hidden></section>
     <section id="readonly" class="card signed-out" role="status" hidden></section>
@@ -87,13 +93,35 @@
     </div>
   </div>
   <div id="boot" class="boot" role="status" aria-live="polite">
-    <img class="boot-mark" src="/logo-128.png" width="64" height="64" alt="">
-    <span class="boot-bar" aria-hidden="true"><span></span></span>
+    <img class="boot-mark" src="/logo-128.png" width="58" height="58" alt="">
+    <svg class="boot-art" viewBox="0 0 120 148" width="120" height="148" aria-hidden="true">
+      <defs>
+        <linearGradient id="boot-melt" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="2" y2="116"><stop offset="0" stop-color="#ff965e"/><stop offset="1" stop-color="#82bcff"/></linearGradient>
+        <radialGradient id="boot-halo"><stop offset="0" stop-color="#82bcff" stop-opacity=".5"/><stop offset="1" stop-color="#82bcff" stop-opacity="0"/></radialGradient>
+        <radialGradient id="boot-ball" cx=".34" cy=".3" r=".75"><stop offset="0" stop-color="#fff"/><stop offset=".5" stop-color="#82bcff"/></radialGradient>
+      </defs>
+      <g class="boot-threads" stroke="url(#boot-melt)">
+        <path pathLength="1" stroke-width="1.7" stroke-opacity=".95" d="M60 2C48 34 92 58 60 124"/>
+        <path pathLength="1" stroke-width="1.1" stroke-opacity=".7" d="M60 2C112 14 108 78 60 124"/>
+        <path pathLength="1" stroke-width="1" stroke-opacity=".5" d="M60 2C70 46 8 84 60 124"/>
+        <path pathLength="1" stroke-width="1.2" stroke-opacity=".6" d="M60 2C26 18 74 62 60 124"/>
+        <path pathLength="1" stroke-width=".9" stroke-opacity=".5" d="M60 2C72 52 122 92 60 124"/>
+        <path pathLength="1" stroke-width="1" stroke-opacity=".6" d="M60 2C84 30 30 52 60 124"/>
+      </g>
+      <circle class="boot-halo" cx="60" cy="124" r="34"/>
+      <circle class="boot-rail" cx="60" cy="124" r="15"/>
+      <circle class="boot-ring" pathLength="1" transform="rotate(-90 60 124)" cx="60" cy="124" r="15"/>
+      <circle class="boot-ball" cx="60" cy="124" r="8.5"/>
+    </svg>
     <p id="boot-status" class="boot-status">Loading…</p>
     <button type="button" id="boot-retry" class="primary" hidden>Retry</button>
   </div>
   <dialog id="notifications" class="notification-dialog" aria-labelledby="notification-title">
     <div class="card-head"><h2 id="notification-title">Notifications</h2><button type="button" class="secondary" id="notification-close">Close</button></div>
+    <p id="new-warning-open" class="visually-hidden" role="alert"></p>
+    <ul id="warnings" class="warnings"></ul>
+    <p id="no-warnings" class="muted">No warnings.</p>
+    <details id="notification-push" class="notification-push" hidden><summary>Send notifications to your devices</summary>
     <p class="muted small">On iPhone or iPad, add Crucible to the Home Screen, open it there, and sign in before enabling notifications.</p>
     <div id="notification-enable" class="notification-enable" hidden>
       <label>Device name <input id="notification-name" maxlength="60" placeholder="Phone"></label>
@@ -101,6 +129,7 @@
     </div>
     <p id="notification-message" class="small" role="status"></p>
     <div id="notification-devices"></div>
+    </details>
   </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <footer id="state" class="state"></footer>

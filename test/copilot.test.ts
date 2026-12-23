@@ -93,6 +93,17 @@ test('resuming a native conversation preserves its Copilot model and reasoning s
   assert.ok(!args.includes('--disable-mcp-server'),'The foreground keeps user-configured integrations');
 });
 
+test('the default Copilot command is the one this platform installs',t=>{
+  const previous=process.env.COPILOT_EXECUTABLE;
+  delete process.env.COPILOT_EXECUTABLE;
+  t.after(()=>{if(previous!==undefined)process.env.COPILOT_EXECUTABLE=previous;});
+  const snapshot=captureInstructions(mkdtempSync(join(tmpdir(),'crucible-copilot-default-')));
+  const job={id:'job',outcome:'Fixture',effect:'change' as const,instructions:snapshot,acceptance:['done'],
+    workspace:{path:process.cwd(),branch:'factory/fixture',base:'a'.repeat(40)}};
+  const launch=copilotCommand('developer',job as never,{id:'fixture',repo:process.cwd(),target:'main',checks:[]});
+  assert.equal(launch.executable,process.platform==='win32'?'copilot.exe':'copilot');
+});
+
 test('role presets reach developer, verifier and both orchestrator launch paths',()=>{
   const saved={model:process.env.HERDR_FACTORY_MODEL,reasoning:process.env.HERDR_FACTORY_REASONING_EFFORT};
   delete process.env.HERDR_FACTORY_MODEL;delete process.env.HERDR_FACTORY_REASONING_EFFORT;

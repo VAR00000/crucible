@@ -295,7 +295,7 @@ test('Codex discovers the brief and both plan locations while Factory validates 
    {result:{...args.result,brief:{...brief,acceptance:['  ']}},error:/Settled intake needs/,shapeInvalid:true},
    {result:{...args.result,plan:[{...item,covers:[]}]},error:/valid goal criterion indices/,shapeInvalid:true},
    {result:{...args.result,plan:[{...item,covers:[1]}]},error:/valid goal criterion indices/,shapeInvalid:false},
-   {result:{...args.result,plan:[{...item,dependencies:[{on:'missing',reason:'Imports the invoice module'}]}]},error:/dependency is unknown/,shapeInvalid:false},
+   {result:{...args.result,plan:[{...item,dependencies:[{on:'missing',reason:'Imports the invoice module'}]}]},error:/Ticket "[^"]+" depends on "missing", which is no ticket of this plan/,shapeInvalid:false},
    {result:{...args.result,plan:{item}},error:/independently verifiable outcomes/,shapeInvalid:true},
    {result:{...args.result,brief:{...brief,plan:[{...item,key:'other'}]}},error:/conflicting plans/,shapeInvalid:false},
   ].entries()){

@@ -60,7 +60,7 @@ export function findCliExecutable(cli:CliBackend,options:CliDiscoveryOptions={})
  throw Error(`${cli} CLI is unavailable`);
 }
 
-/** Linux development: the first executable on PATH; an npm Codex launcher resolves to its native payload. */
+/** Linux: the first executable on PATH; an npm Codex launcher resolves to its native payload. */
 function findLinuxCliExecutable(cli:CliBackend,options:CliDiscoveryOptions):string{
  const search=(path:string|undefined)=>{
   for(const directory of (path??'').split(delimiter).filter(Boolean)){

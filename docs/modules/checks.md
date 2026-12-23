@@ -29,3 +29,8 @@ check: test/remote-ci.test.ts "only the exact temporary ref is pushed and cleanu
 **Unknown spend is shown as unknown.** Usage a provider did not report or that has no price is never counted as free.
 check: test/cost-budget.test.ts "a run that ends without reported usage counts as usage unknown, apart from runs still in flight (#795)"
 check: test/cost-budget.test.ts "a dollar limit warns once a day about usage it cannot price instead of treating it as free"
+
+## CHECKS-006
+
+**An approved rule change belongs to the rule, not to its number.** Numbers shift when rules are added or removed. The approval follows the rule's name, and it ends when the rule is gone.
+check: test/invariant-verdict.test.ts "an approved rule change follows its rule when the numbers shift, and never passes to another rule (#1048)"

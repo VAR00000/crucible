@@ -21,6 +21,7 @@
     "scripts/install-environment.mjs",
     "scripts/public-scan.mjs",
     "scripts/windows-job.cs",
+    "scripts/windows-tray.cs",
     "dist/src/",
     "!dist/src/temporal/",
     "dist/release.json",

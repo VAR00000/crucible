@@ -394,7 +394,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
       events:[event('Working',80),event('Rejected',60,'w/verifier'),event('Triage',3,'w/triage'),event('NeedsOwner',1)]})]});
   const askingForRule = {...asking,outcomes:asking.outcomes.map(item=>({...item,needs:{...item.needs!,ask:{
     ...ask,ruleCard:{summary:['Secrets in imported text kept getting through.','Check imported text for three supported forms.',
-      'Would refuse: files that contain a password.'] as [string,string,string],why:'The proposal still needs an independent check.',
+      'Would refuse: files that contain a password.'] as [string,string,string],why:'This proposal needs your decision.',
     fullRule:'Check only the three supported forms.\n\n'+('A long description of how the rule applies near the limit. '.repeat(28))+'End of rule.'},
     suggestions:[{...ask.suggestions[0]!,label:'Use the proposed rule',why:'Gives the work a concrete rule.',consequence:'Apply the proposed limit.'},
       {...ask.suggestions[1]!,label:'Keep trying under the current wording',consequence:'Work may stop again.'}]}}}))};

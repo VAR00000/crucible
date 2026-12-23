@@ -16,6 +16,9 @@ import {describeTrackerScope,trackerScopeCommand} from './project/tracker-scope.
 import {inferAzureScope} from './project/tracker-scope-inference.ts';
 import {resolvePermissions} from './guard/permissions.ts';
 import {factoryHome,globalConfigFile} from './platform/state-home.ts';
+import {samePath} from './platform/path-identity.ts';
+import {registeredProjects} from './dashboard/dashboard-project.ts';
+import {assertProjectFolder,freeProjectId} from './state/project-identity.ts';
 import type {ProjectDefaults} from './platform/installation-profile.ts';
 
 export interface InitOptions {
@@ -98,6 +101,11 @@ const pathKey = (path: string) => {
   return process.platform === 'win32' ? real.toLowerCase() : real;
 };
 
+function existingId(file: string | undefined): string | undefined {
+  try { const id: unknown = file && JSON.parse(readFileSync(file, 'utf8')).id; return typeof id === 'string' && id ? id : undefined; }
+  catch { return undefined; /* --force rewrites a damaged file. */ }
+}
+
 /** Makes a directory ready for the Factory: a Git repository with a commit, crucible.json and, if missing, AGENTS.md. */
 export async function initRepository(options: InitOptions): Promise<InitResult> {
   const env = options.env ?? process.env, repo = resolve(options.directory);
@@ -119,10 +127,12 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
   if (top?.ok && pathKey(top.out) !== pathKey(repo)) throw Error(`${repo} is inside the Git repository ${top.out}; run init at that repository's root or in a directory outside it.`);
   const file = join(repo, configFile), legacy = join(repo, LEGACY_PROJECT_FILE), messages: string[] = [];
   const existing = [file, legacy].find(path => existsSync(path));
+  const projects = options.state ? registeredProjects(options.state) : [];
   if (existing && !options.force) {
     const config=JSON.parse(readFileSync(existing,'utf8'));
     const project=projectSetupConfiguration(existing,config);
     assertNotFactoryRepository(project.repo,undefined,false,options.state);
+    assertProjectFolder(projects.find(item=>item.id===config.id),{id:config.id,repo:project.repo});
     const findings=projectSetupFindings(project,await projectSetupFiles(project.repo,env));
     const plan=options.dryRun?{target:config.target,commitFiles:[],initializeGit:false,
       permissions:{yolo:config.permissions?.yolo??options.yolo??true}}:undefined;
@@ -180,8 +190,13 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     }
   }
   const suggestions=listing.files&&existingCode?suggestQualityChecks(repo,listing.files):[];
+  // The ID stays with the project when its file is rewritten. The folder's name only suggests one, and another folder may have used it (#1045).
+  const kept = options.id ?? existingId(existing) ?? projects.find(project=>samePath(project.repo,repo)&&project.target===target.out&&project.targetSource!=='checkout')?.id;
+  const suggested = basename(repo).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
+  const id = kept ?? freeProjectId(suggested,projects);
+  assertProjectFolder(projects.find(project=>project.id===id),{id,repo});
+  if (!kept && id !== suggested) messages.push(`The project ID is ${id}, because ${suggested} already belongs to ${projects.find(project=>project.id===suggested)?.repo}. Choose another with --id.`);
   const bootstrap = !checks.length;
-  const id = options.id ?? (basename(repo).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project');
   const config = {id, repo: '.', target: target.out, checks, ...(bootstrap ? {bootstrap: true} : {}),
     ...(tracker.type !== 'none' || options.defaults ? {tracker} : {}), intake: {workflow: 'suggest'},
     ...(options.defaults ? {parallelism: options.defaults.parallelism, review: options.defaults.review,

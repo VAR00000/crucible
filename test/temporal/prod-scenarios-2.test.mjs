@@ -38,8 +38,6 @@ import {assertDelivering,brief,goAsk,grantedRequest,routeQuestion,scenario,withW
 // reviewer is now asked once to resubmit; if it still omits them, the hold names the fields and the reviewer run, and offers to
 // integrate on the reviewer's pass and the Verifier's recorded evidence.
 async function missingEvidenceFinalReview(t,{corrects}){
-  // The delivery checks need the Runner's contained check owner, which this Linux container's sandbox refuses.
-  if(process.platform!=='win32'&&!process.env.CRUCIBLE_PROD_CHECKS)return t.skip('The contained check owner needs Windows');
   const s=await scenario(t);
   const git=(cwd,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd,encoding:'utf8'}).trim();
   const reviewers=[];
@@ -760,8 +758,6 @@ test('prod scenario: a request that depends on a goal that is still planning wai
 // ("The Developer ended interrupted with exit code unavailable, without a result"), with no retry, no hold and no way out for the
 // owner. The interrupted Developer now runs again in its retained worktree and the goal delivers.
 test('prod scenario: the worker and the Developer are killed mid-turn, the host reboots, and the goal still delivers',{timeout:600_000},async t=>{
-  // The delivery checks need the Runner's contained check owner, which this Linux container's sandbox refuses.
-  if(process.platform!=='win32'&&!process.env.CRUCIBLE_PROD_CHECKS)return t.skip('The contained check owner needs Windows');
   const s=await scenario(t);
   const git=(cwd,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd,encoding:'utf8'}).trim();
   const developers=[];

@@ -862,9 +862,6 @@ async function day(t){
 }
 
 test('day in the life: an owner and a superagent across three days of one install, with the stuck-state oracle after every step',{timeout:600_000},async t=>{
-  // Delivery checks run under the Runner's contained check owner, which this Linux container's sandbox refuses ("outside its
-  // recorded containment"); Windows CI runs the whole day.
-  if(process.platform!=='win32'&&!process.env.CRUCIBLE_PROD_CHECKS)return t.skip('The contained check owner needs Windows');
   const d=await day(t),{s}=d;
   let goalA,goalB,goalC,goalD,goalE,goalF;
   try{
@@ -1069,7 +1066,6 @@ const requested=String(process.env.DAY_IN_THE_LIFE_SEEDS??''),listed=requested.s
 const explore=Number(requested)||0;
 const seeds=listed.length?listed:explore?Array.from({length:explore},()=>Math.floor(Math.random()*2**32)):[20261215];
 for(const seed of seeds)test(`day in the life: random walk, seed ${seed}`,{timeout:600_000},async t=>{
-  if(process.platform!=='win32'&&!process.env.CRUCIBLE_PROD_CHECKS)return t.skip('The contained check owner needs Windows');
   const d=await day(t);
   // In-process Temporal reads reach the scenario's Temporal service and namespace.
   const binding={HERDR_TEMPORAL_ADDRESS:d.s.binding.address,HERDR_TEMPORAL_NAMESPACE:d.s.binding.namespace};

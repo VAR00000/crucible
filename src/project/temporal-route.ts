@@ -3,6 +3,7 @@ import {dirname} from 'node:path';
 import type {FactoryStore} from '../store.ts';
 import type {Project} from './project.ts';
 import {assertNotFactoryRepository} from '../platform/self-target.ts';
+import {assertProjectFolder} from '../state/project-identity.ts';
 
 /**
  * Temporal is the only execution route. A repository without a selected route is fenced and routed at
@@ -11,9 +12,11 @@ import {assertNotFactoryRepository} from '../platform/self-target.ts';
 export function ensureTemporalRoute(store:FactoryStore,project:Project):void{
  const repo=project.repo;
  assertNotFactoryRepository(repo,undefined,false,dirname(store.filename));
+ const registered=store.projects().find(item=>item.id===project.id);
+ assertProjectFolder(registered,project);
  if(store.temporalRouteForRepository(repo))return;
  // Routing requires the repository to belong to this state. Callers with an inferred first registration pass it here.
- if(!store.projects().some(item=>item.id===project.id))store.registerProject(project);
+ if(!registered)store.registerProject(project);
  const attempt='automatic-temporal-'+randomUUID();
  const fenced=store.fenceDrainedRepository(repo,attempt);
  if(fenced.length)throw Error(`Cannot route ${repo} to Temporal: ${fenced.join('; ')}`);

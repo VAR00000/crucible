@@ -101,11 +101,11 @@ test('installation-wide pause, resume and stop-only run under --as only with own
   for(const args of [['pause'],['resume'],['uninstall','--stop-only']])
     refused(args,/lookout holds owner authority for sample only.*--grant owner --as lookout/s);
   ok(['superagent','permissions','lookout','--grant','owner']);
-  // Authorized, the command reaches the installer as the owner's; off Windows the installer itself stops there.
+  // Authorized, the command reaches the installer as the owner's; on Windows it would switch real scheduled tasks.
   if(process.platform!=='win32'){
     const paused=run(['pause'],'lookout');
     assert.doesNotMatch(paused.stderr+paused.stdout,/owner-only|Missing permission/);
-    assert.match(paused.stdout+paused.stderr,/Windows/);
+    assert.match(paused.stdout,/^Paused: /);
     assert.ok(queue.superagents.log('lookout').some(row=>row.action==='installation pause'&&row.authority==='owner'));
   }
 });

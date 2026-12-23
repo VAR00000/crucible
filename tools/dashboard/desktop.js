@@ -1,7 +1,8 @@
-import {ago,answerWhere,checkSeconds,clock,goalStatus,nowBoard,sinceLastLooked,outcomeCase,outcomeStatus,phaseOf,pipelineLanes,pipelineMarkers as markers,projectTickets,queueGroups,queueRow,spendText,splitProgress,stepDuration,ticketLabel,statusHint,ticketStatusItem,trackerLabelOf,trackerLinks,needChats} from './view.js';
+import {ago,answerWhere,checkSeconds,clock,goalStatus,nowBoard,sinceLastLooked,outcomeCase,outcomeStatus,phaseOf,pipelineLanes,pipelineMarkers as markers,plural,projectGraph,queueGroups,queueRow,spendText,splitProgress,stepDuration,ticketLabel,statusHint,ticketStatusItem,trackerLabelOf,trackerLinks,needChats} from './view.js';
 import {decisionKey,superagentDecisionLink} from './superagent-view.js';
 import {contractCheckRecord,projectPage} from './project-view.js';
 import {rulesState} from './rules-view.js';
+import {projectGraphPanel} from './project-graph.js';
 
 const views = [['now','Now','pulse'],['needs','Needs you','inbox'],['projects','Projects','graph'],['history','History','history'],['drafts','Drafts','draft']];
 const columns = [['ticket','Ticket'],['project','Project'],['status','Status'],['role','Current role'],['activity','Latest activity'],['updated','Updated']];
@@ -38,7 +39,7 @@ function readGrid() {
 }
 
 export function desktopDashboard(root, ui) {
-  const {h,empty,external,needBlock,ownerTarget,decidedLine,projectMenu,accentOf,archivedLink,openSheet,graphPanel,hashParams,replaceKeepingScroll,disposeGraphs} = ui;
+  const {h,empty,external,needBlock,ownerTarget,decidedLine,accentOf,archivedLink,openSheet,hashParams,replaceKeepingScroll} = ui;
   const rail = root.querySelector('.desk-rail'), content = root.querySelector('.desk-content');
   const trackerQueues = new Map();
   let projectSetup;
@@ -52,7 +53,7 @@ export function desktopDashboard(root, ui) {
   const saveGrid = () => {
     try {localStorage.setItem(gridKey,JSON.stringify({...filters,now:nowView,widths}));} catch {/* Storage may be disabled; the view lasts for this page. */}
   };
-  let page, blocks, snapshot, selected, signature, railSignature, rows = [], board, projectId = '', hideDelivered;
+  let page, blocks, snapshot, selected, signature, railSignature, rows = [], board, projectId = '', graph;
   const sortColumn = () => filters.sort ?? 'updated';
   const sortValue = () => sortColumn()+':'+filters.descending;
   let detailKey, detailTab = 'pipeline';
@@ -466,28 +467,28 @@ export function desktopDashboard(root, ui) {
     });
     return entry.value;
   }
-  function projectsPage(block, queue) {
-    if (!block) return [title('Projects',''),h('div',{class:'desk-project-archive'},archivedLink()),
-      empty('No projects are registered yet.')];
-    const {tickets,requests} = projectTickets(snapshot,block.id,queue);
-    const shown = hideDelivered ? tickets.filter(entry=>phaseOf(entry.outcome)!=='delivered') : tickets;
-    const params = hashParams(), chosen = params.get('detail')+'~'+(params.get('ticket')??'');
-    return [title('Projects','Explore the tickets and dependencies in each project.'),
-      h('nav',{class:'project-mobile-list','aria-label':'Project list'},blocks.map(item=>
-        h('a',{href:'/project?'+new URLSearchParams({project:item.id})},mark(item),item.name))),
-      h('section',{class:'desk-project-summary'},mark(block),h('div',null,h('h2',null,block.name),h('p',null,block.line),
-        block.details?h('p',null,block.details):null),
-        select('Project',blocks.map(item=>[item.id,item.name]),block.id,id=>navigate('projects',id)),
-        projectMenu(block,()=>navigate('projects',block.id)),h('div',{class:'desk-project-archive'},archivedLink())),
-      block.warnings.length?h('ul',{'aria-label':'Project setup warnings'},...block.warnings.map(line=>h('li',null,line))):null,
-      h('section',{class:'desk-graph-section','aria-label':'Project dependency graph'},
-        h('header',{class:'desk-section-heading'},h('h2',null,'Dependency graph'),
-          h('label',{class:'desk-graph-toggle'},h('input',{type:'checkbox',checked:hideDelivered,'data-desk-focus':'hide-delivered',
-            onchange:event=>{ui.hideDelivered(event.currentTarget.checked);restoreFocus(content,'hide-delivered');}}),' Hide delivered')),
-        shown.length ? graphPanel(block,shown,innerWidth<1024&&innerHeight>innerWidth,chosen,requests,queue?.note)
-          : [queue?.note?h('p',{class:'muted',role:'status'},queue.note):null,
-            empty(tickets.length?'Every ticket of this project is delivered.':'This project has no tickets yet.')])];
+  /** The page's head, over the graph. The graph itself stays in place while the page is open: a drag, its zoom and its focus outlive an update. */
+  function projectsHead(block) {
+    return [h('div',{class:'desk-heading'},h('div',null,h('h1',null,'Projects')),h('div',{class:'desk-heading-actions'},
+        h('a',{class:'desk-link',href:'/project?'+new URLSearchParams({project:block.id})},'Project details'))),
+      h('nav',{class:'desk-project-tabs','aria-label':'Projects','data-scroll-key':'project-tabs'},blocks.map(item=>button(
+        [mark(item),h('span',null,item.name,h('small',null,(item.idle?'idle · ':'')+plural(item.tickets,'ticket')))],()=>navigate('projects',item.id),
+        {className:'desk-project-tab',focus:'tab:'+item.id,title:item.line,'aria-current':item.id===block.id?'page':undefined})),archivedLink()),
+      block.details?h('p',{class:'desk-project-summary muted'},block.details):null,
+      // Project details lists them; the map needs the screen (#1086). A project whose folder is gone still says so here.
+      block.missing?h('p',{class:'desk-setup-notes',role:'status'},block.warnings):
+      block.warnings.length?h('p',{class:'desk-setup-notes'},h('a',{class:'desk-link',href:'/project?'+new URLSearchParams({project:block.id})},plural(block.warnings.length,'setup note'))):null].filter(Boolean);
   }
+  function showProjects(block, queue, full) {
+    graph ??= projectGraphPanel({...ui,
+      foot:()=>getComputedStyle(rail).position==='fixed' ? rail.offsetHeight : 14+Math.ceil(document.getElementById('state').getBoundingClientRect().height)});
+    if (graph.root.parentNode!==content) content.replaceChildren(h('header',{class:'desk-projects-head'}),graph.root);
+    replaceKeepingScroll(content.firstElementChild,projectsHead(block));
+    graph.update({project:block,graph:projectGraph(snapshot,block.id,queue),note:queue?.note,full});
+    selectInGraph();
+  }
+  /** The ticket whose sheet is open is the chosen one in the graph too. */
+  const selectInGraph = () => graph?.select(hashParams().get('detail'),hashParams().get('ticket'));
   function loadProject(block) {
     if(projectSetup?.id===block.id&&(projectSetup.pending||projectSetup.expires>Date.now()))return projectSetup.value;
     const entry={id:block.id,pending:true,value:projectSetup?.id===block.id?projectSetup.value:undefined};
@@ -503,7 +504,7 @@ export function desktopDashboard(root, ui) {
   function projectDetailsPage(block,details,days,selection) {
     if(!block)return [title('Project','',h('a',{href:'/projects',class:'desk-link'},'Projects')),empty('Project is unavailable.')];
     return [
-      title(block.name,'',h('a',{href:'/projects?'+new URLSearchParams({project:block.id}),class:'desk-link'},'Dependency graph')),
+      title(block.name,'',h('a',{href:'/projects?'+new URLSearchParams({project:block.id}),class:'desk-link'},'Project graph')),
       ...projectPage(h,{details,snapshot,id:block.id,days,now:Date.now(),selection,selectMetric:ui.selectMetric,openTicket:openSheet,
         rulesState:rulesState(hashParams()),selectRules:ui.selectRules,
         windowControl:select('Stats window',[['7','7 days'],['30','30 days']],String(days),ui.statsWindow)}),
@@ -529,13 +530,12 @@ export function desktopDashboard(root, ui) {
     board=page==='now'?nowBoard(snapshot,nowProjects,new Map(nowProjects.map(({id})=>[id,trackerQueue(id)])),Date.now()):undefined;
     const feed=page==='now'?sinceLastLooked(snapshot,ui.lookedSince(),nowProjects):undefined;
     const needs = blocks.reduce((sum,block)=>sum+block.needsCount,0);
-    hideDelivered = ui.query().get('delivered')==='hide';
     const full = hashParams().get('full')==='1'&&page==='projects';
     drawRail(needs,full);
     const attention = page==='needs'?attentionData():undefined;
     const options = blocks.map(({id,name,mark})=>[id,name,mark]);
     const key = JSON.stringify(page==='projects'
-      ? [page,block,blocks.map(({id,name})=>[id,name]),queue,hideDelivered,full,innerWidth,innerHeight]
+      ? [page,block,blocks.map(({id,name,line,tickets})=>[id,name,line,tickets]),queue,full]
       : page==='project'?[page,projectId,block?.name,details,days,metric,rulesState(hashParams()),snapshot.at,Math.floor(Date.now()/60_000)]
       : attention ? [page,options,
         attention.cases.map(({goal,outcome,block,...card})=>[card.key,card,goal.id,goal.title,goal.project,goal.revision,goal.reason,goal.recheck,
@@ -543,8 +543,7 @@ export function desktopDashboard(root, ui) {
         attention.decisions.map(({goal,outcome})=>[goal.id,goal.revision,outcome.key,outcome.title,ticketLabel(outcome),outcome.decisions,outcome.decided])]
         : board?[page,board,needChats(snapshot),feed]:[page,blocks,filters]);
     if (key===signature) {
-      const params = hashParams();
-      content.querySelector('.desk-graph')?.selectDetail(params.get('detail')+'~'+(params.get('ticket')??''));
+      if (page==='projects') selectInGraph();
       return;
     }
     signature = key;
@@ -567,10 +566,10 @@ export function desktopDashboard(root, ui) {
       updateOptions('Filter by project',[['','All projects'],...blocks.map(block=>[block.id,block.name])],nowView.project);
       updateOptions('Filter by status',nowStatuses(board),nowView.status);
     }
-    if(!board||!samePage){
-      const section = board?nowPage(board):page==='projects'?projectsPage(block,queue)
+    if (page==='projects'&&block) showProjects(block,queue,full);
+    else if(!board||!samePage){
+      const section = board?nowPage(board):page==='projects'?[title('Projects',''),archivedLink(),empty('No projects are registered yet.')]
         :page==='project'?projectDetailsPage(block,details,days,metric):attention?needsPage(attention):tablePage();
-      disposeGraphs(content);
       replaceKeepingScroll(content,section.filter(Boolean));
     }
     if(board){refreshNow(board);refreshSince(feed);}
@@ -608,18 +607,17 @@ export function desktopDashboard(root, ui) {
     render,
     unmount(signedOut) {
       document.removeEventListener('keydown',queueKeys);
-      disposeGraphs(content);
       rail.replaceChildren();content.replaceChildren();
       signature = railSignature = undefined;
       delete root.dataset.view;
       page = blocks = snapshot = board = undefined;rows = [];
       if (signedOut) {
+        graph?.clear();
         filters.search = filters.project = filters.status = '';
         filters.sort = undefined;filters.descending = true;nowView.search = nowView.project = nowView.status = '';saveGrid();
         selected = detailKey = undefined;detailTab = 'pipeline';
       }
     },
-    invalidate() {signature=undefined;},
     initialProject(id) {if (id) filters.project=id;},
     contractCheck(goal,ticket,name) {
       const coverage=projectSetup?.value?.contractCoverage;

@@ -22,8 +22,8 @@
     "sha256": {
       "codebase-memory-mcp-windows-amd64.zip": "8b73424bf60e94f74ab8a87476d69f999c6285400ef9e3e42cf391e7ad5f5f1e",
       "codebase-memory-mcp-windows-arm64.zip": "5408391ec265530c1bd7c6f50a7f913ab9db9aafdc69ad8a2968c65d20377a27",
-      "codebase-memory-mcp-linux-amd64.tar.gz": "599b1acb8330842e7a696265e33fbf00b9a251a52feb7e95fbb8fc84c9d20b89",
-      "codebase-memory-mcp-linux-arm64.tar.gz": "22343bfbdb9736aee4ea86d210c0340109ac342f8dafc9ef7339be4d0a18393a"
+      "codebase-memory-mcp-linux-amd64-portable.tar.gz": "1d5faa15a19db9237fc5ccba5820f9c8c097b9e5001e28e99df7af98614c7681",
+      "codebase-memory-mcp-linux-arm64-portable.tar.gz": "499af48ba7988bb32c5a416bb7eadf1d199224fa9f0f05133d83bb6da300e558"
     }
   },
   "images": {

@@ -8,6 +8,7 @@ import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,renameSync,writeFileSync
 import {rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {updateTemporalDeployment} from '../deploy/temporal/compose-service.mjs';
 import {updateCodebaseMemory,windowsTar} from '../src/memory/codebase-memory.ts';
@@ -24,6 +25,20 @@ async function step(key,name,action){
  console.log(`\n== ${name}`);
  try{const result=await action();if(result)console.log(result);}
  catch(error){failures.push(name);console.error(`${name} failed: ${error?.message??error}`);}
+}
+
+// GitHub answers 504 or stalls for up to a minute now and then, and one such download failed a whole CI part (#1081).
+async function downloadTemporalCli(releases,version,asset,scratch){
+ const waits=[10_000,30_000];
+ for(let attempt=0;;attempt++){
+  const directory=join(scratch,`download-${attempt}`);mkdirSync(directory);
+  try{return await downloadVerifiedAsset(releases,version,asset,directory,120000);}
+  catch(error){
+   if(attempt===waits.length)throw error;
+   console.error(`${error?.message??error}; trying again in ${waits[attempt]/1000} seconds`);
+   await delay(waits[attempt]);
+  }
+ }
 }
 
 await step('npm','npm dependencies',()=>{
@@ -47,7 +62,7 @@ await step('temporal-cli','Temporal CLI test fixture',async()=>{
   mkdirSync(unpacked);
   const windows=process.platform==='win32';
   const asset=windows?`temporal_cli_${version}_windows_${arch}.zip`:`temporal_cli_${version}_linux_${arch}.tar.gz`;
-  const archive=await downloadVerifiedAsset(releases,version,asset,scratch,120000);
+  const archive=await downloadTemporalCli(releases,version,asset,scratch);
   const want=pinnedSha256?.[asset];
   if(want&&archive.sha256!==want)throw Error(`Temporal CLI ${version} archive SHA-256 ${archive.sha256} differs from the pinned ${want}`);
   execFileSync(windows?windowsTar():'tar',['-xf',archive.path,'-C',unpacked],{windowsHide:true});
@@ -55,7 +70,7 @@ await step('temporal-cli','Temporal CLI test fixture',async()=>{
   const reported=execFileSync(unpackedCli,['--version'],{encoding:'utf8',windowsHide:true});
   if(!reported.includes(version))throw Error(`temporal does not report ${version}`);
   mkdirSync(target,{recursive:true});
-  // Linux development keeps the fixture's recorded file name, so check inputs and receipts stay the same.
+  // Linux keeps the fixture's recorded file name, so check inputs and receipts stay the same.
   copyFileSync(unpackedCli,join(target,'temporal.exe.tmp'));renameSync(join(target,'temporal.exe.tmp'),join(target,'temporal.exe'));
   writeFileSync(record,JSON.stringify({version,archiveSha256:archive.sha256}));
   return `updated ${current??'(none)'} -> ${version}`;

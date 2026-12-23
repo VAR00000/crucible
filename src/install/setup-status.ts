@@ -13,12 +13,14 @@ import {readProjectDrift} from '../project/project-sync.ts';
 import {parseProjectChecks} from '../project/project.ts';
 import {localProjectGit,uncommittedProjectFile} from '../project/project-setup-findings.ts';
 import {setupCheckResults} from '../checks/setup-checks.ts';
+import {missingProjectFolder,ProjectFolderMismatch,ticketWorktree} from '../state/project-identity.ts';
+import {sameRepository} from '../state/repository-ownership.ts';
 import {FactoryStore} from '../store.ts';
 import {invocationTimeouts} from '../platform/timeouts.ts';
 import {assertPrivateRemoteWriterOrigin,openTracker,parseTrackerConfig,projectTracker,trackerLinkHint} from '../project/tracker.ts';
 import {describeTrackerScope,trackerScopeCommand} from '../project/tracker-scope.ts';
 import {staleChangeText,startGrantFreshness} from '../superagent/superagent-start.ts';
-import {chatMatch,readSuperagentSetup} from '../superagent/watch-queue.ts';
+import {chatIdentities,chatIdentityLine,chatMatch,readSuperagentSetup} from '../superagent/watch-queue.ts';
 import {chatInboundWarning} from '../agents/claude-inbound.ts';
 import {chatToolName} from '../contracts/chat-cli.ts';
 import type {SuperagentTool} from '../superagent/superagent-queue.ts';
@@ -62,7 +64,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   let projects;
   try{projects=registeredProjects(state);}catch{/* Repository inspection is available without the project registry. */}
   const selection=selectProject(state,projects??[],selector,registeredOnly);
-  const {repo,file,registered}=selection;
+  const {repo,file,registered,taken}=selection;
   const details=await readProjectSetup(repo,file,registered,{localAppData});
   const {config,tracker,trackerDeclined,checks,roles,roleProblems,budgets,permissions,candidates,suggestions,readiness,configurationProblems,
     checksProblem,trackerProblem,modelsProblem,budgetsProblem,permissionsProblem,budgetsAvailable,configurationUnavailable}=details;
@@ -105,7 +107,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   }catch{/* Project-wide registrations are still readable if goals are unavailable. */}
   let superagentSetup;
   try{superagentSetup=readSuperagentSetup(state,id,goals,identity);}catch{/* Project settings stay available if the watcher database cannot be opened. */}
-  const {registrations,chats,chatFailures,chatDeliveries,chatSessions}=superagentSetup??{},ownerHolders=superagentSetup?.ownerHolders;
+  const {registrations,chats,chatFailures,chatDeliveries,chatSessions,reopens}=superagentSetup??{},ownerHolders=superagentSetup?.ownerHolders;
   const agents=registrations&&await Promise.all(registrations.map(async({name,tool,paused,grants,startGrants,owner})=>{
     const chatSession=chatSessions?.get(name);
     // The same rule as the owner-only guard (chatMatch), so the two cannot disagree: a connection whose recorded CLI process is above
@@ -122,6 +124,10 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     return {name,tool,paused,grants:checked,...(owner?{owner}:{}),chat:chats?chats.get(name)??'unused':'unknown',
       ...(asking&&chatSession?{chatHere:!elsewhere,...(matched?{chatMatch:matched}:{})}:{}),chatFailure:chatFailures?.get(name)};
   }));
+  // Which identity the asking chat is, whatever its scope or the `--as` it used, so its agent never takes the chat's own name for it (#1043).
+  let here:string[]=[];
+  if(sessionIds.length)try{here=chatIdentities(state,sessionIds,ancestors);}catch{/* The chat stage below still reports what it can read. */}
+  const identified=<T extends {reason:string}>(value:T):T=>here.length?{...value,reason:chatIdentityLine(here)+' '+value.reason}:value;
   const connected=agents?.some(agent=>agent.chat==='connected');
   const connectedHere=agents?.filter(agent=>agent.chat==='connected'&&agent.chatHere!==false)??[];
   // An identity this chat connected but has not verified yet is reported as unverified, not as connected elsewhere.
@@ -191,7 +197,11 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const drift=registered&&file?readProjectDrift(registered,file,state):undefined;
   const recordDrift=drift?.fields.length?drift:null;
   const dashboardPath=id?'/project?'+new URLSearchParams({project:id}):undefined;
+  const missingFolder=registered&&missingProjectFolder(registered);
   const repositoryStatus=!projects?item('missing','The project registry could not be read.'):
+    missingFolder?item('missing',missingFolder):
+    taken&&!ticketWorktree(state,repo)?item('missing',sameRepository(taken.repo,repo)?`Project ${taken.id} is registered for ${taken.repo}, another worktree of this repository. To register this folder instead, run crucible setup sync in it.`:
+      new ProjectFolderMismatch(taken,{id:taken.id,repo}).message):
     !git?item('missing','Git repository information is unavailable.'):
     details.identity&&registered?item('done','The Git project is registered.'):
     item('missing',details.identity?'Project configuration is present. Register the project to open its dashboard page.':
@@ -280,9 +290,8 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
       agents?.length?item('missing',noStartGrant):
       pending('registration',registrations?'No superagent is registered for this project.':'The superagent registry could not be read.'),'registration'),
       owner:stage(ownerStatus,'owner'),
-      chat:{...stage(connectedElsewhere?item('missing',`Holds and events for ${connectedElsewhere.name} go to another ${chatToolName[connectedElsewhere.tool as SuperagentTool]??connectedElsewhere.tool} chat, `+
-          `not this one. To receive them here, run crucible superagent connect --session "<this session name>" --as ${connectedElsewhere.name} `+
-          `--state ${JSON.stringify(state)}.`):
+      chat:{...identified(stage(connectedElsewhere?item('missing',`Holds and events for ${connectedElsewhere.name} go to another ${chatToolName[connectedElsewhere.tool as SuperagentTool]??connectedElsewhere.tool} chat, `+
+          'not this one.'+(here.length?'':` To receive them here, run crucible superagent connect --as ${connectedElsewhere.name} --state ${JSON.stringify(state)}.`)):
         connectedHere.length&&!connectedGranted?item('missing','The connected superagent chat cannot start work yet. '+noStartGrant):
         connectedHere.length?item('done','A registered superagent has a verified chat connection'+
           (connectedHere.some(agent=>agent.chatHere)?' to this chat.':'.')):
@@ -291,8 +300,10 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
         pending('chat',
           registrations?'No registered superagent has a verified chat connection.'+
             (ownerStatus.status==='missing'?' Settle owner authority first: a connected chat cannot grant it.':'')+copilotChat
-            :'Chat connection status is unavailable.'),'chat'),lastDelivery,
+            :'Chat connection status is unavailable.'),'chat')),lastDelivery,
         ...(inboundWarning?{inboundWarning}:{})},
+      // Whether Crucible opens lost chats again when the owner opens Herdr (#1063). Absent while the owner was not asked.
+      ...(reopens?{reopen:reopens}:{}),
       agents:agents??[]},
     remoteWriters:{available:remoteWriterStatus.status==='done',...remoteWriterStatus},
     intakeWorkflow:details.intakeWorkflow,

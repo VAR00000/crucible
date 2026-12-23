@@ -1,0 +1,1 @@
+- A Developer whose change makes a sentence of the README or a guide false also corrects it, and the final review of a split goal looks for such sentences. A README written while a split was under way kept saying that its later features did not exist (#1103).

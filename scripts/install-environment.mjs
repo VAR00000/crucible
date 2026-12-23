@@ -4,7 +4,7 @@ export const runtime = JSON.parse(readFileSync(new URL('../package.json', import
 export const installerCommands = ['setup', 'doctor', 'update', 'uninstall'];
 
 export function installerEnvironment(platform = process.platform, version = process.versions.node) {
-  if (platform !== 'win32') return 'Crucible’s installer currently requires native Windows. Please run this command on Windows.';
+  if (platform !== 'win32' && platform !== 'linux') return 'Crucible’s installer runs on native Windows and on Linux. Run this command on one of them.';
   const minimum = runtime.engines.node.replace(/^>=\s*/, '').split('.').map(Number);
   const current = version.split('.').map(Number);
   for (const [index, part] of minimum.entries()) {

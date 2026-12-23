@@ -1,0 +1,1 @@
+- On a phone-width screen with wide fonts, such as a Linux browser's defaults, the dashboard no longer scrolls sideways: the header's status controls move to a second row, and **View ticket** keeps its full width (#1052).

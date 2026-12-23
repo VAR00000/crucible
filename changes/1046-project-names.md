@@ -1,0 +1,1 @@
+- The dashboard, chat names and pane titles show the project ID that commands take, instead of the folder name. `superagent install`, `superagent scope` and `watch register` refuse a project or goal that does not exist and list the registered IDs with their folders. Before, they accepted it and the superagent heard nothing (#1046).

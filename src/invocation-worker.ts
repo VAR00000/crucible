@@ -5,6 +5,7 @@ import { execFile, spawn } from 'node:child_process';
 import { closeSync, openSync, readFileSync, renameSync, writeFileSync, writeSync,existsSync,realpathSync,statSync } from 'node:fs';
 import { join } from 'node:path';
 import { OBSOLETE_CHECK_INPUT, type Invocation, type VerificationTiming } from './agents/herdr.ts';
+import {RoleProcessKilled,roleKilled} from './agents/role-process.ts';
 import { GitDelivery } from './project/git.ts';
 import { readInvocationInput } from './contracts/invocation-input.ts';
 import { claimInvocationStartup, invocationStartupDecision } from './agents/invocation-startup.ts';
@@ -221,7 +222,7 @@ if(invocation.backend?.cli==='codex'||invocation.backend?.cli==='claude'){
         deadline=commandDeadline(deadlineAt);
       });
     });
-    await runNative(invocation,stdout,stderr,record,{usage:cost?.usage,admitFollowUp});
+    await runNative(invocation,stdout,stderr,record,{usage:cost?.usage,admitFollowUp,deadlineAt:()=>deadlineAt});
     clearTimeout(deadline);
     if(invocation.agent?.role==='developer')await refreshWorkerMemoryAtExit();
   }catch(error){failure=String(error);failureCode=(error as NodeJS.ErrnoException).code;}
@@ -449,7 +450,11 @@ child.once('close', async (exitCode, signal) => {
     try{
       captureJournal('settled');
       cost?.finish();
-      failure??=nativeJournal.error??(!observeCompletion()?'Native worker exited before completing its assigned turn':undefined);
+      failure??=nativeJournal.error;
+      if(!failure&&!observeCompletion()){
+        const killed=!exitRequested&&roleKilled(invocation,{code:exitCode,signal})?new RoleProcessKilled('Copilot CLI',{code:exitCode,signal}):undefined;
+        failure=killed?.message??'Native worker exited before completing its assigned turn';failureCode??=killed?.code;
+      }
     }catch(error){failure??=String(error);failureCode??=(error as NodeJS.ErrnoException).code;}
   }
   clearTimeout(deadline);

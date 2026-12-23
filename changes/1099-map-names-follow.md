@@ -1,0 +1,1 @@
+- On a touch screen the project map's names and tap targets now move with the picture while a finger drags or two fingers pinch (#1099). They used to stay behind by the length of the move, and a tap after a slow drag could open the wrong request.

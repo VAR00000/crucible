@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {isAbsolute, join, relative, resolve, sep} from 'node:path';
-import {changelogFragments, isChangelogFragment, parseChangelog} from '../src/install/changelog.ts';
+import {changelogFragments, isChangelogFragment, parseChangelog, pinSetupCommand, setupCommandDocs} from '../src/install/changelog.ts';
 import {compareReleaseVersions,releaseVersion} from '../src/contracts/release-version.ts';
 import {legacySequenceNote,releaseSequence} from '../src/install/release-sequence.ts';
 import {hasSmokeDelivery,recordReleaseSmoke} from '../src/install/release-smoke.ts';
@@ -446,6 +446,9 @@ function publish(settings, scratch, report) {
     .map(({path})=>({path,text:publishedText(path)})));
   if (!canary && fragments)
     throw Error('changes/ holds changelog fragments. Run npm run changelog:fold, commit, and stage that revision before publishing stable.');
+  const oldSetup = canary ? undefined : setupCommandDocs.find(path => {const text = publishedText(path) ?? '';return pinSetupCommand(text, version)!==text;});
+  if (oldSetup)
+    throw Error(oldSetup+' names another release in its setup command. Run npm run changelog:fold, commit, and stage that revision before publishing stable.');
   if (changelog.split(/^## /m).slice(1).some(section=>/^unreleased\s*$/i.test(section.split(/\r?\n/,1)[0]) &&
       section.split(/\r?\n/).slice(1).some(line=>line.trim())))
     throw Error('CHANGELOG.md has entries under ## Unreleased, which release notes never include. Move them into the ## '+

@@ -6,7 +6,7 @@ import {openIntakeQuestion,ownerRound,ownerRoundShape,repeatedAnswerLimit,repeat
 import {LESSONS_FILE} from '../checks/lessons.ts';
 import type {SuperagentActor,SuperagentQueue} from './superagent-queue.ts';
 import {FactoryStore} from '../store.ts';
-import {holdsAdmittingStartGrant,ownsProject} from './superagent-start.ts';
+import {holdsAdmittingStartGrant,ownsProject,planOnlyRefusal} from './superagent-start.ts';
 import {ownerNotice} from './watch-events.ts';
 import {offeredAnswersOnly} from '../work/hold-ruling.ts';
 import {deliveryCancelledBeforeStart} from '../project/delivery-start.ts';
@@ -28,7 +28,7 @@ export const planningReplyShape='A planning question offers no answer ids. Write
 
 const quote=(arg:string)=>'"'+arg.replaceAll('"','\\"')+'"';
 
-export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor:SuperagentActor|undefined,view:DashboardView,steering:string[],now=Date.now(),planningAnswer=false,context:{orchestrator?:GoalOrchestrator;projectFile?:string;repeatedQuestion?:boolean;ownerRound?:OwnerRound}={}){
+export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor:SuperagentActor|undefined,view:DashboardView,steering:string[],now=Date.now(),planningAnswer=false,context:{orchestrator?:GoalOrchestrator;projectFile?:string;repeatedQuestion?:boolean;ownerRound?:OwnerRound;planOnly?:string}={}){
   const {orchestrator,projectFile:registeredFile}=context;
   const {event,hold,holdType,outcome,work,resolution}=superagents.event(id,actor,now);
   if(actor)superagents.markStaleGoalEvent(event,actor.name);
@@ -93,7 +93,7 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
     :(!permissions||permissions.includes('amend')
     ?'For a ruling that is not an offered answer, write {"decision":"<the person\'s ruling>","reason":"<evidence>"} and use the answer command.'
     :`A ruling that is not an offered answer needs the owner's amend grant: crucible superagent permissions ${quote(actor!.name)} --grant amend`)
-    :commands.some(command=>command.startsWith('crucible superagent answer '))&&holdType==='planning'?goal?.deliveryStartNeedsOwner?restartReplyShape:round?ownerRoundShape(round):planningReplyShape:cancelledStart&&holdType==='planning'?cancelledStartShape:repeated?repeatedQuestionShape:null;
+    :commands.some(command=>command.startsWith('crucible superagent answer '))&&holdType==='planning'?goal?.deliveryStartNeedsOwner?restartReplyShape:round?ownerRoundShape(round):planningReplyShape:cancelledStart&&holdType==='planning'?cancelledStartShape:repeated?repeatedQuestionShape:holdType==='planning'?context.planOnly??null:null;
   // Ask the Orchestrator needs owner authority: a goal with a live Orchestrator session takes `send`, and one without takes a new request (public #63).
   // An open owner round offers neither: only the owner's decisions answer it, through its hold (public #77).
   if(asOwner&&actionable&&hold&&event.goal&&orchestrator&&!round)
@@ -122,13 +122,14 @@ export async function superagentBrief(state:string,superagents:SuperagentQueue,i
       running:[],needsYou:[],history:[],recent:[],drafts:[]},[]);
   }
   const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
-  let steering:string[]=[],planningAnswer=false,repeatedQuestion=false,orchestrator:GoalOrchestrator|undefined,registered:string|undefined,round:OwnerRound|undefined;
+  let steering:string[]=[],planningAnswer=false,repeatedQuestion=false,planOnly:string|undefined,orchestrator:GoalOrchestrator|undefined,registered:string|undefined,round:OwnerRound|undefined;
   try{
     const intake=event.goal?store.intakes(event.project).find(item=>item.id===event.goal):undefined;
-    // A settled plan waits for its go-ahead, which the start grant that admitted the request may give (#824).
+    if(intake?.ready&&!intake.temporalAdmission)planOnly=planOnlyRefusal(store,actor,intake);
+    // A settled plan waits for its go-ahead, which the start grant that admitted the request may give (#824), unless the owner kept it (#1125).
     planningAnswer=!!intake&&!intake.dashboardDismissedAt&&(!!openIntakeQuestion(intake)||
       !intake.temporalAdmission&&!intake.native&&!intake.pending&&(!intake.ready||
-        !!actor&&(holdsAdmittingStartGrant(store,superagents.get(actor.name).startGrants,actor,intake,scope)||ownsProject(superagents,actor.name,intake.project))));
+        !!actor&&!planOnly&&(holdsAdmittingStartGrant(store,superagents.get(actor.name).startGrants,actor,intake,scope)||ownsProject(superagents,actor.name,intake.project))));
     repeatedQuestion=!!intake&&!intake.dashboardDismissedAt&&!intake.pending&&repeatedPlanningRounds(intake)>=repeatedAnswerLimit;
     const project=intake?.temporalProject??store.projects().find(item=>item.id===event.project);
     if(intake)orchestrator=goalOrchestrator(store,intake.id);
@@ -141,7 +142,7 @@ export async function superagentBrief(state:string,superagents:SuperagentQueue,i
     const data=new DashboardData(state,ui,'superagent',()=>undefined);
     try {
       const view=await data.refresh(undefined,undefined,{project:event.project,intake:event.goal,readOnly:true});
-      return buildSuperagentBrief(superagents,id,actor,view,steering,Date.now(),planningAnswer,{orchestrator,projectFile:registered,repeatedQuestion,ownerRound:round});
+      return buildSuperagentBrief(superagents,id,actor,view,steering,Date.now(),planningAnswer,{orchestrator,projectFile:registered,repeatedQuestion,ownerRound:round,planOnly});
     } finally {data.close();}
   }
   const view={state,at:new Date().toISOString(),build:'',temporalUi:ui,banners:[],projects:[],running:[],needsYou:[],history:[],recent:[],drafts:[]};

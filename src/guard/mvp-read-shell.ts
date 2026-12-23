@@ -5,7 +5,7 @@ import {basename,dirname,isAbsolute,relative,resolve} from 'node:path';
 import {insidePath,samePath} from '../platform/path-identity.ts';
 import {checkReadGlob,ReadScopeError,writeTargetInside,type ReadScope} from './mvp-read-scope.ts';
 import {installedGit} from '../platform/windows-long-paths.ts';
-import {windowsShellTool} from '../checks/check-environment.ts';
+import {posixShellTool,windowsShellTool} from '../checks/check-environment.ts';
 import {pathDirectories} from '../platform/helper-executable.ts';
 import type {GitReadBinding} from '../contracts/invocation.ts';
 export type {GitReadBinding} from '../contracts/invocation.ts';
@@ -52,6 +52,10 @@ export const isPackageFile=(path:string)=>/^(?:package\.json|package-lock\.json|
 const shellToken=/'[^']*'|"[^"]*"|&&|\|\||[;|,]|[0-9]+,[0-9]+p(?=\s|$)|[^\s'"&,;|]+/g;
 // Output redirections: a stream merge such as 2>&1, or an operator whose target follows.
 const changeToken=/'[^']*'|"[^"]*"|&&|\|\||[;|,]|[0-9]+,[0-9]+p(?=\s|$)|(?:[1-6*&])?>>?(?:&[1-6])?|[^\s'"&,;|<>]+|[^\s'"&,;|]+/g;
+// Bash joins an option and the quoted value written against it into one argument. Windows keeps its existing reading.
+const joinedOption=/^--[A-Za-z][A-Za-z0-9-]*=(?=["'])/;
+const withJoinedOptions=(words:RegExp)=>process.platform==='win32'?words:
+ new RegExp(`${joinedOption.source.slice(1)}(?:'[^']*'|"[^"]*")|${words.source}`,'g');
 const redirection=/^(?:[1-6*&])?>>?(?:&[1-6])?$/;
 const operator=/^(?:&&|\|\||;|\|)$/;
 const nullDevice=/^(?:\/dev\/null|\$null)$/i;
@@ -77,15 +81,16 @@ function tokenize(script:string,change:boolean):Segment[]{
  let segment:Segment={tokens:[],piped:false,start:0,end:script.length},end=0,previousDelimiter=true;
  // A file redirection names its target in the next word, which may follow the operator directly.
  let pendingRedirect:Redirect|undefined;
- for(const match of script.matchAll(change?changeToken:shellToken)){
-  const raw=match[0],offset=match.index!,quoted=/^["']/.test(raw);
+ for(const match of script.matchAll(withJoinedOptions(change?changeToken:shellToken))){
+  const raw=match[0],offset=match.index!,option=joinedOption.exec(raw)?.[0]??'';
+  const word=raw.slice(option.length),quoted=/^["']/.test(word);
   const delimiter=operator.test(raw)||raw===',';
   const attachedTarget=pendingRedirect&&offset===end;
   if(script.slice(end,offset).trim()||offset===end&&!delimiter&&!previousDelimiter&&!attachedTarget)
    return unexpected('separate shell arguments with balanced quotes');
   end=offset+raw.length;previousDelimiter=delimiter;
   if(pendingRedirect){
-   if(delimiter||redirection.test(raw))return unexpected('a literal target for each output redirection');
+   if(delimiter||redirection.test(raw)||option)return unexpected('a literal target for each output redirection');
    const value=quoted?raw.slice(1,-1):raw;
    if(!(quoted?raw.startsWith("'")||!/[$\x60\u201c-\u201f]/.test(value):nullDevice.test(value)||!/[$\x60!#*?[\]{}()<>~%^@\u2018-\u201f]/.test(value))||
     !value||/^[-~]/.test(value)||/[\r\n]/.test(value))
@@ -107,13 +112,13 @@ function tokenize(script:string,change:boolean):Segment[]{
    previousDelimiter=true;continue;
   }
   if(segment.redirects?.length)return unexpected('output redirections after the command arguments');
-  const value=quoted?raw.slice(1,-1):raw;
+  const value=quoted?word.slice(1,-1):word;
   if(!quoted&&(/[><\x60$!#\u2018-\u201f]/.test(value)||!change&&/[%^]/.test(value)||value.startsWith('@')||value==='--%')||
-   (raw.startsWith('"')? /[$\x60\u201c-\u201f]/.test(value):quoted&&/[\u2018-\u201b]/.test(value)))
+   (word.startsWith('"')? /[$\x60\u201c-\u201f]/.test(value):quoted&&/[\u2018-\u201b]/.test(value)))
    return unexpected(forbidden);
-  if(!quoted&&/[(){}\u2013-\u2015]/.test(value)||raw.startsWith('"')&&/\\(?:$|[\\"\r\n])/.test(value))
+  if(!quoted&&/[(){}\u2013-\u2015]/.test(value)||word.startsWith('"')&&/\\(?:$|[\\"\r\n])/.test(value))
    return unexpected('literal shell arguments with unambiguous quoting');
-  segment.tokens.push({value,quoted,...(raw===','?{comma:true as const}:{})});
+  segment.tokens.push({value:option+value,quoted,...(raw===','?{comma:true as const}:{})});
  }
  if(script.slice(end).trim()||!segment.tokens.length||pendingRedirect)return unexpected('a complete shell command');
  segments.push(segment);
@@ -742,7 +747,7 @@ function findReader(scope:ReadScope,cwd:string,tokens:Token[],rewrite:RewriteSea
  rewrite(()=>['find',bashLiteral(root),...depth.map(token=>token.value),'-iname','.git','-prune','-o',...predicates,print].join(' '));
 }
 
-const directVitest=/^(?:\.\/)?node_modules\/\.bin\/vitest\.cmd$/i;
+const directVitest=process.platform==='win32'?/^(?:\.\/)?node_modules\/\.bin\/vitest\.cmd$/i:/^(?:\.\/)?node_modules\/\.bin\/vitest(?:\.cmd)?$/;
 const isNode=(program:string)=>/^node(?:\.exe)?$/i.test(program)||isAbsolute(program)&&samePath(program,process.execPath);
 const isNpm=(program:string)=>/^npm(?:\.cmd)?$/i.test(program);
 const isNpxVitest=(program:string,operation?:string)=>/^npx(?:\.cmd)?$/i.test(program)&&operation==='vitest';
@@ -838,7 +843,9 @@ function projectCheck(scope:ReadScope,cwd:string,program:string,args:Token[],pac
  if(vitest){
   const unavailable=()=>unexpected('Vitest installed in the assigned worktree');
   const manifest=scope.target(dir,'node_modules/vitest/package.json','git-path');
-  const shim=scope.target(dir,'node_modules/.bin/vitest.cmd','git-path');
+  // Off Windows npm installs no command shim; only an explicit .cmd path names one.
+  const windows=process.platform==='win32';
+  const shim=scope.target(dir,'node_modules/.bin/vitest'+(windows||program.endsWith('.cmd')?'.cmd':''),'git-path');
   if(npx){
    const bin=scope.target(dir,'node_modules/.bin/vitest','git-path');
    if(!lstatSync(bin,{throwIfNoEntry:false})?.isFile()||
@@ -847,9 +854,10 @@ function projectCheck(scope:ReadScope,cwd:string,program:string,args:Token[],pac
    if(operands[0]?.value==='run')operands.shift();
   }else{
    const bareVitest=isBareVitest(program);
-   const launch=bareVitest?windowsShellTool(cwd,process.env.PATH??'',program):resolve(cwd,program);
+   const launch=!bareVitest?resolve(cwd,program):windows?windowsShellTool(cwd,process.env.PATH??'',program):
+    program==='vitest'&&process.env.PATH?posixShellTool(cwd,process.env.PATH,program):undefined;
    if(!launch||!samePath(scope.target(cwd,launch,'git-path'),shim))return unavailable();
-   if(bareVitest&&program.toLowerCase()==='vitest'){
+   if(windows&&bareVitest&&program.toLowerCase()==='vitest'){
     const shellShims=[
      windowsShellTool(cwd,process.env.PATH??'','vitest.ps1'),
      [...pathDirectories(process.env.PATH)].map(path=>resolve(cwd,path,'vitest'))

@@ -403,6 +403,28 @@ test('export CI retains a project test failure and partial logs when the deadlin
   ]);
 });
 
+test('GitHub Actions follows a renamed repository to its address by ID and sends the token nowhere else (#1047)',async()=>{
+  const candidate='b'.repeat(40),branch='ci/one',query={candidate,branch,repository:'fixture/old',workflow:'ci.yml'};
+  const row={head_sha:candidate,head_branch:branch,event:'push',id:10,run_attempt:1,status:'completed',conclusion:'success'};
+  const inspect=async(location:string)=>{
+    const asked:string[]=[];
+    const result=await githubActionsCi(async(input,options)=>{
+      const url=new URL(String(input));
+      asked.push(url.origin+url.pathname);
+      assert.equal(new Headers(options?.headers).get('authorization'),'Bearer fixture-token');
+      return url.pathname.startsWith('/repos/fixture/old/')?new Response(null,{status:301,headers:{location:location+url.search}})
+        :Response.json({workflow_runs:[row]});
+    },{GH_TOKEN:'fixture-token'}).inspect(query,undefined,new AbortController().signal);
+    return {result,asked};
+  };
+  const moved=await inspect('https://api.github.com/repositories/7/actions/workflows/ci.yml/runs');
+  assert.equal(moved.result.status,'passed');
+  assert.deepEqual(moved.asked,['https://api.github.com/repos/fixture/old/actions/workflows/ci.yml/runs','https://api.github.com/repositories/7/actions/workflows/ci.yml/runs']);
+  const elsewhere=await inspect('https://api.github.com.example.invalid/repositories/7/actions/workflows/ci.yml/runs');
+  assert.equal(elsewhere.result.status,'unavailable');
+  assert.equal(elsewhere.asked.length,1);
+});
+
 test('GitHub Actions retains a failed job without step details when the deadline interrupts its log request',async()=>{
   const candidate='b'.repeat(40),branch='ci/one',repository='fixture/repo';
   const deadline=new AbortController();

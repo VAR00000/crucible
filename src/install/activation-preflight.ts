@@ -1,7 +1,7 @@
 import {createServer} from 'node:net';
 import {checkDashboardCredentials,dashboardCredentials} from '../platform/dashboard-auth.ts';
 import {dashboardListeners} from '../dashboard-launch.ts';
-import {inspectWindowsProcesses,type InstallationProcess} from './installation-processes.ts';
+import {inspectProcesses,type InstallationProcess} from './installation-processes.ts';
 
 function probeDashboardPort(port:number):Promise<void>{
   return new Promise((resolve,reject)=>{
@@ -13,7 +13,7 @@ function probeDashboardPort(port:number):Promise<void>{
 
 /** A selected dashboard port must be bindable or belong to a dashboard this activation can stop. */
 export async function inspectActivationPort(port:number,inspect:()=>InstallationProcess[],{
-  listeners=dashboardListeners,listenerCommand=(pid:number)=>inspectWindowsProcesses(pid)[0]?.commandLine,probePort=probeDashboardPort,
+  listeners=dashboardListeners,listenerCommand=(pid:number)=>inspectProcesses(pid)[0]?.commandLine,probePort=probeDashboardPort,
 }={}):Promise<InstallationProcess[]>{
   if(!Number.isInteger(port)||port<1||port>65535)throw Error(`Invalid dashboard port ${port}.`);
   const sockets=listeners().filter(item=>item.port===port);

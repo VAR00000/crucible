@@ -205,14 +205,14 @@ export function unpricedRoles<T extends {backend:UsageProvider;model:string}>(ro
  return roles.filter(({backend,model})=>!modelPrice(prices,backend,model));
 }
 
+/**
+ * Dollar limits to offer when every configured role has a price. They come without a token count: most of a goal's tokens are cheap
+ * cache reads, so a count derived from the prices is several times too low and would hold a goal after its first role (#1094).
+ */
 export function recommendCostBudgets(roles:readonly {backend:UsageProvider;model:string}[],prices:CostPolicy['prices']){
  const rates=roles.map(({backend,model})=>modelPrice(prices,backend,model));
- if(!rates.length||rates.some(price=>!price))return;
- // Show a conservative token equivalent using the highest rate among configured roles.
- const perMillion=Math.max(...rates.flatMap(price=>Object.values(price!)));
- if(!perMillion)return;
- const limit=(usd:number)=>({usd,tokens:Math.max(1,Math.min(Number.MAX_SAFE_INTEGER,Math.floor(usd*1_000_000/perMillion)))});
- return {goal:limit(3),projectDay:limit(10)};
+ if(!rates.length||rates.some(price=>!price)||!rates.some(price=>Object.values(price!).some(Boolean)))return;
+ return {goal:{usd:3},projectDay:{usd:10}};
 }
 
 function object(value:unknown,field:string,keys?:readonly string[]):Record<string,unknown>{
@@ -532,6 +532,8 @@ export class CostLedger {
   this.transaction(()=>{
    this.db.prepare('DELETE FROM cost_holds WHERE state=? AND goal IN (SELECT value FROM json_each(?))').run(state,list);
    this.db.prepare("UPDATE cost_usage SET goal='removed',document=json_remove(json_set(document,'$.goal','removed','$.project','removed'),'$.ticket') WHERE state=? AND goal IN (SELECT value FROM json_each(?))").run(state,list);
+   // Its own warnings would name a goal that nobody can find any more. Those of a project or the machine stay.
+   this.db.prepare("DELETE FROM cost_notices WHERE json_extract(document,'$.state')=? AND json_extract(document,'$.scope') IN ('goal','role') AND json_extract(document,'$.goal') IN (SELECT value FROM json_each(?))").run(state,list);
   });
  }
  clear(id:string){this.db.prepare('DELETE FROM cost_holds WHERE id=?').run(id);}
@@ -616,10 +618,16 @@ export function plannedSpend(ledger:CostLedger|undefined,state:string,goal:strin
   machineDay:spend(daily,prices)};
 }
 
-export function costBanners(ledger:CostLedger,state:string,at=now(),projects:readonly string[]=[]):string[]{
- const notices=ledger.notices(state,at,projects),holds=ledger.holds(state);
+/**
+ * The spending warnings of today. A goal that ended spends nothing more, so its own warning goes unless it still holds work (#1085). A missing
+ * price stays: the next goal runs under the same incomplete limit. A closed Orchestrator chat of an ended goal holds nothing that anybody waits for.
+ */
+export function costBanners(ledger:CostLedger,state:string,at=now(),projects:readonly string[]=[],ended:ReadonlySet<string>=new Set()):string[]{
+ const holds=ledger.holds(state).filter(hold=>!(ended.has(hold.scope.goal)&&hold.id.startsWith('foreground:')));
+ const notices=ledger.notices(state,at,projects).filter(notice=>!(notice.kind!=='unpriced'&&(notice.scope==='goal'||notice.scope==='role')&&ended.has(notice.goal)&&
+  !holds.some(hold=>hold.scope.goal===notice.goal)));
  const represented=new Set<Hold>();
- const banners=notices.map(notice=>{
+ const banners=notices.flatMap(notice=>{
   const label=budgetLabel(notice,{...notice,repository:'',role:notice.role??'orchestrator'});
   if(notice.kind==='unpriced')return 'Cost budget ['+notice.day+'/'+notice.key+'] '+label+' has no price for '+
    (notice.models?.length?notice.models.join(', '):'some reported usage')+', so its dollar limit counts only priced usage. '+
@@ -627,6 +635,8 @@ export function costBanners(ledger:CostLedger,state:string,at=now(),projects:rea
   const matching=holds.filter(hold=>hold.budgets.includes(notice.scope)&&(notice.scope==='machine'||
    (notice.scope==='project'?hold.scope.repository===notice.repository:hold.scope.goal===notice.goal&&
     (notice.scope!=='role'||hold.scope.role===notice.role))));
+  // One hold can stand on two limits, and its reason names both: an earlier warning said it all.
+  if(matching.length&&matching.every(hold=>represented.has(hold)&&hold.reason.includes(label+' reached its limit')))return [];
   const reasons=new Set<string>();
   for(const hold of matching){represented.add(hold);reasons.add('Goal '+hold.scope.goal+' is held. '+hold.reason);}
   return 'Cost budget ['+notice.day+'/'+notice.key+'] '+label+' reached 80% of its limit.'+

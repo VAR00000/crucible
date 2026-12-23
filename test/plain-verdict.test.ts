@@ -212,6 +212,18 @@ test('bound source verdicts require all note conversion conditions',async t=>{
     assert.equal(verdict.ledger?.[0]?.acceptance,acceptance);
     assert.equal(verdict.followUps,undefined);
   });
+  // #1076: planning wrote the case list and the criteria, so a requirement it lost is in neither; the quoted sentence keeps it blocking.
+  await t.test('a finding that quotes the owner\'s request is never turned into a note',async()=>{
+    const acceptance='The reader also reports the line number.',summary=`The owner asked "${acceptance}" and it is missing`;
+    // The tag and the quoted sentence each keep it blocking: a real run gave the sentence in the summary only.
+    for(const [index,[tag,ledger]] of ([['owner',[]],['none',[{finding:1,acceptance}]]] as const).entries()){
+      const verdict=await assess(`owner-request-${index}`,list,[{summary,case:tag}],{criteria,ledger});
+      assert.equal(verdict.status,'rejected');
+      assert.equal(verdict.findings?.length,1);
+      assert.match(verdict.findings![0]!,/The reader also reports the line number/);
+      assert.equal(verdict.followUps,undefined);
+    }
+  });
   const passed=await assess('only-note',list,[edge],{criteria});
   assert.equal(passed.status,'passed');
   assert.deepEqual(passed.followUps,[edge.summary]);

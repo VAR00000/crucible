@@ -96,7 +96,8 @@ test('a phone shows current work and keeps project and worker details reachable'
     await tab(page,'Projects');
     const project = page.locator('.desk-project-summary');
     await project.waitFor();
-    assert.match(await project.innerText(),/11 of 16 tickets delivered.*1 queued \(CPU 95%\)/);
+    assert.equal(await project.innerText(),'Parallelism auto: 1 agent, 0 checks running · 1 queued (CPU 95%)','what the graph does not say');
+    assert.match(await page.locator('.map-counts').innerText(),/11\s+Delivered/);
     assert.equal(await overflow(page),0);
   } finally {await page.close();}
 });
@@ -176,17 +177,97 @@ for (const width of [390,1440]) {
     const page = await open('idle',{width,mobile:width===390,snapshot});
     try {
       await tab(page,'Now');
-      const banners = page.locator('#banners');
-      const alert = banners.getByText(warning,{exact:false});
-      assert.ok(await alert.isVisible());
-      assert.deepEqual(await banners.locator('.warning-message').allInnerTexts(),[warning]);
-      assert.equal(await banners.getAttribute('role'),'alert');
+      const list = page.locator('#warnings');
+      const count = page.locator('#bell-count');
+      // The page itself starts right under the header; the warning is a number on the bell, and a screen reader hears it (#1104).
+      assert.equal(await list.isVisible(),false);
+      assert.equal(await page.evaluate(()=>Math.round(document.querySelector('main')!.getBoundingClientRect().top
+        -document.querySelector('.top')!.getBoundingClientRect().bottom)),0);
+      assert.equal(await page.getByRole('alert').textContent(),warning);
+      assert.equal(await count.innerText(),'1');
+      assert.equal(await count.getAttribute('data-serious'),'false');
+      assert.equal(await page.locator('#updated').textContent(),'Online');
+      await page.getByRole('button',{name:'Notifications, 1 warning',exact:true}).click();
+      assert.deepEqual(await list.locator('.warning-message').allInnerTexts(),[warning]);
+      const panel = page.getByRole('dialog',{name:'Notifications'});
+      // The keyboard stays on a warning when the list changes, and the open panel reads out what is new.
+      await list.getByRole('button',{name:'Hide'}).focus();
+      writeFileSync(fixture,JSON.stringify({...snapshot,banners:['Fixture second warning',warning]}));
+      await nextDashboardPoll(page);
+      await list.getByText('Fixture second warning').waitFor();
+      assert.equal(await page.evaluate(()=>document.activeElement?.closest('li')?.querySelector('.warning-message')?.textContent),warning);
+      assert.equal(await panel.getByRole('alert').textContent(),'Fixture second warning');
+      const [bell,box] = [await page.locator('#bell').boundingBox(),await panel.boundingBox()];
+      await page.mouse.click(box!.x+4,box!.y+box!.height-4);
+      assert.equal(await panel.isVisible(),true,'a tap on the panel itself keeps it open');
+      assert.ok(box!.y>=bell!.y+bell!.height&&box!.y<bell!.y+bell!.height+40,'the panel hangs under the bell');
+      assert.ok(box!.x>=0&&box!.x+box!.width<=width);
       assert.equal(await page.getByText(guardInfo,{exact:true}).count(),0);
       assert.equal(await overflow(page),0);
       await shot(page,`worker-guard-statistics-${width}`);
       use('idle');
       await nextDashboardPoll(page);
-      assert.equal(await banners.locator('.banner').count(),0);
+      assert.equal(await list.locator('li').count(),0);
+      assert.equal(await count.isVisible(),false);
+      assert.ok(await panel.getByText('No warnings.',{exact:true}).isVisible());
+      await page.mouse.click(5,800);
+      assert.equal(await panel.isVisible(),false,'a tap beside the panel closes it');
+      assert.ok(await page.getByRole('button',{name:'Notifications',exact:true}).isVisible());
+      writeFileSync(fixture,JSON.stringify(snapshot));
+      await nextDashboardPoll(page);
+      assert.equal(await page.getByRole('alert').textContent(),warning);
+      // The answer takes longer than the page's one-second tick.
+      let answer=()=>{};
+      const waiting=new Promise<void>(resolve=>{answer=resolve;});
+      await page.route('**/api/dashboard',async route=>{await waiting;await route.continue();});
+      await page.reload();
+      await page.clock.runFor(2_500);
+      answer();
+      await page.getByRole('button',{name:'Notifications, 1 warning',exact:true}).waitFor();
+      assert.equal(await page.getByRole('alert').textContent(),'','a reload does not read it out again');
+    } finally {await page.close();}
+  });
+
+  test(`a state that stops the work stays in the header at ${width}px, also when its warning is hidden`,async t=>{
+    if (skip()) return t.skip(skip() as string);
+    const page = await open('down',{width,mobile:width===390});
+    try {
+      const status = page.locator('#updated');
+      assert.equal(await status.textContent(),'Online','a restart passes within a minute (#958)');
+      await page.clock.runFor(61_000);
+      await page.waitForFunction(()=>document.getElementById('updated')!.textContent==='Temporal down');
+      const words = await status.evaluate(node=>{
+        const range = document.createRange();range.selectNodeContents(node);
+        const text = range.getBoundingClientRect();
+        return {size:parseFloat(getComputedStyle(node).fontSize),inside:text.width>40&&text.left>=0&&text.right<=innerWidth,colour:getComputedStyle(node).color};
+      });
+      assert.ok(words.size>=12&&words.inside,JSON.stringify(words));
+      assert.equal(await page.locator('#bell-count').getAttribute('data-serious'),'true');
+      assert.equal(await overflow(page),0);
+      await shot(page,`bell-trouble-${width}`);
+      await page.locator('#bell').click();
+      if (width===390) {
+        // Where the header needs two rows, the panel starts under both.
+        await page.keyboard.press('Escape');
+        await page.setViewportSize({width:320,height:640});
+        await page.locator('#bell').click();
+        const under = await page.evaluate(()=>document.getElementById('notifications')!.getBoundingClientRect().top-document.querySelector('.top')!.getBoundingClientRect().bottom);
+        assert.ok(under>=0&&under<20,String(under));
+      }
+      const serious = page.locator('#warnings li').first();
+      assert.match(await serious.innerText(),/^Temporal is not reachable/,'what stops the work comes first');
+      const hide = page.locator('#warnings').getByRole('button',{name:'Hide'});
+      for (let left=await hide.count();left>0;left--) {
+        assert.equal(await page.locator('#bell-count').innerText(),String(left));
+        await hide.first().click();
+        assert.equal(await page.evaluate(()=>document.activeElement?.textContent),left>1?'Hide':'Close','the keyboard stays in the list');
+      }
+      assert.equal(await page.locator('#bell-count').isVisible(),false);
+      await page.clock.runFor(5_000);
+      assert.equal(await status.textContent(),'Temporal down');
+      use('idle');
+      await nextDashboardPoll(page);
+      await page.waitForFunction(()=>document.getElementById('updated')!.textContent==='Online');
     } finally {await page.close();}
   });
 }
@@ -244,7 +325,7 @@ test('desktop screenshots and live ruling review',async t=>{
     await shot(page,'crucible-desktop-needs-you');
     use('desktop');
     await nav.getByRole('button',{name:'Projects',exact:true}).click();
-    await desk.locator('.project-node[data-node="#41"]').waitFor();
+    await desk.locator('.map-ticket[data-node="#41"]').waitFor();
     await shot(page,'crucible-desktop-projects');
   } finally {await page.close();}
 
@@ -411,7 +492,7 @@ test('History and Drafts show recent work with its pipeline, review evidence and
   const page = await open('idle',{width:390});
   try {
     await tab(page,'Projects');
-    assert.match(await page.locator('.desk-project-summary').innerText(),/fixture-toolkit[\s\S]*idle/);
+    assert.match(await page.getByRole('navigation',{name:'Projects'}).locator('[aria-current=page]').innerText(),/fixture-toolkit\s+idle · \d+ tickets/);
     await tab(page,'History');
     const rows = page.locator('.desk-ticket');
     assert.equal(await rows.count(),4);
@@ -663,7 +744,7 @@ test('coming back from the background reconnects quietly: no offline or stale li
       document.dispatchEvent(new Event('visibilitychange'));
     },state);
     const quiet=async(when:string,header=/^(Connecting…|Online)$/)=>{
-      assert.doesNotMatch(await page.locator('#banners').textContent()??'',/not answering|has not refreshed/,when);
+      assert.doesNotMatch(await page.locator('#warnings').textContent()??'',/not answering|has not refreshed/,when);
       assert.match(await page.locator('#updated').textContent()??'',header,when);
     };
     await setVisibility('hidden');
@@ -683,7 +764,7 @@ test('coming back from the background reconnects quietly: no offline or stale li
     // A server that really stopped answering after the return is still reported, once the quiet reconnect has had its time.
     await page.route('**/api/dashboard',route=>route.abort());
     await page.clock.runFor(2*60_000);
-    await page.waitForFunction(()=>/not answering/.test(document.getElementById('banners')!.textContent!),undefined,{timeout:6000});
+    await page.waitForFunction(()=>/not answering/.test(document.getElementById('warnings')!.textContent!),undefined,{timeout:6000});
     // Coming back while the server is really down: quiet at first, then the header says Offline within 15 s instead of after another 30.
     await setVisibility('hidden');
     await page.clock.runFor(10*60_000);
@@ -692,33 +773,32 @@ test('coming back from the background reconnects quietly: no offline or stale li
     await quiet('coming back to a stopped server',/^Connecting…$/);
     await page.clock.runFor(8_000);
     await page.waitForFunction(()=>/^Offline/.test(document.getElementById('updated')!.textContent!),undefined,{timeout:6000});
-    // The banner follows after the minute every passing warning waits (#958).
+    // The warning follows after the minute every passing warning waits (#958).
     await page.clock.runFor(61_000);
-    await page.waitForFunction(()=>/not answering/.test(document.getElementById('banners')!.textContent!),undefined,{timeout:6000});
+    await page.waitForFunction(()=>/not answering/.test(document.getElementById('warnings')!.textContent!),undefined,{timeout:6000});
   } finally {await page.close();}
 });
 
-test('unavailable sources show a banner, and a project in the address shows only that project',async t=>{
+test('unavailable sources show a warning, and a project in the address shows only that project',async t=>{
   if (skip()) return t.skip(skip() as string);
   let page = await open('down');
   // A restart's Temporal and worker warnings clear within a minute: the page shows them once they last that long.
-  assert.doesNotMatch(await page.locator('#banners').innerText(),/Temporal is not reachable/);
+  assert.doesNotMatch(await page.locator('#warnings').innerText(),/Temporal is not reachable/);
   await page.clock.runFor(61_000);
-  await page.locator('#banners summary').click();
-  assert.match(await page.locator('#banners').innerText(),/Temporal is not reachable/);
+  await page.locator('#bell').click();
+  assert.match(await page.locator('#warnings').innerText(),/Temporal is not reachable/);
   await page.route('**/api/dashboard',route=>route.abort());
   await page.clock.runFor(5_000);
-  assert.doesNotMatch(await page.locator('#banners').innerText(),/not answering/);
+  assert.doesNotMatch(await page.locator('#warnings').innerText(),/not answering/);
   await page.clock.runFor(61_000);
-  await page.waitForFunction(()=>/not answering/.test(document.getElementById('banners')!.textContent!),undefined,{timeout:6000});
-  assert.doesNotMatch(await page.locator('#banners').innerText(),/has not refreshed/,'one line for one problem');
+  await page.waitForFunction(()=>/not answering/.test(document.getElementById('warnings')!.textContent!),undefined,{timeout:6000});
+  assert.doesNotMatch(await page.locator('#warnings').innerText(),/has not refreshed/,'one line for one problem');
   await page.close();
   page = await open('busy',{width:800,path:'/?project=rust-workbench'});
   await tab(page,'Now');
   assert.equal(await page.locator('#now-running [data-desk-row]').count(),0);
   await tab(page,'Projects');
-  assert.equal(await page.getByRole('combobox',{name:'Project',exact:true}).inputValue(),'rust-workbench');
-  assert.match(await page.locator('.desk-project-summary').innerText(),/rust-workbench[\s\S]*idle/);
+  assert.match(await page.getByRole('navigation',{name:'Projects'}).locator('[aria-current=page]').innerText(),/rust-workbench\s+idle/);
   await page.goto(base+'/#running');
   await page.locator('.desk-metric.live').waitFor();
   assert.equal(Number(await page.locator('.desk-metric.live strong').innerText()),await page.locator('#now-running [data-desk-row]').count());

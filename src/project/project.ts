@@ -303,14 +303,17 @@ export function parseProjectOptions(value:ProjectOptions){
   return {parallelism,planning,architecture,holds,stall,remoteWriters,protectedPaths:protectedPaths as string[]|undefined};
 }
 
+/** One directory name followed by `/*`, outside the names Crucible and Git keep for themselves. */
+export const deliveryBranchPrefix=(pattern:unknown):pattern is string=>typeof pattern==='string'&&
+  /^[A-Za-z0-9_][A-Za-z0-9_-]*\/\*$/.test(pattern)&&!/^(factory|crucible|refs|HEAD)\//i.test(pattern);
+
 export function loadProject(filename: string, text = readFileSync(filename, 'utf8'), state?:string,
   {allowEmptyChecks=false}: {allowEmptyChecks?:boolean} = {}): Project {
   const value = JSON.parse(text);
   if (!value || typeof value.id !== 'string' || !value.id.trim()
     || typeof value.repo !== 'string' || typeof value.target !== 'string') throw new ConfigurationRuleError('Invalid project configuration');
   const deliveryBranches:unknown=value.deliveryBranches;
-  if(deliveryBranches!==undefined&&(!Array.isArray(deliveryBranches)||deliveryBranches.some(pattern=>
-    typeof pattern!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_-]*\/\*$/.test(pattern)||/^(factory|crucible|refs|HEAD)\//i.test(pattern))))
+  if(deliveryBranches!==undefined&&(!Array.isArray(deliveryBranches)||deliveryBranches.some(pattern=>!deliveryBranchPrefix(pattern))))
     throw new ConfigurationRuleError('deliveryBranches must be an array of branch prefixes such as ["feature/*","VR/*"].');
   const {checks,ciChecks,bootstrap}=parseProjectChecks(value,{allowEmptyChecks});
   const {parallelism,planning,architecture,holds,stall,remoteWriters,protectedPaths}=parseProjectOptions(value);

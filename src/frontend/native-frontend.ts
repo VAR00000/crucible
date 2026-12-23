@@ -1,8 +1,9 @@
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
-import {join,basename,sep} from 'node:path';
+import {join,sep} from 'node:path';
 import {setTimeout} from 'node:timers/promises';
+import {projectLabel} from '../state/project-identity.ts';
 import type {FactoryStore,NativeFrontend} from '../store.ts';
 import type {Project} from '../project/project.ts';
 import type {NativeBinding} from './native-tools.ts';
@@ -12,6 +13,7 @@ import {ensureTemporalRoute} from '../project/temporal-route.ts';
 import {herdrApp} from '../agents/herdr-view.ts';
 import {nativeUserEvents,nativeBootstrap,captureNativeInput} from '../agents/native-journal.ts';
 import {copilotSessionArgs} from '../agents/copilot-session.ts';
+import {defaultCopilot} from '../agents/copilot.ts';
 import {copilotForegroundEnv,factoryPaneTitle,reportFactoryPane} from '../platform/terminal-appearance.ts';
 import {captureInstructions,engineeringGuidance,nativeAgentPrompt} from '../contracts/engineering-skills.ts';
 import type {BackendSelection} from '../agents/backend-config.ts';
@@ -97,7 +99,7 @@ export async function nativeChat(store:FactoryStore,project:Project,state:string
   const current=store.intake(intake.id);
   if(current.native?.owner?.token!==owner.token||current.native.owner.retiring)throw Error('Native startup ownership changed or is retiring');
   store.updateIntake(current.id,current.revision,{native:{...current.native!,owner:{...current.native.owner,...(startup?{origin:intake.id,inputReady:true}:{}),waiting:false}}});
-  const title=factoryPaneTitle('Orchestrator',basename(project.repo));
+  const title=factoryPaneTitle('Orchestrator',projectLabel(project));
   reportFactoryPane('Orchestrator','working',title);
   const memory=await prepareCodebaseMemory(project.repo,project.codebaseMemory!==false);
   writeFileSync(join(directory,'codebase-memory.json'),JSON.stringify(memory));
@@ -109,14 +111,14 @@ export async function nativeChat(store:FactoryStore,project:Project,state:string
   try{
   environmentMcp=launchEnvironmentMcp(environmentPlan);
   const nativeArgs=['--session-id',native.session,...(memory.status==='ready'?codebaseMemoryProviderArgs('copilot',project.repo,memory.executable!,true):[]),...(provider==='copilot'?environmentMcp.args:[]),
-    ...(resuming?[]:['--name','Orchestrator · '+basename(project.repo)]),
+    ...(resuming?[]:['--name','Orchestrator · '+projectLabel(project)]),
     '--plugin-dir',plugin,'--plugin-dir',notifications,'--add-dir',workflow.directory,'--experimental','--agent','herdr-factory-ui:orchestrator',...copilotSessionArgs(project.repo,'orchestrator',{resume:resuming,foreground:true,preferences:store.project(project.id).modelPreferences}),'--yolo','-i',bootstrap+'\n\n'+codebaseMemoryGuidance(memory)];
   const selectedArgs=backend?nativeModelArgs(nativeArgs,{modelId:backend.model,reasoningEffort:backend.reasoning}):nativeArgs;
-  const launch=provider==='claude'?claudeForegroundLaunch({directory,bindingPath,session:native.session,resuming,name:'Orchestrator · '+basename(project.repo),
+  const launch=provider==='claude'?claudeForegroundLaunch({directory,bindingPath,session:native.session,resuming,name:'Orchestrator · '+projectLabel(project),
     backend:backend!,command:command!,systemPrompt:nativeAgentPrompt(suppliedInstructions),initialPrompt:bootstrap+'\n\n'+codebaseMemoryGuidance(memory),
     // Claude asks to trust each new directory; the per-revision snapshot lives under one stable parent it trusts once.
     environmentMcpArgs:environmentMcp.args,addDirectories:[stableInstructionDirectory(state,workflow.directory)],...(memory.status==='ready'?{codebaseMemory:{executable:memory.executable!}}:{})})
-    :{executable:command?.executable??process.env.COPILOT_EXECUTABLE??'copilot.exe',args:[...(command?.args??[]),...selectedArgs]};
+    :{executable:command?.executable??process.env.COPILOT_EXECUTABLE??defaultCopilot,args:[...(command?.args??[]),...selectedArgs]};
   const child=spawn(launch.executable,launch.args,
     {cwd:project.repo,env:provider==='claude'?process.env:copilotForegroundEnv(process.env,Boolean(process.stdout.isTTY)),stdio:'inherit',windowsHide:true});
   if(child.pid){const current=store.intake(intake.id);store.updateIntake(current.id,current.revision,{native:{...current.native!,owner:{...current.native!.owner!,childPid:child.pid,childIdentity:processIdentity(child.pid)}}});}

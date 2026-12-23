@@ -47,7 +47,7 @@ export async function checkIdentityReach(state:string,name:string,{env=process.e
       const why=view.reach.chatUnreachable?`Its chat session ${view.chat?.session??''} is unreachable${view.chat?.failure?': '+view.chat.failure:''}.`.replace('session  ','session '):
         'It has no chat, no listening session and no automatic waking.';
       return [`Warning: superagent ${name} cannot be reached, so holds and events for this work will not arrive. ${why} `+
-        `From the chat that should receive them, run: crucible superagent connect --session "<this chat's current session name>" --as ${name}`];
+        `From the chat that should receive them, run: crucible superagent connect --as ${name}`];
     }finally{queue.close();}
   }catch{return [];}
 }

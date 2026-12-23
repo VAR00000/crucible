@@ -92,6 +92,7 @@ function baseStatus(item, needsYou) {
     planning:{label:'Planning',icon:'●',tone:'live'},
     running:{label:'Running',icon:'●',tone:'live'},
     waiting:/provider limit/i.test(item.step??'') ? {label:'Provider limit',icon:'⏸',tone:'waiting'} :
+      /provider connection/i.test(item.step??'') ? {label:'No connection',icon:'⏸',tone:'waiting'} :
       /^Paus/.test(item.step??'') ? {label:'Paused',icon:'⏸',tone:'waiting'} : waiting,
     queued:{label:item.inProgressElsewhere?'In progress elsewhere':'Queued',icon:'○',tone:'quiet'},
     // Never ran because a prerequisite stopped: calm, and distinct from a ticket that is blocked itself.
@@ -232,7 +233,7 @@ function approvalControls(approval) {
 }
 
 const chatTools = {claude:'Claude',codex:'Codex',copilot:'Copilot'};
-export const connectCommand = 'crucible superagent connect --session "<chat name>" --as <superagent>';
+export const connectCommand = 'crucible superagent connect --as <superagent>';
 /** The chats that hold the needs under Needs you, from the view model (#977), each once; undefined when no need says (superagent state unread). */
 export function needChats(view) {
   const seen = new Map();
@@ -511,10 +512,10 @@ export function summary(view, project, now=Date.now()) {
   return {running:shown.running.length,needsYou:shown.needsYou.length,delivered,drafts:shown.drafts.length};
 }
 
-/** A banner when the page's own data is old: the server refreshes every few seconds. */
+/** A warning when the page's own data is old: the server refreshes every few seconds. It says since when, so its words stand still. */
 export function staleness(snapshotAt, now=Date.now()) {
   const age = now-Date.parse(snapshotAt??'');
-  return Number.isFinite(age) && age>30_000 ? 'The dashboard has not refreshed Factory state for '+duration(age)+'.' : '';
+  return Number.isFinite(age) && age>30_000 ? 'The dashboard has not refreshed Factory state since '+clock(snapshotAt,now)+'.' : '';
 }
 
 // ---------- ticket graph of a split request ----------
@@ -663,10 +664,14 @@ function ticketBucket(outcome, card, workerRecoveryNeedsOwner) {
   if (phase==='needs-owner' || outcome.needsOwner || card?.attention ||
       outcome.approval || /waiting for your approval|waiting at a terminal prompt|^Waiting: Command approval needed\b/i.test(outcome.step)) return 'needs';
   if (phase==='external-wait') {
-    return /^(Waiting for provider limit|Waiting for CI|Leaving joint integration)\b/i.test(outcome.step) ? active : 'queued';
+    return /^(Waiting for provider limit|Waiting for the provider connection|Waiting for CI|Leaving joint integration)\b/i.test(outcome.step) ? active : 'queued';
   }
   return active;
 }
+
+/** Every request the snapshot holds, by ID. */
+export const goalTitles = view => new Map([...list(view?.needsYou),...list(view?.running),...list(view?.drafts),...list(view?.history),...list(view?.recent)]
+  .map(goal=>[goal.id,goal.title]));
 
 /** One retained outcome per listed ticket, using the latest run's execution state. */
 export function dashboardTickets(view) {
@@ -1048,7 +1053,7 @@ export function projectTickets(view, project, trackerQueue) {
   const and = keys => keys.map(key=>ticketLabel(byKey.get(key)?.outcome)||key).join(' and ');
   const were = keys => keys.length===1 ? ' was' : ' were';
   for (const entry of tickets) {
-    if (!['not-started','waits-for-ticket'].includes(phaseOf(entry.outcome)) || !entry.deps.length) continue;
+    if (!['not-started','waits-for-ticket'].includes(phaseOf(entry.outcome)) || entry.outcome.step==='Superseded' || !entry.deps.length) continue;
     const done = entry.deps.filter(label=>delivered.has(label)), open = entry.deps.filter(label=>!delivered.has(label));
     entry.waitsFor = open;
     if (!done.length) continue;
@@ -1062,7 +1067,7 @@ export function projectTickets(view, project, trackerQueue) {
   }
   return {tickets,requests};
 }
-const plural = (count, word) => count+' '+word+(count===1?'':'s');
+export const plural = (count, word) => count+' '+word+(count===1?'':'s');
 /** One block per project: what runs, what needs the owner, its drafts and its history, and its status in one line. */
 /**
  * Projects at work first (running or waiting for the owner), idle ones below in their registered order. Archived projects are
@@ -1080,7 +1085,6 @@ export function projectBlocks(view, now=Date.now(), showArchived=false) {
     const attention = [...needs,...drafts].flatMap(ownerCases).filter(card=>card.attention);
     const name = info?.name ?? [...running,...needs,...history][0]?.projectName ?? id;
     const {tickets} = projectTickets(view,id);
-    const count = phase => tickets.filter(entry=>phaseOf(entry.outcome)===phase).length;
     const live = tickets.filter(entry=>entry.goal?.active&&working(entry.outcome)).length;
     const current = running.flatMap(goal=>list(goal.outcomes).map(outcome=>({...outcome,key:goal.id+':'+outcome.key})));
     const ticketKey = outcome => outcome.ticket?.url || outcome.key;
@@ -1091,13 +1095,11 @@ export function projectBlocks(view, now=Date.now(), showArchived=false) {
     const activeGoals = new Set([...running.map(goal=>goal.id),...attention.filter(card=>!card.goal.draft).map(card=>card.goal.id)]).size;
     const last = history[0];
     const line = [activeGoals?plural(activeGoals,'goal'):'idle',inProgress.size?plural(inProgress.size,'ticket')+' in progress':'',waiting.size?waiting.size+' waiting':'',
-      needsCount?needsCount+(needsCount===1?' needs':' need')+' you':activeGoals?'nothing needs you':'',
-      [...running,...needs,...history,...drafts].some(goal=>goal.detailsUnavailable||!Array.isArray(goal.outcomes))?detailsUnavailable:''].filter(Boolean).join(' · ');
-    const details = [
-      tickets.length?count('delivered')+' of '+plural(tickets.length,'ticket')+' delivered':'',
-      !activeGoals&&last?'last '+goalStatus(last).label.toLowerCase()+' '+ago(last.endedAt??last.since,now):'',
-      info?.parallelism].filter(Boolean).join(' · ');
-    return {id,name,warnings:info?.warnings??[],running,attention,history,drafts,line,details,needsCount,
+      needsCount?needsCount+(needsCount===1?' needs':' need')+' you':activeGoals?'nothing needs you':''].filter(Boolean).join(' · ');
+    // What the project's graph and its counts do not say.
+    const details = [[...running,...needs,...history,...drafts].some(goal=>goal.detailsUnavailable||!Array.isArray(goal.outcomes))?detailsUnavailable:'',
+      !activeGoals&&last?'Last '+goalStatus(last).label.toLowerCase()+' '+ago(last.endedAt??last.since,now):'',info?.parallelism].filter(Boolean).join(' · ');
+    return {id,name,tickets:tickets.length,warnings:info?.warnings??[],missing:info?.missing===true,running,attention,history,drafts,line,details,needsCount,
       nowCount:live+running.filter(goal=>goal.state==='planning').length,
       idle:!activeGoals,archived:!!info?.archived,
       mark:(name??'').replace(/\(.*?\)/g,'').trim().split(/[-_\s.]+/).filter(Boolean).map(part=>part[0].toUpperCase()).join('').slice(0,2)||'?'};
@@ -1130,17 +1132,6 @@ export function splitProgress(goal) {
       .filter(([state])=>count(state)).map(([state,word])=>count(state)+' '+word)].join(' · ');
 }
 
-export function projectTicketReason(entry, holds, names) {
-  const named = keys => keys.map(key=>names.get(key)||key).join(', ');
-  if (['not-started','waits-for-ticket'].includes(phaseOf(entry.outcome))) {
-    if (entry.waitsFor?.length) return 'waits for '+named(entry.waitsFor);
-    const step = outcomeStatus(entry.outcome).stepStatus;
-    if (/^Not run since/.test(step)) return step.replace(/^Not run since/,'not run since');
-    return entry.goal.active ? 'queued' : 'never scheduled: its request ended';
-  }
-  return holds.get(entry.key)?.length ? 'holds up '+named(holds.get(entry.key)) : '';
-}
-
 export function machineLeaseRow(view) {
   const leases=view?.machineLeases;
   if(!leases)return [];
@@ -1160,211 +1151,308 @@ export function dashboardSnapshot(snapshot) {
   return snapshot;
 }
 
-// ---------- the project graph: layered, ordered and routed so no edge passes a node or runs on another ----------
-export const GRAPH = {width:210,height:136,layerGap:116,gap:30,dummy:16,componentGap:56};
+// ---------- the project graph: one small graph per open request, from what is done, through what runs now, to what waits ----------
+/** The steps the ring round a ticket counts: a quarter each, closed at Merged. */
+export const STAGES = ['Planned','Developer','Verifier','Checks','Merged'];
+// Local and remote checks count as one step; the wait for sibling tickets and the final review leave only the merge.
+const STEPS_OF_STAGE = [undefined,/^(Developer|Repair \d+)$/,/^Verifier$/,/^(Checks$|CI · )/,/^(Waiting for sibling tickets$|Final review|Merged$|Merging )/];
+/** The step of STAGES a ticket is in; 0 before its first agent turn. A repair starts again at the Developer. */
+export function ticketStage(outcome) {
+  const stageOf = step => STEPS_OF_STAGE.findIndex(names=>names?.test(step.name));
+  const all = list(outcome.pipeline), steps = all.filter(step=>step.state!=='todo');
+  const start = steps.findLastIndex(step=>stageOf(step)===1);
+  if (start<0) return 0;
+  // What failed before the owner decided is settled: the ticket went on from there.
+  const decided = steps.findLastIndex((step,index)=>index>start&&step.owner&&step.state==='done'&&steps.slice(index+1).some(next=>stageOf(next)>0));
+  const attempt = steps.slice(Math.max(start,decided+1)).filter(step=>stageOf(step)>0);
+  const current = attempt.find(step=>['current','waiting'].includes(step.state)) ?? attempt.find(step=>step.state!=='done');
+  if (current) return stageOf(current);
+  const last = stageOf(attempt.at(-1));
+  return last===3 && !all.some(step=>step.state==='todo'&&stageOf(step)===3) ? 4 : last;
+}
 
-/** Place the tracker queue below the retained graph in queue order. Its edges use the left margin, including dependencies back up the queue. */
-export function projectGraphLayout(items, portrait) {
-  const queue = items.filter(item=>item.queued);
-  const retained = graphLayout(items.filter(item=>!item.queued),GRAPH,portrait?'down':'across');
-  if (!queue.length) return retained;
-  const keys = new Set(queue.map(item=>item.key));
-  const connections = items.flatMap(item=>list(item.deps).filter(key=>keys.has(key)||item.queued)
-    .map(from=>({from,to:item.key})));
-  const gutter = connections.length ? Math.min(96,24+connections.length*6) : 0;
-  const nodes = retained.nodes.map(node=>({...node,x:node.x+gutter}));
-  const start = retained.height ? retained.height+GRAPH.componentGap : 0;
-  queue.forEach((item,index)=>nodes.push({item,key:item.key,x:gutter,y:start+index*(GRAPH.height+GRAPH.gap),w:GRAPH.width,h:GRAPH.height}));
-  const byKey = new Map(nodes.map(node=>[node.key,node]));
-  const edges = retained.edges.map(edge=>({...edge,offsetX:gutter}));
-  const port = (node,lane,inset) => {
-    const y = node.y+node.h/2+inset;
-    if (node.item.queued) return [[node.x-2,y],[lane,y]];
-    const x = node.x+node.w/2+inset, track = 10+inset/3;
-    if (portrait) return [[x,node.y+node.h+2],[x,node.y+node.h+track],[lane,node.y+node.h+track]];
-    const side = node.x+node.w+track, margin = retained.height+track;
-    return [[node.x+node.w+2,y],[side,y],[side,margin],[lane,margin]];
-  };
-  for (const [index,{from,to}] of connections.entries()) {
-    const a=byKey.get(from), b=byKey.get(to);
-    if (!a||!b||a===b) continue;
-    const fraction=(index+1)/(connections.length+1), lane=6+fraction*(gutter-12), inset=(fraction-.5)*24;
-    const points=[...port(a,lane,inset),...port(b,lane,inset).reverse()];
-    edges.push({from,to,points,d:rounded(points),head:arrowhead(points)});
+/** What a dot of the graph says, most urgent first. The counts above the graph use the same words and filter by them. */
+export const DOTS = {
+  needs:{word:'Needs you',hint:'Stopped until you decide. Answer in your superagent chat.'},
+  repairing:{word:'Repairing',hint:STATUS_HINTS.Repairing},
+  running:{word:'Running',hint:STATUS_HINTS.Running},
+  progress:{word:'In progress',hint:STATUS_HINTS['In progress']},
+  wait:{word:'External wait',hint:'Waits for something outside Crucible.'},
+  paused:{word:'Paused',hint:'Paused until it is resumed.'},
+  next:{word:'Not started',hint:'Waits for another ticket or for a free place.'},
+  stopped:{word:'Stopped',hint:'Ended without being delivered.'},
+  unknown:{word:'Unknown',hint:'Its status could not be read.'},
+  over:{word:'Finished',hint:'Ended with nothing to deliver: a report, or another ticket replaced it.'},
+  queued:{word:'Queued',hint:'Open in the tracker; no request works on it.'},
+  done:{word:'Delivered',hint:'Merged.'},
+};
+const DOT_OF_PHASE = {blocked:'needs','needs-owner':'needs',repairing:'repairing',running:'running','in-progress':'progress','external-wait':'wait',paused:'paused',
+  'waits-for-ticket':'next','not-started':'next',stopped:'stopped',open:'queued','tracker-queued':'queued',delivered:'done'};
+/** Dots an agent, Crucible, the owner or something outside works on: they glow, carry the ring and say their status. */
+const ACTIVE = new Set(['needs','repairing','running','progress','wait','paused']);
+
+function graphDot(entry, open) {
+  const {outcome,goal} = entry, phase = phaseOf(outcome);
+  const shown = outcomeStatus(outcome,goal&&open?outcomeCase(goal,outcome):undefined);
+  let kind = DOT_OF_PHASE[phase], word = shown.graphWord;
+  if (open && shown.ownerStep) kind = 'needs';
+  else if (kind==='needs' && word==='Waiting') kind = 'wait'; // answered, not taken up yet
+  // A pause holds back what the ticket asks until the request resumes.
+  if (kind==='needs' && word==='Paused') kind = 'paused';
+  if (phase==='open') word = 'Open again';
+  if (['Superseded','Report ready'].includes(word)) kind = 'over';
+  if (!open && goal && !['done','queued','over'].includes(kind)) {
+    if (goal.state==='unknown') [kind,word] = ['unknown',DOTS.unknown.word];
+    else {
+      // Nothing runs or waits for the owner once the request ended.
+      kind = 'stopped';
+      if (phase==='blocked') word = 'Blocked';
+    }
   }
-  return {nodes,edges,width:Math.max(retained.width+16,GRAPH.width)+gutter,height:nodes.at(-1).y+GRAPH.height};
+  const label = ticketLabel(outcome).trim(), title = outcome.title?.trim() ?? '';
+  const named = title.startsWith(label) && !/^[\p{L}\p{M}\p{N}_]/u.test(title.slice(label.length));
+  return {key:entry.key,entry,kind,word,label,name:named?title:[label,title].filter(Boolean).join(' '),active:ACTIVE.has(kind),
+    ready:false,stage:ticketStage(outcome),before:[],after:[]};
 }
 
-function arrowhead(points) {
-  const [x,y]=points.at(-1), [beforeX,beforeY]=points.at(-2);
-  const dx=Math.sign(x-beforeX), dy=Math.sign(y-beforeY);
-  return `M${x-10*dx+5*dy} ${y-10*dy-5*dx}L${x} ${y}L${x-10*dx-5*dy} ${y-10*dy+5*dx}Z`;
-}
-
-/** A polyline with rounded corners. */
-function rounded(points) {
-  let d = 'M'+points[0][0]+' '+points[0][1];
-  for (let index = 1; index<points.length; index++) {
-    const [x,y] = points[index], next = points[index+1];
-    if (!next) {d += 'L'+x+' '+y;break;}
-    const [px,py] = points[index-1];
-    const inLength = Math.hypot(x-px,y-py), outLength = Math.hypot(next[0]-x,next[1]-y), r = Math.min(8,inLength/2,outLength/2);
-    if (r<0.5) {d += 'L'+x+' '+y;continue;}
-    const a = [x-(x-px)/inLength*r,y-(y-py)/inLength*r], b = [x+(next[0]-x)/outLength*r,y+(next[1]-y)/outLength*r];
-    d += 'L'+a[0]+' '+a[1]+'Q'+x+' '+y+' '+b[0]+' '+b[1];
-  }
-  return d;
-}
 /**
- * Lays out a dependency graph left to right: unrelated components stacked (busy ones first), each node one column after its
- * deepest prerequisite, long edges through dummy points in the columns they skip, layers ordered by the barycentre of their
- * neighbours, nodes placed near their prerequisites. Every edge leaves and enters through its own port and bends in its own
- * vertical channel between columns. Items: {key, deps, order?, busy?}. `down` lays it out top to bottom instead (for a phone held
- * upright): the same layout turned, with components stacked below each other and unrelated single tickets three to a row.
+ * What a request says for itself, as one more dot: a need that belongs to none of its open tickets, such as a rejected final
+ * review, its planning or final review while no ticket is open, or why it ended when none of its tickets says so.
  */
-export function graphLayout(items, size=GRAPH, direction='across') {
-  if (direction==='down') return turned(graphLayout(items,{...size,width:size.height,height:size.width},'stacked'),size);
-  const {width:W,height:H,layerGap,gap,dummy,componentGap} = size;
-  const stacked = direction==='stacked';
-  const known = new Set(items.map(item=>item.key));
-  const deps = new Map(items.map(item=>[item.key,[...new Set(item.deps??[])].filter(dep=>known.has(dep)&&dep!==item.key)]));
-  const parent = new Map(items.map(item=>[item.key,item.key]));
-  const find = key => {while (parent.get(key)!==key) key = parent.get(key);return key;};
-  for (const [key,list] of deps) for (const dep of list) parent.set(find(key),find(dep));
-  const groups = new Map();
-  for (const item of items) {const root = find(item.key);if (!groups.has(root)) groups.set(root,[]);groups.get(root).push(item);}
-  const order = item => item.order ?? 0;
-  const sorted = [...groups.values()].sort((a,b)=>(b.some(item=>item.busy)-a.some(item=>item.busy)) || b.length-a.length || order(a[0])-order(b[0]));
-  // Turned for a phone, unrelated single tickets share rows instead of taking one each.
-  const loose = stacked ? sorted.filter(component=>component.length===1).flat() : [];
-  const components = stacked ? sorted.filter(component=>component.length>1) : sorted;
-  const nodes = new Map(), edges = [];
-  let top = 0, left = 0;
-  for (const component of components) {
-    const visited = new Set(), finished = new Map();
-    const visit = key => {
-      if (visited.has(key)) return;
-      visited.add(key);
-      deps.get(key).forEach(visit);
-      finished.set(key,finished.size);
-    };
-    component.forEach(item=>visit(item.key));
-    // Orient routes in DFS finish order so even a cycle fits the layer channels. Keep the declared direction for arrowheads.
-    const links = [], routeDeps = new Map(component.map(item=>[item.key,[]]));
-    for (const item of component) for (const dep of deps.get(item.key)) {
-      const backwards = finished.get(dep)>finished.get(item.key);
-      const chain = backwards ? [item.key,dep] : [dep,item.key];
-      routeDeps.get(chain[1]).push(chain[0]);
-      links.push({from:dep,to:item.key,chain,backwards});
-    }
-    const layerOf = new Map();
-    for (const key of finished.keys()) layerOf.set(key,Math.max(0,...routeDeps.get(key).map(dep=>layerOf.get(dep)+1)));
-    const layers = [], local = new Map();
-    for (const item of [...component].sort((a,b)=>order(a)-order(b))) {
-      (layers[layerOf.get(item.key)] ??= []).push(item.key);
-      local.set(item.key,{key:item.key,item,dummy:false,layer:layerOf.get(item.key)});
-    }
-    for (const link of links) {
-      const [start,end] = link.chain;
-      const from = layerOf.get(start), to = layerOf.get(end);
-      const chain = [start];
-      for (let layer = from+1; layer<to; layer++) {
-        const key = '~'+link.from+'>'+link.to+':'+layer;
-        local.set(key,{key,dummy:true,layer});(layers[layer] ??= []).push(key);chain.push(key);
-      }
-      chain.push(end);
-      link.chain = chain;
-    }
-    const preds = new Map([...local.keys()].map(key=>[key,[]])), succs = new Map([...local.keys()].map(key=>[key,[]]));
-    for (const link of links) for (let index = 1; index<link.chain.length; index++) {preds.get(link.chain[index]).push(link.chain[index-1]);succs.get(link.chain[index-1]).push(link.chain[index]);}
-    // Barycentre sweeps, down then up: fewer crossings.
-    const at = new Map();
-    layers.forEach(layer=>layer.forEach((key,index)=>at.set(key,index)));
-    for (let round = 0; round<12; round++) {
-      const down = round%2===0;
-      for (const index of down ? [...layers.keys()] : [...layers.keys()].reverse()) {
-        const near = down ? preds : succs;
-        const value = key => {const list = near.get(key);return list.length ? list.reduce((sum,other)=>sum+at.get(other),0)/list.length : at.get(key);};
-        const values = new Map(layers[index].map(key=>[key,value(key)]));
-        layers[index].sort((a,b)=>values.get(a)-values.get(b));
-        layers[index].forEach((key,position)=>at.set(key,position));
-      }
-    }
-    const extent = key => local.get(key).dummy ? dummy : H;
-    const centre = new Map();
-    layers.forEach((layer,index)=>{
-      let floor = 0;
-      for (const key of layer) {
-        const list = preds.get(key).filter(other=>centre.has(other));
-        const wanted = index && list.length ? list.reduce((sum,other)=>sum+centre.get(other),0)/list.length-extent(key)/2 : floor;
-        const y = Math.max(floor,wanted);
-        centre.set(key,y+extent(key)/2);floor = y+extent(key)+gap;
-      }
-    });
-    const lowest = Math.min(...[...local.keys()].map(key=>centre.get(key)-extent(key)/2));
-    let bottom = top, right = left;
-    for (const [key,node] of local) {
-      Object.assign(node,{x:left+node.layer*(W+layerGap),y:top+centre.get(key)-extent(key)/2-lowest,w:W,h:extent(key)});
-      nodes.set(key,node);bottom = Math.max(bottom,node.y+node.h);right = Math.max(right,node.x+W);
-    }
-    edges.push(...links);
-    // Across: components stack below each other. Turned: beside each other here, below each other once turned.
-    if (stacked) left = right+componentGap; else top = bottom+componentGap;
-  }
-  loose.forEach((item,index)=>{
-    const node = {key:item.key,item,dummy:false,layer:0,x:left+Math.floor(index/3)*(W+gap),y:(index%3)*(H+gap),w:W,h:H};
-    nodes.set(item.key,node);
-  });
-  // Ports: every edge its own point on a node's side, ordered by where its other end is.
-  const segments = edges.flatMap(edge=>edge.chain.slice(1).map((to,index)=>({edge,from:edge.chain[index],to})));
-  const mid = key => nodes.get(key).y+nodes.get(key).h/2;
-  const ports = (end, other) => {
-    const byNode = new Map();
-    for (const segment of segments) (byNode.get(segment[end]) ?? byNode.set(segment[end],[]).get(segment[end])).push(segment);
-    for (const [key,share] of byNode) {
-      const node = nodes.get(key);share.sort((a,b)=>mid(a[other])-mid(b[other]));
-      share.forEach((segment,index)=>segment[end==='from'?'y1':'y2'] = node.dummy ? mid(key) : node.y+node.h*(index+1)/(share.length+1));
-    }
-  };
-  ports('from','to');ports('to','from');
-  // Channels: one vertical track per bending segment in the gap after its column; downward ones left, upward ones right.
-  const gaps = new Map();
-  for (const segment of segments) if (segment.y1!==segment.y2) {const column = nodes.get(segment.from).x;(gaps.get(column) ?? gaps.set(column,[]).get(column)).push(segment);}
-  for (const [column,list] of gaps) {
-    const downs = list.filter(segment=>segment.y2>segment.y1).sort((a,b)=>b.y1-a.y1||b.y2-a.y2);
-    const ups = list.filter(segment=>segment.y2<segment.y1).sort((a,b)=>b.y1-a.y1||b.y2-a.y2);
-    const tracks = [...downs,...ups], start = column+W+18, span = layerGap-36;
-    tracks.forEach((segment,index)=>segment.track = start+span*(index+1)/(tracks.length+1));
-  }
-  for (const edge of edges) {
-    const points = [];
-    for (const segment of segments.filter(item=>item.edge===edge)) {
-      const a = nodes.get(segment.from), b = nodes.get(segment.to);
-      points.push([a.x+W,segment.y1]); // after a dummy this runs straight across the column it skips
-      if (segment.track!==undefined) points.push([segment.track,segment.y1],[segment.track,segment.y2]);
-      points.push([b.x,segment.y2]);
-    }
-    // Keep only the corners.
-    const corners = points.filter((point,index)=>{
-      const before = points[index-1], after = points[index+1];
-      return !before || !after || !((before[0]===point[0]&&point[0]===after[0])||(before[1]===point[1]&&point[1]===after[1]));
-    });
-    if (edge.backwards) corners.reverse();
-    const [x,y] = corners.at(-1);
-    corners[corners.length-1] = [x+(edge.backwards?2:-2),y];
-    Object.assign(edge,{points:corners,d:rounded(corners),head:arrowhead(corners)});
-    delete edge.chain;
-    delete edge.backwards;
-  }
-  const boxes = [...nodes.values()].filter(node=>!node.dummy).map(({key,x,y,w,h,item})=>({key,x,y,w,h,item}));
-  return {nodes:boxes,edges,width:Math.max(0,...boxes.map(node=>node.x+node.w)),height:Math.max(0,...boxes.map(node=>node.y+node.h))};
+function requestDot(goal, tickets, isOpen) {
+  const open = tickets.filter(node=>!['done','over'].includes(node.kind));
+  const card = isOpen ? primaryOwnerCase(ownerCases(goal).filter(item=>item.attention&&!open.some(node=>node.entry.outcome.key===item.ticketKey))) : undefined;
+  if (!card && open.length) return;
+  const shown = goalStatus(goal,card);
+  const kind = !isOpen ? goal.state==='unknown'?'unknown':'stopped' : card ? card.answered?'wait':'needs' :
+    list(goal.actions).includes('resume') ? 'paused' : shown.ownerStep ? 'needs' : {planning:'running',running:'running',waiting:'wait',question:'needs',blocked:'needs'}[goal.state] ?? 'next';
+  const word = kind==='needs' ? DOTS.needs.word : !isOpen||goal.state==='planning'||kind==='next' ? shown.label : DOTS[kind].word;
+  const step = text(goal.step), name = !tickets.length ? text(goal.title)??detailsUnavailable : /final review|publication/i.test(step??'') ? step : 'The whole request';
+  return {key:'request:'+goal.id,request:true,kind,word,label:'Request',name,active:ACTIVE.has(kind),ready:false,stage:0,before:[],after:[],
+    entry:{key:'request:'+goal.id,goal,runs:0,deps:[],outcome:{key:card?.ticketKey,state:goal.state,step:goal.step,headline:goal.headline,reason:goal.reason,pipeline:[],repairs:[],rounds:0}}};
 }
-/** Rotate the layout for portrait: x and y swap, and ports move to the top and bottom. */
-function turned(layout) {
-  const nodes = layout.nodes.map(node=>({...node,x:node.y,y:node.x,w:node.h,h:node.w}));
-  const edges = layout.edges.map(edge=>{
-    const points = edge.points.map(([x,y])=>[y,x]);
-    return {...edge,points,d:rounded(points),head:arrowhead(points)};
+
+/** The one line a ticket's card in the graph says under its status and steps; what it waits for has its own place there. */
+export function dotReason({entry:{outcome,goal},kind,word,name,ready,active,before}) {
+  const need = goal && outcomeCase(goal,outcome), shown = outcomeStatus(outcome,need);
+  const line = text => text&&text!==word&&text!==name ? text.split(/\r?\n/,1)[0].trim() : '';
+  if (kind==='needs') return [line(need?.content?.ruleCard?.summary[0]??need?.content?.summary??shown.headlineText).replace(/[^.!?…:]$/,'$&.'),
+    'Answer in your superagent chat.'].filter(Boolean).join(' ');
+  if (kind==='unknown') return line(text(goal.reason)??goalStatus(goal).stepStatus);
+  if (kind==='queued') return phaseOf(outcome)==='open' ? 'Delivered before, but open again in the tracker.' : DOTS.queued.hint;
+  if (kind==='next' && before.length) return '';
+  if (ready && shown.stepStatus==='Not started') return 'Waits for a free place.';
+  return line(active||ready ? shown.stepStatus : shown.headlineText??outcome.reason??shown.stepStatus);
+}
+
+/**
+ * The project's tickets as the graph draws them. An open request is one block: its delivered tickets are one start, then the
+ * tickets at work, then those that wait. Finished requests and the tracker's queue are one line each with a list behind it,
+ * so neither the project's history nor a long queue makes the graph grow.
+ */
+export function projectGraph(view, project, trackerQueue) {
+  const {tickets,requests} = projectTickets(view,project,trackerQueue);
+  const open = new Map([...list(view.needsYou),...list(view.running),...list(view.drafts).filter(goal=>ownerCases(goal).some(card=>card.attention))]
+    .filter(goal=>goal.project===project).map(goal=>[goal.id,goal]));
+  const nodes = tickets.map(entry=>graphDot(entry,open.has(entry.goal?.id)));
+  const byKey = new Map(nodes.map(node=>[node.key,node]));
+  for (const node of nodes) if (['next','stopped','queued'].includes(node.kind)) {
+    for (const key of node.entry.deps) {
+      const blocker = byKey.get(key);
+      if (blocker && blocker!==node && !['done','over'].includes(blocker.kind)) {node.before.push(blocker);blocker.after.push(node);}
+    }
+    node.ready = node.kind==='next' && !node.before.length;
+  }
+  const blocks = [], finished = [], stopped = [], unknown = [];
+  // An open request without a ticket of its own, still in planning or whose tickets newer requests took over, stands for itself.
+  const waiting = [...open.values()].filter(goal=>!requests.some(request=>request.goal.id===goal.id)).map(goal=>({goal,tickets:[]}));
+  for (const {goal,tickets:own} of [...requests,...waiting]) {
+    const all = own.map(entry=>byKey.get(entry.key)).filter(node=>node.kind!=='queued'), total = all.length;
+    const isOpen = open.has(goal.id), over = ['delivered','finished'].includes(goal.state);
+    const extra = (isOpen||total&&!over) && requestDot(goal,all,isOpen);
+    if (extra) {all.push(extra);nodes.push(extra);byKey.set(extra.key,extra);}
+    if (!all.length) continue;
+    const done = all.filter(node=>node.kind==='done'), rest = all.filter(node=>node.kind!=='done');
+    const solo = all.length===1, group = {key:goal.id,name:solo?all[0].name:goal.title,solo,nodes:all,total,done,open:rest,ended:goal.endedAt};
+    (isOpen ? blocks : over ? finished : goal.state==='unknown' ? unknown : stopped).push(group);
+  }
+  // Only a ticket at work or stopped says its status under its name; the counts above explain the plain dots.
+  for (const block of blocks) for (const node of block.open) Object.assign(node,{block,says:node.active||['stopped','over'].includes(node.kind)||block.solo});
+  // A dot stands one column after the deepest ticket of its request it waits for. A cycle's closing link does not count.
+  const depth = node => {
+    if (node.depth===undefined) {
+      node.depth = 0;
+      if (node.kind==='next') node.depth = Math.max(0,...node.before.filter(other=>other.block===node.block).map(other=>depth(other)+1));
+    }
+    return node.depth;
+  };
+  for (const block of blocks) {
+    block.open.forEach(depth);
+    // Tickets that all wait for each other leave the first column empty.
+    const used = [...new Set(block.open.map(node=>node.depth))].sort((a,b)=>a-b);
+    for (const node of block.open) node.depth = used.indexOf(node.depth);
+  }
+  const rank = block => block.open.some(node=>node.kind==='needs') ? 0 : block.open.some(node=>node.active) ? 1 : 2;
+  blocks.sort((a,b)=>rank(a)-rank(b));
+  const place = new Map(list(trackerQueue?.issues).map((issue,index)=>[issue.identity,index]));
+  const queue = nodes.filter(node=>node.kind==='queued')
+    .sort((a,b)=>(place.get(trackerIdentityOf(a.entry.outcome))??0)-(place.get(trackerIdentityOf(b.entry.outcome))??0));
+  const lines = [
+    unknown.length && {key:'unknown',kind:'unknown',name:plural(unknown.length,'request')+' with unknown status',groups:unknown.reverse()},
+    queue.length && {key:'queue',kind:'queued',name:plural(queue.length,'ticket')+' queued in the tracker',groups:[{key:'queue',solo:true,nodes:queue}]},
+    finished.length && {key:'finished',kind:'done',groups:finished.reverse(),
+      name:plural(finished.length,'request')+(finished.every(group=>group.nodes.some(node=>node.kind==='done'))?' delivered':' finished')},
+    stopped.length && {key:'stopped',kind:'stopped',name:plural(stopped.length,'request')+' ended early',groups:stopped.reverse()},
+  ].filter(Boolean).map(line=>({...line,nodes:line.groups.flatMap(group=>group.nodes)}));
+  const counts = Object.keys(DOTS).map(kind=>({kind,...DOTS[kind],count:nodes.filter(node=>node.kind===kind).length})).filter(item=>item.count);
+  return {nodes,byKey,blocks,lines,counts};
+}
+
+/** The curves of a link in world coordinates: [x,y, control, control, x,y] each, straight past the tickets of a column it skips. */
+export function linkCurves({from,to,via}) {
+  const points = [[from.x,from.y],...via.flatMap(([x,y])=>[[x-40,y],[x+40,y]]),[to.x,to.y]];
+  return points.slice(1).map(([x,y],index)=>{
+    const [px,py] = points[index], reach = Math.max(12,Math.abs(x-px)*.5);
+    if (index || points.length>2 || x>px) return [px,py,px+reach,py,x-reach,y,x,y];
+    // A link back to its own column or further left, as in a cycle, swings round below the dots between.
+    return [px,py,Math.max(px,x)+70,py+44,Math.min(px,x)-70,y+44,x,y];
   });
-  return {nodes,edges,width:layout.height,height:layout.width};
+}
+
+/** A request drawn narrower than this many pixels shows its name on two lines and leaves out its count. */
+export const twoLines = (wide, narrow) => wide<(narrow ? 240 : 200);
+/** The narrowest a request is drawn on the screen: two lines still tell what it is. */
+const LEAST_WIDE = 84;
+/** The least room between two requests on a phone's screen. */
+const FAR_GAP = 10;
+/** World sizes of the graph in CSS pixels at scale 1. */
+export const GRAPH = {width:376,gap:14,head:47,line:46,start:28,dot:21,lane:30,text:17};
+const between = (low, value, high) => Math.min(high,Math.max(low,value));
+
+/** Places the dots of one request in a block of the given width and routes links that skip a column between its tickets. */
+function shapeBlock(block, width, centred, measure, narrow) {
+  const {head,dot,lane,text,start} = GRAPH;
+  const lines = (name, room) => {
+    let count = 1, used = 0;
+    // In a phone's narrow columns a name also breaks after a hyphen and within a word that is too long.
+    for (const word of narrow ? name.match(/[^ -]+-?|-/g) ?? [] : name.split(' ')) {
+      let size = measure(word+(word.endsWith('-') ? '' : ' '));
+      if (used && used+size-3>room) {count++;used = 0;}
+      for (; narrow && size-3>room; size -= room-8) count++;
+      used += size;
+    }
+    return count;
+  };
+  const columns = [];
+  for (const node of block.open) (columns[node.depth] ??= []).push(node);
+  const deepest = columns.length-1;
+  // Many tickets side by side read as a list: the names stand beside their dots, at half the height.
+  const beside = !deepest && block.open.length>3;
+  const first = beside ? 92 : centred ? width/2 : between(100,width*.24,210);
+  const step = deepest ? Math.min(260,(width-first-54)/deepest) : 0;
+  for (const node of block.open) {
+    node.x = first+step*node.depth;
+    node.beside = beside;
+    node.radius = node.kind==='needs' ? 14 : node.active ? 12 : 7.5;
+    node.textWidth = beside ? width-node.x-34 : Math.min(230,deepest?step-6:230,2*(width-node.x-5),2*(node.x-start-14));
+    node.textHeight = (block.solo?0:Math.min(beside?2:narrow?4:3,lines(node.name,node.textWidth))*text)+(node.says?text:0);
+  }
+  const tallest = Math.max(...block.open.map(node=>node.textHeight));
+  const room = node => beside ? Math.max(44,node.textHeight+14) : (deepest?tallest:node.textHeight)+(block.solo?54:47);
+  const cells = columns.map(column=>column.map(node=>({node,height:room(node),anchor:beside?room(node)/2:dot,index:block.open.indexOf(node)})));
+  block.links = [];
+  for (const node of block.open) for (const blocker of node.before) {
+    if (blocker.block!==block) continue;
+    const link = {from:blocker,to:node,via:[]};
+    for (let column = blocker.depth+1; column<node.depth; column++) {
+      const cell = {link,height:lane,anchor:lane/2,index:block.open.indexOf(node)};
+      cells[column].push(cell);link.via.push(cell);
+    }
+    block.links.push(link);
+  }
+  const total = column => column.reduce((sum,cell)=>sum+cell.height,0);
+  const tall = Math.max(...cells.map(total));
+  const order = cell => Object.keys(DOTS).indexOf(cell.node.kind);
+  cells.forEach((column,depth)=>{
+    if (!depth) {
+      column.sort((a,b)=>order(a)-order(b)||a.index-b.index);
+      let top = (tall-total(column))/2;
+      for (const cell of column) {cell.top = top;top += cell.height;}
+    } else {
+      // Beside what it waits for, then moved only as far as its neighbours need.
+      const y = cell => cell.top+cell.anchor, cellOf = node => cells[node.depth].find(cell=>cell.node===node);
+      for (const cell of column) {
+        const sources = cell.link ? [cell.link.via[depth-cell.link.from.depth-2]??cellOf(cell.link.from)]
+          : block.links.filter(link=>link.to===cell.node&&link.from.depth<depth).map(link=>link.via.at(-1)??cellOf(link.from));
+        cell.wanted = sources.length ? sources.reduce((sum,source)=>sum+y(source),0)/sources.length : tall/2;
+      }
+      column.sort((a,b)=>a.wanted-b.wanted||a.index-b.index);
+      let end = 0;
+      for (const cell of column) {cell.top = Math.max(end,cell.wanted-cell.anchor);end = cell.top+cell.height;}
+      end = tall;
+      for (const cell of [...column].reverse()) {cell.top = Math.min(cell.top,end-cell.height);end = cell.top;}
+    }
+    for (const cell of column) {
+      cell.x = first+step*depth;cell.y = head+cell.top+cell.anchor;
+      if (cell.node) cell.node.y = cell.y;
+    }
+  });
+  block.width = width;
+  block.height = head+tall+(block.solo?0:4);
+  block.startY = columns[0].reduce((sum,node)=>sum+node.y,0)/columns[0].length;
+}
+
+/**
+ * Places the whole graph for a stage of the given size: the block width and number of columns that show the project largest, so
+ * unrelated requests fill the screen side by side and never stack into a tower. `scale` says how far to zoom to see all of it.
+ * Names never get smaller than reading size, so a graph seen from afar has taller heads (`lead`) and lines.
+ */
+export function graphLayout(graph, {width,height,narrow}, measure=text=>text.length*6.7) {
+  const {blocks,lines} = graph, margin = narrow ? 10 : 22, clear = narrow ? FAR_GAP : 0;
+  const deepest = Math.max(0,...blocks.flatMap(block=>block.open.map(node=>node.depth)));
+  const shape = size => {for (const block of blocks) shapeBlock(block,size,!deepest,measure,narrow);};
+  const least = Math.max(GRAPH.width,narrow?118+94*deepest:154+104*deepest);
+  let best;
+  for (const factor of narrow ? [1] : blocks.length ? [1,1.15,1.35,1.6,1.9,2.2,2.5] : [1.9]) {
+    const size = Math.round(least*factor);
+    shape(size);
+    for (let count = 1; count<=between(1,blocks.length,narrow?2:5); count++) {
+      // On a phone the gap between requests stays clear from afar.
+      const room = width-2*margin, fits = Math.min(room/(count*(size+GRAPH.gap)-GRAPH.gap),(room-(count-1)*clear)/count/size,narrow?1.05:1.2);
+      // A request stays wide enough to read its name; what no longer fits at that size is scrolled to.
+      // A phone always fills its width and scrolls down: smaller requests were too cramped to read or to tap.
+      const readable = narrow ? fits : Math.min(fits,LEAST_WIDE/size);
+      let scale = fits, found;
+      for (let pass = 0; pass<3; pass++) {
+        const lead = Math.max(0,(twoLines(size*scale,narrow)?narrow?56:52:36)/scale-GRAPH.head), line = Math.max(GRAPH.line,(narrow?36:30)/scale), gap = Math.max(GRAPH.gap,clear/scale);
+        const tall = Array(count).fill(0), at = blocks.map(block=>{
+          const column = tall.indexOf(Math.min(...tall)), y = tall[column];
+          tall[column] += block.height+lead+gap;
+          return [column*(size+gap),y];
+        });
+        const top = Math.max(...tall), down = top+(lines.length?lines.length*(line+gap):0)-gap;
+        scale = between(readable,(height-margin)/down,fits);
+        found = {size,at,lead,line,gap,width:count*(size+gap)-gap,height:down,top,scale};
+      }
+      // Among equals, the one that fills the width. A phone has one column until that is much longer than its screen, then two.
+      const value = narrow ? count>1 ? .5 : Number(found.height*scale<=height*1.4) : scale*(1+found.width/width*.12);
+      if (!best||value>best.value*1.005) best = {...found,value};
+    }
+  }
+  shape(best.size);
+  blocks.forEach((block,index)=>{
+    [block.x,block.y] = best.at[index];
+    const y = block.y+best.lead;
+    block.height += best.lead;
+    block.startX = block.x+GRAPH.start;block.startY += y;
+    for (const node of block.open) {node.x += block.x;node.y += y;}
+    for (const link of block.links) link.via = link.via.map(cell=>[cell.x+block.x,cell.y+y]);
+  });
+  lines.forEach((item,index)=>Object.assign(item,{x:0,y:best.top+index*(best.line+best.gap),width:best.width,height:best.line}));
+  // Links between requests are drawn over the blocks; those to a ticket that only a line holds have no second end.
+  const distant = blocks.flatMap(block=>block.open.flatMap(to=>to.before.filter(from=>from.block&&from.block!==block).map(from=>({from,to,via:[],far:true}))));
+  const wide = (width-2*margin)/best.width, all = best.scale;
+  return {width:best.width,height:best.height,lead:best.lead,margin,links:[...blocks.flatMap(block=>block.links),...distant],
+    // A project that nearly fits opens at reading size; a big one opens as a whole.
+    scale:{all,min:Math.min(all,.9),home:narrow ? all : all>=.58 ? Math.max(all,Math.min(.9,wide)) : all>wide*.92 ? all : Math.min(wide,Math.max(.3,all*1.2))}};
 }

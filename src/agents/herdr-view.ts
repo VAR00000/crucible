@@ -1,4 +1,5 @@
 import {execFile} from 'node:child_process';
+import {homedir} from 'node:os';
 import {isAbsolute,join} from 'node:path';
 import {setTimeout} from 'node:timers/promises';
 import {promisify} from 'node:util';
@@ -10,8 +11,13 @@ function herdrExecutable(file:string) {
   if(!isAbsolute(file))throw Error('The Herdr executable path must be absolute.');
   return file;
 }
-export const herdrAppExecutable=()=>herdrExecutable(process.env.HERDR_APP_PATH??join(process.env.LOCALAPPDATA??'','Programs/herdr-app/herdr-app.exe'));
+/** Where the Herdr app's installer puts it. */
+const defaultHerdrAppPath=()=>process.platform==='win32'?join(process.env.LOCALAPPDATA??'','Programs/herdr-app/herdr-app.exe'):
+  join(process.env.HOME??homedir(),'.local/bin/herdr-app');
+export const herdrAppExecutable=()=>herdrExecutable(process.env.HERDR_APP_PATH??defaultHerdrAppPath());
 export const herdrCoreExecutable=()=>herdrExecutable(process.env.HERDR_CORE_PATH??defaultHerdrCorePath());
+/** Runs an `hc` command and returns its output. Herdr Core starts when it is not running. */
+export const herdrCore=async(args:string[],timeout=15000):Promise<string>=>(await execute(herdrCoreExecutable(),args,{windowsHide:true,timeout})).stdout;
 class HerdrAppRejection extends Error {}
 
 export async function herdrApp(command:string,args?:Record<string,unknown>):Promise<any>{
@@ -72,7 +78,7 @@ let openingView:Promise<unknown>=Promise.resolve();
 
 export async function releaseInvocationView(invocationId:string,terminal:string,parent:string):Promise<void>{
   if(terminal.startsWith('retained:'))return;
-  const detail=JSON.parse((await execute(herdrCoreExecutable(),['get','--json',terminal],{windowsHide:true,timeout:15000})).stdout);
+  const detail=JSON.parse(await herdrCore(['get','--json',terminal]));
   if(detail.state!=='finished'||detail.labels?.['factory-invocation']!==invocationId)return;
   const before=await herdrApp('status'),layout=await herdrApp('ls');
   const panes=layout.spaces?.flatMap((space:any)=>space.tabs?.flatMap((tab:any)=>tab.terminals??[])??[])??[];
@@ -103,7 +109,7 @@ async function attachInvocationView(invocationId:string,terminal:string,parent:s
     return eligible();
   };
   if(!canPlace()||terminal.startsWith('retained:'))return;
-  const detail=JSON.parse((await execute(herdrCoreExecutable(),['get','--json',terminal],{windowsHide:true,timeout:15000})).stdout);
+  const detail=JSON.parse(await herdrCore(['get','--json',terminal]));
   if(!canPlace()||detail.state!=='live'||detail.labels?.['factory-invocation']!==invocationId)return;
   const before=await herdrApp('status');
   if(!canPlace())return;

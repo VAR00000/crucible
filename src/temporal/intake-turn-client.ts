@@ -8,7 +8,7 @@ import { validateSourceArtifact, type IssueSource } from '../project/issues.ts';
 import { readScopedInvocationArtifact } from '../contracts/invocation-input.ts';
 import { applyCasePlanning } from '../checks/case-dispatch.ts';
 import { intakeProject } from '../work/intake-workflow.ts';
-import { isGoAhead, replyOwnerPending, validateIntakeReply } from '../work/planning.ts';
+import { isGoAhead, keepsPlanOnly, replyOwnerPending, saidByOwner, validateIntakeReply } from '../work/planning.ts';
 import type { FactoryStore, Intake, TemporalAdmission } from '../store.ts';
 import { matchesTemporalAssignment } from '../work/temporal-assignment-status.ts';
 import { boundedPlanningResumeDirectory } from '../work/temporal-planning-artifact.ts';
@@ -152,16 +152,18 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
     return fail(unavailable + ' because the saved reply is missing or invalid.');
   }
   const project=intakeProject(store,latest);
-  const { message, notes, ready, start, brief, plan, ownerPending, caseHold, caseAnswers } = applyCasePlanning(project,latest,validated);
+  const { message, notes, ready, start, brief, plan, ownerPending, planOnly: asked, caseHold, caseAnswers } = applyCasePlanning(project,latest,validated);
   if(ready&&latest.continuationOf)try{assertContinuationScope(store,{...latest,brief,plan});}
   catch(error){return fail((error as Error).message);}
   // "proceed" or "skip" on a suggested route or scope line asks for the work to be done; some models settle it without start.
   const prompt = latest.messages.findLast(item => item.role === 'user');
   const goAhead = ready && isGoAhead(prompt?.content);
-  const starting = !prompt?.superagentDecision && (start || goAhead);
+  // Only the owner's words end a plan-only request, so a start that a superagent's answer brought does not count here.
+  const planOnly = keepsPlanOnly({ asked, before: latest.planOnly, start: start && !prompt?.superagentDecision, goAhead });
+  const starting = !prompt?.superagentDecision && !planOnly && (start || goAhead);
   const pending = replyOwnerPending({ready,start,starting,goAhead,ownerPending});
   const changes = {
-    pending: false, ready, start: starting, deliveryStartAt: starting ? Date.now() : undefined, notes, brief, plan, caseHold, caseAnswers, lastError: undefined,
+    pending: false, ready, start: starting, ownerStart: starting && saidByOwner(latest) ? 'reply' : undefined, planOnly: planOnly || undefined, deliveryStartAt: starting ? Date.now() : undefined, notes, brief, plan, caseHold, caseAnswers, lastError: undefined,
     // A go-ahead starts a plan the reply still held for it; the owner already answered that question (#38).
     messages: [...latest.messages, { role: 'assistant', content: message,
       ...(pending!==undefined?{ownerPending:pending}:{}) }],

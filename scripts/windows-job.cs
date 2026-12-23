@@ -77,6 +77,7 @@ public static class FactoryProcessJob {
             if (args.Length == 4 && args[0] == "bind-superagent-wake") { BindSuperagentWake(args[1], int.Parse(args[2]), long.Parse(args[3])); return 0; }
             if (args.Length == 2 && args[0] == "in-superagent-wake") { Console.WriteLine(SuperagentWakeMembership(int.Parse(args[1]))); return 0; }
             if (args.Length == 2 && args[0] == "chat-cli-ancestors") { Console.WriteLine(ChatCliAncestors(int.Parse(args[1]))); return 0; }
+            if (args.Length == 3 && args[0] == "chat-command-line") { WriteChatCommandLine(int.Parse(args[1]), long.Parse(args[2])); return 0; }
             if (args.Length == 1 && args[0] == "scope") { Console.WriteLine(LocalJobScope()); return 0; }
             if (args.Length == 1 && args[0] == "tcp-listeners") { WriteTcpListeners(); return 0; }
             if (args.Length == 3 && args[0] == "tcp-peer-user") { Console.WriteLine(TcpPeerUser(int.Parse(args[1]), int.Parse(args[2]))); return 0; }
@@ -297,15 +298,19 @@ public static class FactoryProcessJob {
     }
 
     static string[] TestProcessArguments(IntPtr process, byte[] parameters, int width) {
-        string commandLine = TestProcessCommandLine(process, parameters, width);
+        var words = CommandLineWords(TestProcessCommandLine(process, parameters, width));
+        return words == null ? null : words.GetRange(1, words.Count - 1).ToArray();
+    }
+
+    static List<string> CommandLineWords(string commandLine) {
         if (commandLine == null) return null;
         int count;
         var argv = CommandLineToArgvW(commandLine, out count);
         if (argv == IntPtr.Zero) return null;
         try {
-            var args = new string[count - 1];
-            for (int i = 1; i < count; i++) args[i - 1] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size));
-            return args;
+            var words = new List<string>();
+            for (int i = 0; i < count; i++) words.Add(Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size)));
+            return words;
         } finally { LocalFree(argv); }
     }
 
@@ -1633,6 +1638,19 @@ public static class FactoryProcessJob {
             if (commandLine == null) return false;
             if (!desktop && Regex.IsMatch(commandLine, @"^\s*(?:""(?:[^""]*[\\/])?(?:claude|codex|copilot)(?:\.exe)?""|(?:[^\s""]*[\\/])?(?:claude|codex|copilot)(?:\.exe)?)(?=\s|$)", options)) return true;
             return runtime && Regex.IsMatch(commandLine, @"[\\/](?:@anthropic-ai[\\/]claude-code|@openai[\\/]codex|@github[\\/]copilot)[\\/]", options);
+        } finally { CloseHandle(process); }
+    }
+
+    // The words a chat CLI process was started with, as a JSON list (#1063).
+    static void WriteChatCommandLine(int pid, long identity) {
+        IntPtr process = OpenProcess(0x101410, false, pid); // Query information, read memory, synchronize.
+        try {
+            if (process == IntPtr.Zero || CreationTicks(process) != identity) throw new InvalidOperationException("The chat CLI process is not running");
+            int width;
+            var parameters = TestProcessParameters(process, out width);
+            var words = parameters == null ? null : CommandLineWords(TestProcessCommandLine(process, parameters, width));
+            if (words == null) throw new InvalidOperationException("The chat CLI's command line could not be read");
+            new DataContractJsonSerializer(typeof(List<string>)).WriteObject(Console.OpenStandardOutput(), words);
         } finally { CloseHandle(process); }
     }
 

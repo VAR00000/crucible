@@ -18,10 +18,15 @@ for(const width of [390,1440]){
       },{endpoint,keys:{p256dh:key.generateKeys().toString('base64url'),auth:randomBytes(16).toString('base64url')}});
       const settings=page.getByRole('button',{name:'Notifications',exact:true});
       await page.goto(base);
-      assert.equal(await settings.isVisible(),false,'the signed-out dashboard offers no notification settings');
+      const dialog=page.getByRole('dialog',{name:'Notifications'});
+      const devices=dialog.getByText('Send notifications to your devices',{exact:true});
+      // Everyone who can read the dashboard reads its warnings; only an owner sets where pushes go (#1104).
+      await settings.click({timeout:5000});
+      assert.ok(await dialog.getByText('No warnings.',{exact:true}).isVisible());
+      assert.equal(await devices.isVisible(),false,'a reader without a session gets no device settings');
       await signIn(page);
       await settings.click({timeout:5000});
-      const dialog=page.getByRole('dialog',{name:'Notifications'});
+      await devices.click();
       await dialog.getByRole('textbox',{name:'Device name'}).fill(`Fixture ${width}`);
       await dialog.getByRole('button',{name:'Enable on this device'}).click({timeout:5000});
       await dialog.getByRole('group',{name:`Fixture ${width}`}).waitFor();
@@ -35,6 +40,7 @@ for(const width of [390,1440]){
       await dialog.getByRole('button',{name:'Close',exact:true}).click();
       await page.reload();
       await settings.click();
+      await devices.click();
       const warnings=dialog.getByRole('checkbox',{name:'Warnings'});
       await warnings.waitFor();
       assert.equal(await warnings.isChecked(),false);

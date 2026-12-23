@@ -184,13 +184,22 @@ export async function repositoryState(cwd:string,fallback:string):Promise<string
   const owner=existsSync(ownership)?readState<{state:string}>(ownership,'SELECT document FROM ownership WHERE id=1','ownership')[0]:undefined;
   const remembered=existsSync(pointer)?JSON.parse(readFileSync(pointer,'utf8')).state:undefined;
   const candidates=[...(owner?.state?[dirname(owner.state)]:[]),...(typeof remembered==='string'?[remembered]:[]),join(repo,'.factory','state'),join(repo,'.factory'),join(installation,'.factory','state'),fallback];
+  // A state recorded at %LOCALAPPDATA%\herdr-factory is found through the junction a migration leaves; use where it lives now.
+  const location=(state:string)=>lstatSync(state).isSymbolicLink()?realpathSync.native(state):resolve(state);
   for(const state of [...new Set(candidates)]){
     const filename=join(state,'factory.sqlite');if(!existsSync(filename))continue;
     const projects=readState<Project>(filename,'SELECT document FROM projects');
     for(const project of projects){
-      // A state recorded at %LOCALAPPDATA%\herdr-factory is found through the junction a migration leaves; use where it lives now.
-      if(await savedRepositoryKey(project.repo,git)===pathKey(common))return lstatSync(state).isSymbolicLink()?realpathSync.native(state):resolve(state);
+      if(await savedRepositoryKey(project.repo,git)===pathKey(common))return location(state);
     }
+  }
+  // After a rename the registered folder is gone, but this repository's own record still names the state that has its project (#1045).
+  const file=projectFiles(repo).find(path=>existsSync(path));
+  let id:unknown;
+  try{id=file&&JSON.parse(readFileSync(file,'utf8'))?.id;}catch{/* A damaged project file is reported where it is read. */}
+  for(const state of [owner?.state&&dirname(owner.state),remembered])if(id&&typeof state==='string'){
+    const filename=join(state,'factory.sqlite');
+    if(existsSync(filename)&&readState<Project>(filename,'SELECT document FROM projects').some(project=>project.id===id&&!existsSync(project.repo)))return location(state);
   }
   return fallback;
 }

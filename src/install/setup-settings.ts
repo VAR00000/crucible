@@ -5,10 +5,16 @@ import {isDeepStrictEqual} from 'node:util';
 import {parseConfigurationJson} from '../platform/configuration-file-error.ts';
 import {unpricedRoles} from '../checks/cost-budget.ts';
 import {readProjectSetup,registeredProjects} from '../dashboard/dashboard-project.ts';
-import {loadProject,parseCoverageSetting,PROJECT_FILE} from '../project/project.ts';
+import {loadProject,parseCoverageSetting,PROJECT_FILE,type Project} from '../project/project.ts';
 import {selectProject} from '../project/project-selection.ts';
 import {samePath} from '../platform/path-identity.ts';
-import {syncProjectRecord} from '../project/project-sync.ts';
+import {rememberProjectFile} from '../project/project-file.ts';
+import {projectFromFile,syncProjectRecord} from '../project/project-sync.ts';
+import {localProjectGit} from '../project/project-setup-findings.ts';
+import {missingProjectFolder,ProjectFolderMismatch,ticketWorktree} from '../state/project-identity.ts';
+import {sameRepository} from '../state/repository-ownership.ts';
+import {FactoryStore} from '../store.ts';
+import {removalGoals} from './project-removal.ts';
 import {projectTracker} from '../project/tracker.ts';
 import {describeTrackerScope} from '../project/tracker-scope.ts';
 import {inferAzureScope,trackerScopeFromSpec} from '../project/tracker-scope-inference.ts';
@@ -33,7 +39,7 @@ async function assertPricedRoles(repo:string,file:string,registered:Parameters<t
 
 export async function writeSetupSettings(state:string,selector:string|undefined,command:string,args:string[],
   options:ReadonlyMap<string,string>,checkCommand:string[]=[]){
-  const {repo,file,registered}=selectProject(state,registeredProjects(state),selector);
+  const {repo,file,registered,taken}=selectProject(state,registeredProjects(state),selector);
   if(!file||basename(file)!==PROJECT_FILE||!samePath(dirname(file),repo)||!lstatSync(file).isFile())
     throw Error('Initialize the repository with its own crucible.json before saving setup settings.');
   const before=readFileSync(file,'utf8');
@@ -123,13 +129,55 @@ export async function writeSetupSettings(state:string,selector:string|undefined,
   if(registered&&config.id===registered.id){
     try{synced=syncProjectRecord(state,file,registered.id).fields;}
     catch(error){warning='Warning: the stored project record was not refreshed. '+(error as Error).message;}
-  }
+  }else if(taken&&!sameRepository(taken.repo,repo))warning='Warning: '+new ProjectFolderMismatch(taken,{id:taken.id,repo}).message;
   return {file,note,synced,warning};
 }
 
-/** `crucible setup sync`: writes the project file's settings into the stored project record. */
-export function syncSetupRecord(state:string,selector:string|undefined){
-  const {file,registered}=selectProject(state,registeredProjects(state),selector);
+/** `crucible setup sync`: writes the project file's settings into the stored project record, and moves the record after its folder. */
+export async function syncSetupRecord(state:string,selector:string|undefined):Promise<{file:string;fields:string[];moved?:{id:string;from:string;to:string}}>{
+  const projects=registeredProjects(state),selected=selectProject(state,projects,selector);
+  const missing=selected.registered&&missingProjectFolder(selected.registered);
+  // The project's ID names the folder that is gone; run in the new folder, it means this one.
+  const {file,registered,taken}=missing?selectProject(state,projects):selected;
+  if(file&&taken&&(!missing||taken.id===selected.registered!.id))return {file,fields:[],moved:await moveProjectFolder(state,file,taken)};
+  if(missing)throw Error(missing);
   if(!file||!registered)throw Error('This project is not registered. Run crucible init to register it; the project file is already current.');
   return {file,fields:syncProjectRecord(state,file,registered.id).fields};
+}
+
+/**
+ * Follows a project whose folder was renamed or moved (#1045): the old folder is gone and this one holds its project file and its Git
+ * directory. A goal that has not finished works in the old place, so it stops the move.
+ */
+async function moveProjectFolder(state:string,file:string,registered:Project){
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  try{
+    const project=projectFromFile(state,file,registered),from=registered.repo,mismatch=new ProjectFolderMismatch(registered,project);
+    if(project.target!==registered.target)throw Error(`The project file also changes the target (${registered.target} -> ${project.target}). `+
+      `Restore "target": "${registered.target}", run crucible setup sync, then change the target.`);
+    if(ticketWorktree(state,project.repo))throw Error(`${project.repo} is a worktree of one of Crucible's tickets. Run this in the project's own folder.`);
+    if(sameRepository(from,project.repo))store.registerProject(project);
+    else{
+      if(!mismatch.moved)throw mismatch;
+      // An earlier ID of the same folder, such as the one it had for another target, moves along.
+      const intakes=store.projects().filter(item=>samePath(item.repo,from)).flatMap(item=>store.intakes(item.id));
+      // The renamed folder brings its Git directory, which holds the route its goals used. A second clone has none or its own, and the
+      // registered folder can be gone for a while only, such as on a drive that is not connected.
+      const routes=intakes.flatMap(({temporalAdmission,temporalTurn})=>[temporalAdmission,temporalTurn]).flatMap(used=>used?[used.routeAttempt]:[]);
+      const route=store.temporalRouteForRepository(project.repo);
+      if(routes.length&&!(route&&routes.some(attempt=>attempt===undefined||attempt===route.attempt)))
+        throw Error(`${project.repo} is another copy of project ${project.id}, not the folder that was at ${from}: its Git directory has no record of the project's goals. `+
+          `If ${from} is only out of reach, such as on a drive that is not connected, bring it back. If it is gone for good, run crucible project remove ${project.id}, then crucible init here.`);
+      // A goal that a linked worktree or the main folder still holds goes on there.
+      const here=intakes.filter(({temporalProject})=>!temporalProject||samePath(temporalProject.repo,from));
+      const open=(await removalGoals(store,here)).filter(goal=>!['finished','draft'].includes(goal.state));
+      if(open.length)throw Error(`Project ${project.id} has goals that are not finished and work in ${from}. Rename the folder back, let them finish or end them, then rename it again:\n`+
+        open.map(goal=>`  ${goal.id} is ${goal.state}: ${goal.end}`).join('\n'));
+      store.moveProjects(project);
+      // Finished tickets can still have worktrees, which know the repository by its old path.
+      localProjectGit(project.repo,'worktree','repair');
+    }
+    rememberProjectFile(state,project.id,file);
+    return {id:project.id,from,to:project.repo};
+  }finally{store.close();}
 }

@@ -1,9 +1,10 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {existsSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {test} from 'node:test';
 import {pinnedHerdrCore} from '../src/agents/herdr-core-fixture.ts';
 import {composeDrift,imageReference,isNewerVersion,newestTag,parseTestedWithRecord,readUpstreamPins,syncComposeImages,testedWithSection,validateUpstreamPins} from '../src/platform/upstream-pins.ts';
@@ -55,6 +56,28 @@ test('the update script resolves no latest release',()=>{
  assert.doesNotMatch(update,/latestReleaseVersion/);
  const memory=readFileSync(join(root,'src','memory','codebase-memory.ts'),'utf8');
  assert.doesNotMatch(memory,/latestReleaseVersion/);
+});
+
+test('update:skills never moves the skills back to an older release unless the commit is named',t=>{
+ const scratch=mkdtempSync(join(tmpdir(),'hf-skills-pin-'));t.after(()=>rmSync(scratch,{recursive:true,force:true}));
+ const upstream=join(scratch,'upstream'),checkout=join(scratch,'checkout'),vendor=join(checkout,'skills/third-party/matt-pocock');
+ const git=(...args:string[])=>execFileSync('git',['-C',upstream,'-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgsign=false',...args],{encoding:'utf8',windowsHide:true}).trim();
+ const commit=(text:string)=>{writeFileSync(join(upstream,'skills/engineering/tdd/SKILL.md'),text);git('add','.');git('commit','-qm',text.trim());return git('rev-parse','HEAD');};
+ mkdirSync(join(upstream,'skills/engineering/tdd'),{recursive:true});git('init','-q','-b','main');writeFileSync(join(upstream,'LICENSE'),'MIT License\n');
+ const released=commit('released\n');git('tag','v1.0.0');
+ const pinned=commit('pinned\n'),newer=commit('newer\n');
+ mkdirSync(vendor,{recursive:true});writeFileSync(join(vendor,'README.md'),`Pinned at ${pinned}\n`);
+ const manifest=join(vendor,'bundle.json'),pin=()=>JSON.parse(readFileSync(manifest,'utf8')).revision;
+ writeFileSync(manifest,JSON.stringify({revision:pinned,upstream:{root:'skills',catalogDepth:2},license:'',readme:'',skills:{tdd:[]}}));
+ // The latest release is v1.0.0 and the upstream repository is the local one, so nothing here reaches the network.
+ const offline=join(scratch,'offline.mjs');
+ writeFileSync(offline,"globalThis.fetch=async()=>new Response(null,{status:302,headers:{location:'https://github.com/mattpocock/skills/releases/tag/v1.0.0'}});");
+ const update=(...args:string[])=>execFileSync(process.execPath,['--import',pathToFileURL(offline).href,join(root,'scripts/update-pocock-skills.mjs'),...args,'--root',checkout],{encoding:'utf8',windowsHide:true,
+  env:{...process.env,GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:`url.${pathToFileURL(upstream).href}.insteadOf`,GIT_CONFIG_VALUE_0:'https://github.com/mattpocock/skills'}});
+ assert.match(update(),/already includes the latest release v1\.0\.0/);assert.equal(pin(),pinned);
+ update('main');assert.equal(pin(),newer);assert.equal(readFileSync(join(vendor,'tdd/SKILL.md'),'utf8'),'newer\n');
+ update('v1.0.0');assert.equal(pin(),released,'a named release is a deliberate move');
+ git('tag','-f','v1.0.0',newer);update();assert.equal(pin(),newer,'a newer latest release still moves the pin');
 });
 
 test('Tested with lists the pins and, when present, what CI ran',()=>{

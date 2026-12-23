@@ -5,8 +5,9 @@ import {renderResume} from './superagent-resume.ts';
 import {offeredAnswersOnly} from '../work/hold-ruling.ts';
 import {createHash} from 'node:crypto';
 import {existsSync,readFileSync,realpathSync,statSync} from 'node:fs';
-import {isAbsolute,join,resolve} from 'node:path';
+import {basename,dirname,isAbsolute,join,resolve} from 'node:path';
 import {chatCliAncestors,readLiveProcessIdentity} from '../platform/windows-job.ts';
+import {lastingFolder} from '../platform/linux-launcher.ts';
 import {chatSessionId,chatSessionIds,chatTerminal,chatToolName} from '../contracts/chat-cli.ts';
 import type {ChatSender} from './superagent-chat.ts';
 import {superagentText,readSuperagentDecision,runSuperagentDecision,SuperagentDecisionRefused,recordedDecisionFailures} from './superagent-actions.ts';
@@ -21,14 +22,18 @@ import {answeredQuestion,goAfterStart,intakeProject,openIntakeQuestion,ownerDeci
   repeatedAnswerLimit,repeatedPlanningRounds,unissuedStart} from '../work/intake-workflow.ts';
 import {splitList,unknownListItem} from '../platform/option-list.ts';
 import {reportOutput} from '../platform/report-output.ts';
-import {grantProjectStart,holdsAdmittingStartGrant,ownerOnlyAnswerRefusal,ownsProject,registeredProjectFor,staleChangeText,startGrantFreshness,type ProjectStartGrant} from './superagent-start.ts';
+import {grantProjectStart,holdsAdmittingStartGrant,ownerOnlyAnswerRefusal,ownsProject,planOnlyRefusal,registeredProjectFor,staleChangeText,startGrantFreshness,type ProjectStartGrant} from './superagent-start.ts';
 import {allProjects,containsSuperagentToken,superagentDefaults,superagentNotInstalled,superagentPermissions,superagentTokenFile,type Decision,type SuperagentActor,
   type SuperagentLauncher,type SuperagentPermission,type SuperagentTool,type WakeLimits} from './superagent-queue.ts';
 import {FactoryStore,type Intake} from '../store.ts';
 import {loadProject} from '../project/project.ts';
 import {samePath} from '../platform/path-identity.ts';
+import {unknownProject} from '../state/project-identity.ts';
+import {assertRegisteredScope} from './registered-scope.ts';
 import {planningWatchHold,type WatchKind} from './watch-events.ts';
-import {WatchQueue} from './watch-queue.ts';
+import {chatIdentities,chatIdentityLine,WatchQueue} from './watch-queue.ts';
+import {chatProcessRuns,openChat} from './chat-reopen.ts';
+import {chatTabName,markChatTab,releaseChatTab} from './chat-tab.ts';
 import {continueDependants,isOwnerWay,type OwnerWay} from './owner-ways.ts';
 import {checkCommandsText,describeSelfApproval} from '../checks/self-approval.ts';
 import {authorityRefusal,commandPermissions,delegableOwnerCommands,noticedOwnerCommands,selfWideningCommands} from './superagent-authority.ts';
@@ -165,6 +170,26 @@ function widenHint(name:string,projects:string[]){
     `Afterwards it narrows back with crucible superagent permissions ${name} --revoke owner --project "*" --as ${name} (or --project <id>).`;
 }
 
+/** The identities this chat is connected as. Outside a chat CLI's shell there is no chat to name. */
+function thisChat(state:string):string[]{
+  const ids=chatSessionIds();
+  if(!ids.length)return [];
+  let ancestors:ReturnType<typeof chatCliAncestors>=[];
+  try{ancestors=chatCliAncestors(process.pid);}catch{/* The session ID still tells it. */}
+  return chatIdentities(state,ids,ancestors);
+}
+
+/** Adds to a refused `--as` which identity this chat is, or which ones exist, so an agent that took its chat's name for it corrects itself (#1043). */
+function nameIdentity<T>(queue:WatchQueue,state:string,name:string,error:T):T{
+  try{
+    const here=thisChat(state),installed=queue.superagents.registrations().flatMap(item=>item.superagent?[item.name]:[]);
+    if(!(error instanceof Error)||here.includes(name))return error;
+    if(here.length)error.message+=' '+chatIdentityLine(here);
+    else if(installed.length&&!installed.includes(name))error.message+=` Installed: ${installed.join(', ')}. A chat's own name is not a superagent name.`;
+  }catch{/* The refusal itself still stands. */}
+  return error;
+}
+
 export async function authorizeSuperagent(state:string,command:string,name:string,token:string|undefined,run:string|undefined,fields:Fields,
   operands:string[],input:string[],ownerConnect=false,positional:string[]=operands):Promise<SuperagentInvocation>{
   if(!existsSync(join(state,'watcher','queue.sqlite')))
@@ -173,14 +198,16 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
   try{
     const stored=ownerConnect&&command==='superagent connect'&&token===undefined;
     if(stored){
-      if(!queue.superagents.isSuperagent(name))throw superagentNotInstalled(name);
+      if(!queue.superagents.isSuperagent(name))throw nameIdentity(queue,state,name,superagentNotInstalled(name));
       await queue.requirePrivateSuperagentQueue();
       const {credential,token_hash}=queue.superagents.credential(name);
       token=readSuperagentToken(state,credential,token_hash,process.env);
     }
     let tool:SuperagentTool|undefined;
     try{tool=queue.superagents.credential(name).tool;}catch{/* Authentication reports an unknown identity. */}
-    const actor=queue.superagents.authenticate(state,name,token,chatSessionRun(name,run,process.env,tool));
+    let actor:SuperagentActor;
+    try{actor=queue.superagents.authenticate(state,name,token,chatSessionRun(name,run,process.env,tool));}
+    catch(error){throw nameIdentity(queue,state,name,error);}
     // A Re-check answer keeps the recheck permission it always needed (#973); the command reads the file again and reports its errors.
     let reanswer:string|undefined;
     if(command==='superagent answer'&&operands[1])try{reanswer=readSuperagentDecision(operands[1],token).answer;}catch{/* Reported by the command. */}
@@ -188,7 +215,22 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
     if(!stored)await queue.requirePrivateSuperagentQueue();
     queue.superagents.heartbeat(actor);
     const chatSession=tool&&chatSessionId(tool),terminal=chatTerminal();
-    if(chatSession&&terminal)try{queue.noteChatTerminal(name,chatSession,terminal);}catch{/* Where workers are listed never blocks a command. */}
+    if(chatSession)try{
+      const chat=queue.connectedChats().find(chat=>chat.name===name&&chat.session===chatSession),moved=chat&&terminal&&chat.terminal!==terminal?terminal:undefined;
+      if(moved)queue.noteChatTerminal(name,chatSession,moved);
+      // The owner may have resumed the chat in a new process, which Crucible opens again when Herdr loses it (#1063).
+      // A chat that an earlier version connected has no process recorded yet (#1088). It is the one that connected, when that is above this
+      // command: another agent's CLI may stand between.
+      if(chat&&(moved||!chat.process||chat.reopen?.closed===chat.process||!chatProcessRuns(chat.process))){
+        const above=chatCliAncestors(process.pid).map(item=>`${item.pid} ${item.identity}`);
+        const own=(chat.process?undefined:above.find(item=>chat.connectedBy.includes(item)))??above[0];
+        if(own)queue.noteChatProcess(name,chatSession,own);
+      }
+      if(moved){
+        if(chat!.terminal)await releaseChatTab(queue,state,chat!.terminal);
+        await markChatTab(moved,chatTabName(queue,state,name));
+      }
+    }catch{/* Where the chat and its workers are shown never blocks a command. */}
     // A chat's run comes from its session, so every shell of the chat shares it. An explicit run that differs would make later commands in
     // another shell fail with a claim held by "another run", so it is refused here. Automatic wakes set the variable on purpose (public #50).
     if(command==='superagent claim'&&run!==undefined&&!process.env.CRUCIBLE_SUPERAGENT_WAKE){
@@ -301,7 +343,7 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
 }
 
 /** The option values a notice names; free text (reasons, files) stays in the action log entry of the request. */
-const noticedOptions=['grant','revoke','project','all-projects','goal','any-goal','events','name','remove-identity','discard-unlanded','intake','stop-only'];
+const noticedOptions=['grant','revoke','project','all-projects','goal','any-goal','events','name','remove-identity','discard-unlanded','intake','stop-only','launcher'];
 
 /** Records a successful owner command an identity ran under owner authority, for the owner's notice (#929). Factory-wide pause and resume count only without --intake. */
 export function recordOwnerAct(state:string,context:SuperagentInvocation,command:string,operands:string[],fields:Fields){
@@ -312,6 +354,9 @@ export function recordOwnerAct(state:string,context:SuperagentInvocation,command
   if(!existsSync(join(state,'watcher','queue.sqlite')))return;
   const queue=new WatchQueue(state,{busyMs:2000});
   try{
+    // A plain refresh of an identity's skills changes nothing about who may act; a new identity does.
+    if(command==='superagent install'&&!fields.has('launcher')&&
+      !(Date.parse(queue.superagents.get(operands[0]!).createdAt)>=Date.now()-process.uptime()*1000))return;
     const options=noticedOptions.filter(key=>fields.has(key)).map(key=>{
       const value=fields.get(key);
       return value===undefined||value===''||value==='true'?`--${key}`:`--${key} ${containsSuperagentToken(value)||value.includes(context.token)?'[redacted]':value}`;
@@ -365,19 +410,23 @@ function wakeLimitOptions(fields:Fields):Partial<WakeLimits>{
   return limits;
 }
 
-function launcherOptions(fields:Fields,tool:SuperagentTool,args:string[]):SuperagentLauncher|undefined {
+/** `folder` is the one the identity is woken in today: a corrected launcher stays there unless the owner names another. */
+function launcherOptions(fields:Fields,tool:SuperagentTool,args:string[],folder?:string):SuperagentLauncher|undefined {
   const selected=fields.get('launcher');
   if(selected===undefined)return;
-  const cwd=fields.get('launcher-cwd')??process.cwd(),protocol=fields.has('launcher-protocol');
-  if(process.platform!=='win32')throw Error('Automatic superagent waking requires native Windows.');
+  const cwd=fields.get('launcher-cwd')??folder??process.cwd(),protocol=fields.has('launcher-protocol');
+  const linux=process.platform==='linux';
+  if(!existsSync(cwd))throw Error(`The launcher folder ${cwd} does not exist. Name one with --launcher-cwd <directory>.`);
+  if(process.platform!=='win32'&&!linux)throw Error('Automatic superagent waking requires native Windows or Linux.');
   if(selected==='auto'&&protocol)throw Error('Pass the absolute executable for a session-aware launcher.');
   const executable=selected==='auto'?findCliExecutable(tool):selected;
   const local=(path:string)=>isAbsolute(path)&&!path.startsWith('\\\\')&&!path.startsWith('//');
   if(![executable,cwd].every(local)||[executable,cwd,...args].some(value=>value.includes('\0')||containsSuperagentToken(value)))
     throw Error('Use an absolute local executable and working directory, with arguments free of credentials.');
-  const binary=realpathSync.native(executable),directory=realpathSync.native(cwd);
-  if(![binary,directory].every(local)||!/\.exe$/i.test(binary)||!statSync(binary).isFile()||!statSync(directory).isDirectory())
-    throw Error('Choose a local .exe launcher and an existing working directory.');
+  // Linux keeps the named path: a CLI's own update repoints that link and removes old versions. Install checks its target.
+  const binary=linux?join(lastingFolder(dirname(executable)),basename(executable)):realpathSync.native(executable),directory=realpathSync.native(cwd);
+  if(![binary,directory].every(local)||!linux&&!/\.exe$/i.test(binary)||!statSync(binary).isFile()||!statSync(directory).isDirectory())
+    throw Error(linux?'Choose an executable launcher file and an existing working directory.':'Choose a local .exe launcher and an existing working directory.');
   return {executable:binary,cwd:directory,args,protocol};
 }
 
@@ -393,7 +442,7 @@ function permissionList(value:string|undefined){
 const waitingOf=(receipt:unknown)=>isWaitingReceipt(receipt)?receipt:undefined;
 
 async function applyPlanningDecision(state:string,store:FactoryStore,id:string,hold:string|undefined,key:string,decision:Decision,fence:()=>void,
-  canStart:(intake:Intake)=>boolean,capped:boolean,relayed=capped):Promise<WaitingReceipt|void>{
+  canStart:(intake:Intake)=>boolean,capped:boolean,planOnly:(intake:Intake)=>string|undefined,relayed=capped):Promise<WaitingReceipt|void>{
   const {assertIntakeTarget,processTemporalConsoleTurn}=await import('../work/temporal-delegation.ts');
   assertIntakeTarget(store,id);
   const parent=store.intake(id),containsDecision=(intake:Intake)=>intake.messages.some(message=>
@@ -414,9 +463,11 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
         throw new SuperagentDecisionRefused('Starting this plan needs the owner’s approval: only the start grant that admitted the request may start it.');
       fence();
       const {delegateSelectedTemporalIntake}=await import('../work/temporal-delegation.ts');
-      return waitingOf(await delegateSelectedTemporalIntake(store,state,parent.id,parent.revision));
+      return waitingOf(await delegateSelectedTemporalIntake(store,state,parent.id,parent.revision,undefined,false,!capped));
     }
     const continuing=!!openIntakeQuestion(parent),question=parent.messages.at(-1),start=canStart(parent);
+    const kept=!continuing&&parent.ready?planOnly(parent):undefined;
+    if(kept)throw new SuperagentDecisionRefused(kept);
     if(!continuing&&(parent.temporalAdmission||parent.native||parent.job||parent.jobs?.length)||!store.temporalRouteForIntake(id))
       throw new SuperagentDecisionRefused('This planning conversation needs a reply from its owner terminal.');
     if(decision.answer!==undefined||!continuing&&parent.pending||question?.role!=='assistant'||
@@ -459,7 +510,7 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
     !intake.deliveryStartFailure&&canStart(intake)){
     fence();
     const {delegateSelectedTemporalIntake}=await import('../work/temporal-delegation.ts');
-    return waitingOf(await delegateSelectedTemporalIntake(store,state,intake.id,intake.revision));
+    return waitingOf(await delegateSelectedTemporalIntake(store,state,intake.id,intake.revision,undefined,false,!capped));
   }
 }
 
@@ -531,8 +582,8 @@ export async function respondToSuperagentEvent(queue:WatchQueue,state:string,id:
       if(holdType==='planning'&&input.action==='answer'){
         // Read the grants at each check: delivery is admitted after the planning turn, which can outlive them.
         return await applyPlanningDecision(state,store,event.goal,hold,key,input,fence,
-          intake=>!actor||holdsAdmittingStartGrant(store,queue.superagents.get(actor.name).startGrants,actor,intake,context?.scope)||
-            ownsProject(queue.superagents,actor.name,intake.project),!!actor);
+          intake=>!actor||!planOnlyRefusal(store,actor,intake)&&(holdsAdmittingStartGrant(store,queue.superagents.get(actor.name).startGrants,actor,intake,context?.scope)||
+            ownsProject(queue.superagents,actor.name,intake.project)),!!actor,intake=>planOnlyRefusal(store,actor,intake));
       }
       if(!hold||holdType==='ticket'&&!outcome||input.action==='answer'&&holdType!=='ticket'&&!(holdType==='final-review'&&input.answer!==undefined)||
         input.action==='recheck'&&holdType!=='ticket'&&holdType!=='final-review')
@@ -571,6 +622,7 @@ export async function superagentCommand(command:string,state:string,root:string,
     print({skill,backup,backups,skills},[...skills.map(path=>`Superagent skill ${path}`),...backups.map(path=>`Skill backup ${path}`)].join('\n'));
     return;
   }
+  if(command==='open')process.exit(await openChat(state,args[0]!));
   const queue=new WatchQueue(state,{busyMs:750}),{superagents}=queue,actor=context?.actor,name=args[0]!;
   const event=['brief','claim','release','complete','defer','answer'].includes(command)?name:undefined;
   try{
@@ -578,7 +630,8 @@ export async function superagentCommand(command:string,state:string,root:string,
     switch(command){
       case 'install': {
         const tool=skillTool(fields);
-        const launcher=launcherOptions(fields,tool,launcherArgs);
+        const launcher=launcherOptions(fields,tool,launcherArgs,superagents.launcherFolder(name));
+        assertRegisteredScope(state,{project:fields.get('project'),goal:fields.get('goal')});
         await queue.requirePrivateSuperagentQueue();
         const result=installSuperagent(queue,state,root,{name,tool,project:fields.get('project'),goal:fields.get('goal'),
           events:fields.has('events')?splitList(fields.get('events')) as WatchKind[]:undefined,
@@ -587,14 +640,17 @@ export async function superagentCommand(command:string,state:string,root:string,
           dailyCheck:fields.has('daily-check'),keepSkill:fields.has('keep-skill'),launcher,wakeLimits:wakeLimitOptions(fields)});
         print(result,`${result.adopted?'Refreshed':'Installed'} ${name} (${result.tool}) with watcher ${name}.\n`+
           (result.skills?.map(path=>`Skill ${path}\n`).join('')??'Skill installation skipped.\n')+`Token file ${result.tokenFile}\n`+
-          (launcher?'Automatic waking is enabled. See the Superagent page for its session and limits.':
+          (launcher?(result.pauseEnded?`Automatic waking was paused and goes on: ${result.pauseEnded}\n`:'')+(result.pause
+            ?`Its launcher is saved, but the superagent is paused: nothing wakes it until crucible superagent resume ${name}.`
+            :'Automatic waking is enabled. See the Superagent page for its session and limits.'):
             `Load CRUCIBLE_SUPERAGENT_TOKEN from that file and use --as ${name}.`)+
-          (fields.has('daily-check')?'\nAdded a daily check at 09:00 UTC.':'')+(result.backups?.map(path=>`\nSkill backup ${path}`).join('')??''));
+          (!fields.has('daily-check')?'':result.adopted?`\nThe daily check comes with the first installation only. Add one with crucible schedule add <schedule> --name ${name} --cron '0 9 * * *'.`
+            :'\nAdded a daily check at 09:00 UTC.')+(result.backups?.map(path=>`\nSkill backup ${path}`).join('')??''));
         break;
       }
       case 'connect': {
-        const tool=superagents.credential(actor!.name).tool,label=chatToolName[tool];
-        const session=superagentText(fields.get('session'),'The session name',context?.token,256);
+        const identity=actor!.name,tool=superagents.credential(identity).tool,label=chatToolName[tool];
+        const given=fields.has('session')?superagentText(fields.get('session'),'The session name',context?.token,256):undefined;
         // Each CLI exposes the chat's stable ID to its shell tools (chat-cli.ts); otherwise Claude Code's listing supplies it.
         // Claude Code renames sessions, so delivery resolves the ID to the current name before each send. Codex and
         // Copilot CLI chats are addressed by the ID itself.
@@ -602,9 +658,18 @@ export async function superagentCommand(command:string,state:string,root:string,
         const ownId=sourceId?superagentText(sourceId,'The chat session ID',context?.token,256):undefined;
         // Every chat CLI process above this command may be the chat. Owner commands below any of them are refused even
         // with the chat's markers unset or changed (#772). A connection from a terminal or a detached process adds none.
-        let ancestors:string[]=[];
-        try{ancestors=chatCliAncestors(process.pid).map(item=>`${item.pid} ${item.identity}`);}
+        let above:ReturnType<typeof chatCliAncestors>=[];
+        try{above=chatCliAncestors(process.pid);}
         catch(error){console.error(`Could not record the chat's ${label} process. ${(error as Error).message}`);}
+        const ancestors=above.map(item=>`${item.pid} ${item.identity}`);
+        // A chat that took its own name for an identity would silently become a second one (#1043). The identity's own CLI says which chat asks.
+        const here=ownId?chatIdentities(state,[ownId],above):[];
+        if(here.length&&!here.includes(identity)&&fields.get('confirm')!==identity)superagents.refuse(identity,'superagent connect',
+          `${chatIdentityLine(here)} Only when the owner wants this one chat to be ${identity} as well, add --confirm ${identity}.`);
+        // The chat needs no name to be found. Codex and Copilot CLI chats are addressed by ID, so a name given earlier stays as their label.
+        const stored=tool!=='claude'&&ownId?queue.startReach(identity)?.chat:undefined;
+        let session=given??(stored&&stored.sessionId===ownId?stored.session:undefined)??(tool==='claude'?undefined:ownId);
+        if(!session&&!ownId)throw Error(`Run crucible superagent connect --as ${identity} from inside the ${label} chat, or name the chat with --session "<its name>".`);
         const live=(entry:string)=>{
           const [pid,identity]=entry.split(' ');
           try{return readLiveProcessIdentity(Number(pid))===identity;}catch{return true;}
@@ -617,7 +682,10 @@ export async function superagentCommand(command:string,state:string,root:string,
           const {claudeChatSender,claudeChatSessions}=await import('./superagent-chat.ts');
           const send=claudeChatSender(process.env);
           const sessions=await claudeChatSessions(process.env)(AbortSignal.timeout(15_000)).catch(()=>undefined);
-          found=sessions&&findClaudeSession(sessions,session);
+          // Its own session ID finds this chat whatever name it is given; only a chat that is not listed is found by name.
+          found=sessions&&(ownId&&findClaudeSession(sessions,ownId)||given&&findClaudeSession(sessions,given))||undefined;
+          session=found?.name??session;
+          if(!session)throw Error(`Claude Code's session list ${sessions?'does not show this chat':'could not be read'}. Add --session "<this chat's name>".`);
           // The send runs only after the connection is authorized. Accepting first means neither the connection test
           // nor later sends wait for approval.
           verify=async name=>{
@@ -639,7 +707,7 @@ export async function superagentCommand(command:string,state:string,root:string,
           const {allowCopilotChat,copilotChatSender,copilotLiveSessions,copilotSessionPattern,installCopilotChatExtension}=await import('./copilot-chat.ts');
           extension=installCopilotChatExtension(process.env);
           // Copilot CLI session IDs are UUIDs; the inbox and liveness files use the lowercase form.
-          const send=copilotChatSender(process.env),id=(ownId??(copilotSessionPattern.test(session)?session:undefined))?.toLowerCase();
+          const send=copilotChatSender(process.env),id=(ownId??(session&&copilotSessionPattern.test(session)?session:undefined))?.toLowerCase();
           if(id)found={id};
           verify=async name=>{
             if(id){
@@ -653,8 +721,12 @@ export async function superagentCommand(command:string,state:string,root:string,
               'approve "Launch extension crucible-chat" (always allow it in any folder), then connect again.':failure;
           };
         }
-        const result=await queue.verifySuperagentChat(actor!,found?.name??session,verify,tool==='copilot'?found?.id:ownId??found?.id,{ancestors,live,terminal:sourceId?chatTerminal():undefined});
+        const {terminal:shownIn}=queue.connectedChats().find(chat=>chat.name===identity)??{},terminal=ownId?chatTerminal():undefined;
+        const result=await queue.verifySuperagentChat(actor!,session!,verify,tool==='copilot'?found?.id:ownId??found?.id,{ancestors,live,...(ownId?{own:ancestors[0],terminal}:{})});
         const warning=inbound&&claudeInboundWarning(inbound);
+        // Without a Herdr window there is no tab to mark.
+        if(shownIn&&shownIn!==terminal)await releaseChatTab(queue,state,shownIn).catch(()=>{});
+        if(terminal)await markChatTab(terminal,chatTabName(queue,state,identity)).catch(()=>{});
         print({...result,tool,...(inbound?{inbound:inbound.state,...(inbound.changed?{inboundSettings:inbound.path}:{})}:{}),
           ...(extension?{extension:extension.path}:{}),...(warning?{warning}:{})},
           `Connected ${result.name} to ${label} session ${result.session}`+
@@ -679,16 +751,17 @@ export async function superagentCommand(command:string,state:string,root:string,
         })():undefined;
         const scopeGone=(project?:string,goal?:string):{noProjects:true;removedProject?:string;removedGoal?:string}|undefined=>!known?undefined:
           project&&!known.projects.has(project)?{noProjects:true,removedProject:project}:goal&&!known.goals.has(goal)?{noProjects:true,removedGoal:goal}:undefined;
+        const here=thisChat(state);
         const list=await Promise.all(superagents.registrations().flatMap(({superagent,project,goal})=>superagent&&(!actor||superagent.name===actor.name)?[{...superagent,...scopeGone(project,goal)}]:[])
-          .map(async({startGrants,...item})=>({...item,tokenFile:actor?undefined:superagentTokenFile(state,superagents.credential(item.name).credential),
+          .map(async({startGrants,...item})=>({...item,...(here.includes(item.name)?{chatHere:true}:{}),tokenFile:actor?undefined:superagentTokenFile(state,superagents.credential(item.name).credential),
             ...(startGrants?{startGrants:await checkGrants(item.name,startGrants)}:{})})));
-        print(list,list.map(item=>`${item.name} (${item.tool}) ${item.listening?'listening':'not listening'}`+
+        print(list,(here.length?chatIdentityLine(here)+'\n':'')+(list.map(item=>`${item.name} (${item.tool}) ${item.listening?'listening':'not listening'}`+
           (item.tokenFile?`, token file ${item.tokenFile}`:'')+
           (item.lastHeartbeat?`, last heartbeat ${item.lastHeartbeat}`:'')+
           (item.noProjects?`\n  no projects: its ${item.removedProject?`project ${item.removedProject} is not registered (removed, or never registered)`:`goal ${item.removedGoal} no longer exists`}, so it hears nothing. Scope it again with crucible superagent scope ${item.name} ${item.removedGoal?'--goal <id> (or --any-goal)':'--project <id>'}.`:'')+
           ownerScope(item.ownerProjects).map(line=>'\n  '+line).join('')+
           ((item.startGrants??[]) as ListedGrant[]).map(grant=>grant.stale?`\n  start for ${grant.project} is stale: ${staleChangeText(grant.stale.changes,grant.stale.checkChanges)}. `+
-            grant.stale.fix:`\n  start for ${grant.project}`+(grant.unverified?` (not verified: ${grant.unverified})`:'')).join('')).join('\n')||'No superagents installed.');
+            grant.stale.fix:`\n  start for ${grant.project}`+(grant.unverified?` (not verified: ${grant.unverified})`:'')).join('')).join('\n')||'No superagents installed.'));
         break;
       }
       case 'permissions': {
@@ -724,7 +797,7 @@ export async function superagentCommand(command:string,state:string,root:string,
         }
         if(project!==undefined&&project!==allProjects&&grant.includes('owner')&&existsSync(join(state,'factory.sqlite'))){
           const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
-          try{if(!store.projects().some(item=>item.id===project))throw Error(`No registered project has the id ${project}.`);}finally{store.close();}
+          try{const projects=store.projects();if(!projects.some(item=>item.id===project))throw Error(unknownProject(project,projects));}finally{store.close();}
         }
         const approval=project&&grant.includes('start')&&!revoke.includes('start')?await grantProjectStart(state,project,name):undefined;
         const list=superagents.permissions(name,grant,revoke,project?{project,snapshot:approval?.grant}:undefined);
@@ -774,20 +847,45 @@ export async function superagentCommand(command:string,state:string,root:string,
           throw Error('Pass --project or --all-projects, and --goal or --any-goal, not both.');
         if(!['project','all-projects','goal','any-goal','events'].some(flag=>fields.has(flag)))
           throw Error('Choose --project <id> or --all-projects, --goal <id> or --any-goal, or --events <a,b>.');
+        // The project and goal must fit together also when only one of them changes.
+        const current=queue.list().find(item=>item.name===name);
+        if(fields.has('project')||fields.has('goal'))assertRegisteredScope(state,{project:fields.has('all-projects')?undefined:fields.get('project')??current?.project,
+          goal:fields.has('any-goal')?undefined:fields.get('goal')??current?.goal},
+          fields.has('goal')?' Add --all-projects or its --project to change the project too.':' Add --any-goal to listen to the whole project.');
         const scope=queue.changeSuperagentScope(name,{...fields.has('project')?{project:fields.get('project')}:fields.has('all-projects')?{project:null}:{},
           ...fields.has('goal')?{goal:fields.get('goal')}:fields.has('any-goal')?{goal:null}:{},
           ...fields.has('events')?{events:fields.get('events')!.split(',') as WatchKind[]}:{}});
         print({name,project:scope.project??null,goal:scope.goal??null,events:scope.events},
           `${name} now listens for ${scope.project??'all projects'}${scope.goal?`, goal ${scope.goal}`:''}: ${scope.events.join(', ')}.`);
+        const terminal=queue.connectedChats().find(chat=>chat.name===name)?.terminal;
+        if(terminal)await markChatTab(terminal,chatTabName(queue,state,name)).catch(()=>{});
         break;
       }
       case 'reset-session':
         superagents.resetSession(name);
         print({name,session:null},'Reset the standing session for '+name+'.');
         break;
-      case 'remove':
+      case 'remove': {
+        const terminal=queue.connectedChats().find(chat=>chat.name===name)?.terminal;
         print(removeSuperagent(queue,state,name),`Removed the superagent identity for ${name}.`);
+        if(terminal)await releaseChatTab(queue,state,terminal).catch(()=>{});
         break;
+      }
+      case 'reopen': {
+        if(name!==undefined&&name!=='on'&&name!=='off')throw Error('Use crucible superagent reopen on, or off.');
+        if(name){
+          queue.setReopensChats(name,actor?.name);
+          if(actor)superagents.record({superagent:actor.name,action:`superagent reopen ${name}`,result:'ok'});
+        }
+        const reopens=queue.reopensChats()??'off',chats=queue.connectedChats();
+        const refused=chats.flatMap(({name,reopen})=>reopen?.refused?[{name,reason:reopen.refused}]:[]);
+        const closed=chats.filter(chat=>chat.reopen?.closed&&chat.reopen.closed===chat.process).map(chat=>chat.name);
+        print({reopen:reopens,...(refused.length?{refused}:{}),...(closed.length?{closed}:{})},reopens==='off'?'Crucible does not open superagent chats again.':
+          ['When you open Herdr after a restart, Crucible opens every connected superagent chat again in its tab. The dashboard has to run for it.',
+            ...refused.map(({name,reason})=>`Not ${name}: ${reason}`),
+            ...closed.map(name=>`${name} is closed, so it stays closed. To open it in this terminal, run crucible superagent open ${name}.`)].join('\n'));
+        break;
+      }
       case 'heartbeat': {
         const result=superagents.get(actor!.name);
         superagents.record({superagent:actor!.name,action:'heartbeat',result:'ok'});

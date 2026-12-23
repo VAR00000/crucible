@@ -12,8 +12,8 @@ import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {installSuperagent} from '../src/superagent/superagent-install.ts';
-import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
-import {chatSessionRun} from '../src/superagent/superagent-cli.ts';
+import {allProjects,hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
+import {chatSessionRun,recordOwnerAct} from '../src/superagent/superagent-cli.ts';
 import {chatCliAncestors} from '../src/platform/windows-job.ts';
 import {loadProject} from '../src/project/project.ts';
 import {FactoryStore} from '../src/store.ts';
@@ -226,21 +226,26 @@ line({type:'result',is_error:false,result:'CRUCIBLE_MESSAGE_DELIVERED'});`);
   for(const args of [['amend','--intake','goal','0',randomUUID(),decision,'capture'],['pause','--intake','goal','0',randomUUID()],
     ['resume','--intake','goal','0',randomUUID()],['cancel','--intake','goal'],['narrow','--intake','goal','capture'],['delegate','goal','0'],
     ['superagent','answer','event',decision],['superagent','permissions','superagent','--grant','amend'],['superagent','remove','superagent'],
-    ['superagent','scope','superagent','--project','sample'],['env','check','staging','--yes']]){
+    ['superagent','scope','superagent','--project','sample'],['env','check','staging','--yes'],
+    // Another launcher runs with the identity's token and lifts a waking pause (#1090).
+    ['superagent','install','superagent','--tool','claude','--launcher',process.execPath]]){
     const refused=owner(args,{CLAUDE_CODE_SESSION_ID:sessionId});
     assert.equal(refused.status,1,args.join(' '));
     assert.match(refused.stderr,/without --as would act as owner, and a connected superagent chat cannot act as owner/,args.join(' '));
     // Another Claude Code chat still acts as owner. Permission changes are checked separately below so they keep the fixture.
-    if(args[0]!=='superagent'||args[1]==='answer')
+    if(args[0]!=='superagent'||args[1]==='answer'||args[1]==='install')
       assert.doesNotMatch(owner(args,{CLAUDECODE:'1',CLAUDE_CODE_SESSION_ID:randomUUID()}).stderr,/would act as owner/,args.join(' '));
   }
+  // Refreshing the skills, or installing a superagent that does not exist yet, stays possible from the chat.
+  for(const args of [['superagent','install','superagent','--tool','claude'],['superagent','install','another','--tool','claude','--launcher','relative']])
+    assert.doesNotMatch(owner(args,{CLAUDE_CODE_SESSION_ID:sessionId}).stderr,/would act as owner/,args.join(' '));
   assert.ok(queue.superagents.isSuperagent('superagent'));
   assert.ok(!queue.superagents.get('superagent').permissions.includes('amend'));
   const granted=owner(['superagent','permissions','superagent','--grant','amend'],{CLAUDECODE:'1',CLAUDE_CODE_SESSION_ID:randomUUID()});
   assert.equal(granted.status,0,granted.stderr);
   assert.ok(queue.superagents.get('superagent').permissions.includes('amend'));
   const refusals=queue.superagents.snapshot().log.filter(entry=>entry.superagent==='owner'&&entry.reason==='Refused in a connected superagent chat');
-  for(const action of ['intake','amend','pause','resume','cancel','narrow','delegate','superagent answer','superagent permissions','superagent remove','superagent scope','env check'])
+  for(const action of ['intake','amend','pause','resume','cancel','narrow','delegate','superagent answer','superagent permissions','superagent remove','superagent scope','env check','superagent install'])
     assert.ok(refusals.some(entry=>entry.action===action&&entry.result==='refused'),action);
   // A chat connected without its session ID cannot be told apart, so every Claude Code process is refused.
   // That holds for a new chat name and for reconnecting the same chat, which must drop the earlier ID.
@@ -761,6 +766,19 @@ test('the conversation documentation explains pasted secrets',()=>{
   assert.match(reference,/Other pasted secrets may appear in conversation reports/);
 });
 
+test('the owner hears of a new identity and of another launcher, not of refreshed skills (#1090)',t=>{
+  const {state,queue}=fixture(t);
+  const actor=install(queue,'lead');
+  install(queue,'known');
+  queue.installSuperagent({name:'new',tool:'codex',tokenHash:hashSuperagentToken('new'),credential:randomUUID(),...limits});
+  const act=(name:string,...fields:[string,string][])=>recordOwnerAct(state,{actor,token:randomUUID(),scope:{},owner:allProjects},'superagent install',[name],new Map(fields));
+  act('known',['tool','codex']);
+  act('known',['tool','codex'],['launcher','auto']);
+  act('new',['tool','codex']);
+  assert.deepEqual(queue.superagents.snapshot().log.filter(entry=>entry.action==='act as owner').map(entry=>entry.decision).sort(),
+    ['crucible superagent install known --launcher auto','crucible superagent install new']);
+});
+
 test('superagent CLI protects and revokes identity, denies missing grants, and never prints credentials',async t=>{
   const {state,queue}=fixture(t,requireHookFixtureRoot()),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
   const home=watchState(t);
@@ -783,6 +801,10 @@ test('superagent CLI protects and revokes identity, denies missing grants, and n
   const result=run(['superagent','install','lookout','--tool','codex','--daily-check','--json']);
   assert.equal(result.status,0,result.stderr);
   const installed=JSON.parse(result.stdout);
+  const again=run(['superagent','install','lookout','--tool','codex','--daily-check']);
+  assert.match(again.stdout,/^Refreshed lookout .*The daily check comes with the first installation only\. Add one with crucible schedule add/s,again.stderr);
+  assert.match(run(['superagent','install','lookout','--tool','codex','--launcher',process.execPath,'--launcher-cwd',join(home,'gone')]).stderr,
+    /The launcher folder .*gone does not exist\. Name one with --launcher-cwd/);
   const token=readFileSync(installed.tokenFile,'utf8').trim(),superagent={token,run:randomUUID()};
   assert.equal(typeof installed.skill,'string');
   assert.ok(existsSync(join(installed.skill,'SKILL.md')));

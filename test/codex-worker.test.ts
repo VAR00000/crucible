@@ -7,7 +7,8 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
-import {collectCodexRole,runCodexWorker} from '../src/agents/codex-worker.ts';
+import {codexRoleEnd,collectCodexRole,runCodexWorker} from '../src/agents/codex-worker.ts';
+import {ProviderWaits} from '../src/agents/claude-worker.ts';
 import {CodexRoleEvents} from '../src/agents/codex-role-events.ts';
 import {readCodexFamily} from '../src/agents/codex-family.ts';
 import {receiptFixture} from './codex-receipt-fixture.ts';
@@ -382,6 +383,23 @@ test('a Codex usage limit waits for the stated reset and continues the same thre
  assert.equal(output.length,1);
 });
 
+test('a Codex ticket role that loses the connection tries again in the same thread (#1109)',async()=>{
+ const texts:string[]=[],records=new Map<string,any>(),waited:number[]=[],events=new CodexRoleEvents('root',()=>{});
+ const connection={request:async<T>(method:string,params:Record<string,any>):Promise<T>=>{
+  if(method==='thread/list')return {data:[],nextCursor:null} as T;
+  texts.push(params.input[0].text);const id='turn-'+texts.length;
+  events.accept({method:'turn/completed',params:{threadId:'root',turn:texts.length===1
+   ?{id,status:'failed',items:[],error:{message:'stream disconnected before completion: error sending request for url (https://example.invalid/responses)'}}
+   :{id,status:'completed',items:[{id:'a',type:'agentMessage',phase:'final_answer',text:'{"candidate":"abc1234","summary":"done"}'}]}}});
+  return {turn:{id}} as T;
+ }};
+ await collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,(name,value)=>records.set(name,value),undefined,
+  {waits:new ProviderWaits({waitsForConnection:true}),sleep:async ms=>{waited.push(ms);}});
+ assert.equal(texts.length,2);assert.match(texts[1]!,/^The connection to the provider is back/);
+ assert.deepEqual(waited,[60_000]);
+ assert.equal(records.get('provider-wait').offline,true);
+});
+
 test('a Codex provider wait checks controls before starting a second turn',async()=>{
  const events=new CodexRoleEvents('root',()=>{});
  let starts=0;
@@ -404,4 +422,15 @@ test('an ordinary Codex turn failure still fails the role',async()=>{
   return {turn:{id:'t'}} as T;
  }};
  await assert.rejects(collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,()=>{},undefined,{sleep:async()=>assert.fail('no wait')}),/stream disconnected/);
+});
+
+test('a killed Codex server counts as a vanished role, although its connection is lost first (#1115)',async()=>{
+ const agent={agent:{role:'developer' as const,name:'Developer'}},never=new Promise<never>(()=>{}),lost=Promise.resolve({reason:Error('Codex connection closed')});
+ const later=<T>(value:T)=>new Promise<T>(resolve=>setTimeout(resolve,20,value));
+ await assert.rejects(codexRoleEnd(agent,later({component:'child',code:null,signal:'SIGKILL' as const}),lost),{code:'ROLE_PROCESS_KILLED',message:/Codex was ended from outside .*SIGKILL/});
+ await assert.rejects(codexRoleEnd(agent,Promise.resolve({component:'child',code:0xC0000005,signal:null}),never),{code:'ROLE_PROCESS_KILLED',message:/0xC0000005/});
+ // A server that ends by itself, a connection lost while the server lives, and a final review keep their failure.
+ await assert.rejects(codexRoleEnd(agent,Promise.resolve({component:'child',code:1,signal:null}),never),/exited before role completion \(1\)/);
+ await assert.rejects(codexRoleEnd(agent,never,lost,20),/^Error: Codex connection closed$/);
+ await assert.rejects(codexRoleEnd({...agent,finalReviewAttempt:'single'},later({component:'child',code:null,signal:'SIGKILL' as const}),lost),/^Error: Codex connection closed$/);
 });

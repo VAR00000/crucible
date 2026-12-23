@@ -1,11 +1,11 @@
 {
-  "revision": "9169c92c5e536f285f006f878095963b4afc675e",
+  "revision": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
   "upstream": {
     "root": "skills",
     "catalogDepth": 2
   },
   "license": "f1dd2c09108dde1a5f56097cee8461b3ea834499",
-  "readme": "c5bfd2a62a5e6b1dc1c1670e55c10a0f8740ec64",
+  "readme": "1f92ce2f17b41f98b558ea05cc81a94dced3bcfe",
   "skills": {
     "grill-with-docs": [
       {
@@ -20,7 +20,7 @@
     "grilling": [
       {
         "path": "SKILL.md",
-        "blob": "692b3210bcb2cfc964038c543634898fd20fe0ae"
+        "blob": "bfbc297f16d840487f8682b91d40cd8004b1f8ce"
       },
       {
         "path": "agents/openai.yaml",
@@ -78,7 +78,7 @@
     "implement": [
       {
         "path": "SKILL.md",
-        "blob": "0bdad7612a70fdf6f6dbd7be50eac9f6969a2318"
+        "blob": "b67dbe22d62b6cf90d74315d176c4d42db2cc099"
       },
       {
         "path": "agents/openai.yaml",
@@ -88,7 +88,7 @@
     "tdd": [
       {
         "path": "SKILL.md",
-        "blob": "01eadaa34e7c9a63a67d6dc3cce1cc81b0e49985"
+        "blob": "2b63efb42ec0ed6884b33a2e4e0bf9eb3383a1dd"
       },
       {
         "path": "agents/openai.yaml",
@@ -138,7 +138,7 @@
     "code-review": [
       {
         "path": "SKILL.md",
-        "blob": "6a5906e2d1592602aee7f72e4d36f9f52e5ad6d0"
+        "blob": "fff8fcd6ef95b61c3d7deaa2b6d65b5be1a71ef5"
       },
       {
         "path": "agents/openai.yaml",
@@ -180,11 +180,11 @@
     "improve-codebase-architecture": [
       {
         "path": "HTML-REPORT.md",
-        "blob": "e39e8255b8797cf8257d014fb6658fb533f3a399"
+        "blob": "882a20d568e07e01c09f487a7fc58708f1b7fa60"
       },
       {
         "path": "SKILL.md",
-        "blob": "db3607813c0ed43f546253376f7389a091f39ca7"
+        "blob": "a639f12dd5978f3323f81161df96e80c209dc0fd"
       },
       {
         "path": "agents/openai.yaml",
@@ -222,7 +222,7 @@
       },
       {
         "path": "SKILL.md",
-        "blob": "8d6256be93d5ab480a61351c63ea23d3261dfd8a"
+        "blob": "91909d289505502c7a1ab9d0738be651a9897f54"
       },
       {
         "path": "agents/openai.yaml",
@@ -232,7 +232,7 @@
     "setup-matt-pocock-skills": [
       {
         "path": "SKILL.md",
-        "blob": "200b2da1d7b759971d3c2fa9a2f4aabfe671c9e0"
+        "blob": "13895e3e466d750c350a666ed24097c7ffd74bdd"
       },
       {
         "path": "agents/openai.yaml",
@@ -244,15 +244,15 @@
       },
       {
         "path": "issue-tracker-github.md",
-        "blob": "b23302054118ffad6000140da3980ad6c1e0c4d7"
+        "blob": "46a25ac868f7d8e645022ac473ddb66cd82ddb77"
       },
       {
         "path": "issue-tracker-gitlab.md",
-        "blob": "1aeb5d04fadd9b7240e3f70dff20a758a1c729ea"
+        "blob": "123519a61fd9ad278f899e8837aeb34618364ec1"
       },
       {
         "path": "issue-tracker-local.md",
-        "blob": "0209a19af92c9c485cf3acc3d9e253171517ea17"
+        "blob": "8b26afbb7579a0cb7c63a84b21747b55e240a09b"
       },
       {
         "path": "triage-labels.md",
@@ -262,7 +262,7 @@
     "wayfinder": [
       {
         "path": "SKILL.md",
-        "blob": "ae9a3a3884a978e7661e65bf3b08c30699659e27"
+        "blob": "86c3ccac5f012d064e195a169c8d4995c8d8adaf"
       },
       {
         "path": "agents/openai.yaml",

@@ -1,12 +1,13 @@
 import {spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {chmodSync,linkSync,lstatSync,mkdirSync,readdirSync,readFileSync,renameSync,unlinkSync,writeFileSync} from 'node:fs';
-import {basename,dirname,join} from 'node:path';
+import {userInfo} from 'node:os';
+import {basename,dirname,isAbsolute,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {linuxProcessEnded,linuxProcessIdentity,listLinuxProcesses,readLinuxProcess,type LinuxProcess} from './linux-process-identity.ts';
 
 /*
- * Linux development stand-ins for the Windows Job Objects and named mutexes in scripts/windows-job.cs.
+ * The Linux form of the Windows Job Objects and named mutexes in scripts/windows-job.cs.
  *
  * A job is a registry record plus a keeper process. The keeper follows the attached root's process
  * tree, so descendants stay members after they are reparented, and kills every member once the root
@@ -21,14 +22,27 @@ interface JobRecord {version:1;name:string;root:ProcessRef;keeper?:ProcessRef;me
 const scanMs=25;
 const sleep=(ms:number)=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);
 
+/**
+ * Under the per-user data root, because systemd cleans /tmp while a long job still runs, and because TMPDIR and
+ * XDG_RUNTIME_DIR differ between a shell, a systemd unit and a Herdr Core terminal. Every process of a user shares
+ * one namespace, like Windows Local\ objects. LOCALAPPDATA comes first: a Herdr Core launch restores it, but not
+ * XDG_DATA_HOME. The machine id keeps two hosts that share a home over NFS apart: each can only judge its own PIDs.
+ * A sibling of the state home, so it never counts as one (src/platform/state-home.ts).
+ */
+export function defaultLinuxJobDirectory(environment:NodeJS.ProcessEnv=process.env):string {
+  const root=[environment.LOCALAPPDATA,environment.XDG_DATA_HOME].find(value=>value&&isAbsolute(value))
+    ??join(environment.HOME||userInfo().homedir,'.local','share');
+  let machine='';
+  try{machine=readFileSync('/etc/machine-id','utf8').trim();}catch{/* A host without one has a single namespace. */}
+  return join(root,'crucible-jobs',/^[0-9a-f]{32}$/.test(machine)?machine:'');
+}
+
 export function linuxJobDirectory():string {
-  // Independent of TMPDIR and XDG_RUNTIME_DIR, which differ between a shell, Herdr Core terminals and
-  // test runs: every process of a user shares one namespace, like Windows Local\ objects.
-  const directory=process.env.CRUCIBLE_LINUX_JOB_DIRECTORY??join('/tmp',`crucible-jobs-${process.getuid!()}`);
+  const directory=process.env.CRUCIBLE_LINUX_JOB_DIRECTORY??defaultLinuxJobDirectory();
   for(const path of [directory,join(directory,'locks')]){
     mkdirSync(path,{recursive:true,mode:0o700});
-    // A shared /tmp lets another user create the directory first: then its launcher, jobs and locks
-    // would not be ours. Accept only a private directory this user owns.
+    // An override or a shared data root can let another user create the directory first: then its launcher,
+    // jobs and locks would not be ours. Accept only a private directory this user owns.
     const stat=lstatSync(path);
     if(!stat.isDirectory()||stat.uid!==process.getuid!()||(stat.mode&0o077)!==0)
       throw Error(`Linux job directory is not a private directory owned by this user: ${path}`);
@@ -118,11 +132,35 @@ export function jobMembers(name:string):ProcessRef[]|undefined {
   return members;
 }
 
+/** The number of live members, or -1 when none is left. The record can outlast them until the keeper's next scan; a Job Object ends with its root. */
 export function inspectJob(name:string,terminate:boolean):number {
   const members=jobMembers(name);
-  if(!members)return -1;
+  if(!members?.length)return -1;
   if(terminate)killAll(members);
   return terminate?closure(readJob(name)??{version:1,name,root:members[0]!,members}).length:members.length;
+}
+
+/**
+ * Remove job records and wake bindings whose processes have all ended, such as those of an earlier boot: nothing
+ * else cleans this directory. A record with a live keeper, root or member is left alone. No process is signalled.
+ * A job can start while this runs, so a record counts as dead only against processes listed after it was read.
+ */
+export function pruneDeadLinuxRecords():void {
+  if(process.platform!=='linux')return;
+  const directory=linuxJobDirectory(),table=listLinuxProcesses();
+  for(const file of readdirSync(directory)){
+    const wake=/^superagent-wake-(\d+)\.json$/.exec(file);
+    try{
+      if(wake){
+        const {identity}=JSON.parse(readFileSync(join(directory,file),'utf8')) as {identity:string};
+        if(!alive({pid:Number(wake[1]),identity}))unlinkSync(join(directory,file));
+      }else if(file.endsWith('.job')){
+        const name=file.slice(0,-'.job'.length),record=readJob(name);
+        const dead=(table:Map<number,LinuxProcess>)=>!!record&&!(record.keeper&&alive(record.keeper,table))&&!closure(record,table).length;
+        if(record&&dead(table)&&dead(listLinuxProcesses()))removeJob(name,record);
+      }
+    }catch{/* A damaged record, or one another process is replacing, is left alone. */}
+  }
 }
 
 export function jobMembership(pid:number,identity:string,name:string):'owned'|'exited'|'absent'|'foreign'|'unowned' {

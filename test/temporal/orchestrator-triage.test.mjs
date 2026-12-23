@@ -13,6 +13,8 @@ test('triage brings the owner the proposed ruling with no ruling review and no d
     return recommended;
   });
   const {result,seen,developer,reviews,triages}=await triageScenario(t,{autoApply:null,passWhen:'Settled by the owner, ruling 1',
+    // The stand-in Developer works for less than the default poll on a fast machine, and its status must be seen.
+    pollMs:20,
     drive:async(handle,reports)=>{
       assert.ok(reports.decided?.every(decision=>decision.by==='owner')??true,'the Orchestrator applied the rule');
       if(reports.decided?.length||!reports.needs)return false;

@@ -583,7 +583,7 @@ for (const width of [1440,390]) {
 }
 
 for (const width of [390,1440]) {
-  test(`worker banners follow the activity rule and fit at ${width}px`,async t=>{
+  test(`worker warnings follow the activity rule and fit at ${width}px`,async t=>{
     if (skip()) return t.skip(skip() as string);
     const state = 'C:\\work\\'+'W'.repeat(62);
     const intake = '420f8fa4-b4b2-45c1-8c4d-d10336724987';
@@ -599,33 +599,33 @@ for (const width of [390,1440]) {
     assert.ok(snapshot.banners[1]!.endsWith(exit));
     const options = {width,mobile:width===390};
     const idlePage = await open('idle',{...options,snapshot:idle});
-    try {assert.deepEqual(await idlePage.locator('#banners .banner').allInnerTexts(),[]);}
+    try {assert.deepEqual(await idlePage.locator('#warnings li').allTextContents(),[]);}
     finally {await idlePage.close();}
     for (const path of ['/', '/projects']) {
       const page = await open('running',{...options,path,snapshot});
       try {
         // A stopped worker shows once it has lasted a minute (#958).
         await page.clock.runFor(61_000);
-        const fold = page.locator('#banners .banner-fold');
-        const summary = fold.locator('summary');
-        await page.waitForFunction(()=>document.querySelector('#banners .banner-fold summary')?.textContent==='2 warnings');
-        const banners = fold.locator('.banner');
-        assert.equal(await banners.first().isVisible(),false);
-        await summary.click();
-        assert.deepEqual(await banners.locator('.warning-message').allTextContents(),snapshot.banners);
+        await page.waitForFunction(()=>document.getElementById('bell-count')?.textContent==='2');
+        assert.equal(await page.locator('#updated').textContent(),'Worker down');
+        const rows = page.locator('#warnings li');
+        assert.equal(await rows.first().isVisible(),false);
+        await page.locator('#bell').click();
+        // The stopped worker comes first.
+        assert.deepEqual(await rows.locator('.warning-message').allTextContents(),[...snapshot.banners].reverse());
         assert.deepEqual(await page.evaluate(()=>({
           width:window.innerWidth,fits:document.documentElement.scrollWidth<=window.innerWidth
         })),{width,fits:true},path);
-        for (const banner of await banners.all()) {
-          assert.ok(await banner.isVisible());
-          assert.ok(await banner.evaluate(node=>{
+        for (const row of await rows.all()) {
+          assert.ok(await row.isVisible());
+          assert.ok(await row.evaluate(node=>{
             const range = document.createRange();
             range.selectNodeContents(node);
             const box = node.getBoundingClientRect();
             const text = [...range.getClientRects()];
             return text.length>0&&text.every(rect=>rect.left>=box.left&&rect.right<=Math.min(box.right,innerWidth)
               &&rect.top>=box.top&&rect.bottom<=Math.min(box.bottom,innerHeight));
-          }),await banner.innerText());
+          }),await row.innerText());
         }
       } finally {await page.close();}
     }
@@ -714,7 +714,7 @@ for (const [width,height] of [[1280,800],[1920,1080]] as const) {
     } finally {await page.close();}
   });
 
-  test(`desktop ruling markers and staged graph at ${width}×${height}`,async t=>{
+  test(`desktop ruling markers and project graph at ${width}×${height}`,async t=>{
     if (skip()) return t.skip(skip() as string);
     const errors:string[] = [];
     const page = await open('desktop',{width,height,errors});
@@ -750,28 +750,34 @@ for (const [width,height] of [[1280,800],[1920,1080]] as const) {
       await page.keyboard.press('Escape');
       await detail.waitFor({state:'hidden'});
       await nav.getByRole('button',{name:'Projects',exact:true}).click();
-      const graph = desk.getByRole('region',{name:'Project dependency graph'}), canvas = graph.locator('.graph-canvas');
-      assert.deepEqual(await graph.locator('.desk-stage').allInnerTexts(),['Stage 1','Stage 2','Stage 3','Stage 4']);
-      assert.ok(await graph.locator('.project-edge').count());
-      const before = await canvas.evaluate(node=>node.style.transform);
+      const graph = desk.getByRole('region',{name:'Project graph',exact:true}), stage = graph.locator('.map-stage');
+      const ticket = graph.locator('.map-ticket[data-node="#41"]');
+      await ticket.waitFor();
+      // The graph takes the rest of the window and wants no scrolling.
+      const box = (await graph.boundingBox())!;
+      assert.ok(box.height>height*.5 && box.y+box.height<=height,JSON.stringify(box));
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollHeight-innerHeight)<=2);
+      const place = async () => {await page.waitForTimeout(700);return stage.locator('.map-request').first().evaluate(node=>node.style.transform+node.style.width);};
+      const before = await place();
       await graph.getByRole('button',{name:'Zoom in'}).click();
-      assert.notEqual(await canvas.evaluate(node=>node.style.transform),before);
-      const viewport = (await graph.locator('.graph-viewport').boundingBox())!;
-      const zoomed = await canvas.evaluate(node=>node.style.transform);
-      await page.mouse.move(viewport.x+viewport.width-16,viewport.y+viewport.height-16);
+      const zoomed = await place();
+      assert.notEqual(zoomed,before);
+      await stage.hover();
       await page.mouse.down();
-      await page.mouse.move(viewport.x+viewport.width-80,viewport.y+viewport.height-100,{steps:5});
+      await page.mouse.move(box.x+box.width/2-120,box.y+box.height/2-100,{steps:5});
       await page.mouse.up();
-      assert.notEqual(await canvas.evaluate(node=>node.style.transform),zoomed);
-      await graph.getByRole('button',{name:'Fit to width'}).click();
-      const hidden = graph.getByLabel('Hide delivered');
-      const count = await graph.locator('.project-node').count();
-      await hidden.check();
-      assert.ok(await graph.locator('.project-node').count()<count);
-      await hidden.uncheck();
+      assert.notEqual(await place(),zoomed);
+      // A count brings its tickets into view, wherever they are.
+      await graph.locator('.map-counts [data-kind=done]').click();
+      await place();
+      const line = (await graph.locator('.map-line').boundingBox())!;
+      assert.ok(line.y>box.y && line.y+line.height<=box.y+box.height,JSON.stringify([line,box]));
+      await graph.locator('.map-counts [data-kind=done]').click();
       await graph.getByRole('button',{name:'Full screen'}).click();
       await graph.getByRole('button',{name:'Exit'}).waitFor();
-      await graph.locator('.project-node[data-node="#41"]').click();
+      await place();
+      await ticket.click();
+      await graph.getByRole('button',{name:'Open full ticket'}).click();
       await detail.waitFor();
       assert.match(await detail.getByRole('complementary',{name:'Ticket context'}).innerText(),/Dependencies[\s\S]*#40/);
       await page.keyboard.press('Escape');
@@ -805,9 +811,9 @@ test('desktop and phone list the same ways out for the superagent chat',async t=
     assert.match(await desk.getByRole('table').innerText(),/Draft/);
     assert.equal(await desk.getByRole('button',{name:'Start work'}).count(),0);
     await nav.getByRole('button',{name:'Projects',exact:true}).click();
-    const project = desk.locator('.desk-project-summary');
-    await project.getByLabel('Project',{exact:true}).selectOption('rust-workbench');
-    assert.equal(await project.getByRole('menuitem',{name:/archive project/i}).count(),0);
+    await desk.getByRole('navigation',{name:'Projects'}).getByRole('button',{name:/^rust-workbench/}).click();
+    await desk.locator('[aria-current=page]',{hasText:'rust-workbench'}).waitFor();
+    assert.equal(await desk.getByRole('button',{name:/archive project/i}).count(),0);
   } finally {await page.close();}
 });
 

@@ -51,7 +51,10 @@ export async function publicationReadback(git:GitDelivery,project:Project,input:
   let repositoryMatches=false;
   if(identity.provider==='github'){
    const repository=identity.owner+'/'+identity.repository,api='https://api.github.com/repos/'+repository;
-   raw=await readJSON(`${api}/pulls/${args.id}`);repositoryMatches=raw.number===args.id&&raw.base?.repo?.full_name?.toLowerCase()===repository.toLowerCase();
+   raw=await readJSON(`${api}/pulls/${args.id}`);
+   // After a rename the PR names the repository's current name; GitHub gives the same one for the remote's old name.
+   const holds=(name:unknown)=>typeof name==='string'&&name.toLowerCase()===raw.base?.repo?.full_name?.toLowerCase();
+   repositoryMatches=raw.number===args.id&&(holds(repository)||holds((await readJSON(api).catch(()=>undefined))?.full_name));
    source=raw.head?.sha;base=raw.base?.sha;sourceRef=raw.head?.ref;baseRef=raw.base?.ref;prState=raw.state;mergeState=raw.mergeable_state;
    const sourceRepo=raw.head?.repo?.full_name;
    if(typeof sourceRepo!=='string'||!/^[\w.-]+\/[\w.-]+$/.test(sourceRepo))throw new Unavailable('GitHub PR source repository is unavailable');

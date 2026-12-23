@@ -21,6 +21,12 @@ export function canonicalPath(path:string):string{
  return process.platform==='win32'?full.toLowerCase():full;
 }
 
+/** The identity of an existing path; throws for one that is missing. */
+export function realIdentity(path:string):string{
+ const real=realpathSync.native(path);
+ return process.platform==='win32'?real.toLowerCase():real;
+}
+
 /** Whether two paths name the same location. Compare workspaces, thread and artifact directories with this, never as strings. */
 export const samePath=(a:string,b:string):boolean=>canonicalPath(a)===canonicalPath(b);
 

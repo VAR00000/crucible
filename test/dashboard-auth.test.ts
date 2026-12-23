@@ -155,7 +155,9 @@ test('a snapshot serialization error leaves the poll loop and listener running',
     import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard/dashboard-data.ts',import.meta.url).href)};
     const snapshot = ${JSON.stringify(fixtureStates().approval)};
     let tick = 0;
-    DashboardData.prototype.refresh = async () => {
+    DashboardData.prototype.refresh = async (_active,_warning,{mode}) => {
+      // Before the first request, and after a quiet spell, a tick only observes: its snapshot is not serialized.
+      if (mode === 'observe') return {...snapshot,tick};
       if (++tick === 2) return {...snapshot,tick,bad:1n};
       if (tick === 3) {
         void Promise.reject(Error('fixture rejection'));
@@ -621,6 +623,13 @@ test('the Crucible logo, favicons, Apple touch icon and web app manifest are ser
     assert.match(String(icon.headers['content-type']),path.endsWith('.ico')?/^image\/x-icon$/:/^image\/png$/,path);
     assert.ok(icon.body.length>100,path);
   }
+  // The serif of the titles is fetched once; everything else is read again on each visit.
+  for(const path of ['/fonts/source-serif-4-latin.woff2','/fonts/source-serif-4-latin-ext.woff2']){
+    assert.match(page.body.includes(path)?page.body:(await call('/dashboard.css')).body,new RegExp(path.replaceAll('.','\\.')));
+    const font=await call(path);
+    assert.deepEqual([font.status,font.headers['content-type'],font.headers['cache-control']],[200,'font/woff2','max-age=31536000, immutable'],path);
+  }
+  assert.equal((await call('/dashboard.css')).headers['cache-control'],'no-store');
   assert.equal((await call('/goulash-mark.svg')).status,404);
 });
 

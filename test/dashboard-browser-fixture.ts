@@ -96,7 +96,7 @@ export async function open(state:keyof typeof states,options:{width?:number;heig
   }
   if (options.path) await page.goto(base+options.path);
   // The shell is there at once; the page is ready when the first snapshot replaced it.
-  await page.waitForFunction(()=>!document.documentElement.classList.contains('booting'));
+  await page.locator('#boot').waitFor({state:'hidden'});
   await page.locator('#desktop .desk-heading, #superagent-title, #whats-new-title').first().waitFor();
   return page;
 }

@@ -57,7 +57,7 @@ Show both complete artifacts in the design reply, never a summary first, and agr
 
 Detail belongs in decision records and tickets. Use the bundled domain-modeling ADR format in `docs/adr/` for consequential choices, versions, dated sources, `unverified` items, trade-offs, detailed boundaries and state models (Mermaid diagrams welcome).
 
-Record non-functional requirements with the relevant decision or ticket. Run `fast` checks (unit tests, lints, architecture) on every candidate and `full` checks (integration where a seam needs it) before merge. Give each tier a time budget (default fast under 2 minutes, full under 10). Project check scripts enforce them: each run keeps a per-revision receipt (warm fresh-worktree durations, peak memory, budget left) and fails on an overrun. Promoting a fixture implementation to unattended operation needs one growth estimate against them.
+Record non-functional requirements with the relevant decision or ticket. Every candidate runs `fast` checks (unit tests, lints, architecture) and `full` checks (integration where a seam needs it); `full` checks run again before merge. Give each tier a time budget (default fast under 2 minutes, full under 10). Project check scripts enforce them: each run keeps a per-revision receipt (warm fresh-worktree durations, peak memory, budget left) and fails on an overrun. Promoting a fixture implementation to unattended operation needs one growth estimate against them.
 
 ## 7. Tickets
 

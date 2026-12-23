@@ -8,11 +8,7 @@ import type { AgreedDocument,InputForm,Intake,PlannedOutcome,TeamSlice,TicketSpe
 import type {IntakeReply} from '../state/intake-reply.ts';
 import {validatePlan} from '../state/plan-validation.ts';
 export {isInformationalReply,validatePlan} from '../state/plan-validation.ts';
-
-/** A bare go-ahead to a suggested route or scope line ("proceed", "skip", "go"): it asks for the work to be carried out. */
-export function isGoAhead(message:string|undefined):boolean{
- return /^\s*(proceed|skip|go( ahead)?|start( it)?|yes|do it|just do it)[\s.!,]*$/i.test(message??'');
-}
+export {isGoAhead} from '../state/intake-question.ts';
 
 /**
  * Whether the assistant message recorded for a planning reply still waits for the owner. A go-ahead that starts a plan the
@@ -24,6 +20,23 @@ export function replyOwnerPending({ready,start,starting,goAhead,ownerPending}:
  return starting?(!start&&goAhead?false:ownerPending):ready?true:ownerPending;
 }
 
+/** Whether the owner wrote the last message of this conversation. The first message of a request that a superagent sent is the superagent's. */
+export function saidByOwner(intake:Pick<Intake,'messages'|'superagent'>):boolean{
+  const index=intake.messages.findLastIndex(item=>item.role==='user'),said=intake.messages[index];
+  return !!said&&!said.superagentStart&&!said.superagentDecision&&!(intake.superagent&&index===0);
+}
+
+/**
+ * Whether a settled plan stays a plan because the owner asked for one without its execution (#1125). A bare go-ahead then
+ * answers the scope or route question it was given for and starts nothing. `before` is false once a go-ahead answered the
+ * settled plan itself: that one starts it. After a bare "yes" there, the planner says whether it meant the start.
+ */
+export function keepsPlanOnly({asked,before,start,goAhead}:
+ {asked?:true;before?:boolean|'answered';start:boolean;goAhead:boolean}):boolean{
+ if(before==='answered')return !start;
+ return before!==false&&(!!asked||!!before&&(goAhead||!start));
+}
+
 // Both native tools and the runner enforce one reply format before retaining it.
 export type {IntakeReply};
 /**
@@ -33,7 +46,7 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
   if(typeof result.message!=='string'||!result.message.trim()||typeof result.notes!=='string'||typeof result.ready!=='boolean')
     throw Error('Intake needs a message, retained notes and readiness');
   const {message,notes,ready}=result;
-  const owner=typeof result.ownerPending==='boolean'?{ownerPending:result.ownerPending}:{};
+  const owner={...(typeof result.ownerPending==='boolean'?{ownerPending:result.ownerPending}:{}),...(result.planOnly===true?{planOnly:true as const}:{})};
   // The human asked for the work to be done, not only discussed: a settled brief then starts without a confirmation keyword.
   const start=ready&&result.start===true;
   if(active){
@@ -55,15 +68,18 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
     ||!Array.isArray(brief.dependencies)||brief.dependencies.some(item=>typeof item!=='string')))
     throw Error('Settled intake needs an outcome, acceptance and dependencies');
   // A planner told to record the security pass must record it on a settled brief (#576).
-  if(ready&&securityRequired&&!security)
-    throw Error('A settled brief needs brief.security: {signals:[{kind,where}],deployment,review,reason}, with review "required" or "not-required" and the reason');
+  const missing=ready&&securityRequired&&!security?
+    'A settled brief needs brief.security: {signals:[{kind,where}],deployment,review,reason}, with review "required" or "not-required" and the reason.':'';
   // A plan's tickets carry their own prototype flag; a brief-level one would be ignored and its code delivered.
   if(prototype&&plan!==undefined)throw Error('With a plan, set prototype:true on the prototype ticket, not on the brief');
   // Keys first, so the plan's own shape is judged before the reasons of its dependencies.
   const keyed=Array.isArray(plan)?plan.map(item=>item&&Array.isArray(item.dependencies)?{...item,
     dependencies:(item.dependencies as unknown[]).map(entry=>dependencyKey(entry,version===3)) as string[]}:item):plan;
+  // Both in one refusal: after three the owner has to step in (#1098).
+  try{validatePlan(keyed,brief?.acceptance??[]);}
+  catch(error){throw Error(`${missing} ${(error as Error).message}`.trim());}
+  if(missing)throw Error(missing);
   if(keyed!==undefined){
-    validatePlan(keyed,brief?.acceptance??[]);
     for(const item of keyed){
       if(Object.hasOwn(item,'gateSetup'))throw Error('Crucible assigns the project check setup ticket.');
       validTicket(item.ticket);validDocuments(item.documents);validChangesDecision(item.changesDecision);validPrototype(item.prototype,item);

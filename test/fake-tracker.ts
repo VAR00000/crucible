@@ -60,12 +60,23 @@ function retainComment(id,text){
 }
 const filingAccount='crucible';
 const author=process.env.FAKE_TRACKER_AUTHOR??filingAccount;
+// Who has which ticket (#1113): FAKE_TRACKER_ASSIGNED={"12":["bob"]} is the state before the first assignment by Crucible.
+const assignedFile=process.env.FAKE_TRACKER_LOG+'.'+tool+'.assigned';
+const assigned=()=>JSON.parse(existsSync(assignedFile)?readFileSync(assignedFile,'utf8'):process.env.FAKE_TRACKER_ASSIGNED??'{}');
+const assign=(id,names)=>writeFileSync(assignedFile,JSON.stringify({...assigned(),[id]:names}));
 function retainCreated(item){
   writeFileSync(createdFile,JSON.stringify([...createdItems(),item]));
   if(process.env.FAKE_TRACKER_LOSE_CREATE_ACK){process.stderr.write('Tracker acknowledgement was lost');process.exit(1);}
 }
 if(tool==='gh'){
   const action=args[1];
+  // FAKE_GH_RENAMED={"acme/old":"acme/widgets"}: GitHub answers an old name with the repository it became; any other name is its own repository.
+  if(args[0]==='api'&&process.env.FAKE_GH_RENAMED){
+    const renamed=JSON.parse(process.env.FAKE_GH_RENAMED);
+    args[1]=args[1].replace(/^repos\\/([^/]+\\/[^/]+)/,(_,name)=>'repos/'+(renamed[name.toLowerCase()]??name));
+    const [,name]=/^repos\\/([^/]+\\/[^/]+)$/.exec(args[1])??[];
+    if(name){process.stdout.write(JSON.stringify({full_name:name,visibility:process.env.FAKE_GH_VISIBILITY}));process.exit(0);}
+  }
   if(action==='close'&&args[2]===process.env.FAKE_TRACKER_REJECT_CLOSE){process.stderr.write('HTTP 422: close rejected');process.exit(1);}
   if(action==='close')writeFileSync(process.env.FAKE_TRACKER_LOG+'.closed',args[2]);
   if(action==='comment')retainComment(args[2].split('/').at(-1),stdin);
@@ -81,6 +92,14 @@ if(tool==='gh'){
   }
   else if(action==='list')process.stdout.write(JSON.stringify(createdItems().reverse()));
   else if(args[0]==='api'&&args.includes('user'))process.stdout.write(JSON.stringify({id:1,login:filingAccount}));
+  else if(args[0]==='api'&&/^repos\\/acme\\/widgets\\/issues\\/\\d+(\\/assignees)?$/.test(args[1])){
+    const id=args[1].split('/')[4],name=args.find(arg=>arg.startsWith('assignees[]='))?.slice('assignees[]='.length);
+    // GitHub ignores an account that may not be assigned; FAKE_GH_ASSIGN_RACE is a teammate assigned in the same moment.
+    if(option('--method')==='POST'&&!process.env.FAKE_GH_ASSIGN_IGNORED)
+      assign(id,[...new Set([...(assigned()[id]??[]),name,...(process.env.FAKE_GH_ASSIGN_RACE?[process.env.FAKE_GH_ASSIGN_RACE]:[])])]);
+    if(option('--method')==='DELETE')assign(id,(assigned()[id]??[]).filter(other=>other!==name));
+    process.stdout.write(JSON.stringify({number:Number(id),assignees:(assigned()[id]??[]).map(login=>({login}))}));
+  }
   else if(args[0]==='api'&&args[1]==='repos/acme/widgets'){
     process.stdout.write(JSON.stringify({full_name:'acme/widgets',visibility:process.env.FAKE_GH_VISIBILITY}));
   }
@@ -115,6 +134,11 @@ if(tool==='gh'){
   }
   else process.stdout.write('ok\\n');
 }else{
+  // A work item has one assignee; \`@Me\` and \`--assigned-to me\` are the signed-in account.
+  const assignee=id=>assigned()[id]?.length?{'System.AssignedTo':{displayName:assigned()[id][0],uniqueName:assigned()[id][0]+'@example.com'}}:{};
+  if(args[2]==='update'&&args.includes('--assigned-to'))assign(option('--id'),[option('--assigned-to')==='me'?filingAccount:option('--assigned-to')]);
+  const mine=args[1]==='query'&&/\\[System\\.Id\\] = (\\d+) AND \\[System\\.AssignedTo\\] = @Me/.exec(option('--wiql')??'');
+  if(mine){process.stdout.write(assigned()[mine[1]]?.[0]===filingAccount?JSON.stringify([{id:Number(mine[1]),fields:{}}]):'None\\n');process.exit(0);}
   // #79: FAKE_AZ_ITEMS_FILE holds a shared Azure DevOps project ([{id,title,state,area,tags,parent,description}]).
   // Queries keep the WIQL scope (ids, area, tag, parent subtree), and an unscoped query returns the whole project.
   if(process.env.FAKE_AZ_ITEMS_FILE){
@@ -123,7 +147,7 @@ if(tool==='gh'){
     const shape=item=>({id:item.id,rev:1,url:org+'/_apis/wit/workItems/'+item.id,fields:{'System.Title':item.title,
       'System.TeamProject':item.project??project,'System.State':item.state??'Active','System.AreaPath':item.area??project,
       'System.Description':item.description,'System.Tags':item.tags,'System.WorkItemType':item.type??'Issue',
-      ...(item.parent?{'System.Parent':item.parent}:{})}});
+      ...(item.parent?{'System.Parent':item.parent}:{}),...assignee(item.id)}});
     const children=id=>all.filter(item=>item.parent===id).flatMap(item=>[{rel:'System.LinkTypes.Hierarchy-Forward',source:{id},target:{id:item.id}},...children(item.id)]);
     const literal=(text,pattern)=>{const match=pattern.exec(text);return match&&match[1].replaceAll("''","'");};
     if(args[0]==='devops'&&option('--resource')==='wiql'&&/\\[Source\\]/.test(patch.query)){
@@ -290,7 +314,7 @@ if(tool==='gh'){
   }
   const item={id,rev,url:organization+'/_apis/wit/workItems/'+id,fields:{'System.Title':'Fake',
     'System.Description':invoked==='POST'?sent['System.Description']:args[2]==='create'?option('--description'):'<div>Body</div>',
-    'System.TeamProject':project,'System.CreatedBy':{uniqueName:author},'System.State':process.env.FAKE_AZ_STATE??'To Do',[field]:acceptance}};
+    'System.TeamProject':project,'System.CreatedBy':{uniqueName:author},'System.State':process.env.FAKE_AZ_STATE??'To Do',[field]:acceptance,...assignee(id)}};
   if(args[2]==='create'||invoked==='POST')retainCreated(item);
   if(args[1]==='query'){
     const wiql=option('--wiql');

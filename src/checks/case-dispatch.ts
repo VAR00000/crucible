@@ -7,6 +7,7 @@ import {boundTicketIdentity,existingOutcomeTicket,openTracker,projectTracker} fr
 import {optionalProjectContract} from './contract-coverage.ts';
 import {contractFile,openAmbiguities,parseProjectContract,type ProjectContract} from '../project/project-contract.ts';
 import type {CaseHold} from '../contracts/review.ts';
+import {numberedRules} from './architecture.ts';
 export type {CaseHold,CaseAnswer,CaseOverride} from '../contracts/review.ts';
 
 type CasePolicy=Pick<Project,'planning'|'repo'|'tracker'>;
@@ -97,9 +98,21 @@ export function caseQuestion(ticket:PendingTicket,history:CaseHistory):CaseHold 
     :`Before “${label}” can start, ${open}`};
 }
 
+/**
+ * Keeps the numbered rules an approved `changesDecision` refers to with the brief. A later turn that repeats the same numbers,
+ * such as the owner's go, repeats the earlier approval, so it keeps the rules of that time.
+ */
+function withNumberedRules(project:CasePolicy,intake:CaseDraft,reply:IntakeReply):IntakeReply {
+  const approved=({brief,plan}:Pick<Intake,'brief'|'plan'>)=>JSON.stringify([brief,...plan??[]].map(item=>item?.changesDecision??[]));
+  if(!reply.brief||![reply.brief,...reply.plan??[]].some(item=>item.changesDecision?.length))return reply;
+  const earlier=approved(intake)===approved(reply)?intake.brief?.numberedRules:undefined;
+  return {...reply,brief:{...reply.brief,numberedRules:earlier??numberedRules(project.repo)}};
+}
+
 /** Retain the answer across planning turns so a missing block never causes a second question for the ticket. */
-export function applyCasePlanning(project:CasePolicy,intake:CaseDraft & CaseHistory & Pick<Intake,'caseHold'|'native'>,reply:IntakeReply):
+export function applyCasePlanning(project:CasePolicy,intake:CaseDraft & CaseHistory & Pick<Intake,'caseHold'|'native'>,returned:IntakeReply):
   IntakeReply & Pick<Intake,'caseHold'|'caseAnswers'> {
+  const reply=withNumberedRules(project,intake,returned);
   const {caseHold:previous}=intake;
   const draft={...intake,...reply,...(previous&&!reply.brief?{brief:intake.brief,plan:intake.plan}:{})};
   // Without required case lists only an open contract ambiguity can hold a ticket.

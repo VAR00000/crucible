@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {cliDouble,fixture} from './superagent-fixture.ts';
+import {cliDouble,fixture,registerProject} from './superagent-fixture.ts';
 import {splitList} from '../src/platform/option-list.ts';
 
 // Public #44: PowerShell turns an unquoted `a,b,c` into an array, which npm's crucible.ps1 shim forwards as "a b c" or as separate arguments.
@@ -25,6 +25,7 @@ for(const [label,forms] of [
 ] as const)
   test('watch register --events from PowerShell: '+label,t=>{
     const f=fixture(t);
+    registerProject(f.state,'p');
     const {result,registered}=events(f,['watch','register','--name','my-sa','--project','p',...forms,'--wake','wait']);
     assert.equal(result.status,0,result.stderr);
     assert.deepEqual(registered().find(row=>row.name==='my-sa')?.events.filter(kind=>kind!=='escalation'),['needs-owner','stalled','idle']);

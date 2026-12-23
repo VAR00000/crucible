@@ -11,7 +11,7 @@ import {test,type TestContext} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import {loadProject} from '../src/project/project.ts';
-import {acquireCodebaseMemoryIndexLease,assertExpectedCodebaseMemory,CODEBASE_MEMORY_SERVER,CODEBASE_MEMORY_TOOLS,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryRuntimeStatus,codebaseMemoryStartupDisposition,downloadPinnedArchive,nativeMcpStartupStatus,installedCodebaseMemory,windowsTar,codebaseMemoryBinary,observeCodebaseMemoryProject,prepareCodebaseMemory,updateCodebaseMemory,refreshCodebaseMemoryIndex,releaseCodebaseMemoryIndexLease,retireCodebaseMemoryProject,codebaseMemoryCacheRoot,codebaseMemoryIndexLeasePath,codebaseMemoryRuntimeRoot} from '../src/memory/codebase-memory.ts';
+import {acquireCodebaseMemoryIndexLease,assertExpectedCodebaseMemory,CODEBASE_MEMORY_SERVER,CODEBASE_MEMORY_TOOLS,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryRuntimeStatus,codebaseMemoryStartupDisposition,downloadPinnedArchive,nativeMcpStartupStatus,installCodebaseMemory,installedCodebaseMemory,windowsTar,codebaseMemoryBinary,observeCodebaseMemoryProject,prepareCodebaseMemory,updateCodebaseMemory,refreshCodebaseMemoryIndex,releaseCodebaseMemoryIndexLease,retireCodebaseMemoryProject,codebaseMemoryCacheRoot,codebaseMemoryIndexLeasePath,codebaseMemoryRuntimeRoot} from '../src/memory/codebase-memory.ts';
 import {processIdentity} from '../src/platform/process-identity.ts';
 import {codebaseMemoryProviderArgs} from '../src/memory/codebase-memory.ts';
 import {isCodebaseMemoryCommitTool,refreshCodebaseMemoryForHead,upstreamCodebaseMemoryContext} from '../src/memory/codebase-memory-hooks.ts';
@@ -495,7 +495,7 @@ test('a missing install installs the pinned release, verifies it against the pub
  const root=mkdtempSync(join(tmpdir(),'hf-cbm-release-')),local=join(root,'local'),staging=join(root,'staging');t.after(()=>rmSync(root,{recursive:true,force:true}));
  // node.exe stands in for the release binary: it reports its own version on --version.
  const windows=process.platform==='win32',binary=codebaseMemoryBinary(),arch=process.arch==='arm64'?'arm64':'amd64';
- const version=process.versions.node,asset=windows?`codebase-memory-mcp-windows-${arch}.zip`:`codebase-memory-mcp-linux-${arch}.tar.gz`;
+ const version=process.versions.node,asset=windows?`codebase-memory-mcp-windows-${arch}.zip`:`codebase-memory-mcp-linux-${arch}-portable.tar.gz`;
  mkdirSync(staging,{recursive:true});writeFileSync(join(staging,binary),readFileSync(process.execPath),{mode:0o755});
  if(windows)execFileSync(windowsTar(),['-a','-cf',join(root,asset),'-C',staging,binary],{windowsHide:true});
  else execFileSync('tar',['-czf',join(root,asset),'-C',staging,binary]);
@@ -518,6 +518,20 @@ test('a missing install installs the pinned release, verifies it against the pub
  assert.equal(resolve(ready.executable!),resolve(local,'Programs','codebase-memory-mcp',version,binary));
  assert.equal((await installedCodebaseMemory(local))?.version,version);
  assert.deepEqual(await updateCodebaseMemory(local,{releases,version}),{status:'current',version});
+});
+
+test('an install alone makes the runtime directory that listing the stored graphs needs',{skip:process.platform==='win32'},async t=>{
+ // Doctor warned "secure CLI coordination could not be created" between an install and the first worker (#1083).
+ const root=mkdtempSync(join(tmpdir(),'hf-cbm-install-runtime-')),local=join(root,'local'),version='1.2.3';t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const arch=process.arch==='arm64'?'arm64':'amd64',asset=`codebase-memory-mcp-linux-${arch}-portable.tar.gz`,binary=codebaseMemoryBinary();
+ writeFileSync(join(root,binary),`#!/bin/sh\necho codebase-memory-mcp ${version}\n`,{mode:0o755});
+ execFileSync('tar',['-czf',join(root,asset),'-C',root,binary]);
+ const archive=readFileSync(join(root,asset)),checksum=createHash('sha256').update(archive).digest('hex');
+ const server=createServer((request,response)=>response.end(request.url!.endsWith('/checksums.txt')?`${checksum}  ${asset}\n`:archive));
+ await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>{server.closeAllConnections();server.close();});
+ const previous=process.env.CBM_RUNTIME_DIR;delete process.env.CBM_RUNTIME_DIR;t.after(()=>{if(previous!==undefined)process.env.CBM_RUNTIME_DIR=previous;});
+ await installCodebaseMemory(local,version,{releases:`http://127.0.0.1:${(server.address() as {port:number}).port}`});
+ assert.ok(existsSync(join(local,'codebase-memory-mcp','runtime')));
 });
 
 test('an install newer than the pin is kept, never downgraded, by update and setup',async t=>{

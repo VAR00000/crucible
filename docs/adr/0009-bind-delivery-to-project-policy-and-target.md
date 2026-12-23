@@ -14,7 +14,7 @@ The dashboard uses the retained Runner delivery evidence for ticket lists, the D
 
 A completed goal with a report or unconfirmed delivery still emits a `goal-ended` event with state `completed`. The watcher uses `delivered` when the dashboard has confirmed delivery from the retained evidence described above.
 
-In the project graph, a fresh open-issue read can display a previously delivered issue as Open. The retained delivery evidence remains available in the request history, and the newest goal supplies execution state for a rerun. [ADR 0008](0008-keep-tracker-records-outside-execution-state.md).
+In the project graph, a fresh open-issue read can list a previously delivered issue under the tracker's queue. The retained delivery evidence remains available in the request history, and the newest goal supplies execution state for a rerun. [ADR 0008](0008-keep-tracker-records-outside-execution-state.md).
 
 The [ticket timeline](../../tools/dashboard/desktop.js) groups observed executions under Candidate and Integration and shows each check's name, result and available duration. An integration run with the same check name has its own row. A reused receipt counts as the execution that produced it.
 

@@ -1,4 +1,5 @@
 # Setup reads this file. Answers files use these IDs as mapping keys.
+# On Linux setup words Q15 for its systemd user timer.
 - id: Q1
   ask: Where should I put the Crucible program files?
   explain: Keeping the program files in their own folder makes updates easier.

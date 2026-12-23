@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
-function runUpdate(t: TestContext, failure: 'none' | 'cleanup' | 'download-and-cleanup' = 'none') {
+function runUpdate(t: TestContext, failure: 'none' | 'cleanup' | 'download-twice' | 'download-and-cleanup' = 'none') {
   const root = mkdtempSync(join(tmpdir(), 'hf-cli-update-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const scratch = join(root, 'scratch');
@@ -33,8 +33,13 @@ function runUpdate(t: TestContext, failure: 'none' | 'cleanup' | 'download-and-c
       ['../src/agents/herdr-core-fixture.ts', 'export const installHerdrCoreFixture = () => { throw Error("Unexpected Herdr Core install"); }'],
       ['../src/memory/codebase-memory.ts', 'export const windowsTar = () => "mock-tar", updateCodebaseMemory = () => { throw Error("Unexpected install"); }'],
       ['../src/project/github-release.ts', 'export const latestReleaseVersion = () => { throw Error("Unpinned download"); };' +
-        'export function downloadVerifiedAsset() { if (process.env.HF_TEST_CLI_UPDATE_FAIL === "download-and-cleanup") throw Error("fixture checksum failed");' +
+        'import {writeFileSync} from "node:fs"; let attempts = 0;' +
+        // Like the real download, a file that is already there fails the attempt.
+        'export function downloadVerifiedAsset(releases, version, asset, directory) { writeFileSync(directory + "/checksums.txt", "", {flag: "wx"}); attempts++;' +
+        'if (process.env.HF_TEST_CLI_UPDATE_FAIL === "download-twice" && attempts < 3) throw Error("download failed (504)");' +
+        'if (process.env.HF_TEST_CLI_UPDATE_FAIL === "download-and-cleanup") throw Error("fixture checksum failed");' +
         'return {path: "mock-archive", sha256: "test-sha256"}; }'],
+      ['node:timers/promises', 'export const setTimeout = async ms => { console.log("waited " + ms); };'],
     ]);
     registerHooks({resolve(id, context, next) {
       const source = stubs.get(id);
@@ -52,7 +57,7 @@ function runUpdate(t: TestContext, failure: 'none' | 'cleanup' | 'download-and-c
     fs.rm = async (path, options) => {
       assert.notEqual(path, stale);
       assert.ok(options.recursive && options.maxRetries > 0 && options.retryDelay > 0);
-      if (process.env.HF_TEST_CLI_UPDATE_FAIL !== 'none') throw Error('EBUSY: fixture directory is locked: ' + path);
+      if (process.env.HF_TEST_CLI_UPDATE_FAIL.includes('cleanup')) throw Error('EBUSY: fixture directory is locked: ' + path);
       await remove(path, options);
     };
     syncBuiltinESMExports();
@@ -72,6 +77,17 @@ test('Temporal CLI update uses and removes its own staging directory', t => {
   assert.equal(readFileSync(join(scratch, leftover, 'marker'), 'utf8'), 'keep');
   const installed = join(root, '.factory', 'temporal-tools', 'cli');
   assert.equal(readFileSync(join(installed, 'temporal.exe'), 'utf8'), 'fixture executable');
+});
+
+test('Temporal CLI update tries a failed download again, twice at most', t => {
+  const { run, root } = runUpdate(t, 'download-twice');
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stderr.match(/download failed \(504\)/g)?.length, 2, 'each failed attempt is in the log');
+  assert.deepEqual(run.stdout.match(/waited \d+/g), ['waited 10000', 'waited 30000']);
+  assert.equal(readFileSync(join(root, '.factory', 'temporal-tools', 'cli', 'temporal.exe'), 'utf8'), 'fixture executable');
+  const { run: failing } = runUpdate(t, 'download-and-cleanup');
+  assert.equal(failing.status, 1, failing.stderr);
+  assert.equal(failing.stdout.match(/waited \d+/g)?.length, 2);
 });
 
 test('Temporal CLI update fails when cleanup exhausts its retries', t => {

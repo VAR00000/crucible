@@ -44,7 +44,8 @@ export function currentNativeCompletion(invocation:Invocation,environment:NodeJS
  const journal=join(environment.COPILOT_HOME??join(homedir(),'.copilot'),'session-state',session,'events.jsonl');
  for(const [path,expected] of [[journal,staged.journal],[join(invocation.directory,'stdout.log'),staged.output]] as const){
   const current=stamp(path);
-  if(current.path.toLowerCase()!==expected?.path?.toLowerCase()||current.bytes!==expected.bytes||current.sha256!==expected.sha256)return false;
+  const fold=(path?:string)=>process.platform==='win32'?path?.toLowerCase():path;
+  if(fold(current.path)!==fold(expected?.path)||current.bytes!==expected.bytes||current.sha256!==expected.sha256)return false;
  }
  return true;
 }

@@ -97,15 +97,70 @@ test('a failed build names the first prerequisite that has not run',async t=>{
   assert.equal((await executeInvocation(build)).exitCode,0);
 });
 
-test('a failed build can identify its prerequisite from the package script body',async t=>{
-  const {install,build,executeInvocation}=await checkFixture(t,{
-    build:'npm run "bundle" --silent && node test.cjs',bundle:'node test.cjs',compile:'node build.cjs',
-  },'Bundle prerequisite failed');
-  const failed=await executeInvocation({...build,args:[...build.args,'--silent']});
-  assert.equal(failed.exitCode,1);
-  assert.equal(failed.output,'Bundle prerequisite failed');
-  assert.ok(failed.buildSteps);
-  assert.match(missingBuildStepHold(failed.buildSteps,build,[install])?.reason??'',/Add npm run bundle as a project check/);
+for(const [name,scripts,output] of [
+  ['runs other scripts itself',{test:'npm run "lint" --silent && node test.cjs',lint:'node -e "0"',build:'node build.cjs'},'✖ adds two numbers: expected 4, got 5'],
+  ['failed in a script it runs',{test:'npm run bundle && node test.cjs',bundle:'node test.cjs',compile:'node build.cjs'},'Bundle prerequisite failed'],
+  ['builds itself and still misses the artefact',{test:'npm run build && node test.cjs',build:'node -e "0"'},'Missing build artefact dist/output.cjs'],
+  ['names a script that repairs it',{test:'node test.cjs',format:'node build.cjs',build:'node build.cjs'},'Run npm run format to fix them'],
+  ['names a script that adds what a file lacks',{test:'node test.cjs','license:fix':'node build.cjs',build:'node build.cjs'},'License header not found in src/a.ts. Run npm run license:fix'],
+  ['gives advice for the next commit',{test:'node test.cjs',format:'node build.cjs',build:'node build.cjs'},'Run npm run format before you commit'],
+  ['misses a source file below the root that the bundler reads',{test:'node test.cjs',build:'node build.cjs --outbase=src --outdir=dist'},"Cannot find module './src/range.js'"],
+  ['has a broken link into a folder that another script fills',{test:'node test.cjs',docs:'typedoc --out docs',build:'node build.cjs'},'docs/setup.md: no such file'],
+  ['misses a source file',{test:'node test.cjs',start:'node src/start.cjs',build:'node build.cjs'},"Cannot find module './src/build/start.cjs'"],
+] as [string,Record<string,string>,string][])
+  test(`a check that ${name} is an ordinary failure for the Developer (#1129)`,async t=>{
+    const {testCheck,executeInvocation}=await checkFixture(t,scripts,output);
+    const failed=await executeInvocation(testCheck);
+    assert.equal(failed.exitCode,1);
+    assert.ok(failed.output?.includes(output));
+    assert.equal(failed.buildSteps,undefined);
+  });
+
+for(const [name,scripts,missing,step] of [
+  ['a package of the workspace',{build:'node build.cjs'},'packages/core/dist/index.js','build'],
+  ['a package that is itself named build',{build:'node build.cjs'},'packages/build/dist/index.js','build'],
+  ['the output that the build names',{build:'node build.cjs --outfile=lib/index.js'},'lib/index.js','build'],
+  ['the folder that the build names',{build:'node build.cjs --outDir ./lib'},'lib/main/index.js','build'],
+  ['the folder that another build script names',{build:'node build.cjs',bundle:'node build.cjs --output-path lib'},'lib/main/index.js','bundle'],
+  ['a build made of two parts',{'build:cjs':'node build.cjs --outDir dist/cjs',build:'npm run build:cjs && npm run build:esm','build:esm':'node build.cjs --outDir dist/esm'},'dist/cjs/index.js','build'],
+  ['a program that another script starts',{start:'node dist/index.js',build:'node build.cjs'},'dist/index.js','build'],
+  ['a generator that the output names',{build:'node build.cjs',codegen:'node build.cjs'},"generated/client.js'. Run npm run codegen. '",'codegen'],
+] as [string,Record<string,string>,string,string][])
+  test(`a missing file of ${name} asks for the build step (#1129)`,async t=>{
+    const {install,testCheck,executeInvocation}=await checkFixture(t,{test:'node test.cjs',...scripts},`Error: Cannot find module '${missing}'`);
+    for(const pack of ['core','build']){
+      mkdirSync(join(testCheck.cwd,'packages',pack),{recursive:true});
+      writeFileSync(join(testCheck.cwd,'packages',pack,'package.json'),JSON.stringify({name:pack}));
+    }
+    const failed=await executeInvocation(testCheck);
+    assert.ok(missingBuildStepHold(failed.buildSteps!,testCheck,[install])?.reason.includes(`Add npm run ${step} as a project check`));
+  });
+
+// The change broke what the build writes: no further step can help (#1134).
+for(const [name,scripts] of [
+  ['a script that starts the program',{build:'node build.cjs',start:'node -r ./hook.cjs ./dist/index.js'}],
+  ['a script that only runs the build',{build:'node build.cjs --outDir dist',prepare:'npm run build'}],
+  ['a script that only runs a build without a named output',{build:'node build.cjs',prepare:'npm run build'}],
+] as [string,Record<string,string>][])
+  test(`a file that is missing after the build ran does not ask for ${name} (#1134)`,async t=>{
+    const {install,build,testCheck,executeInvocation}=await checkFixture(t,{test:'node test.cjs',...scripts},"Error: Cannot find module 'dist/index.js'");
+    const failed=await executeInvocation(testCheck);
+    assert.ok(missingBuildStepHold(failed.buildSteps!,testCheck,[install]),'without the build it asks for it');
+    assert.equal(missingBuildStepHold(failed.buildSteps!,testCheck,[install,build]),undefined);
+  });
+
+test('a script that adds to a part that ran is still asked for (#1134)',async t=>{
+  const {install,compile,testCheck,executeInvocation}=await checkFixture(t,{test:'node test.cjs',compile:'node build.cjs --outDir dist',
+    build:'npm run compile && node build.cjs'},"Error: Cannot find module 'dist/manifest.json'");
+  const failed=await executeInvocation(testCheck);
+  assert.match(missingBuildStepHold(failed.buildSteps!,testCheck,[install,compile])?.reason??'',/Add npm run build as/);
+});
+
+test('a generator that the output names for a missing file is asked for (#1134)',async t=>{
+  const {install,testCheck,executeInvocation}=await checkFixture(t,{test:'node test.cjs',build:'node build.cjs',codegen:'node build.cjs'},
+    'Error: generated/client.js not found. Run npm run codegen.');
+  const failed=await executeInvocation(testCheck);
+  assert.match(missingBuildStepHold(failed.buildSteps!,testCheck,[install])?.reason??'',/Add npm run codegen as/);
 });
 
 for(const artefact of ['bundle.js','dist','bundle']){

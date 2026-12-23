@@ -12,7 +12,7 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {runClaudeWorker} from '../src/agents/claude-worker.ts';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
-import {CostLedger,budgetStatus,bundledPrice,costBanners,costLedgerFile,normalizedCostState,parseCostBudgets,priceSources,readCostPolicy,recommendCostBudgets,unpricedRoles,type CostScope} from '../src/checks/cost-budget.ts';
+import {CostLedger,budgetStatus,bundledPrice,costBanners,costLedgerFile,normalizedCostState,parseCostBudgets,priceSources,readCostPolicy,recommendCostBudgets,unpricedRoles,type CostPolicy,type CostScope} from '../src/checks/cost-budget.ts';
 import {ProviderUsage} from '../src/agents/provider-usage.ts';
 import {CodexRoleEvents} from '../src/agents/codex-role-events.ts';
 import {parseBackendLayer} from '../src/agents/backend-config.ts';
@@ -235,8 +235,7 @@ test('Claude prices cover dated, long-context and alias model names, and setup c
   {backend:'claude' as const,model:'claude-haiku-4-5-20251001'}];
  assert.deepEqual(unpricedRoles(roles,undefined),[]);
  for(const model of ['claude-opus-5-6','claude-sonnet-5-6','opus','sonnet'])assert.ok(bundledPrice('claude',model),model);
- // Opus 5.5 output at 20 USD per million tokens is the highest rate.
- assert.deepEqual(recommendCostBudgets(roles,undefined),{goal:{usd:3,tokens:150_000},projectDay:{usd:10,tokens:500_000}});
+ assert.deepEqual(recommendCostBudgets(roles,undefined),{goal:{usd:3},projectDay:{usd:10}});
  const unknown={backend:'claude' as const,model:'claude-unreleased-9'};
  assert.deepEqual(unpricedRoles([...roles,unknown],undefined),[unknown]);
  assert.equal(recommendCostBudgets([...roles,unknown],undefined),undefined);
@@ -251,8 +250,7 @@ test('Copilot is priced at its own AI Credit rates, including its Claude models,
  // GitHub does not offer GPT-6.3 Astra in Copilot, so it has no Copilot price; Codex prices it at the OpenAI rate.
  assert.deepEqual(unpricedRoles([copilot('gpt-6.3-astra')],undefined),[copilot('gpt-6.3-astra')]);
  assert.deepEqual(unpricedRoles([{backend:'codex' as const,model:'gpt-6.3-astra'},{backend:'codex' as const,model:'gpt-6.1-terra'}],undefined),[]);
- // Claude Opus 5.5 through Copilot: 20 USD per million output tokens.
- assert.deepEqual(recommendCostBudgets([copilot('claude-opus-5.5')],undefined),{goal:{usd:3,tokens:150_000},projectDay:{usd:10,tokens:500_000}});
+ assert.deepEqual(recommendCostBudgets([copilot('claude-opus-5.5')],undefined),{goal:{usd:3},projectDay:{usd:10}});
  assert.deepEqual(priceSources([copilot('claude-opus-5.5'),{backend:'claude' as const,model:'opus'},copilot('unknown-1')],{claude:{opus:{input:1,output:2,cached:0}}}),
   ['GitHub Copilot AI Credit rates','configured prices']);
 });
@@ -448,4 +446,22 @@ test('a planning turn names the goal budget, the spend so far and what to do whe
  // The planning turn of every backend carries it under "This turn".
  const turn=copilotIntakeCommand(intake,store.project('sample'),undefined,undefined,store).stdin!;
  assert.ok(turn.split('\n\nPinned methods:')[0]!.includes(line));
+});
+
+test('a removed project takes the warnings of its own goals along, and its spend stays in the totals (#1093)',t=>{
+ const state=mkdtempSync(join(tmpdir(),'crucible-removed-cost-'));
+ const ledger=new CostLedger(join(state,'spend.sqlite'));
+ t.after(()=>{ledger.close();rmSync(state,{recursive:true,force:true});});
+ const at='2026-12-08T12:00:00Z',policy:CostPolicy={goal:{tokens:10},projectDay:{tokens:20}};
+ for(const goal of ['removed-goal','other-goal']){
+  const scope:CostScope={state,project:'shop',repository:'shop',goal,role:'developer'};
+  ledger.admit(goal,scope,'claude',policy,at);
+  ledger.observe(goal,[{input:7,output:2,cached:0,cacheCreation:0}],policy,at);
+ }
+ assert.equal(costBanners(ledger,state,at,['shop']).length,3);
+ ledger.forgetGoals(state,['removed-goal']);
+ const left=costBanners(ledger,state,at,['shop']);
+ assert.equal(left.length,2,left.join('\n'));
+ assert.match(left.join(' '),/Goal other-goal budget reached 80%/);
+ assert.match(left.join(' '),/Project shop daily budget reached 80%/);
 });

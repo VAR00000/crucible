@@ -11,7 +11,7 @@ import {blockedRoots,shortReason} from '../platform/outcome-text.ts';
 import {prototypeDelivery} from '../project/prototype-delivery.ts';
 import {expiredOwnerResponse} from '../contracts/owner-hold.ts';
 import {narrowedTicket,type DecisionRecord,type NarrowedTicket,type Remainder} from '../checks/orchestrator-triage.ts';
-import {acceptanceSection,backfillProjectClosed,checklist,existingOutcomeTicket,openTracker,projectTracker,rerunOutcomeRef,ticketAcceptanceRegistration,ticketIdentity,validatedTicketRef,
+import {acceptanceSection,backfillProjectClosed,checklist,existingOutcomeTicket,openTracker,projectTracker,rerunOutcomeRef,ticketAcceptanceRegistration,ticketIdentity,confirmedTicketRef,
   type AcceptanceItem,type TicketRef,type Tracker} from '../project/tracker.ts';
 import {archivedProjects} from '../project/dashboard-archive.ts';
 import {stateLocation} from '../platform/path-identity.ts';
@@ -79,6 +79,12 @@ function outcomes(intake:Intake):Outcome[]{
   return ordered;
 }
 
+/** A rule's number with its name, because the number can belong to another rule by the time the ticket is read (#1048). */
+function ruleLabel(intake:Intake,index:number):string{
+  const name=intake.brief?.numberedRules?.find(rule=>rule.index===index)?.name;
+  return index+(name?` (${name.replaceAll('**','')})`:'');
+}
+
 /** Give a new goal one setup ticket before its feature tickets are opened. */
 export function addGateSetup(store:FactoryStore,intake:Intake,selected:Project):Intake{
   const {brief}=intake;
@@ -110,7 +116,7 @@ function ticketBody(intake:Intake,item:Outcome,dependencies:string[]){
   const prefix=withoutCaseBlocks(description)+'\n\n';
   const marker=`_Crucible intake ${intake.id}, outcome \`${item.key}\`. The factory comments the delivering commit and closes this ticket when the outcome is delivered._`;
   return {marker,acceptanceOffset:prefix.length,body:prefix+[acceptanceSection(item.acceptance),'## Delivery',
-    ...(item.changesDecision?.length?[`Changes recorded architecture decision: invariant ${item.changesDecision.join(', ')}. The delivery updates ARCHITECTURE.md or its decision record.`]:[]),
+    ...(item.changesDecision?.length?[`Changes recorded architecture decision: invariant ${item.changesDecision.map(index=>ruleLabel(intake,index)).join(', ')}. The delivery updates ARCHITECTURE.md or its decision record.`]:[]),
     ...(item.prototype?[prototypeDelivery]:[]),
     ...(dependencies.length?[dependencies.map(url=>`Depends on: ${url}`).join('\n')]:[]),
     marker].join('\n\n')};
@@ -121,7 +127,7 @@ function ticketBody(intake:Intake,item:Outcome,dependencies:string[]){
  * or a new one. Never throws; an unavailable tracker is recorded and reported once in `notice`.
  */
 export async function openTickets(store:FactoryStore,id:string,options:Options={}):Promise<{tickets:TicketBinding[];notice?:string}>{
-  const failures:string[]=[];
+  const failures:string[]=[],unassigned=new Map<string,string>();
   /** Set by a failure of the binding itself: the remaining tickets of the goal are not attempted and only point to the one report. */
   let bindingFailed=false;
   try{
@@ -168,11 +174,62 @@ export async function openTickets(store:FactoryStore,id:string,options:Options={
         else{binding.reason=created.reason;failures.push(created.reason);}
       }
       store.saveTicket(binding);
+      if(binding.created&&binding.ticket){
+        const claim=await tracker!.claim(binding.ticket);
+        if(!claim.ok&&!unassigned.has(claim.reason))unassigned.set(claim.reason,unclaimed(binding.ticket,claim.reason));
+      }
     }
   }catch(error){failures.push(String(error));}
   const reasons=[...new Set(failures)];
-  return {tickets:store.tickets(id),...(reasons.length?{notice:`No ticket was created: ${reasons.join(' ')} The brief stays local and delivery continues.`}:{})};
+  const notices=[...(reasons.length?[`No ticket was created: ${reasons.join(' ')} The brief stays local and delivery continues.`]:[]),...unassigned.values()];
+  return {tickets:store.tickets(id),...(notices.length?{notice:notices.join(' ')}:{})};
 }
+
+/** A ticket that other people have. */
+interface TakenTicket {url:string;label:string;holders:string[]}
+const unclaimed=(ref:TicketRef,reason:string)=>`Crucible could not assign ${ticketLabel(ref)} to you: ${reason} Delivery continues.`;
+const ticketLabel=(ref:TicketRef)=>(ref.tracker==='github'?'#':'AB#')+ref.id;
+
+/**
+ * Assigns the existing tickets of a plan to the signed-in account before the plan starts, so a teammate's Crucible does not start
+ * them too (#1113). When someone has one, `taken` names them and nothing is assigned; `known` are the people the owner was told
+ * about before starting anyway. An issue the request named counts also when the plan only links it, and so do tickets an earlier goal handed on. A tracker failure is a notice.
+ */
+export async function claimPlanTickets(store:FactoryStore,intake:Intake,known:Record<string,string[]>={},options:Options={}):Promise<{taken:TakenTicket[];notice?:string}>{
+  const taken:TakenTicket[]=[],failures=new Map<string,string>(),free:TicketRef[]=[];
+  const failed=(ref:TicketRef,reason:string)=>{if(!failures.has(reason))failures.set(reason,unclaimed(ref,reason));};
+  try{
+    const tracker=intake.brief&&trackerFor(store,intake,options);
+    if(!tracker)return {taken};
+    const requested=intake.requestedIssue?.tracker===tracker.config.type?intake.requestedIssue.url:undefined;
+    const refs=new Map<string,TicketRef>();
+    for(const url of [...outcomes(intake).map(item=>existingOutcomeTicket(intake,item,tracker)),requested,...store.tickets(intake.id).map(item=>item.ticket?.url)]){
+      const parsed=url?tracker.parseRef(url):undefined,ref=parsed&&await confirmedTicketRef(tracker,parsed);
+      if(ref)refs.set(ref.url,ref);
+    }
+    const take=(ref:TicketRef,holders:string[])=>taken.push({url:ref.url,label:ticketLabel(ref),holders});
+    for(const ref of refs.values()){
+      const held=await tracker.holders(ref);
+      if(!held.ok){failed(ref,held.reason);continue;}
+      const {mine,others}=held.value;
+      if(mine)continue;
+      if(others.some(name=>!known[ref.url]?.includes(name)))take(ref,others);
+      // A work item has one assignee: started anyway, it stays with the person who has it.
+      else if(!others.length||ref.tracker==='github')free.push(ref);
+    }
+    if(!taken.length)for(const ref of free){
+      const claim=await tracker.claim(ref,known[ref.url]);
+      if(!claim.ok)failed(ref,claim.reason);
+      else if(claim.value.takenBy)take(ref,claim.value.takenBy);
+    }
+  }catch(error){failures.set('',`Crucible could not assign the tickets of this plan to you: ${String(error)} Delivery continues.`);}
+  return {taken,...(failures.size?{notice:[...failures.values()].join(' ')}:{})};
+}
+
+/** The question a plan returns with when other people have its tickets. */
+export const takenTicketsQuestion=(taken:TakenTicket[])=>'Plan settled, but it has not started: '+
+  taken.map(({label,holders})=>`${label} is assigned to ${holders.join(' and ')}`).join(', ')+
+  ', who may already be working on it. Start it anyway, or discard the plan.';
 
 /** What the human and the Orchestrator see of a binding. */
 export const ticketView=(item:TicketBinding)=>({outcome:item.outcome,title:item.title,...(item.ticket?{url:item.ticket.url,created:item.created}:{local:item.reason}),
@@ -305,10 +362,10 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
       }
     }:undefined;
     if(verifyClosure&&await verifyClosure())return;
-    const ref=tracker&&binding.ticket&&validatedTicketRef(tracker,binding.ticket);
+    const ref=tracker&&binding.ticket&&await confirmedTicketRef(tracker,binding.ticket);
     if(result.outcome==='Superseded'){
       const replacement=tracker?.parseRef(result.replacement);
-      if(!tracker||!ref||!replacement||!validatedTicketRef(tracker,replacement)||ticketIdentity(tracker,ref)===ticketIdentity(tracker,replacement))return;
+      if(!tracker||!ref||!replacement||!await confirmedTicketRef(tracker,replacement)||ticketIdentity(tracker,ref)===ticketIdentity(tracker,replacement))return;
     }
     const commentMarker=(previous?.pending||options.failedClose==='retry')&&previous?.commentMarker||`Crucible settlement ${randomUUID()}`;
     const settlement:TicketSettlement={outcome:result.outcome,closed:false,at,commentMarker,
@@ -453,7 +510,7 @@ export async function backfillTicketAcceptance(store:FactoryStore,{apply=false,e
     const tracker=trackerFor(store,intake,{env});
     if(!tracker)continue;
     for(const binding of bindings){
-      const ref=validatedTicketRef(tracker,binding.ticket!);
+      const ref=await confirmedTicketRef(tracker,binding.ticket!);
       const identity=ref&&ticketIdentity(tracker,ref);
       if(ref&&identity)latest.set(identity,{intake,binding,tracker,ref});
     }
@@ -502,7 +559,7 @@ export async function announceBlockedTicket(store:FactoryStore,id:string,key:str
     const binding=store.tickets(id).find(item=>item.outcome===key);
     if(!binding?.ticket)return;
     const tracker=trackerFor(store,store.intake(id),{});
-    const ref=tracker&&validatedTicketRef(tracker,binding.ticket);
+    const ref=tracker&&await confirmedTicketRef(tracker,binding.ticket);
     if(!tracker||!ref)return;
     const first=shortReason(reason).split(/(?<=[.!?])\s+/u,1)[0]?.replace(/[.!?]+$/,'');
     if(!store.claimTicketNotice(id,key,notice))return;
@@ -524,7 +581,7 @@ export function recordTicketCi(store:FactoryStore,id:string,key:string,receipt:C
     const binding=store.tickets(id).find(item=>item.outcome===key);
     if(!binding?.ticket||binding.ciEvidence?.[identity]?.commented)return true;
     const tracker=trackerFor(store,store.intake(id),options);
-    const ref=tracker&&validatedTicketRef(tracker,binding.ticket);
+    const ref=tracker&&await confirmedTicketRef(tracker,binding.ticket);
     if(!tracker||!ref)return true;
     const result=await tracker.comment(ref,ciEvidenceText(receipt));
     if(!result.ok)return false;
@@ -552,7 +609,7 @@ export async function createRemainderTicket(store:FactoryStore,id:string,key:str
   recordedAt:string,options:Options&{requireBoundTicket?:true}={}):Promise<{url:string}|{local:true;reason:string}|{failed:string}>{
   try{
     const intake=store.intake(id),binding=store.tickets(id).find(item=>item.outcome===key),tracker=trackerFor(store,intake,options);
-    if(options.requireBoundTicket&&(!tracker||!binding?.ticket||!validatedTicketRef(tracker,binding.ticket)))
+    if(options.requireBoundTicket&&(!tracker||!binding?.ticket||!await confirmedTicketRef(tracker,binding.ticket)))
       return {failed:'Narrowing needs an existing ticket in the intake tracker.'};
     if(!tracker)return {local:true,reason:noTracker};
     const marker=`_Split by decision ${decision} from ${binding?.ticket?.url??`outcome \`${key}\``} (Crucible intake ${id})._`;

@@ -1,0 +1,1 @@
+- A requirement that planning leaves out of the plan no longer slips through as **Delivered**. The review that decides on Delivered now reads your request in your own words, and a stated requirement that is neither met nor settled by a later decision blocks with that sentence quoted. A goal of one ticket gives your words to its Developer as well (#1076).

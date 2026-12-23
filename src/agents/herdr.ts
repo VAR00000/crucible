@@ -83,6 +83,8 @@ export function readInvocationResult(handle: Pick<Handle, 'id' | 'directory'>, d
   const result = readRecord(join(handle.directory,'result.json'),true) as (Omit<Observation,'state'> & {id:string})|undefined;
   if (result === undefined) return { state: 'interrupted' };
   if (result.id !== handle.id || !Number.isInteger(result.exitCode)) throw new Error('Invalid invocation completion record');
+  // Its wrapper lived on, but the role itself went as it does with a power-off.
+  if (result.failureCode === ROLE_PROCESS_KILLED) return { state: 'interrupted' };
   return { state: 'completed', exitCode: result.exitCode,
     ...(result.checkContention?{checkContention:result.checkContention}:{}),
     ...(result.missingCheckLauncher===true?{missingCheckLauncher:true as const}:{}),
@@ -587,6 +589,7 @@ import { isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import {defaultHerdrCorePath} from './herdr-core-path.ts';
+import {ROLE_PROCESS_KILLED} from './role-process.ts';
 import { processIdentity } from '../platform/process-identity.ts';
 import { DEFAULT_COMMAND_TIMEOUT_MS, MAX_TIMEOUT_MS } from '../platform/timeouts.ts';
 import {inspectWorkerJob,readWorkerJobScope,workerJobMembership as inspectWorkerJobMembership} from '../platform/windows-job.ts';

@@ -88,6 +88,7 @@ test('conformance findings are read strictly, shown as follow-ups and filed once
   const uncovered={kind:'uncovered',summary:'The new CSV export has no test, invariant scope or eval.',acceptance:'A check fails when the export drops a column'};
   assert.deepEqual(conformanceFindings([uncovered]),[uncovered],'new behaviour nothing would catch is a conformance kind (#998)');
   assert.match(conformanceGuidance,/uncovered a new behaviour/);
+  assert.match(conformanceGuidance,/a sentence of the README or a guide that is no longer true/);
   assert.match(conformanceDescriptions.uncovered,/new behaviour that no check, invariant or eval would catch/);
   const directory=mkdtempSync(join(tmpdir(),'hf-conformance-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const filed=await fileConformanceTickets({repo:directory,tracker:{type:'none'}},'goal',directory,[drift as never]);

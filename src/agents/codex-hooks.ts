@@ -1,6 +1,6 @@
 import type {CodexConnection} from './codex-connection.ts';
-import {realpathSync} from 'node:fs';
 import type {PreparedMvpHooks} from '../guard/mvp-native-hooks.ts';
+import {realIdentity} from '../platform/path-identity.ts';
 
 export interface CodexHook {
  key:string;currentHash:string;sourcePath:string;trustStatus:'managed'|'trusted'|'untrusted'|'modified';enabled:boolean;
@@ -9,13 +9,15 @@ export interface CodexHook {
 }
 export interface CodexHookInventory {cwd:string;hooks:CodexHook[];needsReview:CodexHook[];errors:number;warnings:number}
 
+// Only Windows paths ignore case.
+
 /** Startup must use cwd listing: thread inventory can defer plugin-content verification. */
 async function inspectCodexHooks(connection:Pick<CodexConnection,'request'>,cwd:string,threadId?:string):Promise<CodexHookInventory>{
  const response=await connection.request<{data:{cwd:string;hooks:(CodexHook&{command?:string})[];errors:unknown[];warnings:unknown[]}[]}>('hooks/list',threadId?{threadId}:{cwds:[cwd]});
  if(!response||!Array.isArray(response.data)||response.data.length!==1)throw Error('Invalid Codex hook inventory');
  const entry=response.data[0]!;
  try{
-  if(!entry||typeof entry.cwd!=='string'||realpathSync.native(entry.cwd).toLowerCase()!==realpathSync.native(cwd).toLowerCase()
+  if(!entry||typeof entry.cwd!=='string'||realIdentity(entry.cwd)!==realIdentity(cwd)
    ||!Array.isArray(entry.hooks)||!Array.isArray(entry.errors)||!Array.isArray(entry.warnings))throw Error('Invalid inventory scope');
   for(const hook of entry.hooks){
    if(!hook||[hook.key,hook.currentHash,hook.sourcePath].some(value=>typeof value!=='string'||!value.trim())

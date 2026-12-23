@@ -524,10 +524,8 @@ test('a remote writer request reaches the connected chat once and accepts only m
     assert.equal(result.status,1,result.stdout);
     assert.match(result.stderr,pattern);
   };
-  for(const result of insideClaudeCode(state,[
-    cliDouble(state,modules,token,state,{CLAUDE_CODE_SESSION_ID:randomUUID()}).command(['superagent','connect','--session','connected-chat'],'writer-chat'),
-    cliDouble(state,modules,otherToken,state,{CLAUDE_CODE_SESSION_ID:randomUUID()}).command(['superagent','connect','--session','unrelated-chat'],'other-chat')]))
-    ok(result as ReturnType<typeof run>);
+  for(const [chat,credential,name] of [['connected-chat',token,'writer-chat'],['unrelated-chat',otherToken,'other-chat']] as const)
+    ok(insideClaudeCode(state,[cliDouble(state,modules,credential,state,{CLAUDE_CODE_SESSION_ID:randomUUID()}).command(['superagent','connect','--session',chat],name)])[0] as ReturnType<typeof run>);
   const input={project:'fixture',goal:'goal',ticket:'ticket-1',attempt:1,superagent:'writer-chat',runBranch:'runs/ticket-1',
     repositoryUrl:'file:///fixture/repository',brief:'Write the requested change.\nRun the captured checks.'};
   const request=queue.requestRemoteWriter(input);

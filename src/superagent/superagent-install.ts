@@ -4,6 +4,7 @@ import {homedir} from 'node:os';
 import {basename,dirname,join,relative,resolve} from 'node:path';
 import {CLI_BACKENDS} from '../agents/backend-config.ts';
 import {checkCredentialPath} from '../platform/dashboard-auth.ts';
+import {assertLinuxLauncher} from '../platform/linux-launcher.ts';
 import {canonicalPath} from '../platform/path-identity.ts';
 import {containsSuperagentToken,hashSuperagentToken,superagentName,superagentRun,superagentTokenFile,type SuperagentInstall,type SuperagentTool} from './superagent-queue.ts';
 import type {WatchKind} from './watch-events.ts';
@@ -323,7 +324,9 @@ function refreshSuperagentSkill(queue:WatchQueue,state:string,root:string,name:s
 }
 
 type InstalledSuperagent=Omit<ReturnType<WatchQueue['installSuperagent']>,'adopted'>&{
-  registration:string;tokenFile:string;skill?:string;skills?:string[];backup?:string;backups?:string[];adopted:boolean};
+  registration:string;tokenFile:string;skill?:string;skills?:string[];backup?:string;backups?:string[];adopted:boolean;
+  /** Why automatic waking was paused, when this reinstall with a launcher ended the pause. */
+  pauseEnded?:string};
 
 export function installSuperagent(queue:WatchQueue,state:string,root:string,input:InstallInput&{keepSkill?:false},
   env?:NodeJS.ProcessEnv,adopt?:boolean):InstalledSuperagent&{skill:string};
@@ -333,14 +336,18 @@ export function installSuperagent(queue:WatchQueue,state:string,root:string,inpu
   if(containsSuperagentToken(input.name))throw Error('Choose a name distinct from the superagent credential.');
   if(!superagentName.test(input.name))throw Error('Use a superagent name of 1–80 letters, digits, dots, underscores or hyphens, beginning with a letter or digit.');
   if(['owner','system'].includes(input.name.toLowerCase()))throw Error('Choose a superagent name other than owner or system.');
+  if(input.launcher&&process.platform==='linux')assertLinuxLauncher(input.launcher.executable);
   const existing=queue.list().find(item=>item.name===input.name);
   if(existing&&queue.superagents.isSuperagent(input.name)){
     const {tool,credential}=queue.superagents.credential(input.name);
     if(!adopt&&(tool!==input.tool||existing.project!==input.project||existing.goal!==input.goal))
       throw Error('A superagent with that name is already registered with a different tool or scope. Change its scope in place with crucible superagent scope '+input.name+'.');
-    if(input.keepSkill)return {...queue.superagents.get(input.name),registration:input.name,
-      tokenFile:superagentTokenFile(state,credential,env),adopted:true};
-    return refreshSuperagentSkill(queue,state,root,input.name,env);
+    const refreshed=input.keepSkill?{...queue.superagents.get(input.name),registration:input.name,tokenFile:superagentTokenFile(state,credential,env),adopted:true}
+      :refreshSuperagentSkill(queue,state,root,input.name,env);
+    if(!input.launcher)return refreshed;
+    // Last: a refresh that is refused, such as for edited instructions, leaves the launcher and a pause as they are.
+    const pauseEnded=queue.changeSuperagentLauncher(input.name,input.launcher,input.wakeLimits);
+    return {...refreshed,...queue.superagents.get(input.name),adopted:true,...(pauseEnded?{pauseEnded}:{})};
   }
   if(existing&&!adopt)throw Error('A watcher with that name is already registered.');
   const credential=randomUUID(),token='sa_'+randomBytes(32).toString('base64url'),file=superagentTokenFile(state,credential,env);

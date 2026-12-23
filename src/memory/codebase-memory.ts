@@ -20,7 +20,8 @@ export const CODEBASE_MEMORY_SERVER='herdr_factory_codebase_memory_mcp';
 export const CODEBASE_MEMORY_TOOLS=['index_status','check_index_coverage','search_graph','trace_path','get_code_snippet','get_architecture','search_code'];
 export const CODEBASE_MEMORY_RELEASES='https://github.com/DeusData/codebase-memory-mcp/releases';
 const ARCHIVES={x64:'codebase-memory-mcp-windows-amd64.zip',arm64:'codebase-memory-mcp-windows-arm64.zip'} as const;
-const LINUX_ARCHIVES={x64:'codebase-memory-mcp-linux-amd64.tar.gz',arm64:'codebase-memory-mcp-linux-arm64.tar.gz'} as const;
+// Upstream's other Linux builds need the glibc of the newest distribution (0.13.0: 2.43, where Ubuntu 24.04 has 2.39). These are linked statically.
+const LINUX_ARCHIVES={x64:'codebase-memory-mcp-linux-amd64-portable.tar.gz',arm64:'codebase-memory-mcp-linux-arm64-portable.tar.gz'} as const;
 /** The release binary's file name on this platform. */
 export const codebaseMemoryBinary=()=>process.platform==='win32'?'codebase-memory-mcp.exe':'codebase-memory-mcp';
 /** The per-user application data root that holds installs: LOCALAPPDATA, which defaults to the XDG data home off Windows. */
@@ -44,6 +45,15 @@ export function codebaseMemoryRuntimeRoot(environment:NodeJS.ProcessEnv=process.
  const fallback=process.platform==='win32'?join(home,WINDOWS_PROFILE_DIRECTORY,'runtime')
   :join(codebaseMemoryAppData(environment)!,'codebase-memory-mcp','runtime');
  return resolve(environment.CBM_RUNTIME_DIR||fallback);
+}
+
+/**
+ * The server creates its rendezvous directory inside an existing runtime parent. Off Windows that holds for a chosen
+ * CBM_RUNTIME_DIR too: a missing one fails every CLI call with "secure CLI coordination could not be created".
+ */
+function createRuntimeRoot(environment:NodeJS.ProcessEnv):void{
+ if(process.platform!=='win32')mkdirSync(codebaseMemoryRuntimeRoot(environment),{recursive:true,mode:0o700});
+ else if(!environment.CBM_RUNTIME_DIR)mkdirSync(codebaseMemoryRuntimeRoot(environment),{recursive:true});
 }
 
 /** Direct CLI calls must read the same account roots as the configured MCP server. */
@@ -221,6 +231,8 @@ export async function installCodebaseMemory(localAppData:string,version?:string,
   writeFileSync(target+'.herdr.json',JSON.stringify({owner:'herdr-factory',...install}));
   const record=join(installRoot(localAppData),'installed.json'),temporary=record+'.'+process.pid+'.tmp';
   writeFileSync(temporary,JSON.stringify(install));renameSync(temporary,record);
+  // Doctor lists the stored graphs as soon as there is an install, before a worker prepares its first repository.
+  createRuntimeRoot({...process.env,LOCALAPPDATA:localAppData});
   return install;
  }finally{rmSync(scratch,{recursive:true,force:true});}
 }
@@ -255,10 +267,7 @@ export async function prepareCodebaseMemory(cwd:string,enabled=true,options:Code
   catch(error){return {status:'degraded',reason:'install-failed:'+String(error)+'; use current-source investigation',workspace:cwd};}
  }
  try{
-  // The server creates its rendezvous directory inside an existing runtime parent. Off Windows that holds for a chosen
-  // CBM_RUNTIME_DIR too: a missing one fails every CLI call with "secure CLI coordination could not be created".
-  if(process.platform!=='win32')mkdirSync(codebaseMemoryRuntimeRoot(),{recursive:true,mode:0o700});
-  else if(!process.env.CBM_RUNTIME_DIR)mkdirSync(codebaseMemoryRuntimeRoot(),{recursive:true});
+  createRuntimeRoot(process.env);
   return {status:'ready',version:install.version,executable:install.executable,workspace:cwd};
  }catch(error){return {status:'degraded',reason:'runtime-directory-unavailable:'+String(error)+'; use current-source investigation',workspace:cwd};}
 }

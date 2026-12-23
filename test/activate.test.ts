@@ -4,7 +4,7 @@ import childProcess,{spawn,spawnSync,type ChildProcess,type SpawnOptions,type Sp
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import fs from 'node:fs';
-import {copyFileSync,cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {copyFileSync,cpSync,existsSync,lstatSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {delimiter,dirname,join} from 'node:path';
 import {backup as sqliteBackup,DatabaseSync} from 'node:sqlite';
@@ -17,8 +17,8 @@ import {canonicalPath} from '../src/platform/path-identity.ts';
 import {factoryTaskQueue} from '../src/runtime/worker-queue.ts';
 import {completeNativeLaunchEnvironment,writeNativeLaunch} from '../src/platform/native-launch-environment.ts';
 import {installer} from '../src/install/installer.ts';
-import {createInstallerSystem,restartInstallationWorkerInChild,type InstallerSystem} from '../src/install/installer-system.ts';
-import {checkoutProcesses,inspectWindowsProcesses,workerRestartCommand,type InstallationProcess} from '../src/install/installation-processes.ts';
+import {createInstallerSystem,inspectActivationProcesses,restartInstallationWorkerInChild,type InstallerSystem} from '../src/install/installer-system.ts';
+import {checkoutProcesses,inspectProcesses,inspectWindowsProcesses,workerRestartCommand,type InstallationProcess} from '../src/install/installation-processes.ts';
 import {installationFile,samePath} from '../src/platform/installation-profile.ts';
 import {processIdentity} from '../src/platform/process-identity.ts';
 import {installedCommit,readReleaseHistory,recordStartedRelease,releaseBackupPath,releaseDatabaseManifest,releaseDatabaseSchema} from '../src/platform/release.ts';
@@ -32,10 +32,13 @@ import {stopOwnedProcess,windowsJobExecutable} from '../src/platform/windows-job
 import {dashboardFixturePort} from './dashboard-fixtures.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 import {bundledNpmCli} from '../src/platform/npm-cli.ts';
-// Activation is a Windows operation. Off Windows every test here reports that reason as its skip.
-const windowsOperation=process.platform!=='win32'&&'Activation is a Windows operation; Linux supports development only';
-const test=(windowsOperation?((name:string)=>nodeTest(name,{skip:windowsOperation},()=>{})):nodeTest) as typeof nodeTest;
-
+import {quotedArgument} from '../src/platform/shell-quote.ts';
+import {workerStartCommand} from '../src/runtime/worker-supervision.ts';
+const test=nodeTest;
+const linux=process.platform==='linux';
+/** Skip reason for behaviour that only Windows has. Off Linux and Windows nothing activates. */
+const windowsOnly=(reason:string)=>process.platform!=='win32'&&reason;
+const powershellInventory={skip:windowsOnly('The PowerShell process inventory exists only on Windows; Linux reads /proc')};
 const script = () => import(new URL('../scripts/activate.mjs',import.meta.url).href);
 const result = (stdout='',status=0) => ({stdout,stderr:'',status});
 const sourceRoot = new URL('../',import.meta.url);
@@ -201,7 +204,8 @@ function releaseFixture(t: TestContext,writeRelease?:(root:string,phase:'previou
     return must('rev-parse','HEAD');
   };
   must('init','-b','main');
-  writeFileSync(join(root,'.gitignore'),'.factory/\nnode_modules/\ndist/\n');
+  // No slash after node_modules: the linked one some tests use is a file to Git on Linux.
+  writeFileSync(join(root,'.gitignore'),'.factory/\nnode_modules\ndist/\n');
   mkdirSync(join(root,'src'));
   writeFileSync(join(root,'src','store.ts'),`export const TEMPORAL_WORKER_PROTOCOL=${TEMPORAL_WORKER_PROTOCOL};\n`);
   writeRelease?.(root,'previous');
@@ -354,7 +358,7 @@ function writeRestartRelease(root: string, release: string, {entry = true, failu
     writeFileSync(join(root, worker), restartWorkerSource);
   } else {
     copyReleaseFile(sourceRoot, root, worker, workerFile);
-    for (const file of ['platform/path-identity.ts', 'platform/state-home.ts', 'runtime/worker-log.ts', 'platform/dashboard-log.ts', 'platform/windows-long-paths.ts', 'platform/local-app-data.ts', 'checks/check-owner-records.ts', 'platform/activation-marker.ts'])
+    for (const file of ['platform/path-identity.ts', 'platform/state-home.ts', 'runtime/worker-log.ts', 'platform/dashboard-log.ts', 'platform/windows-long-paths.ts', 'platform/local-app-data.ts', 'checks/check-owner-records.ts', 'platform/activation-marker.ts', 'platform/linux-job.ts'])
       writeStub(join(root, 'src', file), 'export * from ' + JSON.stringify(new URL('../src/' + file, import.meta.url).href) + ';');
     copyReleaseFile(sourceRoot, root, 'src/worker-ownership.ts');
     copyReleaseFile(sourceRoot, root, join(dirname(worker), 'worker-queue.mjs'), 'src/temporal/worker-queue.mjs');
@@ -499,7 +503,7 @@ async function originalRestartWorker(cleanup: ReturnType<typeof restartFixtureCl
   const result = await Promise.race([once(child.stdout!, 'data'), closed]);
   assert.match(String(result[0]), /claimed/);
   assert.ok(child.pid);
-  const [row] = inspectWindowsProcesses(child.pid);
+  const [row] = inspectProcesses(child.pid);
   assert.equal(row?.pid, child.pid);
   assert.ok(row?.commandLine);
   rmSync(join(state, 'dashboard-requested'));
@@ -583,6 +587,9 @@ for (const scenario of ['preloaded', 'not preloaded', 'state worker', 'incomplet
     const writeErr = capture(process.stderr, stderr), writeOut = capture(process.stdout, stdout);
     try {
       const activation = activate(f.root, f.next, {...f.options, inspect: undefined, restartWorker: undefined,
+        // /proc cannot be mocked like the PowerShell query, so hand the changed row to the same inventory.
+        ...(linux && scenario === 'missing command' ? {inspect: () => inspectActivationProcesses(f.root,
+          [{...row, argv: undefined}], f.active, [f.active])} : {}),
         ...(freshDashboard ? {dashboard: undefined} : {}),
         ...(productionStartup ? {npm(args: string[], cwd: string) {
           f.options.npm(args, cwd);
@@ -765,7 +772,8 @@ for (const legacyActivator of [false, true]) test(
   assertRestarted(root, state, 'new release', original);
 });
 
-test('activation builds the Windows job helper before smoke testing or starting the dashboard',async t=>{
+test('activation builds the Windows job helper before smoke testing or starting the dashboard',
+  {skip:windowsOnly('windows-job.exe is a compiled Windows helper; Linux runs its job helper from source')},async t=>{
   const {activate}=await script();
   const {scripts:{build}}=JSON.parse(readFileSync(new URL('package.json',sourceRoot),'utf8'));
   const files=['scripts/windows-job.cs','scripts/build-windows-job.mjs'];
@@ -1078,8 +1086,9 @@ for (const target of ['stale target hash', 'missing target entry'] as const) {
 for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous', 'restore', 'recorded restore',
   'recorded stale hash', 'recorded swapped backups', 'recorded backup without hash',
   'recorded missing backup', 'recorded corrupt backup', 'recorded earlier backup',
-  'inferred wrong schema', 'missing', 'failed build'] as const) {
-  test(`stable downgrade uses the upgrade backup (${scenario})`, async t => {
+  'inferred wrong schema', 'missing', 'failed build', 'held database'] as const) {
+  test(`stable downgrade uses the upgrade backup (${scenario})`,
+    {skip:scenario==='held database'&&process.platform==='win32'&&'Windows refuses the rename itself while the database is open'},async t => {
     const {activate} = await script();
     const f = releaseFixture(t, (root, phase) => {
       if (phase === 'previous') {
@@ -1193,7 +1202,7 @@ for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous',
       writeFileSync(join(f.active, 'releases.json'), JSON.stringify(history));
     }
     for (const file of [factory, queue]) change(file, 'INSERT INTO work VALUES (2);');
-    if (scenario === 'restore' || scenario === 'adjacent backup' || scenario === 'failed build' || scenario.startsWith('recorded ') ||
+    if (scenario === 'restore' || scenario === 'adjacent backup' || scenario === 'failed build' || scenario === 'held database' || scenario.startsWith('recorded ') ||
         scenario === 'inferred wrong schema' || scenario === 'missing')
       change(queue, 'CREATE INDEX newer ON work (id);');
     if (scenario === 'inferred wrong schema')
@@ -1240,6 +1249,19 @@ for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous',
       assert.deepEqual(rows(factory), [1, 2]);
       assert.deepEqual(rows(queue), [1, 2]);
       answer = 'yes';
+      if (scenario === 'held database') {
+        const holder = spawn(process.execPath, ['-e', 'require("node:fs").openSync(process.argv[1], "r"); console.log("held"); setInterval(() => {}, 1000)',
+          factory], {cwd: tmpdir(), stdio: ['ignore', 'pipe', 'inherit']});
+        const closed = once(holder, 'close');
+        t.after(async () => { holder.kill(); await closed; });
+        await once(holder.stdout!, 'data');
+        assert.equal(await run('stable'), 1, output.join('\n'));
+        assert.match(output.join('\n'), new RegExp(`database restore failed\\. PID ${holder.pid} still uses .*previous release was preserved`, 's'));
+        assert.equal(f.must('rev-parse', 'HEAD'), f.next);
+        assert.deepEqual(rows(factory), [1, 2]);
+        assert.deepEqual(rows(queue), [1, 2]);
+        return;
+      }
       failBuild = scenario === 'failed build';
       assert.equal(await run('stable'), failBuild ? 1 : 0, output.join('\n'));
       assert.equal(f.must('rev-parse', 'HEAD'), failBuild ? f.next : f.previous);
@@ -1345,6 +1367,7 @@ test('activation refreshes a recorded superagent skill only after the release su
     writeFileSync(join(skill,'SKILL.md'),phase);
   });
   const home=join(dirname(f.root),'home');
+  mkdirSync(home);
   const skillEnvironment={USERPROFILE:home,LOCALAPPDATA:home,CLAUDE_CONFIG_DIR:join(home,'.claude'),COPILOT_HOME:join(home,'.copilot')};
   const queue=new WatchQueue(f.active);
   let skill: string;
@@ -1783,7 +1806,8 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
       assert.deepEqual(launches,rollback?(supervised?[previous]:[]):[next]);
       assert.equal(must('rev-parse','HEAD'),rollback?previous:next);
       for(const directory of ['node_modules','dist'])
-        assert.deepEqual(readdirSync(join(root,directory)),[rollback?'previous':'new',...(directory==='dist'?['src']:[])]);
+        assert.deepEqual(readdirSync(join(root,directory)),[rollback?'previous':'new',
+          ...(directory==='dist'&&process.platform==='win32'?['src']:[])]);
       assert.deepEqual(calls.filter(call=>call.startsWith('stop ')),['stop 21','stop 22']);
       assert.equal(existsSync(join(root,'.factory','activate.lock')),false);
       const gate=await lockInstallationStartup(root,false);
@@ -1801,7 +1825,9 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
 // Freeze the activator and its loaded launcher from the private 1.2.1 (8ed9d722) and 1.3.0 (edd16d45) sources.
 // `latest` is the newest published release (test/fixtures/predecessor-latest/TAG, scripts/refresh-predecessor.mjs).
 for (const version of ['1.2.1','1.3.0','latest','1.4.0']) {
-  test(`activator ${version} verifies the new listening dashboard when its native helper is unavailable`,async t=>{
+  const windowsRelease=version==='1.2.1'||version==='1.3.0';
+  test(`activator ${version} verifies the new listening dashboard when its native helper is unavailable`,
+    {skip:windowsRelease&&windowsOnly(`${version} shipped for Windows only, so no Linux installation can update from it`)},async t=>{
     const snapshot=version==='1.4.0'?sourceRoot:predecessorRoot('predecessor-'+version);
     // Activators since 1.4.0 (this tree and the newest release) keep the replacement dashboard instead of rolling back.
     const current=version==='1.4.0'||version==='latest';
@@ -1822,7 +1848,7 @@ for (const version of ['1.2.1','1.3.0','latest','1.4.0']) {
       }
     });
     const local=join(dirname(root),'appdata'),entry=join(root,'src','dashboard.ts');
-    assert.throws(()=>windowsJobExecutable(root),/missing.*npm run build/i);
+    if(process.platform==='win32')assert.throws(()=>windowsJobExecutable(root),/missing.*npm run build/i);
     mkdirSync(local);
     mkdirSync(active);
     new FactoryStore(join(active,'factory.sqlite')).close();
@@ -1973,7 +1999,7 @@ function mockProcessInventory(t: TestContext, reply: (command: string, timeout?:
 const inventoryTimeout = () => ({status: null, stdout: 'partial JSON',
   error: Object.assign(Error('PowerShell query exceeded its deadline'), {code: 'ETIMEDOUT'})});
 
-test('Windows process inventory retries a slow query with a larger bound', t => {
+test('Windows process inventory retries a slow query with a larger bound', powershellInventory, t => {
   const row = {pid: 42, created: '123', commandLine: 'node dashboard.js'};
   const calls: {command: string; timeout?: number}[] = [];
   mockProcessInventory(t, (command, timeout) => {
@@ -1986,7 +2012,7 @@ test('Windows process inventory retries a slow query with a larger bound', t => 
   assert.match(calls[0]!.command, /-Filter 'ProcessId = 42'/);
 });
 
-test('Windows installation inventory queries Node while checkout inventory includes other executables', t => {
+test('Windows installation inventory queries Node while checkout inventory includes other executables', powershellInventory, t => {
   const commands: string[] = [];
   mockProcessInventory(t, command => { commands.push(command); return result(); });
   assert.deepEqual(inspectWindowsProcesses(), []);
@@ -1997,14 +2023,14 @@ test('Windows installation inventory queries Node while checkout inventory inclu
   assert.match(commands[1]!, /-Property ProcessId,CreationDate,CommandLine,ExecutablePath\b/);
 });
 
-test('Windows process inventory reports a query access failure without retrying', t => {
+test('Windows process inventory reports a query access failure without retrying', powershellInventory, t => {
   let attempts = 0;
   mockProcessInventory(t, () => { attempts++; return {status: 1, stdout: ''}; });
   assert.throws(() => inspectWindowsProcesses(), /Verify access before changing the checkout/);
   assert.equal(attempts, 1);
 });
 
-test('activation reports a repeated inventory timeout with a dashboard listener and refuses to change the checkout', async t => {
+test('activation reports a repeated inventory timeout with a dashboard listener and refuses to change the checkout', powershellInventory, async t => {
   const {activate, inspectInstallation} = await script();
   const {root, previous, next, options, active, must, calls} = releaseFixture(t);
   let attempts = 0;
@@ -2019,7 +2045,7 @@ test('activation reports a repeated inventory timeout with a dashboard listener 
   assert.deepEqual(calls, []);
 });
 
-test('the real Windows process inventory finds this install\'s running dashboard by its verified identity',async t=>{
+test('the real process inventory finds this install\'s running dashboard by its verified identity',async t=>{
   const {inspectInstallation} = await script();
   const root = mkdtempSync(join(tmpdir(),'hf-activate-inventory-')),state = join(root,'state');
   mkdirSync(join(root,'src'));mkdirSync(state);
@@ -2033,7 +2059,7 @@ test('the real Windows process inventory finds this install\'s running dashboard
     'without a verified identity activation would stop nothing and could not swap node_modules');
 });
 
-test('Windows checkout inventory captures a process whose only checkout reference is its working directory', async t => {
+test('checkout inventory captures a process whose only checkout reference is its working directory', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hf-checkout-process-'));
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {cwd: root, windowsHide: true, stdio: 'ignore'});
   const closed = once(child, 'close');
@@ -2043,7 +2069,7 @@ test('Windows checkout inventory captures a process whose only checkout referenc
     rmSync(root, {recursive: true, force: true});
   });
   await once(child, 'spawn');
-  const found = inspectWindowsProcesses(child.pid, true);
+  const found = inspectProcesses(child.pid, true);
   assert.ok(found[0]?.cwd && samePath(found[0].cwd, root));
   assert.ok(found[0]?.executable && samePath(found[0].executable, process.execPath));
   assert.deepEqual(checkoutProcesses(root, found).users.map(row => row.pid), [child.pid]);
@@ -2115,7 +2141,7 @@ test('update stages the actual previous release and restores its legacy worker a
   };
   mkdirSync(root);
   git(root, 'init', '-b', 'main');
-  writeFileSync(join(root, '.gitignore'), 'src/\nnode_modules/\ndist/\n.factory/\n');
+  writeFileSync(join(root, '.gitignore'), 'src/\nnode_modules\ndist/\n.factory/\n');
   const {scripts: {prepare}} = JSON.parse(readFileSync(new URL('package.json', sourceRoot), 'utf8'));
   const commit = (version: string) => {
     const manifest = {name: 'crucible', type: 'module', version, scripts: {prepare}};
@@ -2239,4 +2265,95 @@ test('update stages the actual previous release and restores its legacy worker a
   assert.equal(git(root, 'rev-parse', 'HEAD'), target);
   assert.equal(owners()?.pid, child?.pid);
   assert.deepEqual(restartedAt, [base, base, target]);
+});
+
+test('the activation command runs from the installation checkout and names this system\'s checkout when it does not',()=>{
+  const entry=fileURLToPath(new URL(activatorFile,sourceRoot));
+  const elsewhere=spawnSync(process.execPath,[entry,'main'],{cwd:tmpdir(),encoding:'utf8',windowsHide:true});
+  assert.equal(elsewhere.status,1);
+  assert.equal(elsewhere.stderr.trim(),linux?'Run activation from the installation checkout.':
+    'Run activation from the Windows installation checkout.');
+  const usage=spawnSync(process.execPath,[entry],{cwd:fileURLToPath(sourceRoot),encoding:'utf8',windowsHide:true});
+  assert.match(usage.stderr,/^Usage: npm run activate/);
+});
+
+test('activation installs and builds with the npm of this Node, and a failed build returns to the previous release',async t=>{
+  const {activate}=await script();
+  // Real git, npm and renames: only the running processes, the smoke test and the dashboard are stand-ins.
+  const f=releaseFixture(t);
+  const release=(version:string,failBuild:boolean)=>{
+    f.must('switch','next');
+    mkdirSync(join(f.root,'dependency'),{recursive:true});
+    writeFileSync(join(f.root,'dependency','package.json'),'{"name":"dependency","version":"1.0.0"}');
+    writeFileSync(join(f.root,'build.mjs'),(failBuild?"throw Error('forced build failure');\n":'')+
+      "import {mkdirSync,writeFileSync} from 'node:fs';\nmkdirSync('dist');writeFileSync('dist/release','"+version+"');\n");
+    const dependencies={dependency:'file:dependency'};
+    writeFileSync(join(f.root,'package.json'),JSON.stringify({name:'fixture',version,scripts:{build:'node build.mjs'},dependencies}));
+    writeFileSync(join(f.root,'package-lock.json'),JSON.stringify({name:'fixture',version,lockfileVersion:3,requires:true,
+      packages:{'':{name:'fixture',version,dependencies},dependency:{version:'1.0.0'},
+        'node_modules/dependency':{resolved:'dependency',link:true}}},null,2)+'\n');
+    f.must('add','.');
+    f.must('-c','user.name=Activation Fixture','-c','user.email=activation@example.invalid','commit','-m',version);
+    const commit=f.must('rev-parse','HEAD');
+    f.must('switch','main');
+    return commit;
+  };
+  const good=release('2.0.0',false),bad=release('3.0.0',true);
+  const npmScript=process.env.npm_execpath;
+  delete process.env.npm_execpath;
+  t.after(()=>{if(npmScript!==undefined)process.env.npm_execpath=npmScript;});
+  const {npm:_,smoke:__,...options}=f.options;
+  const run=(target:string)=>activate(f.root,target,{...options,inspect:()=>[],
+    smoke:()=>assert.ok(existsSync(join(f.root,'dist','release')))});
+  // npm links the dependency; on Windows the junction still names the staging folder it was made in.
+  const installed=()=>assert.ok(lstatSync(join(f.root,'node_modules','dependency')).isSymbolicLink());
+  await run(good);
+  assert.equal(f.must('rev-parse','HEAD'),good);
+  installed();
+  await assert.rejects(run(bad),/npm run build failed.*previous release was preserved/s);
+  assert.equal(f.must('rev-parse','HEAD'),good);
+  assert.equal(readFileSync(join(f.root,'dist','release'),'utf8'),'2.0.0');
+  installed();
+});
+
+test('activation refuses to replace node_modules while another process still uses it',
+  {skip:process.platform==='win32'&&'Windows refuses the rename itself while a process uses the folder'},async t=>{
+  const {activate}=await script();
+  const {root,previous,next,options,must}=releaseFixture(t);
+  const holder=spawn(process.execPath,['-e','console.log("held");setInterval(()=>{},1000)'],
+    {cwd:join(root,'node_modules'),stdio:['ignore','pipe','inherit']});
+  const closed=once(holder,'close');
+  t.after(async()=>{holder.kill();await closed;});
+  await once(holder.stdout!,'data');
+  await assert.rejects(activate(root,next,{...options,inspect:()=>[]}),
+    new RegExp(`npm install failed\\. PID ${holder.pid} still uses .*node_modules.*previous release was preserved`,'s'));
+  assert.equal(must('rev-parse','HEAD'),previous);
+  assert.equal(readFileSync(join(root,'node_modules','previous'),'utf8'),'working');
+  holder.kill();
+  await closed;
+  await activate(root,next,{...options,inspect:()=>[]});
+  assert.equal(must('rev-parse','HEAD'),next);
+});
+
+test('the printed restart command keeps spaces, quotes and dollar signs for the shell the owner uses',()=>{
+  const state="/srv/o'brien/My $HOME \"state\" `x`";
+  const command=workerRestartCommand('/opt/the factory',{kind:'worker',state,pid:1,identity:'1',workerArgs:[state,'an intake']});
+  if(process.platform==='win32'){
+    const doubled=state.replaceAll("'","''");
+    assert.ok(command.endsWith(`run --intake 'an intake' --state '${doubled}'`),command);
+    return;
+  }
+  const shell=spawnSync('sh',['-c',command.replace(/^node /,"printf '%s\\n' ")],{encoding:'utf8'});
+  assert.equal(shell.status,0,shell.stderr);
+  assert.deepEqual(shell.stdout.split('\n').slice(0,-1),
+    [join('/opt/the factory','src','cli.ts'),'run','--intake','an intake','--state',state]);
+});
+
+test('printed commands stay double-quoted unless a POSIX shell would expand the value',()=>{
+  for(const platform of ['win32','linux'] as const)
+    assert.equal(quotedArgument('/a b/c',platform),'"/a b/c"');
+  assert.equal(quotedArgument('C:\\a $b\\c','win32'),'"C:\\a $b\\c"');
+  assert.equal(quotedArgument("/a $b/o'c",'linux'),"'/a $b/o'\\''c'");
+  const state='/tmp/$HOME';
+  assert.equal(workerStartCommand(state,'x'),`crucible run --intake x --state ${quotedArgument(state)}`);
 });

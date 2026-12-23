@@ -167,6 +167,8 @@ const operands: Record<string, string[]> = {
   'superagent refresh-skill': ['--tool','codex'],
   'superagent connect': ['--session','owner-chat','--as','fixture'],
   'superagent remove': ['fixture'],
+  'superagent reopen': ['on'],
+  'superagent open': ['fixture'],
   'superagent permissions': ['fixture'],
   'superagent heartbeat': ['--as','fixture'],
   'superagent claim': ['event','--as','fixture'],

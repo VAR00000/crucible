@@ -94,6 +94,11 @@ test('only remote CI, the remote writer and init push to a remote (PROJECT-004)'
   assert.deepEqual(pushing,['agents/remote-writer.ts','checks/remote-ci.ts','init.ts'],'only these may publish; deliveries stay local');
 });
 
+test('only init and the project label read a name from a project folder (PROJECT-005)',()=>{
+  const named=files.filter(file=>/\bbasename\([^()]*\brepo\)/.test(read('src/'+file)));
+  assert.deepEqual(named.sort(),['init.ts','state/project-identity.ts']);
+});
+
 test('a damaged or repeated case block never reads as absent (CONTRACTS-001)',()=>{
   const block='```crucible-cases\n{"cases":[{"id":"a","text":"One"}]}\n```\n';
   assert.deepEqual(closedCaseBlock(block),[{id:'a',text:'One'}]);

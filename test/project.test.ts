@@ -1,14 +1,14 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { exclusiveCheckKey, loadProject, projectCheckInvocations, requiredProjectChecks } from '../src/project/project.ts';
 import { invocationTimeouts } from '../src/platform/timeouts.ts';
 import { hasPassingCheckReceipt } from '../src/checks/check-receipt.ts';
-import { checkInputFiles, failedCheckInputs } from '../src/checks/check-environment.ts';
+import { checkEnvironment, checkInputFiles, failedCheckInputs } from '../src/checks/check-environment.ts';
 import { serializedCheck } from '../src/checks/serialized-check.ts';
 import { checkQueueInvocation } from '../src/checks/check-stages.ts';
 import { busyCheckOutput } from '../src/runtime/shared-check.ts';
@@ -69,14 +69,15 @@ test('the affected delivery check fingerprints the exact declared Temporal execu
   assert.equal(checkInputFiles(command('build')), build);
 });
 
-test('receipt reuse follows the Temporal executable launched through the npm lifecycle', { skip: process.platform !== 'win32' }, t => {
+const windows = process.platform === 'win32', exe = windows ? '.exe' : '';
+test('receipt reuse follows the Temporal executable launched through the npm lifecycle', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'hf-npm-temporal-'));
   const bin = join(cwd, 'node_modules', '.bin'), host = join(cwd, 'host');
   mkdirSync(bin, { recursive: true });
   mkdirSync(host);
-  const tool = join(bin, 'fixture-tool.exe');
+  const tool = join(bin, 'fixture-tool' + exe);
   copyFileSync(process.execPath, tool);
-  copyFileSync(process.execPath, join(host, 'fixture-tool.exe'));
+  copyFileSync(process.execPath, join(host, 'fixture-tool' + exe));
   const previousPath = process.env.PATH, previousTool = process.env.TEMPORAL_CLI;
   process.env.PATH = [host, previousPath].join(delimiter);
   process.env.TEMPORAL_CLI = 'fixture-tool';
@@ -107,12 +108,12 @@ test('receipt reuse follows the Temporal executable launched through the npm lif
   assert.equal(hasPassingCheckReceipt(spec), false);
 });
 
-test('affected delivery receipt follows the Node executable launched by npm', { skip: process.platform !== 'win32' }, t => {
+test('affected delivery receipt follows the Node executable launched by npm', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'hf-npm-node-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const bin = join(cwd, 'node_modules', '.bin');
   mkdirSync(bin, { recursive: true });
-  const node = join(bin, 'node.exe');
+  const node = join(bin, 'node' + exe);
   copyFileSync(process.execPath, node);
   writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts: { 'test:delivery': 'node check.cjs' } }));
   writeFileSync(join(cwd, 'check.cjs'), 'console.log(process.execPath);');
@@ -128,14 +129,14 @@ test('affected delivery receipt follows the Node executable launched by npm', { 
   assert.equal(hasPassingCheckReceipt(spec), false, 'changed lifecycle Node requires a fresh check');
 });
 
-test('an npmrc lifecycle shell cannot authorize receipt reuse', { skip: process.platform !== 'win32' }, t => {
+test('an npmrc lifecycle shell cannot authorize receipt reuse', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'hf-npm-shell-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   // npm's JSON config output redacts UUID-like paths.
-  const shell = join(cwd, crypto.randomUUID(), 'cmd.exe');
+  const shell = join(cwd, crypto.randomUUID(), windows ? 'cmd.exe' : 'sh');
   mkdirSync(dirname(shell));
   writeFileSync(join(cwd, '.npmrc'), `script-shell=${JSON.stringify(shell)}\n`);
-  copyFileSync(join(process.env.WINDIR!, 'System32', 'cmd.exe'), shell);
+  copyFileSync(windows ? join(process.env.WINDIR!, 'System32', 'cmd.exe') : '/bin/sh', shell);
   writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts: { 'test:delivery': 'node --version' } }));
   const npm = process.env.npm_execpath ?? bundledNpmCli();
   const spec = { id: 'delivery', directory: cwd, cwd, executable: process.execPath, args: [npm, 'run', 'test:delivery'],
@@ -148,14 +149,16 @@ test('an npmrc lifecycle shell cannot authorize receipt reuse', { skip: process.
   assert.equal(failedCheckInputs(spec),undefined,'custom npm shells cannot prove that a failed launcher has been restored');
 });
 
-test('combined and explicit quality receipts follow the Python actually launched by npm', { skip: process.platform !== 'win32' }, t => {
+test('combined and explicit quality receipts follow the Python actually launched by npm', {
+  skip: !windows && spawnSync('python', ['--version']).status !== 0 && 'No python command: the quality script names python',
+}, t => {
   const cwd = mkdtempSync(join(tmpdir(), 'hf-npm-python-'));
   const bin = join(cwd, 'node_modules', '.bin');
   mkdirSync(bin, { recursive: true });
   mkdirSync(join(cwd, 'test'));
   const info = execFileSync('python', ['-c', 'import sys; print(sys._base_executable); print(sys.base_prefix)'],
     { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/);
-  const python = join(bin, 'python.exe'), previousPath = process.env.PATH, previousHome = process.env.PYTHONHOME;
+  const python = join(bin, 'python' + exe), previousPath = process.env.PATH, previousHome = process.env.PYTHONHOME;
   copyFileSync(info[0]!, python);
   process.env.PATH = [dirname(info[0]!), previousPath].join(delimiter);
   process.env.PYTHONHOME = info[1];
@@ -187,6 +190,86 @@ test('combined and explicit quality receipts follow the Python actually launched
   appendFileSync(python, 'replacement bytes');
   assert.equal(hasPassingCheckReceipt(spec), false);
   assert.notEqual(checkInputFiles(explicit), inputs[1]);
+});
+
+const posixOnly = { skip: windows && 'Windows covers this with its command shims' };
+const script = (path: string, body: string) => { writeFileSync(path, '#!/bin/sh\n' + body + '\n'); chmodSync(path, 0o755); };
+function npmFixture(t: TestContext, scripts: Record<string, string>, extra: object = {}) {
+  const cwd = mkdtempSync(join(tmpdir(), 'hf-npm-posix-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const bin = join(cwd, 'node_modules', '.bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts, ...extra }));
+  const npm = process.env.npm_execpath ?? bundledNpmCli();
+  const spec = (name: string) => ({ cwd, executable: process.execPath, args: [npm, 'run', name], checkAdmission: { base: 'base', candidate: 'candidate' } });
+  return { cwd, bin, spec };
+}
+
+test('a launcher script cannot stand in for the Node or Python that npm starts', posixOnly, t => {
+  const { bin, spec } = npmFixture(t, { 'test:delivery': 'node check.js',
+    'test:quality': 'python -m unittest discover -s test -p test_quality.py' });
+  script(join(bin, 'node'), 'exec ' + process.execPath + ' "$@"');
+  script(join(bin, 'python'), 'echo Python 3.0.0');
+  for (const [name, tool] of [['test:delivery', 'node'], ['test:quality', 'python']] as const) {
+    assert.equal(checkInputFiles(spec(name)), undefined, tool);
+    writeFileSync(join(bin, tool), 'exec ' + process.execPath + ' "$@"\n');
+    assert.equal(checkInputFiles(spec(name)), undefined, tool + ' without a first line that names its shell');
+  }
+  assert.match(failedCheckInputs(spec('test:quality'))!.fixturePrerequisites[0]!, /direct Python executable/);
+  assert.doesNotMatch(failedCheckInputs(spec('test:quality'))!.fixturePrerequisites[0]!, /Windows|python\.exe/);
+});
+
+test('a check configured as npm binds what its Node script binds', posixOnly, t => {
+  const { cwd, bin, spec } = npmFixture(t, { test: 'node check.js' });
+  const tools = join(cwd, 'tools'), path = process.env.PATH;
+  mkdirSync(tools);
+  symlinkSync(spec('test').args[0]!, join(tools, 'npm'));
+  symlinkSync(process.execPath, join(tools, 'node'));
+  process.env.PATH = [tools, path].join(':');
+  t.after(() => { process.env.PATH = path; });
+  const run = { ...spec('test'), executable: 'npm', args: ['run', 'test'] };
+  const before = checkInputFiles(run);
+  assert.ok(before);
+  copyFileSync('/bin/true', join(bin, 'node'));
+  assert.notEqual(checkInputFiles(run), before, 'the project now starts another node');
+});
+
+test('a check script tool missing from the npm lifecycle PATH is bound once it is restored', posixOnly, t => {
+  const { bin, spec } = npmFixture(t, { test: 'fixture-runner --all', build: 'exit 0' });
+  const run = { ...spec('test'), args: [spec('test').args[0]!, 'test'] };
+  assert.equal(failedCheckInputs(run)?.ready, false);
+  writeFileSync(join(bin, 'fixture-runner'), '#!/bin/sh\n');
+  assert.equal(failedCheckInputs(run)?.ready, false, 'sh cannot start a file without execute permission');
+  script(join(bin, 'fixture-runner'), 'exit 0');
+  const restored = failedCheckInputs(run);
+  assert.equal(restored?.ready, true);
+  script(join(bin, 'fixture-runner'), 'exit 1');
+  assert.notEqual(failedCheckInputs(run)?.digest, restored!.digest);
+  assert.equal(failedCheckInputs(spec('build'))?.ready, true, 'a shell built-in is not a missing tool');
+});
+
+test('admission probes a declared Temporal executable on Linux', posixOnly, t => {
+  const { cwd, spec } = npmFixture(t, { 'test:delivery': 'node --version' },
+    { herdrFactoryCheckInputs: [{ path: 'temporal', testPathPrefix: 'test/temporal/', delivery: true, environment: 'TEMPORAL_CLI' }] });
+  const previous = process.env.TEMPORAL_CLI, tool = join(cwd, 'temporal');
+  process.env.TEMPORAL_CLI = tool;
+  t.after(() => { if (previous === undefined) delete process.env.TEMPORAL_CLI; else process.env.TEMPORAL_CLI = previous; });
+  script(tool, 'echo not a Temporal CLI');
+  assert.equal(failedCheckInputs(spec('test:delivery'), true)?.ready, false);
+  script(tool, 'echo temporal version 1.2.3');
+  assert.equal(failedCheckInputs(spec('test:delivery'), true)?.ready, true);
+});
+
+test('what a terminal gets of its own is not part of the check environment', () => {
+  const environment = checkEnvironment({ PROXY: 'a' });
+  for (const name of ['HC_TERMINAL_ID', 'OSC7577_TOKEN', 'TERM'])
+    assert.equal(checkEnvironment({ PROXY: 'a', [name]: 'random' }), environment, name);
+});
+
+test('check environment names are case-sensitive on Linux', posixOnly, () => {
+  assert.notEqual(checkEnvironment({ Proxy: 'a', PROXY: 'b' }), checkEnvironment({ Proxy: 'changed', PROXY: 'b' }));
+  assert.notEqual(checkEnvironment({ proxy: 'a' }), checkEnvironment({ PROXY: 'a' }));
+  assert.notEqual(checkEnvironment({ PROXY: 'b' }, { proxy: null }), checkEnvironment({ PROXY: 'b' }, { PROXY: null }));
 });
 
 test('an opaque Node preload cannot authorize reuse of a Temporal delivery check', t => {

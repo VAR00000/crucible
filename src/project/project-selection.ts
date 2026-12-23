@@ -10,7 +10,19 @@ export function sameProject(a: Pick<Project, 'id' | 'repo' | 'target'>, b: Pick<
   return a.id === b.id && a.target === b.target && samePath(a.repo, b.repo);
 }
 
-export function selectProject(state: string, projects: Project[], argument?: string, registeredOnly = false) {
+export interface ProjectSelection {
+  repo: string;
+  file?: string;
+  registered?: Project;
+  /** Whether the argument named a registered project, a repository or a project file. */
+  found: boolean;
+  /** A bare name that is neither an ID nor a directory. */
+  unresolved?: string;
+  /** The registered project that has the file's ID in another folder: a same-named project, a second copy, another worktree, or this folder before a rename (#1045). */
+  taken?: Project;
+}
+
+export function selectProject(state: string, projects: Project[], argument?: string, registeredOnly = false): ProjectSelection {
   const selected = projects.find(project => project.id === argument);
   if (selected) return {repo: selected.repo, file: projectFile(state, selected), registered: selected, found: true};
   if (registeredOnly) throw Error('Select a registered project by ID.');
@@ -41,7 +53,9 @@ export function selectProject(state: string, projects: Project[], argument?: str
       const config = JSON.parse(readFileSync(file, 'utf8'));
       if (typeof config?.id === 'string' && typeof config.target === 'string' && typeof config.repo === 'string') {
         const identity = {id: config.id, target: config.target, repo: resolve(dirname(file), config.repo)};
-        return {repo: identity.repo, file, registered: projects.find(project => sameProject(project, identity)), found};
+        const registered = projects.find(project => sameProject(project, identity));
+        const taken = registered ? undefined : projects.find(project => project.id === identity.id && !samePath(project.repo, identity.repo));
+        return {repo: identity.repo, file, registered, found, ...(taken ? {taken} : {})};
       }
     } catch {/* The report reading the file diagnoses malformed configuration. */}
     return {repo, file, found, unresolved};

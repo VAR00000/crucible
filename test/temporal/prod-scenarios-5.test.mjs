@@ -375,9 +375,6 @@ test('prod scenario #905: the Factory restarts and the connected chat gets exact
 // offers no Re-check: the dashboard shows no action, the superagent brief lists no recheck command, a recheck request is refused, and
 // the hold names what must change. An unavailable reviewer, a wait for evidence and a Verifier stop keep Re-check.
 test('prod scenario #906: a reviewer that twice refuses the same verdict leaves a hold with no Re-check that names what must change',{timeout:600_000},async t=>{
-  // The delivery checks run under the Runner's contained check owner, which this Linux container's sandbox refuses ("outside its
-  // recorded containment"). The Temporal test in goal-history-replay.test.mjs covers the same flow here.
-  if(process.platform!=='win32'&&!process.env.CRUCIBLE_PROD_CHECKS)return t.skip('The contained check owner needs Windows');
   const s=await scenario(t);
   const git=(cwd,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd,encoding:'utf8'}).trim();
   const respond=invocation=>{

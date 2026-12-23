@@ -10,6 +10,7 @@ import {chatToolName} from '../contracts/chat-cli.ts';
 import type {SuperagentTool} from './superagent-queue.ts';
 import {completeResumeDigest} from './superagent-resume-sources.ts';
 import {SuperagentWaking} from './superagent-waking.ts';
+import {chatSessionLost} from './watch-events.ts';
 import {watchBusy,type WatchQueue,type WatchResult,type WatchWake} from './watch-queue.ts';
 import {watchCommandEntry} from './watch-security.ts';
 
@@ -152,7 +153,7 @@ export class WatchDelivery {
         const text=chatMessage(claim),tried=[reached];
         failure=await transport.send(reached,text,signal,claim.sessionId??undefined);
         // A renamed session refuses the old name. Read the listing again and retry once under the name it answers to now.
-        if(failure&&/ not found\./.test(failure)&&!signal.aborted){
+        if(chatSessionLost(failure)&&!signal.aborted){
           const next=await retryClaudeSession(transport.lookup,claim,tried,signal,chatToolName[claim.tool]);
           if(next&&'failure' in next)failure=next.failure;
           else if(next&&!signal.aborted){reached=next.name;failure=await transport.send(reached,text,signal,claim.sessionId??undefined);}

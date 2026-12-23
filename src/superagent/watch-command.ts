@@ -1,11 +1,12 @@
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
+import {delimiter,dirname} from 'node:path';
 import {processIdentity} from '../platform/process-identity.ts';
 import {runSuperagentLauncher,type SuperagentCredentials,type SuperagentHook} from './superagent-launcher.ts';
 import {attachWorkerJob} from '../platform/windows-job.ts';
 import type {WatchWake} from './watch-queue.ts';
 
-// The wrapper joins a kill-on-close Windows job before launching anything. Only the owner-supplied line uses a shell.
+// The wrapper joins a kill-on-close job before launching anything. Only the owner-supplied line uses a shell.
 const disconnected=()=>process.exit(1);
 process.once('disconnect',disconnected);
 function finish(code:number) {
@@ -19,15 +20,17 @@ process.once('message',(request:Extract<WatchWake,{method:'command'}>|Superagent
       const identity=processIdentity(process.pid);
       if(!identity||!process.send)throw Error('Missing superagent process identity.');
       attachWorkerJob(request.id,process.pid,identity);
+      // An npm CLI starts with `#!/usr/bin/env node`, and a dashboard service's PATH can lack the Node that runs it.
+      if(process.platform==='linux')process.env.PATH=[process.env.PATH,dirname(process.execPath)].filter(Boolean).join(delimiter);
       process.once('message',(credentials:SuperagentCredentials)=>{
-        void runSuperagentLauncher(request,credentials,session=>process.send?.({session}))
+        void runSuperagentLauncher(request,credentials,session=>process.send?.({session}),failure=>process.send?.({failure}))
           .then(result=>finish(result==='finished'?0:125),()=>finish(125));
       });
       process.send({ready:identity});
       return;
     }
     const {command,cwd}=request;
-    if(process.platform==='win32') {
+    if(process.platform==='win32'||process.platform==='linux') {
       const identity=processIdentity(process.pid);
       if(!identity)throw Error('Missing watcher command process identity');
       attachWorkerJob(randomUUID(),process.pid,identity);

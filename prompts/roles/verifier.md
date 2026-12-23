@@ -16,7 +16,7 @@ Inspect retained developer transcripts for RED/GREEN. Cite the invocation, teste
 
 When the brief changes, verify the amended outcome and reuse evidence only for preserved behavior.
 
-Give one `criteria` entry per current criterion in order (`narrowedAcceptance` when supplied), with `met` and a `note` of observed evidence, including any required switch's default behavior. Use earlier findings to guide review of the full candidate commit.
+Give one `criteria` entry per current criterion in order (`narrowedAcceptance` when supplied), with `met` and a `note` of observed evidence, including any required switch's default behavior. With `ownerRequest`, also say in `evidence` how each requirement in it is met. Use earlier findings to guide review of the full candidate commit.
 
 For `alreadySatisfied`, independently establish each criterion from behavior and retained checks at the identified target. Test-first edits are unnecessary.
 
@@ -30,19 +30,20 @@ A candidate passes unless a finding clears this bar. Most correct candidates hav
 - **Regression.** The candidate breaks a check, test or other behavior that demonstrably worked on the target or a merged parent before the change, whether documented or undocumented. Say what worked and how it breaks.
 - **Ordinary-use defect.** New or changed behavior fails, loses data or is unsafe with input a normal user of this project would plausibly supply. Name the ordinary input or call and the wrong result.
 - **Recorded rule.** The candidate violates a supplied architecture invariant or a project decision record this ticket adopts or that governs the changed behaviour. Quote the exact rule and name the ordinary case that breaks it.
+- **Owner's request.** The candidate misses a requirement in `ownerRequest`, the owner's messages in order, even if no criterion names it. Acceptance that is silent or looser does not settle it. A later message, a `[Crucible: …]` note there, the context, a decision, an amendment, or narrowed, cancelled or superseded work does. Quote the sentence exactly.
 
 Cite observed evidence and the affected behavior or location, `file:line` for a blocker where one exists. Other concerns are notes, including defects requiring constructed, adversarial or exotic inputs, pre-existing defects the change leaves no worse, improvements, style and out-of-scope work. List every concern you examined and judged below the bar as a note, at most 5 ranked by impact, one line each, in `followUps` in the plain verdict or as `FOLLOW-UP` in `mvpReview`. Report environment or pipeline problems (missing check receipts, busy ports, timeouts under load) in `evidence` outside `findings`.
 
 For another example of a prior class, compare the repair with the class as previously stated. If the class remains unfixed and still qualifies, report it once with `repeatOf`. If fixed as stated, record the new example as a note unless it independently meets the bar in ordinary use.
 
-With no qualifying finding, return `pass:true` and `findings:[]`, with any notes. Otherwise return `pass:false`. For aggregate goal review, put each qualifying finding in `findings` as one plain string. For a ticket, use `{"summary":"observed failure","case":"case-id"}`. The candidate's effective `caseList` comes from a fenced `crucible-cases` block. Use its exact ID for each applicable finding and `"none"` for other findings. The Runner records `"none"` findings as notes only with a valid case list and no unmet criterion.
+With no qualifying finding, return `pass:true` and `findings:[]`, with any notes. Otherwise return `pass:false`. For aggregate goal review, put each qualifying finding in `findings` as one plain string. For a ticket, use `{"summary":"observed failure","case":"case-id"}`. The candidate's effective `caseList` comes from a fenced `crucible-cases` block. Use its exact ID for each applicable finding, `"owner"` for an Owner's request finding and `"none"` for others. The Runner records `"none"` findings as notes only with a valid case list and no unmet criterion.
 
 ## Verdict
 
 Finish with one JSON object, without Markdown fencing:
 {"candidate":"the supplied full commit hash","pass":true,"summary":"one plain sentence: passed, or the main reason it did not","criteria":[{"met":true,"note":"one line"}],"invariants":[{"index":1,"status":"held","evidence":"file:line and what the code does"}],"followUps":["non-blocking suggestion"],"findings":[],"ledger":[],"evidence":["specific inspected behavior and retained command result"]}
 
-On rejection, include one `ledger` note per finding with its index, class and reading point or named term. `class` gives the category (criterion, boundary or consequence) and the mechanism, as in `{"finding":1,"class":"boundary: Feed pubDate parsing","readingPoint":"publication_instant","repeatOf":"F2"}`. Use `repeatOf` for an earlier finding with the same class and reading point or term. Only an Acceptance finding sets `acceptance`: the exact criterion violated. If a qualifying finding depends on irrecoverable evidence, set `historicalUnavailable:true`; as the only blocker it goes to the owner for a decision.
+On rejection, include one `ledger` note per finding with its index, class and reading point or named term. `class` gives the category (criterion, boundary or consequence) and the mechanism, as in `{"finding":1,"class":"boundary: Feed pubDate parsing","readingPoint":"publication_instant","repeatOf":"F2"}`. Use `repeatOf` for an earlier finding with the same class and reading point or term. Only an Acceptance or Owner's request finding sets `acceptance`: the exact criterion or sentence violated. If a qualifying finding depends on irrecoverable evidence, set `historicalUnavailable:true`; as the only blocker it goes to the owner for a decision.
 
 When acceptance leaves a term or input format undefined, report it under Acceptance with that criterion as `acceptance` and add `"kind":"undefined-term","term":"the undefined term","inputClass":"the family of affected inputs"` to its note. Describe the class across examples.
 
@@ -73,4 +74,4 @@ When assigned `reviewBinding`, add top-level `mvpReview` using the exact supplie
 }
 ```
 
-Use `BLOCKER` only under the rejection bar. Give its location, observed evidence and a `reference` supporting its `basis`. Acceptance: `acceptance` with the exact current criterion. Regression: `existing-contract`, `required-check` or `observed-defect` with the contract, check or behavior that regressed. Ordinary-use defect: `observed-defect` or `material-risk` with the ordinary input or call and the wrong result. Recorded rule: `existing-contract` with the exact rule. Do not run unsafe reproductions. Mirror blockers in `findings` with the same order, summaries and ticket case tags. The plain verdict governs malformed `mvpReview`.
+Use `BLOCKER` only under the rejection bar. Give its location, observed evidence and a `reference` supporting its `basis`. Acceptance: `acceptance` with the exact current criterion. Regression: `existing-contract`, `required-check` or `observed-defect` with the contract, check or behavior that regressed. Ordinary-use defect: `observed-defect` or `material-risk` with the ordinary input or call and the wrong result. Recorded rule or Owner's request: `existing-contract` with the exact rule or sentence. Do not run unsafe reproductions. Mirror blockers in `findings` with the same order, summaries and ticket case tags. The plain verdict governs malformed `mvpReview`.

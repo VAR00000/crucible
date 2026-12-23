@@ -1,5 +1,5 @@
 import type {CodexConnection} from './codex-connection.ts';
-import {win32} from 'node:path';
+import {posix,win32} from 'node:path';
 import {execFile} from 'node:child_process';
 import {projectGitEnvironment} from '../platform/project-git-environment.ts';
 import {existsSync,realpathSync} from 'node:fs';
@@ -7,6 +7,10 @@ import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import type {CliCommand} from '../platform/cli-runtime.ts';
+
+// Only Windows paths ignore case; Codex lower-cases its project trust keys there and nowhere else.
+const windows=process.platform==='win32',paths=windows?win32:posix;
+const foldCase=(path:string)=>windows?path.toLowerCase():path;
 
 /** Bind permission-relevant effective settings without retaining provider configuration. */
 export function codexPermissionFingerprint(config:Record<string,unknown>):string{
@@ -32,7 +36,7 @@ interface WorkspaceWriteReadback {
 }
 
 function matchesCodexWorkspaceWrite(settings:WorkspaceWriteConfig|null|undefined,observed:WorkspaceWriteReadback):boolean{
- const roots=(paths:string[]=[])=>paths.map(path=>win32.normalize(path).toLowerCase()).sort();
+ const roots=(list:string[]=[])=>list.map(path=>foldCase(paths.normalize(path))).sort();
  const expectedRoots=roots(settings?.writable_roots),actualRoots=roots(observed.writableRoots);
  return expectedRoots.length===actualRoots.length&&expectedRoots.every((root,index)=>root===actualRoots[index])&&
   (settings?.network_access??false)===(observed.networkAccess??false)&&
@@ -93,8 +97,8 @@ export function validateCodexPermissions(settings:PermissionSettings|undefined,o
 
 const plainPath=(value:string)=>value.replace(/^\\\\\?\\UNC\\/i,'\\\\').replace(/^\\\\\?\\/,'');
 const nativePath=(value:string)=>{
- const path=win32.resolve(plainPath(value));
- return win32.resolve(plainPath(existsSync(path)?realpathSync.native(path):path)).toLowerCase();
+ const path=paths.resolve(plainPath(value));
+ return foldCase(paths.resolve(plainPath(existsSync(path)?realpathSync.native(path):path)));
 };
 
 /** Delegated workers may write their workspace, while native policy remains authoritative. */
@@ -107,8 +111,8 @@ export async function codexWorkspacePermission(connection:Pick<CodexConnection,'
  const workspace=nativePath(cwd),projects=settings.config.projects??{};
  if(typeof projects!=='object'||Array.isArray(projects))throw Error('Native Codex project trust configuration is unavailable');
  const untrusted=(directory:string)=>Object.entries(projects).some(([path,project])=>{
-   const relative=win32.relative(nativePath(path),directory);
-   if(relative==='..'||relative.startsWith('..\\')||win32.isAbsolute(relative))return false;
+   const relative=paths.relative(nativePath(path),directory);
+   if(relative==='..'||relative.startsWith('..'+paths.sep)||paths.isAbsolute(relative))return false;
    if(!project||typeof project!=='object'||!['trusted','untrusted'].includes((project as any).trust_level))
     throw Error('Native Codex project trust configuration is unavailable');
    return (project as any).trust_level==='untrusted';
@@ -129,7 +133,7 @@ export async function codexWorkspacePermission(connection:Pick<CodexConnection,'
  if(profiles.get(':workspace')!==true)return;
  const common=(await promisify(execFile)('git',['rev-parse','--path-format=absolute','--git-common-dir'],
   {cwd,env:projectGitEnvironment(),windowsHide:true,timeout:10000,maxBuffer:1024*1024})).stdout.trim();
- if(!common||!win32.isAbsolute(common))throw Error('Native Codex workspace trust lineage is unavailable');
- if(untrusted(nativePath(win32.dirname(common))))return;
+ if(!common||!paths.isAbsolute(common))throw Error('Native Codex workspace trust lineage is unavailable');
+ if(untrusted(nativePath(paths.dirname(common))))return;
  return {id:':workspace' as const,projects:{[workspace]:{trust_level:'trusted'}}};
 }

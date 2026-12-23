@@ -1,0 +1,1 @@
+- On Linux the Factory worker no longer starts a program to ask whether an agent's processes still run. It did so several times a second for every agent and waited each time, which kept the processor busy and automatic parallelism at one agent on a small machine (#1096).

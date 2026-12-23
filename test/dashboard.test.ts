@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import {createECDH,createHash,randomBytes,randomUUID} from 'node:crypto';
 import {test,type TestContext} from 'node:test';
 import fs,{appendFileSync,existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync,truncateSync,utimesSync,writeFileSync} from 'node:fs';
-import childProcess,{spawn,spawnSync} from 'node:child_process';
+import childProcess,{execFileSync,spawn,spawnSync} from 'node:child_process';
 import {createServer,request as httpRequest} from 'node:http';
 import {on,once} from 'node:events';
 import {registerHooks,syncBuiltinESMExports} from 'node:module';
@@ -28,8 +28,9 @@ import {WorkerSupervisor} from '../src/runtime/worker-supervision.ts';
 import {workerInstallation} from '../src/worker-ownership.ts';
 import {lastWorkerExit as readLastWorkerExit,recordSupervisedWorkerExit,workerEvents,workerLogger} from '../src/runtime/worker-log.ts';
 import {dashboardView,goalView,needOf,outcomeView,shortTitle,verdictView,type DashboardView,type GoalFacts,type NeedKind,type OutcomeFacts,type OutcomePhase,type OutcomeState,type Repair,type TimedEvent} from '../src/dashboard/dashboard-model.ts';
-import {DashboardData,measuredChecks,readPriority,repairEvidence,runNotFound,runStartedAt,ticketLink,ticketRelatedSteps,timedEvents} from '../src/dashboard/dashboard-data.ts';
-import {readProjectTrackerQueue} from '../src/dashboard/dashboard-tracker.ts';
+import {DashboardData,measuredChecks,providerWait,readPriority,repairEvidence,runNotFound,runStartedAt,ticketLink,ticketRelatedSteps,timedEvents} from '../src/dashboard/dashboard-data.ts';
+import {branchTickets,readProjectTrackerQueue} from '../src/dashboard/dashboard-tracker.ts';
+import {boundTicketIdentity} from '../src/contracts/ticket-binding.ts';
 import {rulesFacts,rulesFixture} from './dashboard-rules-fixture.ts';
 import {rulesView} from '../src/dashboard/dashboard-rules.ts';
 import {packageScript,readProjectRules,readProjectRulesSettled,rulesGitCalls,ruleChecks} from '../src/dashboard/dashboard-rules-data.ts';
@@ -47,8 +48,8 @@ import {terminalEvents} from '../src/work/temporal-workflow-reports.ts';
 import {codexLog} from '../src/dashboard/dashboard-activity.ts';
 import {windowsLongPathWarning} from '../src/platform/windows-long-paths.ts';
 import {checkRuns,checkTiming} from '../src/checks/check-budget.ts';
-import {attemptLabel,checkResults,dashboardTickets,ticketAttempts,ticketRuns,figure,goalStatus,graphNode,liveRows,nowBoard,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,projectGraphLayout,projectTickets,releaseFooter,staleness,statusHint,stepDuration,ticketFindings,trackerLinks} from '../tools/dashboard/view.js';
-import {dashboardWarnings,superagentPanel,superagentWarnings,warningSettleMs} from '../tools/dashboard/superagent-view.js';
+import {attemptLabel,checkResults,dashboardTickets,ticketAttempts,ticketRuns,figure,goalStatus,graphNode,liveRows,nowBoard,outcomeCase,outcomeStatus,ownerCases,graphLayout,pipelineLanes,projectBlocks,projectGraph,projectTickets,releaseFooter,staleness,statusHint,stepDuration,ticketFindings,trackerLinks} from '../tools/dashboard/view.js';
+import {dashboardWarnings,readableWarning,superagentPanel,superagentWarnings,warningSettleMs} from '../tools/dashboard/superagent-view.js';
 import {contractCheckRecord,projectPage,projectStats} from '../tools/dashboard/project-view.js';
 import {landTicket} from '../src/work/land-cli.ts';
 import {addGateSetup,openTickets,settleObservedTickets,settleTicket} from '../src/work/tickets.ts';
@@ -801,12 +802,12 @@ test('a connected chat whose session cannot be found shows as unreachable with o
   const page=text(queue.superagents.snapshot(now));
   assert.ok(page.includes('Chat unreachable'));
   assert.ok(!page.includes('Chat connected'));
-  assert.ok(page.some(line=>line.includes('crucible superagent connect --session "<current name>" --as lookout')));
+  assert.ok(page.some(line=>line.includes('crucible superagent connect --as lookout')));
   // One dashboard warning names the failure and the command; the detector sees the same line.
   const dashboard=withSuperagentDashboard(view,queue.superagents.snapshot(now));
   const warnings=dashboard.banners.filter(line=>line.startsWith('Superagent lookout chat is unreachable.'));
   assert.equal(warnings.length,1);
-  assert.match(warnings[0]!,/Claude Code session old-chat not found\..*crucible superagent connect --session "<current name>" --as lookout/);
+  assert.match(warnings[0]!,/Claude Code session old-chat not found\..*crucible superagent connect --as lookout/);
   assert.deepEqual(queue.chatUnreachableLines(),warnings);
 });
 
@@ -1131,6 +1132,7 @@ test('ticket tiles partition the retained tickets by phase and owner attention',
     {state:'running',step:'Integration check 2 of 3',bucket:'running'},
     {state:'waiting',step:'Waiting for CI',bucket:'running'},
     {state:'waiting',step:'Waiting for provider limit, resumes ~12:00',bucket:'running'},
+    {state:'waiting',step:'Waiting for the provider connection, next try ~12:00',bucket:'running'},
     {state:'waiting',step:'Leaving joint integration',bucket:'running'},
     {state:'waiting',step:'Waiting to resume',resumingAfterHold:true,bucket:'running'},
     {state:'waiting',step:'Waiting for CI',needsOwner:'recheck',bucket:'needs'},
@@ -1221,7 +1223,7 @@ test('the superagent panel reads connection, chat, backend, last contact, author
   const dead=superagentPanel(ended)!;
   assert.deepEqual([dead.agents[0]?.connected,dead.agents[0]?.unreachable],[false,true]);
   assert.equal(dead.down,'Superagent: not connected. lookout: Chat unreachable. Claude Code session Crucible owner chat not found. '+
-    'Reconnect it from the chat: crucible superagent connect --session "<current name>" --as lookout');
+    'Reconnect it from the chat: crucible superagent connect --as lookout');
   entry.chat!.failure='Message held by permission mode.';
   assert.equal(superagentPanel(ended)!.down,'Superagent: not connected. lookout: Chat unreachable. Message held by permission mode.');
   // A connected chat that has not reached Crucible for a day is not seen recently: the panel says so in one line.
@@ -1985,12 +1987,11 @@ test('the project graph draws every resolved dependency in retained tracker cycl
     const prerequisite=(index:number)=>(index+1)%length;
     const tracker={issues:issues.map((issue,index)=>({...issue,identity:issue.identity!,dependencies:[issues[prerequisite(index)]!.identity!]}))};
     const retained={...base,outcomes:issues.map((ticket,index)=>({...base.outcomes[0]!,key:String(index),ticket}))};
-    const {tickets}=projectTickets({running:[retained],needsYou:[],history:[]},'p',tracker);
-    const items=tickets.map(entry=>({key:entry.key,deps:entry.deps,queued:!entry.goal}));
     const expected=issues.map((issue,index)=>issues[prerequisite(index)]!.label+'>'+issue.label).sort();
-    for(const portrait of [false,true]){
-      const layout=projectGraphLayout(items,portrait);
-      assert.deepEqual(layout.edges.map(edge=>edge.from+'>'+edge.to).sort(),expected,`${length}-issue cycle, portrait=${portrait}`);
+    const graph=projectGraph({running:[retained],needsYou:[],history:[]},'p',tracker);
+    for(const width of [390,1156]){
+      const {links}=graphLayout(graph,{width,height:600,narrow:width===390});
+      assert.deepEqual(links.map(link=>link.from.label+'>'+link.to.label).sort(),expected,`${length}-issue cycle, ${width} px wide`);
     }
   }
 });
@@ -2022,12 +2023,14 @@ test('the project graph reads the configured tracker queue with priority fallbac
   assert.deepEqual(queue.issues.map(item=>item.label),['#41','#30','#38','#14','#10','#11','#1','#2','#3']);
   assert.deepEqual(queue.issues[3]!.dependencies,[queue.issues[4]!.identity]);
   assert.equal(queue.note,undefined);
-  assert.deepEqual(calls().map(({tool,args,stdin})=>[tool,args.slice(0,6),args.at(-1),stdin]),[1,2].map(page=>[
+  const lists=()=>calls().filter(call=>/\/issues$/.test(call.args[1]!));
+  assert.deepEqual(lists().map(({tool,args,stdin})=>[tool,args.slice(0,6),args.at(-1),stdin]),[1,2].map(page=>[
     'gh',['api','repos/acme/widgets/issues','--hostname','github.com','--method','GET'],'page='+page,'',
   ]));
+  assert.ok(calls().every(({args})=>args[0]==='api'&&args.includes('GET')));
   assert.deepEqual(await read('untracked'),{issues:[]});
   assert.match((await read('unknown')).note??'',/retained work/);
-  assert.equal(calls().length,2);
+  assert.equal(lists().length,2);
   assert.match((await read('p',{FAKE_TRACKER_FAIL:'fixture unavailable'})).note??'',/retained work/);
   writeFileSync(fixtures,'{}');
   assert.match((await read()).note??'',/retained work/);
@@ -2046,6 +2049,58 @@ test('the project graph reads the configured tracker queue with priority fallbac
   assert.deepEqual(azRead.args.slice(0,4),['devops','invoke','--area','wit']);
   assert.match((azRead.patch as unknown as {query:string}).query,/\[System.State\] NOT IN \([^)]*'Closed'[^)]*\).*\[System.AreaPath\] = 'Shop'/);
   assert.deepEqual(azRead.args.slice(-4),['--org','https://dev.azure.com/acme','--output','json']);
+});
+
+test('after a GitHub rename the queue stays readable and joins the tickets goals recorded under the old name (#1047)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-project-tracker-renamed-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const {env}=fakeTrackerTools(state),rows=join(state,'open-issues.json');
+  writeFileSync(rows,JSON.stringify([1,2].map(id=>({html_url:'https://github.com/acme/widgets/issues/'+id,title:'Issue '+id,body:id===2?'Depends on #1':''}))));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const project={id:'p',repo:state,target:'main',checks:[],tracker:{type:'github' as const,repo:'acme/widgets'}};
+  store.registerProject(project);
+  store.registerProject({...project,id:'behind',tracker:{type:'github',repo:'acme/gadgets'}});
+  const ticket={tracker:'github' as const,id:'1',url:'https://github.com/acme/gadgets/issues/1'};
+  store.claimTicket({intake:store.createIntake('p','Issue 1').id,outcome:'outcome',title:'Issue 1',ticket});
+  store.recordTicketLanding('p',ticket.url,{identity:'someone',at:new Date().toISOString()} as never);
+  store.close();
+  const read=(id:string,renamed:object)=>readProjectTrackerQueue(state,id,{...env,FAKE_GH_OPEN_ISSUES_FILE:rows,FAKE_GH_RENAMED:JSON.stringify(renamed)});
+  const queue=await read('p',{'acme/gadgets':'acme/widgets'});
+  assert.deepEqual(queue.issues.map(issue=>issue.label),['#1','#2']);
+  assert.equal(queue.issues[0]!.identity,boundTicketIdentity(ticket),'the goal and the queue show one ticket');
+  assert.equal(queue.issues[0]!.inProgressElsewhere,true,'and its landing still counts');
+  assert.deepEqual(queue.issues[1]!.dependencies,[boundTicketIdentity(ticket)]);
+  // The project still has the old name: GitHub lists the issues under the new one.
+  assert.deepEqual((await read('behind',{'acme/gadgets':'acme/widgets'})).issues.map(issue=>issue.label),['#1','#2']);
+  // The old name belongs to someone else now, so its ticket is another one.
+  assert.notEqual((await read('p',{})).issues[0]!.identity,boundTicketIdentity(ticket));
+});
+
+test('a branch name marks a ticket only when its number can mean one (#1049)',()=>{
+  const numbers=(branch:string)=>branchTickets(branch).map(({number,word})=>number+(word?':'+word:''));
+  for(const branch of ['work-12','work/12-login','issue-012','issues/12','ticket#12','gh-12','ab12','#12','fix/12','fix-12','feature/12','12'])
+    assert.deepEqual(numbers(branch),['12'],branch);
+  for(const branch of ['release/24','release/24-1','releases/2','version/3','2026-12-22','v2','feature/oauth2','node-24','main'])assert.deepEqual(numbers(branch),[],branch);
+  assert.deepEqual(numbers('feature/2-factor-login'),['2:factor']);
+  assert.deepEqual(numbers('fix/404-page'),['404:page']);
+  assert.deepEqual(numbers('12-fix-the-login-form'),['12:login']);
+});
+
+test('the queue marks a ticket In progress elsewhere for its branch, not for a number inside a name (#1049)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-project-tracker-branches-')),repo=join(state,'repo');
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  mkdirSync(repo);
+  const git=(...args:string[])=>execFileSync('git',['-c','user.name=T','-c','user.email=t@example.invalid',...args],{cwd:repo,stdio:'ignore',windowsHide:true});
+  git('init','-b','main');git('commit','--allow-empty','-m','base');
+  for(const branch of ['feature/2-factor-login','fix/404-page','release/24-1','7-reset-password','fix/8','work-9-anything'])git('branch',branch);
+  const {env}=fakeTrackerTools(state),rows=join(state,'open-issues.json');
+  writeFileSync(rows,JSON.stringify([[2,'Export the report'],[404,'Slow start'],[24,'Totals'],[7,'Reset a forgotten password'],[8,'Rounding'],[9,'Colors']]
+    .map(([id,title])=>({html_url:'https://github.com/acme/widgets/issues/'+id,title}))));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  store.registerProject({id:'p',repo,target:'main',checks:[],tracker:{type:'github',repo:'acme/widgets'}});
+  store.close();
+  const queue=await readProjectTrackerQueue(state,'p',{...env,FAKE_GH_OPEN_ISSUES_FILE:rows});
+  assert.deepEqual(queue.issues.filter(issue=>issue.inProgressElsewhere).map(issue=>issue.label),['#7','#8','#9']);
 });
 
 // #79: a shared Azure DevOps project is never listed whole. Without a scope the queue holds only the work items Crucible filed or bound,
@@ -2868,7 +2923,7 @@ test('contribution verdicts and an owner hold appear across dashboard views',t=>
   assert.equal(view.needsYou[0]?.need?.ticket,'#33');
   const block = projectBlocks(view,now)[0]!;
   assert.equal(block.line,'1 goal · 1 ticket in progress · 1 waiting · 1 needs you');
-  assert.equal(block.details,'32 of 35 tickets delivered');
+  assert.deepEqual([block.tickets,projectGraph(view,block.id).counts.find(item=>item.kind==='done')?.count],[35,32]);
   assert.deepEqual([block.nowCount,block.needsCount],[1,1]);
   assert.equal(figure(current,now),'4 of 7 delivered · 1 waiting for #33, #34');
   assert.equal(figure(current,now,true),'4 of 7 delivered');
@@ -3663,6 +3718,30 @@ test('a provider usage limit is a wait with its resume time, not a failure and n
   assert.match(view.next!,/resumes it automatically/);
 });
 
+test('a ticket without a connection to its provider waits and says when it tries again (#1109)',()=>{
+  const resumeAt = new Date(NOW+4*60_000).toISOString();
+  const view = goalView(goal({outcomes:[outcome({events:[event('Working',30),
+    event('Waiting',2,'a/developer',{detail:'Claude cannot be reached: API Error: Connection refused (ECONNREFUSED).',resumeAt,offline:true})]})]}),NOW);
+  assert.equal(view.state,'waiting');
+  assert.match(view.step,/^Waiting for the provider connection, next try ~\d\d:\d\d$/);
+  assert.equal(view.needsYou,false,'it goes on by itself');
+  assert.match(view.next!,/Nothing to do/);
+});
+
+test('the wait that a worker recorded reaches the dashboard until it ends (#1109)',t=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-wait-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const write=(name:string,value:object)=>writeFileSync(join(directory,name),JSON.stringify(value));
+  const since='2026-12-23T06:33:00.000Z',resumeAt='2026-12-23T06:34:00.000Z';
+  assert.equal(providerWait(directory),undefined);
+  write('provider-wait.json',{provider:'codex',reason:'unexpected status 503',offline:true,since,resumeAt,attempt:1});
+  assert.deepEqual(providerWait(directory),{stage:'Waiting',directory,at:since,detail:'Codex cannot be reached: unexpected status 503',offline:true,resumeAt});
+  write('provider-wait-ended.json',{attempt:1});
+  assert.equal(providerWait(directory),undefined);
+  write('provider-wait.json',{provider:'claude',reason:"You've hit your limit",attempt:2});
+  assert.deepEqual(providerWait(directory),{stage:'Waiting',directory,detail:"Provider usage limit: You've hit your limit"});
+});
+
 test('planning shows only the current goal’s bound tickets or its own title',()=>{
   const planning = goal({admitted:false,pending:true,outcomes:[],tickets:[]});
   const labels = (inputs:GoalFacts) => liveRows(goalView(inputs,NOW)).map(row=>[row.ticket,row.title]);
@@ -4139,7 +4218,7 @@ test('finished work is history, newest first per project; with nothing running t
 
 test('banners name an unreachable Temporal and a missing worker only while work is running',()=>{
   const running = goalView(goal(),NOW);
-  assert.match(dashboardView([running],{...context,health:{temporal:'down',worker:'down'}}).banners.join(),/Temporal is not reachable/);
+  assert.match(dashboardView([running],{...context,health:{temporal:'down',temporalAddress:'127.0.0.1:7262',worker:'down'}}).banners.join(),/Temporal is not reachable at 127\.0\.0\.1:7262; /);
   assert.match(dashboardView([running],{...context,health:{temporal:'up',worker:'down'}}).banners.join(),/No Factory worker is running/);
   assert.deepEqual(dashboardView([],{...context,health:{temporal:'up',worker:'down'}}).banners,[]);
   const stale = goalView(goal({unavailable:true}),NOW);
@@ -6041,7 +6120,6 @@ test('a ticket shows each judged invariant with its scope and the invariants lef
 test('the invariant titles are bound to the review: its retained input first, else ARCHITECTURE.md at the reviewed candidate, else none',async()=>{
   const {reviewedInvariants} = await import('../src/dashboard/dashboard-data.ts');
   const {ROLE_ASSIGNMENT,ROLE_EVIDENCE} = await import('../src/checks/invariant-verdict.ts');
-  const {execFileSync} = await import('node:child_process');
   const root = mkdtempSync(join(tmpdir(),'hf-dashboard-invariants-'));
   try {
     const repo = join(root,'repo'), git = (...args:string[]) => execFileSync('git',['-C',repo,'-c','user.name=t','-c','user.email=t@t.invalid',...args],{encoding:'utf8'}).trim();
@@ -8025,6 +8103,30 @@ test('project Stats count a cancelled ticket in a terminated goal as Cancelled',
   }
 });
 
+// #1130, live run day 6: the owner dropped one ticket of three, and the goal read "Delivery not confirmed" although the other two were merged.
+test('a goal whose undelivered tickets the owner cancelled says how it ended',()=>{
+  const ended=(keys:string[],cancelled:string[])=>goalView(goal({status:'COMPLETED',closedAt:at(1),aggregatePassed:false,
+    aggregateUnavailable:'Aggregate review needs every outcome delivered; blocked: range: blocked without a recorded reason',
+    outcomes:keys.map(key=>outcome({key,...(cancelled.includes(key)?{cancelled:true,receipt:{status:'Blocked'}}:{receipt:{status:'Delivered'}})}))}),NOW);
+  const some=ended(['sum','product','range'],['range']);
+  assert.deepEqual([some.state,some.result,some.step,some.needsYou],['stopped','completed','2 of 3 delivered, 1 cancelled',false]);
+  assert.equal(some.pipeline.find(step=>step.id==='final-review')?.note,'No final review, because a ticket was cancelled.');
+  const none=ended(['sum','range'],['sum','range']);
+  assert.deepEqual([none.result,none.step],['cancelled','Cancelled']);
+});
+
+// A ticket cancelled before it started leaves the final review of the others, so its verdict still counts (review of #1130).
+test('the final review of what a cancelled ticket left still says when it did not pass or could not run',()=>{
+  const ended=(fields:Partial<GoalFacts>)=>goalView(goal({status:'COMPLETED',closedAt:at(1),aggregatePassed:false,...fields,
+    outcomes:['sum','product','range'].map(key=>outcome({key,...(key==='range'?{cancelled:true,receipt:{status:'Cancelled'}}:{receipt:{status:'Delivered'}})}))}),NOW);
+  const rejected=ended({aggregateFindings:['product overwrites sum.']});
+  assert.deepEqual([rejected.result,rejected.step,rejected.needsYou],['blocked','Final review blocked',true]);
+  assert.match(rejected.headline??'',/did not pass: product overwrites sum/);
+  const unavailable=ended({aggregateUnavailable:'the provider limit was reached'});
+  assert.equal(unavailable.step,'2 of 3 delivered, 1 cancelled');
+  assert.equal(unavailable.pipeline.find(step=>step.id==='final-review')?.note,'Final review could not run: the provider limit was reached');
+});
+
 test('the project page links retained contract proof and explains coverage gaps',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-contract-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
@@ -8593,10 +8695,16 @@ test('dashboard warning ids distinguish exact text within and across conditions'
 
 type WarningElement={tag:string;attrs:Record<string,unknown>|null;children:(WarningElement|string|null|WarningElement[])[]};
 const warningElement=(tag:string,attrs:WarningElement['attrs'],...children:WarningElement['children']):WarningElement=>({tag,attrs,children});
-const warningMount=()=>({dataset:{},items:[] as WarningElement[],querySelector:()=>null,
+const warningMount=()=>({dataset:{},items:[] as WarningElement[],
   replaceChildren(...items:WarningElement[]){this.items=items;}});
-const warningChild=(mount:ReturnType<typeof warningMount>,tag:string)=>mount.items[0]?.children.find((child):child is WarningElement=>
-  !!child&&typeof child==='object'&&!Array.isArray(child)&&child.tag===tag);
+const warningPart=(element:WarningElement|undefined,tag:string):WarningElement|undefined=>{
+  for(const child of element?.children??[]){
+    if(!child||typeof child!=='object'||Array.isArray(child))continue;
+    const found=child.tag===tag?child:warningPart(child,tag);
+    if(found)return found;
+  }
+};
+const warningChild=(mount:ReturnType<typeof warningMount>,tag:string)=>warningPart(mount.items[0],tag);
 
 function fixtureWarningStorage(t:TestContext){
   const storage=new Map<string,string>();
@@ -8654,7 +8762,7 @@ test('a late watcher event keeps a dismissed dashboard warning hidden until it r
   render(time(6));
   assert.equal(mount.items.length,1);
   assert.equal(warningTime(),time(4),'watcher recording keeps the recurrence time');
-  assert.ok(mount.items[0]?.children.some(child=>typeof child==='object'&&child&&!Array.isArray(child)&&child.tag==='a'));
+  assert.ok(warningChild(mount,'a'));
 
   const handledId=snapshot(time(6)).bannerEvents?.[0];
   assert.ok(handledId);
@@ -8955,6 +9063,79 @@ test('cost budget banners produce one watcher event per scope and UTC day',t=>{
   assert.equal(notices().length,2);
 });
 
+
+test('a cost warning names the request, says what holds it once, and goes when the goal has ended (#1085)',t=>{
+ const state=mkdtempSync(join(tmpdir(),'crucible-readable-cost-banner-'));
+ const ledger=new CostLedger(join(state,'spend.sqlite'));
+ t.after(()=>{ledger.close();rmSync(state,{recursive:true,force:true});});
+ const id='47306317-f53b-400e-bab7-b86723c7ec29',scope:CostScope={state,project:'side',repository:'side',goal:id,role:'orchestrator'};
+ const policy={goal:{tokens:10}},at='2026-12-08T12:00:00Z';
+ const view={history:[{id,title:'Add repeat(text, n) to src/text.mjs'}]} as unknown as Partial<DashboardView>;
+ ledger.admit('first',scope,'claude',policy,at);
+ ledger.observe('first',[{input:6,output:2,cached:0,cacheCreation:0}],policy,at);
+ const shown=()=>costBanners(ledger,state,at).map(line=>readableWarning(line,view));
+ assert.deepEqual(shown(),['“Add repeat(text, n) to src/text.mjs” budget reached 80% of its limit.']);
+ // A request the page does not know keeps its ID, and other warnings stay as they are.
+ assert.match(readableWarning(costBanners(ledger,state,at)[0]!,{}),new RegExp(`^Goal ${id} budget`));
+ assert.equal(readableWarning('No Factory worker is running.',view),'No Factory worker is running.');
+
+ ledger.observe('first',[{input:8,output:2,cached:0,cacheCreation:0}],policy,at);
+ assert.equal(ledger.admit('second',scope,'claude',policy,at).admitted,false);
+ assert.deepEqual(shown(),['“Add repeat(text, n) to src/text.mjs” is held: its budget reached its limit. '+
+  '10 tokens recorded, 0 tokens left (1 invocation still in flight). Raise the budget and Re-check, or stop the goal.']);
+ assert.equal(costBanners(ledger,state,at,[],new Set([id])).length,1,'a goal that still holds work keeps its warning');
+ for(const hold of ledger.holds(state))ledger.clear(hold.id);
+ assert.deepEqual(costBanners(ledger,state,at,[],new Set([id])),[],'nothing is left to do about an ended goal');
+ // The budget also stopped the owner's own chat about the request. Closed, it holds nothing that anybody waits for once the request has ended.
+ assert.equal(ledger.admit('chat',scope,'claude',policy,at,true,undefined,'foreground:'+id).admitted,false);
+ assert.equal(costBanners(ledger,state,at).length,1);
+ assert.deepEqual(costBanners(ledger,state,at,[],new Set([id])),[]);
+ for(const hold of ledger.holds(state))ledger.clear(hold.id);
+
+ // One hold on the request's limit and on a role's share is one warning.
+ const shares={goal:{tokens:20},roleShares:{verifier:.5}},both:CostScope={...scope,goal:'both',role:'verifier'};
+ ledger.admit('fourth',both,'claude',shares,at);
+ ledger.observe('fourth',[{input:18,output:2,cached:0,cacheCreation:0}],shares,at);
+ assert.equal(ledger.admit('fifth',both,'claude',shares,at).admitted,false);
+ const twice=costBanners(ledger,state,at).filter(line=>line.includes('both'));
+ assert.equal(twice.length,1,twice.join('\n'));
+ assert.match(twice[0]!,/Goal both budget reached its limit[^]*Goal both verifier budget reached its limit/);
+
+ // A limit of another scope keeps its own sentence, so two limits never read as the same warning twice.
+ const held=(label:string)=>readableWarning(`Cost budget [2026-12-08/k] ${label} reached 80% of its limit. Goal ${id} is held. Project acme.web daily budget reached its limit. 10 tokens recorded.`,view);
+ assert.equal(held('Project acme.web daily budget'),'“Add repeat(text, n) to src/text.mjs” is held. Project acme.web daily budget reached its limit. 10 tokens recorded.');
+ assert.match(held(`Goal ${id} verifier budget`),/^“Add repeat\(text, n\) to src\/text.mjs” verifier budget reached 80% of its limit\. /);
+
+ // The next goal runs under the same missing price.
+ const dollars={goal:{usd:10}},unpriced={...scope,goal:'unpriced'};
+ ledger.admit('third',unpriced,'claude',dollars,at);
+ ledger.observe('third',[{model:'model-without-price',input:6,output:2,cached:0,cacheCreation:0}],dollars,at);
+ assert.match(costBanners(ledger,state,at,[],new Set([id,'unpriced'])).join(' '),/has no price for model-without-price/);
+});
+
+test('the spending warning of a delivered or discarded request leaves the dashboard (#1085)',async t=>{
+ const state=mkdtempSync(join(tmpdir(),'crucible-ended-cost-banner-'));
+ const {repo}=fixtureGit(state),store=new FactoryStore(join(state,'factory.sqlite'));
+ t.after(()=>{rmSync(state,{recursive:true,force:true});});
+ store.registerProject({id:'sample',repo,target:'main',checks:[]});
+ const discarded=store.createIntake('sample','Plan a report'),open=store.createIntake('sample','Plan another report');
+ const {id,revision,messages}=store.intake(discarded.id);
+ store.updateIntake(id,revision,{pending:false,messages:[...messages,{role:'assistant',content:'Which columns?'}]});
+ assert.ok((await retireIntake(store,store.intake(id),'discard')).ok);
+ store.close();
+ const ledger=new CostLedger(costLedgerFile(normalizedCostState(state))),policy={goal:{tokens:10}},at=new Date().toISOString();
+ for(const goal of [discarded.id,open.id]){
+  ledger.admit(goal,{state:normalizedCostState(state),project:'sample',repository:'sample',goal,role:'orchestrator'},'claude',policy,at);
+  ledger.observe(goal,[{input:6,output:2,cached:0,cacheCreation:0}],policy,at);
+ }
+ ledger.close();
+ const data=new DashboardData(state,'http://127.0.0.1:1');
+ try{
+  const warnings=(await data.refresh(undefined,undefined,{mode:'publish',readOnly:true})).banners.filter(line=>/^Cost budget/.test(line));
+  assert.equal(warnings.length,1,warnings.join('\n'));
+  assert.match(warnings[0]!,new RegExp(open.id));
+ }finally{data.close();}
+});
 
 test('the dashboard shows partly unknown spend on a cost hold',t=>{
  const state=mkdtempSync(join(tmpdir(),'crucible-partial-cost-banner-'));
@@ -9344,8 +9525,8 @@ test('starting a plan that waited for the go leaves Needs you and closes its pla
   const {ownerStartsPlan}=await import('../src/superagent/superagent-actions.ts');
   const worker=async()=>({address,namespace:'default',taskQueue});
   // The same owner start the `delegate` command runs.
-  const ownerDelegate=(id:string,revision:number)=>ownerStartsPlan(state,store,id,false,ownerStart=>
-    delegateTemporalIntake(store,state,id,revision,worker,client,undefined,false,ownerStart));
+  const ownerDelegate=(id:string,revision:number)=>ownerStartsPlan(state,store,id,false,()=>
+    delegateTemporalIntake(store,state,id,revision,worker,client,undefined,false,true));
   await ownerDelegate(settled.id,settled.revision);
   running(settled.id);
   assert.equal(openIntakeQuestion(store.intake(settled.id)),undefined);
@@ -9367,6 +9548,37 @@ test('starting a plan that waited for the go leaves Needs you and closes its pla
   running(goAhead.id);
   assert.equal(openIntakeQuestion(store.intake(goAhead.id)),undefined);
   assert.ok(!(await observe()).needsYou.some(goal=>goal.id===goAhead.id));
+
+  // #1125: a request for a plan only stays a plan after a "proceed" on its scope, and starts on the go-ahead for the plan itself.
+  const scoped=await plan(draft('Only plan the report, do not start it.').id,{message:'Scope: the report. Reply proceed, or correct it.',
+    ready:false,start:false,planOnly:true,ownerPending:true});
+  store.requestIntakeMessage(scoped.id,'proceed');
+  const keptPlan=await plan(scoped.id,{message:goAsk,ready:true,start:false,ownerPending:true});
+  assert.deepEqual([keptPlan.ready,keptPlan.start,keptPlan.deliveryStartAt,keptPlan.messages.at(-1)?.ownerPending],[true,false,undefined,true]);
+  assert.equal((await observe()).needsYou.find(goal=>goal.id===scoped.id)?.step,'Plan settled; waiting for your go');
+  store.requestIntakeMessage(scoped.id,'start');
+  const givenPlan=await plan(scoped.id,{message:goAsk,ready:true,start:false,planOnly:true,ownerPending:true});
+  assert.deepEqual([givenPlan.start,givenPlan.planOnly,givenPlan.messages.at(-1)?.ownerPending],[true,undefined,false]);
+
+  // What a superagent answers never ends the plan-only request, also when the planner would start on it.
+  const answers=(id:string,message:string)=>store.requestIntakeMessage(id,message,{revision:store.intake(id).revision,backend:null,superagent:{key:'answer-1',start:false}});
+  const relayed=await plan(draft('Only plan the export, do not start it.').id,{message:'Which file?',ready:false,start:false,planOnly:true,ownerPending:true});
+  answers(relayed.id,'Proceed. Put it in export.md.');
+  const relayedPlan=await plan(relayed.id,{message:goAsk,ready:true,start:true,ownerPending:true});
+  assert.deepEqual([relayedPlan.start,relayedPlan.planOnly],[false,true]);
+  answers(relayed.id,'start');
+  assert.equal((await plan(relayed.id,{message:goAsk,ready:true,start:true,ownerPending:true})).start,false);
+  // A "yes" to a question inside the settled plan starts nothing; a "yes" that the planner reads as the start does.
+  store.requestIntakeMessage(relayed.id,'yes');
+  assert.equal((await plan(relayed.id,{message:'The README is in it. Not started.',ready:true,start:false,planOnly:true,ownerPending:true})).start,false);
+  // A go-ahead whose planning turn failed is taken back by the owner's next words.
+  const given=store.requestIntakeMessage(relayed.id,'start');
+  store.updateIntake(given.id,given.revision,{pending:false,ready:false,start:false,lastError:'The planner stopped.'});
+  store.requestIntakeMessage(relayed.id,'No, leave it a plan.');
+  const left=await plan(relayed.id,{message:goAsk,ready:true,start:false,ownerPending:true});
+  assert.deepEqual([left.start,left.planOnly],[false,true]);
+  store.requestIntakeMessage(relayed.id,'yes');
+  assert.equal((await plan(relayed.id,{message:'Starting it.',ready:true,start:true,ownerPending:false})).start,true);
 
   // A question the Orchestrator leaves open while it starts on its own stays answerable.
   const question='Starting the report change. Which export format should the next stage support?';
@@ -9410,6 +9622,48 @@ test('a restart\'s Temporal and worker warnings and a server that stops answerin
   dashboardWarnings(mount,warningElement,quiet,{now:NOW+2*warningSettleMs,offline});
   assert.match(shown(),/not answering/);
   assert.doesNotMatch(shown(),/has not refreshed/);
+});
+
+test('a state that stops the work gives the header its words once it lasts, comes first, and stays when its warning is hidden (#1104)',t=>{
+  fixtureWarningStorage(t);
+  const mount=warningMount(),at=new Date(NOW).toISOString();
+  const worker='No Factory worker is running for this state. To start it, run crucible run.';
+  const temporal='Temporal is not reachable at 127.0.0.1:7233; progress shown is the last confirmed state. Start the Temporal compose stack.';
+  const idle=fixtureStates(NOW).idle!;
+  const brief=({listed,serious,trouble}:ReturnType<typeof dashboardWarnings>)=>({texts:listed.map(({text})=>text),serious,trouble});
+  const look=(banners:string[],now:number,hidden?:(left:ReturnType<typeof dashboardWarnings>)=>void)=>
+    brief(dashboardWarnings(mount,warningElement,{...idle,at:new Date(now).toISOString(),banners},{now,hidden}));
+  assert.deepEqual(look(['Fixture warning'],NOW),{texts:['Fixture warning'],serious:false,trouble:''});
+  assert.deepEqual(look(['Fixture warning',worker],NOW),{texts:['Fixture warning'],serious:false,trouble:''},'a restart passes');
+  const settled=NOW+warningSettleMs;
+  let left:ReturnType<typeof look>|undefined;
+  assert.deepEqual(look(['Fixture warning',worker],settled,now=>{left=brief(now);}),
+    {texts:[worker,'Fixture warning'],serious:true,trouble:'Worker down'});
+  (warningChild(mount,'button')?.attrs?.onclick as ()=>void)();
+  assert.deepEqual(left,{texts:['Fixture warning'],serious:false,trouble:'Worker down'});
+  look(['Fixture warning',worker,temporal],settled);
+  assert.equal(look(['Fixture warning',worker,temporal],settled+warningSettleMs).trouble,'Temporal down','the first cause names the state');
+  assert.deepEqual(look([],settled+warningSettleMs),{texts:[],serious:false,trouble:''});
+  // The worker stays down while its warning changes its words: the header does not go back to Online, hidden or not.
+  const waiting='No Factory worker is running for this state. Waiting to retry the Factory worker restart.';
+  const later=settled+3*warningSettleMs;
+  look([worker],later);
+  look([worker],later+warningSettleMs);
+  assert.deepEqual(look([waiting],later+warningSettleMs+1000),{texts:[waiting],serious:true,trouble:'Worker down'});
+  (warningChild(mount,'button')?.attrs?.onclick as ()=>void)();
+  assert.equal(look([worker],later+warningSettleMs+2000).trouble,'Worker down');
+  assert.equal(look([],later+warningSettleMs+3000).trouble,'');
+  assert.equal(look([worker],later+warningSettleMs+4000).trouble,'','a new stop waits its own minute');
+  // The page is served, and its state is old: one warning whose words stand still, so Hide holds.
+  const old=(now:number)=>dashboardWarnings(mount,warningElement,{...idle,at,banners:[]},{now,refreshedAt:at});
+  const first=old(NOW+60_000),next=old(NOW+61_000);
+  assert.deepEqual([brief(first).trouble,first.listed.length,next.listed[0]?.key],['Out of date',1,first.listed[0]?.key]);
+  (warningChild(mount,'button')?.attrs?.onclick as ()=>void)();
+  assert.deepEqual(brief(old(NOW+62_000)),{texts:[],serious:false,trouble:'Out of date'});
+  // It also holds when the last refresh moves on, and through the quiet reconnect after a tab switch (#960).
+  dashboardWarnings(mount,warningElement,{...idle,at,banners:[]},{now:NOW+63_000,refreshedAt:new Date(NOW+63_000).toISOString(),quiet:true});
+  const moved=dashboardWarnings(mount,warningElement,{...idle,at,banners:[]},{now:NOW+90_000,refreshedAt:new Date(NOW+50_000).toISOString()});
+  assert.deepEqual(brief(moved),{texts:[],serious:false,trouble:'Out of date'});
 });
 
 test('a single warning can be handled on a read-only dashboard connection',t=>{
@@ -9639,6 +9893,92 @@ test('a start refused for a goal it depends on waits on that goal, never shows p
   assert.equal(returned.messages.at(-1)?.ownerPending,true);
   // The question is the owner's: nothing waits any more, so the dashboard asks instead of showing a wait.
   assert.equal(deliveryState(returned).kind,'idle');
+});
+
+/** A GitHub project whose issues a teammate can hold; a start stops at the Worker, since these tests are about what happens before it. */
+async function takenTicketFixture(t:TestContext,assigned:Record<string,string[]>){
+  const state=mkdtempSync(join(tmpdir(),'hf-taken-ticket-')),{repo}=fixtureGit(state),tracker=fakeTrackerTools(state);
+  const store=new FactoryStore(join(state,'factory.sqlite')),file=join(state,'calls.jsonl.gh.assigned');
+  const names=['GH_EXECUTABLE','FAKE_TRACKER_LOG'],prior=names.map(name=>[name,process.env[name]] as const);
+  for(const name of names)process.env[name]=tracker.env[name as keyof typeof tracker.env];
+  const data=new DashboardData(state,'http://127.0.0.1/','',()=>undefined);
+  data.observeTemporal=async()=>{};
+  t.after(()=>{
+    for(const [name,value] of prior)if(value===undefined)delete process.env[name];else process.env[name]=value;
+    data.close();store.close();rmSync(state,{recursive:true,force:true});
+  });
+  store.registerProject({id:'fixture',repo,target:'main',checks:[],tracker:{type:'github',repo:'acme/widgets'}});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href) as {delegateTemporalIntake:(...args:unknown[])=>Promise<unknown>};
+  const assign=(holders:Record<string,string[]>)=>writeFileSync(file,JSON.stringify(holders));
+  assign(assigned);
+  return {state,store,assign,assigned:()=>JSON.parse(readFileSync(file,'utf8')) as Record<string,string[]>,
+    start:(id:string,ownerStart=false)=>delegateTemporalIntake(store,state,id,store.intake(id).revision,async()=>{throw Error('No Worker here');},undefined,undefined,false,ownerStart),
+    shown:async(id:string)=>(await data.refresh(undefined,undefined,{readOnly:true})).needsYou.find(goal=>goal.id===id)};
+}
+const takenQuestion=(who:string)=>`Plan settled, but it has not started: ${who}, who may already be working on it. Start it anyway, or discard the plan.`;
+
+test('a plan whose ticket a teammate has returns to its owner and starts only on their word (#1113)',async t=>{
+  const {store,assign,assigned,start,shown}=await takenTicketFixture(t,{12:['bob']});
+  const created=store.createIntake('fixture','Fix the totals');
+  const request={namespace:'fixture',taskQueue:'fixture',address:'127.0.0.1:7233',revision:created.revision,workflowType:'intakeTurnWorkflow' as const,fingerprint:'planning'};
+  assert.ok(store.claimTemporalStart(created.id,store.recordTemporalAdmission(created.id,request).workflowId));
+  const time=Date.now().toString(16).padStart(12,'0');
+  store.recordTemporalAdmission(created.id,request,time.slice(0,8)+'-'+time.slice(8)+'-7000-8000-'+randomBytes(6).toString('hex'));
+  store.updateIntake(created.id,created.revision,{ready:true,pending:false,start:true,temporalBackend:{commands:{},frozenPermissions:true},
+    messages:[...store.intake(created.id).messages,{role:'assistant',content:'Plan settled.',ownerPending:false}],
+    brief:{outcome:caseOutcome('Fix the totals','Verified'),acceptance:['Verified'],dependencies:[],ticket:{ref:'#12'}}});
+  const intake=()=>store.intake(created.id),question=takenQuestion('#12 is assigned to bob');
+  await assert.rejects(start(created.id),{message:question});
+  assert.equal(intake().start,false);
+  assert.deepEqual(assigned(),{12:['bob']},'the issue stays with the teammate');
+  assert.equal((await shown(created.id))?.question,question,'the dashboard asks the owner');
+  // Asking again without a word from the owner starts nothing and does not repeat the question.
+  await assert.rejects(start(created.id),{message:question});
+  assert.equal(intake().messages.filter(message=>message.content===question).length,1);
+  // The owner saw bob's name. Someone else on the issue is a new question.
+  assign({12:['bob','carol']});
+  await assert.rejects(start(created.id,true),{message:takenQuestion('#12 is assigned to bob and carol')});
+  await assert.rejects(start(created.id,true),/No Worker here/);
+  assert.equal(intake().start,true);
+  assert.equal(intake().messages.at(-1)?.ownerPending,false,'the owner answered');
+  assert.deepEqual(assigned(),{12:['bob','carol','crucible']});
+  // The automatic retry of a start that failed does not ask again, also where the assignment went wrong.
+  assign({12:['bob','carol']});
+  await assert.rejects(start(created.id),/No Worker here/);
+});
+
+test('a submitted plan with two taken tickets asks about each teammate once, on the dashboard too (#1113)',async t=>{
+  const {store,assign,assigned,start,shown}=await takenTicketFixture(t,{12:['bob']});
+  const item=(key:string,ref:string,index:number)=>({key,outcome:caseOutcome('Export '+key,key),acceptance:[key],covers:[index],dependencies:[],ticket:{ref}});
+  // A submitted brief has no planning turn, so nothing but this question brings it to the dashboard.
+  const {id,revision}=store.createIntake('fixture','Export the report',{backend:{commands:{},frozenPermissions:true},
+    brief:{outcome:'Export the report',acceptance:['csv','json'],dependencies:[]}});
+  store.updateIntake(id,revision,{plan:[item('csv','#12',0),item('json','#13',1)]});
+  await assert.rejects(start(id,true),{message:takenQuestion('#12 is assigned to bob')});
+  assert.deepEqual(assigned(),{12:['bob']},'#13 stays free while the owner decides');
+  const view=await shown(id);
+  assert.equal(view?.question,takenQuestion('#12 is assigned to bob'));
+  assert.ok(view?.actions.includes('start'));
+  // Carol takes the other ticket before the owner answers: one more question, and bob is not asked about again.
+  assign({12:['bob'],13:['carol']});
+  await assert.rejects(start(id,true),{message:takenQuestion('#13 is assigned to carol')});
+  await assert.rejects(start(id,true),/No Worker here/);
+  assert.deepEqual(assigned(),{12:['bob','crucible'],13:['carol','crucible']});
+});
+
+test('continued dependent tickets that a teammate has keep the question and its name on the dashboard (#1113)',async t=>{
+  const {store,start,shown}=await takenTicketFixture(t,{12:['bob']});
+  // The earlier goal handed its ticket on, so only the binding names it.
+  const {id}=store.createIntake('fixture','Continue dependent tickets after g1 delivered.',{backend:{commands:{},frozenPermissions:true},
+    brief:{outcome:caseOutcome('Export','Verified'),acceptance:['Verified'],dependencies:[]},continuation:{continuedDependantsOf:'g1',notes:'',sources:[]}});
+  store.claimTicket({intake:id,outcome:'outcome',title:'Export',created:true,ticket:{tracker:'github',id:'12',url:'https://github.com/acme/widgets/issues/12'}});
+  assert.equal((await shown(id))?.step,'Dependent tickets ready to start');
+  await assert.rejects(start(id,true),{message:takenQuestion('#12 is assigned to bob')});
+  const view=await shown(id);
+  assert.equal(view?.question,takenQuestion('#12 is assigned to bob'));
+  assert.deepEqual(view?.needs?.map(need=>need.kind),['question']);
 });
 
 test('an escalation of a delivered goal ending is closed in the superagent dashboard snapshot (public #50)',async t=>{
@@ -9934,14 +10274,14 @@ test('Rules Deliveries and Health list every configured check with its tool, res
   assert.equal(refunds!.label,'#151');
   assert.deepEqual(refunds!.rules.map(item=>[item.id,item.mark]),[['LEDGER-001','sent-back'],['LEDGER-002','held'],['BILLING-001','held'],['1','held']]);
   assert.deepEqual(refunds!.checks.map(check=>[check.name,check.result,check.round]),[
-    ['lint','passed',undefined],['LEDGER-001 append test','fixed',1],['coverage','passed',undefined],['mutation','passed',undefined],['integration','passed',undefined]]);
+    ['lint','passed',undefined],['LEDGER-001 append test','fixed',1],['coverage','passed',undefined],['mutation','passed',undefined],['integration','passed',undefined],['GitHub Actions','passed',undefined]]);
   assert.equal(refunds!.checks[0]!.script,'eslint src --max-warnings 0');
   assert.deepEqual(refunds!.coverage,{lines:84,minimum:80,format:'lcov'});
   assert.deepEqual(refunds!.mutation,{survivors:0,maxSurvivors:1});
   assert.equal(view.deliveries.find(item=>item.label==='#149')!.checks.find(check=>check.name==='integration')!.result,'flaky');
   assert.equal(view.deliveries.find(item=>item.label==='#144')!.mutation,'not configured');
   const stats=new Map(view.health.checks.map(check=>[check.name,check]));
-  assert.deepEqual([...stats.keys()],['lint','LEDGER-001 append test','coverage','mutation','integration']);
+  assert.deepEqual([...stats.keys()],['lint','LEDGER-001 append test','coverage','mutation','integration','GitHub Actions']);
   // A check that never failed shows 0, not nothing.
   assert.deepEqual(['lint','LEDGER-001 append test','mutation','integration'].map(name=>[stats.get(name)!.runs,stats.get(name)!.failures,stats.get(name)!.flaky]),
     [[9,0,0],[9,1,0],[7,0,0],[9,0,1]]);

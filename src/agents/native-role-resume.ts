@@ -1,4 +1,4 @@
-import {existsSync,readFileSync,realpathSync} from 'node:fs';
+import {existsSync,readFileSync} from 'node:fs';
 import {isAbsolute,join} from 'node:path';
 import type {FactoryStore} from '../store.ts';
 import type {HerdrAdapter,Invocation} from './herdr.ts';
@@ -6,8 +6,10 @@ import {validBackendVersion} from './backend-preflight.ts';
 import {nativeWorkerJournalPath} from './native-worker.ts';
 import {claudeTranscriptPath} from './claude-worker.ts';
 import type {CliBackend} from './backend-config.ts';
+import {realIdentity} from '../platform/path-identity.ts';
 
-const samePath=(a:string,b:string)=>realpathSync.native(a).toLowerCase()===realpathSync.native(b).toLowerCase();
+// Only Windows paths ignore case.
+const samePath=(a:string,b:string)=>realIdentity(a)===realIdentity(b);
 
 /** Existing job history supplies assignment/role provenance; provider files alone cannot. */
 export async function retainedNativeRoleSession(history:ReturnType<FactoryStore['history']>,role:'developer'|'verifier',cwd:string,

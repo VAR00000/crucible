@@ -1,0 +1,1 @@
+- Linux: setup no longer takes its own short-lived helpers for users of its folder. It sometimes refused a fresh installation as "in use" and named only a process number; now it names the program that is in the way (#1116).

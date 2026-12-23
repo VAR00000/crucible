@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
 import { HerdrAdapter, readInvocationResult, type Invocation } from '../src/agents/herdr.ts';
+import {ROLE_PROCESS_KILLED} from '../src/agents/role-process.ts';
 import { processIdentity } from '../src/platform/process-identity.ts';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -381,6 +382,9 @@ test('historical containment remains reconciled when its wrapper PID now identif
   const before=processIdentity(process.pid);
   assert.deepEqual(await adapter.observe({id:f.id,address:`retained:${f.id}`,directory:f.directory}),{state:'completed',exitCode:0});
   assert.equal(processIdentity(process.pid),before,'Historical cleanup must never target the foreign process now using the recorded PID');
+  // The wrapper lived on and recorded that the system ended its CLI: the role is gone, as after a power-off (#1115).
+  writeFileSync(join(f.directory,'result.json'),JSON.stringify({id:f.id,exitCode:-1,failure:'RoleProcessKilled: Claude Code was ended from outside',failureCode:ROLE_PROCESS_KILLED}));
+  assert.deepEqual(await adapter.observe({id:f.id,address:`retained:${f.id}`,directory:f.directory}),{state:'interrupted'});
  }finally{await f.cleanup();}
 });
 

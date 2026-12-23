@@ -8,6 +8,12 @@ import {GitDelivery} from '../src/project/git.ts';
 import {criteriaReminder,invariantFindings,listInvariants,missingInvariants,ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment} from '../src/checks/invariant-verdict.ts';
 import {roleReminder,FORMAT_REMINDER} from '../src/checks/role-result.ts';
 import {validateIntakeReply} from '../src/work/planning.ts';
+import {applyCasePlanning} from '../src/checks/case-dispatch.ts';
+import {currentRuleNumbers} from '../src/checks/architecture.ts';
+import {prepareRootAssignment} from '../src/temporal/root-assignment.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {testModel} from '../src/install/test-model.ts';
+import type {Intake} from '../src/store.ts';
 
 type Verdict={pass:boolean;status:string;findings:string[]};
 const activities:string='../src/temporal/activities.mjs';
@@ -57,6 +63,65 @@ test('intake may mark the recorded invariants an outcome changes; anything else 
   assert.equal(reply(undefined).brief!.changesDecision,undefined);
   assert.equal(reply([]).brief!.changesDecision,undefined,'the schema default [] changes nothing');
   assert.throws(()=>reply(['2']),/changesDecision/);assert.throws(()=>reply([0]),/changesDecision/);
+});
+
+test('an approved rule change follows its rule when the numbers shift, and never passes to another rule (#1048)',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-invariant-shift-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const repo=join(root,'repo'),git=new GitDelivery();mkdirSync(repo);
+  await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','T');await git.command(repo,'config','user.email','t@example.invalid');
+  const commit=async(...rules:string[])=>{
+    writeFileSync(join(repo,'ARCHITECTURE.md'),'## Invariants\n'+rules.map((rule,index)=>`${index+1}. ${rule}\n`).join(''));
+    await git.command(repo,'add','.');await git.command(repo,'commit','-m','rules');
+  };
+  const cents='**Amounts are integer cents.** Never a float.',audit='**Every change is audited.** No exceptions.',names='**Names are unique.** Per project.';
+  await commit(names,cents,audit);
+  const project={id:'p',repo,target:'main',checks:[{name:'contract',kind:'test' as const,executable:'node',args:['--test']}],planning:{requireCaseBlock:false}};
+  const draft={id:'intake',project:'p',messages:[{role:'user' as const,content:'Use floats for statistics'}]} as unknown as Intake;
+  const answer=validateIntakeReply({message:'m',notes:'n',ready:true,start:false,brief:{outcome:'Use floats for statistics',acceptance:['Uses floats'],dependencies:[],changesDecision:[2]}},false);
+  const planned=applyCasePlanning(project,draft,answer);
+  const copilot={cli:'copilot' as const,model:testModel.modelId,reasoning:'low' as const};
+  let run=0;
+  const assigned=async(brief:Intake['brief'],plan?:Intake['plan'],planKey?:string)=>{
+    const [author,,review]=await prepareRootAssignment({...draft,ready:true,pending:false,notes:'',instructions:captureInstructions(root),brief,plan},project,
+      {id:'ticket-'+ ++run,planKey,directory:join(root,'ticket-'+run),base:await git.target(project),
+        backend:{configuration:{version:1,roles:{orchestrator:copilot,developer:copilot,verifier:copilot}},commands:{copilot:{executable:'fixture-copilot',args:[]}}} as never});
+    const developer=suppliedAssignment(author.stdin)!,verifier=suppliedAssignment(review!.invocation.stdin)!;
+    assert.deepEqual(developer.changesDecision,verifier.changesDecision);
+    return {numbers:developer.changesDecision,context:String(developer.context??'')};
+  };
+  assert.deepEqual((await assigned(planned.brief)).numbers,[2]);
+  // A rule is added in front before the owner says go. The planning turn for the go repeats the number it was approved under.
+  await commit(names,audit.replace('No exceptions.','Always.'),cents,'**Dates are UTC.**');
+  const go=applyCasePlanning(project,{...draft,brief:planned.brief},{...answer,start:true});
+  assert.deepEqual((await assigned(go.brief)).numbers,[3],'the approval stays with the amounts rule');
+  // A plan made now names the number of now.
+  const later=applyCasePlanning(project,{...draft,brief:planned.brief},{...answer,brief:{...answer.brief!,changesDecision:[3]}});
+  assert.deepEqual((await assigned(later.brief)).numbers,[3]);
+  // The rule is gone: its number belongs to a rule nobody approved to change.
+  await commit(names,audit);
+  const gone=await assigned(planned.brief);
+  assert.equal(gone.numbers,undefined);
+  assert.match(gone.context,/no longer has the rule \*\*Amounts are integer cents\.\*\* that this ticket was approved to change/);
+  // Another goal put a rule of its own in the place of the approved one.
+  await commit(names,'**Amounts are decimals.**',audit);
+  assert.equal((await assigned(planned.brief)).numbers,undefined);
+  // A ticket this one waits for may change the rule, so new text in its place is that ticket's work. Any other ticket proves nothing.
+  const item=(key:string,dependencies:string[],changesDecision?:number[])=>({key,outcome:key,acceptance:['Uses floats'],covers:[0],dependencies,...(changesDecision?{changesDecision}:{})});
+  const second=(...plan:ReturnType<typeof item>[])=>assigned(planned.brief,plan as Intake['plan'],'second');
+  assert.deepEqual((await second(item('first',[],[2]),item('between',['first']),item('second',['between'],[2]))).numbers,[2]);
+  assert.equal((await second(item('first',[],[2]),item('second',[],[2]))).numbers,undefined);
+  // The ticket's own agreed document removes the rule: nothing took it away from the ticket.
+  await commit(names,cents,audit);
+  const own=await assigned({...planned.brief!,documents:[{path:'ARCHITECTURE.md',content:`## Invariants\n1. ${names}\n2. ${audit}\n`}]} as Intake['brief']);
+  assert.equal(own.numbers,undefined);
+  assert.doesNotMatch(own.context,/no longer has the rule/);
+  // It rewrites the rule: the approval covers the new text.
+  const rewrite=[{path:'ARCHITECTURE.md',content:`## Invariants\n1. ${names}\n2. **Amounts are decimals.**\n3. ${audit}\n`}];
+  assert.deepEqual((await assigned({...planned.brief!,documents:rewrite} as Intake['brief'])).numbers,[2]);
+  await commit(names,'**Amounts are decimals.**',audit);
+  // A goal planned by an earlier release has no names and keeps its numbers.
+  assert.deepEqual((await assigned({...planned.brief!,numberedRules:undefined})).numbers,[2]);
+  assert.deepEqual(currentRuleNumbers([7],[{index:1,name:'a'}],[{index:1,name:'a'}]),{numbers:[7],gone:[]},'a named rule has its own number');
 });
 
 test('a verdict is rejected for a violated, unflagged, unrecorded or missing invariant whatever pass says',async t=>{

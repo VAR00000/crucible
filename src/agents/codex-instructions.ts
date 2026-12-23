@@ -1,10 +1,11 @@
-import {openSync,closeSync,readSync,fstatSync,statSync,realpathSync} from 'node:fs';
+import {openSync,closeSync,readSync,fstatSync,statSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {isAbsolute} from 'node:path';
 import type {CodexNotification} from './codex-connection.ts';
 import {nativeAgentPrompt} from '../contracts/engineering-skills.ts';
 import {validBackendVersion} from './backend-preflight.ts';
 import type {FactoryStore,Intake,NativeFrontend} from '../store.ts';
+import {realIdentity} from '../platform/path-identity.ts';
 
 const identity=(stat:{dev:number;ino:number;birthtimeMs:number})=>`${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
 export interface CodexInstructionSource {session:string;path:string;start:number;identity:string}
@@ -28,12 +29,14 @@ function header(fd:number){
  }
 }
 
+// Only Windows paths ignore case.
+
 export function readCodexResumeRollout(path:string,session:string,cwd:string,prefix?:{identity:string;bytes:number;sha256:string}){
  const fd=openSync(path,'r');
  try{
   const row=header(fd),metadata=row?.payload;
   if(row?.type!=='session_meta'||metadata?.id!==session||!validBackendVersion(metadata.cli_version)||
-    typeof metadata.cwd!=='string'||realpathSync.native(metadata.cwd).toLowerCase()!==realpathSync.native(cwd).toLowerCase())
+    typeof metadata.cwd!=='string'||realIdentity(metadata.cwd)!==realIdentity(cwd))
    throw Error('Native Codex rollout identity does not match the required thread and workspace');
   const before=fstatSync(fd),sha=createHash('sha256'),prefixSha=prefix&&createHash('sha256'),buffer=Buffer.alloc(64*1024);
   if(prefix&&(prefix.identity!==identity(before)||!Number.isSafeInteger(prefix.bytes)||prefix.bytes<1||prefix.bytes>before.size))

@@ -99,7 +99,7 @@ test('PowerShell PATH dispatches intake to a worker started with Git Bash PATH',
   }
 });
 
-test('CLI recovery starts, reuses and replaces the owned native Temporal worker', { skip: herdrCoreSkip || (process.platform !== 'win32' && 'Runner worker replacement is a Windows operation (worker-startup.mjs replaces old-protocol workers only on win32)') }, async () => {
+test('CLI recovery starts, reuses and replaces the owned native Temporal worker', { skip: herdrCoreSkip }, async () => {
   const core = process.env.HERDR_CORE_PATH;
   assert.ok(core, 'Native recovery needs the verified Herdr Core executable');
   const root = mkdtempSync(join(tmpdir(), 'hf-temporal-startup-'));

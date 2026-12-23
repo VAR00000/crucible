@@ -24,7 +24,7 @@ Open **Projects** to see the dependency edge. The second ticket waits for its pr
 
 ## 3. Follow the candidate
 
-The Developer for CSV generation works in an isolated worktree. The implementation can use focused tests for individual records, quoting and access rules. The independent Verifier reads the candidate and checks it against the ticket. The runtime runs the project's fast checks and holds the full tier for integration.
+The Developer for CSV generation works in an isolated worktree. The implementation can use focused tests for individual records, quoting and access rules. The runtime runs the project's checks on the candidate, fast and full. The independent Verifier then reads the candidate and checks it against the ticket. The full tier runs again at integration.
 
 In **Now**, tap the ticket to see the current role, its recent activity and the pipeline. An actionable finding, such as missing CSV escaping, goes back to the Developer for repair and another assessment.
 

@@ -46,11 +46,17 @@ export function restoreTemporalNativeEnvironment(environment:Record<string,strin
  }
 }
 
+/** A Linux Core terminal does not get the caller's variables: without this a launch there would use another job directory. */
+const linuxJobOverride=(environment:NodeJS.ProcessEnv):Record<string,string>=>{
+ const jobs=process.platform==='linux'&&environment.CRUCIBLE_LINUX_JOB_DIRECTORY;
+ return jobs?{CRUCIBLE_LINUX_JOB_DIRECTORY:resolve(jobs)}:{};
+};
+
 /** The settings writeNativeLaunch restores in an invocation, for a probe that must see the same environment. */
 export function nativeProbeEnvironment(environment:NodeJS.ProcessEnv=process.env):Record<string,string|null>{
  const selected=nativeLaunchEnvironment(environment);
  return {...selected,PATHEXT:nativeEnvironmentValue(environment,'PATHEXT')??null,
-  [machineLeasesSetting]:selected[machineLeasesSetting]??null,[readGuardSetting]:selected[readGuardSetting]??null};
+  [machineLeasesSetting]:selected[machineLeasesSetting]??null,[readGuardSetting]:selected[readGuardSetting]??null,...linuxJobOverride(environment)};
 }
 
 export function completeNativeLaunchEnvironment(environment:NodeJS.ProcessEnv=process.env):Record<string,string|null>{
@@ -174,9 +180,9 @@ export function nativeChildEnvironment(environment:NodeJS.ProcessEnv=process.env
 
 /** Herdr's service owns process creation; restore caller settings before importing factory code in that same process. */
 export function writeNativeLaunch(file:string,entry:string,args:string[],environment:NodeJS.ProcessEnv=process.env,complete=false):string{
- const selected=complete?completeNativeLaunchEnvironment(environment):{
+ const selected={...(complete?completeNativeLaunchEnvironment(environment):{
   ...nativeLaunchEnvironment(environment),PATHEXT:nativeEnvironmentValue(environment,'PATHEXT')??null,
- };
+ }),...linuxJobOverride(environment)};
  const target=resolve(entry),launcher=(captured:Record<string,string|null>)=>`const environment=${JSON.stringify(captured)};
  for(const [name,value] of Object.entries(environment)){if(value===null)delete process.env[name];else process.env[name]=value;}
  process.argv=${JSON.stringify([process.execPath,target,...args])};await import(${JSON.stringify(pathToFileURL(target).href)});

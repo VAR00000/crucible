@@ -52,7 +52,7 @@ export function retainedGoalCapture(state:string,intake:Intake):{intake:Intake;p
     if(binding&&createHash('sha256').update(bytes).digest('hex')!==binding.sha256)return;
     const {intake:approved,project}=JSON.parse(bytes.toString('utf8')) as {intake:Intake;project:Project};
     if(approved.id===intake.id&&approved.project===intake.project&&approved.revision===revision&&project.id===intake.project)
-      return {intake:approved,project};
+      return {intake:approved,project:intake.movedTo?{...project,...intake.movedTo}:project};
   }catch{/* The retained capture is unavailable. */}
 }
 

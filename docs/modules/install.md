@@ -18,3 +18,8 @@ check: test/state-migration.test.ts "a failed move or link leaves everything in 
 check: test/project-removal.test.ts "removing a project deletes every record of it and its goals, and leaves a second project on the same repository untouched"
 check: test/project-removal.test.ts "untracked and ignored files in a worktree are listed and refused up front, and --discard-unlanded clears them (#69 review)"
 check: test/project-removal.test.ts "a branch, worktree or folder that another project of the same repository uses is detected and kept"
+
+## INSTALL-004
+
+**Activation never swaps what a live process holds.** Windows refuses the rename; Linux allows it, so the activator checks for the holders itself.
+check: test/activate.test.ts "activation refuses to replace node_modules while another process still uses it"

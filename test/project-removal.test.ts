@@ -211,8 +211,10 @@ test('a worktree and branch of a goal that ran on another repository are removed
   store.registerProject({id:DOOMED,repo:other,target:'main',checks:[]});
   const intake=store.createIntake(DOOMED,'Work elsewhere',{project:{id:DOOMED,repo:other,target:'main',checks:[]},backend:null});
   store.updateIntake(intake.id,intake.revision,{dashboardDismissedAt:new Date().toISOString()});
-  // The project is registered on another repository since: the goal's own capture still names the repository its work ran on.
-  store.registerProject({id:DOOMED,repo,target:'main',checks:[]});
+  // An older release registered the project on another repository since: the goal's own capture still names the repository its work ran on.
+  const database=new DatabaseSync(store.filename);
+  database.prepare('UPDATE projects SET document=? WHERE id=?').run(JSON.stringify({id:DOOMED,repo,target:'main',checks:[]}),DOOMED);
+  database.close();
   assert.equal(store.project(DOOMED).repo,repo);
   assert.equal(store.intake(intake.id).temporalProject?.repo,other);
   const assignment='assignment-elsewhere',branch='factory/'+assignment,path=join(state,'worktrees',assignment,'work');

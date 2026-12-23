@@ -1,0 +1,1 @@
+- `npm run activate` and worker replacement now work on a Linux installation, and the restart and recovery commands they print are quoted for a Linux shell. As on Windows, an activation that would replace files another process still uses names that process and keeps the previous release.

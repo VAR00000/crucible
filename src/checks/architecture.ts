@@ -135,6 +135,30 @@ function readScope(text:string):{rule:string;scope?:string[];bad?:string}{
   return {rule:stripped.replace(/ {2,}/g,' ').trim(),scope:[...new Set(paths)]};
 }
 
+/** The numbered rules of a checkout's ARCHITECTURE.md by name: the bold title, or the start of a rule without one. */
+export const numberedRules=(repo:string)=>ruleNames(readMarkdown(join(repo,'ARCHITECTURE.md'))??'');
+export const ruleNames=(markdown:string)=>documentInvariants(markdown).invariants
+  .map(({index,rule})=>({index,name:/^\*\*[^*]+\*\*/.exec(rule)?.[0]??rule.slice(0,120)}));
+
+/**
+ * An approved change names a rule by its number at planning, and adding or removing a rule shifts the numbers after it (#1048).
+ * Returns the approved rules' numbers in `current`, and the names of the approved rules that are gone: their approval must not
+ * pass to the rule that now has the number. `rewritten` are the numbers the plan itself may have given new text by now: an unknown
+ * rule with such a number is that text.
+ */
+export function currentRuleNumbers(approved:readonly number[],planned:ReturnType<typeof numberedRules>,current:ReturnType<typeof numberedRules>,
+  rewritten:readonly number[]=[]):{numbers:number[];gone:string[]}{
+  const numbers:number[]=[],gone:string[]=[];
+  for(const index of approved){
+    const name=planned.find(rule=>rule.index===index)?.name,here=current.find(rule=>rule.index===index);
+    const same=name===undefined||here?.name===name?index:current.find(rule=>rule.name===name)?.index;
+    if(same!==undefined)numbers.push(same);
+    else if(here&&rewritten.includes(index)&&!planned.some(rule=>rule.name===here.name))numbers.push(index);
+    else gone.push(name!);
+  }
+  return {numbers:[...new Set(numbers)],gone};
+}
+
 const moduleDirectory='docs/invariants';
 type RuleFile={source:string;text:string};
 

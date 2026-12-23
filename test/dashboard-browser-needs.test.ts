@@ -70,7 +70,7 @@ test('Needs you says no superagent is connected and how to connect one (#977)',a
     const down=page.locator('#superagent-down');
     assert.equal(await down.isVisible(),true);
     assert.ok((await down.boundingBox())!.y<(await page.locator('#now-needs').boundingBox())!.y);
-    assert.match(await where.innerText(),/^No superagent chat connected\. Connect one from your chat with crucible superagent connect --session "<chat name>" --as <superagent>, then answer there\.$/);
+    assert.match(await where.innerText(),/^No superagent chat connected\. Connect one from your chat with crucible superagent connect --as <superagent>, then answer there\.$/);
     await tab(page,'Needs you');
     for(const item of await page.locator('.desk-case .answer-in-chat').all())
       assert.match(await item.locator('.answer-where').innerText(),/^No superagent chat connected\./);

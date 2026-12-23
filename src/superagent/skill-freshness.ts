@@ -283,6 +283,9 @@ export async function checkAndNotifySkillFreshness(factoryState:string,root:stri
   if(process.platform==='win32'){
    const {showWindowsFreshnessNotice}=await import('../platform/windows-freshness-notice.ts');
    await deliverSkillFreshnessNotice(directory,(message,id)=>showWindowsFreshnessNotice(directory,message,id),skillBundleIdentity(root));
+  }else if(process.platform==='linux'){
+   const {showLinuxFreshnessNotice}=await import('../platform/linux-freshness-notice.ts');
+   await deliverSkillFreshnessNotice(directory,showLinuxFreshnessNotice,skillBundleIdentity(root));
   }
  }catch(error){console.error('Skill freshness notification failed:',String(error));}
 }

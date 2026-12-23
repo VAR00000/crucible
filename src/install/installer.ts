@@ -14,12 +14,15 @@ import {dashboardCredentials, dashboardRecordFile, ownerOrigin, parseDashboardCo
 import {inspectDashboardRuntimes,readDashboardRecord} from '../dashboard-launch.ts';
 import {registeredProjects} from '../dashboard/dashboard-project.ts';
 import {dashboardTask, type DashboardTaskResult} from '../dashboard/dashboard-task.ts';
+import {userInfo} from 'node:os';
+import {sessionUnavailable} from '../dashboard/dashboard-unit.ts';
+import {trayInstalled, turnTrayOff, turnTrayOn} from '../dashboard/dashboard-tray.ts';
 import {canonicalPath, distributionRoot, inside, installationFile, installationStateTask, knownInstallationStates, pathKey, readInstallation, registerInstallation,
   samePath, temporalAddressKey,
   type Installation, type InstallAnswers, type ProjectDefaults} from '../platform/installation-profile.ts';
 import {collectAnswers, decisionSummary, effectiveRoles, readAnswers, readQuestions, type AnswerSources, type Catalogs} from './installer-questions.ts';
 import {activationNeedsRecovery, checkUpdateCommandLinks, commandLinksMatch, createInstallerSystem, existingShims, firstCommand,
-  readJson, repairMovedCommandLink, stateWritable, temporalComposeArgs, temporalComposeEnvironment,
+  previousRoot, readJson, repairMovedCommandLink, stateWritable, temporalComposeArgs, temporalComposeEnvironment,
   temporalPasswordFile, type CarryOver, type Goal, type Health, type InstallerSystem} from './installer-system.ts';
 import {parsePermissions} from '../guard/permissions.ts';
 import {parseHoldSettings} from '../contracts/owner-hold.ts';
@@ -30,12 +33,14 @@ import {environmentDoctorRows,parseEnvironments} from '../checks/environments.ts
 import {selectProject} from '../project/project-selection.ts';
 import {repositoryState} from '../project/startup.ts';
 import {factoryHome, stateOverride} from '../platform/state-home.ts';
+import {quotedArgument} from '../platform/shell-quote.ts';
 import {stateMigrationListingWarnings} from './state-migration.ts';
 import {FactoryStore} from '../store.ts';
 import {ciBranch} from '../checks/ci-check.ts';
 import {parseTrackerConfig} from '../project/tracker.ts';
 import {windowsLongPathWarning} from '../platform/windows-long-paths.ts';
 import {offerHerdrCore,offerTemporalCli,windowsAdmin} from './windows-admin.ts';
+import {commandFile, commandFolder, linuxCommandPrefix, moduleFolder, onPath} from '../platform/command-links.ts';
 import {activeRelease,checkReleaseLocations,formatVersion,moveLegacyReleaseBackups,packagedSourceCommit,readPackageVersion,readReleaseHistory,
   recordInstalledRelease,releaseLock,releaseBackupDirectory,releaseBackupPath,activatedReleaseDatabaseManifest,releaseDatabasePaths,releaseDatabaseSchema,type ReleaseBackup} from '../platform/release.ts';
 import {releaseRepository as publicRepository} from './public-releases.ts';
@@ -65,8 +70,11 @@ const manifest = JSON.parse(readFileSync(join(distributionRoot, 'package.json'),
 const releaseRepository = publicRepository();
 const DEFAULT_PORTS = [7233, 8233, 8240];
 const INSTALL_BRANCH = 'main';
-const WINDOWS_ONLY = 'Crucible’s installer currently requires native Windows. Please run this command on Windows.';
-const dockerEngineFix = 'Start Docker Desktop on a supported Windows client, or start Docker Engine in WSL2 and check DOCKER_HOST.';
+const UNSUPPORTED_PLATFORM = 'Crucible’s installer runs on native Windows and on Linux. Run this command on one of them.';
+const dockerEngineFix = (system: InstallerSystem) => system.platform === 'win32' ?
+  'Start Docker Desktop on a supported Windows client, or start Docker Engine in WSL2 and check DOCKER_HOST.' :
+  'Start it with sudo systemctl enable --now docker and check DOCKER_HOST. If docker info reports permission denied, ' +
+  'run sudo usermod -aG docker "$USER" (the docker group grants root-equivalent access), then sign out and in.';
 const temporalAlternative = ' You can also choose an existing Temporal server.';
 const confirm = (reply: string) => /^(y|yes)$/i.test(reply.trim());
 const backupStamp = () => `${new Date().toISOString().replaceAll(':', '-')}-${randomUUID().slice(0, 8)}`;
@@ -151,7 +159,9 @@ function publishedVersionAt(system: InstallerSystem, root: string, commit: strin
 
 function destination(system: InstallerSystem, opts: Options): Destination {
   const env = system.env, app = env.LOCALAPPDATA;
-  if (!app || !isAbsolute(app)) throw Error('Open a Windows user terminal with LOCALAPPDATA set to your local application folder.');
+  if (!app || !isAbsolute(app)) throw Error(system.platform === 'win32' ?
+    'Open a Windows user terminal with LOCALAPPDATA set to your local application folder.' :
+    'Set HOME, or XDG_DATA_HOME, to an absolute folder and run the command again.');
   const home = factoryHome(app);
   const entryCheckout = existsSync(installationFile(distributionRoot)) || ((opts.command !== 'setup' || opts['use-existing']) &&
     existsSync(join(distributionRoot, '.git'))) ? distributionRoot : undefined;
@@ -163,8 +173,12 @@ function destination(system: InstallerSystem, opts: Options): Destination {
   // npm can still prune existing logs with logs-max=0. A regular file prevents its log directory scan.
   const readOnlyNpm = opts['dry-run'] || opts.command === 'update' || (opts.command === 'doctor' && !opts.fix)
     ? ['--logs-max=0', '--no-update-notifier', '--no-timing', '--cache', distributionRoot, '--logs-dir', join(distributionRoot, 'package.json')] : [];
-  const prefix = opts.check ? dirname(process.execPath) : env.CRUCIBLE_INSTALL_PREFIX ?? command(system, 'npm', ['prefix', '--global', ...readOnlyNpm],
-    'npm could not find its global command folder. Repair Node.js or set CRUCIBLE_INSTALL_PREFIX to an absolute folder.');
+  const npmPrefix = () => {
+    const found = command(system, 'npm', ['prefix', '--global', ...readOnlyNpm],
+      'npm could not find its global command folder. Repair Node.js or set CRUCIBLE_INSTALL_PREFIX to an absolute folder.');
+    return system.platform === 'win32' || !isAbsolute(found) ? found : linuxCommandPrefix(found, env);
+  };
+  const prefix = opts.check ? dirname(process.execPath) : env.CRUCIBLE_INSTALL_PREFIX ?? npmPrefix();
   if (!isAbsolute(prefix)) throw Error('Set CRUCIBLE_INSTALL_PREFIX to an absolute folder.');
   return {root, state, config: resolve(env.CRUCIBLE_INSTALL_CONFIG ?? env.CRUCIBLE_CONFIG ?? join(home, 'config.json')), prefix: resolve(prefix)};
 }
@@ -195,15 +209,18 @@ const signIn: Record<BackendBinding['cli'], string> = {
   claude: 'Run claude auth login.',
 };
 
+/** Linux names the commands without .exe. */
+const cliFix = (system: InstallerSystem, text: string) => system.platform === 'win32' ? text : text.replaceAll('copilot.exe', 'copilot');
+
 async function catalogs(system: InstallerSystem): Promise<Catalogs> {
   return Object.fromEntries(await Promise.all(CLI_BACKENDS.map(async cli => [cli, await system.catalog(cli)]))) as Catalogs;
 }
 
-function backendRows(bindings: Record<string, BackendBinding>, found: Partial<Catalogs>): Row[] {
+function backendRows(system: InstallerSystem, bindings: Record<string, BackendBinding>, found: Partial<Catalogs>): Row[] {
   const rows = CLI_BACKENDS.filter(cli => Object.values(bindings).some(binding => binding.cli === cli)).flatMap(cli => {
     const catalog = found[cli];
-    return [row(`${cli} CLI`, !!catalog?.present, catalog?.present ? 'Installed.' : installs[cli]),
-      row(`${cli} sign-in`, !!catalog?.signedIn, catalog?.signedIn ? 'Signed in.' : signIn[cli])];
+    return [row(`${cli} CLI`, !!catalog?.present, catalog?.present ? 'Installed.' : cliFix(system, installs[cli])),
+      row(`${cli} sign-in`, !!catalog?.signedIn, catalog?.signedIn ? 'Signed in.' : cliFix(system, signIn[cli]))];
   });
   for (const [role, binding] of Object.entries(bindings)) {
     if (!found[binding.cli]?.signedIn) continue;
@@ -224,11 +241,12 @@ function atLeast(actual: string, floor: string): boolean {
   return true;
 }
 
-function baseRows(system: InstallerSystem, profile: Installation, bundled = profile.answers.Q3.mode === 'bundled', skipProbes = false): Row[] {
-  const probe=(name:string,run:()=>boolean,success:string,missing:string,required=true)=>{
-    try{return run()?row(name,true,success,required):row(name,false,missing,required);}
-    catch(error){return failedCheck(name,error,required);}
-  };
+const probe=(name:string,run:()=>boolean,success:string,missing:string,required=true)=>{
+  try{return run()?row(name,true,success,required):row(name,false,missing,required);}
+  catch(error){return failedCheck(name,error,required);}
+};
+
+function windowsRows(system: InstallerSystem, profile: Installation, nodeRow: Row, check: typeof probe): Row[] {
   let longPaths:Row;
   try{
     const warning=windowsLongPathWarning(system.platform,(exe,args)=>{
@@ -238,26 +256,44 @@ function baseRows(system: InstallerSystem, profile: Installation, bundled = prof
     });
     longPaths=row('Git and Windows long paths',!warning,warning??'Both enabled.');
   }catch(error){longPaths=failedCheck('Git and Windows long paths',error);}
-  const node = atLeast(system.nodeVersion, String(manifest.engines.node).replace(/^>=\s*/, ''));
   const windows = system.windowsBuild >= 19045;
-  const base = [
+  return [
     row('Windows version', windows, windows ? `Build ${system.windowsBuild}.` : 'Use Windows 10 22H2 or newer. Run winver to check.'),
-    row('Node.js', node, node ? system.nodeVersion : `Install Node.js ${manifest.engines.node} and reopen the terminal.`),
-    probe('Git',()=>system.run('git',['--version']).ok,'Installed.','Install Git for Windows and reopen the terminal.'),
+    nodeRow,
+    check('Git',()=>system.run('git',['--version']).ok,'Installed.','Install Git for Windows and reopen the terminal.'),
     longPaths,
   ];
+}
+
+/** Crucible needs git --no-lazy-fetch (Git 2.44), newer than what Ubuntu 24.04 ships. */
+function linuxGitRow(system: InstallerSystem): Row {
+  try {
+    const result = system.run('git', ['--version']);
+    const found = result.ok ? /\d+\.\d+(?:\.\d+)?/.exec(result.text)?.[0] : undefined;
+    if (found && atLeast(found, '2.44')) return row('Git', true, found);
+    return row('Git', false, `${found ? `Git ${found} is too old. ` : ''}Install Git 2.44 or newer. On Ubuntu run ` +
+      'sudo add-apt-repository ppa:git-core/ppa && sudo apt update && sudo apt install git');
+  } catch (error) { return failedCheck('Git', error); }
+}
+
+function baseRows(system: InstallerSystem, profile: Installation, bundled = profile.answers.Q3.mode === 'bundled', skipProbes = false): Row[] {
+  const node = atLeast(system.nodeVersion, String(manifest.engines.node).replace(/^>=\s*/, ''));
+  const nodeRow = row('Node.js', node, node ? system.nodeVersion : `Install Node.js ${manifest.engines.node} and reopen the terminal.`);
+  const base = system.platform === 'win32' ? windowsRows(system, profile, nodeRow, probe) : [nodeRow, linuxGitRow(system)];
   if (skipProbes) return windowsAdmin(system, [...base, row('Docker, Compose, Herdr and GitHub probes', false,
     'These checks require live tools and services.', false)]);
   const docker=probe('Docker',()=>system.run('docker',['--version']).ok,'Installed.',
-    'Install Docker Desktop on a supported Windows client, or use Docker Engine in WSL2 with a Windows Docker CLI and DOCKER_HOST.'+temporalAlternative,bundled);
+    (system.platform==='win32'?'Install Docker Desktop on a supported Windows client, or use Docker Engine in WSL2 with a Windows Docker CLI and DOCKER_HOST.':
+      'Install Docker Engine (https://docs.docker.com/engine/install/).')+temporalAlternative,bundled);
   const compose=probe('Docker Compose',()=>system.run('docker',['compose','version']).ok,'Compose is available.',
-    'Install Docker Compose v2 for the Windows CLI with support for inline configs.'+temporalAlternative,bundled);
-  const engine=probe('Docker engine',()=>system.run('docker',['info']).ok,'Running.',dockerEngineFix+temporalAlternative,bundled);
+    (system.platform==='win32'?'Install Docker Compose v2 for the Windows CLI with support for inline configs.':
+      'Install the Docker Compose v2 plugin (package docker-compose-plugin, or docker-compose-v2 from Ubuntu) with support for inline configs.')+temporalAlternative,bundled);
+  const engine=probe('Docker engine',()=>system.run('docker',['info']).ok,'Running.',dockerEngineFix(system)+temporalAlternative,bundled);
   const unattended=bundled&&engine.ok&&system.platform==='win32'?dockerDesktopRow(system):undefined;
   const hc=probe('Herdr',()=>system.run('hc',['--version']).ok,'Installed.',
     'Install Herdr Core and reopen the terminal. Set HERDR_CORE_PATH if installed elsewhere.');
   const running=probe('Herdr connection',()=>hc.ok&&system.run('hc',['ls','--json']).ok,'Running.',
-    'Start Herdr and confirm hc ls --json works.');
+    system.platform==='win32'?'Start Herdr and confirm hc ls --json works.':'Confirm that herdr-core ls --json works.');
   const gh=probe('GitHub CLI',()=>system.run('gh',['--version']).ok,'Installed.','Install GitHub CLI and reopen the terminal.',!!profile.answers.Q11);
   const ghAuth=probe('GitHub sign-in',()=>gh.ok&&system.run('gh',['auth','status','--hostname','github.com']).ok,
     'Signed in.','Run gh auth login --hostname github.com.',!!profile.answers.Q11);
@@ -369,7 +405,12 @@ function autostartStates(profile: Installation, states: string[] = []) {
 const unrecordedTaskNotice = (name: string) =>
   `Dashboard autostart task ${name} was left in place. This installation has no creation record for it.`;
 
+/** A Linux account without a systemd user session and without units has no autostart to change. */
+const autostartBlocked = (system: InstallerSystem, profile: Installation, state: string) =>
+  !!sessionUnavailable(system) && !installationStateTask(profile, state);
+
 function configureDashboardTask(system: InstallerSystem, profile: Installation, enable: boolean, strict = true, state = profile.state) {
+  if (autostartBlocked(system, profile, state)) return {profile, result: undefined};
   const primary = samePath(profile.state, state);
   if (primary && enable && profile.answers.Q15 !== true) {
     profile = {...profile, answers: {...profile.answers, Q15: true}};
@@ -391,16 +432,20 @@ function configureDashboardTask(system: InstallerSystem, profile: Installation, 
 }
 
 function inspectAutostart(system: InstallerSystem, profile: Installation, fix: boolean, state: string) {
+  const unavailable = sessionUnavailable(system);
+  if (unavailable) return {status: 'unavailable' as const, required: false, note: unavailable};
   const managed = existsSync(installationFile(profile.root));
   const repair = fix && managed && profile.answers.Q15 !== false;
   let observed: DashboardTaskResult;
-  try { observed = repair ? configureDashboardTask(system, profile, true, false, state).result : dashboardTask(system, profile, 'inspect', state); }
+  try { observed = repair ? configureDashboardTask(system, profile, true, false, state).result! : dashboardTask(system, profile, 'inspect', state); }
   catch (error) {
     return {status: 'unavailable' as const, required: repair, note: (error as Error).message};
   }
   const {status, name, changed} = observed;
   if (status === 'correct') return {status, name, changed, boot: observed.task.boot, interval: observed.task.interval,
-    required: false, note: `${name} runs ${observed.task.boot ? 'at system start and logon' : 'at logon (boot requires more rights)'} and every 5 minutes.`};
+    required: false, note: system.platform === 'linux' && !observed.task.boot ?
+      `${name} runs after you sign in and every 5 minutes. To start it at boot, run loginctl enable-linger ${userInfo().username}.` :
+      `${name} runs ${observed.task.boot ? 'at system start and logon' : 'at logon (boot requires more rights)'} and every 5 minutes.`};
   if (status === 'unrecorded') return {status, name, required: repair, note: `${name} has no creation record for this installation.`};
   if (status === 'mismatch') return {status, name, required: repair,
     note: `${name} points to another installation or state, or has different task settings.`};
@@ -432,9 +477,18 @@ async function approveConfig(system: InstallerSystem, profile: Installation, old
   return true;
 }
 
-function verifyLocations(profile: Installation) {
+/** Linux: says so when the command folder is not on PATH, with what to do. */
+function commandLocation(system: InstallerSystem, profile: Installation): string {
+  const folder = commandFolder(profile.prefix, system.platform);
+  if (system.platform === 'win32' || inside(profile.state, profile.prefix) || onPath(folder, system.env)) return folder;
+  return `${folder} (not on your PATH: add export PATH="${folder}:$PATH" to ~/.profile and sign in again)`;
+}
+
+function verifyLocations(profile: Installation, platform: NodeJS.Platform) {
   const {root, state, prefix, config} = profile;
-  if (inside(root, state) || inside(state, root) || inside(root, prefix) || inside(prefix, root) ||
+  // Linux: the prefix itself may hold the checkout (~/.local does); only the folders npm writes must stay apart from it.
+  const commandRoots = platform === 'win32' ? [prefix] : [commandFolder(prefix, platform), moduleFolder(prefix, platform)];
+  if (inside(root, state) || inside(state, root) || commandRoots.some(folder => inside(root, folder) || inside(folder, root)) ||
       inside(root, config) || samePath(state, config) || samePath(prefix, config) ||
       pathKey(dirname(installationFile(root))) !== join(pathKey(root), '.factory'))
     throw Error('Choose disjoint program and state folders and a command/configuration location outside the checkout.');
@@ -446,7 +500,8 @@ function checkoutPresent(path: string): boolean {
   catch { return false; }
 }
 
-const taskFix = 'Check network access to the public repository and Git for Windows, then run setup again.';
+const taskFix = (system: InstallerSystem) =>
+  `Check network access to the public repository and ${system.platform === 'win32' ? 'Git for Windows' : 'Git'}, then run setup again.`;
 function refuseCheckoutUsers(system: InstallerSystem, profile: Installation) {
   const users = system.checkoutUsers(profile);
   if (users.length) throw Error(`Setup cannot build in ${profile.root} while it is in use. Drain its goals and use update, or choose a separate checkout.\n${users.join('\n')}`);
@@ -467,11 +522,11 @@ function provisionCheckout(system: InstallerSystem, profile: Installation, reuse
     if (existsSync(root)) throw Error('The checkout path appeared while setup was running. Choose a new path or explicitly authorize reuse.');
     mkdirSync(dirname(root), {recursive: true});
     const env = {GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never'};
-    command(system, 'git', ['clone', '--branch', INSTALL_BRANCH, '--', releaseRepository, root], taskFix, undefined, env);
+    command(system, 'git', ['clone', '--branch', INSTALL_BRANCH, '--', releaseRepository, root], taskFix(system), undefined, env);
     const revision = packagedSourceCommit();
     if (revision) {
-      command(system, 'git', ['fetch', '--no-tags', releaseRepository, revision], taskFix, root, env);
-      command(system, 'git', ['checkout', '-B', INSTALL_BRANCH, revision], taskFix, root);
+      command(system, 'git', ['fetch', '--no-tags', releaseRepository, revision], taskFix(system), root, env);
+      command(system, 'git', ['checkout', '-B', INSTALL_BRANCH, revision], taskFix(system), root);
     }
   } else if (!checkoutPresent(root)) throw Error('Choose a prepared Crucible Git checkout or choose a new program folder.');
   if (command(system, 'git', ['status', '--porcelain'], 'Check that the program folder is a Git checkout.', root))
@@ -489,7 +544,7 @@ function temporalCredential(system: InstallerSystem, profile: Installation): str
   const file = temporalPasswordFile(profile);
   if (!existsSync(file)) {
     const inventory = temporalComposeEnvironment(profile, 'inventory-only');
-    if (command(system, 'docker', temporalComposeArgs(profile, ['ps', '--all', '--quiet']), dockerEngineFix, profile.root, inventory) ||
+    if (command(system, 'docker', temporalComposeArgs(profile, ['ps', '--all', '--quiet']), dockerEngineFix(system), profile.root, inventory) ||
         command(system, 'docker', ['volume', 'ls', '--quiet', '--filter', 'label=com.docker.compose.project=' + profile.temporalProject],
           'Check Docker access and retry setup.', profile.root, inventory))
       throw Error('This Temporal deployment already has data. Restore its local credential before retrying setup.');
@@ -510,7 +565,7 @@ async function startTemporal(system: InstallerSystem, profile: Installation): Pr
     throw Error('A Temporal port is occupied. Inspect the listener before choosing other ports or using that server.');
   }
   const env = temporalComposeEnvironment(profile, temporalCredential(system, profile));
-  const fix = dockerEngineFix + ' Check the selected Temporal ports. Leave any running deployment in place before retrying.';
+  const fix = dockerEngineFix(system) + ' Check the selected Temporal ports. Leave any running deployment in place before retrying.';
   if (command(system, 'docker', temporalComposeArgs(profile, ['ps', '--status', 'running', '--quiet']), fix, profile.root, env))
     throw Error('This Temporal deployment is already running. Inspect its ports and wait for it to become healthy.');
   system.print('Starting the owned Temporal Compose project and waiting for health.');
@@ -573,7 +628,7 @@ export async function superagentListenerRow(state:string,goalsRunning:()=>Promis
     const fixes=superagents.flatMap(({name,pause})=>{
       const item=reach.get(name);
       if(!item||item.reachable||pause)return [];
-      return [item.chatUnreachable?` ${name}: its chat is unreachable. Reconnect it from the chat with crucible superagent connect --session "<current name>" --as ${name}.`
+      return [item.chatUnreachable?` ${name}: its chat is unreachable. Reconnect it from the chat with crucible superagent connect --as ${name}.`
         :item.stuck?` ${name}: automatic waking is paused. Resume it with crucible superagent resume ${name}.`
         :` ${name}: no chat is connected and no listener is running. Connect a chat with crucible superagent connect --as ${name}, or run crucible watch wait --name ${name} --as ${name}.`];
     }).join('');
@@ -660,7 +715,7 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   const configNote=configurationFailure instanceof SyntaxError?'The configuration contains invalid JSON.':
     configurationFailure!==undefined?errorDetail(configurationFailure):'The configuration is invalid.';
   rows.push(row('Configuration',configValid,configValid?profile.config:`${configNote} Run setup or repair ${profile.config}.`));
-  rows.push(row('State writable', writable, writable ? profile.state : `Grant your Windows account write access to ${profile.state}, or run setup.`));
+  rows.push(row('State writable', writable, writable ? profile.state : `Grant your ${system.platform === 'win32' ? 'Windows account' : 'user'} write access to ${profile.state}, or run setup.`));
   const credentials = dashboardCredentials(profile.state, system.env.LOCALAPPDATA);
   let knownStates=[profile.state];
   try{
@@ -866,7 +921,7 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     'Start the selected server or verify its address and firewall settings.'));
   rows.push(row('Temporal namespace', temporal.namespace, temporal.namespace ? profile.answers.Q3.namespace :
     `Start the bundled service or ask the server owner to create namespace ${profile.answers.Q3.namespace}.`));
-  const backend = backendRows(bindings, Object.fromEntries(found));
+  const backend = backendRows(system, bindings, Object.fromEntries(found));
   rows.push(...backend);
   const worker=await check('Worker inspection',()=>system.worker(profile),{running:false,canStart:false});
   const canStart = worker.canStart && temporal.namespace && configValid && writable && backend.every(item => item.ok) &&
@@ -890,7 +945,7 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   if (opts.fix && !existsSync(installationFile(profile.root)) && link && configValid && writable &&
       checkoutPresent(profile.root) && existsSync(join(profile.state, 'factory.sqlite'))) {
     await check('Installation profile repair',()=>{
-      verifyLocations(profile);
+      verifyLocations(profile, system.platform);
       const answers = applyCurrent(savedConfig(profile), profile.answers);
       const updated = {...profile, answers: {...answers, Q15: true, Q9: {...answers.Q9, port: dashboardPort}},
         dashboardInstance: match ? health?.instance : undefined};
@@ -906,10 +961,10 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     `No dashboard is serving this state. Run crucible dashboard --no-open --state "${profile.state}".`, started), warning: true});
   const repairStates = opts.fix && profile.answers.Q15 !== false && existsSync(installationFile(profile.root))
     ? await check('Installation states',()=>system.knownStates(profile),[]) : [];
-  const autostartChecks = autostartStates(profile, repairStates).map(state => {
+  const autostartChecks = (sessionUnavailable(system) ? [profile.state] : autostartStates(profile, repairStates)).map(state => {
     const {required, note, ...result} = inspectAutostart(system, profile, !!opts.fix, state);
     const label = samePath(state, profile.state) ? 'Dashboard autostart' : `Dashboard autostart (${state})`;
-    rows.push({...row(label, result.status === 'correct' && result.boot, note, required), warning: true});
+    rows.push({...row(label, result.status === 'correct' && result.boot!, note, required), warning: true});
     return {...result, detail: note};
   });
   const release=activeRelease(profile.state,profile.state);
@@ -942,7 +997,7 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   rows.push({...row('Watcher detector',detector,detector?'Running in the dashboard.' :
     serving?'Offline for this state. No recent detector heartbeat.':'Offline for this state. Watcher events are not being detected.',
     false), warning: true});
-  if(link!==undefined)rows.push(row('Both command links', link, link ? profile.prefix : 'Link this installation with setup. For separate installations use the printed full command path.'));
+  if(link!==undefined)rows.push(row('Both command links', link, link ? commandLocation(system, profile) : 'Link this installation with setup. For separate installations use the printed full command path.'));
   if (projectFile) {
     await check('Project steering documents',()=>{
       const missing = projectSteeringNotice(projectRoot.text);
@@ -1017,12 +1072,18 @@ async function refreshUpdatedInstallation(system: InstallerSystem, profile: Inst
     dashboardInstance: matchesDashboard(health, installed) ? health?.instance : undefined};
   saveProfile(refreshed);
   registerInstallation(system.env.LOCALAPPDATA!, refreshed.root);
+  const autostart = refreshed.answers.Q15 !== false && (refreshed.answers.Q15 || refreshed.dashboardTask);
+  const unavailable = autostart ? sessionUnavailable(system) : undefined;
   if (readFactoryPause(refreshed.state)) system.print('The Factory is paused; autostart stays disabled until crucible resume.');
-  else if (refreshed.answers.Q15 !== false && (refreshed.answers.Q15 || refreshed.dashboardTask))
+  else if (unavailable) system.print(unavailable);
+  else if (autostart)
     for (const state of autostartStates(refreshed, states)) {
       const {result} = configureDashboardTask(system, refreshed, true, true, state);
-      if (result.changed) system.print(`Updated dashboard autostart task ${result.name}.`);
+      if (result?.changed) system.print(`Updated dashboard autostart task ${result.name}.`);
     }
+  for (const state of autostartStates(refreshed, states).filter(state => trayInstalled(system, state)))
+    try { turnTrayOn(system, state, refreshed.root); }
+    catch (error) { system.print(`The tray icon could not be updated. ${errorDetail(error)} Run crucible tray on to try again.`); }
 }
 
 async function update(system: InstallerSystem, profile: Installation, opts: Options): Promise<number> {
@@ -1076,9 +1137,10 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
     report(plan, current ? currentMessage : `${transition} (${channel})`);
     return 0;
   }
-  if (managed) verifyLocations(profile);
-  const movedTask = profile.dashboardTask && !samePath(profile.dashboardTask.action.directory, profile.root);
-  const currentInPlace = current && !opts.release && !movedTask;
+  if (managed) verifyLocations(profile, system.platform);
+  const previous = previousRoot(system, profile);
+  const moved = !!previous && !samePath(previous, profile.root);
+  const currentInPlace = current && !opts.release && !moved;
   if (currentInPlace && (previousRelease?.commit !== before || !commandLinksMatch(system, profile))) {
     report(plan, currentMessage);
     return 0;
@@ -1224,7 +1286,7 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
     stopActivationBeat?.();
     if (!activationNeedsRecovery(error))
       error = Error(errorDetail(error) + `\nThe previous release is still installed. If its worker or dashboard is not running, run ` +
-        `crucible doctor --fix --install "${profile.root}" and then crucible dashboard --ensure.`, {cause: error});
+        `crucible doctor --fix --install ${quotedArgument(profile.root)} and then crucible dashboard --ensure.`, {cause: error});
     if (backups.length && activationNeedsRecovery(error))
       throw Error(`${(error as Error).message}\nDatabase backups retained for recovery:\n${backups.join('\n')}`, {cause: error});
     const remaining = backups.filter(file => {
@@ -1268,7 +1330,7 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
 function setAutostartEnabled(system: InstallerSystem, profile: Installation, states: string[], enabled: boolean): string[] {
   const changed: string[] = [];
   for (const state of autostartStates(profile, states)) {
-    if (!profile.answers.Q15 && !installationStateTask(profile, state)) continue;
+    if (!profile.answers.Q15 && !installationStateTask(profile, state) || autostartBlocked(system, profile, state)) continue;
     const result = dashboardTask(system, profile, enabled ? 'enable' : 'disable', state);
     if (result.changed) changed.push(result.name);
   }
@@ -1357,7 +1419,7 @@ async function uninstall(system: InstallerSystem, profile: Installation, opts: O
   const stopOnly = opts['stop-only'];
   const firstOnPath = firstCommand(system, 'crucible');
   const linked = system.linked(profile.prefix);
-  if (!opts.install && firstOnPath && (!samePath(firstOnPath, join(profile.prefix, 'crucible.cmd')) ||
+  if (!opts.install && firstOnPath && (!samePath(firstOnPath, commandFile(profile.prefix, 'crucible', system.platform)) ||
       !linked.valid || !linked.root || !samePath(linked.root, profile.root)))
     throw Error(`The command on PATH is ${firstOnPath}. Select this checkout explicitly with uninstall --install "${profile.root}".`);
   if (!stopOnly && linked.root && !samePath(linked.root, profile.root))
@@ -1379,6 +1441,9 @@ async function uninstall(system: InstallerSystem, profile: Installation, opts: O
   const hasState = existsSync(profile.state);
   const dropState = !stopOnly && hasState && confirm(await system.ask(`Delete the history and local state at ${profile.state}? [no]`));
   for (const state of autostartStates(profile)) {
+    if (trayInstalled(system, state))
+      try { turnTrayOff(system, state); system.print('Removed the tray icon.'); }
+      catch (error) { system.print(`The tray icon could not be removed. ${errorDetail(error)} Delete its Crucible Tray task in Task Scheduler.`); }
     if (!profile.answers.Q15 && !installationStateTask(profile, state)) {
       if (existsSync(installationFile(profile.root))) {
         const observed = inspectAutostart(system, profile, false, state);
@@ -1387,7 +1452,7 @@ async function uninstall(system: InstallerSystem, profile: Installation, opts: O
       continue;
     }
     const {result} = configureDashboardTask(system, profile, false, true, state);
-    if (result.changed) system.print(`Removed dashboard autostart task ${result.name}.`);
+    if (result?.changed) system.print(`Removed dashboard autostart task ${result.name}.`);
   }
   // Temporal only reports pollers for named queues or workers that opt in to heartbeats.
   // Empty visibility and worker results therefore cannot establish exclusive use.
@@ -1415,7 +1480,7 @@ async function uninstall(system: InstallerSystem, profile: Installation, opts: O
     if (!marked || live || profile.temporalProject)
       system.print('State retained. Verify ownership, close its worker, and keep the credential until the retained Temporal data is removed.');
     else {
-      verifyLocations(profile);
+      verifyLocations(profile, system.platform);
       rmSync(profile.state, {recursive: true, force: false});
       system.print(`Removed state ${profile.state}.`);
     }
@@ -1442,16 +1507,17 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
   const prior = readInstallation(paths.root) ?? (linked.root && !explicitRoot ? readInstallation(linked.root) : undefined);
   const busy = await Promise.all(DEFAULT_PORTS.map(port => system.portBusy(port)));
   const firstOnPath = firstCommand(system, 'crucible');
-  const foreignCommand = !!firstOnPath && !samePath(firstOnPath, join(paths.prefix, 'crucible.cmd')) &&
+  const foreignCommand = !!firstOnPath && !samePath(firstOnPath, commandFile(paths.prefix, 'crucible', system.platform)) &&
     !inside(distributionRoot, firstOnPath);
-  const live = existsSync(paths.state) || busy.some(Boolean) || !!linked.root || existingShims(paths.prefix) || foreignCommand;
+  const live = existsSync(paths.state) || busy.some(Boolean) || !!linked.root || existingShims(paths.prefix, system.platform) || foreignCommand;
   let separate = !!opts.separate;
   if (!separate && live && !prior) {
     const question = 'An installation, linked command or service port already exists. Choose [update] Update the existing installation, or [separate] install a second, separate one with different ports and state. Press Enter to cancel.';
     const choice = interactive ? (await system.ask(question)).trim().toLowerCase() : '';
     if (choice === 'update') {
-      const pathLink = explicitRoot && foreignCommand && firstOnPath && /[\\/]crucible\.cmd$/i.test(firstOnPath)
-        ? system.linked(dirname(firstOnPath)).root : undefined;
+      const pathLink = !explicitRoot || !foreignCommand || !firstOnPath ? undefined : system.platform === 'win32' ?
+        /[\\/]crucible\.cmd$/i.test(firstOnPath) ? system.linked(dirname(firstOnPath)).root : undefined :
+        /\/bin\/crucible$/.test(firstOnPath) ? system.linked(dirname(dirname(firstOnPath))).root : undefined;
       const conflictingLink = explicitRoot && [pathLink, linked.root].find(root => root && !samePath(paths.root, root));
       if (conflictingLink) {
         const selected = await system.ask(`The selected checkout is ${paths.root}. The command is linked to ${conflictingLink}. ` +
@@ -1472,7 +1538,11 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
   }
   const previous = separate ? undefined : prior || undefined;
   const defaultPaths = separate ? [paths.root + '-second', paths.state + '-second'] as const : [paths.root, paths.state] as const;
-  const questions = readQuestions();
+  // The one question that names Windows.
+  const questions = readQuestions().map(question => question.id === 'Q15' && system.platform === 'linux' ?
+    {...question, ask: 'Should the Crucible dashboard start automatically?',
+      explain: 'A systemd user timer checks the dashboard every five minutes, from boot when lingering is enabled, otherwise from sign-in.',
+      input: 'true to enable the timer or false to disable it.'} : question);
   const supplied = opts.answers ? readAnswers(opts.answers, questions) : {};
   const placeholder = previous ?? profileFor(system, paths);
   await offerHerdrCore(system, {dry, yes: !!opts.yes, ask: interactive});
@@ -1481,8 +1551,8 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
   if (interactive) table(system, 'Setup machine checks', base);
   if (found && !CLI_BACKENDS.some(cli => found[cli].present && found[cli].signedIn)) {
     const rows = CLI_BACKENDS.flatMap(cli => [
-      row(`${cli} CLI`, found[cli].present, found[cli].present ? 'Installed.' : installs[cli]),
-      row(`${cli} sign-in`, found[cli].signedIn, found[cli].signedIn ? 'Signed in.' : signIn[cli]),
+      row(`${cli} CLI`, found[cli].present, found[cli].present ? 'Installed.' : cliFix(system, installs[cli])),
+      row(`${cli} sign-in`, found[cli].signedIn, found[cli].signedIn ? 'Signed in.' : cliFix(system, signIn[cli])),
     ]);
     table(system, 'Setup prerequisites', [...base, ...rows, ...await portRows(system, placeholder, false)]);
     return 1;
@@ -1512,7 +1582,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
   }
   profile = {...profile, config: canonicalPath(profile.config), prefix: canonicalPath(profile.prefix),
     answers: {...answers, Q1: profile.root, Q2: profile.state}};
-  verifyLocations(profile);
+  verifyLocations(profile, system.platform);
   if (previous && (!samePath(profile.root, previous.root) || !samePath(profile.state, previous.state) ||
       !isDeepStrictEqual(profile.answers.Q3, previous.answers.Q3) || profile.answers.Q9.port !== previous.answers.Q9.port))
     throw Error('The existing installation retains its checkout, state and service ports. Choose setup --separate for a different layout.');
@@ -1530,7 +1600,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
   if (answers.Q3.mode === 'existing' && !connected?.reachable)
     await offerTemporalCli(system, answers.Q3, profile.state, {dry, yes: !!opts.yes, ask: interactive});
   const rows = [...baseRows(system, profile, answers.Q3.mode === 'bundled', dry),
-    ...(found ? backendRows(effectiveRoles(answers), found) : [row('Backend probes', false,
+    ...(found ? backendRows(system, effectiveRoles(answers), found) : [row('Backend probes', false,
       'not checked in a dry run: backend availability, sign-in, model and reasoning support, or defaults based on those probes.', false)]),
     ...await portRows(system, profile, !!previous?.temporalProject && !!connected?.reachable, health)];
   if (answers.Q3.mode === 'existing')
@@ -1555,9 +1625,10 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
       system.print('Would save a local database credential if needed, start the owned Temporal Compose project and wait for health.');
     if (answers.Q3.mode === 'existing') system.print(`Would use Temporal at ${answers.Q3.address} in namespace ${answers.Q3.namespace}.`);
     if (!matchesDashboard(health, profile)) system.print(`Would start the dashboard at ${ownerOrigin(profile.state, answers.Q9.port)}/.`);
-    system.print(answers.Q15
-      ? 'Would register a per-user dashboard task at logon and system start where permitted, with a check every 5 minutes.'
-      : previous?.dashboardTask ? 'Would remove the dashboard autostart task.' : 'Dashboard autostart disabled.');
+    system.print(sessionUnavailable(system) ?? (answers.Q15
+      ? system.platform === 'linux' ? 'Would install a systemd user timer that checks the dashboard every 5 minutes, from boot where permitted.'
+      : 'Would register a per-user dashboard task at logon and system start where permitted, with a check every 5 minutes.'
+      : previous?.dashboardTask ? 'Would remove the dashboard autostart task.' : 'Dashboard autostart disabled.'));
     if (answers.Q9.open) system.print('Would open the dashboard in the browser.');
     if (answers.Q13) system.print(`Would initialize ${answers.Q13} with detected checks.`);
     if (answers.Q14) system.print(`Would copy the superagent skill and register its identity for ${answers.Q4.cli}.`);
@@ -1584,7 +1655,8 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
   if (!previous) saveProfile(profile, true);
   if (!existsSync(profile.state)) {
     mkdirSync(dirname(profile.state), {recursive: true});
-    mkdirSync(profile.state);
+    // Ubuntu gives an owner a umask of 002, and the watcher queue refuses a state folder that the group can change.
+    mkdirSync(profile.state, {mode: 0o700});
     writeJson(ownerMarker(profile.state), {root: profile.root, state: profile.state}, true);
     profile.ownsState = true;
   } else if (!previous) throw Error('The state folder appeared during setup. Choose an unused state folder.');
@@ -1603,7 +1675,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
   registerInstallation(system.env.LOCALAPPDATA!, profile.root);
   const currentLink = system.linked(profile.prefix);
   if ((currentLink.root && !samePath(currentLink.root, profile.root)) ||
-      (!currentLink.root && existingShims(profile.prefix)))
+      (!currentLink.root && existingShims(profile.prefix, system.platform)))
     throw Error('A different installation now owns the command links. Choose a separate command folder.');
   if (!currentLink.valid) {
     if (previous && !relink) throw Error('Command links changed during setup. Run setup again to authorize relinking.');
@@ -1709,7 +1781,7 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
         interactive&&process.stdin.isTTY&&process.stdout.isTTY?question=>system.ask(question):undefined);
       system.print('First-start checklist\n• Checks install their own dependencies and need no outside service.\n' +
         '• Set exclusive: true on a check that owns a port.\n• Give checks realistic time budgets.\n' +
-        `• Keep secrets in git-ignored local files.\n• Open the target repository and run & "${join(profile.prefix, 'crucible.cmd')}" to describe your first request.`);
+        `• Keep secrets in git-ignored local files.\n• Open the target repository and run ${system.platform === 'win32' ? '& ' : ''}"${commandFile(profile.prefix, 'crucible', system.platform)}" to describe your first request.`);
     }
     finished('first project');
     if (remaining.length) {
@@ -1720,9 +1792,11 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     }
     if (profile.unfinished) { delete profile.unfinished; saveProfile(profile); }
     system.print(`${formatVersion(version,releaseCommit,release?.activatedAt)} in ${profile.root}\nState: ${profile.state}\nConfiguration: ${profile.config}\n` +
-      `Command: ${join(profile.prefix, 'crucible.cmd')}\nDashboard: ${ownerOrigin(profile.state, answers.Q9.port)}/\n` +
+      `Command: ${commandFile(profile.prefix, 'crucible', system.platform)}\nDashboard: ${ownerOrigin(profile.state, answers.Q9.port)}/\n` +
       `Use the command shown above for dashboard, update and uninstall. Select this checkout with --install "${profile.root}" for update and uninstall.\n` +
       `Superagent skill: ${source}`);
+    if (system.platform !== 'win32' && commandLocation(system, profile) !== commandFolder(profile.prefix, system.platform))
+      system.print(`Commands are in ${commandLocation(system, profile)}.`);
     system.print(`Codebase Memory limits: ${codebaseMemoryLimitsText(resolveCodebaseMemoryLimits(system.env.LOCALAPPDATA))}. Change them with codebaseMemoryLimits in ${profile.config}.`);
     system.print(profile.channel === 'canary' ? 'Release channel: canary. Updates follow canary releases.' :
       'Release channel: stable. To follow canary releases, run crucible update --channel canary.');
@@ -1747,9 +1821,9 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
 
 export async function installer(args: string[], overrides: Partial<InstallerSystem> = {}): Promise<number> {
   const system = createInstallerSystem(overrides);
-  if (system.platform !== 'win32') {
-    system.print(args[0]==='doctor'&&args.includes('--json')?reportOutput().json({ok:false,status:'error',error:WINDOWS_ONLY,
-      checks:[{name:'Windows version',status:'FAIL',detail:WINDOWS_ONLY,required:true}]}):WINDOWS_ONLY);
+  if (system.platform !== 'win32' && system.platform !== 'linux') {
+    system.print(args[0]==='doctor'&&args.includes('--json')?reportOutput().json({ok:false,status:'error',error:UNSUPPORTED_PLATFORM,
+      checks:[{name:'Platform',status:'FAIL',detail:UNSUPPORTED_PLATFORM,required:true}]}):UNSUPPORTED_PLATFORM);
     return 1;
   }
   let input: ReturnType<typeof createInterface> | undefined;

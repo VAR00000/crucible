@@ -2,21 +2,23 @@
 
 ## Install and start
 
-List options (`--events`, `--grant`, `--revoke`) take commas, spaces or separate arguments, so an unquoted PowerShell list such as `--events needs-owner,stalled` works as written.
+List options (`--events`, `--grant`, `--revoke`) take commas, spaces or separate arguments, so an unquoted list such as `--events needs-owner,stalled` works as written, also in PowerShell.
 
 1. Get the owner's choice of state directory, agent tool, and project or goal scope. After confirmation, set up the identity using the owner-authorized chat tools. Setup's Q14 creates a wait registration across all projects or adopts the existing `superagent` registration with its saved scope. For a new scoped identity, skip Q14 and use the install command with the owner's project ID. For a goal-only scope, replace `--project '<project id>'` with `--goal '<goal id>'`. Keep both flags if the owner chose both. Omit scope flags only with the owner's choice to listen across all projects.
 
-   For the owner's connected chat, reuse `superagent` when setup installed it for this chat. If absent, use `crucible superagent install superagent --tool <tool> --project '<project id>' --state '<state directory>'`, where `<tool>` is the chat's CLI (`claude`, `codex` or `copilot`). Connect from the named chat as [setup](../../crucible-setup/SKILL.md#walkthrough) describes. When that chat runs in Herdr (a Codex chat started with `codex --no-daemon`), the running workers of the goals it listens to are listed under it in Herdr's **Agents** list; tell an owner who asks to see them to click one there. They count as this terminal's children, so wait for your own helpers by name (`hc wait <name>`), never with `hc wait --children`.
+   For the owner's connected chat, reuse `superagent` when setup installed it for this chat. If absent, use `crucible superagent install superagent --tool <tool> --project '<project id>' --state '<state directory>'`, where `<tool>` is the chat's CLI (`claude`, `codex` or `copilot`). Connect from that chat as [setup](../../crucible-setup/SKILL.md#walkthrough) describes. When that chat runs in Herdr (a Codex chat started with `codex --no-daemon`), the running workers of the goals it listens to are listed under it in Herdr's **Agents** list; tell an owner who asks to see them to click one there. They count as this terminal's children, so wait for your own helpers by name (`hc wait <name>`), never with `hc wait --children`.
+
+   In Herdr, connect names the chat's tab after its scope, such as `🔥 webshop superagent` or `🔥 Global superagent`, unless the owner named it. When the owner wants the superagents back after a restart ("open my superagents when I open Herdr"), run `crucible superagent reopen on --as <name>` once: it covers every connected superagent chat, now and later, while the dashboard runs. Its answer names each chat that is closed or cannot come back; the owner opens one with `crucible superagent open <name>` in a terminal. After `/clear` or `/new`, connect again, or the conversation from before it comes back. A chat that came back is the same conversation: run `crucible superagent list` to confirm the identity and continue.
 
    For a launcher that starts a standing session, use
 
-   ```powershell
+   ```sh
    crucible superagent install lookout --tool codex --project '<project id>' --state '<state directory>' --launcher auto --launcher-cwd '<working directory>' --daily-check -- --skip-git-repo-check
    ```
 
    For Claude Code, use `--tool claude` and omit the final `-- --skip-git-repo-check`. Choose a working directory the owner trusts. `--launcher auto` resolves and records the native executable during install. The owner can supply an absolute local executable, any fixed arguments after `--`, and the harness permissions needed to run scoped Crucible commands. For Copilot, use `--tool copilot --launcher auto` and pass its tool permissions (for example `-- --allow-all-tools`); another harness can use `--launcher <absolute executable> --launcher-protocol`.
 
-   To narrow or widen an installed identity's scope, use `crucible superagent scope <name> --project '<project id>'` (or `--all-projects`, `--goal <id>`, `--any-goal`, `--events <a,b>`) from the owner-authorized context. It keeps the token, permissions and connected chat, so never remove and reinstall the identity for this. A connected chat is refused, and `watch register` or `watch unregister` cannot change an identity's registration. When it names a start grant outside the new scope, revoke that first with `superagent permissions`; owner authority never blocks it. After a narrowing, the identity's claims outside the new scope are released and those events are refused; leave them to the owner or another identity.
+   To narrow or widen an installed identity's scope, use `crucible superagent scope <name> --project '<project id>'` (or `--all-projects`, `--goal <id>`, `--any-goal`, `--events <a,b>`) from the owner-authorized context. The project ID is the name the dashboard shows, not the folder's. An unknown project or goal is refused with the registered IDs and their folders, so use the ID it names. The command keeps the token, permissions and connected chat, so never remove and reinstall the identity for this. A connected chat is refused, and `watch register` or `watch unregister` cannot change an identity's registration. When it names a start grant outside the new scope, revoke that first with `superagent permissions`; owner authority never blocks it. After a narrowing, the identity's claims outside the new scope are released and those events are refused; leave them to the owner or another identity.
 
 2. Verify the setup with `crucible superagent list --state '<state directory>' --json`, `crucible watch list --state '<state directory>'`, and the **Watcher detector** row in `crucible doctor`. Open the **Superagent** page. Confirm the registration, wake method, scope, and next run of any reminder. If the detector is offline, diagnose it using [commands and evidence](commands.md).
 
@@ -24,13 +26,21 @@ List options (`--events`, `--grant`, `--revoke`) take commas, spaces or separate
 
 3. For automatic waking, let Crucible start the session. From the owner-authorized context, add a one-time reminder for the scoped registration using the example below without its `--as` flag. Watch the page for the first wake result and standing session ID. Crucible resumes that session on later events and starts a fresh one only when the prior session is unavailable. `crucible superagent reset-session` forgets it. Return when you have processed the available events so Crucible can wake you again.
 
-4. For scoped commands from a connected chat or manual listener, get the chosen identity's `tokenFile` from the owner listing in step 2. Load it in PowerShell and use it in the environment of authenticated commands. A chat never sets a run: the run comes from the chat session (`chatSessionRun`) and is the same in every shell of that chat. Keep the owner-authorized setup context separate from the scoped watcher context.
+4. For scoped commands from a connected chat or manual listener, get the chosen identity's `tokenFile` from the owner listing in step 2. Load it in your shell and use it in the environment of authenticated commands. A chat never sets a run: the run comes from the chat session (`chatSessionRun`) and is the same in every shell of that chat. Keep the owner-authorized setup context separate from the scoped watcher context.
 
    ```powershell
    $env:CRUCIBLE_STATE = '<state directory>'
    $env:CRUCIBLE_SUPERAGENT_NAME = 'lookout'
    $env:CRUCIBLE_SUPERAGENT_TOKEN = (Get-Content -Raw -LiteralPath '<tokenFile for the selected identity>').Trim()
    crucible superagent heartbeat --as $env:CRUCIBLE_SUPERAGENT_NAME --json
+   ```
+
+   In a POSIX shell (Linux):
+
+   ```sh
+   export CRUCIBLE_STATE='<state directory>' CRUCIBLE_SUPERAGENT_NAME='lookout'
+   export CRUCIBLE_SUPERAGENT_TOKEN="$(cat '<tokenFile for the selected identity>')"
+   crucible superagent heartbeat --as "$CRUCIBLE_SUPERAGENT_NAME" --json
    ```
 
    Use the selected identity's name and check for `listening: true`. If using manual listening, run `crucible watch wait --name $env:CRUCIBLE_SUPERAGENT_NAME --as $env:CRUCIBLE_SUPERAGENT_NAME --timeout 120`. Keep one wait at a time and repeat it after an empty timeout. If the harness starts a new shell for each command, load the token from the file in that shell and nothing else. In a Claude Code, Codex or Copilot CLI chat, never set `CRUCIBLE_SUPERAGENT_RUN`: a different value than the session's is refused at `claim` with a message naming the variable. Claim in one shell and answer or complete in the next. A manual listener outside a chat session sets one UUID for its whole session. A refused `claim`, `answer`, `release` or `complete` exits non-zero and, with `--json`, prints `{"status":"refused","reason":...}`. Automatic waking needs no harness background command.
@@ -60,6 +70,7 @@ The owner can grant `schedule` so you can add or remove a reminder for your own 
 ```powershell
 crucible schedule add daily-health --name lookout --cron '0 9 * * *' --note 'Review Factory health.' --as lookout
 crucible schedule add check-results --name lookout --at ((Get-Date).ToUniversalTime().AddMinutes(5).ToString('s') + 'Z') --note 'Review the latest outcome.' --as lookout
+# POSIX shell: --at "$(date -u -d '+5 minutes' +%Y-%m-%dT%H:%M:%SZ)"
 crucible schedule list --as lookout --json
 crucible schedule remove check-results --as lookout
 ```
@@ -72,7 +83,7 @@ Check the detector heartbeat and each listener's last heartbeat, event and wake 
 
 ## Notify the owner's phone
 
-Have the owner sign in to the HTTPS dashboard and enable **Notifications** on each device. On iPhone or iPad, have them open Crucible from its Home Screen icon first. Run `crucible notify test --json` in the authorized owner context and check `notifications` in `crucible doctor --json`. Ask the owner to confirm the phone received it. A push names the goal and its need and opens that goal; a warning pushes only once it has lasted two minutes; goals that end together are one digest push. A device set to **Hide goal names on the lock screen** gets fixed sentences. An event you claim within its pick-up deadline never reaches the owner's phone.
+Have the owner sign in to the HTTPS dashboard and choose **Enable on this device** on each device, behind the dashboard's bell under **Send notifications to your devices**. On iPhone or iPad, have them open Crucible from its Home Screen icon first. Run `crucible notify test --json` in the authorized owner context and check `notifications` in `crucible doctor --json`. Ask the owner to confirm the phone received it. A push names the goal and its need and opens that goal; a warning pushes only once it has lasted two minutes; goals that end together are one digest push. A device set to **Hide goal names on the lock screen** gets fixed sentences. An event you claim within its pick-up deadline never reaches the owner's phone.
 
 The dashboard sends `escalation` events to subscribed devices. Use the Superagent page to find the original event. While the dashboard is down, run `crucible notify escalate <event-id> --json` in the authorized owner context to send directly. Reuse the watcher event ID when retrying. Run `notify` in the project repository or pass the watched `--state`.
 
@@ -94,4 +105,4 @@ Changing another identity, a listener or a schedule acts across projects, so it 
 - **Backlog summary.** After a real absence (Factory downtime, an unreachable chat), or when three or more events wait, the waiting holds and endings arrive as one `Crucible: resume` message (the same digest as `superagent resume --as`). A goal that ends while the chat is connected always gets its own message. Escalations, warnings and reminders still arrive one by one. Check each goal's state first, since endings of delivered goals need no action, then `superagent brief` and `claim` only the events that still need you.
 - **Missed chat message.** The **Superagent listeners** row in `doctor` and the Superagent page name each subscribed event older than its pick-up time that never reached the chat. Read each with `crucible superagent brief <event> --as <name>`, or all at once with `crucible superagent resume --as <name>` (listed under *Never reached your chat*), and act on it. Reading them clears the warning. A goal that ended before you registered is not sent and never listed: registration excludes earlier history. The watcher log records every chat send and every event deliberately not sent (`chat-skipped`, with its reason).
 - **Deadline missed.** Default pick-up is ten minutes. An ending of a delivered goal, an `idle` event and a notice of your own owner-authority command never escalate. Handling gets sixty minutes after a claim and moves forward with timely heartbeats from the claimant. Use the escalation at the top of the dashboard to find the original event. Its hold stays on its own timeout. A hold you parked on purpose with `superagent defer` (see [holds](../../crucible-holds/SKILL.md#when-crucible-wakes-you)) never escalates. Claim again before retrying after lease expiry.
-- **Waking paused.** One automatic run can start per listener. The default minimum interval is 60 seconds, with caps of six runs per rolling hour and 24 per rolling day, and a 15-minute run limit. Events remain queued. The interval ends on its own. A cap, the maximum duration or three consecutive launcher failures pauses waking until the owner resumes it. Give the owner the recorded reason and the event ID. A stopped run leaves the standing session available for the next wake.
+- **Waking paused.** One automatic run can start per listener. The default minimum interval is 60 seconds, with caps of six runs per rolling hour and 24 per rolling day, and a 15-minute run limit. Events remain queued. The interval ends on its own. A cap, the maximum duration or three consecutive launcher failures pauses waking until the owner resumes it. Give the owner the recorded reason and the event ID. After launcher failures the reason says how the program ended and its last error; wrong launcher arguments are corrected with `superagent install` again under the same name, tool and scope with `--launcher`, which also ends the pause. That is the owner's command: in a chat it needs `--as` with owner authority for all projects. A stopped run leaves the standing session available for the next wake.

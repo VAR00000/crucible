@@ -9,10 +9,10 @@ import {FactoryStore} from '../store.ts';
 import {applyRemoteWriterReport,remoteWriterRunners,type RemoteWriterInput,type RemoteWriterReport,type RemoteWriterRequest} from '../agents/remote-writer.ts';
 import {initializeWatchDatabase,initializeWatchSchema} from './watch-schema.ts';
 import {unknownListItem} from '../platform/option-list.ts';
-import {chatSessionMissing,chatUnreachableLine,matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
+import {chatSessionLost,chatSessionMissing,chatUnreachableLine,matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
 import {allProjects,chatSessionGone,closeHandledWatchWarning,confirmedObservation,containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentEventOpen,superagentName,SuperagentQueue,unreadBanner,unreadWatchEvent,
-  type SuperagentActor,type SuperagentInstall,type SuperagentTool,type WakeOwner,type WakeResult,type WakeRun} from './superagent-queue.ts';
+  type SuperagentActor,type SuperagentInstall,type SuperagentLauncher,type SuperagentTool,type WakeLimits,type WakeOwner,type WakeResult,type WakeRun} from './superagent-queue.ts';
 import {buildResume,type ResumeDigest} from './superagent-resume.ts';
 import {readWorkerLog,workerLine} from '../runtime/worker-log.ts';
 import {factoryDownAfterMs,factoryPaused} from './factory-downtime.ts';
@@ -33,7 +33,15 @@ type ReadClaim={name:string;progress:boolean;first:number;seq:number;lease:strin
 type Writer=(event:WatchEvent)=>void;
 export type WatchClaim={name:string;seq:number;event:WatchEvent;lease:string;wake:Hook;attempt:number};
 type ChatConnection={name:string;session:string;generation:string;cursor:number;progress_cursor:number;
-  lease:string|null;lease_until:number;failure:string|null;attempts:number;retry_at:number;last_delivery:number|null;session_id:string|null;process?:string|null;connected_through:number|null};
+  lease:string|null;lease_until:number;failure:string|null;attempts:number;retry_at:number;last_delivery:number|null;session_id:string|null;process?:string|null;own_process?:string|null;terminal?:string|null;reopen?:string|null;connected_through:number|null};
+/**
+ * How to start a chat again after Herdr lost its terminal (#1063), from its CLI process `process` ("pid identity"): the options it was
+ * started with, or why they cannot be carried over. `shell` is the first process of its terminal, which ends with a lost chat.
+ * `closed` is a chat process that ended while its shell lived: the owner closed the chat, so it stays closed.
+ */
+export type ReopenRecord={process:string;shell:string;options?:string[];refused?:string;closed?:string};
+/** `process` is the chat's own CLI process; `connectedBy` holds every chat CLI above the command that connected it. */
+export type ConnectedChat={name:string;tool:SuperagentTool;session:string;terminal?:string;process?:string;connectedBy:string[];reopen?:ReopenRecord};
 export type ChatClaim={name:string;tool:SuperagentTool;session:string;sessionId?:string|null;generation:string;lease:string;attempt:number}&
   ({seq:number;event:WatchEvent}|{replacement:number;eventId:string}|{summary:ChatSummary;eventId:string});
 /** The queued backlog of a chat, sent as one message when several events wait at once (public #50). */
@@ -162,10 +170,15 @@ export function readSuperagentSetup(state:string,project:string|undefined,goals:
           return owner?[{name,owner}]:[];
         });
     }catch{/* The scoped registrations above still decide. */}
-    return {registrations,chats,chatFailures,chatDeliveries,chatSessions,ownerHolders};
+    let reopens;
+    try{reopens=reopensChats(db);}catch{/* A queue from an earlier release. */}
+    return {registrations,chats,chatFailures,chatDeliveries,chatSessions,ownerHolders,reopens};
   })??{registrations:[],ownerHolders:[] as {name:string;owner:'all'|'project'}[],chats:new Map<string,'connected'|'unreachable'>(),chatFailures:new Map<string,string>(),chatDeliveries:new Map<string,number>(),
-    chatSessions:new Map<string,{session:string;sessionId?:string;process?:string}>()};
+    chatSessions:new Map<string,{session:string;sessionId?:string;process?:string}>(),reopens:undefined};
 }
+
+/** Whether Crucible opens lost superagent chats again when the owner opens Herdr (#1063). Undefined while the owner was not asked. */
+const reopensChats=(db:DatabaseSync)=>db.prepare("SELECT value FROM watch_meta WHERE key='reopen-chats'").get()?.value as 'on'|'off'|undefined;
 
 /**
  * Whether an owner command may come from a connected superagent chat (#767, #772, #779). `marked` says a chat CLI's shell
@@ -174,8 +187,8 @@ export function readSuperagentSetup(state:string,project:string|undefined,goals:
  * session ID. Without a session ID (none known for the chat, or none set in a chat CLI process) any chat counts.
  * Undefined `ancestors` asks only whether any chat is connected.
  */
-/** Chat CLI processes ("pid identity") above a connect command, which recorded ones are still alive, and the chat's Herdr terminal. */
-export interface ChatProcesses {ancestors:string[];live?:(entry:string)=>boolean;terminal?:string}
+/** Chat CLI processes ("pid identity") above a connect command, the connected chat's own one, which recorded ones are still alive, and the chat's Herdr terminal. */
+export interface ChatProcesses {ancestors:string[];own?:string;live?:(entry:string)=>boolean;terminal?:string}
 
 /**
  * How a recorded chat connection matches the asking command, the one rule behind both the owner-only guard and `setup status` (#42):
@@ -198,32 +211,53 @@ export function chatMatch(chat:RecordedChat,sessionIds:string[],marked:boolean,a
   return sessionIds.includes(chat.session_id)?'session':undefined;
 }
 
-export function isConnectedSuperagentChat(state:string,sessionIds:string[],marked=true,ancestors?:{pid:number;identity:string}[]):boolean{
+/** What tells each recorded chat connection apart. A state from an older version lacks columns, which then read as not recorded. */
+function recordedChats(state:string){
   return readSuperagentQueue(state,false,(_queue,legacy,db)=>{
-    if(legacy||!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_superagent_chats'").get())return false;
+    if(legacy||!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_superagent_chats'").get())return [];
     const column=(name:string)=>!!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name=?").get(name);
-    const chats=db.prepare(`SELECT name,${column('session_id')?'session_id':"'' AS session_id"},${column('process')?'process':'NULL AS process'}
-      FROM watch_superagent_chats`).all() as {name:string;session_id:string|null;process:string|null}[];
-    if(!chats.length)return false;
-    if(!ancestors)return true;
-    return chats.some(chat=>chatMatch(chat,sessionIds,marked,ancestors)!==undefined);
-  })??false;
+    return db.prepare(`SELECT name,${column('session_id')?'session_id':"'' AS session_id"},${column('process')?'process':'NULL AS process'},
+      ${column('own_process')?'own_process':'NULL AS own_process'},(SELECT tool FROM watch_superagents s WHERE s.name=c.name) AS tool
+      FROM watch_superagent_chats c ORDER BY name`).all() as {name:string;session_id:string|null;process:string|null;own_process:string|null;tool:string}[];
+  })??[];
+}
+
+export function isConnectedSuperagentChat(state:string,sessionIds:string[],marked=true,ancestors?:{pid:number;identity:string}[]):boolean{
+  const chats=recordedChats(state);
+  return ancestors?chats.some(chat=>chatMatch(chat,sessionIds,marked,ancestors)!==undefined):!!chats.length;
+}
+
+/** Whether the name is an installed superagent in this state: giving one another launcher is the owner's (#1090), installing a new one is not. */
+export function superagentInstalled(state:string,name:string):boolean{
+  return !!readSuperagentQueue(state,false,(_queue,legacy,db)=>!legacy&&db.prepare('SELECT 1 FROM watch_superagents WHERE name=?').get(name));
 }
 
 /** The first connected chat identity that makes the owner-only guard refuse this command, with how it matched (#42). */
 export function connectedChatBlocking(state:string,sessionIds:string[],marked:boolean,ancestors:{pid:number;identity:string}[]):{name:string;match:ChatMatch}|undefined{
-  return readSuperagentQueue(state,false,(_queue,legacy,db)=>{
-    if(legacy||!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='watch_superagent_chats'").get())return undefined;
-    const column=(name:string)=>!!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name=?").get(name);
-    const chats=db.prepare(`SELECT name,${column('session_id')?'session_id':"'' AS session_id"},${column('process')?'process':'NULL AS process'}
-      FROM watch_superagent_chats ORDER BY name`).all() as {name:string;session_id:string|null;process:string|null}[];
-    for(const chat of chats){
-      const match=chatMatch(chat,sessionIds,marked,ancestors);
-      if(match)return {name:chat.name,match};
-    }
-    return undefined;
-  })??undefined;
+  for(const chat of recordedChats(state)){
+    const match=chatMatch(chat,sessionIds,marked,ancestors);
+    if(match)return {name:chat.name,match};
+  }
+  return undefined;
 }
+
+/**
+ * The identities the asking chat certainly is, so it reads them instead of guessing from its own name (#1043): those connected with its
+ * session ID, and those connected from its own CLI process, because `/clear` changes the ID. The owner-only guard (chatMatch) counts more:
+ * it also holds outer and earlier chats. With the IDs of several CLIs, one is inherited from an outer chat, so only the process decides.
+ * Codex chats share one background process, so theirs counts only together with the session ID.
+ */
+export function chatIdentities(state:string,sessionIds:string[],[own]:{pid:number;identity:string}[]=[]):string[]{
+  return recordedChats(state).filter(chat=>{
+    const sameId=!!chat.session_id&&sessionIds.includes(chat.session_id);
+    return sameId&&sessionIds.length===1||!!own&&chat.own_process===`${own.pid} ${own.identity}`&&(sameId||chat.tool!=='codex');
+  }).map(chat=>chat.name);
+}
+
+/** How a chat is told which superagent it is. */
+export const chatIdentityLine=(names:string[])=>names.length===1
+  ?`This chat is superagent ${names[0]}: use --as ${names[0]}. A chat's own name is only a label.`
+  :`This chat is superagents ${names.slice(0,-1).join(', ')} and ${names.at(-1)}: use --as with the one the work belongs to.`;
 
 export function readRemoteWriterRequests(state:string,scope:Partial<Pick<RemoteWriterInput,'project'|'goal'|'superagent'|'ticket'|'attempt'>>={},
   {copiedState=false}={}):RemoteWriterRequest[] {
@@ -846,12 +880,15 @@ export class WatchQueue {
         }
       }
       const holds=new Map(this.db.prepare(`SELECT h.key,h.seq,e.goal,e.kind,e.outcome,json_extract(e.body,'$.stall.case') AS stall_case,
-        json_extract(e.body,'$.stall.since') AS stall_since
+        json_extract(e.body,'$.stall.since') AS stall_since,json_extract(e.body,'$.time') AS raised
         FROM watch_open_holds h JOIN watch_events e ON e.seq=h.seq`).all()
         .map(row=>[String(row.key),{seq:Number(row.seq),goal:row.goal as string|null,kind:row.kind,
-          outcome:row.outcome as string|null,stallCase:row.stall_case,stallSince:row.stall_since}]));
+          outcome:row.outcome as string|null,stallCase:row.stall_case,stallSince:row.stall_since,raised:Date.parse(String(row.raised))}]));
+      // On a busy machine a reading can be applied after a hold that was raised while it ran. It never saw that hold, so it
+      // neither closes nor forgets it (#1126).
+      const raisedSince=(hold:{raised:number}|undefined)=>!!hold&&hold.raised>Date.parse(observation.time);
       for(const [key,goal] of oldEdges) {
-        if(!observation.complete||goal&&!missing.has(goal)&&(uncertain.has(goal)||uncertainOutcome(goal,holds.get(key)?.outcome)))
+        if(!observation.complete||raisedSince(holds.get(key))||goal&&!missing.has(goal)&&(uncertain.has(goal)||uncertainOutcome(goal,holds.get(key)?.outcome)))
           edges.set(key,goal);
       }
       const uncertainStalls=new Set(observation.uncertainStalls);
@@ -913,7 +950,9 @@ export class WatchQueue {
           if(goal)this.setMeta(endedPrefix+goal,state);
         }
       }
-      for(const [key,{seq,goal,kind,outcome,stallCase}] of holds) {
+      for(const [key,hold] of holds) {
+        if(raisedSince(hold))continue;
+        const {seq,goal,kind,outcome,stallCase}=hold;
         const sampled=goal?observation.stallGoals?.[goal]:undefined;
         const terminalStall=kind==='stalled'&&goal&&ended.has(goal);
         const resolved=kind==='stalled'?currentStalls&&goal&&(terminalStall||sampled&&!uncertainStalls.has(key)&&
@@ -1003,6 +1042,22 @@ export class WatchQueue {
         this.registerRow(item,false,new Date(now).toISOString());
       }
       return this.superagents.install(input,now,adopted);
+    });
+  }
+
+  /**
+   * The owner installed the superagent again with a launcher (#1090): its registration, which may have waited for a listener so far, is woken
+   * with it from now on. A registration that starts the owner's own command or webhook keeps it. Returns the reason of a pause that ended.
+   */
+  changeSuperagentLauncher(name:string,launcher:SuperagentLauncher,limits?:Partial<WakeLimits>,now=Date.now()){
+    return this.transaction(()=>{
+      const row=this.row(name)!,current=JSON.parse(row.document) as Registration;
+      if(current.wake.method==='command'||current.wake.method==='webhook')
+        throw Error(`${name} already starts the owner's own ${current.wake.method} for every event and keeps it. To wake it with a launcher instead, remove the superagent with `+
+          `crucible superagent remove ${name} and install it again with --launcher.`);
+      if(current.wake.method==='wait')this.db.prepare('UPDATE watch_registrations SET document=? WHERE name=?')
+        .run(JSON.stringify({...current,wake:{method:'superagent'}}),name);
+      return this.superagents.setLauncher(name,launcher,limits,now);
     });
   }
 
@@ -1545,7 +1600,7 @@ export class WatchQueue {
     return this.change(()=>{
       if(generation!==this.chatConnection(actor.name)?.generation)
         throw Error('The active chat changed while verifying this connection. Retry the connection.');
-      return {...this.recordChatConnection(actor,session,lastDelivery,sessionId,chatProcesses?.ancestors,exited,chatProcesses?.terminal),lastDelivery:new Date(lastDelivery).toISOString()};
+      return {...this.recordChatConnection(actor,session,lastDelivery,sessionId,chatProcesses,exited),lastDelivery:new Date(lastDelivery).toISOString()};
     });
   }
 
@@ -1558,14 +1613,43 @@ export class WatchQueue {
 
   connectSuperagentChat(actor:SuperagentActor,session:string,lastDelivery?:number,sessionId?:string,chatProcesses?:ChatProcesses){
     const exited=this.exitedChatProcesses(actor.name,chatProcesses);
-    return this.change(()=>this.recordChatConnection(actor,session,lastDelivery,sessionId,chatProcesses?.ancestors,exited,chatProcesses?.terminal));
+    return this.change(()=>this.recordChatConnection(actor,session,lastDelivery,sessionId,chatProcesses,exited));
+  }
+
+  reopensChats(){return reopensChats(this.db);}
+  setReopensChats(value:'on'|'off',by='owner'){
+    this.change(()=>{this.setMeta('reopen-chats',value);this.audit('reopen-chats',{value,by});});
+  }
+
+  /** The project each superagent is scoped to, none for every project, the oldest superagent first. */
+  superagentScopes():{name:string;project?:string}[]{
+    return this.db.prepare(`SELECT s.name,json_extract(r.document,'$.project') AS project FROM watch_superagents s JOIN watch_registrations r USING(name)
+      ORDER BY s.created,s.name`).all().map(row=>({name:String(row.name),...(row.project===null?{}:{project:String(row.project)})}));
+  }
+
+  /** Every connected chat that has a session ID. */
+  connectedChats():ConnectedChat[]{
+    return this.db.prepare(`SELECT c.name,s.tool,c.session_id,c.terminal,c.process,c.own_process,c.reopen FROM watch_superagent_chats c
+      JOIN watch_superagents s USING(name) WHERE c.session_id IS NOT NULL ORDER BY c.name`).all().map(row=>({name:String(row.name),tool:row.tool as SuperagentTool,
+      session:String(row.session_id),...(row.terminal?{terminal:String(row.terminal)}:{}),...(row.own_process?{process:String(row.own_process)}:{}),
+      connectedBy:row.process?String(row.process).split(','):[],...(row.reopen?{reopen:JSON.parse(String(row.reopen)) as ReopenRecord}:{})}));
+  }
+
+  /** Another chat that connected meanwhile keeps its own record. */
+  noteChatReopen(name:string,sessionId:string,record:ReopenRecord){
+    this.change(()=>{this.db.prepare('UPDATE watch_superagent_chats SET reopen=? WHERE name=? AND session_id=?').run(JSON.stringify(record),name,sessionId);});
+  }
+
+  /** The CLI process a chat runs in after it was resumed. How the earlier process was started says nothing about it. */
+  noteChatProcess(name:string,sessionId:string,process:string){
+    this.change(()=>{this.db.prepare('UPDATE watch_superagent_chats SET own_process=?,reopen=NULL WHERE name=? AND session_id=?').run(process,name,sessionId);});
   }
 
   /** A chat resumed in another Herdr terminal keeps its session ID, so any command it runs updates where it is shown. */
   noteChatTerminal(name:string,sessionId:string,terminal:string){
     const moved=this.db.prepare('SELECT 1 FROM watch_superagent_chats WHERE name=? AND session_id=? AND terminal IS NOT ?').get(name,sessionId,terminal);
     if(moved)this.change(()=>{
-      this.db.prepare('UPDATE watch_superagent_chats SET terminal=? WHERE name=? AND session_id=?').run(terminal,name,sessionId);
+      this.db.prepare('UPDATE watch_superagent_chats SET terminal=?,reopen=NULL WHERE name=? AND session_id=?').run(terminal,name,sessionId);
     });
   }
 
@@ -1576,7 +1660,7 @@ export class WatchQueue {
   }
 
   /** Records the chat by name and, when known, by its stable session ID, which survives the CLI renaming the chat. */
-  private recordChatConnection(actor:SuperagentActor,session:string,lastDelivery?:number,sessionId?:string,ancestors:string[]=[],exited=new Set<string>(),terminal?:string){
+  private recordChatConnection(actor:SuperagentActor,session:string,lastDelivery?:number,sessionId?:string,{ancestors,own,terminal}:ChatProcesses={ancestors:[]},exited=new Set<string>()){
     this.assertChatConnection(actor,session);
     const {name}=actor;
     const current=this.chatConnection(name);
@@ -1592,15 +1676,17 @@ export class WatchQueue {
       if(lastDelivery!==undefined)this.db.prepare(`UPDATE watch_superagent_chats SET last_delivery=?,failure=NULL,
         attempts=0,retry_at=0 WHERE name=?`).run(lastDelivery,name);
       // A reconnect without an ID must not keep an earlier ID, or intake could not tell this chat apart.
-      this.db.prepare('UPDATE watch_superagent_chats SET session=?,session_id=?,process=?,terminal=? WHERE name=?').run(session,id,chatProcess,terminal??null,name);
+      this.db.prepare('UPDATE watch_superagent_chats SET session=?,session_id=?,process=?,own_process=?,terminal=? WHERE name=?')
+        // A CLI started inside the chat may reconnect it with the inherited ID; the chat's own process stays the one above it.
+        .run(session,id,chatProcess,(ancestors.includes(current.own_process!)?undefined:own)??current.own_process??null,terminal??null,name);
       return result;
     }
     const registration=this.row(name)!;
-    this.db.prepare(`INSERT INTO watch_superagent_chats(name,session,session_id,process,terminal,generation,cursor,progress_cursor,last_delivery,connected_through)
-      VALUES (?,?,?,?,?,?,?,?,?,(SELECT coalesce(max(seq),0) FROM watch_events))
-      ON CONFLICT(name) DO UPDATE SET session=excluded.session,session_id=excluded.session_id,process=excluded.process,terminal=excluded.terminal,generation=excluded.generation,
-        last_delivery=excluded.last_delivery,failure=NULL,attempts=0,retry_at=0,connected_through=excluded.connected_through`)
-      .run(name,session,id,chatProcess,terminal??null,randomUUID(),registration.cursor,registration.progress_cursor,lastDelivery??null);
+    this.db.prepare(`INSERT INTO watch_superagent_chats(name,session,session_id,process,own_process,terminal,generation,cursor,progress_cursor,last_delivery,connected_through)
+      VALUES (?,?,?,?,?,?,?,?,?,?,(SELECT coalesce(max(seq),0) FROM watch_events))
+      ON CONFLICT(name) DO UPDATE SET session=excluded.session,session_id=excluded.session_id,process=excluded.process,own_process=excluded.own_process,terminal=excluded.terminal,generation=excluded.generation,
+        last_delivery=excluded.last_delivery,failure=NULL,attempts=0,retry_at=0,reopen=NULL,connected_through=excluded.connected_through`)
+      .run(name,session,id,chatProcess,own??null,terminal??null,randomUUID(),registration.cursor,registration.progress_cursor,lastDelivery??null);
     if(current)this.db.prepare('INSERT INTO watch_superagent_chat_replacements(name,session,session_id,event_id) VALUES (?,?,?,?)')
       .run(name,current.session,current.session_id,current.generation);
     return result;
@@ -1902,7 +1988,7 @@ export class WatchQueue {
       if('replacement' in claim){
         // A replaced chat that no longer exists, or was renamed so its old name is gone, has nobody to tell. Retrying that name
         // forever would leave a notice that is no watcher event, so the owner could neither claim nor complete it.
-        if(failure&&!/ not found\./.test(failure))this.db.prepare('UPDATE watch_superagent_chat_replacements SET failure=?,attempts=?,retry_at=? WHERE id=?')
+        if(failure&&!chatSessionLost(failure))this.db.prepare('UPDATE watch_superagent_chat_replacements SET failure=?,attempts=?,retry_at=? WHERE id=?')
           .run(reason,claim.attempt,retryAt,claim.replacement);
         else this.db.prepare('DELETE FROM watch_superagent_chat_replacements WHERE id=?').run(claim.replacement);
       }else{
@@ -1926,7 +2012,7 @@ export class WatchQueue {
         // A chat that could not be found missed its pick-up windows through no fault of its own, so they restart once it is reached.
         if(!failure&&chatSessionMissing(chat.failure))this.superagents.restartPickups(claim.name,now);
         // It is not owed the endings that were waiting for it: nobody is there to read them (public #83).
-        if(chatSessionMissing(reason)&&chat.generation===claim.generation)this.superagents.dropOwedEndings(claim.name,chatSessionGone,now);
+        if(chatSessionLost(reason)&&chat.generation===claim.generation)this.superagents.dropOwedEndings(claim.name,chatSessionGone,now);
         if(chat.generation===claim.generation)this.db.prepare(`UPDATE watch_superagent_chats SET failure=?,attempts=?,retry_at=?,
           last_delivery=coalesce(?,last_delivery) WHERE name=?`).run(reason,failure?claim.attempt:0,failure?retryAt:0,failure?null:now,claim.name);
       }
@@ -1996,7 +2082,7 @@ export class WatchQueue {
     });
   }
 
-  finishSuperagentWake(run:WakeRun,result:WakeResult,now:number){
+  finishSuperagentWake(run:WakeRun,result:WakeResult,now:number,reason?:string){
     this.change(()=>{
       if(result==='finished'&&this.superagents.wakeCurrent(run)){
         const {event,seq}=this.superagents.event(run.event,undefined,now);
@@ -2007,7 +2093,7 @@ export class WatchQueue {
           if(next&&JSON.parse(next.body).id===run.event)this.advance(run.name,next.seq);
         }
       }
-      this.superagents.finishWake(run,result,now,this.emitLauncherEscalation);
+      this.superagents.finishWake(run,result,now,this.emitLauncherEscalation,reason);
     });
   }
 }

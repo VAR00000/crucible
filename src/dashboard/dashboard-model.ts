@@ -16,7 +16,7 @@ export type {Decided,OwnerAsk};
 import type {Release} from '../platform/release.ts';
 import type {ReleaseChannel} from '../contracts/release-version.ts';
 import type {WhatsNew} from '../platform/release-notes.ts';
-import {finalReviewCouldNotRun,type FinalReviewHold} from '../work/final-review.ts';
+import {finalReviewCouldNotRun,undeliveredOutcomes,type FinalReviewHold} from '../work/final-review.ts';
 import {conformanceNotes} from '../checks/review-obligations.ts';
 import type {MachineLease} from '../runtime/machine-leases.ts';
 import type {SuperagentAction,SuperagentSnapshot} from '../superagent/superagent-queue.ts';
@@ -36,7 +36,7 @@ export interface TicketLink {label:string; url:string; title:string; closed?:boo
 const boundTickets=(goal:Pick<GoalFacts,'tickets'>)=>goal.tickets.filter(ticket=>!ticket.requested);
 /** One lifecycle event of an outcome, with times read from its invocation receipts where the event itself has none. */
 export interface TimedEvent {
-  stage:string; directory:string; at?:string; end?:string; detail?:string; candidate?:string; base?:string; policyHash?:string; resumeAt?:string;
+  stage:string; directory:string; at?:string; end?:string; detail?:string; candidate?:string; base?:string; policyHash?:string; resumeAt?:string; offline?:boolean;
   remoteWriterFallback?:string;
   observedGuardDenials?:number;
   codebaseMemoryUsage?:CodebaseMemoryUsage;
@@ -145,6 +145,8 @@ export interface GoalFacts {
   release?:string;
   continuationOf?:string;
   continuedDependants?:boolean;
+  /** The plan came back because a teammate has a ticket of it (#1113). A submitted brief has no planning turn that would show it. */
+  ticketsTaken?:boolean;
   dependentContinuation?:import('../work/dependent-tickets.ts').DependentOfferSummary;
   dependentContinuationProblem?:string;
   pending:boolean; planningClosed?:boolean; lastSpeaker?:'user'|'assistant'; lastReply?:string; ownerPending?:boolean; planningError?:string; noWork:boolean;
@@ -426,10 +428,10 @@ export interface Need {
   findings?:string[];
   ruleCard?:OwnerRuleCard&{blocked:string};
   recheckReason?:string;
-  /** Primary first; empty when nothing on the dashboard can help (a provider limit resumes by itself). */
+  /** Primary first; empty when nothing on the dashboard can help (a provider limit or a lost connection resumes by itself). */
   suggestions:Suggestion[];
 }
-export interface Health {temporal:'up'|'down'|'unknown'; worker:'up'|'down'|'unknown'; source?:string; longPathWarning?:string; watcherWarning?:string;
+export interface Health {temporal:'up'|'down'|'unknown'; temporalAddress?:string; worker:'up'|'down'|'unknown'; source?:string; longPathWarning?:string; watcherWarning?:string;
   workerRecovery?:string; lastWorkerExit?:string; workerLogWarning?:string}
 export interface DashboardView {
   superagent?:SuperagentSnapshot;
@@ -448,6 +450,8 @@ export interface DashboardView {
   whatsNew?:WhatsNew&{releaseId:string};
   running:GoalView[]; needsYou:GoalView[]; drafts:GoalView[]; recent:GoalView[]; history:GoalView[];
   projects:{id:string;name:string;warnings?:string[];
+    /** The project folder is gone, and `warnings` holds that one line. */
+    missing?:true;
     /** The scheduler's latest line for the project ("Parallelism auto: 3 agents, 1 check running · 2 queued (CPU 88%)"). */
     parallelism?:string;archived?:true}[];
 }
@@ -885,6 +889,8 @@ function afterChecks(facts:OutcomeFacts, goal:Partial<Pick<GoalFacts,'outcomes'|
 
 /** What the current event means in plain words. */
 
+/** The steps of a ticket that waits for its provider and goes on by itself. */
+const providerWait = /provider (?:limit|connection)/;
 const clock = (value?:string) => valid(value)
   ? new Date(value).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}) : undefined;
 
@@ -1229,7 +1235,8 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   if (limit?.resumeAt || waitingLast?.resumeAt || /provider (usage )?limit/i.test(waitingLast?.detail??'')) {
     const resumes = clock(limit?.resumeAt ?? waitingLast?.resumeAt);
     hold();
-    return {...base,state:'waiting',step:'Waiting for provider limit'+(resumes?`, resumes ~${resumes}`:''),since:last?.at,pipeline,
+    return {...base,state:'waiting',step:waitingLast?.offline?'Waiting for the provider connection'+(resumes?`, next try ~${resumes}`:''):
+      'Waiting for provider limit'+(resumes?`, resumes ~${resumes}`:''),since:last?.at,pipeline,
       reason:limit?.reason ?? last?.detail,next:'Nothing to do; Factory resumes it automatically.'};
   }
   if (waitingToStart) {
@@ -1391,7 +1398,8 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
       step:goal.deliveryStartUnissued?deliveryNotStartedYet:'Starting delivery: creating tickets',since:end,
       rounds:0,pipeline:[{...front[0]!,state:'done'},goal.deliveryStartUnissued?front[1]!:{...front[1]!,state:'current'},...front.slice(2)],
       active:true,needsYou:false,actions:['cancel']};
-    if (goal.ready && goal.continuedDependants && !goal.dismissed)
+    // A question about it, such as a ticket that a teammate has (#1113), shows like any settled plan's.
+    if (goal.ready && goal.continuedDependants && !goal.dismissed && !(goal.lastSpeaker==='assistant'&&goal.ownerPending))
       return {...base,state:'question',step:'Dependent tickets ready to start',rounds:0,pipeline:front,active:false,needsYou:true,
         actions:['start','discard'],revision:goal.revision};
     if (goal.planningError&&!goal.ready) {
@@ -1427,9 +1435,14 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     at:goal.startedAt,end:goal.closedAt,note:tally};
   const review = goal.outcomes.map(item=>item.finalReview).find(Boolean);
   const live = !review && goal.aggregateReview ? goal.aggregateReview : undefined;
-  const unavailableReview = goal.aggregateUnavailable ? finalReviewCouldNotRun(goal.aggregateUnavailable) : undefined;
-  const cancelled=outcomes.some(outcome=>outcome.cancelled);
-  const aggregateRejected = (!cancelled||!!goal.aggregateContractCoverage)&&!unavailableReview&&goal.status==='COMPLETED'&&(goal.aggregatePassed??goal.aggregateReview?.pass)===false;
+  const dropped=outcomes.filter(outcome=>outcome.cancelled).length,cancelled=dropped>0;
+  // The owner cancelled every ticket that is not delivered: the goal ended as they chose.
+  const endedByOwner=cancelled&&dropped+completed===outcomes.length;
+  const unavailableReview = !goal.aggregateUnavailable ? undefined
+    : endedByOwner&&goal.aggregateUnavailable.startsWith(undeliveredOutcomes) ? `No final review, because ${dropped===1?'a ticket was':dropped+' tickets were'} cancelled.`
+    : finalReviewCouldNotRun(goal.aggregateUnavailable);
+  // The review of what is left after a cancelled ticket counts too, once it says what is wrong.
+  const aggregateRejected = (!cancelled||!!goal.aggregateContractCoverage||goal.aggregatePassed===false&&!!goal.aggregateFindings?.length)&&!unavailableReview&&goal.status==='COMPLETED'&&(goal.aggregatePassed??goal.aggregateReview?.pass)===false;
   const missingReview = !cancelled&&outcomes.length>1&&goal.status==='COMPLETED'&&goal.aggregatePassed!==true&&!aggregateRejected&&
     outcomes.every(outcome=>outcome.state!=='blocked')
     ? unavailableReview??finalReviewCouldNotRun('The final review returned no usable verdict.') : undefined;
@@ -1472,7 +1485,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     // A worker waiting on the owner needs them even while other tickets keep running.
     const asking = owed ?? waiting.find(outcome=>outcome.approval||/terminal prompt/.test(outcome.step));
     const attention = blocked[0] ?? asking ?? (state==='waiting' ? waiting.find(outcome=>outcome.phase!=='paused'&&
-      !outcome.resumingAfterHold&&outcome.step!=='Waiting for CI'&&!/provider limit/.test(outcome.step)) : undefined);
+      !outcome.resumingAfterHold&&outcome.step!=='Waiting for CI'&&!providerWait.test(outcome.step)) : undefined);
     const explain = attention ?? (state==='waiting' ? waiting[0] : undefined);
     const approval = outcomes.find(outcome=>outcome.approval)?.approval;
     const worker = [...live,...waiting].some(outcome=>/^(Developer|Verifier)/.test(outcome.step)) || !!approval?.declineOnly;
@@ -1510,6 +1523,8 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
         pipeline:fresh?pipeline.map(step=>step===front[1]?{...step,note:undefined}:step):pipeline,
         active:false,needsYou:fresh,reason:line,headline:line,actions:fresh?['dismiss']:[]};
     }
+    if(endedByOwner)return {...base,state:'stopped',result:completed?'completed':'cancelled',step:completed?`${tally}, ${dropped} cancelled`:'Cancelled',since:ended,endedAt:ended,rounds,pipeline,
+      active:false,needsYou:false,actions:[],...(goal.dependentContinuationProblem?{reason:goal.dependentContinuationProblem}:{})};
     const report = outcomes.length>0&&outcomes.every(outcome=>outcome.step==='Report ready');
     if (report||!outcomes.length||completed<outcomes.length) return {...base,state:report?'finished':'stopped',result:'completed',step:report?'Report ready':'Delivery not confirmed',since:ended,endedAt:ended,rounds,pipeline,
       active:false,needsYou:false,actions:[],...(goal.dependentContinuationProblem?{reason:goal.dependentContinuationProblem}:{})};
@@ -1748,7 +1763,7 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
   }
   if (selected?.resumingAfterHold || !selected && goal.active && goal.state==='waiting') {
     const waiting = selected??goal.outcomes.find(outcome=>outcome.state==='waiting');
-    const attention = goal.needsYou&&!waiting?.resumingAfterHold&&waiting?.phase!=='paused'&&!/provider limit/.test(waiting?.step??goal.step);
+    const attention = goal.needsYou&&!waiting?.resumingAfterHold&&waiting?.phase!=='paused'&&!providerWait.test(waiting?.step??goal.step);
     return {kind:'external-wait',attention,ticket:label(waiting),outcome:waiting?.key,summary:sentence(waiting?.step ?? goal.step)+(goal.next&&/Nothing to do/.test(goal.next)?' Nothing to do: it resumes by itself.':''),
       ...(waiting?.resumingAfterHold?{answered:true}:{}),
       suggestions:attention?[{...ask(`${named(waiting)} waits: ${plain(waiting?.reason ?? goal.reason ?? goal.step)}`),primary:true}]:[]};
@@ -1783,7 +1798,7 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
   if (context.health.source) banners.push(context.health.source);
   if (context.health.longPathWarning) banners.push(context.health.longPathWarning);
   if (context.health.watcherWarning) banners.push(context.health.watcherWarning);
-  if (context.health.temporal==='down') banners.push('Temporal is not reachable at 127.0.0.1:7233; progress shown is the last confirmed state. Start the Temporal compose stack.');
+  if (context.health.temporal==='down') banners.push(`Temporal is not reachable at ${context.health.temporalAddress??'its configured address'}; progress shown is the last confirmed state. Start the Temporal server.`);
   const {worker,workerRecovery,lastWorkerExit} = context.health;
   if (worker==='down' && (activity||workerRecovery)) {
     const advice=workerRecovery??`To start it, run crucible run --intake ${all.find(goal=>goal.active)?.id??'<id>'} --state "${context.state}".`;

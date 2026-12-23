@@ -9,10 +9,10 @@ function address(hex:string):string {
   return '['+words.join('').match(/.{4}/g)!.map(group=>group.replace(/^0+(?=.)/,'')).join(':')+']';
 }
 
-/** TCP listeners with their owning PIDs, from /proc. Sockets of other users' processes have no PID. */
-export function linuxListeners():LinuxListener[] {
+/** Listening sockets by inode, whoever owns them. */
+function listeningSockets(tables:string[]):Map<string,{address:string;port:number}> {
   const sockets=new Map<string,{address:string;port:number}>();
-  for(const table of ['/proc/net/tcp','/proc/net/tcp6']){
+  for(const table of tables){
     let text:string;
     try{text=readFileSync(table,'utf8');}catch{continue;}
     for(const line of text.split('\n').slice(1)){
@@ -22,6 +22,20 @@ export function linuxListeners():LinuxListener[] {
       sockets.set(fields[9]!,{address:address(local),port:parseInt(port,16)});
     }
   }
+  return sockets;
+}
+
+const tcpTables=['/proc/net/tcp','/proc/net/tcp6'];
+
+/** The ports that nobody else can bind on 127.0.0.1, whoever listens there. A service on the machine's network address leaves the port free. */
+export const linuxLoopbackPorts=(tables:string[]=tcpTables):Set<number>=>new Set([...listeningSockets(tables).values()]
+  .filter(({address})=>['127.0.0.1','0.0.0.0','[0:0:0:0:0:0:0:0]','[0:0:0:0:0:FFFF:7F00:1]'].includes(address)).map(({port})=>port));
+/** Every listening port, also one held by another user's process (Docker's root proxy), which has no visible PID. */
+export const linuxListeningPorts=(tables:string[]=tcpTables):Set<number>=>new Set([...listeningSockets(tables).values()].map(socket=>socket.port));
+
+/** TCP listeners with their owning PIDs, from /proc. Sockets of other users' processes have no PID. */
+export function linuxListeners():LinuxListener[] {
+  const sockets=listeningSockets(tcpTables);
   const listeners:LinuxListener[]=[];
   if(!sockets.size)return listeners;
   for(const name of readdirSync('/proc')){

@@ -27,6 +27,8 @@ A tool that is not installed never becomes a saved check: send its install as a 
 
 Use the architecture route of the [intake skill](../../crucible-intake/SKILL.md). Keep the reviewed list as short as the project needs. Give each rule a `scope:` covering every path that can break it, a real caller, one breaking example, and the check that proves it with its tier, or why review alone can catch it. A rule a check fully enforces needs no review obligation.
 
+When the owner asks whether something should be a rule or a check, take the first that fits: a tool sees the break by reading the code (static check, no rule needed); it matters for one feature only (acceptance in that request, with an ordinary test); breaking it costs money, data or trust and a later feature could do it by accident (invariant, plus a test named after its ID); otherwise an ordinary test. A rule's `check:` line runs nothing. A test in a suite that is already a check blocks a break; its own entry in `checks`, named after the rule's ID, is what shows the rule as proved. The owner's guide, with examples, is [Rule or check?](https://github.com/VAR00000/crucible/blob/canary/docs/RULES-AND-CHECKS.md), also linked from the dashboard's **Rules** section.
+
 ## Running-app evidence
 
 The Verifier judges code and check results and cannot start the app. With `appEvidence`, the Runner starts it from each candidate after the other checks pass, and the Verifier reads what the script saved. Without the block it is off. Send the setup through intake: the ticket writes the capture script (for a UI, a Playwright script that opens the screens users use and saves screenshots; otherwise transcripts or responses as text files into `CRUCIBLE_EVIDENCE_DIR`), installs what it needs and adds the block:
@@ -50,7 +52,7 @@ An eval is an ordinary check, so no Crucible setting is needed:
 
 - A small fixed set of cases (inputs with expected results or grading rules) committed to the repository.
 - A script that runs them against a pinned model and effort, prints the pass rate and exits non-zero below a stated threshold. Grade by code where possible; use a model grader only where code cannot.
-- Declared as a `full` check, so it runs once per integration, and `exclusive` when it calls a paid model, so runs take turns. Keep the case set small, because every integration pays for it.
+- Declared as a `full` check, and `exclusive` when it calls a paid model, so runs take turns. It runs on every candidate and again at integration, so keep the case set small: each run pays for it.
 - It is the one kind of check that may call the outside world: its pinned model, with credentials from the environment, never the repository.
 
 ## New features stay covered

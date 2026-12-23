@@ -1,0 +1,1 @@
+- The project map shows ticket names in full or not at all (#1089). A busy project used to open at a zoom where every name was half faded, with the "Needs you" tag on top of it. A tag no longer covers the dot of another ticket, names stand out more from the lines behind them, and on a phone in full screen all five counts fit beside **Exit**.

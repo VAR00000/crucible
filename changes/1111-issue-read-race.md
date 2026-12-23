@@ -1,0 +1,1 @@
+- Fixed: a request that names an issue sometimes stopped after the issue was read, with "Intake has no acknowledged Temporal planning run", and was shown as planning for 5 minutes. Its planning turn now always starts (#1111).

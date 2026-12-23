@@ -2,14 +2,14 @@ import {spawn} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {processIdentity} from '../platform/process-identity.ts';
 import {readSuperagentToken} from './superagent-install.ts';
-import {superagentEnvironment,type SuperagentHook} from './superagent-launcher.ts';
+import {launcherWords,superagentEnvironment,type SuperagentHook} from './superagent-launcher.ts';
 import {superagentRun,type WakeResult,type WakeRun} from './superagent-queue.ts';
 import {watchBusy,type WatchQueue} from './watch-queue.ts';
 import {watchCommandEntry} from './watch-security.ts';
 import {bindSuperagentWake,inspectWorkerJob,stopOwnedProcess,workerJobMembership} from '../platform/windows-job.ts';
 
 type Stop=(result:'timed-out'|'stopped')=>void;
-type WakeEnd={result:WakeResult;session?:{id:string;at:number}};
+type WakeEnd={result:WakeResult;reason?:string;session?:{id:string;at:number}};
 
 /** The dashboard owns the hook. SQLite fences admission and records its process binding before it can launch. */
 export class SuperagentWaking {
@@ -54,8 +54,11 @@ export class SuperagentWaking {
           end.session={id,at:this.now()};
           try{this.queue.superagents.wakeSession(run,id,end.session.at);}
           catch(error){if(!watchBusy(error))throw error;}
-        });
+        },reason=>{end.reason=reason;});
       }
+    } catch(error) {
+      end.reason??='The wake could not start: '+launcherWords((error as Error).message);
+      throw error;
     } finally {
       this.ended.set(run,end);
       const deadline=performance.now()+1500;
@@ -67,15 +70,15 @@ export class SuperagentWaking {
     }
   }
 
-  private persist(run:WakeRun,{result,session}:WakeEnd){
+  private persist(run:WakeRun,{result,reason,session}:WakeEnd){
     if(inspectWorkerJob(run.id)>0)return false;
     if(session)this.queue.superagents.wakeSession(run,session.id,session.at);
-    this.queue.finishSuperagentWake(run,result,this.now());
+    this.queue.finishSuperagentWake(run,result,this.now(),reason);
     this.ended.delete(run);
     return true;
   }
 
-  private launch(run:WakeRun,request:SuperagentHook,token:string,onSession:(id:string)=>void){
+  private launch(run:WakeRun,request:SuperagentHook,token:string,onSession:(id:string)=>void,onFailure:(reason:string)=>void){
     const child=spawn(process.execPath,[watchCommandEntry],{env:superagentEnvironment(this.env),
       stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});
     let identity:string|undefined,interruption:WakeResult|undefined,admitted=false;
@@ -96,7 +99,7 @@ export class SuperagentWaking {
     };
     const timer=setTimeout(()=>{try{stop('timed-out');}catch{/* The next poll reconciles the exact process. */}},Math.max(1,run.deadline-this.now()));
     this.stops.set(run.id,stop);
-    child.on('message',(message:{ready?:string;session?:string})=>{
+    child.on('message',(message:{ready?:string;session?:string;failure?:string})=>{
       try{
         if(interruption)return;
         if(!admitted&&message.ready&&child.pid&&workerJobMembership(run.id,child.pid,message.ready)==='owned'){
@@ -107,6 +110,7 @@ export class SuperagentWaking {
           bindSuperagentWake(run.id,child.pid,identity);
           child.send({name:run.name,state:this.queue.state,token},error=>{if(error&&child.connected)child.disconnect();});
         }else if(admitted&&message.session)onSession(message.session);
+        else if(admitted&&typeof message.failure==='string')onFailure(message.failure.slice(0,500));
       }catch{
         interruption??='failed';
         if(child.connected)child.disconnect();

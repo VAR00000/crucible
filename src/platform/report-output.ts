@@ -3,7 +3,7 @@ import {join} from 'node:path';
 import {openReadOnlyDatabase} from './sqlite-read-only.ts';
 
 const hidden='[credential redacted]';
-const tokenShape=/sa_[A-Za-z0-9_-]{43}|(?:sk[-_]|github_pat_|gh[pousr]_|xox[baprs]-)[A-Za-z0-9_-]{20,}|\beyJ[\w-]+(?:\.[\w-]+){1,2}|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g;
+const tokenShape=/sa_[A-Za-z0-9_-]{43}|(?:sk[-_]|github_pat_|gh[pousr]_|glpat-|GOCSPX-|xox[baprs]-)[A-Za-z0-9_-]{20,}|\bhf_(?:oauth_[\w.-]{20,}|[A-Za-z0-9]{30,})|\beyJ[\w-]+(?:\.[\w-]+){1,2}|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g;
 const secretFields=new Set(['token','ownerToken','tokenHash','token_hash','credential','bootstrap']);
 export const redactCredentials=(text:string)=>text.replace(tokenShape,hidden);
 

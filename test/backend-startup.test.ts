@@ -327,7 +327,7 @@ test('two slow ticket bindings leave the first goal start a full RPC deadline',a
   return handle;
  });
  const result=await delegateTemporalIntake(f.store,f.state,intake.id,planned.revision,async()=>({address,namespace:'default',taskQueue}));
- assert.equal(calls().length,2);
+ assert.equal(calls().filter(call=>call.args[1]==='create').length,2);
  assert.equal(remaining,25_000);
  assert.equal(result.runId,'fixture-run');
  assert.equal(f.store.intake(intake.id).temporalAdmission?.runId,'fixture-run');

@@ -37,6 +37,8 @@ export function bindSourceMvpReview(input:string,binding:MvpReviewBinding,accept
   return input.slice(0,contentStart)+JSON.stringify(bound,null,2)+input.slice(end);
 }
 
+export const defaultCopilot=process.platform==='win32'?'copilot.exe':'copilot';
+
 export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = []) => {
   const profile=role;
   const recovering=!!(job.recovery?.attempts||job.reviewFailures||job.measurementFailures||job.feedbackEvidence?.length||role==='verifier'&&job.waiting?.candidateReview);
@@ -86,7 +88,7 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
         ?'Independently establish every current acceptance criterion at the identified existing target. Preserve source and shared target; the Runner records already-satisfied delivery only after your pass.'
         :'Independently verify the fixed committed candidate and its readiness for the configured target. Preserve source and shared target. Read completed author prerequisites as historical evidence. After a passing review, the Runner owns subsequent checks and target integration. Identify concrete defects and required evidence gaps.'):
       'This assignment has been explicitly delegated for implementation in the supplied isolated worktree. Produce a committed candidate and its evidence for independent verification. The Runner owns shared-target updates after the independent pass and confirms actual delivery. Preserve the shared target, scope, acceptance and current execution controls. Diagnose feedback that requires a later workflow effect before this stage can finish; return the ready candidate and diagnosis instead of performing that later effect. Earlier intake notes awaiting implement are historical and superseded by this handoff.'),
-    outcome: job.outcome, acceptance: job.acceptance,
+    outcome: job.outcome, acceptance: job.acceptance, ownerRequest: job.ownerRequest,
     ...(()=>{const architecture=recordedArchitecture(job.workspace?.path);return architecture?{architecture}:{};})(),
     ...(()=>{const lessons=readLessons(job.workspace?.path);return lessons?{projectLessons:{...lessons,rule:'Lessons from earlier tickets of this project. Read them in full and apply the ones that touch this change.'}}:{};})(),
     ...(job.changesDecision?.length?{changesDecision:job.changesDecision}:{}),
@@ -144,7 +146,7 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
       .map(path => statSync(path, { throwIfNoEntry: false })?.isDirectory() ? path : dirname(path)),
   ]);
   return {
-    executable: process.env.COPILOT_EXECUTABLE ?? 'copilot.exe',
+    executable: process.env.COPILOT_EXECUTABLE ?? defaultCopilot,
     nativeCopilot:true,
     instructions:job.instructions,
     ...(issueFiles.length||prototypeScratch?{mvpReadSources:{...(issueFiles.length?{files:issueFiles}:{}),
@@ -178,7 +180,7 @@ export function intakeCommandFor(cli: CliBackend, ...[intake, project, job, jobs
     files:[...rules,...(intake.sources??[]).flatMap(source=>source.status==='read'&&source.file?[source.file]:[])],
   }}:{};
   // The role contract opens the follow-up turn; a capture taken before the short contract keeps its original order.
-  if (job) return { ...policy, executable: process.env.COPILOT_EXECUTABLE ?? 'copilot.exe', stdin: `${'contractFirst' in skills&&skills.contractFirst?`${instructions.trimEnd()}\n\n${skills.prompt}`:`${skills.prompt}\n\n${instructions}`}\n\nActive job conversation:\n`
+  if (job) return { ...policy, executable: process.env.COPILOT_EXECUTABLE ?? defaultCopilot, stdin: `${'contractFirst' in skills&&skills.contractFirst?`${instructions.trimEnd()}\n\n${skills.prompt}`:`${skills.prompt}\n\n${instructions}`}\n\nActive job conversation:\n`
       + (intake.coordination
         ? 'This is autonomous coordination requested by an owner. Resolve intake.coordination using its evidence, current jobs and the original delegated scope. The latest user message is retained context, not a new instruction. Return targeted amendment actions for the requesting job and affected siblings; retain unaffected acceptance and explicit pauses. Decide within the original goal without asking for renewed approval. Do not use pause, resume, cancel or execution overrides for this internal turn. '
         : 'The job has already been delegated. Interpret only the latest user message against the current job and retained conversation. Only user instructions authorize controls. ')
@@ -213,7 +215,7 @@ export function intakeCommandFor(cli: CliBackend, ...[intake, project, job, jobs
   const contract=existsSync(captured)?captured:join(instructionRoot(),rolePromptsDirectory,'planning.md');
   const planning=withPlanningCases(readFileSync(contract,'utf8').trimEnd(),snapshot);
   return { ...policy, ...(approvedRules?{planningArchitectureRules:{files:approvedRules,settings:project.architecture}}:{}),
-    executable: process.env.COPILOT_EXECUTABLE ?? 'copilot.exe', stdin: `${planning}\n\nThis turn:\n`
+    executable: process.env.COPILOT_EXECUTABLE ?? defaultCopilot, stdin: `${planning}\n\nThis turn:\n`
       + [routeSuggestion(intake, project).line, intakeSteeringInstruction(intake, project, store), architectureRulesLine(project,undefined,rules),
         environmentsLine(project.environments,cli==='copilot'?environmentMcpReasons(project.environments,mcp.unavailable):environmentMcpAllUnavailable(project.environments)), store ? planningBudgetLine(store, intake) : undefined].filter(Boolean).join(' ')
       + (readLessons(project.repo) ? ` Project lessons (read in full): ${join(project.repo,'.factory','lessons.md')}.` : '')

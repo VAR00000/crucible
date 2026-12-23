@@ -1,0 +1,1 @@
+- On Windows, `crucible tray on` puts an icon next to the clock that shows whether the dashboard runs: green when it does, red when it does not. A click opens the dashboard, and starts it first when it is down. The icon is off until you turn it on. It starts again at every sign-in, updates with Crucible, and goes away with `crucible tray off` or `crucible uninstall`.

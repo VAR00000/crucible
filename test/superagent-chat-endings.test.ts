@@ -395,3 +395,19 @@ test('an ending raised before the identity registered is not owed to its chat an
   assert.deepEqual(missedIds(queue,'lookout',late)??[],[],`${old!.id} is excluded from the missed count`);
   assert.deepEqual(queue.superagents.missedChatEvents(late).get('lookout')??[],[]);
 });
+
+test('a chat that only shares its name with another still gets the endings that waited, once one is renamed (#1043)',t=>{
+  const {queue}=fixture(t);
+  install(queue,'lookout',start-1);
+  queue.connectSuperagentChat({name:'lookout'},'chat',start,'chat-id');
+  observe(queue,start+1,['g1','g2'],[]);
+  observe(queue,start+2,['g2'],[ended('g1')]);
+  const claim=queue.reserveChatSend('lookout',start+2,5_000)!;
+  queue.settleChatSend(claim,'Claude Code session chat not found. 2 open sessions have that name, so no message can pick this chat. Rename one of them with /rename.',start+100,start+3);
+  assert.equal(queue.chatUnreachableLines().length,1);
+  // Another goal ends while the chat is unreachable.
+  observe(queue,start+4,[],[ended('g2')]);
+  const endings=events(queue).filter(event=>event.kind==='goal-ended').map(event=>event.id);
+  assert.deepEqual(pumpChat(queue,'lookout',start+200).flatMap(item=>item.ids),endings);
+  assert.deepEqual(queue.chatUnreachableLines(),[]);
+});

@@ -8,12 +8,13 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
-import {authorizeProviderRetry,ClaudeStream,claudeModelMatches,claudeTranscriptPath,prepareClaudePlugin,providerLimit,runClaudeWorker} from '../src/agents/claude-worker.ts';
+import {authorizeProviderRetry,ClaudeStream,claudeModelMatches,claudeTranscriptPath,prepareClaudePlugin,ProviderWaits,providerLimit,runClaudeWorker,waitsForConnection} from '../src/agents/claude-worker.ts';
 import {roleResult} from '../src/checks/role-result.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/checks/invariant-verdict.ts';
 import {requestWorkerModelRead} from '../src/agents/worker-model-observation.ts';
 import {readNativeRoleCheckpoint} from '../src/agents/native-role-resume.ts';
 import type {Invocation} from '../src/agents/herdr.ts';
+import {ProviderUsage} from '../src/agents/provider-usage.ts';
 
 const fake=fileURLToPath(new URL('./fixtures/fake-claude.mjs',import.meta.url));
 const state=mkdtempSync(join(tmpdir(),'hf-claude-worker-state-')),snapshot=captureInstructions(state);
@@ -36,9 +37,9 @@ async function withClaudeHome<T>(config:string,action:()=>T|Promise<T>,extra:Rec
  finally{keys.forEach((key,index)=>{if(saved[index]===undefined)delete process.env[key];else process.env[key]=saved[index];});}
 }
 
-async function run(f:ReturnType<typeof fixture>,scenario='complete',sleep?:(ms:number)=>Promise<void>,admitFollowUp?:()=>void){
+async function run(f:ReturnType<typeof fixture>,scenario='complete',sleep?:(ms:number)=>Promise<void>,admitFollowUp?:()=>void,usage?:ProviderUsage){
  const stdout=openSync(join(f.invocation.directory,'stdout.log'),'w'),stderr=openSync(join(f.invocation.directory,'stderr.log'),'w');
- try{await withClaudeHome(f.config,()=>runClaudeWorker(f.invocation,stdout,stderr,f.record,{sleep,admitFollowUp}),{FAKE_CLAUDE_SCENARIO:scenario,FAKE_CLAUDE_ARGS:f.argsFile});}
+ try{await withClaudeHome(f.config,()=>runClaudeWorker(f.invocation,stdout,stderr,f.record,{sleep,admitFollowUp,usage}),{FAKE_CLAUDE_SCENARIO:scenario,FAKE_CLAUDE_ARGS:f.argsFile});}
  finally{closeSync(stdout);closeSync(stderr);}
 }
 
@@ -197,6 +198,71 @@ test('a usage limit waits for the stated reset and continues the same session in
  assert.match(resumed.stdin,/usage limit has reset/);
 });
 
+test('a ticket whose worker loses the connection waits, tries again and goes on in the same session (#1109)',async()=>{
+ const f=fixture(),waited:number[]=[],waits:{offline?:boolean;reason:string;attempt:number}[]=[];
+ await run(f,'offline',async ms=>{waited.push(ms);waits.push(f.records.get('provider-wait') as typeof waits[number]);});
+ assert.deepEqual(roleResult(f.invocation.directory),{candidate:'abc123',summary:'done'});
+ assert.deepEqual(waited,[60_000,120_000],'soon at first, then less often');
+ assert.deepEqual(waits.map(wait=>[wait.offline,wait.attempt]),[[true,1],[true,2]]);
+ assert.match(waits[0]!.reason,/^API Error: Connection refused/);
+ const resumed=JSON.parse(readFileSync(f.argsFile,'utf8'));
+ assert.equal(resumed.args[resumed.args.indexOf('--resume')+1],f.invocation.id,'the same session continues');
+ assert.match(resumed.stdin,/^The connection to the provider is back\. Continue the assigned turn/);
+});
+
+test('a connection that never comes back fails the role in the end, and says why (#1109)',async()=>{
+ const f=fixture();let waited=0;
+ await assert.rejects(run(f,'unreachable',async ms=>{waited+=ms;}),
+  (error:Error)=>error.message==='Claude worker turn failed: API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED).');
+ assert.ok(waited>90*60_000&&waited<3*3600_000,`waited ${waited/60_000} min`);
+});
+
+test('a planning turn without a connection fails at once: a person waits at the prompt (#1109)',async()=>{
+ const f=fixture('developer',{agent:undefined,mvpMode:'answer'} as Partial<Invocation>);
+ await assert.rejects(run(f,'unreachable',async()=>assert.fail('no wait')),/Connection refused/);
+ assert.equal(f.records.has('provider-wait'),false);
+});
+
+test('only a lost connection or a provider that is down is waited out (#1109)',()=>{
+ const next=(text:string,waitsForConnection=true)=>new ProviderWaits({waitsForConnection}).next(text);
+ // The Codex texts and the two without "API Error:" are what the CLIs said to a provider that answered so, or not at all.
+ const offline=['API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED).','API Error: Connection error.',
+  'API Error: Unable to connect to API (ENOTFOUND)','API Error: Request timed out.','API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}','API Error: 503 Service Unavailable',
+  'Request timed out. No data arrived for more than 5 minutes.','API Error: Connection lost mid-response. The response above may be incomplete.','API Error: Server error mid-response.',
+  'stream disconnected before completion: error sending request for url (https://example.invalid/responses)','Connection failed: dns error',
+  'unexpected status 503 Service Unavailable: busy, url: https://example.invalid/responses','exceeded retry limit, last status: 503 Service Unavailable',
+  'API Error: Repeated 529 Overloaded errors','API Error: The response stalled before a response was produced. Try again.','API Error: The response stopped arriving. Try again.',
+  'API Error: Part of the response never arrived. Try again.','API Error: Your computer went to sleep before a response was produced. Try again.',
+  'We’re currently experiencing high demand, which may cause temporary errors.','Selected model is at capacity. Please try a different model.'];
+ for(const text of offline){
+  assert.equal(next(text)?.hold.offline,true,text);
+  assert.equal(next(text,false),undefined,'not for a planning turn: '+text);
+ }
+ for(const text of ['API Error: 400 {"type":"error","error":{"type":"invalid_request_error"}}','API Error: 401 Invalid authentication credentials','API Error: 404 model: not found',
+  'API Error: 400 {"message":"tool failed: connect ECONNREFUSED 127.0.0.1:5432"}','API Error: Unable to connect to API: Self-signed certificate detected.',
+  'stream disconnected before completion: Incomplete response returned, reason: content_filter','stream disconnected before completion: Your authentication token has expired.',
+  'unexpected status 404 Not Found: no such model','The tests fail with connect ECONNREFUSED 127.0.0.1:5432',
+  'Not logged in · Please run /login','stream disconnected','Prompt is too long','The test expects 503 on a timeout'])assert.equal(next(text),undefined,text);
+});
+
+test('limits and lost connections are counted apart, and no wait outlasts the role (#1109)',()=>{
+ const offline='API Error: Connection error.',limit="You've hit your 5-hour limit",minutes=(wait?:{ms:number})=>wait&&wait.ms/60_000;
+ const role=new ProviderWaits({waitsForConnection:true});
+ assert.deepEqual(Array.from({length:8},()=>minutes(role.next(offline))),[1,2,4,5,5,5,5,5]);
+ assert.deepEqual(Array.from({length:9},()=>minutes(role.next(limit))),[15,30,60,120,120,120,120,120,undefined]);
+ assert.equal(role.next(offline)?.attempt,17,'the receipts have one sequence');
+ for(let n=10;n<=24;n++)assert.ok(role.next(offline),String(n));
+ assert.equal(role.next(offline),undefined);
+ assert.equal(new ProviderWaits({waitsForConnection:false}).next(limit)?.hold.offline,undefined,'a usage limit stays one, for every role');
+ const now=Date.now();let ends:number|null=now+30*60_000;
+ const bounded=new ProviderWaits({waitsForConnection:true,deadlineAt:()=>ends});
+ assert.ok(bounded.next(offline,now));
+ assert.equal(bounded.next(offline,now+26*60_000),undefined,'the owner reads of the connection, not of the time limit');
+ ends=now+60*60_000;assert.ok(bounded.next(offline,now+26*60_000),'the limit moved: a wait for the budget or the machine does not count');
+ const agent={role:'verifier'} as Invocation['agent'];
+ assert.deepEqual([waitsForConnection({agent}),waitsForConnection({decisionRole:'triage'}),waitsForConnection({}),waitsForConnection({agent,finalReviewAttempt:'single'})],[true,true,false,false]);
+});
+
 test('a stop requested during a Claude provider wait prevents a second launch',async()=>{
  const f=fixture();
  await assert.rejects(run(f,'limit',async()=>{
@@ -239,4 +305,12 @@ test('Codex limit messages give a reset time too',()=>{
  const dated=providerLimit("You've hit your usage limit. Upgrade to Pro, or try again at Nov 28th, 2026 3:45 PM.",now)!;
  assert.equal(new Date(dated.resumeAt!).getTime(),new Date('Nov 28, 2026 3:45 PM').getTime());
  assert.ok(providerLimit("You've hit your usage limit. Try again at 3:45 PM.",now)!.resumeAt);
+});
+
+test('a Claude role whose process the system ended counts as vanished; one that ends by itself, and a final review, keep their failure (#1115)',async()=>{
+ for(const [role,scenario] of [['developer','killed'],['verifier','killed'],['developer','killed-waiting']] as const)
+  await assert.rejects(run(fixture(role),scenario,undefined,undefined,new ProviderUsage('claude')),
+   {code:'ROLE_PROCESS_KILLED',message:/^Claude Code was ended from outside before it gave a result \((SIGKILL|0xC0000005)\)$/});
+ for(const [f,scenario] of [[fixture(),'gave-up'],[fixture('verifier',{finalReviewAttempt:'single'}),'killed']] as const)
+  await assert.rejects(run(f,scenario),(error:NodeJS.ErrnoException)=>error.code===undefined&&/exited before completing its assigned turn/.test(error.message));
 });

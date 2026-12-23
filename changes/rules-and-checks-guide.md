@@ -1,0 +1,2 @@
+- New guide `docs/RULES-AND-CHECKS.md` ("Rule or check? How to choose"): what to record as an invariant, what to leave to a static check or test, with examples and a template. The README links to it, and so do the **Rules** tab and **This project's checks** on the dashboard's project page.
+- The documentation and the dashboard now say when `full` checks run: on every change before the review, and again at merge. They said only at merge.

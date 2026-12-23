@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
-// The crucible.cmd and PowerShell startup path is a Windows operation; Linux supports development only.
+// The crucible.cmd and PowerShell startup path is a Windows operation.
 const windowsPowerShellStartup=process.platform!=='win32'&&'PowerShell Orchestrator startup is a Windows operation';
 import {test} from 'node:test';
 import {writeFileSync,readFileSync,existsSync,rmSync,mkdirSync,mkdtempSync} from 'node:fs';

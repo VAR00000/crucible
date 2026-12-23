@@ -7,6 +7,14 @@ import type {Project} from '../project/project.ts';
 import type {FactoryStore,Intake} from '../store.ts';
 import {delegateSelectedTemporalIntake,processTemporalConsoleTurn} from '../work/temporal-delegation.ts';
 
+/** This console starts a plan on /implement alone, so a settled plan here waits for that also when the planner would start it. */
+export function awaitsImplement(store: FactoryStore, intake: Intake): Intake {
+  if (!intake.ready || !intake.start || intake.pending || intake.temporalAdmission || intake.startWait || intake.ownerStart === 'command') return intake;
+  const messages = intake.messages.map((message, index) => index === intake.messages.length - 1 && message.role === 'assistant'
+    ? { ...message, ownerPending: true } : message);
+  return store.updateIntake(intake.id, intake.revision, { start: false, deliveryStartAt: undefined, messages });
+}
+
 export async function chat(store: FactoryStore, project: Project, state: string, cli: string, id?: string, yolo?:boolean): Promise<void> {
   assertRunnerNativeEnvironment(store);
   store.registerProject(project);
@@ -67,10 +75,10 @@ export async function chat(store: FactoryStore, project: Project, state: string,
   };
   console.log('Discuss the goal here. /implement delegates the settled brief; /exit leaves authorized work running.');
   try {
-    if (intake && !intake.pending) show(intake);
+    if (intake && !intake.pending) show(intake = awaitsImplement(store, intake));
     while (!closed) {
       if (intake?.pending) {
-        try { intake = await processTemporalConsoleTurn(store, state, intake.id, controller.signal); }
+        try { intake = awaitsImplement(store, await processTemporalConsoleTurn(store, state, intake.id, controller.signal)); }
         catch (error) {
           if (closed) return;
           console.error(String(error));
@@ -88,7 +96,7 @@ export async function chat(store: FactoryStore, project: Project, state: string,
           await setTimeout(500);
         }
         if (closed) return;
-        intake = store.intake(intake.id); show(intake);
+        intake = awaitsImplement(store, store.intake(intake.id)); show(intake);
       }
       let message: string;
       try {
@@ -109,7 +117,7 @@ export async function chat(store: FactoryStore, project: Project, state: string,
           try {
             const {ownerStartsPlan}=await import('../superagent/superagent-actions.ts');
             console.log(JSON.stringify(await ownerStartsPlan(state, store, current.id, false,
-              ownerStart => delegateSelectedTemporalIntake(store, state, current.id, intake!.revision, yolo, false, ownerStart))));
+              () => delegateSelectedTemporalIntake(store, state, current.id, intake!.revision, yolo, false, true))));
           } catch (error) {
             const latest=store.intake(current.id);
             if(latest.revision!==intake.revision)show(latest);

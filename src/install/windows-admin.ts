@@ -1,5 +1,6 @@
 import {execFileSync} from 'node:child_process';
-import {copyFileSync,existsSync,mkdirSync,mkdtempSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {chmodSync,copyFileSync,existsSync,linkSync,lstatSync,mkdirSync,mkdtempSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {defaultHerdrCorePath} from '../agents/herdr-core-path.ts';
@@ -55,41 +56,68 @@ export function windowsAdmin(system:AdminSystem,rows:Row[]):Row[]{
 const yes=(reply:string)=>/^(y|yes)$/i.test(reply.trim());
 interface Offer {dry?:boolean;yes?:boolean;/** Whether the caller can ask the owner. */ask?:boolean}
 
+const account=(system:AdminSystem)=>system.platform==='win32'?'this Windows account':'your user';
+
+/**
+ * Linux: Herdr Core is one executable beside other programs in ~/.local/bin, so it is downloaded and verified in a
+ * scratch folder and only that file is added. Nothing existing is replaced.
+ */
+export async function installLinuxHerdrCore(directory:string,env:NodeJS.ProcessEnv,
+ download:(directory:string,env:NodeJS.ProcessEnv)=>Promise<string>):Promise<string>{
+ const scratch=mkdtempSync(join(tmpdir(),'crucible-herdr-core-'));
+ try{
+  const unpacked=join(scratch,'core'),result=await download(unpacked,env),binary=join(directory,'herdr-core'),alias=join(directory,'hc');
+  mkdirSync(directory,{recursive:true});
+  // A link appears complete or not at all, and never replaces an existing file.
+  const partial=join(directory,`.herdr-core-${randomUUID()}`);
+  try{copyFileSync(join(unpacked,'hc'),partial);chmodSync(partial,0o755);linkSync(partial,binary);}
+  finally{rmSync(partial,{force:true});}
+  // Herdr's own installer also offers the short name.
+  if(!lstatSync(alias,{throwIfNoEntry:false}))symlinkSync('herdr-core',alias);
+  return result;
+ }finally{rmSync(scratch,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
+}
+
 /**
  * Setup and doctor --fix: when Herdr Core is missing at its default path, offer to install the pinned build for this
- * Windows account, always the upstream.json pin (HERDR_CORE_VERSION only picks the test fixture). HERDR_CORE_PATH, --dry-run (which only says what it would do) and answers without --yes never install.
+ * user, always the upstream.json pin (HERDR_CORE_VERSION only picks the test fixture). HERDR_CORE_PATH, --dry-run (which only says what it would do) and answers without --yes never install.
  */
 export async function offerHerdrCore(system:AdminSystem,offer:Offer,
  deps:{path?:string;install?:(directory:string,env:NodeJS.ProcessEnv)=>Promise<string>}={}):Promise<void>{
- if(system.platform!=='win32'||system.env.HERDR_CORE_PATH)return;
+ if(system.platform!=='win32'&&system.platform!=='linux'||system.env.HERDR_CORE_PATH)return;
  const path=deps.path??defaultHerdrCorePath(system.env);
  // A dry run probes no live tools (like setup's skipped probes), so only the default path is checked.
  if(existsSync(path)||!offer.dry&&system.run('hc',['--version']).ok)return;
  const fixture=await import('../agents/herdr-core-fixture.ts'),version=fixture.pinnedHerdrCore.version,directory=dirname(path);
- if(offer.dry)return system.print(`Would offer to install Herdr Core ${version} for this Windows account into ${directory}.`);
- if(!offer.yes&&!(offer.ask&&yes(await system.ask(`Install Herdr Core ${version} for this Windows account into ${directory}? [no]`).catch(()=>''))))return;
- try{system.print(`Herdr Core ${directory}: ${await (deps.install??fixture.installHerdrCoreInto)(directory,{...system.env,HERDR_CORE_VERSION:undefined})}`);}
+ if(offer.dry)return system.print(`Would offer to install Herdr Core ${version} for ${account(system)} into ${directory}.`);
+ if(!offer.yes&&!(offer.ask&&yes(await system.ask(`Install Herdr Core ${version} for ${account(system)} into ${directory}? [no]`).catch(()=>''))))return;
+ try{system.print(`Herdr Core ${directory}: ${await (deps.install??(system.platform==='win32'?fixture.installHerdrCoreInto:
+  (into:string,env:NodeJS.ProcessEnv)=>installLinuxHerdrCore(into,env,fixture.installHerdrCoreInto)))(directory,{...system.env,HERDR_CORE_VERSION:undefined})}`);}
  catch(error){system.print(`Herdr Core was not installed: ${(error as Error).message}`);}
 }
 
-/** %LOCALAPPDATA%\Programs\temporal-cli\temporal.exe */
-export const temporalCliPath=(env:NodeJS.ProcessEnv)=>join(env.LOCALAPPDATA??'','Programs','temporal-cli','temporal.exe');
+/** %LOCALAPPDATA%\Programs\temporal-cli\temporal.exe; on Linux the same folder under the XDG data home. */
+export const temporalCliPath=(env:NodeJS.ProcessEnv,platform:NodeJS.Platform=process.platform)=>
+ join(env.LOCALAPPDATA??'','Programs','temporal-cli',platform==='win32'?'temporal.exe':'temporal');
 
-/** Downloads the pinned Temporal CLI (upstream.json) and installs temporal.exe at `exe`. */
+/** Downloads the pinned Temporal CLI (upstream.json) and installs it at `exe`. */
 async function installTemporalCli(exe:string):Promise<void>{
  const [{windowsTar},{downloadVerifiedAsset},{readUpstreamPins}]=await Promise.all([import('../memory/codebase-memory.ts'),import('../project/github-release.ts'),import('../platform/upstream-pins.ts')]);
- const {version,sha256}=readUpstreamPins().temporalCli,asset=`temporal_cli_${version}_windows_${process.arch==='arm64'?'arm64':'amd64'}.zip`;
+ const windows=process.platform==='win32',binary=windows?'temporal.exe':'temporal';
+ const {version,sha256}=readUpstreamPins().temporalCli;
+ const asset=`temporal_cli_${version}_${windows?'windows':'linux'}_${process.arch==='arm64'?'arm64':'amd64'}.${windows?'zip':'tar.gz'}`;
  const scratch=mkdtempSync(join(tmpdir(),'crucible-temporal-cli-'));
  try{
   const archive=await downloadVerifiedAsset('https://github.com/temporalio/cli/releases',version,asset,scratch,120000);
   if(archive.sha256!==sha256[asset])throw Error(`${asset} SHA-256 ${archive.sha256} differs from the pinned ${sha256[asset]}`);
   const unpacked=join(scratch,'unpacked');
   mkdirSync(unpacked);
-  execFileSync(windowsTar(),['-xf',archive.path,'-C',unpacked],{windowsHide:true,timeout:120000});
-  const reported=execFileSync(join(unpacked,'temporal.exe'),['--version'],{encoding:'utf8',windowsHide:true,timeout:15000});
+  execFileSync(windows?windowsTar():'tar',[windows?'-xf':'-xzf',archive.path,'-C',unpacked],{windowsHide:true,timeout:120000});
+  const reported=execFileSync(join(unpacked,binary),['--version'],{encoding:'utf8',windowsHide:true,timeout:15000});
   if(!reported.includes(version))throw Error(`temporal does not report ${version}`);
   mkdirSync(dirname(exe),{recursive:true});
-  copyFileSync(join(unpacked,'temporal.exe'),exe+'.tmp');
+  copyFileSync(join(unpacked,binary),exe+'.tmp');
+  if(!windows)chmodSync(exe+'.tmp',0o755);
   renameSync(exe+'.tmp',exe);
   writeFileSync(join(dirname(exe),'installed.json'),JSON.stringify({version,archiveSha256:archive.sha256}));
  }finally{rmSync(scratch,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
@@ -97,19 +125,19 @@ async function installTemporalCli(exe:string):Promise<void>{
 
 /**
  * The no-Docker route: Q3 is an existing server on this machine and nothing answers. Offers the pinned Temporal CLI for this
- * Windows account and prints the command that starts the dev server on the chosen port with its database under the state.
+ * user and prints the command that starts the dev server on the chosen port with its database under the state.
  * Nothing is registered to start it.
  */
 export async function offerTemporalCli(system:AdminSystem,settings:{address:string;namespace:string},state:string,offer:Offer,
  install:(exe:string)=>Promise<void>=installTemporalCli):Promise<void>{
  const port=/^127\.0\.0\.1:(\d+)$/.exec(temporalAddressKey(settings.address))?.[1];
- if(system.platform!=='win32'||!port)return;
- const exe=temporalCliPath(system.env),installed=existsSync(exe);
+ if(system.platform!=='win32'&&system.platform!=='linux'||!port)return;
+ const exe=temporalCliPath(system.env,system.platform),installed=existsSync(exe);
  const start=`"${exe}" server start-dev --port ${port} --namespace ${settings.namespace} --db-filename "${join(state,'temporal-dev.db')}"`;
  if(!installed){
   const version=(await import('../platform/upstream-pins.ts')).readUpstreamPins().temporalCli.version;
-  if(offer.dry)return system.print(`Would offer to install Temporal CLI ${version} for this Windows account into ${dirname(exe)}.`);
-  if(!offer.yes&&!(offer.ask&&yes(await system.ask(`Install Temporal CLI ${version} for this Windows account into ${dirname(exe)}? [no]`).catch(()=>''))))return;
+  if(offer.dry)return system.print(`Would offer to install Temporal CLI ${version} for ${account(system)} into ${dirname(exe)}.`);
+  if(!offer.yes&&!(offer.ask&&yes(await system.ask(`Install Temporal CLI ${version} for ${account(system)} into ${dirname(exe)}? [no]`).catch(()=>''))))return;
   try{await install(exe);}
   catch(error){return system.print(`Temporal CLI was not installed: ${(error as Error).message}`);}
  }

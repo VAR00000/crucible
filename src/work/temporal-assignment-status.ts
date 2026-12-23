@@ -3,6 +3,7 @@ import {costRecheckSignal} from '../contracts/temporal-evidence-signatures.ts';
 import { Client, Connection, ServiceError, WorkflowNotFoundError, WorkflowUpdateFailedError, WorkflowUpdateStage,
   type WorkflowClient, type WorkflowExecutionDescription } from '@temporalio/client';
 import type proto from '@temporalio/proto';
+import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import { samePath, stateLocation } from '../platform/path-identity.ts';
@@ -464,6 +465,13 @@ export async function activeWorkerIntake(store:FactoryStore,candidates=workerInt
 export async function temporalIntakeFinished(store:FactoryStore,intake:Intake):Promise<boolean>{
   const retained=intake.temporalAdmission;
   if(!retained?.runId)return false;
+  // A folder that was renamed or deleted has no route to read. The recorded server and run still identify the goal, and a run the
+  // server no longer has cannot continue (#1045).
+  if(!existsSync(store.project(intake.project).repo)){
+    const status=await withTemporalBinding(retained,process.env.HERDR_TEMPORAL_ADDRESS??retained.address??'127.0.0.1:7233',async client=>
+      (await describeRetainedAssignment(client,retained,retained.runId)).execution.status.name).catch(error=>{if(missingHistory(error))return undefined;throw error;});
+    return !status||deliveryState(intake,undefined,undefined,{runId:retained.runId,status}).kind==='ended';
+  }
   const route=store.temporalRouteForIntake(intake.id);
   if(retained.address&&retained.routeAttempt&&retained.routeAttempt!==route?.attempt&&store.retiredTemporalAssignmentState(intake)){
     const status=await inspectRetiredTemporalAssignment(retained,retained.address,retained.runId);

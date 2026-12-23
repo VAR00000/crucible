@@ -1,6 +1,6 @@
 import {execFileSync,spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {existsSync,readFileSync,realpathSync,statSync} from 'node:fs';
+import {accessSync,closeSync,constants,existsSync,openSync,readFileSync,readSync,realpathSync,statSync} from 'node:fs';
 import {basename,delimiter,dirname,extname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import type {Invocation} from '../agents/herdr.ts';
 import {defaultTemporalFixtureCli,resolveTemporalFixtureOverride} from '../platform/temporal-fixture-path.ts';
@@ -18,13 +18,21 @@ const fixtureVersions={'Herdr Core':/^hc\s+\d+\.\d+\.\d+\S*(?:\s|$)/, Python:/^P
 // probe. Checks that exercise terminal presentation require a fresh run.
 // PWD is the launch directory Herdr sets: a clean check runs in a fresh checkout generation each
 // attempt, and its logical location is compared separately, so the path itself is not environment.
-const terminalVariables=new Set(['COLORTERM','HC_SCOPE','HC_TERMINAL_ID','HC_TERMINAL_SOCKET','PWD','TERM','TERM_PROGRAM','TERM_PROGRAM_VERSION']);
+// Herdr Core gives each terminal its own OSC7577_TOKEN.
+const terminalVariables=new Set(['COLORTERM','HC_SCOPE','HC_TERMINAL_ID','HC_TERMINAL_SOCKET','OSC7577_TOKEN','PWD','TERM','TERM_PROGRAM','TERM_PROGRAM_VERSION']);
 
 const cmdBuiltins=new Set([
   'assoc','break','call','cd','chdir','cls','color','copy','date','del','dir','dpath',
   'echo','endlocal','erase','exit','for','ftype','goto','if','md','mkdir','mklink',
   'move','path','pause','popd','prompt','pushd','rd','rem','ren','rename','rmdir',
   'set','setlocal','shift','start','time','title','type','ver','verify','vol',
+]);
+
+const shBuiltins=new Set([
+  '.','alias','bg','break','case','cd','command','continue','do','done','echo','elif','else','esac','eval','exec',
+  'exit','export','false','fg','fi','for','getopts','hash','if','jobs','kill','local','printf','pwd','read','readonly',
+  'return','set','shift','test','then','time','times','trap','true','type','ulimit','umask','unalias','unset','until',
+  'wait','while',
 ]);
 
 const nodeFileOptions=new Set([
@@ -73,10 +81,12 @@ function nodeScriptIndex(args:readonly string[],onFileOption:(name:string|undefi
 }
 
 export function checkEnvironment(env:NodeJS.ProcessEnv=process.env,overrides:Record<string,string|null>={}):string {
-  const values=new Map(Object.entries(env).map(([key,value])=>[key.toUpperCase(),value]));
+  // Only Windows folds environment names.
+  const name=(key:string)=>process.platform==='win32'?key.toUpperCase():key;
+  const values=new Map(Object.entries(env).map(([key,value])=>[name(key),value]));
   for(const [key,value] of Object.entries(overrides)){
-    if(value===null)values.delete(key.toUpperCase());
-    else values.set(key.toUpperCase(),value);
+    if(value===null)values.delete(name(key));
+    else values.set(name(key),value);
   }
   for(const key of terminalVariables)values.delete(key);
   return createHash('sha256').update(JSON.stringify([
@@ -96,20 +106,24 @@ function npmLifecyclePath(cwd: string, npm: string): string {
   return paths.join(delimiter);
 }
 
-function npmLifecycle(cwd: string, node: string, npm: string) {
+function npmLifecycle(cwd: string, node: string, npm: string, searchPath: string) {
+  const windows = process.platform === 'win32';
   const { ComSpec, WINDIR } = process.env;
-  if (!WINDIR) return;
+  if (windows && !WINDIR) return;
   try {
     // Use npm's effective configuration, including project, user and environment settings.
     const config = JSON.parse(execFileSync(node, [npm, 'config', 'list', '--json', '--long', '--logs-max=0', '--update-notifier=false'], {
       cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: npmLifecycleTimeoutSeconds*1000,
     }));
     // npm omits redacted values from JSON, including paths containing UUIDs.
-    // Only an explicit null means that npm falls back to ComSpec.
-    const selected: unknown = config['script-shell'] === null ? ComSpec : config['script-shell'];
-    if (typeof selected !== 'string' || !isAbsolute(selected)) return;
-    const shell = realpathSync.native(selected);
-    if (shell.toLowerCase() !== realpathSync.native(join(WINDIR, 'System32', 'cmd.exe')).toLowerCase()) return;
+    // Only an explicit null means that npm falls back to ComSpec, or elsewhere to sh from the lifecycle PATH.
+    const selected: unknown = config['script-shell'] === null ? (windows ? ComSpec : 'sh') : config['script-shell'];
+    if (typeof selected !== 'string' || windows && !isAbsolute(selected)) return;
+    const found = windows ? selected : posixShellTool(cwd, searchPath, selected);
+    if (!found) return;
+    const shell = realpathSync.native(found);
+    const system = realpathSync.native(windows ? join(WINDIR!, 'System32', 'cmd.exe') : '/bin/sh');
+    if (windows ? shell.toLowerCase() !== system.toLowerCase() : shell !== system) return;
     return { shell, defaultNodeOptions: config['node-options'] === null };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ETIMEDOUT')
@@ -126,6 +140,30 @@ export function windowsShellTool(cwd: string, searchPath: string, name: string):
   const directories = [...pathDirectories(searchPath)];
   if (NoDefaultCurrentDirectoryInExePath === undefined) directories.unshift(cwd);
   return resolveWindowsNpmTool(cwd,directories,name,path=>statSync(path,{throwIfNoEntry:false})?.isFile()===true);
+}
+
+/** The program POSIX sh starts for a name: the first executable file on PATH, where an empty entry is the working directory. */
+export function posixShellTool(cwd: string, searchPath: string, name: string): string | undefined {
+  for(const directory of name.includes('/')?['']:searchPath.split(delimiter)){
+    const path=resolve(cwd,directory,name);
+    try{
+      accessSync(path,constants.X_OK);
+      if(statSync(path).isFile())return path;
+    }catch{/* sh moves on to the next entry. */}
+  }
+}
+
+/** The program npm's command shell starts for a name. */
+function lifecycleTool(cwd: string, searchPath: string, name: string): string | undefined {
+  return process.platform==='win32'?windowsShellTool(cwd,searchPath,name):posixShellTool(cwd,searchPath,name);
+}
+
+/** Not a launcher script that could start some other program. */
+function directExecutable(path: string): boolean {
+  if(process.platform==='win32')return /\.exe$/i.test(path);
+  const start=Buffer.alloc(4),file=openSync(path,'r');
+  try{readSync(file,start);}finally{closeSync(file);}
+  return start.toString('latin1')==='\x7fELF';
 }
 
 export function checkComparisonBase(binding:NonNullable<Invocation['checkAdmission']>):string{
@@ -187,7 +225,7 @@ function commandInputs(spec:CheckCommandInput,trackMissing:boolean,admitted=fals
     };
     const probeFixture=(path:string,searchPath:string,tool:keyof typeof fixtureVersions,restore:string)=>{
       // Only admission runs tools, after the invocation worker has established containment.
-      if(admitted&&process.platform==='win32'){
+      if(admitted){
         const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>key.toLowerCase()!=='path'));
         const version=spawnSync(path,['--version'],{cwd,env:{...env,PATH:searchPath},
           encoding:'utf8',maxBuffer:16*1024,windowsHide:true,timeout:5000});
@@ -207,7 +245,8 @@ function commandInputs(spec:CheckCommandInput,trackMissing:boolean,admitted=fals
       if(config){
         paths.add(config);
         const home=/^home\s*=\s*(.+)$/m.exec(readFileSync(config,'utf8'))?.[1]?.trim();
-        if(home){
+        // Elsewhere the venv interpreter resolves to its base, which is already bound.
+        if(home&&process.platform==='win32'){
           const basePython=resolve(cwd,home,'python.exe');
           if(!bindFixture(basePython,basePython))return;
         }
@@ -224,6 +263,12 @@ function commandInputs(spec:CheckCommandInput,trackMissing:boolean,admitted=fals
         break;
       }
       paths.add(binary);
+      // Off Windows `npm` is a link to its Node script: bind what `node npm-cli.js` binds.
+      const npmScript=process.platform==='win32'?'':realpathSync.native(binary);
+      if(basename(npmScript)==='npm-cli.js'&&npmScript!==args[0]){
+        command='node';args=[npmScript,...args];
+        continue;
+      }
       const installation=join(cwd,'node_modules','.package-lock.json');
       if(file(installation))paths.add(installation);
       // A tool's own operands may name reports it creates. Only an interpreter's
@@ -278,27 +323,28 @@ function commandInputs(spec:CheckCommandInput,trackMissing:boolean,admitted=fals
         const declaresTemporal=Array.isArray(declarations)&&declarations.some(input=>input?.environment==='TEMPORAL_CLI');
         const pythonQuality=project?.scripts?.['test:quality']==='python -m unittest discover -s test -p test_quality.py';
         const binding=spec.checkAdmission;
-        // A declared Temporal file must be readable on both platforms. Keep shell qualification Windows-only.
-        reportInspectionFailure=!!binding&&((delivery||suite)&&declaresTemporal||
-          process.platform==='win32'&&(delivery||quality)&&pythonQuality);
-        const fixtureCheck=process.platform==='win32'&&reportInspectionFailure;
+        reportInspectionFailure=!!binding&&((delivery||suite)&&declaresTemporal||(delivery||quality)&&pythonQuality);
+        const fixtureCheck=reportInspectionFailure;
         const bindingProblem=(detail:string)=>fixtureCheck&&trackMissing?{
           digest:createHash('sha256').update(detail).digest('hex'),ready:false,
           fixturePrerequisites:[detail],
         }:undefined;
-        const shellProblem='npm script-shell or ComSpec. Configure the lifecycle to use Windows System32 cmd.exe.';
+        const windows=process.platform==='win32';
+        const shellProblem=windows?'npm script-shell or ComSpec. Configure the lifecycle to use Windows System32 cmd.exe.'
+          :'npm script-shell. Configure the lifecycle to use /bin/sh.';
+        const lifecyclePath=npmLifecyclePath(cwd,entry);
         const preloadProblem='Node preload configuration. Remove lifecycle node-options, NODE_OPTIONS or command preloads that can change fixture resolution.';
         // The independent config probe describes npm's default working directory and options.
         if(npmOptions.some(arg=>arg.startsWith('-')))
           return bindingProblem('npm lifecycle command options. Use the configured check command without npm configuration overrides.');
         let npmConfig:ReturnType<typeof npmLifecycle>;
-        if(trackMissing&&process.platform==='win32'&&script&&file(projectManifest)){
+        if(trackMissing&&script&&file(projectManifest)){
           const tool=npmScriptTool(projectManifest,script);
           if(tool){
             if(childEnvironmentUnproven)return bindingProblem(preloadProblem);
-            npmConfig=npmLifecycle(cwd,binary,entry);
+            npmConfig=npmLifecycle(cwd,binary,entry,lifecyclePath);
             if(!npmConfig)return bindingProblem(shellProblem);
-            const selected=windowsNpmTool(cwd,tool,file);
+            const selected=windows?windowsNpmTool(cwd,tool,file):posixShellTool(cwd,lifecyclePath,tool);
             if(selected)paths.add(selected);
             else missing.push(tool);
           }
@@ -323,19 +369,18 @@ function commandInputs(spec:CheckCommandInput,trackMissing:boolean,admitted=fals
             }
             return bindingProblem(`npm lifecycle hooks for ${script}. Use the ordinary fixture check without pre/post hooks.`);
           }
-          const lifecyclePath=npmLifecyclePath(cwd,entry);
           const testScript=delivery?'test:delivery':suite?'test':undefined;
           const usesNode=testScript&&/^node\s/.test(project.scripts?.[testScript]);
-          if(process.platform==='win32'&&testScript){
+          if(testScript){
             if(childEnvironmentUnproven)return bindingProblem(preloadProblem);
-            npmConfig??=npmLifecycle(cwd,binary,entry);
+            npmConfig??=npmLifecycle(cwd,binary,entry,lifecyclePath);
             if(!npmConfig)return bindingProblem(shellProblem);
             if(fixtureCheck&&!npmConfig.defaultNodeOptions)return bindingProblem(preloadProblem);
             paths.add(npmConfig.shell);
             if(usesNode){
-              const selectedNode=windowsShellTool(cwd,lifecyclePath,'node');
-              if(!selectedNode||!/\.exe$/i.test(selectedNode))
-                return bindingProblem('node.exe on the npm lifecycle PATH. Restore a direct Node executable.');
+              const selectedNode=lifecycleTool(cwd,lifecyclePath,'node');
+              if(!selectedNode||!directExecutable(selectedNode))
+                return bindingProblem((windows?'node.exe':'node')+' on the npm lifecycle PATH. Restore a direct Node executable.');
               paths.add(selectedNode);
             }
           }
@@ -343,18 +388,19 @@ function commandInputs(spec:CheckCommandInput,trackMissing:boolean,admitted=fals
           const usesPython=(quality||combinedQuality)&&pythonQuality;
           if(usesPython&&(project.scripts?.['pretest:quality']||project.scripts?.['posttest:quality']))
             return bindingProblem('npm lifecycle hooks for test:quality. Use the ordinary quality check without pre/post hooks.');
-          if(process.platform==='win32'&&!testScript&&usesPython){
+          if(!testScript&&usesPython){
             if(childEnvironmentUnproven)return bindingProblem(preloadProblem);
-            npmConfig??=npmLifecycle(cwd,binary,entry);
+            npmConfig??=npmLifecycle(cwd,binary,entry,lifecyclePath);
             if(!npmConfig)return bindingProblem(shellProblem);
             if(fixtureCheck&&!npmConfig.defaultNodeOptions)return bindingProblem(preloadProblem);
             paths.add(npmConfig.shell);
           }
           if(usesPython){
-            const python=windowsShellTool(cwd,lifecyclePath,'python');
-            if(python&&!/\.exe$/i.test(python))
-              return bindingProblem(`python.exe on the npm lifecycle PATH. Replace the selected launcher ${python} with a direct Windows Python executable.`);
-            requirePython(python,'python.exe on the npm lifecycle PATH',lifecyclePath);
+            const python=lifecycleTool(cwd,lifecyclePath,'python');
+            const interpreter=(windows?'python.exe':'python')+' on the npm lifecycle PATH';
+            if(python&&!directExecutable(python))
+              return bindingProblem(`${interpreter}. Replace the selected launcher ${python} with a direct ${windows?'Windows ':''}Python executable.`);
+            requirePython(python,interpreter,lifecyclePath);
           }
           const operands=forwarded.map(arg=>arg.replaceAll('\\','/').replace(/^\.\//,''));
           let checksTemporal=false;
@@ -420,11 +466,15 @@ function npmScriptTool(manifest:string,name:string):string|undefined{
   if(typeof command!=='string')return;
   const text=command.trim();
   // cmd.exe /s /c consumes the outer quote pair around a quoted command line.
-  const commandLine=text.startsWith('""')&&text.endsWith('"')?text.slice(1,-1):text;
-  // Infer external launchers for simple commands. cmd.exe runs its built-ins itself.
-  const match=/^(?:"((?:[A-Za-z]:[\\/])?[\w.\\/ -]+)"|((?:[A-Za-z]:[\\/])?[\w.\\/-]+))(?:\s+[\w./:@=-]+)*$/.exec(commandLine);
+  const windows=process.platform==='win32';
+  const commandLine=windows&&text.startsWith('""')&&text.endsWith('"')?text.slice(1,-1):text;
+  // Infer external launchers for simple commands. The command shell runs its built-ins itself.
+  // A backslash escapes in sh, so only Windows reads it as part of a path.
+  const match=(windows
+    ?/^(?:"((?:[A-Za-z]:[\\/])?[\w.\\/ -]+)"|((?:[A-Za-z]:[\\/])?[\w.\\/-]+))(?:\s+[\w./:@=-]+)*$/
+    :/^(?:"([\w./ -]+)"|([\w./-]+))(?:\s+[\w./:@=-]+)*$/).exec(commandLine);
   const tool=match?.[1]??match?.[2];
-  return tool&&!cmdBuiltins.has(tool.toLowerCase())?tool:undefined;
+  return tool&&!(windows?cmdBuiltins.has(tool.toLowerCase()):shBuiltins.has(tool))?tool:undefined;
 }
 
 function windowsNpmTool(cwd:string,tool:string,file:(path:string)=>boolean):string|undefined{

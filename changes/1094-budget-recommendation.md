@@ -1,0 +1,1 @@
+- Setup recommends dollar limits only. The token count shown beside them was several times too low, because a budget also counts cache reads: it would have held every request after its first role (#1094).

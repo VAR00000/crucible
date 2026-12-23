@@ -1,6 +1,6 @@
 import {isAbsolute,relative,resolve,sep} from 'node:path';
 import {GitDelivery} from './git.ts';
-import type {Project} from './project.ts';
+import {deliveryBranchPrefix,type Project} from './project.ts';
 import type {FactoryStore} from '../store.ts';
 
 /** Use the registered project for startup and grants. Only this intake's frozen copy delivers elsewhere. */
@@ -18,9 +18,13 @@ export async function deliveryProject(store:FactoryStore,project:Project,branch?
   const {repo,target}=project;
   const registered=store.project(project.id);
   if(registered.target!==target||registered.repo!==repo)throw Error('The delivery branch needs the registered integration target.');
-  if(!project.deliveryBranches?.some(pattern=>branch.startsWith(pattern.slice(0,-1)))||
-    branch.toLowerCase()===target.toLowerCase()||!branch.split('/').every(part=>
-      /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(part)&&!part.includes('..')&&!/\.lock$|\.$/i.test(part)))
+  const wellFormed=branch.toLowerCase()!==target.toLowerCase()&&branch.split('/').every(part=>
+    /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(part)&&!part.includes('..')&&!/\.lock$|\.$/i.test(part));
+  const [prefix,...rest]=branch.split('/');
+  // The owner reads this without the reference at hand, so it names the setting and the file it belongs in.
+  if(wellFormed&&rest.length&&!project.deliveryBranches?.length&&deliveryBranchPrefix(`${prefix}/*`))
+    throw Error(`This project delivers only to ${target}. To allow ${branch}, add "deliveryBranches": ["${prefix}/*"] to ${project.configFile??'the project file'} and commit it. Then try again.`);
+  if(!wellFormed||!project.deliveryBranches?.some(pattern=>branch.startsWith(pattern.slice(0,-1))))
     throw Error('Choose a delivery branch under an approved deliveryBranches prefix, such as feature/json.');
   if(project.bootstrap)throw Error('Finish project check setup on the integration target before choosing a delivery branch.');
   const git=new GitDelivery();

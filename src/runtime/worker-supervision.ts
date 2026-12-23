@@ -5,12 +5,13 @@ import {FactoryStore,type RunnerOwner} from '../store.ts';
 import {assertIntakeTarget} from '../work/temporal-delegation.ts';
 import {activationInProgress,assertWorkerState,lockWorkerStartup,ownsWorker,workerInstallation} from '../worker-ownership.ts';
 import {isCleanWorkerStop,lastWorkerExit,recordMissingWorkerExit,workerEvents,workerLine,workerLogger} from './worker-log.ts';
+import {quotedArgument} from '../platform/shell-quote.ts';
 
 const restartWindow = 5 * 60_000;
 const restartLimit = 3;
 const restartBackoff = 5_000;
 export const noWorker = 'No worker is running for this state';
-export const workerStartCommand = (state:string,id='<id>') => `crucible run --intake ${id} --state "${state}"`;
+export const workerStartCommand = (state:string,id='<id>') => `crucible run --intake ${id} --state ${quotedArgument(state)}`;
 const restarting = 'Automatically restarting the Factory worker.';
 const logUnavailable = 'Factory worker restart is waiting because worker.log could not record the attempt.';
 const unknownOwner = 'Factory worker ownership could not be verified.';

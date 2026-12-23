@@ -49,7 +49,7 @@ export async function checkUpstream(pins=readUpstreamPins()){
 /** Per-platform archive hashes the pins name, against the archives the installers download; a missing entry falls back to the release checksums.txt. */
 export function missingArchiveHashes(pins=readUpstreamPins()){
  const expected={
-  codebaseMemory:['codebase-memory-mcp-windows-amd64.zip','codebase-memory-mcp-windows-arm64.zip','codebase-memory-mcp-linux-amd64.tar.gz','codebase-memory-mcp-linux-arm64.tar.gz'],
+  codebaseMemory:['codebase-memory-mcp-windows-amd64.zip','codebase-memory-mcp-windows-arm64.zip','codebase-memory-mcp-linux-amd64-portable.tar.gz','codebase-memory-mcp-linux-arm64-portable.tar.gz'],
   temporalCli:['windows_amd64.zip','windows_arm64.zip','linux_amd64.tar.gz','linux_arm64.tar.gz'].map(suffix=>`temporal_cli_${pins.temporalCli.version}_${suffix}`),
  };
  return Object.entries(expected).flatMap(([name,archives])=>archives.filter(archive=>!pins[name].sha256?.[archive]).map(archive=>`${name}.sha256 has no entry for ${archive}`));

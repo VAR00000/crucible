@@ -74,3 +74,7 @@ export function foldChangelog(markdown:string,version:string,entries:string):str
   const section='## '+version+'\n\n'+entries+'\n\n';
   return first<0?text.trimEnd()+'\n\n'+section.trimEnd()+'\n':text.slice(0,first)+section+text.slice(first);
 }
+
+/** The docs whose setup command names a release. A stable release sets them to its own version, so they never offer an older one. */
+export const setupCommandDocs=['README.md','docs/INSTALL.md'];
+export const pinSetupCommand=(markdown:string,version:string)=>markdown.replace(/(crucible#v)\d+\.\d+\.\d+(?=" setup)/g,(_,name:string)=>name+version);

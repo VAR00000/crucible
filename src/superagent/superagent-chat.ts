@@ -110,6 +110,9 @@ function deliveryFailure(text:string,session:string){
       .filter(Boolean).slice(0,5);
     return `Claude Code session ${session} not found.`+(suggestions?.length?` Did you mean: ${suggestions.join(', ')}?`:'');
   }
+  // Claude Code would take a ref from its own list, which changes with every session, so only a rename lets later messages through.
+  const shared=/(\d+) agents are named/i.exec(text);
+  if(shared)return `Claude Code session ${session} not found. ${shared[1]} open sessions have that name, so no message can pick this chat. Rename one of them with /rename.`;
   if(/permission.mode|cross.session inbound|(?:message|delivery) (?:was |is )?(?:held|queued pending)/i.test(text))
     return 'Message held by permission mode.';
   if(/no such session|session .{0,80}not found|no (?:running |matching )?session found|session .{0,80} not running/i.test(text))

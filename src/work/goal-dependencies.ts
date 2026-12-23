@@ -77,7 +77,10 @@ export function unresolvedGoalDependencies(store:FactoryStore,state:string,intak
   }finally{if(!shared)queue?.close();}
 }
 
-export class GoalDependencyRefused extends Error {
+/** A start that was refused and gave the settled plan back to its owner, who decides. Nothing retries it. */
+export class PlanReturned extends Error {}
+
+export class GoalDependencyRefused extends PlanReturned {
   readonly dependencies:GoalDependency[];
   constructor(dependencies:GoalDependency[],waiting:boolean){
     super(`This plan depends on ${dependencies.map(item=>`goal ${item.id} (${item.title})`).join(', ')}. `+
@@ -104,11 +107,11 @@ export const returnedPlanQuestion=(dependencies:GoalDependency[])=>
 /** One goal of the project as the planning turn sees it, so "once X is delivered" names that goal's ID itself (live run). */
 export interface ProjectGoal {id:string;title:string;status:'planning'|'waiting'|'running'|'delivered'|'ended'}
 
-const projectGoalLimit=12;
+const finishedGoalLimit=8;
 
 /**
- * The project's other goals for a planning turn: the open ones first, then the most recent finished ones, at most
- * `projectGoalLimit`. The request's own conversation (its continuations) is not another goal. Data only; never fails the turn.
+ * The project's other goals for a planning turn: every open one, because the request may wait for any of them (#1050), then the
+ * most recent finished ones, at most `finishedGoalLimit`. The request's own conversation (its continuations) is not another goal. Data only; never fails the turn.
  */
 export function projectGoalsContext(store:Pick<FactoryStore,'intakes'|'tickets'>,state:string,intake:Intake):ProjectGoal[]|undefined{
   let queue:WatchQueue|undefined;
@@ -127,7 +130,7 @@ export function projectGoalsContext(store:Pick<FactoryStore,'intakes'|'tickets'>
         const status=ended==='delivered'?'delivered':ended||cancelled?'ended':item.deliveryStartFailure?'ended':item.startWait?'waiting':item.temporalAdmission?'running':'planning';
         return {id:item.id,title:titleOf(item),status,open:status!=='delivered'&&status!=='ended',index};
       });
-    return [...goals.filter(goal=>goal.open),...goals.filter(goal=>!goal.open).reverse()].slice(0,projectGoalLimit).map(({id,title,status})=>({id,title,status}));
+    return [...goals.filter(goal=>goal.open),...goals.filter(goal=>!goal.open).reverse().slice(0,finishedGoalLimit)].map(({id,title,status})=>({id,title,status}));
   }catch{return;}
   finally{queue?.close();}
 }

@@ -1,0 +1,1 @@
+- CI: a part no longer fails because one download of the Temporal CLI failed; `npm run update -- temporal-cli` tries it up to three times. On Linux, tests that ask about a worker or check whose processes have just ended get the same answer as on Windows (#1081).

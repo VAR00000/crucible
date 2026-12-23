@@ -2,6 +2,8 @@
 
 The brief is the cheapest place to prevent a night of repairs. Almost every Developer/Verifier loop traced back to something the brief or ticket left undefined.
 
+Crucible also gives the request text of `crucible intake` and your later replies, word for word, to the review that decides on Delivered (and to the Developer of a goal with one ticket). A requirement stated there that is neither met nor settled by a later message or decision blocks the goal. So quote the owner's requirements in their own words, state only what they want delivered, and say it in a reply when they drop or change one. An answer to a question that stayed open after the goal started opens a linked goal that is compared only with that answer, so repeat in it what the owner asked for that part.
+
 ## First-start checklist for a new project
 
 Before the first run on a repository:

@@ -3,6 +3,7 @@ import {isAbsolute, join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {installationStateTask, pathKey, recordInstallationStateTask, registerInstallationState, samePath, type Installation} from '../platform/installation-profile.ts';
 import {windowsPathAccess} from '../superagent/watch-security.ts';
+import {dashboardUnit, unitAction} from './dashboard-unit.ts';
 
 import type {DashboardTask,TaskAction} from '../contracts/record-types.ts';
 export type {DashboardTask} from '../contracts/record-types.ts';
@@ -195,6 +196,7 @@ const schedulerCommand = Buffer.from(scheduler, 'utf16le').toString('base64');
 /** The parts of the installer's system that registering the task uses. */
 export interface TaskHost {
   env: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
   run(command: string, args: string[], cwd?: string, additionalEnv?: NodeJS.ProcessEnv): {ok: boolean; text: string};
 }
 
@@ -204,10 +206,24 @@ export function dashboardTask(system: TaskHost, profile: Installation,
   // The paths are Windows file names. Double trailing backslashes before the closing argument quote.
   const quotedState = state.replace(/\\+$/, suffix => suffix + suffix);
   const script = join(profile.root, 'scripts', 'crucible.mjs');
-  const action: TaskAction = {executable: process.execPath, directory: profile.root,
-    arguments: `"${script}" dashboard --ensure --state "${quotedState}"`};
+  const linux = system.platform === 'linux';
+  const action: TaskAction = linux ? unitAction(process.execPath, profile.root, script, state) :
+    {executable: process.execPath, directory: profile.root,
+      arguments: `"${script}" dashboard --ensure --state "${quotedState}"`};
   const primary = samePath(state, profile.state);
   const previous = installationStateTask(profile, state);
+  // Keeps the record of another state's task in step with what was just observed.
+  const remember = (observed: DashboardTaskResult) => {
+    if (!primary && operation === 'install' && observed.status === 'correct' && !isDeepStrictEqual(previous, observed.task))
+      recordInstallationStateTask(profile, state, observed.task);
+    if (!primary && operation === 'remove' && observed.status === 'missing' && previous)
+      recordInstallationStateTask(profile, state);
+    return observed;
+  };
+  if (linux) {
+    if (!primary && operation === 'install') registerInstallationState(profile, state);
+    return remember(dashboardUnit(system, key, operation, action, previous));
+  }
   const systemDirectory = process.arch === 'ia32' && system.env.PROCESSOR_ARCHITEW6432 ? 'Sysnative' : 'System32';
   const powershell = join(system.env.SystemRoot ?? 'C:/Windows', systemDirectory, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const run = (command: string, env: NodeJS.ProcessEnv) => system.run(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', command], undefined, env);
@@ -225,9 +241,5 @@ export function dashboardTask(system: TaskHost, profile: Installation,
   } catch { /* Treat an unreadable scheduler response as unavailable. */ }
   if (!observed || typeof observed.name !== 'string' || !['correct', 'mismatch', 'missing', 'unrecorded'].includes(observed.status))
     throw Error('Could not access the Windows dashboard task. Check Task Scheduler access for this Windows account.');
-  if (!primary && operation === 'install' && observed.status === 'correct' && !isDeepStrictEqual(previous, observed.task))
-    recordInstallationStateTask(profile, state, observed.task);
-  if (!primary && operation === 'remove' && observed.status === 'missing' && previous)
-    recordInstallationStateTask(profile, state);
-  return observed;
+  return remember(observed);
 }

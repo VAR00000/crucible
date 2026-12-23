@@ -90,7 +90,8 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
   const replaceWorker = activeWorker && ((initialOwner.protocol ?? 0) < TEMPORAL_WORKER_PROTOCOL || environmentRefresh);
   if (replaceWorker || (!running && initialOwner?.temporal?.identity && initialOwner.installation)) assertWorkerOwner(state, initialOwner);
   if (startOnly && replaceWorker) throw Error('The live worker needs an authorized restart.');
-  if (replaceWorker && (process.platform !== 'win32' || processIdentity(initialOwner.pid) !== initialOwner.identity)) {
+  if (replaceWorker && ((process.platform !== 'win32' && process.platform !== 'linux') ||
+      processIdentity(initialOwner.pid) !== initialOwner.identity)) {
     throw new Error('The running Temporal worker uses an incompatible Factory protocol and its process ownership could not be verified');
   }
   if (replaceWorker && staleEnvironment && !environmentRefresh) {

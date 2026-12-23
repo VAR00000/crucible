@@ -1,0 +1,3 @@
+- The spending warning on top of the dashboard names the request by its title instead of its ID, says once what holds it, and goes away when the request has ended (#1085).
+- The Projects page shows a project's setup notes as one line, "3 setup notes", that opens **Project details**, so the project map keeps the screen on a phone (#1086).
+- A superagent chat that was connected before the update opens again with Herdr after a restart, like one that connected later: its next `crucible` command records the process it runs in (#1088).

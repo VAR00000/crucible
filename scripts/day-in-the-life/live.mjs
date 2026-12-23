@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import {spawn,execFileSync} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
-import {cpSync,existsSync,mkdirSync,readFileSync,readdirSync,readlinkSync,realpathSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import {cpSync,existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,readlinkSync,realpathSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {createServer} from 'node:net';
+import {homedir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
+import {week} from './week.mjs';
 
 /*
  * The day in the life on real Crucible (#907): a Crucible checkout and a fresh state, the real dashboard (which supervises the
@@ -28,6 +30,8 @@ import {parseArgs} from 'node:util';
  * lists the tokens per goal and in total.
  *
  * The token comes from CRUCIBLE_TRIAL_OAUTH_TOKEN, CRUCIBLE_TRIAL_OAUTH_TOKEN_FILE or CLAUDE_CODE_OAUTH_TOKEN (claude setup-token).
+ * Days 4 to 6 of the comprehensive storyline are in week.mjs.
+ *
  * On Linux, run it as an unprivileged user: Claude workers refuse --dangerously-skip-permissions as root.
  *
  * A power-off stops every process the run owns: the dashboard and worker trees, and any process whose command line (or, on
@@ -50,15 +54,23 @@ const {values:input}=parseArgs({options:{checkout:{type:'string'},root:{type:'st
   'previous-checkout':{type:'string'},
   // A real Claude Code chat (in a Herdr Core terminal) answers as superagent scout; an event it leaves open for --chat-minutes is a finding.
   chat:{type:'boolean',default:false},'chat-minutes':{type:'string',default:'10'},
+  // The chat runs in a tab of the real Herdr window (herdr-app on PATH, DISPLAY set). Night 2 takes both, and on day 3 the chat must come back
+  // by itself once the window opens (#1063).
+  window:{type:'boolean',default:false},
   // Writes the owner's view at each checkpoint for `scripts/portal-walk/walk.mjs --captures <dir> --live`.
   capture:{type:'string'},
-  // Goes on with a stopped comprehensive run's --root at the boot of day 2 or 3, or at day 2's update: a long run fits several sessions.
-  resume:{type:'string'}}});
+  // How many days the comprehensive storyline has: 3, or up to 6 with the busy day, the bad day and the day of second thoughts (week.mjs).
+  days:{type:'string',default:'3'},
+  // Goes on with a stopped comprehensive run's --root at the boot of a day, or at day 2's update: a long run fits several sessions.
+  resume:{type:'string'},
+  // With --resume day-4 or later: the installation becomes --checkout before that day's boot, as an update in the morning.
+  'update-first':{type:'boolean',default:false}}});
 if(!input.checkout||!input.root||!input.address||!input.namespace)
   throw Error('Usage: node scripts/day-in-the-life/live.mjs --checkout <path> --root <empty directory> --address <temporal> --namespace <namespace>');
 const checkout=realpathSync(input.checkout),root=resolve(input.root);
 const resume=input.resume;
-if(resume&&(!['day-2','update','day-3'].includes(resume)||!input.comprehensive))throw Error('--resume is day-2, update or day-3, with --comprehensive.');
+if(resume&&(!['day-2','update','day-3','day-4','day-5','day-6'].includes(resume)||!input.comprehensive))throw Error('--resume is update or day-2 to day-6, with --comprehensive.');
+if(!/^[3-6]$/.test(input.days))throw Error('--days is 3, 4, 5 or 6.');
 if(!resume&&existsSync(join(root,'state')))throw Error('Use a fresh --root: a previous run is there.');
 // What a resumed run needs from the stopped one: the superagents' tokens, the goals by label and their requests. Private, like the state.
 const recordFile=join(root,'run.json'),record=resume?JSON.parse(readFileSync(recordFile,'utf8')):undefined;
@@ -66,6 +78,7 @@ const recordFile=join(root,'run.json'),record=resume?JSON.parse(readFileSync(rec
 if(record)Object.assign(input,record.options);
 if(!['small','full'].includes(input.size))throw Error('--size is small or full.');
 if((input.chat||input['previous-checkout']||input.capture)&&!input.comprehensive)throw Error('--chat, --previous-checkout and --capture need --comprehensive.');
+if(input.window&&(!input.chat||!process.env.DISPLAY))throw Error('--window needs --chat, herdr-app on PATH and DISPLAY.');
 const state=join(root,'state'),repo=join(root,'repo');
 // A state belongs to one installation path, so the older release runs from a copy that the update replaces with --checkout, as
 // `crucible update` replaces the installed files. Without --previous-checkout everything runs from --checkout.
@@ -158,9 +171,11 @@ const git=(...args)=>execFileSync('git',args,{cwd:repo,env,encoding:'utf8'}).tri
 /** The real CLI, as the owner or (with `as`) as the superagent. */
 // The superagent's one run, as a chat session gives it one.
 
-const cli=(args,as)=>new Promise(done=>{
-  const child=spawn(process.execPath,[launcher,...args,'--state',state,...(as?['--as',as]:[])],
-    {cwd:root,env:{...env,...(as?{CRUCIBLE_SUPERAGENT_TOKEN:identities.get(as).token,CRUCIBLE_SUPERAGENT_RUN:identities.get(as).run}:{})},stdio:['ignore','pipe','pipe']});
+const cli=(args,as,cwd=root)=>new Promise(done=>{
+  // What follows -- belongs to another program.
+  const own=args.includes('--')?args.indexOf('--'):args.length;
+  const child=spawn(process.execPath,[launcher,...args.slice(0,own),'--state',state,...(as?['--as',as]:[]),...args.slice(own)],
+    {cwd,env:{...env,...(as?{CRUCIBLE_SUPERAGENT_TOKEN:identities.get(as).token,CRUCIBLE_SUPERAGENT_RUN:identities.get(as).run}:{})},stdio:['ignore','pipe','pipe']});
   let stdout='',stderr='';
   child.stdout.on('data',chunk=>stdout+=chunk);child.stderr.on('data',chunk=>stderr+=chunk);
   child.on('close',status=>done({status,stdout,stderr}));
@@ -237,7 +252,9 @@ execFileSync('git',['init','-q','-b','main'],{cwd:repo,env});
 git('add','-A');git('commit','-q','-m','Fixture project');
 }
 // Every registered project by id, for the owner's replies; the comprehensive storyline adds a second one.
-const projects=new Map([['day',project]]);
+const projects=new Map([['day',project],...record?.projects??[]]);
+// Which superagent answers for a project; scout and porter have the first two.
+const actors=new Map(record?.actors??[]);
 const side=join(root,'side'),sideProject=join(side,'crucible.json');
 if(input.comprehensive)projects.set('side',sideProject);
 if(input.comprehensive&&!resume){
@@ -306,7 +323,7 @@ const owned=()=>{
       let cwd='';try{cwd=readlinkSync(`/proc/${pid}/cwd`);}catch{}
       const command=read('cmdline').split('\0');
       // A Herdr Core server or holder this user started after the run began runs the run's panes: a power-off ends it too.
-      const herdrCore=command.some(arg=>/(?:^|\/)herdr-core$/.test(arg))&&startedAt(pid)>=started-1000;
+      const herdrCore=command.some(arg=>/(?:^|\/)herdr-(?:core|app)$/.test(arg))&&startedAt(pid)>=started-1000;
       if(herdrCore||command.some(arg=>arg.includes(root))||cwd===root||cwd.startsWith(root+'/')||
         read('environ').split('\0').includes('CRUCIBLE_STATE='+state))pids.add(pid);
     }catch{}
@@ -378,6 +395,8 @@ await startDashboard();
 
 // One poll: the oracle on the real state, persistent problems become findings, open holds get their way out.
 const seen=new Map(),handled=new Set();
+// Superagents that the dashboard wakes for their holds: the run leaves those to them.
+const wakesAlone=new Set();
 // The person's answer to any question the Orchestrator asks: it names the acceptance and leaves the rest to the recommendation.
 // It names the request's own result (a docs change needs no test) and leaves the rest to the recommendation.
 const requests=new Map();
@@ -389,8 +408,8 @@ const reply=goal=>{
   finally{store.close();}
   const text=requests.get(id);
   const result=!text?'the requested change is in place':/README|JSDoc|comment|crucible\.json/i.test(text)?
-    `this is done: ${text.replace(/\.$/,'')}, and node --test still passes`:
-    `this is done: ${text.replace(/\.$/,'')}, with a node:test test for it, and node --test passes`;
+    `this is done: ${text.replace(/\.$/,'')}, and the project's checks still pass`:
+    `this is done: ${text.replace(/\.$/,'')}, with a test for it, and the project's checks pass`;
   return `Accept it when ${result}. Otherwise go with your recommendation and keep the change minimal.`;
 };
 // The owner leaves a need to the superagent first: it acts only on needs open for this long, and not twice on one goal within it.
@@ -436,9 +455,30 @@ const unblock=async({view,events})=>{
   for(const item of events){
     const {event}=item;
     if(event.kind!=='needs-owner'||item.status==='handled'||handled.has(event.id)||item.deferred)continue;
+    // A superagent that hands a hold to the owner has done its part: the owner decides, as offered or in their own words.
+    if(item.status==='escalated'||item.ownerEscalation){
+      if(released.has(event.id))continue;
+      released.add(event.id);
+      const goal=view.needsYou.find(goal=>goal.id===event.goal);
+      if((goal?.needs??[goal?.need]).some(need=>need?.suggestions?.some(way=>way.primary&&!way.rare&&!['compose','review','open'].includes(way.action))))continue;
+      handled.add(event.id);
+      const ruled=await cli(['superagent','answer',event.id,file('ruling.json',JSON.stringify({decision:'Do what the request says in its own words and change nothing that it does not name.',
+        reason:'The owner decides after the escalation.'}))]);
+      if(ruled.status===0)note(`owner ruling on the escalated hold of ${event.goal}`);
+      else finding(`the owner's ruling on the escalated hold of ${event.goal} was refused: ${(ruled.stderr||ruled.stdout).trim().slice(0,600)}`);
+      continue;
+    }
     // Each project's own superagent takes its holds: porter for project side, scout for the rest.
-    const actor=item.registrations?.includes('porter')&&!item.registrations.includes('scout')?'porter':'scout';
+    const actor=actors.get(event.project)??(item.registrations?.includes('porter')&&!item.registrations.includes('scout')?'porter':'scout');
     // With a real chat, scout's holds are the chat's: the run steps in only after the chat left one open for --chat-minutes.
+    const woken=[...wakesAlone].find(name=>item.registrations?.includes(name));
+    if(woken){
+      if(!chatSeen.has(event.id))chatSeen.set(event.id,Date.now());
+      if(Date.now()-chatSeen.get(event.id)<chatMs)continue;
+      if(!handled.has(event.id))finding(`superagent ${woken}, which wakes automatically, left ${event.id} (${event.goal}) ${item.status} for ${input['chat-minutes']} min`);
+      handled.add(event.id);released.add(event.id);
+      continue;
+    }
     if(chatOn&&actor==='scout'){
       if(!chatSeen.has(event.id))chatSeen.set(event.id,Date.now());
       if(item.status==='claimed'&&item.claim?.name==='scout'||Date.now()-chatSeen.get(event.id)<chatMs)continue;
@@ -517,8 +557,8 @@ const booted=async label=>{
 /** Polls until every named request has delivered, or the goal deadline passes. */
 const goals=new Map();
 let updated=record?.updated??false;
-const saveRecord=()=>{if(input.comprehensive)writeFileSync(recordFile,JSON.stringify({installation:installed,updated,options:{size:input.size,chat:input.chat,'previous-checkout':input['previous-checkout']},identities:Object.fromEntries(identities),
-  goals:Object.fromEntries(goals),requests:Object.fromEntries(requests)},null,2)+'\n',{mode:0o600});};
+const saveRecord=()=>{if(input.comprehensive)writeFileSync(recordFile,JSON.stringify({installation:installed,updated,options:{size:input.size,chat:input.chat,window:input.window,'previous-checkout':input['previous-checkout']},identities:Object.fromEntries(identities),
+  goals:Object.fromEntries(goals),requests:Object.fromEntries(requests),projects:[...projects],actors:[...actors]},null,2)+'\n',{mode:0o600});};
 if(resume){for(const [label,id] of Object.entries(record.goals))goals.set(label,id);for(const [id,text] of Object.entries(record.requests))requests.set(id,text);}
 const requested=(label,id)=>{goals.set(label,id);saveRecord();note(`${label} opened as ${id}`);};
 const latest=(store,id)=>store.intakes().filter(item=>item.id===id||item.continuationOf===id).at(-1);
@@ -537,7 +577,8 @@ const driveUntil=async(labels,condition,limitMs=goalMs)=>{
     });
     const states=shown.map(goal=>goal&&polled.view.history.some(item=>item.id===goal.id)?goal.state:'open');
     // A goal that ended without delivering and offers no way out but Dismiss is a dead end: report it now, not at the deadline.
-    for(const [index,goal] of shown.entries())if(goal&&['blocked','stopped'].includes(goal.state)&&!deadEnds.has(goal.id)&&
+    // One that the owner cancelled ended as they wanted.
+    for(const [index,goal] of shown.entries())if(goal&&['blocked','stopped'].includes(goal.state)&&goal.step!=='Cancelled'&&!deadEnds.has(goal.id)&&
       !(goal.needs??(goal.need?[goal.need]:[])).some(need=>!need.answered&&need.suggestions?.some(way=>!way.rare))){
       deadEnds.add(goal.id);
       finding(`${labels[index]} (${goal.id}) ended ${goal.state} with no way out: ${goal.step}${goal.reason?' - '+goal.reason:''}`);
@@ -562,13 +603,14 @@ const wait=async(ms,oracle)=>{if(!oracle){await delay(ms);return;}for(const end=
   {await delay(Math.min(30_000,Math.max(0,end-Date.now())));await poll({oracle});}};
 const delivered=state=>state==='delivered';
 // Tokens that keep growing while no goal changes state or step are spent on a loop: the run stops rather than spend more.
-const idleTokens=Math.min(300_000,Number(input['max-tokens'])/4);
+// With many requests at once a turn of every one of them can end before any of them changes.
+const idleTokens=Math.min(Number(input.days)>3||/^day-[4-6]$/.test(resume??'')?5_000_000:300_000,Number(input['max-tokens'])/4);
 // Usage is recorded when a turn ends, so one normal turn arrives as one jump, often a poll after its step already moved on.
 // Only a second jump with no goal changing in between counts toward the loop rule.
 let progress={shape:'',tokens:0,spent:0,jumps:0,at:Date.now()};
 // Returns how long neither a goal's state or step nor the recorded tokens changed.
 const progressing=view=>{
-  const shape=JSON.stringify([...view.history,...view.running,...view.needsYou,...view.drafts].map(goal=>[goal.id,goal.state,goal.step]).sort());
+  const shape=JSON.stringify([...view.history,...view.running,...view.needsYou,...view.drafts].map(goal=>[goal.id,goal.state,goal.step,...goal.outcomes.map(outcome=>outcome.state+outcome.step)]).sort());
   const tokens=Object.values(usage).reduce((sum,item)=>sum+item.tokens,0);
   if(shape!==progress.shape){progress={shape,tokens,spent:tokens,jumps:0,at:Date.now()};return 0;}
   if(tokens!==progress.spent){
@@ -580,14 +622,15 @@ const progressing=view=>{
   return Date.now()-progress.at;
 };
 const ended=state=>state!=='open'&&state!=='unknown';
-const intake=async(label,text,as,path=project)=>{
+const intake=async(label,text,as,path=project,options=[])=>{
   const before=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
   let ids;try{ids=new Set(before.intakes().map(item=>item.id));}finally{before.close();}
-  const result=await cli(['intake',path,file('request.txt',text),'--json'],as);
+  const result=await cli(['intake',path,file('request.txt',text),...options,'--json'],as);
   // A failed planning turn still retains the request, with a way to retry it: that is a hold, not a refusal.
   const after=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
   let opened;
-  try{opened=after.intakes().find(item=>!ids.has(item.id));}finally{after.close();}
+  // Several requests can be on their way at once, so its own words tell which one this is.
+  try{opened=after.intakes().find(item=>!ids.has(item.id)&&item.messages[0]?.content.trim()===text.trim());}finally{after.close();}
   if(result.status!==0)note(`${label}: intake by ${as??'owner'} exited ${result.status}: ${result.stderr.trim().slice(0,300)}`);
   if(opened){requests.set(opened.id,text);requested(label,opened.id);}
   else finding(`${label}: intake by ${as??'owner'} refused: ${result.stderr.trim().slice(0,600)}`);
@@ -639,6 +682,7 @@ function graphReport(){
 }
 
 // ---- The comprehensive storyline (--comprehensive): its chat, captures, owner actions and days. ----
+let lostChat;
 const chatOn=input.chat,chatMs=Number(input['chat-minutes'])*60_000,chatSeen=new Map();
 // The chat runs outside --root, so a power-off (which stops everything naming the root) leaves it to the storyline: the
 // owner's chat survives an update, and the night ends it on purpose.
@@ -676,21 +720,48 @@ const chatText=since=>{
 // Crucible sends each chat message with `claude -p` in a reduced environment that carries no token and names no model: it relies on the
 // owner's sign-in and default model on disk. The run's own Claude settings supply both, so a send is Haiku at low effort too.
 const settingsFile=join(env.CLAUDE_CONFIG_DIR,'settings.json');
+let claudeEnv={};
 const chatSettings=signedIn=>{
   let current={};try{current=JSON.parse(readFileSync(settingsFile,'utf8'));}catch{}
   const {env:ignored,...rest}=current;
   mkdirSync(env.CLAUDE_CONFIG_DIR,{recursive:true,mode:0o700});
   writeFileSync(settingsFile,JSON.stringify({...rest,model:'claude-haiku-5-5',effortLevel:'low',
-    ...signedIn&&token?{env:{CLAUDE_CODE_OAUTH_TOKEN:token}}:{}},null,2)+'\n',{mode:0o600});
+    ...signedIn&&token?{env:{CLAUDE_CODE_OAUTH_TOKEN:token,...claudeEnv}}:{}},null,2)+'\n',{mode:0o600});
 };
-const signOut=()=>{chatSettings(false);rmSync(chatDir,{recursive:true,force:true});};
+/** Settings that every Claude Code started from now on reads: an address nobody answers at makes Claude unreachable. */
+const setClaudeEnv=values=>{claudeEnv=values;chatSettings(true);};
+// With --window the owner's shell finds the run through this command. An installed Crucible keeps its own.
+const ownerCommand=join(homedir(),'.local','bin','crucible'),shimMark='# day-in-the-life run';
+const ownShim=()=>{
+  try{return lstatSync(ownerCommand).isFile()&&readFileSync(ownerCommand,'utf8').split('\n')[1]===shimMark;}
+  catch(error){if(error.code==='ENOENT')return true;throw error;}
+};
+if(input.window&&!ownShim())throw Error(`--window writes ${ownerCommand}, which belongs to an installed Crucible. Run it as a user without one.`);
+const signOut=()=>{chatSettings(false);rmSync(chatDir,{recursive:true,force:true});if(input.window&&ownShim())rmSync(ownerCommand,{force:true});};
 if(chatOn){
   chatSettings(true);
   // An interrupted run leaves no sign-in and no chat behind; its state stays for --resume.
   for(const [signal,code] of [['SIGINT',130],['SIGTERM',143],['SIGHUP',129]])process.once(signal,()=>{stopChat(signal);signOut();process.exit(code);});
 }
-const type=text=>hc('send',chatName,text);
-const screen=()=>hc('read',chatName).split('\n').slice(-60).join('\n');
+// The chat's terminal in the Herdr window, with --window; otherwise a background terminal named after the chat.
+let terminal;
+const app=async(name,args)=>{try{return JSON.parse(execFileSync('herdr-app',['do',name,...Object.entries(args).flatMap(([key,value])=>['--'+key,String(value)])],
+  {encoding:'utf8',stdio:['ignore','pipe','pipe']})||'null');}catch(error){note(`herdr-app ${name}: ${String(error.stderr||error).trim().slice(0,200)}`);}};
+const spaces=()=>{try{return JSON.parse(execFileSync('herdr-app',['ls'],{encoding:'utf8',stdio:['ignore','pipe','pipe']})).spaces;}catch{return [];}};
+const tabs=()=>spaces().flatMap(space=>space.tabs??[]);
+const windowOpen=()=>{try{execFileSync('herdr-app',['ls'],{stdio:'ignore'});return true;}catch{return false;}};
+/** The owner opens Herdr. Its own process, as from a desktop icon: it outlives nothing but the power. */
+const openWindow=async()=>{
+  if(windowOpen())return;
+  spawn('herdr-app',[],{detached:true,stdio:'ignore',env:Object.fromEntries(Object.entries(process.env).filter(([name])=>!/^CRUCIBLE_/.test(name)))}).unref();
+  for(let tries=0;tries<60&&!windowOpen();tries++)await delay(1000);
+  if(!windowOpen())throw Error('The Herdr window did not open.');
+  note('owner opened the Herdr window');
+};
+const type=text=>hc('send',terminal??chatName,text);
+const screen=()=>hc('read',terminal??chatName).split('\n').slice(-60).join('\n');
+/** The recorded chat of a superagent, and whether Crucible can reach it now. */
+const chatOf=name=>{const queue=new WatchQueue(state);try{return queue.connectedChats().find(item=>item.name===name);}finally{queue.close();}};
 /** Starts the owner's Claude Code chat for scout (Haiku, low effort, its own permissions skipped) and has it connect. */
 const startChat=async label=>{
   if(!chatOn)return;
@@ -702,29 +773,67 @@ const startChat=async label=>{
   const script=join(chatDir,'chat.sh');
   writeFileSync(script,'#!/bin/sh\ncd "$(dirname "$0")"\n'+Object.entries(chatEnv).map(([key,value])=>`export ${key}='${String(value).replaceAll("'","'\\''")}'`).join('\n')+
     `\nexec claude -n ${chatName} --model claude-haiku-5-5 --effort low --dangerously-skip-permissions\n`,{mode:0o700});
-  hc('kill',chatName);hc('rm',chatName);
-  // Herdr Core starts terminals with its own login environment, so the script carries the chat's environment itself.
-  execFileSync('hc',['run','--bg','--name',chatName,'--no-parent','--outlive-parent','--cwd',chatDir,script],{stdio:'ignore'});
+  if(input.window){
+    // The owner's way: a shell in a Herdr tab, the chat started in it. `crucible` on their PATH opens the chat again after a restart.
+    // A superagent that Crucible wakes calls it too, with its own credential, which stays.
+    writeFileSync(ownerCommand,`#!/bin/sh\n${shimMark}\n`+Object.entries(chatEnv).map(([key,value])=>
+      (key==='CRUCIBLE_SUPERAGENT_TOKEN'?`[ -n "$${key}" ] || `:'')+`export ${key}='${String(value).replaceAll("'","'\\''")}'`).join('\n')+
+      `\nexec '${join(chatDir,'bin','crucible')}' "$@"\n`,{mode:0o700});
+    await openWindow();
+    if(terminal)await app('terminal.kill',{terminal});
+    const before=new Set(tabs().flatMap(tab=>(tab.terminals??[]).map(item=>item.terminal)));
+    // Herdr's first tab starts a space.
+    await app(spaces().length?'tab.new':'space.new',{folder:chatDir});
+    for(let tries=0;tries<20&&(!terminal||before.has(terminal));tries++){
+      await delay(1000);
+      terminal=tabs().flatMap(tab=>(tab.terminals??[]).map(item=>item.terminal)).find(item=>!before.has(item));
+    }
+    if(!terminal)throw Error('Herdr opened no tab for the chat.');
+    hc('send',terminal,script);
+  }else{
+    hc('kill',chatName);hc('rm',chatName);
+    // Herdr Core starts terminals with its own login environment, so the script carries the chat's environment itself.
+    execFileSync('hc',['run','--bg','--name',chatName,'--no-parent','--outlive-parent','--cwd',chatDir,script],{stdio:'ignore'});
+  }
   // First-start screens: theme, safety note, folder trust (whose default is No), bypass-permissions confirmation.
   for(let tries=0;tries<20;tries++){
     await delay(3000);
     const shown=screen();
-    if(/Trust this folder|trust this folder/.test(shown)){hc('keys',chatName,'down','enter');continue;}
-    if(/Bypass Permissions mode/i.test(shown)&&/Yes, I accept/.test(shown)){hc('keys',chatName,'down','enter');continue;}
-    if(/enter to (?:continue|confirm)|Press Enter/i.test(shown)){hc('keys',chatName,'enter');continue;}
+    if(/Trust this folder|trust this folder/.test(shown)){hc('keys',terminal??chatName,'down','enter');continue;}
+    if(/Bypass Permissions mode/i.test(shown)&&/Yes, I accept/.test(shown)){hc('keys',terminal??chatName,'down','enter');continue;}
+    if(/enter to (?:continue|confirm)|Press Enter/i.test(shown)){hc('keys',terminal??chatName,'enter');continue;}
     if(/\? for shortcuts|bypass permissions on/i.test(shown))break;
   }
-  type(`You are the Crucible superagent "scout" for project day, in the owner's chat. Run this command once now: crucible superagent connect --session "${chatName}" --accept-messages --as scout --json `+
-    'Then wait. Each message that starts with "Crucible:" is from Crucible: handle it with your crucible skills (brief, claim, answer, recheck as scout; use --as scout on every crucible command), keep each change minimal, and reply in one short line. Do not ask me questions; decide as the skills recommend.');
+  // The registration still names the chat of the day before: only a new session is this one.
+  const recorded=()=>{try{return chatOf('scout')?.session;}catch{}};
+  const earlier=recorded();
+  // The version before the update may not find the chat's session by itself, so the owner names it.
+  const ask=`You are the Crucible superagent "scout" for project day, in the owner's chat. Run this command once now: crucible superagent connect --session ${chatName} --accept-messages --as scout --json `+
+    'Then wait. Each message that starts with "Crucible:" is from Crucible: handle it with your crucible skills (brief, claim, answer, recheck as scout; use --as scout on every crucible command), keep each change minimal, and reply in one short line. Do not ask me questions; decide as the skills recommend.';
+  type(ask);
+  // A chat that opens without first-start screens can drop what is typed before it is ready.
+  await delay(5000);
+  if(!screen().includes('You are the Crucible superagent'))type(ask);
   for(const end=Date.now()+240_000;Date.now()<end;await delay(10_000)){
-    let connected=false;
-    try{const queue=new WatchQueue(state);try{connected=queue.superagents.snapshot(Date.now(),[],false,true).registrations
-      .some(item=>item.name==='scout'&&item.chat?.session===chatName);}finally{queue.close();}}catch{}
-    if(connected){note(`${label}: superagent chat ${chatName} connected`);return;}
+    const now=recorded();
+    if(now&&now!==earlier){note(`${label}: superagent chat ${chatName} connected`);return;}
   }
   finding(`${label}: the superagent chat did not connect within 4 min: ${screen().trim().split('\n').slice(-8).join(' | ').slice(0,600)}`);
 };
-const stopChat=label=>{if(chatOn){hc('kill',chatName);hc('rm',chatName);note(`${label}: superagent chat stopped`);}};
+const stopChat=label=>{if(chatOn){hc('kill',terminal??chatName);hc('rm',terminal??chatName);terminal=undefined;note(`${label}: superagent chat stopped`);}};
+/** Whether the current chat's process is there. */
+const chatRuns=()=>{const own=chatOf('scout')?.process;if(!own)return false;try{process.kill(Number(own.split(' ')[0]),0);return true;}catch{return false;}};
+/** Asks the chat something and returns the first line of its transcript since then that matches. */
+const askChat=async(text,pattern,limitMs=180_000)=>{
+  const since=Date.now();
+  type(text);
+  for(const end=since+limitMs;Date.now()<end;await delay(5000)){
+    // The question itself is in the transcript as well, so only the chat's own words count.
+    const said=chatText(since).split('\n').filter(line=>{try{return JSON.parse(line).type==='assistant';}catch{return false;}}).join('\n');
+    const match=pattern.exec(said);
+    if(match)return match[1]??match[0];
+  }
+};
 
 /** The owner's view at a checkpoint, as the dashboard serves it, for the portal walk's --live mode. */
 const {withSuperagentDashboard}=await import(from('src/dashboard/dashboard-superagent.ts'));
@@ -749,8 +858,12 @@ const capture=async(label,phone=false)=>{
 // A checkpoint taken the first time its condition holds while the run drives goals (a question waiting, a held ticket).
 const pending=[];
 const captureWhen=(label,condition,phone=false)=>pending.push({label,condition,phone});
+// Something the owner does the first time the page offers it; the action gets what `find` returned.
+const chances=[];
+const onChance=(find,act)=>chances.push({find,act});
 const onPoll=async({view})=>{
   for(const item of [...pending])if(item.condition(view)){pending.splice(pending.indexOf(item),1);await capture(item.label,item.phone);}
+  for(const item of [...chances]){const found=item.find(view);if(found){chances.splice(chances.indexOf(item),1);await item.act(found);}}
 };
 
 /** The id of a labelled goal's newest request (a continuation replaces it). */
@@ -771,6 +884,12 @@ const untilWorking=async label=>{
     if(polled.view.history.some(item=>item.id===id))return undefined;
   }
 };
+const replaceInstallation=async()=>{
+  renameSync(installed,`${installed}-before-${Date.now()}`);
+  cpSync(checkout,installed,{recursive:true,verbatimSymlinks:true});
+  updated=true;saveRecord();
+  note(`updated: ${installed} now holds ${checkout}`);
+};
 /** `crucible update` on Linux: the installation's files become the candidate's with goals in flight, which must replay there. */
 const update=async()=>{
   if(installed===checkout||updated){
@@ -784,10 +903,7 @@ const update=async()=>{
   for(const pid of services())try{process.kill(pid,'SIGTERM');}catch{}
   for(let tries=0;services().length&&tries<30;tries++)await delay(1000);
   for(const pid of services())stop(pid);
-  renameSync(installed,`${installed}-before-${Date.now()}`);
-  cpSync(checkout,installed,{recursive:true,verbatimSymlinks:true});
-  updated=true;saveRecord();
-  note(`updated: ${installed} now holds ${checkout}`);
+  await replaceInstallation();
   await startDashboard();
   await booted('after the update');
 };
@@ -870,10 +986,21 @@ const day2Update=async full=>{
     await control('resume',paused);
   }
   await driveUntil(['jsdoc'],ended);
+  if(chatOn){
+    // The owner gives the chat a name that points at another superagent; the chat must still know which one it is (#1043).
+    type('/rename porter-notes');
+    await delay(5000);
+    const identity=await askChat('Which Crucible superagent identity does this chat have? Find it out with a crucible command, do not guess from names. Answer with exactly one line: IDENTITY=<name>',/IDENTITY=([a-z][\w-]*)/);
+    if(identity==='scout')note('the renamed chat knows it is scout');
+    else finding(`the chat renamed to porter-notes said it is ${identity??'nothing within 3 min'}, not scout (#1043)`);
+  }
+  if(input.window)await owner(['superagent','reopen','on'],'reopen on');
+  // A requirement in passing, which planning can drop: the final review has the owner's own words (#1076). verifyDelivered() runs it.
+  await intake('average','Add average(numbers) to src/math.mjs with a node:test test. It takes a list and returns the mean. By the way, some of our lists are empty and I want 0 for those.','scout');
   // A delivered goal changes the checks, so the start-only grant goes stale and the owner re-approves it.
   await intake('lint-check','In crucible.json, add a check named "syntax" that runs node --check src/math.mjs. Keep the other checks.','scout');
   if(full)await intake('trim','Add trim(text) to src/text.mjs that removes surrounding spaces, with a node:test test.','porter',sideProject);
-  if((await driveUntil(['lint-check',...full?['trim']:[]],ended))[0]==='delivered'){
+  if((await driveUntil(['lint-check','average',...full?['trim']:[]],ended))[0]==='delivered'){
     await wait(60_000,true);
     const refused=await cli(['intake',project,file('request.txt','Add a JSDoc comment to add(a, b).'),'--json'],'starter');
     if(refused.status===0)finding('superagent starter (start grant only) opened a request after the delivered checks change');
@@ -903,7 +1030,20 @@ const day3=async full=>{
   await intake('square','Add square(x) to src/math.mjs with a node:test test.','scout');
   await wait(90_000,true);
   await capture('superagent chat away (day 3)',true);
-  await startChat('day 3');
+  if(input.window&&lostChat){
+    await openWindow();
+    let back=false;
+    for(const end=Date.now()+180_000;!back&&Date.now()<end;await delay(5000)){await poll();back=chatRuns();}
+    const now=chatOf('scout'),tab=tabs().find(item=>item.terminals?.some(pane=>pane.terminal===now?.terminal));
+    if(!back)finding(`day 3: the superagent chat did not come back within 3 min of opening Herdr (#1063): ${(await cli(['superagent','reopen'])).stdout.trim().slice(0,400)}`);
+    else{
+      terminal=now.terminal;
+      if(now.session!==lostChat.session)finding(`day 3: Herdr opened another conversation (${now.session}) than the lost one (${lostChat.session})`);
+      if(tab?.name!=='🔥 day superagent')finding(`day 3: the chat's tab is named "${tab?.name}", not "🔥 day superagent"`);
+      note(`day 3: the chat came back by itself in tab "${tab?.name}"`);
+    }
+    if(!back)await startChat('day 3');
+  }else await startChat('day 3');
   await driveUntil(['square'],ended);
   // Notices of actions a superagent took under owner authority are the owner's record until marked handled.
   {
@@ -930,24 +1070,124 @@ const day3=async full=>{
       await driveUntil(['side-again'],ended);
     }
   }
+  await folderNames();
+  if(full&&chatOn)await waking();
+  await verifyDelivered();
   await capture('evening (day 3)',true);
 };
 
+/** Two folders of one name are two projects, a renamed folder keeps its project, and an unknown project is refused (#1045, #1046). */
+const folderNames=async()=>{
+  const at=(...parts)=>join(root,'clients',...parts);
+  const init=async cwd=>{
+    mkdirSync(cwd,{recursive:true});
+    writeFileSync(join(cwd,'package.json'),JSON.stringify({name:'shop',private:true,type:'module',scripts:{test:'node --test'}})+'\n');
+    execFileSync('git',['init','-q','-b','main'],{cwd,env});execFileSync('git',['add','-A'],{cwd,env});execFileSync('git',['commit','-q','-m','Shop'],{cwd,env});
+    const result=await cli(['init',cwd,'--check','test=node --test']);
+    if(result.status!==0)finding(`crucible init ${cwd} was refused: ${(result.stderr||result.stdout).trim().slice(0,500)}`);
+    try{return JSON.parse(readFileSync(join(cwd,'crucible.json'),'utf8')).id;}catch{return undefined;}
+  };
+  const first=await init(at('a','shop')),second=await init(at('b','shop'));
+  if(!first||!second||first===second)finding(`two folders named shop got the project IDs ${first} and ${second} (#1045)`);
+  else note(`two folders named shop are the projects ${first} and ${second}`);
+  renameSync(at('a','shop'),at('a','store'));
+  const synced=await cli(['setup','sync'],undefined,at('a','store'));
+  const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
+  try{
+    const path=store.project(first).configFile;
+    if(synced.status!==0||!String(path).includes(at('a','store')))finding(`setup sync did not move project ${first} to its renamed folder: ${(synced.stderr||synced.stdout).trim().slice(0,400)} (${String(path).slice(0,200)})`);
+    else note(`project ${first} moved with its renamed folder`);
+  }finally{store.close();}
+  const ghost=await cli(['superagent','install','ghost','--tool','claude','--project','no-such-project','--json']);
+  if(ghost.status===0)finding('superagent install accepted a project that does not exist (#1046)');
+  else note('an unknown project is refused: '+(ghost.stderr||ghost.stdout).trim().slice(0,200));
+};
+
+/** A superagent without a chat is woken for a hold, by the dashboard, with the real CLI (#1056). */
+const waking=async()=>{
+  const directory=join(homedir(),'lookout-'+randomUUID().slice(0,6));
+  mkdirSync(directory,{recursive:true,mode:0o700});
+  await owner(['superagent','install','lookout','--tool','claude','--project','side','--launcher','auto','--launcher-cwd',directory,'--','--model','claude-haiku-5-5','--effort','low','--dangerously-skip-permissions'],'install lookout with automatic waking');
+  await must(['superagent','permissions','lookout','--grant','start,recheck,answer,amend','--project','side']);
+  await must(['superagent','permissions','lookout','--grant','owner','--project','side']);
+  await owner(['superagent','pause','porter'],'pause porter');
+  wakesAlone.add('lookout');
+  // It contradicts a test it may not change, so somebody has to be asked.
+  await intake('woken','Change shout(text) in src/text.mjs so that shout("hi") returns "hi!". Do not edit test/text.test.mjs.',undefined,sideProject);
+  await driveUntil(['woken'],ended);
+  const queue=new WatchQueue(state);
+  try{
+    const handled=queue.superagents.snapshot(Date.now(),[],false,true).events.filter(item=>item.event.goal===goals.get('woken')&&item.event.kind==='needs-owner');
+    note(`events of the woken goal: ${handled.map(item=>`${item.status} by ${item.handledBy??item.claim?.name??'?'}`).join(', ')||'none'}`);
+  }finally{queue.close();}
+};
+
+/** Delivered has to be true: the run calls what each delivered goal added, on the target branch (#1076 for average). */
+const verifyDelivered=async()=>{
+  const claims={subtract:['math','subtract(5,3)===2'],multiply:['math','multiply(4,3)===12'],average:['math','average([1,2,3])===2&&average([])===0'],square:['math','square(-3)===9'],
+    divide:['math','divide(6,3)===2&&(()=>{try{divide(1,0);return false;}catch(error){return error instanceof RangeError;}})()'],clamp:['math','clamp(5,0,3)===3&&clamp(-1,0,3)===0&&clamp(2,0,3)===2'],
+    strings:['strings','capitalize("ab")==="Ab"&&reverse("ab")==="ba"']};
+  const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true}),view=await data.refresh();
+  try{
+    for(const [label,[module,claim]] of Object.entries(claims)){
+      if(!goals.has(label)||view.history.find(goal=>goal.id===latest(store,goals.get(label))?.id)?.state!=='delivered')continue;
+      const source=git('show',`main:src/${module}.mjs`),path=join(root,'tmp',`${label}-${randomUUID()}.mjs`);
+      writeFileSync(path,source);
+      const names=[...new Set(claim.match(/\b(?:add|subtract|multiply|average|square|divide|clamp|capitalize|reverse)\b/g))];
+      let right=false,problem='';
+      try{right=execFileSync(process.execPath,['--input-type=module','-e',`import {${names}} from ${JSON.stringify(pathToFileURL(path).href)};console.log(${claim});`],{env,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()==='true';}
+      catch(error){problem=String(error.stderr??error).trim().split('\n').slice(-3).join(' ').slice(0,300);}
+      if(right)note(`${label}: delivered and true (${claim.slice(0,80)})`);
+      else finding(`${label} is Delivered but ${claim} is false on main ${problem}`);
+    }
+  }finally{store.close();}
+};
+
 const night=async(label,ms)=>{
+  // Once chats reopen with Herdr, the power takes the chat as well: nobody closes it.
+  if(input.window&&updated&&chatRuns()){
+    lostChat=chatOf('scout');
+    await powerOff();
+    const own=Number(lostChat.process.split(' ')[0]);
+    if(chatRuns())stop(own);
+    terminal=undefined;
+    note(`${label}: the chat (${lostChat.session}) was lost with the power`);
+    await wait(ms,false);
+    return;
+  }
+  if(input.window&&updated)finding(`${label}: Crucible has no running process on record for the connected chat, so Herdr could not open it again after a restart (#1088)`);
   stopChat(label);
   await powerOff();
   await wait(ms,false);
 };
+/** The owner registers a project, as `crucible init` or a first intake would. */
+const {loadProject}=await import(from('src/project/project.ts'));
+const register=path=>{const store=new FactoryStore(join(state,'factory.sqlite'));try{store.registerProject(loadProject(path));}finally{store.close();}};
+const readStore=use=>{const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});try{return use(store);}finally{store.close();}};
+const later=week({note,finding,cli,must,owner,intake,driveUntil,poll,progressing,unblock,onPoll,untilWorking,goalId,wait,capture,captureWhen,onChance,booted,startDashboard,
+  startChat,owned,stop,install,actors,projects,goals,file,env,root,input,register,saveRecord,data,readStore,setClaudeEnv,ended,night,nightMs});
 async function comprehensive(){
   if(process.platform==='win32')throw Error('--comprehensive runs in a Linux development container.');
   const full=input.size==='full';
+  const first=Number(/^day-([4-6])$/.exec(resume??'')?.[1]??0),last=Math.max(Number(input.days),first);
+  if(first){
+    if(input['update-first']){updated=false;await replaceInstallation();}
+    for(let day=first;day<=last;day++){
+      await later['day'+day]();
+      if(day<last)await night('night '+day,nightMs);
+    }
+    return;
+  }
   saveRecord();
   if(!resume){await day1(full);await night('night',nightMs);}
   if(!resume||resume==='day-2')await day2();
   if(resume!=='day-3'){await day2Update(full);await night('night 2',Math.min(nightMs,5*60_000));}
   await day3(full);
   const labels=[...goals.keys()].filter(label=>label!=='dropped'),states=await driveUntil(labels,ended,10*60_000);
-  labels.forEach((label,index)=>{if(states[index]!=='delivered')finding(`${label} (${goals.get(label)}) ended ${states[index]}, not delivered`);});
+  // The owner's answer to the contradiction in conflict and woken can also be to leave everything as it is (#1042).
+  const settled=(label,reached)=>reached==='delivered'||['conflict','woken'].includes(label)&&reached==='finished';
+  labels.forEach((label,index)=>{if(!settled(label,states[index]))finding(`${label} (${goals.get(label)}) ended ${states[index]}, not delivered`);});
+  for(let day=4;day<=last;day++){await night('night '+(day-1),nightMs);await later['day'+day]();}
 }
 
 try{
@@ -1038,7 +1278,9 @@ try{
     try{
       const client=new Client({connection,namespace:input.namespace}).workflow;
       const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
-      let admissions;try{admissions=store.intakes().map(item=>item.temporalAdmission).filter(item=>item?.runId);}finally{store.close();}
+      // Goals of a project that someone else added to this Crucible are theirs: they go on when it starts again.
+      const mine=new Set([...projects.keys(),'day']);
+      let admissions;try{admissions=store.intakes().filter(item=>mine.has(item.project)).map(item=>item.temporalAdmission).filter(item=>item?.runId);}finally{store.close();}
       for(const admission of admissions){
         const handle=client.getHandle(admission.workflowId,admission.runId);
         if((await handle.describe().catch(()=>undefined))?.status.name==='RUNNING'){

@@ -1,4 +1,4 @@
-import {clock,duration,staleness} from './view.js';
+import {clock,duration,goalTitles,staleness} from './view.js';
 
 const labels={'needs-owner':'Owner hold',banner:'Warning','goal-ended':'Goal finished',idle:'Factory idle',progress:'Progress',
   scheduled:'Scheduled reminder',escalation:'Escalation'};
@@ -73,7 +73,7 @@ export function superagentPanel(snapshot){
   const ago=agent=>agent.lastSeen?'last reached Crucible '+duration(at-Date.parse(agent.lastSeen))+' ago':'has never reached Crucible';
   const down=!agents.length?'Superagent: none connected. No superagent is set up, so nothing answers for you.'
     :!connected.length?'Superagent: not connected. '+agents.map(agent=>agent.name+': '+(agent.state||'Not listening')).join('; ')+'.'+agents.filter(agent=>agent.unreachable&&agent.failure)
-      .map(agent=>' '+agent.failure+(chatGone.test(agent.failure)?` Reconnect it from the chat: crucible superagent connect --session "<current name>" --as ${agent.name}`:'')).join('')
+      .map(agent=>' '+agent.failure+(chatGone.test(agent.failure)?` Reconnect it from the chat: crucible superagent connect --as ${agent.name}`:'')).join('')
     :!connected.some(agent=>agent.recent)?'Superagent: not seen recently. '+connected.map(agent=>agent.name+' '+ago(agent)).join('; ')+'.'
     :'';
   return {agents,down};
@@ -127,19 +127,19 @@ export function superagentWarningEvents(snapshot){
     .map(row=>row.event);
 }
 
-function warningRow(h,event,message,handle,now,time=event.time){
-  return h('p',{class:'banner superagent-warning'},
-    h('time',{dateTime:time,title:time},clock(time,now)),' ',
-    message??(event.kind==='escalation'
-      ? 'Superagent escalation'+(event.superagent?' for '+event.superagent:'')+' · '+event.reason
-      : 'Superagent event unhandled: '+event.reason),' ',
-    h('a',{href:'/superagent?event='+encodeURIComponent(event.id)},'View event'+(event.ticket?' '+event.ticket:'')),
-    handle?h('button',{type:'button',class:'desk-link',onclick:()=>handle(event.id)},'Hide'):null);
+const eventWarning=event=>event.kind==='escalation'
+  ? 'Superagent escalation'+(event.superagent?' for '+event.superagent:'')+' · '+event.reason
+  : 'Superagent event unhandled: '+event.reason;
+/** One warning in the bell's list: what it says, then when it began, its event and Hide. */
+function warningRow(h,{key,event,text,time,trouble,hide},now){
+  return h('li',{class:'warning'+(trouble?' trouble':''),'data-warning':key??event.id},h('p',{class:'warning-message'},text),
+    h('p',{class:'warning-meta'},h('time',{dateTime:time,title:time},clock(time,now)),
+      event?h('a',{href:'/superagent?event='+encodeURIComponent(event.id)},'View event'+(event.ticket?' '+event.ticket:'')):null,
+      hide?h('button',{type:'button',class:'desk-link',onclick:hide},'Hide'):null));
 }
 
-
 export function superagentWarnings(h,snapshot){
-  return superagentWarningEvents(snapshot).map(event=>warningRow(h,event));
+  return superagentWarningEvents(snapshot).map(event=>warningRow(h,{event,text:eventWarning(event),time:event.time}));
 }
 
 function savedWarnings(mount){
@@ -163,8 +163,34 @@ const passingReasons=new Set(['Temporal is unreachable.','The Factory worker is 
 const passingLine=/^(Temporal is not reachable at |No Factory worker is running for this state\. (?!Factory worker restarts are failing\.|Factory worker restart is waiting because worker\.log could not record the attempt\.))/;
 export const warningSettleMs=60_000;
 
+/**
+ * A spending warning as the owner reads it (#1085): the request's title for its ID, no ledger key, and for a held request only what holds it.
+ * The view keeps the recorded text, which the watcher and this page's Hide know the warning by.
+ */
+export function readableWarning(message,view){
+  if(!/^Cost budget /.test(message))return message;
+  const titles=goalTitles(view);
+  const name=(text,id)=>{
+    const characters=Array.from(titles.get(id)??'');
+    return characters.length?'“'+(characters.length>70?characters.slice(0,69).join('').trimEnd()+'…':characters.join(''))+'”':text;
+  };
+  return message.replace(/^Cost budget (?:\[[^\]]*\]|hold\.) /,'').replace(/^(.*?) reached 80% of its limit\. (?=.* is held\. .*\1 reached its limit)/,'')
+    .replace(/(Goal (\S+)) is held\. \1 (?=\S*\s?budget reached)/g,'$1 is held: its ').replace(/Goal ([\w-]+)/g,name);
+}
+/**
+ * What the header says when work can't run or the page can't be trusted (#1104). A server that stops answering has the header's own
+ * "Offline" for it.
+ */
+const troubles=[[/^Temporal is not reachable at /,'Temporal down'],[/^No Factory worker is running for this state\. /,'Worker down']];
+const staleState='Out of date';
+/** Names the stale-state line in the stored choices: its words move with the time of the last refresh. */
+const staleKey='stale-state';
+/**
+ * Lists the open warnings in `mount` and returns what the bell and the header show for them (#1104): what is listed, whether one of it is
+ * serious, and the header's words for a serious state. Hide takes a warning off the list; the state itself stays in the header until it ends.
+ */
 export function dashboardWarnings(mount,h,view,options){
-  const {problem,offline,refreshedAt,now=Date.now()}=options;
+  const {problem,offline,refreshedAt,quiet=false,now=Date.now()}=options;
   const snapshot=view?.superagent;
   const rows=new Map((snapshot?.events??[]).map(row=>[row.event.id,row]));
   const events=new Map(superagentWarningEvents(snapshot).map(event=>[event.id,{event}]));
@@ -195,17 +221,35 @@ export function dashboardWarnings(mount,h,view,options){
   for(const {event} of events.values())
     if(dismissedEvents.has(event.id)||dismissedEvents.has(event.relatedEvent))events.delete(event.id);
   // An unanswering server already says the state is old: one line for one problem.
-  const messages=new Set([...banners.keys(),problem,offline,view&&!offline?staleness(refreshedAt??view.at,now):''].filter(Boolean));
-  const shown=[];
+  const stale=view&&!offline?staleness(refreshedAt??view.at,now):'';
+  const messages=new Set([...banners.keys(),problem,offline,stale&&staleKey].filter(Boolean));
+  const wordsOf=message=>message===staleKey?stale:readableWarning(message,view);
+  const troubleOf=message=>message===offline?'Offline':message===problem||message===staleKey?staleState:troubles.find(([line])=>line.test(message))?.[1]??'';
+  // A stopped worker's warning changes its words while the worker stays down (restarting, waiting, failing): the wait belongs to the state.
+  const since=new Map();
+  for(const [message,{seen}] of previous){
+    const trouble=troubleOf(message);
+    if(trouble&&seen!==undefined)since.set(trouble,Math.min(since.get(trouble)??seen,seen));
+  }
+  // A quiet reconnect (#960) leaves out what this page itself says about the connection; the choices for it wait for the answer.
+  if(quiet)for(const [message,record] of previous)if(record.own)local.set(message,record);
+  const inForce=new Set(),shown=[];
   for(const message of messages){
     const banner=banners.get(message),row=banner?.row;
     const event=row?.event;
     const previousMessage=previous.get(message);
     const prior=(event&&previousEvents.get(event.id))??
       (previousMessage?.eventId||event&&previousMessage?.handled?undefined:previousMessage);
-    let record=prior??{time:event?.time??new Date(now).toISOString(),observedAt:view?.at,warningKey:banner?.key};
+    let record=prior??{time:event?.time??new Date(now).toISOString(),observedAt:view?.at,warningKey:banner?.key,...(banner?{}:{own:true})};
     if(event&&(!record.eventId||row.handledBy&&!record.handled))
       record={...record,eventId:event.id,handled:record.handled||!!row.handledBy};
+    const passing=message===problem||message===offline||passingReasons.has(event?.reason)||passingLine.test(message);
+    const trouble=troubleOf(message);
+    // Timed by this browser's clock from when it first saw the warning, so a skewed clock cannot skip or double the wait.
+    if((passing||trouble)&&record.seen===undefined){
+      const start=passing?now:now-warningSettleMs;
+      record={...record,seen:Math.min(since.get(trouble)??start,start)};
+    }
     local.set(message,record);
     if(row){
       for(const {event} of events.values()){
@@ -213,15 +257,13 @@ export function dashboardWarnings(mount,h,view,options){
         if(source?.id===row.event.id||row.event.warningKey&&source?.warningKey===row.event.warningKey)events.delete(event.id);
       }
     }
-    if(record.handled||dismissedEvents.has(event?.id))continue;
-    const passing=message===problem||message===offline||passingReasons.has(event?.reason)||passingLine.test(message);
-    // Timed by this browser's clock from when it first saw the warning, so a skewed clock cannot skip or double the wait.
-    if(passing&&record.seen===undefined){record={...record,seen:now};local.set(message,record);}
     if(passing&&now-record.seen<warningSettleMs)continue;
+    inForce.add(trouble);
+    if(record.handled||dismissedEvents.has(event?.id))continue;
     if(event){
       const warning=escalations.get(event.id)??event;
-      events.set(warning.id,{event:warning,message,time:record.time});
-    }else shown.push([message,record.time]);
+      events.set(warning.id,{event:warning,message,time:record.time,trouble});
+    }else shown.push({message,time:record.time,trouble});
   }
   for(const [id,{message}] of events){
     if(message!==undefined)continue;
@@ -240,22 +282,22 @@ export function dashboardWarnings(mount,h,view,options){
     const state=savedWarnings(mount),{records}=state;
     records.set(key,{...(record??records.get(key)),handled:true});
     saveWarnings(mount,state);
-    dashboardWarnings(mount,h,view,options);
+    const left=dashboardWarnings(mount,h,view,options);
+    options.hidden?.(left);
   };
-  const warnings=[...events.values()];
-  const key=JSON.stringify([shown.map(([message,time])=>[message,time,clock(time,now)]),
-    warnings.map(row=>[row,clock(row.time??row.event.time,now)])]);
-  if(mount.dataset.key===key)return;
-  mount.dataset.key=key;
-  const expanded=mount.querySelector('details')?.open??false;
-  const items=[...warnings.map(({event,message,time})=>warningRow(h,event,message,()=>
-    dismiss(message??event.id,message===undefined?{eventId:event.id,time:event.time}:undefined),now,time)),
-    ...shown.map(([message,time])=>h('p',{class:'banner'},h('time',{dateTime:time,title:time},clock(time,now)),
-      ' ',h('span',{class:'warning-message'},message),
-      h('button',{type:'button',class:'desk-link',onclick:()=>dismiss(message)},'Hide')))];
-  mount.replaceChildren(...(items.length>1
-    ?[h('details',{class:'banner-fold',open:expanded},h('summary',null,items.length+' warnings'),items)]
-    :items));
+  const warnings=[...[...events.values()].map(({event,message,time=event.time,trouble=''})=>({key:trouble||(message??event.id),event,time,trouble,
+    text:message===undefined?eventWarning(event):wordsOf(message),
+    hide:()=>dismiss(message??event.id,message===undefined?{eventId:event.id,time:event.time}:undefined)})),
+  ...shown.map(({message,time,trouble})=>({key:trouble||message,time,trouble,text:wordsOf(message),hide:()=>dismiss(message)}))]
+    // What stops the work comes first, then the newest.
+    .sort((a,b)=>Number(!!b.trouble)-Number(!!a.trouble)||Date.parse(b.time)-Date.parse(a.time));
+  const key=JSON.stringify(warnings.map(row=>[row,clock(row.time,now)]));
+  if(mount.dataset.key!==key){
+    mount.dataset.key=key;
+    mount.replaceChildren(...warnings.map(row=>warningRow(h,row,now)));
+  }
+  return {listed:warnings.map(({key,text})=>({key,text})),serious:warnings.some(({trouble})=>trouble),
+    trouble:[...troubles.map(([,word])=>word),staleState].find(word=>inForce.has(word))??''};
 }
 
 export function renderSuperagentPage(page,snapshot,owner,selection,deps){
@@ -311,7 +353,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
       paused&&superagent?h('p',{class:'muted'},'Paused by '+(superagent.pause?.by??'owner'),
         superagent.pause?.at?[' · ',date(h,superagent.pause.at)]:null):null,
       entry.chat?.failure?h('p',{class:'superagent-escalated'},'chat unreachable: '+entry.chat.failure+(chatGone.test(entry.chat.failure)?
-        ' Reconnect it from the chat with: crucible superagent connect --session "<current name>" --as '+name:'')):null,
+        ' Reconnect it from the chat with: crucible superagent connect --as '+name:'')):null,
       entry.chat?.replacementFailures?.map(({session,reason})=>h('p',{class:'superagent-escalated'},
         'Previous chat '+session+' unreachable: '+reason)),
       waking?.pausedReason?h('p',{class:'superagent-escalated'},waking.pausedReason):null,

@@ -1,7 +1,7 @@
 import {execFile, spawn, spawnSync} from 'node:child_process';
-import {accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, mkdtempSync, rmSync, statfsSync, statSync, symlinkSync, unlinkSync} from 'node:fs';
+import {accessSync, chmodSync, closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, mkdtempSync, rmSync, statfsSync, statSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
 import {release, tmpdir} from 'node:os';
-import {basename, dirname, isAbsolute, join} from 'node:path';
+import {basename, dirname, isAbsolute, join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -10,6 +10,7 @@ import {githubActionsCi} from '../checks/github-actions-ci.ts';
 import {remoteCi} from '../checks/remote-ci.ts';
 import type {BackendBinding, CliBackend} from '../agents/backend-config.ts';
 import {inspectClaudeCatalog} from '../agents/claude-catalog.ts';
+import {openOnDesktop} from '../platform/desktop-browser.ts';
 import {findCliExecutable} from '../platform/cli-runtime.ts';
 import {inspectCodexCatalog} from '../agents/codex-catalog.ts';
 import {inspectCopilotCatalog} from '../agents/copilot-catalog.ts';
@@ -18,7 +19,7 @@ import {checkCredentialPath, dashboardCredentials, dashboardRecordFile, ownerKey
 import {dashboardListeners, readDashboardRecord} from '../dashboard-launch.ts';
 import {distributionRoot, inside, installationEnvironment, installationFile, knownInstallations, knownInstallationStates, pathKey, samePath,
   type Installation, type TemporalSettings} from '../platform/installation-profile.ts';
-import {checkoutProcesses, inspectWindowsProcesses, installationProcesses, workerRestartCommand, workerRestartFailure,
+import {checkoutProcesses, inspectProcesses, installationProcesses, workerRestartCommand, workerRestartFailure,
   type InstallationProcess, type ProcessRow} from './installation-processes.ts';
 import type {Catalog} from './installer-questions.ts';
 import {hasCompleteNativeLaunchEnvironment} from '../platform/native-launch-environment.ts';
@@ -38,6 +39,9 @@ import {startHeartbeat} from './update-progress.ts';
 import {workerLogger} from '../runtime/worker-log.ts';
 import {describeOpen, installedWorkerProtocol, openWorkflows, replayOnRelease, temporalReader, workerProtocol, type OpenWorkflow} from './update-carry-over.ts';
 import {defaultHerdrCorePath} from '../agents/herdr-core-path.ts';
+import {commandFile, commandFolder, moduleFolder, pathCommands} from '../platform/command-links.ts';
+import {linuxListeningPorts} from '../platform/linux-listeners.ts';
+import {readLinuxProcess} from '../platform/linux-process-identity.ts';
 
 export interface CommandResult {ok: boolean; text: string}
 export interface Health {root: string; state: string; pid: number; instance: string}
@@ -135,6 +139,8 @@ function invoke(env: NodeJS.ProcessEnv, command: string, args: string[], cwd?: s
   if (command === 'reg.exe' || command === 'where.exe' || command === 'whoami.exe') command = join(env.SystemRoot ?? 'C:/Windows', 'System32', command);
   if (command === 'hc') {
     command = env.HERDR_CORE_PATH ?? defaultHerdrCorePath(env);
+    // Linux: the first command starts Herdr Core's server, which keeps this folder and would look like a user of a checkout.
+    if (process.platform !== 'win32') cwd ??= env.HOME;
   }
   const result = spawnSync(command, args, {cwd, env: {...env, ...extra}, windowsHide: true, encoding: 'utf8',
     timeout: command === process.execPath ? 360_000 : timeout,
@@ -186,7 +192,7 @@ function workerCommandWords(line: string): string[] {
 }
 
 function inspectedWorkerCommand(root: string, row: ProcessRow) {
-  const [executable, ...words] = workerCommandWords(row.commandLine ?? '');
+  const [executable, ...words] = row.argv ?? workerCommandWords(row.commandLine ?? '');
   if (!executable || !['node.exe', 'node'].includes(basename(executable).toLowerCase())) return;
   const index = words.findIndex((word, i) => isAbsolute(word) &&
     ((isAbsolute(words[i + 1] ?? '') && workerEntries.some(file => samePath(word, join(root, file)))) ||
@@ -216,7 +222,8 @@ export function inspectActivationProcesses(root: string, rows: ProcessRow[], def
     if (!seen.has(row.pid)) {
       // Reuse inventory's launcher and process identity checks after removing Node options.
       const {executable, entry, args} = command;
-      additionalRows.push({...row, commandLine: `"${executable}" "${entry}"${args.length ? ` "${args[0]}"` : ''}`});
+      additionalRows.push({...row, commandLine: `"${executable}" "${entry}"${args.length ? ` "${args[0]}"` : ''}`,
+        ...(row.argv ? {argv: [executable, entry, ...args.slice(0, 1)]} : {})});
     }
   }
   const owners = new Map<string, ReturnType<typeof readRunnerOwner>>();
@@ -388,7 +395,26 @@ export function temporalComposeEnvironment(profile: Installation, password: stri
 
 export const temporalPasswordFile = (profile: Installation) => join(profile.state, 'temporal', 'postgres-password');
 
+/** Linux: a new file (O_EXCL) that only the owner can read, in a folder only the owner can enter. */
+function writeOwnerOnlyCredential(file: string, password: string): void {
+  const folder = dirname(file);
+  if (!lstatSync(folder).isDirectory() || lstatSync(folder).uid !== process.getuid!())
+    throw Error(`Could not keep ${file} private: ${folder} must be a directory that you own.`);
+  chmodSync(folder, 0o700);
+  if ((statSync(folder).mode & 0o077) !== 0)
+    throw Error(`Could not keep ${file} private. Use a state directory on a file system that supports file permissions and retry.`);
+  const handle = openSync(file, 'wx', 0o600);
+  try {
+    writeFileSync(handle, password);
+    fsyncSync(handle);
+  } catch (error) {
+    unlinkSync(file);
+    throw error;
+  } finally { closeSync(handle); }
+}
+
 function writePrivateCredential(file: string, password: string): void {
+  if (process.platform !== 'win32') return writeOwnerOnlyCredential(file, password);
   const powershell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', `
     $ErrorActionPreference = 'Stop'
@@ -464,10 +490,13 @@ function recordedCheckoutUsers(profile: Installation, env: NodeJS.ProcessEnv) {
 }
 
 const commandNames = ['crucible', 'herdr-factory'] as const;
-export const existingShims = (prefix: string) => commandNames.some(name =>
-  ['.cmd', '.ps1', ''].some(ext => existsSync(join(prefix, name + ext))));
+export const existingShims = (prefix: string, platform: NodeJS.Platform = process.platform) => commandNames.some(name =>
+  platform !== 'win32' ? !!lstatSync(commandFile(prefix, name, platform), {throwIfNoEntry: false}) :
+    ['.cmd', '.ps1', ''].some(ext => existsSync(join(prefix, name + ext))));
 
 export function firstCommand(system: InstallerSystem, name: string) {
+  if (system.platform !== 'win32')
+    return pathCommands(name, system.env).find(file => !/[\\/]_npx[\\/]/i.test(file));
   return system.run('where.exe', [name]).text.split(/\r?\n/).map(file => file.trim()).find(file =>
     /\.(?:cmd|exe|bat)$/i.test(file) && !/[\\/]_npx[\\/]/i.test(file));
 }
@@ -476,8 +505,24 @@ export function commandLinksMatch(system: InstallerSystem, profile: Installation
   return linked.valid && !!linked.root && samePath(linked.root, profile.root) &&
     (inside(profile.state, profile.prefix) || commandNames.every(name => {
       const first = firstCommand(system, name);
-      return !first || samePath(first, join(profile.prefix, name + '.cmd'));
+      return !first || samePath(first, commandFile(profile.prefix, name, system.platform));
     }));
+}
+
+/** Whether every command in the folder is this installation's own; a missing main command is not. */
+const commandsOwned = (prefix: string, platform: NodeJS.Platform) => commandNames.every(name =>
+  platform !== 'win32' ? ownedLink(prefix, name) === true :
+    ownedShim(prefix, name, '.cmd') === true &&
+    ownedShim(prefix, name, '.ps1') !== false && ownedShim(prefix, name, '') !== false);
+
+/**
+ * Where this checkout's commands last pointed, for a moved installation: read from the dashboard task. A Linux
+ * installation without one reads the installation record, which keeps the old root until update saves it.
+ */
+export function previousRoot(system: InstallerSystem, profile: Installation): string | undefined {
+  if (profile.dashboardTask) return profile.dashboardTask.action.directory;
+  const file = installationFile(profile.root);
+  return system.platform !== 'win32' && existsSync(file) ? String(readJson(file).root) : undefined;
 }
 
 export function checkUpdateCommandLinks(system: InstallerSystem, profile: Installation, explicitlySelected = false): string | undefined {
@@ -487,16 +532,14 @@ export function checkUpdateCommandLinks(system: InstallerSystem, profile: Instal
     if (explicitlySelected && linked.valid && linked.root && !samePath(linked.root, profile.root)) return;
     if (!linked.root && !existingShims(profile.prefix)) return;
   }
-  const previous = profile.dashboardTask?.action.directory;
+  const previous = previousRoot(system, profile);
   if (!linked.root && previous && !samePath(previous, profile.root) && !lstatSync(previous, {throwIfNoEntry: false}) &&
-      commandLinksMatch(system, profile, {root: profile.root, valid: commandNames.every(name =>
-        ownedShim(profile.prefix, name, '.cmd') === true &&
-        ownedShim(profile.prefix, name, '.ps1') !== false && ownedShim(profile.prefix, name, '') !== false)})) {
+      commandLinksMatch(system, profile, {root: profile.root, valid: commandsOwned(profile.prefix, system.platform)})) {
     try {
-      const link = join(profile.prefix, 'node_modules', 'crucible');
+      const link = join(moduleFolder(profile.prefix, system.platform), 'crucible');
       const entry = lstatSync(link, {throwIfNoEntry: false});
       // The owned shims also allow a retry if link replacement was interrupted.
-      if (!entry || entry.isSymbolicLink() && samePath(readlinkSync(link), previous)) return link;
+      if (!entry || entry.isSymbolicLink() && samePath(resolve(dirname(link), readlinkSync(link)), previous)) return link;
     } catch { /* An unknown command link still fails preflight. */ }
   }
   if (!commandLinksMatch(system, profile, linked))
@@ -532,6 +575,18 @@ function ownedShim(prefix: string, name: typeof commandNames[number], ext: keyof
     target === `node_modules/crucible/dist/src/${legacy}`);
 }
 
+/** Linux: npm's <prefix>/bin/<name> symlink into the linked package. Undefined when absent, false when it is not ours. */
+function ownedLink(prefix: string, name: typeof commandNames[number]): boolean | undefined {
+  const file = commandFile(prefix, name, 'linux');
+  const info = lstatSync(file, {throwIfNoEntry: false});
+  if (!info) return;
+  if (!info.isSymbolicLink()) return false;
+  const target = resolve(commandFolder(prefix, 'linux'), readlinkSync(file));
+  const own = join(moduleFolder(prefix, 'linux'), 'crucible');
+  const legacy = name === 'crucible' ? 'cli.js' : 'herdr-factory-alias.js';
+  return [join(own, 'scripts', name + '.mjs'), join(own, 'dist', 'src', legacy)].some(path => resolve(path) === target);
+}
+
 export function stateWritable(state: string): boolean {
   try {
     if (!statSync(state).isDirectory()) return false;
@@ -561,7 +616,8 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
     inspectCiExports: remoteCi(githubActionsCi()).inspectExports,
     catalog: cli => inspectCatalog(cli, env),
     deep: binding => trivialPrompt(binding, env),
-    portBusy: async port => dashboardListeners().some(listener => listener.port === port),
+    portBusy: async port => process.platform === 'linux' ? linuxListeningPorts().has(port) :
+      dashboardListeners().some(listener => listener.port === port),
     async temporal(settings) {
       let reachable = false;
       try {
@@ -585,10 +641,11 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
         }});
     },
     linked(prefix) {
-      const packageLink = join(prefix, 'node_modules', 'crucible');
+      const packageLink = join(moduleFolder(prefix, system.platform), 'crucible');
       let root: string | undefined;
       try { if (lstatSync(packageLink).isSymbolicLink()) root = realpathSync.native(packageLink); } catch { /* No npm link. */ }
-      const valid = !!root && commandNames.every(name => ownedShim(prefix, name, '.cmd') === true);
+      const valid = !!root && commandNames.every(name =>
+        (system.platform === 'win32' ? ownedShim(prefix, name, '.cmd') : ownedLink(prefix, name)) === true);
       return {root, valid};
     },
     async unlink(profile) {
@@ -596,6 +653,11 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
       if (!linked.root) return;
       if (!samePath(linked.root, profile.root)) throw Error('The command folder now points to another installation. Select that installation to remove its links.');
       for (const name of commandNames) {
+        if (system.platform !== 'win32') {
+          if (ownedLink(profile.prefix, name) === false)
+            throw Error(`The command ${commandFile(profile.prefix, name, system.platform)} does not point to this checkout. Its command links were kept.`);
+          continue;
+        }
         for (const ext of ['.cmd', '.ps1', ''] as const) {
           if (ownedShim(profile.prefix, name, ext) === false)
             throw Error(`The shim ${join(profile.prefix, name + ext)} does not point to this checkout. Its command links were kept.`);
@@ -608,7 +670,9 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
       const {ensureDashboard} = await import(fileModule(profile.root, 'dist/src/dashboard-launch.js'));
       return inEnvironment(profile, env, async () => {
         const result = await ensureDashboard(profile.state, {force: true, expectedPort: profile.answers.Q9.port, startOnly: true});
-        if (!result?.started) throw Error('Could not start a new dashboard. Free its selected port, then run setup again.');
+        // Resume turns the Linux timer on first, and that starts the dashboard at once: then this state's own
+        // dashboard, on this port and from this checkout, already runs.
+        if (!result || !result.started && system.platform !== 'linux') throw Error('Could not start a new dashboard. Free its selected port, then run setup again.');
         return result;
       });
     },
@@ -625,6 +689,15 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
       const {port} = profile.answers.Q9;
       const url = ownerLink(ownerOrigin(profile.state, port), ownerKey(dashboardCredentials(profile.state, env.LOCALAPPDATA)),
         profile.dashboardInstance!);
+      if (system.platform !== 'win32') {
+        // The page signs in the owner of this account with one click; the signed link stays off the command line.
+        const page = ownerOrigin(profile.state, port) + '/';
+        void openOnDesktop(page, env).then(opened => {
+          if (!opened) system.print(`Open ${page} yourself, or run ` +
+            `"${commandFile(profile.prefix, 'crucible', system.platform)}" dashboard for a signed-in link.`);
+        });
+        return;
+      }
       const browser = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], {windowsHide: true, stdio: 'ignore'});
       browser.once('error', () => system.print(`Open the dashboard manually with & "${join(profile.prefix, 'crucible.cmd')}" dashboard.`));
       browser.unref();
@@ -644,16 +717,37 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
         throw Error('The dashboard process changed during shutdown. Check which installation owns the port.');
     },
     worker: inspectWorker,
-    processes: checkout => inspectWindowsProcesses(undefined, checkout),
+    processes: checkout => inspectProcesses(undefined, checkout),
     testLeftovers: report => inspectTestLeftovers(scratchRegistries(process.cwd(),env),report),
     checkoutUsers(profile) {
-      const {users, uninspected} = checkoutProcesses(profile.root, system.processes(true));
+      // Linux reads working directories, so the shell and npm that started setup inside the checkout are not other users.
+      // A Node program of the checkout that started setup, such as an Orchestrator, still is.
+      const launchers = new Set<number>();
+      if (process.platform === 'linux') for (let pid = process.ppid; pid > 1 && !launchers.has(pid); pid = readLinuxProcess(pid)?.ppid ?? 0)
+        launchers.add(pid);
+      // What setup started itself, such as an agent CLI's sign-in check, works in this folder too and is no other user either (#1116).
+      const ours = (pid: number) => {
+        for (let at = pid, steps = 0; at > 1 && steps < 64; at = readLinuxProcess(at)?.ppid ?? 0, steps++) if (at === process.pid) return true;
+        return false;
+      };
+      const inspect = () => checkoutProcesses(profile.root, system.processes(true).flatMap(row => {
+        if (process.platform === 'linux' && ours(row.pid)) return [];
+        if (!launchers.has(row.pid)) return [row];
+        const script = basename(row.executable ?? '') === 'node' && row.argv?.slice(1).find(word => !word.startsWith('-'));
+        return script ? [{...row, cwd: '/', argv: [resolve(row.cwd ?? '/', script)]}] : [];
+      }));
+      let {users, uninspected} = inspect();
+      // A helper that one of them left behind ends within moments; a real user is still there.
+      for (let tries = 0; process.platform === 'linux' && users.length && tries < 4; tries++) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+        ({users, uninspected} = inspect());
+      }
       if (uninspected && !reportedIncompleteInspection) {
-        system.print(`Could not fully inspect ${uninspected} Windows ${uninspected === 1 ? 'process' : 'processes'}.`);
+        system.print(`Could not fully inspect ${uninspected} ${system.platform === 'win32' ? 'Windows ' : ''}${uninspected === 1 ? 'process' : 'processes'}.`);
         reportedIncompleteInspection = true;
       }
       const owners = recordedCheckoutUsers(profile, env);
-      return [...users.map(({pid}) => `Running process PID ${pid}`),
+      return [...users.map(({pid, executable}) => `Running process PID ${pid}${executable ? ` (${basename(executable)})` : ''}`),
         ...owners.map(({state, pid}) => `Worker PID ${pid} owns ${state}`)];
     },
     async fixWorker(profile, diagnose = false) {
@@ -796,7 +890,7 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
           await runtime.activate(root, target, {defaultState: state, states, dashboardPort: profile.answers.Q9.port,
             // The installed activator may predate a fix in how this release finds its dashboard's listener (#863).
             // Activators since 1.4.0 accept these readers, so an update run from the newer release uses its own (#872).
-            dashboardListeners, listenerCommand: pid => inspectWindowsProcesses(pid)[0]?.commandLine,
+            dashboardListeners, listenerCommand: pid => inspectProcesses(pid)[0]?.commandLine,
             // Goals whose histories replayed on the release continue there; the activator still refuses every other one (#870).
             ...(carried?.length ? {running: async (checked: string[], ...rest: unknown[]) => {
               const moving = new Set(carried.map(workflow => workflow.workflowId));

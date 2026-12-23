@@ -1,0 +1,1 @@
+- When a plan starts, Crucible assigns its GitHub issues or Azure DevOps work items to your account. If a teammate already has one, nothing starts: the plan comes back to you with their name, and you start it anyway or discard it. Before, two people with their own Crucible could build the same issue without either being told (#1113).

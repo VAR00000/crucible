@@ -5,7 +5,7 @@ import { invocationTimeouts } from '../platform/timeouts.ts';
 
 const sources = ['./serialized-check.ts', '../serialized-check-cli.ts', './recovery-evidence.ts', '../recovery-evidence-cli.ts',
   '../../scripts/windows-job.cs', '../project/merge-preservation.ts',
-  // The Linux stand-in for the Windows helper binds Linux receipts only, so Windows hashes stay as they were.
+  // The Linux helper, in place of the Windows one, binds Linux receipts only, so Windows hashes stay as they were.
   ...process.platform === 'linux' ? ['../platform/linux-job.ts', '../linux-job-cli.ts', '../platform/linux-process-identity.ts'] : []];
 
 /** Binds receipts and verdicts to the required commands, deadlines and the Factory code that runs them. */

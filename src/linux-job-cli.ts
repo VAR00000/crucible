@@ -10,7 +10,7 @@ import {attachJob,inspectJob,jobMembers,jobMembership,keepJob,kernelName,linuxJo
 import {linuxProcessEnded,linuxProcessStartedAt,linuxProcessIdentity,listLinuxProcesses,readLinuxProcess} from './platform/linux-process-identity.ts';
 
 /*
- * Linux development implementation of the scripts/windows-job.cs command surface. Short commands run
+ * The Linux implementation of the scripts/windows-job.cs command surface. Short commands run
  * in-process through linuxJobCommand; commands that hold a lock or watch a process run as this CLI.
  */
 
@@ -185,26 +185,74 @@ function chatCliAncestors(pid:number):string {
   return found.join(',')||'none';
 }
 
+/** The words a chat CLI process was started with, as a JSON list (#1063). */
+function chatCommandLine(chat:ProcessRef):string {
+  const words=same(chat)&&readArgs(chat.pid);
+  if(!words)throw Error('The chat CLI process is not running');
+  return JSON.stringify(words);
+}
+
 const wakePath=(pid:number)=>join(linuxJobDirectory(),`superagent-wake-${pid}.json`);
 function bindWake(id:string,root:ProcessRef){
   if(!/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(id))throw Error('Invalid superagent wake run');
   if(!same(root)||jobMembership(root.pid,root.identity,invocationJob(id))!=='owned')throw Error('The superagent wake root changed');
   writeFileSync(wakePath(root.pid),JSON.stringify({identity:root.identity,run:id}),{mode:0o600});
 }
+/** A live parent chain from pid up to root. */
+function descendsFrom(pid:number,root:number){
+  const table=listLinuxProcesses();
+  for(let entry=table.get(pid);entry;entry=table.get(entry.ppid)){
+    if(entry.pid===root)return true;
+    const parent=table.get(entry.ppid);
+    if(!parent||BigInt(parent.identity)>BigInt(entry.identity))return false;
+  }
+  return false;
+}
+
+const environmentOf=(pid:number)=>{
+  try{return readFileSync(`/proc/${pid}/environ`,'utf8').split('\0');}catch{return [];/* Exited, or another user's. */}
+};
+/**
+ * Whether pid runs below a live wake wrapper through a process that carries the wake's own variable. The records are
+ * found through environment variables that a wake can change for its children; the environment its CLI started with
+ * it cannot change. The wrapper must be alive, so nothing that outlives a wake stays restricted.
+ */
+function belowWakeWrapper(pid:number):boolean {
+  const table=listLinuxProcesses();
+  let waked=false;
+  for(let entry=table.get(pid);entry&&!linuxProcessEnded(entry);){
+    if(waked&&readArgs(entry.pid)?.some(arg=>/\/watch-command\.[jt]s$/.test(arg)))return true;
+    waked||=environmentOf(entry.pid).includes('CRUCIBLE_SUPERAGENT_WAKE=1');
+    const parent=table.get(entry.ppid);
+    if(!parent||BigInt(parent.identity)>BigInt(entry.identity))return false;
+    entry=parent;
+  }
+  return false;
+}
+
 function wakeMembership(pid:number):string {
   const identity=linuxProcessIdentity(pid);
   if(!identity)throw Error('Process is unavailable');
+  let marked=belowWakeWrapper(pid);
   for(const name of readdirSync(linuxJobDirectory())){
     const match=/^superagent-wake-(\d+)\.json$/.exec(name);
     if(!match)continue;
+    const file=join(linuxJobDirectory(),name),rootPid=Number(match[1]),live=linuxProcessIdentity(rootPid);
+    let binding:{identity:string;run:string}|undefined;
+    try{binding=JSON.parse(readFileSync(file,'utf8')) as {identity:string;run:string};}catch{/* A damaged marker. */}
     try{
-      const binding=JSON.parse(readFileSync(join(linuxJobDirectory(),name),'utf8')) as {identity:string;run:string};
-      const root={pid:Number(match[1]),identity:binding.identity};
-      if(!same(root)){unlinkSync(join(linuxJobDirectory(),name));continue;}
-      if(jobMembership(pid,identity,invocationJob(binding.run))==='owned')return 'yes';
-    }catch{/* A damaged binding cannot place a process inside a wake. */}
+      if(live&&binding?.identity===live){
+        if(jobMembership(pid,identity,invocationJob(binding.run))==='owned')return 'yes';
+        continue;
+      }
+      // Stale: the root exited, or its PID now names a process that started after the marker was written. Only for a
+      // marker that does not name the live process, because a clock step moves these two times apart.
+      if(!live||linuxProcessStartedAt(live)>statSync(file).mtimeMs+1000){unlinkSync(file);continue;}
+    }catch{/* Fall through: treated as damaged. */}
+    // As on Windows, a damaged marker can only restrict a process with a live chain to its wake root.
+    if(live&&descendsFrom(pid,rootPid))marked=true;
   }
-  return 'no';
+  return marked?'marked':'no';
 }
 
 // ---- Verification slots ----
@@ -531,6 +579,7 @@ export function linuxJobCommand(args:string[]):string {
     case 'bind-superagent-wake':bindWake(args[1]!,ref(args[2]!,args[3]!));return '';
     case 'in-superagent-wake':return wakeMembership(Number(args[1]));
     case 'chat-cli-ancestors':return chatCliAncestors(Number(args[1]));
+    case 'chat-command-line':return chatCommandLine(ref(args[1]!,args[2]!));
     case 'verification-slot-holders':return slotHolders(args);
     case 'launch-contained':return launchContained(args);
     case 'inspect-test-scratch':return inspectScratch(args[1]!,args[2]!,args[3]!);

@@ -1,5 +1,5 @@
 import {readFileSync} from 'node:fs';
-import {join,relative} from 'node:path';
+import {dirname,join,relative} from 'node:path';
 import {contentHash,describeCheckChanges,listChecks,type ProjectStartGrant,type StartCheckPolicy} from '../checks/start-check-policy.ts';
 import {captureArchitectureRules,type ArchitectureRuleSnapshot} from '../checks/architecture.ts';
 import {readProjectAdmission,repositoryProjectFile,triageBindings,type BackendSelection} from '../agents/backend-config.ts';
@@ -13,6 +13,7 @@ import {canonicalPath,samePath} from '../platform/path-identity.ts';
 import {localProjectGit} from '../project/project-setup-findings.ts';
 import {loadProject,type Project} from '../project/project.ts';
 import {nativeOwnerTokens} from '../platform/report-output.ts';
+import {ProjectFolderMismatch,unknownProject} from '../state/project-identity.ts';
 import {FactoryStore,type Intake} from '../store.ts';
 import {allProjects,containsSuperagentToken,type SuperagentActor,type SuperagentQueue} from './superagent-queue.ts';
 import {invocationTimeouts} from '../platform/timeouts.ts';
@@ -143,8 +144,9 @@ async function captureStartPolicy(store:FactoryStore,state:string,registered:Pro
 export async function grantProjectStart(state:string,id:string,name:string):Promise<{grant:ProjectStartGrant;register?:()=>string}> {
   const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
   try{
-    if(!store.projects().some(project=>project.id===id))
-      throw Error(`Project ${id} is not registered in this Crucible state yet. crucible init <repository> registers it (#864); `+
+    const projects=store.projects();
+    if(!projects.some(project=>project.id===id))
+      throw Error(`Project ${id} is not registered in this Crucible state yet. ${unknownProject(id,projects)} crucible init <repository> registers a new one; `+
         'then grant start.');
     const registered=store.project(id),file=registeredFile(registered);
     if(!file)throw Error(`Project ${id} needs a project file with configured checks before granting start.`);
@@ -324,7 +326,11 @@ export async function captureSuperagentStart(store:FactoryStore,state:string,act
   // can share one file after the owner registers a new target as a new project, so the file's own id picks among them.
   const claims=store.projects().map(project=>({project,filename:registeredFile(project)}))
     .filter(({filename})=>filename!==undefined&&relative(file,filename)==='');
-  if(!claims.length)throw new SuperagentStartRefused('Use the registered project file to start a request.');
+  if(!claims.length){
+    const named=projectFileId(file),taken=store.projects().find(project=>project.id===named);
+    throw new SuperagentStartRefused('Use the registered project file to start a request.'+
+      (taken?' '+new ProjectFolderMismatch(taken,{id:taken.id,repo:dirname(file)}).message:''));
+  }
   const id=projectFileId(claims[0]!.filename!);
   const selected=claims.find(({project})=>project.id===id)??(claims.length===1?claims[0]:undefined);
   if(!selected)throw new SuperagentStartRefused(`Projects ${claims.map(({project})=>project.id).join(', ')} are registered for this `+
@@ -387,11 +393,25 @@ export function retainSuperagentStart(store:FactoryStore,state:string,captured:A
 export function holdsAdmittingStartGrant(store:FactoryStore,grants:ProjectStartGrant[]|undefined,actor:SuperagentActor|undefined,
   intake:Intake,scope?:{project?:string;goal?:string}){
   if(!actor?.credential||scope?.goal||scope?.project&&scope.project!==intake.project)return false;
-  let root=intake;
-  for(const seen=new Set([root.id]);root.continuationOf&&!seen.has(root.continuationOf);seen.add(root.id))root=store.intake(root.continuationOf);
-  const admitted=root.superagent,grant=grants?.find(item=>item.project===intake.project);
+  const root=firstRequest(store,intake),admitted=root.superagent,grant=grants?.find(item=>item.project===intake.project);
   return root.project===intake.project&&admitted?.name===actor.name&&admitted.credential===actor.credential&&
     (grant?.checksHash===admitted.checksHash||!!grant?.carried?.includes(admitted.checksHash))&&grant?.permissionsHash===admitted.permissionsHash;
+}
+
+function firstRequest(store:FactoryStore,intake:Intake){
+  let root=intake;
+  for(const seen=new Set([root.id]);root.continuationOf&&!seen.has(root.continuationOf);seen.add(root.id))root=store.intake(root.continuationOf);
+  return root;
+}
+
+/**
+ * Why this identity's answer does not start a plan that was asked for without its execution, or undefined (#1125). The
+ * identity that sent the request held it back itself and may start it; for every other one the owner kept the start.
+ */
+export function planOnlyRefusal(store:FactoryStore,actor:SuperagentActor|undefined,intake:Intake):string|undefined{
+  if(!actor||!intake.planOnly||firstRequest(store,intake).superagent?.name===actor.name)return;
+  return 'The owner asked for this plan only and kept its start, so an answer does not start it. Leave the hold for the owner. '+
+    `Once they tell you to start it, run crucible delegate ${intake.id} ${intake.revision} --as ${actor.name} (this needs owner authority for the project; without it, the owner runs it).`;
 }
 
 /** Whether owner authority the owner delegated to this identity covers a project (#826). */

@@ -1,0 +1,1 @@
+- Branches such as `feature/2-factor-login`, `fix/404-page` or `release/24-1` no longer mark tickets #2, #404 or #24 as In progress elsewhere. A number followed by words counts when the ticket's title has the first of those words; `work-12`, `issue/12` and `fix/12` count as before (#1049).

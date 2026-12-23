@@ -786,6 +786,42 @@ test('a settled plan started with delegated owner authority is attributed to the
   assert.match(f.run(['superagent','log']).stdout,new RegExp(`${f.name} as owner start \\(handled\\) ${event}`));
 });
 
+// Live run, day 6: "Only plan this, do not start it: I will start it myself" was started by the superagent once the plan had settled.
+test('a plan the owner kept back is not started by a superagent\'s answer, only on the owner\'s word (#1125)',t=>{
+  const f=startFixture(t);
+  const granted=f.run(['superagent','permissions',f.name,'--grant','owner','--project','sample']);
+  assert.equal(granted.status,0,granted.stderr);
+  const draft=f.store.createIntake(f.original.id,'Use YAML. Only plan this, do not start it.',{project:loadProject(f.config),backend:null});
+  const plan=f.store.updateIntake(draft.id,draft.revision,{pending:false,ready:true,start:false,planOnly:true,
+    brief:{outcome:'Use YAML.',acceptance:['The response is YAML.'],dependencies:[]},
+    messages:[...draft.messages,{role:'assistant',content:'Plan ready, not started.',ownerPending:true}]});
+  const index=plan.messages.length-1;
+  f.queue.observe({time:new Date().toISOString(),complete:true,active:[plan.id],uncertain:[],candidates:[{key:'kept',stable:true,
+    holdType:'planning',hold:planningWatchHold(plan.id,index,plan.messages[index]!.content),
+    event:{kind:'needs-owner',project:plan.project,goal:plan.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
+  const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===plan.id)!.event.id;
+  assert.equal(f.run(['superagent','claim',event],f.name).status,0);
+  const brief=JSON.parse(f.run(['superagent','brief',event,'--json'],f.name).stdout);
+  assert.ok(!brief.commands.some((command:string)=>command.startsWith('crucible superagent answer ')),JSON.stringify(brief.commands));
+  assert.match(brief.ruling,new RegExp(`kept its start.*crucible delegate ${plan.id} ${plan.revision} --as ${f.name}`));
+  const file=join(f.state,'start.json');
+  writeFileSync(file,JSON.stringify({decision:'start',reason:'The goal it waited for is delivered.'}));
+  const refused=f.run(['superagent','answer',event,file,'--json'],f.name);
+  assert.equal(refused.status,1,refused.stdout);
+  assert.match(refused.stderr,/The owner asked for this plan only and kept its start/);
+  assert.deepEqual([f.store.intake(plan.id).messages.length,f.store.intake(plan.id).start],[plan.messages.length,false]);
+  // The same words sent as a reply under owner authority do not start it either.
+  const words=join(f.state,'start.txt');
+  writeFileSync(words,'start');
+  const replied=f.run(['intake',f.config,words,plan.id],f.name);
+  assert.equal(replied.status,1,replied.stdout);
+  assert.match(replied.stderr,/The owner asked for this plan only and kept its start/);
+  assert.equal(f.store.intake(plan.id).revision,plan.revision);
+  // The person told the chat to start it.
+  const started=f.run(['delegate',plan.id,String(plan.revision)],f.name);
+  assert.equal(started.status,0,started.stderr);
+});
+
 // #826 (public #37 comment): the owner can delegate owner authority to a named identity, per project or for every project.
 test('owner authority delegated to a superagent runs goal commands under --as, inside its projects only',t=>{
   const f=startFixture(t);
@@ -797,7 +833,7 @@ test('owner authority delegated to a superagent runs goal commands under --as, i
   f.refuse(['project','archive','sample'],/Missing permission 'owner'.*--grant owner \[--project <id>\]/s);
   const missing=f.run(['superagent','permissions',f.name,'--grant','owner','--project','missing']);
   assert.equal(missing.status,1);
-  assert.match(missing.stderr,/No registered project has the id missing/);
+  assert.match(missing.stderr,/No registered project has the ID missing/);
   assert.ok(permissions('--grant','owner','--project','sample').includes('owner'));
   assert.deepEqual(f.queue.superagents.get(f.name).ownerProjects,['sample']);
   // An id that also names a folder beside the command is still an id (#828).
@@ -916,6 +952,11 @@ test('feature delivery refuses unapproved, stale, redirected, divergent and poli
   reject('feature/dangling',/symbolic|direct branch/i);
   reject('feature/old',/main changed crucible\.json since feature\/old forked from it\. Merge main into feature\/old/);
   reject('feature/policy',/ARCHITECTURE.md/);
+  // Without the setting the owner reads which line to add to which file, never a prefix that the setting refuses (day 6 live run).
+  f.configure({deliveryBranches:undefined});
+  f.grant();
+  reject('feature/geometry',/delivers only to main\. To allow feature\/geometry, add "deliveryBranches": \["feature\/\*"\] to .*crucible\.json and commit it/);
+  for(const branch of ['geometry','factory/geometry','feature/x.lock'])reject(branch,/^(?!.*"deliveryBranches").*Choose a delivery branch/s);
   f.configure({deliveryBranches:['feature/*','new/*']});
   reject('new/test',/worker permissions changed/i);
   assert.equal(existsSync(join(f.repo,'.git','refs','heads','new','test')),false);

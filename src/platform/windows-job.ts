@@ -8,7 +8,7 @@ import {availableParallelism} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {linuxProcessIdentity} from './linux-process-identity.ts';
-import {linuxJobExecutable} from './linux-job.ts';
+import {inspectJob,jobMembership,linuxJobExecutable} from './linux-job.ts';
 
 export const windowsSystem='S-1-5-18',windowsAdministrators='S-1-5-32-544',windowsCreatorOwner='S-1-3-0';
 export const windowsTrustedInstaller='S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464';
@@ -436,7 +436,12 @@ export async function watchCheckOwner(id:string,pid:number,identity:string,owner
   });
   return {owner,pid:child.pid!,identity:helperIdentity!};
 }
+/**
+ * How many live processes a job holds, or -1 without a job. The worker asks this and `workerJobMembership` more than once a second for every
+ * agent, so on Linux it reads the registry itself: starting a program for each answer blocked the worker most of the time (#1096).
+ */
 export function inspectWorkerJob(id:string,terminate=false):number{
+  if(process.platform==='linux'&&!terminate)return inspectJob(jobName(id),false);
   const result=invoke(['inspect',jobName(id),String(terminate)]);
   if(!/^-?\d+$/.test(result)||Number(result)<-1)throw new Error('Invalid worker job observation');
   return Number(result);
@@ -486,6 +491,7 @@ export function stopVerifiedTestJob(id:string,owner:WorkerProcessIdentity,member
 /** Reads exact process identity, liveness and Job Object membership under one process handle. */
 export function workerJobMembership(id:string,pid:number,identity:string):'owned'|'exited'|'absent'|'foreign'|'unowned'{
  if(!Number.isSafeInteger(pid)||pid<=0||!/^[0-9]+$/.test(identity))throw new Error('Invalid worker job membership identity');
+ if(process.platform==='linux')return jobMembership(pid,identity,jobName(id));
  const result=invoke(['member',id,String(pid),identity,jobName(id)]);
  if(result==='owned'||result==='exited'||result==='absent'||result==='foreign'||result==='unowned')return result;
  throw new Error('Invalid worker job membership observation');
@@ -577,6 +583,10 @@ function parseAncestors(result:string):{pid:number;identity:string}[]{
   return ancestors.map(match=>({pid:Number(match![1]),identity:match![2]!}));
 }
 
+/** The words that a live chat CLI process was started with, its program first. */
+export function chatCommandLine(pid:number,identity:string):string[]{
+  return JSON.parse(invoke(['chat-command-line',String(pid),identity])) as string[];
+}
 /** Stops only the creation-identity-matched process; never follows parent-PID trees. */
 export function stopOwnedProcess(pid:number,identity:string):'absent'|'foreign'|'stopped'{
   if(!Number.isSafeInteger(pid)||pid<=0||!/^\d+$/.test(identity))throw new Error('Invalid owned process identity');

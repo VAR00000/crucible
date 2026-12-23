@@ -1,0 +1,1 @@
+- When Crucible refuses the Orchestrator's plan, it names every fault with its ticket and each goal criterion that no ticket covers, so the next attempt can repair them together (#1098).

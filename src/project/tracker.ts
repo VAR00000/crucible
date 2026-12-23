@@ -46,9 +46,21 @@ export function ticketIdentity(tracker:Tracker,ref:TicketRef):string|undefined{
 export function validatedTicketRef(tracker:Tracker,ref:TicketRef):TicketRef|undefined{
   const parsed=tracker.parseRef(ref.url);
   if(parsed?.tracker!==ref.tracker||parsed.id!==itemId(ref.id))return;
-  const {config}=tracker;
-  if(config.type==='github'&&config.repo&&githubIssueUrl.exec(parsed.url)?.[1]?.toLowerCase()!==config.repo.toLowerCase())return;
-  return parsed;
+  const {config}=tracker,repo=githubIssueUrl.exec(parsed.url)?.[1]?.toLowerCase();
+  if(config.type!=='github'||!config.repo||repo===config.repo.toLowerCase())return parsed;
+  // Under the configured name, so every write goes to that repository even if someone else takes the old name later.
+  if(repo&&tracker.otherNames?.has(repo))return {...parsed,url:`https://github.com/${config.repo}/issues/${parsed.id}`};
+}
+
+/**
+ * `validatedTicketRef`, asking GitHub first when the ticket names another repository: a renamed or transferred repository
+ * keeps its tickets under every name it had (#1047).
+ */
+export async function confirmedTicketRef(tracker:Tracker,ref:TicketRef):Promise<TicketRef|undefined>{
+  const valid=validatedTicketRef(tracker,ref);
+  if(valid||!tracker.confirmName)return valid;
+  await tracker.confirmName(ref);
+  return validatedTicketRef(tracker,ref);
 }
 
 /** A failure with `binding` set is about the tracker binding itself (CLI, sign-in, work item type, permission): every ticket of the goal would fail the same way. */
@@ -58,6 +70,9 @@ interface AcceptanceOptions {writtenHash?:string;writtenOffset?:number;apply?:bo
 interface TicketDetails {title:string;body:string;state:string;url:string}
 export interface Tracker {
   config:Exclude<TrackerConfig,{type:'none'}>;
+  /** Lower-case names GitHub confirmed as the configured repository's own, from before or after a rename; `confirmName` asks about one. */
+  otherNames?:ReadonlySet<string>;
+  confirmName?(ref:TicketRef):Promise<void>;
   repositoryVisibility?(pushUrl:string):Promise<TrackerResult<'private'|'public'|'internal'>>;
   create(ticket:{title:string;body:string;acceptance?:string[];acceptanceOffset?:number}):Promise<TrackerResult<TicketRef & {acceptanceHash?:string;acceptanceOffset?:number}>>;
   /** Checks that tickets can be created (the CLI, the sign-in, the work item type and the permission) without creating one; a success names the type. */
@@ -71,6 +86,13 @@ export interface Tracker {
   /** Closes the ticket, optionally posting a comment. */
   close(ref:TicketRef,comment:string|undefined,writeBlocker?:()=>Promise<string|undefined>):Promise<TrackerResult<void> & {commentWarning?:string}>;
   read(ref:TicketRef):Promise<TrackerResult<TicketDetails>>;
+  /** Who the ticket is assigned to: the signed-in account (`mine`) and other people, by name (#1113). */
+  holders(ref:TicketRef):Promise<TrackerResult<{mine:boolean;others:string[]}>>;
+  /**
+   * Assigns the ticket to the signed-in account. `takenBy` names people outside `known` who were assigned in the same moment;
+   * the ticket is then left to them. Only GitHub can tell: it keeps several assignees, a work item only the last one.
+   */
+  claim(ref:TicketRef,known?:readonly string[]):Promise<TrackerResult<{takenBy?:string[]}>>;
   /** Open tickets in the tracker's queue. `include` names work items Crucible filed or bound, which an Azure DevOps queue always lists. */
   listOpen(options?:{include?:string[]}):Promise<TrackerResult<OpenIssue[]>>;
   /** Shows matched results where the tracker keeps acceptance, or previews the checkboxes with apply=false. */
@@ -95,6 +117,7 @@ export const backfillProjectClosed='The project is no longer open.';
 
 const repoPattern=/^[\w.-]+\/[\w.-]+$/;
 const text=(value:unknown)=>typeof value==='string'&&value.trim()!=='';
+const sameName=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
 const usableIssueId=(id:string)=>/^[1-9]\d*$/.test(id);
 const wiqlLiteral=(value:string)=>`'${value.replaceAll("'","''")}'`;
 
@@ -153,13 +176,13 @@ export function projectTracker(project:{repo:string;tracker?:TrackerConfig}):Tra
 }
 
 /** Resolves `--issue` against the project's tracker. With no tracker only a full https URL is kept, as a link. */
-export function resolveRequestedIssue(project:{repo:string;tracker?:TrackerConfig},value:string,env:NodeJS.ProcessEnv=process.env):RequestedIssue{
+export async function resolveRequestedIssue(project:{repo:string;tracker?:TrackerConfig},value:string,env:NodeJS.ProcessEnv=process.env):Promise<RequestedIssue>{
   const text=value.trim();
   if(!text)throw Error('--issue needs an issue or work item URL, or its id.');
   const tracker=openTracker(projectTracker(project),project.repo,env);
   if(tracker){
     // Only this project's item: another repository's issue would get Crucible's comments and close.
-    const parsed=tracker.parseRef(text),ref=parsed&&validatedTicketRef(tracker,parsed);
+    const parsed=tracker.parseRef(text),ref=parsed&&await confirmedTicketRef(tracker,parsed);
     if(!ref)throw Error(`${JSON.stringify(text)} is not a ${tracker.config.type} issue or work item of this project. Give its URL or id.`);
     return {url:ref.url,id:ref.id,tracker:ref.tracker};
   }
@@ -262,20 +285,53 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
       return {ok:true,value:{title,body,state,url,...(revision&&typeof updatedAt==='string'?{updatedAt}:{})}};
     }catch{return {ok:false,reason:'gh issue view returned invalid JSON.'};}
   };
-  return {config,parseRef,
+  const readRepository=async(name:string):Promise<TrackerResult<{full_name?:unknown;visibility?:unknown}>>=>{
+    const result=await gh(['api',`repos/${name}`,'--hostname','github.com','--method','GET']);
+    if(!result.ok)return result;
+    try{return {ok:true,value:JSON.parse(result.value)??{}};}catch{return {ok:true,value:{}};/* It names no repository. */}
+  };
+  const otherNames=new Set<string>(),asked=new Map<string,Promise<void>>();
+  // GitHub answers an old name with the repository it became, so two names of one repository report the same full name.
+  const askName=async(name:string)=>{
+    const [configured,other]=await Promise.all([readRepository(config.repo!),readRepository(name)]);
+    if(configured.ok&&other.ok&&typeof other.value.full_name==='string'&&other.value.full_name===configured.value.full_name)otherNames.add(name);
+  };
+  let login:Promise<TrackerResult<string>>|undefined;
+  const signedIn=()=>login??=gh(['api','user','--hostname','github.com']).then((result):TrackerResult<string>=>{
+    if(!result.ok){login=undefined;return result;}
+    try{const name=JSON.parse(result.value)?.login;if(text(name))return {ok:true,value:name};}catch{/* It names no account. */}
+    return {ok:false,reason:'GitHub did not return the signed-in account.'};
+  });
+  /** The issue's assignees, after adding or removing `name` when `method` says so. */
+  const assignees=async(ref:TicketRef,method:'GET'|'POST'|'DELETE'='GET',name?:string):Promise<TrackerResult<string[]>>=>{
+    const result=await gh(['api',`repos/${githubIssueUrl.exec(ref.url)?.[1]}/issues/${ref.id}${name?'/assignees':''}`,
+      '--hostname','github.com','--method',method,...(name?['-f','assignees[]='+name]:[])]);
+    if(!result.ok)return result;
+    try{
+      const listed=JSON.parse(result.value)?.assignees;
+      if(Array.isArray(listed))return {ok:true,value:listed.map(item=>item?.login).filter(text)};
+    }catch{/* It names no assignees. */}
+    return {ok:false,reason:'GitHub did not return the issue assignees.'};
+  };
+  return {config,parseRef,otherNames,
+    async confirmName(ref){
+      const name=githubIssueUrl.exec(ref.url)?.[1]?.toLowerCase();
+      if(!name||!config.repo||name===config.repo.toLowerCase())return;
+      if(!asked.has(name))asked.set(name,askName(name));
+      await asked.get(name);
+    },
     async repositoryVisibility(pushUrl){
       const https=/^https:\/\/(?:[A-Za-z0-9._~!$&'()*+,;=:%-]+@)?github\.com(?::443)?\/([\w.-]+\/[\w.-]+)\/?$/i.exec(pushUrl);
       const ssh=/^(?:git@github\.com:|ssh:\/\/git@github\.com(?::22)?\/)([\w.-]+\/[\w.-]+)$/i.exec(pushUrl);
       const repo=(https?.[1]??ssh?.[1])?.replace(/\.git$/i,'');
       if(!repo||!repoPattern.test(repo)||repo.split('/').some(part=>part==='.'||part==='..'))
         return {ok:false,reason:'The origin push URL does not identify a GitHub repository.'};
-      const result=await gh(['api',`repos/${repo}`,'--hostname','github.com','--method','GET']);
+      const result=await readRepository(repo);
       if(!result.ok)return result;
-      try{
-        const {visibility,full_name}=JSON.parse(result.value);
-        if(typeof full_name==='string'&&full_name.toLowerCase()===repo.toLowerCase()&&
-          ['private','public','internal'].includes(visibility))return {ok:true,value:visibility};
-      }catch{/* An invalid response does not establish visibility. */}
+      // Another full name is the repository's current one after a rename; a push to the old name goes there too.
+      const {visibility,full_name}=result.value;
+      if(typeof full_name==='string'&&repoPattern.test(full_name)&&(visibility==='private'||visibility==='public'||visibility==='internal'))
+        return {ok:true,value:visibility};
       return {ok:false,reason:'The GitHub origin repository visibility is unknown.'};
     },
     async listOpen(){
@@ -292,8 +348,9 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
         if(!Array.isArray(rows))return {ok:false,reason:'GitHub returned an invalid repository issue list.'};
         for(const row of rows){
           if(row?.pull_request||typeof row?.state==='string'&&row.state.toLowerCase()==='closed')continue;
-          const ref=typeof row?.html_url==='string'&&githubIssueUrl.test(row.html_url)?parseRef(row.html_url):undefined;
-          if(!ref||!usableIssueId(ref.id)||!validatedTicketRef(this,ref)||!text(row.title)){
+          const listed=typeof row?.html_url==='string'&&githubIssueUrl.test(row.html_url)?parseRef(row.html_url):undefined;
+          const ref=listed&&await confirmedTicketRef(this,listed);
+          if(!ref||!usableIssueId(ref.id)||!text(row.title)){
             unusable=true;
             continue;
           }
@@ -337,8 +394,9 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
             if(createdAt<cutoff)return {ok:true,value:undefined};
             if(issue.pull_request||issue.user?.id!==author||typeof issue.body!=='string'||
               !hasBodyMarker(issue.body.split(/\r?\n/),marker))continue;
-            const ref=typeof issue.html_url==='string'?parseRef(issue.html_url):undefined;
-            if(ref&&validatedTicketRef(this,ref))return {ok:true,value:ref};
+            const listed=typeof issue.html_url==='string'?parseRef(issue.html_url):undefined;
+            const ref=listed&&await confirmedTicketRef(this,listed);
+            if(ref)return {ok:true,value:ref};
           }
           if(issues.length<size)return {ok:true,value:undefined};
         }
@@ -376,6 +434,24 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
       const closed=await gh(['issue','close',ref.url]);return closed.ok?{ok:true,value:undefined}:closed;
     },
     read:readIssue,
+    async holders(ref){
+      const [me,assigned]=await Promise.all([signedIn(),assignees(ref)]);
+      if(!me.ok)return me;
+      if(!assigned.ok)return assigned;
+      const others=assigned.value.filter(name=>!sameName(name,me.value));
+      return {ok:true,value:{mine:others.length<assigned.value.length,others}};
+    },
+    async claim(ref,known=[]){
+      const me=await signedIn();if(!me.ok)return me;
+      const assigned=await assignees(ref,'POST',me.value);if(!assigned.ok)return assigned;
+      if(!assigned.value.some(name=>sameName(name,me.value)))
+        return {ok:false,reason:`GitHub did not assign it to ${me.value}, who needs triage or write access to the repository.`};
+      // Two starts in the same moment: the later one always sees the other here and gives way.
+      const takenBy=assigned.value.filter(name=>![me.value,...known].some(other=>sameName(other,name)));
+      if(!takenBy.length)return {ok:true,value:{}};
+      await assignees(ref,'DELETE',me.value);
+      return {ok:true,value:{takenBy}};
+    },
     async markAcceptance(ref,items,{writtenHash,writtenOffset,apply=true,closed=false,canWrite}={}){
       const current=await readIssue(ref,true);if(!current.ok)return current;
       if(closed&&current.value.state!=='CLOSED')return {ok:false,reason:'The issue is open.'};
@@ -494,6 +570,10 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
     invoke('workItems',method,route,{body:operations,query,mediaType:'application/json-patch+json',label});
   const update=(ref:TicketRef,fields:{name:string;value:string}[])=>
     invokeWorkItems(['project='+config.project,'id='+ref.id],'PATCH',fields.map(({name,value})=>({op:'add',path:'/fields/'+name,value})),'az boards work-item update');
+  const assignedTo=(item:any):string|undefined=>{
+    const value=item?.fields?.['System.AssignedTo'],name=value?.displayName??value?.uniqueName??value;
+    return text(name)?name:undefined;
+  };
   type State={name:string;category:string};
   /** The project's work item types with their states; only a successful read is kept, so a passing failure is read again (review of #80). */
   let types:Promise<TrackerResult<{names:string[];states:Map<string,State[]|undefined>}>>|undefined;
@@ -725,6 +805,21 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
       const result=await show(ref);if(!result.ok)return result;
       const fields=result.value?.fields??{};
       return {ok:true,value:{title:String(fields['System.Title']??''),body:String(fields['System.Description']??''),state:String(fields['System.State']??''),url:ref.url}};
+    },
+    async holders(ref){
+      const current=await readInScope(ref);if(!current.ok)return current;
+      const holder=assignedTo(current.value);
+      if(!holder)return {ok:true,value:{mine:false,others:[]}};
+      const listed=await boards(['query','--project',config.project,'--wiql',
+        `SELECT [System.Id] FROM WorkItems WHERE [System.Id] = ${ref.id} AND [System.AssignedTo] = @Me`]);
+      if(!listed.ok)return listed;
+      const mine=listed.value.some((item:any)=>itemId(String(item?.id))===ref.id);
+      return {ok:true,value:{mine,others:mine?[]:[holder]}};
+    },
+    async claim(ref){
+      // The CLI resolves `me` to the signed-in account itself.
+      const assigned=await boards(['work-item','update','--id',ref.id,'--assigned-to','me']);if(!assigned.ok)return assigned;
+      return assignedTo(assigned.value)?{ok:true,value:{}}:{ok:false,reason:'Azure DevOps did not assign it to the signed-in account.'};
     },
     /** Work items keep acceptance in the Acceptance Criteria field (Agile, Scrum, CMMI); a type without it gets the list in the comment. */
     async markAcceptance(ref,items,{writtenHash,apply=true,closed=false,canWrite}={}){

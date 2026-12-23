@@ -92,7 +92,7 @@ export async function runStableSetup(run) {
   run();
 }
 
-async function fromInstalled(action, checkout, args) {
+export async function fromInstalled(action, checkout, args) {
   const setup = action === 'setup';
   assert.ok(setup || action === 'update');
   // Setup from a published tag runs that release's installer from its package, as npx does, and clones the install.
@@ -101,7 +101,8 @@ async function fromInstalled(action, checkout, args) {
   const {installer} = await import(moduleAt('installer'));
   const {createInstallerSystem} = await import(moduleAt('installer-system'));
   // The stable release can still have a 15-second inventory limit on busy hosted runners.
-  const inventory = {processes: checkout => inspectWindowsProcesses(undefined, checkout)};
+  // Linux reads /proc through the installer's own inventory.
+  const inventory = process.platform === 'win32' ? {processes: checkout => inspectWindowsProcesses(undefined, checkout)} : {};
   const native = createInstallerSystem(inventory);
   const binding = config.default;
   const ready = {present:true,signedIn:true,models:[{id:binding.model,reasoning:[binding.reasoning]}]};

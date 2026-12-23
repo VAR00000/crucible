@@ -22,3 +22,16 @@ check: test/project-target-move.test.ts "a goal keeps the target it was admitted
 
 **Only the remote CI and remote writer modules push, besides `crucible init --github`.** Any other Git push would publish the owner's code without their authorization.
 check: test/module-invariants.test.ts "only remote CI, the remote writer and init push to a remote (PROJECT-004)"
+
+## PROJECT-005
+
+**One project ID is bound to one Git repository.** Folder names repeat and change, so they only suggest an ID. A second folder with the ID is refused; another worktree of the same repository is not a second folder. A project moves only with its Git directory.
+check: test/project-identity.test.ts "a second copy of a project is refused by name and leaves the first project alone (#1045)"
+check: test/project-identity.test.ts "a renamed folder keeps its project, and every step names the command that moves it (#1045)"
+check: test/project-identity.test.ts "a second clone does not take a project over while its folder is out of reach (#1045)"
+check: test/module-invariants.test.ts "only init and the project label read a name from a project folder (PROJECT-005)"
+
+## PROJECT-006
+
+**A renamed GitHub repository keeps its tickets.** A ticket under another name than the project's is read and written only after GitHub confirms that both names are one repository.
+check: test/tickets.test.ts "a delivered ticket closes after its GitHub repository was renamed, and a reused name gets no write (#1047)"

@@ -73,7 +73,7 @@ test('the doctor row passes for a connected chat while a goal runs, and fails wi
   const failed=await superagentListenerRow(state,running);
   assert.equal(failed.row.ok,false);
   assert.equal(failed.row.required,true);
-  assert.match(failed.row.note,/lookout: its chat is unreachable\. Reconnect it from the chat with crucible superagent connect --session "<current name>" --as lookout/);
+  assert.match(failed.row.note,/lookout: its chat is unreachable\. Reconnect it from the chat with crucible superagent connect --as lookout/);
   queue.superagents.pause('lookout',true,Date.now(),'helper');
   const paused=await superagentListenerRow(state,running);
   assert.equal(paused.row.ok,false);

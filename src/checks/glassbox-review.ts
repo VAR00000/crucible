@@ -1,9 +1,10 @@
 import {execFile,execFileSync} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,realpathSync,rmSync,statSync,writeFileSync} from 'node:fs';
+import {openOnDesktop} from '../platform/desktop-browser.ts';
 import {removeOwnedDirectory} from '../platform/remove-owned-directory.ts';
-import {dirname,join,relative,resolve,sep} from 'node:path';
+import {basename,delimiter,dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {GitDelivery} from '../project/git.ts';
@@ -246,7 +247,8 @@ export class GlassboxReviewLedger {
  bindGlassboxId(id:string,glassboxId:string,exportPath:string):GlassboxReviewRecord{
   const record=this.get(id);if(!record)throw Error('Glassbox review metadata was not retained');
   const folder=resolve(record.snapshotDirectory,'.glassbox'),expected=resolve(folder,`review-${glassboxId}.json`),latest=resolve(folder,'latest-review.json');
-  if(![expected,latest].some(path=>resolve(exportPath).toLowerCase()===path.toLowerCase()))
+  const fold=(path:string)=>process.platform==='win32'?path.toLowerCase():path;
+  if(![expected,latest].some(path=>fold(resolve(exportPath))===fold(path)))
    throw Error('Glassbox export path does not match retained review metadata');
   if(!existsSync(expected))throw Error('The review-bound Glassbox export is unavailable');
   if(record.glassboxId&&record.glassboxId!==glassboxId)throw Error('Glassbox review ID changed for this retained snapshot');
@@ -277,22 +279,37 @@ function persistedPathEntries():string[]{
  }catch{/* Registry PATH is optional; keep searching known install roots. */}
  return values;
 }
+/** Where npm puts the package beside its Windows command shim, or behind its linked executable elsewhere. */
+function installedScript(entry:string):{command:string;packageFile:string;script:string}|undefined{
+ if(process.platform==='win32'){
+  const candidate=expandEnvironment(entry.trim().replace(/^"|"$/g,''));if(!candidate)return;
+  const command=/\.(?:cmd|ps1|exe)$/i.test(candidate)?candidate:join(candidate,'glassbox.cmd');
+  return {command,packageFile:join(dirname(command),'node_modules','glassbox','package.json'),script:join(dirname(command),'node_modules','glassbox','dist','cli.js')};
+ }
+ if(!isAbsolute(entry))return;
+ let command,script;
+ // A folder on PATH can be missing or unreadable.
+ try{command=statSync(entry).isDirectory()?join(entry,'glassbox'):entry;script=realpathSync.native(command);}
+ catch{return;}
+ if(basename(script)!=='cli.js'||basename(dirname(script))!=='dist')return;
+ return {command,packageFile:join(dirname(script),'..','package.json'),script};
+}
 export function findGlassboxExecutable():GlassboxExecutable{
+ const windows=process.platform==='win32';
  const explicit=process.env.GLASSBOX_CLI;
- const entries=[...(explicit?[explicit]:[]),...(process.env.PATH??'').split(';'),...persistedPathEntries().flatMap(value=>value.split(';')),
+ const entries=[...(explicit?[explicit]:[]),...(process.env.PATH??'').split(delimiter),...persistedPathEntries().flatMap(value=>value.split(';')),
   ...(process.env.APPDATA?[join(process.env.APPDATA,'npm')]:[]),...(process.env.LOCALAPPDATA?[join(process.env.LOCALAPPDATA,'Programs','glassbox-cli')]:[])];
  const checked=new Set<string>();
  for(const entry of entries){
-  const candidate=expandEnvironment(entry.trim().replace(/^"|"$/g,''));if(!candidate)continue;
-  const command=/\.(?:cmd|ps1|exe)$/i.test(candidate)?candidate:join(candidate,'glassbox.cmd');
-  if(checked.has(command.toLowerCase()))continue;checked.add(command.toLowerCase());
-  const packageFile=join(dirname(command),'node_modules','glassbox','package.json'),script=join(dirname(command),'node_modules','glassbox','dist','cli.js');
+  const found=installedScript(entry);if(!found)continue;
+  const {command,packageFile,script}=found,key=windows?command.toLowerCase():command;
+  if(checked.has(key))continue;checked.add(key);
   if(existsSync(packageFile)&&existsSync(script)){
-   const pkg=JSON.parse(readFileSync(packageFile,'utf8')) as {version?:unknown};
-   if(typeof pkg.version==='string')return {entrypoint:script,version:pkg.version};
+   const pkg=JSON.parse(readFileSync(packageFile,'utf8')) as {name?:unknown;version?:unknown};
+   if(typeof pkg.version==='string'&&(windows||pkg.name==='glassbox'))return {entrypoint:script,version:pkg.version};
   }
  }
- throw Error('Installed Glassbox CLI was not found. Install Glassbox and make its CLI available to the current Windows user.');
+ throw Error('Installed Glassbox CLI was not found. Install Glassbox and make its CLI available to the current '+(windows?'Windows ':'')+'user.');
 }
 
 function quoteWindows(value:string):string{
@@ -301,6 +318,7 @@ function quoteWindows(value:string):string{
   result+='\\'.repeat(slashes)+char;slashes=0;}
  return result+'\\'.repeat(slashes*2)+'"';
 }
+const quotePosix=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
 const endpoint=(url:string,path:string)=>new URL(path,url).toString();
 async function readGlassboxReview(url:string):Promise<{id:string}|undefined>{
  try{const response=await fetch(endpoint(url,'/api/reviews'),{signal:AbortSignal.timeout(1500)});if(!response.ok)return;
@@ -324,14 +342,15 @@ export class InstalledGlassboxLauncher implements GlassboxLauncher {
   if(parsed.protocol!=='http:'||!['localhost','127.0.0.1','[::1]'].includes(parsed.hostname)||!parsed.port||parsed.pathname!=='/'||parsed.hash
    ||parsed.username||parsed.password||parameters.length!==1||parameters[0]![0]!=='reviewId'||!/^[a-z\d_-]+$/i.test(parameters[0]![1]))
    throw Error('Glassbox review URL must identify a retained review on the local server');
-  if(process.platform!=='win32')throw Error('Opening the installed Glassbox UI requires Windows');
+  // The review tool returns the address too, for an owner without a desktop.
+  if(process.platform!=='win32'){await openOnDesktop(parsed.href);return;}
   execFileSync(join(process.env.SystemRoot??'C:\\Windows','System32','cmd.exe'),['/c','start','',parsed.href],
    {windowsHide:true,timeout:5000,stdio:'ignore'});
  }
  async launch(options:{record:GlassboxReviewRecord;resume:boolean;executable:GlassboxExecutable;completionScript:string;database:string;
   onProcess:(pid:number,identity:string,job:string)=>void}):Promise<GlassboxLaunchResult>{
   const {record,executable}=options;
-  const hook=[process.execPath,'--experimental-strip-types',options.completionScript,options.database,record.id].map(quoteWindows).join(' ');
+  const hook=[process.execPath,'--experimental-strip-types',options.completionScript,options.database,record.id].map(process.platform==='win32'?quoteWindows:quotePosix).join(' ');
   const args=[executable.entrypoint,'--diff',record.snapshotDirectory+sep+'base',record.snapshotDirectory+sep+'head','--data-dir',record.dataDirectory,
    '--on-complete',hook,...(options.resume?['--resume']:[]),...(!this.openBrowser?['--no-open']:[])];
   mkdirSync(record.dataDirectory,{recursive:true});const logPath=join(record.dataDirectory,'glassbox.log'),receiptPath=join(record.dataDirectory,'glassbox-process.json'),job=record.id;

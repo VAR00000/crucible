@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import type {TestContext} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
+import {FactoryStore} from '../src/store.ts';
 import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {readLiveProcessIdentity} from '../src/platform/windows-job.ts';
 
@@ -16,6 +17,12 @@ export function fixture(t:TestContext,root=tmpdir()){
   const queue=new WatchQueue(state);
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
   return {state,queue,superagents:queue.superagents};
+}
+
+/** Registers a project, so a listening scope can name it. */
+export function registerProject(state:string,id:string){
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  try{store.registerProject({id,repo:join(state,id),target:'main',checks:[]});}finally{store.close();}
 }
 
 export function cliDouble(state:string,modules:Record<string,string>,token:string|undefined,checkedQueue?:string,env:NodeJS.ProcessEnv={}){
@@ -49,7 +56,7 @@ export function cliDouble(state:string,modules:Record<string,string>,token:strin
     const delimiter=args.indexOf('--'),end=delimiter<0?args.length:delimiter;
     return {args:['--no-warnings','--import',pathToFileURL(preload).href,cli,...args.slice(0,end),
       '--state',state,...(name?['--as',name]:[]),...args.slice(end)],cwd:state,
-      env:{...process.env,CLAUDE_CONFIG_DIR:join(state,'claude-config'),...env,LOCALAPPDATA:state,USERPROFILE:state,CODEX_HOME:join(state,'.codex'),CRUCIBLE_SUPERAGENT_TOKEN:name?token:undefined,CRUCIBLE_SUPERAGENT_RUN:Object.hasOwn(env,'CRUCIBLE_SUPERAGENT_RUN')?env.CRUCIBLE_SUPERAGENT_RUN:name&&token!==undefined?run:undefined,
+      env:{...process.env,CLAUDE_CONFIG_DIR:join(state,'claude-config'),HERDR_APP_PATH:join(state,'no-herdr-app'),...env,LOCALAPPDATA:state,USERPROFILE:state,CODEX_HOME:join(state,'.codex'),CRUCIBLE_SUPERAGENT_TOKEN:name?token:undefined,CRUCIBLE_SUPERAGENT_RUN:Object.hasOwn(env,'CRUCIBLE_SUPERAGENT_RUN')?env.CRUCIBLE_SUPERAGENT_RUN:name&&token!==undefined?run:undefined,
         HERDR_FACTORY_DASHBOARD:'off',HERDR_TEMPORAL_ADDRESS:env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:1'}};
   };
   /** Keeps the test process's event loop free, so a Temporal worker in the test can serve the CLI's workflows. */
@@ -80,9 +87,9 @@ const chatPackages={claude:['@anthropic-ai','claude-code','cli.cjs'],codex:['@op
  * Runs Node commands one after another under one stand-in chat CLI process (Claude Code by default, or Codex or Copilot
  * CLI): Node running a script from the CLI's npm package under node_modules. With `native`, the stand-in is a copy of Node
  * named claude, codex or copilot(.exe), like the native install. Every command is a live descendant of that one process,
- * like a chat's shell tools. The stand-in itself runs detached from the test.
+ * like a chat's shell tools. The stand-in itself runs detached from the test, started with `options`.
  */
-export function insideClaudeCode(root:string,commands:FixtureCommand[],{native=false,cli='claude'}:{native?:boolean;cli?:keyof typeof chatPackages}={}):FixtureResult[] {
+export function insideClaudeCode(root:string,commands:FixtureCommand[],{native=false,cli='claude',options=[]}:{native?:boolean;cli?:keyof typeof chatPackages;options?:string[]}={}):FixtureResult[] {
   const directory=mkdtempSync(join(root,`${cli}-chat-`)),plan=join(directory,'plan.json'),results=join(directory,'results.json');
   const script=join(directory,'node_modules',...chatPackages[cli]);
   mkdirSync(join(script,'..'),{recursive:true});
@@ -110,7 +117,7 @@ require('node:fs').renameSync(results+'.partial',results);`);
 const child=spawn(process.argv[1],[process.env.CRUCIBLE_STAND_IN_SCRIPT,...process.argv.slice(3)],
   {detached:true,stdio:['ignore','ignore',openSync(process.argv[2],'w')],windowsHide:true,env:{...process.env,CRUCIBLE_STAND_IN_SCRIPT:undefined}});
 child.unref();
-process.stdout.write(String(child.pid));`,executable,errors,process.execPath,plan,results],
+process.stdout.write(String(child.pid));`,executable,errors,process.execPath,plan,results,...options],
   {encoding:'utf8',windowsHide:true,timeout:15_000,env:{...process.env,CRUCIBLE_STAND_IN_SCRIPT:script}});
   assert.equal(launched.status,0,launched.stderr+String(launched.error??''));
   const pid=Number(launched.stdout),deadline=Date.now()+120_000;

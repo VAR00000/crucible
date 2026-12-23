@@ -35,7 +35,7 @@ The Developer fixing a bug works test-first, so the reproduction becomes a scrip
 
 The owner decides. They ask in the chat ("explore the app"), or you add a reminder for your own identity when they ask, which needs the `schedule` permission:
 
-```powershell
+```sh
 crucible schedule add explore-weekly --name <name> --cron '0 6 * * 1' --note 'Explore <project> with crucible-explore.' --as <name>
 ```
 

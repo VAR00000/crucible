@@ -244,20 +244,21 @@ for (const width of [390,1440]) {
     try {
       assert.equal(await page.locator('#state').isVisible(),true);
       assert.match(await page.locator('#state').innerText(),/Release 2026\.01\.15\.2 · stable channel · 3fcb2e4 · activated 11:40/);
-      const banners = page.locator('#banners');
+      const list = page.locator('#warnings');
       // A stopped worker shows once it has lasted a minute (#958).
       await page.clock.runFor(61_000);
-      await banners.getByText('3 warnings',{exact:true}).click();
-      for (const warning of snapshot.banners) assert.ok(await banners.getByText(warning,{exact:false}).isVisible());
+      await page.getByRole('button',{name:'Notifications, 3 warnings',exact:true}).click();
+      for (const warning of snapshot.banners) assert.ok(await list.getByText(warning,{exact:false}).isVisible());
       await page.route('**/api/dashboard',route=>route.fulfill({json:{snapshot,signedIn:'session'}}));
       for (const warning of warnings.slice(1)) {
         snapshot.banners = health(warning);
         await page.clock.fastForward(2500);
         // The next poll brings the new worker warning, which shows once it has lasted a minute (#958).
-        for (let waited=0;waited<120_000&&!await banners.getByText(warning,{exact:false}).isVisible();waited+=5_000)
+        for (let waited=0;waited<120_000&&!await list.getByText(warning,{exact:false}).isVisible();waited+=5_000)
           await page.clock.runFor(5_000);
-        await banners.getByText(warning,{exact:false}).waitFor();
+        await list.getByText(warning,{exact:false}).waitFor();
       }
+      await page.getByRole('dialog',{name:'Notifications'}).getByRole('button',{name:'Close',exact:true}).click();
       await page.evaluate(key=>{location.hash='detail=m2&ticket='+key;},ticket.key);
       const body = page.locator('#sheet-body');
       await body.getByRole('tab',{name:'Evidence'}).click();
@@ -310,7 +311,7 @@ test('a phone worker refresh preserves focus and both disclosure states',async t
     next.banners = [...next.banners,'Fixture phone worker update received'];
     await page.route('**/api/dashboard',route=>route.fulfill({json:{snapshot:next,signedIn:'session'}}));
     await page.clock.fastForward(2500);
-    await page.getByText('Fixture phone worker update received').waitFor();
+    await page.locator('#warnings',{hasText:'Fixture phone worker update received'}).waitFor({state:'attached'});
     assert.equal(await first.evaluate(node=>document.activeElement===node),true);
     assert.equal(await rejections.first().getAttribute('open'),'');
     assert.equal(await rejections.nth(1).getAttribute('open'),null);
@@ -345,7 +346,7 @@ for (const width of [1440,390]) {
       await page.getByRole('heading',{name:'You are signed out'}).waitFor();
       assert.equal(await page.getByText(ruling).count(),0);
       assert.equal(await page.locator('#desktop').isVisible(),false);
-      assert.equal(await page.locator('.desk-case, .row-line, .graph-panel, #sheet-body > *').count(),0);
+      assert.equal(await page.locator('.desk-case, .row-line, .map-card > *, .map-stage button, #sheet-body > *').count(),0);
     } finally {await page.close();}
   });
 }
@@ -397,27 +398,34 @@ test('round 2: Needs you keeps the scroll inside an expanded ruling on a worker 
     next.banners = [...next.banners,'Fixture worker update received'];
     await page.route('**/api/dashboard',route=>route.fulfill({json:{snapshot:next,signedIn:'session'}}));
     await page.clock.fastForward(2500);
-    await page.getByText('Fixture worker update received').waitFor();
+    await page.locator('#warnings',{hasText:'Fixture worker update received'}).waitFor({state:'attached'});
     assert.ok(await ruling.isVisible());
     assert.equal(await ruling.evaluate(node=>node.scrollTop),scroll);
   } finally {await page.close();}
 });
 
-test('round 2: rotating Projects unmounts the previous graph both ways',async t=>{
+test('round 2: rotating Projects keeps one graph, laid out for the new size with its card open',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('desktop',{width:820,path:'/projects?project=fixture-toolkit'});
-  const full = page.locator('#graph-full');
+  const graph = page.getByRole('region',{name:'Project graph',exact:true});
+  const outside = () => graph.evaluate(root=>{const view = root.querySelector('.map-stage')!.getBoundingClientRect();
+    return [...root.querySelectorAll('.map-request, .map-line')].filter(node=>{const box = node.getBoundingClientRect();return box.left<view.left-1||box.right>view.right+1;}).length;});
   try {
-    const phone = await full.elementHandle();
-    await page.setViewportSize({width:1440,height:900});
-    await page.waitForFunction(node=>!node.isConnected,phone);
-    assert.equal(await full.count(),1);
-    assert.equal(await phone!.evaluate(node=>node.isConnected),false);
-    const desktop = await full.elementHandle();
-    await page.setViewportSize({width:820,height:900});
-    await page.waitForFunction(node=>!node.isConnected,desktop);
-    assert.equal(await full.count(),1);
-    assert.equal(await desktop!.evaluate(node=>node.isConnected),false);
+    await graph.locator('.map-ticket').first().waitFor();
+    const first = await graph.elementHandle();
+    await graph.locator('.map-line').first().click();
+    await graph.locator('.map-card').waitFor();
+    for (const size of [{width:1440,height:900},{width:390,height:844},{width:820,height:900}]) {
+      await page.setViewportSize(size);
+      await page.waitForFunction(width=>{const canvas = document.querySelector('.map-stage canvas') as HTMLCanvasElement;
+        return canvas.width===canvas.parentElement!.clientWidth*devicePixelRatio&&canvas.parentElement!.clientWidth<=width;},size.width);
+      assert.equal(await graph.count(),1);
+      assert.equal(await first!.evaluate(node=>node.isConnected),true,'the same graph');
+      assert.equal(await graph.locator('.map-card').isVisible(),true);
+      await graph.getByRole('button',{name:'Whole project'}).or(graph.locator('.map-stage')).first().waitFor();
+      await page.waitForTimeout(700);
+      assert.equal(await outside(),0,'nothing is cut off at '+size.width);
+    }
   } finally {await page.close();}
 });
 

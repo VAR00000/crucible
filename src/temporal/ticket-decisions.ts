@@ -177,7 +177,7 @@ export const vanishedVerifierHold=(reason:string):OwnerHold=>({kind:'decision',r
 
 export function vanishedDeveloperHold(run:TicketRun):OwnerHold{
   const name=run.owner.agent?.name??'Developer';
-  return {kind:'decision',reason:`The ${name} was interrupted ${vanishedDeveloperRuns} times without a result, each time by its process ending (a host restart or a stop). Its worktree and any work in it are kept.`,
+  return {kind:'decision',reason:`The ${name} was interrupted ${vanishedDeveloperRuns} times without a result, each time by its process ending (a host restart, a stop, or the system ending it, for example because memory ran out). Its worktree and any work in it are kept.`,
     ask:{question:'Run the Developer again in its retained worktree?',why:'Each run ended before it reported a result, so no result was lost.',
       suggestions:answers([{id:'',label:'Run the Developer again',recommended:true,consequence:'A new Developer run inspects and keeps the existing work and finishes the assignment.',
         amendment:'Owner: the previous Developer runs were interrupted. Inspect and keep the existing work in the worktree, then finish the assignment.'}])}};

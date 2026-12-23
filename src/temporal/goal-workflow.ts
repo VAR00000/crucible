@@ -8,7 +8,7 @@ import {specificFinding} from './outcome-reason.ts';
 import {staleControlRevision,type OutcomeControlRequest,type OutcomeControlResult,
   type OutcomeControlState,type PendingOutcomeAcknowledgement} from '../work/temporal-outcome-control.ts';
 import {expiredOwnerResponse,type FinalReviewAnswerResult,type RecheckRequest,type RecheckResult} from '../contracts/owner-hold.ts';
-import type {FinalReviewAnswer,FinalReviewHold,FinalReviewResult} from '../work/final-review.ts';
+import {undeliveredOutcomes,type FinalReviewAnswer,type FinalReviewHold,type FinalReviewResult} from '../work/final-review.ts';
 import type {AggregateOutcomeEvidence,AggregateReviewOutcome,prepareGoalIntegration} from './goal-preparation.ts';
 import type {TicketNeedCheck,TicketSupersessionAnswer,TicketSupersessionHold} from '../contracts/ticket-need.ts';
 import {checkGoalTicket,inconclusive,ticketCheckActivities,type TicketCheckResult} from './ticket-need-workflow.ts';
@@ -921,7 +921,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   if(remaining.every(outcome=>outcome.status==='Superseded'))return outcomes;
   const blocked=remaining.filter(outcome=>outcome.status==='Blocked').map(outcome=>
     `${outcome.key}: ${outcome.waiting?.reason??outcome.reason??(outcome.blockedBy?.length?'waits for blocked '+outcome.blockedBy.join(', '):'blocked without a recorded reason')}`);
-  const blockedFinding=`Aggregate review needs every outcome delivered; blocked: ${blocked.join('; ')}`;
+  const blockedFinding=`${undeliveredOutcomes}; blocked: ${blocked.join('; ')}`;
   if(finalChange&&(blocked.length||publicationAggregate&&'pass' in publicationAggregate))
     return {outcomes,aggregate:publicationAggregate??{pass:false,finding:blockedFinding}};
   if(terminalChange&&blocked.length)return {outcomes,aggregate:{pass:false,finding:blockedFinding}};

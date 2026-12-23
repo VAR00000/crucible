@@ -1,0 +1,1 @@
+- A request that says "only plan this, do not start it" is no longer started by a "proceed" on its scope, and a superagent does not start its settled plan until the owner says so (#1125).

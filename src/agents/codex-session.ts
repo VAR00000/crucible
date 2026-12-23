@@ -24,7 +24,7 @@ import {codexWorkspacePermission,qualifiedCodexPermissions,validateCodexPermissi
 import type {PreparedMvpHooks} from '../guard/mvp-native-hooks.ts';
 import {defaultHerdrCorePath} from './herdr-core-path.ts';
 
-export interface CodexSessionEnd {component:string;code:number|null;error?:Error}
+export interface CodexSessionEnd {component:string;code:number|null;signal?:NodeJS.Signals|null;error?:Error}
 export async function admitCodexWorkerViewer(binding:BackendBinding,getCurrent:()=>Promise<{modelId:string;reasoningEffort?:string}>,
  ready:(actual:{modelId:string;reasoningEffort?:string})=>void,show:()=>Promise<void>,unavailable:(error:unknown)=>void){
  const actual=await getCurrent();
@@ -264,12 +264,12 @@ export async function openCodexSession(options:CodexSessionOptions){
  // Observers can reject before the completion race is installed during setup.
  void completed.catch(()=>{});
  const own=(child:ChildProcess,name:string,required=true)=>{
-  const ended=(code:number|null,error?:Error)=>{
-   if(required)stopped({component:name,code,error});
+  const ended=(code:number|null,error?:Error,signal?:NodeJS.Signals|null)=>{
+   if(required)stopped({component:name,code,signal,error});
    else if(!lifetime.signal.aborted)options.record('native-viewer-exited',{id:options.id,code,error:error?.message});
   };
   child.once('error',error=>ended(-1,error));
-  child.once('close',code=>ended(code));
+  child.once('close',(code,signal)=>ended(code,undefined,signal));
   const identity=child.pid?processIdentity(child.pid):undefined;
   if(!child.pid||!identity)throw Error('Cannot establish native Codex process ownership');
   owned.push({child,identity});options.record(name,{id:options.id,childPid:child.pid,childIdentity:identity});

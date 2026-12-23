@@ -16,6 +16,12 @@ const ENFORCEMENT = {
   verifier:{short:'Verifier',label:'Verifier judges',plain:'judged by the reviewer',note:'No check covers this rule. The Verifier reads each change in its scope and reports it held or violated.'},
 };
 const RESULTS = {passed:'passed',fixed:'failed, then passed after the fix',flaky:'passed on retry (flaky)',failed:'failed','not run':'did not run'};
+// Integration runs the full tier again. Hosted CI runs once, on the change; integration carries its result over.
+const RUNS = {fast:'Every change',full:'Every change and at merge','hosted CI':'Every change'};
+const runGroup = check => check.kind==='remote CI' ? 'hosted CI' : check.tier;
+// The public canary branch holds the guide as soon as any release links to it; the stable branch gets it only with a stable release.
+const GUIDE = 'https://github.com/VAR00000/crucible/blob/canary/docs/RULES-AND-CHECKS.md';
+const guideLink = h => h('p',null,h('a',{href:GUIDE,target:'_blank',rel:'noreferrer',class:'desk-link'},'Rule or check? How to choose'));
 const plural = (count,word,many=word+'s') => count+' '+(count===1?word:many);
 const day = value => new Date(value).toLocaleDateString('en-GB',{day:'numeric',month:'short'});
 const sized = (element,property,value) => {element.style[property]=value;return element;};
@@ -66,6 +72,7 @@ function rulesTab(h,view,state,select) {
     h('p',null,h('button',{type:'button',class:'rules-pill',onclick:()=>select({rules:'health',rule:'',delivery:''})},
       'Last '+view.windowDays+' days: rules sent work back ',h('strong',null,String(view.summary.sentBack)),' '+(view.summary.sentBack===1?'time':'times')+' · ',
       h('strong',null,String(view.summary.worth)),' '+(view.summary.worth===1?'rule':'rules')+' worth a real check · see Health')),
+    guideLink(h),
     legend(h),
     h('div',{class:'rules-layout'},h('div',{class:'rules-grids'},grids.length?grids:h('p',{class:'muted'},'This project has no rules yet. Ask your superagent to record them.')),
       current?rulePage(h,view,current,state):null),
@@ -139,13 +146,14 @@ function healthTab(h,view,select) {
         h('p',{class:'muted'},'Checks catch it in seconds and every time. The Verifier catches what has no check yet, but it can miss things. More checks over time is the goal.'))),
     h('section',{class:'rules-card','aria-labelledby':'rules-checks-title'},h('h4',{id:'rules-checks-title'},'This project’s checks'),
       h('p',{class:'muted'},'From the project configuration, in run order · results from every run in the last '+view.windowDays+' days'),
+      guideLink(h),
       health.checks.length?h('div',{class:'rules-grid-wrap'},h('table',{class:'rules-grid rules-checks','aria-labelledby':'rules-checks-title'},
         h('thead',null,h('tr',null,h('th',{scope:'col'},'Check and tool'),h('th',{scope:'col'},'When'),h('th',{scope:'col',class:'rules-count'},'Runs'),
           h('th',{scope:'col',class:'rules-count'},'Failed → sent back'),h('th',{scope:'col',class:'rules-count'},'Flaky'),h('th',{scope:'col',class:'rules-count'},'Typical time'))),
         h('tbody',null,health.checks.map(check=>h('tr',null,
           h('th',{scope:'row'},h('span',null,check.name+' ',h('span',{class:'muted'},check.kind)),toolLine(h,check),
             check.proves?h('span',{class:'rules-proves'},'Proves '+check.proves):null),
-          h('td',null,check.kind==='remote CI'||check.tier==='full'?'At merge':'Every change'),
+          h('td',null,RUNS[runGroup(check)]),
           h('td',{class:'rules-count'},String(check.runs)),
           h('td',{class:'rules-count'},sized(h('span',{class:'rules-fail-bar'}),'width',(check.failures/maxFailures*40)+'px'),h('span',{'data-sent':check.failures?'true':undefined},String(check.failures))),
           h('td',{class:'rules-count'},String(check.flaky)),
@@ -190,7 +198,7 @@ function deliveriesTab(h,view,state,select) {
   return [h('ol',{class:'rules-deliveries'},view.deliveries.map(delivery=>{
     const open = state.checks===delivery.key, summary = checkSummary(delivery);
     const sent = delivery.rules.filter(rule=>rule.mark==='sent-back'||rule.mark==='changed');
-    let tier = '';
+    let group = '';
     return h('li',{class:'rules-card'},
       h('h4',null,h('code',null,delivery.label),' '+delivery.title,h('span',{class:'muted'},' · '+clock(delivery.deliveredAt)+' · '+plural(delivery.rounds,'round'))),
       delivery.rules.length?h('ul',{class:'rules-chips','aria-label':'Rules that applied'},delivery.rules.map(rule=>h('li',{'data-mark':rule.mark},h('code',null,rule.name),' '+MARKS[rule.mark].word)))
@@ -200,8 +208,9 @@ function deliveriesTab(h,view,state,select) {
         h('span',{class:'rules-pass'},summary.passed),h('span',null,summary.coverage),h('span',null,summary.mutation),
         h('span',{class:'rules-link'},open?'Hide checks':'Show checks and tools')),
       open?h('ul',{class:'rules-check-rows','aria-label':'Checks of '+delivery.label},delivery.checks.flatMap(check=>{
-        const head = check.tier!==tier ? h('li',{class:'rules-tier'},check.tier==='full'?'At merge (full)':'Every change (fast)') : null;
-        tier = check.tier;
+        const next = runGroup(check);
+        const head = next!==group ? h('li',{class:'rules-tier'},RUNS[next]+' ('+next+')') : null;
+        group = next;
         return [head,h('li',{'data-result':check.result},h('span',null,check.name+' ',h('span',{class:'muted'},check.kind)),toolLine(h,check),
           h('span',null,RESULTS[check.result]+(check.round?' (round '+check.round+')':'')+(check.runMs!==undefined?' · '+duration(check.runMs):'')))];
       })):null);

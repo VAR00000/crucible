@@ -75,9 +75,8 @@ if(!input.captures){
   mkdirSync(captures,{recursive:true});
   log('running the scripted day in the life (about 7 minutes)');
   const started=Date.now();
-  // The contained check owner needs CRUCIBLE_PROD_CHECKS off Windows, as for the day-in-the-life test.
   const child=storylineChild=spawn(process.execPath,['test/run-tests.ts','--test-name-pattern=three days','test/temporal/day-in-the-life.test.mjs'],
-    {cwd:root,stdio:['ignore','pipe','pipe'],env:{...plainEnv,PORTAL_WALK_CAPTURE:captures,...process.platform==='win32'?{}:{CRUCIBLE_PROD_CHECKS:'1'}}});
+    {cwd:root,stdio:['ignore','pipe','pipe'],env:{...plainEnv,PORTAL_WALK_CAPTURE:captures}});
   const chunks=[];
   child.stdout.on('data',chunk=>chunks.push(chunk));child.stderr.on('data',chunk=>chunks.push(chunk));
   const [code]=await once(child,'close');
@@ -146,7 +145,7 @@ context.on('response',response=>{if(response.status()>=400)record?.errors.push(`
 const page=context.pages()[0]??await context.newPage();
 watch(page);
 await page.goto(ownerLink(base,key,instance));
-await page.waitForFunction(()=>!document.documentElement.classList.contains('booting'));
+await page.locator('#boot').waitFor({state:'hidden'});
 
 /** Controls that change Factory state. The page is read-only (#976): owner actions go through the superagent chat. */
 const stateChanging=/^(?:start|stop|pause|resume|cancel|approve|reject|answer|reply|send|submit|re-?check|retry|integrate|merge|dispatch|delegate|proceed|skip|delete|remove|restart|grant|revoke|save|apply|land|accept|decline|continue)\b/i;
@@ -154,7 +153,7 @@ async function readOnlyControls(){
   const found=[];
   for(const path of ['/','/superagent']){
     await page.goto(base+path);
-    await page.waitForFunction(()=>!document.documentElement.classList.contains('booting'));
+    await page.locator('#boot').waitFor({state:'hidden'});
     await page.waitForTimeout(500);
     const tree=await page.locator('body').ariaSnapshot();
     for(const [,role,name] of tree.matchAll(/- (button|menuitem|switch|checkbox|textbox|combobox|radio) "([^"]*)"/g))
@@ -171,7 +170,9 @@ function truthOf(view){
   // A goal that waits for the owner is under Needs you, not in work in progress; Needs you and Delivered count tickets (one case per need, #977).
   // A goal whose tickets are all queued is under Up next.
   const queued=goal=>!!goal.outcomes?.length&&goal.outcomes.every(outcome=>outcome.state==='queued');
-  const working=view.running.filter(goal=>!goal.needsYou&&!queued(goal));
+  // One whose tickets are all delivered is under Delivered, also while its last stage still ends.
+  const landed=goal=>!!goal.outcomes?.length&&goal.outcomes.every(outcome=>outcome.state==='delivered');
+  const working=view.running.filter(goal=>!goal.needsYou&&!queued(goal)&&!landed(goal));
   const open=goal=>{const needs=(goal.needs??[]).filter(need=>!need.answered&&!need.deferred);return needs.length?needs:[{}];};
   const delivered=goal=>(goal.outcomes??[]).filter(outcome=>outcome.state==='delivered'&&at-Date.parse(outcome.deliveredAt??goal.endedAt)<86_400_000).length;
   const projects=view.projects.filter(project=>!project.archived).map(project=>({name:project.name,id:project.id,
@@ -203,7 +204,7 @@ function questionsOf(truth){
   return [
     '1. Which projects does the page show? For each: how many goals are in work in progress, how many items need you, and how many tickets were delivered in the last 24 hours (as the page counts them)?',
     '2. List every goal in work in progress with its stage, who works on it, how long in that stage, and what it waits for.'+(goals.length?' In particular:\n'+goals.join('\n'):''),
-    '3. Is any goal waiting on another goal to land? Which, and on which goal?',
+    '3. Does the page show that a goal waits for another goal to land? Which, and on which goal? (A title that mentions another goal does not count.)',
     '4. What needs you right now (goal titles), and where do you answer each?',
     `5. The superagent${truth.superagents.length>1?` ${truth.superagents[0].name}`:''}: its name, is it connected (can it reach you now), which chat, when did it last reach Crucible, what is it doing?`,
     '6. To answer a question or pause a goal, where do you go?',
@@ -227,7 +228,9 @@ Use the goal titles as the page shows them. Under confusions, list anything that
 
 // 4. Grading.
 // The page cuts a long title and ends it with an ellipsis; an answer may copy it that way.
-const titled=(a,b)=>norm(a)===norm(b)||/(?:…|\.\.\.)$/.test(String(a??'').trim())&&norm(a).length>20&&norm(b).startsWith(norm(a));
+// A row may add the ticket's tier after the title (" · light"); an answer may copy that too.
+const untiered=value=>String(value??'').trim().replace(/ · [a-z]+$/i,'');
+const titled=(a,b)=>[a,untiered(a)].some(said=>norm(said)===norm(b)||/(?:…|\.\.\.)$/.test(said)&&norm(said).length>20&&norm(b).startsWith(norm(said)));
 function grade(truth,answer){
   const rows=[],check=(section,field,expected,got,ok)=>rows.push({section,field,expected,got,ok:!!ok});
   if(!answer||typeof answer!=='object'){check('answer','json','a JSON object',answer,false);return rows;}
@@ -321,7 +324,7 @@ async function ask(text){
       run.problems.push(...controls.map(control=>'state-changing control: '+control));
       for(const path of ['/','/superagent']){
         await page.goto(base+path);
-        await page.waitForFunction(()=>!document.documentElement.classList.contains('booting'));
+        await page.locator('#boot').waitFor({state:'hidden'});
         await page.waitForTimeout(500);
         const file=join('shots',`${name}${path==='/'?'-now':'-superagent'}.png`);
         await page.screenshot({path:join(out,file),fullPage:true});

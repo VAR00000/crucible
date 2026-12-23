@@ -132,11 +132,11 @@ export function recordOwnerHold(state:string,goal:string,outcome:string|undefine
  * for every superagent event raised for it (#38). A refused start leaves the hold and its claim alone.
  */
 export async function ownerStartsPlan<T>(state:string,store:FactoryStore,id:string,dispatchAsIs:boolean,
-  start:(ownerStart:boolean)=>Promise<T>,by='owner'):Promise<T>{
+  start:()=>Promise<T>,by='owner'):Promise<T>{
   const before=store.intake(id);
   const waiting=!before.temporalAdmission&&!before.start&&!before.deliveryStartFailure;
   let started:T|undefined;
-  try{return started=await start(waiting);}
+  try{return started=await start();}
   finally{
     const asked=before.messages.at(-1),reply=store.intake(id).messages[before.messages.length-1];
     const answered=started!==undefined?!(started&&typeof started==='object'&&'caseHold' in started):

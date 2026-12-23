@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import './platform/local-app-data.ts';
 import {invocationSpendReport} from './runtime/invocation-cost.ts';
+import {openOnDesktop} from './platform/desktop-browser.ts';
 import {installedGit} from './platform/windows-long-paths.ts';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync,mkdirSync, readFileSync,statSync,writeFileSync } from 'node:fs';
@@ -22,6 +23,7 @@ import {openWorkerView} from './agents/herdr-view.ts';
 import {failedTurn,intakeReplyText,writeIntakeReply} from './work/intake-output.ts';
 import {requestedIssueLine,requestedIssueNotice,resolveRequestedIssue} from './project/tracker.ts';
 import {answeredQuestion,goAfterStart,openIntakeQuestion,retireIntake,retryOrigin} from './work/intake-workflow.ts';
+import {isStartWord} from './state/intake-question.ts';
 import {activeRelease,formatVersion,installationRelease,installedCommit,readPackageVersion} from './platform/release.ts';
 import {formatWhatsNew,fragmentNotes,precedingCommit,precedingVersion,readChangelog,releaseNotes,withFragmentNotes} from './install/changelog.ts';
 import {releaseVersion} from './contracts/release-version.ts';
@@ -46,14 +48,14 @@ import {applyInstallationEnvironment, distributionRoot, readInstallation, regist
   type Installation} from './platform/installation-profile.ts';
 
 import {watchCommand,type WatchCommand} from './superagent/watch-cli.ts';
-import {connectedChatBlocking,drainOwnerWakes,isConnectedSuperagentChat,readRemoteWriterRequests,WatchQueue,type ChatMatch} from './superagent/watch-queue.ts';
+import {connectedChatBlocking,drainOwnerWakes,isConnectedSuperagentChat,readRemoteWriterRequests,superagentInstalled,WatchQueue,type ChatMatch} from './superagent/watch-queue.ts';
 import type {RemoteWriterReport} from './agents/remote-writer.ts';
 import {leaseKinds,type LeaseKind} from './runtime/machine-leases.ts';
 import {machineLeasesEnabled} from './runtime/machine-lease-settings.ts';
 import type {LeaseCommand} from './runtime/lease-cli.ts';
 import type {SuperagentInvocation} from './superagent/superagent-cli.ts';
 import {SuperagentTokenPathError} from './superagent/superagent-queue.ts';
-import {assertSuperagentStartText,captureSuperagentStart,retainSuperagentStart,SuperagentStartRefused} from './superagent/superagent-start.ts';
+import {assertSuperagentStartText,captureSuperagentStart,planOnlyRefusal,retainSuperagentStart,SuperagentStartRefused} from './superagent/superagent-start.ts';
 import {chatCliAncestors,inSuperagentWake} from './platform/windows-job.ts';
 import {chatMarked,chatSessionIds} from './contracts/chat-cli.ts';
 import {redactCredentials,reportOutput} from './platform/report-output.ts';
@@ -91,6 +93,7 @@ const commands: Record<string, CommandSyntax> = {
   dismiss: {usage: ' <intake-id>', operands: [1,1]},
   land: {usage: ' <goal> (<base>..<tip> | --in-progress) [--outcome <key>]'+superagentUsage,operands:[1,2],options:['in-progress','outcome']},
   dashboard: {usage: ' [--no-open | --origin <origin> | --revoke | --ensure [--json] [--no-open]]', options: ['no-open','origin','revoke','ensure','json']},
+  tray: {usage: ' [on | off]'+superagentUsage, operands: [0,1]},
   'project archive': {usage: ' <project-id>', operands: [1,1]},
   'project unarchive': {usage: ' <project-id>', operands: [1,1]},
   'project remove': {usage: ' <project-id> [--dry-run] [--json] [--confirm <project-id>] [--remove-identity <name>[,<name>]] [--discard-unlanded]'+superagentUsage,
@@ -105,8 +108,8 @@ const commands: Record<string, CommandSyntax> = {
   release: {usage: ' [project.json]', operands: [0,1]},
   'promote-lesson': {usage: ' [project.json] <line-or-text>', operands: [1,2]},
   run: {usage: ' --intake <intake-id> [--event <id> --reason <text>]'+superagentUsage, options: ['intake','event','reason'], requires: 'intake'},
-  pause: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]\n       crucible pause [--timeout <seconds>] [--state <directory>]...   (the whole Factory, owner only)', operands: [2,3], options: ['intake'], requires: 'intake'},
-  resume: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]\n       crucible resume [--state <directory>]...   (the whole Factory, owner only)', operands: [2,3], options: ['intake'], requires: 'intake'},
+  pause: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]\n       crucible pause [--timeout <seconds>] [--state <directory>]...   (the whole Factory: the owner, or --as <name> with owner authority for all projects)', operands: [2,3], options: ['intake'], requires: 'intake'},
+  resume: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]\n       crucible resume [--state <directory>]...   (the whole Factory: the owner, or --as <name> with owner authority for all projects)', operands: [2,3], options: ['intake'], requires: 'intake'},
   cancel: {usage: ' --intake <intake-id> [outcome]', operands: [0,1], options: ['intake'], requires: 'intake'},
   amend: {usage: ' --intake <intake-id> <revision> <request-id> <message.txt> [outcome]', operands: [3,4], options: ['intake'], requires: 'intake'},
   recheck: {usage: ' --intake <intake-id> [<outcome>] [--event <id> --reason <text>]'+superagentUsage, operands: [0,1], options: ['intake','event','reason'], requires: 'intake'},
@@ -136,7 +139,9 @@ const commands: Record<string, CommandSyntax> = {
     operands:[1,1],requires:'tool',options:['tool','project','goal','events','daily-check','keep-skill','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
       'launcher','launcher-cwd','launcher-protocol',...wakeLimitOptions,'json']},
   'superagent refresh-skill': {usage:' --tool <codex|claude|copilot>'+jsonUsage,requires:'tool',options:['tool','json']},
-  'superagent connect': {usage:' --session <name> [--accept-messages] --as <name>'+jsonUsage,requires:'as',options:['session','accept-messages','json']},
+  'superagent connect': {usage:' [--session <chat name>] [--accept-messages] [--confirm <name>] --as <name>'+jsonUsage,requires:'as',options:['session','accept-messages','confirm','json']},
+  'superagent reopen': {usage:' [on|off]'+superagentUsage+jsonUsage,operands:[0,1],options:['json']},
+  'superagent open': {usage:' <name>',operands:[1,1]},
   'superagent list': {usage:superagentUsage+jsonUsage,options:['json']},
   'superagent remove': {usage:' <name>'+jsonUsage,operands:[1,1],options:['json']},
   'superagent permissions': {usage:' <name> [--grant <a,b>] [--revoke <a,b>] [--project <id>|"*"] [--reason <text> --as <name> [--confirm <name>]]'+jsonUsage,operands:[1,1],options:['grant','revoke','project','reason','confirm','json']},
@@ -211,8 +216,11 @@ function showUsage(command?: string, error?: string): never {
     ['Usage: crucible [command] [--state <directory>]','crucible --help',...lines].join('\n');
   const direct = command==='watch'||command==='watch register'
     ? '\nFor a direct command, put --command <executable> -- <arg> [args...] last.' :
-    command==='superagent install'?'\nReinstall with the same tool and scope to refresh the identity’s skills. Pass fixed launcher arguments after --.':
-    command==='superagent connect'?'\nIn the owner context, connect reads the selected identity’s stored token when the environment token is unset.':
+    command==='superagent install'?'\nReinstall with the same tool and scope to refresh the identity’s skills, and with --launcher to change how it is woken. Pass fixed launcher arguments after --.':
+    command==='superagent connect'?'\nRun it inside the chat: it finds the chat by its session ID, so --session is only needed from elsewhere. A chat that already is another identity needs --confirm <name> to be this one as well.'+
+      '\nIn the owner context, connect reads the selected identity’s stored token when the environment token is unset.':
+    command==='superagent reopen'?'\nOne switch for all superagents, now and later. When you open Herdr after a restart of the computer or of Herdr, each connected chat that was lost opens again in its tab.':
+    command==='superagent open'?'\nOpens the superagent’s connected chat in this terminal, as the same conversation with the options it was started with.':
     command==='setup status'?'\nUse --verify-checks in the owner context after saving approved local checks.':
     command==='intake'?'\nIn a superagent chat, use --as <name> to dispatch with the identity’s project grant.':'';
   writeFileSync(error?2:1, (error ? error+'\n' : '')+usage+direct+'\n');
@@ -288,7 +296,6 @@ function parseCommandLine(input: string[]) {
     if (found.length>1) fail('Choose one of '+found.map(flag => '--'+flag).join(', ')+'.');
   }
   if (spec.requires&&!options.has(spec.requires)) fail('--'+spec.requires+' is required.');
-  if (name==='superagent connect'&&!options.has('session')) fail('--session is required.');
   if (name==='setup status'&&options.has('verify-checks')&&options.has('as')) fail('--verify-checks requires the owner context.');
   if (name==='remote-run started'&&!options.has('session')) fail('--session is required.');
   if (name==='remote-run failed'&&!options.has('reason')) fail('--reason is required.');
@@ -324,6 +331,7 @@ function parseCommandLine(input: string[]) {
   const limit = name==='status'&&!options.has('intake') ? 0 : max;
   if (operands.length<min||operands.length>limit||operands.includes(''))
     fail('Unexpected or missing positional arguments.');
+  if(name==='tray'&&operands.length&&!['on','off'].includes(operands[0]!))fail('Choose on or off.');
   if(name==='cleanup'&&options.has('scratch')&&operands.length)
     fail('Use --scratch without a project file.');
   if(name==='land'&&options.has('in-progress')===(operands.length===2))
@@ -384,7 +392,7 @@ const missingIntakeIdentity='Intake without --as would act as owner. Use --as <n
 const ownerControlCommands=new Set(['intake','submit','delegate','send','amend','pause','resume','cancel','retry','narrow','recheck','run','discard','dismiss','land',
   'revoke','continue-dependants','notify handled','schedule pause','schedule resume',
   'superagent answer','superagent permissions','superagent remove','superagent limits','superagent scope','superagent reset-session',
-  'superagent pause','superagent resume','schedule add','schedule remove','watch register','watch unregister','remote-run cancel-request','project archive','project unarchive','project remove','promote-lesson']);
+  'superagent pause','superagent resume','superagent reopen','schedule add','schedule remove','watch register','watch unregister','remote-run cancel-request','project archive','project unarchive','project remove','promote-lesson']);
 /** Why a chat counts as the connected one, in the owner's words (#42). */
 const chatMatchReason=(blocking:{name:string;match:ChatMatch}|undefined)=>{
   if(!blocking)return '';
@@ -496,7 +504,9 @@ if(installationControl){
 }
 // --yes on an ask-first environment check is the owner's go, which a connected superagent chat cannot give (#615).
 const ownerGoCommand=commandName==='env check'&&options.has('yes');
-if((ownerControlCommands.has(commandName)||ownerGoCommand)&&!asSuperagent){
+// Another launcher for an installed identity runs with that identity's token and ends a waking pause (#1090).
+const relaunchCommand=commandName==='superagent install'&&options.has('launcher');
+if((ownerControlCommands.has(commandName)||ownerGoCommand||relaunchCommand)&&!asSuperagent){
   // A connected superagent chat acts through its scoped identity. Goal control, hold answers and permission changes
   // without --as would act as owner, whatever the person typed in the chat (#767). The owner uses the dashboard or a
   // terminal outside the connected chat. Claude Code, Codex and Copilot CLI mark their shell tools (chat-cli.ts),
@@ -512,7 +522,7 @@ if((ownerControlCommands.has(commandName)||ownerGoCommand)&&!asSuperagent){
     const connected=(...args:Parameters<typeof isConnectedSuperagentChat>)=>{
       try{return isConnectedSuperagentChat(...args);}catch(error){if(marked)throw error;return false;}
     };
-    if(states.some(item=>connected(item,sessionIds))){
+    if(states.some(item=>connected(item,sessionIds))&&(!relaunchCommand||states.some(item=>superagentInstalled(item,args[2]!)))){
       let ancestors:{pid:number;identity:string}[]=[];
       // Without the helper only the markers decide, as before.
       try{ancestors=chatCliAncestors(process.pid);}
@@ -542,6 +552,16 @@ const root = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../' : '..
 let superagentContext:SuperagentInvocation|undefined,delegatedOwner:SuperagentInvocation|undefined;
 /** Who the audit names for an owner action: the identity acting with delegated owner authority, else the owner (#828). */
 const ownerActor=()=>delegatedOwner?.actor.name??'owner';
+/** A plan that came back because a teammate has its ticket has a new revision, so the refusal names the owner's command that starts it anyway (#1113). */
+async function startPlan<T>(store:FactoryStore,id:string,start:()=>Promise<T>):Promise<T>{
+  try{return await start();}
+  catch(error){
+    const {PlanReturned}=await import('./work/goal-dependencies.ts'),plan=store.intake(id);
+    if(!superagentContext&&error instanceof PlanReturned&&plan.messages.at(-1)?.content===error.message)
+      error.message+=`\nTo start it anyway: crucible delegate ${id} ${plan.revision}${stateOption!==undefined?` --state "${state}"`:''}`;
+    throw error;
+  }
+}
 /**
  * Checks every file a delegated owner command names for credentials, as the handlers will read them: the raw text and,
  * for JSON, the decoded text, so an escaped token (\uXXXX) is caught too, and without NULs (UTF-16 text read as UTF-8).
@@ -701,8 +721,9 @@ if(commandName.startsWith('setup ')){
     const recorded=(fields:string[]|undefined)=>fields===undefined?'':fields.length?' The stored project record now matches it ('+fields.join(', ')+').':
       ' The stored project record already matched it.';
     if(commandName==='setup sync'){
-      const {file,fields}=syncSetupRecord(state,selector);
-      writeFileSync(1,output().text(fields.length?'Updated the stored project record from '+file+' ('+fields.join(', ')+').':
+      const {file,fields,moved}=await syncSetupRecord(state,selector);
+      writeFileSync(1,output().text(moved?`Moved project ${moved.id} from ${moved.from} to ${moved.to}. Its goals and settings came along. `+
+        'If a superagent may start work for it, approve that again: crucible setup status names the command.':fields.length?'Updated the stored project record from '+file+' ('+fields.join(', ')+').':
         'The stored project record already matches '+file+'.')+'\n');
     }else{
       const {file,synced,note,warning}=await writeSetupSettings(state,selector,commandName,args.slice(commandName.split(' ').length),options,commandArgs);
@@ -740,6 +761,26 @@ if(startupCommand==='dashboard'&&options.has('ensure')){
     const message=error instanceof Error?error.message:String(error);
     if(jsonOutput)console.log(output().json({status:'error',state,message}));
     else console.error(message);
+    process.exitCode=1;
+  }
+  process.exit();
+}
+if(startupCommand==='tray'){
+  try{
+    if(process.platform!=='win32')throw Error('The tray icon needs Windows. On Linux, crucible doctor shows whether the dashboard runs.');
+    const {createInstallerSystem}=await import('./install/installer-system.ts');
+    const {trayInstalled,turnTrayOff,turnTrayOn}=await import('./dashboard/dashboard-tray.ts');
+    const host=createInstallerSystem({}),choice=args[1];
+    if(choice===undefined)console.log(trayInstalled(host,state)?'The tray icon is on. Turn it off with crucible tray off.':'The tray icon is off. Turn it on with crucible tray on.');
+    else if(choice==='off'){turnTrayOff(host,state);console.log('The tray icon is off.');}
+    else{
+      if(!existsSync(join(state,'factory.sqlite')))throw Error('No Factory state found at '+state);
+      const {running}=turnTrayOn(host,state,distributionRoot);
+      console.log((running?'The tray icon is on, now and at every sign-in.':'The tray icon is on. It appears the next time you sign in to Windows.')+
+        ' Windows may put it behind the ^ arrow next to the clock: drag it onto the taskbar to keep it in sight.');
+    }
+  }catch(error){
+    console.error(error instanceof Error?error.message:String(error));
     process.exitCode=1;
   }
   process.exit();
@@ -1082,6 +1123,8 @@ try {
       if(requested)console.error(`Preview listening at ${preview.url}`);
       link=preview.link;
     }else{
+      if((await import('./worker-ownership.ts')).activationInProgress())
+        throw Error('Crucible is being updated. The dashboard starts again when the update is done.');
       const key=ownerKey(dashboardCredentials(state));
       const result=await ensureDashboard(state,{force:true});
       if(!result)throw Error('The dashboard could not start. Check its selected port with crucible doctor.');
@@ -1091,7 +1134,11 @@ try {
       link=ownerLink(requested??ownerOrigin(state,result.port),key,result.instance);
     }
     console.log(link);
-    if(origin===undefined&&!options.has('no-open'))spawn('cmd.exe',['/d','/c','start','',link],{detached:true,stdio:'ignore',windowsHide:true}).unref();
+    if(origin===undefined&&!options.has('no-open')){
+      if(process.platform==='win32')spawn('cmd.exe',['/d','/c','start','',link],{detached:true,stdio:'ignore',windowsHide:true}).unref();
+      // The page offers the sign-in; the printed link signs in at once.
+      else await openOnDesktop(new URL('/',link).href);
+    }
   } else if (command === 'open') {
     const intake=store.intakes().find(item=>item.id===args[1]);
     if(intake?.temporalAdmission){const {openGoalWorkers}=await import('./work/goal-workers.ts');console.log(output().json(await openGoalWorkers(store,intake.id),2));}
@@ -1110,7 +1157,6 @@ try {
     const uncommitted=uncommittedProjectFile(project.repo,file,project.target);
     if(uncommitted)console.error(output().text(
       `Warning: ${JSON.stringify(uncommitted.path)} differs from the committed version on ${project.target}. Commit it to align the project file with the delivery branch.`));
-    if(!start)(await import('./dashboard/dashboard-actions.ts')).rememberProjectFile(state,project.id,file);
     const previous = args[3] ? store.intake(args[3]) : undefined;
     if(start&&previous)(await import('./superagent/superagent-start.ts')).retrySuperagentStart(state,start,previous);
     const retried = options.get('retry-from');
@@ -1123,7 +1169,7 @@ try {
     }
     if(branch&&(previous||retried))throw Error('Choose a delivery branch only on a fresh request. Replies and retries keep their branch.');
     if(issueOption!==undefined&&(previous||retried))throw Error('Name an existing issue only on a fresh request. Replies and retries keep the goal\'s link.');
-    const requestedIssue=issueOption===undefined?undefined:resolveRequestedIssue(project,issueOption);
+    const requestedIssue=issueOption===undefined?undefined:await resolveRequestedIssue(project,issueOption);
     const retryId=retried?.match(/^([^/]+)\/(.+)$/)?.[1];
     const prior=(previous??(retryId?store.intake(retryId):undefined))?.temporalProject;
     const retainedProject=prior?.delivery?await deliveryProject(store,project,undefined,prior,!!retried):project;
@@ -1132,7 +1178,12 @@ try {
     if (previous?.dashboardDismissedAt) throw Error('This conversation has been closed. Start a new intake.');
     if (previous?.projectConfigFile && previous.projectConfigFile.toLowerCase() !== project.configFile?.toLowerCase())
       throw new Error(`Continue this conversation with its project file ${previous.projectConfigFile}`);
+    // The owner kept the start of a plan-only request, so what a superagent writes there starts nothing (#1125).
+    const kept=previous&&!previous.temporalAdmission&&delegatedOwner?planOnlyRefusal(store,delegatedOwner.actor,previous):undefined;
+    if(kept&&previous!.ready&&isStartWord(message))throw new SuperagentStartRefused(kept);
     ensureTemporalRoute(store, project);
+    // Recorded only once the request is known to belong to the project, so a refused one changes nothing (#1045).
+    if(!start)(await import('./dashboard/dashboard-actions.ts')).rememberProjectFile(state,project.id,file);
     {
       const continuing=previous?.temporalAdmission?.runId&&!!openIntakeQuestion(previous);
       if (previous && (!store.temporalRouteForIntake(previous.id) || !continuing && (previous.native&&!(previous.caseHold&&previous.native.input?.completed) || previous.job ||
@@ -1177,7 +1228,8 @@ try {
       } else if (continuing) {
         intake = store.continueIntakePlanning(intake.id,intake.revision,message,selected,backend??null);
       } else if (!intake.pending) {
-        intake = store.requestIntakeMessage(intake.id, message, { revision: intake.revision, backend: backend ?? null, project:selected });
+        intake = store.requestIntakeMessage(intake.id, message, { revision: intake.revision, backend: backend ?? null, project:selected,
+          ...(start||kept?{superagent:{key:`intake --as ${(superagentContext??delegatedOwner)!.actor.name}`,start:!kept}}:{}) });
       } else if (!intake.temporalProject || (intake.temporalBackend === undefined && !intake.temporalTurnInvocation)) {
         intake = store.updateIntake(intake.id, intake.revision, {
           temporalProject: intake.temporalProject ?? project,
@@ -1211,7 +1263,7 @@ try {
       if (result.ready && result.start && !result.temporalAdmission) {
         // A settled brief the human asked to have built starts at once, as in the native Orchestrator.
         const { delegateSelectedTemporalIntake } = await import('./work/temporal-delegation.ts');
-        const receipt = await delegateSelectedTemporalIntake(store, state, result.id, result.revision, yoloFlag);
+        const receipt = await startPlan(store, result.id, () => delegateSelectedTemporalIntake(store, state, result.id, result.revision, yoloFlag));
         printReply({ ...visible, started: receipt, next: `crucible status --intake ${result.id}${stateSuffix}` });
       } else if(result.temporalAdmission){
         const {temporalConversationStatus}=await import('./work/temporal-assignment-status.ts');
@@ -1242,11 +1294,11 @@ try {
     const actingAs=(superagentContext??delegatedOwner)?.actor.name;
     const reachWarnings=actingAs?await (await import('./superagent/superagent-start-reach.ts')).checkIdentityReach(state,actingAs):[];
     for(const line of jsonOutput?[]:reachWarnings)console.error(output().text(line));
-    const dispatchAsIs=options.has('dispatch-as-is'),delegate=(ownerStart:boolean)=>
-      delegateSelectedTemporalIntake(store,state,args[1]!,revision,yoloFlag,dispatchAsIs,ownerStart);
+    const dispatchAsIs=options.has('dispatch-as-is'),delegate=()=>
+      delegateSelectedTemporalIntake(store,state,args[1]!,revision,yoloFlag,dispatchAsIs,!superagentContext);
     // The owner's start (dashboard or terminal) answers the plan's planning hold (#38).
     const {ownerStartsPlan}=await import('./superagent/superagent-actions.ts');
-    const delegated=superagentContext?await delegate(false):await ownerStartsPlan(state,store,args[1]!,dispatchAsIs,delegate,ownerActor());
+    const delegated=await startPlan(store,args[1]!,()=>superagentContext?delegate():ownerStartsPlan(state,store,args[1]!,dispatchAsIs,delegate,ownerActor()));
     console.log(output().json(reachWarnings.length&&delegated&&typeof delegated==='object'&&!Array.isArray(delegated)?{...delegated,warnings:reachWarnings}:delegated,2));
   } else if (temporalIntakeCommand) {
     const intake = options.get('intake')!;
@@ -1268,10 +1320,12 @@ try {
         const reachWarnings=delegatedOwner?await (await import('./superagent/superagent-start-reach.ts')).checkIdentityReach(state,delegatedOwner.actor.name):[];
         if(!jsonOutput)for(const line of reachWarnings)console.error(output().text(line));
         try {
-          const started = await delegateSelectedTemporalIntake(store, state, intake, plan.revision, yoloFlag);
+          const started = await startPlan(store, intake, () => delegateSelectedTemporalIntake(store, state, intake, plan.revision, yoloFlag, false, !delegatedOwner));
           console.log(output().json({engine:'temporal',intake,worker:'ready',started,...(reachWarnings.length?{warnings:reachWarnings}:{})},2));
         } catch (error) {
-          throw new Error(`${error instanceof Error ? error.message : String(error)}\nThe start was not issued. Once the cause is fixed, run crucible run --intake ${intake} again, or crucible delegate ${intake} ${plan.revision}.`);
+          // A plan that came back with a question is not started by the same command again.
+          if (error instanceof (await import('./work/goal-dependencies.ts')).PlanReturned) throw error;
+          throw new Error(`${error instanceof Error ? error.message : String(error)}\nThe start was not issued. Once the cause is fixed, run crucible run --intake ${intake} again, or crucible delegate ${intake} ${store.intake(intake).revision}.`);
         }
       } else if (!restored) {
         throw new Error('Worker recovery needs a retained intake admission or issued planning turn on the selected Temporal route. A settled plan that has not started is started with crucible delegate <intake-id> <revision>; discard a draft that cannot start and send the request again.');
@@ -1493,7 +1547,7 @@ try {
         await new GitDelivery().target(selected);
         if (!store.temporalRouteForRepository(project.repo)) throw new Error('The Temporal repository route changed during submission');
         const capturedBrief={outcome:brief.outcome,acceptance:brief.acceptance,dependencies,effect:brief.effect};
-        const requestedIssue=issueOption===undefined?undefined:resolveRequestedIssue(project,issueOption);
+        const requestedIssue=issueOption===undefined?undefined:await resolveRequestedIssue(project,issueOption);
         intake = start ? retainSuperagentStart(store,state,{...start,project:selected},brief.outcome,capturedBrief,requestedIssue)
           : store.createIntake(project.id,brief.outcome,{brief:capturedBrief,project:selected,requestedIssue});
       }catch(error){await discardCreatedDelivery(store,selected);throw error;}

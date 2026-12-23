@@ -1,7 +1,10 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
+import {existsSync,lstatSync,mkdtempSync,readFileSync,readlinkSync,rmSync,statSync,writeFileSync,mkdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test} from 'node:test';
-import {offerHerdrCore,offerTemporalCli,parseWhoami,windowsAdmin as admin} from '../src/install/windows-admin.ts';
+import {installLinuxHerdrCore,offerHerdrCore,offerTemporalCli,parseWhoami,temporalCliPath,windowsAdmin as admin} from '../src/install/windows-admin.ts';
 import type {Row} from '../src/install/installer.ts';
 
 const standard='"BUILTIN\\Users","Alias","S-1-5-32-545","Mandatory group"\n"Mandatory Label\\Medium Mandatory Level","Label","S-1-16-8192","Mandatory group"\n';
@@ -97,7 +100,7 @@ test('Herdr Core install prompts, honors no, --yes and --dry-run',async()=>{
  await offerHerdrCore(m.system,{yes:true},deps);
  m=make();m.system.run=()=>({ok:true});
  await offerHerdrCore(m.system,{yes:true},deps);
- await offerHerdrCore({...make().system,platform:'linux'},{yes:true},deps);
+ await offerHerdrCore({...make().system,platform:'darwin'},{yes:true},deps);
  assert.equal(installed.length,2);
 });
 
@@ -117,4 +120,36 @@ test('Temporal CLI is offered only for a loopback existing server and prints the
  m=make();
  await offerTemporalCli(m.system,{address:'127.0.0.1:7233',namespace:'default'},'/state',{dry:true,yes:true},install);
  assert.equal(installed.length,1);assert.match(m.printed[0]!,/^Would offer to install Temporal CLI/);
+});
+
+test('Linux offers Herdr Core and the Temporal CLI for this user, in Linux words',async()=>{
+ const installed:string[]=[],deps={path:'/tmp/nonexistent-herdr/herdr-core',install:async(directory:string)=>{installed.push(directory);return 'updated';}};
+ let m=make();m.system.platform='linux';
+ await offerHerdrCore(m.system,{ask:true},deps);
+ assert.match(m.asked[0]!,/^Install Herdr Core \d+\.\d+\.\d+ for your user into \/tmp\/nonexistent-herdr\? \[no\]$/);
+ assert.deepEqual(installed,['/tmp/nonexistent-herdr']);
+ m=make();m.system.platform='linux';
+ await offerTemporalCli(m.system,{address:'127.0.0.1:7240',namespace:'default'},'/state',{yes:true},async exe=>{installed.push(exe);});
+ assert.equal(installed[1],temporalCliPath(m.system.env,'linux'));
+ assert.match(installed[1]!,/temporal-cli[\\/]temporal$/);
+ assert.match(m.printed[0]!,/server start-dev --port 7240/);
+ assert.doesNotMatch(m.printed.join(),/Windows|\.exe/);
+});
+
+test('installing Herdr Core on Linux adds only its own file and never replaces one',{skip:process.platform==='win32'&&'a Linux file layout with symlinks'},async t=>{
+ const base=mkdtempSync(join(tmpdir(),'crucible-herdr-linux-'));
+ t.after(()=>rmSync(base,{recursive:true,force:true}));
+ const bin=join(base,'bin');
+ mkdirSync(bin);
+ writeFileSync(join(bin,'other-program'),'kept');
+ const download=async(directory:string)=>{mkdirSync(directory,{recursive:true});writeFileSync(join(directory,'hc'),'core');return 'updated';};
+ assert.equal(await installLinuxHerdrCore(bin,{},download),'updated');
+ assert.equal(readFileSync(join(bin,'herdr-core'),'utf8'),'core');
+ assert.equal(statSync(join(bin,'herdr-core')).mode&0o777,0o755);
+ assert.equal(readlinkSync(join(bin,'hc')),'herdr-core');
+ assert.equal(readFileSync(join(bin,'other-program'),'utf8'),'kept');
+ writeFileSync(join(bin,'herdr-core'),'mine');
+ await assert.rejects(installLinuxHerdrCore(bin,{},download),/EEXIST/);
+ assert.equal(readFileSync(join(bin,'herdr-core'),'utf8'),'mine');
+ assert.ok(existsSync(join(bin,'hc'))&&lstatSync(join(bin,'hc')).isSymbolicLink());
 });

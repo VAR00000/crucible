@@ -71,9 +71,11 @@ const bannerReasons={generic:'The dashboard raised a warning.',temporal:'Tempora
   'chat-unreachable':'A superagent chat is unreachable.','chat-missed':'Events never reached a superagent chat.'};
 /** A chat send that failed because its session no longer answers, even after resolving the recorded session ID. */
 export const chatSessionMissing=(failure?:string|null)=>!!failure&&/ not found\./.test(failure);
+/** Of those, a session that is gone, so nobody reads what waits for it. One that only shares its name with others gets it all after a rename (#1043). */
+export const chatSessionLost=(failure?:string|null)=>chatSessionMissing(failure)&&!/ open sessions have that name/.test(failure!);
 /** One warning for the whole chat instead of one pick-up escalation per undelivered event. */
 export const chatUnreachableLine=(name:string,failure:string)=>
-  `Superagent ${name} chat is unreachable. ${failure} Reconnect it from the chat with: crucible superagent connect --session "<current name>" --as ${name}`;
+  `Superagent ${name} chat is unreachable. ${failure} Reconnect it from the chat with: crucible superagent connect --as ${name}`;
 /** Subscribed events older than the pick-up time that a connected chat was never sent (public #83), for doctor and the Superagent page. */
 export function chatMissedLine(name:string,events:string[]){
   const shown=events.slice(0,5).join(', ')+(events.length>5?`, and ${events.length-5} more`:'');

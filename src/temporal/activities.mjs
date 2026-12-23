@@ -1543,17 +1543,21 @@ async function readResume(invocation,workflowId,bindNativeSession,signal){
       throw Error('Resume found native execution evidence without its retained manifest');
     return {paused,cancelled,checkpoint};
   }
-  const requiredNativeBinding=()=>{
+  const requiredNativeBinding=(grown=false)=>{
     const provider=nativeResumeProvider(invocation);
     if(!bindNativeSession||cancelled||!provider||!invocation.nativeResume?.required)return undefined;
     const binding=invocation.nativeResume;
     const path=join(binding.directory,'invocation.json');
     if(!existsSync(path))throw ApplicationFailure.nonRetryable('Required native predecessor manifest is unavailable','NativeResumeCheckpoint');
     const previous=JSON.parse(readFileSync(path,'utf8'));
-    if(previous.id!==binding.invocation||previous.directory!==binding.directory||previous.cwd!==invocation.cwd||
-       nativeResumeProvider(previous)!==provider||!isDeepStrictEqual(requireStoppedNativeBinding(adapter,previous,provider),binding))
-      throw ApplicationFailure.nonRetryable('Native predecessor no longer matches the retained resume binding','NativeResumeCheckpoint');
-    return binding;
+    const refuse=()=>{throw ApplicationFailure.nonRetryable('Native predecessor no longer matches the retained resume binding','NativeResumeCheckpoint');};
+    if(previous.id!==binding.invocation||previous.directory!==binding.directory||previous.cwd!==invocation.cwd||nativeResumeProvider(previous)!==provider)refuse();
+    const current=requireStoppedNativeBinding(adapter,previous,provider);
+    if(isDeepStrictEqual(current,binding))return binding;
+    // Codex adds to its rollout before it reports the session. The bound history must still be in it.
+    if(!grown||provider!=='codex'||!isDeepStrictEqual({...current,codexRollout:undefined},{...binding,codexRollout:undefined}))refuse();
+    try{readCodexResumeRollout(binding.path,binding.session,invocation.cwd,binding.codexRollout);}catch{refuse();}
+    return current;
   };
   const cancelledBeforeStartup=!exceedsWindowsComponentLimit(invocation.directory)&&invocationStartupDecision(invocation)==='cancel';
   if(cancelledBeforeStartup&&existsSync(manifest))
@@ -1598,9 +1602,13 @@ async function readResume(invocation,workflowId,bindNativeSession,signal){
   if((await adapter.observe(retained)).state==='running')throw Error('Resume cannot replace a live writer');
   let nativeResume;
   const provider=nativeResumeProvider(actual);
+  // Claude reports its session before the transcript exists; without one there is nothing to continue, and the role starts afresh.
   const checkpointFiles=provider==='codex'?['native-checkpoint.json','native-context-source.json','native-ui-ready.json']:
-    ['native-checkpoint.json','native-session.json'];
-  if(bindNativeSession&&!cancelled&&provider&&
+    provider==='claude'?['native-checkpoint.json']:['native-checkpoint.json','native-session.json'];
+  // A continuation that ended before it reported its session continues where its predecessor stopped, which is read again (#1120).
+  if(bindNativeSession&&!cancelled&&provider&&actual.nativeResume?.required&&!existsSync(join(actual.directory,'native-checkpoint.json')))
+    nativeResume=requiredNativeBinding(true);
+  else if(bindNativeSession&&!cancelled&&provider&&
      (actual.nativeResume?.required||checkpointFiles.some(file=>existsSync(join(actual.directory,file)))||
       provider==='copilot'&&stoppedCopilotJournalShowsWork(actual.nativeResume?.session??actual.id)))
     nativeResume=requireStoppedNativeBinding(adapter,actual,provider);

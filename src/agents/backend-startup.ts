@@ -36,7 +36,7 @@ export async function resolveAdmissionBackend(store:FactoryStore,project:Project
   selection&&matchesQualifiedRoles(selection,configuration));
  const selection=qualified??{configuration,commands:configuration
   ?await qualifyBackendCommands(configuration,app,project.repo,[{cwd:project.repo,snapshot,foreground:false}],{inspect})
-  :{copilot:{executable:process.env.COPILOT_EXECUTABLE??'copilot.exe',args:[]}}};
+  :{copilot:{executable:process.env.COPILOT_EXECUTABLE??(process.platform==='win32'?'copilot.exe':'copilot'),args:[]}}};
  return {...withPermissionOverride(selection,permissions.yolo,permissions),admitted:true};
 }
 

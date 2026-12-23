@@ -21,7 +21,7 @@ export function refreshFlakes(command = gh, now = Date.now()) {
   try {
     for (const run of runs) {
       const artifacts = pages(`repos/${repo}/actions/runs/${run.id}/artifacts`).flatMap(page => page.artifacts)
-        .filter(artifact => !artifact.expired && /^test-flakes-(?:suite|fast)-\d+-attempt-\d+$/.test(artifact.name));
+        .filter(artifact => !artifact.expired && /^test-flakes-(?:suite|fast|linux)-\d+-attempt-\d+$/.test(artifact.name));
       if (!artifacts.length) continue;
       const destination = join(scratch, String(run.id));
       command('run', 'download', String(run.id), '--repo', repo, '--dir', destination,

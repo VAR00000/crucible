@@ -503,6 +503,16 @@ test('canary notes include changelog fragments and stable refuses them until fol
   assert.ok(calls.includes('## Changelog\n\n- The first fragment.\n- Its second entry.\n- The second fragment.\n- A folded change.\n-F\n'),calls);
 });
 
+test('stable refuses a setup command that names another release', t => {
+  const f = fixture(t);
+  f.put('README.md','```powershell\nnpx "github:VAR00000/crucible#v1.0.0" setup\n```\n');
+  const before = git(f.bare,'show-ref');
+  const stable = f.publish(f.commit('Keep an old setup command'),'--channel','stable');
+  assert.equal(stable.status,1,stable.stderr);
+  assert.match(stable.stderr,/README\.md names another release in its setup command.*changelog:fold/);
+  assert.equal(git(f.bare,'show-ref'),before);
+});
+
 test('a later canary lists only the entries added since the previous canary, with the full list folded', t => {
   const f = fixture(t);
   f.prepareHotfix();

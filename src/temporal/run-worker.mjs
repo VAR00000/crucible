@@ -9,6 +9,7 @@ import { canonicalPath, samePath } from '../platform/path-identity.ts';
 import { watchWorkerExit, workerEvents, workerLogger, workerTerminalExit } from '../runtime/worker-log.ts';
 import { errorStack } from '../platform/dashboard-log.ts';
 import { pruneDeadCheckOwners } from '../checks/check-owner-records.ts';
+import { pruneDeadLinuxRecords } from '../platform/linux-job.ts';
 import { codeIdentity } from '../dashboard-launch.ts';
 import { completeNativeLaunchEnvironment } from '../platform/native-launch-environment.ts';
 
@@ -80,6 +81,8 @@ try {
     const pruned = pruneDeadCheckOwners();
     if (pruned.length) log('check-owners-pruned',{pid:process.pid,detail:pruned.join(', ')});
   } catch (error) { log('check-owners-prune-failed',{pid:process.pid,detail:String(error)}); }
+  try { pruneDeadLinuxRecords(); }
+  catch (error) { log('linux-records-prune-failed',{pid:process.pid,detail:String(error)}); }
   if (activationInProgress()) throw Error('Factory activation is in progress');
   // The dashboard starts with the worker when nothing serves this state yet.
   const superviseDashboard = mode !== '--diagnostic-start';

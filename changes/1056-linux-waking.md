@@ -1,0 +1,3 @@
+- On Linux, superagents can now be woken automatically: `superagent install --launcher` accepts `auto` or an executable that only you or root can change, including npm and native installs of Claude Code, Codex and Copilot.
+- On Linux, the processes a watcher command leaves running are now stopped when the command ends, also when they left its process group. A process that detaches itself completely (a daemon) in the moment before the command ends can still escape (#1069); on Windows it cannot.
+- On Linux, the notice about changed Matt Pocock skills now shows as a desktop notification (through `notify-send` or the notification service) when your desktop has one.

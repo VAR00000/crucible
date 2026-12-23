@@ -1,0 +1,2 @@
+- The README, the command reference and the other guides match the current product again, with new screenshots of the read-only dashboard. A test now fails when the words on a dashboard page no longer match its README picture.
+- The setup command in the README and the install guide always names the stable release it ships with.

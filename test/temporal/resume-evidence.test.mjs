@@ -15,6 +15,7 @@ import {NativeConnection,Worker} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import {HerdrAdapter} from '../../src/agents/herdr.ts';
 import {processIdentity} from '../../src/platform/process-identity.ts';
+import {claudeTranscriptPath} from '../../src/agents/claude-worker.ts';
 import {nativeWorkerJournalPath} from '../../src/agents/native-worker.ts';
 import {acquireDispatchSlot,prepareResume,releaseDispatchSlot} from '../../src/temporal/activities.mjs';
 import {service} from './service.mjs';
@@ -71,6 +72,11 @@ test('Temporal keeps the exact stopped Codex author thread when renewing an inte
     try{
       await adapter.stop(handle);
       assert.equal(adapter.inspectInvocationProcesses(controlled),'NO_LIVE_PROCESSES');
+      // A Claude role that the system ended before its transcript existed has nothing to continue: it starts afresh (#1115).
+      const claude={...invocation,backend:{...invocation.backend,cli:'claude'}};
+      writeFileSync(join(directory,'invocation.json'),JSON.stringify(claude));
+      writeFileSync(join(directory,'native-session.json'),JSON.stringify({id,provider:'claude',session:id,version:'2.1.332'}));
+      assert.equal((await prepareResume(claude,undefined,true)).nativeResume,undefined);
       writeFileSync(join(directory,'invocation.json'),JSON.stringify(invocation));
       const metadata={type:'session_meta',payload:{id:session,cli_version:'0.166.0',cwd:root}};
       const initial=JSON.stringify(metadata)+'\n'+JSON.stringify({type:'response_item',payload:{text:'first'}})+'\n';
@@ -224,3 +230,36 @@ test('Temporal resume requires the stopped Copilot checkpoint of the exact prede
       }
     }
   });
+
+const codexRolloutPath=(session,root)=>join(root,'codex-home',session+'.jsonl');
+for(const [provider,home,transcript,version] of [['claude','CLAUDE_CONFIG_DIR',claudeTranscriptPath,'2.1.332'],['copilot','COPILOT_HOME',nativeWorkerJournalPath,'1.0.105'],['codex','CODEX_HOME',codexRolloutPath,'0.166.0']])
+test(`a ${provider} continuation that the system ended before it reported its session continues from its predecessor (#1120)`,{skip:herdrCoreSkip},async t=>{
+  const root=mkdtempSync(join(tmpdir(),`hf-resume-${provider}-`)),before=process.env[home],adapter=new HerdrAdapter();
+  process.env[home]=join(root,provider+'-home');
+  t.after(()=>{if(before===undefined)delete process.env[home];else process.env[home]=before;});
+  const role=name=>{const id=randomUUID(),directory=join(root,name),controlled={id,directory,cwd:root,executable:process.execPath,args:['-e','setInterval(() => {}, 1000)']};
+    return {controlled,invocation:{...controlled,...(provider==='copilot'?{nativeCopilot:true}:{}),backend:{cli:provider,model:'claude-haiku-5-5',reasoning:'low'},agent:{role:'developer',name:'Controlled author'}}};};
+  const stopped=async({controlled,invocation})=>{
+    const handle=await adapter.launch(controlled);await adapter.stop(handle);
+    writeFileSync(join(invocation.directory,'invocation.json'),JSON.stringify(invocation));
+  };
+  const first=role('first'),session=first.invocation.id,path=transcript(session,root);
+  await stopped(first);
+  const history=JSON.stringify({type:'session_meta',payload:{id:session,cli_version:version,cwd:root}})+'\n';
+  mkdirSync(dirname(path),{recursive:true});writeFileSync(path,history);
+  writeFileSync(join(first.invocation.directory,'native-session.json'),JSON.stringify({id:session,provider,session,version}));
+  writeFileSync(join(first.invocation.directory,'native-checkpoint.json'),JSON.stringify({id:session,provider,session,path,cwd:root}));
+  const {nativeResume}=await prepareResume(first.invocation,undefined,true);
+  const rollout=()=>provider==='codex'?{codexRollout:readCodexResumeRollout(path,session,root)}:{};
+  assert.deepEqual(nativeResume,{provider,session,path,invocation:session,directory:first.invocation.directory,required:true,...rollout()});
+  const second=role('second');second.invocation.nativeResume=nativeResume;
+  await stopped(second);
+  assert.deepEqual((await prepareResume(second.invocation,undefined,true)).nativeResume,nativeResume);
+  // What the ended process already added to its transcript stays. Codex binds the history by its content.
+  writeFileSync(path,history+JSON.stringify({type:'response_item',payload:{text:'added'}})+'\n');
+  assert.deepEqual((await prepareResume(second.invocation,undefined,true)).nativeResume,{...nativeResume,...rollout()});
+  if(provider==='codex'){
+    writeFileSync(path,history.replace(version,'0.166.1')+JSON.stringify({type:'response_item',payload:{text:'added'}})+'\n');
+    await assert.rejects(prepareResume(second.invocation,undefined,true),/predecessor no longer matches/i);
+  }
+});

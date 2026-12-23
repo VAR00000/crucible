@@ -15,6 +15,7 @@ import {openIntakeQuestion,recoverIntakeDeliveryStart} from '../work/intake-work
 import {dependentOffers,type GoalReport,verifyDependentOffer} from '../work/dependent-tickets.ts';
 import {retainedTicketReports} from '../work/ticket-verdict.ts';
 import {deliveryState} from '../project/delivery-start.ts';
+import {PlanReturned} from '../work/goal-dependencies.ts';
 import {workerApprovalWatchKey} from '../superagent/watch-events.ts';
 import {chatMarkerVariables} from '../contracts/chat-cli.ts';
 
@@ -194,7 +195,7 @@ export async function performAction(state:string,request:ActionRequest,options:{
         try{await launch(['delegate',continued.id,String(continued.revision)]);}
         catch(error){
           options.onError?.(error);
-          return {ok:false,message:'Delivery could not start. The retained plan is ready under Needs you.'};
+          return {ok:false,message:error instanceof PlanReturned?error.message:'Delivery could not start. The retained plan is ready under Needs you.'};
         }
         const {count}=offer.summary;
         return {ok:true,message:`Starting ${count} dependent ${count===1?'ticket':'tickets'} with the original briefs.`};

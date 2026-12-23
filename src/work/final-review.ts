@@ -43,6 +43,9 @@ export type FinalReviewHold = Pick<AssignmentWait,'reason'|'resumeCondition'> & 
 /** The owner's choice of that answer on a whole-goal final review hold. */
 export interface FinalReviewAnswer {hold:string;answer:string}
 
+/** Why a goal has no final review when a ticket of it is not delivered. */
+export const undeliveredOutcomes = 'Aggregate review needs every outcome delivered';
+
 export const finalReviewCouldNotRun = (reason:string) => `Final review could not run: ${reason}`;
 
 /** The correction turn for a verdict refused for its own fields (#61); the same reviewer resubmits it whole. */

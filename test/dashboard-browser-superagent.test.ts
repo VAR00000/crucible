@@ -14,9 +14,11 @@ for(const width of [390,1440])test(`Superagent page shows state read-only, and t
   identity.startGrants=[{project:'approved-project',repo:'repo',target:'main',checksHash:'a'.repeat(64),permissionsHash:'b'.repeat(64)}];
   const page=await open('phone-hold-after-replan',{width,snapshot});
   try{
-    await page.locator('#banners .banner-fold > summary').click();
-    await page.getByText('Superagent event unhandled: A ticket needs an owner decision.',{exact:false}).first().waitFor({timeout:5000});
-    await page.getByText('Superagent escalation for lookout', {exact:false}).first().waitFor({timeout:5000});
+    await page.locator('#bell').click();
+    const warnings=page.getByRole('dialog',{name:'Notifications'});
+    await warnings.getByText('Superagent event unhandled: A ticket needs an owner decision.',{exact:false}).first().waitFor({timeout:5000});
+    await warnings.getByText('Superagent escalation for lookout', {exact:false}).first().waitFor({timeout:5000});
+    await warnings.getByRole('button',{name:'Close',exact:true}).click();
     const ticket=page.locator('#now-needs .desk-ticket').first();
     await ticket.click();
     await page.locator('#desk-detail').getByRole('link',{name:'Superagent decision'}).first().click();
@@ -56,7 +58,7 @@ for(const width of [390,1440])test(`Superagent page shows state read-only, and t
     for (const row of snapshot.superagent!.events) row.status='handled';
     writeFileSync(fixture,JSON.stringify(snapshot));
     await nextDashboardPoll(page);
-    assert.equal(await page.locator('#banners .superagent-warning').count(),0);
+    assert.equal(await page.locator('#warnings li').count(),0);
     await section.locator('.superagent-handled > summary').click();
     assert.match(await section.locator('#superagent-event-event-escalation').innerText(),/Escalation[\s\S]*Handled/);
     await page.getByRole('button',{name:'Sign out',exact:true}).click();

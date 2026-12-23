@@ -157,10 +157,16 @@ async function logTail(response:Response,env:NodeJS.ProcessEnv):Promise<Pick<CiJ
 
 export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv=process.env) {
   const token=()=>env.GH_TOKEN?.trim()||env.GITHUB_TOKEN?.trim();
-  const read=(repository:string,path:string,signal:AbortSignal)=>{
+  const read=async(repository:string,path:string,signal:AbortSignal)=>{
     const bearer=token();
-    return fetcher(`${api}/repos/${repository}/actions${path}`,{signal,redirect:'manual',
-      headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(bearer?{Authorization:`Bearer ${bearer}`}:{})}});
+    const options:RequestInit={signal,redirect:'manual',
+      headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(bearer?{Authorization:`Bearer ${bearer}`}:{})}};
+    const response=await fetcher(`${api}/repos/${repository}/actions${path}`,options);
+    // A renamed or transferred repository answers with its address by ID (#1047). The token goes to no other host.
+    const moved=response.status===301?response.headers.get('location'):undefined;
+    if(!moved?.startsWith(api+'/'))return response;
+    await response.body?.cancel();
+    return fetcher(moved,options);
   };
   const runsPath=({workflow,branch,candidate}:Omit<CiRunQuery,'candidate'|'readWorkflow'|'repository'>&{candidate?:string})=>{
     const filters=new URLSearchParams({branch,event:'push',per_page:'20'});

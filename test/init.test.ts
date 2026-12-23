@@ -31,7 +31,9 @@ test('init writes the tracker inferred from the origin remote and the default in
   // #79: no work item is linked to the repository, so the scope stays unset and init says how to set one.
   const tools=fakeTrackerTools(root),items=join(root,'items.json');
   writeFileSync(items,'[]');
-  const {messages}=await initRepository({directory:repo,env:{...env,...tools.env,FAKE_AZ_ITEMS_FILE:items}});
+  // Only the fake tools: tools.env also carries this process's environment, with the runner's own HOME and Git identity.
+  const {GH_EXECUTABLE,AZ_EXECUTABLE,FAKE_TRACKER_LOG}=tools.env;
+  const {messages}=await initRepository({directory:repo,env:{...env,GH_EXECUTABLE,AZ_EXECUTABLE,FAKE_TRACKER_LOG,FAKE_AZ_ITEMS_FILE:items}});
   assert.ok(messages.some(line=>/no scope yet.*crucible setup tracker scope/.test(line)),messages.join('\n'));
   const config=JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8'));
   assert.deepEqual(config.tracker,{type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'});

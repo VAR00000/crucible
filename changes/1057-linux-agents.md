@@ -1,0 +1,5 @@
+- On Linux, Copilot sign-in and models are found, and Crucible starts `copilot` when no backend configuration names another command. Codex permissions and workspace trust use paths with their exact capitals.
+- On Linux, Glassbox reviews work with the npm-installed `glassbox`. A review opens with `xdg-open`; without a desktop, use the address in the agent's answer.
+- On Linux, agents get configured check commands their shell can run, and can pass `--name="a b"` options and run the project's own `vitest`.
+- On Linux, a passing check is no longer reused after `sh`, `node`, `python` or a script tool changes. Checks with a custom npm script shell or a launcher script for Node or Python run fresh each time, as on Windows.
+- On Linux, starting Crucible from inside a Core terminal no longer fails.
