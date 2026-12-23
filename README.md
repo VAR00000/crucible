@@ -21,7 +21,7 @@
   <img src="docs/images/readme/hero.png" alt="A software factory on your machine: a superagent chat reports a delivered ticket that the Verifier accepted and the checks passed, in front of the Crucible dashboard's Now page">
 </p>
 
-> This page describes the newest canary, `v1.5.0-canary.20261223`. For the latest stable release, v1.4.2, read [its README](https://github.com/VAR00000/crucible/blob/v1.4.2/README.md).
+> This page describes the newest canary, `v1.5.0-canary.20261223.2`. For the latest stable release, v1.4.2, read [its README](https://github.com/VAR00000/crucible/blob/v1.4.2/README.md).
 
 Crucible is a local software factory. Give it a written request or links to existing GitHub issues for a project. Its Orchestrator turns the request into a plan of tickets with acceptance criteria. Coding agents implement each ticket in an isolated Git worktree, and independent agents review the result. The runtime runs the project's own checks on a clean checkout by default and merges verified work into the target branch. The owner answers decisions the agents cannot settle.
 
