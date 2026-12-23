@@ -51,10 +51,10 @@ There is much more, such as phone notifications, architecture rules, issue track
 
 Crucible gets three difficult projects to build, three times each, and loses power in the middle of every run. Then the result is graded with checks it never saw. Three of the nine runs are graded so far.
 
-<a href="docs/HARD-PROJECTS.md"><picture>
+<p><picture>
   <source media="(max-width: 600px)" srcset="docs/images/hard-projects/nine-runs-phone.svg">
   <img src="docs/images/hard-projects/nine-runs.svg" alt="Three dials, one per project: the Acorn parser, a SQL database and a shared spreadsheet. Each has a ring per run with a piece for every area of the request, lit when all hidden checks in it passed.">
-</picture></a>
+</picture></p>
 
 [The projects, with examples and every result](docs/HARD-PROJECTS.md)
 
