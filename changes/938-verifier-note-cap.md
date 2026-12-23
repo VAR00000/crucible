@@ -1,1 +1,0 @@
-- The Verifier is asked for a file:line on a blocking finding where one exists, and for at most five follow-up notes. The dashboard shows five and says how many more there were.

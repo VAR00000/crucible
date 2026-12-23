@@ -1,1 +1,0 @@
-- Delivering one ticket no longer freezes the worker while another ticket waits for the same repository. Waits for the repository lock now let the delivery that holds it finish (#1010).

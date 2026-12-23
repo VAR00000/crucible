@@ -1,3 +1,0 @@
-- The superagent has a quality setup guide (`skills/superagent/crucible-superagent/references/quality-setup.md`): which checks, invariants and evals to recommend for a project, in order of value, and how to set up an eval as an ordinary check. Setup, intake and the router link to it.
-- A planned goal's final conformance review also reports `uncovered` behaviour: something the stage added that no configured check, invariant in scope or eval would catch if it broke. Each is filed as a follow-up ticket like drift.
-- The Orchestrator gives a ticket that adds behaviour a model produces eval cases in its acceptance.

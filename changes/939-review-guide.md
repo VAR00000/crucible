@@ -1,2 +1,0 @@
-- Add `REVIEW.md` for reviewers of Crucible's own pull requests: what failure means here, the known regression areas, the evidence a finding needs and what to skip. `AGENTS.md` points to it.
-- Put a `REVIEW.md` at your project's root and the Verifier reads it at review time, from the base commit and the same on Claude, Codex and Copilot. It never lowers the blocking bar or the brief's acceptance.

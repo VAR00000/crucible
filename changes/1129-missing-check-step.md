@@ -1,1 +1,0 @@
-- A failed check whose script runs other scripts, such as `npm run lint && npm test`, goes to the Developer for a repair. Before, it asked you to add a "missing step" that the check already ran. The question now comes only when the output names a script to run first or an artefact that is missing (#1129).

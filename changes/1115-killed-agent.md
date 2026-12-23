@@ -1,1 +1,0 @@
-- A ticket no longer ends as Blocked when the system ends its agent's process, for example because memory ran out. The Developer runs again in its worktree and continues its session, the Verifier runs again, and the third time in a row the ticket asks you, as after a power-off. Before, only a new request got it going again (#1115).

@@ -1,1 +1,0 @@
-- Every change is now installed, updated (also with a goal running, and back from a failed update) and uninstalled on Ubuntu before it can be released, as it already is on Windows.

@@ -144,6 +144,15 @@ for(const [when,modules] of [
       for(let n=0;n<50&&store.intake(id).temporalTurnIssue;n++){await reconcile(client,store,id);await new Promise(done=>setTimeout(done,200));}
       return started;
     }`}],
+  ['before the command has recorded its start',{'temporal/console-turn.mjs|./assignment-client.ts':`
+    import {reconcileIntakeTurn as reconcile} from ${src('temporal/intake-turn-client.ts')};
+    import {startRoutedIntakeTurn as start} from ${src('temporal/assignment-client.ts')};
+    export * from ${src('temporal/assignment-client.ts')};
+    export async function startRoutedIntakeTurn(client,store,id,...rest){
+      const reading=!!store.intake(id).temporalTurnIssue,started=await start(client,store,id,...rest);
+      for(let n=0;n<50&&store.intake(id).temporalTurnIssue;n++){await reconcile(client,store,id);await new Promise(done=>setTimeout(done,200));}
+      return reading?start(client,store,id,...rest):started;
+    }`}],
 ])test(`prod scenario: a request that names an issue is planned, also when the Worker stores the issue ${when} (#1111)`,{timeout:180_000},async t=>{
   const s=await scenario(t,{modules});
   const url='https://github.com/example/sample/issues/7';

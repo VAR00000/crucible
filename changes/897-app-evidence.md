@@ -1,1 +1,0 @@
-- A project can now let the Verifier check the running app: the top-level `appEvidence` setting names a command that starts the app from the candidate and saves screenshots or text, and the Verifier reads them and cites them. It is off without the setting; `when` picks tickets under `paths` (default), all tickets or none, and `maxImages` (default 6) caps the screenshots.

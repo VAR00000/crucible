@@ -1,1 +1,0 @@
-- Removing a project also removes the budget warnings of its own requests. They stayed on the dashboard for the rest of the day with an ID that no page knew any more (#1093).

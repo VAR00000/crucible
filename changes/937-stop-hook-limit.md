@@ -1,1 +1,0 @@
-- A chat turn that ends without answering your message is now held at most three times, then allowed to end, so a model that can't answer no longer loops and spends tokens. Your message stays open.

@@ -1,1 +1,0 @@
-- Starting a goal while another ticket is being delivered in the same repository no longer freezes the worker for up to five seconds and then fails; the start waits its turn (#1013).

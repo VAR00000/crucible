@@ -1,1 +1,0 @@
-- A settled plan starts within about five minutes when the chat stopped the command that was starting it. Before, it waited 45 minutes (#1128). The plain console (`crucible chat --plain`) still waits for `/implement`.

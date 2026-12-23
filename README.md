@@ -395,7 +395,7 @@ Crucible publishes on two channels. You choose one per installation and can swit
 
 | | Stable | Canary |
 | --- | --- | --- |
-| What it is | A tested release such as `v1.4.2`, the newest release on the repository's `main` branch. | A prerelease such as `v1.5.0-canary.20261222` from the `canary` branch. Fixes and features reach it first, often the same day they are made. |
+| What it is | A tested release such as `v1.5.0`, the newest release on the repository's `main` branch. | A prerelease such as `v1.5.0-canary.20261222` from the `canary` branch. Fixes and features reach it first, often the same day they are made. |
 | How often | When a series of canaries has proven itself and the version is promoted. | Whenever there is a fix or feature worth shipping. A second canary on the same UTC day gets a sequence number, such as `v1.5.0-canary.20261222.2`. |
 | What it has passed | Everything a canary passed, plus the release pull request's checks on `main`. | The full CI on the exact published tree (every test shard on Windows and on Linux, the setup checks and a real upgrade on Windows from the latest stable and canary releases), then a live end-to-end run of real projects with real agents that must end with no findings (the owner can waive the Windows release smoke, and the release notes say so). |
 | Release notes | The full changelog of the version. | Only what changed since the previous canary of the same version, with the full list folded below. |
@@ -408,7 +408,7 @@ crucible update --check                 # show what the next update would instal
 crucible update                         # install it
 crucible update --channel canary        # switch to canary and install the newest one
 crucible update --channel stable        # go back to the newest stable release
-crucible update v1.4.2                  # install a named version
+crucible update v1.5.0                  # install a named version
 ```
 
 A stable release is promoted from a published canary (or a staged revision) of the same version, with the changelog folded into one version section, after the complete test suite and CI on the exact commit pass. A version number is shared by its canaries and its stable release, so `1.5.0` canaries lead up to stable `1.5.0`.
@@ -505,7 +505,7 @@ For machine-wide defaults, put `"version": 1` with `default` and `roles` at the 
 ## Quick start
 
 ```powershell
-npx "github:VAR00000/crucible#v1.4.2" setup
+npx "github:VAR00000/crucible#v1.5.0" setup
 ```
 
 Then hand over to your agent: see [Get started](#get-started).

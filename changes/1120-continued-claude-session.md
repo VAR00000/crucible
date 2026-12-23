@@ -1,3 +1,0 @@
-- A ticket no longer ends as Blocked when an agent that continues a session is ended by the system before it has started: the next run continues where the first one stopped (#1120).
-- The banner for an unreachable Temporal names the address you configured, not always 127.0.0.1:7233 (#1120).
-- Waiting in the machine queue or for a raised budget no longer counts against the time an agent may wait for a lost connection (#1120).

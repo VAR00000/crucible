@@ -1,3 +1,0 @@
-- Naming or renaming a chat no longer confuses a superagent about who it is (#1043). A chat now reads its identity from Crucible: `crucible superagent list` opens with "This chat is superagent …", `crucible setup status` says the same, and a refused `--as` names the right identity. The skills no longer mix up the two names.
-- `crucible superagent connect --as <name>` finds the chat by itself, so `--session` is only needed from outside the chat or when Claude Code's session list cannot be read. A chat that already is one superagent becomes a second one only with `--confirm <name>`.
-- When several open Claude Code sessions have the connected chat's name, no message can reach it. The chat now shows as unreachable with the way out: rename one of them.

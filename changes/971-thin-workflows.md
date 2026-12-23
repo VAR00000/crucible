@@ -1,1 +1,0 @@
-- Internal: the ticket workflow is split into smaller modules; its Temporal-free decisions are plain functions with unit tests. Running goals replay unchanged (#971).

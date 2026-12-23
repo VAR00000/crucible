@@ -1,2 +1,0 @@
-- A push opens its goal with the need, the failure or the delivery at the top, on desktop and on a phone; a goal the dashboard no longer holds opens **Goal not found** (#981).
-- The dashboard's ways out on a need no longer look like buttons, and leftover styles for removed controls are gone (#981).

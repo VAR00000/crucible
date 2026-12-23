@@ -6,16 +6,10 @@ Windows and Linux are both supported. The sections marked for one system apply o
 
 1. Find the latest tag on the repository's Tags page. In an interactive terminal (native Windows, or a shell on Linux), substitute the human's chosen tag in the setup command. The public Git repository requires no credentials. From a prepared checkout, run `npm run setup`. Expect a prerequisites table and questions. On a failure, give the human the fix printed in the table and rerun after they apply it. Leave software installs, system settings and sign-ins to the human. [Crucible Tags](https://github.com/VAR00000/crucible/tags)
 
-   Windows:
+   The command is the same in PowerShell on Windows and in a shell on Linux ([requirements](#linux)). Linux needs 1.5.0 or later.
 
    ```powershell
-   npx "github:VAR00000/crucible#v1.4.2" setup
-   ```
-
-   Linux, with a tag of a [release that supports Linux](#linux-limits):
-
-   ```bash
-   npx "github:VAR00000/crucible#<tag>" setup
+   npx "github:VAR00000/crucible#v1.5.0" setup
    ```
 2. Setup is an interview: ask the human every question, one at a time, with its explanation and current default. Relay the human's answer. The installer shows the accepted forms. If setup detects an existing installation, ask the human to choose an update or a separate installation. A separate installation prints its own command path. Q14 defaults to copying the skill for the selected tool and registering the local `superagent` identity. Q16 asks whether that superagent may act as the owner for every project; a connected chat cannot grant this to itself later, so ask it now. Its default `ask` leaves the decision to each project's setup. When you run setup with an answers file, put every answer the human gave in it. Setup ends with **Setup decisions**, listing each answer and its source (asked, answers file, kept, stopped setup or default); read the defaults line to the human and rerun setup for any they want to change. [Question list](install-questions.yaml)
 3. Expect the release, checkout, state, command and dashboard address at hand-over. Set `$CrucibleCommand`, `$CrucibleInstall` and `$CrucibleState` (in a Linux shell `CrucibleCommand=<path>` and so on) to the full paths printed by setup. Run `& $CrucibleCommand doctor --install $CrucibleInstall`, on Linux `"$CrucibleCommand" doctor --install "$CrucibleInstall"`. Expect exit 0 and PASS for required rows. Apply the printed fixes with the human and rerun. `doctor` reads the worker's ownership record and the dashboard's health endpoint. It verifies normalized paths and reports the installed version, last worker exit, watcher registrations and detector health. Use `--fix` with permission to start a missing worker for a state that already has an intake route. Ask before `--deep`, which sends one small prompt per configured role.
@@ -94,7 +88,7 @@ Crucible runs on glibc Linux (x64 or arm64) and is tested on Ubuntu 24.04 (x64).
 - Crucible passes `--no-lazy-fetch` to Git, so it needs Git 2.44 or newer, and Ubuntu 24.04 ships 2.43.
 - arm64 has no CI: every change is tested on Ubuntu x64 only.
 - Start at boot needs a systemd user session. Without one (a container, or WSL without systemd) setup and everything else work, and you start the dashboard yourself.
-- Releases without Linux support (stable 1.4.2 and earlier, the 1.4.3 canaries and the first 1.5.0 canaries) install only on Windows: their setup says so on Linux. Stay on `--channel canary` until a stable release supports Linux. After a switch to one that does not, its own `update` and `doctor` refuse Linux too.
+- Releases without Linux support (stable 1.4.2 and earlier, the 1.4.3 canaries and the first 1.5.0 canaries) install only on Windows: their setup says so on Linux. On Linux, use stable 1.5.0 or later, or the canary channel. After a switch to a release without it, its own `update` and `doctor` refuse Linux too.
 - `crucible tray` (the icon by the clock) is Windows only.
 - A wake or check is stopped with everything it started, except a program that detaches itself completely (a daemon) just before the command ends. On Windows that is stopped too.
 - macOS is not supported.
@@ -210,7 +204,7 @@ Linux:
 
 The release check uses `GH_TOKEN` or `GITHUB_TOKEN` when set to avoid GitHub's anonymous rate limit.
 
-Each release is tested against exact upstream versions (Herdr Core, Temporal server and CLI, Codebase Memory and more) pinned in `upstream.json`. The release notes list them under **Tested with**, together with the Node and CLI versions CI ran. Update installs the pinned Temporal images and Codebase Memory. Neither setup nor doctor warns when your installed tools differ.
+Each release is tested against exact upstream versions (Herdr Core, Temporal server and CLI, Codebase Memory and more) pinned in `upstream.json`. The release notes list them under **Tested with**, together with the Node and CLI versions CI ran. `crucible update` moves neither the Temporal containers nor Codebase Memory. To move Codebase Memory to the pin, run `npm run update -- codebase-memory` in the installation's folder. Name that step: a plain `npm run update` also changes `package-lock.json`, and the next `crucible update` refuses a changed checkout. The Temporal containers that setup created keep the version they started with. Neither setup nor doctor warns when your installed tools differ.
 
 An update keeps running and paused goals, including goals with tickets held for the owner, when the new release can take them over. It lists every open workflow of each goal and its tickets, checks out the release and replays each workflow history on that release's workflow code, then checks again just before it stops the worker. The new release's worker continues each goal where it stopped; a role that was running starts again, as after any worker restart. A step that may run only once and is running at that moment would fail instead, so update waits up to five minutes for such steps to finish and otherwise asks you to run it again later. Replay checks the workflow code; it does not check changed inputs of individual steps, which the release notes name. A release that changes the worker protocol, or a history that does not replay, is a blocker: let those goals finish or cancel them. Returning to an older release that restores the database also requires every goal to finish or be cancelled. `--dry-run` runs the replay too, in a temporary checkout of the release with its dependencies. A direct activation (`npm run activate`) still requires every goal to finish or be cancelled.
 

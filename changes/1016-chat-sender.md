@@ -1,1 +1,0 @@
-- Messages to a connected Claude Code chat are sent with Haiku at low effort instead of the owner's default model. A sender that is not signed in says so instead of only "exited with code 1", and the connection test tells the chat not to reply (#1016).

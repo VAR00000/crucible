@@ -1,1 +1,0 @@
-- A split request in which you cancelled the tickets that were left ends as, for example, "2 of 3 delivered, 1 cancelled". Before, it read "Delivery not confirmed" (#1130).

@@ -1,2 +1,0 @@
-- Page and section titles on the dashboard are set in a serif, Source Serif 4, which the dashboard serves itself (#1102). The layout and the colours stay as they were.
-- The dashboard has a new loading screen (#1102): threads run from the Crucible logo into a dot whose ring fills, then the screen fades into the page. It covers the page only on the first load; a refresh keeps the header and the navigation in view. An app pinned to an iPhone starts with the logo at the same place. With reduced motion everything stands still.

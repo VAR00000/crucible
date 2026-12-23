@@ -1,1 +1,0 @@
-- Internal: removed unused code (14 functions with no callers and the unused `src/temporal/replay.mjs`); no behavior changes (#970).

@@ -1,1 +1,0 @@
-- On Linux, the code graph (Codebase Memory) works on Ubuntu 24.04 and other systems without the newest glibc. Crucible chose a build that cannot start there, so agents worked without the graph. It now installs the statically linked build of the same release, and `crucible doctor` no longer warns about the graphs right after the install (#1083).

@@ -1,1 +1,0 @@
-- After a GitHub repository is renamed or transferred, its ticket queue stays readable, Developers and Verifiers still get the ticket's text, delivered tickets still close, `--issue` takes URLs with either name, and CI runs, PR readback and the remote writer's visibility check work through the old name. A ticket under any other name is still refused (#1047).

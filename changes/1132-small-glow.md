@@ -1,1 +1,0 @@
-- What is active on the dashboard glows a little in its own colour, as on the project map (#1132): status dots, the counts on **Now**, section marks, a ticket's steps, the active menu item, the selected tab and the main buttons. What is queued, a draft or empty does not. Layout, words and animations stay as they were.

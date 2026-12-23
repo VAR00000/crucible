@@ -1,4 +1,0 @@
-- Setup now offers the running-app check (`appEvidence`) for a repository with a user interface, next to lint and coverage, in `crucible init`, `crucible setup status` and the setup chat. It stays off until the owner says yes, and `"appEvidence": {"when": "off"}` declines it.
-- When you ask for a pull request, the agent that opens it adds the running-app screenshots of the delivered version, through GitHub's or Azure DevOps's own upload. In a public repository it does so only when you ask for screenshots. GitHub needs GitHub CLI 2.99 or newer.
-- `crucible status --intake <goal> <ticket>` and the Orchestrator's evidence name the running-app screenshots of the delivered commit.
-- The README, introduction, install guide and reference describe the running-app check, what it costs and what it does not promise.

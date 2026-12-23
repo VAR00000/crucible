@@ -1,2 +1,0 @@
-- Installing a superagent again with `--launcher` changes how it is woken (#1090). It used to say that automatic waking is enabled and keep the old launcher, so wrong arguments could only be corrected by removing the superagent with its permissions.
-- A failed automatic wake says why in the action log and in the pause: how the program ended and its last error line, without credentials (#1091).

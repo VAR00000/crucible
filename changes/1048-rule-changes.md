@@ -1,1 +1,0 @@
-- An approved change of a numbered rule in ARCHITECTURE.md stays with that rule when rules are added, removed or replaced before delivery. Before, the approval followed the number, so the approved change was rejected and a change of another rule could pass. Tickets also name the rule beside its number (#1048).

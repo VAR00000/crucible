@@ -1,1 +1,0 @@
-- The Superagent page no longer shows **Connected** for a superagent whose chat cannot be reached. It shows **Chat unreachable** in the warning colour with the reason, and the command that reconnects a chat that is gone, and the line on top of the other pages agrees (#1020).
