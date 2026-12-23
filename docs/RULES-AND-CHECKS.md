@@ -1,6 +1,6 @@
 # Rule or check? How to choose
 
-[Back to README](../README.md#quality-gates-tests-lint-coverage-and-mutation) · [Invariant format](REFERENCE.md#architecture-invariants) · [Check settings](REFERENCE.md#project-checks)
+[Quality gates](SETTINGS.md#quality-gates-tests-lint-coverage-and-mutation) · [Invariant format](REFERENCE.md#architecture-invariants) · [Check settings](REFERENCE.md#project-checks)
 
 This guide is for owners of a project that Crucible builds. It helps you decide what to write down as an invariant (the dashboard calls it a rule) and what to leave to a static check or a test.
 
@@ -73,7 +73,7 @@ These come from the request for the feature. The Developer writes the test with 
 
 ### Invariants only a review can judge
 
-Crucible has one for its own code: [every change in behaviour updates the documentation in the same change](../ARCHITECTURE.md#invariants). A test can notice that an entry is missing, but not whether the text is right. Keep rules like this rare.
+"Every change in how the shop works updates its help pages in the same change" is one. A test can notice that an entry is missing, but not whether the text is right. Keep rules like this rare.
 
 ### Neither
 

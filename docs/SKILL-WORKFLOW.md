@@ -1,6 +1,6 @@
 # Intake and engineering methods
 
-[Back to README](../README.md#the-engineering-method) · [Bundled skills](SKILLS.md)
+[How Crucible works](HOW-IT-WORKS.md#the-engineering-method) · [Bundled skills](SKILLS.md)
 
 ## Choose how intake starts
 

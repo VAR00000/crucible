@@ -1,6 +1,6 @@
 # Crucible skills
 
-[Back to README](../README.md#the-engineering-method) · [Intake routes and invariant example](SKILL-WORKFLOW.md)
+[How Crucible works](HOW-IT-WORKS.md#the-engineering-method) · [Intake routes and invariant example](SKILL-WORKFLOW.md)
 
 ## The three kinds of skills
 
@@ -36,7 +36,7 @@ Crucible keeps its adaptations of `implement`, `tdd` and `code-review` under `sk
 | `pr` | Write a pull request description grounded in the diff, validation and merge risks. |
 | `retro` | Review a coding session and identify changes that would improve later work. |
 | `writing-for-agents` | Write concise, actionable guidance for agents and check where they receive it. |
-| `ask-matt` | Explain which method to use and when to carry context forward. Upstream reference for Crucible's router work in #713. |
+| `ask-matt` | Explain which method to use and when to carry context forward. |
 | `setup-matt-pocock-skills` | Inspect a repository and agree its tracker, triage labels and domain documentation layout in chat. |
 | `wayfinder` | Map the open decisions and their dependencies for work too large to settle in one session. |
 | `implement-spec` | Describe how to execute a spec's dependency graph on one integration branch. |
@@ -47,30 +47,6 @@ Crucible keeps its adaptations of `implement`, `tdd` and `code-review` under `sk
 | `architecture` | Write or update a grounded architecture document and ADRs, with numbered invariants and evidence requirements. Crucible-owned. |
 | `codebase-memory` | Find definitions and trace callers through the optional worktree graph, then confirm evidence in source. Crucible adaptation of the Codebase Memory MCP skill. |
 | `stop-that-shit` | Apply the Stop Ladder to keep planning and implementation tied to the requested work and real obligations. Separately pinned. |
-
-### Changes at the current pin
-
-These are the upstream method changes since `9169c92c` for the skills in the current selection.
-
-| Skill | Upstream change |
-| --- | --- |
-| `ask-matt` | Count three on-ramps to the main flow, not two. |
-| `code-review` | Drop the 400-word cap on both sub-agent reports. |
-| `grilling` | A session is done only when every fact has been looked up, as well as every branch visited. |
-| `implement` | The closing review covers every commit made in the session. |
-| `improve-codebase-architecture` | Name the `codebase-design` skill instead of a slash command. |
-| `setup-matt-pocock-skills` | Offer to rename a legacy `CONTEXT.md` only when it is a glossary. Use `glab mr note create` for GitLab. Match the wayfinder heading for resolved decisions. |
-| `tdd` | Name mock drift as an anti-pattern: a mock that does something the real dependency never would. |
-| `wayfinder` | A map is done only when **Not yet specified** is empty. A research ticket always blocks a grilling ticket where its findings are discussed. Resolved decisions go under the map's `## Decisions so far` heading. |
-
-How they reach Crucible's roles:
-
-- `grilling`, `wayfinder` and `improve-codebase-architecture` are used as upstream wrote them. The planning contract still decides when a route ends, so a fact the Developer can read from the source does not keep a settled request waiting.
-- `tdd` is adapted, so the mock drift rule is written into [Crucible's version](../skills/worker/tdd/SKILL.md).
-- `code-review` and `implement` are adapted and needed no change. The Verifier reviews in one context with no word cap on its findings. Its verdict covers the whole candidate against its base; a re-review reads what the repair or a moved target changed and reuses evidence that still applies.
-- No role prompt names `ask-matt` or `setup-matt-pocock-skills`; they appear in native skill discovery. The Wayfinder route keeps its map in intake notes and leaves tracker writes to the Factory.
-
-[Worker adaptations](../skills/worker/) · [Planning contract](../prompts/roles/planning.md)
 
 ## Developer and Verifier routing
 
