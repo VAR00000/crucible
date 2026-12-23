@@ -14,11 +14,11 @@ import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
-import {DashboardSessions,SESSION_MS,checkCredentialPath,checkDashboardCredentials,dashboardCredentials,ownerCookie,ownerKey,ownerLink,ownerOrigin,parseDashboardConfig,parseDashboardOrigins,revokeSessions,sessionCookie,tailscaleOwner} from '../src/dashboard-auth.ts';
+import {DashboardSessions,SESSION_MS,localSignInAllowed,checkCredentialPath,checkDashboardCredentials,dashboardCredentials,ownerCookie,ownerKey,ownerLink,ownerOrigin,parseDashboardConfig,parseDashboardOrigins,revokeSessions,sessionCookie,tailscaleOwner} from '../src/platform/dashboard-auth.ts';
 import {checkDashboard,codeIdentity,DEFAULT_PORT,ensureDashboard,readDashboardRecord,recordDashboard} from '../src/dashboard-launch.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 import {FactoryStore} from '../src/store.ts';
-import {stopOwnedProcess,workerJobMembership} from '../src/windows-job.ts';
+import {stopOwnedProcess,workerJobMembership} from '../src/platform/windows-job.ts';
 import {dashboardFixturePort,fixtureStates} from './dashboard-fixtures.ts';
 import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
 
@@ -62,7 +62,8 @@ function sessionHeaders(opened:Awaited<ReturnType<typeof call>>,name=cookieName)
   assert.match(originProof,/^[A-Za-z0-9_-]{43}$/,'bootstrap did not issue the origin proof');
   return {cookie:cookie!,'x-hf-owner-origin':originProof};
 }
-const action = (headers:Record<string,string>) => call('/api/action',{method:'POST',body:JSON.stringify({kind:'approve',intake:'a1'}),
+/** An owner-only write: the page changes no Factory state (#976), so owner notification settings stand in for "acting as the owner". */
+const action = (headers:Record<string,string>) => call('/api/notifications',{method:'POST',body:JSON.stringify({kind:'remove',id:'none'}),
   headers:{'content-type':'application/json',host:localHost(),origin:local(),...headers}});
 
 test('a bootstrap still exchanges when the dashboard clock is slightly behind the launcher',()=>{
@@ -85,6 +86,11 @@ test('a bootstrap is single-use and exchanges for a separate HttpOnly, SameSite=
   assert.match(cookie,/^hf_owner_[0-9a-f]{16}=[^;]+; HttpOnly; SameSite=Strict; Path=\//);
   assert.equal((await action({cookie:session.cookie})).status,401,'a cookie forwarded from a different port cannot act by itself');
   assert.equal((await action(session)).status,200);
+  for(const path of ['/api/action','/api/project-removal','/api/dashboard']){
+    const refused=await call(path,{method:'POST',body:'{}',headers:{'content-type':'application/json',host,origin:local(),...session}});
+    assert.equal(refused.status,405,`${path} takes no POST: the page is read-only (#976)`);
+    assert.equal(refused.headers.allow,'GET, HEAD');
+  }
   assert.equal((await call('/'+query,{headers:{host}})).headers['set-cookie'],undefined);
   assert.ok(!cookie.includes(key),'the durable key is absent from the session');
   assert.equal((await action({cookie:cookieName+'='+key})).status,401,'the durable key is not a session');
@@ -110,7 +116,7 @@ test('external Host, Origin and proxies require an origin-bound session',async()
   assert.equal((await call('/api/dashboard',{headers:{...external,...session}})).status,200);
   assert.equal((await action({...external,...session,origin:remoteOrigin})).status,200,'actions work through the configured origin');
   assert.equal((await action(session)).status,401,'the remote session cannot act at the loopback origin');
-  assert.equal((await action({...external,cookie,origin:'https://other.example.com'})).status,403);
+  assert.equal((await action({...external,cookie,origin:'https://other.example.com'})).status,401,'a foreign Origin is refused');
   assert.throws(()=>parseDashboardOrigins({origins:['https://desk.example.com/path']}),/bare origin/);
 });
 
@@ -141,30 +147,17 @@ test('a malformed or garbage credential is no credential and cannot take the das
   assert.equal((await call('/api/dashboard')).status,200,'the server still answers');
 });
 
-test('a failed action handler logs its stack and leaves the HTTP listener healthy',async()=>{
-  const log = join(directory,'dashboard','dashboard.log');
-  const session = sessionHeaders(await call('/'+bootstrap(local()),{headers:{host:localHost()}}));
-  const journal = fixture+'.actions.jsonl';
-  rmSync(journal,{force:true});
-  mkdirSync(journal);
-  try {
-    assert.equal((await action(session)).status,500);
-    assert.equal((await call('/api/health')).status,200);
-    const output = readFileSync(log,'utf8');
-    assert.match(output,/"event":"start".*"build":"[a-f0-9]+".*"port":\d+/);
-    assert.match(output,/"event":"action".*"kind":"approve".*"intake":"a1".*"ok":false.*"stack":".*(EISDIR|EPERM|EACCES)/);
-  } finally {rmSync(journal,{recursive:true,force:true});}
-});
-
 test('a snapshot serialization error leaves the poll loop and listener running',async()=>{
   const state = join(directory,'poll-state'), preload = join(directory,'poll-fixture.mjs');
   mkdirSync(state);
   const store = new DatabaseSync(join(state,'factory.sqlite'));store.close();
   writeFileSync(preload,`
-    import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard-data.ts',import.meta.url).href)};
+    import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard/dashboard-data.ts',import.meta.url).href)};
     const snapshot = ${JSON.stringify(fixtureStates().approval)};
     let tick = 0;
-    DashboardData.prototype.refresh = async () => {
+    DashboardData.prototype.refresh = async (_active,_warning,{mode}) => {
+      // Before the first request, and after a quiet spell, a tick only observes: its snapshot is not serialized.
+      if (mode === 'observe') return {...snapshot,tick};
       if (++tick === 2) return {...snapshot,tick,bad:1n};
       if (tick === 3) {
         void Promise.reject(Error('fixture rejection'));
@@ -486,6 +479,25 @@ test('two dashboard launches on a state with no record start one dashboard, not 
   }
 });
 
+test('sessions opened from the page are recorded with their process, survive a restart for 24 hours and clear on revoke (#903)',()=>{
+  const credentials=dashboardCredentials(join(directory,'local-record-state'),directory);
+  const key=ownerKey(credentials),origin=local(),now=Date.now();
+  const first=new DashboardSessions(key,randomUUID(),credentials);
+  assert.deepEqual(first.recentLocalSessions(now),[]);
+  const link=first.exchange(new URL(ownerLink(origin,key,(first as unknown as {instance:string}).instance,now)).searchParams.get('bootstrap')!,origin,now);
+  assert.ok(link);
+  assert.deepEqual(first.recentLocalSessions(now),[],'a session opened with a link is not a page sign-in');
+  assert.ok(first.exchangeLocal(first.localNonce(origin,now),origin,4321,now));
+  assert.deepEqual(first.recentLocalSessions(now+1_000),[{created:now,pid:4321}]);
+  const stored=Object.values(JSON.parse(readFileSync(join(credentials,'sessions.json'),'utf8')) as Record<string,{kind?:string;pid?:number}>);
+  assert.deepEqual(stored.filter(item=>item.kind==='local').map(item=>item.pid),[4321]);
+  const restarted=new DashboardSessions(key,randomUUID(),credentials);
+  assert.deepEqual(restarted.recentLocalSessions(now+3600_000),[{created:now,pid:4321}],'a restart keeps the record');
+  assert.deepEqual(restarted.recentLocalSessions(now+25*3600_000),[],'after 24 hours the notice ends');
+  revokeSessions(credentials);
+  assert.deepEqual(restarted.recentLocalSessions(now+3600_000),[],'revoke clears it');
+});
+
 test('a session lasts 30 days, slides on use, survives a dashboard restart and ends on sign-out or revoke',()=>{
   const credentials=dashboardCredentials(join(directory,'session-state'),directory);
   const key=ownerKey(credentials),origin='https://desk.example.com',cookie='hf_owner_test';
@@ -522,7 +534,7 @@ test('revocation waits for an in-progress session mutation and removes its resul
   writeFileSync(sessions,'{}');
   const lock=new DatabaseSync(sessions+'.lock');
   lock.exec('BEGIN IMMEDIATE');
-  const module=new URL('../src/dashboard-auth.ts',import.meta.url).href;
+  const module=new URL('../src/platform/dashboard-auth.ts',import.meta.url).href;
   const child=spawn(process.execPath,['--input-type=module','-e',
     `import {revokeSessions} from ${JSON.stringify(module)}; console.log('revoking'); revokeSessions(process.argv[1]);`,credentials],
     {windowsHide:true,stdio:['ignore','pipe','pipe']});
@@ -558,7 +570,7 @@ test('through the server: an allow-listed Tailscale login reads and acts without
     assert.equal((await action({...served,'tailscale-user-login':'owner@example.com',origin:remoteOrigin})).status,200);
     const refused=await call('/api/dashboard',{headers:{...served,'tailscale-user-login':'other@example.com'}});
     assert.equal(refused.status,401);
-    assert.deepEqual({...JSON.parse(refused.body),problem:undefined},{signedOut:true,problem:undefined,canonicalOrigin:local(),originConfigured:true,remote:true,tailscale:true,tailscaleLogin:true});
+    assert.deepEqual({...JSON.parse(refused.body),problem:undefined},{signedOut:true,problem:undefined,canonicalOrigin:local(),localSignIn:false,originConfigured:true,remote:true,tailscale:true,tailscaleLogin:true});
     assert.equal((await call('/',{headers:served})).status,200,'the page itself loads so it can say how to sign in');
     const used=await call('/?bootstrap=wrong',{headers:served});
     assert.equal(used.headers.location,'/?signin=expired');
@@ -582,15 +594,10 @@ test('a read-only preview answers every action itself and admits its own origin 
     });
     sent.once('error',reject);sent.end(options.body);
   });
-  const recorded = fixture+'.actions.jsonl';
-  rmSync(recorded,{force:true});
   const preview = await start({HF_DASHBOARD_PREVIEW:'1'}), plain = await start({});
   try {
     assert.equal((await ask(preview.at,'/api/dashboard')).status,200,'the preview origin and login read without a link');
-    const acted = await ask(preview.at,'/api/action',{method:'POST',body:JSON.stringify({kind:'cancel',intake:'a1'})});
-    assert.equal(acted.status,409);
-    assert.match(JSON.parse(acted.body).message,/^Read-only preview: "cancel" was not sent to the Factory\.$/);
-    assert.equal(existsSync(recorded),false,'nothing reached the action backend');
+    assert.equal((await ask(preview.at,'/api/notifications')).status,403,'the preview changes no settings');
     assert.equal((await ask(plain.at,'/api/dashboard')).status,403,'without HF_DASHBOARD_PREVIEW the extra origin is ignored');
   } finally {
     for (const {child} of [preview,plain]) {const exited = once(child,'close');child.kill();await exited;}
@@ -616,5 +623,76 @@ test('the Crucible logo, favicons, Apple touch icon and web app manifest are ser
     assert.match(String(icon.headers['content-type']),path.endsWith('.ico')?/^image\/x-icon$/:/^image\/png$/,path);
     assert.ok(icon.body.length>100,path);
   }
+  // The serif of the titles is fetched once; everything else is read again on each visit.
+  for(const path of ['/fonts/source-serif-4-latin.woff2','/fonts/source-serif-4-latin-ext.woff2']){
+    assert.match(page.body.includes(path)?page.body:(await call('/dashboard.css')).body,new RegExp(path.replaceAll('.','\\.')));
+    const font=await call(path);
+    assert.deepEqual([font.status,font.headers['content-type'],font.headers['cache-control']],[200,'font/woff2','max-age=31536000, immutable'],path);
+  }
+  assert.equal((await call('/dashboard.css')).headers['cache-control'],'no-store');
   assert.equal((await call('/goulash-mark.svg')).status,404);
+});
+
+const signIn=(extra:Record<string,string>={},body?:unknown)=>call('/api/local-signin',{method:'POST',headers:{'content-type':'application/json',host:localHost(),origin:local(),...extra},
+  body:JSON.stringify(body)});
+const nonce=async(headers:Record<string,string>={})=>JSON.parse((await call('/api/local-signin',{headers:{host:localHost(),...headers}})).body).nonce as string;
+
+test('a browser on the Factory machine signs in from the page: loopback peer, owner Host and Origin, a single-use nonce, POST only (#903)',async()=>{
+  const signedOut=JSON.parse((await call('/api/dashboard',{headers:{host:localHost()}})).body);
+  assert.equal(signedOut.localSignIn,true,'the page is told it may offer the button');
+  const first=await nonce();
+  assert.match(first,/^[A-Za-z0-9_-]{43}\.\d+\.[A-Za-z0-9_-]+$/);
+  assert.equal((await action({})).status,401,'a nonce alone is no session');
+  const done=await signIn({},{kind:'local-signin',nonce:first});
+  assert.equal(done.status,200);
+  const proof=JSON.parse(done.body).proof as string;
+  const cookie=String(done.headers['set-cookie']);
+  assert.match(cookie,/^hf_owner_[0-9a-f]{16}=[^;]+; HttpOnly; SameSite=Strict; Path=\//);
+  assert.equal((await action({cookie:cookie.split(';',1)[0]!,'x-hf-owner-origin':proof})).status,200,'the new session acts at the owner origin');
+  assert.equal((await action({cookie:cookie.split(';',1)[0]!})).status,401,'the cookie still needs the origin proof');
+  assert.equal((await signIn({},{kind:'local-signin',nonce:first})).status,409,'a nonce works once');
+  const afterwards=JSON.parse((await call('/api/dashboard',{headers:{host:localHost(),cookie:cookie.split(';',1)[0]!,'x-hf-owner-origin':proof}})).body);
+  assert.equal(afterwards.localSignIn,false,'a signed-in page is not offered the button');
+  const told=async()=>JSON.parse((await call('/api/dashboard',{headers:{host:localHost(),cookie:cookie.split(';',1)[0]!,'x-hf-owner-origin':proof}})).body).snapshot?.banners
+    ?.some((line:string)=>/signed in from the page.*no link.*crucible dashboard --revoke/.test(line));
+  for(let attempt=0;attempt<60&&!await told();attempt++)await delay(250);
+  assert.ok(await told(),'the owner is told a session opened without a link');
+});
+
+test('sign-in from the page refuses a wrong Host, Origin, proxy header, method, nonce or purpose (#903)',async()=>{
+  const good=await nonce();
+  assert.equal((await call('/api/local-signin',{method:'POST',headers:{'content-type':'application/json',host:'127.0.0.1:'+port,origin:'http://127.0.0.1:'+port},body:JSON.stringify({kind:'local-signin',nonce:good})})).status,403,'plain 127.0.0.1 is not the owner origin');
+  assert.equal((await call('/api/local-signin',{headers:{host:'127.0.0.1:'+port}})).status,403);
+  assert.equal((await call('/api/local-signin',{headers:{host:'desk.example.com'}})).status,401,'a configured external origin is answered as signed out, never signed in');
+  assert.equal((await call('/api/local-signin',{method:'POST',headers:{'content-type':'application/json',host:'desk.example.com',origin:remoteOrigin},body:JSON.stringify({kind:'local-signin',nonce:good})})).status,401);
+  assert.equal((await call('/api/local-signin',{headers:{host:'evil.example'}})).status,403,'a rebinding Host is refused');
+  assert.equal((await signIn({origin:'http://evil.example'},{kind:'local-signin',nonce:good})).status,401,'a foreign Origin is not loopback');
+  assert.equal((await signIn({origin:'http://127.0.0.1:'+port},{kind:'local-signin',nonce:good})).status,403,'a loopback Origin that is not the owner origin');
+  assert.equal((await signIn({},undefined)).status,409,'no body');
+  for (const header of ['x-forwarded-for','x-forwarded-host','x-real-ip','forwarded'])
+    assert.equal((await signIn({[header]:'192.0.2.2'},{kind:'local-signin',nonce:good})).status,401,header+' marks a proxied request');
+  assert.equal((await signIn({'content-type':'text/plain'},{kind:'local-signin',nonce:good})).status,403,'not JSON');
+  assert.equal((await signIn({'sec-fetch-site':'cross-site'},{kind:'local-signin',nonce:good})).status,403);
+  assert.equal((await call('/api/local-signin',{method:'PUT',headers:{host:localHost()}})).status,405);
+  assert.equal((await signIn({},{kind:'local-signin',nonce:good.slice(0,-2)+'xx'})).status,409,'a forged signature');
+  assert.equal((await signIn({},{kind:'local-signin',nonce:new URLSearchParams(bootstrap(local())).get('bootstrap')!})).status,409,'a sign-in link is not a nonce');
+  const bootstrapped=await call('/?bootstrap='+encodeURIComponent(good),{headers:{host:localHost()}});
+  assert.equal(bootstrapped.headers['set-cookie'],undefined,'a nonce is not a sign-in link');
+  assert.equal((await signIn({},{kind:'local-signin',nonce:good})).status,200,'the nonce survived every refused attempt');
+});
+
+test('local sign-in is never granted to a non-loopback peer or a configured origin, whatever headers it sends (#903)',()=>{
+  const origin=local(),host=localHost();
+  const request=(headers:Record<string,string>,remoteAddress='127.0.0.1')=>({headers,socket:{remoteAddress}}) as unknown as Parameters<typeof localSignInAllowed>[0];
+  assert.equal(localSignInAllowed(request({host}),origin,origin),true);
+  assert.equal(localSignInAllowed(request({host,origin}),origin,origin),true);
+  assert.equal(localSignInAllowed(request({host}),origin,origin),true);
+  for (const address of ['192.0.2.2','::ffff:192.0.2.2','2001:db8::1','10.0.0.5',''])
+    assert.equal(localSignInAllowed(request({host,origin},address),origin,origin),false,'peer '+address);
+  assert.equal(localSignInAllowed(request({host,'x-forwarded-for':'127.0.0.1'},'192.0.2.2'),origin,origin),false,'X-Forwarded-For cannot make a remote peer local');
+  assert.equal(localSignInAllowed(request({host,'x-forwarded-for':'127.0.0.1'}),origin,origin),false,'a loopback proxy is not the Factory machine');
+  assert.equal(localSignInAllowed(request({host:'evil.example',origin}),origin,origin),false);
+  assert.equal(localSignInAllowed(request({host:'127.0.0.1:'+port}),'http://127.0.0.1:'+port,origin),false);
+  assert.equal(localSignInAllowed(request({host:'desk.example.com'}),remoteOrigin,origin),false);
+  assert.equal(localSignInAllowed(request({host,origin:'http://evil.example'}),origin,origin),false);
 });

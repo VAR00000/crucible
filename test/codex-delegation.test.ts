@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';
@@ -8,10 +8,10 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {FactoryStore} from '../src/store.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {codexDelegationObserver} from '../src/codex-delegation.ts';
-import {relayDelegationReports} from '../src/workflow-reports.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {codexDelegationObserver} from '../src/frontend/codex-delegation.ts';
+import {relayDelegationReports} from '../src/work/workflow-reports.ts';
 
 function fixture(family:{id:string;parentThreadId:string;status:{type:string}}[]=[],initial:Record<string,unknown[]>={}){
  const state=mkdtempSync(join(tmpdir(),'hf-codex-delegation-')),repo=join(state,'repo');mkdirSync(repo);

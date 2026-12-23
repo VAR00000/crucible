@@ -8,9 +8,9 @@ import { test } from 'node:test';
 import { Client } from '@temporalio/client';
 import { DefaultLogger, NativeConnection, Runtime, Worker } from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import { CHECK_FIXTURE_PREREQUISITE } from '../../src/temporal-evidence-signatures.ts';
-import { readInvocationInput, retainInvocationInput } from '../../src/invocation-input.ts';
-import { suffixedArtifactDirectory } from '../../src/temporal-planning-artifact.ts';
+import { CHECK_FIXTURE_PREREQUISITE } from '../../src/contracts/temporal-evidence-signatures.ts';
+import { readInvocationInput, retainInvocationInput } from '../../src/contracts/invocation-input.ts';
+import { suffixedArtifactDirectory } from '../../src/work/temporal-planning-artifact.ts';
 import { acquireFixtureDispatchSlot, factoryWorkflows, service } from './service.mjs';
 import { releaseDispatchSlot } from '../../src/temporal/activities.mjs';
 

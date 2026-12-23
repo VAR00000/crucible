@@ -1,8 +1,8 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {connectCodex,DEFER_CODEX_SERVER_REQUEST} from '../src/codex-connection.ts';
-import {persistCodexThread,codexSessionNotifications} from '../src/codex-session.ts';
+import {connectCodex,DEFER_CODEX_SERVER_REQUEST} from '../src/agents/codex-connection.ts';
+import {persistCodexThread,codexSessionNotifications} from '../src/agents/codex-session.ts';
 import {appendFileSync,mkdtempSync,writeFileSync,readFileSync,renameSync,mkdirSync,rmdirSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';

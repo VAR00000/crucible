@@ -6,8 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {ensureTemporalRoute} from '../src/temporal-route.ts';
-import {releaseRepository} from '../src/repository-release.ts';
+import {ensureTemporalRoute} from '../src/project/temporal-route.ts';
+import {releaseRepository} from '../src/work/repository-release.ts';
 
 test('a repository bound to another state names it and the release command, and release frees an idle binding only',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-release-')),repo=join(root,'repo'),first=join(root,'state-a'),second=join(root,'state-b');

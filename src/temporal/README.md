@@ -138,4 +138,3 @@ When a paused publication already updated the target, resume can reconcile that 
 
 The Workflow checks retained child and descendant terminal outcomes before final verification or delivery. It still gives the owner the observations and preserves its candidate for reassessment; a failed required contribution returns unavailable. Restoring/reassigning that contribution is unfinished.
 
-`replay.mjs` follows recorded child-start events using their exact Workflow run IDs and replays each closed history once. It rejects running histories and does not poll the live task queue or launch agents. The live harness writes `replay-audit.json` only after the tree passes. The nested process fixture checks all eight owner/contributor/verifier histories. Replay checks determinism against the Workflow version that recorded the history. The audit traverses the recorded tree of child executions.

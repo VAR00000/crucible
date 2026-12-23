@@ -5,7 +5,7 @@ import {spawnSync} from 'node:child_process';
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {commandLaunch} from '../src/windows-command.ts';
+import {commandLaunch} from '../src/platform/windows-command.ts';
 
 test('a configured Windows batch shim such as npm runs through cmd.exe with its arguments intact',{skip:process.platform!=='win32'},t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-batch-')),bin=join(root,'my bin');

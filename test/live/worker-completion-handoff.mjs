@@ -4,9 +4,9 @@ import {mkdtempSync,writeFileSync,readFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {setTimeout} from 'node:timers/promises';
-import {HerdrAdapter} from '../../src/herdr.ts';
-import {herdrApp,openInvocationView,releaseInvocationView} from '../../src/herdr-view.ts';
-import {processIdentity} from '../../src/process-identity.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
+import {herdrApp,openInvocationView,releaseInvocationView} from '../../src/agents/herdr-view.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
 
 const root=mkdtempSync(resolve('.factory/completion-handoff-')),execution=new HerdrAdapter(),before=await herdrApp('status');
 let space,handle;

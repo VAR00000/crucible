@@ -7,8 +7,8 @@ import {join,resolve} from 'node:path';
 import {promisify} from 'node:util';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {openWorkerView} from '../src/herdr-view.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {openWorkerView} from '../src/agents/herdr-view.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 
 test('a worker watch shows actual model, tool activity and waiting reason without changing the assignment',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-watch-')),directory=join(root,'invocation');mkdirSync(directory);

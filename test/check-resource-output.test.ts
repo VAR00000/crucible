@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {busyCheckEndpoint,busyCheckOutput} from '../src/check-resource-output.ts';
+import {busyCheckEndpoint,busyCheckOutput} from '../src/checks/check-resource-output.ts';
 
 for(const [output,busy] of [
   ['Error: unable to bind type parameter',false],

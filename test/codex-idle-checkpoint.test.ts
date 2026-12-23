@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {codexInputObserver} from '../src/codex-input.ts';
+import {codexInputObserver} from '../src/frontend/codex-input.ts';
 
 function fixture(callbacks:{submit:()=>Promise<void>;error:()=>void}){
  const session='idle-guidance-session';

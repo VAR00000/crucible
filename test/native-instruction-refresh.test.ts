@@ -7,7 +7,7 @@ import {pathToFileURL} from 'node:url';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {FactoryStore} from '../src/store.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 
 for(const mode of ['idle','cold-idle','busy','child-idle','child-running','resumed-child','resumed-thinking','resumed-between-tools','policy-change','tampered-policy','reload-failure','retry','lost-ack','read-failure','activity-during-reload','activity-during-tasks'])test('native guidance refresh checkpoint: '+mode,async()=>{
@@ -15,8 +15,8 @@ for(const mode of ['idle','cold-idle','busy','child-idle','child-running','resum
   for(const folder of ['src','scripts','prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});
   symlinkSync(resolve('node_modules'),join(install,'node_modules'),'junction');
   copyBuiltWindowsJob(install);
-  const capture=await import(pathToFileURL(join(install,'src/engineering-skills.ts')).href);
-  const {observeFactory}=await import(pathToFileURL(join(install,'src/native-notifications.ts')).href);
+  const capture=await import(pathToFileURL(join(install,'src/contracts/engineering-skills.ts')).href);
+  const {observeFactory}=await import(pathToFileURL(join(install,'src/frontend/native-notifications.ts')).href);
   const old=capture.captureInstructions(state),store=new FactoryStore(join(state,'factory.sqlite'));
   let timer:ReturnType<typeof setTimeout>|undefined;
   try{

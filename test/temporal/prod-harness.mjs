@@ -9,12 +9,12 @@ import {Client} from '@temporalio/client';
 import * as activities from '../../src/temporal/activities.mjs';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import {connectTemporalWorker} from '../../src/temporal/worker-connection.mjs';
-import {formatCaseBlock} from '../../src/closed-cases.ts';
-import {DashboardData} from '../../src/dashboard-data.ts';
-import {loadProject} from '../../src/project.ts';
+import {formatCaseBlock} from '../../src/checks/closed-cases.ts';
+import {DashboardData} from '../../src/dashboard/dashboard-data.ts';
+import {loadProject} from '../../src/project/project.ts';
 import {FactoryStore} from '../../src/store.ts';
-import {hashSuperagentToken,superagentDefaults} from '../../src/superagent-queue.ts';
-import {watchObservation} from '../../src/watch-events.ts';
+import {hashSuperagentToken,superagentDefaults} from '../../src/superagent/superagent-queue.ts';
+import {watchObservation} from '../../src/superagent/watch-events.ts';
 import {cliDouble,fixture,fixtureGit} from '../superagent-fixture.ts';
 import {acquireFixtureGoalSlot,factoryWorkflows,service} from './service.mjs';
 
@@ -73,14 +73,15 @@ export async function scenario(t,{tool='codex',modules={}}={}){
     ...modules,
   },token,state,{HERDR_TEMPORAL_ADDRESS:server.address,HERDR_TEMPORAL_NAMESPACE:server.namespace});
 
-  // Scripted Orchestrator replies, one per planning turn; delivery roles wait until the scenario ends.
+  // Scripted Orchestrator replies, one per planning turn (or a function that returns one, or an invocation failure); delivery roles wait until the scenario ends.
   const replies=[],prompts=[],roles=[],deliver=[];
   const executeInvocation=async invocation=>{
     const context=Context.current();
     mkdirSync(invocation.directory,{recursive:true});
     // Planning turns run in <state>/invocations/<id>; delivery roles run under the goal's artifacts.
     if(basename(dirname(invocation.directory))==='invocations'){
-      const reply=replies.shift();
+      const scripted=replies.shift(),reply=typeof scripted==='function'?await scripted(invocation):scripted;
+      if(reply?.failureCode)return reply;
       if(!reply)throw ApplicationFailure.nonRetryable('No scripted planning reply is left');
       prompts.push(invocation.stdin??'');
       writeFileSync(join(invocation.directory,'stdout.log'),JSON.stringify(reply));
@@ -125,6 +126,12 @@ export async function scenario(t,{tool='codex',modules={}}={}){
     writeFileSync(file,JSON.stringify({decision,reason:'The person asked for it in the chat.'}));
     return superagent(['superagent','answer',event,file,'--json']);
   };
+  /** A decision file that takes a way out of a Needs you item, such as {"answer":"recheck"} (#973). */
+  const wayFile=(answer,reason)=>{
+    const file=join(state,randomUUID()+'.json');
+    writeFileSync(file,JSON.stringify({answer,reason}));
+    return file;
+  };
   // A timeout names the last machine admission decision for the project, which can queue a goal.
   const admissionNote=()=>{try{return '\nadmission: '+readFileSync(join(state,'parallelism','sample.json'),'utf8');}catch{return '';}};
   const waitFor=async(label,check,timeoutMs=60_000)=>{
@@ -140,7 +147,7 @@ export async function scenario(t,{tool='codex',modules={}}={}){
   return {binding,state,store,queue,git,run,token,data,client:new Client({connection:server.connection,namespace:server.namespace}).workflow,worker,config,request,name,
     /** Another worker on the same task queue, as the activated release starts after an update. */
     newWorker:()=>createFactoryWorker(workerOptions),
-    replies,prompts,roles,deliver,poll,owner,superagent,planningEvent,decide,waitFor,goalOf};
+    replies,prompts,roles,deliver,poll,owner,superagent,planningEvent,decide,wayFile,waitFor,goalOf};
 }
 
 /** Runs the scenario with the worker polling, then stops every goal it started, so the worker shuts down cleanly. */

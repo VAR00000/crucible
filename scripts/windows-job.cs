@@ -77,8 +77,10 @@ public static class FactoryProcessJob {
             if (args.Length == 4 && args[0] == "bind-superagent-wake") { BindSuperagentWake(args[1], int.Parse(args[2]), long.Parse(args[3])); return 0; }
             if (args.Length == 2 && args[0] == "in-superagent-wake") { Console.WriteLine(SuperagentWakeMembership(int.Parse(args[1]))); return 0; }
             if (args.Length == 2 && args[0] == "chat-cli-ancestors") { Console.WriteLine(ChatCliAncestors(int.Parse(args[1]))); return 0; }
+            if (args.Length == 3 && args[0] == "chat-command-line") { WriteChatCommandLine(int.Parse(args[1]), long.Parse(args[2])); return 0; }
             if (args.Length == 1 && args[0] == "scope") { Console.WriteLine(LocalJobScope()); return 0; }
             if (args.Length == 1 && args[0] == "tcp-listeners") { WriteTcpListeners(); return 0; }
+            if (args.Length == 3 && args[0] == "tcp-peer-user") { Console.WriteLine(TcpPeerUser(int.Parse(args[1]), int.Parse(args[2]))); return 0; }
             if (args.Length == 4 && args[0] == "attach") Attach(int.Parse(args[1]), long.Parse(args[2]), args[3]);
             else if (args.Length == 3 && args[0] == "inspect") Console.WriteLine(Inspect(args[1], bool.Parse(args[2])));
             else if (args.Length == 2 && args[0] == "identity") {
@@ -139,6 +141,86 @@ public static class FactoryProcessJob {
                 }
             } finally { if (table != IntPtr.Zero) Marshal.FreeHGlobal(table); }
         }
+    }
+
+    [DllImport("advapi32.dll", SetLastError=true)]
+    static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr information, int length, out int needed);
+    [DllImport("advapi32.dll")]
+    static extern bool EqualSid(IntPtr first, IntPtr second);
+
+    // Whether the process on the client end of a loopback connection (its port, then the listener's port) runs as the user of
+    // this helper, from the kernel's TCP connection table (#903). "same <pid>" or "other <pid>"; "unknown" when the connection is not
+    // found exactly once among loopback-to-loopback rows or the token cannot be read; "denied <pid>" when Windows denies access to the
+    // peer's process or token, which does not say whose it is. The caller refuses everything but "same".
+    static string TcpPeerUser(int peerPort, int serverPort) {
+        var found = new List<int>();
+        foreach (int family in new[] {2, 23}) {
+            IntPtr table = IntPtr.Zero;
+            try {
+                int size = 0;
+                uint result = 122;
+                for (int attempt = 0; attempt < 8 && result == 122; attempt++) {
+                    if (table != IntPtr.Zero) { Marshal.FreeHGlobal(table); table = IntPtr.Zero; }
+                    if (size > 0) table = Marshal.AllocHGlobal(size);
+                    result = GetExtendedTcpTable(table, ref size, false, family, 4, 0); // TCP_TABLE_OWNER_PID_CONNECTIONS
+                }
+                if (result != 0) {
+                    if (family == 23) continue;
+                    throw new Win32Exception((int)result);
+                }
+                int count = Marshal.ReadInt32(table);
+                int rowSize = family == 2 ? 24 : 56;
+                for (int index = 0; index < count; index++) {
+                    IntPtr row = IntPtr.Add(table, 4 + index * rowSize);
+                    int localPort = NetworkPort(row, family == 2 ? 8 : 20), remotePort = NetworkPort(row, family == 2 ? 16 : 44);
+                    if (localPort == peerPort && remotePort == serverPort && LoopbackAddress(row, family == 2 ? 4 : 0, family) && LoopbackAddress(row, family == 2 ? 12 : 24, family)) found.Add(Marshal.ReadInt32(row, family == 2 ? 20 : 52));
+                }
+            } finally { if (table != IntPtr.Zero) Marshal.FreeHGlobal(table); }
+        }
+        if (found.Count != 1 || found[0] <= 0) return "unknown";
+        int pid = found[0];
+        IntPtr process = OpenProcess(0x1000, false, pid); // Query limited information.
+        if (process == IntPtr.Zero) return Marshal.GetLastWin32Error() == 5 ? "denied " + pid : "unknown";
+        IntPtr token = IntPtr.Zero, ownToken = IntPtr.Zero;
+        try {
+            if (!OpenProcessToken(process, 8, out token)) return Marshal.GetLastWin32Error() == 5 ? "denied " + pid : "unknown";
+            Check(OpenProcessToken(GetCurrentProcess(), 8, out ownToken)); // TOKEN_QUERY
+            IntPtr peerUser = ReadTokenUser(token), ownUser = ReadTokenUser(ownToken);
+            try { return (EqualSid(Marshal.ReadIntPtr(peerUser), Marshal.ReadIntPtr(ownUser)) ? "same " : "other ") + pid; }
+            finally { Marshal.FreeHGlobal(peerUser); Marshal.FreeHGlobal(ownUser); }
+        } finally {
+            if (token != IntPtr.Zero) CloseHandle(token);
+            if (ownToken != IntPtr.Zero) CloseHandle(ownToken);
+            CloseHandle(process);
+        }
+    }
+
+    // TOKEN_USER (TokenUser = 1): a SID pointer into the same buffer. The caller frees the buffer.
+    static IntPtr ReadTokenUser(IntPtr token) {
+        int needed;
+        GetTokenInformation(token, 1, IntPtr.Zero, 0, out needed);
+        if (needed <= 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+        IntPtr buffer = Marshal.AllocHGlobal(needed);
+        if (!GetTokenInformation(token, 1, buffer, needed, out needed)) {
+            int error = Marshal.GetLastWin32Error();
+            Marshal.FreeHGlobal(buffer);
+            throw new Win32Exception(error);
+        }
+        return buffer;
+    }
+
+    // 127.0.0.0/8, ::1 or an IPv4-mapped 127.x.x.x address: a connection to the dashboard from anywhere else is never the local sign-in.
+    static bool LoopbackAddress(IntPtr row, int offset, int family) {
+        if (family == 2) return Marshal.ReadByte(row, offset) == 127;
+        var bytes = new byte[16];
+        for (int index = 0; index < 16; index++) bytes[index] = Marshal.ReadByte(row, offset + index);
+        bool zeros = true;
+        for (int index = 0; index < 15; index++) if (bytes[index] != 0) zeros = false;
+        if (zeros && bytes[15] == 1) return true;
+        for (int index = 0; index < 10; index++) if (bytes[index] != 0) return false;
+        return bytes[10] == 0xff && bytes[11] == 0xff && bytes[12] == 127;
     }
 
     // A port sits in network byte order in the low two bytes of its field.
@@ -216,15 +298,19 @@ public static class FactoryProcessJob {
     }
 
     static string[] TestProcessArguments(IntPtr process, byte[] parameters, int width) {
-        string commandLine = TestProcessCommandLine(process, parameters, width);
+        var words = CommandLineWords(TestProcessCommandLine(process, parameters, width));
+        return words == null ? null : words.GetRange(1, words.Count - 1).ToArray();
+    }
+
+    static List<string> CommandLineWords(string commandLine) {
         if (commandLine == null) return null;
         int count;
         var argv = CommandLineToArgvW(commandLine, out count);
         if (argv == IntPtr.Zero) return null;
         try {
-            var args = new string[count - 1];
-            for (int i = 1; i < count; i++) args[i - 1] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size));
-            return args;
+            var words = new List<string>();
+            for (int i = 0; i < count; i++) words.Add(Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size)));
+            return words;
         } finally { LocalFree(argv); }
     }
 
@@ -1552,6 +1638,19 @@ public static class FactoryProcessJob {
             if (commandLine == null) return false;
             if (!desktop && Regex.IsMatch(commandLine, @"^\s*(?:""(?:[^""]*[\\/])?(?:claude|codex|copilot)(?:\.exe)?""|(?:[^\s""]*[\\/])?(?:claude|codex|copilot)(?:\.exe)?)(?=\s|$)", options)) return true;
             return runtime && Regex.IsMatch(commandLine, @"[\\/](?:@anthropic-ai[\\/]claude-code|@openai[\\/]codex|@github[\\/]copilot)[\\/]", options);
+        } finally { CloseHandle(process); }
+    }
+
+    // The words a chat CLI process was started with, as a JSON list (#1063).
+    static void WriteChatCommandLine(int pid, long identity) {
+        IntPtr process = OpenProcess(0x101410, false, pid); // Query information, read memory, synchronize.
+        try {
+            if (process == IntPtr.Zero || CreationTicks(process) != identity) throw new InvalidOperationException("The chat CLI process is not running");
+            int width;
+            var parameters = TestProcessParameters(process, out width);
+            var words = parameters == null ? null : CommandLineWords(TestProcessCommandLine(process, parameters, width));
+            if (words == null) throw new InvalidOperationException("The chat CLI's command line could not be read");
+            new DataContractJsonSerializer(typeof(List<string>)).WriteObject(Console.OpenStandardOutput(), words);
         } finally { CloseHandle(process); }
     }
 

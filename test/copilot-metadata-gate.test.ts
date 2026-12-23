@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdirSync,mkdtempSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
@@ -8,8 +8,8 @@ import {tmpdir} from 'node:os';
 import {createHash,randomUUID} from 'node:crypto';
 import {executeFixture,fixtureProcessTimeoutMs} from './fixture-process.ts';
 import {writeCopilotMetadataGate} from './live/copilot-metadata-gate.ts';
-import {inspectWorkerJob} from '../src/windows-job.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {inspectWorkerJob} from '../src/platform/windows-job.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 
 test('metadata gate removes the initial prompt and rejects other prompt/entrypoint forms before native entry',async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-copilot-metadata-gate-')),native=join(root,'native.mjs'),marker=join(root,'native-args.json');
@@ -21,8 +21,8 @@ test('metadata gate removes the initial prompt and rejects other prompt/entrypoi
  const gate=writeCopilotMetadataGate(gateRoot,{executable:process.execPath,args:[native]},binding);
  const supervisor=join(root,'supervisor.mjs');
  writeFileSync(supervisor,`
-  import {attachWorkerJob} from ${JSON.stringify(new URL('../src/windows-job.ts',import.meta.url).href)};
-  import {processIdentity} from ${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)};
+  import {attachWorkerJob} from ${JSON.stringify(new URL('../src/platform/windows-job.ts',import.meta.url).href)};
+  import {processIdentity} from ${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)};
   import {executeFixtureSync} from ${JSON.stringify(new URL('./fixture-process.ts',import.meta.url).href)};
   attachWorkerJob(process.argv[2],process.pid,processIdentity(process.pid));
   try{executeFixtureSync(${JSON.stringify(gate.command.executable)},[...${JSON.stringify(gate.command.args)},...JSON.parse(process.argv[3])]);}

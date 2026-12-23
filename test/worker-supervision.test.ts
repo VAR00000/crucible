@@ -8,16 +8,19 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
-import {FactoryStore} from '../src/store.ts';
-import {lastWorkerExit,recordMissingWorkerExit,recordSupervisedWorkerExit,workerEvents,workerLogger,workerTerminalExit} from '../src/worker-log.ts';
-import {recoverMissingWorker,restartStatus,WorkerSupervisor} from '../src/worker-supervision.ts';
+import {registerHooks} from 'node:module';
+import {DatabaseSync} from 'node:sqlite';
+import {FactoryStore,TEMPORAL_WORKER_PROTOCOL} from '../src/store.ts';
+import {stateTaskQueue} from '../src/runtime/worker-queue.ts';
+import {lastWorkerExit,recordMissingWorkerExit,recordSupervisedWorkerExit,workerEvents,workerLogger,workerTerminalExit} from '../src/runtime/worker-log.ts';
+import {recoverMissingWorker,restartStatus,WorkerSupervisor} from '../src/runtime/worker-supervision.ts';
 import {activationInProgress,lockInstallationStartup,lockWorkerStartup,ownsWorker,workerInstallation} from '../src/worker-ownership.ts';
-import {canonicalPath} from '../src/path-identity.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {workerPaneName} from '../src/chat.ts';
-import {factoryTaskQueue} from '../src/worker-queue.ts';
-import {writeNativeLaunch} from '../src/native-launch-environment.ts';
-import {stopOwnedProcess} from '../src/windows-job.ts';
+import {canonicalPath} from '../src/platform/path-identity.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {workerPaneName} from '../src/agents/chat.ts';
+import {factoryTaskQueue} from '../src/runtime/worker-queue.ts';
+import {writeNativeLaunch} from '../src/platform/native-launch-environment.ts';
+import {stopOwnedProcess} from '../src/platform/windows-job.ts';
 
 const execute = promisify(execFile);
 const cli = fileURLToPath(new URL('../src/cli.ts',import.meta.url));
@@ -37,7 +40,7 @@ test('Core receives one executable and one launcher for a supervised worker',asy
     console.log(JSON.stringify({address:'fixture'}));
   `);
   const {stdout}=await execute(process.execPath,['--input-type=module','-e',`
-    import {launchFactoryProcess} from ${JSON.stringify(new URL('../src/chat.ts',import.meta.url).href)};
+    import {launchFactoryProcess} from ${JSON.stringify(new URL('../src/agents/chat.ts',import.meta.url).href)};
     const [state, entry] = process.argv.slice(1);
     console.log(await launchFactoryProcess(state,entry,[state],undefined,{...process.env,HERDR_CORE_PATH:process.execPath}));
   `,state,entry],{cwd:state,windowsHide:true});
@@ -92,13 +95,62 @@ test('a copied main-era worker record cannot fence the original worker',async()=
   }
 });
 
+test('startup replaces an owned worker that runs an older protocol',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-worker-protocol-')),state=join(root,'state');
+  mkdirSync(state);
+  const file=join(state,'factory.sqlite');
+  const store=new FactoryStore(file);
+  const binding={address:'127.0.0.1:1',namespace:'default',taskQueue:stateTaskQueue(store.filename),identity:'fixture'};
+  const child=spawn(process.execPath,['--input-type=module','-e',`
+    import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
+    new FactoryStore(${JSON.stringify(file)}).claimRunner(${JSON.stringify(binding)},${JSON.stringify(canonicalPath(workerInstallation))},{state:${JSON.stringify(state)}});
+    console.log('ready');setInterval(()=>{},1000);
+  `],{windowsHide:true,stdio:['ignore','pipe','inherit']});
+  const exited=once(child,'exit');
+  let release:(()=>void)|undefined;
+  const launches:string[][]=[],key=Symbol.for('protocol replacement launch');
+  (globalThis as Record<symbol,unknown>)[key]=(args:string[])=>{
+    launches.push(args);
+    release=store.claimRunner(binding,canonicalPath(workerInstallation),{state});
+  };
+  const startup=new URL(workerStartup.href+'?protocol').href;
+  const stubs=new Map([
+    ['@temporalio/client','export const Connection={lazy:()=>({ensureConnected:async()=>{},close:async()=>{}})};export const Client=class{};'],
+    ['./worker-readiness.ts','export async function probeTemporalStartup(){};export async function waitForWorkerReady(){};'],
+    ['../agents/chat.ts',`export function assertRunnerNativeEnvironment(){};export function inspectFactoryTerminal(){};
+      export function runnerNativeEnvironmentError(){return Error('mismatch');};
+      export async function launchFactoryProcess(state,entry,args){globalThis[Symbol.for('protocol replacement launch')](args);return 'fixture';}`],
+  ]);
+  const hooks=registerHooks({resolve(specifier,context,nextResolve){
+    const stub=context.parentURL===startup?stubs.get(specifier):undefined;
+    return stub?nextResolve('data:text/javascript,'+encodeURIComponent(stub),context):nextResolve(specifier,context);
+  }});
+  t.after(async()=>{
+    hooks.deregister();release?.();store.close();
+    delete (globalThis as Record<symbol,unknown>)[key];
+    child.kill();await exited;
+    rmSync(root,{recursive:true,force:true});
+  });
+  await Promise.race([once(child.stdout!,'data'),exited.then(()=>{throw Error('Worker fixture exited early');})]);
+  const database=new DatabaseSync(file);
+  database.exec("UPDATE runner_lock SET owner = json_set(owner, '$.protocol', "+(TEMPORAL_WORKER_PROTOCOL-1)+")");
+  database.close();
+  const {ensureTemporalWorker}=await import(startup);
+  const worker=await ensureTemporalWorker(store,state,'',{environment:{...process.env,
+    HERDR_TEMPORAL_ADDRESS:binding.address,HERDR_TEMPORAL_NAMESPACE:binding.namespace}});
+  assert.equal(worker.address,binding.address);
+  assert.equal(launches.length,1);
+  await exited;
+  assert.ok(workerEvents(state).some(event=>event.event==='stop-request'&&event.pid===child.pid));
+});
+
 test('an activation marker stops blocking worker start after its owner dies',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-dead-activation-'));
   const marker=join(root,'.factory','activate.lock');
   const child=spawn(process.execPath,['--input-type=module','-e',`
     import {writeFileSync} from 'node:fs';
     import {lockInstallationStartup} from ${JSON.stringify(new URL('../src/worker-ownership.ts',import.meta.url).href)};
-    import {processIdentity} from ${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)};
+    import {processIdentity} from ${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)};
     const gate=await lockInstallationStartup(${JSON.stringify(root)});
     writeFileSync(${JSON.stringify(marker)},JSON.stringify({pid:process.pid,identity:processIdentity(process.pid)}));
     console.log('marked');setInterval(()=>{},1000);
@@ -231,8 +283,8 @@ test('status advises a worker only when the selected work needs one',async t=>{
     }finally{store.close();}
   })();
   workerLogger(state)('exit',{reason:'fixture worker stopped'});
-  const readback=new URL('../src/temporal-assignment-status.ts',import.meta.url).href;
-  const rpc=new URL('../src/temporal-rpc.ts',import.meta.url).href;
+  const readback=new URL('../src/work/temporal-assignment-status.ts',import.meta.url).href;
+  const rpc=new URL('../src/work/temporal-rpc.ts',import.meta.url).href;
   const temporal=import.meta.resolve('@temporalio/client');
   const fixture=join(state,'readback.mjs');
   writeFileSync(fixture,`
@@ -258,7 +310,7 @@ test('status advises a worker only when the selected work needs one',async t=>{
   writeFileSync(preload,`
     import {registerHooks} from 'node:module';
     registerHooks({resolve(specifier,context,nextResolve){
-      if(context.parentURL===${JSON.stringify(pathToFileURL(cli).href)} && specifier==='./temporal-assignment-status.ts')
+      if(context.parentURL===${JSON.stringify(pathToFileURL(cli).href)} && specifier.endsWith('/temporal-assignment-status.ts'))
         return nextResolve(${JSON.stringify(pathToFileURL(fixture).href)},context);
       return nextResolve(specifier,context);
     }});

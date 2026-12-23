@@ -1,7 +1,7 @@
 import {CancellationScope,condition,defineSignal,proxyActivities,setHandler} from '@temporalio/workflow';
-import type {Invocation} from '../herdr.ts';
-import type {CostAdmission} from '../invocation-cost.ts';
-import {costBudgetHold,costRecheckSignal} from '../temporal-evidence-signatures.ts';
+import type {Invocation} from '../agents/herdr.ts';
+import type {CostAdmission} from '../runtime/invocation-cost.ts';
+import {costBudgetHold,costRecheckSignal} from '../contracts/temporal-evidence-signatures.ts';
 
 const cleanup=proxyActivities<{clearCostHold(invocation:Invocation):Promise<void>}>({
  startToCloseTimeout:'30 seconds',retry:{maximumAttempts:3},

@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {Client} from '@temporalio/client';
-import {HerdrAdapter} from '../../src/herdr.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
 
 import {sharedTemporalService} from './service.mjs';
 import {until,worker,stop} from './recovery-worker.mjs';

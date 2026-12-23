@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 // Opt-in: one actual test model/Low turn in an already-owned, stopped native worker conversation. --large tests a changed middle requirement.
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,mkdtempSync,existsSync} from 'node:fs';
@@ -8,12 +8,12 @@ import {randomUUID,createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
-import {HerdrAdapter} from '../../src/herdr.ts';
-import {findCliExecutable} from '../../src/cli-runtime.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {inspectWorkerJob} from '../../src/windows-job.ts';
-import {roleResult} from '../../src/role-result.ts';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
+import {findCliExecutable} from '../../src/platform/cli-runtime.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../../src/platform/windows-job.ts';
+import {roleResult} from '../../src/checks/role-result.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 const source=resolve(process.argv[2]),root=mkdtempSync(resolve('.factory/codex-role-resume-')),directory=join(root,'invocation');
 const json=file=>JSON.parse(readFileSync(file,'utf8')),rows=file=>readFileSync(file,'utf8').trim().split('\n').map(JSON.parse);

@@ -7,10 +7,11 @@ import {basename,dirname,join} from 'node:path';
 import {test} from 'node:test';
 import {ApplicationFailure} from '@temporalio/activity';
 import {Client,type Connection} from '@temporalio/client';
-import {GitDelivery} from '../../src/git.ts';
-import type {Invocation} from '../../src/herdr.ts';
-import {loadProject} from '../../src/project.ts';
-import type {InvocationOutcome,invocationProof} from '../../src/temporal/invocation-workflow.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import type {Invocation} from '../../src/agents/herdr.ts';
+import {loadProject} from '../../src/project/project.ts';
+import type {invocationProof} from '../../src/temporal/invocation-workflow.ts';
+import type {InvocationOutcome} from '../../src/temporal/invocation-types.ts';
 
 const {sharedTemporalService,executeFixtureCommand}=await import(new URL('./service.mjs',import.meta.url).href) as {
   sharedTemporalService(activities:Record<string,unknown>):()=>Promise<{

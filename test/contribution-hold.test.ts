@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { contributionKeepsBlock, type InvocationOutcome } from '../src/temporal/invocation-workflow.ts';
+import {contributionKeepsBlock} from '../src/temporal/ticket-decisions.ts';
+import {type InvocationOutcome} from '../src/temporal/invocation-types.ts';
 
 test('a contribution waiting for an owner decision keeps blocking even when its commit is already in the owner candidate', () => {
   const failed = { verification: { base: 'b', pass: false, status: 'rejected', findings: ['x'], evidence: [], directory: 'd' } } as unknown as InvocationOutcome;

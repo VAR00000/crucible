@@ -1,9 +1,9 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {openCodexModelConnection} from '../src/codex-model-connection.ts';
-import type {CodexConnection,CodexConnectionEnd} from '../src/codex-connection.ts';
+import {openCodexModelConnection} from '../src/frontend/codex-model-connection.ts';
+import type {CodexConnection,CodexConnectionEnd} from '../src/agents/codex-connection.ts';
 
 function fixture(){
  let binding={intake:'intake',session:'old',codexServer:{pid:1,identity:'1',endpoint:'ws://127.0.0.1:12345',token:'capability'}};

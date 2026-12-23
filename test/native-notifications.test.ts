@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {existsSync,mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {spawn,execFileSync} from 'node:child_process';
@@ -9,11 +9,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {relayWorkerReports,observeFactory} from '../src/native-notifications.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {nativeHelperHooks,type NativeDelegationEvent} from '../src/native-helpers.ts';
-import {wakeCopilotReports} from '../src/copilot-reports.ts';
-import {captureInstructions,nativeAgentPrompt} from '../src/engineering-skills.ts';
+import {relayWorkerReports,observeFactory} from '../src/frontend/native-notifications.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {nativeHelperHooks,type NativeDelegationEvent} from '../src/agents/native-helpers.ts';
+import {wakeCopilotReports} from '../src/agents/copilot-reports.ts';
+import {captureInstructions,nativeAgentPrompt} from '../src/contracts/engineering-skills.ts';
 import {fromJsonSchema,type JsonSchemaType} from '@modelcontextprotocol/server';
 
 test('the Copilot extension publishes the Factory answer brief and plan at session registration',async()=>{

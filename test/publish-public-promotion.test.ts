@@ -550,6 +550,13 @@ test('tag finds the manually merged release after main advances', t => {
   assert.match(missing.stderr, /no CI .*run.*origin\/main/i);
   assert.equal(git(f.bare, 'show-ref'), remote);
   f.ci('main', merged);
+  // A stable promotion refuses a run whose current attempt failed an informational Windows leg, even with an expired artifact (#909, #910).
+  writeFileSync(f.log+'.artifacts', JSON.stringify({artifacts: [{name: 'windows-legs-failed-1', expired: true}]}));
+  const legs = f.publish(next, '--tag','--hotfix','install');
+  assert.equal(legs.status, 1, legs.stdout);
+  assert.match(legs.stderr, /CI run 620.*failed informational Windows leg.*--override-legs/s);
+  assert.equal(git(f.bare, 'tag', '--list', tag), '');
+  rmSync(f.log+'.artifacts');
   const result = f.publish(next, '--tag','--hotfix','install');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(git(f.bare, 'cat-file', '-t', 'refs/tags/'+tag), 'tag');

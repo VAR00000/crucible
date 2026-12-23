@@ -6,9 +6,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {test,type TestContext} from 'node:test';
-import {drainCopilotInbox,foregroundSendInbox} from '../src/copilot-chat.ts';
-import {sendClaudeForeground,sendCopilotForeground,sendForeground} from '../src/foreground-send.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {drainCopilotInbox,foregroundSendInbox} from '../src/superagent/copilot-chat.ts';
+import {sendClaudeForeground,sendCopilotForeground,sendForeground} from '../src/superagent/foreground-send.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 import {FactoryStore} from '../src/store.ts';
 
 function fixture(t:TestContext,cli:'copilot'|'claude'|'codex'){

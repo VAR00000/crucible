@@ -5,7 +5,7 @@ description: Use the worktree knowledge graph to find symbol definitions, trace 
 
 # Codebase Memory
 
-Adapted from the codebase-memory-mcp 0.12.1 skill for the Factory's read-only tools. Pass the graph project supplied at startup to each call. The Factory owns indexing.
+Adapted from the codebase-memory-mcp 0.12.1 skill for the Factory's read-only tools. Pass the graph project supplied at startup to each call. The Factory owns indexing. When startup says Codebase Memory is skipped (a small repository), no graph exists: read source with shell tools and do not claim graph use.
 
 1. Find the symbol with search_graph. Narrow with name_pattern, label, or file_pattern and limit the results.
 2. Trace the exact symbol with trace_path. Use function_name, direction both, edge_types ["CALLS"], depth 2, and limit 20.

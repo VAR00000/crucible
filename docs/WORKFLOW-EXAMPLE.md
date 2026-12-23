@@ -14,7 +14,7 @@ Put the request in `request.txt` in the target repository. You can also include 
 crucible intake crucible.json request.txt
 ```
 
-The Orchestrator can propose an engineering route or ask a question, such as which timezone the dates should use. Reply in the same intake using the ID it prints. An interactive Orchestrator or **Start work** in the dashboard can also take the request.
+The Orchestrator can propose an engineering route or ask a question, such as which timezone the dates should use. Reply in the same intake using the ID it prints. An interactive Orchestrator or your superagent chat can also take the request.
 
 ## 2. Check the plan
 
@@ -24,13 +24,13 @@ Open **Projects** to see the dependency edge. The second ticket waits for its pr
 
 ## 3. Follow the candidate
 
-The Developer for CSV generation works in an isolated worktree. The implementation can use focused tests for individual records, quoting and access rules. The independent Verifier reads the candidate and checks it against the ticket. The runtime runs the project's fast checks and holds the full tier for integration.
+The Developer for CSV generation works in an isolated worktree. The implementation can use focused tests for individual records, quoting and access rules. The runtime runs the project's checks on the candidate, fast and full. The independent Verifier then reads the candidate and checks it against the ticket. The full tier runs again at integration.
 
 In **Now**, tap the ticket to see the current role, its recent activity and the pipeline. An actionable finding, such as missing CSV escaping, goes back to the Developer for repair and another assessment.
 
 ## 4. Answer a hold
 
-If a required integration check repeatedly fails on unchanged source because a service appears unavailable, the Orchestrator can triage the stop. If the ticket remains held for a re-check, **Needs you** offers **Re-check**. Restore the service and tap the action to re-run checks on the retained candidate. A decision hold instead shows the question and its available answers.
+If a required integration check repeatedly fails on unchanged source because a service appears unavailable, the Orchestrator can triage the stop. If the ticket remains held for a re-check, **Needs you** offers **Re-check**. Restore the service and ask the superagent to re-check (`crucible recheck`), which re-runs checks on the retained candidate. A decision hold instead shows the question and its available answers.
 
 ## 5. Read the outcome
 

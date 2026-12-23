@@ -1,12 +1,12 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname,resolve} from 'node:path';
 import {assertCompletedCopilotSelection} from './live/copilot-foreground-policy.ts';
-import type {BackendSelection} from '../src/backend-config.ts';
+import type {BackendSelection} from '../src/agents/backend-config.ts';
 
 test('completed-report foreground rejects an unqualified tuple or executable before native startup',t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-foreground-policy-')),executable=join(root,'qualified.exe'),foreign=join(root,'foreign.exe');

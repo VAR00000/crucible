@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
-import {herdrCoreFixturePath,pinnedHerdrCore,prepareHerdrCore} from '../src/herdr-core-fixture.ts';
+import {herdrCoreFixturePath,pinnedHerdrCore,prepareHerdrCore} from '../src/agents/herdr-core-fixture.ts';
 
 const repository=fileURLToPath(new URL('..',import.meta.url));
 const checkout=(t:import('node:test').TestContext)=>{

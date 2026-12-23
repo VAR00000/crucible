@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {checkRecordPath} from '../src/check-records.ts';
+import {checkRecordPath} from '../src/checks/check-records.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
@@ -8,13 +8,13 @@ import {promisify} from 'node:util';
 import {setTimeout} from 'node:timers/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {evaluateMvpHook,type MvpHookPolicy} from '../src/mvp-hook.ts';
-import {serializedCheck,serializedCheckShell,checkWorkspaceKey} from '../src/serialized-check.ts';
-import {inspectWorkerJob} from '../src/windows-job.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {exclusiveCheckKey} from '../src/project.ts';
-import {observeSharedCheck} from '../src/shared-check.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {evaluateMvpHook,type MvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {configuredCheckCommand,serializedCheck,serializedCheckShell,checkWorkspaceKey} from '../src/checks/serialized-check.ts';
+import {inspectWorkerJob} from '../src/platform/windows-job.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {exclusiveCheckKey} from '../src/project/project.ts';
+import {observeSharedCheck} from '../src/runtime/shared-check.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 
@@ -60,6 +60,19 @@ test('isolated workspaces remain concurrent and serialized checks preserve argum
  assert.equal(evaluateMvpHook(policy,'copilot',{toolName:'powershell',toolArgs:{command:policy.checks![0]}}).allowed,true,'Review permits the exact Runner-owned serialized check');
  assert.equal(evaluateMvpHook(policy,'codex',{hook_event_name:'PreToolUse',tool_name:'exec_command',tool_input:{cmd:policy.checks![0]}}).allowed,true,'Codex cmd uses the same exact configured check contract');
 });
+test('the scheduler command handed to an agent runs in its shell and is admitted as written',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'hf-check-shell-')),workspace=join(root,"it's a workspace");mkdirSync(workspace);
+ const check={executable:process.execPath,args:['-e','process.stdout.write(process.argv[1])',"it's $HOME `x`"]};
+ const command=serializedCheckShell(workspace,check);
+ const shell=process.platform==='win32'?['powershell.exe',['-NoProfile','-NonInteractive','-Command',command]] as const:['bash',['-c',command]] as const;
+ assert.equal((await execute(shell[0],[...shell[1]],{windowsHide:true,timeout:30000})).stdout,"it's $HOME `x`");
+ assert.deepEqual(configuredCheckCommand(command),check);
+ const policy:MvpHookPolicy={version:1,invocation:'check-owner',cwd:workspace,snapshot:captureInstructions(root),mode:'review',allowedPaths:null,checks:[command]};
+ const evaluate=(cmd:string)=>evaluateMvpHook(policy,'codex',{hook_event_name:'PreToolUse',tool_name:'exec_command',tool_input:{cmd}}).allowed;
+ assert.equal(evaluate(command),true);
+ assert.equal(evaluate(command+'; touch marker'),false);
+});
+
 test('an abandoned workspace lock cannot outlive owned physical cleanup',async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-check-abandon-')),workspace=join(root,'workspace');mkdirSync(workspace);
  const childScript=join(root,'child.cjs');writeFileSync(childScript,`const fs=require('node:fs');fs.writeFileSync(process.argv[2],String(process.pid));setInterval(()=>{},1000);`);

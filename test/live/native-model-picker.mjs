@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import {installTestDelegatePolicy,requireTestModelSupport,assertTestJournal} from './model-policy.ts';
 // Installed native picker qualification. Creates only its own repository/space.
 import assert from 'node:assert/strict';
@@ -9,10 +9,10 @@ import {randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {setTimeout} from 'node:timers/promises';
-import {herdrApp} from '../../src/herdr-view.ts';
-import {nativeModelPlugin,retainedNativeModel} from '../../src/native-worker-model.ts';
-import {GitDelivery} from '../../src/git.ts';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {herdrApp} from '../../src/agents/herdr-view.ts';
+import {nativeModelPlugin,retainedNativeModel} from '../../src/agents/native-worker-model.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 await requireTestModelSupport();
 const root=mkdtempSync(join(tmpdir(),'hf-native-picker-')),repo=join(root,'repo'),id=randomUUID();mkdirSync(repo);

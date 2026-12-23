@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 // Opt-in native guidance refresh: two read-only test model/Low turns in one real TUI.
 import assert from 'node:assert/strict';
 import {cpSync,mkdtempSync,mkdirSync,readFileSync,writeFileSync,appendFileSync,existsSync} from 'node:fs';
@@ -10,16 +10,16 @@ import {promisify} from 'node:util';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {FactoryStore} from '../../src/store.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {attachWorkerJob,inspectWorkerJob} from '../../src/windows-job.ts';
-import {findCliExecutable} from '../../src/cli-runtime.ts';
-import {openNativeFactory} from '../../src/native-tools.ts';
-import {openCodexSession} from '../../src/codex-session.ts';
-import {codexInputObserver} from '../../src/codex-input.ts';
-import {codexInstructionObserver} from '../../src/codex-instructions.ts';
-import {collectCodexRole} from '../../src/codex-worker.ts';
-import {CodexRoleEvents} from '../../src/codex-role-events.ts';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {attachWorkerJob,inspectWorkerJob} from '../../src/platform/windows-job.ts';
+import {findCliExecutable} from '../../src/platform/cli-runtime.ts';
+import {openNativeFactory} from '../../src/frontend/native-tools.ts';
+import {openCodexSession} from '../../src/agents/codex-session.ts';
+import {codexInputObserver} from '../../src/frontend/codex-input.ts';
+import {codexInstructionObserver} from '../../src/agents/codex-instructions.ts';
+import {collectCodexRole} from '../../src/agents/codex-worker.ts';
+import {CodexRoleEvents} from '../../src/agents/codex-role-events.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 const owned=process.argv.includes('--owned'),root=owned?resolve(process.argv[3]):mkdtempSync(resolve('.factory/codex-guidance-refresh-'));
 const run=promisify(execFile),json=file=>JSON.parse(readFileSync(file,'utf8')),hash=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -81,8 +81,8 @@ if(!owned){
  let session,factory,store,instructions,input,roleEvents;
  try{
   for(const folder of ['src','prompts','skills'])cpSync(join(fileURLToPath(new URL('../..',import.meta.url)),folder),join(install,folder),{recursive:true});
-  const capture=await import(pathToFileURL(join(install,'src/engineering-skills.ts')).href);
-  const {codexInstructionRefresh}=await import(pathToFileURL(join(install,'src/codex-instruction-refresh.ts')).href);
+  const capture=await import(pathToFileURL(join(install,'src/contracts/engineering-skills.ts')).href);
+  const {codexInstructionRefresh}=await import(pathToFileURL(join(install,'src/frontend/codex-instruction-refresh.ts')).href);
   const role=join(install,'prompts/roles/native-orchestrator.md'),original=readFileSync(role,'utf8'),oldMarker='old-guidance-'+randomUUID(),marker='new-guidance-'+randomUUID();
   const diagnostic=value=>`\nFixture-only read-only diagnostic: the current assignment is solely to return exactly ${JSON.stringify({message:value})}. Do not call tools, run commands, delegate, edit files, change settings or publish. Earlier diagnostic assignments are complete.\n`;
   writeFileSync(role,original+diagnostic(oldMarker));const old=capture.captureInstructions(state);

@@ -1,13 +1,13 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {realpathSync,readFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
-import type {Invocation} from '../../src/herdr.ts';
+import type {Invocation} from '../../src/agents/herdr.ts';
 import type {CopilotTestPolicy} from './copilot-test-policy.ts';
 import {assertTestLaunch,assertTestModelEvents} from './model-policy.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {inspectWorkerJob} from '../../src/windows-job.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../../src/platform/windows-job.ts';
 
 /** Test-only role boundary; ordinary configured checks never start a model. */
 export function assertCopilotCodingInvocation(invocation:Invocation,policy:Pick<CopilotTestPolicy,'executable'|'policyRoot'>){

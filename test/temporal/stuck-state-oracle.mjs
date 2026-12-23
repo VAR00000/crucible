@@ -1,6 +1,6 @@
-import {deliveryCancelledBeforeStart,deliveryState} from '../../src/delivery-start.ts';
-import {isGoAhead} from '../../src/planning.ts';
-import {repeatedAnswerLimit,repeatedPlanningRounds} from '../../src/intake-workflow.ts';
+import {deliveryCancelledBeforeStart,deliveryState} from '../../src/project/delivery-start.ts';
+import {isGoAhead} from '../../src/work/planning.ts';
+import {repeatedAnswerLimit,repeatedPlanningRounds} from '../../src/work/intake-workflow.ts';
 import {execFileSync} from 'node:child_process';
 import {existsSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -40,12 +40,13 @@ function currentIntakes(store){
  * whether a Delivered settlement is on record: it turns on the delivery-warning rules. `staleGrants` lists each stale start grant as
  * `{name,project,fix,owner}`: the printed fix, and whether the identity holds owner authority for the project.
  * `graphs` are the worker graph receipts of finished worker runs (`readGraphRecord`).
+ * `costHolds` are the open budget waits of the cost ledger (`openCostHolds`).
  * `health` (optional) is what the health commands said at the same time:
  * `doctor` is `{row,chats}`, the "Superagent listeners" row and the superagents whose chat is connected and reachable;
  * `verify` is `{failing,passedInDelivery}`, the configured checks `setup status --verify-checks` reported failing and the
  * checks a delivery has passed; `projectFile` is `{error}` when the project's delivered config no longer loads (#923).
  */
-export function stuckStates({view,store,events,settling=new Set(),now=Date.now(),checksStartingMs=10*60_000,audit,staleGrants=[],graphs=[],health}){
+export function stuckStates({view,store,events,settling=new Set(),now=Date.now(),checksStartingMs=10*60_000,audit,staleGrants,graphs=[],health,costHolds=[]}){
   const problems=[];
   const goals=goalsOf(view),byId=new Map(goals.map(goal=>[goal.id,goal]));
   const terminal=id=>{const goal=byId.get(id);return !!goal&&(ended.has(goal.state)||!!goal.result);};
@@ -97,6 +98,13 @@ export function stuckStates({view,store,events,settling=new Set(),now=Date.now()
       problems.push(`startup graph receipt says failed for a graph that was ready at startup; a refresh must record its own state (#71): ${name}`);
   }
 
+  // #1015: an agent turn a cost budget stopped waited with the last step on show, no need and no event.
+  for(const hold of costHolds){
+    const goal=byId.get(hold.goal);
+    if(goal&&!settling.has(goal.id)&&!terminal(goal.id)&&!(goal.needsYou&&goal.needs?.some(need=>need.kind==='cost-budget')))
+      problems.push(`cost budget wait not under Needs you (#1015): ${describe(goal)}: ${hold.reason}`);
+  }
+
   const projects=new Map(store.projects().map(project=>[project.id,project]));
   for(const intake of currentIntakes(store)){
     if(settling.has(intake.id))continue;
@@ -134,6 +142,9 @@ export function stuckStates({view,store,events,settling=new Set(),now=Date.now()
     // Between the approval and the admission the goal shows planning too; a start that stalls there is the #64 rule's.
     if(shown?.state==='planning'&&!intake.pending&&!['running','queued','starting'].includes(state.kind))
       problems.push(`planning with no planning turn (#58): ${describe(shown)}`);
+    // #1014: a stored message whose planning turn no command issued, or whose issued start has no recorded run.
+    if(shown?.state==='planning'&&intake.pending&&!intake.temporalTurn?.runId&&!intake.temporalAdmission&&!intake.native&&!intake.invocation)
+      problems.push(`a planning turn that never started (#1014): ${describe(shown)}`);
   }
 
   // #65, #66: every delivery warning offers a way out that Crucible accepts, and the dashboard and the consistency audit (crucible
@@ -163,10 +174,10 @@ export function stuckStates({view,store,events,settling=new Set(),now=Date.now()
       }
     }
   }
-  // #67: a stale start grant always names the owner's one-click way out, and the self-approval route when the identity holds owner authority
+  // #67: a stale start grant always names the owner's own command, and the self-approval route when the identity holds owner authority
   // for the project, or says the owner can grant owner authority when it does not. Otherwise the superagent is stuck in its chat.
-  for(const grant of staleGrants){
-    if(!/dashboard Superagent page/.test(grant.fix))problems.push(`stale start grant for ${grant.project} names no way out for the owner (#52): ${grant.fix}`);
+  for(const grant of staleGrants??[]){
+    if(!/owner can re-approve with crucible superagent permissions \S+ --grant start/.test(grant.fix))problems.push(`stale start grant for ${grant.project} names no way out for the owner (#52): ${grant.fix}`);
     if(grant.owner&&!(grant.fix.includes(`--grant start --project`)&&grant.fix.includes(`--as ${grant.name}`)&&/--reason/.test(grant.fix)&&/--state /.test(grant.fix)))
       problems.push(`${grant.name} holds owner authority for ${grant.project} but its stale start grant does not name the self-approval route (#67): ${grant.fix}`);
     if(!grant.owner&&!/--grant owner/.test(grant.fix))
@@ -181,6 +192,9 @@ export function stuckStates({view,store,events,settling=new Set(),now=Date.now()
     // A stale start grant notice (#52) names the delivered goal that changed the checks; it is about the grant, not the goal.
     if(goal&&goal.state==='delivered'&&event.kind!=='goal-ended'&&!event.grantHolder&&(event.kind!=='escalation'||item.escalationOpen!==false))
       problems.push(`open ${event.kind} for a delivered goal (#50): ${event.id} on ${describe(goal)}`);
+    // #1018: the owner approved the start grant again, and the notice that it went stale stayed open. Judged only when the caller read the grants.
+    if(event.grantHolder&&staleGrants&&!staleGrants.some(grant=>grant.name===event.grantHolder&&grant.project===event.project))
+      problems.push(`stale start grant notice outlives the re-approval (#1018): ${event.id} for ${event.grantHolder}`);
     // #59: an escalation a superagent raised for the owner comes back to that superagent as work.
     if(event.kind==='escalation'&&event.superagent&&item.registrations.includes(event.superagent))
       problems.push(`escalation returned to its raiser (#59): ${event.id} raised by ${event.superagent}`);
@@ -224,6 +238,29 @@ export class ExitLedger {
     const open=new Set(goalsOf(view).flatMap(goal=>(goal.needs??(goal.need?[goal.need]:[])).filter(need=>!need.answered)
       .map(need=>goal.id+'\0'+need.summary)));
     for(const key of this.taken.keys())if(!open.has(key))this.taken.delete(key);
+  }
+}
+
+/**
+ * Tracks goals that show the external wait "Pausing." with no way out. A pause finishes within seconds, by itself, once the running
+ * step has stopped; a goal that still reads Pausing after `checkpoints` checkpoints and `ms` has a step that never received its
+ * cancellation (a revoked decision or an Override on a running Developer left it so, #934). Call `checkpoint` once per checkpoint.
+ */
+export class PausingLedger {
+  since=new Map();
+  constructor({checkpoints=3,ms=60_000}={}){this.checkpoints=checkpoints;this.ms=ms;}
+  checkpoint(view,now=Date.now()){
+    const problems=[],seen=new Set();
+    for(const goal of goalsOf(view))for(const need of goal.needs??(goal.need?[goal.need]:[])){
+      if(need.answered||need.kind!=='external-wait'||!/^Pausing\.?$/.test(need.summary)||need.suggestions?.length)continue;
+      seen.add(goal.id);
+      const first=this.since.get(goal.id)??{at:now,count:0};
+      first.count++;this.since.set(goal.id,first);
+      if(first.count>=this.checkpoints&&now-first.at>=this.ms)
+        problems.push(`stuck at Pausing (#934): ${describe(goal)} has shown "${need.summary}" with no way out for ${first.count} checkpoints (${Math.round((now-first.at)/1000)} s)`);
+    }
+    for(const id of this.since.keys())if(!seen.has(id))this.since.delete(id);
+    return problems;
   }
 }
 

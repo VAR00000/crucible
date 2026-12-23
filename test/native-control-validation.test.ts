@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';
@@ -9,10 +9,10 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {openCodexModelConnection} from '../src/codex-model-connection.ts';
-import type {CodexConnection} from '../src/codex-connection.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {openCodexModelConnection} from '../src/frontend/codex-model-connection.ts';
+import type {CodexConnection} from '../src/agents/codex-connection.ts';
 
 for(const stage of ['connect','read'])test(`retirement during native model ${stage} prevents a setter RPC`,async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-retired-model-')),store=new FactoryStore(join(root,'factory.sqlite'));

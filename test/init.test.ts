@@ -8,7 +8,7 @@ import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {test,type TestContext} from 'node:test';
 import {githubCreateArgs,initCommand,initRepository,missingIdentity,parseCheckOption,parseInitArguments} from '../src/init.ts';
-import {loadProject,missingChecks} from '../src/project.ts';
+import {loadProject,missingChecks} from '../src/project/project.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
 const installation=fileURLToPath(new URL('../',import.meta.url));
@@ -31,7 +31,9 @@ test('init writes the tracker inferred from the origin remote and the default in
   // #79: no work item is linked to the repository, so the scope stays unset and init says how to set one.
   const tools=fakeTrackerTools(root),items=join(root,'items.json');
   writeFileSync(items,'[]');
-  const {messages}=await initRepository({directory:repo,env:{...env,...tools.env,FAKE_AZ_ITEMS_FILE:items}});
+  // Only the fake tools: tools.env also carries this process's environment, with the runner's own HOME and Git identity.
+  const {GH_EXECUTABLE,AZ_EXECUTABLE,FAKE_TRACKER_LOG}=tools.env;
+  const {messages}=await initRepository({directory:repo,env:{...env,GH_EXECUTABLE,AZ_EXECUTABLE,FAKE_TRACKER_LOG,FAKE_AZ_ITEMS_FILE:items}});
   assert.ok(messages.some(line=>/no scope yet.*crucible setup tracker scope/.test(line)),messages.join('\n'));
   const config=JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8'));
   assert.deepEqual(config.tracker,{type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'});
@@ -267,7 +269,7 @@ test('init shows inferred checks before writing and commits them only with expli
 });
 
 async function doctorSetupFindings(root:string,repo:string,env:NodeJS.ProcessEnv,git:(cwd:string,...args:string[])=>string){
-  const {installer}=await import('../src/installer.ts');
+  const {installer}=await import('../src/install/installer.ts');
   const state=join(root,'state'),config=join(root,'config.json'),output:string[]=[];
   mkdirSync(state,{recursive:true});
   writeFileSync(config,'{}');
@@ -447,15 +449,18 @@ test('init offers lint and coverage for an existing repository but saves neither
   git(root,'init','-q','-b','main','go-tool');
   writeFileSync(join(repo,'go.mod'),'module example.com/tool\n');
   writeFileSync(join(repo,'main.go'),'package main\n');
+  mkdirSync(join(repo,'web'));writeFileSync(join(repo,'web','index.html'),'<h1>Tool</h1>\n');
   git(repo,'add','-A');git(repo,'commit','-qm','code');
   const lines:string[]=[];
   await initCommand([repo,'--dry-run'],root,undefined,true,state,{print:line=>lines.push(line)});
   assert.deepEqual(JSON.parse(lines[0]!).suggestions.map((item:{kind:string;tool:string;installed:boolean})=>[item.kind,item.tool,item.installed]),
-    [['lint','go vet',true],['coverage','go test -cover',true]]);
+    [['lint','go vet',true],['coverage','go test -cover',true],['app evidence','capture script',false]]);
   const result=await initRepository({directory:repo,env,yes:true});
   assert.ok(result.messages.some(message=>/^Optional lint and coverage checks: lint with go vet \(go vet \.\/\.\.\.\); coverage with go test -cover \(go test -coverprofile=coverage\.out \.\/\.\.\., report coverage\.out\)\..*crucible setup coverage/.test(message)),result.messages.join('\n'));
+  assert.ok(result.messages.some(message=>/^Optional running-app check: .*saves screenshots.*Ask Crucible to set it up/.test(message)),result.messages.join('\n'));
   const config=JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8'));
   assert.equal(config.coverage,undefined);
+  assert.equal(config.appEvidence,undefined);
   assert.ok(!config.checks.some((check:{name:string})=>check.name==='lint'));
 });
 
@@ -482,7 +487,7 @@ test('production scenario #864: a new project on an existing GitHub repository r
   const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
   try{assert.deepEqual(store.projects().map(project=>project.id),['catto']);}finally{store.close();}
   t.mock.method(process,'cwd',()=>repo);
-  const {readSetupStatus}=await import('../src/setup-status.ts');
+  const {readSetupStatus}=await import('../src/install/setup-status.ts');
   const status=await readSetupStatus(state,'catto',{localAppData:root});
   assert.equal(status.repository.status,'done');
   assert.equal(status.notice,undefined);

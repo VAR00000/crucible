@@ -1,6 +1,6 @@
 import {writeSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
-import {remoteCi} from '../../src/remote-ci.ts';
+import {remoteCi} from '../../src/checks/remote-ci.ts';
 
 const [input,bare,denylist]=process.argv.slice(2);
 const request=JSON.parse(input);

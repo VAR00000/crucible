@@ -7,10 +7,10 @@ import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {evaluateCoverage,findCoverageReport,parseCoverageReport} from '../src/coverage-check.ts';
-import type {Invocation} from '../src/herdr.ts';
-import {loadProject,parseProjectChecks} from '../src/project.ts';
-import {suggestQualityChecks} from '../src/quality-suggestions.ts';
+import {evaluateCoverage,findCoverageReport,parseCoverageReport} from '../src/checks/coverage-check.ts';
+import type {Invocation} from '../src/agents/herdr.ts';
+import {loadProject,parseProjectChecks} from '../src/project/project.ts';
+import {suggestQualityChecks} from '../src/checks/quality-suggestions.ts';
 import {coverlet} from './coverlet-report.ts';
 const policyModule:string='../src/temporal/policy.mjs';
 const {preparePolicy}=await import(policyModule) as {preparePolicy:(...args:unknown[])=>Promise<{checks?:Invocation[];finding?:string}>};
@@ -186,6 +186,19 @@ test('setup suggests lint and coverage per stack and proposes tools the reposito
     ['lint','dotnet format',true,'format App.sln --verify-no-changes'],
     ['coverage','coverlet',true,'test App.Tests/App.Tests.csproj --nologo --collect XPlat Code Coverage --results-directory TestResults/crucible-coverage']]);
   assert.deepEqual(suggestQualityChecks(repo,['README.md']),[]);
+});
+
+test('setup offers the running-app check only where the repository has a user interface',t=>{
+  const repo=scratch(t,'hf-app-evidence-suggestion-');
+  const kinds=(...files:string[])=>suggestQualityChecks(repo,files).map(item=>item.kind);
+  for(const file of ['public/index.html','src/App.tsx','web/Home.vue','Pages/Index.razor','App/MainWindow.xaml'])
+    assert.deepEqual(kinds(file),['app evidence'],file);
+  // Generated documentation and plain code show users nothing.
+  assert.deepEqual(kinds('docs/index.html','packages/a/docs/index.html','coverage/index.html','test/fixtures/index.html','site/about.html','src/server.ts'),[]);
+  assert.deepEqual(kinds('go.mod','web/index.html'),['lint','coverage','app evidence']);
+  const [offer]=suggestQualityChecks(repo,['src/App.tsx']);
+  assert.equal(offer!.installed,false);
+  assert.match(offer!.install!,/top-level appEvidence/);
 });
 
 const coverletFile={path:'src\\Calculator.cs',lines:{covered:5,total:6},branches:{covered:1,total:2}};

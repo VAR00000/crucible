@@ -6,20 +6,19 @@ import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
-import {checkCredentialPath,dashboardCredentials,dashboardPreview,dashboardRecordFile,legacyDashboardCredentials,ownerOrigin} from './dashboard-auth.ts';
+import {checkCredentialPath,dashboardCredentials,dashboardPreview,dashboardRecordFile,legacyDashboardCredentials,ownerOrigin} from './platform/dashboard-auth.ts';
 
 /** The address people open: the per-install owner origin, where the owner session lives. The listener itself stays on 127.0.0.1 for probes. */
 export const dashboardAddress=(state:string,port:number)=>ownerOrigin(state,port)+'/';
-import {dashboardNodeOptions} from './dashboard-runtime.ts';
-import {herdrCoreExecutable} from './herdr-view.ts';
-import {linuxListeners} from './linux-listeners.ts';
-import type {TemporalSettings} from './installation-profile.ts';
-import type {InstallerSystem} from './installer-system.ts';
-import {processIdentity} from './process-identity.ts';
-import {stopOwnedProcess,withWindowsJobExecutable} from './windows-job.ts';
+import {dashboardNodeOptions} from './dashboard/dashboard-runtime.ts';
+import {herdrCoreExecutable} from './agents/herdr-view.ts';
+import {linuxListeners,linuxLoopbackPorts} from './platform/linux-listeners.ts';
+import type {TemporalSettings} from './platform/installation-profile.ts';
+import {processIdentity} from './platform/process-identity.ts';
+import {stopOwnedProcess,withWindowsJobExecutable} from './platform/windows-job.ts';
 import {FactoryStore} from './store.ts';
 import {activationInProgress,lockInstallationStartup,ownsWorker} from './worker-ownership.ts';
-import {lockDashboardLaunch} from './dashboard-launch-lock.ts';
+import {lockDashboardLaunch} from './dashboard/dashboard-launch-lock.ts';
 
 export const factoryRoot = fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'../':'../../',import.meta.url));
 const entry = fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'./dashboard.ts':'./dashboard.js',import.meta.url));
@@ -177,6 +176,7 @@ function ownsListener(directory:string,record:ServerRecord,sockets:Listener[],ro
 function launch(state:string,port:number,instance:string) {
   const args = [...dashboardNodeOptions,'--no-warnings',entry,'--state',state,'--port',String(port),'--launch-id',instance];
   // A detached child still inherits the Herdr terminal's Windows Job Object; Herdr Core gives it its own lifetime.
+  // On Linux a detached child starts its own session, which already outlives the terminal.
   const core = process.platform==='win32' && process.env.HC_TERMINAL_ID ? herdrCoreExecutable() : undefined;
   const command = core ?? process.execPath;
   const argv = core ? ['run','--bg','--no-parent','--no-notify','--rm','--cwd',factoryRoot,'--label','factory-dashboard='+port,'--',process.execPath,...args] : args;
@@ -239,9 +239,16 @@ export function autostartTemporalRetry(state:string):TemporalRetry{
   }};
 }
 
+/** The parts of the installer's system that this check reads. */
+export interface DashboardHost {
+  env:NodeJS.ProcessEnv;
+  health(port:number):Promise<{root:string;state:string;pid:number;instance:string}|undefined>;
+  temporal(settings:TemporalSettings):Promise<{reachable:boolean;namespace:boolean}>;
+}
+
 /** A scheduled check reuses any dashboard already serving the selected state. */
 export async function ensureServingDashboard(state:string, temporal:TemporalSettings,
-  system:Pick<InstallerSystem,'env'|'health'|'temporal'>,{start=ensureDashboard,root=factoryRoot,retry}:
+  system:DashboardHost,{start=ensureDashboard,root=factoryRoot,retry}:
   {start?:typeof ensureDashboard;root?:string;retry?:TemporalRetry}={}):Promise<DashboardEnsureResult> {
   if(dashboardPreview(system.env)){
     const {url}=await startDashboardPreview(state);
@@ -337,6 +344,19 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
   return;
 }
 
+/** Another Linux user's listener shows no PID, so `dashboardListeners` leaves it out; its port is taken all the same. */
+const heldPorts=():ReadonlySet<number>=>process.platform==='linux'?linuxLoopbackPorts():new Set();
+
+/** The port for a new dashboard: the expected one, else the preferred one or the first from 8240, as long as nobody listens there. */
+export function dashboardPort({expected,preferred,reserved,sockets,held=heldPorts()}:{
+  expected?:number;preferred:number;reserved?:number;sockets:Pick<Listener,'address'|'port'>[];held?:ReadonlySet<number>
+}):number|undefined {
+  const free=(port:number)=>!held.has(port)&&!sockets.some(item=>item.port===port&&
+    (expected!==undefined||item.address==='127.0.0.1'||item.address==='0.0.0.0'));
+  if(expected!==undefined)return free(expected)?expected:undefined;
+  return [preferred,...Array.from({length:PORTS},(_,index)=>DEFAULT_PORT+index)].find(port=>port!==reserved&&free(port));
+}
+
 async function launchDashboard(state:string,{force,expectedPort,restart,startOnly}:{
   force:boolean;expectedPort?:number;restart?:ServerRecord;startOnly:boolean
 }):Promise<{url:string;port:number;instance:string;started:boolean}|undefined> {
@@ -366,9 +386,7 @@ async function launchDashboard(state:string,{force,expectedPort,restart,startOnl
     const preferred=current?.port??DEFAULT_PORT;
     const defaultState=process.env.CRUCIBLE_DASHBOARD_STATE;
     const reserved=defaultState&&key(defaultState)!==key(state)?configuredDashboardPort(defaultState,process.env):undefined;
-    const ports=expectedPort===undefined?[preferred,...Array.from({length:PORTS},(_,index)=>DEFAULT_PORT+index).filter(port=>port!==preferred)]:[expectedPort];
-    const port=ports.find(port=>(expectedPort!==undefined||port!==reserved)&&
-      !sockets.some(item=>item.port===port&&(expectedPort!==undefined||item.address==='127.0.0.1'||item.address==='0.0.0.0')));
+    const port=dashboardPort({expected:expectedPort,preferred,reserved,sockets});
     if(port===undefined){
       if(restart)throw Error('The recorded dashboard port '+restart.port+' is still occupied.');
       return unavailable(expectedPort===undefined?'All candidate dashboard ports are occupied.':
@@ -426,4 +444,9 @@ export async function announceDashboard(state:string):Promise<void> {
   const result = await ensureDashboard(state);
   // Only the explicit crucible dashboard command shows the owner link; automatic starts (and the logs they write to) get the address.
   if (result?.started) console.error(`Factory dashboard: ${result.url} (to act on it, open the link crucible dashboard prints)`);
+}
+
+/** The instance id of the dashboard serving this state, or undefined when no record names one. */
+export function servingDashboardInstance(state:string,env:NodeJS.ProcessEnv=process.env):string|undefined {
+  try{return readStateDashboardRecord(dashboardCredentials(state,env.LOCALAPPDATA),state)?.instance;}catch{return undefined;}
 }

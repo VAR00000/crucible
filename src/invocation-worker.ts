@@ -1,43 +1,44 @@
-import {workerUsage} from './invocation-cost.ts';
-import {mutationFailure,mutationReportLimit} from './mutation-check.ts';
-import {evaluateCoverage} from './coverage-check.ts';
+import {workerUsage} from './runtime/invocation-cost.ts';
+import {mutationFailure,mutationReportLimit} from './checks/mutation-check.ts';
+import {evaluateCoverage} from './checks/coverage-check.ts';
 import { execFile, spawn } from 'node:child_process';
 import { closeSync, openSync, readFileSync, renameSync, writeFileSync, writeSync,existsSync,realpathSync,statSync } from 'node:fs';
 import { join } from 'node:path';
-import { OBSOLETE_CHECK_INPUT, type Invocation, type VerificationTiming } from './herdr.ts';
-import { GitDelivery } from './git.ts';
-import { readInvocationInput } from './invocation-input.ts';
-import { claimInvocationStartup, invocationStartupDecision } from './invocation-startup.ts';
-import { assertTemporalIssueSources } from './issues.ts';
-import { processIdentity } from './process-identity.ts';
-import { DEFAULT_COMMAND_TIMEOUT_MS } from './timeouts.ts';
-import {checkComparisonBase,checkEnvironment,checkInputFiles,failedCheckInputs} from './check-environment.ts';
-import {CHECK_FIXTURE_PREREQUISITE} from './temporal-evidence-signatures.ts';
-import {observeSharedCheck,retainedBusyCheckOutput,type CheckContention} from './shared-check.ts';
-import {runCodexWorker} from './codex-worker.ts';
-import {runClaudeWorker} from './claude-worker.ts';
-import {commandLaunch} from './windows-command.ts';
-import {applyBackendRebind} from './backend-rebind.ts';
-import {fallbackGitIdentity} from './git-identity.ts';
-import {projectGitEnvironment} from './project-git-environment.ts';
-import {NativeWorkerJournal,nativeWorkerJournalPath,nativeWorkerPrompt} from './native-worker.ts';
-import {validBackendVersion} from './backend-preflight.ts';
-import {nativeModelPlugin} from './native-worker-model.ts';
-import {prepareMvpHooks} from './mvp-native-hooks.ts';
-import {copilotForegroundEnv,reportFactoryPane} from './terminal-appearance.ts';
-import {nativeCompletion} from './native-worker-completion.ts';
-import {acquireExclusiveCheck,acquireVerificationSlot,attachWorkerJob,inspectWorkerJob,readWorkerJobScope,watchCheckOwner} from './windows-job.ts';
-import {listLinuxProcesses} from './linux-process-identity.ts';
-import {admitVerifierTransportStartup} from './verifier-transport-dispatch.ts';
+import { OBSOLETE_CHECK_INPUT, type Invocation, type VerificationTiming } from './agents/herdr.ts';
+import {RoleProcessKilled,roleKilled} from './agents/role-process.ts';
+import { GitDelivery } from './project/git.ts';
+import { readInvocationInput } from './contracts/invocation-input.ts';
+import { claimInvocationStartup, invocationStartupDecision } from './agents/invocation-startup.ts';
+import { assertTemporalIssueSources } from './project/issues.ts';
+import { processIdentity } from './platform/process-identity.ts';
+import { DEFAULT_COMMAND_TIMEOUT_MS } from './platform/timeouts.ts';
+import {checkComparisonBase,checkEnvironment,checkInputFiles,failedCheckInputs} from './checks/check-environment.ts';
+import {CHECK_FIXTURE_PREREQUISITE} from './contracts/temporal-evidence-signatures.ts';
+import {observeSharedCheck,retainedBusyCheckOutput,type CheckContention} from './runtime/shared-check.ts';
+import {runCodexWorker} from './agents/codex-worker.ts';
+import {runClaudeWorker} from './agents/claude-worker.ts';
+import {commandLaunch} from './platform/windows-command.ts';
+import {applyBackendRebind} from './agents/backend-rebind.ts';
+import {fallbackGitIdentity} from './platform/git-identity.ts';
+import {projectGitEnvironment} from './platform/project-git-environment.ts';
+import {NativeWorkerJournal,nativeWorkerJournalPath,nativeWorkerPrompt} from './agents/native-worker.ts';
+import {validBackendVersion} from './agents/backend-preflight.ts';
+import {nativeModelPlugin} from './agents/native-worker-model.ts';
+import {prepareMvpHooks} from './guard/mvp-native-hooks.ts';
+import {copilotForegroundEnv,reportFactoryPane} from './platform/terminal-appearance.ts';
+import {nativeCompletion} from './agents/native-worker-completion.ts';
+import {acquireExclusiveCheck,acquireVerificationSlot,attachWorkerJob,inspectWorkerJob,readWorkerJobScope,watchCheckOwner} from './platform/windows-job.ts';
+import {listLinuxProcesses} from './platform/linux-process-identity.ts';
+import {admitVerifierTransportStartup} from './checks/verifier-transport-dispatch.ts';
 import {assertExpectedCodebaseMemory,codebaseMemoryCacheRoot,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryProviderArgs,
- codebaseMemoryRuntimeRoot,prepareCodebaseMemory,admitIndexedCodebaseMemory} from './codebase-memory.ts';
-import {indexInvocationCodebaseMemory,previouslyIndexedHead} from './codebase-memory-hooks.ts';
-import {readRefreshState,refreshWaitMs,settleBackgroundRefresh,writeInvocationRecord} from './codebase-memory-refresh.ts';
-import {resolveCodebaseMemoryLimits,startupIndexBudgetMs} from './codebase-memory-limits.ts';
-import {readCodebaseMemoryUsage} from './codebase-memory-usage.ts';
-import {holdMachineWork} from './machine-leases.ts';
-import {machineLeasesEnabled} from './machine-lease-settings.ts';
-import {TicketCheckTokenBudget} from './ticket-need-budget.ts';
+ codebaseMemoryRuntimeRoot,prepareCodebaseMemory,admitIndexedCodebaseMemory} from './memory/codebase-memory.ts';
+import {indexInvocationCodebaseMemory,previouslyIndexedHead} from './memory/codebase-memory-hooks.ts';
+import {readRefreshState,reconcileStartupRefresh,refreshWaitMs,settleBackgroundRefresh,writeInvocationRecord} from './memory/codebase-memory-refresh.ts';
+import {resolveCodebaseMemoryLimits,startupIndexBudgetMs,trackedFileListingBudgetMs} from './memory/codebase-memory-limits.ts';
+import {readCodebaseMemoryUsage} from './memory/codebase-memory-usage.ts';
+import {holdMachineWork} from './runtime/machine-leases.ts';
+import {machineLeasesEnabled} from './runtime/machine-lease-settings.ts';
+import {TicketCheckTokenBudget} from './contracts/ticket-need-budget.ts';
 
 // A startup backend change rebinds captured durable work; the retained manifest itself stays unchanged.
 const invocation = applyBackendRebind(JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as Invocation);
@@ -221,7 +222,7 @@ if(invocation.backend?.cli==='codex'||invocation.backend?.cli==='claude'){
         deadline=commandDeadline(deadlineAt);
       });
     });
-    await runNative(invocation,stdout,stderr,record,{usage:cost?.usage,admitFollowUp});
+    await runNative(invocation,stdout,stderr,record,{usage:cost?.usage,admitFollowUp,deadlineAt:()=>deadlineAt});
     clearTimeout(deadline);
     if(invocation.agent?.role==='developer')await refreshWorkerMemoryAtExit();
   }catch(error){failure=String(error);failureCode=(error as NodeJS.ErrnoException).code;}
@@ -235,11 +236,13 @@ let input:number|undefined;
 async function prepareMemory():Promise<void>{
  let indexed=false;
  const cli=invocation.backend?.cli??(invocation.nativeCopilot?'copilot':undefined);if(!cli)return;
- let memory=await prepareCodebaseMemory(invocation.cwd,invocation.codebaseMemory!==false);
+ let memory=await prepareCodebaseMemory(invocation.cwd,invocation.codebaseMemory!==false,{listingTimeoutMs:trackedFileListingBudgetMs(deadlineAt)});
  let providerArgs=memory.status==='ready'?codebaseMemoryProviderArgs(cli,invocation.cwd,memory.executable!,true,process.env,invocation.directory):[];
  const expected=invocation.expectedCodebaseMemory;
  if(memory.status==='ready'){
   if(expected)assertExpectedCodebaseMemory(memory,expected,process.env,providerArgs);
+  // A refresh runner an earlier worker of this invocation left behind would hold the graph lease for this worker's whole life.
+  try{reconcileStartupRefresh(invocation.directory,invocation.id);}catch{/* Optional graph evidence cannot fail the role. */}
   const index=await indexWorkerMemory(memory.executable!,startupIndexBudgetMs(indexTimeoutMs(),deadlineAt),true);
   indexed=index.indexed;
   ({memory,providerArgs}=admitIndexedCodebaseMemory(cli,memory,index,providerArgs));
@@ -332,7 +335,7 @@ try{
     const sessionName=(invocation.agent?.name??'Factory worker').replaceAll('"','')||'Factory worker';
     args=[...invocation.args,...(invocation.codebaseMemoryLaunchArgs??[]),
       ...(invocation.agent?.role==='verifier'||nativeBudget?['--excluded-tools','task','write_agent']:[]),
-      ...(mvp?['--plugin-dir',mvp.plugin]:[]),'--plugin-dir',nativeModelPlugin(invocation.directory,session,invocation.instructions),'--experimental','--session-id',session,
+      ...(mvp?['--plugin-dir',mvp.plugin]:[]),'--plugin-dir',nativeModelPlugin(invocation.directory,session,invocation.instructions,invocation.agent?.role),'--experimental','--session-id',session,
       ...(resuming?[]:['--name',sessionName]),'--add-dir',invocation.directory,'-i',prompt];
   }else if(invocation.mvpMode==='answer'&&!invocation.backend){
     const mvp=prepareMvpHooks(invocation)!;
@@ -363,11 +366,14 @@ try{
   coverageSince=Date.now()-2000;
   // Agents and native sessions name executables; configured checks may name a Windows batch shim such as npm.
   const launch=invocation.agent||invocation.nativeCopilot?{executable:invocation.executable,args}:commandLaunch(invocation.executable,args,invocation.cwd);
+  // A running-app capture (#897) saves beside this check's logs, where the Verifier reads it.
+  const evidenceCapture=!invocation.agent&&args.some(arg=>/[\\/]app-evidence-cli\.[jt]s$/.test(arg));
   child=spawn(launch.executable, launch.args, {
   cwd: invocation.cwd, windowsHide: true, windowsVerbatimArguments: launch.windowsVerbatimArguments,
   ...(invocation.nativeCopilot?{stdio:'inherit',env:copilotForegroundEnv(process.env,Boolean(process.stdout.isTTY))}:
     {stdio:[input??'ignore',invocation.agent?'pipe':stdout,invocation.agent?'pipe':stderr],
-      ...(invocation.checkAdmission||invocation.mutation?{env:{...process.env,
+      ...(invocation.checkAdmission||invocation.mutation||evidenceCapture?{env:{...process.env,
+        ...(evidenceCapture?{CRUCIBLE_EVIDENCE_DIR:join(invocation.directory,'evidence')}:{}),
         ...(invocation.checkAdmission?{HERDR_CHECK_BASE:checkComparisonBase(invocation.checkAdmission),
           HERDR_CHECK_CANDIDATE:invocation.checkAdmission.candidate}:{}),
         ...(invocation.mutation?{HERDR_MUTATION_FILES:JSON.stringify(invocation.mutation.files)}:{})}}:{})}),
@@ -444,7 +450,11 @@ child.once('close', async (exitCode, signal) => {
     try{
       captureJournal('settled');
       cost?.finish();
-      failure??=nativeJournal.error??(!observeCompletion()?'Native worker exited before completing its assigned turn':undefined);
+      failure??=nativeJournal.error;
+      if(!failure&&!observeCompletion()){
+        const killed=!exitRequested&&roleKilled(invocation,{code:exitCode,signal})?new RoleProcessKilled('Copilot CLI',{code:exitCode,signal}):undefined;
+        failure=killed?.message??'Native worker exited before completing its assigned turn';failureCode??=killed?.code;
+      }
     }catch(error){failure??=String(error);failureCode??=(error as NodeJS.ErrnoException).code;}
   }
   clearTimeout(deadline);

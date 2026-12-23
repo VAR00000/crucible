@@ -11,13 +11,13 @@ import { test } from 'node:test';
 import { Client } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import { GitDelivery } from '../../src/git.ts';
-import { temporalFixtureCli } from '../../src/temporal-fixture-path.ts';
+import { GitDelivery } from '../../src/project/git.ts';
+import { temporalFixtureCli } from '../../src/platform/temporal-fixture-path.ts';
 import { factoryWorkflows, privateCheckRuntime, sharedTemporalService } from './service.mjs';
 import { FactoryStore } from '../../src/store.ts';
-import { relayCodexReports } from '../../src/codex-reports.ts';
-import { observeTemporalCheckStarts } from '../../src/temporal-workflow-reports.ts';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import { relayCodexReports } from '../../src/frontend/codex-reports.ts';
+import { observeTemporalCheckStarts } from '../../src/work/temporal-workflow-reports.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 const startTemporal = sharedTemporalService();
 
@@ -148,7 +148,7 @@ test(name, { skip: herdrCoreTestSkip(name), timeout: 180_000 }, async t => {
     // HERDR_FACTORY_VERIFICATION_SLOTS, and the default depends on the processor count.
     const probe = await new Promise((resolve, reject) => execFile(process.env.HERDR_CORE_PATH ?? defaultHerdrCorePath(),
       ['exec', process.execPath, '--input-type=module', '-e',
-        `import {longVerificationSlots} from ${JSON.stringify(pathToFileURL(join(root, 'runtime', 'src', 'windows-job.ts')).href)};console.log(longVerificationSlots());`],
+        `import {longVerificationSlots} from ${JSON.stringify(pathToFileURL(join(root, 'runtime', 'src', 'platform', 'windows-job.ts')).href)};console.log(longVerificationSlots());`],
       { windowsHide: true, timeout: 30_000 }, (error, stdout) => error ? reject(error) : resolve(stdout)));
     const slots = Number(String(probe).trim());
     assert.ok(Number.isSafeInteger(slots) && slots >= 1, `Unexpected verification slot count ${probe}`);

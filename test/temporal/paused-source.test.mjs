@@ -11,9 +11,9 @@ import { setTimeout } from 'node:timers/promises';
 import { Client } from '@temporalio/client';
 import { DefaultLogger, NativeConnection, Runtime, Worker } from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import { captureInstructions } from '../../src/engineering-skills.ts';
-import { GitDelivery } from '../../src/git.ts';
-import { HerdrAdapter } from '../../src/herdr.ts';
+import { captureInstructions } from '../../src/contracts/engineering-skills.ts';
+import { GitDelivery } from '../../src/project/git.ts';
+import { HerdrAdapter } from '../../src/agents/herdr.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import { privateTemporalService } from './service.mjs';
 

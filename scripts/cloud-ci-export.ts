@@ -4,7 +4,7 @@
 //   node scripts/cloud-ci-export.ts [--hotfix] <commit> [<base>]
 //
 // <base> defaults to origin/main. The export uses the same path as the Runner's
-// configured CI check (src/remote-ci.ts): it scans with the private deny-list
+// configured CI check (src/checks/remote-ci.ts): it scans with the private deny-list
 // (~/.crucible/public-denylist.txt, required), pushes a scrubbed commit to a fresh
 // temporary branch on the public repository, waits for ci.yml and prints the
 // result as JSON. The export code runs from a separate copy of this checkout, and
@@ -56,8 +56,8 @@ try{
   if(hotfix)clearLaneForHotfix(laneApi);
   const import_=(path:string)=>import(pathToFileURL(join(runner,path)).href);
   const {FactoryStore}=await import_('src/store.ts');
-  const {remoteCi}=await import_('src/remote-ci.ts');
-  const {githubActionsCi}=await import_('src/github-actions-ci.ts');
+  const {remoteCi}=await import_('src/checks/remote-ci.ts');
+  const {githubActionsCi}=await import_('src/checks/github-actions-ci.ts');
   const database=join(state,'factory.sqlite');
   new FactoryStore(database).close();
   // A fresh prefix per export: a sandbox that cannot delete refs leaves earlier branches behind,

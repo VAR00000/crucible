@@ -1,51 +1,61 @@
 import './require-harness.ts';
 import {config as ciInstallConfig} from './fixtures/ci-install-config.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
-import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
+import {chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
-import {basename, dirname, isAbsolute, join, resolve} from 'node:path';
+import {basename, dirname, isAbsolute, join, resolve, relative} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {test as nodeTest,type TestContext} from 'node:test';
-import {bundledNpmCli} from '../src/npm-cli.ts';
+import {bundledNpmCli} from '../src/platform/npm-cli.ts';
 import {Connection} from '@temporalio/client';
-import {dashboardCredentials, dashboardRecordFile, legacyDashboardCredentials, ownerOrigin} from '../src/dashboard-auth.ts';
-import {dashboardTask} from '../src/dashboard-task.ts';
+import {checkCredentialPath, dashboardCredentials, dashboardRecordFile, legacyDashboardCredentials, ownerOrigin} from '../src/platform/dashboard-auth.ts';
+import {dashboardTask} from '../src/dashboard/dashboard-task.ts';
 import {dashboardListeners} from '../src/dashboard-launch.ts';
-import {compareReleaseVersions} from '../src/release-version.ts';
-import {installer} from '../src/installer.ts';
-import {createInstallerSystem, type InstallerSystem} from '../src/installer-system.ts';
-import {readQuestions} from '../src/installer-questions.ts';
-import {installationFile, installationStateTask, knownInstallationStates, readInstallation, registerInstallation, registerInstallationState, samePath} from '../src/installation-profile.ts';
-import {writeNativeLaunch} from '../src/native-launch-environment.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {checkHookSecurity} from '../src/superagent/watch-security.ts';
+import {compareReleaseVersions} from '../src/contracts/release-version.ts';
+import {installer} from '../src/install/installer.ts';
+import {createInstallerSystem, type InstallerSystem} from '../src/install/installer-system.ts';
+import {readQuestions} from '../src/install/installer-questions.ts';
+import {commandFile, commandFolder, moduleFolder} from '../src/platform/command-links.ts';
+import {installationFile, installationStateTask, knownInstallationStates, readInstallation, registerInstallation, registerInstallationState, samePath} from '../src/platform/installation-profile.ts';
+import {writeNativeLaunch} from '../src/platform/native-launch-environment.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {linuxListeningPorts} from '../src/platform/linux-listeners.ts';
+import {readAppliedUpdates} from '../src/platform/update-applied.ts';
 import {FactoryStore} from '../src/store.ts';
-import {GitDelivery} from '../src/git.ts';
-import {codebaseMemoryProjectId} from '../src/codebase-memory.ts';
-import {rememberState} from '../src/startup.ts';
-import {githubActionsCi} from '../src/github-actions-ci.ts';
-import {remoteCi} from '../src/remote-ci.ts';
-import type {CiBranchCleanup} from '../src/ci-check.ts';
-import {readReleaseHistory, releaseLock} from '../src/release.ts';
-import {dailyReleaseNotice, latestPublishedRelease} from '../src/public-releases.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
-import {installSuperagent,removeSuperagent,superagentSkillLocation,superagentSkillSource} from '../src/superagent-install.ts';
-import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
-import {readWorkerLog,workerLogger} from '../src/worker-log.ts';
-import {windowsPowerShellEnvironment} from '../src/windows-powershell.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {codebaseMemoryProjectId} from '../src/memory/codebase-memory.ts';
+import {rememberState} from '../src/project/startup.ts';
+import {githubActionsCi} from '../src/checks/github-actions-ci.ts';
+import {remoteCi} from '../src/checks/remote-ci.ts';
+import type {CiBranchCleanup} from '../src/checks/ci-check.ts';
+import {readReleaseHistory, releaseLock} from '../src/platform/release.ts';
+import {dailyReleaseNotice, latestPublishedRelease} from '../src/install/public-releases.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
+import {installSuperagent,removeSuperagent,superagentSkillLocation,superagentSkillSource} from '../src/superagent/superagent-install.ts';
+import {hashSuperagentToken,superagentDefaults} from '../src/superagent/superagent-queue.ts';
+import {readWorkerLog,workerLogger} from '../src/runtime/worker-log.ts';
+import {windowsPowerShellEnvironment} from '../src/platform/windows-powershell.ts';
 import {requireHookFixtureRoot, watchAcl, watchHookState} from './watch-fixtures.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
+import {systemdDouble} from './systemd-double.ts';
 import {exemptFixtureConsistency} from './suite-consistency.ts';
-// The installer is a Windows operation. Off Windows every test here reports that reason as its skip.
-const windowsOperation=process.platform!=='win32'&&'The installer is a Windows operation; Linux supports development only';
-const test=(windowsOperation?((name:string)=>nodeTest(name,{skip:windowsOperation},()=>{})):nodeTest) as typeof nodeTest;
-
+// Task Scheduler, PowerShell ACLs, .cmd shims and elevation exist only on Windows. Those tests skip elsewhere with
+// that reason; the fixture otherwise models the platform the suite runs on, and each such behaviour has a Linux test below.
+const only = (platform: 'win32'|'linux', reason: string) => (process.platform === platform ? nodeTest :
+  ((name: string) => nodeTest(name, {skip: reason}, () => {}))) as typeof nodeTest;
+const windows = process.platform === 'win32';
+const test = nodeTest;
+const windowsTasks = only('win32', 'Windows Task Scheduler and its PowerShell checks; the systemd units of Linux have their own tests');
+const windowsTest = (reason: string) => only('win32', reason);
+const linuxTest = only('linux', 'Linux layout, permissions and messages; the Windows behaviour has its own test above');
 const installedVersion = '4.5.6';
 const superagentSkill = 'crucible-superagent';
 function seedBundledSkill(root: string) {
@@ -62,7 +72,7 @@ const fixtureModels = {
   copilot: [{id: testModel.modelId, reasoning: ['low', 'medium', 'high']},
     {id: 'gpt-6.2-astra', reasoning: ['low', 'medium', 'high']}, {id: 'gpt-6.1-sol', reasoning: ['low', 'medium', 'high']}],
   claude: [{id: 'claude-haiku-5-5', reasoning: ['low']}, {id: 'haiku', reasoning: ['low']},
-    {id: 'claude-sonnet-5-5', reasoning: ['low', 'medium', 'high']}, {id: 'claude-opus-5-5', reasoning: ['low', 'medium', 'high']}],
+    {id: 'claude-sonnet-5-6', reasoning: ['low', 'medium', 'high']}, {id: 'claude-opus-5-6', reasoning: ['low', 'medium', 'high']}],
 };
 
 function runSchedulerScript(command: string, script: string, env: NodeJS.ProcessEnv, task: ScheduledTask | undefined, boot: boolean) {
@@ -94,6 +104,36 @@ function runPowerShell(command: string, args: string[], env: NodeJS.ProcessEnv) 
   return {ok: result.status === 0, text: result.stdout.trim() || result.stderr.trim()};
 }
 
+/** npm's global links for this platform: .cmd shims on Windows, bin/ symlinks into lib/node_modules on Linux. */
+function installCommandLinks(prefix: string, root: string) {
+  const link = join(moduleFolder(prefix, process.platform), 'crucible');
+  mkdirSync(dirname(link), {recursive: true});
+  symlinkSync(windows ? root : relative(dirname(link), root), link, 'junction');
+  mkdirSync(join(root, 'scripts'), {recursive: true});
+  mkdirSync(commandFolder(prefix, process.platform), {recursive: true});
+  for (const name of ['crucible', 'herdr-factory']) {
+    writeFileSync(join(root, 'scripts', name + '.mjs'), 'console.log(import.meta.filename);');
+    if (windows) writeFileSync(join(prefix, name + '.cmd'),
+      `@echo off\r\n"${process.execPath}" "%~dp0\\node_modules\\crucible\\scripts\\${name}.mjs" %*\r\n`);
+    else symlinkSync(`../lib/node_modules/crucible/scripts/${name}.mjs`, join(prefix, 'bin', name));
+  }
+  return link;
+}
+
+/** Puts another program's command first on PATH: where.exe reports it on Windows, the PATH itself holds it on Linux. */
+function commandOnPath(f: ReturnType<typeof fixture>, prefix: string) {
+  if (windows) {
+    const run = f.system.run!;
+    f.system.run = (command, args, cwd, env) => command === 'where.exe'
+      ? {ok: true, text: join(prefix, 'crucible.cmd')} : run(command, args, cwd, env);
+    return;
+  }
+  const file = commandFile(prefix, 'crucible', process.platform);
+  mkdirSync(dirname(file), {recursive: true});
+  writeFileSync(file, '#!/bin/sh\n', {mode: 0o755});
+  (f.env as Record<string, string>).PATH = dirname(file);
+}
+
 function fixture(t: TestContext, {setupSuperagent = false, version = installedVersion} = {}) {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'crucible-installer-')));
   const stateBase = setupSuperagent ? realpathSync.native(mkdtempSync(join(requireHookFixtureRoot(), 'crucible-setup-state-'))) : base;
@@ -107,6 +147,10 @@ function fixture(t: TestContext, {setupSuperagent = false, version = installedVe
   const prefix = join(base, 'bin'), calls: string[] = [], output: string[] = [], questions: string[] = [];
   const missing = new Set<string>();
   const tasks = new Map<string, ScheduledTask>();
+  const systemd = systemdDouble(), units = join(base, 'config-home', 'systemd', 'user');
+  // The autostart entries this installation has on the platform under test: scheduled tasks, or systemd timers.
+  const autostarts = () => windows ? [...tasks.keys()] :
+    existsSync(units) ? readdirSync(units).filter(name => name.endsWith('.timer')) : [];
   const scheduler = {bootAllowed: true, useScript: false};
   const runTask: NonNullable<InstallerSystem['run']> = (command, args, _cwd, env) => {
     const request = JSON.parse(env!.CRUCIBLE_DASHBOARD_TASK!) as {
@@ -153,13 +197,13 @@ function fixture(t: TestContext, {setupSuperagent = false, version = installedVe
       (changed || owned) && matches(request.action) ? 'correct' : 'mismatch';
     return {ok: true, text: JSON.stringify({name, status, task, changed})};
   };
-  const env = {LOCALAPPDATA: base, USERPROFILE: base, COPILOT_HOME: join(base, 'copilot'),
+  const env = {LOCALAPPDATA: base, USERPROFILE: base, XDG_CONFIG_HOME: join(base, 'config-home'), COPILOT_HOME: join(base, 'copilot'),
     CRUCIBLE_READ_GUARD:'observe',
     CRUCIBLE_INSTALL_ROOT: root, CRUCIBLE_INSTALL_STATE: state, CRUCIBLE_INSTALL_CONFIG: config,
     CRUCIBLE_INSTALL_PREFIX: prefix, CLAUDE_CONFIG_DIR: join(base, 'claude'), CRUCIBLE_MACHINE_LEASES:'0'};
   let listening = false, temporalListening = false, fetched = false;
   const system: Partial<InstallerSystem> = {
-    platform: 'win32', windowsBuild: 26100, nodeVersion: '26.0.0', env,
+    platform: process.platform, windowsBuild: 26100, nodeVersion: '26.0.0', env,
     print: line => output.push(line),
     nativeHelper: () => join(base, 'fixture-helper.exe'),
     latestRelease: async () => 'v4.6.0',
@@ -169,9 +213,11 @@ function fixture(t: TestContext, {setupSuperagent = false, version = installedVe
     run: (command, args, cwd) => {
       const key = [command, ...args].join(' ');
       calls.push(key);
+      if (command === 'systemctl' || command === 'loginctl') return systemd.run(command, args);
       if (missing.has(command) || missing.has(key)) return {ok: false, text: ''};
       if (command === 'reg.exe') return {ok: true, text: 'LongPathsEnabled REG_DWORD 0x1'};
       if (args.includes('core.longpaths')) return {ok: true, text: 'global true'};
+      if (command === 'git' && args[0] === '--version') return {ok: true, text: 'git version 2.47.0'};
       if (args[0] === 'clone') {
         seedBundledSkill(root);
         writeFileSync(join(root, 'package.json'), JSON.stringify({name:'crucible',version}));
@@ -212,19 +258,46 @@ function fixture(t: TestContext, {setupSuperagent = false, version = installedVe
   writeFileSync(defaultsFile, 'Q14: false\n');
   writeFileSync(answerFile, `Q4: {cli: codex, model: ${testModel.modelId}, reasoning: low}\nQ6: false\nQ8: 2\n` +
     (setupSuperagent ? '' : 'Q14: false\n'));
-  return {base, root, state, config, prefix, env, system, calls, output, questions, missing, cleanup, answerFile, tasks, scheduler,
+  return {base, root, state, config, prefix, env, system, calls, output, questions, missing, cleanup, answerFile, tasks, scheduler, systemd, units, autostarts,
     // Lifecycle tests opt out of credential and skill creation unless they exercise the Q14 default.
     run: (args: string[]) => installer(!setupSuperagent&&args[0]==='setup'?
       args.flatMap(arg=>arg==='--yes'?['--answers',defaultsFile]:[arg]):args, {...system, run: (...call) => {
       if (call[3]?.CRUCIBLE_DASHBOARD_TASK) return runTask(...call);
       if (call[3]?.CRUCIBLE_DASHBOARD_TASK_PATHS) return {ok: true, text: ''};
+      if (call[3]?.CRUCIBLE_TRAY) {
+        const {staged, executable} = JSON.parse(call[3].CRUCIBLE_TRAY);
+        if (missing.has('tray')) return {ok: false, text: 'Access is denied.'};
+        calls.push(staged ? 'tray on' : 'tray off');
+        if (!staged) rmSync(executable);
+        return {ok: true, text: '{"running":true}'};
+      }
       return system.run!(...call);
     }})};
 }
 
+for (const works of [true, false]) test(works ? 'an update replaces the tray icon and uninstall removes it' :
+  'a tray icon that cannot be changed stops neither an update nor uninstall', async t => {
+  const f = fixture(t), trays = () => f.calls.filter(call => call.startsWith('tray '));
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const directory = dashboardCredentials(f.state, f.base);
+  checkCredentialPath(directory, true);
+  writeFileSync(join(directory, 'crucible-tray.exe'), 'installed');
+  if (!works) f.missing.add('tray');
+  assert.equal(await f.run(['update', 'v4.6.0']), 0, f.output.join('\n'));
+  assert.deepEqual(trays(), works ? ['tray on'] : []);
+  assert.equal(/tray icon could not be updated\. .*Access is denied\..* Run crucible tray on/.test(f.output.join('\n')), !works);
+
+  f.system.worker = () => ({running: false, canStart: true});
+  f.system.unlink = async () => {};
+  assert.equal(await f.run(['uninstall']), 0, f.output.join('\n'));
+  assert.deepEqual(trays(), works ? ['tray on', 'tray off'] : []);
+  assert.equal(/tray icon could not be removed\. .*Access is denied/.test(f.output.join('\n')), !works);
+  assert.equal(existsSync(join(directory, 'crucible-tray.exe')), !works);
+});
+
 test('all installer commands refuse other platforms before looking at anything', async t => {
   const f = fixture(t);
-  f.system.platform = 'linux';
+  f.system.platform = 'darwin';
   for (const command of ['setup', 'doctor', 'update', 'uninstall']) assert.equal(await f.run([command]), 1);
   assert.equal(new Set(f.output).size, 1);
   assert.match(f.output[0]!, /Windows/i);
@@ -262,6 +335,15 @@ test('setup consumes YAML answers, builds and links a fresh installation, and re
   assert.deepEqual(readReleaseHistory(f.state), [release]);
 });
 
+test('setup gives a superagent its private watcher queue under the umask 002 that Ubuntu gives an owner',
+  {skip: process.platform === 'win32' && 'Windows has no umask'}, async t => {
+  const previous = process.umask(0o002);
+  t.after(() => { process.umask(previous); });
+  const f = fixture(t,{setupSuperagent:true});
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+  assert.equal(checkHookSecurity(f.state), undefined);
+});
+
 test('production scenario #863: setup finishes autostart and the superagent skill when the dashboard fails, and a rerun completes it', async t => {
   // The owner's steps on Windows build 26220: setup --answers, the dashboard starts but its listener cannot be verified.
   const f = fixture(t, {setupSuperagent: true});
@@ -273,7 +355,7 @@ test('production scenario #863: setup finishes autostart and the superagent skil
   assert.match(text, /Dashboard could not start\. The dashboard could not verify ownership.*Setup continues with its remaining steps/);
   // Doctor may also report the dashboard; either way setup ends naming the dashboard error.
   assert.match(text, /Setup finished every step except the dashboard\.|The dashboard did not start: The dashboard could not verify ownership/);
-  assert.equal(f.tasks.size, 1, 'autostart is registered without a running dashboard');
+  assert.equal(f.autostarts().length, 1, 'autostart is registered without a running dashboard');
   assert.ok(existsSync(join(f.base, '.agents', 'skills', superagentSkill, 'SKILL.md')), 'the superagent skill is installed');
 
   f.system.startDashboard = start;
@@ -281,7 +363,7 @@ test('production scenario #863: setup finishes autostart and the superagent skil
   assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
   assert.ok(f.calls.includes('dashboard'), 'the rerun starts the dashboard');
   assert.match(f.output.join('\n'), /Release channel: stable\. To follow canary releases, run crucible update --channel canary\./);
-  assert.equal(f.tasks.size, 1);
+  assert.equal(f.autostarts().length, 1);
 });
 
 test('setup asks owner authority with the superagent, grants it before any chat connects, and ends with every decision and its source (#867)', async t => {
@@ -415,7 +497,7 @@ test('default setup adopts a scoped 1.4.0 watcher and backs up a modified skill 
   assert.equal(readFileSync(join(skill,'SKILL.md'),'utf8'),editedBeforeUpdate);
 });
 
-test('setup asks one autostart question with a yes default and registers its exact action', async t => {
+windowsTasks('setup asks one autostart question with a yes default and registers its exact action', async t => {
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--dry-run']), 0, f.output.join('\n'));
   const prompts = f.questions.filter(question => /start.*dashboard|dashboard.*start/i.test(question));
@@ -484,7 +566,7 @@ async function taskPathFixture(t: TestContext) {
     schedulerCalls: () => schedulerCalls};
 }
 
-test('autostart refuses a writable executable, script, checkout or replaceable ancestor', async t => {
+windowsTasks('autostart refuses a writable executable, script, checkout or replaceable ancestor', async t => {
   const f = await taskPathFixture(t);
   if (!f) return;
   const {parent, checkout, script, node, acl, install, schedulerCalls} = f;
@@ -499,7 +581,7 @@ test('autostart refuses a writable executable, script, checkout or replaceable a
   assert.equal(schedulerCalls(), 1);
 });
 
-test('autostart checks the installed code and dependency directory before registering', async t => {
+windowsTasks('autostart checks the installed code and dependency directory before registering', async t => {
   const f = await taskPathFixture(t);
   if (!f) return;
   const paths = [f.entry, f.module, dirname(f.module), f.built, dirname(f.built), f.helper, f.native, f.manifest, f.modules];
@@ -523,7 +605,7 @@ test('autostart checks the installed code and dependency directory before regist
   assert.equal(f.schedulerCalls(), 1);
 });
 
-test('autostart accepts private cloud placeholders and still refuses redirects or writable placeholders', async t => {
+windowsTasks('autostart accepts private cloud placeholders and still refuses redirects or writable placeholders', async t => {
   const f = await taskPathFixture(t);
   if (!f) return;
   // Simulate the metadata of a files-on-demand directory while checking a real ACL.
@@ -558,7 +640,7 @@ ${entryPoint}`);
   assert.equal(f.schedulerCalls(), 1);
 });
 
-test('doctor fix schedules each registered dashboard state with a fixed task name', async t => {
+windowsTasks('doctor fix schedules each registered dashboard state with a fixed task name', async t => {
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0);
   const state = join(f.base, 'other state');
@@ -588,11 +670,12 @@ test('a newly serving secondary dashboard records its own autostart task', async
   mkdirSync(state);
   new FactoryStore(join(state, 'factory.sqlite')).close();
   assert.deepEqual(knownInstallationStates(f.root), []);
-  const module = JSON.stringify(new URL('../src/installation-profile.ts', import.meta.url).href);
+  const module = JSON.stringify(new URL('../src/platform/installation-profile.ts', import.meta.url).href);
   const mocks = {
     './installation-profile.ts': `export {installationStateTask,samePath} from ${module};
       import {readInstallation as read} from ${module}; export const readInstallation=()=>read(${JSON.stringify(f.root)});`,
-    './installer-system.ts': `export const createInstallerSystem=()=>({env:process.env,run(_command,_args,_cwd,env){
+    './installer-system.ts': `export const createInstallerSystem=()=>({env:process.env,platform:process.platform,run(command,_args,_cwd,env){
+      if(command==='systemctl'||command==='loginctl')return {ok:true,text:''};
       if(env.CRUCIBLE_DASHBOARD_TASK_PATHS)return {ok:true,text:''};
       const {key,operation,action}=JSON.parse(env.CRUCIBLE_DASHBOARD_TASK);
       if(operation!=='install')throw Error('Unexpected scheduler operation '+operation);
@@ -612,12 +695,14 @@ test('a newly serving secondary dashboard records its own autostart task', async
     syncBuiltinESMExports();
     const mocks=${JSON.stringify(mocks)};
     registerHooks({resolve(specifier,context,next){
-      const source=specifier==='./windows-long-paths.ts'||context.parentURL?.endsWith('/src/dashboard.ts')?mocks[specifier]:undefined;
+      const key=specifier.startsWith('.')?'./'+specifier.slice(specifier.lastIndexOf('/')+1):specifier;
+      const source=key==='./windows-long-paths.ts'||context.parentURL?.endsWith('/src/dashboard.ts')?mocks[key]:undefined;
       return source?{url:'data:text/javascript;base64,'+Buffer.from(source).toString('base64'),shortCircuit:true}:next(specifier,context);
     }});`);
   const env: NodeJS.ProcessEnv = {...process.env, LOCALAPPDATA:f.base, CRUCIBLE_DEFAULT_STATE:f.state, CRUCIBLE_CONFIG:f.config,
     HF_DASHBOARD_PREVIEW:'0', HERDR_FACTORY_DASHBOARD:'1', HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1'};
   delete env.NODE_TEST_CONTEXT;
+  env.XDG_CONFIG_HOME = f.env.XDG_CONFIG_HOME;
   const child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, fileURLToPath(new URL('../src/dashboard.ts', import.meta.url)),
     '--state', state, '--port', '0'], {env, cwd:f.root, windowsHide:true, stdio:'ignore'});
   const exited = once(child, 'close');
@@ -625,14 +710,15 @@ test('a newly serving secondary dashboard records its own autostart task', async
     const deadline = Date.now() + 10_000;
     while (!installationStateTask(profile, state) && child.exitCode === null && Date.now() < deadline) await delay(50);
     const task = installationStateTask(profile, state);
-    assert.ok(task?.boot);
+    assert.ok(task);
+    assert.equal(task.boot, windows, 'the Linux stand-in reports no lingering');
     assert.equal(task.action.directory, f.root);
     assert.equal(task.action.arguments, `"${join(f.root, 'scripts', 'crucible.mjs')}" dashboard --ensure --state "${state}"`);
     assert.deepEqual(knownInstallationStates(f.root), [state]);
   } finally { child.kill(); await exited; }
 });
 
-test('uninstall reports and leaves a matching unrecorded dashboard task', async t => {
+windowsTasks('uninstall reports and leaves a matching unrecorded dashboard task', async t => {
   const f = fixture(t);
   f.scheduler.useScript = true;
   assert.equal(await f.run(['setup', '--yes']), 0);
@@ -653,7 +739,7 @@ test('uninstall reports and leaves a matching unrecorded dashboard task', async 
   assert.ok(f.output.some(line => line.includes(task.name) && /record/i.test(line)), f.output.join('\n'));
 });
 
-test('doctor fix upgrades an owned logon-only dashboard task when boot becomes available', async t => {
+windowsTasks('doctor fix upgrades an owned logon-only dashboard task when boot becomes available', async t => {
   const f = fixture(t);
   f.scheduler.useScript = true;
   f.scheduler.bootAllowed = false;
@@ -672,7 +758,7 @@ test('doctor fix upgrades an owned logon-only dashboard task when boot becomes a
   assert.match(f.output.join('\n'), /PASS \| Dashboard autostart \| .*at system start/);
 });
 
-test('doctor reads the task, fixes a legacy profile and reports the logon-only fallback', async t => {
+windowsTasks('doctor reads the task, fixes a legacy profile and reports the logon-only fallback', async t => {
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
   f.tasks.clear();
@@ -711,7 +797,7 @@ test('doctor reads the task, fixes a legacy profile and reports the logon-only f
 });
 
 test('doctor consistency readback loads without source-only worker modules',()=>{
-  const audit=new URL('../src/consistency-audit.ts',import.meta.url).href;
+  const audit=new URL('../src/install/consistency-audit.ts',import.meta.url).href;
   const result=spawnSync(process.execPath,['--input-type=module','-e',`
     import {registerHooks} from 'node:module';
     registerHooks({resolve(specifier,context,next){
@@ -865,6 +951,7 @@ test('doctor fix records autostart for a linked installation that predates insta
   const file = installationFile(f.root);
   rmSync(file);
   f.tasks.clear();
+  rmSync(f.units, {recursive: true, force: true});
   mkdirSync(join(f.root, '.git'));
   mkdirSync(join(f.root, 'src'), {recursive: true});
   writeFileSync(join(f.root, 'src', 'cli.ts'), '');
@@ -874,7 +961,8 @@ test('doctor fix records autostart for a linked installation that predates insta
   const installed = readInstallation(f.root)!;
   assert.equal(installed.state, f.state);
   assert.equal(installed.ownsState, undefined);
-  assert.deepEqual(installed.dashboardTask, [...f.tasks.values()][0]);
+  assert.equal(installed.dashboardTask?.name, windows ? [...f.tasks.values()][0]!.name : f.autostarts()[0]);
+  assert.equal(f.autostarts().length, 1);
 });
 
 for (const current of [false, true]) test(current
@@ -882,22 +970,14 @@ for (const current of [false, true]) test(current
   : 'update repairs stale command links and the recorded task after a move, then runs again', async t => {
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
-  const [name] = f.tasks.keys();
+  const [name] = f.autostarts();
   const moved = join(f.base, 'different checkout');
-  const link = join(f.prefix, 'node_modules', 'crucible');
-  mkdirSync(dirname(link), {recursive: true});
-  symlinkSync(f.root, link, 'junction');
-  mkdirSync(join(f.root, 'scripts'));
+  const link = installCommandLinks(f.prefix, f.root);
   const names = ['crucible', 'herdr-factory'];
-  for (const name of names) {
-    writeFileSync(join(f.root, 'scripts', name + '.mjs'), 'console.log(import.meta.filename);');
-    writeFileSync(join(f.prefix, name + '.cmd'),
-      `@echo off\r\n"${process.execPath}" "%~dp0\\node_modules\\crucible\\scripts\\${name}.mjs" %*\r\n`);
-  }
   f.system.linked = createInstallerSystem({env: f.env}).linked;
   assert.deepEqual(f.system.linked(f.prefix), {root: f.root, valid: true});
   renameSync(f.root, moved);
-  assert.ok(samePath(readlinkSync(link), f.root));
+  assert.ok(samePath(resolve(dirname(link), readlinkSync(link)), f.root));
   assert.equal(existsSync(link), false);
   assert.deepEqual(f.system.linked(f.prefix), {root: undefined, valid: false});
   f.system.health = async () => undefined;
@@ -913,20 +993,29 @@ for (const current of [false, true]) test(current
     f.output.length = 0;
     assert.equal(await f.run(['update', '--check', '--json', '--install', moved]), 0, f.output.join('\n'));
     assert.equal(JSON.parse(f.output.join('\n')).status, 'current');
-    assert.ok(samePath(readlinkSync(link), f.root));
+    assert.ok(samePath(resolve(dirname(link), readlinkSync(link)), f.root));
     assert.equal(readFileSync(installationFile(moved), 'utf8'), recorded);
     assert.equal(f.tasks.get(name!), task);
   }
   for (let attempt = 0; attempt < 2; attempt++) {
     f.output.length = 0;
     assert.equal(await f.run(['update', '--install', moved]), 0, f.output.join('\n'));
-    assert.ok(samePath(readlinkSync(link), moved), 'the command junction should point to the moved checkout');
+    assert.ok(samePath(resolve(dirname(link), readlinkSync(link)), moved), 'the command junction should point to the moved checkout');
     for (const command of names) {
-      const result = spawnSync(join(process.env.SystemRoot!, 'System32', 'cmd.exe'), ['/d', '/c', '.\\' + command + '.cmd'],
-        {cwd: f.prefix, encoding: 'utf8', windowsHide: true, env: {SystemRoot: process.env.SystemRoot, Path: f.prefix,
-          LOCALAPPDATA: f.base, CRUCIBLE_STATE: f.state, HERDR_FACTORY_DASHBOARD: 'off'}});
+      const environment = {LOCALAPPDATA: f.base, CRUCIBLE_STATE: f.state, HERDR_FACTORY_DASHBOARD: 'off'};
+      const result = windows ? spawnSync(join(process.env.SystemRoot!, 'System32', 'cmd.exe'), ['/d', '/c', '.\\' + command + '.cmd'],
+        {cwd: f.prefix, encoding: 'utf8', windowsHide: true, env: {SystemRoot: process.env.SystemRoot, Path: f.prefix, ...environment}})
+        : spawnSync(process.execPath, [commandFile(f.prefix, command, process.platform)], {encoding: 'utf8', env: environment});
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stdout.trim(), join(moved, 'scripts', command + '.mjs'));
+    }
+    if (!windows) {
+      assert.deepEqual(f.autostarts(), [name]);
+      const service = readFileSync(join(f.units, name!.replace('.timer', '.service')), 'utf8');
+      assert.ok(service.includes(`WorkingDirectory=${moved}\n`), service);
+      assert.ok(service.includes(`"${join(moved, 'scripts', 'crucible.mjs')}" dashboard --ensure --state "${f.state}"`), service);
+      assert.equal(JSON.parse(readFileSync(installationFile(moved), 'utf8')).dashboardTask.action.directory, moved);
+      continue;
     }
     assert.deepEqual([...f.tasks.keys()], [name]);
     const task = f.tasks.get(name!)!;
@@ -975,8 +1064,8 @@ test('doctor fix honors an explicit setup opt-out', async t => {
   f.output.length = 0;
   assert.equal(await f.run(['doctor', '--fix']), 0, f.output.join('\n'));
   assert.match(f.output.join('\n'), /Dashboard autostart \| .*disabled/i);
-  assert.equal(f.tasks.size, 0);
-  assert.ok(!f.calls.includes('task install'));
+  assert.deepEqual(f.autostarts(), []);
+  assert.ok(!f.calls.includes('task install') && !f.systemd.calls.some(call => call.includes(' enable ')));
 });
 
 test("offline doctor and setup status select the same registration from the repository's custom state",async t=>{
@@ -1068,7 +1157,7 @@ test('offline doctor checks temporary configuration and state without live prere
   const report = JSON.parse(f.output.join('\n'));
   assert.equal(report.ok, true);
   assert.equal(report.state, f.state);
-  assert.equal(report.checks.find((check: {name: string}) => check.name === 'Windows helper')?.status, 'PASS');
+  assert.equal(report.checks.find((check: {name: string}) => check.name === 'Windows helper')?.status, windows ? 'PASS' : undefined);
   assert.equal(report.checks.find((check: {name: string}) => check.name === 'Runtime checks')?.status, 'SKIP');
   assert.deepEqual(report.notifications,{devices:[],lastDelivery:null,dropped:0});
   assert.deepEqual(report.readGuard,{mode:'observe',releases:[]});
@@ -1255,7 +1344,7 @@ test('doctor lists an unrecorded export branch and doctor fix sweeps it',async t
 
 });
 
-test('doctor reports a missing or replaced Windows job helper in the selected checkout', async t => {
+windowsTest('the compiled Windows job helper; Linux has none to build')('doctor reports a missing or replaced Windows job helper in the selected checkout', async t => {
   const f = fixture(t);
   f.system.nativeHelper = createInstallerSystem({env: f.env}).nativeHelper;
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
@@ -1620,7 +1709,7 @@ test('setup reports failed prerequisites in a dry run', async t => {
   f.system.nodeVersion = '22.0.0';
   writeFileSync(f.answerFile, 'Q11: example/project\n');
   assert.equal(await f.run(['setup', '--answers', f.answerFile, '--dry-run']), 1);
-  for (const label of ['Windows', 'Node', 'Git', 'long paths', 'Docker', 'Compose', 'Herdr', 'GitHub'])
+  for (const label of [...(windows ? ['Windows', 'long paths'] : []), 'Node', 'Git', 'Docker', 'Compose', 'Herdr', 'GitHub'])
     assert.match(f.output.join('\n'), new RegExp(label, 'i'));
   assert.equal(existsSync(f.root), false);
 });
@@ -1628,7 +1717,7 @@ test('setup reports failed prerequisites in a dry run', async t => {
 const expectedSetupModels = {
   codex: {default: testModel.modelId, developer: testModel.modelId, verifier: 'gpt-6.2-astra', rulingReview: 'gpt-6.2-astra'},
   copilot: {default: testModel.modelId, developer: testModel.modelId, verifier: 'gpt-6.2-astra', rulingReview: 'gpt-6.2-astra'},
-  claude: {default: 'claude-sonnet-5-5', developer: 'claude-sonnet-5-5', verifier: 'claude-opus-5-5', rulingReview: 'claude-opus-5-5'},
+  claude: {default: 'claude-sonnet-5-6', developer: 'claude-sonnet-5-6', verifier: 'claude-opus-5-6', rulingReview: 'claude-opus-5-6'},
 };
 
 for (const cli of ['codex', 'copilot', 'claude'] as const) {
@@ -1662,7 +1751,7 @@ test('setup requires an explicit model when only Claude fixture models are avail
   assert.equal(existsSync(f.config), false);
 });
 
-test('setup and doctor give Windows Server Docker alternatives and allow existing Temporal without Docker', async t => {
+windowsTest('Windows Server and WSL2 advice')('setup and doctor give Windows Server Docker alternatives and allow existing Temporal without Docker', async t => {
   const f = fixture(t);
   f.system.windowsBuild = 20348;
   f.missing.add('docker');
@@ -1681,7 +1770,7 @@ test('setup and doctor give Windows Server Docker alternatives and allow existin
   assert.ok(!f.calls.some(call => call.includes('--no-recreate')));
 });
 
-test('doctor says bundled Temporal on Docker Desktop does not come back after an unattended reboot (#793)', async t => {
+windowsTest('Docker Desktop is the Windows engine; Linux runs Docker Engine as a system service')('doctor says bundled Temporal on Docker Desktop does not come back after an unattended reboot (#793)', async t => {
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
   const run = f.system.run!;
@@ -1796,6 +1885,7 @@ test('a second install uses separate state, configuration, command links, and po
     if (args[0] === 'rev-parse') return {ok: true, text: 'a'.repeat(40)};
     if (command === 'reg.exe') return {ok: true, text: 'LongPathsEnabled REG_DWORD 0x1'};
     if (args.includes('core.longpaths')) return {ok: true, text: 'global true'};
+    if (command === 'git' && args[0] === '--version') return {ok: true, text: 'git version 2.47.0'};
     if (args.includes('--no-recreate')) {
       assert.equal(env?.HERDR_TEMPORAL_PORT, '7234');
       assert.equal(env?.HERDR_TEMPORAL_UI_PORT, '8234');
@@ -1866,7 +1956,9 @@ test('doctor verifies normalized paths and leaves a live worker and files untouc
   assert.deepEqual(owner(), worker);
   assert.match(f.output.join('\n'), /PASS \| Worker \| The matching worker is running/);
   assert.deepEqual(readFileSync(f.config), config);
-  assert.equal(f.calls.slice(calls).some(call => /stop|activate|dashboard|--no-recreate/.test(call)), false);
+  // Reading the autostart timer is not a change, although its name holds "dashboard".
+  const reads = /^(systemctl --user (show-environment|is-enabled|is-active)|loginctl show-user)\b/;
+  assert.equal(f.calls.slice(calls).some(call => !reads.test(call) && /stop|activate|dashboard|--no-recreate/.test(call)), false);
   f.missing.add('namespace');
   f.system.health = async () => ({root: f.base, state: f.state, pid: 1, instance: 'foreign'});
   assert.equal(await f.run(['doctor']), 1);
@@ -1893,7 +1985,7 @@ test('configuration changes are shown and require approval even with an answers 
   assert.ok(f.output.some(line => line.includes(join(f.base, backups[0]!))));
 });
 
-test('full setup uses fake commands on PATH with an answers file and stores the Compose credential locally', async t => {
+windowsTest('.cmd shims on PATH run through cmd.exe')('full setup uses fake commands on PATH with an answers file and stores the Compose credential locally', async t => {
   const f = fixture(t);
   const tools = join(f.base, 'fake-path'), script = join(f.base, 'commands.mjs');
   mkdirSync(tools);
@@ -2293,6 +2385,11 @@ test('production scenario #870: update keeps a running 26-ticket goal when its w
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
   f.system.linked = () => ({root: f.root, valid: true});
+  const second = join(f.base, 'second state');
+  mkdirSync(second);
+  new FactoryStore(join(second, 'factory.sqlite')).close();
+  registerInstallationState(readInstallation(f.root)!, second);
+  f.system.knownStates = async () => [f.state, second];
   const goal = {workflowId: 'goal-26-tickets', state: f.state, title: 'Build the shop'};
   f.system.active = async () => [goal];
   const open = [goal.workflowId, 'goal-26-tickets/outcome/1'].map(workflowId => ({state: f.state, address: '127.0.0.1:7233',
@@ -2319,6 +2416,8 @@ test('production scenario #870: update keeps a running 26-ticket goal when its w
   assert.deepEqual(events, ['check 4.6.0', 'verify', 'activate', 'close'], 'checked again just before the worker stops');
   assert.deepEqual(carried, open, 'the activator lets exactly these goals stay open');
   assert.equal(readReleaseHistory(f.state).at(-1)?.version, '4.6.0');
+  // The update covers every state it migrated, so each state's chats are told about it (#905).
+  for (const state of [f.state, second]) assert.deepEqual(readAppliedUpdates(state).map(item => item.to), ['4.6.0'], state);
 
   // A goal that moved on since the preflight and no longer replays stops the update before anything is stopped.
   events.length = 0;
@@ -2597,7 +2696,7 @@ test('setup builds with unreadable processes and reports the incomplete inspecti
   ];
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
   const notes = f.output.filter(line => /could not fully inspect/i.test(line));
-  assert.deepEqual(notes, ['Could not fully inspect 2 Windows processes.']);
+  assert.deepEqual(notes, [`Could not fully inspect 2 ${windows ? 'Windows ' : ''}processes.`]);
   assert.doesNotMatch(f.output.join('\n'), /Running process PID 123[1-3]/);
   assert.ok(f.calls.includes('npm ci'));
   assert.ok(f.calls.includes('npm run build'));
@@ -2629,7 +2728,8 @@ test('setup refuses an external invocation launcher after its worker has exited'
     ];
   };
   assert.equal(await f.run(['setup', '--yes', '--use-existing']), 1);
-  assert.equal(enumerations, 1);
+  // One look names every user. Linux looks four times more, since a helper that setup left behind ends within moments (#1116).
+  assert.equal(enumerations, process.platform === 'linux' ? 5 : 1);
   for (const pid of [1231, 1232, 1233, 1234, 1235]) assert.match(f.output.join('\n'), new RegExp(`PID ${pid}`));
   assert.doesNotMatch(f.output.join('\n'), /PID 123[67]/);
   assert.ok(!f.calls.some(call => /^npm (ci|run build)/.test(call)));
@@ -2661,8 +2761,9 @@ test('setup Update requires the selected checkout when the command links to a di
   const run = f.system.run!;
   for (const prefix of [f.prefix, join(f.base, 'other-bin')]) {
     f.system.linked = candidate => candidate === prefix ? {root: other, valid: true} : {valid: false};
-    f.system.run = (command, args, cwd, env) => command === 'where.exe'
-      ? {ok: true, text: join(prefix, 'crucible.cmd')} : run(command, args, cwd, env);
+    f.system.run = run;
+    if (!windows) rmSync(join(f.prefix, 'bin'), {recursive: true, force: true});
+    commandOnPath(f, prefix);
     for (const choice of ['', 'linked', 'selected']) {
       const answers = ['update', choice];
       f.system.ask = async prompt => { f.questions.push(prompt); return answers.shift() ?? ''; };
@@ -2678,9 +2779,7 @@ test('uninstall from a separate checkout refuses a foreign PATH command before a
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0);
   const profile = readInstallation(f.root)!;
-  const foreign = join(f.base, 'foreign', 'crucible.cmd');
-  const run = f.system.run!;
-  f.system.run = (name, args, cwd, env) => name === 'where.exe' ? {ok: true, text: foreign} : run(name, args, cwd, env);
+  commandOnPath(f, join(f.base, 'foreign'));
   // Model implicit selection by an installed entry point without an explicit --install.
   f.system.unlink = async () => { f.calls.push('unlink'); };
   f.system.worker = () => ({running: false, canStart: true});
@@ -2692,7 +2791,7 @@ test('uninstall from a separate checkout refuses a foreign PATH command before a
   assert.ok(f.calls.includes('unlink'));
 });
 
-test('uninstall preserves a foreign shim even when the npm package link is ours', async t => {
+windowsTest('.cmd and .ps1 shims')('uninstall preserves a foreign shim even when the npm package link is ours', async t => {
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0);
   mkdirSync(join(f.prefix, 'node_modules'), {recursive: true});
@@ -2759,7 +2858,7 @@ test('plain status discovers the project database before the installation defaul
   assert.equal(status.release.commit,'a'.repeat(40));
 });
 
-test('a generated PostgreSQL credential has an explicit, owner-only Windows ACL', async t => {
+windowsTest('PowerShell ACL; Linux uses file modes')('a generated PostgreSQL credential has an explicit, owner-only Windows ACL', async t => {
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
   const passwordFile = join(f.state, 'temporal', 'postgres-password');
@@ -2900,16 +2999,25 @@ test('a different registered install on the same endpoint prevents Temporal tear
 test('crucible pause disables autostart and stops the Factory, and resume reverses it, both idempotent (#60)', async t => {
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
-  const task = [...f.tasks.values()][0]!;
+  const task = [...f.tasks.values()][0];
+  const [timer] = f.autostarts();
   f.calls.length = 0; f.output.length = 0;
   assert.equal(await f.run(['pause']), 0, f.output.join('\n'));
   const record = JSON.parse(readFileSync(join(f.state, 'factory-pause.json'), 'utf8'));
   assert.equal(record.by, 'owner');
   assert.ok(!Number.isNaN(Date.parse(record.since)));
-  assert.ok(f.calls.includes('task disable'), f.calls.join('\n'));
-  assert.ok(f.calls.indexOf('task disable') < f.calls.indexOf('stop factory'), 'autostart is disabled before processes stop');
-  assert.equal(f.tasks.size, 1, 'the autostart task is disabled, never deleted');
-  assert.equal(task.disabled, true);
+  assert.ok(f.calls.includes('stop factory'));
+  if (windows) {
+    assert.ok(f.calls.includes('task disable'), f.calls.join('\n'));
+    assert.ok(f.calls.indexOf('task disable') < f.calls.indexOf('stop factory'), 'autostart is disabled before processes stop');
+    assert.equal(f.tasks.size, 1, 'the autostart task is disabled, never deleted');
+    assert.equal(task!.disabled, true);
+  } else {
+    assert.ok(f.calls.indexOf('systemctl --user disable --now ' + timer) >= 0, f.calls.join('\n'));
+    assert.ok(f.calls.indexOf('systemctl --user disable --now ' + timer) < f.calls.indexOf('stop factory'));
+    assert.deepEqual(f.autostarts(), [timer], 'the timer is disabled, never deleted');
+    assert.ok(!f.systemd.enabled.has(timer!));
+  }
   assert.match(f.output.join('\n'), /Paused: 0 goals/);
   // The fixture's stopFactory always reports a worker and dashboard; a real second stop finds them already stopped.
   f.system.stopFactory = async () => { f.calls.push('stop factory'); return []; };
@@ -2918,8 +3026,9 @@ test('crucible pause disables autostart and stops the Factory, and resume revers
   assert.match(f.output.join('\n'), /already paused/);
   f.output.length = 0;
   assert.equal(await f.run(['resume']), 0, f.output.join('\n'));
-  assert.ok(f.calls.includes('task enable'));
-  assert.equal(task.disabled, false);
+  assert.equal(f.calls.includes('task enable'), windows);
+  if (windows) assert.equal(task!.disabled, false);
+  else assert.ok(f.systemd.enabled.has(timer!) && f.systemd.active.has(timer!));
   assert.ok(!existsSync(join(f.state, 'factory-pause.json')));
   f.output.length = 0;
   assert.equal(await f.run(['resume']), 0, f.output.join('\n'));
@@ -2936,7 +3045,7 @@ test('uninstall --stop-only pauses goals in flight instead of requiring a drain,
   assert.doesNotMatch(f.output.join('\n'), /Drain these goals/);
   assert.match(f.output.join('\n'), /Finished the requested shutdown/);
   assert.ok(existsSync(join(f.state, 'factory-pause.json')));
-  assert.equal(f.tasks.size, 1, 'resume can re-enable the task, so stop-only keeps it');
+  assert.equal(f.autostarts().length, 1, 'resume can re-enable the task, so stop-only keeps it');
   assert.equal(await f.run(['resume']), 0, f.output.join('\n'));
   assert.ok(!existsSync(join(f.state, 'factory-pause.json')));
 });
@@ -2968,9 +3077,224 @@ test('a connected superagent chat cannot run installation-wide pause, resume or 
     assert.match(f.output.join('\n'), /owner-only/, args.join(' '));
   }
   assert.ok(!existsSync(join(f.state, 'factory-pause.json')), 'nothing was paused');
-  assert.ok(!f.calls.includes('stop factory') && !f.calls.includes('task disable'), f.calls.join('\n'));
+  assert.ok(!f.calls.includes('stop factory') && !f.calls.includes('task disable') &&
+    !f.calls.some(call => call.startsWith('systemctl --user disable')), f.calls.join('\n'));
   // The owner's own terminal, outside the chat, still pauses.
   delete (f.env as Record<string, string>).CLAUDECODE; delete (f.env as Record<string, string>).CLAUDE_CODE_SESSION_ID;
   assert.equal(await f.run(['pause']), 0, f.output.join('\n'));
   assert.ok(existsSync(join(f.state, 'factory-pause.json')));
+});
+
+linuxTest('a generated PostgreSQL credential is a new file only the owner can read, in a folder only the owner can enter', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const passwordFile = join(f.state, 'temporal', 'postgres-password');
+  assert.equal(statSync(passwordFile).mode & 0o777, 0o600);
+  assert.equal(statSync(dirname(passwordFile)).mode & 0o777, 0o700);
+  assert.match(readFileSync(passwordFile, 'utf8'), /^[a-f0-9]{64}$/);
+  const write = createInstallerSystem({env: f.env}).writeCredential;
+  assert.throws(() => write(passwordFile, 'b'.repeat(64)), /EEXIST/, 'an existing credential is never replaced');
+});
+
+linuxTest('setup and doctor name Linux prerequisites and their fixes, and allow existing Temporal without Docker', async t => {
+  const f = fixture(t);
+  f.missing.add('docker');
+  for (const cli of ['copilot auth', 'copilot']) f.missing.add(cli);
+  const run = f.system.run!;
+  f.system.run = (command, args, cwd, env) => command === 'git' && args[0] === '--version'
+    ? {ok: true, text: 'git version 2.43.0'} : run(command, args, cwd, env);
+  for (const args of [['setup', '--yes'], ['doctor']]) {
+    f.output.length = 0;
+    assert.equal(await f.run(args), 1);
+    const output = f.output.join('\n');
+    assert.match(output, /FAIL \| Git \| Git 2\.43\.0 is too old\. Install Git 2\.44 or newer.*ppa:git-core\/ppa/);
+    assert.match(output, /FAIL \| Docker \| Install Docker Engine .*existing Temporal server/);
+    assert.match(output, /FAIL \| Docker Compose \| Install the Docker Compose v2 plugin/);
+    assert.match(output, /FAIL \| Docker engine \| .*systemctl enable --now docker.*usermod -aG docker "\$USER"/);
+    assert.doesNotMatch(output, /Windows|PowerShell|\.cmd|\.exe|Docker Desktop|long paths/);
+  }
+  f.system.run = run;
+  writeFileSync(f.answerFile, 'Q3: {mode: existing, address: temporal.example:7233}\n');
+  f.output.length = 0;
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /SKIP \| Docker \|/);
+  assert.ok(!f.calls.some(call => call.includes('--no-recreate')));
+});
+
+linuxTest('the Copilot sign-in fixes name the Linux command', async t => {
+  const f = fixture(t);
+  f.system.catalog = async cli => ({present: cli !== 'copilot', signedIn: false, models: []});
+  assert.equal(await f.run(['setup', '--yes']), 1);
+  const output = f.output.join('\n');
+  assert.match(output, /FAIL \| copilot CLI \| .*sign in from copilot\./);
+  assert.match(output, /FAIL \| copilot sign-in \| Open copilot, complete/);
+  assert.doesNotMatch(output, /copilot\.exe/);
+});
+
+linuxTest('setup asks the autostart question without naming Windows, installs the timer and uninstall removes it (#1055)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--dry-run']), 0, f.output.join('\n'));
+  assert.equal(f.questions.filter(question => /start automatically/i.test(question)).length, 1);
+  assert.match(f.output.join('\n'), /Would install a systemd user timer/);
+  assert.deepEqual(f.autostarts(), []);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  assert.doesNotMatch([...f.output, ...f.questions].join('\n'), /Windows|PowerShell|\.cmd\b/);
+  assert.ok(f.output.some(line => line.includes('Command: ' + join(f.prefix, 'bin', 'crucible'))));
+  const [timer] = f.autostarts();
+  assert.equal(readInstallation(f.root)!.dashboardTask?.name, timer);
+  assert.equal(readInstallation(f.root)!.dashboardTask?.boot, true, 'setup turned lingering on');
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor']), 0, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /PASS \| Dashboard autostart \| crucible-dashboard-\w+\.timer runs at system start/);
+  assert.match(f.output.join('\n'), /PASS \| Both command links \| .*not on your PATH: add export PATH=/);
+  f.system.worker = () => ({running: false, canStart: true});
+  f.system.unlink = async () => { assert.deepEqual(f.autostarts(), [], 'remove autostart before removing command links'); };
+  assert.equal(await f.run(['uninstall']), 0, f.output.join('\n'));
+  assert.deepEqual(f.autostarts(), []);
+  assert.equal(readInstallation(f.root)!.dashboardTask, undefined);
+});
+
+linuxTest('without lingering doctor warns and names loginctl enable-linger, and doctor --fix turns it on once allowed (#1055)', async t => {
+  const f = fixture(t);
+  f.systemd.lingerAllowed = false;
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor']), 0, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /WARN \| Dashboard autostart \| .*after you sign in.*run loginctl enable-linger \S+\./);
+  f.systemd.lingerAllowed = true;
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor', '--fix']), 0, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /PASS \| Dashboard autostart \| .*at system start/);
+  assert.equal(readInstallation(f.root)!.dashboardTask?.boot, true);
+});
+
+linuxTest('without a systemd user session setup, doctor, pause and uninstall go on and doctor says why (#1055)', async t => {
+  const f = fixture(t);
+  f.systemd.session = false;
+  assert.equal(await f.run(['setup', '--dry-run']), 0, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /Start at boot is unavailable: systemctl --user cannot reach/);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.output.length = 0;
+  assert.equal(await f.run(['doctor', '--fix']), 0, f.output.join('\n'));
+  const rows = f.output.join('\n').split('\n').filter(line => line.includes('Dashboard autostart'));
+  assert.equal(rows.length, 1);
+  assert.match(rows[0]!, /^WARN \| Dashboard autostart \| Start at boot is unavailable: .*crucible dashboard --ensure\./);
+  assert.deepEqual(f.autostarts(), []);
+  f.system.worker = () => ({running: false, canStart: true});
+  f.system.unlink = async () => {};
+  for (const args of [['pause'], ['resume'], ['uninstall']]) assert.equal(await f.run(args), 0, f.output.join('\n'));
+});
+
+linuxTest('pause fails when an installed timer cannot be reached, instead of leaving autostart on (#1055)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.systemd.session = false;
+  f.calls.length = 0; f.output.length = 0;
+  assert.equal(await f.run(['pause']), 1, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /systemd user session/);
+  assert.ok(!f.calls.includes('stop factory'));
+});
+
+linuxTest('uninstall reports and leaves a unit without a creation record (#1055)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const file = installationFile(f.root), {dashboardTask: task, ...profile} = readInstallation(f.root)!;
+  writeFileSync(file, JSON.stringify(profile));
+  f.system.worker = () => ({running: false, canStart: true});
+  f.system.unlink = async () => {};
+  f.output.length = 0;
+  assert.equal(await f.run(['uninstall']), 0, f.output.join('\n'));
+  assert.deepEqual(f.autostarts(), [task!.name]);
+  assert.ok(f.output.some(line => line.includes(task!.name) && /record/i.test(line)), f.output.join('\n'));
+});
+
+linuxTest('commands go to ~/.local when npm\'s global prefix is not writable, and uninstall keeps a command it does not own', async t => {
+  const f = fixture(t);
+  delete (f.env as Record<string, string | undefined>).CRUCIBLE_INSTALL_PREFIX;
+  const locked = join(f.base, 'system-node'), home = join(f.base, 'home');
+  mkdirSync(locked);
+  chmodSync(locked, 0o500);
+  f.cleanup.push(() => chmodSync(locked, 0o700));
+  (f.env as Record<string, string>).HOME = home;
+  const run = f.system.run!;
+  f.system.run = (command, args, cwd, env) => command === 'npm' && args[0] === 'prefix'
+    ? {ok: true, text: locked} : run(command, args, cwd, env);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  // Root can write any folder, so as root npm's own prefix stays selected.
+  const prefix = process.getuid!() === 0 ? locked : join(home, '.local');
+  assert.equal(readInstallation(f.root)!.prefix, prefix);
+  chmodSync(locked, 0o700);
+  installCommandLinks(prefix, f.root);
+  const system = createInstallerSystem({env: f.env, run: f.system.run});
+  assert.deepEqual(system.linked(prefix), {root: f.root, valid: true});
+  const foreign = join(prefix, 'bin', 'herdr-factory');
+  rmSync(foreign);
+  writeFileSync(foreign, '#!/bin/sh\n');
+  assert.deepEqual(system.linked(prefix), {root: f.root, valid: false});
+  f.system.worker = () => ({running: false, canStart: true});
+  f.system.unlink = system.unlink;
+  assert.equal(await f.run(['uninstall', '--install', f.root]), 1);
+  assert.match(f.output.at(-1)!, /herdr-factory does not point to this checkout/);
+  assert.ok(!f.calls.some(call => call.startsWith('npm rm')));
+  assert.equal(readFileSync(foreign, 'utf8'), '#!/bin/sh\n');
+});
+
+linuxTest('a port held by another user\'s process is busy although its owner cannot be read', async t => {
+  const f = fixture(t);
+  const table = join(f.base, 'tcp');
+  // Docker's root proxy on port 7233 (0x1C41): the socket is listed, its file descriptor is not readable.
+  writeFileSync(table, '  sl  local_address rem_address   st\n' +
+    '   0: 0100007F:1C41 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 999999999 1\n');
+  assert.deepEqual([...linuxListeningPorts([table])], [7233]);
+});
+
+linuxTest('the browser opens with xdg-open, and without a display or xdg-open setup prints the address', async t => {
+  const f = fixture(t);
+  const tools = join(f.base, 'tools'), opened = join(f.base, 'opened');
+  mkdirSync(tools);
+  writeFileSync(join(tools, 'xdg-open'), `#!/bin/sh\nprintf %s "$1" > "${opened}"\n`, {mode: 0o755});
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const profile = readInstallation(f.root)!;
+  const open = async (env: NodeJS.ProcessEnv) => {
+    const lines: string[] = [];
+    createInstallerSystem({env: {...f.env, ...env}, print: line => lines.push(line)}).openDashboard(profile);
+    for (let waited = 0; !lines.length && !existsSync(opened) && waited < 5_000; waited += 20) await delay(20);
+    return lines.join('\n');
+  };
+  const address = /Open http:\/\/hf-[a-f0-9]+\.localhost:8240\/ yourself, or run ".*bin\/crucible" dashboard/;
+  assert.match(await open({PATH: tools}), address, 'no display');
+  assert.match(await open({PATH: f.base, DISPLAY: ':0'}), address, 'no xdg-open');
+  assert.equal(existsSync(opened), false);
+  assert.equal(await open({PATH: tools, DISPLAY: ':0'}), '');
+  for (let waited = 0; !readFileSync(opened, 'utf8') && waited < 5_000; waited += 20) await delay(20);
+  assert.match(readFileSync(opened, 'utf8'), /^http:\/\/hf-[a-f0-9]+\.localhost:8240\/$/, 'no sign-in token on a command line');
+});
+
+linuxTest('setup does not count the Herdr Core server or its own shell as users of the checkout', async t => {
+  const f = fixture(t);
+  mkdirSync(f.root);
+  // herdr-core starts its server on demand, and the server keeps the folder of the command that started it.
+  const core = join(f.base, 'herdr-core'), home = join(f.base, 'home');
+  mkdirSync(home);
+  writeFileSync(core, '#!/bin/sh\npwd -P\n', {mode: 0o755});
+  const env = {...f.env, HOME: home, HERDR_CORE_PATH: core};
+  assert.equal(createInstallerSystem({env}).run('hc', ['ls']).text, home);
+  const shell = {pid: process.ppid, created: '42', commandLine: 'sh', executable: '/bin/sh', cwd: f.root};
+  const other = {...shell, pid: 2_000_000_000};
+  const users = (row: typeof shell) => createInstallerSystem({env: f.env, print: () => {}, processes: () => [row]})
+    .checkoutUsers({root: f.root, state: f.state} as Parameters<InstallerSystem['checkoutUsers']>[0]);
+  assert.deepEqual(users(shell), [], 'the shell or npm that started setup from the checkout');
+  assert.deepEqual(users(other), ['Running process PID 2000000000 (sh)']);
+  // A sign-in check that setup started works in the checkout too, and a helper it leaves behind is gone a moment later (#1116).
+  const child = spawn('sleep', ['60'], {cwd: f.root, stdio: 'ignore'});
+  t.after(() => child.kill('SIGKILL'));
+  await once(child, 'spawn');
+  assert.deepEqual(users({...shell, pid: child.pid!}), []);
+  let looks = 0;
+  assert.deepEqual(createInstallerSystem({env: f.env, print: () => {}, processes: () => looks++ ? [] : [other]})
+    .checkoutUsers({root: f.root, state: f.state} as Parameters<InstallerSystem['checkoutUsers']>[0]), []);
+  // npm keeps the checkout as its folder; an Orchestrator runs a program of the checkout.
+  const node = {...shell, executable: '/usr/bin/node'};
+  assert.deepEqual(users({...node, argv: ['node', '/usr/lib/node_modules/npm/bin/npm-cli.js', 'run', 'setup']} as typeof shell), []);
+  assert.deepEqual(users({...node, argv: ['node', '--no-warnings', 'src/cli.ts', 'chat']} as typeof shell), [`Running process PID ${process.ppid} (node)`]);
 });

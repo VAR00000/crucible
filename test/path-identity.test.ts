@@ -4,8 +4,8 @@ import {mkdirSync,mkdtempSync,realpathSync,rmSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
-import {validateCodexThreadDirectory} from '../src/codex-session.ts';
-import {canonicalPath,insidePath,samePath,stateLocation} from '../src/path-identity.ts';
+import {validateCodexThreadDirectory} from '../src/agents/codex-session.ts';
+import {canonicalPath,insidePath,samePath,stateLocation} from '../src/platform/path-identity.ts';
 
 /** Windows paths compare without case; Linux paths are case-sensitive, so only Windows folds them here. */
 const folded=(path:string)=>process.platform==='win32'?path.toLowerCase():path;

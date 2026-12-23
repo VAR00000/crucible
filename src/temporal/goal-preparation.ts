@@ -1,52 +1,53 @@
-import {deliveryState} from '../delivery-start.ts';
-import { assertCaseDispatch } from '../case-dispatch.ts';
-import {ticketAdmission} from '../machine-probe.ts';
-import type {MachineSample} from '../parallelism.ts';
+import {deliveryState} from '../project/delivery-start.ts';
+import { assertCaseDispatch } from '../checks/case-dispatch.ts';
+import {ticketAdmission} from '../runtime/machine-probe.ts';
+import type {MachineSample} from '../runtime/parallelism.ts';
 import { ApplicationFailure, Context } from '@temporalio/activity';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { insidePath, stateLocation } from '../path-identity.ts';
-import { assignmentWait, evidenceStrings, type GoalOutcomeReceipt } from '../assignment-result.ts';
-import { backendAgentCommand } from '../backend-command.ts';
-import { optionalProjectContract, readContractCoverage } from '../contract-coverage.ts';
-import { contractFile, parseProjectContract } from '../project-contract.ts';
-import { conformanceFindings, conformanceGuidance, fileConformanceTickets, securitySection, securitySectionFindings, type ConformanceFinding, type FiledConformance } from '../review-obligations.ts';
-import { withoutCaseBlocks } from '../closed-cases.ts';
-import type { BoundedFinalReviewRead } from '../final-review.ts';
-import type { GoalReview } from '../goal-review.ts';
-import type { Invocation } from '../herdr.ts';
-import { publishInvocationArtifact, readScopedInvocationArtifact, retainInvocationInput } from '../invocation-input.ts';
-import { isGoalRoleInvocationIds, isNativeSessionUuid, type GoalRoleInvocationIds } from '../native-model.ts';
-import { assertTemporalIssueSources, captureDispatchedGithubIssue, dispatchedIssueLocation, githubIssueBudget, readDispatchedGithubIssue, type RetainedIssue, type IssueReviewSource } from '../issues.ts';
-import { roleInvocationPolicy } from '../role-invocation-policy.ts';
-import { roleResult } from '../role-result.ts';
-import { namesCandidate } from '../source-verdict.ts';
-import { invocationTimeouts } from '../timeouts.ts';
-import { MILLISECONDS_PER_HOUR } from '../owner-hold.ts';
-import { readTriageAutoApply, resolveNarrowingRounds, resolveOwnerTimeoutHours, type BackendSelection } from '../backend-config.ts';
-import { GitDelivery } from '../git.ts';
-import { validatePlan } from '../planning.ts';
-import type { Project } from '../project.ts';
+import { insidePath, stateLocation } from '../platform/path-identity.ts';
+import { assignmentWait, evidenceStrings, type GoalOutcomeReceipt } from '../work/assignment-result.ts';
+import { backendAgentCommand } from '../agents/backend-command.ts';
+import { optionalProjectContract, readContractCoverage } from '../checks/contract-coverage.ts';
+import { contractFile, parseProjectContract } from '../project/project-contract.ts';
+import { conformanceFindings, conformanceGuidance, fileConformanceTickets, securitySection, securitySectionFindings, type ConformanceFinding, type FiledConformance } from '../checks/review-obligations.ts';
+import { withoutCaseBlocks } from '../checks/closed-cases.ts';
+import type { BoundedFinalReviewRead } from '../work/final-review.ts';
+import type { GoalReview } from '../work/goal-review.ts';
+import { ownerRequest } from '../work/owner-request.ts';
+import type { Invocation } from '../agents/herdr.ts';
+import { publishInvocationArtifact, readScopedInvocationArtifact, retainInvocationInput } from '../contracts/invocation-input.ts';
+import { isGoalRoleInvocationIds, isNativeSessionUuid, type GoalRoleInvocationIds } from '../agents/native-model.ts';
+import { assertTemporalIssueSources, captureDispatchedGithubIssue, dispatchedIssueLocation, githubIssueBudget, readDispatchedGithubIssue, type RetainedIssue, type IssueReviewSource } from '../project/issues.ts';
+import { roleInvocationPolicy } from '../guard/role-invocation-policy.ts';
+import { roleResult } from '../checks/role-result.ts';
+import { namesCandidate } from '../checks/source-verdict.ts';
+import { invocationTimeouts } from '../platform/timeouts.ts';
+import { MILLISECONDS_PER_HOUR } from '../contracts/owner-hold.ts';
+import { resolveNarrowingRounds, resolveOwnerTimeoutHours, type BackendSelection } from '../agents/backend-config.ts';
+import { GitDelivery } from '../project/git.ts';
+import { validatePlan } from '../work/planning.ts';
+import type { Project } from '../project/project.ts';
 import { isDeepStrictEqual } from 'node:util';
-import { RepositoryOwnership, type TemporalRoute } from '../repository-ownership.ts';
-import { retainTemporalEvidenceReader, supplyTemporalEvidenceReader } from '../recovery-evidence.ts';
+import { RepositoryOwnership, type TemporalRoute } from '../state/repository-ownership.ts';
+import { retainTemporalEvidenceReader, supplyTemporalEvidenceReader } from '../checks/recovery-evidence.ts';
 import { FactoryStore, type Intake, type Job } from '../store.ts';
-import { refreshInferredNodeChecks } from '../startup.ts';
-import { boundTicketIdentity, openTracker, projectTracker, validatedTicketRef } from '../tracker.ts';
-import { bootstrapAcceptance, loadProject, projectFileCandidates, requiredProjectChecks } from '../project.ts';
-import { remoteWriterChecks, type RemoteWriterRunner } from '../remote-writer.ts';
+import { refreshInferredNodeChecks } from '../project/startup.ts';
+import { boundTicketIdentity, confirmedTicketRef, openTracker, projectTracker, validatedTicketRef } from '../project/tracker.ts';
+import { bootstrapAcceptance, loadProject, projectFileCandidates, requiredProjectChecks } from '../project/project.ts';
+import { remoteWriterChecks, type RemoteWriterRunner } from '../agents/remote-writer.ts';
 
 /** Claude stays implicit so tickets prepared before #782 and after it carry the same input. */
 function remoteWriterRunnerFields(runner:RemoteWriterRunner|undefined,codexEnvironment?:string){
   if(!runner||runner==='claude')return {};
   return {runner,...(runner==='codex'&&codexEnvironment?{codexEnvironment}:{})};
 }
-import { TICKET_CHECK_TIMEOUT_MS, TICKET_CHECK_TOKEN_LIMIT, type TicketCheckPhase, type TicketNeedCheck, type TicketReplacement } from '../ticket-need.ts';
-import { ticketEvidencePath } from '../mvp-read-shell.ts';
-import type { TriageContext } from '../orchestrator-triage.ts';
-import { settleObservedDelivery, settleTicket, ticketCloseFailure } from '../tickets.ts';
-import { ticketDecisions } from '../ticket-verdict.ts';
+import { TICKET_CHECK_TIMEOUT_MS, TICKET_CHECK_TOKEN_LIMIT, type TicketCheckPhase, type TicketNeedCheck, type TicketReplacement } from '../contracts/ticket-need.ts';
+import { ticketEvidencePath } from '../guard/mvp-read-shell.ts';
+import type { TriageContext } from '../checks/orchestrator-triage.ts';
+import { settleObservedDelivery, settleTicket, ticketCloseFailure } from '../work/tickets.ts';
+import { ticketDecisions } from '../work/ticket-verdict.ts';
 import { roleTurn } from './decision-role-turn.ts';
 import { collectTicketNeedEvidence } from './ticket-need-evidence.ts';
 import { prepareRootAssignment } from './root-assignment.ts';
@@ -57,8 +58,8 @@ import { WorkflowNotFoundError, type WorkflowClient } from '@temporalio/client';
 import { notifySlotChange, waitForActivityAdmission } from './goal-admission.ts';
 import type {TicketIntegrationMember} from './ticket-integration.ts';
 import {bootstrapChecks} from './policy.mjs';
-import {verificationPolicyHash} from '../verification-policy.ts';
-import type {LedgerView} from '../findings-ledger.ts';
+import {verificationPolicyHash} from '../checks/verification-policy.ts';
+import type {LedgerView} from '../checks/findings-ledger.ts';
 // @ts-ignore Only the Temporal compiler configuration includes JavaScript modules.
 import {readInitialFindingsRulings} from './ledger-store.mjs';
 import {livePatchIds} from './live-patches.ts';
@@ -70,6 +71,8 @@ interface GoalInput {
   parent?: string;
   backend?: BackendSelection;
   route: TemporalRoute;
+  /** The owner's own messages at admission; a goal captured by an older release has none (#1076). */
+  ownerRequest?: string[];
 }
 
 function evidenceReader(goal:GoalInput){
@@ -119,7 +122,7 @@ export async function captureGoalManifest(store: FactoryStore, id: string, revis
   const selectedProject=intake.temporalProject??refreshInferredNodeChecks(currentProject,store);
   const goal: GoalInput = {
     intake: approvedIntake,project:selectedProject,
-    directory,backend,parent:intake.native?.owner?.terminal,route,
+    directory,backend,parent:intake.native?.owner?.terminal,route,ownerRequest:ownerRequest(intake),
   };
   planFor(goal);
   const bytes = JSON.stringify(goal);
@@ -198,7 +201,7 @@ export async function prepareGoalTicketCheck(manifest:GoalManifest,key:string,ph
   const team={project,backend};
   const brief={outcome:withoutCaseBlocks(item.outcome),acceptance};
   const context:TriageContext={stop:'decision',reason:'The ticket may already be satisfied in part',brief,ledger:'',verdicts:[],
-    autonomy:project.autonomy??'conservative',rulings:0,bounded:true,autoApply:readTriageAutoApply(process.env.LOCALAPPDATA,project.triage)};
+    rulings:0,bounded:true,ownerDecides:true};
   const prepared={target,acceptance,location,owner,team,context};
   if(!intake.instructions||project.bootstrap||item.documents?.length||item.changesDecision?.length||item.prototype){
     return {...prepared,finding:'The ticket has intake changes or setup that require normal delivery.'};
@@ -211,16 +214,16 @@ export async function prepareGoalTicketCheck(manifest:GoalManifest,key:string,ph
   try{binding=store.tickets(intake.id).find(entry=>entry.outcome===key&&entry.created!==true&&!entry.settlement);}
   finally{store.close();}
   const tracker=binding?.ticket&&openTracker(projectTracker(project),cwd);
-  const ref=tracker&&binding?.ticket&&validatedTicketRef(tracker,binding.ticket);
+  const ref=tracker&&binding?.ticket&&await confirmedTicketRef(tracker,binding.ticket);
   if(!tracker||!ref)return {...prepared,finding:'The tracker binding could not be read.'};
-  context.rulings=(ticketDecisions(stateLocation(route.state),ref.url)??[]).filter(item=>item.by==='orchestrator').length;
+  context.rulings=(ticketDecisions(stateLocation(route.state),binding!.ticket!.url)??[]).filter(item=>item.by==='orchestrator').length;
   const current=await tracker.read(ref);
   if(!current.ok)return {...prepared,finding:'The bound tracker ticket could not be read.'};
   const body=current.value.body;
   const refs=new Map<string,typeof ref>();
   for(const match of body.slice(0,8_000).matchAll(/https:\/\/[^\s<>()\]"']+|\bAB#\d+|#\d+/g)){
-    const linked=tracker.parseRef(match[0]);
-    if(linked&&linked.url!==ref.url&&validatedTicketRef(tracker,linked))refs.set(linked.url,linked);
+    const named=tracker.parseRef(match[0]),linked=named&&await confirmedTicketRef(tracker,named);
+    if(linked&&linked.url!==ref.url)refs.set(linked.url,linked);
     if(refs.size===3)break;
   }
   const links=await Promise.all([...refs.values()].map(async ref=>{
@@ -485,6 +488,8 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
     id: identity, base, directory, workspaceRoot, planKey: outcome.key, parent: goal.parent, backend: goal.backend, evidenceReader:evidenceReader(goal), roleIds,
     ...(applicable?.outcome==='partly-done'&&applicable.applied?{remainingAcceptance:applicable.remaining}:{}),
     ticketSource: ticketSources.get(outcome.key),
+    // One ticket of a split goal cannot tell what belongs to another, so there only the final review gets the request.
+    ...((goal.intake.plan?.length ?? 1) < 2 ? {ownerRequest: goal.ownerRequest} : {}),
   });
   if (!review?.team) throw ApplicationFailure.nonRetryable('Goal outcome needs its prepared review and team');
   const store = new FactoryStore(goal.route.state,{readOnly:true});
@@ -602,7 +607,7 @@ export interface AggregateOutcomeEvidence extends Omit<GoalOutcomeReceipt,'statu
   candidate: string;
   briefRevision: number;
   amendments?: string[];
-  ciChecks?: import('../ci-check.ts').CiReceipt[];
+  ciChecks?: import('../checks/ci-check.ts').CiReceipt[];
 }
 
 export type AggregateReviewOutcome = AggregateOutcomeEvidence | {
@@ -999,7 +1004,8 @@ export async function prepareAggregateGoalReview(
     ...parentEvidence,...supersessionEvidence,...cancellationEvidence,...contractEvidence };
   const instructions = intake.instructions!;
   const job: Job = { id: identity, project: project.id, ...original, dependencies: [], phase: 'Verifying', revision: 0,
-    generation: 1, candidate, workspace: {...workspace, base: target}, instructions, goalReview, sources: intakeSources, context: intake.notes };
+    generation: 1, candidate, workspace: {...workspace, base: target}, instructions, goalReview, sources: intakeSources, context: intake.notes,
+    ownerRequest: goal.ownerRequest };
   const commandForRole = backendAgentCommand(goal.backend?.configuration, goal.backend?.commands ?? {}, goal.backend?.admitted, goal.backend?.frozenPermissions);
   const command = commandForRole('verifier', job, reviewProject);
   const repairGuidance = unpublished

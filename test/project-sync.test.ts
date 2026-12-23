@@ -6,8 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {readProjectTrackerQueue} from '../src/dashboard-tracker.ts';
-import {loadProject} from '../src/project.ts';
+import {readProjectTrackerQueue} from '../src/dashboard/dashboard-tracker.ts';
+import {loadProject} from '../src/project/project.ts';
 import {FactoryStore} from '../src/store.ts';
 
 const cli=fileURLToPath(new URL('../scripts/crucible.mjs',import.meta.url));

@@ -11,16 +11,18 @@ import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {MachineLeases, machineLeasePath} from '../src/machine-leases.ts';
-import {leaseAdmissionBlocker} from '../src/parallelism.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {inspectWorkerJob,readLiveProcessIdentity,stopOwnedProcess} from '../src/windows-job.ts';
+import {MachineLeases, machineLeasePath} from '../src/runtime/machine-leases.ts';
+import {leaseAdmissionBlocker} from '../src/runtime/parallelism.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {inspectWorkerJob,readLiveProcessIdentity,stopOwnedProcess} from '../src/platform/windows-job.ts';
 import {withTestLease} from './test-lease.ts';
 import {administrators,readWatchAcl,sandboxGroup,watchAcl,watchState} from './watch-fixtures.ts';
 
 process.env.CRUCIBLE_MACHINE_LEASES='1';
 
 const execute = promisify(execFile);
+// Windows keeps these fixtures under the user profile; elsewhere the harness temporary directory is private already.
+const scratchRoot=process.platform==='win32'?join(homedir(),'AppData','Local','Temp'):tmpdir();
 const cli = (env:NodeJS.ProcessEnv,...args:string[]) => execute(process.execPath,['--no-warnings','src/cli.ts','lease',...args],{env,windowsHide:true,timeout:15_000});
 const sourceCli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 function reportHarnessFailure(t:TestContext,error:ExecException&{stdout?:string;stderr?:string}):never{
@@ -329,6 +331,8 @@ test('an exclusive suite drains running work before any already queued ordinary 
   const suite=table.acquire({kind:'suite',exclusive:true,pid:30,signal:controller.signal});
   void ordinary.catch(()=>{});void suite.catch(()=>{});
   try{
+    assert.deepEqual(table.list().held.map(row=>row.kind),['build'],'the suite waits for work that already runs');
+    await assert.rejects(table.acquire({kind:'agent',work:'agent',pid:40,waitMs:0}),/Timed out/,'an agent takes no slot, but it waits for the queued suite');
     assert.ok(table.release(running.id,running));
     const granted=await Promise.race([ordinary,suite]);
     assert.equal(granted.kind,'suite');
@@ -628,7 +632,7 @@ test('a real holder expires after exit and a command shim sees the inherited lea
   else writeFileSync(shim,'#!/bin/sh\n[ "$1" = "two words" ] || exit 8\n[ -n "$CRUCIBLE_LEASE_ID" ] || exit 9\necho inherited\n',{mode:0o755});
   assert.match((await cli(env,'run','--kind','scenario','--',shim,'two words')).stdout,/inherited/);
   const child = spawn(process.execPath,['--no-warnings','--input-type=module','-e',
-    `import {MachineLeases} from ${JSON.stringify(new URL('../src/machine-leases.ts',import.meta.url).href)};
+    `import {MachineLeases} from ${JSON.stringify(new URL('../src/runtime/machine-leases.ts',import.meta.url).href)};
     await new MachineLeases().acquire({kind:'agent',exclusive:true}); console.log('holding'); setInterval(()=>{},1000);`],
     {env,windowsHide:true,stdio:['ignore','pipe','inherit']});
   const exited=once(child,'close');
@@ -744,7 +748,7 @@ test('a 1.4.0 agent lease refuses nested exclusive acquire and run before queuin
     import assert from 'node:assert/strict';
     import {spawnSync} from 'node:child_process';
     import {DatabaseSync} from 'node:sqlite';
-    import {MachineLeases} from ${JSON.stringify(new URL('../src/machine-leases.ts',import.meta.url).href)};
+    import {MachineLeases} from ${JSON.stringify(new URL('../src/runtime/machine-leases.ts',import.meta.url).href)};
     const table=new MachineLeases(),lease=await table.acquire({kind:'agent',work:'agent',waitMs:0});
     try{
       using db=new DatabaseSync(table.path,{readOnly:true});
@@ -810,14 +814,14 @@ test('a native check waits visibly beyond its command timeout and then runs',asy
 });
 
 for(const [kind,nested] of [['browser',false],['browser',true],['suite',true]] as const)test(`the ${nested?'nested ':''}harness shares only the wrapped ${kind} lease`,async t=>{
-  const directory=mkdtempSync(join(homedir(),'AppData','Local','Temp','hf-m-'));
+  const directory=mkdtempSync(join(scratchRoot,'hf-m-'));
   t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const leasePath=join(directory,'leases');
   mkdirSync(join(directory,'test'));
   const fixture=join(directory,'test','dashboard-browser-payload.test.ts');
   const table=JSON.stringify(machineLeasePath({CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:leasePath}));
   writeFileSync(fixture,`import assert from 'node:assert/strict';import {test} from 'node:test';
-    import {MachineLeases} from ${JSON.stringify(new URL('../src/machine-leases.ts',import.meta.url).href)};
+    import {MachineLeases} from ${JSON.stringify(new URL('../src/runtime/machine-leases.ts',import.meta.url).href)};
     test('only the lease is held',()=>{
       const {held}=new MachineLeases(${table}).list();
       assert.deepEqual(held.map(item=>[item.kind,item.exclusive]),[[${JSON.stringify(kind)},${kind==='suite'}]]);
@@ -843,7 +847,7 @@ for(const [kind,nested] of [['browser',false],['browser',true],['suite',true]] a
 });
 
 for(const enabled of [false,true])test(`a fast suite leaves the account default untouched with machine leases ${enabled?'enabled':'disabled'}`,async t=>{
-  const directory=mkdtempSync(join(homedir(),'AppData','Local','Temp','hf-m-'));
+  const directory=mkdtempSync(join(scratchRoot,'hf-m-'));
   t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const env:NodeJS.ProcessEnv={...process.env,TEMP:directory,TMP:directory,TMPDIR:directory,GITHUB_ACTIONS:'false',LOCALAPPDATA:directory,
     ProgramData:join(directory,'ProgramData'),CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(directory,'shared'),
@@ -859,7 +863,7 @@ for(const enabled of [false,true])test(`a fast suite leaves the account default 
 });
 
 test('plain fast suites with leases enabled serialize and preserve their reports',async t=>{
-  const directory=mkdtempSync(join(homedir(),'AppData','Local','Temp','hf-m-'));
+  const directory=mkdtempSync(join(scratchRoot,'hf-m-'));
   t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const env:NodeJS.ProcessEnv={...process.env,TEMP:directory,TMP:directory,TMPDIR:directory,GITHUB_ACTIONS:'false',
     LOCALAPPDATA:join(directory,'account'),ProgramData:join(directory,'ProgramData')};
@@ -947,7 +951,7 @@ test('a suite file has its full timeout after a contended inheritance check',asy
   writeFileSync(driver,`
     import {existsSync} from 'node:fs';import {DatabaseSync} from 'node:sqlite';
     import {setTimeout as delay} from 'node:timers/promises';
-    import {machineLeasePath} from ${JSON.stringify(new URL('../src/machine-leases.ts',import.meta.url).href)};
+    import {machineLeasePath} from ${JSON.stringify(new URL('../src/runtime/machine-leases.ts',import.meta.url).href)};
     import {withTestLease} from ${JSON.stringify(new URL('./test-lease.ts',import.meta.url).href)};
     import {runFullSuite} from ${JSON.stringify(new URL('./full-suite.ts',import.meta.url).href)};
     process.exitCode=await withTestLease('suite',async suiteLease=>{

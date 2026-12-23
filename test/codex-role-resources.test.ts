@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {spawn,execFileSync} from 'node:child_process';
@@ -8,12 +8,12 @@ import {mkdtempSync,readFileSync,realpathSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {randomUUID} from 'node:crypto';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 import {client} from './mcp-client.ts';
-import {collectCodexRole} from '../src/codex-worker.ts';
-import {CodexRoleEvents} from '../src/codex-role-events.ts';
-import {readInstructionResource} from '../src/engineering-skills.ts';
+import {collectCodexRole} from '../src/agents/codex-worker.ts';
+import {CodexRoleEvents} from '../src/agents/codex-role-events.ts';
+import {readInstructionResource} from '../src/contracts/engineering-skills.ts';
 import {receiptFixture} from './codex-receipt-fixture.ts';
 
 test('the native continuation fixture tool can only read its worktree README',async()=>{

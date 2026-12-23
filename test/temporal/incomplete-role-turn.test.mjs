@@ -8,9 +8,9 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {Client} from '@temporalio/client';
 import {NativeConnection} from '@temporalio/worker';
-import {readInvocationResult} from '../../src/herdr.ts';
+import {readInvocationResult} from '../../src/agents/herdr.ts';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import {temporalFixtureCli} from '../../src/temporal-fixture-path.ts';
+import {temporalFixtureCli} from '../../src/platform/temporal-fixture-path.ts';
 import {factoryWorkflows,sharedTemporalService} from './service.mjs';
 
 const startTemporal=sharedTemporalService();

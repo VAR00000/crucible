@@ -1,15 +1,15 @@
 import '../require-harness.ts';
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
-import {GitDelivery} from '../../src/git.ts';
-import {captureInstructions} from '../../src/engineering-skills.ts';
-import {suppliedAssignment} from '../../src/invariant-verdict.ts';
-import {serializedCheckShell} from '../../src/serialized-check.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import {captureInstructions} from '../../src/contracts/engineering-skills.ts';
+import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
+import {serializedCheckShell} from '../../src/checks/serialized-check.ts';
 import {prepareAssignments} from '../../src/temporal/assignments.mjs';
 
 test('a contribution to a throwaway prototype keeps the prototype rule and its own artifact grant',async()=>{

@@ -5,8 +5,8 @@ import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
-import {setupCheckResults} from '../src/setup-checks.ts';
-import type {CheckCommand} from '../src/project.ts';
+import {setupCheckResults} from '../src/checks/setup-checks.ts';
+import type {CheckCommand} from '../src/project/project.ts';
 
 /*
  * `crucible setup status --verify-checks` runs a configured check once with the environment a delivery gives it (#74): a

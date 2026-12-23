@@ -1,12 +1,12 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {registerHooks} from 'node:module';
-import * as preflight from '../src/backend-preflight.ts';
-import {validateBackendModels,validateBackendStartup,validateCodexStartup,assertQualifiedBackendVersion,type BackendCatalog} from '../src/backend-preflight.ts';
-import type {BackendConfiguration} from '../src/backend-config.ts';
-import {claudeCatalogFrom} from '../src/claude-catalog.ts';
+import * as preflight from '../src/agents/backend-preflight.ts';
+import {validateBackendModels,validateBackendStartup,validateCodexStartup,assertQualifiedBackendVersion,type BackendCatalog} from '../src/agents/backend-preflight.ts';
+import type {BackendConfiguration} from '../src/agents/backend-config.ts';
+import {claudeCatalogFrom} from '../src/agents/claude-catalog.ts';
 
 test('startup accepts untested versions but rejects missing, foreign or blocked cwd hook evidence',()=>{
  const binding={cli:'codex',model:'m',reasoning:'low'} as const;
@@ -78,10 +78,10 @@ const decisionConfiguration:BackendConfiguration={version:1,roles:{
 }};
 const codexCatalog:BackendCatalog={cli:'codex',version:'0.166.0',authenticated:true,
  models:[{id:codexBinding.model,reasoning:['low'],enabled:true}]};
-const claudeCatalog=claudeCatalogFrom('2.1.332 (Claude Code)','{"loggedIn":true}');
+const claudeCatalog=claudeCatalogFrom('2.1.354 (Claude Code)','{"loggedIn":true}');
 
 test('model inspection discovers a provider used only by decision roles and inspects it once',async()=>{
- const inspection=new URL('../src/backend-model-inspection.ts',import.meta.url).href;
+ const inspection=new URL('../src/agents/backend-model-inspection.ts',import.meta.url).href;
  const catalogs=`const catalogs=${JSON.stringify({codex:codexCatalog,claude:claudeCatalog})};
   const seen=new Set();
   function inspect(cli,command) {
@@ -93,11 +93,11 @@ test('model inspection discovers a provider used only by decision roles and insp
  const fixtures:Record<string,string>={'./cli-runtime.ts':`export const findCliExecutable=cli=>cli+'.exe';`,
   './codex-catalog.ts':catalogs,'./claude-catalog.ts':catalogs};
  const hooks=registerHooks({resolve(specifier,context,nextResolve){
-  const fixture=context.parentURL===inspection?fixtures[specifier]:undefined;
+  const fixture=context.parentURL===inspection?fixtures['./'+specifier.slice(specifier.lastIndexOf('/')+1)]:undefined;
   return nextResolve(fixture?'data:text/javascript,'+encodeURIComponent(fixture):specifier,context);
  }});
  try{
-  const {inspectBackendModels}=await import('../src/backend-model-inspection.ts');
+  const {inspectBackendModels}=await import('../src/agents/backend-model-inspection.ts');
   const observed=await inspectBackendModels(decisionConfiguration,'unused');
   assert.deepEqual(observed,{catalogs:[codexCatalog,claudeCatalog],executables:{codex:'codex.exe',claude:'claude.exe'}});
  }finally{hooks.deregister();}
@@ -108,7 +108,7 @@ test('decision role models and reasoning are validated against their provider ca
  validateBackendModels(decisionConfiguration,catalogs);
  const roles=decisionConfiguration.roles;
  assert.throws(()=>validateBackendModels({...decisionConfiguration,roles:{...roles,triage:{...roles.triage!,model:'unknown'}}},catalogs),
-  /triage: claude model unknown is unavailable.*accepted model ids:.*claude-opus-5-5.*opus.*sonnet/i);
+  /triage: claude model unknown is unavailable.*accepted model ids:.*claude-opus-5-6.*claude-opus-5-5.*claude-sonnet-5-6.*opus.*sonnet/i);
  assert.throws(()=>validateBackendModels({...decisionConfiguration,roles:{...roles,rulingReview:{...roles.rulingReview!,reasoning:'extreme'}}},catalogs),
   /rulingReview: claude model sonnet does not support reasoning extreme/);
 });

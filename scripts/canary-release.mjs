@@ -9,7 +9,7 @@ import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {releaseVersion} from '../src/release-version.ts';
+import {releaseVersion} from '../src/contracts/release-version.ts';
 
 export const requestFile = 'RELEASE-REQUEST.json';
 export const requestPrefix = 'release-request/';

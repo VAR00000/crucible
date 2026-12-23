@@ -4,7 +4,7 @@ import {chmodSync,mkdtempSync,mkdirSync,writeFileSync,unlinkSync,realpathSync,sy
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {findCliExecutable,persistedWindowsPath} from '../src/cli-runtime.ts';
+import {findCliExecutable,persistedWindowsPath} from '../src/platform/cli-runtime.ts';
 
 const windows=process.platform!=='win32'&&'Windows CLI discovery';
 const linux=process.platform!=='linux'&&'Linux CLI discovery';

@@ -4,16 +4,15 @@ import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {existsSync,readdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
-import {startGrantFreshness} from '../../src/superagent-start.ts';
+import {startGrantFreshness} from '../../src/superagent/superagent-start.ts';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Context} from '@temporalio/activity';
 import * as activities from '../../src/temporal/activities.mjs';
-import {suppliedAssignment} from '../../src/invariant-verdict.ts';
+import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
 import {coverlet} from '../coverlet-report.ts';
-import {readInvocationInput} from '../../src/invocation-input.ts';
-import {performAction} from '../../src/dashboard-actions.ts';
-import {HerdrAdapter} from '../../src/herdr.ts';
+import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
 import {brief,goAsk,routeQuestion,scenario,withWorker} from './prod-harness.mjs';
 
 // Production scenarios, continued from prod-scenarios-2.test.mjs, which reached the per-file time limit (15 min on Windows CI).
@@ -33,7 +32,7 @@ async function stuckNote(s,goalId,checks){
     }
   }catch(error){note.push('workflow state unreadable: '+error);}
   try{
-    const {checkRecordDirectory}=await import('../../src/check-records.ts');
+    const {checkRecordDirectory}=await import('../../src/checks/check-records.ts');
     note.push('check owner records: '+JSON.stringify(readdirSync(checkRecordDirectory()).filter(name=>name.endsWith('.owner'))));
   }catch(error){note.push('check owner records unreadable: '+error);}
   note.push('roles: '+s.roles.map(item=>(item.agent?.role??'?')+' '+item.id).join(', '));
@@ -46,12 +45,10 @@ async function stuckNote(s,goalId,checks){
 // goal stayed at "Checks starting" for good: the check's wrapper was gone with no result and its owner record named a dead process. The
 // check whose process vanished now runs again as a new invocation, the dead owner record is pruned, and the goal delivers.
 test('prod scenario: the host loses power while the checks start, reboots, and the check runs again and the goal delivers',{timeout:600_000},async t=>{
-  // The delivery checks need the Runner's contained check owner, which this Linux container's sandbox refuses.
-  if(process.platform!=='win32'&&!process.env.CRUCIBLE_PROD_CHECKS)return t.skip('The contained check owner needs Windows');
   const s=await scenario(t);
   const git=(cwd,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd,encoding:'utf8'}).trim();
-  const {checkRecordDirectory}=await import('../../src/check-records.ts');
-  const {pruneDeadCheckOwners}=await import('../../src/check-owner-records.ts');
+  const {checkRecordDirectory}=await import('../../src/checks/check-records.ts');
+  const {pruneDeadCheckOwners}=await import('../../src/checks/check-owner-records.ts');
   const checks=[];
   const owner=join(checkRecordDirectory(),'f'.repeat(64)+'.owner');
   const respond=async invocation=>{
@@ -149,7 +146,7 @@ test('prod scenario: a power-off kills the Verifier, the Factory is paused and r
           criteria:(task?.acceptance??[]).map(()=>({met:true,note:'Verified'}))});
       }
     }else if(invocation.checkName!==undefined||invocation.checkTier){
-      // The required check passes without the Runner's contained check owner (Windows only): it is not what this scenario is about.
+      // The required check passes without running: it is not what this scenario is about.
       write('result.json',{id:invocation.id,completedAt:new Date().toISOString(),exitCode:0});
       return {state:'completed',directory:invocation.directory,exitCode:0};
     }else return activities.executeInvocation(invocation);
@@ -159,8 +156,8 @@ test('prod scenario: a power-off kills the Verifier, the Factory is paused and r
   // Every role takes this path, however many runs the pauses and restarts make.
   const always=invocation=>{s.deliver.unshift(always);return respond(invocation);};
   s.deliver.push(always);
-  const {queueControls,runningGoalControls,setGoalPaused,onceOnlySteps}=await import('../../src/factory-pause-host.ts');
-  const {pauseFactory,resumeFactory}=await import('../../src/factory-pause.ts');
+  const {queueControls,runningGoalControls,setGoalPaused,onceOnlySteps}=await import('../../src/install/factory-pause-host.ts');
+  const {pauseFactory,resumeFactory}=await import('../../src/work/factory-pause.ts');
   const host={state:s.state,actor:'owner',now:()=>new Date(),sleep:ms=>delay(ms),print:()=>{},
     goals:()=>runningGoalControls([s.state]),pauseGoal:(goal,id)=>setGoalPaused(goal,true,id),resumeGoal:(goal,id)=>setGoalPaused(goal,false,id),
     onceOnly:()=>onceOnlySteps([s.state]),...queueControls(s.state,'owner'),
@@ -188,14 +185,16 @@ test('prod scenario: a power-off kills the Verifier, the Factory is paused and r
     },180_000);
     assert.ok(reviews.length>=2,'the Verifier ran again before the hold: '+reviews.length);
     const way=(need.needs??[need.need]).flatMap(item=>item.suggestions).find(item=>item.label==='Run the review again');
-    const result=await performAction(s.state,{kind:'amend',intake:goal.id,outcome:way.outcome,hold:way.hold,answer:way.answer,revision:need.revision},{launch:args=>s.owner(args)});
-    assert.ok(result.ok,result.message);
+    // The owner answers the hold in the superagent chat (the dashboard is read-only, #976): `crucible superagent answer` on its event.
+    const event=s.queue.superagents.snapshot().events.find(item=>item.event.kind==='needs-owner'&&item.event.goal===goal.id&&item.status!=='handled');
+    assert.ok(event,'the hold raised a superagent event');
+    const file=join(s.state,'run-review-again.json');
+    writeFileSync(file,JSON.stringify({answer:way.answer,reason:'Run the review again.'}));
+    await s.owner(['superagent','answer',event.event.id,file,'--json']);
     // The answer runs the review again, and it passes.
     await s.waitFor('the review to pass after the answer',async()=>s.goalOf(await s.poll(),goal.id)?.outcomes?.some(outcome=>outcome.reviews?.some(review=>review.pass))||undefined,120_000);
     assert.equal(reviews.length,5,'the Verifier ran four times (all vanished) and once more on the owner\'s answer');
-    // The publication after the review needs the Runner's contained owner, which this Linux container's sandbox refuses.
-    if(process.platform==='win32'||process.env.CRUCIBLE_PROD_CHECKS)
-      await s.waitFor('the goal to deliver',async()=>(await s.poll()).history.some(item=>item.id===goal.id&&item.state==='delivered')||undefined,240_000);
+    await s.waitFor('the goal to deliver',async()=>(await s.poll()).history.some(item=>item.id===goal.id&&item.state==='delivered')||undefined,240_000);
     for(const intake of s.store.intakes()){
       const admission=intake.temporalAdmission;
       if(admission?.runId)await s.client.getHandle(admission.workflowId,admission.runId).terminate('Scenario finished').catch(()=>{});
@@ -210,10 +209,8 @@ test('prod scenario: a power-off kills the Verifier, the Factory is paused and r
 // `crucible land` refused every one of the goals with "No ticket matches this goal and outcome" (a goal whose settled tickets row has no
 // tracker ticket was not an outcome it knew). Real deliveries create the tickets rows; only the squash merges are made by hand.
 test('prod scenario: delivered local goals squash-merged outside Crucible are confirmed or reported with a way out, and crucible land records them',{timeout:900_000},async t=>{
-  // The delivery checks and the publication need the Runner's contained check owner, which this Linux container's sandbox refuses.
-  if(process.platform!=='win32'&&!process.env.CRUCIBLE_PROD_CHECKS)return t.skip('The contained check owner needs Windows');
   const s=await scenario(t);
-  const {auditConsistency}=await import('../../src/consistency-audit.ts');
+  const {auditConsistency}=await import('../../src/install/consistency-audit.ts');
   const repo=dirname(s.config);
   const git=(cwd,...args)=>execFileSync('git',['-c','user.name=Owner','-c','user.email=owner@example.invalid',...args],{cwd,encoding:'utf8'}).trim();
   const respond=async invocation=>{
@@ -307,10 +304,6 @@ test('prod scenario: delivered local goals squash-merged outside Crucible are co
 for(const removes of [false,true]){
   test(`prod scenario: a superagent with owner authority re-approves its start grant after a delivered goal ${removes?'removed a check, and the log names it':'added checks'} (#67)`,{timeout:600_000},async t=>{
     const s=await scenario(t);
-    // The Runner's contained check owner, which a Linux container's sandbox refuses, publishes a delivery. Where it runs (Windows, or
-    // CRUCIBLE_PROD_CHECKS=1 on a host that allows it) the goal delivers and its Developer changes the checks; elsewhere the scenario
-    // starts the goal and lands the same project-file change on the target branch itself, which is what a delivery commits.
-    const delivers=process.platform==='win32'||!!process.env.CRUCIBLE_PROD_CHECKS;
     const repo=dirname(s.config);
     const git=(cwd,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd,encoding:'utf8'}).trim();
     const check=name=>({name,executable:process.execPath,args:['-e','0']});
@@ -325,7 +318,7 @@ for(const removes of [false,true]){
       if(role==='developer'){
         writeFileSync(join(invocation.cwd,'part-'+randomUUID().slice(0,8)+'.txt'),'part');
         // The first delivered goal changes the project's checks; the later ones leave them alone.
-        if(!changed&&delivers){
+        if(!changed){
           changed=true;
           writeConfig(invocation.cwd,removes?[check('check')]:[check('check'),check('extra'),check('lint'),check('types')]);
         }
@@ -349,7 +342,7 @@ for(const removes of [false,true]){
     const permissions=(...args)=>s.owner(['superagent','permissions',s.name,...args]);
     const freshness=async()=>startGrantFreshness(s.state,s.name,s.queue.superagents.get(s.name).startGrants.find(grant=>grant.project==='sample'));
     /** The superagent opens a request in its chat and answers the route question; the goal starts and delivers. */
-    const goal=async(change=false)=>{
+    const goal=async()=>{
       const before=new Set(s.store.intakes().map(item=>item.id));
       s.replies.push({message:routeQuestion,notes:'Suggest a route.',ready:false,ownerPending:true});
       await s.superagent(['intake',s.config,s.request,'--json']);
@@ -360,19 +353,14 @@ for(const removes of [false,true]){
       await s.decide(route,'proceed');
       const current=()=>s.store.intakes().filter(item=>item.id===opened.id||item.continuationOf===opened.id).at(-1);
       const started=await s.waitFor('the goal to start',()=>current().temporalAdmission?.runId?current():undefined,60_000);
-      if(delivers)await s.waitFor('the goal to deliver',async()=>(await s.poll()).history.some(item=>item.id===started.id&&item.state==='delivered')||undefined,240_000);
-      else if(change){
-        writeConfig(repo,removes?[check('check')]:[check('check'),check('extra'),check('lint'),check('types')]);
-        git(repo,'add','crucible.json');
-        git(repo,'commit','-m','The goal changed the checks');
-      }
+      await s.waitFor('the goal to deliver',async()=>(await s.poll()).history.some(item=>item.id===started.id&&item.state==='delivered')||undefined,240_000);
       return started.id;
     };
     await withWorker(s,async()=>{
       await permissions('--grant','start','--project','sample');
       assert.equal(await freshness(),undefined,'the grant holds before any goal');
       // The chat approves a goal; its delivery changes the checks and the start grant goes stale.
-      await goal(true);
+      await goal();
       const stale0=await freshness();
       assert.ok(stale0&&'changes' in stale0,'the delivered goal made the start grant stale');
       // Without owner authority the notice says the owner can grant it; with it the notice names the self-approval route.
@@ -408,7 +396,6 @@ for(const removes of [false,true]){
 // dashboard, status or watcher, the repository keeps the delivered commit, and the same ID registers again as a new project. A
 // superagent with owner authority then previews and removes the new project with --as and the repeated ID.
 test('prod scenario: the owner removes a retired project with delivered goals and registers the same ID again; a superagent with owner authority removes it after the preview',{timeout:900_000},async t=>{
-  if(process.platform!=='win32'&&!process.env.CRUCIBLE_PROD_CHECKS)return t.skip('The contained check owner needs Windows');
   const s=await scenario(t);
   const git=(cwd,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd,encoding:'utf8'}).trim();
   const write=(invocation,name,value)=>writeFileSync(join(invocation.directory,name),typeof value==='string'?value:JSON.stringify(value));
@@ -530,9 +517,9 @@ test('prod scenario: the owner removes a retired project with delivered goals an
 test('prod scenario: a Developer commits, the graph refresh takes longer than the old 5.5 s budget, and the worker is never held up by it',{timeout:600_000},async t=>{
   const s=await scenario(t);
   const {startGraph}=await import('./graph-refresh-sim.mjs');
-  const {codebaseMemoryProjectId,CODEBASE_MEMORY_SERVER}=await import('../../src/codebase-memory.ts');
-  const {readRefreshState,settleBackgroundRefresh}=await import('../../src/codebase-memory-refresh.ts');
-  const {DEFAULT_CODEBASE_MEMORY_LIMITS}=await import('../../src/codebase-memory-limits.ts');
+  const {codebaseMemoryProjectId,CODEBASE_MEMORY_SERVER}=await import('../../src/memory/codebase-memory.ts');
+  const {readRefreshState,settleBackgroundRefresh}=await import('../../src/memory/codebase-memory-refresh.ts');
+  const {DEFAULT_CODEBASE_MEMORY_LIMITS}=await import('../../src/memory/codebase-memory-limits.ts');
   const {spawnSync}=await import('node:child_process');
   const {existsSync,mkdirSync,mkdtempSync,readFileSync}=await import('node:fs');
   const {tmpdir}=await import('node:os');
@@ -620,8 +607,7 @@ if(basename(process.argv[1]??'')==='cli'){
     assert.equal(run.lease,false,'no lease is left');
     // The goal continues: its Verifier passes the change.
     await s.waitFor('the review to pass',async()=>s.goalOf(await s.poll(),goal.id)?.outcomes?.some(outcome=>outcome.reviews?.some(review=>review.pass))||undefined,180_000);
-    if(process.platform==='win32'||process.env.CRUCIBLE_PROD_CHECKS)
-      await s.waitFor('the goal to deliver',async()=>(await s.poll()).history.some(item=>item.id===goal.id&&item.state==='delivered')||undefined,240_000);
+    await s.waitFor('the goal to deliver',async()=>(await s.poll()).history.some(item=>item.id===goal.id&&item.state==='delivered')||undefined,240_000);
     for(const intake of s.store.intakes()){
       const admission=intake.temporalAdmission;
       if(admission?.runId)await s.client.getHandle(admission.workflowId,admission.runId).terminate('Scenario finished').catch(()=>{});
@@ -666,7 +652,7 @@ test('prod scenario: a project whose coverage command writes a coverlet report i
 // function `doctor` uses (superagentListenerRow) with the goals the dashboard shows running.
 test('prod scenario: doctor does not fail the superagent listener row while the superagent chat is connected and a goal runs',{timeout:300_000},async t=>{
   const s=await scenario(t);
-  const {superagentListenerRow}=await import('../../src/installer.ts');
+  const {superagentListenerRow}=await import('../../src/install/installer.ts');
   const {DatabaseSync}=await import('node:sqlite');
   let goal;
   await withWorker(s,async()=>{
@@ -698,7 +684,7 @@ test('prod scenario: doctor does not fail the superagent listener row while the 
     const failed=await superagentListenerRow(s.state,running);
     assert.equal(failed.row.ok,false);
     assert.equal(failed.row.required,true);
-    assert.match(failed.row.note,/lookout: its chat is unreachable\. Reconnect it from the chat with crucible superagent connect --session "<current name>" --as lookout/);
+    assert.match(failed.row.note,/lookout: its chat is unreachable\. Reconnect it from the chat with crucible superagent connect --as lookout/);
     // Reconnecting from the chat clears the failure and the row passes again.
     s.queue.connectSuperagentChat({name:s.name},'owner-chat',Date.now());
     assert.equal((await superagentListenerRow(s.state,running)).row.ok,true);

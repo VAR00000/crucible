@@ -1,4 +1,4 @@
-import type {CliBackend} from '../../src/backend-config.ts';
+import type {CliBackend} from '../../src/agents/backend-config.ts';
 
 export function cutoverProviders(options:{reverse?:boolean;forwardOnly?:boolean}):CliBackend[]{
  if(options.reverse&&options.forwardOnly)throw Error('Choose one cutover direction profile');

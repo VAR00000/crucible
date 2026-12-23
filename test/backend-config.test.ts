@@ -1,12 +1,12 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
-import {parseBackendLayer,projectBackendLayer,readBackendConfiguration,resolveBackendConfiguration} from '../src/backend-config.ts';
+import {parseBackendLayer,projectBackendLayer,readBackendConfiguration,resolveBackendConfiguration} from '../src/agents/backend-config.ts';
 
 test('global configuration preserves a saved model and applies complete role overrides',()=>{
  const localAppData=mkdtempSync(join(tmpdir(),'hf-backends-'));

@@ -1,5 +1,5 @@
-import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
-import {formatCaseBlock} from '../src/closed-cases.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/checks/invariant-verdict.ts';
+import {formatCaseBlock} from '../src/checks/closed-cases.ts';
 
 export const optionalCasePlanning={planning:{requireCaseBlock:false}};
 

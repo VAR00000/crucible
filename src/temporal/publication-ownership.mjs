@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import { processIdentity } from '../process-identity.ts';
-import { isPublicationReservationOwner } from '../repository-ownership.ts';
+import { processIdentity } from '../platform/process-identity.ts';
+import { isPublicationReservationOwner } from '../state/repository-ownership.ts';
 
 export function publicationOwnership(document, expectedRoute) {
   const selected = document?.admission === 'temporal';

@@ -1,20 +1,20 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
-import {applyBackendRebind,recordBackendRebind} from '../src/backend-rebind.ts';
-import {CodexRoleEvents} from '../src/codex-role-events.ts';
-import {GitDelivery} from '../src/git.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {readBackendConfiguration,resolveNarrowingRounds,type BackendSelection} from '../src/backend-config.ts';
-import {evaluateMvpHook,readMvpHookPolicy} from '../src/mvp-hook.ts';
-import {prepareMvpHooks} from '../src/mvp-native-hooks.ts';
-import type {TriageContext} from '../src/orchestrator-triage.ts';
-import {loadProject} from '../src/project.ts';
+import {applyBackendRebind,recordBackendRebind} from '../src/agents/backend-rebind.ts';
+import {CodexRoleEvents} from '../src/agents/codex-role-events.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {readBackendConfiguration,resolveNarrowingRounds,type BackendSelection} from '../src/agents/backend-config.ts';
+import {evaluateMvpHook,readMvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {prepareMvpHooks} from '../src/guard/mvp-native-hooks.ts';
+import type {TriageContext} from '../src/checks/orchestrator-triage.ts';
+import {loadProject} from '../src/project/project.ts';
 import {readGoalTicketCheck,recordGoalTicketChecks} from '../src/temporal/goal-preparation.ts';
 // @ts-expect-error The activities are plain JavaScript.
 import {prepareOrchestratorTriage,prepareRulingReview,readOrchestratorTriage,readRulingReview} from '../src/temporal/triage-activities.mjs';
@@ -169,6 +169,19 @@ test('a duplicate key invalidates the proposer answer in either output format',a
   }
 });
 
+test('a proposal refused again after its correction is read as an owner question (#1005)',async t=>{
+  const directory=scratch(t);
+  const {scope:_,...unscoped}=ruling as Record<string,unknown>;
+  const answer=JSON.stringify({...unscoped,decision:'rule',changesPublicBehavior:false,problemSummary:'Reports stopped.',proposalSummary:'Require approval.'});
+  writeFileSync(join(directory,'stdout.log'),answer);
+  const first=await readOrchestratorTriage(directory,ctx);
+  assert.deepEqual([first.kind,first.finding,first.previousAnswer],['invalid','unbounded',answer]);
+  const second=await readOrchestratorTriage(directory,{...ctx,previousError:first.finding,previousAnswer:first.previousAnswer});
+  assert.equal(second.kind,'ask-owner');
+  assert.match(second.question,/my rule "Imported reports" could not be offered \(it leaves the inputs it covers open-ended\)\?$/);
+  assert.equal(second.suggestions.length,1);
+});
+
 for(const cli of ['codex','claude'] as const)test(`${cli} cannot clear an interim, ambiguous or mismatched verdict`,async t=>{
   const root=scratch(t),model=cli==='codex'?testModel.modelId:'claude-opus-5-5';
   const proposed={id:'p',directory:join(root,'proposal'),backend:cli==='codex'?claude:codex};
@@ -243,34 +256,27 @@ test('a configured requirement file must exist in the pinned tree',async t=>{
   assert.match(result.finding,/rules\/required\.md.*pinned/);
 });
 
-test('the project triage switch overrides the global switch in both directions',async t=>{
+test('triage contexts say the owner decides, and narrowingRounds still layers project over global (#970)',async t=>{
   const root=scratch(t),app=join(root,'app'),config=join(app,'crucible','config.json'),file=join(root,'crucible.json');
   const previous=process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA=app;
   t.after(()=>{if(previous===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=previous;});
   mkdirSync(join(app,'crucible'),{recursive:true});
-  const prepare=async(autoApply?:boolean)=>{
-    writeFileSync(file,JSON.stringify({id:'fixture',repo:'.',target:'main',checks:[{name:'unit',executable:'node',args:[]}],
-      ...(autoApply===undefined?{}:{triage:{autoApply}})}));
-    const project=loadProject(file);
-    const prepared=await prepareOrchestratorTriage({id:'p',directory:join(root,'proposal'),owner:{cwd:root},bounded:true,
-      team:{project,outcome:ctx.brief.outcome,acceptance:ctx.brief.acceptance},
-      location:{state:join(root,'factory.sqlite'),intake:'i',key:'t'},stop:'replan',reason:ctx.reason,verdicts:[]});
-    return prepared.context.autoApply;
-  };
-  assert.equal(await prepare(),false,'default with no configuration');
+  writeFileSync(file,JSON.stringify({id:'fixture',repo:'.',target:'main',checks:[{name:'unit',executable:'node',args:[]}]}));
+  const project=loadProject(file);
+  const prepared=await prepareOrchestratorTriage({id:'p',directory:join(root,'proposal'),owner:{cwd:root},bounded:true,
+    team:{project,outcome:ctx.brief.outcome,acceptance:ctx.brief.acceptance},
+    location:{state:join(root,'factory.sqlite'),intake:'i',key:'t'},stop:'replan',reason:ctx.reason,verdicts:[]});
+  assert.equal(prepared.context.ownerDecides,true);
+  assert.equal('autoApply' in prepared.context,false);
   assert.equal(resolveNarrowingRounds(app),2);
-  for(const autoApply of [false,true]){
-    writeFileSync(config,JSON.stringify({version:1,triage:{autoApply,narrowingRounds:4}}));
-    assert.equal(readBackendConfiguration(app),undefined,'triage alone leaves the built-in backend in force');
-    assert.equal(await prepare(),autoApply);
-    assert.equal(await prepare(!autoApply),!autoApply);
-    assert.equal(resolveNarrowingRounds(app),4);
-    assert.equal(resolveNarrowingRounds(app,{narrowingRounds:3}),3);
-  }
-  writeFileSync(config,JSON.stringify({version:1,triage:{autoApply:'yes'}}));
-  assert.throws(()=>readBackendConfiguration(app),/triage\.autoApply/);
-  assert.throws(()=>loadProject(file,JSON.stringify({id:'fixture',repo:'.',target:'main',bootstrap:true,checks:[],triage:{autoApply:'yes'}})),/triage\.autoApply/);
+  writeFileSync(config,JSON.stringify({version:1,triage:{autoApply:false,narrowingRounds:4}}));
+  assert.equal(readBackendConfiguration(app),undefined,'triage alone leaves the built-in backend in force');
+  assert.equal(resolveNarrowingRounds(app),4);
+  assert.equal(resolveNarrowingRounds(app,{narrowingRounds:3}),3);
+  writeFileSync(config,JSON.stringify({version:1,triage:{autoApply:true}}));
+  assert.throws(()=>readBackendConfiguration(app),/triage\.autoApply was removed/);
+  assert.throws(()=>loadProject(file,JSON.stringify({id:'fixture',repo:'.',target:'main',bootstrap:true,checks:[],triage:{autoApply:'yes'}})),/triage\.autoApply was removed/);
   assert.throws(()=>loadProject(file,JSON.stringify({id:'fixture',repo:'.',target:'main',bootstrap:true,checks:[],triage:{narrowingRounds:0}})),/triage\.narrowingRounds/);
 });
 

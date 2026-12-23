@@ -5,8 +5,8 @@ import {mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
-import {captureInstructions,engineeringGuidance,nativeAgentPrompt} from '../src/engineering-skills.ts';
-import {validateIntakeReply,validatePlan} from '../src/planning.ts';
+import {captureInstructions,engineeringGuidance,nativeAgentPrompt} from '../src/contracts/engineering-skills.ts';
+import {validateIntakeReply,validatePlan} from '../src/work/planning.ts';
 
 test('the Orchestrator roles and the Verifier profile receive the captured planning Stop Ladder alongside the full pinned skill',()=>{
   const snapshot=captureInstructions(mkdtempSync(join(tmpdir(),'hf-planning-sts-')));
@@ -55,7 +55,7 @@ test('planning keeps acceptance light and diagnoses repeated rejections before d
   ])assert.match(planning,rule);
   // Repeated rejections are the review loop's business: both Orchestrator paths receive its one description and no second procedure.
   const running=readFileSync(resolve('prompts/roles/engineering-intake.md'),'utf8');
-  assert.match(running,/rejects only for a failed acceptance criterion, a regression, an ordinary-use defect or a broken recorded rule/);
+  assert.match(running,/rejects only for a failed acceptance criterion, a regression, an ordinary-use defect, a broken recorded rule or a missed requirement in the owner's own messages/);
   assert.match(running,/repair, then focused repair[^\n]*one triage turn per ticket version[^\n]*a ruling, a narrowed ticket or a split[^\n]*waits for the owner[^\n]*two attempts before the next hold/);
   assert.match(running,/environmental reason is re-checked once automatically\. A second failure waits for the owner's Re-check/);
   assert.match(running,/The answer, a scope change and a Re-check are the owner's decisions, never yours/);
@@ -68,7 +68,7 @@ test('planning keeps acceptance light and diagnoses repeated rejections before d
 });
 
 test('the controlled and native Orchestrators receive the plan JSON shapes up front',async()=>{
-  const {planSchema}=await import('../src/native-tools.ts');
+  const {planSchema}=await import('../src/frontend/native-tools.ts');
   const shapes=[
     'dependencies:[{on:"<key>",reason:"needs <key>\'s code: <what> | edits the same files: <paths>"}]',
     'inputs:[{input,accepted,otherwise}]',
@@ -90,6 +90,32 @@ test('a redundant duplicate outcome is rejected before intake can delegate its p
   assert.throws(()=>validatePlan(plan,['Vendor import works']),/duplicate.*outcome/i);
   assert.throws(()=>validateIntakeReply({message:'Plan ready',notes:'Two tasks',ready:true,
     brief:{outcome:'Vendor import',acceptance:['Vendor import works'],dependencies:[]},plan},false),/duplicate.*outcome/i);
+});
+
+test('a refused plan names every fault with its ticket and criterion (#1098)',()=>{
+  const goal=['PUT stores an item','GET /stats returns the counters','SIGTERM lets open requests finish'];
+  const plan=[
+    {key:'store',outcome:'Store items',acceptance:['An item can be read back'],covers:[0,3],dependencies:[]},
+    {key:'store',outcome:'Serve items',acceptance:[],covers:[0],dependencies:[]},
+    {outcome:'Stop the server',acceptance:['It stops'],covers:[],dependencies:'store'},
+  ] as unknown as Parameters<typeof validatePlan>[0];
+  const faults=[/Ticket "store" covers 3; valid goal criterion indices are 0 to 2\./,/Ticket "store" appears twice/,/Ticket "store" needs acceptance/,
+    /Ticket 3 needs a key/,/Ticket 3 needs dependencies/,/Ticket 3 needs covers/,
+    /No ticket covers goal criterion 1: "GET \/stats returns the counters"/,/No ticket covers goal criterion 2: "SIGTERM/];
+  const settled={message:'Plan ready',notes:'Three tasks',ready:true,brief:{outcome:'Build the service',acceptance:goal,dependencies:[]},plan};
+  for(const refuse of [()=>validatePlan(plan,goal),()=>validateIntakeReply(settled,false,{security:true})])
+    assert.throws(refuse,(error:Error)=>faults.every(fault=>fault.test(error.message)));
+  assert.throws(()=>validateIntakeReply(settled,false,{security:true}),/needs brief\.security.*Plan refused\./);
+  assert.throws(()=>validateIntakeReply({...settled,plan:undefined},false,{security:true}),/needs brief\.security/);
+});
+
+test('a refused plan names unknown and circular dependencies together with its other faults (#1098)',()=>{
+  const ticket=(key:string,covers:number[],dependencies:string[])=>({key,outcome:`Build ${key}`,acceptance:[`${key} works`],covers,dependencies});
+  const plan=[ticket('api',[0],['store','cache']),ticket('store',[0],['server']),ticket('server',[0],['api']),ticket('docs',[0],['docs'])];
+  assert.throws(()=>validatePlan(plan,['It serves','It stops']),(error:Error)=>[/No ticket covers goal criterion 1/,
+    /Ticket "api" depends on "cache", which is no ticket of this plan\./,/in a circle: "api" needs "store" needs "server" needs "api"\./,
+    /in a circle: "docs" needs "docs"\./].every(fault=>fault.test(error.message)));
+  assert.doesNotThrow(()=>validatePlan([ticket('api',[0],['store']),ticket('store',[0],[]),ticket('server',[0],['api','store'])],['It serves']));
 });
 
 test('legitimate separate outcomes are retained even if they share a goal acceptance criterion',()=>{

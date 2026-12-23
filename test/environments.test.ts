@@ -6,11 +6,12 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {describeEnvironment, environmentCheckCli, environmentsLine, environmentDoctorRows, environmentUnavailableOutput, parseEnvironments, runEnvironmentProbe, type EnvironmentProfile} from '../src/environments.ts';
-import {probeRefusal} from '../src/env-cli.ts';
-import {exclusiveCheckKey, loadProject, parseProjectChecks, projectCheckInvocations} from '../src/project.ts';
-import {routeSuggestion} from '../src/intake-workflow.ts';
-import {setupCheckResults} from '../src/setup-checks.ts';
+import {describeEnvironment, environmentCheckCli, environmentsLine, environmentDoctorRows, environmentUnavailableOutput, parseEnvironments, runEnvironmentProbe, type EnvironmentProfile} from '../src/checks/environments.ts';
+import {probeRefusal} from '../src/checks/env-cli.ts';
+import {exclusiveCheckKey, loadProject, parseProjectChecks, projectCheckInvocations} from '../src/project/project.ts';
+import {routeSuggestion} from '../src/work/intake-workflow.ts';
+import {checkEnvironment, escapedDefectNote, escapedDefectSuggestion} from '../src/checks/check-resource-output.ts';
+import {setupCheckResults} from '../src/checks/setup-checks.ts';
 
 const node = (code: string) => ({executable: process.execPath, args: ['-e', code]});
 const profile = (fields: Record<string, unknown> = {}) => ({
@@ -270,4 +271,19 @@ test('setup verification never runs an environment check', t => {
   assert.deepEqual(result.results.map(item => [item.name, item.exitCode]), [['unit', 0]]);
   assert.deepEqual(result.unverified, ['smoke']);
   assert.equal(existsSync(marker), false);
+});
+
+test('an environment check keeps its invocation identity, its profile is read from the wrapper, and the escaped-defect note names the passed local checks', () => {
+  const {checks} = parseProjectChecks({checks: [local, smoke], environments: [profile()]});
+  const [localInvocation, environmentInvocation] = projectCheckInvocations({id: 'dev', directory: 'd', cwd: 'c'}, checks, 1000);
+  // Receipts recorded before #856 are compared with these invocations, so no field may be added to them.
+  assert.equal('environmentCheck' in environmentInvocation!, false);
+  assert.equal(checkEnvironment(localInvocation!), undefined);
+  assert.equal(checkEnvironment(environmentInvocation!), 'test');
+  const note = escapedDefectNote('smoke', 'test', ['test', 'lint']);
+  assert.match(note, /^Escaped defect: environment check smoke \(test\) failed although every local check passed on this candidate \(test, lint\)\./);
+  assert.match(note, /\.factory\/lessons\.md \(one of the at most two lessons, file within 40 lines\) naming the local check that would have caught it/);
+  assert.doesNotMatch(note, /FOLLOW-UP/);
+  assert.match(note, /Never edit the project's `checks` yourself/);
+  assert.match(escapedDefectSuggestion('smoke', 'test', ['test', 'lint']), /^Environment check smoke \(test\) failed after the local checks passed \(test, lint\)\. Consider adding a local check/);
 });

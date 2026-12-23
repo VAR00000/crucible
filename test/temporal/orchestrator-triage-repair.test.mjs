@@ -33,7 +33,7 @@ test('Developer and Verifier prompts retain old owner rulings on a rerun and rep
 for(const [timing,pollMs] of [['',200],[' before its ruling is applied',1]])
 test(`orchestrator triage: Override revokes the decision by id${timing}, restores the brief and returns the ticket to the owner`,{skip:herdrCoreSkip,timeout:300_000},async t=>{
   let revoked=false,answered=false;
-  const {result,developer}=await triageScenario(t,{passWhen:'Owner: keep the acceptance as written.',pollMs,
+  const {result,developer}=await triageScenario(t,{acceptProposals:true,passWhen:'Owner: keep the acceptance as written.',pollMs,
     drive:async(handle,reports)=>{
       const active=reports.decided?.find(item=>item.status==='active');
       if(!revoked&&active){
@@ -59,18 +59,19 @@ test(`orchestrator triage: Override revokes the decision by id${timing}, restore
   const [decision]=result.reports.decided;
   assert.equal(decision.status,'revoked');
   assert.ok(decision.revokedAt);
-  const last=developer.at(-1),at=last.indexOf('Settled by Orchestrator');
+  const last=developer.at(-1),at=last.indexOf('Settled by the owner');
   assert.equal(at,-1,`the effective brief no longer contains the revoked ruling: ${JSON.stringify(last.slice(Math.max(0,at-400),at+400))}`);
   assert.match(developer.at(-1),/Owner: keep the acceptance as written\./);
 });
 
 test('a contradiction after a ruling goes directly to the owner without a second triage turn',{timeout:300_000},async t=>{
-  const {result,triages,seen,verifier}=await triageScenario(t,{...fixtureTriageCommands,
+  const {result,triages,seen,verifier}=await triageScenario(t,{acceptProposals:true,...fixtureTriageCommands,
     passWhen:'stands; judge its class by it.',contradict:true,
     drive:answerOnce(suggestions=>suggestions.find(item=>item.label==='Keep the decision'))});
-  assert.ok(verifier.some(input=>/Settled by Orchestrator/.test(input)),'the Verifier reviewed under the ruling');
+  assert.ok(verifier.some(input=>/Settled by the owner/.test(input)),'the Verifier reviewed under the ruling');
   assert.equal(triages.length,1);
-  const asked=seen.find(reports=>reports.needs?.ask).needs;
+  // The first question is the ruling itself (#970); the contradiction is the next one.
+  const asked=seen.find(reports=>reports.needs?.ask&&reports.needs.kind!=='replan').needs;
   assert.equal(asked.kind,'decision');
   assert.ok(asked.reason.includes(acceptance[0]));
   assert.match(asked.ask.question,/Keep or revoke decision/);
@@ -108,13 +109,13 @@ test('unrelated date-reader and amount-writer findings do not stop workflow repa
 
 test('a decision revoked after its ruling was applied leaves the contribution input too (#816)',{skip:herdrCoreSkip,timeout:300_000},async t=>{
   let revoked=false,answered=false;
-  const {result,contributor}=await triageScenario(t,{passWhen:'Owner: keep the acceptance as written.',contributionFinding:{pass:true},
+  const {result,contributor}=await triageScenario(t,{acceptProposals:true,passWhen:'Owner: keep the acceptance as written.',contributionFinding:{pass:true},
     drive:async(handle,reports,root)=>{
       const active=reports.decided?.find(item=>item.status==='active');
       // Revoke only once the contribution has run with the ruling; slow runners apply it before the contribution starts.
       const received=()=>{
         const file=join(root,'contributor-inputs.jsonl');
-        return existsSync(file)&&readFileSync(file,'utf8').includes('Settled by Orchestrator');
+        return existsSync(file)&&readFileSync(file,'utf8').includes('Settled by the owner');
       };
       if(!revoked&&active&&(await handle.query('controlState')).pendingAmendments===0&&received()){
         revoked=true;
@@ -131,17 +132,17 @@ test('a decision revoked after its ruling was applied leaves the contribution in
     }});
   assert.equal(revoked&&answered,true);
   assert.equal(result.verification.pass,true,JSON.stringify(result.verification).slice(0,800));
-  assert.ok(contributor.some(input=>input.includes('Settled by Orchestrator')),'the contribution received the ruling before the revoke');
+  assert.ok(contributor.some(input=>input.includes('Settled by the owner')),'the contribution received the ruling before the revoke');
   const last=contributor.at(-1);
-  assert.doesNotMatch(last,/Settled by Orchestrator/,'the revoked ruling stays out of the contribution input');
+  assert.doesNotMatch(last,/Settled by the owner/,'the revoked ruling stays out of the contribution input');
   assert.match(last,/Owner: keep the acceptance as written\./);
-  assert.equal(result.amendment.instructions.some(text=>/Settled by Orchestrator/.test(text)),false,'the ticket outcome omits the revoked ruling (#817)');
+  assert.equal(result.amendment.instructions.some(text=>/Settled by the owner/.test(text)),false,'the ticket outcome omits the revoked ruling (#817)');
 });
 
 for(const [variant,contributionFinding] of [['',undefined],[' of a contribution',{pass:true}]])
 test(`a pause and resume keeps the open revoked-decision hold${variant} (#834)`,{skip:herdrCoreSkip,timeout:300_000},async t=>{
   let revoked=false,paused=false,answered=false,revokedHold;
-  const {result,developer,contributor}=await triageScenario(t,{passWhen:'Owner: keep the acceptance as written.',contributionFinding,
+  const {result,developer,contributor}=await triageScenario(t,{acceptProposals:true,passWhen:'Owner: keep the acceptance as written.',contributionFinding,
     drive:async(handle,reports)=>{
       const active=reports.decided?.find(item=>item.status==='active');
       if(!revoked&&active&&(await handle.query('controlState')).pendingAmendments===0){

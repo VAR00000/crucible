@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { GB, admit, nextState, parallelismLine, schedulerLimits, type Load, type MachineSample, type SchedulerState } from '../src/parallelism.ts';
+import { GB, admit, nextState, parallelismLine, schedulerLimits, type Load, type MachineSample, type SchedulerState } from '../src/runtime/parallelism.ts';
 
 const machine = (extra: Partial<MachineSample> = {}): MachineSample => ({ cores: 4, totalMemory: 16 * GB, freeMemory: 10 * GB, cpu: 0.3, at: 0, ...extra });
 const idle: Load = { tickets: 0, agents: 0, local: 0 };
@@ -63,6 +63,10 @@ test('pressure sustained for a window holds admission, headroom sustained longer
   const held = step(101_000, { cpu: 0.9 });
   assert.equal(held.mode, 'hold');
   assert.equal(held.tickets, 2, 'running work is never cut to rebalance');
+  const one: Load = { tickets: 1, agents: 1, local: 0 };
+  assert.equal(admit('ticket', schedulerLimits('auto', machine({ cpu: 0.3 }), one, undefined), one).admitted, true);
+  assert.equal(admit('ticket', schedulerLimits('auto', machine({ cpu: 0.9 }), one, { mode: 'hold', changedAt: 0 }), one).admitted, false,
+    'pressure holds a second ticket that the machine would otherwise take');
   assert.equal(admit('ticket', held, { tickets: 2, agents: 3, local: 1 }).admitted, false);
   assert.match(admit('ticket', held, { tickets: 2, agents: 3, local: 1 }).reason!, /machine limit/);
   assert.equal(step(150_000, { cpu: 0.5 }).mode, 'hold', 'a moderate sample is neither pressure nor headroom');

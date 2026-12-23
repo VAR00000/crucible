@@ -99,7 +99,7 @@ test('fixture readiness reports the last failure when its deadline expires', asy
 
 test('a failed case joins its worker and replaces its service before the next case', async () => {
   // Keep the nested harness's native Windows compiler paths short.
-  using scratch = mkdtempDisposableSync(join(homedir(), 'AppData', 'Local', 'Temp', 'hf-sfc-'));
+  using scratch = mkdtempDisposableSync(join(process.platform === 'win32' ? join(homedir(), 'AppData', 'Local', 'Temp') : tmpdir(), 'hf-sfc-'));
   const fixture = join(scratch.path, 'cases.test.mjs');
   writeFileSync(fixture, `
     import ${JSON.stringify(new URL('../require-harness.ts', import.meta.url).href)};

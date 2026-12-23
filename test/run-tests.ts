@@ -6,19 +6,22 @@ import {join,relative,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
-import {attachWorkerJob,workerJobMembership} from '../src/windows-job.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {worktreeTestScratch} from '../src/test-leftovers.ts';
-import {assertScratchRegistryPath,formatScratchCleanup,pruneTestScratch,scratchRegistries} from '../src/test-scratch.ts';
+import {attachWorkerJob,workerJobMembership} from '../src/platform/windows-job.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {worktreeTestScratch} from '../src/install/test-leftovers.ts';
+import {assertScratchRegistryPath,formatScratchCleanup,pruneTestScratch,scratchRegistries} from '../src/install/test-scratch.ts';
 import {createSuiteScratch,finishSuiteScratch,reportBytes} from './suite-scratch.ts';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 import {checkLocalDependencies} from './verification-setup.ts';
-import {prepareHerdrCore} from '../src/herdr-core-fixture.ts';
+import {prepareHerdrCore} from '../src/agents/herdr-core-fixture.ts';
 import {isTemporalScenario,parseSuiteShard,runFullSuite,suiteFiles} from './full-suite.ts';
 import {verificationSlotPreload} from './verification-slot-fixture.ts';
 import {testLeaseAdmitted,testLeaseKind,withTestLease} from './test-lease.ts';
 
 if(process.platform!=='win32'&&process.platform!=='linux')throw Error('Test scratch containment requires native Windows or Linux');
+// Tests keep job records and locks out of the per-user data root. One directory for all runs, so that a later run
+// finds the jobs of a stopped one; a harness inside a harness inherits it.
+if(process.platform==='linux')process.env.CRUCIBLE_LINUX_JOB_DIRECTORY??=join('/tmp',`crucible-test-jobs-${process.getuid!()}`);
 const options=process.argv.slice(2),fast=options.includes('--fast'),affected=options[0]==='--affected';
 const args=(affected?options.slice(1):options).filter(arg=>arg!=='--fast');
 const root=realpathSync.native(fileURLToPath(new URL('../',import.meta.url)));

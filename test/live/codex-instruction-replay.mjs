@@ -6,10 +6,10 @@ import {join,resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {FactoryStore} from '../../src/store.ts';
-import {openNativeFactory} from '../../src/native-tools.ts';
-import {nativeAgentPrompt} from '../../src/engineering-skills.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {codexInstructionBoundary,codexInstructionObserver} from '../../src/codex-instructions.ts';
+import {openNativeFactory} from '../../src/frontend/native-tools.ts';
+import {nativeAgentPrompt} from '../../src/contracts/engineering-skills.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {codexInstructionBoundary,codexInstructionObserver} from '../../src/agents/codex-instructions.ts';
 
 const original=resolve(process.argv[2]),root=mkdtempSync(resolve('.factory/codex-instruction-replay-'));
 const json=file=>JSON.parse(readFileSync(file,'utf8')),hash=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -43,7 +43,7 @@ try{
  assert.deepEqual(observed.messages,[]);assert.equal(observed.native.input,undefined);assert.equal(store.list().length,0);
  assert.ok(readFileSync(native.codexSession.path).subarray(0,bytes.length).equals(bytes),'Original native history prefix changed during read-only replay');
  const proof={root,original,session:native.session,turn:turn.params.turn.id,sourceBytesHash:hash(bytes),canonicalResponses:responses.length,
-  snapshotRevision:native.suppliedInstructions.revision,observerSourceSha256:hash(readFileSync(new URL('../../src/codex-instructions.ts',import.meta.url))),
+  snapshotRevision:native.suppliedInstructions.revision,observerSourceSha256:hash(readFileSync(new URL('../../src/agents/codex-instructions.ts',import.meta.url))),
   matchingHistoryOnlyGuidance:true,loadedRevision:null,originalDatabaseReadOnly:true,originalHistoryPrefixPreserved:true,noHumanInputOrJobsCreated:true,modelTurnsStarted:0,
   scope:'Negative replay: matching unclassified guidance plus actual canonical model output cannot establish a loaded native revision. No fresh inference or provider parity qualified.'};
  writeFileSync(join(root,'proof.json'),JSON.stringify(proof,null,2));console.log(JSON.stringify(proof));

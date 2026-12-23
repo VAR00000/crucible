@@ -2,21 +2,24 @@ import {spawnSync} from 'node:child_process';
 import {existsSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {basename,dirname,join,resolve} from 'node:path';
 import {createInterface} from 'node:readline';
-import {hasProjectCode,projectSetupConfiguration,projectSetupFindings,projectSetupFiles,type ProjectSetupFinding} from './project-setup-findings.ts';
-import {describeBackendConfiguration,parseBackendLayer} from './backend-config.ts';
-import {LEGACY_PROJECT_FILE,loadProject,parseParallelism,PROJECT_FILE} from './project.ts';
-import type {CheckCommand} from './project.ts';
-import {projectCheckWarnings} from './project-check-warnings.ts';
-import {assertNotFactoryRepository} from './self-target.ts';
-import {projectGitEnvironment} from './project-git-environment.ts';
-import {suggestQualityChecks,type QualitySuggestion} from './quality-suggestions.ts';
-import {inferChecks} from './startup.ts';
-import {parseTrackerConfig,trackerFromRemote} from './tracker.ts';
-import {describeTrackerScope,trackerScopeCommand} from './tracker-scope.ts';
-import {inferAzureScope} from './tracker-scope-inference.ts';
-import {resolvePermissions} from './permissions.ts';
-import {factoryHome,globalConfigFile} from './state-home.ts';
-import type {ProjectDefaults} from './installation-profile.ts';
+import {hasProjectCode,projectSetupConfiguration,projectSetupFindings,projectSetupFiles,type ProjectSetupFinding} from './project/project-setup-findings.ts';
+import {describeBackendConfiguration,parseBackendLayer} from './agents/backend-config.ts';
+import {LEGACY_PROJECT_FILE,loadProject,parseParallelism,PROJECT_FILE} from './project/project.ts';
+import type {CheckCommand} from './project/project.ts';
+import {projectCheckWarnings} from './checks/project-check-warnings.ts';
+import {assertNotFactoryRepository} from './platform/self-target.ts';
+import {projectGitEnvironment} from './platform/project-git-environment.ts';
+import {suggestQualityChecks,type QualitySuggestion} from './checks/quality-suggestions.ts';
+import {inferChecks} from './project/startup.ts';
+import {parseTrackerConfig,trackerFromRemote} from './project/tracker.ts';
+import {describeTrackerScope,trackerScopeCommand} from './project/tracker-scope.ts';
+import {inferAzureScope} from './project/tracker-scope-inference.ts';
+import {resolvePermissions} from './guard/permissions.ts';
+import {factoryHome,globalConfigFile} from './platform/state-home.ts';
+import {samePath} from './platform/path-identity.ts';
+import {registeredProjects} from './dashboard/dashboard-project.ts';
+import {assertProjectFolder,freeProjectId} from './state/project-identity.ts';
+import type {ProjectDefaults} from './platform/installation-profile.ts';
 
 export interface InitOptions {
   state?:string;
@@ -98,6 +101,11 @@ const pathKey = (path: string) => {
   return process.platform === 'win32' ? real.toLowerCase() : real;
 };
 
+function existingId(file: string | undefined): string | undefined {
+  try { const id: unknown = file && JSON.parse(readFileSync(file, 'utf8')).id; return typeof id === 'string' && id ? id : undefined; }
+  catch { return undefined; /* --force rewrites a damaged file. */ }
+}
+
 /** Makes a directory ready for the Factory: a Git repository with a commit, crucible.json and, if missing, AGENTS.md. */
 export async function initRepository(options: InitOptions): Promise<InitResult> {
   const env = options.env ?? process.env, repo = resolve(options.directory);
@@ -119,10 +127,12 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
   if (top?.ok && pathKey(top.out) !== pathKey(repo)) throw Error(`${repo} is inside the Git repository ${top.out}; run init at that repository's root or in a directory outside it.`);
   const file = join(repo, configFile), legacy = join(repo, LEGACY_PROJECT_FILE), messages: string[] = [];
   const existing = [file, legacy].find(path => existsSync(path));
+  const projects = options.state ? registeredProjects(options.state) : [];
   if (existing && !options.force) {
     const config=JSON.parse(readFileSync(existing,'utf8'));
     const project=projectSetupConfiguration(existing,config);
     assertNotFactoryRepository(project.repo,undefined,false,options.state);
+    assertProjectFolder(projects.find(item=>item.id===config.id),{id:config.id,repo:project.repo});
     const findings=projectSetupFindings(project,await projectSetupFiles(project.repo,env));
     const plan=options.dryRun?{target:config.target,commitFiles:[],initializeGit:false,
       permissions:{yolo:config.permissions?.yolo??options.yolo??true}}:undefined;
@@ -180,8 +190,13 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     }
   }
   const suggestions=listing.files&&existingCode?suggestQualityChecks(repo,listing.files):[];
+  // The ID stays with the project when its file is rewritten. The folder's name only suggests one, and another folder may have used it (#1045).
+  const kept = options.id ?? existingId(existing) ?? projects.find(project=>samePath(project.repo,repo)&&project.target===target.out&&project.targetSource!=='checkout')?.id;
+  const suggested = basename(repo).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
+  const id = kept ?? freeProjectId(suggested,projects);
+  assertProjectFolder(projects.find(project=>project.id===id),{id,repo});
+  if (!kept && id !== suggested) messages.push(`The project ID is ${id}, because ${suggested} already belongs to ${projects.find(project=>project.id===suggested)?.repo}. Choose another with --id.`);
   const bootstrap = !checks.length;
-  const id = options.id ?? (basename(repo).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project');
   const config = {id, repo: '.', target: target.out, checks, ...(bootstrap ? {bootstrap: true} : {}),
     ...(tracker.type !== 'none' || options.defaults ? {tracker} : {}), intake: {workflow: 'suggest'},
     ...(options.defaults ? {parallelism: options.defaults.parallelism, review: options.defaults.review,
@@ -222,17 +237,23 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     messages.push(`Created the GitHub repository ${options.github.repository ?? config.id} (${options.github.visibility ?? 'private'}) and pushed ${target.out}.`);
   }
   messages.push(...findings.map(finding=>finding.line));
-  if(suggestions.length)messages.push(qualitySuggestionLine(suggestions));
+  messages.push(...qualitySuggestionLines(suggestions));
   return {repo, file, changed: true, bootstrap, messages, findings, suggestions};
 }
 
 /** Names each suggestion with its command, and what a setup ticket adds for a tool the repository lacks. */
-export function qualitySuggestionLine(suggestions:QualitySuggestion[]):string{
-  return 'Optional lint and coverage checks: '+suggestions.map(suggestion=>{
-    const command=suggestion.check??suggestion.coverage!;
-    return suggestion.kind+' with '+suggestion.tool+' ('+[command.executable,...command.args].join(' ')+
-      (suggestion.coverage?', report '+suggestion.coverage.report:'')+')'+(suggestion.installed?'':', not installed yet: '+suggestion.install);
-  }).join('; ')+'. Add them with crucible setup checks add lint and crucible setup coverage, or ask Crucible to install a missing tool.';
+function qualitySuggestionLines(suggestions:QualitySuggestion[]):string[]{
+  const commands=suggestions.flatMap(suggestion=>{
+    const command=suggestion.check??suggestion.coverage;
+    return command?[suggestion.kind+' with '+suggestion.tool+' ('+[command.executable,...command.args].join(' ')+
+      (suggestion.coverage?', report '+suggestion.coverage.report:'')+')'+(suggestion.installed?'':', not installed yet: '+suggestion.install)]:[];
+  });
+  return [
+    ...(commands.length?['Optional lint and coverage checks: '+commands.join('; ')+
+      '. Add them with crucible setup checks add lint and crucible setup coverage, or ask Crucible to install a missing tool.']:[]),
+    ...(suggestions.some(suggestion=>suggestion.kind==='app evidence')?['Optional running-app check: for each ticket that changes what users see, '+
+      'Crucible starts the app and saves screenshots for the Verifier. A pull request you ask for can show them too. Ask Crucible to set it up.']:[]),
+  ];
 }
 
 const usage='Usage: crucible init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private|--public] [--no-yolo] [--force] [--yes] [--dry-run] [--json]';
@@ -327,7 +348,7 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
     const messages=result.messages.filter(message=>!lines.has(message));
     const draftable=!!project.bootstrap||project.checks.length>0;
     if(draftable){
-      const {registerSetupProject}=await import('./project-setup-drafts.ts');
+      const {registerSetupProject}=await import('./work/project-setup-drafts.ts');
       registerSetupProject(state,project);
     }
     if(json){
@@ -343,7 +364,7 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
       print(finding.line);
       if(finding.kind==='files'||!draftable||!await approve('Ask the Orchestrator to draft this for your review? [y/N]'))continue;
       try{
-        const {draftProjectSetup}=await import('./project-setup-drafts.ts');
+        const {draftProjectSetup}=await import('./work/project-setup-drafts.ts');
         const draft=await draftProjectSetup(state,project,finding);
         print(`Draft saved to ${draft}. Review it, then apply and commit the parts you approve.`);
       }catch(error){print(`Could not draft ${finding.kind}. ${(error as Error).message}`);}

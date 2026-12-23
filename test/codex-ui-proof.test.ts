@@ -1,9 +1,9 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {observesCodexStatus} from './live/codex-ui-proof.ts';
-import {waitForCodexStatus,waitForCodexUiReadiness,observesCodexFooter,codexStatusLine} from '../src/codex-ui.ts';
+import {waitForCodexStatus,waitForCodexUiReadiness,observesCodexFooter,codexStatusLine} from '../src/agents/codex-ui.ts';
 
 test('native warning badges do not hold a ready worker or replace its session and model proof',async()=>{
  const expected={modelId:testModel.modelId,modelName:testModel.modelId.toUpperCase(),reasoning:'low',session:'01a1d571-c134-7b22-bd3d-8534dd91ffbc'};

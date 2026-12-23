@@ -3,21 +3,21 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { Client, Connection } from '@temporalio/client';
-import { assertRunnerNativeEnvironment, inspectFactoryTerminal, launchFactoryProcess, runnerNativeEnvironmentError } from '../chat.ts';
+import { assertRunnerNativeEnvironment, inspectFactoryTerminal, launchFactoryProcess, runnerNativeEnvironmentError } from '../agents/chat.ts';
 import { TEMPORAL_WORKER_PROTOCOL } from '../store.ts';
-import { processIdentity } from '../process-identity.ts';
-import { stopOwnedProcess } from '../windows-job.ts';
-import { nativeLaunchMismatch } from '../native-launch-environment.ts';
-import { recordedTemporalAssignment } from '../temporal-assignment-status.ts';
-import { readbackUnavailable, temporalConnectTimeout, temporalRpc, temporalWorkflowTimeout } from '../temporal-rpc.ts';
+import { processIdentity } from '../platform/process-identity.ts';
+import { stopOwnedProcess } from '../platform/windows-job.ts';
+import { nativeLaunchMismatch } from '../platform/native-launch-environment.ts';
+import { recordedTemporalAssignment } from '../work/temporal-assignment-status.ts';
+import { readbackUnavailable, temporalConnectTimeout, temporalRpc, temporalWorkflowTimeout } from '../work/temporal-rpc.ts';
 import { localTemporalDeployment, restartRetainedTemporalDeployment } from '../../deploy/temporal/compose-service.mjs';
 import { probeTemporalStartup, waitForWorkerReady } from './worker-readiness.ts';
 import { factoryTaskQueue } from './worker-queue.mjs';
-import { stateTaskQueue } from '../worker-queue.ts';
-import { factoryHome } from '../state-home.ts';
+import { stateTaskQueue } from '../runtime/worker-queue.ts';
+import { factoryHome } from '../platform/state-home.ts';
 import { activationInProgress, assertWorkerOwner, assertWorkerState, lockWorkerStartup } from '../worker-ownership.ts';
-import { recordMissingWorkerExit, workerEvents, workerLogger, workerTerminalExit } from '../worker-log.ts';
-import { samePath } from '../path-identity.ts';
+import { recordMissingWorkerExit, workerEvents, workerLogger, workerTerminalExit } from '../runtime/worker-log.ts';
+import { samePath } from '../platform/path-identity.ts';
 
 function compatibleWorkerBinding(owner) {
   const binding = owner?.temporal;
@@ -90,7 +90,8 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
   const replaceWorker = activeWorker && ((initialOwner.protocol ?? 0) < TEMPORAL_WORKER_PROTOCOL || environmentRefresh);
   if (replaceWorker || (!running && initialOwner?.temporal?.identity && initialOwner.installation)) assertWorkerOwner(state, initialOwner);
   if (startOnly && replaceWorker) throw Error('The live worker needs an authorized restart.');
-  if (replaceWorker && (process.platform !== 'win32' || processIdentity(initialOwner.pid) !== initialOwner.identity)) {
+  if (replaceWorker && ((process.platform !== 'win32' && process.platform !== 'linux') ||
+      processIdentity(initialOwner.pid) !== initialOwner.identity)) {
     throw new Error('The running Temporal worker uses an incompatible Factory protocol and its process ownership could not be verified');
   }
   if (replaceWorker && staleEnvironment && !environmentRefresh) {

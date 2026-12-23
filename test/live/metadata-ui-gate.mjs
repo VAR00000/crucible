@@ -7,7 +7,7 @@ import {spawn} from 'node:child_process';
 
 const fail=message=>{throw new Error(message);};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** The same identity src/linux-process-identity.ts reports: a boot_id prefix plus the start time in ticks. */
+/** The same identity src/platform/linux-process-identity.ts reports: a boot_id prefix plus the start time in ticks. */
 function identity(pid){
  let prefix;
  try{

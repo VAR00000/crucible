@@ -12,26 +12,25 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import * as activities from '../../src/temporal/activities.mjs';
-import {formatCaseBlock} from '../../src/closed-cases.ts';
+import {formatCaseBlock} from '../../src/checks/closed-cases.ts';
 import {caseOutcome} from '../case-fixture.ts';
-import {dashboardStartRequest,withSuperagentDashboard} from '../../src/dashboard-superagent.ts';
-import {loadProject} from '../../src/project.ts';
+import {withSuperagentDashboard} from '../../src/dashboard/dashboard-superagent.ts';
+import {loadProject} from '../../src/project/project.ts';
 import {FactoryStore} from '../../src/store.ts';
-import {dashboardCredentials,ownerCookie,ownerKey,ownerLink,ownerOrigin} from '../../src/dashboard-auth.ts';
-import {hashSuperagentToken,superagentDefaults} from '../../src/superagent-queue.ts';
-import {watchObservation} from '../../src/watch-events.ts';
-import {formatWhatsNew,fragmentNotes,parseChangelog,precedingCommit,precedingVersion,releaseNotes,withFragmentNotes} from '../../src/changelog.ts';
-import {activeRelease,recordRelease} from '../../src/release.ts';
-import {lastWorkerExit,recordSupervisedWorkerExit,workerEvents,workerLogger} from '../../src/worker-log.ts';
-import {openWorkflows,replayOnRelease,temporalReader} from '../../src/update-carry-over.ts';
-import {suppliedAssignment} from '../../src/invariant-verdict.ts';
-import {readInvocationInput} from '../../src/invocation-input.ts';
+import {dashboardCredentials,ownerCookie,ownerKey,ownerLink,ownerOrigin} from '../../src/platform/dashboard-auth.ts';
+import {hashSuperagentToken,superagentDefaults} from '../../src/superagent/superagent-queue.ts';
+import {watchObservation} from '../../src/superagent/watch-events.ts';
+import {formatWhatsNew,fragmentNotes,parseChangelog,precedingCommit,precedingVersion,releaseNotes,withFragmentNotes} from '../../src/install/changelog.ts';
+import {activeRelease,recordRelease} from '../../src/platform/release.ts';
+import {lastWorkerExit,recordSupervisedWorkerExit,workerEvents,workerLogger} from '../../src/runtime/worker-log.ts';
+import {openWorkflows,replayOnRelease,temporalReader} from '../../src/install/update-carry-over.ts';
+import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
+import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
 import {cliDouble,fixture,insideClaudeCode} from '../superagent-fixture.ts';
-import {dashboardSuperagentStartGrant} from '../../src/dashboard-superagent.ts';
-import {removeSuperagent} from '../../src/superagent-install.ts';
-import {settleTicket} from '../../src/tickets.ts';
+import {removeSuperagent} from '../../src/superagent/superagent-install.ts';
+import {settleTicket} from '../../src/work/tickets.ts';
 import {DatabaseSync} from 'node:sqlite';
-import {decisionKey,findDecision,startRoute} from '../../tools/dashboard/superagent-view.js';
+import {decisionKey,findDecision} from '../../tools/dashboard/superagent-view.js';
 import {startGoalWaiters} from '../../src/temporal/planning-recovery.ts';
 
 /*
@@ -123,7 +122,7 @@ test('prod scenario: the owner starts a plan the superagent was asked about, and
 
 // Public #48, as the owner saw it with several projects on one machine: the grids named no project for a goal, so a goal in
 // one project could not be told from another's. Each goal in the dashboard data carries its own project's id and name (the repository folder).
-test('prod scenario: goals of two projects each carry their project name for the dashboard grids',{timeout:300_000},async t=>{
+test('prod scenario: goals of two projects each carry the project ID that commands take for the dashboard grids',{timeout:300_000},async t=>{
   const s=await scenario(t);
   await withWorker(s,async()=>{
     const repo=join(s.state,'second-repo');
@@ -145,7 +144,7 @@ test('prod scenario: goals of two projects each carry their project name for the
     }
     const view=await s.poll();
     const goals=s.store.intakes().map(intake=>s.goalOf(view,intake.id));
-    assert.deepEqual(goals.map(goal=>[goal?.project,goal?.projectName]).sort(),[['sample','repo'],['second','second-repo']]);
+    assert.deepEqual(goals.map(goal=>[goal?.project,goal?.projectName]).sort(),[['sample','sample'],['second','second']]);
   });
 });
 
@@ -255,8 +254,8 @@ test('prod scenario: setup asks owner authority before the chat connects, and th
 // reconnect command, not one "Pick-up deadline missed" escalation per event, and a restart does not report the ending again.
 test('prod scenario: a renamed connected chat keeps receiving events, and a vanished one raises one banner with the reconnect command',{timeout:300_000},async t=>{
   const s=await scenario(t);
-  const {WatchDelivery}=await import('../../src/watch-delivery.ts');
-  const {chatUnreachableLine}=await import('../../src/watch-events.ts');
+  const {WatchDelivery}=await import('../../src/superagent/watch-delivery.ts');
+  const {chatUnreachableLine}=await import('../../src/superagent/watch-events.ts');
   const token='sa_'+randomBytes(32).toString('base64url'),chat='chatty';
   s.queue.installSuperagent({...superagentDefaults,name:chat,credential:randomUUID(),tokenHash:hashSuperagentToken(token),tool:'claude',
     project:'sample',events:['goal-ended','banner']});
@@ -313,7 +312,7 @@ test('prod scenario: a renamed connected chat keeps receiving events, and a vani
     const lines=s.queue.chatUnreachableLines();
     assert.equal(lines.length,1);
     assert.equal(lines[0],chatUnreachableLine(chat,'Claude Code session New name not found. Ask the superagent to reconnect its chat.'));
-    assert.ok(lines[0].includes(`crucible superagent connect --session "<current name>" --as ${chat}`));
+    assert.ok(lines[0].includes(`crucible superagent connect --as ${chat}`));
     // The dashboard poll (with the queue's chat warning, as the watcher adds it) raises exactly one banner for it.
     const view=await s.poll();
     s.queue.observe(watchObservation({...view,banners:[...view.banners,...lines]}));
@@ -321,7 +320,7 @@ test('prod scenario: a renamed connected chat keeps receiving events, and a vani
     const banners=s.queue.superagents.snapshot().events.map(item=>item.event)
       .filter(event=>event.kind==='banner'&&event.warningKey==='chat-unreachable:'+chat);
     assert.equal(banners.length,1);
-    assert.match(banners[0].detail,/crucible superagent connect --session "<current name>" --as chatty/);
+    assert.match(banners[0].detail,/crucible superagent connect --as chatty/);
     s.queue.tickSuperagent(Date.now()+24*60*60_000);
     assert.equal(s.queue.superagents.snapshot().events.filter(item=>item.event.kind==='escalation'&&item.event.superagent===chat).length,0,
       'pick-up deadlines fold into the banner');
@@ -403,16 +402,15 @@ line({type:'result',is_error:false,result:'CRUCIBLE_MESSAGE_DELIVERED'});`);
     assert.equal(connected.status,0,connected.stderr);
     assert.equal(refused.status,1,refused.stdout);
     assert.match(refused.stderr,/connected superagent chat cannot act as owner/);
-    assert.match(refused.stderr,/counts as the connected chat of chatter.*same .*process.*After \/clear.*dashboard Superagent page/s);
+    assert.match(refused.stderr,/counts as the connected chat of chatter.*same .*process.*After \/clear.*owner runs it in their own terminal/s);
     assert.equal(statusAfterClear.status,0,statusAfterClear.stderr);
     const cleared_=JSON.parse(statusAfterClear.stdout).superagent;
     assert.equal(cleared_.agents[0].chatHere,true,'setup status agrees with the guard');
     assert.equal(cleared_.agents[0].chatMatch,'process');
     assert.equal(s.queue.superagents.get(who).startGrants,undefined);
 
-    // The owner approves on the dashboard, with no terminal: the same action as the Superagent page's button.
-    const granted=await dashboardSuperagentStartGrant(s.state,{kind:'superagent-start-grant',name:who,project:'sample'});
-    assert.equal(granted.ok,true,granted.message);
+    // The owner approves from their own terminal, outside the chat.
+    await s.owner(['superagent','permissions',who,'--grant','start','--project','sample']);
     assert.equal(s.queue.superagents.get(who).startGrants[0].bootstrap,true);
 
     // The chat's first goal carries the Crucible-assigned setup ticket, which then declares the checks in the project file.
@@ -426,7 +424,7 @@ line({type:'result',is_error:false,result:'CRUCIBLE_MESSAGE_DELIVERED'});`);
     // Until the setup ticket is delivered the declared checks are an unapproved change, and the fix names the dashboard.
     let status=await registration();
     assert.equal(status.status,'missing');
-    assert.match(status.reason,/stale: checks.*Superagent page.*--grant start --project 'sample'/s);
+    assert.match(status.reason,/stale: checks.*re-approve with crucible superagent permissions \S+ --grant start --project 'sample'/s);
     // Its delivery settles the ticket; the grant holds without the owner leaving the chat.
     s.store.claimTicket({intake:goal.id,outcome:setupTicket.key,title:setupTicket.outcome,reason:'local',
       settlement:{outcome:'Delivered',commit:delivered,closed:true,at:new Date().toISOString()}});
@@ -673,12 +671,9 @@ test('prod scenario: the owner narrows an installed superagent to one project wi
     const delivered=(await s.superagent(['watch','wait','--name',s.name,'--timeout','5'])).stdout;
     assert.match(delivered,/g-mine/);
     assert.doesNotMatch(delivered,/g-other/);
-    // Widening again is also in place, and the owner dashboard action does the same.
+    // Widening again is also in place.
     await s.owner(['superagent','scope',s.name,'--all-projects']);
     assert.equal(s.queue.list().find(item=>item.name===s.name).project,undefined);
-    const {dashboardSuperagentAction}=await import('../../src/dashboard-superagent.ts');
-    assert.equal(dashboardSuperagentAction(s.state,{kind:'superagent-scope',name:s.name,project:'sample'}).ok,true);
-    assert.equal(s.queue.list().find(item=>item.name===s.name).project,'sample');
   });
 });
 
@@ -762,8 +757,9 @@ test('prod scenario: a ticket held for a re-check takes a ruling only from the o
     const read=JSON.parse((await s.superagent(['superagent','brief',event,'--json'])).stdout);
     assert.equal(read.rulingRefused,true);
     assert.match(read.ruling,/offers no answer and takes no ruling from a superagent/);
-    assert.ok(!read.commands.some(command=>command.startsWith('crucible superagent answer ')),JSON.stringify(read.commands));
-    assert.ok(read.commands.some(command=>command.startsWith('crucible superagent recheck ')),JSON.stringify(read.commands));
+    // Its only way out for a superagent is Re-check, which is an answer too (#973).
+    assert.deepEqual(read.ways.map(way=>way.answer),['recheck'],JSON.stringify(read.ways));
+    assert.ok(read.commands.some(command=>command.startsWith('crucible superagent answer ')),JSON.stringify(read.commands));
     // A stale ruling is refused with the hold's own sentence, and nothing is recorded for it.
     const file=join(s.state,'ruling.json');
     writeFileSync(file,JSON.stringify({decision:'The check tool is optional.',reason:'The person asked for it in the chat.'}));
@@ -783,42 +779,30 @@ test('prod scenario: a ticket held for a re-check takes a ruling only from the o
   });
 });
 
-// Public #41, as the owner asked for it: Start work on a project whose connected superagent holds the start grant goes to
-// the superagent, which starts the goal under its grant and links it back. The goal's "Superagent decision" link then
-// opens that decision on the Superagent page, and keeps opening it as the action log grows.
-test('prod scenario: Start work goes through the connected superagent, its goal links back, and its decision link opens the decision',{timeout:300_000},async t=>{
+// Public #41, as the owner asked for it: work on a project whose connected superagent holds the start grant is started by
+// the superagent (the owner asks in its chat; the dashboard is read-only, #976), under its grant. The goal's "Superagent decision"
+// link then opens that decision on the Superagent page, and keeps opening it as the action log grows.
+test('prod scenario: the connected superagent starts the goal under its grant, and the goal\'s decision link opens the decision',{timeout:300_000},async t=>{
   const s=await scenario(t);
   await withWorker(s,async()=>{
     await s.owner(['superagent','permissions',s.name,'--grant','start','--project','sample']);
     s.queue.connectSuperagentChat({name:s.name},'chat-session');
-    // What the dashboard serves: the snapshot the composer routes by, and goals decorated with superagent attribution.
+    // What the dashboard serves: goals decorated with superagent attribution.
     const dashboard=async()=>{
       const view=await s.poll();
       const ids=[...view.running,...view.needsYou,...view.drafts,...view.history].map(goal=>goal.id);
       const superagent=s.queue.superagents.snapshot(Date.now(),ids);
       return {view:withSuperagentDashboard(view,superagent),superagent};
     };
-    assert.deepEqual(startRoute((await dashboard()).superagent,'sample'),{superagent:s.name},'the composer sends to the superagent');
-    const sent=await dashboardStartRequest(s.state,{kind:'start-request',project:'sample',name:s.name,text:'Use JSON.'});
-    assert.equal(sent.ok,true,sent.message);
-    assert.deepEqual(s.store.intakes(),[],'no owner intake is created');
-    const request=s.queue.superagents.snapshot().events.find(item=>item.event.kind==='start-request')?.event;
-    assert.ok(request,'the request reaches the superagent');
-
-    // The superagent follows its brief: claim, start the goal under its grant, complete with the intake it started.
-    await s.superagent(['superagent','claim',request.id]);
-    const read=JSON.parse((await s.superagent(['superagent','brief',request.id,'--json'])).stdout);
-    assert.ok(read.commands.some(command=>command.includes(`superagent complete ${request.id} --intake <intake-id>`)),JSON.stringify(read.commands));
-    writeFileSync(s.request,request.startRequest.text);
+    // The owner asked in the chat; the superagent starts the goal under its grant.
+    writeFileSync(s.request,'Use JSON.');
     s.replies.push({message:routeQuestion,notes:'Suggest a route.',ready:false,ownerPending:true});
     await s.superagent(['intake',s.config,s.request,'--json']);
     const [goal]=s.store.intakes();
     assert.equal(goal.superagent?.name,s.name,'the goal is the superagent\'s, so its holds go to the superagent');
-    await s.superagent(['superagent','complete',request.id,'--intake',goal.id,'--reason','Started the goal.']);
-    let {view}=await dashboard();
-    assert.deepEqual(s.goalOf(view,goal.id)?.startRequest,{superagent:s.name,event:request.id});
 
     // The superagent answers the route question; the goal shows its decision, linked by a key that outlives the log.
+    await dashboard();
     const route=s.planningEvent(goal.id);
     assert.ok(route,'the route question reaches the superagent');
     await s.superagent(['superagent','claim',route]);
@@ -866,7 +850,7 @@ test('prod scenario: a delivery that edits the checks tells the owner what to re
     assert.equal(notices[0].kind,'escalation');
     const notice=JSON.parse(notices[0].body);
     assert.equal(notice.goal,goal.id);
-    assert.match(notice.reason,/start grant for lookout is now stale.*check command \S*node(?:\.exe)? -v -> \S*node(?:\.exe)? -e 0; lint added \(.*--lint\).*Superagent page.*--grant start --project 'sample'/s);
+    assert.match(notice.reason,/start grant for lookout is now stale.*check command \S*node(?:\.exe)? -v -> \S*node(?:\.exe)? -e 0; lint added \(.*--lint\).*re-approve with crucible superagent permissions \S+ --grant start --project 'sample'/s);
 
     // Setup status names the same change, so the owner knows what the re-approval covers.
     const after=await status();
@@ -899,7 +883,7 @@ test('prod scenario: a delivery that edits the checks tells the owner what to re
 // #53 as the owner hit it: the owner session lives on the per-install origin, Crucible printed http://127.0.0.1:<port>, and
 // Re-check from a page opened there said "signed out" (with a sign-in command the CLI refused). The page now moves to the
 // owner origin, the session works there, and the loopback origin never accepts it.
-test('prod scenario: a dashboard page opened at 127.0.0.1 moves to the owner origin where the owner session acts, and 127.0.0.1 itself says where to sign in',{timeout:120_000},async t=>{
+test('prod scenario: a dashboard page opened at 127.0.0.1 moves to the owner origin where the owner session is signed in, and 127.0.0.1 itself says where to sign in',{timeout:120_000},async t=>{
   const {state}=fixture(t);
   new FactoryStore(join(state,'factory.sqlite')).close();
   const app=mkdtempSync(join(tmpdir(),'hf-prod-origin-'));
@@ -936,14 +920,14 @@ test('prod scenario: a dashboard page opened at 127.0.0.1 moves to the owner ori
     const moved=await call('/project?project=sample');
     assert.equal(moved.status,307);
     assert.equal(moved.headers.location,canonical+'/project?project=sample');
-    // There the session acts: a Re-check is answered by the Factory (no such goal here), never as signed out.
-    const recheck=async(host,origin,session)=>call('/api/action',{method:'POST',host,
-      headers:{'content-type':'application/json',origin,...session},body:JSON.stringify({kind:'recheck',intake:'none'})});
-    const acted=await recheck(link.host,canonical,{cookie,'x-hf-owner-origin':proof});
+    // There the session is signed in: the owner's notification settings answer, never as signed out. (The page changes no
+    // Factory state, #976; notification settings are the only owner-only route left.)
+    const settings=async(host,origin,session)=>call('/api/notifications',{host,headers:{origin,...session}});
+    const acted=await settings(link.host,canonical,{cookie,'x-hf-owner-origin':proof});
     assert.notEqual(acted.status,401,acted.body);
     assert.doesNotMatch(acted.body,/signedOut/);
     // The loopback origin never accepts the owner session; it names the origin that does.
-    const refused=await recheck(`127.0.0.1:${port}`,`http://127.0.0.1:${port}`,{cookie,'x-hf-owner-origin':proof});
+    const refused=await settings(`127.0.0.1:${port}`,`http://127.0.0.1:${port}`,{cookie,'x-hf-owner-origin':proof});
     assert.equal(refused.status,401);
     const answer=JSON.parse(refused.body);
     assert.equal(answer.signedOut,true);
@@ -956,8 +940,8 @@ test('prod scenario: a dashboard page opened at 127.0.0.1 moves to the owner ori
 
 // Public #60: one command pair pauses and resumes the whole Factory without cancelling, discarding or replaying work.
 test('prod scenario: crucible pause pauses a running goal and stops the worker, and resume continues the same goal where it was',{timeout:300_000},async t=>{
-  const {pauseFactory,resumeFactory,readFactoryPause,factoryPauseFile}=await import('../../src/factory-pause.ts');
-  const {onceOnlySteps,queueControls,runningGoalControls,setGoalPaused}=await import('../../src/factory-pause-host.ts');
+  const {pauseFactory,resumeFactory,readFactoryPause,factoryPauseFile}=await import('../../src/work/factory-pause.ts');
+  const {onceOnlySteps,queueControls,runningGoalControls,setGoalPaused}=await import('../../src/install/factory-pause-host.ts');
   const {existsSync}=await import('node:fs');
   const s=await scenario(t);
   const lines=[],processes=[];
@@ -1061,7 +1045,7 @@ test('prod scenario: a superagent re-checks a held ticket with no enrolled event
     const ask=['send',plan.id,randomUUID(),randomUUID(),message,'--reason','The reviewer cannot run.'];
     const refused=await s.run.async(ask,s.name);
     assert.notEqual(refused.status,0);
-    assert.match(refused.stderr,/Missing permission 'owner'.*dashboard/s,refused.stderr);
+    assert.match(refused.stderr,/Missing permission 'owner'.*own terminal/s,refused.stderr);
     await s.owner(['superagent','permissions',s.name,'--grant','owner','--project','sample']);
     const sent=await s.run.async(ask,s.name);
     assert.doesNotMatch(sent.stderr,/Missing permission|Unknown option/,sent.stderr);
@@ -1076,9 +1060,6 @@ test('prod scenario: a superagent re-checks a held ticket with no enrolled event
 // itself, runs the final review once on the integrated result and delivers: no second "Target moved" hold, no owner
 // action and no Orchestrator message.
 test('prod scenario: a Re-check after another goal moved the target integrates the candidate and reviews once',{timeout:600_000},async t=>{
-  // The delivery checks run under the Runner's contained check owner, which this Linux container's sandbox refuses ("outside its
-  // recorded containment"). The Temporal test in goal-history-replay.test.mjs covers the same flow here.
-  if(process.platform!=='win32'&&!process.env.CRUCIBLE_PROD_CHECKS)return t.skip('The contained check owner needs Windows');
   const s=await scenario(t);
   const git=(cwd,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd,encoding:'utf8'}).trim();
   const repo=dirname(s.config);
@@ -1135,7 +1116,7 @@ test('prod scenario: a Re-check after another goal moved the target integrates t
     const promptsBefore=s.prompts.length,reviewsBefore=finalReviews;
     heldReview=false;
     await s.superagent(['superagent','claim',event]);
-    await s.superagent(['superagent','recheck',event,'--reason','The reviewer is back.']);
+    await s.superagent(['superagent','answer',event,s.wayFile('recheck','The reviewer is back.')]);
     await s.waitFor('the goal to deliver',async()=>{
       const view=await s.poll();
       return view.history.some(item=>item.id===goal.id)||undefined;
@@ -1217,7 +1198,7 @@ test('prod scenario: a start refused for an unresolved goal dependency waits on 
 test('prod scenario: a chat connecting after delivered goals ended gets one backlog summary and no escalations for them',{timeout:300_000},async t=>{
   const s=await scenario(t);
   await withWorker(s,async()=>{
-    const {chatMessage}=await import('../../src/superagent-chat.ts');
+    const {chatMessage}=await import('../../src/superagent/superagent-chat.ts');
     const yesterday=Date.now()-24*3_600_000,goals=['g1','g2','g3','g4','g5'];
     const observe=(time,candidates,active)=>s.queue.observe({time:new Date(time).toISOString(),complete:true,active,uncertain:[],candidates});
     const ended=goal=>({key:goal+'-ended',event:{kind:'goal-ended',project:'sample',goal,ticket:null,state:goal<'g3'?'delivered':'failed',reason:'Goal ended.'}});
@@ -1265,7 +1246,7 @@ test('prod scenario: a chat connecting after delivered goals ended gets one back
 test('prod scenario: a hold raised while no chat listened is claimable, runs hold across shells, a refused complete is loud, own escalation stays with the owner',{timeout:300_000},async t=>{
   const s=await scenario(t);
   await withWorker(s,async()=>{
-    const {chatMessage}=await import('../../src/superagent-chat.ts');
+    const {chatMessage}=await import('../../src/superagent/superagent-chat.ts');
     const observe=(candidates,active)=>s.queue.observe({time:new Date().toISOString(),complete:true,active,uncertain:[],candidates});
     const hold=goal=>({key:goal+'-hold',stable:true,hold:'H2',outcome:'capture',holdType:'ticket',
       event:{kind:'needs-owner',project:'sample',goal,ticket:'#42',reason:'A ticket needs an owner decision.'}});
@@ -1327,7 +1308,7 @@ test('prod scenario: a hold raised while no chat listened is claimable, runs hol
 test('prod scenario: a next-day restart escalates nothing and the chat gets one resume message that matches superagent resume',{timeout:300_000},async t=>{
   const s=await scenario(t);
   await withWorker(s,async()=>{
-    const {chatMessage}=await import('../../src/superagent-chat.ts');
+    const {chatMessage}=await import('../../src/superagent/superagent-chat.ts');
     const hour=3_600_000,boot=Date.now(),t0=boot-10*hour,goals=['g1','g2','g3','g4','g5'];
     const observe=(time,candidates,active)=>s.queue.observe({time:new Date(time).toISOString(),complete:true,active,uncertain:[],candidates});
     const ended=goal=>({key:goal+'-ended',event:{kind:'goal-ended',project:'sample',goal,ticket:null,state:'delivered',reason:'Goal delivered.'}});

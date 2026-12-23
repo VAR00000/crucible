@@ -8,8 +8,8 @@ import {createInterface} from 'node:readline';
 import {once} from 'node:events';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {CODEBASE_MEMORY_SERVER,codebaseMemoryProjectId,codebaseMemoryProviderArgs} from '../src/codebase-memory.ts';
-import {codebaseMemoryHookUsagePath,readCodebaseMemoryLifecycle,readCodebaseMemoryUsage} from '../src/codebase-memory-usage.ts';
+import {CODEBASE_MEMORY_SERVER,codebaseMemoryProjectId,codebaseMemoryProviderArgs} from '../src/memory/codebase-memory.ts';
+import {codebaseMemoryHookUsagePath,readCodebaseMemoryLifecycle,readCodebaseMemoryUsage} from '../src/memory/codebase-memory-usage.ts';
 
 // Each request leg fits on its own. Together they exceed the query budget,
 // with seven seconds for recovery before the replacement must receive the retry.

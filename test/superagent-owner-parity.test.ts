@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {hashSuperagentToken} from '../src/superagent-queue.ts';
+import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
 import {cliDouble,fixture,fixtureGit,limits} from './superagent-fixture.ts';
 import {requireHookFixtureRoot} from './watch-fixtures.ts';
 
@@ -101,11 +101,11 @@ test('installation-wide pause, resume and stop-only run under --as only with own
   for(const args of [['pause'],['resume'],['uninstall','--stop-only']])
     refused(args,/lookout holds owner authority for sample only.*--grant owner --as lookout/s);
   ok(['superagent','permissions','lookout','--grant','owner']);
-  // Authorized, the command reaches the installer as the owner's; off Windows the installer itself stops there.
+  // Authorized, the command reaches the installer as the owner's; on Windows it would switch real scheduled tasks.
   if(process.platform!=='win32'){
     const paused=run(['pause'],'lookout');
     assert.doesNotMatch(paused.stderr+paused.stdout,/owner-only|Missing permission/);
-    assert.match(paused.stdout+paused.stderr,/Windows/);
+    assert.match(paused.stdout,/^Paused: /);
     assert.ok(queue.superagents.log('lookout').some(row=>row.action==='installation pause'&&row.authority==='owner'));
   }
 });
@@ -178,17 +178,15 @@ test('public #84 review 2: a goal command on an owner project outside the scope 
   assert.equal(row!.authority,'owner');
 });
 
-test('public #84 review 2: unticking a project on the dashboard releases the claims it alone reached',async t=>{
-  const {state,queue,ok}=setup(t);
+test('public #84 review 2: revoking owner authority for a project releases the claims it alone reached',async t=>{
+  const {queue,ok}=setup(t);
   await queue.requirePrivateSuperagentQueue();
-  const {dashboardSuperagentAction}=await import('../src/dashboard-superagent.ts');
   queue.observe({time:new Date().toISOString(),complete:true,active:['g-other'],uncertain:[],candidates:[{key:'g-other-hold',stable:true,hold:'H2',outcome:'capture',holdType:'ticket',
     event:{kind:'needs-owner',project:'other',goal:'g-other',ticket:'#42',reason:'A ticket needs an owner decision.'}}]});
   const hold=queue.superagents.snapshot().events.find(item=>item.event.goal==='g-other')!.event.id;
   ok(['superagent','permissions','lookout','--grant','owner','--project','other']);
   ok(['superagent','claim',hold]);
   assert.equal(queue.superagents.event(hold).work?.claim_name,'lookout');
-  const result=dashboardSuperagentAction(state,{kind:'superagent-permissions',name:'lookout',grant:[],revoke:[],ownerProjects:['sample']});
-  assert.equal(result.ok,true,result.message);
+  ok(['superagent','permissions','lookout','--revoke','owner','--project','other']);
   assert.equal(queue.superagents.event(hold).work?.claim_name??null,null);
 });

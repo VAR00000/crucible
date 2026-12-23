@@ -32,24 +32,29 @@ test('Triage rejects an open-ended credential rule twice before holding for the 
   assert.ok(developer.every(input=>!input.includes('Inspect any representation')));
 });
 
-test('a repeated credential finding after a ruling uses the remaining rounds before asking the owner',{skip:herdrCoreSkip,timeout:120_000},async t=>{
-  let answered=false;
+test('a repeated credential finding after an approved ruling returns to the owner after one further repair',{skip:herdrCoreSkip,timeout:120_000},async t=>{
+  let answered=false,approved;
   const {result,triages,reviews,verifier}=await triageScenario(t,{boundRoles:true,undefinedTerm:true,...credentialTicket,
     decision:context=>context.afterRuling?{...credential,scopeDecision:true,nowAccepted:['CSV quote doubling'],
       rule:'Inspect plain text, escaped JSON, UTF-32 and CSV with doubled quotation marks.',
       scope:{...credential.scope,forms:[...credential.scope.forms,'CSV quote doubling']}}:credential,
     passWhen:'Owner: keep the acceptance as written.',drive:async(handle,reports)=>{
       const needs=reports.needs;
-      if(!needs||answered)return false;
-      assert.equal(needs.kind,'replan');
-      assert.equal(needs.ask,undefined);
+      if(!needs||answered||needs.id===approved)return false;
+      // The owner approves the first ruling (#970); an owner answer allows one further repair before the next hold.
+      const proposal=needs.ask?.suggestions.find(item=>item.recommended&&item.decision);
+      if(!approved&&proposal){
+        approved=needs.id;
+        await handle.executeUpdate('answerHold',{args:[{hold:needs.id,answer:proposal.id,expectedRevision:reports.controlRevision}]});
+        return true;
+      }
       answered=true;
       await handle.signal('amend','Owner: keep the acceptance as written.');
       return true;
     }});
   assert.equal(result.verification.pass,true);
   assert.deepEqual(triages.map(ctx=>ctx.afterRuling===true),[false]);
-  assert.equal(verifier.length,6,'five rejections and a pass under the owner amendment');
-  assert.equal(reviews.length,1);
+  assert.equal(verifier.length,4,'two rejections, one repair under the approved ruling, and a pass under the owner amendment');
+  assert.equal(reviews.length,0);
   assert.equal(result.reports.decided.length,1);
 });

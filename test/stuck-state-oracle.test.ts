@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 // @ts-expect-error The oracle is a plain module shared with the Temporal scenarios.
-import {ExitLedger,stuckStates} from './temporal/stuck-state-oracle.mjs';
+import {ExitLedger,PausingLedger,stuckStates} from './temporal/stuck-state-oracle.mjs';
 
 /*
  * The stuck-state oracle (#907) on recorded shapes of the states public bugs left behind. The day-in-the-life test runs it
@@ -63,7 +63,7 @@ test('#58: plans whose waits loop back to themselves are reported, through two o
 test('#58: planning with no planning turn in flight is reported',()=>{
   const planning=view({drafts:[goal('a',{state:'planning',step:'Planning'})]});
   assert.match(check({view:planning,intakes:[{id:'a',project:'sample',messages:[],pending:false}]}).join('\n'),/planning with no planning turn \(#58\)/);
-  assert.deepEqual(check({view:planning,intakes:[{id:'a',project:'sample',messages:[],pending:true}]}),[]);
+  assert.deepEqual(check({view:planning,intakes:[{id:'a',project:'sample',messages:[],pending:true,temporalTurn:{runId:'run'}}]}),[]);
 });
 
 test('#50, #59, #38: open events for delivered goals, escalations back to their raiser, and holds that outlive their question',()=>{
@@ -157,7 +157,7 @@ test('#65, #66: a delivery warning needs a `crucible land` way out that Crucible
   assert.match(audit([missing()],()=>'No ticket matches this goal and outcome.').join('\n'),/way out is refused \(#65\).*No ticket matches/);
 });
 test('#67: a stale start grant names the owner route, the self-approval route under owner authority, and the owner-authority offer otherwise',()=>{
-  const owner='the owner can re-approve with one click on the dashboard Superagent page (/superagent)';
+  const owner='the owner can re-approve with crucible superagent permissions lookout --grant start --project sample --state \'/s\'';
   const self='. lookout holds owner authority for sample, so it can also approve it itself from its connected chat: crucible superagent permissions lookout --grant start --project sample --reason "<why>" --as lookout --state \'/s\'';
   const offer='. Or the owner can grant lookout owner authority for sample (crucible superagent permissions lookout --grant owner --project sample)';
   const grant=(fix:string,fields:Record<string,unknown>={})=>({name:'lookout',project:'sample',fix,owner:false,...fields});
@@ -196,4 +196,30 @@ test('health checks agree with reality: doctor must not fail the listener row fo
     /health checks disagree with reality \(#74\): setup status --verify-checks reports "mutation" failing, but a delivery passed it/);
   assert.deepEqual(run({verify:{failing:['mutation'],passedInDelivery:['check']}}),[]);
   assert.deepEqual(run({}),[]);
+});
+
+// A goal that keeps showing "Pausing." with no way out is a stuck state (#934): it flags after three checkpoints and a minute, not before.
+test('the oracle reports a goal that stays at Pausing with no way out',()=>{
+  const pausing=(ways:unknown[])=>({running:[{id:'g1',title:'Use JSON.',state:'waiting',step:'Pausing',needs:[{kind:'external-wait',summary:'Pausing.',suggestions:ways}]}],needsYou:[],drafts:[],history:[]});
+  const ledger=new PausingLedger();
+  assert.deepEqual([0,20_000,40_000].flatMap(at=>ledger.checkpoint(pausing([]),1_000+at)),[]);
+  assert.match(ledger.checkpoint(pausing([]),61_000).join('\n'),/stuck at Pausing \(#934\)/);
+  assert.deepEqual(ledger.checkpoint({...pausing([]),running:[]},62_000),[]);
+  const later=new PausingLedger();
+  assert.deepEqual([0,30_000,61_000,90_000].flatMap(at=>later.checkpoint(pausing([{label:'Cancel',action:'cancel'}]),at)),[]);
+});
+
+test('#1015: a cost budget wait is always under Needs you',()=>{
+  const costHolds=[{id:'c1',goal:'a',reason:'Goal budget reached its limit.'}];
+  const run=(shown:unknown)=>stuckStates({view:shown,store:store(),events:[],costHolds}) as string[];
+  assert.match(run(view({running:[goal('a',{state:'running',step:'Verifier reviewing'})]})).join('\n'),/cost budget wait not under Needs you \(#1015\)/);
+  const held=goal('a',{state:'waiting',needsYou:true,needs:[need({kind:'cost-budget'})]});
+  assert.deepEqual(run(view({running:[held],needsYou:[held]})),[]);
+});
+
+test('#1018: a stale start grant notice closes once the grant is approved again',()=>{
+  const events=[{event:{id:'e1',kind:'escalation',goal:'a',project:'sample',grantHolder:'lookout',reason:'Stale.'},status:'unhandled',registrations:[]}];
+  const run=(staleGrants?:unknown[])=>stuckStates({view:view(),store:store(),events,staleGrants}) as string[];
+  assert.match(run([]).join('\n'),/outlives the re-approval \(#1018\)/);
+  assert.deepEqual(run(),[],'not judged when the caller did not read the grants');
 });

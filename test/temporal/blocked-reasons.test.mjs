@@ -9,7 +9,7 @@ import {test} from 'node:test';
 import {Client} from '@temporalio/client';
 import {NativeConnection} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import {GitDelivery} from '../../src/git.ts';
+import {GitDelivery} from '../../src/project/git.ts';
 import {FactoryStore} from '../../src/store.ts';
 import {fakeTrackerTools} from '../fake-tracker.ts';
 import * as activities from '../../src/temporal/activities.mjs';
@@ -75,7 +75,7 @@ for(const ownerRoute of [false,true])test(`blocked receipts preserve the real fi
       assert.equal(store.tickets(intake.id)[0].settlement?.reason,first.reason);
       const comments=tracker.calls().filter(call=>call.args[1]==='comment'&&call.stdin.includes('expired waiting for the owner'));
       assert.equal(comments.length,1);
-      assert.match(comments[0].stdin,/Run again/);
+      assert.match(comments[0].stdin,/run it again \(`crucible retry`\)/);
     }
     assert.equal(second.status,'Blocked');assert.deepEqual(second.blockedBy,['first']);
     assert.match(second.reason,/^Waits for first, which is blocked: Commit or discard these uncommitted changes/);

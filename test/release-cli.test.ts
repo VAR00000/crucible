@@ -7,10 +7,10 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {readChangelog,releaseNotes} from '../src/changelog.ts';
-import {goalOrchestrator} from '../src/goal-orchestrator.ts';
+import {readChangelog,releaseNotes} from '../src/install/changelog.ts';
+import {goalOrchestrator} from '../src/work/goal-orchestrator.ts';
 import {FactoryStore} from '../src/store.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
 
 const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 const packageVersion=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
@@ -179,7 +179,7 @@ test('status never ensures the dashboard or creates a database',t=>{
   const marker=join(root,'launched'),hook=join(root,'hook.mjs');
   writeFileSync(hook,`import {registerHooks} from 'node:module';
 registerHooks({resolve(specifier,context,next){
-  if(specifier==='./dashboard-launch.ts'&&context.parentURL.endsWith('/cli.ts'))
+  if(specifier.endsWith('/dashboard-launch.ts')&&context.parentURL.endsWith('/cli.ts'))
     return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(\`import {writeFileSync} from 'node:fs'; export const announceDashboard=()=>writeFileSync(\${JSON.stringify(process.env.STATUS_LAUNCH_MARKER)},'launched');\`)};
   return next(specifier,context);
 }});`);
@@ -213,13 +213,13 @@ const guard = fs + 'export function service(){writeFileSync(' + JSON.stringify(p
 registerHooks({resolve(specifier,context,next){
   const mock = source => ({shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(source)});
   const real = () => 'export * from '+JSON.stringify(next(specifier,context).url)+';';
-  if(specifier==='./dashboard-launch.ts'&&context.parentURL.endsWith('/cli.ts'))
+  if(specifier.endsWith('/dashboard-launch.ts')&&context.parentURL.endsWith('/cli.ts'))
     return mock(real()+guard+'export {service as announceDashboard,service as ensureDashboard};');
-  if(specifier==='./worker-supervision.ts'&&context.parentURL.endsWith('/cli.ts'))
+  if(specifier.endsWith('/worker-supervision.ts')&&context.parentURL.endsWith('/cli.ts'))
     return mock(real()+guard+'export {service as recoverMissingWorker};');
-  if(specifier==='./temporal-assignment-status.ts'&&context.parentURL.endsWith('/cli.ts'))
+  if(specifier.endsWith('/temporal-assignment-status.ts')&&context.parentURL.endsWith('/cli.ts'))
     return mock(real()+ 'export async function inspectTemporalIntake(){return {status:"RUNNING"};}');
-  if(specifier==='./installer-system.ts'&&context.parentURL.endsWith('/installer.ts'))
+  if(specifier.endsWith('/installer-system.ts')&&context.parentURL.endsWith('/installer.ts'))
     return mock(real()+guard+'import {execFileSync} from "node:child_process";'+
       'export function createInstallerSystem(){return {env:process.env,platform:"win32",nodeVersion:process.versions.node,'+
       'windowsBuild:26100,print:console.log,run:(cmd,args)=>({ok:true,text:args.includes("--show-toplevel")?execFileSync(cmd,args,{encoding:"utf8"}).trim():""}),'+

@@ -4,9 +4,9 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {checkIdentityReach} from '../src/superagent-start-reach.ts';
-import {hashSuperagentToken,readGraceMs,superagentDefaults} from '../src/superagent-queue.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
+import {checkIdentityReach} from '../src/superagent/superagent-start-reach.ts';
+import {hashSuperagentToken,readGraceMs,superagentDefaults} from '../src/superagent/superagent-queue.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
 
 function setup(t:import('node:test').TestContext,tool:'claude'|'codex'='claude'){
   const state=mkdtempSync(join(tmpdir(),'crucible-start-reach-'));
@@ -26,7 +26,7 @@ test('a connected chat whose session the listing no longer has is recorded as un
   assert.match(f.chat().chat!.failure!,/Claude Code session Old session not found\./);
   assert.equal(f.queue.chatUnreachableLines().length,1,'the banner line exists at once');
   assert.equal(warnings.length,1);
-  assert.match(warnings[0]!,/crucible superagent connect --session "<this chat's current session name>" --as lookout/);
+  assert.match(warnings[0]!,/crucible superagent connect --as lookout/);
   assert.match(warnings[0]!,/Old session/);
   // A second start does not record the failure again.
   assert.equal((await checkIdentityReach(f.state,'lookout',{lookups:{claude:async()=>[{id:'other',name:'Other'}]}})).length,1);

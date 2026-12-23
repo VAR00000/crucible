@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {existsSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
@@ -8,10 +8,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {WebSocketServer} from 'ws';
-import {codexBudgetHeld,connectCodex} from '../src/codex-connection.ts';
-import {codexForegroundCost,codexForegroundSessionCost,proxyCodexForeground} from '../src/codex-foreground-cost.ts';
-import {foregroundCodexUsage,foregroundHasCostLimits,invocationSpendReport,requestCostRecheck} from '../src/invocation-cost.ts';
-import {costLedgerFile} from '../src/cost-budget.ts';
+import {codexBudgetHeld,connectCodex} from '../src/agents/codex-connection.ts';
+import {codexForegroundCost,codexForegroundSessionCost,proxyCodexForeground} from '../src/agents/codex-foreground-cost.ts';
+import {foregroundCodexUsage,foregroundHasCostLimits,invocationSpendReport,requestCostRecheck} from '../src/runtime/invocation-cost.ts';
+import {costLedgerFile} from '../src/checks/cost-budget.ts';
 import {FactoryStore} from '../src/store.ts';
 
 test('foreground Codex meters its acknowledged turn and refuses another at the budget limit',async t=>{

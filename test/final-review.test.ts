@@ -10,15 +10,16 @@ import {test} from 'node:test';
 import {asyncLocalStorage,type Context} from '@temporalio/activity';
 import {defaultPayloadConverter} from '@temporalio/client';
 import {captureGoalManifest,fileStageConformance,prepareAggregateGoalReview,prepareGoalOutcome,readAggregateGoalReview,type AggregateOutcomeEvidence} from '../src/temporal/goal-preparation.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {finalReviewReport} from '../src/final-review.ts';
-import type {ConformanceFinding} from '../src/review-obligations.ts';
-import {GitDelivery} from '../src/git.ts';
-import {assertTemporalIssueSources,captureGithubIssue,githubIssueArgs,githubIssueBudget} from '../src/issues.ts';
-import {suppliedAssignment} from '../src/invariant-verdict.ts';
-import {readInvocationInput} from '../src/invocation-input.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {finalReviewReport} from '../src/work/final-review.ts';
+import type {ConformanceFinding} from '../src/checks/review-obligations.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {assertTemporalIssueSources,captureGithubIssue,githubIssueArgs,githubIssueBudget} from '../src/project/issues.ts';
+import {suppliedAssignment} from '../src/checks/invariant-verdict.ts';
+import {readInvocationInput} from '../src/contracts/invocation-input.ts';
 import {FactoryStore} from '../src/store.ts';
-import type {GoalReview} from '../src/goal-review.ts';
+import type {GoalReview} from '../src/work/goal-review.ts';
+import {ownerRequest} from '../src/work/owner-request.ts';
 
 test('aggregate preparation reviews the retained scope after pending cancellation',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-reduced-final-review-'));
@@ -334,6 +335,8 @@ class IssueFixture {
       Environment.GetEnvironmentVariable("NoDefaultCurrentDirectoryInExePath"),
       Environment.GetEnvironmentVariable("CRUCIBLE_ISSUE_TEST_SECRET") })+Environment.NewLine);
     var edition=File.ReadAllText(${JSON.stringify(edition)});
+    if(edition=="renamed") url=url.Replace("acme/widgets","acme/store");
+    if(edition=="transferred") url="https://github.com/acme/store/issues/1"+number;
     if(edition=="fail") { Console.Error.WriteLine(${JSON.stringify(join(root,'private-diagnostic.txt'))}); return 1; }
     var body=edition=="large"?new String('x',400000):edition=="oversize"?new String('x',600000):edition+" body "+number;
     if(edition=="first" && number==9) body+="\\n"+new String('x',500000);
@@ -350,9 +353,10 @@ class IssueFixture {
     writeFileSync(fake,`import {appendFileSync,readFileSync} from 'node:fs';
 const args=process.argv.slice(2);
 if(args.length!==5||args[0]!=='issue'||args[1]!=='view'||args[3]!=='--json'||!args[4].includes('body,comments'))process.exit(2);
-const url=args[2],number=Number.parseInt(url.slice(url.lastIndexOf('/')+1),10);
+const number=Number.parseInt(args[2].slice(args[2].lastIndexOf('/')+1),10);
 appendFileSync(${JSON.stringify(log)}+number,[process.cwd(),process.env.NoDefaultCurrentDirectoryInExePath??'',process.env.CRUCIBLE_ISSUE_TEST_SECRET??''].join('|')+'\\n');
 const edition=readFileSync(${JSON.stringify(edition)},'utf8');
+const url=edition==='renamed'?args[2].replace('acme/widgets','acme/store'):edition==='transferred'?'https://github.com/acme/store/issues/1'+number:args[2];
 if(edition==='fail'){console.error(${JSON.stringify(join(root,'private-diagnostic.txt'))});process.exit(1);}
 let body=edition==='large'?'x'.repeat(400000):edition==='oversize'?'x'.repeat(600000):edition+' body '+number;
 if(edition==='first'&&number===9)body+='\\n'+'x'.repeat(500000);
@@ -489,6 +493,13 @@ process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comm
   assert.deepEqual([listed.correctable,listed.acceptable],[true,undefined]);
   reply({candidate,pass:true,findings:[],evidence:['Observed the export'],conformance:[]});
 
+  // GitHub answers an old repository name with the issue's current address (#1047).
+  writeFileSync(edition,'renamed');
+  const renamed=await captureGithubIssue(sources[0]!.url,'renamed',join(root,'renamed'),repo);
+  assert.equal(renamed.status,'read',renamed.error);
+  assert.equal(renamed.url,sources[0]!.url);
+  writeFileSync(edition,'transferred');
+  assert.equal((await captureGithubIssue(sources[0]!.url,'transferred',join(root,'transferred'),repo)).status,'unavailable','another number is another ticket');
   writeFileSync(edition,'fail');
   const failed=await captureGithubIssue(sources[0]!.url,'failed',join(root,'failed'),repo);
   assert.equal(failed.status,'unavailable');
@@ -744,4 +755,103 @@ test('the final review of a bootstrap goal carries the checks the setup ticket d
   assert.match((await readAggregateGoalReview(manifest,review,join(root,'elsewhere')) as {reason?:string}).reason??'',/another review/);
   await git.command(review.invocation.cwd,...identity,'commit','--allow-empty','-m','Moved');
   assert.match((await readAggregateGoalReview(manifest,review,directory) as {reason?:string}).reason??'',/worktree no longer holds the candidate/);
+});
+
+// #1076: planning can leave a stated requirement out of the acceptance. Nobody after it could notice, because the
+// owner's messages stayed in the intake.
+test('the owner\'s own messages reach the review that decides on Delivered',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-owner-request-'));
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  const repo=join(root,'repo');
+  mkdirSync(repo);
+  const git=new GitDelivery();
+  await git.command(repo,'init','-b','main');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-m','Start');
+  const project={id:'fixture',repo,target:'main',checks:[],bootstrap:true as const,tracker:{type:'none' as const}};
+  const candidate=await git.target(project);
+  store.registerProject(project);
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const request='`src/table.mjs` exports `table(headings)`: an array of texts gives an array of `{text, id}`.\nRepeated ids get -2, -3.';
+  const answer='Yes, keep the input order.';
+  const acceptance=["returns ids 'a', 'a-2', 'a-3' in input order",'the README names table()'];
+  const instructions=captureInstructions(root);
+  const settle=(plan?:string[],changes:Parameters<FactoryStore['updateIntake']>[2]={})=>{
+    const created=store.createIntake(project.id,request,{project});
+    return store.updateIntake(created.id,created.revision,{pending:false,ready:true,instructions,
+      messages:[...created.messages,{role:'assistant',content:'Keep the input order?',ownerPending:false},{role:'user',content:answer}],
+      brief:{outcome:caseOutcome('Export table()',acceptance[0]!),acceptance,dependencies:[]},
+      ...(plan?{plan:plan.map((key,index)=>({key,outcome:caseOutcome(key,acceptance[index]!),acceptance:[acceptance[index]!],covers:[index],dependencies:[]}))}:{}),
+      ...changes});
+  };
+  const capture=(intake:ReturnType<typeof settle>)=>captureGoalManifest(store,intake.id,intake.revision,join(root,'goals',intake.id));
+  const roles=async (manifest:Awaited<ReturnType<typeof capture>>,key:string,identity:string)=>{
+    const [developer,,review]=await prepareGoalOutcome(manifest,{key,dependencies:[],effect:'change'},identity);
+    return [developer,review!.invocation].map(role=>suppliedAssignment(readInvocationInput(role)));
+  };
+
+  await t.test('a goal of one ticket gives them to its Developer and its Verifier',async()=>{
+    const intake=settle(),manifest=await capture(intake);
+    // The capture is what the goal was started with: a later message is an amendment, not the request.
+    store.updateIntake(intake.id,intake.revision,{messages:[...intake.messages,{role:'user',content:'Also sort them.'}]});
+    for(const assignment of await roles(manifest,'outcome','one-ticket'))
+      assert.deepEqual(assignment?.ownerRequest,[request,answer],String(assignment?.role));
+  });
+
+  await t.test('a split goal gives them to its final review only: one ticket cannot tell what belongs to another',async()=>{
+    const intake=settle(['ids','readme']),manifest=await capture(intake);
+    for(const assignment of await roles(manifest,'ids','split-ticket'))
+      assert.equal(assignment?.ownerRequest,undefined,String(assignment?.role));
+    const receipts=['ids','readme'].map((key):AggregateOutcomeEvidence=>({key,status:'Delivered',workflowId:key,evidenceDirectory:join(root,key),
+      candidate,briefRevision:1,deliveredCommits:[candidate]}));
+    writeFileSync(join(repo,'crucible.json'),JSON.stringify({id:'fixture',repo:'.',target:'main',checks:[]}));
+    const review=await prepareAggregateGoalReview(manifest,receipts,'split-review');
+    assert.deepEqual(suppliedAssignment(review.invocation.stdin)?.ownerRequest,[request,answer]);
+  });
+
+  await t.test('work that waits for an open question belongs to the linked goal, and the parent\'s work stays with the parent',async()=>{
+    const question='Capture is starting. Which export format should reporting support?';
+    const opened=settle(undefined,{messages:[{role:'user',content:'Build capture and then reporting.'},{role:'assistant',content:question,ownerPending:true}]});
+    const manifest=await capture(opened);
+    for(const assignment of await roles(manifest,'outcome','open-question')){
+      const [request,note,...rest]=assignment?.ownerRequest as string[];
+      assert.equal(request,'Build capture and then reporting.');
+      assert.match(note!,/^\[Crucible: this planning question was still open[^\]]*Each deliverable it asks about that acceptance does not cover is left out of this goal[^\]]*asks to start leaves nothing out\.\]\n/);
+      assert.ok(note!.endsWith(question));
+      assert.deepEqual(rest,[]);
+    }
+    const parent=store.updateIntake(opened.id,opened.revision,{temporalAdmission:{workflowId:'goal',runId:'run',taskQueue:'fixture',
+      fingerprint:'fixture',namespace:'default',revision:opened.revision}});
+    const linked=store.continueIntakePlanning(parent.id,parent.revision,'Use JSON.',project,null);
+    const ready=store.updateIntake(linked.id,linked.revision,{pending:false,ready:true,instructions,brief:parent.brief!,
+      messages:[...linked.messages,{role:'assistant',content:'Reporting starts.',ownerPending:false}]});
+    for(const assignment of await roles(await capture(ready),'outcome','linked'))
+      assert.deepEqual(assignment?.ownerRequest,['Use JSON.'],String(assignment?.role));
+  });
+
+  await t.test('a pasted log is cut and says so, and never hides a later correction',()=>{
+    const user=(content:string)=>({role:'user' as const,content});
+    const [log,last]=ownerRequest({messages:[user('x'.repeat(70_000)),user('Drop the ids.')]})!;
+    assert.match(log!,/^x{64000}\n\[Crucible: the last 6000 characters of this message are left out\.\]$/);
+    assert.equal(last,'Drop the ids.');
+    const brief='x'.repeat(20_000)+' It also reports the line number.',replies=Array.from({length:9},()=>user('Yes, use that.'));
+    assert.equal(ownerRequest({messages:[user(brief),...replies]})![0],brief,'short replies never cut a long brief');
+    assert.equal(ownerRequest({messages:[user(brief),...replies,...Array.from({length:3},()=>user('x'.repeat(70_000)))]})![0],brief,'only the pasted logs are cut');
+    // Both roles' inputs travel in one Temporal payload of at most 2 MiB; a Japanese character takes 3 bytes in it.
+    const many=ownerRequest({messages:Array.from({length:30},()=>user('\u3042'.repeat(70_000)))})!;
+    assert.equal(many.length,30);
+    assert.ok(2*Buffer.byteLength(JSON.stringify(many))<1024*1024);
+  });
+
+  await t.test('a goal captured before the update, and one that continues dependent tickets, run without them',async()=>{
+    const manifest=await capture(settle());
+    const {ownerRequest:_,...older}=JSON.parse(readFileSync(manifest.path,'utf8'));
+    const bytes=JSON.stringify(older),path=join(root,'older-goal.json');
+    writeFileSync(path,bytes);
+    const dependants=await capture(settle(undefined,{continuedDependantsOf:'an-earlier-goal'}));
+    for(const [index,goal] of [{path,sha256:createHash('sha256').update(bytes).digest('hex')},dependants].entries())
+      for(const assignment of await roles(goal,'outcome','without-'+index))
+        assert.equal(Object.hasOwn(assignment!,'ownerRequest'),false,String(assignment?.role));
+  });
 });

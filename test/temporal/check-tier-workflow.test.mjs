@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {defaultPayloadConverter as codec} from '@temporalio/common';
 import proto from '@temporalio/proto';
 import {VMWorkflowCreator,parseWorkflowCode} from '@temporalio/worker/lib/internal';
-import {CHECK_FIXTURE_PREREQUISITE} from '../../src/temporal-evidence-signatures.ts';
+import {CHECK_FIXTURE_PREREQUISITE} from '../../src/contracts/temporal-evidence-signatures.ts';
 import {factoryWorkflows} from './service.mjs';
 
 // Drive the workflow isolate one activation at a time. This exposes the exact

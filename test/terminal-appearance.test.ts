@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {copilotForegroundEnv,factoryUsesColor,tint} from '../src/terminal-appearance.ts';
+import {copilotForegroundEnv,factoryUsesColor,tint} from '../src/platform/terminal-appearance.ts';
 
 test('factory text is colored only when the user has a color-capable view',()=>{
   assert.equal(factoryUsesColor({},false),false);

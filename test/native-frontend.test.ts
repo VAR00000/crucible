@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -13,16 +13,16 @@ import {DatabaseSync} from 'node:sqlite';
 import {setTimeout} from 'node:timers/promises';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {GitDelivery} from '../src/git.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {GitDelivery} from '../src/project/git.ts';
 
-import {openNativeFactory} from '../src/native-tools.ts';
-import type {BackendSelection} from '../src/backend-config.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
+import type {BackendSelection} from '../src/agents/backend-config.ts';
 import {claimTestRunner as claimRunnerFor} from './runner-fixture.ts';
-import {currentSkillBundleIdentity,skillFreshnessDirectory} from '../src/skill-freshness.ts';
-import {MachineLeases} from '../src/machine-leases.ts';
+import {currentSkillBundleIdentity,skillFreshnessDirectory} from '../src/superagent/skill-freshness.ts';
+import {MachineLeases} from '../src/runtime/machine-leases.ts';
 
-const bridge=resolve('src/native-bridge.ts');
+const bridge=resolve('src/frontend/native-bridge.ts');
 
 for(const previousCli of ['copilot','codex'])test(`configured Copilot foreground uses its global tuple and owned lifetime after ${previousCli}`,async()=>{
  const f=await fixture(false),home=join(f.root,'copilot'),environment={COPILOT_HOME:home,COPILOT_EXECUTABLE:'must-not-use-env',HC_TERMINAL_ID:'owned-test-terminal',HERDR_APP_PATH:join(f.root,'no-desktop.exe')},release=claimRunnerFor(f.store,environment);
@@ -38,7 +38,7 @@ for(const previousCli of ['copilot','codex'])test(`configured Copilot foreground
   const selected=f.store.requestSelection(f.project,startup);f.store.completeSelection(selected.revision,f.project.id);
   const launched=join(f.root,'configured-launch.json');
   const script=`import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
-   import {nativeChat} from ${JSON.stringify(new URL('../src/native-frontend.ts',import.meta.url).href)};
+   import {nativeChat} from ${JSON.stringify(new URL('../src/frontend/native-frontend.ts',import.meta.url).href)};
    import childProcess from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';import {writeFileSync} from 'node:fs';
    Object.defineProperty(process.stdin,'isTTY',{value:true});Object.defineProperty(process.stdout,'isTTY',{value:true});
    const spawn=childProcess.spawn;childProcess.spawn=(executable,args,options)=>{writeFileSync(${JSON.stringify(launched)},JSON.stringify({executable,args}));return spawn(process.execPath,['--version'],options);};syncBuiltinESMExports();
@@ -71,7 +71,7 @@ test('an open Orchestrator can await delivery while an exclusive suite runs befo
  const foreground=`const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(ready)},'open');
    const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(delivery)}))clearInterval(timer);},20);`;
  const script=`import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
-   import {nativeChat} from ${JSON.stringify(new URL('../src/native-frontend.ts',import.meta.url).href)};
+   import {nativeChat} from ${JSON.stringify(new URL('../src/frontend/native-frontend.ts',import.meta.url).href)};
    import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';
    Object.defineProperty(process.stdin,'isTTY',{value:true});Object.defineProperty(process.stdout,'isTTY',{value:true});
    const spawn=cp.spawn;cp.spawn=(exe,args,options)=>exe==='mock-copilot.exe'?spawn(process.execPath,['-e',${JSON.stringify(foreground)}],options):spawn(exe,args,options);
@@ -154,8 +154,8 @@ for(const cli of ['copilot','codex'] as const)test(`a delayed ${cli} producer ca
   const other={...f.project,id:'q'},next=f.store.requestSelection(other,startup);f.store.completeSelection(next.revision,other.id);
   const selection=f.store.selection(),project=f.store.project(f.project.id),stale={...f.project,checks:[{...f.project.checks[0]!,name:'stale-check-must-not-win'}]};
   const script=`import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
-   import {nativeChat} from ${JSON.stringify(new URL('../src/native-frontend.ts',import.meta.url).href)};
-   import {nativeCodexChat} from ${JSON.stringify(new URL('../src/codex-frontend.ts',import.meta.url).href)};
+   import {nativeChat} from ${JSON.stringify(new URL('../src/frontend/native-frontend.ts',import.meta.url).href)};
+   import {nativeCodexChat} from ${JSON.stringify(new URL('../src/frontend/codex-frontend.ts',import.meta.url).href)};
    Object.defineProperty(process.stdin,'isTTY',{value:true});Object.defineProperty(process.stdout,'isTTY',{value:true});
    const store=new FactoryStore(${JSON.stringify(join(f.root,'factory.sqlite'))});
    try{${cli==='copilot'
@@ -308,4 +308,64 @@ test('native startup resumes an unanswered retained human turn instead of replac
     await prompt(f.binding,f.session,f.repo,'Load factory context.');const current=f.store.intake(f.intake.id);
     assert.equal(current.native!.input!.prompt,'/stauts');assert.equal(current.native!.input!.completed,false);assert.equal(current.native!.input!.recorded,true);assert.equal(f.store.list().length,1);
   }finally{f.store.close();}
+});
+
+for(const cli of ['copilot','claude'] as const)test(`${cli} Orchestrator launch attaches or excludes profile MCP servers, records them, and removes its temp file on exit (#855)`,async()=>{
+ const f=await fixture(false),home=join(f.root,'owner home');mkdirSync(join(home,'.copilot'),{recursive:true});
+ const environment={HOME:home,USERPROFILE:home,COPILOT_HOME:join(home,'.copilot'),HC_TERMINAL_ID:'owned-test-terminal',HERDR_APP_PATH:join(f.root,'no-desktop.exe'),TMPDIR:join(f.root,'scratch dir')};
+ mkdirSync(environment.TMPDIR);
+ writeFileSync(join(home,'.claude.json'),JSON.stringify({mcpServers:{azure:{command:'azure-mcp'},deployer:{command:'deploy'}}}));
+ writeFileSync(join(home,'.copilot','mcp-config.json'),JSON.stringify({mcpServers:{azure:{command:'azure-mcp'},deployer:{command:'deploy'}}}));
+ const release=claimRunnerFor(f.store,environment);
+ try{
+  const current=f.store.intake(f.intake.id);f.store.updateIntake(current.id,current.revision,{native:{...current.native!,owner:undefined}});
+  const binding={cli,model:testModel.modelId,reasoning:'low'} as const,startup:BackendSelection={configuration:{version:1,roles:{orchestrator:binding,developer:binding,verifier:binding}},
+   commands:{[cli]:{executable:'qualified-'+cli+'.exe',args:[]}}};
+  const selected=f.store.requestSelection(f.project,startup);f.store.completeSelection(selected.revision,f.project.id);
+  const project={...f.project,environments:[{name:'staging',purpose:'Staging',level:'unattended',probe:{executable:'node',args:['-e','0']},
+   tools:[{name:'azure',kind:'mcp',access:'read'},{name:'absent',kind:'mcp',access:'read'},{name:'deployer',kind:'mcp',access:'write'}]}]};
+  const launched=join(f.root,'launch.json');
+  const script=`import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
+   import {nativeChat} from ${JSON.stringify(new URL('../src/frontend/native-frontend.ts',import.meta.url).href)};
+   import childProcess from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';import {existsSync,readFileSync,writeFileSync} from 'node:fs';
+   Object.defineProperty(process.stdin,'isTTY',{value:true});Object.defineProperty(process.stdout,'isTTY',{value:true});
+   const spawn=childProcess.spawn;childProcess.spawn=(executable,args,options)=>{
+    const file=args.find((arg,index)=>args[index-1]==='--mcp-config'&&arg.includes('crucible-env-mcp-')),ours=!!file;
+    writeFileSync(${JSON.stringify(launched)},JSON.stringify({executable,args,file:ours?file:undefined,existed:ours&&existsSync(file),servers:ours?Object.keys(JSON.parse(readFileSync(file,'utf8')).mcpServers):undefined}));
+    return spawn(process.execPath,['--version'],options);};syncBuiltinESMExports();
+   const store=new FactoryStore(${JSON.stringify(join(f.root,'factory.sqlite'))});
+   await nativeChat(store,${JSON.stringify(project)},${JSON.stringify(f.root)},'unused-cli',${JSON.stringify(f.intake.id)},${JSON.stringify(startup)});store.close();`;
+  await executeFixture(process.execPath,['--input-type=module','-e',script],{env:{...process.env,...environment}});
+  const launch=JSON.parse(readFileSync(launched,'utf8'));
+  const recorded=JSON.parse(readFileSync(join(f.root,'native',f.intake.id,'binding.json'),'utf8')).environmentMcp;
+  assert.deepEqual(recorded,{attached:['azure'],unavailable:['absent']},'the planning turn reads what the launch recorded');
+  if(cli==='copilot'){
+   assert.ok(launch.args.includes('--disable-mcp-server=deployer')&&launch.args.includes('--disable-mcp-server=absent'));
+   assert.ok(!launch.args.includes('--disable-mcp-server=azure')&&!launch.args.some((arg:string)=>arg.includes('mcp-config')));
+  }else{
+   assert.equal(launch.existed,true);assert.deepEqual(launch.servers,['azure']);assert.ok(launch.args.includes('--strict-mcp-config'));
+   assert.ok(launch.file.startsWith(process.platform==='win32'?join(home,'AppData','Local','Temp'):environment.TMPDIR)&&launch.file.includes(' '),'the file lives in the platform scratch root: TMPDIR, or the user profile on Windows');
+   assert.equal(existsSync(launch.file),false,'the credential file is removed when the session exits');
+  }
+ }finally{release();f.store.close();}
+});
+
+test('the context environments line uses the servers recorded at launch, not the live owner configuration (#855)',async()=>{
+ const f=await fixture(false),home=join(f.root,'live home');mkdirSync(home);
+ const saved={HOME:process.env.HOME,USERPROFILE:process.env.USERPROFILE,COPILOT_HOME:process.env.COPILOT_HOME};
+ try{
+  f.store.registerProject({...f.project,environments:[{name:'staging',purpose:'Staging',level:'unattended',probe:{executable:'node',args:['-e','0']},
+   tools:[{name:'azure',kind:'mcp',access:'read'},{name:'absent',kind:'mcp',access:'read'}]}]} as any);
+  mkdirSync(join(home,'.copilot'));writeFileSync(join(home,'.copilot','mcp-config.json'),JSON.stringify({mcpServers:{azure:{command:'x'},absent:{command:'y'}}}));
+  Object.assign(process.env,{HOME:home,USERPROFILE:home,COPILOT_HOME:join(home,'.copilot')});
+  const line=async()=>JSON.parse((await command(f.binding,'context')).textResultForLlm).environments as string;
+  const binding=JSON.parse(readFileSync(f.binding,'utf8'));
+  writeFileSync(f.binding,JSON.stringify({...binding,environmentMcp:{attached:['azure'],unavailable:['absent']}}));
+  assert.match(await line(),/azure \(mcp\), absent \(mcp, unavailable in this session \(not configured/,'live config offers both, the launch record wins');
+  // The unavailable set follows the current profile: a server absent from the launch's attached list is unavailable, whatever the record's own unavailable list says.
+  writeFileSync(f.binding,JSON.stringify({...binding,environmentMcp:{attached:['azure'],unavailable:[]}}));
+  assert.match(await line(),/azure \(mcp\), absent \(mcp, unavailable in this session/);
+  writeFileSync(f.binding,JSON.stringify(binding));
+  assert.match(await line(),/azure \(mcp, unavailable in this session/,'a binding without a launch record claims nothing is attached');
+ }finally{for(const [key,value] of Object.entries(saved)){if(value===undefined)delete process.env[key];else process.env[key]=value;}f.store.close();}
 });

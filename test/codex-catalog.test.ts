@@ -8,9 +8,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {inspectCodexCatalog} from '../src/codex-catalog.ts';
-import {validateBackendStartup} from '../src/backend-preflight.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {inspectCodexCatalog} from '../src/agents/codex-catalog.ts';
+import {validateBackendStartup} from '../src/agents/backend-preflight.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 
 for(const policy of [{enabled:true},{enabled:false},{enabled:true,disabled_tools:['factory-answer']},
  {enabled:true,enabled_tools:['factory-context']}])test(`startup inspection reads exact cwd hook and factory bridge policy (${JSON.stringify(policy)}) without inference`,async()=>{

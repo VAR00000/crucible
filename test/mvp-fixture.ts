@@ -1,6 +1,6 @@
 import {realpathSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import type {AgentCommand} from '../src/role-command.ts';
+import type {AgentCommand} from '../src/agents/role-command.ts';
 import type {Job} from '../src/store.ts';
 
 const preload=fileURLToPath(new URL('./mvp-fixture-preload.cjs',import.meta.url));

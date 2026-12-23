@@ -1,9 +1,10 @@
-import {attachWorkerJob} from './windows-job.ts';
-import {processIdentity} from './process-identity.ts';
-import {collectCodexCatalog} from './codex-catalog.ts';
-import {collectCopilotCatalog} from './copilot-catalog.ts';
-import {collectClaudeCatalog} from './claude-catalog.ts';
-import type {BackendInspectionRequest} from './backend-inspection.ts';
+import {attachWorkerJob} from './platform/windows-job.ts';
+import {processIdentity} from './platform/process-identity.ts';
+import {collectCodexCatalog} from './agents/codex-catalog.ts';
+import {nativeFactoryToolNames} from './frontend/native-tools.ts';
+import {collectCopilotCatalog} from './agents/copilot-catalog.ts';
+import {collectClaudeCatalog} from './agents/claude-catalog.ts';
+import type {BackendInspectionRequest} from './agents/backend-inspection.ts';
 
 try{
  const identity=processIdentity(process.pid);
@@ -11,7 +12,7 @@ try{
  attachWorkerJob(process.argv[2]!,process.pid,identity);
  const request=JSON.parse(process.argv[3]!) as BackendInspectionRequest;
  let catalog;
- if(request.cli==='codex')catalog=await collectCodexCatalog(request.command,request.timeoutMs,request.cwd,request.instructions);
+ if(request.cli==='codex')catalog=await collectCodexCatalog(request.command,nativeFactoryToolNames,request.timeoutMs,request.cwd,request.instructions);
  else if(request.cli==='claude')catalog=await collectClaudeCatalog(request.command,request.timeoutMs);
  else if(request.cli==='copilot'&&request.localAppData)catalog=await collectCopilotCatalog(request.command,request.localAppData,request.timeoutMs);
  else throw Error('Unsupported catalog inspection');

@@ -2,10 +2,10 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
-import type {WatchCandidate,WatchEvent} from '../src/watch-events.ts';
-import {chatMessage} from '../src/superagent-chat.ts';
-import {hashSuperagentToken} from '../src/superagent-queue.ts';
-import type {WatchQueue} from '../src/watch-queue.ts';
+import type {WatchCandidate,WatchEvent} from '../src/superagent/watch-events.ts';
+import {chatMessage} from '../src/superagent/superagent-chat.ts';
+import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
+import type {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {fixture,limits} from './superagent-fixture.ts';
 
 const day=86_400_000,yesterday=Date.UTC(2026,11,14,12),connect=yesterday+day;
@@ -135,8 +135,7 @@ test('a chat summary skips no event raised before the summarized endings (review
   install(queue,'lookout',yesterday-1,{project:'sample'});
   queue.noticeStaleStartGrant({id:'stale-0',superagent:'lookout',project:'sample',goal:'g1',reason:'The start grant is stale.'},yesterday);
   emitRaw(queue,{key:'warn-0',event:{kind:'banner',project:'sample',goal:null,ticket:null,reason:'Worker down',detail:'Worker is down.'}},yesterday+1);
-  emitRaw(queue,{key:'req-0',recipient:'lookout',event:{kind:'start-request',project:'sample',goal:null,ticket:null,reason:'Start',
-    startRequest:{text:'Do it'}}},yesterday+2);
+  emitRaw(queue,{key:'req-0',recipient:'lookout',event:{kind:'start-request',project:'sample',goal:null,ticket:null,reason:'Start'}},yesterday+2);
   observe(queue,yesterday+3,['g1','g2','g3','parked'],[hold('parked')]);
   observe(queue,yesterday+4,['parked'],[hold('parked'),...['g1','g2','g3'].map(goal=>ended(goal,'failed'))]);
   queue.connectSuperagentChat({name:'lookout'},'chat',connect);
@@ -208,8 +207,7 @@ test('an identity cannot brief or claim an event addressed to another identity (
   install(queue,'bob',yesterday-1,{project:'sample'});
   queue.connectSuperagentChat({name:'alice'},'a-chat',yesterday);
   queue.connectSuperagentChat({name:'bob'},'b-chat',yesterday);
-  emitRaw(queue,{key:'req',recipient:'bob',event:{kind:'start-request',project:'sample',goal:null,ticket:null,reason:'Start',
-    startRequest:{text:'Do it'}}},yesterday+1);
+  emitRaw(queue,{key:'req',recipient:'bob',event:{kind:'start-request',project:'sample',goal:null,ticket:null,reason:'Start'}},yesterday+1);
   const id=events(queue,yesterday+2).find(event=>event.kind==='start-request')!.id;
   assert.throws(()=>queue.superagents.event(id,{name:'alice'},yesterday+2),/addressed to bob/);
   assert.throws(()=>queue.superagents.claim(id,{name:'alice',run:randomUUID()},yesterday+2),/addressed to bob|outside/);
@@ -233,7 +231,7 @@ test('the stale start grant notice is the owner’s news, not the holder’s own
   assert.doesNotMatch(text,/handed this decision to the owner/);
   assert.match(text,/start grant went stale/);
   assert.match(text,/Lint added to the checks/);
-  assert.match(text,/dashboard Superagent page or with the permissions command/);
+  assert.match(text,/re-approve it with the permissions command in their own terminal/);
   assert.match(text,/With owner authority for this project, re-approve it yourself/);
   assert.equal(queue.superagents.event('stale-1',{name:'lookout'},yesterday+3).event.id,'stale-1','the holder can brief it');
   assert.equal(queue.isOwnEscalation('stale-1','lookout'),false);

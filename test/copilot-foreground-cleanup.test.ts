@@ -1,6 +1,6 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {herdrCoreSkip} from './fixture-prerequisites.ts';
+import {coreJobDirectory,herdrCoreSkip} from './fixture-prerequisites.ts';
 import {test} from 'node:test';
 import {mkdtempSync,writeFileSync,rmSync,existsSync,readFileSync} from 'node:fs';
 import {join,resolve,dirname} from 'node:path';
@@ -9,9 +9,9 @@ import {randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {cleanupCopilotForeground} from './live/copilot-foreground-cleanup.ts';
-import {inspectWorkerJob} from '../src/windows-job.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
+import {inspectWorkerJob} from '../src/platform/windows-job.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {defaultHerdrCorePath} from '../src/agents/herdr-core-path.ts';
 
 test('a failing foreground handover still closes its actual owned tree and pane after late owner publication',{skip: herdrCoreSkip},async t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-foreground-cleanup-')),execute=promisify(execFile);
@@ -24,8 +24,8 @@ test('a failing foreground handover still closes its actual owned tree and pane 
  });
  async function launch(name:string,wait:number){
   const attempt={label:root+':'+name,job:randomUUID(),owner:join(root,name+'-owner.json')},entry=join(root,name+'.mjs');attempts.push(attempt);
-  writeFileSync(entry,`import {attachWorkerJob} from ${JSON.stringify(new URL('../src/windows-job.ts',import.meta.url).href)};
-   import {processIdentity} from ${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)};import {writeFileSync} from 'node:fs';
+  writeFileSync(entry,`${coreJobDirectory()}import {attachWorkerJob} from ${JSON.stringify(new URL('../src/platform/windows-job.ts',import.meta.url).href)};
+   import {processIdentity} from ${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)};import {writeFileSync} from 'node:fs';
    import {setTimeout as delay} from 'node:timers/promises';const identity=processIdentity(process.pid);
    attachWorkerJob(${JSON.stringify(attempt.job)},process.pid,identity);await delay(${wait});
    if(${wait}>0){writeFileSync(${JSON.stringify(attempt.owner)},'{');await delay(120);}

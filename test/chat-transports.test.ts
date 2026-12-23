@@ -7,14 +7,14 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {test,type TestContext} from 'node:test';
-import {chatMarked,chatSessionIds} from '../src/chat-cli.ts';
-import {codexChatSender,codexQueueReceipt} from '../src/codex-chat.ts';
+import {chatMarked,chatSessionIds} from '../src/contracts/chat-cli.ts';
+import {codexChatSender,codexQueueReceipt} from '../src/superagent/codex-chat.ts';
 import {allowCopilotChat,copilotChatExtension,copilotChatRoot,copilotChatSender,copilotLiveSessions,deliverCopilotInbox,drainCopilotInbox,
-  installCopilotChatExtension} from '../src/copilot-chat.ts';
-import {chatSessionRun} from '../src/superagent-cli.ts';
-import {hashSuperagentToken,superagentDefaults,type SuperagentTool} from '../src/superagent-queue.ts';
-import {WatchDelivery} from '../src/watch-delivery.ts';
-import {isConnectedSuperagentChat,WatchQueue} from '../src/watch-queue.ts';
+  installCopilotChatExtension} from '../src/superagent/copilot-chat.ts';
+import {chatSessionRun} from '../src/superagent/superagent-cli.ts';
+import {hashSuperagentToken,superagentDefaults,type SuperagentTool} from '../src/superagent/superagent-queue.ts';
+import {WatchDelivery} from '../src/superagent/watch-delivery.ts';
+import {isConnectedSuperagentChat,WatchQueue} from '../src/superagent/watch-queue.ts';
 import {cliDouble,insideClaudeCode} from './superagent-fixture.ts';
 
 // Cleanups run before the scratch folder is removed, newest first: Windows refuses to delete a folder with an open
@@ -188,7 +188,7 @@ test('a Codex chat connects by its thread ID, receives holds and is refused owne
   const receipt=JSON.parse(connected!.stdout);
   assert.deepEqual([receipt.tool,receipt.session,receipt.sessionId],['codex','codex chat',thread]);
   assert.match(connected!.stderr+connected!.stdout,/./);
-  assert.deepEqual(JSON.parse(readFileSync(calls,'utf8').trim()),{session:'codex chat',text:'Crucible: connection test',id:thread});
+  assert.deepEqual(JSON.parse(readFileSync(calls,'utf8').trim()),{session:'codex chat',text:'Crucible: connection test. Nothing to do; do not reply, because the sender has already ended.',id:thread});
   // The chat's own Codex process and its thread ID both mark it as the connected chat.
   assert.equal(isConnectedSuperagentChat(state,[thread],true,[]),true);
   assert.equal(isConnectedSuperagentChat(state,[randomUUID()],true,[]),false,'another Codex chat with its own thread');
@@ -226,7 +226,7 @@ test('a Copilot CLI chat connects through its extension and holds reach it by se
   assert.deepEqual([receipt.tool,receipt.session,receipt.sessionId],['copilot','copilot chat',session]);
   assert.ok(existsSync(join(copilotChatRoot({COPILOT_HOME:home}),'chats',session)),'connect marked the session as a connected chat');
   assert.match(connected.stdout,/Connected|copilot/);
-  assert.equal(JSON.parse(readFileSync(extension.sent,'utf8').trim().split('\n')[0]!).prompt,'Crucible: connection test');
+  assert.equal(JSON.parse(readFileSync(extension.sent,'utf8').trim().split('\n')[0]!).prompt,'Crucible: connection test. Nothing to do; do not reply, because the sender has already ended.');
   // Delivery goes through the same extension.
   const delivery=new WatchDelivery(queue,{retryMs:10,env:{...process.env,COPILOT_HOME:home}});
   defer(t,()=>delivery.stop());

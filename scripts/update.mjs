@@ -1,5 +1,6 @@
 // Update everything that follows upstream: npm dependencies, the Temporal images and running
 // services, the Codebase Memory executable, and the Temporal CLI and Herdr Core used by the Factory's own tests.
+// Everything except npm installs the exact version pinned in upstream.json; nothing resolves a latest release.
 // Usage: npm run update [-- npm temporal codebase-memory temporal-cli herdr-core]   (default: all steps)
 // The Matt Pocock skills stay pinned: npm run update:skills
 import {execFileSync} from 'node:child_process';
@@ -7,12 +8,14 @@ import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,renameSync,writeFileSync
 import {rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {updateTemporalDeployment} from '../deploy/temporal/compose-service.mjs';
-import {updateCodebaseMemory,windowsTar} from '../src/codebase-memory.ts';
-import {downloadVerifiedAsset,latestReleaseVersion} from '../src/github-release.ts';
-import {installHerdrCoreFixture} from '../src/herdr-core-fixture.ts';
-import {factoryHome} from '../src/state-home.ts';
+import {updateCodebaseMemory,windowsTar} from '../src/memory/codebase-memory.ts';
+import {downloadVerifiedAsset} from '../src/project/github-release.ts';
+import {installHerdrCoreFixture} from '../src/agents/herdr-core-fixture.ts';
+import {factoryHome} from '../src/platform/state-home.ts';
+import {readUpstreamPins} from '../src/platform/upstream-pins.ts';
 
 const root=fileURLToPath(new URL('..',import.meta.url));
 const failures=[];
@@ -24,6 +27,20 @@ async function step(key,name,action){
  catch(error){failures.push(name);console.error(`${name} failed: ${error?.message??error}`);}
 }
 
+// GitHub answers 504 or stalls for up to a minute now and then, and one such download failed a whole CI part (#1081).
+async function downloadTemporalCli(releases,version,asset,scratch){
+ const waits=[10_000,30_000];
+ for(let attempt=0;;attempt++){
+  const directory=join(scratch,`download-${attempt}`);mkdirSync(directory);
+  try{return await downloadVerifiedAsset(releases,version,asset,directory,120000);}
+  catch(error){
+   if(attempt===waits.length)throw error;
+   console.error(`${error?.message??error}; trying again in ${waits[attempt]/1000} seconds`);
+   await delay(waits[attempt]);
+  }
+ }
+}
+
 await step('npm','npm dependencies',()=>{
  if(process.platform==='win32')execFileSync(process.env.ComSpec??'cmd.exe',['/d','/s','/c','npm update'],{cwd:root,stdio:'inherit',windowsHide:true});
  else execFileSync('npm',['update'],{cwd:root,stdio:'inherit'});
@@ -31,12 +48,11 @@ await step('npm','npm dependencies',()=>{
 await step('temporal','Temporal images and services',()=>updateTemporalDeployment({directory:join(factoryHome(process.env.LOCALAPPDATA??''),'temporal')}));
 await step('codebase-memory','Codebase Memory',async()=>{
  const result=await updateCodebaseMemory();
+ if(result.status==='newer')return `${result.version} is newer than the pin, kept`;
  return result.status==='current'?`already at ${result.version}`:`updated ${result.previous??'(none)'} -> ${result.version}`;
 });
 await step('temporal-cli','Temporal CLI test fixture',async()=>{
- const releases='https://github.com/temporalio/cli/releases',pinned=process.env.HERDR_TEMPORAL_CLI_VERSION;
- if(pinned!==undefined&&!/^\d+\.\d+\.\d+$/.test(pinned))throw Error('HERDR_TEMPORAL_CLI_VERSION must be a major.minor.patch version');
- const version=pinned??await latestReleaseVersion(releases);
+ const releases='https://github.com/temporalio/cli/releases',{version,sha256:pinnedSha256}=readUpstreamPins().temporalCli;
  const target=join(root,'.factory','temporal-tools','cli'),record=join(target,'installed.json');
  let current;try{current=JSON.parse(readFileSync(record,'utf8')).version;}catch{}
  if(current===version)return `already at ${version}`;
@@ -45,14 +61,16 @@ await step('temporal-cli','Temporal CLI test fixture',async()=>{
  try{
   mkdirSync(unpacked);
   const windows=process.platform==='win32';
-  const archive=await downloadVerifiedAsset(releases,version,
-   windows?`temporal_cli_${version}_windows_${arch}.zip`:`temporal_cli_${version}_linux_${arch}.tar.gz`,scratch,120000);
+  const asset=windows?`temporal_cli_${version}_windows_${arch}.zip`:`temporal_cli_${version}_linux_${arch}.tar.gz`;
+  const archive=await downloadTemporalCli(releases,version,asset,scratch);
+  const want=pinnedSha256?.[asset];
+  if(want&&archive.sha256!==want)throw Error(`Temporal CLI ${version} archive SHA-256 ${archive.sha256} differs from the pinned ${want}`);
   execFileSync(windows?windowsTar():'tar',['-xf',archive.path,'-C',unpacked],{windowsHide:true});
   const unpackedCli=join(unpacked,windows?'temporal.exe':'temporal');
   const reported=execFileSync(unpackedCli,['--version'],{encoding:'utf8',windowsHide:true});
   if(!reported.includes(version))throw Error(`temporal does not report ${version}`);
   mkdirSync(target,{recursive:true});
-  // Linux development keeps the fixture's recorded file name, so check inputs and receipts stay the same.
+  // Linux keeps the fixture's recorded file name, so check inputs and receipts stay the same.
   copyFileSync(unpackedCli,join(target,'temporal.exe.tmp'));renameSync(join(target,'temporal.exe.tmp'),join(target,'temporal.exe'));
   writeFileSync(record,JSON.stringify({version,archiveSha256:archive.sha256}));
   return `updated ${current??'(none)'} -> ${version}`;
@@ -67,7 +85,7 @@ await step('temporal-cli','Temporal CLI test fixture',async()=>{
   });
  }
 });
-// Pinned in src/herdr-core-fixture.ts; the test harness uses it when HERDR_CORE_PATH names none.
+// Pinned in upstream.json; the test harness uses it when HERDR_CORE_PATH names none.
 await step('herdr-core','Herdr Core test fixture',()=>installHerdrCoreFixture(root));
 
 console.log(failures.length?`\nUpdate finished with failures: ${failures.join(', ')}`:'\nUpdate finished.');

@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,readFileSync,writeFileSync,cpSync,rmSync,symlinkSync} from 'node:fs';
@@ -8,11 +8,11 @@ import {tmpdir} from 'node:os';
 import {randomUUID,createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {FactoryStore} from '../src/store.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {codexDelegationObserver} from '../src/codex-delegation.ts';
-import {relayWorkerReports} from '../src/native-notifications.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {codexDelegationObserver} from '../src/frontend/codex-delegation.ts';
+import {relayWorkerReports} from '../src/frontend/native-notifications.ts';
 import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 

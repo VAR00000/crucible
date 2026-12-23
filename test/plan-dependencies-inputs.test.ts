@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { validateIntakeReply, validInputs } from '../src/planning.ts';
+import { validateIntakeReply, validInputs } from '../src/work/planning.ts';
 
 const reply = (plan: unknown[], extra: Record<string, unknown> = {}) => ({ message: 'Plan settled.', notes: 'n', ready: true, start: false,
   brief: { outcome: 'Fix eight small things', acceptance: ['a', 'b'], dependencies: [], ...extra }, plan });
@@ -90,7 +90,7 @@ test('only ordering alone is rejected as a reason, and input forms are required 
   assert.ok(validateIntakeReply(reply([item('weights', { outcome: 'Validate portfolio weights sum to one', acceptance: ['Weights that do not sum to one are rejected', 'b'] })]), false),
     'an internal invariant is not an external input');
   assert.throws(() => validateIntakeReply(reply([item('feed', { outcome: 'Parse the Feed XML feed', acceptance: ['a', 'b'] })]), false), /names no accepted input form/);
-  const { planSchema: plan } = await import('../src/native-tools.ts') as any;
+  const { planSchema: plan } = await import('../src/frontend/native-tools.ts') as any;
   const dependency = plan.items.properties.dependencies.items;
   assert.ok(JSON.stringify(dependency).includes('"reason"'), 'the native tool schema offers {key, reason} dependencies');
   assert.ok(plan.items.properties.inputs && plan.items.properties.team, 'the native tool schema offers inputs and team');

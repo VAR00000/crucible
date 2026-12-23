@@ -1,6 +1,6 @@
 # Bind delivery to project policy and target
 
-Use the [captured project contract](../../src/project.ts) for checks and the delivery target to keep the Runner independent of project language and toolchain. Source candidates stay local for integration. Configured [remote CI](../../src/remote-ci.ts) provides check evidence for the candidate and has a separate effect from delivery.
+Use the [captured project contract](../../src/project/project.ts) for checks and the delivery target to keep the Runner independent of project language and toolchain. Source candidates stay local for integration. Configured [remote CI](../../src/checks/remote-ci.ts) provides check evidence for the candidate and has a separate effect from delivery.
 
 The [Runner](../../src/temporal/activities.mjs) binds evidence to the candidate, base and policy, and reconciles the actual target before recording delivery. See [local verification](../REFERENCE.md#local-verification) and [engineering methods](../ENGINEERING.md) for the retained check and review contracts. A tool mapping or a fixture pass qualifies only the path exercised.
 
@@ -14,7 +14,7 @@ The dashboard uses the retained Runner delivery evidence for ticket lists, the D
 
 A completed goal with a report or unconfirmed delivery still emits a `goal-ended` event with state `completed`. The watcher uses `delivered` when the dashboard has confirmed delivery from the retained evidence described above.
 
-In the project graph, a fresh open-issue read can display a previously delivered issue as Open. The retained delivery evidence remains available in the request history, and the newest goal supplies execution state for a rerun. [ADR 0008](0008-keep-tracker-records-outside-execution-state.md).
+In the project graph, a fresh open-issue read can list a previously delivered issue under the tracker's queue. The retained delivery evidence remains available in the request history, and the newest goal supplies execution state for a rerun. [ADR 0008](0008-keep-tracker-records-outside-execution-state.md).
 
 The [ticket timeline](../../tools/dashboard/desktop.js) groups observed executions under Candidate and Integration and shows each check's name, result and available duration. An integration run with the same check name has its own row. A reused receipt counts as the execution that produced it.
 

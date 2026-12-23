@@ -1,13 +1,13 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createHash} from 'node:crypto';
-import {mkdtempSync,mkdirSync,readFileSync,renameSync,symlinkSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,readdirSync,renameSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
-import {captureInstructions,engineeringMethods} from '../src/engineering-skills.ts';
-import {prepareCodexThread} from '../src/codex-session.ts';
+import {captureInstructions,engineeringMethods} from '../src/contracts/engineering-skills.ts';
+import {prepareCodexThread} from '../src/agents/codex-session.ts';
 
 for(const fault of ['none','resumed','no-record','legacy','missing','disabled','duplicate','foreign-cwd','lost-ack','tampered','extra-file','escaping-link','late-extra','catalog-error'])test(`captured native skill catalog: ${fault}`,async()=>{
  const cwd=mkdtempSync(join(tmpdir(),'hf-codex-skills-')),instructions=captureInstructions(join(cwd,'state'));
@@ -65,5 +65,42 @@ for(const fault of ['none','resumed','no-record','legacy','missing','disabled','
   assert.ok(!calls.some(c=>c.method==='thread/start'),'Unproven skill discovery cannot start the native thread');
   if(fault==='lost-ack')assert.equal(calls.length,1,'An uncertain root-setting write cannot be retried');
   if(['tampered','extra-file','escaping-link'].includes(fault))assert.equal(calls.length,0);
+ }
+});
+
+for(const fault of ['none','reused','rebuilt','tampered','extra-file','late-extra','duplicate','disabled'])test(`captured native skill copy for the Developer: ${fault}`,async()=>{
+ const cwd=mkdtempSync(join(tmpdir(),'hf-codex-dev-skills-')),instructions=captureInstructions(join(cwd,'state')),directory=join(cwd,'invocation');
+ mkdirSync(directory,{recursive:true});
+ const calls:string[]=[];let root='';
+ const listed=()=>readdirSync(root,{withFileTypes:true}).filter(entry=>entry.isDirectory()).map(entry=>entry.name).sort();
+ const skills=()=>listed().map(name=>({name,path:join(root,name,'SKILL.md'),enabled:true}));
+ const connection={async request<T>(method:string,params:Record<string,any>):Promise<T>{
+  calls.push(method);
+  if(method==='skills/extraRoots/set'){root=params.extraRoots[0];return {} as T;}
+  if(method==='skills/list'){
+   const found=skills();
+   if(fault==='tampered')writeFileSync(found[0]!.path,'Changed copied method');
+   if(fault==='extra-file')writeFileSync(join(root,found[0]!.name,'extra.md'),'Unmanifested file');
+   if(fault==='late-extra'){mkdirSync(join(root,'extra'));writeFileSync(join(root,'extra','SKILL.md'),'Unmanifested late method');}
+   if(fault==='duplicate')found.push({...found[0]!});
+   if(fault==='disabled')found[0]!.enabled=false;
+   return {data:[{cwd,errors:[],skills:found}]} as T;
+  }
+  return {thread:{id:'native-thread',cliVersion:'0.166.0'},model:testModel.modelId,reasoningEffort:'low'} as T;
+ }};
+ const options={binding:{cli:'codex',model:testModel.modelId,reasoning:'low'} as const,cwd,directory,role:'developer',prompt:'Assignment',instructions};
+ if(['none','reused','rebuilt'].includes(fault)){
+  await prepareCodexThread(connection,options);
+  const first=root,file=join(first,listed()[0]!,'SKILL.md'),before=statSync(file);
+  assert.ok(first.endsWith(join('codex-skills',instructions.revision)));
+  if(fault==='rebuilt')writeFileSync(file,'Changed before the next launch');
+  await prepareCodexThread(connection,options);
+  assert.equal(root,first);
+  assert.equal(readFileSync(file,'utf8'),readFileSync(join(instructions.directory,'skills',listed()[0]!,'SKILL.md'),'utf8'));
+  if(fault==='reused')assert.equal(statSync(file).ino,before.ino,'a matching copy is reused, not deleted and rewritten');
+  if(fault==='reused')assert.equal(statSync(file).mtimeMs,before.mtimeMs);
+ }else{
+  await assert.rejects(prepareCodexThread(connection,options),/skill|instruction|revision/i);
+  assert.ok(!calls.includes('thread/start'),'Unproven skill discovery cannot start the native thread');
  }
 });

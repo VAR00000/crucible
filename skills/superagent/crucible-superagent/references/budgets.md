@@ -16,11 +16,11 @@ With a limit set, the Orchestrator's planning turn names the limit and the spend
 
 ## At 80 % and at the limit
 
-At 80 % of a limit the dashboard shows a warning and watchers get a banner event. At the limit no new agent turn starts in that scope; running turns finish, and the goal is held for the owner with the spend so far and the reason.
+At 80 % of a limit the dashboard shows a warning that names the request, and watchers get a banner event. A request's own warning goes when the request ends. At the limit no new agent turn starts in that scope; running turns finish, and the goal is held for the owner under Needs you (**Cost budget reached**) with the spend so far and the reason. You get a `needs-owner` event for it; it has no answer to give, only the two ways out below.
 
 When you report a budget hold, name the recorded spend, the usage-unknown runs and the in-flight runs, and offer the owner two ways out:
 
-1. **Raise the limit and Re-check.** The owner raises the limit (`crucible setup budget --goal <limit> --day <limit>`, or `costBudgets` in `crucible.json`), then presses **Re-check** on the ticket or runs `crucible recheck --intake <goal>`. The held work resumes.
+1. **Raise the limit and Re-check.** The owner raises the limit (`crucible setup budget --goal <limit> --day <limit>`, or `costBudgets` in `crucible.json`), then Re-check runs (`crucible recheck --intake <goal>`). The held work resumes.
 2. **Stop.** The owner cancels the goal; delivered tickets stay delivered.
 
 Never raise a limit yourself, and never re-check a budget hold without the owner's new limit: the same limit holds again at once.

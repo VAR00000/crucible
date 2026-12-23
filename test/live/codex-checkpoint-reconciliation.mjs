@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 // Controlled transport fault at the real native checkpoint boundary. No model turn.
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,copyFileSync,existsSync} from 'node:fs';
@@ -7,11 +7,11 @@ import {homedir} from 'node:os';
 import {randomUUID,randomBytes,createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {connectCodex} from '../../src/codex-connection.ts';
-import {prepareCodexThread,persistCodexThread,validateCodexThreadDirectory} from '../../src/codex-session.ts';
-import {readCodexHooks} from '../../src/codex-hooks.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {launchContainedProcess,inspectWorkerJob} from '../../src/windows-job.ts';
+import {connectCodex} from '../../src/agents/codex-connection.ts';
+import {prepareCodexThread,persistCodexThread,validateCodexThreadDirectory} from '../../src/agents/codex-session.ts';
+import {readCodexHooks} from '../../src/agents/codex-hooks.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {launchContainedProcess,inspectWorkerJob} from '../../src/platform/windows-job.ts';
 import {writeNativeTestPolicy,verifyNativeTestPolicy} from './codex-test-policy.ts';
 import {writeGuardedPublicCodex,assertGuardedPublicCodex} from './codex-public-policy.ts';
 

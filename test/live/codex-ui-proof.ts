@@ -1,4 +1,4 @@
-export {observesCodexStatus,type CodexStatusExpectation} from '../../src/codex-ui.ts';
+export {observesCodexStatus,type CodexStatusExpectation} from '../../src/agents/codex-ui.ts';
 
 /** Inspect only the current composer, never an older rendered user message. */
 export function codexComposerContains(text:string,prompt:string):boolean{

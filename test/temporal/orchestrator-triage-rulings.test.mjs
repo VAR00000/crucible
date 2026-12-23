@@ -3,31 +3,38 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {ApplicationFailure} from '@temporalio/common';
 import {WorkflowUpdateStage} from '@temporalio/client';
-import {acceptance,answerOnce,fixtureTriageCommands as fixtureCommands,invariant,mechanism,noConflict,ruling,triageScenario} from './orchestrator-triage-case.mjs';
+import {acceptance,answerOnce,fixtureTriageCommands as fixtureCommands,mechanism,noConflict,ruling,triageScenario} from './orchestrator-triage-case.mjs';
 import {recordTicketDecision} from '../../src/temporal/triage-activities.mjs';
 
-test('orchestrator triage: a conservative ruling the reviewer clears is applied without the owner',{timeout:300_000},async t=>{
+test('orchestrator triage: a conservative ruling reaches the owner without a ruling review and applies once approved (#970)',{timeout:300_000},async t=>{
   const {result,triages,reviews,seen,developer}=await triageScenario(t,fixtureCommands);
   assert.equal(result.verification.pass,true,JSON.stringify(result.verification).slice(0,1500));
   assert.equal(triages.length,1);
   assert.equal(triages[0].stop,'replan');
   assert.equal(triages[0].recurringClass,mechanism);
-  assert.equal(reviews.length,1,'an independent reviewer judged the ruling');
-  assert.ok(seen.every(reports=>!reports.needs),'the owner was never asked');
+  assert.equal(reviews.length,0,'no ruling review runs');
+  assert.ok(seen.some(reports=>reports.needs?.ask),'the owner was asked');
   const [decided]=result.reports.decided;
   assert.equal(decided.title,'One accepted pubDate format');
   assert.equal(decided.status,'active');
-  assert.equal(decided.by,'orchestrator');
+  assert.equal(decided.by,'owner');
   assert.deepEqual(decided.impact.nowRejected,['two-digit years','named zones']);
   assert.deepEqual(decided.scope,ruling.scope);
-  assert.equal(decided.review.verdict,'no-conflict');
-  assert.deepEqual(decided.review.overrules,[],'the decision records which earlier findings it overrules');
+  assert.equal(decided.review,undefined);
   assert.match(decided.id,/^D-/);
   assert.equal(developer.length,3,'two rejections, then one repair under the rule');
-  assert.match(developer.at(-1),/Settled by Orchestrator \(conservative\), ruling 1 for "boundary: Feed pubDate parsing"/);
+  assert.match(developer.at(-1),/Settled by the owner, ruling 1 for "boundary: Feed pubDate parsing"/);
   assert.match(developer.at(-1),/Generate tests across the covered input class and its limits through the real entry point/);
-  assert.deepEqual(decided.review.citations,[invariant],'architecture invariant past the old excerpt was recognized');
-  assert.ok(result.reports.events.some(event=>event.stage==='Decided'&&/Orchestrator decided: One accepted pubDate format/.test(event.detail)));
+});
+
+test('a triage context recorded before 1.4.3 with triage.autoApply on still applies a reviewed conservative ruling (#970)',{timeout:300_000},async t=>{
+  const {result,triages,reviews,seen,developer}=await triageScenario(t,{...fixtureCommands,autoApply:'legacy-apply',passWhen:'Settled by Orchestrator'});
+  assert.equal(result.verification.pass,true,JSON.stringify(result.verification).slice(0,1500));
+  assert.equal(triages.length,1);
+  assert.equal(reviews.length,1,'the old independent review still runs');
+  assert.ok(seen.every(reports=>!reports.needs),'the owner was never asked');
+  assert.equal(result.reports.decided[0].by,'orchestrator');
+  assert.match(developer.at(-1),/Settled by Orchestrator \(conservative\), ruling 1/);
 });
 
 test('orchestrator triage: a weakening ruling becomes one owner question, answered by hold and answer id',{timeout:300_000},async t=>{
@@ -35,7 +42,7 @@ test('orchestrator triage: a weakening ruling becomes one owner question, answer
     decision:{...ruling,nowAccepted:['Release requests missing a previously required date']},
     passWhen:'Settled by the owner, ruling 1',drive:answerOnce(suggestions=>suggestions.find(item=>item.recommended))});
   assert.equal(result.verification.pass,true,JSON.stringify(result.verification).slice(0,1500));
-  assert.equal(reviews.length,1,'an independent review comes before the owner can apply the change');
+  assert.equal(reviews.length,0,'no ruling review runs (#970)');
   const asked=seen.find(reports=>reports.needs?.ask).needs;
   assert.equal(asked.kind,'replan');
   assert.match(asked.ask.why,/newly accepts/);

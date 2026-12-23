@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {cpSync,existsSync,mkdtempSync,mkdirSync,readdirSync,readFileSync,writeFileSync,appendFileSync} from 'node:fs';
@@ -9,18 +9,18 @@ import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {FactoryStore} from '../src/store.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
-import {captureNativeInput} from '../src/native-journal.ts';
-import {codexInstructionObserver,codexInstructionBoundary} from '../src/codex-instructions.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
+import {captureNativeInput} from '../src/agents/native-journal.ts';
+import {codexInstructionObserver,codexInstructionBoundary} from '../src/agents/codex-instructions.ts';
 
 for(const mode of ['idle','loaded','unchanged','root-active','child-active','human-during-read','human-during-append','lost-ack','effective-lost-ack','owner-change','tampered','catalog-lost-ack','human-during-catalog'])
 test(`Codex idle guidance supply preserves execution and uncertainty: ${mode}`,async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-codex-refresh-')),install=join(root,'install'),state=join(root,'state');
  mkdirSync(install);mkdirSync(state);execFileSync('git',['init','-b','main'],{cwd:root,windowsHide:true,stdio:'ignore'});
  for(const folder of ['src','prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});
- const {captureInstructions}=await import(pathToFileURL(join(install,'src/engineering-skills.ts')).href);
- const {codexInstructionRefresh}=await import(pathToFileURL(join(install,'src/codex-instruction-refresh.ts')).href);
+ const {captureInstructions}=await import(pathToFileURL(join(install,'src/contracts/engineering-skills.ts')).href);
+ const {codexInstructionRefresh}=await import(pathToFileURL(join(install,'src/frontend/codex-instruction-refresh.ts')).href);
  const old=captureInstructions(state),store=new FactoryStore(join(state,'factory.sqlite'));let factory:ReturnType<typeof openNativeFactory>|undefined;
  try{
   store.registerProject({id:'p',repo:root,target:'main',checks:[]});
@@ -32,7 +32,7 @@ test(`Codex idle guidance supply preserves execution and uncertainty: ${mode}`,a
   factory=openNativeFactory(binding);
   let observer:ReturnType<typeof codexInstructionObserver>|undefined,journal:string|undefined;
   if(mode==='effective-lost-ack'||mode==='loaded'){
-   journal=join(root,'rollout.jsonl');const prompt=(await import(pathToFileURL(join(install,'src/engineering-skills.ts')).href)).nativeAgentPrompt(old);
+   journal=join(root,'rollout.jsonl');const prompt=(await import(pathToFileURL(join(install,'src/contracts/engineering-skills.ts')).href)).nativeAgentPrompt(old);
    const rows=[{type:'session_meta',payload:{id:session,cli_version:'0.166.0'}},
     {type:'response_item',payload:{type:'message',role:'developer',content:[{type:'input_text',text:prompt}],internal_chat_message_metadata_passthrough:{turn_id:'auto-compact-0',create_time:1793999456,
      content_item_kinds:['generic.developer_instructions'],content_item_metadata:[{provenance:{type:'developer_instructions',from_additional_requirements:false}}]}}},

@@ -11,14 +11,14 @@ import {DatabaseSync} from 'node:sqlite';
 import {test,type TestContext} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {FactoryStore} from '../src/store.ts';
-import {loadProject} from '../src/project.ts';
-import {recordSetupCheckResults} from '../src/setup-checks.ts';
-import {invocationTimeouts} from '../src/timeouts.ts';
-import {grantProjectStart,type ProjectStartGrant} from '../src/superagent-start.ts';
-import {superagentDefaults} from '../src/superagent-queue.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
-import {readDashboardProject} from '../src/dashboard-project.ts';
-import {testModel} from '../src/test-model.ts';
+import {loadProject} from '../src/project/project.ts';
+import {recordSetupCheckResults} from '../src/checks/setup-checks.ts';
+import {invocationTimeouts} from '../src/platform/timeouts.ts';
+import {grantProjectStart,type ProjectStartGrant} from '../src/superagent/superagent-start.ts';
+import {superagentDefaults} from '../src/superagent/superagent-queue.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
+import {readDashboardProject} from '../src/dashboard/dashboard-project.ts';
+import {testModel} from '../src/install/test-model.ts';
 import {cliDouble,fixtureGit} from './superagent-fixture.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
@@ -47,7 +47,7 @@ test('setup status distinguishes empty, existing code without checks, ready and 
 
   const result=run('--json');
   assert.equal(result.status,0,result.stderr||result.stdout);
-  const {readSetupStatus,formatSetupStatus}=await import('../src/setup-status.ts');
+  const {readSetupStatus,formatSetupStatus}=await import('../src/install/setup-status.ts');
   const read=(project?:string)=>readSetupStatus(state,project,{localAppData});
   const empty=await read();
   assert.equal(empty.repository.state,'empty');
@@ -163,7 +163,7 @@ test('setup status distinguishes empty, existing code without checks, ready and 
     queue.superagents.permissions('listener',['start'],[],{project:'sample',snapshot:{project:'sample'} as ProjectStartGrant});
     const connected=await read('sample');
     assert.equal(connected.superagent.owner.status,'missing');
-    assert.match(connected.superagent.owner.reason,/listener is connected but cannot act as owner.*in their own terminal.*dashboard Superagent page.*crucible setup decline owner/);
+    assert.match(connected.superagent.owner.reason,/listener is connected but cannot act as owner.*in their own terminal.*crucible setup decline owner/);
     queue.superagents.permissions('listener',['owner'],[],{project:'sample'});
     const owner=await read('sample');
     assert.equal(owner.superagent.owner.status,'done');
@@ -270,7 +270,7 @@ test('setup status requires a connected chat and a confirmed private origin for 
     store.registerProject(loadProject(file));
     goal=store.createIntake('remote-fixture','Write a fixture change.').id;
   }finally{store.close();}
-  const {readSetupStatus,formatSetupStatus}=await import('../src/setup-status.ts');
+  const {readSetupStatus,formatSetupStatus}=await import('../src/install/setup-status.ts');
   const status=()=>readSetupStatus(state,'remote-fixture',{localAppData:root});
   const read=async()=>(await status()).remoteWriters;
   assert.match((await read()).reason,/connected.*chat/i);
@@ -303,7 +303,7 @@ test('setup status requires a connected chat and a confirmed private origin for 
   const asking=(sessionId?:string)=>readSetupStatus(state,'remote-fixture',{localAppData:root,sessionIds:sessionId?[sessionId]:[]});
   const other=await asking('session-b');
   assert.equal(other.superagent.chat.status,'missing');
-  assert.match(other.superagent.chat.reason,/remote-listener go to another Claude Code chat.*superagent connect --session .* --as remote-listener/);
+  assert.match(other.superagent.chat.reason,/remote-listener go to another Claude Code chat.*superagent connect --as remote-listener/);
   assert.equal(other.superagent.agents.find(agent=>agent.name===actor.name)?.chatHere,false);
   assert.match(formatSetupStatus(other),/remote-listener · claude · chat connected \(another chat\)/);
   assert.doesNotMatch(JSON.stringify(other),/fixture-chat|session-a/,'the connected session stays private');
@@ -409,7 +409,7 @@ test('setup status verifies saved checks and recommends budgets for known models
   assert.deepEqual([verified.unverified,verified.results],[[],[{name:'passes',exitCode:0},{name:'added',exitCode:0}]]);
   assert.equal(readFileSync(output,'utf8'),'fail\npass\nadded\n');
   assert.deepEqual(checked.budgets.limits,{goal:{usd:3}});
-  assert.deepEqual(checked.budgets.recommendation,{goal:{usd:3,tokens:300_000},projectDay:{usd:10,tokens:1_000_000}});
+  assert.deepEqual(checked.budgets.recommendation,{goal:{usd:3},projectDay:{usd:10}});
 });
 
 test('setup recommends dollar limits for Claude roles and refuses a dollar limit it cannot price (#765)',t=>{
@@ -429,8 +429,8 @@ test('setup recommends dollar limits for Claude roles and refuses a dollar limit
   project('claude-haiku-5-5');
   const priced=status();
   assert.equal(priced.status,'missing');
-  // Opus 5.5 output at 20 USD per million tokens is the highest configured rate.
-  assert.deepEqual(priced.recommendation,{goal:{usd:3,tokens:150_000},projectDay:{usd:10,tokens:500_000}});
+  // No token count: it would have to guess how many of the tokens are cache reads (#1094).
+  assert.deepEqual(priced.recommendation,{goal:{usd:3},projectDay:{usd:10}});
   assert.deepEqual(priced.pricing,{estimated:true,unpriced:[],basis:['Anthropic API rates']});
   const saved=run(['setup','budget','--goal','usd:2','--day','usd:5','--project',repo]);
   assert.equal(saved.status,0,saved.stderr||saved.stdout);
@@ -486,7 +486,7 @@ test('setup status keeps readable sections when individual settings are invalid'
     queue.installSuperagent({name:'listener',project:'sample',tool:'claude',credential,tokenHash:'fixture',...superagentDefaults});
     queue.connectSuperagentChat({name:'listener',credential},'fixture-session');
   }finally{queue.close();}
-  const {readSetupStatus,formatSetupStatus}=await import('../src/setup-status.ts');
+  const {readSetupStatus,formatSetupStatus}=await import('../src/install/setup-status.ts');
   const read=()=>readSetupStatus(state,'sample',{localAppData:root});
   const valid=await read();
   assert.equal(valid.permissions.status,'done');
@@ -621,6 +621,19 @@ test('setup offers lint and coverage, saves coverage with setup coverage and ver
   const passing=status('--verify-checks').checks;
   assert.deepEqual(passing.results.find((result:{name:string})=>result.name==='coverage'),{name:'coverage',exitCode:0});
   assert.match(passing.reason,/Commit "crucible.json"/);
+
+  // The running-app check is offered once the project shows users something, until the owner sets it or turns it off.
+  writeFileSync(join(repo,'index.html'),'<h1>Sample</h1>');
+  execFileSync('git',['add','index.html'],{cwd:repo,stdio:'pipe'});
+  const kinds=()=>status().checks.suggestions.map((item:{kind:string})=>item.kind);
+  assert.deepEqual(kinds(),['lint','app evidence']);
+  const listed=spawnSync(process.execPath,[cli,'setup','status',repo,'--state',state],{cwd:repo,encoding:'utf8',env:{...process.env,LOCALAPPDATA:root}});
+  assert.match(listed.stdout,/Suggested app evidence · capture script · not set up: Write a script/);
+  const saved=JSON.parse(readFileSync(file,'utf8'));
+  for(const appEvidence of [{when:'off'},{executable:'node',args:['scripts/evidence.mjs'],paths:['index.html']}]){
+    writeFileSync(file,JSON.stringify({...saved,appEvidence}));
+    assert.deepEqual(kinds(),['lint']);
+  }
 });
 
 test('setup status says a request is not linked when the remote has a tracker but the project keeps tickets local (public #47)',async t=>{
@@ -635,7 +648,7 @@ test('setup status says a request is not linked when the remote has a tracker bu
   git('-c','user.name=t','-c','user.email=t@example.com','commit','-m','Configure Crucible');
   t.mock.method(process,'cwd',()=>repo);
   useGlobalConfig(t,join(root,'global.json'));
-  const {readSetupStatus,formatSetupStatus}=await import('../src/setup-status.ts');
+  const {readSetupStatus,formatSetupStatus}=await import('../src/install/setup-status.ts');
   const status=await readSetupStatus(state,undefined,{localAppData:root});
   assert.equal(status.repository.tracker.status,'declined');
   assert.match(status.repository.tracker.reason,/remote supports azure-devops.*not linked.*"tracker".*--issue/s);
@@ -661,7 +674,7 @@ test('setup status checks an Azure DevOps binding at bind time: the work item ty
     t.after(()=>previous===undefined?delete process.env[key]:process.env[key]=previous);
   }
   process.env.AZ_EXECUTABLE=env.AZ_EXECUTABLE;process.env.FAKE_TRACKER_LOG=env.FAKE_TRACKER_LOG;
-  const {readSetupStatus}=await import('../src/setup-status.ts');
+  const {readSetupStatus}=await import('../src/install/setup-status.ts');
   process.env.FAKE_AZ_TYPES='Epic,Feature,Product Backlog Item,Task,Bug';
   const scrum=await readSetupStatus(state,undefined,{localAppData:root});
   assert.match(scrum.repository.tracker.reason,/creates Product Backlog Item work items/);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {namesCandidate} from '../src/source-verdict.ts';
+import {namesCandidate} from '../src/checks/source-verdict.ts';
 
 test('a verdict may name the candidate by a short unambiguous hash prefix',()=>{
  const candidate='85047a0fcfd4df419118798712af182870b29331';

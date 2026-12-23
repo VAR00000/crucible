@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {acceptanceBodyHash,acceptanceHash,acceptanceSection,planAcceptanceUpdate} from '../src/acceptance-checklist.ts';
+import {acceptanceBodyHash,acceptanceHash,acceptanceSection,planAcceptanceUpdate} from '../src/checks/acceptance-checklist.ts';
 
 test('a checkbox outside the registered acceptance section is part of the original prose',()=>{
   const items=[{text:'Export CSV',met:true}];

@@ -2,8 +2,18 @@
 paths-ignore:
   # Test code runs only on developer machines and CI runners against fixtures it creates.
   - test
+  # Vendored third-party skills are kept byte-identical to their pinned upstream release (pin.json / bundle.json blob hashes).
+  # Report their alerts upstream and update the pin instead of editing them here.
+  - skills/third-party
 query-filters:
   - exclude:
       # Check-then-use races on local files. Crucible is a single-user local tool: every path it touches
       # belongs to the owner, so another account cannot win such a race. Re-enable if that changes.
       id: js/file-system-race
+  - exclude:
+      # "Outbound request depends on file data". Every flagged request goes to a fixed host or to loopback with
+      # redirects refused: the dashboard health check (127.0.0.1, port from Crucible's own state), the local Codex
+      # app server (ws://127.0.0.1 only, token from its own file), api.github.com Actions reads (repository name from
+      # project config, validated as owner/name in src/checks/ci-check.ts) and upstream.json pins. Re-enable if a request
+      # ever takes its host or URL from a file, including a target repository's crucible.json.
+      id: js/file-access-to-http

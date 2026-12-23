@@ -1,6 +1,6 @@
 import {closeSync,lstatSync,openSync,readdirSync,readFileSync,readSync,realpathSync} from 'node:fs';
 import {dirname,join} from 'node:path';
-import {openReadOnlyDatabase} from '../src/sqlite-read-only.ts';
+import {openReadOnlyDatabase} from '../src/platform/sqlite-read-only.ts';
 
 export const auditFailure='ERR_FIXTURE_CONSISTENCY';
 
@@ -63,27 +63,44 @@ function isSqliteLocked(error:unknown){
   return primaryCode===5||primaryCode===6; // SQLITE_BUSY / SQLITE_LOCKED, including extended codes.
 }
 
+/** A read-only connection could not recover or index a WAL: SQLITE_READONLY_* on Windows, SQLITE_CANTOPEN when it cannot create the -shm. */
+function isSqliteReadOnly(error:unknown){
+  if(!(error instanceof Error)||!('errcode' in error)||typeof error.errcode!=='number')return false;
+  const primaryCode=error.errcode&0xff;
+  return primaryCode===8||primaryCode===14;
+}
+
 async function auditSuiteDirectories(paths:string[],excluded:ReadonlyMap<string,string>){
   const address=process.env.HERDR_FACTORY_TEST_TEMPORAL_ADDRESS,namespace=process.env.HERDR_FACTORY_TEST_TEMPORAL_NAMESPACE;
   const problems=new Set<string>(),checkedWatchers=new Set<string>();
+  const audit=async(state:string,database:string,kind:StateStore['kind'],copiedState:boolean)=>{
+    if(kind==='watcher'&&checkedWatchers.has(state)||kind==='sqlite'&&!hasFactorySchema(database,copiedState))return;
+    // The preload must leave execution modules available for tests to mock before their first import.
+    const {auditStateConsistency}=await import('../src/install/consistency-audit.ts');
+    const {FactoryStore}=await import('../src/store.ts');
+    const store=kind==='sqlite'?new FactoryStore(database,{readOnly:true,copiedState,readTimeout:busyTimeout}):undefined;
+    try{
+      const {findings,watcherReadError}=await auditStateConsistency(state,store,{offline:!address||!namespace,address,namespace});
+      checkedWatchers.add(state);
+      for(const finding of findings)problems.add(finding.line);
+      if(watcherReadError){
+        const {path,error}=watcherReadError;
+        const reason=error instanceof Error?error.message:String(error);
+        problems.add(isSqliteLocked(error)?`audit skipped: ${path} locked`:`audit failed: ${path} unreadable: ${reason}`);
+      }
+    }finally{store?.close();}
+  };
   for(const path of paths)for(const {state,path:database,kind} of fixtureStores(path,excluded)){
     const copiedState=releaseBackup.test(database);
     try{
-      if(kind==='watcher'&&checkedWatchers.has(state)||kind==='sqlite'&&!hasFactorySchema(database,copiedState))continue;
-      // The preload must leave execution modules available for tests to mock before their first import.
-      const {auditStateConsistency}=await import('../src/consistency-audit.ts');
-      const {FactoryStore}=await import('../src/store.ts');
-      const store=kind==='sqlite'?new FactoryStore(database,{readOnly:true,copiedState,readTimeout:busyTimeout}):undefined;
-      try{
-        const {findings,watcherReadError}=await auditStateConsistency(state,store,{offline:!address||!namespace,address,namespace});
-        checkedWatchers.add(state);
-        for(const finding of findings)problems.add(finding.line);
-        if(watcherReadError){
-          const {path,error}=watcherReadError;
-          const reason=error instanceof Error?error.message:String(error);
-          problems.add(isSqliteLocked(error)?`audit skipped: ${path} locked`:`audit failed: ${path} unreadable: ${reason}`);
-        }
-      }finally{store?.close();}
+      try{await audit(state,database,kind,copiedState);}
+      catch(error){
+        // A database whose writer was killed keeps a WAL that a read-only connection must not recover: on Windows that
+        // fails with SQLITE_READONLY (#968). Its writer is gone at cleanup, so read it as an offline copy, which reads the
+        // WAL into private memory and writes nothing.
+        if(copiedState||!isSqliteReadOnly(error))throw error;
+        await audit(state,database,kind,true);
+      }
     }catch(error){problems.add(isSqliteLocked(error)?`audit skipped: ${database} locked`:String(error));}
   }
   if(problems.size)throw Error(auditFailure+'\n'+[...problems].join('\n'));

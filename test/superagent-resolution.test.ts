@@ -4,8 +4,8 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
-import {recordOwnerHold} from '../src/superagent-actions.ts';
-import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
+import {recordOwnerHold} from '../src/superagent/superagent-actions.ts';
+import {hashSuperagentToken,superagentDefaults} from '../src/superagent/superagent-queue.ts';
 import {cliDouble,fixture} from './superagent-fixture.ts';
 
 function claimedHold(t:TestContext){
@@ -29,7 +29,8 @@ function claimedHold(t:TestContext){
   const waitArgs=(name:string)=>['watch','wait','--name',name,'--timeout','0','--no-detector-check'];
   const claim=command('claim');
   assert.equal(claim.status,0,claim.stderr);
-  const input=join(state,'decision.json');
+  const input=join(state,'decision.json'),recheck=join(state,'recheck.json');
+  writeFileSync(recheck,JSON.stringify({answer:'recheck',reason:'Check again.'}));
   writeFileSync(input,JSON.stringify({answer:'option-two',reason:'Use the other option.'}));
   const record=()=>recordOwnerHold(state,'goal','outcome','H1','ticket');
   const decision='Use the fixture format.';
@@ -38,19 +39,19 @@ function claimedHold(t:TestContext){
     const log=superagents.log().find(row=>row.event===id&&row.result==='handled')!;
     return {actor:log.superagent,at:log.time,decision};
   }
-  return {id,command,observe,record,resolve,input,
+  return {id,command,observe,record,resolve,input,recheck,
     wait:()=>run(waitArgs(name),name),waitAsOther:()=>cliDouble(state,{},otherSecret,queue.state)(waitArgs(other),other)};
 }
 
 test('answer, recheck and complete report who resolved a claimed hold',t=>{
-  const {command,input,record,resolve,observe}=claimedHold(t);
+  const {command,input,recheck,record,resolve,observe}=claimedHold(t);
   const recordAnswer=record();
   const inFlight=command('answer',input);
   assert.equal(inFlight.status,1,inFlight.stdout);
   assert.match(inFlight.stderr,/This event is being handled by owner since /);
   observe(false);
   const resolution=resolve(recordAnswer);
-  for(const [action,...args] of [['answer',input],['recheck','--reason','Check again.'],['complete','--reason','Checked.']] as const){
+  for(const [action,...args] of [['answer',input],['answer',recheck],['complete','--reason','Checked.']] as const){
     const result=command(action,...args);
     assert.equal(result.status,1,result.stdout);
     assert.ok(result.stderr.includes(`Already resolved by ${resolution.actor} at ${resolution.at}: ${resolution.decision}`),result.stderr);

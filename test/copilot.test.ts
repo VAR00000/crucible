@@ -1,13 +1,13 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { copilotCommand, copilotIntakeCommand } from '../src/copilot.ts';
-import { copilotSessionArgs } from '../src/copilot-session.ts';
-import { captureInstructions } from '../src/engineering-skills.ts';
-import { roleInvocationPolicy } from '../src/role-invocation-policy.ts';
-import { loadProject } from '../src/project.ts';
+import { copilotCommand, copilotIntakeCommand } from '../src/agents/copilot.ts';
+import { copilotSessionArgs } from '../src/agents/copilot-session.ts';
+import { captureInstructions } from '../src/contracts/engineering-skills.ts';
+import { roleInvocationPolicy } from '../src/guard/role-invocation-policy.ts';
+import { loadProject } from '../src/project/project.ts';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
@@ -91,6 +91,17 @@ test('resuming a native conversation preserves its Copilot model and reasoning s
   assert.ok(!args.includes('--reasoning-effort'),'Resume must not combine a forced model with retained incompatible reasoning');
   assert.ok(!args.includes('--disable-builtin-mcps'),'The foreground keeps native integrations');
   assert.ok(!args.includes('--disable-mcp-server'),'The foreground keeps user-configured integrations');
+});
+
+test('the default Copilot command is the one this platform installs',t=>{
+  const previous=process.env.COPILOT_EXECUTABLE;
+  delete process.env.COPILOT_EXECUTABLE;
+  t.after(()=>{if(previous!==undefined)process.env.COPILOT_EXECUTABLE=previous;});
+  const snapshot=captureInstructions(mkdtempSync(join(tmpdir(),'crucible-copilot-default-')));
+  const job={id:'job',outcome:'Fixture',effect:'change' as const,instructions:snapshot,acceptance:['done'],
+    workspace:{path:process.cwd(),branch:'factory/fixture',base:'a'.repeat(40)}};
+  const launch=copilotCommand('developer',job as never,{id:'fixture',repo:process.cwd(),target:'main',checks:[]});
+  assert.equal(launch.executable,process.platform==='win32'?'copilot.exe':'copilot');
 });
 
 test('role presets reach developer, verifier and both orchestrator launch paths',()=>{

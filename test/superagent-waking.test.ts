@@ -1,20 +1,45 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {launchFixtureSync} from './fixture-process.ts';
-import {existsSync,mkdtempSync,readFileSync,readdirSync,rmSync,watch,writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {test as nodeTest,type TestContext} from 'node:test';
+import {chmodSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,symlinkSync,watch,writeFileSync} from 'node:fs';
+import {homedir,tmpdir} from 'node:os';
+import {delimiter,join} from 'node:path';
+import {test,type TestContext} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {processIdentity} from '../src/process-identity.ts';
+import {setTimeout as delay} from 'node:timers/promises';
+import {linuxJobDirectory} from '../src/platform/linux-job.ts';
+import {linuxProcessEnded,readLinuxProcess} from '../src/platform/linux-process-identity.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 import {FactoryStore} from '../src/store.ts';
-import {WatchDelivery} from '../src/watch-delivery.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
-import {bindSuperagentWake,stopOwnedProcess} from '../src/windows-job.ts';
+import {WatchDelivery} from '../src/superagent/watch-delivery.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
+import {bindSuperagentWake,stopOwnedProcess} from '../src/platform/windows-job.ts';
 import {requireHookFixtureRoot} from './watch-fixtures.ts';
-// Automatic superagent waking is a Windows operation. Off Windows every test here reports that reason as its skip.
-const windowsOperation=process.platform!=='win32'&&'Automatic superagent waking is a Windows operation; Linux supports development only';
-const test=(windowsOperation?((name:string)=>nodeTest(name,{skip:windowsOperation},()=>{})):nodeTest) as typeof nodeTest;
+import {registerProject} from './superagent-fixture.ts';
+const linux=process.platform==='linux';
+const linuxTest=(name:string,run:(t:TestContext)=>void|Promise<void>)=>test(name,{skip:!linux&&'Linux twin of the Windows launcher and containment checks'},run);
+
+/** Linux launchers need owner-only parents, which the shared temporary directory never has. */
+function privateDirectory(t:TestContext){
+  const directory=mkdtempSync(join(homedir(),'.crucible-test-launcher-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  return directory;
+}
+function script(path:string,content:string){writeFileSync(path,content);chmodSync(path,0o755);return path;}
+/** Linux: a script stands in for the harness, since a CI Node can live below a world-writable tool cache. */
+const nodeLauncher=(t:TestContext)=>linux
+  ?script(join(privateDirectory(t),'agent'),'#!/bin/sh\nexec \''+process.execPath+'\' "$@"\n')
+  :process.execPath;
+/** A launcher `--launcher auto` can find: Windows searches the working directory, Linux only PATH. */
+function discoverable(t:TestContext,state:string){
+  if(!linux){
+    writeFileSync(join(state,'codex.exe'),'An executable discovery marker. It is never invoked.');
+    return {};
+  }
+  const directory=privateDirectory(t);
+  for(const name of ['codex','claude','copilot'])script(join(directory,name),'#!/bin/sh\nexit 1\n');
+  return {PATH:directory+delimiter+process.env.PATH};
+}
 
 const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 const launcherSource=String.raw`
@@ -177,11 +202,11 @@ function fixture(t:TestContext){
     '  fence(); writeFileSync('+JSON.stringify(receipt)+',JSON.stringify({goal,outcome,hold,key,decision,actor}),{flag:"wx"});\n}'+
     'export async function requestTemporalControl(_store, goal) { return {goal,cancelled:true}; }';
   writeFileSync(preload,aclTraceSource+'import {registerHooks} from "node:module";\nregisterHooks({resolve(specifier,context,next){\n'+
-    '  if(specifier==="./temporal-delegation.ts"&&context.parentURL.endsWith("/src/cli.ts"))\n'+
+    '  if(specifier.endsWith("/temporal-delegation.ts")&&context.parentURL.endsWith("/src/cli.ts"))\n'+
     '    return {url:'+JSON.stringify('data:text/javascript,'+encodeURIComponent(`
       export function processTemporalConsoleTurn(){throw Error('Unexpected planning dispatch');}
       export function delegateSelectedTemporalIntake(){throw Error('Unexpected goal dispatch');}`))+',shortCircuit:true};\n'+
-    '  if(specifier==="./temporal-assignment-status.ts"&&/\\/src\\/(?:superagent-)?cli\\.ts$/.test(context.parentURL))\n'+
+    '  if(specifier.endsWith("/temporal-assignment-status.ts")&&/\\/src\\/(?:superagent\\/superagent-)?cli\\.ts$/.test(context.parentURL))\n'+
     '    return {url:'+JSON.stringify('data:text/javascript,'+encodeURIComponent(workflow))+',shortCircuit:true};\n'+
     '  return next(specifier,context);\n}});');
   const queue=new WatchQueue(state,{busyMs:750});
@@ -193,10 +218,11 @@ function fixture(t:TestContext){
     rmSync(state,{recursive:true,force:true});
     rmSync(home,{recursive:true,force:true});
   });
+  const launcher=nodeLauncher(t);
   const run=(args:string[],tail:string[]=[],env:NodeJS.ProcessEnv={})=>launchFixtureSync(process.execPath,['--no-warnings','--import',pathToFileURL(preload).href,cli,...args,'--state',state,...(tail.length?['--',...tail]:[])],
     {cwd:state,env:{...process.env,...profile,...env}});
   const install=(name:string,mode:string,limits:string[]=[])=>{
-    const result=run(['superagent','install',name,'--tool','codex','--launcher',process.execPath,'--launcher-cwd',state,
+    const result=run(['superagent','install',name,'--tool','codex','--launcher',launcher,'--launcher-cwd',state,
       '--launcher-protocol','--json',...limits],[script,mode,state,cli,pathToFileURL(preload).href,skill]);
     assert.equal(result.status,0,result.diagnostic);
     return JSON.parse(result.stdout) as {tokenFile:string};
@@ -236,10 +262,21 @@ function fixture(t:TestContext){
     return queue.superagents.snapshot(clock.now).events.find(item=>item.event.goal===goal)!.event.id;
   };
   const waking=(name='lookout')=>queue.superagents.snapshot(clock.now).registrations.find(row=>row.name===name)!.superagent!.waking!;
-  return {state,queue,delivery,clock,run,install,entries,waitFor,banner,hold,receipt,waking};
+  return {state,home,queue,delivery,clock,run,install,entries,waitFor,banner,hold,receipt,waking};
 }
 
-function restrictWakeMarker(pid:number,access:'unreadable'|'wrong identity'){
+function restrictWakeMarker(t:TestContext,pid:number,access:'unreadable'|'wrong identity'){
+  if(linux){
+    // The Linux marker is a file in the job directory. A directory in its place cannot be read, even by root.
+    const file=join(linuxJobDirectory(),'superagent-wake-'+pid+'.json');
+    assert.ok(existsSync(file));
+    const run=(JSON.parse(readFileSync(file,'utf8')) as {run:string}).run;
+    rmSync(file);
+    t.after(()=>rmSync(file,{recursive:true,force:true}));
+    if(access==='unreadable')mkdirSync(file);
+    else writeFileSync(file,JSON.stringify({identity:'0',run}));
+    return;
+  }
   const marker='Local\\crucible-superagent-wake-'+pid;
   const script=access==='unreadable'?`
     $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting('${marker}', 'ReadPermissions, ChangePermissions')
@@ -287,7 +324,7 @@ for(const access of ['readable','unreadable','wrong identity'] as const)test(
     assert.ok(wake?.pid&&wake.identity);
     assert.throws(()=>bindSuperagentWake(wake.id,wake.pid!,String(BigInt(wake.identity!)-1n)),/wake root changed/i);
     assert.equal(f.run(ownerCommand).status,0,'the fixture owner shell can cancel during the wake');
-    if(access!=='readable')restrictWakeMarker(wake.pid,access);
+    if(access!=='readable')restrictWakeMarker(t,wake.pid,access);
     assert.equal(f.run(ownerCommand).status,0,'an unrelated wake marker does not restrict the owner shell');
   }finally{
     writeFileSync(join(f.state,'owner-tested'),'');
@@ -511,6 +548,100 @@ test('consecutive launcher failures pause and escalate across hours and supervis
   assert.equal(f.queue.superagents.snapshot(f.clock.now).events.find(row=>row.event.id===notice?.relatedEvent)?.status,'pending');
 });
 
+test('a failed wake says why, without credentials, and a reinstall with another launcher is what wakes from then on (#1090, #1091)',async t=>{
+  const f=fixture(t),settings=['--min-interval-seconds','1','--runs-per-hour','8'];
+  const failed=()=>JSON.parse(f.run(['superagent','log','--json']).stdout).filter((entry:{action:string;result:string})=>entry.action==='superagent wake'&&entry.result==='failed');
+  const token=readFileSync(f.install('lookout','fail',settings).tokenFile,'utf8').trim();
+  for(const label of ['one','two','three']){f.banner(label);await f.delivery.pump();f.clock.now+=1_000;}
+  assert.deepEqual(failed().map((entry:{decision:string})=>entry.decision),Array(3).fill('The launcher ended with exit code 9: [credential redacted].'));
+  assert.equal(f.waking().pausedReason,'The superagent launcher reached 3 consecutive wake failures. The launcher ended with exit code 9: [credential redacted].');
+  // Another launcher starts its own count: its first failure does not pause it.
+  f.install('lookout','fail');
+  f.banner('again');
+  await f.delivery.pump();
+  f.clock.now+=1_000;
+  assert.deepEqual([failed().length,f.waking().pausedReason],[4,null]);
+  f.install('lookout','session',['--runs-per-day','9']);
+  assert.deepEqual([f.waking().pausedReason,f.waking().limits.runsPerDay,f.waking().limits.runsPerHour],[null,9,8],'the limits that were not named stay');
+  assert.equal(readFileSync(f.install('lookout','session').tokenFile,'utf8').trim(),token,'the identity stays');
+  f.banner('four');
+  await f.delivery.pump();
+  assert.ok(f.waking().session,'the new launcher opened its session');
+  assert.equal(failed().length,4);
+});
+
+test('a superagent without a launcher is woken once it is installed again with one (#1090)',async t=>{
+  const f=fixture(t),plain=f.run(['superagent','install','lookout','--tool','codex','--json']);
+  assert.equal(plain.status,0,plain.diagnostic);
+  f.banner('before');
+  await f.delivery.pump();
+  assert.equal(f.entries().length,0);
+  f.install('lookout','session',['--min-interval-seconds','1']);
+  await f.delivery.pump();
+  assert.ok(f.entries().some(entry=>entry.kind==='launch'),'the event that waited for a listener wakes it now');
+  assert.ok(f.waking().session);
+});
+
+test('the end of a run on the old launcher does not pause the corrected one (#1090)',async t=>{
+  const f=fixture(t);
+  f.install('lookout','hang',['--max-run-seconds','30']);
+  f.banner('hang');
+  const active=f.delivery.pump();
+  await f.waitFor(active,'descendant startup',rows=>rows.find(entry=>entry.kind==='descendant'));
+  f.queue.changeSuperagentLauncher('lookout',{executable:process.execPath,cwd:f.state,args:['corrected'],protocol:true},{},f.clock.now+1_000);
+  f.clock.now+=30_000;
+  await f.delivery.pump();
+  await active;
+  assert.equal(f.waking().pausedReason,null);
+  assert.equal(f.queue.superagents.launcherFolder('lookout'),f.state,'the folder it is woken in');
+});
+
+linuxTest('a helper that Copilot leaves running holds neither a finished nor a failed wake (#1091)',async t=>{
+  const f=fixture(t),directory=privateDirectory(t),home=join(directory,'copilot-home');
+  const program=join(directory,'copilot.cjs');
+  writeFileSync(program,`
+    const {appendFileSync,existsSync,mkdirSync}=require('node:fs'),{join}=require('node:path');
+    const at=name=>process.argv[process.argv.indexOf(name)+1],folder=join(process.env.COPILOT_HOME,'session-state',at('--session-id'));
+    require('node:child_process').spawn('/bin/sleep',['20'],{stdio:['ignore','ignore','inherit'],detached:true}).unref();
+    if(process.argv[2]==='bad'){console.error('error: unknown option bad');process.exitCode=2;}
+    else{
+      mkdirSync(folder,{recursive:true});
+      if(!existsSync(join(folder,'events.jsonl')))appendFileSync(join(folder,'events.jsonl'),JSON.stringify({type:'session.start',data:{sessionId:at('--session-id')}})+'\\n');
+      appendFileSync(join(folder,'events.jsonl'),JSON.stringify({type:'user.message',data:{content:at('--prompt')}})+'\\n');
+    }`);
+  const copilot=script(join(directory,'copilot'),`#!/bin/sh\nexec '${process.execPath}' '${program}' "$@"\n`);
+  const before=process.env.COPILOT_HOME;
+  process.env.COPILOT_HOME=home;
+  t.after(()=>{if(before===undefined)delete process.env.COPILOT_HOME;else process.env.COPILOT_HOME=before;});
+  const queue=f.queue,delivery=new WatchDelivery(queue,{now:()=>f.clock.now,env:{...process.env,LOCALAPPDATA:f.home,USERPROFILE:f.home,COPILOT_HOME:home}});
+  t.after(()=>delivery.stop());
+  const install=(mode:string)=>{
+    const result=f.run(['superagent','install','pilot','--tool','copilot','--launcher',copilot,'--launcher-cwd',f.state,'--min-interval-seconds','1','--json'],[mode],{COPILOT_HOME:home});
+    assert.equal(result.status,0,result.diagnostic);
+  };
+  for(const [mode,result] of [['good','finished'],['bad','failed']] as const){
+    install(mode);
+    f.banner(mode);
+    const started=performance.now();
+    await delivery.pump();
+    assert.ok(performance.now()-started<10_000,'the wake waited for the helper');
+    const wake=queue.superagents.log().find(entry=>entry.action==='superagent wake');
+    assert.deepEqual([wake?.result,wake?.decision],[result,mode==='bad'?'The launcher ended with exit code 2: error: unknown option bad.':null]);
+    f.clock.now+=2_000;
+  }
+});
+
+test('a refused skill refresh leaves the launcher as it is (#1090)',async t=>{
+  const f=fixture(t);
+  f.install('lookout','session');
+  const instructions=join(f.home,'.codex','AGENTS.md');
+  writeFileSync(instructions,readFileSync(instructions,'utf8').replace('<!-- Crucible superagent -->','$&\nMy own line.'));
+  const refused=f.run(['superagent','install','lookout','--tool','codex','--launcher',nodeLauncher(t),'--launcher-cwd',f.home]);
+  assert.equal(refused.status,1);
+  assert.match(refused.stderr,/local changes/);
+  assert.equal(f.queue.superagents.launcherFolder('lookout'),f.state);
+});
+
 test('a wake past its maximum is stopped with its descendants and escalated',async t=>{
   const f=fixture(t);
   f.install('lookout','hang',['--max-run-seconds','30']);
@@ -555,9 +686,8 @@ test('a killed claimant escalates at its handling deadline under the injected cl
 });
 
 test('install resolves the selected native launcher to a fixed executable before the first wake',t=>{
-  const f=fixture(t),executable=join(f.state,'codex.exe');
-  writeFileSync(executable,'An executable discovery marker. It is never invoked.');
-  const result=f.run(['superagent','install','lookout','--tool','codex','--launcher','auto','--json'],['--skip-git-repo-check']);
+  const f=fixture(t),env=discoverable(t,f.state);
+  const result=f.run(['superagent','install','lookout','--tool','codex','--launcher','auto','--json'],['--skip-git-repo-check'],env);
   assert.equal(result.status,0,result.stderr);
   assert.deepEqual(f.queue.list().map(row=>[row.name,row.method]),[['lookout','superagent']]);
   assert.deepEqual(f.waking().limits,{minIntervalMs:60_000,runsPerHour:6,runsPerDay:24,maxRunMs:900_000});
@@ -566,8 +696,9 @@ test('install resolves the selected native launcher to a fixed executable before
 
 test('every skill install or watcher registration example preserves the selected project',t=>{
   const f=fixture(t),project='chosen-project';
+  registerProject(f.state,project);
   const directory=fileURLToPath(new URL('../skills/superagent/',import.meta.url));
-  writeFileSync(join(f.state,'codex.exe'),'Launcher discovery marker. It is never invoked.');
+  const env=discoverable(t,f.state);
   const examples=readdirSync(directory,{recursive:true,withFileTypes:true}).filter(file=>file.name.endsWith('.md')).flatMap(file=>
     [...readFileSync(join(file.parentPath,file.name),'utf8').matchAll(/crucible (superagent install|watch register) ([^\r\n`]+)/g)]
       .map(match=>[match[1]!,match[2]!] as const));
@@ -581,7 +712,7 @@ test('every skill install or watcher registration example preserves the selected
         .replace(/^<?(?:state directory|working directory)>?$/,f.state));
     const delimiter=args.indexOf('--'),flags=delimiter<0?args:args.slice(0,delimiter),tail=delimiter<0?[]:args.slice(delimiter+1);
     if(flags.includes('--state'))flags.splice(flags.indexOf('--state'),2);
-    const result=f.run([...command.split(' '),...flags],tail);
+    const result=f.run([...command.split(' '),...flags],tail,env);
     assert.equal(result.status,0,result.stderr);
     assert.equal(f.queue.list().find(row=>row.name===name)?.project,project,command+' '+example);
   }
@@ -670,4 +801,44 @@ test('a busy queue during session open preserves the session at wake settlement'
   assert.ok(blocked);
   assert.equal(f.waking().session,f.entries()[0]?.session);
   assert.equal(f.queue.superagents.registrations()[0]?.lastWakeResult,'finished');
+});
+
+linuxTest('install refuses a launcher that another account could replace',t=>{
+  const f=fixture(t),launcher=script(join(f.state,'agent'),'#!/bin/sh\nexit 0\n');
+  const result=f.run(['superagent','install','lookout','--tool','codex','--launcher',launcher,'--launcher-protocol','--json']);
+  assert.equal(result.status,1,result.stdout);
+  assert.match(result.stderr,/Choose a launcher that only you or root can change/);
+  assert.doesNotMatch(result.stderr,/Windows|PowerShell|\.exe/);
+  assert.deepEqual(f.queue.list(),[]);
+});
+
+linuxTest('an npm-style launcher wakes when the dashboard PATH has no Node, with the session bus its sign-in needs',async t=>{
+  const f=fixture(t),directory=privateDirectory(t),seen=join(f.state,'seen.json');
+  const launcher=script(join(directory,'agent'),'#!/usr/bin/env node\n'+
+    'require("node:fs").writeFileSync('+JSON.stringify(seen)+',JSON.stringify([process.env.DBUS_SESSION_BUS_ADDRESS,process.env.XDG_RUNTIME_DIR]));\n'+
+    'console.log(JSON.stringify({session:require("node:crypto").randomUUID()}));\n');
+  const installed=f.run(['superagent','install','lookout','--tool','codex','--launcher',launcher,'--launcher-cwd',f.state,'--launcher-protocol','--json']);
+  assert.equal(installed.status,0,installed.stderr);
+  const bin=privateDirectory(t);
+  symlinkSync('/bin/sh',join(bin,'sh'));
+  const delivery=new WatchDelivery(f.queue,{env:{...process.env,PATH:bin,LOCALAPPDATA:f.home,USERPROFILE:f.home,
+    DBUS_SESSION_BUS_ADDRESS:'unix:path=/fixture/bus',XDG_RUNTIME_DIR:'/fixture'}});
+  t.after(()=>delivery.stop());
+  f.banner('wake');
+  await delivery.pump();
+  assert.equal(f.queue.superagents.registrations()[0]?.lastWakeResult,'finished');
+  assert.deepEqual(JSON.parse(readFileSync(seen,'utf8')),['unix:path=/fixture/bus','/fixture']);
+});
+
+linuxTest('a command wake stops a process that left its process group',async t=>{
+  const f=fixture(t),pidFile=join(f.state,'escaped.pid');
+  f.queue.register({name:'hook',wake:{method:'command',cwd:f.state,
+    command:{line:'setsid sleep 60 </dev/null >/dev/null 2>&1 & echo $! > escaped.pid; sleep 1'}}});
+  f.banner('wake');
+  await f.delivery.pump();
+  const pid=Number(readFileSync(pidFile,'utf8'));
+  const alive=()=>{const entry=readLinuxProcess(pid);return !linuxProcessEnded(entry);};
+  t.after(()=>{if(alive())process.kill(pid,'SIGKILL');});
+  for(const deadline=Date.now()+5_000;alive()&&Date.now()<deadline;)await delay(20);
+  assert.equal(alive(),false);
 });

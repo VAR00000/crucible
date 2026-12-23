@@ -7,9 +7,9 @@ import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {nativeDelegationSystemMessage} from '../src/native-delegation-policy.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {nativeModelPlugin} from '../src/native-worker-model.ts';
+import {nativeDelegationSystemMessage} from '../src/guard/native-delegation-policy.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {nativeModelPlugin} from '../src/agents/native-worker-model.ts';
 
 test('native delegation customization preserves tool and security rules while removing workload-size exclusions',()=>{
   const original='Keep tool permissions.\nFor all other reviews, audits, and summaries whose total evidence fits a single direct read, handle them directly; never delegate such work or split it by labeled area, angle, or subsystem, regardless of rigor or separate files.\n'
@@ -36,7 +36,7 @@ test('replacement processes retain captured delegation guidance after an install
   const policy=join(install,'prompts/roles/native-delegation-policy.json');
   const first={exclusions:['Old workload restriction.'],content:'Required independent contexts: policy A.'};
   writeFileSync(policy,JSON.stringify(first));
-  const module=pathToFileURL(join(install,'src/engineering-skills.ts')).href;
+  const module=pathToFileURL(join(install,'src/contracts/engineering-skills.ts')).href;
   const capture=()=>JSON.parse(execFileSync(process.execPath,['--input-type=module','-e',
     `import {captureInstructions} from ${JSON.stringify(module)}; console.log(JSON.stringify(captureInstructions(process.argv[1])));`,join(root,'state')],{encoding:'utf8'}));
   const before=capture();
@@ -44,7 +44,7 @@ test('replacement processes retain captured delegation guidance after an install
   const after=capture();
   assert.notEqual(before.revision,after.revision,'A policy update must change the captured instruction revision');
   const render=(snapshot:unknown)=>execFileSync(process.execPath,['--input-type=module','-e',
-    `import {nativeDelegationSystemMessage} from ${JSON.stringify(pathToFileURL(join(install,'src/native-delegation-policy.ts')).href)};
+    `import {nativeDelegationSystemMessage} from ${JSON.stringify(pathToFileURL(join(install,'src/guard/native-delegation-policy.ts')).href)};
     const config=nativeDelegationSystemMessage(JSON.parse(process.argv[1])); console.log(config.sections.tool_instructions.action('Old workload restriction. Preserve permissions.'));`,JSON.stringify(snapshot)],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
   assert.match(render(before),/policy A/);assert.doesNotMatch(render(before),/policy B|Old workload restriction/);
   assert.match(render(after),/policy B/);
@@ -58,7 +58,7 @@ test('replacement processes retain captured delegation guidance after an install
     writeFileSync(${JSON.stringify(observed+'.child')},JSON.stringify(config.hooks.onSubagentStart({agentName:'reviewer'})));
     throw Error('End configuration probe');}`);
   const plugin=execFileSync(process.execPath,['--input-type=module','-e',
-    `import {nativeModelPlugin} from ${JSON.stringify(pathToFileURL(join(install,'src/native-worker-model.ts')).href)};
+    `import {nativeModelPlugin} from ${JSON.stringify(pathToFileURL(join(install,'src/agents/native-worker-model.ts')).href)};
     console.log(nativeModelPlugin(process.argv[1],'replacement',JSON.parse(process.argv[2])));`,worker,JSON.stringify(before)],{encoding:'utf8'}).trim();
   execFileSync(process.execPath,[join(plugin,'com.github.copilot/extensions/model-observer/extension.mjs')],{stdio:'pipe'});
   assert.match(readFileSync(observed,'utf8'),/policy A/);assert.doesNotMatch(readFileSync(observed,'utf8'),/policy B|Old workload restriction/);

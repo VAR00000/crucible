@@ -1,13 +1,14 @@
 import {executeWithCostRecheck} from './cost-admission.ts';
-import type {CostAdmission} from '../invocation-cost.ts';
+import type {CostAdmission} from '../runtime/invocation-cost.ts';
 import {ActivityFailure,CancellationScope,TimeoutFailure,isCancellation,proxyActivities,uuid4} from '@temporalio/workflow';
-import {MAX_ORCHESTRATOR_RULINGS} from '../orchestrator-triage.ts';
-import type {Invocation} from '../herdr.ts';
-import type {DecisionRecord,Ruling,RulingReview,TriageContext} from '../orchestrator-triage.ts';
-import {TICKET_CHECK_TIMEOUT_MS,TICKET_CHECK_TOKEN_BUDGET,TICKET_CHECK_TOKEN_LIMIT,ticketCheckExecutionOptions,type TicketCheckPhase,type TicketNeedCheck} from '../ticket-need.ts';
+import {MAX_ORCHESTRATOR_RULINGS} from '../checks/orchestrator-triage.ts';
+import type {Invocation} from '../agents/herdr.ts';
+import type {DecisionRecord,Ruling,RulingReview,TriageContext} from '../checks/orchestrator-triage.ts';
+import {TICKET_CHECK_TIMEOUT_MS,TICKET_CHECK_TOKEN_BUDGET,TICKET_CHECK_TOKEN_LIMIT,ticketCheckExecutionOptions,type TicketCheckPhase,type TicketNeedCheck} from '../contracts/ticket-need.ts';
 import type {AggregateOutcomeEvidence,prepareGoalOutcome,prepareGoalTicketCheck,readGoalTicketCheck,recordGoalTicketChecks,removeGoalTicketProbe,
   settleSatisfiedGoalTicket,settleSupersededGoalTicket} from './goal-preparation.ts';
-import type {GoalManifest,InvocationOutcome,invocationProof} from './invocation-workflow.ts';
+import type {invocationProof} from './invocation-workflow.ts';
+import type {GoalManifest,InvocationOutcome} from './invocation-types.ts';
 
 type Prepared=Awaited<ReturnType<typeof prepareGoalTicketCheck>>;
 type Location=Prepared['location'];
@@ -99,6 +100,9 @@ export async function checkGoalTicket(manifest:GoalManifest,key:string,phase:Tic
     check=await ticketCheckActivities.readGoalTicketCheck(...args,'trackerEvidence' in input?input.trackerEvidence:undefined);
     if(phase==='planning'||check.outcome!=='partly-done')return {check,acceptance,
       ownerTimeoutMs:'ownerTimeoutMs' in input?input.ownerTimeoutMs:undefined};
+    // Since #970 the owner decides scope changes and no ruling review runs; workflows started before 1.4.3 still replay it.
+    if(input.context.ownerDecides)
+      return {check:{...check,detail:'Crucible does not narrow a ticket without owner approval. The original implementation scope remains.'}};
     const decision=await reviewScope(input,invocation,check);
     if(!decision){
       const detail='The independent ruling review did not clear the proposed narrowing.';

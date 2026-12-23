@@ -1,6 +1,7 @@
-import {CancellationScope,condition,isCancellation,patched,proxyActivities,sleep,uuid4} from '@temporalio/workflow';
-import {ciBranch,DEFAULT_CI_TIMEOUT_MS,type CiDestination,type CiExportResult,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../ci-check.ts';
-import {suffixedArtifactDirectory} from '../temporal-planning-artifact.ts';
+import {CancellationScope,condition,isCancellation,proxyActivities,sleep,uuid4} from '@temporalio/workflow';
+import {retiredPatch} from './retired-patches.ts';
+import {ciBranch,DEFAULT_CI_TIMEOUT_MS,type CiDestination,type CiExportResult,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../checks/ci-check.ts';
+import {suffixedArtifactDirectory} from '../work/temporal-planning-artifact.ts';
 
 export interface CiTicket {state:string; intake:string; key:string}
 
@@ -73,7 +74,7 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
       ...(initialFailure?{initialFailure}:{}),startedAt,
       completedAt:new Date().toISOString()},verifierDirectory,ticket);
   }
-  const pollAfterPush=patched('named-remote-ci-poll-deadline-after-push');
+  retiredPatch('named-remote-ci-poll-deadline-after-push');
   let destination:CiDestination|undefined, pushAttempted=false, pushed=false, run:CiRun|undefined;
   let observation:CiInspection={status:'unavailable',reason:'Waiting for the configured CI remote.'};
   let cleanup: string|undefined;
@@ -92,7 +93,7 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
         if ('reason' in resolved) observation={status:'unavailable',reason:resolved.reason};
         else destination=resolved;
       }
-      if (destination&&!pushed&&Date.now()<(pollAfterPush?ownerDeadline:deadline)) {
+      if (destination&&!pushed&&Date.now()<ownerDeadline) {
         const remote=destination;
         pushAttempted=true;
         const publication=await CancellationScope.nonCancellable(()=>
@@ -102,7 +103,7 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
         else {
           pushed=true;
           // Setup retries and polling have separate budgets within the owner deadline.
-          if(pollAfterPush)deadline=Math.min(Date.now()+waitMs,ownerDeadline);
+          deadline=Math.min(Date.now()+waitMs,ownerDeadline);
         }
       }
       if (destination&&pushed&&Date.now()<deadline) {

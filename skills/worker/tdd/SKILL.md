@@ -15,7 +15,7 @@ Keep tests fast and deterministic: unit tests by default; stand-ins at boundarie
 
 For CLI prerequisites, test the exit status and the response together. Keep live sign-in checks separate from isolated fixtures.
 
-Use the project's glossary and relevant design decisions. Prefer real temporary dependencies where practical and limit mocks to system boundaries. Expected values come from acceptance, a known example or another independent source, never a copy of the implementation. Tests must detect the behavioral failure and survive internal refactoring. When replacing tests, preserve the required behavioral coverage.
+Use the project's glossary and relevant design decisions. Prefer real temporary dependencies where practical and limit mocks to system boundaries. A mock or other stand-in may only return, raise or write what the real dependency can; take that behavior from a recorded response, the dependency's docs or types, or a contract test. Expected values come from acceptance, a known example or another independent source, never a copy of the implementation. Tests must detect the behavioral failure and survive internal refactoring. When replacing tests, preserve the required behavioral coverage.
 
 For behavioral examples or boundary mocking choices, read `tests.md` or `mocking.md` beside the captured/registered TDD skill. In the Crucible checkout, read them under `skills/third-party/matt-pocock/tdd/`.
 

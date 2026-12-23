@@ -5,9 +5,9 @@ import {mkdtempSync,mkdirSync,realpathSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {GitDelivery} from '../src/git.ts';
+import {GitDelivery} from '../src/project/git.ts';
 import {FactoryStore} from '../src/store.ts';
-import {prepareProject,rememberState,repositoryState} from '../src/startup.ts';
+import {prepareProject,rememberState,repositoryState} from '../src/project/startup.ts';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 

@@ -5,11 +5,11 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
-import {superagentListenerRow} from '../src/installer.ts';
-import {chatMessage} from '../src/superagent-chat.ts';
-import {chatEndingOwedMs,hashSuperagentToken} from '../src/superagent-queue.ts';
-import {chatMissedLine,dashboardBanner,type WatchCandidate} from '../src/watch-events.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
+import {superagentListenerRow} from '../src/install/installer.ts';
+import {chatMessage} from '../src/superagent/superagent-chat.ts';
+import {chatEndingOwedMs,hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
+import {chatMissedLine,dashboardBanner,type WatchCandidate} from '../src/superagent/watch-events.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {fixture,limits} from './superagent-fixture.ts';
 
 // Public #83: a connected chat received needs-owner and escalation events but no goal-ended event, and its cursor passed them.
@@ -374,4 +374,40 @@ test('the missed-chat banner keeps one key per identity as the list changes (#83
   const one=dashboardBanner(chatMissedLine('lookout',['a'])).key,two=dashboardBanner(chatMissedLine('lookout',['a','b'])).key;
   assert.equal(one,two);
   assert.notEqual(one,dashboardBanner(chatMissedLine('second',['a'])).key);
+});
+
+test('an ending raised before the identity registered is not owed to its chat and never shows as missed (public #83 follow-up)',t=>{
+  const {queue}=fixture(t);
+  install(queue,'lookout',start-1);
+  queue.connectSuperagentChat({name:'lookout'},'chat',start);
+  observe(queue,start+1,['g1','g2','g3'],[]);
+  // Registration excludes earlier history for every listener, so the chat is not told of g1; g2 ended after it, so it is.
+  const before:WatchCandidate={...ended('g1'),history:true,occurredAt:new Date(start-3*60_000).toISOString()};
+  // The ending's time is the Temporal server's and the registration's the host's: one within two minutes of it counts as after it.
+  const near:WatchCandidate={...ended('g3'),history:true,occurredAt:new Date(start-60_000).toISOString()};
+  const after:WatchCandidate={...ended('g2'),history:true,occurredAt:new Date(start+2_000).toISOString()};
+  observe(queue,start+3_000,[],[before,after,near]);
+  const [old,fresh,close]=events(queue).filter(event=>event.kind==='goal-ended');
+  assert.deepEqual(pumpChat(queue,'lookout',start+3_001).map(item=>item.ids).flat().sort(),[fresh!.id,close!.id].sort(),'only the later endings reach the chat');
+  assert.match(filtered(queue,'lookout',old!.seq)??'',/before this superagent registered/);
+  const late=start+limits.pickupMs+chatEndingOwedMs;
+  queue.tickSuperagent(late);
+  assert.deepEqual(missedIds(queue,'lookout',late)??[],[],`${old!.id} is excluded from the missed count`);
+  assert.deepEqual(queue.superagents.missedChatEvents(late).get('lookout')??[],[]);
+});
+
+test('a chat that only shares its name with another still gets the endings that waited, once one is renamed (#1043)',t=>{
+  const {queue}=fixture(t);
+  install(queue,'lookout',start-1);
+  queue.connectSuperagentChat({name:'lookout'},'chat',start,'chat-id');
+  observe(queue,start+1,['g1','g2'],[]);
+  observe(queue,start+2,['g2'],[ended('g1')]);
+  const claim=queue.reserveChatSend('lookout',start+2,5_000)!;
+  queue.settleChatSend(claim,'Claude Code session chat not found. 2 open sessions have that name, so no message can pick this chat. Rename one of them with /rename.',start+100,start+3);
+  assert.equal(queue.chatUnreachableLines().length,1);
+  // Another goal ends while the chat is unreachable.
+  observe(queue,start+4,[],[ended('g2')]);
+  const endings=events(queue).filter(event=>event.kind==='goal-ended').map(event=>event.id);
+  assert.deepEqual(pumpChat(queue,'lookout',start+200).flatMap(item=>item.ids),endings);
+  assert.deepEqual(queue.chatUnreachableLines(),[]);
 });

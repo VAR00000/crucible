@@ -4,10 +4,10 @@ import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
-import {GitDelivery} from '../src/git.ts';
+import {GitDelivery} from '../src/project/git.ts';
 import {FactoryStore,} from '../src/store.ts';
-import {prepareProject} from '../src/startup.ts';
-import {loadProject,type Project} from '../src/project.ts';
+import {prepareProject} from '../src/project/startup.ts';
+import {loadProject,type Project} from '../src/project/project.ts';
 import {preparePolicy} from '../src/temporal/policy.mjs';
 
 async function fixture(){

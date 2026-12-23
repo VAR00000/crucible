@@ -1,14 +1,14 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,readFileSync,writeFileSync,renameSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
-import {observeCodexWorkerModel} from '../src/codex-worker-model.ts';
-import {retainedNativeModel} from '../src/native-worker-model.ts';
-import {requestWorkerModelRead} from '../src/worker-model-observation.ts';
+import {observeCodexWorkerModel} from '../src/agents/codex-worker-model.ts';
+import {retainedNativeModel} from '../src/agents/native-worker-model.ts';
+import {requestWorkerModelRead} from '../src/agents/worker-model-observation.ts';
 
 async function until(predicate:()=>boolean){
  const deadline=Date.now()+5000;

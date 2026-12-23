@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,15 +9,16 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
-import { HerdrAdapter, readInvocationResult, type Invocation } from '../src/herdr.ts';
-import { processIdentity } from '../src/process-identity.ts';
+import { HerdrAdapter, readInvocationResult, type Invocation } from '../src/agents/herdr.ts';
+import {ROLE_PROCESS_KILLED} from '../src/agents/role-process.ts';
+import { processIdentity } from '../src/platform/process-identity.ts';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import {GitDelivery} from '../src/git.ts';
-import {attachWorkerJob,inspectWorkerJob,stopOwnedProcess,workerJobMembership} from '../src/windows-job.ts';
-import {nativeCompletion} from '../src/native-worker-completion.ts';
-import {roleInvocationPolicy} from '../src/role-invocation-policy.ts';
-import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {attachWorkerJob,inspectWorkerJob,stopOwnedProcess,workerJobMembership} from '../src/platform/windows-job.ts';
+import {nativeCompletion} from '../src/agents/native-worker-completion.ts';
+import {roleInvocationPolicy} from '../src/guard/role-invocation-policy.ts';
+import {defaultHerdrCorePath} from '../src/agents/herdr-core-path.ts';
 
 test('worker pane titles preserve complete Unicode characters at the display limit', () => {
   const outcome = 'a'.repeat(62) + '🚀 deployment';
@@ -196,7 +197,7 @@ test('physical invocation inspection requires a matching Windows host and sessio
   }
 });
 
-test('a role worker is never a Core sub-agent of the Orchestrator terminal, so only the Orchestrator shows in its space',async()=>{
+test('a role worker without a connected superagent chat has no parent terminal and no pane',async()=>{
  const directory=mkdtempSync(join(tmpdir(),'hf-launch-no-parent-')),id=crypto.randomUUID(),adapter=new HerdrAdapter();
  const invocation:Invocation={id,directory,cwd:directory,executable:process.execPath,args:[],
   agent:{role:'developer',name:'Developer · task',task:'task',parent:'orchestrator-terminal'}};
@@ -213,11 +214,43 @@ test('a role worker is never a Core sub-agent of the Orchestrator terminal, so o
  }finally{rmSync(directory,{recursive:true,force:true});}
 });
 
+test('a role worker is listed under the first live superagent chat terminal, outlives it and types nothing into it',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'hf-launch-listed-')),id=crypto.randomUUID(),adapter=new HerdrAdapter();
+ const invocation:Invocation={id,directory,cwd:directory,executable:process.execPath,args:[],
+  agent:{role:'developer',name:'Developer · task',task:'task'}};
+ const states:Record<string,object>={closed:{state:'finished'},shell:{state:'live',status:null},chat:{state:'live',status:{state:'idle'}},other:{state:'live',status:{state:'idle'}}};
+ const runs:string[][]=[];let gone=false,version='0.1.13';
+ let run:string[]|undefined;
+ lookupAdapter(adapter,async args=>{
+  if(args[0]==='ls')return {terminals:[]};
+  if(args[0]==='get'){const state=states[args[2]!];if(!state)throw Error('no terminal');return state as Record<string,unknown>;}
+  run=args;runs.push(args);
+  if(gone&&args.includes('--parent'))throw Object.assign(Error('gone'),{stderr:JSON.stringify({error:{kind:'not_found',message:'no terminal'}})});
+  throw Error('launch observed');
+ });
+ (adapter as unknown as {clientVersion:()=>Promise<string>}).clientVersion=async()=>version;
+ const launch=async(terminals:string[])=>{run=undefined;
+  await assert.rejects(adapter.launch(invocation,undefined,false,undefined,terminals),/launch observed/);return run!;};
+ try{
+  const listed=await launch(['unknown','closed','shell','chat','other']);
+  assert.equal(listed[listed.indexOf('--parent')+1],'chat');
+  assert.ok(listed.includes('--outlive-parent')&&listed.includes('--no-notify')&&!listed.includes('--no-parent'));
+  assert.ok(!listed.some(arg=>arg.startsWith('herdr.')),'No label opens a tab for it');
+  const alone=await launch(['unknown','closed']);
+  assert.ok(alone.includes('--no-parent')&&!alone.includes('--parent'),'A closed chat never stops a worker from starting');
+  runs.length=0;gone=true;
+  const raced=await launch(['chat']);
+  assert.ok(raced.includes('--no-parent')&&runs.length===2,'A chat removed just before the launch leaves the worker unlisted, started once');
+  gone=false;version='0.1.12';
+  assert.ok((await launch(['chat'])).includes('--no-parent'),'An older Core cannot keep the worker running after its parent');
+ }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
 test('a fresh launch returns only after its exact temporary worker joins the kernel job',async()=>{
  const directory=mkdtempSync(join(tmpdir(),'hf-fresh-launch-owner-')),id=crypto.randomUUID(),adapter=new HerdrAdapter();
  const invocation={id,directory,cwd:directory,executable:process.execPath,args:[]};
  const script=`import {existsSync,writeFileSync} from 'node:fs';import {setTimeout as delay} from 'node:timers/promises';
-  import {processIdentity} from ${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)};
+  import {processIdentity} from ${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)};
   const id=${JSON.stringify(id)},directory=${JSON.stringify(directory)};
   writeFileSync(directory+'/started.json',JSON.stringify({id,wrapperPid:process.pid,wrapperIdentity:processIdentity(process.pid),startedAt:new Date().toISOString()}));
   while(!existsSync(directory+'/attach-ready'))await delay(10);
@@ -349,6 +382,9 @@ test('historical containment remains reconciled when its wrapper PID now identif
   const before=processIdentity(process.pid);
   assert.deepEqual(await adapter.observe({id:f.id,address:`retained:${f.id}`,directory:f.directory}),{state:'completed',exitCode:0});
   assert.equal(processIdentity(process.pid),before,'Historical cleanup must never target the foreign process now using the recorded PID');
+  // The wrapper lived on and recorded that the system ended its CLI: the role is gone, as after a power-off (#1115).
+  writeFileSync(join(f.directory,'result.json'),JSON.stringify({id:f.id,exitCode:-1,failure:'RoleProcessKilled: Claude Code was ended from outside',failureCode:ROLE_PROCESS_KILLED}));
+  assert.deepEqual(await adapter.observe({id:f.id,address:`retained:${f.id}`,directory:f.directory}),{state:'interrupted'});
  }finally{await f.cleanup();}
 });
 
@@ -497,7 +533,7 @@ for(const mode of ['complete','partial','retry','crash','display','exited-error'
   const quote=(value:string)=>"'"+value.replaceAll('\\','/').replaceAll("'","'\\''")+"'";
   writeFileSync(join(hooks,'post-merge'),`#!/bin/sh\n${quote(process.execPath)} ${quote(hook)}\n`,{mode:0o755});await git.command(repo,'config','core.hooksPath',hooks);
   const publisher=join(directory,'publish.mjs');
-  writeFileSync(publisher,`import {GitDelivery} from ${JSON.stringify(new URL('../src/git.ts',import.meta.url).href)};await new GitDelivery().publish(${JSON.stringify({repo,target:'main'})},${JSON.stringify(candidate)},${JSON.stringify(base)});`);
+  writeFileSync(publisher,`import {GitDelivery} from ${JSON.stringify(new URL('../src/project/git.ts',import.meta.url).href)};await new GitDelivery().publish(${JSON.stringify({repo,target:'main'})},${JSON.stringify(candidate)},${JSON.stringify(base)});`);
   // The retry exercises a live legacy root and its writer. Keep the Git hook
   // in the other cases, which exercise termination of a nested process tree.
   const args = mode === 'retry'
@@ -512,7 +548,7 @@ for(const mode of ['complete','partial','retry','crash','display','exited-error'
     writeFileSync(join(invocation.directory,'invocation.json'),JSON.stringify(invocation));
     const legacy=join(directory,'legacy-worker.mjs');
     writeFileSync(legacy,`import {spawn} from 'node:child_process';import {writeFileSync} from 'node:fs';
-      import {processIdentity} from ${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)};
+      import {processIdentity} from ${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)};
       const i=${JSON.stringify(invocation)};
       const started={id:i.id,wrapperPid:process.pid,wrapperIdentity:processIdentity(process.pid),startedAt:new Date().toISOString()};
       writeFileSync(i.directory+'/started.json',JSON.stringify(started));
@@ -547,7 +583,7 @@ for(const mode of ['complete','partial','retry','crash','display','exited-error'
       assert.notEqual((await adapter.observe(handle)).state,'running');
     }else if(mode==='crash'){
       const script=join(directory,'stop.mjs');
-      writeFileSync(script,`import {HerdrAdapter} from ${JSON.stringify(new URL('../src/herdr.ts',import.meta.url).href)};await new HerdrAdapter().stop(${JSON.stringify(handle)});`);
+      writeFileSync(script,`import {HerdrAdapter} from ${JSON.stringify(new URL('../src/agents/herdr.ts',import.meta.url).href)};await new HerdrAdapter().stop(${JSON.stringify(handle)});`);
       observer=spawn(process.execPath,[script],{env:environment,windowsHide:true,stdio:'ignore'});
       const stoppingDeadline=Date.now()+10000;
       while(!existsSync(stopStarted)&&Date.now()<stoppingDeadline)await setTimeout(100);

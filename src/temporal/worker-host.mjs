@@ -2,15 +2,15 @@ import { fileURLToPath } from 'node:url';
 import { Connection, WorkflowClient } from '@temporalio/client';
 import * as activities from './activities.mjs';
 import { waitForWorkerReady } from './worker-readiness.ts';
-import { temporalConnectTimeout, temporalRpc } from '../temporal-rpc.ts';
-import { watchWorkerCleanup } from '../worktree-cleanup.ts';
+import { temporalConnectTimeout, temporalRpc } from '../work/temporal-rpc.ts';
+import { watchWorkerCleanup } from '../work/worktree-cleanup.ts';
 import { watchDashboard } from '../dashboard-launch.ts';
 import { waitingTaskQueue } from './waiting-queue.ts';
 import { createFactoryWorker } from './create-worker.mjs';
 import { connectTemporalWorker } from './worker-connection.mjs';
 import { recoverRemoteCiExports } from './ci-activities.mjs';
 import { recoverPlanningTurns, watchPlanningTurns } from './planning-recovery.ts';
-import { recoverRecordedResults } from '../consistency-audit.ts';
+import { recoverRecordedResults } from '../install/consistency-audit.ts';
 import { sweepWorkerPublications } from './publication-sweep.mjs';
 
 export async function runTemporalWorker({ address, namespace, taskQueue, identity, signal, onReady, store, state,

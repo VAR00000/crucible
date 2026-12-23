@@ -1,5 +1,5 @@
 import {CancellationScope,condition,defineSignal,getExternalWorkflowHandle,setHandler,uuid4,workflowInfo} from '@temporalio/workflow';
-import type {TicketRun} from './invocation-workflow.ts';
+import type {TicketRun} from './invocation-types.ts';
 import {integrationCollectionMs,integrationMessageMs,integrationRunMs,integrationSettlementMs,offerTicketIntegration,
   ticketIntegrationAdmission,ticketIntegrationUpdate,withdrawTicketIntegration,type TicketIntegrationMember,type TicketIntegrationStep} from './ticket-integration.ts';
 

@@ -3,21 +3,20 @@
 import {existsSync,readFileSync,readdirSync,realpathSync,statSync} from 'node:fs';
 import {isAbsolute,join,relative,resolve} from 'node:path';
 import {ApplicationFailure} from '@temporalio/activity';
-import {architectureRules} from '../architecture.ts';
-import {CLI_BACKENDS,modelFamily,readTriageAutoApply,triageBindings} from '../backend-config.ts';
-import {applyBackendRebind} from '../backend-rebind.ts';
-import {isRuling,ledgerForRun,ledgerText,revokeRuling,rulingsView,upsertDecision} from '../findings-ledger.ts';
-import {briefCaseList} from '../closed-cases.ts';
-import {GitDelivery} from '../git.ts';
-import {machineLeasesEnabled} from '../machine-lease-settings.ts';
-import {judgeRulingReview,parseTriageDecision,rulingReviewPrompt,settleTriage,triagePrompt} from '../orchestrator-triage.ts';
-import {finalReviewVerdict,RoleFormatError,roleResult} from '../role-result.ts';
+import {architectureRules} from '../checks/architecture.ts';
+import {CLI_BACKENDS,modelFamily,triageBindings} from '../agents/backend-config.ts';
+import {applyBackendRebind} from '../agents/backend-rebind.ts';
+import {isRuling,ledgerForRun,ledgerText,revokeRuling,rulingsView,upsertDecision} from '../checks/findings-ledger.ts';
+import {briefCaseList} from '../checks/closed-cases.ts';
+import {GitDelivery} from '../project/git.ts';
+import {machineLeasesEnabled} from '../runtime/machine-lease-settings.ts';
+import {judgeRulingReview,parseTriageDecision,refusedProposalQuestion,rulingReviewPrompt,settleTriage,triagePrompt} from '../checks/orchestrator-triage.ts';
+import {finalReviewVerdict,RoleFormatError,roleResult} from '../checks/role-result.ts';
 import {FactoryStore} from '../store.ts';
-import {commentTicketDecision,createRemainderTicket} from '../tickets.ts';
+import {commentTicketDecision,createRemainderTicket} from '../work/tickets.ts';
 import {readFindingsLedger,updateFindingsLedger} from './ledger-store.mjs';
 import {roleTurn} from './decision-role-turn.ts';
-import {remoteWriterFallbackFile} from '../remote-writer.ts';
-import {appendTriageDryRun} from '../triage-dry-run.ts';
+import {remoteWriterFallbackFile} from '../agents/remote-writer.ts';
 
 const read=(path,limit)=>{try{return readFileSync(path,'utf8').slice(0,limit);}catch{return '';}};
 const requirementLimit=8*1024*1024;
@@ -97,10 +96,9 @@ export async function prepareOrchestratorTriage(request){
       ...(request.afterRuling?{afterRuling:true,priorRules:priorRules()}:{}),
       ...(request.contradiction?{contradiction:request.contradiction}:{})}
       :{architecture:architectureText(owner.cwd,project)}),
-    autonomy:request.autonomy??project.autonomy??'conservative',rulings:orchestratorDecisions(history)};
+    ownerDecides:true,rulings:orchestratorDecisions(history)};
   if(request.bounded&&!previous){
     try{
-      context.autoApply=readTriageAutoApply(process.env.LOCALAPPDATA,project.triage);
       context.requirements=await projectRequirements(owner.cwd,project,request.base);
     }
     catch(error){return {finding:String(error.message),context};}
@@ -221,7 +219,10 @@ export async function readOrchestratorTriage(directory,context){
   }
   if(!raw)return {kind:'invalid',finding:'The Orchestrator returned no decision'};
   const decision=settleTriage(parseTriageDecision(raw,context.bounded===true,context.narrowing,context.canNarrow,!!context.narrowingRequest),context);
-  return decision.kind==='invalid'&&context.bounded?{...decision,previousAnswer:JSON.stringify(raw).slice(0,10_000)}:decision;
+  if(decision.kind!=='invalid')return decision;
+  // The second refusal of a proposal becomes an owner question naming it (#1005).
+  const asked=context.bounded?refusedProposalQuestion(raw,decision.finding,context):undefined;
+  return asked??(context.bounded?{...decision,previousAnswer:JSON.stringify(raw).slice(0,10_000)}:decision);
 }
 
 /** The reviewer's answer as the runtime checked it: citations verbatim, every case of the class decided. */
@@ -254,9 +255,8 @@ export async function recordTicketDecision(location,record){
   return readTicketDecisions(location);
 }
 
-/** The dry run's record of one owner hold: what automatic application would have done and what the owner answered. */
-export async function recordTriageDryRun(location,entry){
-  appendTriageDryRun(location.state,entry);
+export async function recordTriageDryRun(){
+  // Kept only for workflows started before 1.4.3, which still schedule it; the dry run and its report were removed (#970).
 }
 
 /** Keeps the decision's lookup start time across attempts and retains a confirmed binding. */
@@ -361,8 +361,8 @@ export async function acquireDispatchSlotWithSample(invocation,owner,workflowId,
       }
       if(!machineLeasesEnabled())return {admitted:true};
       // Some direct invocations have no repository slot store. The native wrapper still takes a machine reservation.
-      const {MachineLeases}=await import('../machine-leases.ts');
-      const {leaseAdmissionBlocker}=await import('../parallelism.ts');
+      const {MachineLeases}=await import('../runtime/machine-leases.ts');
+      const {leaseAdmissionBlocker}=await import('../runtime/parallelism.ts');
       const reason=leaseAdmissionBlocker(new MachineLeases().load());
       return reason?{admitted:false,reason:'queued: '+reason}:{admitted:true};
     }

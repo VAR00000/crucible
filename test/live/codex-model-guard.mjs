@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 // Real pinned native validation with canned local Responses events. No model inference.
 import assert from 'node:assert/strict';
 import {spawn,execFile} from 'node:child_process';
@@ -10,10 +10,10 @@ import {homedir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
-import {findCliExecutable} from '../../src/cli-runtime.ts';
-import {connectCodex} from '../../src/codex-connection.ts';
-import {attachWorkerJob,inspectWorkerJob} from '../../src/windows-job.ts';
-import {processIdentity} from '../../src/process-identity.ts';
+import {findCliExecutable} from '../../src/platform/cli-runtime.ts';
+import {connectCodex} from '../../src/agents/codex-connection.ts';
+import {attachWorkerJob,inspectWorkerJob} from '../../src/platform/windows-job.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
 import {restrictTestCatalog,verifyNativeTestPolicy} from './codex-test-policy.ts';
 
 if(!process.argv.includes('--contained-worker')){

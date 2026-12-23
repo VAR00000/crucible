@@ -1,6 +1,6 @@
 import {spawnSync} from 'node:child_process';
-import {planAffectedCheck} from './affected-checks.ts';
-import {commandLaunch} from './windows-command.ts';
+import {planAffectedCheck} from './checks/affected-checks.ts';
+import {commandLaunch} from './platform/windows-command.ts';
 
 const {HERDR_CHECK_BASE:base,HERDR_CHECK_CANDIDATE:candidate}=process.env;
 try{

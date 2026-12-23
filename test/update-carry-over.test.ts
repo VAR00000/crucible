@@ -4,7 +4,7 @@ import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {describeOpen,replayOnRelease,workerProtocol,type OpenWorkflow} from '../src/update-carry-over.ts';
+import {describeOpen,replayOnRelease,workerProtocol,type OpenWorkflow} from '../src/install/update-carry-over.ts';
 
 const workflow=(id:string,title?:string):OpenWorkflow=>({state:'s',address:'a',namespace:'n',workflowId:id,runId:'r-'+id,
   workflowType:'goalWorkflow',intake:'intake-'+id,...(title?{title}:{})});

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {appendFileSync} from 'node:fs';
 import {randomUUID,createHash} from 'node:crypto';
-import {codexInstructionObserver,codexInstructionJournal} from '../src/codex-instructions.ts';
+import {codexInstructionObserver,codexInstructionJournal} from '../src/agents/codex-instructions.ts';
 import {codexInstructionFixture as fixture} from './codex-instruction-fixture.ts';
 
 for(const kind of ['application','disabled','hook','foreign-turn','wrong-key'])test(`native application assignment context requires explicit scope and current provider provenance: ${kind}`,()=>{

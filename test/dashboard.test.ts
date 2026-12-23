@@ -1,14 +1,15 @@
 import './require-harness.ts';
+import {escapedDefectSuggestion} from '../src/checks/check-resource-output.ts';
 import {exemptFixtureConsistency} from './suite-consistency.ts';
-import {checkRecordDirectory} from '../src/check-records.ts';
-import {testModel} from '../src/test-model.ts';
+import {checkRecordDirectory} from '../src/checks/check-records.ts';
+import {testModel} from '../src/install/test-model.ts';
 import {caseOutcome} from './case-fixture.ts';
-import {assertCaseDispatch,caseTickets} from '../src/case-dispatch.ts';
+import {assertCaseDispatch,caseTickets} from '../src/checks/case-dispatch.ts';
 import assert from 'node:assert/strict';
 import {createECDH,createHash,randomBytes,randomUUID} from 'node:crypto';
 import {test,type TestContext} from 'node:test';
 import fs,{appendFileSync,existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync,truncateSync,utimesSync,writeFileSync} from 'node:fs';
-import childProcess,{spawn,spawnSync} from 'node:child_process';
+import childProcess,{execFileSync,spawn,spawnSync} from 'node:child_process';
 import {createServer,request as httpRequest} from 'node:http';
 import {on,once} from 'node:events';
 import {registerHooks,syncBuiltinESMExports} from 'node:module';
@@ -17,56 +18,63 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {tmpdir} from 'node:os';
 import {basename,dirname,join,relative} from 'node:path';
 import {Connection,QueryNotRegisteredError,WorkflowNotFoundError,WorkflowClient} from '@temporalio/client';
-import {CostLedger,costBanners,costLedgerFile,normalizedCostState,type CostScope} from '../src/cost-budget.ts';
-import {GitDelivery} from '../src/git.ts';
-import {ciEvidenceText} from '../src/remote-ci.ts';
+import {CostLedger,costBanners,costLedgerFile,normalizedCostState,type CostScope} from '../src/checks/cost-budget.ts';
+import {superagentReach} from '../src/superagent/superagent-reach.ts';
+import {withCostHolds} from '../src/dashboard/cost-hold-view.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {ciEvidenceText} from '../src/checks/remote-ci.ts';
 import {FactoryStore,localLandingKey} from '../src/store.ts';
-import {WorkerSupervisor} from '../src/worker-supervision.ts';
+import {WorkerSupervisor} from '../src/runtime/worker-supervision.ts';
 import {workerInstallation} from '../src/worker-ownership.ts';
-import {lastWorkerExit as readLastWorkerExit,recordSupervisedWorkerExit,workerEvents,workerLogger} from '../src/worker-log.ts';
-import {dashboardView,goalView,needOf,outcomeView,shortTitle,verdictView,type DashboardView,type GoalFacts,type NeedKind,type OutcomeFacts,type OutcomePhase,type OutcomeState,type Repair,type TimedEvent} from '../src/dashboard-model.ts';
-import {DashboardData,readPriority,repairEvidence,runNotFound,runStartedAt,ticketLink,ticketRelatedSteps,timedEvents} from '../src/dashboard-data.ts';
-import {readProjectTrackerQueue} from '../src/dashboard-tracker.ts';
-import {readDashboardProject} from '../src/dashboard-project.ts';
-import {projectSetupFiles,projectSetupFindings} from '../src/project-setup-findings.ts';
-import {verificationPolicyHash} from '../src/verification-policy.ts';
-import {performAction} from '../src/dashboard-actions.ts';
-import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
-import {dashboardCredentials,dashboardNotificationsFile,dashboardRecordFile,dashboardRequestConfig,ownerKey,ownerLink} from '../src/dashboard-auth.ts';
-import {OwnerNotifications} from '../src/owner-notifications.ts';
+import {lastWorkerExit as readLastWorkerExit,recordSupervisedWorkerExit,workerEvents,workerLogger} from '../src/runtime/worker-log.ts';
+import {dashboardView,goalView,needOf,outcomeView,shortTitle,verdictView,type DashboardView,type GoalFacts,type NeedKind,type OutcomeFacts,type OutcomePhase,type OutcomeState,type Repair,type TimedEvent} from '../src/dashboard/dashboard-model.ts';
+import {DashboardData,measuredChecks,providerWait,readPriority,repairEvidence,runNotFound,runStartedAt,ticketLink,ticketRelatedSteps,timedEvents} from '../src/dashboard/dashboard-data.ts';
+import {branchTickets,readProjectTrackerQueue} from '../src/dashboard/dashboard-tracker.ts';
+import {boundTicketIdentity} from '../src/contracts/ticket-binding.ts';
+import {rulesFacts,rulesFixture} from './dashboard-rules-fixture.ts';
+import {rulesView} from '../src/dashboard/dashboard-rules.ts';
+import {packageScript,readProjectRules,readProjectRulesSettled,rulesGitCalls,ruleChecks} from '../src/dashboard/dashboard-rules-data.ts';
+import {readDashboardProject} from '../src/dashboard/dashboard-project.ts';
+import {projectSetupFiles,projectSetupFindings} from '../src/project/project-setup-findings.ts';
+import {verificationPolicyHash} from '../src/checks/verification-policy.ts';
+import {performAction} from '../src/dashboard/dashboard-actions.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/checks/invariant-verdict.ts';
+import {dashboardCredentials,dashboardNotificationsFile,dashboardRecordFile,dashboardRequestConfig,ownerKey,ownerLink} from '../src/platform/dashboard-auth.ts';
+import {OwnerNotifications} from '../src/superagent/owner-notifications.ts';
 import {autostartTemporalRetry,codeIdentity,ensureDashboard,ensureServingDashboard} from '../src/dashboard-launch.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {attachWorkerViews,finishedWorkerMessage} from '../src/herdr-view.ts';
-import {terminalEvents} from '../src/temporal-workflow-reports.ts';
-import {codexLog} from '../src/dashboard-activity.ts';
-import {windowsLongPathWarning} from '../src/windows-long-paths.ts';
-import {checkRuns,checkTiming} from '../src/check-budget.ts';
-import {attemptLabel,checkResults,dashboardTickets,ticketAttempts,ticketRuns,figure,goalStatus,graphNode,liveRows,nowBoard,outcomeCase,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,projectGraphLayout,projectTickets,releaseFooter,staleness,statusHint,stepDuration,ticketFindings,trackerLinks} from '../tools/dashboard/view.js';
-import {dashboardWarnings,superagentWarnings} from '../tools/dashboard/superagent-view.js';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {attachWorkerViews,finishedWorkerMessage} from '../src/agents/herdr-view.ts';
+import {terminalEvents} from '../src/work/temporal-workflow-reports.ts';
+import {codexLog} from '../src/dashboard/dashboard-activity.ts';
+import {windowsLongPathWarning} from '../src/platform/windows-long-paths.ts';
+import {checkRuns,checkTiming} from '../src/checks/check-budget.ts';
+import {attemptLabel,checkResults,dashboardTickets,ticketAttempts,ticketRuns,figure,goalStatus,graphNode,liveRows,nowBoard,outcomeCase,outcomeStatus,ownerCases,graphLayout,pipelineLanes,projectBlocks,projectGraph,projectTickets,releaseFooter,staleness,statusHint,stepDuration,ticketFindings,trackerLinks} from '../tools/dashboard/view.js';
+import {dashboardWarnings,readableWarning,superagentPanel,superagentWarnings,warningSettleMs} from '../tools/dashboard/superagent-view.js';
 import {contractCheckRecord,projectPage,projectStats} from '../tools/dashboard/project-view.js';
-import {landTicket} from '../src/land-cli.ts';
-import {addGateSetup,openTickets,settleObservedTickets,settleTicket} from '../src/tickets.ts';
+import {landTicket} from '../src/work/land-cli.ts';
+import {addGateSetup,openTickets,settleObservedTickets,settleTicket} from '../src/work/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {dashboardFixturePort,deliveredDetailFacts,fixtureStates,longRequestTitle,narrowingReply} from './dashboard-fixtures.ts';
-import {dispatchedIssueLocation,nextIssue} from '../src/issues.ts';
-import {finalReviewReport} from '../src/final-review.ts';
-import {requestTemporalControl,routedAssignmentStatus,temporalConversationStatus} from '../src/temporal-assignment-status.ts';
-import {dashboardBanner,watchObservation,type StallSample,type WatchCandidate} from '../src/watch-events.ts';
-import {inspectWatchQueue,WatchQueue} from '../src/watch-queue.ts';
-import {collectPlanningStalls,collectStalls} from '../src/dashboard-stall-data.ts';
-import {withStallNotices} from '../src/dashboard-stall-view.ts';
+import {dispatchedIssueLocation,nextIssue} from '../src/project/issues.ts';
+import {finalReviewReport} from '../src/work/final-review.ts';
+import {requestTemporalControl,routedAssignmentStatus,temporalConversationStatus} from '../src/work/temporal-assignment-status.ts';
+import {dashboardBanner,watchObservation,type StallSample,type WatchCandidate} from '../src/superagent/watch-events.ts';
+import {inspectWatchQueue,WatchQueue} from '../src/superagent/watch-queue.ts';
+import {collectPlanningStalls,collectStalls} from '../src/dashboard/dashboard-stall-data.ts';
+import {withStallNotices} from '../src/dashboard/dashboard-stall-view.ts';
 import {cliDouble,fixtureGit,limits} from './superagent-fixture.ts';
 import {verificationSlotPreload} from './verification-slot-fixture.ts';
 import {assertFixtureConsistency} from './fixture-consistency.ts';
-import {hashSuperagentToken} from '../src/superagent-queue.ts';
-import {loadProject,type StallSettings} from '../src/project.ts';
-import type {TemporalReportSnapshot} from '../src/temporal-workflow-reports.ts';
+import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
+import {loadProject,type StallSettings} from '../src/project/project.ts';
+import type {TemporalReportSnapshot} from '../src/work/temporal-workflow-reports.ts';
+import type {TicketStatus} from '../src/work/ticket-status.ts';
 import {assignmentFingerprint} from '../src/temporal/assignment-client.ts';
-import {deliveryState} from '../src/delivery-start.ts';
-import {nativeForegroundMeter,finishNativeForegroundTurn} from '../src/native-foreground-cost.ts';
-import {nativeBootstrap} from '../src/native-journal.ts';
-import {openNativeFactory,type NativeBinding} from '../src/native-tools.ts';
-import {nativeWorkerJournalPath} from '../src/native-worker.ts';
+import {deliveryState} from '../src/project/delivery-start.ts';
+import {nativeForegroundMeter,finishNativeForegroundTurn} from '../src/frontend/native-foreground-cost.ts';
+import {nativeBootstrap} from '../src/agents/native-journal.ts';
+import {openNativeFactory,type NativeBinding} from '../src/frontend/native-tools.ts';
+import {nativeWorkerJournalPath} from '../src/agents/native-worker.ts';
 
 test('outcome status reports a queued delivery before its start is issued',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-queued-outcome-'));
@@ -209,7 +217,7 @@ test('a settled plan whose start ended offers a start in the dashboard and in th
   store.registerProject({id:'fixture',repo,target:'main',checks:[]});
   assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
   assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
-  const {deliveryStartAgain}=await import('../src/delivery-start.ts');
+  const {deliveryStartAgain}=await import('../src/project/delivery-start.ts');
   const draft=store.createIntake('fixture','Deliver it');
   const ended=store.updateIntake(draft.id,draft.revision,{ready:true,pending:false,start:false,temporalBackend:{commands:{},frozenPermissions:true},
     brief:{outcome:caseOutcome('Deliver it','Verified'),acceptance:['Verified'],dependencies:[]},
@@ -224,7 +232,7 @@ test('a settled plan whose start ended offers a start in the dashboard and in th
   assert.match(goal?.reason??'',/crucible run --intake /);
   assert.deepEqual(ownerCases(goal!).flatMap(card=>card.controls.map(control=>control.label)).sort(),['Discard','Run again']);
   // The watcher raises one planning event for it, with a hold a start answer can name.
-  const {watchObservation,planningWatchHold}=await import('../src/watch-events.ts');
+  const {watchObservation,planningWatchHold}=await import('../src/superagent/watch-events.ts');
   const candidate=watchObservation(view).candidates.find(item=>item.holdType==='planning'&&item.event.goal===ended.id);
   assert.equal(candidate?.hold,planningWatchHold(ended.id,ended.messages.length-1,ended.messages.at(-1)!.content));
 });
@@ -291,7 +299,7 @@ test('the worker recovers stalled delegation on its route and the dashboard offe
     assert.ok(!before.running.some(goal=>goal.id===intake.id));
     assert.equal(before.needsYou.find(goal=>goal.id===intake.id)?.step,step);
   }
-  const {auditConsistency}=await import('../src/consistency-audit.ts');
+  const {auditConsistency}=await import('../src/install/consistency-audit.ts');
   const audit=await auditConsistency(store,{offline:true});
   const localFinding=audit.findings.find(finding=>finding.line.includes(local.id));
   assert.match(localFinding?.line??'',/delivery admission stalled/i);
@@ -354,10 +362,10 @@ test('the worker recovers stalled delegation on its route and the dashboard offe
   assert.equal(discarded.status,0,discarded.stderr);
   assert.ok(store.intake(discardDraft.id).dashboardDismissedAt);
   for(const intake of [local,unissued,mismatched])
-    assert.equal((await performAction(state,{kind:'discard',intake:intake.id})).ok,true);
+    assert.equal((await retireIntake(store,store.intake(intake.id),'discard')).ok,true);
   routeUnavailable=false;
   await recoverPlanningTurns(store,client,binding,signal);
-  assert.equal((await performAction(state,{kind:'discard',intake:unavailable.id})).ok,true);
+  assert.equal((await retireIntake(store,store.intake(unavailable.id),'discard')).ok,true);
   const savedTicket={intake:missing.id,outcome:'outcome',title:'Retained ticket',reason:'Tracker disabled'};
   assert.ok(store.claimTicket(savedTicket));
   const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href);
@@ -448,7 +456,7 @@ test('delivery state and cancellation follow the retained start and run records'
     assert.equal(store.claimTemporalStart(draft.id,id),false);
     if(!exists)await assert.rejects(readGoalPlan(manifest,true),/start is no longer admitted/);
   }
-  const {auditConsistency}=await import('../src/consistency-audit.ts');
+  const {auditConsistency}=await import('../src/install/consistency-audit.ts');
   assert.deepEqual((await auditConsistency(store,{offline:true})).findings,[]);
 });
 
@@ -483,7 +491,7 @@ test('consistency audit keeps delivery receipts and recognizes their changes on 
   writeFileSync(join(dirname(directory),'outcome-key.txt'),'outcome');
   writeFileSync(join(directory,'invocation.json'),JSON.stringify({id:'verifier',directory,agent:{role:'verifier'},
     stdin:'Verify the fixture.\n\nVerification candidate:\n'+JSON.stringify({candidate:delivered})}));
-  const {auditConsistency}=await import('../src/consistency-audit.ts');
+  const {auditConsistency}=await import('../src/install/consistency-audit.ts');
   const reports=join(state,'dashboard','retained-reports.json');
   mkdirSync(dirname(reports));
   const workflowId=admission.workflowId+'/outcome/outcome';
@@ -707,7 +715,7 @@ test('connected superagent chat reports send failure and keeps the owner phone d
   };
   queue.connectSuperagentChat(actor,'owner-chat');
   t.mock.method(queue,'verifyHooks',async()=>true);
-  const {WatchDelivery}=await import('../src/watch-delivery.ts');
+  const {WatchDelivery}=await import('../src/superagent/watch-delivery.ts');
   const {renderSuperagentPage}=await import(new URL('../tools/dashboard/superagent-view.js',import.meta.url).href);
   let failure:string|undefined='Message held by permission mode.';
   const chatMessages:string[]=[];
@@ -722,7 +730,7 @@ test('connected superagent chat reports send failure and keeps the owner phone d
   await delivery.pump();
   const render=()=>{
     let contents:unknown[]=[];
-    const page={dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelectorAll:()=>[],
+    const page={dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelector:()=>null,querySelectorAll:()=>[],
       replaceChildren:(...children:unknown[])=>{contents=children;}};
     renderSuperagentPage(page,queue.superagents.snapshot(now),false,{},
       {h:(_tag:string,_attrs:unknown,...children:unknown[])=>children,kept:(_key:string,_attrs:unknown,...children:unknown[])=>children});
@@ -773,8 +781,8 @@ test('a connected chat whose session cannot be found shows as unreachable with o
   queue.installSuperagent({name:actor.name,credential:randomUUID(),tokenHash:hashSuperagentToken(actor.name),tool:'claude',
     events:['banner'],...limits},now);
   queue.connectSuperagentChat(actor,'old-chat',undefined,'gone-id');
-  const {WatchDelivery}=await import('../src/watch-delivery.ts');
-  const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
+  const {WatchDelivery}=await import('../src/superagent/watch-delivery.ts');
+  const {withSuperagentDashboard}=await import('../src/dashboard/dashboard-superagent.ts');
   const {renderSuperagentPage}=await import(new URL('../tools/dashboard/superagent-view.js',import.meta.url).href);
   const delivery=new WatchDelivery(queue,{now:()=>now,retryMs:10,lookupSessions:async()=>[{id:'other',name:'other-chat'}],
     sendChat:async()=>{throw Error('A session that is not listed is never addressed');}});
@@ -784,7 +792,7 @@ test('a connected chat whose session cannot be found shows as unreachable with o
   await delivery.pump();
   const text=(snapshot:ReturnType<typeof queue.superagents.snapshot>)=>{
     let contents:unknown[]=[];
-    const page={dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelectorAll:()=>[],
+    const page={dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelector:()=>null,querySelectorAll:()=>[],
       replaceChildren:(...children:unknown[])=>{contents=children;}};
     renderSuperagentPage(page,snapshot,false,{},
       {h:(_tag:string,_attrs:unknown,...children:unknown[])=>children,kept:(_key:string,_attrs:unknown,...children:unknown[])=>children});
@@ -794,12 +802,12 @@ test('a connected chat whose session cannot be found shows as unreachable with o
   const page=text(queue.superagents.snapshot(now));
   assert.ok(page.includes('Chat unreachable'));
   assert.ok(!page.includes('Chat connected'));
-  assert.ok(page.some(line=>line.includes('crucible superagent connect --session "<current name>" --as lookout')));
+  assert.ok(page.some(line=>line.includes('crucible superagent connect --as lookout')));
   // One dashboard warning names the failure and the command; the detector sees the same line.
   const dashboard=withSuperagentDashboard(view,queue.superagents.snapshot(now));
   const warnings=dashboard.banners.filter(line=>line.startsWith('Superagent lookout chat is unreachable.'));
   assert.equal(warnings.length,1);
-  assert.match(warnings[0]!,/Claude Code session old-chat not found\..*crucible superagent connect --session "<current name>" --as lookout/);
+  assert.match(warnings[0]!,/Claude Code session old-chat not found\..*crucible superagent connect --as lookout/);
   assert.deepEqual(queue.chatUnreachableLines(),warnings);
 });
 
@@ -1082,9 +1090,9 @@ test('the watcher identifies a Windows verification-slot holder for both check c
   }]};
   const script=join(state,'slot.mjs');
   writeFileSync(script,`
-    import {acquireVerificationSlot} from ${JSON.stringify(new URL('../src/windows-job.ts',import.meta.url).href)};
-    import {collectStalls} from ${JSON.stringify(new URL('../src/dashboard-stall-data.ts',import.meta.url).href)};
-    import {watchObservation} from ${JSON.stringify(new URL('../src/watch-events.ts',import.meta.url).href)};
+    import {acquireVerificationSlot} from ${JSON.stringify(new URL('../src/platform/windows-job.ts',import.meta.url).href)};
+    import {collectStalls} from ${JSON.stringify(new URL('../src/dashboard/dashboard-stall-data.ts',import.meta.url).href)};
+    import {watchObservation} from ${JSON.stringify(new URL('../src/superagent/watch-events.ts',import.meta.url).href)};
     const short=process.argv[2]==='short'?'short':undefined;
     await acquireVerificationSlot(undefined,short);
     const sample=await collectStalls(${JSON.stringify(goal)},${JSON.stringify(report)},undefined,{
@@ -1124,6 +1132,7 @@ test('ticket tiles partition the retained tickets by phase and owner attention',
     {state:'running',step:'Integration check 2 of 3',bucket:'running'},
     {state:'waiting',step:'Waiting for CI',bucket:'running'},
     {state:'waiting',step:'Waiting for provider limit, resumes ~12:00',bucket:'running'},
+    {state:'waiting',step:'Waiting for the provider connection, next try ~12:00',bucket:'running'},
     {state:'waiting',step:'Leaving joint integration',bucket:'running'},
     {state:'waiting',step:'Waiting to resume',resumingAfterHold:true,bucket:'running'},
     {state:'waiting',step:'Waiting for CI',needsOwner:'recheck',bucket:'needs'},
@@ -1155,7 +1164,7 @@ test('ticket tiles partition the retained tickets by phase and owner attention',
 });
 
 test('superagent dashboard shows the escalation and the exact answer on the affected ticket only',async()=>{
-  const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
+  const {withSuperagentDashboard}=await import('../src/dashboard/dashboard-superagent.ts');
   const {superagentDashboardSnapshot}=await import('./superagent-dashboard-fixture.ts');
   const {fixtureStates}=await import('./dashboard-fixtures.ts');
   const now=Date.UTC(2026,0,15,12);
@@ -1170,36 +1179,73 @@ test('superagent dashboard shows the escalation and the exact answer on the affe
   assert.equal(dashboard.needsYou[0]?.outcomes[1]?.superagentAnswer,undefined);
 });
 
-test('Start work queues a start-request for the connected superagent instead of an owner intake, and links the started goal back (#41)',async t=>{
-  const {dashboardStartRequest,withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
-  const {superagentDefaults,hashSuperagentToken}=await import('../src/superagent-queue.ts');
-  const {fixtureStates}=await import('./dashboard-fixtures.ts');
-  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-start-request-'));
-  const store=new FactoryStore(join(state,'factory.sqlite'));
-  const queue=new WatchQueue(state);
-  t.after(()=>{store.close();queue.close();rmSync(state,{recursive:true,force:true});});
-  const actor={name:'lookout',run:'11111111-1111-4111-8111-111111111111'};
-  queue.installSuperagent({...superagentDefaults,name:actor.name,credential:'fixture',tokenHash:hashSuperagentToken('sa_'+'d'.repeat(43)),tool:'claude'});
-  const request={kind:'start-request',project:'sample',name:actor.name,text:'Plan the remaining tickets.',goal:'goal-1',ticket:'#3'};
-  assert.match((await dashboardStartRequest(state,request)).message,/holds no start grant for sample: send to the Orchestrator directly/);
-  queue.superagents.permissions(actor.name,['start'],[],{project:'sample',snapshot:{project:'sample',repo:'repo',target:'main',checksHash:'a'.repeat(64),permissionsHash:'b'.repeat(64)}});
-  assert.match((await dashboardStartRequest(state,request)).message,/no connected chat/);
-  queue.connectSuperagentChat(actor,'chat-session');
-  const sent=await dashboardStartRequest(state,request);
-  assert.deepEqual(sent,{ok:true,message:'Sent to lookout. It shapes the request and starts the goal.'});
-  assert.deepEqual(store.intakes('sample'),[],'no owner intake was created');
-  const row=queue.superagents.snapshot(Date.now(),[]).events.find(item=>item.event.kind==='start-request')!;
-  assert.deepEqual(row.event.startRequest,{text:'Plan the remaining tickets.',goal:'goal-1',ticket:'#3'});
-  queue.superagents.claim(row.event.id,actor);
-  queue.superagents.complete(row.event.id,actor,'Started.',Date.now(),'goal-9');
-  const view=structuredClone(fixtureStates(Date.UTC(2026,0,15,12))['phone-hold-after-replan']!);
-  view.needsYou[0]!.id='goal-9';
-  const dashboard=withSuperagentDashboard(view,queue.superagents.snapshot(Date.now(),['goal-9']));
-  assert.deepEqual(dashboard.needsYou[0]!.startRequest,{superagent:'lookout',event:row.event.id});
+test('the superagent panel reads connection, chat, backend, last contact, authority and last actions from the superagent records (#978)',async t=>{
+  const {runSuperagentDecision}=await import('../src/superagent/superagent-actions.ts');
+  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent/superagent-queue.ts');
+  const {windowLog}=await import('../src/superagent/superagent-log-page.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-panel-')),queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  const now=Date.now(),panel=(at:number)=>superagentPanel(windowLog(queue.superagents.snapshot(at)))!;
+  // Nothing set up: the one line says so, and where the owner answers meanwhile.
+  assert.match(panel(now).down,/^Superagent: none connected\./);
+  const actor={name:'lookout',run:randomUUID()};
+  queue.installSuperagent({name:actor.name,tool:'copilot',credential:randomUUID(),tokenHash:hashSuperagentToken(actor.name),
+    events:['needs-owner'],...superagentDefaults},now);
+  queue.superagents.setPermissionsAndOwnerProjects(actor.name,['answer'],[],['sample'],now);
+  assert.match(panel(now).down,/^Superagent: not connected\. lookout: /);
+  queue.connectSuperagentChat(actor,'Crucible owner chat',undefined,'chat-id');
+  queue.observe({time:new Date(now).toISOString(),complete:true,active:['goal-1'],uncertain:[],candidates:[{
+    key:'hold',stable:true,hold:'H2',outcome:'ticket-1',holdType:'ticket',
+    event:{kind:'needs-owner',goal:'goal-1',project:'sample',ticket:'#42',reason:'A ticket needs an owner decision.'},
+  }]});
+  const event=queue.superagents.snapshot(now).events[0]!.event.id;
+  queue.superagents.claim(event,actor,now);
+  await runSuperagentDecision(queue.superagents,event,actor,{action:'answer',decision:'Use JSON.',reason:'The API reads JSON.'},
+    async(_key,_decision,_target,fence)=>fence(),()=>now);
+  queue.superagents.heartbeat(actor,now);
+  const up=panel(now),[agent]=up.agents;
+  assert.equal(up.down,'');
+  assert.equal(agent?.name,'lookout');
+  assert.equal(agent?.connected,true);
+  assert.equal(agent?.chat,'Crucible owner chat');
+  assert.equal(agent?.backend,'Copilot');
+  assert.equal(agent?.lastSeen,new Date(now).toISOString());
+  assert.ok(agent?.permissions.includes('answer'));
+  assert.deepEqual(agent?.ownerProjects,['sample']);
+  // Its own last actions, newest first, without read-only calls; the owner's grant is not the superagent's action.
+  assert.deepEqual(agent?.actions.map(row=>[row.action,row.result]),[['answer','handled'],['answer','submitted'],['claim','ok']]);
+  assert.ok(agent!.actions.length<=3);
+  // #1020: the chat ended while its identity still ran commands, which kept "listening" true. The page points at no dead chat.
+  const ended=windowLog(queue.superagents.snapshot(now)),entry=ended.registrations[0]!;
+  assert.equal(entry.superagent?.listening,true);
+  entry.chat!.failure='Claude Code session Crucible owner chat not found.';
+  entry.reach=superagentReach(entry);
+  const dead=superagentPanel(ended)!;
+  assert.deepEqual([dead.agents[0]?.connected,dead.agents[0]?.unreachable],[false,true]);
+  assert.equal(dead.down,'Superagent: not connected. lookout: Chat unreachable. Claude Code session Crucible owner chat not found. '+
+    'Reconnect it from the chat: crucible superagent connect --as lookout');
+  entry.chat!.failure='Message held by permission mode.';
+  assert.equal(superagentPanel(ended)!.down,'Superagent: not connected. lookout: Chat unreachable. Message held by permission mode.');
+  // A connected chat that has not reached Crucible for a day is not seen recently: the panel says so in one line.
+  const quiet=panel(now+25*3_600_000);
+  assert.match(quiet.down,/^Superagent: not seen recently\. lookout last reached Crucible /);
+  assert.equal(quiet.agents[0]?.recent,false);
+});
+
+test('cancelling a goal before its delivery run exists says what it does and what works (#1018)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-cancel-early-')),store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  store.registerProject({id:'sample',repo:state,target:'main',checks:[]});
+  const planning=store.createIntake('sample','Use JSON.');
+  assert.ok(planning.pending);
+  await assert.rejects(requestTemporalControl(store,planning.id,'127.0.0.1:1',{kind:'cancel'}),/still being planned.*Try again in a minute/);
+  const created=store.createIntake('sample','Use YAML.'),draft=store.updateIntake(created.id,created.revision,{pending:undefined});
+  await assert.rejects(requestTemporalControl(store,draft.id,'127.0.0.1:1',{kind:'cancel'}),
+    new RegExp(`has not started delivery.*crucible discard ${draft.id}$`));
 });
 
 test('install and resume offer open holds and new events after a day of handled events',async t=>{
-  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent-queue.ts');
+  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent/superagent-queue.ts');
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-resume-'));
   const queue=new WatchQueue(state);
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
@@ -1239,9 +1285,9 @@ test('install and resume offer open holds and new events after a day of handled 
 });
 
 test('the dashboard records an owner override and clears the superseded superagent answer',async t=>{
-  const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
-  const {recordOwnerHold,runSuperagentDecision}=await import('../src/superagent-actions.ts');
-  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent-queue.ts');
+  const {withSuperagentDashboard}=await import('../src/dashboard/dashboard-superagent.ts');
+  const {recordOwnerHold,runSuperagentDecision}=await import('../src/superagent/superagent-actions.ts');
+  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent/superagent-queue.ts');
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-owner-override-')),queue=new WatchQueue(state);
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
   const now=Date.now(),view=structuredClone(fixtureStates(now)['phone-hold-after-replan']!);
@@ -1266,9 +1312,37 @@ test('the dashboard records an owner override and clears the superseded superage
   assert.equal(audit?.find(row=>row.action==='answer'&&row.result==='handled')?.decision,'Use XML.');
 });
 
+test('Needs you names the connected superagent chat that holds each need, from the superagent records (#977)',async()=>{
+  const {withSuperagentDashboard}=await import('../src/dashboard/dashboard-superagent.ts');
+  const {superagentDashboardSnapshot}=await import('./superagent-dashboard-fixture.ts');
+  const {superagentReach}=await import('../src/superagent/superagent-reach.ts');
+  const now=Date.now(),view=structuredClone(fixtureStates(now)['phone-hold-after-replan']!);
+  const snapshot=superagentDashboardSnapshot(structuredClone(view),now).superagent!;
+  const chatsOf=(dashboard:DashboardView)=>{
+    const goal=dashboard.needsYou[0]!;
+    return [goal.need?.chats,...(goal.needs??[]).map(need=>need.chats),...goal.outcomes.flatMap(outcome=>outcome.need?[outcome.need.chats]:[])];
+  };
+  // Nothing connected: no need names a chat, so the page says no superagent is connected.
+  for(const chats of chatsOf(withSuperagentDashboard(view,snapshot)))assert.deepEqual(chats,[]);
+  const connect=(name:string,chat:{session:string;failure:string|null},project?:string)=>{
+    const entry=snapshot.registrations.find(row=>row.name===name)!;
+    Object.assign(entry,{chat,...(project?{project}:{})});
+    entry.reach=superagentReach(entry);
+  };
+  connect('lookout',{session:'planning',failure:null});
+  // A chat scoped to another project, and a chat Crucible cannot reach, hold nothing here.
+  connect('backup',{session:'elsewhere',failure:null},'another-project');
+  connect('sentinel',{session:'closed',failure:'Claude Code session closed not found.'});
+  const chats=chatsOf(withSuperagentDashboard(view,snapshot));
+  assert.ok(chats.length>1);
+  for(const each of chats)assert.deepEqual(each,[{superagent:'lookout',tool:'codex',session:'planning'}]);
+  // Without superagent records the view carries no chat, and the page says so.
+  assert.equal(view.needsYou[0]!.need?.chats,undefined);
+});
+
 test('Needs you marks the claimed hold until the superagent releases it',async t=>{
-  const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
-  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent-queue.ts');
+  const {withSuperagentDashboard}=await import('../src/dashboard/dashboard-superagent.ts');
+  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent/superagent-queue.ts');
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-claimed-hold-')),queue=new WatchQueue(state);
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
   const now=Date.now(),view={...fixtureStates(now)['two-holds']!,at:new Date(now).toISOString()};
@@ -1293,8 +1367,8 @@ test('Needs you marks the claimed hold until the superagent releases it',async t
 });
 
 test('a deferred ticket hold stays in Needs you for the owner and shows its reason (#46)',async t=>{
-  const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
-  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent-queue.ts');
+  const {withSuperagentDashboard}=await import('../src/dashboard/dashboard-superagent.ts');
+  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent/superagent-queue.ts');
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-deferred-ticket-')),queue=new WatchQueue(state);
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
   const now=Date.now(),view={...fixtureStates(now)['two-holds']!,at:new Date(now).toISOString()};
@@ -1320,8 +1394,8 @@ test('a deferred ticket hold stays in Needs you for the owner and shows its reas
 });
 
 test('a deferred hold shows its reason, and a settled plan waiting on a goal leaves Needs you until that goal ends (#46)',async t=>{
-  const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
-  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent-queue.ts');
+  const {withSuperagentDashboard}=await import('../src/dashboard/dashboard-superagent.ts');
+  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent/superagent-queue.ts');
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-deferred-')),queue=new WatchQueue(state);
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
   const now=Date.now(),view={...fixtureStates(now).question!,at:new Date(now).toISOString()};
@@ -1341,6 +1415,7 @@ test('a deferred hold shows its reason, and a settled plan waiting on a goal lea
   assert.equal(waiting.needsYou.some(goal=>goal.id==='q3'),false);
   const parked=waiting.drafts.find(goal=>goal.id==='q3')!;
   assert.match(parked.step,/waiting on goal goal-x to land/);
+  assert.equal(parked.waitsForGoal,'goal-x');
   assert.equal(parked.need?.attention,false);
   assert.equal(parked.need?.superagentHandling,'Deferred: Waits for goal-x (waits for goal goal-x to land)');
   // The parked plan is a draft the owner can still open, not a case that needs them.
@@ -1357,7 +1432,7 @@ test('a deferred hold shows its reason, and a settled plan waiting on a goal lea
 });
 
 test('a late pick-up leaves the hold unhandled in the dashboard before the next tick',async t=>{
-  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent-queue.ts');
+  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent/superagent-queue.ts');
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-late-claim-')),queue=new WatchQueue(state);
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
   const now=Date.now(),actor={name:'lookout',run:randomUUID()};
@@ -1378,7 +1453,7 @@ test('a late pick-up leaves the hold unhandled in the dashboard before the next 
 });
 
 test('the dashboard drops acknowledged and handled escalation banners while retaining their event records',async t=>{
-  const {superagentDefaults}=await import('../src/superagent-queue.ts');
+  const {superagentDefaults}=await import('../src/superagent/superagent-queue.ts');
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-escalation-')),queue=new WatchQueue(state);
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
   const now=Date.now(),actor={name:'lookout',run:randomUUID()};
@@ -1407,10 +1482,10 @@ test('the dashboard drops acknowledged and handled escalation banners while reta
   assert.equal(snapshot().events.find(item=>item.event.id===escalation)?.status,'handled');
 });
 
-test('a dashboard hold answer records the escalation resolution and reports a refused second answer',async t=>{
+test('an owner hold answer records the escalation resolution and reports a refused second answer',async t=>{
   const {Connection,WorkflowClient,WorkflowUpdateFailedError}=await import('@temporalio/client');
-  const {buildSuperagentBrief}=await import('../src/superagent-brief.ts');
-  const {superagentDefaults}=await import('../src/superagent-queue.ts');
+  const {buildSuperagentBrief}=await import('../src/superagent/superagent-brief.ts');
+  const {superagentDefaults}=await import('../src/superagent/superagent-queue.ts');
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-owner-answer-'));
   const store=new FactoryStore(join(state,'factory.sqlite'));
   const queue=new WatchQueue(state,{autoOwnerWake:false}),{superagents}=queue;
@@ -1455,8 +1530,14 @@ test('a dashboard hold answer records the escalation resolution and reports a re
   assert.equal(warning?.status,'unhandled');
   const escalation=warning!.event.id;
   queue.connectSuperagentChat(actor,'fixture-chat');
-  const answer=()=>performAction(state,{kind:'amend',intake:intake.id,outcome:'a',hold:'H2',answer:'A1'});
-  assert.deepEqual(await answer(),{ok:true,message:'Answer applied; the ticket continues with it.'});
+  // The owner's answer, as the owner's own command records it: the hold, then the Temporal answer.
+  const {recordOwnerHold}=await import('../src/superagent/superagent-actions.ts');
+  const {requestTemporalAnswer}=await import('../src/work/temporal-assignment-status.ts');
+  const answer=async()=>{
+    const record=recordOwnerHold(state,intake.id,'a','H2','ticket');
+    return requestTemporalAnswer(store,intake.id,'127.0.0.1:7233','a',{hold:'H2',answer:'A1'},(action,decision)=>record(action,decision));
+  };
+  await answer();
   assert.equal(superagents.snapshot().events.find(item=>item.event.id===escalation)?.status,'handled');
   const audit=superagents.log().find(row=>row.event===source&&row.result==='handled');
   assert.ok(audit);
@@ -1471,12 +1552,12 @@ test('a dashboard hold answer records the escalation resolution and reports a re
   const chat=queue.reserveChatSend(actor.name,Date.now(),1_000);
   assert.ok(chat&&'event' in chat);
   assert.equal(chat.event.id,notice?.id);
-  const {chatMessage}=await import('../src/superagent-chat.ts');
+  const {chatMessage}=await import('../src/superagent/superagent-chat.ts');
   const message=chatMessage(chat);
   assert.ok(message.includes(`Resolved by owner at ${audit.time}`));
   assert.ok(message.includes(`Decision: ${decision}`));
   assert.doesNotMatch(message,/crucible superagent (?:claim|answer)/);
-  assert.deepEqual(await answer(),{ok:false,message:refusal});
+  await assert.rejects(answer(),new RegExp(refusal));
 });
 
 test('the dashboard API redacts credentials pasted into goal and superagent report text',async t=>{
@@ -1621,64 +1702,10 @@ for(const hasReplayOnly of [true,false])test(`a read-only preview keeps open war
   assert.deepEqual(readdirSync(directory),['queue.sqlite']);
 });
 
-test('superagent dashboard controls share watcher state with the CLI',async t=>{
-  const {dashboardSuperagentAction}=await import('../src/dashboard-superagent.ts');
-  const {superagentDefaults,hashSuperagentToken}=await import('../src/superagent-queue.ts');
-  const state=mkdtempSync(join(tmpdir(),'crucible-superagent-dashboard-'));
-  const queue=new WatchQueue(state);
-  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
-  const now=Date.now();
-  queue.installSuperagent({name:'lookout',tool:'codex',credential:'11111111-1111-4111-8111-111111111111',
-    tokenHash:hashSuperagentToken('test credential'),...superagentDefaults,
-    launcher:{executable:process.execPath,args:[],cwd:state,protocol:true}},now);
-  queue.superagents.addSchedule({name:'Check',registration:'lookout',at:new Date(now+1000).toISOString()},now);
-  queue.tickSuperagent(now+1000);
-  const event=queue.superagents.snapshot(now+1000).events[0]!.event.id;
-  queue.superagents.claim(event,{name:'lookout',run:'22222222-2222-4222-8222-222222222222'},now+1001);
-  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-release',event}).ok,true);
-  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-pause',name:'lookout',paused:true}).ok,true);
-  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-permissions',name:'lookout',grant:['cancel'],revoke:['answer']}).ok,true);
-  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-limits',name:'lookout',limits:{runsPerDay:4}}).ok,true);
-  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-scope',name:'lookout',project:'sample',events:['needs-owner']}).ok,true);
-  assert.equal(queue.list().find(item=>item.name==='lookout')?.project,'sample');
-  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-scope',name:'lookout',project:''}).ok,true);
-  assert.equal(queue.list().find(item=>item.name==='lookout')?.project,undefined);
-  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-scope',name:'lookout',events:['nonsense']}).ok,false);
-  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-reset-session',name:'lookout'}).ok,true);
-  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-schedule-pause',name:'Check',paused:true}).ok,true);
-  const snapshot=queue.superagents.snapshot(now+2000);
-  const {readSuperagentSnapshot}=await import('../src/watch-queue.ts');
-  assert.deepEqual(readSuperagentSnapshot(state,[],now+2000),snapshot);
-  assert.equal(snapshot.events[0]?.status,'pending');
-  assert.equal(snapshot.registrations[0]?.paused,true);
-  assert.equal(snapshot.registrations[0]?.superagent?.pause?.by,'owner');
-  // The Superagent page names who paused the listener: the owner here, an identity holding manage otherwise (#691).
-  const {renderSuperagentPage}=await import(new URL('../tools/dashboard/superagent-view.js',import.meta.url).href);
-  const rendered=(view:typeof snapshot)=>{
-    let contents:unknown[]=[];
-    renderSuperagentPage({dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelectorAll:()=>[],
-      replaceChildren:(...children:unknown[])=>{contents=children;}},view,false,{},
-    {h:(_tag:string,_attrs:unknown,...children:unknown[])=>children,kept:(_key:string,_attrs:unknown,...children:unknown[])=>children});
-    return contents.flat(Infinity).filter(value=>typeof value==='string');
-  };
-  assert.ok(rendered(snapshot).includes('Paused by owner'));
-  queue.superagents.pause('lookout',false,now+1500);
-  queue.superagents.pause('lookout',true,now+1500,'helper');
-  assert.ok(rendered(queue.superagents.snapshot(now+2000)).includes('Paused by helper'));
-  queue.superagents.pause('lookout',false,now+1500);
-  queue.superagents.pause('lookout',true,now+1500);
-  assert.equal(snapshot.registrations[0]?.method,'superagent');
-  assert.equal(snapshot.registrations[0]?.superagent?.waking?.limits.runsPerDay,4);
-  assert.equal(snapshot.registrations[0]?.superagent?.permissions.includes('answer'),false);
-  assert.equal(snapshot.registrations[0]?.superagent?.permissions.includes('cancel'),true);
-  assert.equal(snapshot.schedules[0]?.paused,true);
-});
-
-// #828: a decision taken with delegated owner authority is shown as that identity's, not the owner's.
 test('the dashboard attributes a delegated owner decision to the identity',async t=>{
-  const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
-  const {recordOwnerHold}=await import('../src/superagent-actions.ts');
-  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent-queue.ts');
+  const {withSuperagentDashboard}=await import('../src/dashboard/dashboard-superagent.ts');
+  const {recordOwnerHold}=await import('../src/superagent/superagent-actions.ts');
+  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent/superagent-queue.ts');
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-delegated-')),queue=new WatchQueue(state);
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
   const now=Date.now(),view=structuredClone(fixtureStates(now)['phone-hold-after-replan']!);
@@ -1693,53 +1720,9 @@ test('the dashboard attributes a delegated owner decision to the identity',async
   assert.deepEqual([answer?.superagent,answer?.authority,answer?.decision],['lookout','owner','Use XML.']);
 });
 
-// #828: the dashboard grants owner authority per project, never every project with one checkbox.
-test('the Superagent page grants and revokes owner authority per project',async t=>{
-  const {dashboardSuperagentAction}=await import('../src/dashboard-superagent.ts');
-  const {superagentDefaults,hashSuperagentToken}=await import('../src/superagent-queue.ts');
-  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-owner-')),queue=new WatchQueue(state);
-  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
-  const store=new FactoryStore(join(state,'factory.sqlite'));
-  try{
-    for(const id of ['sample','other'])
-      store.registerProject({id,repo:join(state,id),target:'main',configFile:join(state,id,'crucible.json'),checks:[]});
-  }finally{store.close();}
-  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('test credential'),...superagentDefaults});
-  const set=(ownerProjects:string[],grant:string[]=[])=>dashboardSuperagentAction(state,
-    {kind:'superagent-permissions',name:'lookout',grant:grant as never,revoke:[],ownerProjects});
-  const owned=()=>queue.superagents.get('lookout').ownerProjects;
-  assert.deepEqual(set([],['owner']),{ok:false,message:'Choose the projects for owner authority.'});
-  assert.equal(owned(),undefined);
-  assert.equal(set(['missing']).message,'No registered project has the id missing.');
-  assert.equal(owned(),undefined);
-  assert.equal(set(['sample']).ok,true);
-  assert.deepEqual(owned(),['sample']);
-  assert.ok(queue.superagents.get('lookout').permissions.includes('owner'));
-  assert.equal(set(['other','*']).ok,true);
-  assert.deepEqual(owned(),['other','*']);
-  assert.equal(set(['other']).ok,true);
-  assert.deepEqual(owned(),['other']);
-  assert.equal(set([]).ok,true);
-  assert.equal(owned(),undefined);
-  // Nothing is saved when one ticked project is refused: neither the other permissions nor the owner projects.
-  assert.equal(set(['sample','missing'],['cancel']).message,'No registered project has the id missing.');
-  assert.equal(queue.superagents.get('lookout').permissions.includes('cancel'),false);
-  queue.installSuperagent({name:'scoped',project:'sample',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('scoped credential'),...superagentDefaults});
-  const scoped=(ownerProjects:string[])=>dashboardSuperagentAction(state,{kind:'superagent-permissions',name:'scoped',grant:['cancel'],revoke:[],ownerProjects});
-  assert.equal(scoped(['sample']).ok,true);
-  // Owner authority is separate from the listening scope (public #84): a project-scoped listener holds it for another project too.
-  assert.equal(scoped(['other']).ok,true);
-  assert.deepEqual(queue.superagents.get('scoped').ownerProjects,['other']);
-  const audit=queue.superagents.log().filter(row=>row.action==='grant owner'||row.action==='revoke owner').map(row=>`${row.action} ${row.reason}`);
-  assert.deepEqual(audit.reverse(),['grant owner lookout · sample','grant owner lookout · other','grant owner lookout · all projects',
-    'revoke owner lookout · sample','revoke owner lookout · all projects','revoke owner lookout · other','grant owner scoped · sample',
-    'grant owner scoped · other','revoke owner scoped · sample']);
-});
-
-test('the Superagent page shows self-approvals as notices until the owner marks them handled, and offers no selfapprove choice (#67)',async t=>{
-  const {dashboardSuperagentAction}=await import('../src/dashboard-superagent.ts');
-  const {superagentDefaults,hashSuperagentToken,superagentPermissions}=await import('../src/superagent-queue.ts');
-  const {readSuperagentSnapshot}=await import('../src/watch-queue.ts');
+test('the Superagent page shows self-approvals as notices, and no selfapprove permission exists (#67)',async t=>{
+  const {superagentDefaults,hashSuperagentToken,superagentPermissions}=await import('../src/superagent/superagent-queue.ts');
+  const {readSuperagentSnapshot}=await import('../src/superagent/watch-queue.ts');
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-selfapprove-')),queue=new WatchQueue(state);
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
   queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('test credential'),...superagentDefaults});
@@ -1749,12 +1732,12 @@ test('the Superagent page shows self-approvals as notices until the owner marks 
   const snapshot=readSuperagentSnapshot(state,[])!;
   assert.ok(snapshot.log.some(row=>row.action==='self-approve start'&&/Checks after: a/.test(row.decision??'')));
   assert.match(snapshot.notices?.[0]??'',/lookout used owner authority: re-approved its own start grant for sample\. Checks weakened: b removed\./);
-  assert.match(dashboardSuperagentAction(state,{kind:'superagent-permissions',name:'lookout',grant:['selfapprove' as never],revoke:[]}).message,/selfapprove|Choose/);
+  assert.throws(()=>queue.superagents.permissions('lookout',['selfapprove' as never],[]),/Choose/);
 });
 
 test('the Superagent page snapshot exposes a project start grant and its audit',async t=>{
-  const {superagentDefaults,hashSuperagentToken}=await import('../src/superagent-queue.ts');
-  const {readSuperagentSnapshot}=await import('../src/watch-queue.ts');
+  const {superagentDefaults,hashSuperagentToken}=await import('../src/superagent/superagent-queue.ts');
+  const {readSuperagentSnapshot}=await import('../src/superagent/watch-queue.ts');
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-start-')),config=join(state,'crucible.json');
   const queue=new WatchQueue(state);
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
@@ -1775,7 +1758,7 @@ test('the Superagent page snapshot exposes a project start grant and its audit',
   assert.deepEqual(identity.startGrants?.map(grant=>grant.project),['sample']);
   assert.match(identity.startGrants![0]!.checksHash,/^[0-9a-f]{64}$/);
   assert.equal(snapshot.log[0]?.action,'grant start');
-  writeFileSync(config,JSON.stringify({...project,triage:{autoApply:true}}));
+  writeFileSync(config,JSON.stringify({...project,triage:{narrowingRounds:4}}));
   const reapproved=run('--grant');
   assert.equal(reapproved.status,0,reapproved.stderr);
   const refreshed=readSuperagentSnapshot(state,[])!;
@@ -1790,13 +1773,14 @@ test('the Superagent page snapshot exposes a project start grant and its audit',
   assert.equal(updated.registrations[0]?.superagent?.startGrants,undefined);
   assert.equal(updated.log[0]?.action,'revoke start');
 });
-import {openIntakeQuestion} from '../src/intake-workflow.ts';
+import {openIntakeQuestion,retireIntake} from '../src/work/intake-workflow.ts';
 import {watchAcl,watchHookState} from './watch-fixtures.ts';
-import {MachineLeases} from '../src/machine-leases.ts';
+import {MachineLeases} from '../src/runtime/machine-leases.ts';
 import {machineLeaseRow} from '../tools/dashboard/view.js';
 import {acquireSourceSlot,releaseSourceSlot} from '../src/temporal/source-slots.mjs';
-import {ticketAdmission} from '../src/machine-probe.ts';
-import {GB} from '../src/parallelism.ts';
+import {ticketAdmission} from '../src/runtime/machine-probe.ts';
+import {GB} from '../src/runtime/parallelism.ts';
+import {assertContinuationScope} from '../src/work/continuation-scope.ts';
 
 const NOW = Date.parse('2026-11-27T12:00:00Z');
 const at = (minutes:number) => new Date(NOW-minutes*60_000).toISOString();
@@ -1918,12 +1902,12 @@ test('the dashboard retains a ruling review while it runs and after the owner is
 const goal = (extra:Partial<GoalFacts>={}):GoalFacts => ({id:'g1',project:'p',projectName:'testbed',title:'Add --version option to the CLI',
   target:'main',pending:false,noWork:false,turns:[{at:at(30),end:at(29)}],tickets:[ticket('8')],ticketsAt:at(28),
   admitted:true,status:'RUNNING',startedAt:at(28),outcomes:[outcome()],...extra});
-const context = {at:new Date(NOW).toISOString(),state:'S',build:'b',temporalUi:'http://localhost:8233/',projects:[{id:'p',name:'testbed',canStart:true}],
+const context = {at:new Date(NOW).toISOString(),state:'S',build:'b',temporalUi:'http://localhost:8233/',projects:[{id:'p',name:'testbed'}],
   health:{temporal:'up' as const,worker:'up' as const}};
 
 test('goals of several projects carry their project id and name for the grids (public #48)',()=>{
   const view = dashboardView([goalView(goal({id:'a',project:'p',projectName:'testbed'}),NOW),
-    goalView(goal({id:'b',project:'q',projectName:'billing'}),NOW)],{...context,projects:[...context.projects,{id:'q',name:'billing',canStart:true}]});
+    goalView(goal({id:'b',project:'q',projectName:'billing'}),NOW)],{...context,projects:[...context.projects,{id:'q',name:'billing'}]});
   assert.deepEqual(view.running.map(item=>[item.id,item.project,item.projectName]).sort(),[['a','p','testbed'],['b','q','billing']]);
 });
 
@@ -2003,12 +1987,11 @@ test('the project graph draws every resolved dependency in retained tracker cycl
     const prerequisite=(index:number)=>(index+1)%length;
     const tracker={issues:issues.map((issue,index)=>({...issue,identity:issue.identity!,dependencies:[issues[prerequisite(index)]!.identity!]}))};
     const retained={...base,outcomes:issues.map((ticket,index)=>({...base.outcomes[0]!,key:String(index),ticket}))};
-    const {tickets}=projectTickets({running:[retained],needsYou:[],history:[]},'p',tracker);
-    const items=tickets.map(entry=>({key:entry.key,deps:entry.deps,queued:!entry.goal}));
     const expected=issues.map((issue,index)=>issues[prerequisite(index)]!.label+'>'+issue.label).sort();
-    for(const portrait of [false,true]){
-      const layout=projectGraphLayout(items,portrait);
-      assert.deepEqual(layout.edges.map(edge=>edge.from+'>'+edge.to).sort(),expected,`${length}-issue cycle, portrait=${portrait}`);
+    const graph=projectGraph({running:[retained],needsYou:[],history:[]},'p',tracker);
+    for(const width of [390,1156]){
+      const {links}=graphLayout(graph,{width,height:600,narrow:width===390});
+      assert.deepEqual(links.map(link=>link.from.label+'>'+link.to.label).sort(),expected,`${length}-issue cycle, ${width} px wide`);
     }
   }
 });
@@ -2040,12 +2023,14 @@ test('the project graph reads the configured tracker queue with priority fallbac
   assert.deepEqual(queue.issues.map(item=>item.label),['#41','#30','#38','#14','#10','#11','#1','#2','#3']);
   assert.deepEqual(queue.issues[3]!.dependencies,[queue.issues[4]!.identity]);
   assert.equal(queue.note,undefined);
-  assert.deepEqual(calls().map(({tool,args,stdin})=>[tool,args.slice(0,6),args.at(-1),stdin]),[1,2].map(page=>[
+  const lists=()=>calls().filter(call=>/\/issues$/.test(call.args[1]!));
+  assert.deepEqual(lists().map(({tool,args,stdin})=>[tool,args.slice(0,6),args.at(-1),stdin]),[1,2].map(page=>[
     'gh',['api','repos/acme/widgets/issues','--hostname','github.com','--method','GET'],'page='+page,'',
   ]));
+  assert.ok(calls().every(({args})=>args[0]==='api'&&args.includes('GET')));
   assert.deepEqual(await read('untracked'),{issues:[]});
   assert.match((await read('unknown')).note??'',/retained work/);
-  assert.equal(calls().length,2);
+  assert.equal(lists().length,2);
   assert.match((await read('p',{FAKE_TRACKER_FAIL:'fixture unavailable'})).note??'',/retained work/);
   writeFileSync(fixtures,'{}');
   assert.match((await read()).note??'',/retained work/);
@@ -2064,6 +2049,58 @@ test('the project graph reads the configured tracker queue with priority fallbac
   assert.deepEqual(azRead.args.slice(0,4),['devops','invoke','--area','wit']);
   assert.match((azRead.patch as unknown as {query:string}).query,/\[System.State\] NOT IN \([^)]*'Closed'[^)]*\).*\[System.AreaPath\] = 'Shop'/);
   assert.deepEqual(azRead.args.slice(-4),['--org','https://dev.azure.com/acme','--output','json']);
+});
+
+test('after a GitHub rename the queue stays readable and joins the tickets goals recorded under the old name (#1047)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-project-tracker-renamed-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const {env}=fakeTrackerTools(state),rows=join(state,'open-issues.json');
+  writeFileSync(rows,JSON.stringify([1,2].map(id=>({html_url:'https://github.com/acme/widgets/issues/'+id,title:'Issue '+id,body:id===2?'Depends on #1':''}))));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const project={id:'p',repo:state,target:'main',checks:[],tracker:{type:'github' as const,repo:'acme/widgets'}};
+  store.registerProject(project);
+  store.registerProject({...project,id:'behind',tracker:{type:'github',repo:'acme/gadgets'}});
+  const ticket={tracker:'github' as const,id:'1',url:'https://github.com/acme/gadgets/issues/1'};
+  store.claimTicket({intake:store.createIntake('p','Issue 1').id,outcome:'outcome',title:'Issue 1',ticket});
+  store.recordTicketLanding('p',ticket.url,{identity:'someone',at:new Date().toISOString()} as never);
+  store.close();
+  const read=(id:string,renamed:object)=>readProjectTrackerQueue(state,id,{...env,FAKE_GH_OPEN_ISSUES_FILE:rows,FAKE_GH_RENAMED:JSON.stringify(renamed)});
+  const queue=await read('p',{'acme/gadgets':'acme/widgets'});
+  assert.deepEqual(queue.issues.map(issue=>issue.label),['#1','#2']);
+  assert.equal(queue.issues[0]!.identity,boundTicketIdentity(ticket),'the goal and the queue show one ticket');
+  assert.equal(queue.issues[0]!.inProgressElsewhere,true,'and its landing still counts');
+  assert.deepEqual(queue.issues[1]!.dependencies,[boundTicketIdentity(ticket)]);
+  // The project still has the old name: GitHub lists the issues under the new one.
+  assert.deepEqual((await read('behind',{'acme/gadgets':'acme/widgets'})).issues.map(issue=>issue.label),['#1','#2']);
+  // The old name belongs to someone else now, so its ticket is another one.
+  assert.notEqual((await read('p',{})).issues[0]!.identity,boundTicketIdentity(ticket));
+});
+
+test('a branch name marks a ticket only when its number can mean one (#1049)',()=>{
+  const numbers=(branch:string)=>branchTickets(branch).map(({number,word})=>number+(word?':'+word:''));
+  for(const branch of ['work-12','work/12-login','issue-012','issues/12','ticket#12','gh-12','ab12','#12','fix/12','fix-12','feature/12','12'])
+    assert.deepEqual(numbers(branch),['12'],branch);
+  for(const branch of ['release/24','release/24-1','releases/2','version/3','2026-12-22','v2','feature/oauth2','node-24','main'])assert.deepEqual(numbers(branch),[],branch);
+  assert.deepEqual(numbers('feature/2-factor-login'),['2:factor']);
+  assert.deepEqual(numbers('fix/404-page'),['404:page']);
+  assert.deepEqual(numbers('12-fix-the-login-form'),['12:login']);
+});
+
+test('the queue marks a ticket In progress elsewhere for its branch, not for a number inside a name (#1049)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-project-tracker-branches-')),repo=join(state,'repo');
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  mkdirSync(repo);
+  const git=(...args:string[])=>execFileSync('git',['-c','user.name=T','-c','user.email=t@example.invalid',...args],{cwd:repo,stdio:'ignore',windowsHide:true});
+  git('init','-b','main');git('commit','--allow-empty','-m','base');
+  for(const branch of ['feature/2-factor-login','fix/404-page','release/24-1','7-reset-password','fix/8','work-9-anything'])git('branch',branch);
+  const {env}=fakeTrackerTools(state),rows=join(state,'open-issues.json');
+  writeFileSync(rows,JSON.stringify([[2,'Export the report'],[404,'Slow start'],[24,'Totals'],[7,'Reset a forgotten password'],[8,'Rounding'],[9,'Colors']]
+    .map(([id,title])=>({html_url:'https://github.com/acme/widgets/issues/'+id,title}))));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  store.registerProject({id:'p',repo,target:'main',checks:[],tracker:{type:'github',repo:'acme/widgets'}});
+  store.close();
+  const queue=await readProjectTrackerQueue(state,'p',{...env,FAKE_GH_OPEN_ISSUES_FILE:rows});
+  assert.deepEqual(queue.issues.filter(issue=>issue.inProgressElsewhere).map(issue=>issue.label),['#7','#8','#9']);
 });
 
 // #79: a shared Azure DevOps project is never listed whole. Without a scope the queue holds only the work items Crucible filed or bound,
@@ -2239,6 +2276,35 @@ test('the watcher reads dashboard attention, ticket and terminal states without 
   assert.ok(!JSON.stringify(observed).includes(secret));
 });
 
+// The portal words a delivery in several ways. The events come from the ticket's state, never from that wording (#1011).
+test('every delivered ticket is announced, whatever its step label says',()=>{
+  const delivered:Partial<OutcomeFacts>={receipt:{status:'Delivered'},deliveryMatch:'exact',events:[event('Delivered',1)]};
+  const view=goalView(goal({status:'COMPLETED',closedAt:at(2),aggregatePassed:true,outcomes:[
+    outcome({key:'plain',ticket:ticket('10'),...delivered}),
+    outcome({key:'open',ticket:ticket('11'),...delivered,trackerCloseFailure:{at:at(1),reason:'HTTP 502',satisfied:false}}),
+    outcome({key:'hand',ticket:ticket('12'),events:[event('Working',1)],
+      manualLanding:{goal:'g1',outcome:'hand',base:'b'.repeat(40),commit:'c'.repeat(40),branch:'main',at:at(1),by:'owner'}}),
+    outcome({key:'replaced',ticket:ticket('13'),receipt:{status:'Superseded'}}),
+    outcome({key:'done-before',ticket:ticket('14'),...delivered,needChecks:[{phase:'dispatch',outcome:'already-done',applied:true,at:at(1),
+      remaining:[],covered:[],detail:'Already on main'}]}),
+    outcome({key:'unverified',ticket:ticket('15'),receipt:{status:'Delivered'},events:[event('Delivered',1)]}),
+  ]}),NOW);
+  assert.deepEqual(view.outcomes.map(item=>[item.state,item.step]),[['delivered','Delivered'],['delivered','Tracker close failed'],
+    ['delivered','Delivered (landed by hand)'],['delivered','Superseded'],['delivered','Already satisfied'],
+    ['delivered','Delivered (not verified)']]);
+  assert.deepEqual(watchObservation(dashboardView([view],context)).candidates.filter(item=>item.event.kind==='progress')
+    .map(item=>[item.event.ticket,item.event.reason]),['#10','#11','#12','#14','#15'].map(label=>[label,'Ticket delivered.']));
+});
+
+test('a worker terminal prompt raises its event from the recorded prompt, not from the step label',()=>{
+  const view=goalView(goal({outcomes:[outcome({ticket:ticket('8'),events:[event('Working',1)],
+    prompt:{role:'Developer',kind:'permission',at:at(1)}})]}),NOW);
+  const reasons=()=>watchObservation(dashboardView([view],context)).candidates.map(item=>item.event.reason);
+  assert.ok(reasons().includes('A worker needs a reply at its terminal.'));
+  view.outcomes[0]!.step='Developer needs you';
+  assert.ok(reasons().includes('A worker needs a reply at its terminal.'));
+});
+
 test('queued ticket progress keeps its original wording when the dashboard later reports the goal ending',async t=>{
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-progress-'));
   const queue=new WatchQueue(state,{autoOwnerWake:false});
@@ -2283,13 +2349,15 @@ test('every dashboard owner card kind has one matching watcher event across repe
     blocked:{outcomes:[blocked,running]},
     'crucible-fault':{outcomes:[{...blocked,receipt:{status:'Blocked',failureCode:'CRUCIBLE_GUARD_DENIED'}},running]},
     'external-wait':{workerRecovery:{reason:'Worker recovery stopped.',command:'crucible worker'}},
+    'cost-budget':{outcomes:[{...running,key:'main',ticket:ticket('8')}]},
     'dependent-continuation':{admitted:false,ready:true,continuedDependants:true},
   } satisfies Record<NeedKind,Partial<GoalFacts>>;
   for(const [kind,facts] of Object.entries(cases))await t.test(kind,()=>{
     const state=mkdtempSync(join(tmpdir(),'hf-card-event-')),queue=new WatchQueue(state);
     try{
-      const current=goalView(goal(facts),NOW);
-      const view=dashboardView([current],context);
+      const base=goalView(goal(facts),NOW);
+      const view=withCostHolds(dashboardView([base],context),kind==='cost-budget'?[{id:'C1',goal:base.id,ticket:'main',reason:'Goal limit reached.'}]:[]);
+      const current=[...view.needsYou,...view.running].find(item=>item.id===base.id)??base;
       const [card,...rest]=ownerCases(current).filter(item=>item.attention);
       assert.equal(card?.content.kind,kind);
       assert.deepEqual(rest,[]);
@@ -2588,7 +2656,7 @@ test('the dashboard shows the active release and retains the release each goal s
   }finally{store.close();}
 });
 
-test('release notes persist across dashboard refreshes until the owner dismisses that activation',async t=>{
+test('release notes persist across dashboard refreshes for each activation; dismissing them is the browser\'s own (#976)',async t=>{
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-whats-new-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
   new FactoryStore(join(state,'factory.sqlite')).close();
@@ -2606,9 +2674,7 @@ test('release notes persist across dashboard refreshes until the owner dismisses
   const notes=(await dashboard().refresh()).whatsNew;
   assert.deepEqual(notes?.sections.map(section=>section.version),['1.2.0','1.2.1','1.3.0']);
   assert.deepEqual((await dashboard().refresh()).whatsNew,notes);
-  assert.equal((await performAction(state,{kind:'dismiss-whats-new',releaseId:previous.id})).ok,false);
-  assert.equal((await performAction(state,{kind:'dismiss-whats-new',releaseId:latest.id})).ok,true);
-  assert.equal((await dashboard().refresh()).whatsNew,undefined);
+  assert.equal(notes?.releaseId,latest.id,'the page keys its dismissal by the activation');
   const next={...latest,id:'2026.12.03',version:'1.3.1-canary.20261203',channel:'canary',updatedFrom:'1.2.1'};
   writeFileSync(file,JSON.stringify([previous,latest,next]));
   assert.equal((await dashboard().refresh()).whatsNew?.releaseId,next.id);
@@ -2683,7 +2749,7 @@ test('planning questions remain answerable while another ticket is delivering',(
   assert.ok(!settled.actions.includes('reply'));
 });
 
-test('the dashboard sends a planning answer by intake ID while delivery is active', async t=>{
+test('a planning answer by intake ID while delivery is active continues planning in a linked intake', async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-linked-intake-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
   const store=new FactoryStore(join(state,'factory.sqlite'));
@@ -2698,12 +2764,6 @@ test('the dashboard sends a planning answer by intake ID while delivery is activ
       temporalAdmission:{workflowId:'goal',runId:'run',taskQueue:'fixture',fingerprint:'fixture',namespace:'default',revision:0},
       messages:[...draft.messages,{role:'assistant',content:'Capture is starting. Which export format should reporting support?'}]});
     assert.equal((await openTickets(store,intake.id,{env})).tickets[0]?.ticket?.url,assigned.url);
-    const launches:string[][]=[];
-    const {performAction}=await import('../src/dashboard-actions.ts');
-    const answer=await performAction(state,{kind:'reply',intake:intake.id,text:'Use JSON.'},{launch:async args=>{launches.push(args);}});
-    assert.equal(answer.ok,true);
-    assert.deepEqual(launches[0]?.filter((_,index)=>index!==2),['intake',file,intake.id]);
-    assert.equal(readFileSync(launches[0]![2]!,'utf8'),'Use JSON.');
     const linked=store.continueIntakePlanning(intake.id,intake.revision,'Use JSON.',project,null);
     assert.equal(linked.sources,undefined);
     assert.equal(nextIssue(linked),undefined,'the inherited conversation does not reread the parent issue');
@@ -2713,15 +2773,15 @@ test('the dashboard sends a planning answer by intake ID while delivery is activ
     assert.equal(facts.title,'Use JSON');
     assert.deepEqual(facts.tickets,[],'copied context does not bind the running ticket to the linked intake');
     const brief={outcome:'Export reporting as JSON',acceptance:['JSON reports'],dependencies:[]};
-    assert.doesNotThrow(()=>store.assertContinuationScope({...linked,brief}));
-    assert.throws(()=>store.assertContinuationScope({...linked,brief:{...brief,ticket:{ref:'#8'}}}),/repeats work/);
+    assert.doesNotThrow(()=>assertContinuationScope(store,{...linked,brief}));
+    assert.throws(()=>assertContinuationScope(store,{...linked,brief:{...brief,ticket:{ref:'#8'}}}),/repeats work/);
     const planned=store.updateIntake(linked.id,linked.revision,{pending:false,ready:true,brief,sources:intake.sources});
     const bound=await openTickets(store,planned.id,{env});
     assert.equal(bound.tickets[0]?.created,true,'the differently titled single outcome opens its own ticket');
     assert.notEqual(bound.tickets[0]?.ticket?.url,assigned.url);
     assert.equal(store.tickets(intake.id)[0]?.settlement,undefined,'the parent ticket is still running');
-    assert.throws(()=>store.assertContinuationScope({...linked,brief:{...brief,ticket:{ref:'#9'}}}),/explicitly name/);
-    assert.doesNotThrow(()=>store.assertContinuationScope({...linked,messages:[...linked.messages,{role:'user',content:'Use #9.'}],brief:{...brief,ticket:{ref:'#9'}}}));
+    assert.throws(()=>assertContinuationScope(store,{...linked,brief:{...brief,ticket:{ref:'#9'}}}),/explicitly name/);
+    assert.doesNotThrow(()=>assertContinuationScope(store,{...linked,messages:[...linked.messages,{role:'user',content:'Use #9.'}],brief:{...brief,ticket:{ref:'#9'}}}));
   }finally{store.close();}
 });
 
@@ -2856,14 +2916,14 @@ test('contribution verdicts and an owner hold appear across dashboard views',t=>
   assert.equal(held.since,holdAt);
   assert.equal(outcomeStatus(held).label,'Waiting for you');
   const row = liveRows(current).find(item=>item.ticket==='#33')!;
-  assert.deepEqual([row.phase,row.doing],['needs-owner','Waiting for you']);
+  assert.deepEqual([row.phase,row.role],['needs-owner','']);
   const node = graphNode(held,current);
   assert.deepEqual([node.phase,node.word,node.now],['needs-owner','Needs you',false]);
   assert.equal(graphNode(current.outcomes.find(item=>item.key==='repair')!,current).now,true);
   assert.equal(view.needsYou[0]?.need?.ticket,'#33');
   const block = projectBlocks(view,now)[0]!;
   assert.equal(block.line,'1 goal · 1 ticket in progress · 1 waiting · 1 needs you');
-  assert.equal(block.details,'32 of 35 tickets delivered');
+  assert.deepEqual([block.tickets,projectGraph(view,block.id).counts.find(item=>item.kind==='done')?.count],[35,32]);
   assert.deepEqual([block.nowCount,block.needsCount],[1,1]);
   assert.equal(figure(current,now),'4 of 7 delivered · 1 waiting for #33, #34');
   assert.equal(figure(current,now,true),'4 of 7 delivered');
@@ -3201,7 +3261,7 @@ test('completed issue intake turns apply recorded results or expose a discardabl
     const card=snapshot.needsYou.find(goal=>goal.id===item.id);
     assert.equal(card?.step,'Planning failed');
     assert.ok(card?.actions.includes('discard'));
-    assert.equal((await performAction(state,{kind:'discard',intake:item.id})).ok,true);
+    assert.equal((await retireIntake(store,store.intake(item.id),'discard')).ok,true);
   }
   await data.refresh();
   assert.equal(store.intake(recovered!.id).sources?.length,1);
@@ -3658,6 +3718,30 @@ test('a provider usage limit is a wait with its resume time, not a failure and n
   assert.match(view.next!,/resumes it automatically/);
 });
 
+test('a ticket without a connection to its provider waits and says when it tries again (#1109)',()=>{
+  const resumeAt = new Date(NOW+4*60_000).toISOString();
+  const view = goalView(goal({outcomes:[outcome({events:[event('Working',30),
+    event('Waiting',2,'a/developer',{detail:'Claude cannot be reached: API Error: Connection refused (ECONNREFUSED).',resumeAt,offline:true})]})]}),NOW);
+  assert.equal(view.state,'waiting');
+  assert.match(view.step,/^Waiting for the provider connection, next try ~\d\d:\d\d$/);
+  assert.equal(view.needsYou,false,'it goes on by itself');
+  assert.match(view.next!,/Nothing to do/);
+});
+
+test('the wait that a worker recorded reaches the dashboard until it ends (#1109)',t=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-wait-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const write=(name:string,value:object)=>writeFileSync(join(directory,name),JSON.stringify(value));
+  const since='2026-12-23T06:33:00.000Z',resumeAt='2026-12-23T06:34:00.000Z';
+  assert.equal(providerWait(directory),undefined);
+  write('provider-wait.json',{provider:'codex',reason:'unexpected status 503',offline:true,since,resumeAt,attempt:1});
+  assert.deepEqual(providerWait(directory),{stage:'Waiting',directory,at:since,detail:'Codex cannot be reached: unexpected status 503',offline:true,resumeAt});
+  write('provider-wait-ended.json',{attempt:1});
+  assert.equal(providerWait(directory),undefined);
+  write('provider-wait.json',{provider:'claude',reason:"You've hit your limit",attempt:2});
+  assert.deepEqual(providerWait(directory),{stage:'Waiting',directory,detail:"Provider usage limit: You've hit your limit"});
+});
+
 test('planning shows only the current goal’s bound tickets or its own title',()=>{
   const planning = goal({admitted:false,pending:true,outcomes:[],tickets:[]});
   const labels = (inputs:GoalFacts) => liveRows(goalView(inputs,NOW)).map(row=>[row.ticket,row.title]);
@@ -4014,7 +4098,7 @@ test('a completed goal updates its existing wake when CI delivery evidence arriv
     assert.deepEqual(first.events.map(({kind,reason})=>[kind,reason]),[['goal-ended','Goal run completed.']]);
     queue.observe(watchObservation(dashboardView([delivered],context)));
     assert.deepEqual(queue.wakeEventsAfter(first.cursor).events,[]);
-    assert.deepEqual(queue.wakeEventsAfter(0).events.map(item=>({...item})),[{...first.events[0],reason:'Goal delivered.'}]);
+    assert.deepEqual(queue.wakeEventsAfter(0).events.map(item=>({...item})),[{...first.events[0],reason:'Goal delivered.',state:'delivered'}]);
     const updated=await queue.wait('owner',{timeoutMs:0,write:()=>{}});
     assert.deepEqual([updated?.id,updated?.state],[first.events[0]?.id,'delivered']);
   } finally {queue.close();}
@@ -4134,7 +4218,7 @@ test('finished work is history, newest first per project; with nothing running t
 
 test('banners name an unreachable Temporal and a missing worker only while work is running',()=>{
   const running = goalView(goal(),NOW);
-  assert.match(dashboardView([running],{...context,health:{temporal:'down',worker:'down'}}).banners.join(),/Temporal is not reachable/);
+  assert.match(dashboardView([running],{...context,health:{temporal:'down',temporalAddress:'127.0.0.1:7262',worker:'down'}}).banners.join(),/Temporal is not reachable at 127\.0\.0\.1:7262; /);
   assert.match(dashboardView([running],{...context,health:{temporal:'up',worker:'down'}}).banners.join(),/No Factory worker is running/);
   assert.deepEqual(dashboardView([],{...context,health:{temporal:'up',worker:'down'}}).banners,[]);
   const stale = goalView(goal({unavailable:true}),NOW);
@@ -4184,7 +4268,7 @@ test('only a missing worker during a running goal shows its exit in the worker b
 });
 
 test('the worker-down banner closes when the worker is back',async t=>{
-  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent-queue.ts');
+  const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent/superagent-queue.ts');
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-worker-recovered-'));
   const queue=new WatchQueue(state);
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
@@ -4250,8 +4334,8 @@ test('a worker that recovers during a Temporal outage closes its banner at pick-
 });
 
 test('a standalone escalation shows why its wake timed out after 300 newer events',async t=>{
-  const {superagentDefaults}=await import('../src/superagent-queue.ts');
-  const {readSuperagentSnapshot}=await import('../src/watch-queue.ts');
+  const {superagentDefaults}=await import('../src/superagent/superagent-queue.ts');
+  const {readSuperagentSnapshot}=await import('../src/superagent/watch-queue.ts');
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-standalone-wake-'));
   const queue=new WatchQueue(state,{autoOwnerWake:false});
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
@@ -4555,12 +4639,12 @@ test(sibling?'parent holds wake each ticket owner once through a child query fai
   const fixtureUrl='data:text/javascript,'+encodeURIComponent(endpointFixture+'\n// '+failure.name);
   const readerSuffix='?blocked-progress-'+failure.name+(sibling?'-sibling':'');
   const hooks=registerHooks({resolve(specifier,context,next){
-    if(specifier==='./temporal-assignment-status.ts'&&context.parentURL?.endsWith('/src/dashboard-data.ts')){
+    if(specifier.endsWith('/temporal-assignment-status.ts')&&context.parentURL?.endsWith('/src/dashboard/dashboard-data.ts')){
       const original=next(specifier,context);
       return {...original,url:original.url+readerSuffix};
     }
-    if(specifier==='@temporalio/client'&&(context.parentURL?.endsWith('/src/temporal-assignment-status.ts'+readerSuffix)||
-      context.parentURL?.endsWith('/src/dashboard-data.ts'))){
+    if(specifier==='@temporalio/client'&&(context.parentURL?.endsWith('/src/work/temporal-assignment-status.ts'+readerSuffix)||
+      context.parentURL?.endsWith('/src/dashboard/dashboard-data.ts'))){
       const source='export * from '+JSON.stringify(next(specifier,context).url)+';export {Client,Connection} from '+JSON.stringify(fixtureUrl);
       return {url:'data:text/javascript,'+encodeURIComponent(source),shortCircuit:true};
     }
@@ -4648,9 +4732,9 @@ test('one failed Temporal endpoint leaves healthy supervision, reports and watch
       revision:0,controlRevision:0,paused:false,events:[],needs:{kind:'decision',reason:'Choose a format',id:'H1'}}]};
   }`;
   const hooks=registerHooks({resolve(specifier,context,next){
-    if(context.parentURL?.endsWith('/src/dashboard-data.ts')){
+    if(context.parentURL?.endsWith('/src/dashboard/dashboard-data.ts')){
       const source=specifier==='@temporalio/client'?endpointFixture:
-        specifier==='./temporal-assignment-status.ts'?reportFixture:undefined;
+        specifier.endsWith('/temporal-assignment-status.ts')?reportFixture:undefined;
       if(source){
         if(source===endpointFixture)return {url:'data:text/javascript,'+encodeURIComponent(source),shortCircuit:true};
         return {url:'data:text/javascript,'+encodeURIComponent(
@@ -4729,7 +4813,7 @@ for(const kind of ['ticket-satisfaction','integration'] as const)test(`the watch
       }};
     }}`;
   let mockUrl='';
-  const moduleUrl=new URL('../src/temporal-assignment-status.ts?stall-'+kind,import.meta.url).href;
+  const moduleUrl=new URL('../src/work/temporal-assignment-status.ts?stall-'+kind,import.meta.url).href;
   const hooks=registerHooks({resolve(specifier,context,next){
     if(context.parentURL===moduleUrl&&specifier==='@temporalio/client'){
       mockUrl='data:text/javascript,'+encodeURIComponent('export * from '+JSON.stringify(next(specifier,context).url)+';'+source);
@@ -4738,7 +4822,7 @@ for(const kind of ['ticket-satisfaction','integration'] as const)test(`the watch
     return next(specifier,context);
   }});
   t.after(()=>hooks.deregister());
-  const {inspectTemporalGoalReports}=await import(moduleUrl) as typeof import('../src/temporal-assignment-status.ts');
+  const {inspectTemporalGoalReports}=await import(moduleUrl) as typeof import('../src/work/temporal-assignment-status.ts');
   const retained={runId:'parent',workflowId:'goal',namespace:'default',taskQueue:'fixture',fingerprint:'fingerprint',routeAttempt:'fixture'};
   let storeOpen=true;
   const store={
@@ -4828,7 +4912,7 @@ test('the watcher reads planning artifacts and a late goal report on the next re
     }`;
   const fixture='data:text/javascript,'+encodeURIComponent(source);
   const hooks=registerHooks({resolve(specifier,context,next){
-    if(context.parentURL?.endsWith('/src/dashboard-data.ts')&&specifier==='./temporal-assignment-status.ts')
+    if(context.parentURL?.endsWith('/src/dashboard/dashboard-data.ts')&&specifier.endsWith('/temporal-assignment-status.ts'))
       return {url:fixture,shortCircuit:true};
     return next(specifier,context);
   }});
@@ -4943,8 +5027,8 @@ test('dashboard polling reuses history and snapshots while the watcher observes 
   const request=store.createIntake('p','Planning request');
   store.close();
   const preload=join(state,'refresh.mjs');
-  writeFileSync(preload,`import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard-data.ts',import.meta.url).href)};
-    import {WatchQueue} from ${JSON.stringify(new URL('../src/watch-queue.ts',import.meta.url).href)};
+  writeFileSync(preload,`import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard/dashboard-data.ts',import.meta.url).href)};
+    import {WatchQueue} from ${JSON.stringify(new URL('../src/superagent/watch-queue.ts',import.meta.url).href)};
     let historyReads=0,observations=0,details=0,serializations=0,offset=0,fail=false,active=[];
     const now=Date.now;
     Date.now=()=>now()+offset;
@@ -5006,7 +5090,8 @@ test('dashboard polling reuses history and snapshots while the watcher observes 
     const poll=async()=>{
       const response=await fetch('http://127.0.0.1:'+port+'/api/dashboard',{signal:AbortSignal.timeout(10_000)});
       assert.equal(response.status,200);
-      return await response.json() as {snapshot:DashboardView;problem?:string;servedAt:string;refreshedAt?:string};
+      const served=response.headers.get('x-served-at');
+      return {...await response.json() as {snapshot:DashboardView;problem?:string;servedAt:string;refreshedAt?:string},served};
     };
     const first=await poll();
     const steady=await command();
@@ -5026,6 +5111,9 @@ test('dashboard polling reuses history and snapshots while the watcher observes 
     await t.test('a refresh failure keeps the last good serialized snapshot',()=>{
       assert.ok(failed.problem);
       assert.deepEqual(failed.snapshot,repeated.snapshot);
+      // The old snapshot is served again, but the page measures its reach answer against this response's own time (#928).
+      assert.ok(repeated.served&&failed.served&&Date.parse(failed.served)>Date.parse(repeated.served),'each response carries its own time');
+      assert.equal((failed.snapshot.superagent as {reachServedAt?:string}|undefined)?.reachServedAt,undefined,'the cached snapshot carries no served time');
     });
     await command({offset:20_000,clockOnly:true});
     const before=await command({offset:20_000});
@@ -5061,16 +5149,8 @@ test('dashboard polling reuses history and snapshots while the watcher observes 
       assert.ok(JSON.stringify(returned.snapshot).includes('A changed planning input'));
     });
     change('Planning changed again');
-    // The Orchestrator prerequisite check runs in a child process. Let its first result land so it
-    // cannot change the snapshot during the freshness checks below.
-    let refreshed;
-    for(const started=performance.now();;){
-      await command();
-      refreshed=await poll();
-      if(refreshed.snapshot.projects.every(project=>project.orchestrator?.reason!=='Checking Orchestrator prerequisites.'))break;
-      assert.ok(performance.now()-started<60_000,'the prerequisite check finishes');
-      await new Promise(resolve=>setTimeout(resolve,200));
-    }
+    await command();
+    const refreshed=await poll();
     await t.test('the next watcher cycle updates an actively polling client',()=>{
       assert.ok(refreshed.snapshot.running.some(goal=>goal.id===request.id&&goal.title==='Planning changed again'));
     });
@@ -5197,8 +5277,8 @@ test('a locked watcher drops its oldest dashboard observations and reports one o
   using db=new DatabaseSync(join(state,'watcher','queue.sqlite'));
   writeFileSync(join(state,'worker.log'),'');
   const preload=join(state,'poll.mjs');
-  writeFileSync(preload,`import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard-data.ts',import.meta.url).href)};
-    import {WatchQueue} from ${JSON.stringify(new URL('../src/watch-queue.ts',import.meta.url).href)};
+  writeFileSync(preload,`import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard/dashboard-data.ts',import.meta.url).href)};
+    import {WatchQueue} from ${JSON.stringify(new URL('../src/superagent/watch-queue.ts',import.meta.url).href)};
     let poll;
     DashboardData.prototype.observeTemporal=async function(){this.health={value:{runs:new Set()}};};
     // Keep the durable SQLite observations and outbox writes. JSONL export is exercised separately.
@@ -5700,8 +5780,9 @@ test('a ticket waiting for a joint offer reply shows the deadline and a departed
   const sibling=outcome({key:'b',ticket:ticket('42'),events:[event('Working',1)]});
   const snapshot=dashboardView([goalView(goal({outcomes:[ready,sibling]}),NOW)],context);
   const board=nowBoard(snapshot,projectBlocks(snapshot));
-  assert.deepEqual(board.find(section=>section.id==='running')?.rows.map(row=>[row.ticket,row.chip.tone]),
-    [['#41','waiting'],['#42','live']]);
+  const wip=board.find(section=>section.id==='running')?.rows;
+  assert.deepEqual(wip?.map(row=>[row.ticket,row.chip.tone]),[['Goal','live']],'one row for the goal, running while #42 is worked');
+  assert.match(wip?.[0]?.currentStep??'',/^#41 Waiting for overlapping tickets · #42 /);
 
   const departed=outcome({key:'a',ticket:ticket('41'),events,paused:true,pausing:true,integration:{...collecting,
     state:'fallback',finishedAt:at(1),reason:'Ticket paused before joint publication.'}});
@@ -6037,9 +6118,8 @@ test('a ticket shows each judged invariant with its scope and the invariants lef
 });
 
 test('the invariant titles are bound to the review: its retained input first, else ARCHITECTURE.md at the reviewed candidate, else none',async()=>{
-  const {reviewedInvariants} = await import('../src/dashboard-data.ts');
-  const {ROLE_ASSIGNMENT,ROLE_EVIDENCE} = await import('../src/invariant-verdict.ts');
-  const {execFileSync} = await import('node:child_process');
+  const {reviewedInvariants} = await import('../src/dashboard/dashboard-data.ts');
+  const {ROLE_ASSIGNMENT,ROLE_EVIDENCE} = await import('../src/checks/invariant-verdict.ts');
   const root = mkdtempSync(join(tmpdir(),'hf-dashboard-invariants-'));
   try {
     const repo = join(root,'repo'), git = (...args:string[]) => execFileSync('git',['-C',repo,'-c','user.name=t','-c','user.email=t@t.invalid',...args],{encoding:'utf8'}).trim();
@@ -6072,7 +6152,7 @@ test('a delivered outcome carries its check time per tier, budget warnings and f
       writeFileSync(join(outcomeDir,name,'invocation.json'),JSON.stringify({cwd:join(state,'c','abc'),checkWorkspace:'clean',checkAdmission:{candidate:'c1',base:'b'}}));
       writeFileSync(join(outcomeDir,name,'result.json'),JSON.stringify({exitCode:code,verificationTiming:{runMs:ms}}));
     }
-    const {checkRuns,checkTiming} = await import('../src/check-budget.ts');
+    const {checkRuns,checkTiming} = await import('../src/checks/check-budget.ts');
     const runs = checkRuns(outcomeDir);
     assert.deepEqual(runs.map(({cwd,checkWorkspace})=>[cwd,checkWorkspace]),Array.from({length:2},()=>[join(state,'c','abc'),'clean']));
     const timing = checkTiming(runs,[{name:'npm test'}],undefined,'c1');
@@ -6208,7 +6288,7 @@ test('a Codex command waiting for approval reads as waiting on the owner, not as
   assert.equal(view.needsYou,true);
 });
 
-test('a pending request in a delegated team member is found, answered from the dashboard, and the latest Codex activity is the tail',async()=>{
+test('a pending request in a delegated team member is found, answered by a superagent with owner authority, and the latest Codex activity is the tail',async()=>{
   const state = mkdtempSync(join(tmpdir(),'hf-dashboard-approval-'));
   const store = new FactoryStore(join(state,'factory.sqlite'));
   const queue = new WatchQueue(state);
@@ -6245,10 +6325,8 @@ test('a pending request in a delegated team member is found, answered from the d
     assert.equal(view.needsYou,true);
     assert.deepEqual(view.actions.slice(0,2),['approve','decline']);
     assert.match(view.reason!,/Developer asks:.*powershell\.exe.*Fetch PyPI metadata/);
-    const {performAction} = await import('../src/dashboard-actions.ts');
     store.updateIntake(intake.id,created.revision,{temporalAdmission:intake.temporalAdmission});
-    const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent-queue.ts');
-    const {buildSuperagentBrief}=await import('../src/superagent-brief.ts');
+    const {hashSuperagentToken,superagentDefaults}=await import('../src/superagent/superagent-queue.ts');
     const name='lookout',token='sa_'+randomBytes(32).toString('base64url'),{superagents}=queue;
     queue.installSuperagent({name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),
       events:['needs-owner'],...superagentDefaults});
@@ -6265,52 +6343,11 @@ test('a pending request in a delegated team member is found, answered from the d
       assert.equal(claim.status,0,claim.stderr);
       return id;
     };
-    const checkResolution=(id:string,current:typeof view,decision:string)=>{
-      const sample=dashboard(current);
-      assert.equal(superagents.snapshot().events.find(row=>row.event.id===id)?.status,'handled');
-      queue.observe(watchObservation(sample));
-      const audit=superagents.log().find(row=>row.event===id&&row.result==='handled');
-      assert.ok(audit);
-      const resolution={actor:'owner',at:audit.time,decision};
-      const brief=buildSuperagentBrief(superagents,id,undefined,sample,[]);
-      assert.equal(brief.handled,true);
-      assert.deepEqual(brief.resolution,resolution);
-      const notice=run(['watch','wait','--name',name,'--timeout','0','--no-detector-check'],name);
-      assert.equal(notice.status,0,notice.stderr);
-      const event=JSON.parse(notice.stdout);
-      assert.deepEqual([event.kind,event.relatedEvent,event.resolution],['hold-resolved',id,resolution]);
-      const complete=run(['superagent','complete',id,'--reason','Reviewed.'],name);
-      assert.equal(complete.status,1,complete.stdout);
-      assert.ok(complete.stderr.includes(`Already resolved by owner at ${audit.time}: ${decision}`),complete.stderr);
-    };
-    const first=claimApproval(view);
-    assert.equal((await performAction(state,{kind:'approve',intake:intake.id,invocation:'member',thread:'t',request:0},{active:()=>[]})).ok,false,'an empty active list is authoritative');
-    const answered = await performAction(state,{kind:'approve',intake:intake.id,invocation:'member',thread:'t',request:0});
-    assert.deepEqual(answered,{ok:true,message:'Approval sent; the worker applies it within seconds.'});
-    const sent = goalView(await data.goalFacts(store,store.intake(intake.id) as typeof intake,'testbed'));
-    assert.equal(sent.approval?.answered,'accept');assert.ok(!sent.actions.includes('approve'),'an answered request offers no second answer');
-    assert.match(sent.next!,/approval was sent; the worker applies it/);
-    checkResolution(first,sent,'Approved the worker request.');
-    const {approvalAnswerPath} = await import('../src/native-command-approvals.ts');
+    const {approvalAnswerPath} = await import('../src/guard/native-command-approvals.ts');
     const {readFileSync} = await import('node:fs');
-    assert.equal(JSON.parse(readFileSync(approvalAnswerPath(member,'t',0),'utf8')).decision,'accept');
-    assert.equal((await performAction(state,{kind:'decline',intake:intake.id,invocation:'member',thread:'t',request:0})).ok,false,'one answer per request');
-    assert.equal((await performAction(state,{kind:'approve',intake:intake.id,invocation:'member',thread:'t',request:9})).ok,false,'only a pending request is answered');
-    // A request of a finished invocation, or past its deadline, is not answered and not reported as answered.
     const requests = (extra:object) => JSON.stringify({version:1,invocation:'member',requests:[{invocation:'member',thread:'t',turn:'u',item:'i',requestId:'late',
       method:'item/commandExecution/requestApproval',status:'pending',command:'x',cwd:member,observedAt:at(40),waitUntil:deadline,...extra}]});
-    writeFileSync(join(member,'native-approvals.json'),requests({waitUntil:at(1)}));
-    assert.equal((await performAction(state,{kind:'approve',intake:intake.id,invocation:'member',thread:'t',request:'late'})).ok,false,'past its deadline');
-    writeFileSync(join(member,'native-approvals.json'),requests({scopes:'x'.repeat(20_001)}));
-    const second=claimApproval(goalView(await data.goalFacts(store,store.intake(intake.id) as typeof intake,'testbed')));
-    assert.equal((await performAction(state,{kind:'approve',intake:intake.id,invocation:'member',thread:'t',request:'late'})).ok,false,'the endpoint must also reject an undisplayable request');
-    assert.equal(superagents.snapshot().events.find(row=>row.event.id===second)?.status,'claimed');
-    assert.equal((await performAction(state,{kind:'decline',intake:intake.id,invocation:'member',thread:'t',request:'late'})).ok,true);
-    checkResolution(second,goalView(await data.goalFacts(store,store.intake(intake.id) as typeof intake,'testbed')),'Declined the worker request.');
-    writeFileSync(join(member,'native-approvals.json'),requests({}));writeFileSync(join(member,'result.json'),'{}');
-    assert.equal((await performAction(state,{kind:'approve',intake:intake.id,invocation:'member',thread:'t',request:'late'})).ok,false,'finished invocation');
-    // A superagent with owner authority for the project approves a worker prompt as the owner would (#929, #904).
-    rmSync(join(member,'result.json'));
+    // A superagent with owner authority for the project approves a worker prompt as the owner (#929, #904); the dashboard only shows it (#976).
     writeFileSync(join(member,'native-approvals.json'),requests({requestId:'sa'}));
     const third=claimApproval(goalView(await data.goalFacts(store,store.intake(intake.id) as typeof intake,'testbed')));
     const decision=join(state,'approve.json');
@@ -6484,7 +6521,7 @@ test('the dashboard lists the launched worker models and omits completed invocat
 test('dashboard project discovery includes the repository fallback config',async t=>{
   const state = mkdtempSync(join(tmpdir(),'hf-dashboard-project-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
-  const {projectFile} = await import('../src/dashboard-actions.ts');
+  const {projectFile} = await import('../src/dashboard/dashboard-actions.ts');
   const repo=join(state,'repo'), file=join(repo,'.factory','project.json');
   mkdirSync(join(repo,'.factory'),{recursive:true});
   writeFileSync(file,'{}');
@@ -6492,7 +6529,7 @@ test('dashboard project discovery includes the repository fallback config',async
 });
 
 test('a request too long to show in full can only be declined here, and its scopes and directory are shown',async()=>{
-  const {pendingApprovals} = await import('../src/dashboard-data.ts');
+  const {pendingApprovals} = await import('../src/dashboard/dashboard-data.ts');
   const directory = mkdtempSync(join(tmpdir(),'hf-dashboard-long-'));
   try {
     const long = 'Write-Output ok; '.repeat(1300)+'Remove-Item -Recurse C:/important';
@@ -6636,7 +6673,7 @@ test('a settled ticket keeps its step times: rebuilt events read them from the i
 });
 
 test('every waiting goal carries a need: what happened in one sentence and the ways out, the one primary first and the rare ones last',async()=>{
-  const {needOf} = await import('../src/dashboard-model.ts');
+  const {needOf} = await import('../src/dashboard/dashboard-model.ts');
   const {fixtureStates} = await import('./dashboard-fixtures.ts');
   const states = fixtureStates(NOW);
   const labels = (need:ReturnType<typeof needOf>) => need!.suggestions.map(item=>item.label);
@@ -6663,10 +6700,10 @@ test('every waiting goal carries a need: what happened in one sentence and the w
   const settled = needOf(goalView(goal({admitted:false,status:undefined,tickets:[],outcomes:[],lastSpeaker:'assistant',ready:true,revision:2,
     lastReply:'Settled. Nothing starts until you say go.',turns:[{at:at(6),end:at(5)}]}),NOW))!;
   shape(settled);assert.deepEqual(labels(settled),['Start delivery','Answer','Discard']);
-  // A worker approval prompt: approve or decline it here, or answer it in the terminal.
+  // A worker approval prompt: approve or decline it in the superagent chat, or answer it in the terminal.
   const approval = states.approval!.needsYou[0]!.need!;shape(approval);
   assert.equal(approval.kind,'approval');
-  // The line never approves blind: Review opens the exact command, directory and permissions, and Approve sits there.
+  // The line never approves blind: Review opens the exact command, directory and permissions; the answer is given in the superagent chat.
   assert.equal(approval.summary,'Developer on #24 asks to run a command.');
   assert.equal(approval.ticket,'#24');
   assert.deepEqual(labels(approval),['Review','Open terminal']);
@@ -6728,7 +6765,7 @@ test('every waiting goal carries a need: what happened in one sentence and the w
 });
 
 test('a ticket with amendments and resumes reads in the order it ran: every attempt and verdict, holds for the owner as steps, counts from reviews',async()=>{
-  const {earlierInvocations} = await import('../src/dashboard-data.ts');
+  const {earlierInvocations} = await import('../src/dashboard/dashboard-data.ts');
   // The workflow's own events begin at the second repair. Earlier invocations are only on disk.
   const root = mkdtempSync(join(tmpdir(),'hf-amendment-view-'));
   try {
@@ -6809,7 +6846,7 @@ test('a ticket with amendments and resumes reads in the order it ran: every atte
 });
 
 test('rebuilt invocations are read only from real directories and files inside the intake\'s artifact root',async()=>{
-  const {earlierInvocations} = await import('../src/dashboard-data.ts');
+  const {earlierInvocations} = await import('../src/dashboard/dashboard-data.ts');
   const {linkSync,symlinkSync} = await import('node:fs');
   const root = mkdtempSync(join(tmpdir(),'hf-contained-'));
   try {
@@ -6837,7 +6874,7 @@ test('rebuilt invocations are read only from real directories and files inside t
 });
 
 test('a verdict is parsed once per file version, within a size bound, however often the dashboard refreshes',async()=>{
-  const {earlierInvocations,verdictReads,VERDICT_LOG_LIMIT} = await import('../src/dashboard-data.ts');
+  const {earlierInvocations,verdictReads,VERDICT_LOG_LIMIT} = await import('../src/dashboard/dashboard-data.ts');
   const {utimesSync:touch} = await import('node:fs');
   const root = mkdtempSync(join(tmpdir(),'hf-verdict-cache-'));
   try {
@@ -6882,7 +6919,7 @@ test('Re-check in the Developer checkout ends the hold without a new Developer a
 });
 
 test('rebuilt attempts follow what each invocation left: a submission, an ended run without a result, a pass the Factory rejected',async()=>{
-  const {earlierInvocations} = await import('../src/dashboard-data.ts');
+  const {earlierInvocations} = await import('../src/dashboard/dashboard-data.ts');
   const root = mkdtempSync(join(tmpdir(),'hf-disposition-'));
   try {
     const native = join(root,'native','i','artifacts'), run = join(native,'temporal-1','o');
@@ -6909,7 +6946,7 @@ test('rebuilt attempts follow what each invocation left: a submission, an ended 
 });
 
 test('Run again names and runs exactly the ticket that stopped, never the first one of the request',async()=>{
-  const {retryBinding} = await import('../src/dashboard-actions.ts');
+  const {retryBinding} = await import('../src/dashboard/dashboard-actions.ts');
   const {fixtureStates} = await import('./dashboard-fixtures.ts');
   const ref = (id:string) => ({tracker:'github' as const,id,url:'https://github.com/o/r/issues/'+id});
   const bindings = [
@@ -6930,7 +6967,7 @@ test('Run again names and runs exactly the ticket that stopped, never the first 
 });
 
 test('Run again awaits the launch of the one blocked ticket in an eleven-ticket goal',async()=>{
-  const {performAction} = await import('../src/dashboard-actions.ts');
+  const {performAction} = await import('../src/dashboard/dashboard-actions.ts');
   const state = mkdtempSync(join(tmpdir(),'hf-dashboard-retry-'));
   const store = new FactoryStore(join(state,'factory.sqlite'));
   try {
@@ -6953,7 +6990,7 @@ test('Run again awaits the launch of the one blocked ticket in an eleven-ticket 
         ticket:{tracker:'github',id,url:'https://github.com/o/r/issues/'+id},
         ...(number===1?{settlement:{outcome:'Blocked',closed:false,at:at(50)}}:{})});
     }
-    const action = {kind:'retry',intake:intake.id,outcome:'issue-1'};
+    const action = {kind:'retry' as const,intake:intake.id,outcome:'issue-1'};
     const receipts=[
       {key:'issue-1',status:'Blocked' as const,failureCode:'CRUCIBLE_GUARD_DENIED' as const},
       {key:'issue-2',status:'Blocked' as const},
@@ -7052,7 +7089,7 @@ async function dependentRerunFixture(t:TestContext,{retainedOnly=false}={}){
     const [, ,messageFile,,origin,reportFlag,reportFile]=launches[0]!;
     const retryMessage=readFileSync(messageFile!,'utf8');
     const observed=reportFlag==='--retry-report'?JSON.parse(readFileSync(reportFile!,'utf8')):undefined;
-    const {retryOrigin}=await import('../src/intake-workflow.ts');
+    const {retryOrigin}=await import('../src/work/intake-workflow.ts');
     const retryFrom=legacy?undefined:retryOrigin(store,origin!,project,retryMessage,observed);
     const binding=store.tickets(source.id).find(item=>item.outcome===key)!;
     const rerun=store.createIntake(project.id,retryMessage,{project,retryFrom,backend:{commands:{copilot:{executable:process.execPath,args:[]}}},
@@ -7209,7 +7246,7 @@ for(const [kind,key,index] of [['split','count',0],['rule','panel',1],['rule','e
   assert.ok(!view.needsYou.some(goal=>goal.id===rerun.id));
   assert.equal(finished.state,'delivered');
   assert.match(finished.reason??'',new RegExp(`${kind==='split'?'split':'ruling'}.*#${refs[index]!.id}`,'i'));
-  assert.match(finished.reason??'',/Use Start work/);
+  assert.match(finished.reason??'',/Start a new request/);
   assert.ok(goalStatus(finished).currentText.includes(finished.reason!), 'the explanation is part of the delivered status');
   assert.equal(store.intakes().length,2);
 });
@@ -7220,7 +7257,7 @@ test('a Delivered receipt without delivery commit evidence cannot offer dependen
   await deliver(rerun,'receipt');
   const view=await snapshot();
   assert.ok(!view.needsYou.some(goal=>goal.id===rerun.id));
-  assert.match(view.history.find(goal=>goal.id===rerun.id)?.reason??'',/delivery commit.*main.*Use Start work/i);
+  assert.match(view.history.find(goal=>goal.id===rerun.id)?.reason??'',/delivery commit.*main.*Start a new request/i);
 });
 
 test('dependent continuation checks delivery ancestry before offering and again on confirmation',async t=>{
@@ -7234,11 +7271,11 @@ test('dependent continuation checks delivery ancestry before offering and again 
   assert.ok(!view.needsYou.some(goal=>goal.id===rerun.id));
   const reason=view.history.find(goal=>goal.id===rerun.id)?.reason??'';
   assert.ok(reason.includes(delivered));
-  assert.match(reason,/main.*Use Start work/);
+  assert.match(reason,/main.*Start a new request/);
   const rejected=await performAction(state,{kind:'continue-dependants',intake:rerun.id,offer:offer.id},
     {report,launch:async()=>assert.fail('stale preview cannot delegate')});
   assert.equal(rejected.ok,false);
-  assert.match(rejected.message,/main.*Use Start work/);
+  assert.match(rejected.message,/main.*Start a new request/);
   assert.equal(store.intakes().length,2);
 });
 
@@ -7265,7 +7302,7 @@ test('the rerun offers the captured dependants after reports and original artifa
 });
 
 test('the dashboard log retains the current and previous files within the size limit',async()=>{
-  const {dashboardLogger} = await import('../src/dashboard-log.ts');
+  const {dashboardLogger} = await import('../src/platform/dashboard-log.ts');
   const state = mkdtempSync(join(tmpdir(),'hf-dashboard-log-'));
   try {
     const log = dashboardLogger(state,128);
@@ -7290,7 +7327,7 @@ test('a verdict with malformed review findings never stops the dashboard; what i
 });
 
 test('after its checks a ticket of a split request shows every phase until it is merged: sibling wait, the final review of the whole goal, the merge',async()=>{
-  const {aggregateReview} = await import('../src/dashboard-data.ts');
+  const {aggregateReview} = await import('../src/dashboard/dashboard-data.ts');
   // Two outcome directories sit beside the aggregate review with its Verifier running.
   const root = mkdtempSync(join(tmpdir(),'hf-final-review-'));
   try {
@@ -7460,7 +7497,7 @@ test('the ticket stepper records successful contribution reconciliation and inte
 });
 
 test('the Orchestrator\'s question is the need, each answer names its question and shows its exact amendment; decisions show with Override, never under Needs you',async()=>{
-  const {needOf} = await import('../src/dashboard-model.ts');
+  const {needOf} = await import('../src/dashboard/dashboard-model.ts');
   const ask = {question:'Which pubDate forms count as dated?',why:'the reviewer found a conflict',review:{verdict:'conflict',objection:'the reviewer found a conflict: Z timestamps are dated'},suggestions:[
     {id:'A1',label:'Apply the ruling',consequence:'Only RFC 1123 is dated.',recommended:true as const,why:'Matches ADR 0002.',amendment:'Settled by the owner, ruling 1: only RFC 1123.'},
     {id:'A2',label:'Keep the acceptance',consequence:'Repair continues; the class may recur.',amendment:'Owner: keep the acceptance as written.'}]};
@@ -7469,6 +7506,14 @@ test('the Orchestrator\'s question is the need, each answer names its question a
   assert.equal(held.needsYou,true);
   const need = needOf(held)!;
   assert.equal(need.summary,'#24: the Orchestrator asks: Which pubDate forms count as dated? The reviewer: the reviewer found a conflict: Z timestamps are dated.');
+  // A proposal Crucible refused twice names itself and the refusal on the card, with the answer that keeps the acceptance (#1005).
+  const {refusedProposalQuestion}=await import('../src/checks/orchestrator-triage.ts');
+  const refused=refusedProposalQuestion({decision:'rule',title:'One accepted pubDate format'},'unbounded',
+    {stop:'replan',reason:'',brief:{outcome:'',acceptance:[]},ledger:'',verdicts:[],rulings:0,bounded:true,canNarrow:false,previousError:'unbounded'})!;
+  const refusedNeed=needOf(goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{kind:'replan',id:'H4',reason:'The Verifier rejected the ticket in 3 reviews.',
+    ask:{question:refused.question,why:refused.why,suggestions:refused.suggestions},rulingRefused:true},events:[event('Working',10),event('Triage',2),event('NeedsOwner',1)]})]}),NOW))!;
+  assert.equal(refusedNeed.summary,'#24: the Orchestrator asks: Keep the acceptance as written, since my rule "One accepted pubDate format" could not be offered (it leaves the inputs it covers open-ended)?');
+  assert.deepEqual(refusedNeed.suggestions.map(item=>[item.label,item.action,item.answer]),[['Keep the acceptance','amend','A1'],['Ask the Orchestrator','compose',undefined]]);
   assert.deepEqual(need.suggestions.map(item=>[item.label,item.action,item.outcome,item.hold,item.answer,item.primary]),
     [['Apply the ruling','amend','a','H3','A1',true],['Keep the acceptance','amend','a','H3','A2',undefined],['Ask the Orchestrator','compose',undefined,undefined,undefined,undefined]]);
   assert.equal(need.suggestions[0]!.text,ask.suggestions[0]!.amendment,'the button shows exactly the amendment it applies');
@@ -7531,7 +7576,7 @@ test('a narrowed ticket shows its follow-up and counts source reviews while it r
 });
 
 test('a hold for an undefined term asks the current question and never makes "keep the acceptance" the primary answer',async()=>{
-  const {needOf} = await import('../src/dashboard-model.ts');
+  const {needOf} = await import('../src/dashboard/dashboard-model.ts');
   // The acceptance leaves "after the report" undefined. The triage turn asked the owner; the Factory adds only the unrecommended fallback.
   const reason='The ticket does not define "after the report" for text output modes that append more output, including --top.';
   const question='Does "after the report" mean after all text output, including the --top list?';
@@ -7556,7 +7601,7 @@ test('a hold for an undefined term asks the current question and never makes "ke
 });
 
 test('a final review hold for a verdict missing its evidence names the fields and run, and offers to integrate on the recorded evidence (#61)',async()=>{
-  const {needOf} = await import('../src/dashboard-model.ts');
+  const {needOf} = await import('../src/dashboard/dashboard-model.ts');
   const reason='Final review could not run: The final review passed without observed evidence: nonempty "evidence" and "goalEvidence" arrays are required. Missing or malformed: evidence, goalEvidence. The reviewer was asked to resubmit once. Reviewer run 7d1f, verdict in C:\\state\\verifier-correction.';
   const held=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{kind:'recheck',id:'H2',reason,
     resumeCondition:'Re-checking again fails the same way: the reviewer left out the same fields. Accept the reviewer pass on the Verifier\'s recorded evidence, or restore the reviewer, then Re-check.',
@@ -7573,8 +7618,32 @@ test('a final review hold for a verdict missing its evidence names the fields an
     [['Re-check','recheck',undefined],['Integrate on the reviewer pass and the recorded evidence','amend','A1'],['Ask the Orchestrator','compose',undefined]]);
 });
 
+// Public #57 follow-up (#906): a Re-check that would fail the same way again is not offered, on the card or in the goal's actions.
+test('a final review hold that withholds Re-check offers no Re-check action and keeps its other answers',async()=>{
+  const {needOf} = await import('../src/dashboard/dashboard-model.ts');
+  const reason='Final review could not run: The owner report is missing.';
+  const needs={kind:'recheck' as const,id:'H3',reason,
+    resumeCondition:'Re-check is not offered because it would fail the same way: amend the ticket so a Developer repairs the candidate.',
+    recheckWithheld:true as const};
+  const withheld=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs,events:[event('NeedsOwner',1)]})]}),NOW);
+  const need=needOf(withheld)!;
+  assert.equal(need.kind,'re-check');
+  assert.deepEqual(need.suggestions.map(item=>item.action),['compose']);
+  assert.match(need.summary,/Re-check is not offered/);
+  assert.match(need.summary,/amend the ticket/);
+  assert.ok(!withheld.actions.includes('recheck'));
+  assert.equal(withheld.recheck,undefined);
+  const offered=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{...needs,recheckWithheld:undefined,resumeCondition:'Re-checking again fails the same way.'},
+    events:[event('NeedsOwner',1)]})]}),NOW);
+  assert.ok(offered.actions.includes('recheck'));
+  assert.deepEqual(needOf(offered)!.suggestions.map(item=>item.action).slice(0,1),['recheck']);
+  const accept={id:'A1',label:'Integrate on the reviewer pass and the recorded evidence',consequence:'Delivers.',acceptFinalReview:true as const,amendment:'Owner: integrate.'};
+  const withAnswer=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{...needs,ask:{question:'Integrate?',suggestions:[accept]}},events:[event('NeedsOwner',1)]})]}),NOW);
+  assert.deepEqual(needOf(withAnswer)!.suggestions.map(item=>[item.action,item.answer]),[['amend','A1'],['compose',undefined]]);
+});
+
 test('a Verifier that vanished twice holds with its own reason and the answer to run the review again, not an Orchestrator question',async()=>{
-  const {needOf} = await import('../src/dashboard-model.ts');
+  const {needOf} = await import('../src/dashboard/dashboard-model.ts');
   const reason='The Verifier ended without a result twice: its process was interrupted, for example by a host restart or a stop.';
   const held=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{kind:'decision',id:'H2',reason,
     ask:{question:'Run the review again?',why:'No verdict was read.',suggestions:[{id:'A1',label:'Run the review again',consequence:'A new Verifier reviews the same candidate.',
@@ -7618,7 +7687,7 @@ test('a narrowing review that cannot clear the follow-up shows its objection and
 
 // Public #45: the brief offered a free-form ruling on a re-check hold that the workflow then refused.
 test('a hold that takes only its offered answers from a superagent carries that to the owner view',async t=>{
-  const {buildSuperagentBrief}=await import('../src/superagent-brief.ts');
+  const {buildSuperagentBrief}=await import('../src/superagent/superagent-brief.ts');
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-ruling-refused-'));
   const queue=new WatchQueue(state,{autoOwnerWake:false});
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
@@ -7639,7 +7708,7 @@ test('a hold that takes only its offered answers from a superagent carries that 
   const owner=brief(true);
   assert.equal(owner.rulingRefused,false);
   assert.match(owner.ruling??'',/write \{"decision"/);
-  assert.ok(owner.commands.some(command=>command.startsWith('crucible superagent recheck ')));
+  assert.ok(owner.ways.some(way=>way.answer==='recheck'));
 });
 
 test('a ticket that spends its two repairs after an owner answer shows its new decision hold',()=>{
@@ -7681,7 +7750,7 @@ test('a failed owner ruling shows the recording error with the answer on the reo
 });
 
 test('a failed triage preparation shows the unreadable requirement on the owner hold',async()=>{
-  const {needOf}=await import('../src/dashboard-model.ts');
+  const {needOf}=await import('../src/dashboard/dashboard-model.ts');
   const finding='Cannot read requirement source "docs/adr/oversized.md": exceeds the 8 MiB output limit';
   const held=goalView(goal({outcomes:[outcome({ticket:ticket('24'),needs:{kind:'replan',class:'boundary: validation',
     reason:finding+'\nThe ticket does not define the date format.',findings:[finding]},events:[event('NeedsOwner',1)]})]}),NOW);
@@ -7690,7 +7759,7 @@ test('a failed triage preparation shows the unreadable requirement on the owner 
 });
 
 test('a finished ticket reads its decision history from the ledger kept for its tracker ticket',async()=>{
-  const {ticketDecisions} = await import('../src/dashboard-data.ts');
+  const {ticketDecisions} = await import('../src/dashboard/dashboard-data.ts');
   const {createHash} = await import('node:crypto');
   const state = mkdtempSync(join(tmpdir(),'hf-decisions-')),url = 'https://github.com/acme/ledger-lab/issues/24';
   mkdirSync(join(state,'ledgers'));
@@ -7725,58 +7794,25 @@ test('a delivered rerun shows narrowing decisions that belong to its own receipt
   }
 });
 
-test('archiving hides a project and keeps its history; it is refused while work runs there, and new work brings it back',async()=>{
-  const {performAction} = await import('../src/dashboard-actions.ts');
-  const {archivedProjects,setArchived} = await import('../src/dashboard-archive.ts');
+test('archiving hides an idle project and keeps its history; one with work running or waiting stays in view',async()=>{
+  const {archivedProjects,setArchived} = await import('../src/project/dashboard-archive.ts');
   const state = mkdtempSync(join(tmpdir(),'hf-archive-'));
   const store = new FactoryStore(join(state,'factory.sqlite'));
   try {
     store.registerProject({id:'testbed',repo:state,target:'main',checks:[]});
     store.close();
-    assert.match((await performAction(state,{kind:'archive',project:'testbed'},{busy:()=>'it has work running.'})).message,/not archived: it has work running/);
-    assert.deepEqual(archivedProjects(state),[]);
-    assert.deepEqual(await performAction(state,{kind:'archive',project:'testbed'},{busy:()=>undefined}),{ok:true,message:'testbed is archived; its history stays. Show archived brings it back.'});
+    assert.equal(setArchived(state,'testbed',true),true);assert.equal(setArchived(state,'testbed',true),false,'idempotent');
     assert.deepEqual(archivedProjects(state),['testbed']);
     assert.equal(existsSync(join(state,'factory.sqlite')),true,'nothing is deleted');
-    assert.equal((await performAction(state,{kind:'unarchive',project:'testbed'})).ok,true);
+    const archived = {id:'testbed',name:'testbed',archived:true as const};
+    const idle = dashboardView([],{...context,projects:[archived]});
+    assert.deepEqual(projectBlocks(idle).map(block=>block.id),[],'an idle archived project is hidden');
+    assert.deepEqual(projectBlocks(idle,Date.now(),true).map(block=>block.id),['testbed'],'Show archived brings it back');
+    const busy = dashboardView([goalView(goal({project:'testbed'}),NOW)],{...context,projects:[archived]});
+    assert.deepEqual(projectBlocks(busy).map(block=>block.id),['testbed'],'work there keeps it in view');
+    assert.equal(setArchived(state,'testbed',false),true);
     assert.deepEqual(archivedProjects(state),[]);
-    assert.equal(setArchived(state,'testbed',true),true);assert.equal(setArchived(state,'testbed',true),false,'idempotent');
   } finally {rmSync(state,{recursive:true,force:true});}
-});
-
-test('Remove project sits beside Archive project, previews what goes, and needs the typed project ID; archived projects can be removed too',async()=>{
-  const {performAction} = await import('../src/dashboard-actions.ts');
-  const {archivedProjects,setArchived} = await import('../src/dashboard-archive.ts');
-  const {previewProjectRemoval,formatRemovalPreview} = await import('../src/project-removal.ts');
-  const script = readFileSync(new URL('../tools/dashboard/dashboard.js',import.meta.url),'utf8');
-  assert.ok(script.indexOf("label:'Archive project'")>0&&script.indexOf("label:'Remove project'")>script.indexOf("label:'Archive project'"),'the button is in the project menu beside Archive project');
-  assert.match(script,/\/api\/project-removal\?/,'it loads the preview');
-  assert.match(script,/Type the project ID to confirm/,'it asks for the typed ID');
-  assert.match(script,/'remove-project':600_000/,'removal outlasts the usual 30 second limit of an action');
-  assert.match(script,/box\.checked/,'identities are a checkbox');
-  const state = mkdtempSync(join(tmpdir(),'hf-remove-'));
-  const store = new FactoryStore(join(state,'factory.sqlite'));
-  try {
-    store.registerProject({id:'testbed',repo:state,target:'main',checks:[]});
-    store.registerProject({id:'keeper',repo:state,target:'main',checks:[]});
-    setArchived(state,'testbed',true);
-    const preview = await previewProjectRemoval(state,store,'testbed');
-    assert.equal(preview.project.archived,true);
-    assert.match(formatRemovalPreview(preview),/Remove project testbed \(archived\)/);
-    store.close();
-    assert.match((await performAction(state,{kind:'remove-project',project:'testbed',confirm:'testbe'})).message,/Type the project ID testbed/);
-    assert.match((await performAction(state,{kind:'remove-project',project:'testbed',confirm:'testbed'},{busy:()=>'it has work running.'})).message,/not removed: it has work running/);
-    const check = new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
-    assert.deepEqual(check.projects().map(item=>item.id),['testbed','keeper'],'nothing was removed yet');
-    check.close();
-    const done = await performAction(state,{kind:'remove-project',project:'testbed',confirm:'testbed'},{busy:()=>undefined});
-    assert.equal(done.ok,true,done.message);
-    assert.match(done.message,/Database backup/);
-    const after = new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
-    assert.deepEqual(after.projects().map(item=>item.id),['keeper']);
-    after.close();
-    assert.deepEqual(archivedProjects(state),[],'the archive mark goes with the project');
-  } finally {try{store.close();}catch{/* Closed above. */}rmSync(state,{recursive:true,force:true});}
 });
 
 test('a proposed source text rule names its effect, recommended answer, and waiting tickets',()=>{
@@ -7921,19 +7957,29 @@ test('slow phone pushes leave the dashboard and watcher responsive with a fixed 
   mkdirSync(state);
   new FactoryStore(join(state,'factory.sqlite')).close();
   const watcher=queue=new WatchQueue(state,{autoOwnerWake:false}),directory=dashboardCredentials(state,scratch);
-  const notifications=new OwnerNotifications(directory);
+  const now=Date.now();
+  // Subscribed before the warning first showed, so its push reaches every device.
+  const notifications=new OwnerNotifications(directory,{now:()=>now-4*60_000});
   const devices=24,point=createECDH('prime256v1').generateKeys().toString('base64url');
   try{
     for(let i=0;i<devices;i++)notifications.subscribe({endpoint:`https://fcm.googleapis.com/fcm/send/fixture-${i}`,
       keys:{auth:randomBytes(16).toString('base64url'),p256dh:point}});
   }finally{notifications.close();}
-  const now=Date.now();
-  const wake=(kind:'banner'|'escalation')=>watcher.observe({time:new Date(now).toISOString(),complete:true,active:[],uncertain:[],candidates:[
+  // The warning has shown for three minutes, so its push is due (#952).
+  const wake=(kind:'banner'|'escalation')=>watcher.observe({time:new Date(now-(kind==='banner'?3*60_000:0)).toISOString(),complete:true,active:[],uncertain:[],candidates:[
     {key:kind,event:{kind,project:null,goal:null,ticket:null,reason:'Fixture wake.'}},
   ]});
   wake('banner');
-  writeFileSync(preload,`import {OwnerNotifications} from ${JSON.stringify(new URL('../src/owner-notifications.ts',import.meta.url).href)};
-    import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard-data.ts',import.meta.url).href)};
+  writeFileSync(preload,`import {OwnerNotifications} from ${JSON.stringify(new URL('../src/superagent/owner-notifications.ts',import.meta.url).href)};
+    import {DashboardData} from ${JSON.stringify(new URL('../src/dashboard/dashboard-data.ts',import.meta.url).href)};
+    import {WatchQueue} from ${JSON.stringify(new URL('../src/superagent/watch-queue.ts',import.meta.url).href)};
+    // The dashboard's own snapshot has no fixture warning: keep reporting it as shown so its queued pushes stay.
+    const showing=new Set(),wakeEventsAfter=WatchQueue.prototype.wakeEventsAfter;
+    WatchQueue.prototype.wakeEventsAfter=function(...args){
+      const batch=wakeEventsAfter.apply(this,args);
+      for(const event of batch.events)if(event.kind==='banner')showing.add(event.id);
+      return {...batch,showingWarnings:[...batch.showingWarnings,...showing]};
+    };
     // Keep the per-device cooldown independent of the host's scheduling and the HTTP deadline.
     Date.now=()=>${now};
     DashboardData.prototype.observeTemporal=async function(){this.health={value:{runs:new Set()}};};
@@ -7958,7 +8004,7 @@ test('slow phone pushes leave the dashboard and watcher responsive with a fixed 
     const sendDelivery=OwnerNotifications.prototype.sendDelivery;
     OwnerNotifications.prototype.sendDelivery=async function(delivery,claimed){
       const accepted=await sendDelivery.call(this,delivery,claimed);
-      if(!stopping&&accepted&&delivery.pending?.kind==='escalation')process.send({escalationDelivered:true});
+      if(!stopping&&accepted&&delivery.pending?.[0]?.kind==='escalation')process.send({escalationDelivered:true});
       return accepted;
     };
     let requests=0,inFlight=0;
@@ -8027,24 +8073,12 @@ test('slow phone pushes leave the dashboard and watcher responsive with a fixed 
   }
 });
 
-test('the owner hold exposes the dry-run outcome without changing the card summary or action',()=>{
-  const autoApply={wouldApply:true,reason:'The runtime and independent reviewer cleared the proposal.'};
-  const ask={question:'Use the proposed rule?',ruleCard:{summary:['The input stopped work.','Use one format.','Other forms are refused.'] as [string,string,string],
-    fullRule:'Accept this format.',why:'This proposal needs your decision.'},
-    suggestions:[{id:'A1',label:'Use the proposed rule',consequence:'Apply the format.',recommended:true as const,amendment:'Use it.'}]};
-  const need=needOf(goalView(goal({outcomes:[outcome({events:[event('NeedsOwner',1)],
-    needs:{kind:'replan',id:'H1',reason:'The input stopped work.',ask,autoApply}})]}),NOW));
-  assert.deepEqual(need?.autoApply,autoApply);
-  assert.equal(need?.summary,ask.ruleCard.summary.join('\n'));
-  assert.equal(need?.suggestions.find(item=>item.primary)?.answer,'A1');
-});
-
 test('the project page labels dollar spend as estimated, names models without a price and counts runs without usage (#765, #795)',()=>{
   const h=(tag:string,attributes:unknown,...children:unknown[])=>({tag,attributes,children});
   const report=(total:Record<string,unknown>)=>({total:{tokens:120_000,usd:0.4,usageStatus:'complete',costStatus:'complete',
     unpriced:0,unpricedModels:[],...total},work:[{goal:'g',ticket:'o'}]});
   const page=(total:Record<string,unknown>)=>JSON.stringify(projectPage(h,{details:{setup:{repo:'r',target:'main',tracker:{type:'none'},roles:[],checks:[],parallelism:'auto',maxRepairRounds:5,
-    triage:{autonomy:'ask',autoApply:false,narrowingRounds:2},budgets:{projectDay:{usd:5}},caseListRequired:false},readiness:[],
+    triage:{narrowingRounds:2},budgets:{projectDay:{usd:5}},caseListRequired:false},readiness:[],
     spend:{7:report(total),30:report(total),today:report(total),goals:[]}} as never,snapshot:dashboardView([],context),id:'p',days:7,now:NOW}));
   assert.match(page({}),/"aria-label":"Spend in the last 7 UTC days 120,000 tokens \/ \$0\.40 \(estimated\)"/);
   assert.match(page({}),/"aria-label":"Project spend today \(UTC\) 120,000 tokens \/ \$0\.40 \(estimated\) of \$5\.00"/);
@@ -8067,6 +8101,30 @@ test('project Stats count a cancelled ticket in a terminated goal as Cancelled',
     assert.equal(metric?.value,'1',id);
     assert.deepEqual(metric?.tickets.map(({outcome,status})=>[outcome.key,status,outcomeStatus(outcome).rowStatus]),[[id,status,status]]);
   }
+});
+
+// #1130, live run day 6: the owner dropped one ticket of three, and the goal read "Delivery not confirmed" although the other two were merged.
+test('a goal whose undelivered tickets the owner cancelled says how it ended',()=>{
+  const ended=(keys:string[],cancelled:string[])=>goalView(goal({status:'COMPLETED',closedAt:at(1),aggregatePassed:false,
+    aggregateUnavailable:'Aggregate review needs every outcome delivered; blocked: range: blocked without a recorded reason',
+    outcomes:keys.map(key=>outcome({key,...(cancelled.includes(key)?{cancelled:true,receipt:{status:'Blocked'}}:{receipt:{status:'Delivered'}})}))}),NOW);
+  const some=ended(['sum','product','range'],['range']);
+  assert.deepEqual([some.state,some.result,some.step,some.needsYou],['stopped','completed','2 of 3 delivered, 1 cancelled',false]);
+  assert.equal(some.pipeline.find(step=>step.id==='final-review')?.note,'No final review, because a ticket was cancelled.');
+  const none=ended(['sum','range'],['sum','range']);
+  assert.deepEqual([none.result,none.step],['cancelled','Cancelled']);
+});
+
+// A ticket cancelled before it started leaves the final review of the others, so its verdict still counts (review of #1130).
+test('the final review of what a cancelled ticket left still says when it did not pass or could not run',()=>{
+  const ended=(fields:Partial<GoalFacts>)=>goalView(goal({status:'COMPLETED',closedAt:at(1),aggregatePassed:false,...fields,
+    outcomes:['sum','product','range'].map(key=>outcome({key,...(key==='range'?{cancelled:true,receipt:{status:'Cancelled'}}:{receipt:{status:'Delivered'}})}))}),NOW);
+  const rejected=ended({aggregateFindings:['product overwrites sum.']});
+  assert.deepEqual([rejected.result,rejected.step,rejected.needsYou],['blocked','Final review blocked',true]);
+  assert.match(rejected.headline??'',/did not pass: product overwrites sum/);
+  const unavailable=ended({aggregateUnavailable:'the provider limit was reached'});
+  assert.equal(unavailable.step,'2 of 3 delivered, 1 cancelled');
+  assert.equal(unavailable.pipeline.find(step=>step.id==='final-review')?.note,'Final review could not run: the provider limit was reached');
 });
 
 test('the project page links retained contract proof and explains coverage gaps',async t=>{
@@ -8165,7 +8223,7 @@ test('the project page keeps setup warnings visible until the owner records the 
   writeFileSync(file,JSON.stringify({...config,bootstrap:undefined,target:'release',tracker:{type:'github',repo:'example/records'},checks,environments,
     backend:{default:{cli:'codex',model:testModel.modelId,reasoning:testModel.reasoningEffort},roles:{verifier:{cli:'claude',model:'claude-haiku-5-5',reasoning:'low'}}},
     parallelism:{maxParallelTickets:2,maxAgentsPerTicket:1,maxLocalJobs:3},concurrency:1,maxRepairRounds:4,
-    autonomy:'conservative',triage:{autoApply:true,narrowingRounds:3},costBudgets:{projectDay:{tokens:1000},goal:{tokens:100}}}));
+    triage:{narrowingRounds:3},costBudgets:{projectDay:{tokens:1000},goal:{tokens:100}}}));
   assert.deepEqual(await projectWarnings(),[]);
   const second=await details();
   assert.ok(second.setup);
@@ -8182,7 +8240,7 @@ test('the project page keeps setup warnings visible until the owner records the 
   assert.deepEqual(second.setup.parallelism,{maxParallelTickets:2,maxAgentsPerTicket:1,maxLocalJobs:3});
   assert.equal(second.setup.concurrency,1);
   assert.equal(second.setup.maxRepairRounds,4);
-  assert.deepEqual(second.setup.triage,{autonomy:'conservative',autoApply:true,narrowingRounds:3});
+  assert.deepEqual(second.setup.triage,{narrowingRounds:3});
   assert.deepEqual(second.setup.budgets,{projectDay:{tokens:1000},goal:{tokens:100}});
   assert.deepEqual(second.readiness.map(item=>item.kind),['architecture','decisions','checks','tracker']);
   const current=JSON.parse(readFileSync(file,'utf8'));
@@ -8276,8 +8334,7 @@ test('706 owner handles a warning and its escalation for every watcher',async t=
     relatedEvent:warning.id,reason:'Fixture escalation'}}]});
   const escalation=queue.superagents.snapshot().events.find(row=>row.event.kind==='escalation')!.event;
   phones.observe(queue);
-  const {dashboardSuperagentAction}=await import('../src/dashboard-superagent.ts');
-  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-handle-warning',event:escalation.id}).ok,true);
+  assert.equal(queue.superagents.markWarningHandled(escalation.id),true);
   const snapshot=queue.superagents.snapshot();
    const records=snapshot.log.filter(row=>row.superagent==='owner'&&row.event===escalation.id&&row.result==='handled');
    assert.equal(records.length,1);
@@ -8450,7 +8507,7 @@ test('the consistency audit confirms a squash merge the way the dashboard does a
   const {repo}=fixtureGit(state),git=new GitDelivery();
   const store=new FactoryStore(join(state,'factory.sqlite'));
   t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
-  const {auditConsistency}=await import('../src/consistency-audit.ts');
+  const {auditConsistency}=await import('../src/install/consistency-audit.ts');
   store.registerProject({id:'p',repo,target:'main',checks:[]});
   const run=(...args:string[])=>git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test',...args);
   const main=await git.command(repo,'rev-parse','--abbrev-ref','HEAD');
@@ -8512,7 +8569,7 @@ test('a project whose target is develop: a delivery on the repository main is co
   const store=new FactoryStore(join(state,'factory.sqlite'));
   const data=new DashboardData(state,context.temporalUi,'',()=>undefined);
   t.after(()=>{data.close();store.close();rmSync(state,{recursive:true,force:true});});
-  const {auditConsistency}=await import('../src/consistency-audit.ts');
+  const {auditConsistency}=await import('../src/install/consistency-audit.ts');
   const run=(...args:string[])=>git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test',...args);
   await run('branch','develop');
   store.registerProject({id:'p',repo,target:'develop',checks:[]});
@@ -8548,8 +8605,8 @@ test('a delivered conversation assignment the audit calls unconfirmed has a hand
   const {repo}=fixtureGit(state),git=new GitDelivery();
   const store=new FactoryStore(join(state,'factory.sqlite'));
   t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
-  const {auditConsistency}=await import('../src/consistency-audit.ts');
-  const {resolveLanding}=await import('../src/land-cli.ts');
+  const {auditConsistency}=await import('../src/install/consistency-audit.ts');
+  const {resolveLanding}=await import('../src/work/land-cli.ts');
   store.registerProject({id:'p',repo,target:'main',checks:[]});
   const run=(...args:string[])=>git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test',...args);
   const base=await git.command(repo,'rev-parse','HEAD');
@@ -8611,7 +8668,7 @@ test('dashboard warning ids distinguish exact text within and across conditions'
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-warning-identity-'));
   const queue=new WatchQueue(state,{autoOwnerWake:false});
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
-  const {dashboardSuperagentAction,withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
+  const {withSuperagentDashboard}=await import('../src/dashboard/dashboard-superagent.ts');
   const banners=['Fixture warning A','Fixture warning B','Temporal is not reachable (one)',
     'Temporal is not reachable (two)','A warning from an older watcher'];
   const time=new Date().toISOString();
@@ -8631,45 +8688,23 @@ test('dashboard warning ids distinguish exact text within and across conditions'
   observe([first!,second!].map(id=>({key:`escalation:${id}`,event:{kind:'escalation',project:null,goal:null,ticket:null,
     reason:'Fixture escalation',relatedEvent:id}})));
   const escalation=(id:string)=>snapshot().events.find(row=>row.event.relatedEvent===id)!;
-  assert.equal(dashboardSuperagentAction(state,{kind:'superagent-handle-warning',event:escalation(first!).event.id}).ok,true);
+  assert.equal(queue.superagents.markWarningHandled(escalation(first!).event.id),true);
   assert.equal(escalation(first!).handledBy,'owner');
   assert.equal(escalation(second!).handledBy,undefined);
 });
 
-test('Open Orchestrator explains a missing configured Crucible checkout',async t=>{
-  const root=mkdtempSync(join(tmpdir(),'hf-dashboard-missing-checkout-'));
-  t.after(()=>rmSync(root,{recursive:true,force:true}));
-  const previous=process.env.LOCALAPPDATA;
-  process.env.LOCALAPPDATA=root;
-  t.after(()=>{
-    if(previous===undefined)delete process.env.LOCALAPPDATA;
-    else process.env.LOCALAPPDATA=previous;
-  });
-  const state=join(root,'crucible'),missing=join(root,'missing');
-  mkdirSync(state);
-  writeFileSync(join(state,'config.json'),JSON.stringify({version:1,selfTarget:missing}));
-  const {repo}=fixtureGit(root);
-  mkdirSync(join(repo,'src'));
-  writeFileSync(join(repo,'src','cli.ts'),'');
-  writeFileSync(join(repo,'package.json'),JSON.stringify({name:'crucible'}));
-  const store=new FactoryStore(join(state,'factory.sqlite'));
-  try{
-    store.registerProject({id:'clone',repo,target:'main',checks:[]});
-    store.registerProject({id:'missing',repo:missing,target:'main',checks:[]});
-  }finally{store.close();}
-  const {openProjectOrchestrator}=await import('../src/dashboard-orchestrator.ts');
-  const unexpected=async()=>assert.fail('Opening a missing checkout must stop before checking Herdr or prerequisites.');
-  const herdr={app:unexpected,live:unexpected,openWindow:unexpected};
-  const expected={ok:false,message:'the configured Crucible checkout for this project is missing'};
-  for(const id of ['clone','missing'])assert.deepEqual(await openProjectOrchestrator(state,id,herdr,unexpected),expected);
-});
-
 type WarningElement={tag:string;attrs:Record<string,unknown>|null;children:(WarningElement|string|null|WarningElement[])[]};
 const warningElement=(tag:string,attrs:WarningElement['attrs'],...children:WarningElement['children']):WarningElement=>({tag,attrs,children});
-const warningMount=()=>({dataset:{},items:[] as WarningElement[],querySelector:()=>null,
+const warningMount=()=>({dataset:{},items:[] as WarningElement[],
   replaceChildren(...items:WarningElement[]){this.items=items;}});
-const warningChild=(mount:ReturnType<typeof warningMount>,tag:string)=>mount.items[0]?.children.find((child):child is WarningElement=>
-  !!child&&typeof child==='object'&&!Array.isArray(child)&&child.tag===tag);
+const warningPart=(element:WarningElement|undefined,tag:string):WarningElement|undefined=>{
+  for(const child of element?.children??[]){
+    if(!child||typeof child!=='object'||Array.isArray(child))continue;
+    const found=child.tag===tag?child:warningPart(child,tag);
+    if(found)return found;
+  }
+};
+const warningChild=(mount:ReturnType<typeof warningMount>,tag:string)=>warningPart(mount.items[0],tag);
 
 function fixtureWarningStorage(t:TestContext){
   const storage=new Map<string,string>();
@@ -8687,14 +8722,14 @@ test('a late watcher event keeps a dismissed dashboard warning hidden until it r
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-warning-occurrence-'));
   const queue=new WatchQueue(state,{autoOwnerWake:false});
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
-  const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
+  const {withSuperagentDashboard}=await import('../src/dashboard/dashboard-superagent.ts');
   const message='Fixture dashboard warning';
   fixtureWarningStorage(t);
   let mount=warningMount();
   const snapshot=(time:string,present=true)=>withSuperagentDashboard(
     {...dashboardView([],context),at:time,banners:present?[message]:[]},queue.superagents.snapshot(Date.parse(time)));
   const render=(time:string,present=true)=>dashboardWarnings(mount,warningElement,snapshot(time,present),
-    {now:Date.parse(time),handle:()=>assert.fail('The warning has no event when the owner dismisses it.')});
+    {now:Date.parse(time)});
   const observe=(time:string,present=true)=>queue.observe({time,complete:true,active:[],uncertain:[],
     candidates:present?[dashboardBanner(message)]:[]});
 
@@ -8703,7 +8738,7 @@ test('a late watcher event keeps a dismissed dashboard warning hidden until it r
   render(start);
   assert.equal(mount.items.length,1);
   const button=warningChild(mount,'button');
-  assert.equal(button?.children[0],'Mark handled');
+  assert.equal(button?.children[0],'Hide');
   (button?.attrs?.onclick as ()=>void)();
   assert.equal(mount.items.length,0);
 
@@ -8727,7 +8762,7 @@ test('a late watcher event keeps a dismissed dashboard warning hidden until it r
   render(time(6));
   assert.equal(mount.items.length,1);
   assert.equal(warningTime(),time(4),'watcher recording keeps the recurrence time');
-  assert.ok(mount.items[0]?.children.some(child=>typeof child==='object'&&child&&!Array.isArray(child)&&child.tag==='a'));
+  assert.ok(warningChild(mount,'a'));
 
   const handledId=snapshot(time(6)).bannerEvents?.[0];
   assert.ok(handledId);
@@ -8772,13 +8807,13 @@ test('a late watcher event keeps a dismissed dashboard warning hidden until it r
   assert.equal(mount.items.length,0,'the stored dismissal still hides the earlier occurrence after reload');
 });
 
-test('Mark handled follows a cost warning when it gains hold details',async t=>{
+test('a cost warning keeps its event as it gains hold details; Hide hides it here and notify handled closes it everywhere (#976)',async t=>{
   const state=mkdtempSync(join(tmpdir(),'crucible-cost-warning-handled-'));
   const ledger=new CostLedger(join(state,'spend.sqlite'));
   const queue=new WatchQueue(state,{autoOwnerWake:false});
   t.after(()=>{queue.close();ledger.close();rmSync(state,{recursive:true,force:true});});
   fixtureWarningStorage(t);
-  const {dashboardSuperagentAction,withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
+  const {withSuperagentDashboard}=await import('../src/dashboard/dashboard-superagent.ts');
   const scope:CostScope={state,project:'sample',repository:'sample',goal:'goal',role:'orchestrator'};
   const policy={goal:{tokens:10}};
   const start='2026-12-08T12:00:00.000Z',refresh='2026-12-08T12:00:01.000Z',limit='2026-12-08T12:00:02.000Z';
@@ -8795,15 +8830,11 @@ test('Mark handled follows a cost warning when it gains hold details',async t=>{
   assert.ok(id);
   assert.match(initial.banners[0]??'',/reached 80% of its limit\.$/);
   const visible=warningMount(),observer=warningMount();
-  const render=(mount:ReturnType<typeof warningMount>,view:DashboardView,handle:(event:string)=>void)=>{
-    dashboardWarnings(mount,warningElement,view,{now:Date.parse(view.at),handle});
+  const render=(mount:ReturnType<typeof warningMount>,view:DashboardView)=>{
+    dashboardWarnings(mount,warningElement,view,{now:Date.parse(view.at)});
   };
-  const handle=(event:string)=>{
-    assert.equal(event,id);
-    assert.equal(dashboardSuperagentAction(state,{kind:'superagent-handle-warning',event}).ok,true);
-  };
-  render(visible,initial,handle);
-  render(observer,sample(refresh),handle);
+  render(visible,initial);
+  render(observer,sample(refresh));
   assert.equal(warningChild(observer,'time')?.attrs?.dateTime,start);
 
   ledger.observe('first',[{input:8,output:2,cached:0,cacheCreation:0}],policy,limit);
@@ -8811,15 +8842,17 @@ test('Mark handled follows a cost warning when it gains hold details',async t=>{
   const held=sample(limit);
   assert.match(held.banners[0]??'',/Goal goal is held/);
   assert.equal(held.bannerEvents?.[0],id);
-  render(visible,held,handle);
+  render(visible,held);
   assert.equal(warningChild(visible,'time')?.attrs?.dateTime,start);
   const button=warningChild(visible,'button');
-  assert.equal(button?.children[0],'Mark handled');
+  assert.equal(button?.children[0],'Hide');
   (button?.attrs?.onclick as ()=>void)();
+  assert.equal(visible.items.length,0,'Hide hides it in this browser');
+  assert.equal(queue.superagents.markWarningHandled(id!),true,'crucible notify handled closes it');
   const resolved=sample(limit);
   assert.equal(resolved.superagent?.events.find(row=>row.event.id===id)?.handledBy,'owner');
-  for(const mount of [visible,observer,warningMount()]){
-    render(mount,resolved,handle);
+  for(const mount of [observer,warningMount()]){
+    render(mount,resolved);
     assert.equal(mount.items.length,0);
   }
 });
@@ -8896,14 +8929,14 @@ test('706 the superagent brief waits for the selected running goal phase',async 
       return ${JSON.stringify(report)};
     }`);
   const hooks=registerHooks({resolve(specifier,scope,next){
-    if(scope.parentURL?.endsWith('/src/dashboard-data.ts')&&specifier==='./temporal-assignment-status.ts')
+    if(scope.parentURL?.endsWith('/src/dashboard/dashboard-data.ts')&&specifier.endsWith('/temporal-assignment-status.ts'))
       return {url:fixture,shortCircuit:true};
     return next(specifier,scope);
   }});
   t.after(()=>hooks.deregister());
   const timeout=globalThis.setTimeout;
   t.mock.method(globalThis,'setTimeout',(fn:()=>void,ms:number)=>timeout(fn,ms===4000?0:ms));
-  const {superagentBrief}=await import('../src/superagent-brief.ts');
+  const {superagentBrief}=await import('../src/superagent/superagent-brief.ts');
   const brief=await superagentBrief(state,queue.superagents,id);
   assert.equal(brief.goal?.state,'running');
   assert.equal(brief.goal?.step,'Developer working');
@@ -8929,12 +8962,12 @@ async function unreadGoalBrief(t:TestContext,reader:string,options:{temporalDown
   });
   const fixture='data:text/javascript,'+encodeURIComponent(reader.replaceAll('RUN_ID',runId));
   const hooks=registerHooks({resolve(specifier,scope,next){
-    if(scope.parentURL?.endsWith('/src/dashboard-data.ts')&&specifier==='./temporal-assignment-status.ts')
+    if(scope.parentURL?.endsWith('/src/dashboard/dashboard-data.ts')&&specifier.endsWith('/temporal-assignment-status.ts'))
       return {url:fixture,shortCircuit:true};
     return next(specifier,scope);
   }});
   t.after(()=>hooks.deregister());
-  const {superagentBrief}=await import('../src/superagent-brief.ts');
+  const {superagentBrief}=await import('../src/superagent/superagent-brief.ts');
   const brief=await superagentBrief(state,queue.superagents,id);
   // The dashboard reads the same goal through a normal refresh and must agree with the brief.
   const data=new DashboardData(state,'http://localhost:8233','',()=>undefined);
@@ -8980,7 +9013,7 @@ test('694 the dashboard names a run whose report has not been read yet instead o
   });
   const fixture='data:text/javascript,'+encodeURIComponent('export function inspectTemporalGoalReports(){return new Promise(()=>{});}');
   const hooks=registerHooks({resolve(specifier,scope,next){
-    if(scope.parentURL?.endsWith('/src/dashboard-data.ts')&&specifier==='./temporal-assignment-status.ts')
+    if(scope.parentURL?.endsWith('/src/dashboard/dashboard-data.ts')&&specifier.endsWith('/temporal-assignment-status.ts'))
       return {url:fixture,shortCircuit:true};
     return next(specifier,scope);
   }});
@@ -9030,6 +9063,79 @@ test('cost budget banners produce one watcher event per scope and UTC day',t=>{
   assert.equal(notices().length,2);
 });
 
+
+test('a cost warning names the request, says what holds it once, and goes when the goal has ended (#1085)',t=>{
+ const state=mkdtempSync(join(tmpdir(),'crucible-readable-cost-banner-'));
+ const ledger=new CostLedger(join(state,'spend.sqlite'));
+ t.after(()=>{ledger.close();rmSync(state,{recursive:true,force:true});});
+ const id='47306317-f53b-400e-bab7-b86723c7ec29',scope:CostScope={state,project:'side',repository:'side',goal:id,role:'orchestrator'};
+ const policy={goal:{tokens:10}},at='2026-12-08T12:00:00Z';
+ const view={history:[{id,title:'Add repeat(text, n) to src/text.mjs'}]} as unknown as Partial<DashboardView>;
+ ledger.admit('first',scope,'claude',policy,at);
+ ledger.observe('first',[{input:6,output:2,cached:0,cacheCreation:0}],policy,at);
+ const shown=()=>costBanners(ledger,state,at).map(line=>readableWarning(line,view));
+ assert.deepEqual(shown(),['“Add repeat(text, n) to src/text.mjs” budget reached 80% of its limit.']);
+ // A request the page does not know keeps its ID, and other warnings stay as they are.
+ assert.match(readableWarning(costBanners(ledger,state,at)[0]!,{}),new RegExp(`^Goal ${id} budget`));
+ assert.equal(readableWarning('No Factory worker is running.',view),'No Factory worker is running.');
+
+ ledger.observe('first',[{input:8,output:2,cached:0,cacheCreation:0}],policy,at);
+ assert.equal(ledger.admit('second',scope,'claude',policy,at).admitted,false);
+ assert.deepEqual(shown(),['“Add repeat(text, n) to src/text.mjs” is held: its budget reached its limit. '+
+  '10 tokens recorded, 0 tokens left (1 invocation still in flight). Raise the budget and Re-check, or stop the goal.']);
+ assert.equal(costBanners(ledger,state,at,[],new Set([id])).length,1,'a goal that still holds work keeps its warning');
+ for(const hold of ledger.holds(state))ledger.clear(hold.id);
+ assert.deepEqual(costBanners(ledger,state,at,[],new Set([id])),[],'nothing is left to do about an ended goal');
+ // The budget also stopped the owner's own chat about the request. Closed, it holds nothing that anybody waits for once the request has ended.
+ assert.equal(ledger.admit('chat',scope,'claude',policy,at,true,undefined,'foreground:'+id).admitted,false);
+ assert.equal(costBanners(ledger,state,at).length,1);
+ assert.deepEqual(costBanners(ledger,state,at,[],new Set([id])),[]);
+ for(const hold of ledger.holds(state))ledger.clear(hold.id);
+
+ // One hold on the request's limit and on a role's share is one warning.
+ const shares={goal:{tokens:20},roleShares:{verifier:.5}},both:CostScope={...scope,goal:'both',role:'verifier'};
+ ledger.admit('fourth',both,'claude',shares,at);
+ ledger.observe('fourth',[{input:18,output:2,cached:0,cacheCreation:0}],shares,at);
+ assert.equal(ledger.admit('fifth',both,'claude',shares,at).admitted,false);
+ const twice=costBanners(ledger,state,at).filter(line=>line.includes('both'));
+ assert.equal(twice.length,1,twice.join('\n'));
+ assert.match(twice[0]!,/Goal both budget reached its limit[^]*Goal both verifier budget reached its limit/);
+
+ // A limit of another scope keeps its own sentence, so two limits never read as the same warning twice.
+ const held=(label:string)=>readableWarning(`Cost budget [2026-12-08/k] ${label} reached 80% of its limit. Goal ${id} is held. Project acme.web daily budget reached its limit. 10 tokens recorded.`,view);
+ assert.equal(held('Project acme.web daily budget'),'“Add repeat(text, n) to src/text.mjs” is held. Project acme.web daily budget reached its limit. 10 tokens recorded.');
+ assert.match(held(`Goal ${id} verifier budget`),/^“Add repeat\(text, n\) to src\/text.mjs” verifier budget reached 80% of its limit\. /);
+
+ // The next goal runs under the same missing price.
+ const dollars={goal:{usd:10}},unpriced={...scope,goal:'unpriced'};
+ ledger.admit('third',unpriced,'claude',dollars,at);
+ ledger.observe('third',[{model:'model-without-price',input:6,output:2,cached:0,cacheCreation:0}],dollars,at);
+ assert.match(costBanners(ledger,state,at,[],new Set([id,'unpriced'])).join(' '),/has no price for model-without-price/);
+});
+
+test('the spending warning of a delivered or discarded request leaves the dashboard (#1085)',async t=>{
+ const state=mkdtempSync(join(tmpdir(),'crucible-ended-cost-banner-'));
+ const {repo}=fixtureGit(state),store=new FactoryStore(join(state,'factory.sqlite'));
+ t.after(()=>{rmSync(state,{recursive:true,force:true});});
+ store.registerProject({id:'sample',repo,target:'main',checks:[]});
+ const discarded=store.createIntake('sample','Plan a report'),open=store.createIntake('sample','Plan another report');
+ const {id,revision,messages}=store.intake(discarded.id);
+ store.updateIntake(id,revision,{pending:false,messages:[...messages,{role:'assistant',content:'Which columns?'}]});
+ assert.ok((await retireIntake(store,store.intake(id),'discard')).ok);
+ store.close();
+ const ledger=new CostLedger(costLedgerFile(normalizedCostState(state))),policy={goal:{tokens:10}},at=new Date().toISOString();
+ for(const goal of [discarded.id,open.id]){
+  ledger.admit(goal,{state:normalizedCostState(state),project:'sample',repository:'sample',goal,role:'orchestrator'},'claude',policy,at);
+  ledger.observe(goal,[{input:6,output:2,cached:0,cacheCreation:0}],policy,at);
+ }
+ ledger.close();
+ const data=new DashboardData(state,'http://127.0.0.1:1');
+ try{
+  const warnings=(await data.refresh(undefined,undefined,{mode:'publish',readOnly:true})).banners.filter(line=>/^Cost budget/.test(line));
+  assert.equal(warnings.length,1,warnings.join('\n'));
+  assert.match(warnings[0]!,new RegExp(open.id));
+ }finally{data.close();}
+});
 
 test('the dashboard shows partly unknown spend on a cost hold',t=>{
  const state=mkdtempSync(join(tmpdir(),'crucible-partial-cost-banner-'));
@@ -9177,6 +9283,28 @@ test('the setup ticket comes first and dashboard details retain missing mutation
   assert.equal(held.outcomes[0]?.pipeline.find(step=>step.name==='Verifier')?.state,'todo');
 });
 
+test('an escaped defect shows on the ticket as a suggested check naming the environment check and the passed local checks',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-escaped-dashboard-'));
+  const {repo}=fixtureGit(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
+  const project={id:'fixture',repo,target:'main',checks:[],bootstrap:true as const};
+  const draft=store.createIntake(project.id,'Export a file',{project,brief:{outcome:caseOutcome('Export a file','The file has a header'),
+    acceptance:['The file has a header'],dependencies:[]}});
+  const intake=addGateSetup(store,draft,project);
+  await openTickets(store,intake.id);
+  const suggestion=escapedDefectSuggestion('system','staging',['unit','lint']);
+  store.recordTicketCheckSuggestions(intake.id,'outcome',[suggestion]);
+  const admitted=store.updateIntake(intake.id,store.intake(intake.id).revision,{pending:false,temporalAdmission:{
+    workflowId:'goal',runId:'fixture-run',revision:intake.revision,namespace:'default',taskQueue:'fixture',fingerprint:'fixture'}});
+  const facts=await new DashboardData(state,'http://127.0.0.1:1/').goalFacts(store,admitted,'Fixture');
+  const feature=goalView(facts,NOW).outcomes.find(item=>item.key==='outcome');
+  assert.ok(feature);
+  const lines=ticketFindings(feature).lines;
+  assert.ok(lines.includes('Note: '+suggestion),lines.join('\n'));
+  assert.match(suggestion,/system \(staging\).*\(unit, lint\)/);
+});
+
 test('planning holds vague tickets until the owner answers or explicitly dispatches as is',async t=>{
   const {state,store,project,data,snapshot}=await dependentRerunFixture(t);
   t.after(()=>data.close());
@@ -9185,8 +9313,8 @@ test('planning holds vague tickets until the owner answers or explicitly dispatc
   const {readGoalPlan,prepareGoalOutcome}=await import('../src/temporal/goal-preparation.ts');
   const {reconcileIntakeTurn}=await import('../src/temporal/intake-turn-client.ts');
   const {retainIntakeReply}=await import(new URL('../src/temporal/activities.mjs',import.meta.url).href);
-  const {closedCaseBlock,formatCaseBlock}=await import('../src/closed-cases.ts');
-  const {captureInstructions}=await import('../src/engineering-skills.ts');
+  const {closedCaseBlock,formatCaseBlock}=await import('../src/checks/closed-cases.ts');
+  const {captureInstructions}=await import('../src/contracts/engineering-skills.ts');
   const instructions=captureInstructions(state);
   const encode=(value:unknown)=>({payloads:[defaultPayloadConverter.toPayload(value)]});
   const runs=new Map<string,object>();
@@ -9256,24 +9384,15 @@ test('planning holds vague tickets until the owner answers or explicitly dispatc
   store.requestIntakeMessage(second.id,cases[0]!.text);
   const secondExhausted=await plan(second.id,vague);
   assert.deepEqual((await snapshot()).needsYou.find(goal=>goal.id===secondExhausted.id)?.actions,['reply','dispatch-as-is','discard']);
-  const retry=await performAction(state,{kind:'reply',intake:secondExhausted.id,text:'Try again'},{
-    launch:async args=>{store.requestIntakeMessage(secondExhausted.id,readFileSync(args[2]!,'utf8').trim());},
-  });
-  assert.equal(retry.ok,true,retry.message);
+  // The owner's answer reaches planning as crucible intake <file> <message> <goal> sends it.
+  store.requestIntakeMessage(secondExhausted.id,'Try again');
   assert.equal(store.intake(secondExhausted.id).pending,true);
   assert.equal(store.intake(secondExhausted.id).messages.at(-1)?.content,'Try again');
   const retried=await plan(secondExhausted.id,vague);
   assert.equal(retried.caseHold?.exhausted,true);
   assert.equal(retried.messages.at(-1)?.ownerPending,true);
 
-  const sent=await performAction(state,{kind:'reply',intake:held.id,text:cases[0]!.text},{
-    launch:async args=>{
-      assert.equal(args[0],'intake');
-      assert.equal(args[3],held.id);
-      store.requestIntakeMessage(held.id,readFileSync(args[2]!,'utf8').trim());
-    },
-  });
-  assert.equal(sent.ok,true);
+  store.requestIntakeMessage(held.id,cases[0]!.text);
   const answered=await plan(held.id,precise);
   assert.equal(answered.start,true);
   assert.deepEqual(closedCaseBlock(answered.brief!.outcome),cases);
@@ -9306,13 +9425,8 @@ test('planning holds vague tickets until the owner answers or explicitly dispatc
   assert.equal((await snapshot()).needsYou.find(goal=>goal.id===override.id)?.question,'Which fields should the report include?');
   const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href);
   const worker=async()=>({address,namespace:'default',taskQueue});
-  const result=await performAction(state,{kind:'dispatch-as-is',intake:override.id,revision:override.revision},{
-    launch:async args=>{
-      assert.deepEqual(args,['delegate',override.id,String(override.revision),'--dispatch-as-is']);
-      await delegateTemporalIntake(store,state,override.id,override.revision,worker,client,undefined,true);
-    },
-  });
-  assert.equal(result.ok,true);
+  // crucible delegate <goal> <revision> --dispatch-as-is.
+  await delegateTemporalIntake(store,state,override.id,override.revision,worker,client,undefined,true);
   assert.equal(manifests.length,3);
   assert.equal(store.intake(override.id).caseOverrides?.[0]?.key,caseTickets(project,override)[0]?.identity);
   const runId=store.intake(override.id).temporalAdmission!.runId!;
@@ -9348,8 +9462,8 @@ test('starting a plan that waited for the go leaves Needs you and closes its pla
   const {reconcileIntakeTurn}=await import('../src/temporal/intake-turn-client.ts');
   const {retainIntakeReply}=await import(new URL('../src/temporal/activities.mjs',import.meta.url).href);
   const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href);
-  const {formatCaseBlock}=await import('../src/closed-cases.ts');
-  const {captureInstructions}=await import('../src/engineering-skills.ts');
+  const {formatCaseBlock}=await import('../src/checks/closed-cases.ts');
+  const {captureInstructions}=await import('../src/contracts/engineering-skills.ts');
   const instructions=captureInstructions(state);
   const encode=(value:unknown)=>({payloads:[defaultPayloadConverter.toPayload(value)]});
   const runs=new Map<string,object>();
@@ -9404,22 +9518,16 @@ test('starting a plan that waited for the go leaves Needs you and closes its pla
   };
   const planningHold=(id:string)=>queue.superagents.ownerEvent(id,undefined,undefined,'planning');
 
-  // The owner presses Start on a settled plan that asked for the go.
+  // The owner starts a settled plan that asked for the go (crucible delegate, or the superagent with --as).
   const settled=await plan(draft('Adjust the report.').id,{message:goAsk,ready:true,start:false,ownerPending:true});
   assert.equal((await observe()).needsYou.find(goal=>goal.id===settled.id)?.step,'Plan settled; waiting for your go');
   assert.ok(planningHold(settled.id),'the plan raises a planning hold');
-  const {ownerStartsPlan}=await import('../src/superagent-actions.ts');
+  const {ownerStartsPlan}=await import('../src/superagent/superagent-actions.ts');
   const worker=async()=>({address,namespace:'default',taskQueue});
   // The same owner start the `delegate` command runs.
-  const ownerDelegate=(id:string,revision:number)=>ownerStartsPlan(state,store,id,false,ownerStart=>
-    delegateTemporalIntake(store,state,id,revision,worker,client,undefined,false,ownerStart));
-  const started=await performAction(state,{kind:'start',intake:settled.id,revision:settled.revision},{
-    launch:async args=>{
-      assert.deepEqual(args,['delegate',settled.id,String(settled.revision)]);
-      await ownerDelegate(args[1]!,Number(args[2]));
-    },
-  });
-  assert.equal(started.ok,true,started.message);
+  const ownerDelegate=(id:string,revision:number)=>ownerStartsPlan(state,store,id,false,()=>
+    delegateTemporalIntake(store,state,id,revision,worker,client,undefined,false,true));
+  await ownerDelegate(settled.id,settled.revision);
   running(settled.id);
   assert.equal(openIntakeQuestion(store.intake(settled.id)),undefined);
   const afterStart=await observe();
@@ -9440,6 +9548,37 @@ test('starting a plan that waited for the go leaves Needs you and closes its pla
   running(goAhead.id);
   assert.equal(openIntakeQuestion(store.intake(goAhead.id)),undefined);
   assert.ok(!(await observe()).needsYou.some(goal=>goal.id===goAhead.id));
+
+  // #1125: a request for a plan only stays a plan after a "proceed" on its scope, and starts on the go-ahead for the plan itself.
+  const scoped=await plan(draft('Only plan the report, do not start it.').id,{message:'Scope: the report. Reply proceed, or correct it.',
+    ready:false,start:false,planOnly:true,ownerPending:true});
+  store.requestIntakeMessage(scoped.id,'proceed');
+  const keptPlan=await plan(scoped.id,{message:goAsk,ready:true,start:false,ownerPending:true});
+  assert.deepEqual([keptPlan.ready,keptPlan.start,keptPlan.deliveryStartAt,keptPlan.messages.at(-1)?.ownerPending],[true,false,undefined,true]);
+  assert.equal((await observe()).needsYou.find(goal=>goal.id===scoped.id)?.step,'Plan settled; waiting for your go');
+  store.requestIntakeMessage(scoped.id,'start');
+  const givenPlan=await plan(scoped.id,{message:goAsk,ready:true,start:false,planOnly:true,ownerPending:true});
+  assert.deepEqual([givenPlan.start,givenPlan.planOnly,givenPlan.messages.at(-1)?.ownerPending],[true,undefined,false]);
+
+  // What a superagent answers never ends the plan-only request, also when the planner would start on it.
+  const answers=(id:string,message:string)=>store.requestIntakeMessage(id,message,{revision:store.intake(id).revision,backend:null,superagent:{key:'answer-1',start:false}});
+  const relayed=await plan(draft('Only plan the export, do not start it.').id,{message:'Which file?',ready:false,start:false,planOnly:true,ownerPending:true});
+  answers(relayed.id,'Proceed. Put it in export.md.');
+  const relayedPlan=await plan(relayed.id,{message:goAsk,ready:true,start:true,ownerPending:true});
+  assert.deepEqual([relayedPlan.start,relayedPlan.planOnly],[false,true]);
+  answers(relayed.id,'start');
+  assert.equal((await plan(relayed.id,{message:goAsk,ready:true,start:true,ownerPending:true})).start,false);
+  // A "yes" to a question inside the settled plan starts nothing; a "yes" that the planner reads as the start does.
+  store.requestIntakeMessage(relayed.id,'yes');
+  assert.equal((await plan(relayed.id,{message:'The README is in it. Not started.',ready:true,start:false,planOnly:true,ownerPending:true})).start,false);
+  // A go-ahead whose planning turn failed is taken back by the owner's next words.
+  const given=store.requestIntakeMessage(relayed.id,'start');
+  store.updateIntake(given.id,given.revision,{pending:false,ready:false,start:false,lastError:'The planner stopped.'});
+  store.requestIntakeMessage(relayed.id,'No, leave it a plan.');
+  const left=await plan(relayed.id,{message:goAsk,ready:true,start:false,ownerPending:true});
+  assert.deepEqual([left.start,left.planOnly],[false,true]);
+  store.requestIntakeMessage(relayed.id,'yes');
+  assert.equal((await plan(relayed.id,{message:'Starting it.',ready:true,start:true,ownerPending:false})).start,true);
 
   // A question the Orchestrator leaves open while it starts on its own stays answerable.
   const question='Starting the report change. Which export format should the next stage support?';
@@ -9462,6 +9601,71 @@ test('starting a plan that waited for the go leaves Needs you and closes its pla
   }finally{queue.close();}
 });
 
+test('a restart\'s Temporal and worker warnings and a server that stops answering show only once they last a minute',t=>{
+  fixtureWarningStorage(t);
+  const mount=warningMount(),at=new Date(NOW).toISOString();
+  const temporal='Temporal is not reachable at 127.0.0.1:7233; progress shown is the last confirmed state. Start the Temporal compose stack.';
+  const worker='No Factory worker is running for this state. Automatically restarting the Factory worker.';
+  const offline='The dashboard server is not answering. It starts again with the next factory command, or run crucible dashboard.';
+  const view={...fixtureStates(NOW).idle!,at,banners:[temporal,worker,'Fixture warning']};
+  const shown=()=>JSON.stringify(mount.items);
+  dashboardWarnings(mount,warningElement,view,{now:NOW});
+  assert.match(shown(),/Fixture warning/);
+  assert.doesNotMatch(shown(),/Temporal|Factory worker/);
+  dashboardWarnings(mount,warningElement,view,{now:NOW+warningSettleMs});
+  assert.match(shown(),/Temporal is not reachable/);
+  assert.match(shown(),/No Factory worker/);
+  // The server stopped answering: its line waits a minute too, and the stale-state line does not repeat it.
+  const quiet={...view,banners:[]};
+  dashboardWarnings(mount,warningElement,quiet,{now:NOW+warningSettleMs,offline});
+  assert.doesNotMatch(shown(),/not answering/);
+  dashboardWarnings(mount,warningElement,quiet,{now:NOW+2*warningSettleMs,offline});
+  assert.match(shown(),/not answering/);
+  assert.doesNotMatch(shown(),/has not refreshed/);
+});
+
+test('a state that stops the work gives the header its words once it lasts, comes first, and stays when its warning is hidden (#1104)',t=>{
+  fixtureWarningStorage(t);
+  const mount=warningMount(),at=new Date(NOW).toISOString();
+  const worker='No Factory worker is running for this state. To start it, run crucible run.';
+  const temporal='Temporal is not reachable at 127.0.0.1:7233; progress shown is the last confirmed state. Start the Temporal compose stack.';
+  const idle=fixtureStates(NOW).idle!;
+  const brief=({listed,serious,trouble}:ReturnType<typeof dashboardWarnings>)=>({texts:listed.map(({text})=>text),serious,trouble});
+  const look=(banners:string[],now:number,hidden?:(left:ReturnType<typeof dashboardWarnings>)=>void)=>
+    brief(dashboardWarnings(mount,warningElement,{...idle,at:new Date(now).toISOString(),banners},{now,hidden}));
+  assert.deepEqual(look(['Fixture warning'],NOW),{texts:['Fixture warning'],serious:false,trouble:''});
+  assert.deepEqual(look(['Fixture warning',worker],NOW),{texts:['Fixture warning'],serious:false,trouble:''},'a restart passes');
+  const settled=NOW+warningSettleMs;
+  let left:ReturnType<typeof look>|undefined;
+  assert.deepEqual(look(['Fixture warning',worker],settled,now=>{left=brief(now);}),
+    {texts:[worker,'Fixture warning'],serious:true,trouble:'Worker down'});
+  (warningChild(mount,'button')?.attrs?.onclick as ()=>void)();
+  assert.deepEqual(left,{texts:['Fixture warning'],serious:false,trouble:'Worker down'});
+  look(['Fixture warning',worker,temporal],settled);
+  assert.equal(look(['Fixture warning',worker,temporal],settled+warningSettleMs).trouble,'Temporal down','the first cause names the state');
+  assert.deepEqual(look([],settled+warningSettleMs),{texts:[],serious:false,trouble:''});
+  // The worker stays down while its warning changes its words: the header does not go back to Online, hidden or not.
+  const waiting='No Factory worker is running for this state. Waiting to retry the Factory worker restart.';
+  const later=settled+3*warningSettleMs;
+  look([worker],later);
+  look([worker],later+warningSettleMs);
+  assert.deepEqual(look([waiting],later+warningSettleMs+1000),{texts:[waiting],serious:true,trouble:'Worker down'});
+  (warningChild(mount,'button')?.attrs?.onclick as ()=>void)();
+  assert.equal(look([worker],later+warningSettleMs+2000).trouble,'Worker down');
+  assert.equal(look([],later+warningSettleMs+3000).trouble,'');
+  assert.equal(look([worker],later+warningSettleMs+4000).trouble,'','a new stop waits its own minute');
+  // The page is served, and its state is old: one warning whose words stand still, so Hide holds.
+  const old=(now:number)=>dashboardWarnings(mount,warningElement,{...idle,at,banners:[]},{now,refreshedAt:at});
+  const first=old(NOW+60_000),next=old(NOW+61_000);
+  assert.deepEqual([brief(first).trouble,first.listed.length,next.listed[0]?.key],['Out of date',1,first.listed[0]?.key]);
+  (warningChild(mount,'button')?.attrs?.onclick as ()=>void)();
+  assert.deepEqual(brief(old(NOW+62_000)),{texts:[],serious:false,trouble:'Out of date'});
+  // It also holds when the last refresh moves on, and through the quiet reconnect after a tab switch (#960).
+  dashboardWarnings(mount,warningElement,{...idle,at,banners:[]},{now:NOW+63_000,refreshedAt:new Date(NOW+63_000).toISOString(),quiet:true});
+  const moved=dashboardWarnings(mount,warningElement,{...idle,at,banners:[]},{now:NOW+90_000,refreshedAt:new Date(NOW+50_000).toISOString()});
+  assert.deepEqual(brief(moved),{texts:[],serious:false,trouble:'Out of date'});
+});
+
 test('a single warning can be handled on a read-only dashboard connection',t=>{
   fixtureWarningStorage(t);
   const mount=warningMount(),at=new Date(NOW).toISOString();
@@ -9469,7 +9673,7 @@ test('a single warning can be handled on a read-only dashboard connection',t=>{
   dashboardWarnings(mount,warningElement,view,{now:NOW});
   assert.equal(warningChild(mount,'time')?.attrs?.dateTime,at);
   const button=warningChild(mount,'button');
-  assert.deepEqual(button?.children,['Mark handled']);
+  assert.deepEqual(button?.children,['Hide']);
   (button?.attrs?.onclick as ()=>void)();
   assert.deepEqual(mount.items,[]);
 });
@@ -9492,7 +9696,7 @@ test('dashboard owner commands drop the launching chat\'s Claude Code markers (#
 await runCli(process.argv[3],['delegate',process.argv[4],'0']);`);
   const launched=spawnSync(process.execPath,['-e',`const {spawn}=require('node:child_process');
 spawn(process.execPath,['--no-warnings',...process.argv.slice(1)],{detached:true,stdio:'ignore',windowsHide:true}).unref();`,
-  dashboard,pathToFileURL(join(import.meta.dirname,'..','src','dashboard-actions.ts')).href,state,randomUUID()],
+  dashboard,pathToFileURL(join(import.meta.dirname,'..','src','dashboard','dashboard-actions.ts')).href,state,randomUUID()],
   {encoding:'utf8',windowsHide:true,timeout:15_000,
     env:{...process.env,CLAUDECODE:'1',CLAUDE_CODE_SESSION_ID:sessionId,CRUCIBLE_SUPERAGENT_NAME:'lookout'}});
   assert.equal(launched.status,0,launched.stderr);
@@ -9510,9 +9714,9 @@ spawn(process.execPath,['--no-warnings',...process.argv.slice(1)],{detached:true
 });
 
 test('dashboard process inventory recognizes the launch options during rollback and rejects other owners',async()=>{
-  const {installationProcesses}=await import('../src/installation-processes.ts');
-  const {dashboardNodeOptions}=await import('../src/dashboard-runtime.ts');
-  const {inspectActivationPort}=await import('../src/activation-preflight.ts');
+  const {installationProcesses}=await import('../src/install/installation-processes.ts');
+  const {dashboardNodeOptions}=await import('../src/dashboard/dashboard-runtime.ts');
+  const {inspectActivationPort}=await import('../src/install/activation-preflight.ts');
   const root=join(tmpdir(),'installed factory'),state=join(tmpdir(),'factory state'),port=18240;
   const entry=join(root,'src','dashboard.ts'),options=dashboardNodeOptions.join(' ');
   const row=(pid:number,file=entry,flags=options,extra='')=>({pid,created:'1234560',
@@ -9530,8 +9734,10 @@ test('dashboard process inventory recognizes the launch options during rollback 
 
 test('the final review of a stage lists its conformance findings with its follow-ups',()=>{
   const view=verdictView({pass:true,summary:'The stage passed.',findings:[],evidence:['Observed both tickets'],followUps:['Rename the flag'],
-    conformance:[{kind:'vacuous-check',summary:'The order test passes on any input.',acceptance:'The order test fails on reversed rows'}]});
-  assert.deepEqual(view?.followUps,['Rename the flag','Conformance (vacuous-check): The order test passes on any input.']);
+    conformance:[{kind:'vacuous-check',summary:'The order test passes on any input.',acceptance:'The order test fails on reversed rows'},
+      {kind:'uncovered',summary:'The new CSV export has no test.',acceptance:'A check fails when the export drops a column'}]});
+  assert.deepEqual(view?.followUps,['Rename the flag','Conformance (vacuous-check): The order test passes on any input.',
+    'Conformance (uncovered): The new CSV export has no test.']);
   assert.deepEqual(verdictView({pass:true,findings:[],evidence:['Observed'],conformance:[{kind:'style',summary:'x',acceptance:'y'}]})?.followUps,[]);
 });
 
@@ -9566,7 +9772,9 @@ test('live tickets without a tracker label show their title once, and Running di
   assert.match(view.outcomes[1]!.step,/^Fast check \(clean checkout\) running$/);
   const snapshot = dashboardView([view],context);
   const now = nowBoard(snapshot,projectBlocks(snapshot)).find(section=>section.id==='running')!;
-  assert.deepEqual(now.rows.map(row=>[row.ticket,row.title,row.chip.label]),rows.map(row=>[row.ticket,row.title,row.value.label]));
+  // Work in progress has one row for the goal (#979), named by the goal (#974): both tickets' steps, and Running because an agent works on one.
+  assert.deepEqual(now.rows.map(row=>[row.ticket,row.title,row.chip.label]),[['Goal','Add --version option to the CLI','Running']]);
+  assert.match(now.rows[0]!.currentStep!,/Developer working · .*Fast check \(clean checkout\) running$/);
   assert.match(statusHint('Running')!,/AI agent .* is working/);
   assert.match(statusHint('In progress')!,/No AI agent is working right now: Crucible itself runs a step \(a check or a merge\)/);
   // Orchestrator triage runs as an activity with no worker view, yet an AI agent works: the ticket reads Running.
@@ -9599,77 +9807,12 @@ test('a goal shows the existing item its request named, as a link, with and with
   assert.deepEqual(merged.tickets.map(item=>item.label),['AB#123']);
 });
 
-test('Start work passes the named work item to the CLI as --issue (public #47)',async t=>{
-  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-start-issue-'));
-  const store=new FactoryStore(join(state,'factory.sqlite'));
-  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
-  const repo=join(state,'repo');
-  mkdirSync(repo);
-  writeFileSync(join(repo,'crucible.json'),'{}');
-  store.registerProject({id:'fixture',repo,target:'main',checks:[],configFile:join(repo,'crucible.json')});
-  const calls:string[][]=[];
-  const launch=async(args:string[])=>{calls.push(args);};
-  const item='https://dev.azure.com/acme/Shop/_workitems/edit/123';
-  assert.equal((await performAction(state,{kind:'new',project:'fixture',text:'Do it',issue:` ${item} `},{launch})).ok,true);
-  assert.equal((await performAction(state,{kind:'new',project:'fixture',text:'Do it again'},{launch})).ok,true);
-  // The launched CLI runs detached, so a value it would refuse is refused here, where the owner sees it, and never reaches its arguments.
-  for(const issue of ['123','--state=elsewhere','javascript:alert(1)']){
-    const refused=await performAction(state,{kind:'new',project:'fixture',text:'Do it',issue},{launch});
-    assert.equal(refused.ok,false,issue);
-    assert.match(refused.message,/https URL/,issue);
-  }
-  assert.deepEqual(calls.map(args=>args.slice(3)),[['--issue',item],[]]);
-});
-
 test('a link-only requested item is not a filed ticket and offers no Run again (public #47)',()=>{
   const link={label:'#123',url:'https://dev.azure.com/acme/Shop/_workitems/edit/123',title:'Requested item (link only)',external:true as const,requested:true as const};
   const blocked=goalView(goal({tickets:[link],ticketsAt:undefined,status:'COMPLETED',closedAt:at(0),outcomes:[outcome({receipt:{status:'Blocked'},stop:{failure:'Error: stopped'}})]}),NOW);
   assert.deepEqual(blocked.actions,['dismiss'],'Run again needs a ticket binding, which a link is not');
   assert.deepEqual(blocked.pipeline.find(step=>/Ticket/.test(step.name)),{name:'Ticket filed',state:'done',note:'no tracker; brief kept local'});
   assert.deepEqual(trackerLinks(blocked).map(item=>item.url),[link.url],'the link stays visible');
-});
-
-// #42: the owner grants a per-project start and re-approves a stale one on the Superagent page, without a terminal.
-test('the Superagent page grants a per-project start and re-approves a stale one with one action',async t=>{
-  const {dashboardSuperagentStartGrant}=await import('../src/dashboard-superagent.ts');
-  const {superagentDefaults,hashSuperagentToken}=await import('../src/superagent-queue.ts');
-  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-start-grant-')),config=join(state,'crucible.json');
-  const queue=new WatchQueue(state),localAppData=process.env.LOCALAPPDATA;
-  process.env.LOCALAPPDATA=state;
-  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});if(localAppData===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=localAppData;});
-  const check={name:'check',executable:process.execPath,args:['-v']};
-  const project={id:'sample',repo:state,target:'main',configFile:config,checks:[{kind:'test' as const,...check}]};
-  writeFileSync(config,JSON.stringify({id:'sample',repo:'.',target:'main',checks:[check]}));
-  const store=new FactoryStore(join(state,'factory.sqlite'));
-  try{store.registerProject(project);}finally{store.close();}
-  queue.installSuperagent({name:'lookout',project:'sample',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('test credential'),...superagentDefaults});
-  const grant=(extra:Record<string,unknown>={})=>dashboardSuperagentStartGrant(state,{kind:'superagent-start-grant',name:'lookout',project:'sample',...extra});
-  assert.deepEqual(await dashboardSuperagentStartGrant(state,{kind:'superagent-start-grant',name:'lookout'}),{ok:false,message:'Invalid Superagent action.'});
-  assert.match((await grant({project:'missing'})).message,/Project missing is not registered/);
-  assert.equal(queue.superagents.get('lookout').startGrants,undefined);
-  assert.deepEqual(await grant(),{ok:true,message:'Start approved for sample.'});
-  const first=queue.superagents.get('lookout').startGrants![0]!;
-  assert.equal(first.project,'sample');
-  // A checks change makes the grant stale; the same action re-approves it from the project as it is now.
-  writeFileSync(config,JSON.stringify({id:'sample',repo:'.',target:'main',checks:[{...check,args:['--help']}]}));
-  const {startGrantFreshness}=await import('../src/superagent-start.ts');
-  const stale=await startGrantFreshness(state,'lookout',first);
-  assert.deepEqual(stale&&'changes' in stale?stale.changes:undefined,['checks']);
-  assert.match(stale&&'fix' in stale?stale.fix:'',/Superagent page.*crucible superagent permissions lookout --grant start/s);
-  // #52: the stale grant names the changed check, old against new, so the owner can review what the re-approval covers.
-  assert.deepEqual(stale&&'checkChanges' in stale?stale.checkChanges:undefined,[`check command ${process.execPath} -v -> ${process.execPath} --help`]);
-  const {dashboardStartRequest}=await import('../src/dashboard-superagent.ts');
-  assert.match((await dashboardStartRequest(state,{kind:'superagent-start-request',name:'lookout',project:'sample',text:'Use JSON.'} as never)).message,
-    /stale \(checks \(check command .* -v -> .* --help\)\)/);
-  assert.equal((await grant()).ok,true);
-  const second=queue.superagents.get('lookout').startGrants!;
-  assert.equal(second.length,1);
-  assert.notEqual(second[0]!.checksHash,first.checksHash);
-  assert.equal(await startGrantFreshness(state,'lookout',second[0]!),undefined);
-  // An unknown identity is refused, and the owner's audit names each approval.
-  const other=await grant({project:'sample',name:'missing-identity'});
-  assert.equal(other.ok,false);
-  assert.equal(queue.superagents.log().filter(row=>row.action==='grant start').length,2);
 });
 
 test('a start refused for a goal it depends on waits on that goal, never shows planning, and returns as a hold when the goal fails',async t=>{
@@ -9718,11 +9861,12 @@ test('a start refused for a goal it depends on waits on that goal, never shows p
   let view=await data.refresh(undefined,undefined,{readOnly:true});
   const waiting=[...view.running,...view.needsYou,...view.drafts].find(goal=>goal.id===dependent.id);
   assert.equal(waiting?.step,`Plan settled; waiting on goal ${held.id} to land`);
+  assert.equal(waiting?.waitsForGoal,held.id);
   assert.notEqual(waiting?.state,'planning');
   assert.equal(waiting?.needsYou,false);
   assert.ok(view.drafts.some(goal=>goal.id===dependent.id));
   assert.ok(!view.running.some(goal=>goal.id===dependent.id));
-  const {inspectTemporalIntake}=await import('../src/temporal-assignment-status.ts');
+  const {inspectTemporalIntake}=await import('../src/work/temporal-assignment-status.ts');
   const status=await inspectTemporalIntake(store,dependent.id,binding.address,undefined,{readOnly:true});
   assert.equal(status.status,'WAITING_ON_GOAL');
   assert.match(String((status as {diagnostic?:string}).diagnostic),new RegExp('waiting on goal '+held.id));
@@ -9731,6 +9875,7 @@ test('a start refused for a goal it depends on waits on that goal, never shows p
   view=await data.refresh(undefined,undefined,{readOnly:true});
   assert.equal(view.needsYou.some(goal=>goal.id===unstarted.id),false);
   assert.equal(view.drafts.find(goal=>goal.id===unstarted.id)?.step,`Plan settled; waiting on goal ${held.id} to land`);
+  assert.equal(view.drafts.find(goal=>goal.id===unstarted.id)?.waitsForGoal,held.id);
   // Goal A fails: the request returns to its owner with the reason, and starts nothing by itself.
   const queue=new WatchQueue(state);
   try{
@@ -9750,8 +9895,94 @@ test('a start refused for a goal it depends on waits on that goal, never shows p
   assert.equal(deliveryState(returned).kind,'idle');
 });
 
+/** A GitHub project whose issues a teammate can hold; a start stops at the Worker, since these tests are about what happens before it. */
+async function takenTicketFixture(t:TestContext,assigned:Record<string,string[]>){
+  const state=mkdtempSync(join(tmpdir(),'hf-taken-ticket-')),{repo}=fixtureGit(state),tracker=fakeTrackerTools(state);
+  const store=new FactoryStore(join(state,'factory.sqlite')),file=join(state,'calls.jsonl.gh.assigned');
+  const names=['GH_EXECUTABLE','FAKE_TRACKER_LOG'],prior=names.map(name=>[name,process.env[name]] as const);
+  for(const name of names)process.env[name]=tracker.env[name as keyof typeof tracker.env];
+  const data=new DashboardData(state,'http://127.0.0.1/','',()=>undefined);
+  data.observeTemporal=async()=>{};
+  t.after(()=>{
+    for(const [name,value] of prior)if(value===undefined)delete process.env[name];else process.env[name]=value;
+    data.close();store.close();rmSync(state,{recursive:true,force:true});
+  });
+  store.registerProject({id:'fixture',repo,target:'main',checks:[],tracker:{type:'github',repo:'acme/widgets'}});
+  assert.deepEqual(store.fenceDrainedRepository(repo,'fixture'),[]);
+  assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
+  const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href) as {delegateTemporalIntake:(...args:unknown[])=>Promise<unknown>};
+  const assign=(holders:Record<string,string[]>)=>writeFileSync(file,JSON.stringify(holders));
+  assign(assigned);
+  return {state,store,assign,assigned:()=>JSON.parse(readFileSync(file,'utf8')) as Record<string,string[]>,
+    start:(id:string,ownerStart=false)=>delegateTemporalIntake(store,state,id,store.intake(id).revision,async()=>{throw Error('No Worker here');},undefined,undefined,false,ownerStart),
+    shown:async(id:string)=>(await data.refresh(undefined,undefined,{readOnly:true})).needsYou.find(goal=>goal.id===id)};
+}
+const takenQuestion=(who:string)=>`Plan settled, but it has not started: ${who}, who may already be working on it. Start it anyway, or discard the plan.`;
+
+test('a plan whose ticket a teammate has returns to its owner and starts only on their word (#1113)',async t=>{
+  const {store,assign,assigned,start,shown}=await takenTicketFixture(t,{12:['bob']});
+  const created=store.createIntake('fixture','Fix the totals');
+  const request={namespace:'fixture',taskQueue:'fixture',address:'127.0.0.1:7233',revision:created.revision,workflowType:'intakeTurnWorkflow' as const,fingerprint:'planning'};
+  assert.ok(store.claimTemporalStart(created.id,store.recordTemporalAdmission(created.id,request).workflowId));
+  const time=Date.now().toString(16).padStart(12,'0');
+  store.recordTemporalAdmission(created.id,request,time.slice(0,8)+'-'+time.slice(8)+'-7000-8000-'+randomBytes(6).toString('hex'));
+  store.updateIntake(created.id,created.revision,{ready:true,pending:false,start:true,temporalBackend:{commands:{},frozenPermissions:true},
+    messages:[...store.intake(created.id).messages,{role:'assistant',content:'Plan settled.',ownerPending:false}],
+    brief:{outcome:caseOutcome('Fix the totals','Verified'),acceptance:['Verified'],dependencies:[],ticket:{ref:'#12'}}});
+  const intake=()=>store.intake(created.id),question=takenQuestion('#12 is assigned to bob');
+  await assert.rejects(start(created.id),{message:question});
+  assert.equal(intake().start,false);
+  assert.deepEqual(assigned(),{12:['bob']},'the issue stays with the teammate');
+  assert.equal((await shown(created.id))?.question,question,'the dashboard asks the owner');
+  // Asking again without a word from the owner starts nothing and does not repeat the question.
+  await assert.rejects(start(created.id),{message:question});
+  assert.equal(intake().messages.filter(message=>message.content===question).length,1);
+  // The owner saw bob's name. Someone else on the issue is a new question.
+  assign({12:['bob','carol']});
+  await assert.rejects(start(created.id,true),{message:takenQuestion('#12 is assigned to bob and carol')});
+  await assert.rejects(start(created.id,true),/No Worker here/);
+  assert.equal(intake().start,true);
+  assert.equal(intake().messages.at(-1)?.ownerPending,false,'the owner answered');
+  assert.deepEqual(assigned(),{12:['bob','carol','crucible']});
+  // The automatic retry of a start that failed does not ask again, also where the assignment went wrong.
+  assign({12:['bob','carol']});
+  await assert.rejects(start(created.id),/No Worker here/);
+});
+
+test('a submitted plan with two taken tickets asks about each teammate once, on the dashboard too (#1113)',async t=>{
+  const {store,assign,assigned,start,shown}=await takenTicketFixture(t,{12:['bob']});
+  const item=(key:string,ref:string,index:number)=>({key,outcome:caseOutcome('Export '+key,key),acceptance:[key],covers:[index],dependencies:[],ticket:{ref}});
+  // A submitted brief has no planning turn, so nothing but this question brings it to the dashboard.
+  const {id,revision}=store.createIntake('fixture','Export the report',{backend:{commands:{},frozenPermissions:true},
+    brief:{outcome:'Export the report',acceptance:['csv','json'],dependencies:[]}});
+  store.updateIntake(id,revision,{plan:[item('csv','#12',0),item('json','#13',1)]});
+  await assert.rejects(start(id,true),{message:takenQuestion('#12 is assigned to bob')});
+  assert.deepEqual(assigned(),{12:['bob']},'#13 stays free while the owner decides');
+  const view=await shown(id);
+  assert.equal(view?.question,takenQuestion('#12 is assigned to bob'));
+  assert.ok(view?.actions.includes('start'));
+  // Carol takes the other ticket before the owner answers: one more question, and bob is not asked about again.
+  assign({12:['bob'],13:['carol']});
+  await assert.rejects(start(id,true),{message:takenQuestion('#13 is assigned to carol')});
+  await assert.rejects(start(id,true),/No Worker here/);
+  assert.deepEqual(assigned(),{12:['bob','crucible'],13:['carol','crucible']});
+});
+
+test('continued dependent tickets that a teammate has keep the question and its name on the dashboard (#1113)',async t=>{
+  const {store,start,shown}=await takenTicketFixture(t,{12:['bob']});
+  // The earlier goal handed its ticket on, so only the binding names it.
+  const {id}=store.createIntake('fixture','Continue dependent tickets after g1 delivered.',{backend:{commands:{},frozenPermissions:true},
+    brief:{outcome:caseOutcome('Export','Verified'),acceptance:['Verified'],dependencies:[]},continuation:{continuedDependantsOf:'g1',notes:'',sources:[]}});
+  store.claimTicket({intake:id,outcome:'outcome',title:'Export',created:true,ticket:{tracker:'github',id:'12',url:'https://github.com/acme/widgets/issues/12'}});
+  assert.equal((await shown(id))?.step,'Dependent tickets ready to start');
+  await assert.rejects(start(id,true),{message:takenQuestion('#12 is assigned to bob')});
+  const view=await shown(id);
+  assert.equal(view?.question,takenQuestion('#12 is assigned to bob'));
+  assert.deepEqual(view?.needs?.map(need=>need.kind),['question']);
+});
+
 test('an escalation of a delivered goal ending is closed in the superagent dashboard snapshot (public #50)',async t=>{
-  const {superagentDefaults}=await import('../src/superagent-queue.ts');
+  const {superagentDefaults}=await import('../src/superagent/superagent-queue.ts');
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-ended-'));
   const queue=new WatchQueue(state);
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
@@ -9769,7 +10000,7 @@ test('an escalation of a delivered goal ending is closed in the superagent dashb
 });
 
 test('the superagent dashboard snapshot shows a delivered ending as settled automatically and keeps a superagent’s own escalation for the owner (public #50, #59)',async t=>{
-  const {superagentDefaults}=await import('../src/superagent-queue.ts');
+  const {superagentDefaults}=await import('../src/superagent/superagent-queue.ts');
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-auto-'));
   const queue=new WatchQueue(state);
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
@@ -9786,9 +10017,9 @@ test('the superagent dashboard snapshot shows a delivered ending as settled auto
 });
 
 test('a delivered ending is settled at once and still reaches a connected chat, and the Superagent page flags one the chat never got (public #83)',async t=>{
-  const {superagentDefaults}=await import('../src/superagent-queue.ts');
-  const {withSuperagentDashboard}=await import('../src/dashboard-superagent.ts');
-  const {chatMessage}=await import('../src/superagent-chat.ts');
+  const {superagentDefaults}=await import('../src/superagent/superagent-queue.ts');
+  const {withSuperagentDashboard}=await import('../src/dashboard/dashboard-superagent.ts');
+  const {chatMessage}=await import('../src/superagent/superagent-chat.ts');
   const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-chat-endings-'));
   const queue=new WatchQueue(state);
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
@@ -9822,14 +10053,14 @@ test('a delivered ending is settled at once and still reaches a connected chat, 
   assert.ok(warning.includes(second.event.id));
   assert.match(warning,/crucible superagent brief <event> --as lookout/);
   // The warning keeps one key for the identity as its list changes, and reading the events clears it.
-  const {dashboardBanner}=await import('../src/watch-events.ts');
+  const {dashboardBanner}=await import('../src/superagent/watch-events.ts');
   assert.equal(dashboardBanner(warning).key,'chat-missed:lookout');
   queue.clearMissedChatEvents('lookout','Shown by crucible superagent resume.',Date.now());
   assert.ok(!withSuperagentDashboard(view,queue.superagents.snapshot(Date.now())).banners.some(line=>/never reached its chat/.test(line)));
 });
 
 test('the Superagent page shows each listener status from the one reach function doctor also uses (#72)',async()=>{
-  const {superagentReach}=await import('../src/superagent-reach.ts');
+  const {superagentReach}=await import('../src/superagent/superagent-reach.ts');
   const {renderSuperagentPage}=await import(new URL('../tools/dashboard/superagent-view.js',import.meta.url).href);
   const time=new Date().toISOString();
   const waking=(extra:Record<string,unknown>={})=>({limits:{minIntervalMs:60_000,runsPerHour:6,runsPerDay:24,maxRunMs:900_000},session:null,pausedReason:null,cooldownUntil:null,...extra});
@@ -9850,10 +10081,347 @@ test('the Superagent page shows each listener status from the one reach function
     entry('silent'),
   ];
   let contents:unknown[]=[];
-  const page={dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelectorAll:()=>[],replaceChildren:(...children:unknown[])=>{contents=children;}};
+  const page={dataset:{},ownerDocument:{activeElement:null},contains:()=>false,querySelector:()=>null,querySelectorAll:()=>[],replaceChildren:(...children:unknown[])=>{contents=children;}};
   renderSuperagentPage(page,{detectorHeartbeat:time,registrations,schedules:[],events:[],log:[],permissions:[]},false,{},
     {h:(_tag:string,_attrs:unknown,...children:unknown[])=>children,kept:(_key:string,_attrs:unknown,...children:unknown[])=>children});
   const text=contents.flat(Infinity).filter(value=>typeof value==='string') as string[];
   for(const status of ['Chat connected','Chat unreachable','Paused','Listening','Wakes automatically','Cannot be woken','Not listening'])
     assert.ok(text.includes(status),status+' in '+JSON.stringify(text));
+});
+
+// Public #70 follow-up (#926): the action log is paged on the server.
+test('the dashboard ships only the newest action log rows and pages older ones with the filter applied on the server (#926)',async t=>{
+  const {pageLog,windowLog,findLogRow,logWindow}=await import('../src/superagent/superagent-log-page.ts');
+  const {superagentDefaults,hashSuperagentToken}=await import('../src/superagent/superagent-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-log-page-')),queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('test credential'),...superagentDefaults});
+  for(let index=0;index<140;index++)
+    queue.superagents.append({superagent:'lookout',action:index%2?'watch list':'note',decision:index%2?undefined:'Note '+index,result:'ok'},NOW+index);
+  queue.superagents.append({superagent:'lookout',action:'watch list',reason:'denied',result:'refused'},NOW+500);
+  const full=queue.superagents.log();
+  assert.ok(full.length>logWindow*2);
+  const snapshot=windowLog(queue.superagents.snapshot(NOW+600));
+  assert.equal(snapshot.log.length,logWindow,'the poll carries only the newest rows');
+  assert.equal(snapshot.logTotal,full.length);
+  assert.equal(snapshot.logHead,full[0]!.id);
+  assert.deepEqual(snapshot.log.map(row=>row.id),full.slice(0,logWindow).map(row=>row.id));
+  // The default filter leaves reads out on the server, keeps the refusal, and counts only what matches.
+  const changes=pageLog(full,{filter:'changes',limit:'20'});
+  assert.ok(changes.groups.flat().every(row=>row.action!=='watch list'||row.result==='refused'));
+  assert.equal(changes.groups[0]![0]!.result,'refused');
+  assert.equal(changes.groups.length,20);
+  assert.equal(changes.total,full.filter(row=>row.action!=='watch list'||row.result==='refused').length);
+  assert.notEqual(changes.next,null);
+  // The cursor continues without a repeat or a gap, and the last page ends with no cursor.
+  const seen=new Set(changes.groups.flat().map(row=>row.id));
+  let page=changes;
+  while(page.next!==null){
+    page=pageLog(full,{filter:'changes',limit:'20',before:String(page.next)});
+    for(const row of page.groups.flat()){assert.equal(seen.has(row.id),false);seen.add(row.id);}
+  }
+  assert.equal(seen.size,changes.total);
+  // Everything keeps the reads, and identical neighbours fold into one group on the server.
+  const everything=pageLog(full,{filter:'all',limit:'100'});
+  assert.equal(everything.all,full.length);
+  assert.ok(everything.groups.some(group=>group.length>1)===false||everything.groups.every(group=>group.every(row=>row.action===group[0]!.action)));
+  assert.equal(pageLog(full,{limit:'0'}).groups.length,20,'a bad limit falls back to one page');
+  assert.equal(pageLog(full,{limit:'5000'}).groups.length<=100,true);
+  assert.equal(findLogRow(full,String(full[130]!.id))?.id,full[130]!.id,'a decision link finds a row outside the window');
+  assert.equal(findLogRow(full,'999999'),undefined);
+  // A handled event's outcome is computed over the whole log, so it survives the window cutting its rows.
+  const olderEvent=full[130]!;
+  assert.equal(snapshot.log.some(row=>row.id===olderEvent.id),false);
+});
+
+test('the log window ships the newest outcome per event from the whole log, and a claim is not an outcome (#926)',async()=>{
+  const {windowLog,logWindow}=await import('../src/superagent/superagent-log-page.ts');
+  const row=(id:number,event:string,action:string,result:string)=>({id,event,action,result,superagent:'lookout',time:new Date(NOW).toISOString()});
+  const log=[...Array.from({length:logWindow+10},(_,index)=>row(1000-index,'busy-'+index,'note','ok')),
+    row(500,'old','claim','ok'),row(499,'old','escalate','escalated'),row(498,'old','claim','ok')];
+  const windowed=windowLog({log} as never) as {log:unknown[];outcomes:Record<string,string>};
+  assert.equal(windowed.log.length,logWindow);
+  assert.equal(windowed.outcomes.old,'escalated','an event whose rows left the window keeps its outcome');
+});
+
+test('reach age is the server\'s own age at its poll plus this page\'s time since, so a skewed clock cannot make it look old (#928)',async()=>{
+  const {reachFreshness}=await import('../tools/dashboard/superagent-view.js');
+  const checked=new Date(NOW).toISOString(),served=new Date(NOW+2000).toISOString();
+  // The page's clock is ten minutes behind or ahead of the server's: the age still counts only server time and elapsed local time.
+  for(const skew of [-600_000,600_000]){
+    const info=reachFreshness(checked,{lastUpdate:NOW+skew,serverAt:served,now:NOW+skew+3000});
+    assert.equal(info.age,5000);
+    assert.equal(info.stale,false);
+  }
+});
+
+test('the dashboard serves /api/superagent-log pages and a single decision, and the poll carries only the log window (#926)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-log-api-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const fixture=join(state,'fixture.json'),view=structuredClone(fixtureStates(NOW)['phone-hold-after-replan']!);
+  const {superagentDashboardSnapshot}=await import('./superagent-dashboard-fixture.ts');
+  const seeded=superagentDashboardSnapshot(view,NOW),base=seeded.superagent!.log[0]!;
+  seeded.superagent!.log=Array.from({length:300},(_,index)=>({...base,id:300-index,action:index%4?'note':'watch list',event:'e'+index,decision:'Row '+index,
+    time:new Date(NOW-index*1000).toISOString(),goal:undefined,outcome:undefined}));
+  writeFileSync(fixture,JSON.stringify(seeded));
+  const child=spawn(process.execPath,['--no-warnings',fileURLToPath(new URL('../src/dashboard.ts',import.meta.url)),
+    '--state',state,'--fixture',fixture,'--port','0'],{env:{...process.env,LOCALAPPDATA:state,USERPROFILE:state},windowsHide:true,stdio:['ignore','pipe','inherit']});
+  const exited=once(child,'close');
+  try{
+    const address=await Promise.race([once(child.stdout,'data').then(([chunk])=>/http:\/\/127\.0\.0\.1:\d+/.exec(String(chunk))?.[0]),exited.then(()=>undefined)]);
+    assert.ok(address);
+    const get=async(path:string)=>(await fetch(address+path,{signal:AbortSignal.timeout(5000)})).json() as Promise<any>;
+    const poll=(await get('/api/dashboard')).snapshot.superagent;
+    assert.equal(poll.log.length,50);
+    assert.equal(poll.logTotal,300);
+    assert.equal(poll.logHead,300);
+    const first=await get('/api/superagent-log?filter=changes&limit=20');
+    assert.equal(first.groups.length,20);
+    assert.ok(first.groups.flat().every((row:{action:string})=>row.action==='note'),'the server dropped the reads');
+    assert.equal(first.total,225);
+    const second=await get('/api/superagent-log?filter=changes&limit=20&before='+first.next);
+    assert.ok(second.groups[0][0].id<first.next);
+    assert.equal((await get('/api/superagent-log?filter=all&limit=20')).total,300);
+    assert.equal((await get('/api/superagent-log?decision=5')).row.id,5,'a row far outside the window is found by its link key');
+    assert.equal((await get('/api/superagent-log?decision=9999')).row,null);
+  }finally{child.kill();await exited;}
+});
+
+// Public #72 follow-up (#928): the page shows the age of the server's reach answer and marks an old one stale.
+test('the superagent snapshot says when the server checked reach, and the page judges its age without recomputing reach (#928)',async t=>{
+  const {reachFreshness,reachStaleMs}=await import('../tools/dashboard/superagent-view.js');
+  const {superagentDefaults,hashSuperagentToken}=await import('../src/superagent/superagent-queue.ts');
+  const state=mkdtempSync(join(tmpdir(),'crucible-dashboard-reach-')),queue=new WatchQueue(state);
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken('test credential'),...superagentDefaults});
+  const snapshot=queue.superagents.snapshot(NOW);
+  assert.equal(snapshot.reachCheckedAt,new Date(NOW).toISOString(),'the server stamps the one moment it computed every registration\'s reach');
+  const checked=snapshot.reachCheckedAt;
+  assert.deepEqual({...reachFreshness(checked,{lastUpdate:NOW,now:NOW+5000})},{stale:false,age:5000,reason:'',text:'Reach checked 5 s ago'});
+  const old=reachFreshness(checked,{lastUpdate:NOW+reachStaleMs,now:NOW+reachStaleMs+1000});
+  assert.equal(old.stale,true,'an answer the server checked long ago is stale');
+  assert.match(old.reason,/server last checked this 31 s ago/);
+  const quiet=reachFreshness(checked,{lastUpdate:NOW-reachStaleMs-5000,now:NOW});
+  assert.equal(quiet.stale,true,'a page whose last good poll is old cannot call its answer current');
+  assert.match(quiet.reason,/has not heard from the server/);
+  const offline=reachFreshness(checked,{lastUpdate:NOW,offline:true,now:NOW+1000});
+  assert.equal(offline.stale,true,'an unreachable server leaves only the last answer');
+  assert.match(offline.reason,/not answering/);
+  assert.equal(reachFreshness(undefined,{now:NOW}).stale,true,'an answer without a time is never current');
+  assert.equal(reachFreshness('not a time',{now:NOW}).text,'Reach never checked');
+});
+
+test('stall checks read the ticket record: a ticket waiting on its owner or a pause is never stalled (#972)',async()=>{
+  const now=Date.UTC(2026,0,15,12),at=new Date(now-90*60_000).toISOString();
+  const goal=structuredClone(fixtureStates(now).running!).running[0]!,key=goal.outcomes[0]!.key;
+  const working={sequence:1,revision:0,stage:'Working',invocation:'dev-1',directory:'/x/developer',at};
+  const report=(status?:TicketStatus):TemporalReportSnapshot=>({runId:'goal',status:'RUNNING',receipts:[],invocations:[{id:'dev-1',directory:'/x/developer'}],
+    progress:[{key,workflowId:'ticket',runId:'child',revision:0,controlRevision:0,paused:false,events:[working],...(status?{status}:{})}]});
+  const samples=async(status?:TicketStatus)=>(await collectStalls(goal,report(status),undefined,{state:'unused',now,directory:()=>undefined}))?.samples??[];
+  assert.ok((await samples()).length,'a report from an older worker without a record still gets stall checks from its fields');
+  assert.ok((await samples({state:'running',step:'Developer working',since:at,waitingOn:'agent'})).length);
+  assert.deepEqual(await samples({state:'waiting',step:'Waiting for your decision',waitingOn:'owner',hold:{kind:'decision',reason:'Pick one.'}}),[]);
+  assert.deepEqual(await samples({state:'waiting',step:'Pausing',waitingOn:'crucible'}),[]);
+});
+
+test('the Rules section groups rules by area and sums each rule over the last 30 days (#989)',()=>{
+  const now=Date.parse('2026-12-20T12:00:00Z'),view=rulesFixture(now);
+  assert.deepEqual(view.areas.map(area=>[area.name,area.prefixes,area.rules.map(rule=>rule.id)]),[
+    ['Access',['AUTH'],['AUTH-001','AUTH-003']],['Billing',['BILLING'],['BILLING-001']],
+    ['Ledger',['LEDGER'],['LEDGER-001','LEDGER-002']],['Project-wide',[],['1']]]);
+  const rule=(id:string)=>view.areas.flatMap(area=>area.rules).find(row=>row.id===id)!;
+  assert.deepEqual(['LEDGER-001','LEDGER-002','BILLING-001','AUTH-001','AUTH-003','1'].map(id=>[id,rule(id).enforcement,rule(id).applied,rule(id).sentBack]),[
+    ['LEDGER-001','check',4,1],['LEDGER-002','verifier',4,2],['BILLING-001','verifier',6,0],['AUTH-001','pending',2,0],['AUTH-003','verifier',0,0],['1','verifier',6,0]]);
+  assert.equal(rule('1').name,'Rule 1');
+  assert.equal(rule('1').title,'Modules talk through their index file');
+  assert.equal(rule('BILLING-001').scopeTypo,true);
+  assert.equal(rule('AUTH-001').check?.name,'Tests tagged AUTH-001');
+  assert.equal(rule('LEDGER-001').check?.tool,'npx vitest run test/ledger/append.test.ts');
+  assert.equal(rule('LEDGER-001').check?.lastRun?.result,'passed');
+  // One square per recent delivery, newest first: a failed rule-named check is "sent back", a changed verdict "changed".
+  assert.deepEqual(view.columns.map(column=>column.label),['#151','#149','#147','#146','#144']);
+  assert.deepEqual(rule('LEDGER-001').cells.map(cell=>cell.mark),['sent-back','not-touched','held','held','changed']);
+  assert.match(rule('LEDGER-001').cells[0]!.evidence!,/LEDGER-001 append test failed in round 1/);
+  assert.deepEqual(rule('LEDGER-002').cells.map(cell=>cell.mark),['held','not-touched','sent-back','sent-back','held']);
+  assert.match(rule('LEDGER-002').cells[2]!.evidence!,/Round 1: the Verifier found it violated\. The adjustment row has no author\./);
+  assert.deepEqual(view.summary,{rules:6,areas:4,check:1,pending:1,verifier:4,sentBack:3,worth:1});
+  // The delivery older than the window counts nowhere.
+  assert.equal(view.health.deliveries,6);
+  assert.deepEqual(view.health.caughtBy,{checks:1,verifier:2});
+  assert.equal(view.health.weeks.reduce((sum,week)=>sum+week.sentBack,0),3);
+  assert.equal(view.health.weeks.length,5);
+  assert.deepEqual(view.health.worth.map(item=>item.id),['LEDGER-002']);
+  assert.deepEqual(view.health.bars.map(bar=>[bar.id,bar.applied,bar.sentBack]),[['LEDGER-002',4,2],['LEDGER-001',4,1],['1',6,0],['BILLING-001',6,0],['AUTH-001',2,0]]);
+});
+
+test('Rules Health never calls an untouched rule "never sent back" and leaves scope-typo rules out of that list (#989)',()=>{
+  const now=Date.parse('2026-12-20T12:00:00Z'),{health}=rulesFixture(now);
+  // AUTH-003's paths were never changed: it is "Not tested lately", which says nothing about its value.
+  assert.deepEqual(health.untested.map(item=>item.id),['AUTH-003']);
+  // BILLING-001 applied six times without sending anything back, but its misspelt scope makes it apply to every change.
+  assert.deepEqual(health.quiet.map(item=>item.id),['1']);
+  assert.ok(!health.quiet.some(item=>health.untested.some(other=>other.id===item.id)));
+  // A project with no deliveries at all has every rule untested and nothing "applied often".
+  const empty=rulesView({...rulesFacts(now),view:{running:[],needsYou:[],history:[]}});
+  assert.equal(empty.health.untested.length,6);
+  assert.deepEqual(empty.health.quiet,[]);
+  assert.deepEqual(empty.health.worth,[]);
+});
+
+test('Rules Deliveries and Health list every configured check with its tool, results, coverage and mutation (#989)',()=>{
+  const now=Date.parse('2026-12-20T12:00:00Z'),view=rulesFixture(now);
+  const [refunds]=view.deliveries;
+  assert.equal(refunds!.label,'#151');
+  assert.deepEqual(refunds!.rules.map(item=>[item.id,item.mark]),[['LEDGER-001','sent-back'],['LEDGER-002','held'],['BILLING-001','held'],['1','held']]);
+  assert.deepEqual(refunds!.checks.map(check=>[check.name,check.result,check.round]),[
+    ['lint','passed',undefined],['LEDGER-001 append test','fixed',1],['coverage','passed',undefined],['mutation','passed',undefined],['integration','passed',undefined],['GitHub Actions','passed',undefined]]);
+  assert.equal(refunds!.checks[0]!.script,'eslint src --max-warnings 0');
+  assert.deepEqual(refunds!.coverage,{lines:84,minimum:80,format:'lcov'});
+  assert.deepEqual(refunds!.mutation,{survivors:0,maxSurvivors:1});
+  assert.equal(view.deliveries.find(item=>item.label==='#149')!.checks.find(check=>check.name==='integration')!.result,'flaky');
+  assert.equal(view.deliveries.find(item=>item.label==='#144')!.mutation,'not configured');
+  const stats=new Map(view.health.checks.map(check=>[check.name,check]));
+  assert.deepEqual([...stats.keys()],['lint','LEDGER-001 append test','coverage','mutation','integration','GitHub Actions']);
+  // A check that never failed shows 0, not nothing.
+  assert.deepEqual(['lint','LEDGER-001 append test','mutation','integration'].map(name=>[stats.get(name)!.runs,stats.get(name)!.failures,stats.get(name)!.flaky]),
+    [[9,0,0],[9,1,0],[7,0,0],[9,0,1]]);
+  assert.equal(stats.get('LEDGER-001 append test')!.proves,'LEDGER-001');
+  assert.equal(stats.get('integration')!.typicalMs,400_000);
+  // Mutation's trend starts at its first recorded run; coverage is one value per week against its minimum.
+  assert.equal(view.health.mutation[0]!.day,new Date(now-9*86_400_000-2*3_600_000).toISOString().slice(0,10));
+  assert.ok(view.health.coverage.length>=3&&view.health.coverage.every(point=>point.minimum===80));
+  assert.equal(view.health.coverage.at(-1)!.lines,84);
+});
+
+test('Rules marks: a flaky check failure sends nothing back, a rule changed in a rejected round does, and numbered rules take Rule N checks (#989)',()=>{
+  const now=Date.parse('2026-12-20T12:00:00Z'),facts=rulesFacts(now);
+  const outcomeOf=(key:string)=>facts.view.history!.flatMap(goal=>goal.outcomes).find(item=>item.key===key)!;
+  const cell=(view:ReturnType<typeof rulesView>,id:string,label:string)=>{
+    const rows=view.areas.flatMap(area=>area.rules),row=rows.find(item=>item.id===id)!;
+    return row.cells[view.columns.findIndex(column=>column.label===label)]!.mark;
+  };
+  const plain=rulesView(facts);
+  assert.equal(cell(plain,'LEDGER-001','#151'),'sent-back');
+  // #151's LEDGER-001 check failed once; marked flaky, the failure was a re-run, not a repair.
+  outcomeOf('refunds').checkTime!.flaky.push('LEDGER-001 append test');
+  // #146's first, rejected round reported LEDGER-001 changed; the repair held it.
+  const vat=outcomeOf('vat').pipeline!.filter(step=>step.verdict)[0]!.verdict!;
+  vat.invariants!.find(item=>item.name==='LEDGER-001')!.status='changed';
+  // A numbered rule is proved by a check named after it.
+  facts.checks=[...facts.checks,{name:'Rule 1 boundaries',kind:'check',tier:'fast',tool:'npx depcruise src'}];
+  const view=rulesView(facts),rows=view.areas.flatMap(area=>area.rules);
+  assert.equal(cell(view,'LEDGER-001','#151'),'held');
+  assert.equal(view.health.checks.find(check=>check.name==='LEDGER-001 append test')!.failures,0);
+  assert.equal(cell(view,'LEDGER-001','#146'),'sent-back');
+  const one=rows.find(row=>row.id==='1')!;
+  assert.equal(one.enforcement,'pending');
+  assert.equal(one.check?.name,'Rule 1 boundaries');
+  assert.equal(view.health.checks.find(check=>check.name==='Rule 1 boundaries')!.proves,'Rule 1');
+});
+
+test('Rules Changes lists rule edits from history with their delivery, and verdicts that changed a rule (#989)',()=>{
+  const now=Date.parse('2026-12-20T12:00:00Z'),{changes}=rulesFixture(now);
+  assert.deepEqual(changes.map(change=>[change.rule,change.what,change.ticket]),[
+    ['LEDGER-001','Edited.','#144'],['AUTH-001','Added.',undefined]]);
+  assert.equal(changes[0]!.why,'Allow reversals for chargebacks');
+});
+
+test('the Rules data reads rules, scope typos, areas, history and package scripts from a real repository (#989)',async t=>{
+  const repo=mkdtempSync(join(tmpdir(),'hf-rules-'));
+  t.after(()=>rmSync(repo,{recursive:true,force:true}));
+  const git=(...args:string[])=>childProcess.execFileSync('git',['-c','user.name=Test','-c','user.email=test@example.test','-c','commit.gpgsign=false',...args],{cwd:repo,encoding:'utf8'}).trim();
+  git('init','-q','-b','main');
+  mkdirSync(join(repo,'docs','invariants'),{recursive:true});
+  mkdirSync(join(repo,'src','ledger'),{recursive:true});
+  writeFileSync(join(repo,'src','ledger','index.ts'),'export {};\n');
+  writeFileSync(join(repo,'package.json'),JSON.stringify({scripts:{lint:'eslint src'}}));
+  writeFileSync(join(repo,'ARCHITECTURE.md'),'# Architecture\n\n## Invariants\n\n1. **One way in.** Modules talk through their index file.\n');
+  writeFileSync(join(repo,'docs','invariants','ledger.md'),'# Ledger\n\nMoney records stay correct.\n\n## LEDGER-001\n\nNever overwrite a posted entry.\nscope: src/ledger/\n');
+  git('add','.');git('commit','-q','-m','Record the ledger rules');
+  writeFileSync(join(repo,'docs','invariants','ledger.md'),'# Ledger\n\nMoney records stay correct.\n\n## LEDGER-001\n\nNever overwrite a posted entry; reverse it.\nscope: src/ledger/\n\n## LEDGER-002\n\nRecord the author.\nscope: src/legder/\n');
+  git('commit','-q','-am','Reversals for chargebacks');
+  const project={id:'billing',repo,target:'main',ciChecks:[],
+    checks:[{name:'lint',kind:'test' as const,executable:'npm.cmd',args:['run','lint']},{name:'LEDGER-001 test',kind:'test' as const,executable:'npx',args:['vitest','run']},
+      {name:'Rule 1 boundaries',kind:'test' as const,executable:'npx',args:['depcruise','src']}]};
+  const now=Date.parse('2026-12-20T12:00:00Z'),empty={running:[],needsYou:[],history:[]};
+  // The first read answers at once and reads the rule files in the background; the page asks again.
+  assert.deepEqual(readProjectRules({project,view:empty,now}),{problem:'Reading the rules…',pending:true});
+  const view=await readProjectRulesSettled({project,view:empty,now});
+  assert.ok(!('problem' in view));
+  // Later reads at the same tip start one Git process (the tip lookup), however often the short view cache expires.
+  const before=rulesGitCalls();
+  for(let round=1;round<=3;round++)assert.ok(!('problem' in readProjectRules({project,view:empty,now:now+round*11_000})));
+  assert.equal(rulesGitCalls()-before,3);
+  assert.deepEqual(view.areas.map(area=>[area.name,area.purpose,area.rules.map(rule=>rule.id)]),[
+    ['Ledger','Money records stay correct.',['LEDGER-001','LEDGER-002']],
+    ['Project-wide','Numbered rules in ARCHITECTURE.md; each applies to every change unless it names a scope.',['1']]]);
+  const rules=view.areas.flatMap(area=>area.rules);
+  assert.deepEqual(rules.map(rule=>[rule.id,!!rule.scopeTypo,rule.enforcement]),[['LEDGER-001',false,'pending'],['LEDGER-002',true,'verifier'],['1',false,'pending']]);
+  assert.equal(rules[0]!.text,'Never overwrite a posted entry; reverse it.');
+  assert.deepEqual(view.changes.map(change=>[change.rule,change.what,change.why]),[
+    ['LEDGER-002','Added.','Reversals for chargebacks'],['LEDGER-001','Edited.','Reversals for chargebacks'],
+    ['1','Added.','Record the ledger rules'],['LEDGER-001','Added.','Record the ledger rules']]);
+  assert.deepEqual(view.health.checks.map(check=>[check.name,check.tool,check.script,check.runs,check.failures]),[
+    ['lint','npm.cmd run lint','eslint src',0,0],['LEDGER-001 test','npx vitest run',undefined,0,0],['Rule 1 boundaries','npx depcruise src',undefined,0,0]]);
+  assert.deepEqual(view.health.checks.map(check=>check.proves),[undefined,'LEDGER-001','Rule 1']);
+  const missing=readProjectRules({project:{...project,id:'other',target:'nope'},view:{running:[],needsYou:[],history:[]}});
+  assert.match((missing as {problem:string}).problem,/target branch nope was not found/);
+});
+
+test('a Rules check names the package script only for a package-script wrapper (#989)',()=>{
+  assert.deepEqual([['npm',['run','lint']],['C:\\Program Files\\nodejs\\npm.cmd',['test']],['pnpm',['lint']],['yarn',['run','build']],
+    ['npx',['eslint','.']],['npm',['ci']],['make',['lint']],['sh',['scripts/lint.sh']]].map(([executable,args])=>packageScript(executable as string,args as string[])),
+  ['lint','test','lint','build',undefined,undefined,undefined,undefined]);
+  assert.deepEqual(ruleChecks({checks:[{name:'cover',kind:'test',executable:'npx',args:['vitest','run','--coverage'],coverage:{report:'coverage/lcov.info',minLines:80}},
+    {name:'slow',kind:'test',executable:'sh',args:['it.sh'],tier:'full'},{name:'mut',kind:'test',executable:'npx',args:['stryker','run'],mutation:{maxSurvivors:0}}],
+  ciChecks:[{kind:'ci',name:'GitHub Actions',provider:'github-actions',branchPrefix:'crucible/ci',workflow:'build.yml',remote:'origin'}]}).map(check=>[check.name,check.kind,check.tier,check.tool]),
+  [['cover','coverage','fast','npx vitest run --coverage'],['mut','mutation','fast','npx stryker run'],['slow','check','full','sh it.sh'],['GitHub Actions','remote CI','full','github-actions · build.yml']]);
+  const capture={executable:process.execPath,args:['app-evidence-cli.ts',JSON.stringify({declared:{executable:'node',args:['scripts/evidence.mjs']}})],
+    kind:'test' as const,name:'app evidence',tier:'full' as const,appEvidence:{when:'all' as const,maxImages:6}};
+  assert.deepEqual(ruleChecks({checks:[capture]}).map(check=>[check.kind,check.tool]),[['app evidence','node scripts/evidence.mjs']]);
+});
+
+test('finished coverage and mutation checks carry what they measured into the ticket pipeline (#989)',t=>{
+  const native=mkdtempSync(join(tmpdir(),'hf-measured-'));
+  t.after(()=>rmSync(native,{recursive:true,force:true}));
+  const coverage=join(native,'coverage-check'),mutation=join(native,'mutation-check'),broken=join(native,'broken-mutation');
+  for(const directory of [coverage,mutation,broken])mkdirSync(directory);
+  writeFileSync(join(coverage,'coverage.json'),JSON.stringify({format:'lcov',total:{lines:{percent:84.5}},minimums:{lines:80}}));
+  writeFileSync(join(mutation,'stdout.log'),JSON.stringify(['src/a.ts:3 survived']));
+  writeFileSync(join(broken,'stdout.log'),'not json');
+  const check=(name:string,extra:object)=>({phase:'candidate' as const,name,position:1,total:1,...extra});
+  const events:TimedEvent[]=[
+    {stage:'CheckPassed',directory:coverage,check:check('coverage',{coverage:true})},
+    {stage:'CheckFailed',directory:mutation,check:check('mutation',{mutation:true})},
+    {stage:'CheckPassed',directory:broken,check:check('mutation',{mutation:true})},
+    {stage:'CheckPassed',directory:join(tmpdir(),'outside'),check:check('coverage',{coverage:true})},
+  ];
+  const measured=measuredChecks(native,events);
+  assert.deepEqual(measured.map(event=>event.check?.measured),[{coverage:{lines:84.5,minimum:80,format:'lcov'}},{mutation:{survivors:1}},undefined,undefined]);
+  const view=outcomeView(outcome({events:measured}),{status:'COMPLETED',target:'main'},new Map(),new Set());
+  const runs=view.pipeline.flatMap(step=>step.checkRuns??[]);
+  assert.deepEqual(runs.map(run=>run.measured),[{coverage:{lines:84.5,minimum:80,format:'lcov'}},{mutation:{survivors:1}},undefined,undefined]);
+});
+
+test('since you last looked reads ended goals and owner-authority decisions from the snapshot the dashboard serves (#980)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-since-looked-'));
+  const start=Date.UTC(2026,0,15,12),at=(minutes:number)=>start-minutes*60_000;
+  const view={...structuredClone(fixtureStates(start).blocked!),at:new Date(start).toISOString()};
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
+  queue.superagents.record({superagent:'lookout',action:'act as owner',authority:'owner',result:'ok',decision:'crucible pause b1',reason:'Project fixture-toolkit'},at(10));
+  // A claim and an intent are not decisions; a row before the last look is already seen.
+  queue.superagents.record({superagent:'lookout',action:'claim',authority:'owner',result:'ok'},at(5));
+  queue.superagents.record({superagent:'lookout',action:'superagent answer',authority:'owner',result:'requested',decision:'As owner',goal:'b1'},at(4));
+  queue.superagents.record({superagent:'lookout',action:'act as owner',authority:'owner',result:'ok',decision:'crucible resume h3'},at(300));
+  const {withSuperagentDashboard}=await import('../src/dashboard/dashboard-superagent.ts');
+  const {windowLog}=await import('../src/superagent/superagent-log-page.ts');
+  const {projectBlocks,sinceLastLooked}=await import(new URL('../tools/dashboard/view.js',import.meta.url).href);
+  const dashboard=withSuperagentDashboard(view,windowLog(queue.superagents.snapshot(start,['b1'])));
+  const feed=sinceLastLooked(dashboard,new Date(at(120)).toISOString(),projectBlocks(dashboard,start));
+  assert.deepEqual(feed.items.map((item:{kind:string;title:string})=>[item.kind,item.title]),[
+    ['decided','crucible pause b1'],
+    ['failed','Add --format json to the report'],
+    ['delivered','Add --quiet option to suppress skipped-row warnings']]);
+  assert.equal(feed.items[0].superagent,'lookout');
 });

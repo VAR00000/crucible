@@ -2,13 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client, Connection } from '@temporalio/client';
-import { ArchitectureRulesChanged, assertArchitectureRules } from '../architecture.ts';
-import { backendIntakeCommand } from '../backend-command.ts';
-import { captureInstructions } from '../engineering-skills.ts';
-import { assertTemporalIssueSources, githubIssueArgs, nextIssue } from '../issues.ts';
-import { withTemporalIntake } from '../temporal-assignment-status.ts';
-import { invocationTimeouts } from '../timeouts.ts';
-import { intakeProject } from '../intake-workflow.ts';
+import { ArchitectureRulesChanged, assertArchitectureRules } from '../checks/architecture.ts';
+import { backendIntakeCommand } from '../agents/backend-command.ts';
+import { captureInstructions } from '../contracts/engineering-skills.ts';
+import { assertTemporalIssueSources, githubIssueArgs, nextIssue } from '../project/issues.ts';
+import { withTemporalIntake } from '../work/temporal-assignment-status.ts';
+import { invocationTimeouts } from '../platform/timeouts.ts';
+import { intakeProject } from '../work/intake-workflow.ts';
 import { startRoutedIntakeTurn } from './assignment-client.ts';
 import { reconcileIntakeTurn } from './intake-turn-client.ts';
 import { ensureTemporalWorker } from './worker-startup.mjs';
@@ -59,6 +59,21 @@ export function processNativeSources(store, state, id, signal, ensureWorker = en
   return processTurn(store, state, id, signal, ensureWorker, true);
 }
 
+/**
+ * Reads a finished planning run back. The Worker's recovery does the same, and only this command starts the next step: when the Worker was first,
+ * also before this read, the command goes on from what is stored (#1111). `revision` is the one the command last saw.
+ */
+async function readBack(store, id, revision, read) {
+  const stored = store.intake(id);
+  if (stored.revision !== revision) return stored;
+  try { return await read(); }
+  catch (error) {
+    const latest = store.intake(id);
+    if (latest.revision === revision) throw error;
+    return latest;
+  }
+}
+
 async function processTurn(store, state, id, signal, ensureWorker, sourceOnly = false) {
   let turn = store.intake(id);
   const answeringCase = !sourceOnly && turn.caseHold && turn.native?.input?.completed && !turn.native.owner?.retiring;
@@ -73,12 +88,12 @@ async function processTurn(store, state, id, signal, ensureWorker, sourceOnly = 
   const address = process.env.HERDR_TEMPORAL_ADDRESS ?? turn.temporalTurn?.address;
   let worker;
   if (turn.temporalTurn?.runId && address) {
-    turn = await withTemporalIntake(store, id, address, client => reconcileIntakeTurn(client, store, id), 'temporalTurn',
+    turn = await readBack(store, id, turn.revision, () => withTemporalIntake(store, id, address, client => reconcileIntakeTurn(client, store, id), 'temporalTurn',
       async () => {
         signal.throwIfAborted();
         worker = await ensureWorker(store, state, id);
         signal.throwIfAborted();
-      });
+      }));
     if (!shouldProcess(turn)) return turn;
     signal.throwIfAborted();
   }
@@ -95,14 +110,22 @@ async function processTurn(store, state, id, signal, ensureWorker, sourceOnly = 
       turn = verifyPlanningInputs(store, turn, sourceOnly);
       if (!shouldProcess(turn)) return turn;
       turn = reserveConsoleInvocation(store, state, turn);
-      await connection.withDeadline(Date.now() + 10_000, () => startRoutedIntakeTurn(
-        client.workflow, store, id, turn.temporalTurn?.revision ?? turn.revision, worker.taskQueue,
-        turn.temporalTurnInvocation, turn.temporalTurnIssue,
-      ));
+      try {
+        await connection.withDeadline(Date.now() + 10_000, () => startRoutedIntakeTurn(
+          client.workflow, store, id, turn.temporalTurn?.revision ?? turn.revision, worker.taskQueue,
+          turn.temporalTurnInvocation, turn.temporalTurnIssue,
+        ));
+      } catch (error) {
+        // The Worker can finish a short read before this command has recorded its start (#1111).
+        const latest = store.intake(id);
+        if (latest.revision === turn.revision) throw error;
+        turn = latest;
+        continue;
+      }
       const revision = turn.revision;
       while (turn.pending && turn.revision === revision) {
         signal.throwIfAborted();
-        turn = await connection.withDeadline(Date.now() + 5_000, () => reconcileIntakeTurn(client.workflow, store, id));
+        turn = await readBack(store, id, revision, () => connection.withDeadline(Date.now() + 5_000, () => reconcileIntakeTurn(client.workflow, store, id)));
         if (turn.pending && turn.revision === revision) await delay(500, undefined, { signal });
       }
     }

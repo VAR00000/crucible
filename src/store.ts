@@ -2,34 +2,36 @@ import { createHash, randomUUID } from 'node:crypto';
 export const RUNNER_PROTOCOL=81;
 export const TEMPORAL_WORKER_PROTOCOL=106;
 import { DatabaseSync } from 'node:sqlite';
-import { dirname } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
-import type { Workspace } from './git.ts';
-import type { Invocation, Handle, VerificationTiming } from './herdr.ts';
-import { processIdentity } from './process-identity.ts';
-import {nativeLaunchIdentity,type LaunchIdentity} from './native-launch-environment.ts';
-import {inspectWorkerJob} from './windows-job.ts';
-import {sameBackendSelection} from './backend-config.ts';
-import type { Project } from './project.ts';
-import type {CopilotRole} from './copilot-session.ts';
-import type {ModelChoice} from './native-model.ts';
-import type {BackendBinding} from './backend-config.ts';
-import type { IssueRequest, IssueSource, RetainedIssue } from './issues.ts';
-import { validatePlan,isInformationalReply } from './planning.ts';
-import {deliveryState} from './delivery-start.ts';
-import {openIntakeQuestion} from './intake-workflow.ts';
-import { goalReview, type GoalReview } from './goal-review.ts';
-import { RepositoryOwnership } from './repository-ownership.ts';
-import type {InstructionSnapshot} from './engineering-skills.ts';
-import {verifiedResult,type AssignmentResult,type AssignmentWait} from './assignment-result.ts';
-import {validateAssignments,type AssignmentOrigin} from './assignments.ts';
-import {clearGoalRequested,isClearGoalRequest,clearablePhase} from './native-goal-clear.ts';
-import type {MergeReviewRequest,MergePreservation} from './merge-preservation.ts';
-import {boundTicketIdentity,openTracker,projectTracker,ticketIdentity} from './tracker.ts';
-import {activeRelease} from './release.ts';
-import {openReadOnlyDatabase} from './sqlite-read-only.ts';
-import {initializeFactorySchema} from './factory-schema.ts';
-import type {CiBranchCleanup,CiExportScope} from './ci-check.ts';
+import type {Workspace} from './contracts/record-types.ts';
+import {canonicalPath,insidePath,samePath} from './platform/path-identity.ts';
+import { processIdentity } from './platform/process-identity.ts';
+import {inspectWorkerJob} from './platform/windows-job.ts';
+import type {CopilotRole} from './contracts/record-types.ts';
+import type {ModelChoice} from './contracts/record-types.ts';
+import type {BackendBinding} from './contracts/record-types.ts';
+import type {IssueRequest,IssueSource,RetainedIssue} from './contracts/record-types.ts';
+import type {InstructionSnapshot} from './contracts/engineering-skills.ts';
+import {validateAssignments,type AssignmentOrigin} from './state/assignments.ts';
+import type {MergeReviewRequest,MergePreservation} from './project/merge-preservation.ts';
+import {activeRelease} from './platform/release.ts';
+import {openReadOnlyDatabase} from './platform/sqlite-read-only.ts';
+import {initializeFactorySchema} from './state/factory-schema.ts';
+import type {Invocation,Handle,VerificationTiming} from './contracts/invocation.ts';
+import {nativeLaunchIdentity,type LaunchIdentity} from './platform/native-launch-environment.ts';
+import {sameBackendSelection} from './contracts/backend-selection.ts';
+import type {Project} from './contracts/project-types.ts';
+import {boundTicketIdentity} from './contracts/ticket-binding.ts';
+import type {CiBranchCleanup,CiExportScope} from './contracts/ci.ts';
+import {validatePlan,isInformationalReply} from './state/plan-validation.ts';
+import {assertProjectFolder} from './state/project-identity.ts';
+import {deliveryState} from './state/delivery-state.ts';
+import {isGoAhead,isStartWord,openIntakeQuestion} from './state/intake-question.ts';
+import {goalReview,type GoalReview} from './state/goal-review.ts';
+import {RepositoryOwnership} from './state/repository-ownership.ts';
+import {verifiedResult,type AssignmentResult,type AssignmentWait} from './state/verified-result.ts';
+import {clearGoalRequested,isClearGoalRequest,clearablePhase} from './state/native-goal-clear.ts';
 
 export type TicketLanding = {goal:string;outcome:string;at:string;by:string}
   & ({base:string;commit:string;branch:string}|{commit?:undefined});
@@ -53,6 +55,8 @@ export interface Brief {
 export interface NativeInput {
   clarification?:{request:string;toolCall:string;question:string;replyTo:string};
   planningCorrection?:{refusals:string[];returned?:true};
+  /** End-of-turn holds spent on this input; at three the hold gives up and `stopGaveUp` records it. */
+  stopBlocks?:number; stopGaveUp?:true;
   id: string; prompt: string; kind: 'bootstrap' | 'delegate' | 'control' | 'message'; completed?: boolean;
   source?: 'hook' | 'journal' | 'retained'; recorded?: boolean; event?: string; newGoal?: boolean; newGoalConsumed?: true; human?:true;
   intentRevisions: Record<string, number>;
@@ -60,7 +64,7 @@ export interface NativeInput {
 export interface NativeFrontend {
   codexTemporalReports?: Record<string,string>;
   codexReports?:{seen:Record<string,string>;lastAccepted?:string;pending?:{id:string;session:string;owner:string;intake:string;
-    signatures:Record<string,string>;messages:string[];journal?:string;rollout?:import('./codex-goal-input.ts').CodexGoalCursor;status:'prepared'|'uncertain'}};
+    signatures:Record<string,string>;messages:string[];journal?:string;rollout?:import('./contracts/invocation.ts').CodexGoalCursor;status:'prepared'|'uncertain'}};
   previousGoal?: string;
   temporalControl?: {input:string;kind:'pause'|'resume'|'cancel'|'amend';expectedRevision?:number;outcome?:string;instruction?:string};
   workflowReports?:{seen:Record<string,string>;pending?:{
@@ -69,9 +73,9 @@ export interface NativeFrontend {
     status:'prepared'|'accepted'|'processed'|'aborted'|'uncertain'|'superseded';message?:string;active?:boolean;answered?:boolean;finalTurn?:string;error?:string;
   }};
   backend?:BackendBinding;
-  backendCommand?:import('./cli-runtime.ts').CliCommand;
+  backendCommand?:import('./platform/cli-runtime.ts').CliCommand;
   codexSession?:{id:string;path:string};
-  codexGoalJournal?:import('./codex-goal-input.ts').CodexGoalCursor;
+  codexGoalJournal?:import('./contracts/invocation.ts').CodexGoalCursor;
   codexGoalPaused?:boolean;
   codexJournal?:{intake:string;session:string;owner:string;baseCursor?:string};
   suppliedInstructions?:InstructionSnapshot;
@@ -143,6 +147,13 @@ export interface TemporalAdmission {
 
 /** A planning reply recorded from a superagent decision. `start` marks a reply under the start grant that admitted the request. */
 export type SuperagentReply={key:string;start:boolean};
+/** What a new message makes of a plan asked for without its execution (#1125). Only the owner's go-ahead on the settled plan starts it. */
+function planOnlyAfter({planOnly,ready}:Intake,message:string,owner:boolean):Pick<Intake,'planOnly'>{
+  if(planOnly===undefined)return {};
+  // A planning turn that failed leaves the go-ahead it was given; a later message takes it back.
+  if(!owner||!ready&&planOnly===true||!isGoAhead(message))return {planOnly:true};
+  return {planOnly:isStartWord(message)?false:'answered'};
+}
 const superagentReplyFields=(reply:SuperagentReply|undefined)=>
   !reply?{}:reply.start?{superagentStart:reply.key}:{superagentDecision:reply.key};
 
@@ -150,24 +161,26 @@ export interface Intake {
   release?: string;
   continuationOf?: string;
   continuationMessageIndex?: number;
-  retryFrom?: import('./dependent-tickets.ts').RetryFrom;
+  retryFrom?: import('./state/retry-types.ts').RetryFrom;
   continuedDependantsOf?: string;
   automaticRecovery?: { intake:string; sourceFingerprint:string; workflowId:string; runId:string; outcome:string; revision:string; blocked?:string };
   temporalAdmission?: TemporalAdmission;
   temporalGoalManifest?: {revision:number;path:string;sha256:string;routeAttempt:string};
   temporalProject?: Project;
-  planningArchitectureRules?: import('./architecture.ts').ArchitectureRuleSnapshot;
+  /** Where the project's folder went after this goal recorded it (`moveProject`); the goal's manifest keeps the old place. */
+  movedTo?: Pick<Project,'repo'|'configFile'>;
+  planningArchitectureRules?: import('./contracts/invocation.ts').ArchitectureRuleSnapshot;
   projectConfigFile?: string;
   temporalForeground?: string;
   /** The owner discarded this draft or dismissed this finished goal. */
   dashboardDismissedAt?: string;
-  temporalBackend?: import('./backend-config.ts').BackendSelection | null;
+  temporalBackend?: import('./contracts/backend-selection.ts').BackendSelection | null;
   temporalTurn?: TemporalAdmission;
   temporalTurnHistory?: TemporalAdmission[];
   temporalTurnInvocation?: Invocation;
   temporalTurnIssue?: IssueRequest;
   /** An existing tracker item the request named (`--issue`): bound as the goal's ticket, or kept as a link when the project has no tracker. */
-  requestedIssue?: import('./tracker.ts').RequestedIssue;
+  requestedIssue?: import('./contracts/ticket-binding.ts').RequestedIssue;
   cleared?:{previous:string;input:string;historyThrough:number};
   instructions?:InstructionSnapshot;
   /** The superagent identity (name and credential generation) whose start grant admitted this request. */
@@ -184,8 +197,10 @@ export interface Intake {
   notes: string;
   sources?: IssueSource[];
   brief?: Omit<Brief, 'project' | 'context'> & { ticket?: TicketSpec; documents?: AgreedDocument[]; inputs?: InputForm[];
+    /** The numbered rules of ARCHITECTURE.md when a `changesDecision` of this brief or its plan was approved (#1048). */
+    numberedRules?: {index:number;name:string}[];
     /** The planning security pass for the whole goal (#576). */
-    security?: import('./review-obligations.ts').SecurityReview };
+    security?: import('./contracts/review.ts').SecurityReview };
   plan?: PlannedOutcome[];
   jobs?: string[];
   glassboxFollowups?:{review:string;revision:number;job:string}[];
@@ -194,9 +209,18 @@ export interface Intake {
   ready: boolean;
   /** The settled brief may start without a further human instruction. */
   start?: boolean;
+  /**
+   * The owner asked for a plan without its execution (#1125). While the planner reads the owner's go-ahead on the settled plan it is
+   * false, or 'answered' after a bare "yes" or "skip", which may answer another question.
+   */
+  planOnly?: boolean|'answered';
+  /** The owner started this plan, with a command or in a reply to the planner, so the start needs no superagent's grant. */
+  ownerStart?: 'command'|'reply';
   deliveryStartAt?: number;
   /** The approved start was refused because the plan depends on another goal that has not landed (public #58). */
   startWait?: {goal:string;title:string;since:string;ownerStart?:true;landed?:true};
+  /** The question, by message index, that returned the plan because other people have its tickets, with their names by ticket URL. `startAnyway` once the owner started it all the same (#1113). */
+  ticketsTaken?: {message:number;holders:Record<string,string[]>;startAnyway?:true};
   deliveryStartFailure?: string;
   /** Why the one automatic re-issue of a stalled start failed; the next stall ends the start (public #64). */
   deliveryStartReissued?: string;
@@ -208,9 +232,9 @@ export interface Intake {
   lastError?: string;
   /** Binds a readback failure to one owner event across worker and dashboard refreshes. */
   planningReadbackFailureRevision?: number;
-  caseHold?: import('./case-dispatch.ts').CaseHold;
-  caseAnswers?: (import('./case-dispatch.ts').CaseAnswer|string)[];
-  caseOverrides?: import('./case-dispatch.ts').CaseOverride[];
+  caseHold?: import('./contracts/review.ts').CaseHold;
+  caseAnswers?: (import('./contracts/review.ts').CaseAnswer|string)[];
+  caseOverrides?: import('./contracts/review.ts').CaseOverride[];
   job?: string;
   delegatedRevision?: number;
   intentRevision?: number;
@@ -265,7 +289,7 @@ export interface GoalStatus {
   delivery?: { candidate: string; job: string; invocation: string; directory: string; evidence: string[]; fingerprint?: string };
 }
 export interface Selection { active?: string; requested?: string; revision: number;
- backend?:import('./backend-config.ts').BackendSelection;requestedBackend?:import('./backend-config.ts').BackendSelection }
+ backend?:import('./contracts/backend-selection.ts').BackendSelection;requestedBackend?:import('./contracts/backend-selection.ts').BackendSelection }
 export interface Waiting extends AssignmentWait {
   factoryHook?:{toolCallId:string;checks?:number};
   candidateReview?: { candidate: string; base: string; policyHash: string; briefRevision: number; generation: number };
@@ -299,10 +323,12 @@ export interface Job extends Brief {
   /** The agreed documents the factory committed before the Developer started. */
   seededDocuments?: { commit: string; paths: string[] };
   /** The goal's planning security pass; a required review needs a security section in the Verifier's pass. */
-  securityReview?: import('./review-obligations.ts').SecurityReview;
+  securityReview?: import('./contracts/review.ts').SecurityReview;
   goalReview?: GoalReview;
   goal?: { intake: string; key: string; outcome: string; acceptance: string[] | {index: number; text: string}[]; covers: number[] };
   ticketSource?: RetainedIssue;
+  /** The owner's own messages, for the roles whose work or verdict covers the whole goal (#1076). */
+  ownerRequest?: string[];
   id: string;
   phase: string;
   revision: number;
@@ -546,7 +572,7 @@ export class FactoryStore {
   }
 
   /** Recheck the offer while claiming its tickets and inserting the delegated plan in the same transaction. */
-  claimDependentIntake(rerun:Intake,prepare:()=>import('./dependent-tickets.ts').DependentDraft|undefined):Intake|undefined{
+  claimDependentIntake(rerun:Intake,prepare:()=>import('./state/retry-types.ts').DependentDraft|undefined):Intake|undefined{
     this.database.exec('BEGIN IMMEDIATE');
     try {
       const draft=prepare();
@@ -594,44 +620,6 @@ export class FactoryStore {
       this.database.exec('COMMIT');
       return record;
     }catch(error){this.database.exec('ROLLBACK');throw error;}
-  }
-
-  assertContinuationScope(intake:Pick<Intake,'continuationOf'|'continuationMessageIndex'|'messages'|'sources'|'brief'|'plan'|'temporalProject'>):void {
-    if(!intake.continuationOf)return;
-    const parent=this.intake(intake.continuationOf);
-    const assigned=parent.plan??(parent.brief?[parent.brief]:[]);
-    const normalize=(text:string)=>text.trim().replace(/\s+/g,' ').toLowerCase();
-    const previousTitles=new Set(assigned.flatMap(item=>[item.outcome,item.ticket?.title]).filter((title):title is string=>!!title).map(normalize));
-    const project=intake.temporalProject??this.project(parent.project);
-    const tracker=openTracker(projectTracker(project),project.repo);
-    const reference=(ref:string)=>{
-      const ticket=tracker?.parseRef(ref);
-      return tracker&&ticket&&ticketIdentity(tracker,ticket);
-    };
-    const bound=new Set<string>(),existingRefs=new Set<string>();
-    for(const {ticket,settlement} of this.tickets(parent.id))if(ticket&&tracker){
-      const identity=ticketIdentity(tracker,ticket);
-      if(!identity)continue;
-      bound.add(identity);
-      if(!settlement?.closed)existingRefs.add(identity);
-    }
-    for(const item of assigned){
-      const identity=item.ticket?.ref&&reference(item.ticket.ref);
-      if(identity&&!bound.has(identity))existingRefs.add(identity);
-    }
-    const start=intake.continuationMessageIndex??parent.messages.length;
-    const named=new Set(intake.messages.slice(start).flatMap(message=>message.role==='user'?
-      [...message.content.matchAll(/https:\/\/[^\s<>"'`]+|\bAB#\d+|#\d+|\b(?:ticket|issue|work item)\s+(\d+)\b/gi)]
-        .map(match=>reference(match[1]??match[0].replace(/[\]),.;!?]+$/,''))):[]));
-    for(const item of intake.plan??(intake.brief?[intake.brief]:[])){
-      const source=!intake.plan&&intake.sources?.find(entry=>entry.message>=start&&entry.status==='read'&&tracker?.parseRef(entry.url));
-      const ref=item.ticket?.ref||(source?source.url:undefined);
-      const identity=ref&&reference(ref);
-      if(previousTitles.has(normalize(item.outcome))||item.ticket?.title&&previousTitles.has(normalize(item.ticket.title))||
-        identity&&existingRefs.has(identity))
-        throw Error(`The linked plan repeats work already assigned in ${parent.id}. Continue only the unanswered work or use crucible amend --intake ${parent.id} <revision> <request-id> <message.txt> <outcome>.`);
-      if(identity&&!named.has(identity))throw Error(`The continuation must explicitly name ticket ${ref} in a human reply before binding it.`);
-    }
   }
 
   automaticRecoverySourceHold(id:string):string|undefined {
@@ -682,7 +670,7 @@ export class FactoryStore {
   }
 
   reserveNativeIntake(project:string,native:NativeFrontend,previous?:Pick<Intake,'id'|'revision'>,
-    expected?:{backend:import('./backend-config.ts').BackendSelection;revision:number}):Intake{
+    expected?:{backend:import('./contracts/backend-selection.ts').BackendSelection;revision:number}):Intake{
     if(!native.owner||typeof native.owner.identity!=='string'||!native.owner.identity
       ||processIdentity(native.owner.pid)!==native.owner.identity)throw Error('Native foreground owner identity is unavailable');
     this.database.exec('BEGIN IMMEDIATE');
@@ -809,7 +797,7 @@ export class FactoryStore {
   }
 
   /** Tracker tickets bound to a goal's outcomes, in creation order. */
-  tickets(intake: string): import('./tickets.ts').TicketBinding[] {
+  tickets(intake: string): import('./contracts/ticket-binding.ts').TicketBinding[] {
     try {
       return this.database.prepare('SELECT document FROM tickets WHERE intake = ? ORDER BY rowid').all(intake)
         .map(row => JSON.parse(String(row.document)));
@@ -817,11 +805,11 @@ export class FactoryStore {
   }
 
   /** One dashboard read of bindings in the same order as tickets(). */
-  dashboardTickets(): Map<string,import('./tickets.ts').TicketBinding[]> {
-    const groups=new Map<string,import('./tickets.ts').TicketBinding[]>();
+  dashboardTickets(): Map<string,import('./contracts/ticket-binding.ts').TicketBinding[]> {
+    const groups=new Map<string,import('./contracts/ticket-binding.ts').TicketBinding[]>();
     try {
       for(const row of this.database.prepare('SELECT intake, document FROM tickets ORDER BY rowid').iterate()){
-        const id=String(row.intake),binding=JSON.parse(String(row.document)) as import('./tickets.ts').TicketBinding;
+        const id=String(row.intake),binding=JSON.parse(String(row.document)) as import('./contracts/ticket-binding.ts').TicketBinding;
         const group=groups.get(id);
         if(group)group.push(binding);
         else groups.set(id,[binding]);
@@ -848,12 +836,12 @@ export class FactoryStore {
   }
 
   /** Inserts a binding only if the outcome has none yet; returns whether this caller owns it. */
-  claimTicket(binding: import('./tickets.ts').TicketBinding): boolean {
+  claimTicket(binding: import('./contracts/ticket-binding.ts').TicketBinding): boolean {
     return Number(this.database.prepare('INSERT OR IGNORE INTO tickets VALUES (?, ?, ?)')
       .run(binding.intake, binding.outcome, JSON.stringify(binding)).changes) === 1;
   }
 
-  reclaimTicket(binding:import('./tickets.ts').TicketBinding,owner:NonNullable<import('./tickets.ts').TicketBinding['owner']>):boolean{
+  reclaimTicket(binding:import('./contracts/ticket-binding.ts').TicketBinding,owner:NonNullable<import('./contracts/ticket-binding.ts').TicketBinding['owner']>):boolean{
     return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.owner',json(?))
       WHERE intake=? AND outcome=? AND json_extract(document,'$.pending')=1 AND json_extract(document,'$.owner') IS json(?)`)
       .run(JSON.stringify(owner),binding.intake,binding.outcome,binding.owner?JSON.stringify(binding.owner):null).changes===1;
@@ -866,7 +854,7 @@ export class FactoryStore {
       AND json_extract(document,'$.answerableNotice') IS NOT ?`).run(notice,intake,outcome,notice).changes===1;
   }
 
-  recordTicketCi(intake:string,outcome:string,identity:string,evidence:NonNullable<import('./tickets.ts').TicketBinding['ciEvidence']>[string]):boolean{
+  recordTicketCi(intake:string,outcome:string,identity:string,evidence:NonNullable<import('./contracts/ticket-binding.ts').TicketBinding['ciEvidence']>[string]):boolean{
     if(!/^[a-f0-9-]{36}$/.test(identity))throw Error('Invalid CI evidence identity');
     return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.ciEvidence',
       json_set(coalesce(json_extract(document,'$.ciEvidence'),'{}'),?,json(?)))
@@ -921,7 +909,7 @@ export class FactoryStore {
   }
 
   /** Publish the latest observations without overwriting notices or a concurrent settlement. */
-  recordTicketNeedChecks(intake:string,outcome:string,checks:import('./ticket-need.ts').TicketNeedCheck[]):boolean{
+  recordTicketNeedChecks(intake:string,outcome:string,checks:import('./contracts/ticket-need.ts').TicketNeedCheck[]):boolean{
     return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.needChecks',json(?))
       WHERE intake=? AND outcome=? AND (json_extract(document,'$.settlement') IS NULL OR
         (json_extract(document,'$.settlement.closeRetry') IS NOT NULL AND json_extract(document,'$.settlement.pending') IS NULL))`)
@@ -936,13 +924,13 @@ export class FactoryStore {
       WHERE intake=? AND outcome=?`).run(JSON.stringify(suggestions),intake,outcome);
   }
 
-  claimTicketSettlement(intake:string,outcome:string,settlement:import('./tickets.ts').TicketSettlement,previous?:import('./tickets.ts').TicketSettlement):boolean{
+  claimTicketSettlement(intake:string,outcome:string,settlement:import('./contracts/ticket-binding.ts').TicketSettlement,previous?:import('./contracts/ticket-binding.ts').TicketSettlement):boolean{
     return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.settlement',json(?))
       WHERE intake=? AND outcome=? AND json_extract(document,'$.settlement') IS json(?)`)
       .run(JSON.stringify({...settlement,pending:true}),intake,outcome,previous?JSON.stringify(previous):null).changes===1;
   }
 
-  finishTicketSettlement(intake:string,outcome:string,at:string,settlement?:import('./tickets.ts').TicketSettlement):void{
+  finishTicketSettlement(intake:string,outcome:string,at:string,settlement?:import('./contracts/ticket-binding.ts').TicketSettlement):void{
     this.database.prepare(`UPDATE tickets SET document=${settlement?"json_set(document,'$.settlement',json(?))":"json_remove(document,'$.settlement')"}
       WHERE intake=? AND outcome=? AND json_extract(document,'$.settlement.pending')=1 AND json_extract(document,'$.settlement.at')=?`)
       .run(...(settlement?[JSON.stringify(settlement)]:[]),intake,outcome,at);
@@ -960,7 +948,7 @@ export class FactoryStore {
   }
 
   /** Replaces a binding; with `unsettled` only while it has no settlement, returning whether it changed. */
-  saveTicket(binding: import('./tickets.ts').TicketBinding, { unsettled = false } = {}): boolean {
+  saveTicket(binding: import('./contracts/ticket-binding.ts').TicketBinding, { unsettled = false } = {}): boolean {
     const document=JSON.stringify(binding);
     // An asynchronous settlement can hold a snapshot from before the CI comment posted.
     return Number(this.database.prepare(`UPDATE tickets SET document=CASE WHEN json_type(document,'$.ciEvidence')='object'
@@ -973,6 +961,11 @@ export class FactoryStore {
     const row = this.database.prepare('SELECT document FROM intakes WHERE id = ?').get(id);
     if (!row) throw new Error(`Unknown intake: ${id}`);
     return JSON.parse(String(row.document)) as Intake;
+  }
+
+  /** Every intake id, read without parsing a document. */
+  intakeIds(): string[] {
+    return this.database.prepare('SELECT id FROM intakes').all().map(row => String(row.id));
   }
 
   intakes(project?: string, decoded?:Map<string,Intake>): Intake[] {
@@ -1068,6 +1061,13 @@ export class FactoryStore {
       temporalAdmission:undefined,temporalGoalManifest:undefined});
   }
 
+  /** Gives a start back to the owner with a question. A request that changed meanwhile keeps its start: issuing one does not advance the revision. */
+  returnStart(intake:Intake,question:string):boolean {
+    return this.replaceIntakeRecord(intake,{...intake,revision:intake.revision+1,start:false,ownerStart:undefined,startWait:undefined,deliveryStartAt:undefined,
+      // An admission that never issued its start names the old revision: the owner's own start makes a new one.
+      temporalAdmission:undefined,temporalGoalManifest:undefined,messages:[...intake.messages,{role:'assistant',content:question,ownerPending:true}]});
+  }
+
   /** Native observation changes activity only; concurrent human/control data stays authoritative. */
   observeCodexActivity(id:string,session:string,ownerToken:string,active:boolean):Intake {
     this.database.exec('BEGIN IMMEDIATE');
@@ -1092,7 +1092,8 @@ export class FactoryStore {
       ...(temporal ? { temporalBackend: temporal.backend, ...(temporal.project ? { temporalProject: temporal.project,
         projectConfigFile: current.projectConfigFile??temporal.project.configFile } : {}) } : {}),
       pending: true, ready: false, temporalTurn: undefined, temporalTurnInvocation: undefined, temporalTurnIssue: undefined, retryAfter: undefined, lastError: undefined,
-      start:false,startWait:undefined,deliveryStartAt:undefined,deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,deliveryStartReissued:undefined,
+      ...planOnlyAfter(current,message,!temporal?.superagent||temporal.superagent.start),
+      start:false,ownerStart:undefined,startWait:undefined,deliveryStartAt:undefined,deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,deliveryStartReissued:undefined,
       intentRevision: current.job ? (this.get(current.job).controlRevision ?? 0) : undefined,
       intentRevisions: Object.fromEntries(this.conversationAssignments(current).map(job => [job.id, job.controlRevision ?? 0])) });
   }
@@ -1455,20 +1456,46 @@ export class FactoryStore {
     for (const id of jobs.keys()) visit(id);
   }
 
+  /** Registers a project or refreshes its record. An ID stays with its repository (`moveProjects` is the one way to change it). */
   registerProject(project: Project,{ifAbsent=false}={}): void {
-    if(ifAbsent){
-      this.database.prepare('INSERT OR IGNORE INTO projects VALUES (?, ?)').run(project.id,JSON.stringify(project));
-      return;
-    }
     const row = this.database.prepare('SELECT document FROM projects WHERE id = ?').get(project.id);
     if (row) {
       const previous = JSON.parse(String(row.document)) as Project;
+      assertProjectFolder(previous,project);
+      if(ifAbsent)return;
       project={...project,modelPreferences:previous.modelPreferences??project.modelPreferences};
       if ((previous.repo !== project.repo || previous.target !== project.target) && this.list(project.id).length) {
         throw new Error('Use a new project identity when changing an existing assignment repository or target');
       }
     }
-    this.database.prepare('INSERT OR REPLACE INTO projects VALUES (?, ?)').run(project.id, JSON.stringify(project));
+    if(ifAbsent)this.database.prepare('INSERT OR IGNORE INTO projects VALUES (?, ?)').run(project.id,JSON.stringify(project));
+    else this.database.prepare('INSERT OR REPLACE INTO projects VALUES (?, ?)').run(project.id, JSON.stringify(project));
+  }
+
+  /**
+   * Moves a project whose folder was renamed or moved, with every other ID of that folder. Their goals follow: what they recorded about
+   * the old folder names the new one. The caller has established that the old folder is gone and that no unfinished goal works there.
+   */
+  moveProjects(project:Project):void{
+    this.database.exec('BEGIN IMMEDIATE');
+    try{
+      const from=this.project(project.id).repo;
+      const moved=<T extends string|undefined>(path:T):T=>(path!==undefined&&insidePath(from,path)?join(project.repo,relative(canonicalPath(from),canonicalPath(path))):path) as T;
+      for(const registered of this.projects().filter(item=>samePath(item.repo,from))){
+        const next=registered.id===project.id?project:{...registered,repo:project.repo,configFile:moved(registered.configFile)};
+        if(this.list(next.id).length)throw Error(`Project ${next.id} has legacy Runner assignments, so it cannot move. Rename its folder back to ${from}.`);
+        this.database.prepare('UPDATE projects SET document=? WHERE id=?').run(JSON.stringify(next),next.id);
+        for(const intake of this.intakes(next.id)){
+          const captured=intake.temporalProject,rules=intake.planningArchitectureRules;
+          if(captured&&!samePath(captured.repo,from))continue;
+          this.database.prepare('UPDATE intakes SET document=? WHERE id=?').run(JSON.stringify({...intake,movedTo:{repo:next.repo,configFile:next.configFile},
+            ...(intake.projectConfigFile?{projectConfigFile:moved(intake.projectConfigFile)}:{}),
+            ...(rules?{planningArchitectureRules:rules.map(([path,hash])=>[canonicalPath(moved(path)),hash])}:{}),
+            ...(captured?{temporalProject:{...captured,repo:next.repo,configFile:moved(captured.configFile)}}:{})} satisfies Intake),intake.id);
+        }
+      }
+      this.database.exec('COMMIT');
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
   /**
@@ -1526,7 +1553,7 @@ export class FactoryStore {
       if(exists('tickets')&&exists('ticket_backfill_comments')){
         // A backfill claim is keyed by its ticket's identity; claims for tickets another goal still binds stay.
         const identities=(sql:string)=>new Set(this.database.prepare(sql).all(ids)
-          .map(row=>JSON.parse(String(row.document)) as {ticket?:import('./tracker.ts').TicketRef})
+          .map(row=>JSON.parse(String(row.document)) as {ticket?:import('./contracts/ticket-binding.ts').TicketRef})
           .flatMap(binding=>(binding.ticket&&boundTicketIdentity(binding.ticket))||[]));
         const kept=identities('SELECT document FROM tickets WHERE intake NOT IN (SELECT value FROM json_each(?))');
         for(const identity of identities('SELECT document FROM tickets WHERE intake IN (SELECT value FROM json_each(?))'))
@@ -1566,7 +1593,7 @@ export class FactoryStore {
     return JSON.parse(String(this.database.prepare('SELECT document FROM selection WHERE id = 1').get()!.document));
   }
 
-  requestSelection(project: Project,backend?:import('./backend-config.ts').BackendSelection,retireNative=false): Selection {
+  requestSelection(project: Project,backend?:import('./contracts/backend-selection.ts').BackendSelection,retireNative=false): Selection {
     this.registerProject(project);
     this.database.exec('BEGIN IMMEDIATE');
     try {
@@ -1774,4 +1801,3 @@ export class FactoryStore {
   releaseRepositoryFence(repo: string, attempt: string): boolean { return this.repositories.releaseRepositoryFence(repo, attempt); }
   close(): void { this.database.close(); }
 }
-

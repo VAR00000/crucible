@@ -10,10 +10,10 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { processIdentity } from '../src/process-identity.ts';
-import { inspectWorkerJob, longVerificationSlots, stopOwnedProcess } from '../src/windows-job.ts';
-import { GitDelivery } from '../src/git.ts';
-import { HerdrAdapter, type Handle } from '../src/herdr.ts';
+import { processIdentity } from '../src/platform/process-identity.ts';
+import { inspectWorkerJob, longVerificationSlots, stopOwnedProcess } from '../src/platform/windows-job.ts';
+import { GitDelivery } from '../src/project/git.ts';
+import { HerdrAdapter, type Handle } from '../src/agents/herdr.ts';
 import { buildScopedVerificationJob } from './verification-slot-fixture.ts';
 import { copyWindowsJobImports } from './windows-job-fixture.ts';
 
@@ -34,11 +34,11 @@ test('the verification slot spans worktrees and survives a queued cancellation o
   timeout: 75_000,
 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hf-verification-slot-'));
-  const module = new URL('../src/windows-job.ts', import.meta.url).href;
-  const fixtureModule = join(root,'src','windows-job.ts');
-  mkdirSync(join(root,'src'));
+  const module = new URL('../src/platform/windows-job.ts', import.meta.url).href;
+  const fixtureModule = join(root,'src','platform','windows-job.ts');
+  mkdirSync(join(root,'src','platform'),{recursive:true});
   writeFileSync(fixtureModule,readFileSync(new URL(module)));
-  copyWindowsJobImports(join(root,'src'));
+  copyWindowsJobImports(join(root,'src','platform'));
   // The Runner may already own the production slot. Exercise the same Job
   // Object and mutex implementation under names owned only by this fixture.
   buildScopedVerificationJob(fileURLToPath(new URL('../scripts/windows-job.cs',import.meta.url)),root,randomUUID());
@@ -278,10 +278,10 @@ test('configured long verification slots admit that many independent holders and
   timeout: 60_000,
 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hf-verification-slots-'));
-  mkdirSync(join(root, 'src'));
-  const fixtureModule = join(root, 'src', 'windows-job.ts');
-  writeFileSync(fixtureModule, readFileSync(new URL('../src/windows-job.ts', import.meta.url)));
-  copyWindowsJobImports(join(root, 'src'));
+  mkdirSync(join(root, 'src', 'platform'), {recursive: true});
+  const fixtureModule = join(root, 'src', 'platform', 'windows-job.ts');
+  writeFileSync(fixtureModule, readFileSync(new URL('../src/platform/windows-job.ts', import.meta.url)));
+  copyWindowsJobImports(join(root, 'src', 'platform'));
   buildScopedVerificationJob(fileURLToPath(new URL('../scripts/windows-job.cs', import.meta.url)), root, randomUUID());
   const script = join(root, 'holder.mjs');
   writeFileSync(script, `

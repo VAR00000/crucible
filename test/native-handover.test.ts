@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {spawn} from 'node:child_process';
@@ -9,12 +9,12 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {FactoryStore} from '../src/store.ts';
-import {GitDelivery} from '../src/git.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {inspectWorkerJob} from '../src/windows-job.ts';
-import {handoverNativeFrontends} from '../src/native-handover.ts';
-import {captureNativeInput} from '../src/native-journal.ts';
-import type {CliBackend} from '../src/backend-config.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../src/platform/windows-job.ts';
+import {handoverNativeFrontends} from '../src/agents/native-handover.ts';
+import {captureNativeInput} from '../src/agents/native-journal.ts';
+import type {CliBackend} from '../src/agents/backend-config.ts';
 
 async function owned(store:FactoryStore,state:string,projectId:string,cli:CliBackend='codex',published=true){
  const repo=join(state,projectId);mkdirSync(repo);const git=new GitDelivery();
@@ -27,8 +27,8 @@ async function owned(store:FactoryStore,state:string,projectId:string,cli:CliBac
  const intake=store.createNativeIntake(projectId,{session,backend}),directory=join(state,'native',intake.id);mkdirSync(directory,{recursive:true});
  const script=join(state,job+'.mjs'),ready=join(directory,'ready.json');
  writeFileSync(script,`
-  import {attachWorkerJob} from ${JSON.stringify(new URL('../src/windows-job.ts',import.meta.url).href)};
-  import {processIdentity} from ${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)};
+  import {attachWorkerJob} from ${JSON.stringify(new URL('../src/platform/windows-job.ts',import.meta.url).href)};
+  import {processIdentity} from ${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)};
   import {writeFileSync} from 'node:fs';import {spawn} from 'node:child_process';
   const identity=processIdentity(process.pid);attachWorkerJob(${JSON.stringify(job)},process.pid,identity);
   writeFileSync(${JSON.stringify(join(directory,'frontend-owner.json'))},JSON.stringify({job:${JSON.stringify(job)},pid:process.pid,identity}));

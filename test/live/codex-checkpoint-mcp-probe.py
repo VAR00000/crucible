@@ -46,7 +46,7 @@ fixture = Path(__file__).resolve()
 test_model = json.loads(subprocess.check_output(
     ["node", "--input-type=module", "-e",
      "console.log(JSON.stringify((await import(process.argv[1])).testModel))",
-     (fixture.parents[2] / "src" / "test-model.ts").as_uri()],
+     (fixture.parents[2] / "src" / "install" / "test-model.ts").as_uri()],
     text=True, timeout=10))
 for delay in (None, 2, 5):
     with tempfile.TemporaryDirectory(prefix="herdr-upstream-") as scratch:

@@ -5,8 +5,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {ReadScope,ReadScopeError} from '../src/mvp-read-scope.ts';
-import {checkShellRead} from '../src/mvp-read-shell.ts';
+import {ReadScope,ReadScopeError} from '../src/guard/mvp-read-scope.ts';
+import {checkShellRead} from '../src/guard/mvp-read-shell.ts';
 
 test('shell file readers use the installed layout and exact predecessor entry points',()=>{
  const cwd=mkdtempSync(join(tmpdir(),'hf-read-shell-'));

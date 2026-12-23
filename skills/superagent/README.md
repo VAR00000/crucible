@@ -11,6 +11,7 @@ Crucible's Orchestrator, Developer and Verifier use [worker skills](../worker/) 
 | [crucible-intake](crucible-intake/SKILL.md) | Choose an engineering method and hand the request to the Orchestrator. |
 | [crucible-holds](crucible-holds/SKILL.md) | Handle watcher events and answer routine holds within the owner's grants. |
 | [crucible-operate](crucible-operate/SKILL.md) | Operate the installation and verify delivery. |
+| [crucible-explore](crucible-explore/SKILL.md) | Explore an app Crucible builds like its users, through a browser, and record reproduced bugs as planned requests. |
 | [crucible-cloud](crucible-cloud/SKILL.md) | Start and report hosted writers (Claude cloud, Codex cloud, Copilot coding agent); explain hosted checks and remote writer availability. |
 
 ## Install

@@ -15,9 +15,9 @@ import { promisify } from 'node:util';
 import { Client } from '@temporalio/client';
 import { NativeConnection } from '@temporalio/worker';
 import { FactoryStore, TEMPORAL_WORKER_PROTOCOL } from '../../src/store.ts';
-import { GitDelivery } from '../../src/git.ts';
-import { HerdrAdapter } from '../../src/herdr.ts';
-import { processIdentity } from '../../src/process-identity.ts';
+import { GitDelivery } from '../../src/project/git.ts';
+import { HerdrAdapter } from '../../src/agents/herdr.ts';
+import { processIdentity } from '../../src/platform/process-identity.ts';
 import { localTemporalDeployment } from '../../deploy/temporal/compose-service.mjs';
 import { startRoutedAssignment, startRoutedIntakeTurn } from '../../src/temporal/assignment-client.ts';
 import { retainIntakeReply } from '../../src/temporal/activities.mjs';
@@ -99,7 +99,7 @@ test('PowerShell PATH dispatches intake to a worker started with Git Bash PATH',
   }
 });
 
-test('CLI recovery starts, reuses and replaces the owned native Temporal worker', { skip: herdrCoreSkip || (process.platform !== 'win32' && 'Runner worker replacement is a Windows operation (worker-startup.mjs replaces old-protocol workers only on win32)') }, async () => {
+test('CLI recovery starts, reuses and replaces the owned native Temporal worker', { skip: herdrCoreSkip }, async () => {
   const core = process.env.HERDR_CORE_PATH;
   assert.ok(core, 'Native recovery needs the verified Herdr Core executable');
   const root = mkdtempSync(join(tmpdir(), 'hf-temporal-startup-'));

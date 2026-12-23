@@ -10,17 +10,17 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client, Connection, WorkflowExecutionAlreadyStartedError, isGrpcDeadlineError, isGrpcServiceError } from '@temporalio/client';
 import { localTemporalDeployment } from '../../deploy/temporal/compose-service.mjs';
-import { temporalFixtureCli } from '../../src/temporal-fixture-path.ts';
-import { checkEnvironment, checkInputFiles } from '../../src/check-environment.ts';
-import { failedCheckOutput } from '../../src/check-output.ts';
-import { readInvocationInput } from '../../src/invocation-input.ts';
+import { temporalFixtureCli } from '../../src/platform/temporal-fixture-path.ts';
+import { checkEnvironment, checkInputFiles } from '../../src/checks/check-environment.ts';
+import { failedCheckOutput } from '../../src/checks/check-output.ts';
+import { readInvocationInput } from '../../src/contracts/invocation-input.ts';
 import { buildScopedVerificationJob } from '../verification-slot-fixture.ts';
 import { executeFixture } from '../fixture-process.ts';
 import { Context } from '@temporalio/activity';
 import { createFactoryWorker } from '../../src/temporal/create-worker.mjs';
 import { acquireDispatchSlotWithSample } from '../../src/temporal/triage-activities.mjs';
 import { acquireGoalSlotWithSample } from '../../src/temporal/goal-preparation.ts';
-import { GB } from '../../src/parallelism.ts';
+import { GB } from '../../src/runtime/parallelism.ts';
 
 const execute = promisify(execFile);
 // A dev server restarted on a busy hosted Windows runner can take over a minute to serve (#818).
@@ -88,7 +88,7 @@ export async function privateCheckRuntime(root, installer) {
   // Preserve the native admission and per-invocation Job Object logic.
   const scope = crypto.randomUUID();
   buildScopedVerificationJob(join(installer, 'scripts', 'windows-job.cs'), runtime, scope);
-  const { HerdrAdapter } = await import(pathToFileURL(join(runtime, 'src', 'herdr.ts')).href);
+  const { HerdrAdapter } = await import(pathToFileURL(join(runtime, 'src', 'agents', 'herdr.ts')).href);
   const activities = await import(pathToFileURL(join(runtime, 'src', 'temporal', 'activities.mjs')).href);
   return { adapter: new HerdrAdapter(), activities };
 }

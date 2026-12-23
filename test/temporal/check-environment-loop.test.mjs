@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {existsSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {GitDelivery} from '../../src/git.ts';
-import {temporalFixtureCli} from '../../src/temporal-fixture-path.ts';
-import {CHECK_FIXTURE_PREREQUISITE} from '../../src/temporal-evidence-signatures.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import {temporalFixtureCli} from '../../src/platform/temporal-fixture-path.ts';
+import {CHECK_FIXTURE_PREREQUISITE} from '../../src/contracts/temporal-evidence-signatures.ts';
 import {fixtureTriageCommands,triageScenario} from './orchestrator-triage-case.mjs';
 
 const passWhen='Accept the fixture candidate.';

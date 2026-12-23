@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,symlinkSync,writeFileSync,existsSync,readFileSync,realpathSync,unlinkSync} from 'node:fs';
@@ -9,12 +9,12 @@ import {createHash,randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {once} from 'node:events';
 import {promisify} from 'node:util';
-import {inspectWorkerJob} from '../src/windows-job.ts';
-import {inspectCodexCatalog} from '../src/codex-catalog.ts';
-import {publishInvocationArtifact} from '../src/invocation-input.ts';
+import {inspectWorkerJob} from '../src/platform/windows-job.ts';
+import {inspectCodexCatalog} from '../src/agents/codex-catalog.ts';
+import {publishInvocationArtifact} from '../src/contracts/invocation-input.ts';
 import {writeGuardedPublicCodex,writeGuardedPublicCodexAdmission,writeGuardedCodexMetadataOnly,assertGuardedPublicCodex} from './live/codex-public-policy.ts';
 import {nativeTestPolicyArgs} from './live/codex-test-policy.ts';
-import {CODEBASE_MEMORY_TOOLS,codebaseMemoryProjectId} from '../src/codebase-memory.ts';
+import {CODEBASE_MEMORY_TOOLS,codebaseMemoryProjectId} from '../src/memory/codebase-memory.ts';
 
 const execute=promisify(execFile);
 const launcherWatchdog=60_000;
@@ -120,8 +120,8 @@ test('public native test launcher enforces model policy at the executable bounda
   {executable:process.execPath,args:[script]},{HERDR_CORE_PATH:core,HERDR_APP_PATH:app},{...memory,project:codebaseMemoryProjectId(workspaceAlias)}),/derived from the actual workspace/);
  const supervisor=join(root,'supervisor.mjs');
  writeFileSync(supervisor,`
-  import {attachWorkerJob} from ${JSON.stringify(new URL('../src/windows-job.ts',import.meta.url).href)};
-  import {processIdentity} from ${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)};
+  import {attachWorkerJob} from ${JSON.stringify(new URL('../src/platform/windows-job.ts',import.meta.url).href)};
+  import {processIdentity} from ${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)};
   import {execFileSync} from 'node:child_process';
   attachWorkerJob(process.argv[2],process.pid,processIdentity(process.pid));
   let result;

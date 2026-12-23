@@ -5,7 +5,7 @@ import {mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {FactoryStore} from '../src/store.ts';
-import {captureNativeInput} from '../src/native-journal.ts';
+import {captureNativeInput} from '../src/agents/native-journal.ts';
 
 for(const prompt of ['stop everything','STOP EVERYTHING!','please stop everything now','stop all workers','stop all work','/stop'])test(`trusted human control pauses immediately: ${prompt}`,()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-stop-phrase-')),store=new FactoryStore(join(root,'factory.sqlite'));

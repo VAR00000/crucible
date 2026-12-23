@@ -1,17 +1,17 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 /** Test-only native model policy; never rewrites normal factory model preferences. */
-import type {CodexConnection} from '../../src/codex-connection.ts';
+import type {CodexConnection} from '../../src/agents/codex-connection.ts';
 import assert from 'node:assert/strict';
 import {join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
-import type {Invocation} from '../../src/herdr.ts';
-import type {CliCommand} from '../../src/cli-runtime.ts';
+import type {Invocation} from '../../src/agents/herdr.ts';
+import type {CliCommand} from '../../src/platform/cli-runtime.ts';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
-import {assertQualifiedBackendVersion} from '../../src/backend-preflight.ts';
+import {assertQualifiedBackendVersion} from '../../src/agents/backend-preflight.ts';
 
 export async function probeNativeTestPolicy(cwd:string,command:CliCommand,catalog:string,withoutDelegation=false,env=process.env):Promise<void>{
  assert.deepEqual(command.args,nativeTestPolicyArgs(catalog,withoutDelegation),'Native preflight must inspect the retained guarded command');

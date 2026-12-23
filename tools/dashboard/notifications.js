@@ -3,7 +3,7 @@ const localKey='hf-notification-device';
 
 export function notificationSettings(ownerHeaders){
   const get=id=>document.getElementById(id);
-  const button=get('notification-settings'),dialog=get('notifications'),message=get('notification-message'),devices=get('notification-devices');
+  const push=get('notification-push'),dialog=get('notifications'),message=get('notification-message'),devices=get('notification-devices');
   const enrollment=get('notification-enable'),enable=enrollment.querySelector('button'),name=get('notification-name');
   const supported=window.isSecureContext&&'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
   let registration,worker,settings,busy=false,owner=false,revision=0,current;
@@ -40,6 +40,11 @@ export function notificationSettings(ownerHeaders){
         });
         label.append(input,text);field.append(label);
       }
+      // Pushes name the goal and its need; a phone whose lock screen others see can keep the text generic (#955).
+      const privacy=element('label'),hide=element('input');
+      hide.type='checkbox';hide.checked=!!device.privateText;
+      hide.addEventListener('change',()=>void run(()=>request({kind:'preferences',id:device.id,kinds:device.kinds,privateText:hide.checked})));
+      privacy.append(hide,'Hide goal names on the lock screen');field.append(privacy);
       const remove=element('button','Remove device');
       remove.type='button';remove.className='secondary';
       remove.addEventListener('click',()=>void run(async()=>{
@@ -88,11 +93,22 @@ export function notificationSettings(ownerHeaders){
     }
   }
 
-  button.addEventListener('click',()=>{
+  // The bell opens the warnings for everyone, and for an owner the settings of the devices that get pushes (#1104).
+  get('bell').addEventListener('click',()=>{
+    // Under the header, which is two rows high where wide letters need it.
+    dialog.style.setProperty('--under-header',document.querySelector('.top').getBoundingClientRect().bottom+'px');
     dialog.showModal();
     settings=undefined;
     void run(()=>request());
   });
+  // A tap beside the panel closes it; one that starts on the panel, such as a text selection, does not.
+  const beside=event=>{
+    const {left,right,top,bottom}=dialog.getBoundingClientRect();
+    return event.target===dialog&&(event.clientX<left||event.clientX>right||event.clientY<top||event.clientY>bottom);
+  };
+  let startedBeside=false;
+  dialog.addEventListener('pointerdown',event=>{startedBeside=beside(event);});
+  dialog.addEventListener('click',event=>{if(startedBeside&&beside(event))dialog.close();});
   get('notification-close').addEventListener('click',()=>dialog.close());
   enable.addEventListener('click',()=>void run(async()=>{
     const key=Uint8Array.from(atob(settings.publicKey.replace(/-/g,'+').replace(/_/g,'/')),bit=>bit.charCodeAt(0));
@@ -103,7 +119,7 @@ export function notificationSettings(ownerHeaders){
     if(owner===value)return;
     owner=value;
     revision++;
-    button.hidden=!owner;
+    push.hidden=!owner;
     if(!owner){settings=undefined;busy=false;dialog.close();render();return;}
     if(supported&&!worker&&!registration){
       worker=navigator.serviceWorker.register('/service-worker.js').then(()=>navigator.serviceWorker.ready);

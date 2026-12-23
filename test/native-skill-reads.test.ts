@@ -5,9 +5,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {nativeHelperHooks} from '../src/native-helpers.ts';
-import {relayWorkerReports} from '../src/native-notifications.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {nativeHelperHooks} from '../src/agents/native-helpers.ts';
+import {relayWorkerReports} from '../src/frontend/native-notifications.ts';
 
 test('a successful complete skill read reports observed guidance across observer replacement',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-skill-read-')),database=join(root,'factory.sqlite');let store=new FactoryStore(database);

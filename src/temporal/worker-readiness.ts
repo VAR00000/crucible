@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Connection } from '@temporalio/client';
 import proto from '@temporalio/proto';
-import { temporalWorkflowTimeout } from '../temporal-rpc.ts';
+import { temporalWorkflowTimeout } from '../work/temporal-rpc.ts';
 
 interface WorkerBinding {
   namespace: string;

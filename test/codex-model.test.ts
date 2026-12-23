@@ -1,8 +1,8 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {codexSessionModels} from '../src/codex-model.ts';
+import {codexSessionModels} from '../src/agents/codex-model.ts';
 
 test('Codex model controls read native settings, paginate models and verify an effort-only update',async()=>{
  const calls:{method:string;params:Record<string,unknown>}[]= [];let effort='low';

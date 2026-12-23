@@ -2,9 +2,9 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {McpServer,fromJsonSchema,type JsonSchemaType} from '@modelcontextprotocol/server';
 import {serveStdio} from '@modelcontextprotocol/server/stdio';
-import type {Invocation} from './herdr.ts';
-import {processIdentity} from './process-identity.ts';
-import {instructionRoot,readInstructionResource,instructionResourceTool} from './engineering-skills.ts';
+import type {Invocation} from './agents/herdr.ts';
+import {processIdentity} from './platform/process-identity.ts';
+import {instructionRoot,readInstructionResource,instructionResourceTool} from './contracts/engineering-skills.ts';
 
 // This role-local facade exposes captured guidance, never factory controls.
 try{

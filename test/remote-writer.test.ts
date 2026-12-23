@@ -5,15 +5,15 @@ import {appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import test, {type TestContext} from 'node:test';
-import {loadProject, parseProjectOptions, type Project} from '../src/project.ts';
-import {projectGitEnvironment} from '../src/project-git-environment.ts';
+import {loadProject, parseProjectOptions, type Project} from '../src/project/project.ts';
+import {projectGitEnvironment} from '../src/platform/project-git-environment.ts';
 import {applyRemoteWriterReport, intakeRemoteWriter, prepareRemoteWriterRun, remoteWriterPatch, remoteWriterPatchFile, remoteWriterRunBranch,
-  type RemoteWriterRequest, type RemoteWriterRunner} from '../src/remote-writer.ts';
-import {chatMessage} from '../src/superagent-chat.ts';
+  type RemoteWriterRequest, type RemoteWriterRunner} from '../src/agents/remote-writer.ts';
+import {chatMessage} from '../src/superagent/superagent-chat.ts';
 import {FactoryStore} from '../src/store.ts';
-import {hashSuperagentToken,superagentDefaults} from '../src/superagent-queue.ts';
-import {WatchDelivery} from '../src/watch-delivery.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
+import {hashSuperagentToken,superagentDefaults} from '../src/superagent/superagent-queue.ts';
+import {WatchDelivery} from '../src/superagent/watch-delivery.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {cliDouble,insideClaudeCode} from './superagent-fixture.ts';
 import {randomUUID} from 'node:crypto';
 
@@ -507,7 +507,7 @@ test('a remote writer request reaches the connected chat once and accepts only m
   const modules={'./superagent-chat.ts':`
     export const claudeChatSessions=()=>async()=>undefined;
     export const claudeChatSender=()=>async (session,text)=>{
-      if(text!=='Crucible: connection test')throw Error('Missing connection test');
+      if(!text.startsWith('Crucible: connection test.'))throw Error('Missing connection test');
       if(!['connected-chat','unrelated-chat'].includes(session))return 'Claude Code session not found.';
     };
   `};
@@ -524,10 +524,8 @@ test('a remote writer request reaches the connected chat once and accepts only m
     assert.equal(result.status,1,result.stdout);
     assert.match(result.stderr,pattern);
   };
-  for(const result of insideClaudeCode(state,[
-    cliDouble(state,modules,token,state,{CLAUDE_CODE_SESSION_ID:randomUUID()}).command(['superagent','connect','--session','connected-chat'],'writer-chat'),
-    cliDouble(state,modules,otherToken,state,{CLAUDE_CODE_SESSION_ID:randomUUID()}).command(['superagent','connect','--session','unrelated-chat'],'other-chat')]))
-    ok(result as ReturnType<typeof run>);
+  for(const [chat,credential,name] of [['connected-chat',token,'writer-chat'],['unrelated-chat',otherToken,'other-chat']] as const)
+    ok(insideClaudeCode(state,[cliDouble(state,modules,credential,state,{CLAUDE_CODE_SESSION_ID:randomUUID()}).command(['superagent','connect','--session',chat],name)])[0] as ReturnType<typeof run>);
   const input={project:'fixture',goal:'goal',ticket:'ticket-1',attempt:1,superagent:'writer-chat',runBranch:'runs/ticket-1',
     repositoryUrl:'file:///fixture/repository',brief:'Write the requested change.\nRun the captured checks.'};
   const request=queue.requestRemoteWriter(input);

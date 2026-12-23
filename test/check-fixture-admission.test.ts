@@ -10,14 +10,14 @@ import { setTimeout } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { GitDelivery } from '../src/git.ts';
-import { HerdrAdapter, readInvocationResult } from '../src/herdr.ts';
-import { projectCheckInvocations } from '../src/project.ts';
-import { failedCheckInputs, checkInputFiles } from '../src/check-environment.ts';
-import { hasPassingCheckReceipt } from '../src/check-receipt.ts';
-import { temporalFixtureCli } from '../src/temporal-fixture-path.ts';
+import { GitDelivery } from '../src/project/git.ts';
+import { HerdrAdapter, readInvocationResult } from '../src/agents/herdr.ts';
+import { projectCheckInvocations } from '../src/project/project.ts';
+import { failedCheckInputs, checkInputFiles } from '../src/checks/check-environment.ts';
+import { hasPassingCheckReceipt } from '../src/checks/check-receipt.ts';
+import { temporalFixtureCli } from '../src/platform/temporal-fixture-path.ts';
 import { lockFixtureFile } from './fixture-file-lock.ts';
-import {bundledNpmCli} from '../src/npm-cli.ts';
+import {bundledNpmCli} from '../src/platform/npm-cli.ts';
 
 const windows=process.platform==='win32';
 test('an unreadable Temporal fixture reports its configured path even through a '+(windows?'Windows alias':'Linux symlink'), async t => {

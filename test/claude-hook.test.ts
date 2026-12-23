@@ -6,9 +6,9 @@ import {mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {captureInstructions} from '../src/engineering-skills.ts';
-import {GitDelivery} from '../src/git.ts';
-import {evaluateMvpHook,mvpHookResponse,type MvpHookPolicy} from '../src/mvp-hook.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {evaluateMvpHook,mvpHookResponse,type MvpHookPolicy} from '../src/guard/mvp-hook.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 

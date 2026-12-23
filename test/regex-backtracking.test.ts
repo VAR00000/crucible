@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {isCodebaseMemoryCommitTool} from '../src/codebase-memory-hooks.ts';
+import {isCodebaseMemoryCommitTool} from '../src/memory/codebase-memory-hooks.ts';
 import {namedExportExcerpt} from '../src/temporal/ticket-need-evidence.ts';
 
 // CodeQL js/redos findings: each input took exponential time before its pattern was made unambiguous.
