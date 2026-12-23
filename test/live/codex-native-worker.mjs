@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 // Opt-in native Herdr worker proof: one test model/Low root turn and an optional default child.
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
@@ -8,13 +8,13 @@ import {randomUUID,createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
-import {HerdrAdapter} from '../../src/herdr.ts';
-import {findCliExecutable} from '../../src/cli-runtime.ts';
-import {roleResult} from '../../src/role-result.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {inspectWorkerJob} from '../../src/windows-job.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
+import {findCliExecutable} from '../../src/platform/cli-runtime.ts';
+import {roleResult} from '../../src/checks/role-result.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../../src/platform/windows-job.ts';
 import {qualifyChildEvidence} from './codex-child-evidence.mjs';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 const childProbe=process.argv.includes('--children');
 const root=mkdtempSync(resolve('.factory/codex-native-worker-')),repo=join(root,'repo'),directory=join(root,'invocation');mkdirSync(repo);

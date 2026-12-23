@@ -5,8 +5,8 @@ import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {HerdrAdapter} from '../../src/herdr.ts';
-import {herdrApp,openInvocationView} from '../../src/herdr-view.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
+import {herdrApp,openInvocationView} from '../../src/agents/herdr-view.ts';
 
 const root=mkdtempSync(resolve('.factory/concurrent-panes-')),adapter=new HerdrAdapter();
 const before=await herdrApp('status'),members=[];
@@ -24,7 +24,7 @@ try{
   const unattached=await herdrApp('ls');
   assert.ok(!unattached.spaces.flatMap(space=>space.tabs).flatMap(tab=>tab.terminals).some(pane=>pane.terminal===first.handle.address));
   if(process.argv.includes('--processes')){
-    const helper=new URL('../../src/herdr-view.ts',import.meta.url).href;
+    const helper=new URL('../../src/agents/herdr-view.ts',import.meta.url).href;
     await Promise.all(members.map(member=>promisify(execFile)(process.execPath,['--input-type=module','-e',`
       import {openInvocationView} from ${JSON.stringify(helper)};
       import {setTimeout} from 'node:timers/promises';

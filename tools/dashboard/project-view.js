@@ -1,3 +1,4 @@
+import {rulesSection} from './rules-view.js';
 import {dashboardGoals,dashboardTickets,duration,queueRow,spendAmount,spendText} from './view.js';
 
 const day = 86_400_000;
@@ -98,7 +99,7 @@ export function contractCheckRecord(h,proof) {
     Number.isFinite(run.runMs)?h('p',null,'Duration '+(run.runMs/1000)+' s'):null);
 }
 
-export function projectPage(h,{details,snapshot,id,days,now,windowControl,selection,selectMetric,openTicket}) {
+export function projectPage(h,{details,snapshot,id,days,now,windowControl,selection,selectMetric,openTicket,rulesState,selectRules}) {
   const setup=details?.setup, coverage=details?.contractCoverage;
   const spec = entries => h('dl',{class:'project-spec'},entries.flatMap(([key,value])=>[
     h('dt',null,key),h('dd',null,value),
@@ -145,7 +146,7 @@ export function projectPage(h,{details,snapshot,id,days,now,windowControl,select
           ...(setup.concurrency===undefined?[]:['Repository concurrency · '+setup.concurrency]),
         ])],
         ['Repair-round limit',String(setup.maxRepairRounds)],
-        ['Triage',list([titleCase(triage.autonomy)+' autonomy',triage.autoApply?'Auto-apply enabled':'Auto-apply disabled',triage.narrowingRounds+' narrowing rounds'])],
+        ['Triage',list([triage.narrowingRounds+' narrowing rounds'])],
         ['Cost budgets',Object.keys(budgets).length?list([
           ...[['goal','Per goal'],['projectDay','Per project day (UTC)'],['machineDay','Per machine day (UTC)']]
             .filter(([key])=>budgets[key]).map(([key,label])=>label+' · '+limits(budgets[key])),
@@ -186,5 +187,6 @@ export function projectPage(h,{details,snapshot,id,days,now,windowControl,select
             openTicket({detail:goal.id,ticket:outcome?.key});
           }},[row.ticket,row.title].filter(Boolean).join(' ')),h('span',{class:'muted'},' · '+status)];
         })):h('p',{class:'muted'},'No matching tickets.')):null),
+    rulesState?rulesSection(h,{rules:details?.rules,state:rulesState,select:selectRules}):null,
   ];
 }

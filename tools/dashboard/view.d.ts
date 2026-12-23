@@ -1,5 +1,5 @@
-import type {Approval,DashboardView,GoalView,Need,OutcomeView,StepView,Suggestion,TicketLink} from '../../src/dashboard-model.ts';
-import type {ProjectTrackerQueue} from '../../src/dashboard-tracker.ts';
+import type {Approval,DashboardView,GoalView,Need,OutcomeView,StepView,Suggestion,TicketLink} from '../../src/dashboard/dashboard-model.ts';
+import type {ProjectTrackerQueue} from '../../src/dashboard/dashboard-tracker.ts';
 
 export function duration(ms:number):string;
 export function checkSeconds(value?:number):string;
@@ -38,20 +38,25 @@ export function primaryOwnerCase(cases:OwnerCase[]):OwnerCase|undefined;
 export function outcomeCase(goal:GoalView,outcome?:OutcomeView,cases?:OwnerCase[]):OwnerCase|undefined;
 export function ticketStatusItem(goal:GoalView,outcome?:OutcomeView):GoalView|OutcomeView;
 export function approvalRequester(goal:GoalView):OutcomeView|undefined;
-export function goalActionState(goal:GoalView):string;
 export function dashboardGoals(view:Shown):GoalView[];
 export function dashboardSnapshot(snapshot:DashboardView):DashboardView;
 export function withEarlier(goal:GoalView,history:GoalView[]):GoalView&{earlier:GoalView[]};
 export function splitProgress(goal:GoalView):string;
-export function projectTicketReason(entry:ProjectTicket,holds:Map<string,string[]>,names:Map<string,string>):string;
 export type LaneMarker = 'passed'|'failed'|'running'|'owner'|'stopped'|'unreached'|'neutral';
 export function pipelineLanes(item:Pick<OutcomeView,'step'|'pipeline'|'since'|'reason'|'needsOwner'|'approval'|'rulingSteps'|'decisions'>&{state:OutcomeView['state']|GoalView['state'];needsYou?:boolean},card?:OwnerCase):
   {label:string;steps:(StepView&{marker:LaneMarker;current:boolean;connected:boolean;currentStatus?:string;reason?:string;decisions?:OutcomeView['decisions']})[]}[];
 export interface QueueRow {id:string;project:string;projectName?:string;ticket:string;title:string;status:string;role:string;activity:string;currentStep?:string;updated?:string;running?:boolean;startedAt?:string;ticketIdentity?:string}
 export function queueRow(goal:GoalView,outcome?:OutcomeView,live?:LiveRow):QueueRow&{goal:GoalView};
-export interface NowRow extends QueueRow {goal?:GoalView;summary?:string;bucket:ReturnType<typeof dashboardTickets>[number]['bucket'];chip:Pick<DisplayStatus,'label'|'tone'>}
+export interface NowRow extends QueueRow {goal?:GoalView;outcome?:OutcomeView;summary?:string;bucket:ReturnType<typeof dashboardTickets>[number]['bucket'];chip:Pick<DisplayStatus,'label'|'tone'>;
+  /** Work in progress (#979): who works on the goal's live step, its time in that step and the goal's spend so far. */
+  who?:string;since?:string;spend?:string;spendTitle?:string}
+export function spendShort(total:GoalView['spend']):string;
 export function nowBoard(snapshot:DashboardView,blocks:ProjectBlock[],trackers?:Map<string,ProjectTrackerQueue|undefined>,now?:number):
   {id:string;label:string;glyph:string;tone:string;rows:NowRow[];count:number}[];
+export interface SinceItem {kind:'delivered'|'failed'|'decided';at:string;title:string;text:string;ticket:string;goal?:string;outcome?:string;
+  project?:string;projectName?:string;superagent?:string;row?:NonNullable<DashboardView['superagent']>['log'][number]}
+export function sinceLastLooked(snapshot:DashboardView,since:string|undefined,blocks:Pick<ProjectBlock,'id'>[],limit?:number):
+  {first:boolean;since:string;counts:Record<SinceItem['kind'],number>;items:SinceItem[];more:number};
 export function queueGroups<T extends QueueRow>(rows:T[],projects:string[],options?:{search?:string;project?:string;status?:string;sort?:'running'|'ticket'|'project'|'title'|'status'|'role'|'activity'|'updated';descending?:boolean}):{id:string;rows:T[]}[];
 export function richText(text:string|undefined):{text:string;bold?:boolean}[];
 export function isLong(text:string|undefined):boolean;
@@ -75,8 +80,9 @@ export function ticketAttempts(view:Shown,goal:GoalView):Map<string,AttemptEnd[]
 export function ticketRuns(view:Shown,goal:GoalView):Map<string,number>;
 export function phaseOf(outcome:Pick<ProjectGraphOutcome,'phase'|'state'>):string;
 export function working(outcome:OutcomeView):boolean;
+export function goalTitles(view:Partial<DashboardView>|undefined):Map<string,string>;
 export function dashboardTickets(view:Shown):{goal:GoalView;outcome:OutcomeView;bucket:'running'|'needs'|'queued'|'delivered'}[];
-export interface LiveRow {goal:GoalView;outcome?:OutcomeView;ownerCase?:OwnerCase;value:DisplayStatus;ticket:string;title:string;phase:string;role:string;doing:string;since?:string;tail?:GoalView['tail'];
+export interface LiveRow {goal:GoalView;outcome?:OutcomeView;ownerCase?:OwnerCase;value:DisplayStatus;ticket:string;title:string;phase:string;role:string;since?:string;tail?:GoalView['tail'];
   /** A contributor of a team ticket, shown under its lead. */ sub?:true;decided?:OutcomeView['decided']}
 export function liveRows(goal:GoalView):LiveRow[];
 export function activitySummary(activity:NonNullable<GoalView['tail']>,currentRole?:string):string;
@@ -88,14 +94,37 @@ export interface ProjectTicket {key:string;outcome:ProjectGraphOutcome;goal?:Goa
   /** The prerequisites it still waits for, by their latest state. */
   waitsFor?:string[]}
 export function projectTickets(view:Shown,project:string,trackerQueue?:ProjectTrackerQueue):{tickets:ProjectTicket[];requests:{goal:GoalView;tag:string;tickets:ProjectTicket[]}[]};
-export interface ProjectBlock {id:string;name:string;mark:string;line:string;details:string;canStart:boolean;warnings:string[];orchestrator?:DashboardView['projects'][number]['orchestrator'];
+export interface ProjectBlock {id:string;name:string;mark:string;tickets:number;line:string;details:string;warnings:string[];missing?:boolean;
   running:GoalView[];attention:OwnerCase[];drafts:GoalView[];history:(GoalView&{earlier:GoalView[]})[];idle:boolean;archived:boolean;needsCount:number;nowCount:number}
 export function projectBlocks(view:Shown&Pick<DashboardView,'projects'>,now?:number,showArchived?:boolean):ProjectBlock[];
 export function archivedCount(view:Pick<DashboardView,'projects'>):number;
-export const GRAPH:{width:number;height:number;layerGap:number;gap:number;dummy:number;componentGap:number};
-export interface GraphItem {key:string;deps?:string[];order?:number;busy?:boolean}
-interface GraphLayout<T> {nodes:{key:string;x:number;y:number;w:number;h:number;item:T}[];
-  edges:{from:string;to:string;points:[number,number][];d:string;head:string;offsetX?:number}[];width:number;height:number}
-export function graphLayout<T extends GraphItem>(items:T[],size?:typeof GRAPH,direction?:'across'|'down'):GraphLayout<T>;
-export function projectGraphLayout<T extends GraphItem&{queued?:boolean}>(items:T[],portrait:boolean):GraphLayout<T>;
+export function plural(count:number,word:string):string;
+export const STAGES:readonly string[];
+/** The step of STAGES a ticket is in, 0 before its first agent turn. */
+export function ticketStage(outcome:Pick<ProjectGraphOutcome,'pipeline'>):number;
+export type DotKind = 'needs'|'repairing'|'running'|'progress'|'wait'|'paused'|'next'|'stopped'|'unknown'|'over'|'queued'|'done';
+export const DOTS:Readonly<Record<DotKind,{word:string;hint?:string}>>;
+/** A ticket in the project graph, or (`request`) what a request says for itself. graphLayout adds its place in CSS pixels at scale 1 when it belongs to an open request. */
+export interface GraphDot {key:string;request?:true;entry:ProjectTicket;kind:DotKind;word:string;label:string;name:string;active:boolean;
+  /** Waits for a free place only. */ ready:boolean;stage:number;before:GraphDot[];after:GraphDot[];
+  block?:GraphBlock;says?:boolean;depth:number;x:number;y:number;radius:number;beside:boolean;textWidth:number;textHeight:number}
+interface GraphGroup {key:string;name:string;solo:boolean;nodes:GraphDot[];total?:number;ended?:string}
+/** An open request: its delivered tickets are one start, its open ones are drawn. */
+export interface GraphBlock extends GraphGroup {done:GraphDot[];open:GraphDot[];x:number;y:number;width:number;height:number;startX:number;startY:number}
+/** What the graph folds into one line: the tracker's queue, the finished requests, those that ended early and those whose status could not be read. */
+export interface GraphLine {key:string;name:string;kind:DotKind;groups:GraphGroup[];nodes:GraphDot[];x:number;y:number;width:number;height:number}
+export interface ProjectGraph {nodes:GraphDot[];byKey:Map<string,GraphDot>;blocks:GraphBlock[];lines:GraphLine[];
+  counts:{kind:DotKind;word:string;hint?:string;count:number}[]}
+/** The one line a ticket's card says under its status and steps. */
+export function dotReason(dot:Pick<GraphDot,'entry'|'kind'|'word'|'name'|'ready'|'active'|'before'>):string;
+export function projectGraph(view:Shown,project:string,trackerQueue?:ProjectTrackerQueue):ProjectGraph;
+export interface GraphLink {from:GraphDot;to:GraphDot;via:[number,number][];far?:boolean}
+export function linkCurves(link:GraphLink):number[][];
+export function twoLines(wide:number,narrow:boolean):boolean;
+export const GRAPH:Readonly<Record<'width'|'gap'|'head'|'line'|'start'|'dot'|'lane'|'text',number>>;
+export function graphLayout(graph:ProjectGraph,stage:{width:number;height:number;narrow?:boolean},measure?:(text:string)=>number):
+  {width:number;height:number;lead:number;margin:number;links:GraphLink[];scale:{all:number;min:number;home:number}};
 export function machineLeaseRow(view:DashboardView|undefined):{label:string;since:string|undefined}[];
+export const connectCommand:string;
+export function needChats(view:DashboardView|undefined):{superagent?:string;tool?:string;session:string}[];
+export function answerWhere(h:(tag:string,attrs:Record<string,unknown>|null,...children:unknown[])=>unknown,chats:unknown):unknown;

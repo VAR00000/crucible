@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
@@ -8,9 +8,10 @@ import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
-import {inspectWorkerJob,readProcessIdentity} from '../src/windows-job.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
+import {inspectWorkerJob,readProcessIdentity} from '../src/platform/windows-job.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 
 for(const mode of ['acknowledged','early exit','rewritten journal'] as const)test(`the contained Copilot worker resumes with ${mode}`,async()=>{
  const acknowledged=mode!=='early exit',rewritten=mode==='rewritten journal',success=mode==='acknowledged';
@@ -68,6 +69,8 @@ for(const mode of ['acknowledged','early exit','rewritten journal'] as const)tes
  const output=readFileSync(join(directory,'stdout.log'),'utf8');if(acknowledged)assert.match(output,/new-role-result/);assert.doesNotMatch(output,/Old result|Late old result|Old assignment/);
  if(acknowledged){const checkpoint=JSON.parse(readFileSync(join(directory,'native-checkpoint.json'),'utf8'));assert.equal(checkpoint.session,session);assert.equal(checkpoint.id,id);assert.equal(checkpoint.path,journal);}
  else assert.equal(existsSync(join(directory,'native-checkpoint.json')),false,'Old journal identity is not proof that the replacement joined its assignment');
+ // On Linux the check watcher outlives the worker until the job's keeper scans again.
+ for(const deadline=Date.now()+5000;inspectWorkerJob(id)>0&&Date.now()<deadline;)await delay(20);
  assert.equal(inspectWorkerJob(id),-1);
  for(const [file,role] of [['started','wrapper'],['child','child']]){const record=JSON.parse(readFileSync(join(directory,file+'.json'),'utf8'));assert.notEqual(readProcessIdentity(record[role+'Pid']),record[role+'Identity']);}
 });

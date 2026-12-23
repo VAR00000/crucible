@@ -22,7 +22,7 @@ Describe what evidence would make a diagnosis complete. A report-only request ca
 
 ## Rejected review or repeated verification loop
 
-A repairable finding returns to the Developer. If the ticket stops, the Orchestrator can triage an eligible hold. A named environmental hold can offer **Re-check** against the same candidate. If it needs an owner decision, choose an answer in **Needs you**. See [repair and re-check details](../REFERENCE.md#repair-rounds-re-checks-and-the-findings-ledger).
+A repairable finding returns to the Developer. If the ticket stops, the Orchestrator can triage an eligible hold. A named environmental hold can offer **Re-check** against the same candidate. If it needs an owner decision, **Needs you** lists the answers, and you give yours in your superagent chat. See [repair and re-check details](../REFERENCE.md#repair-rounds-re-checks-and-the-findings-ledger).
 
 ## Request already satisfied
 

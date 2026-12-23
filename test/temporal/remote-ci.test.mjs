@@ -9,8 +9,8 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {Context} from '@temporalio/activity';
 import {Client} from '@temporalio/client';
 import {Worker} from '@temporalio/worker';
-import {GitDelivery} from '../../src/git.ts';
-import {remoteCi} from '../../src/remote-ci.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import {remoteCi} from '../../src/checks/remote-ci.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {executeFixtureCommand,factoryWorkflows,sharedTemporalService} from './service.mjs';
 

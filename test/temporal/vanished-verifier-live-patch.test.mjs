@@ -8,10 +8,10 @@ import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
 import {Client} from '@temporalio/client';
 import {bundleWorkflowCode,NativeConnection,Worker} from '@temporalio/worker';
-import {readInvocationResult} from '../../src/herdr.ts';
+import {readInvocationResult} from '../../src/agents/herdr.ts';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import {livePatchIds} from '../../src/temporal/live-patches.ts';
-import {temporalFixtureCli} from '../../src/temporal-fixture-path.ts';
+import {temporalFixtureCli} from '../../src/platform/temporal-fixture-path.ts';
 import {factoryWorkflows,sharedTemporalService} from './service.mjs';
 
 const startTemporal=sharedTemporalService();

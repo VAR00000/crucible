@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 // Model-free audit/replay of the original native refresh attempt.
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,mkdtempSync,appendFileSync} from 'node:fs';
@@ -7,12 +7,12 @@ import {createHash,randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
 import {FactoryStore} from '../../src/store.ts';
-import {openNativeFactory} from '../../src/native-tools.ts';
-import {nativeAgentPrompt} from '../../src/engineering-skills.ts';
-import {codexInstructionObserver,codexInstructionBoundary} from '../../src/codex-instructions.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {inspectWorkerJob} from '../../src/windows-job.ts';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {openNativeFactory} from '../../src/frontend/native-tools.ts';
+import {nativeAgentPrompt} from '../../src/contracts/engineering-skills.ts';
+import {codexInstructionObserver,codexInstructionBoundary} from '../../src/agents/codex-instructions.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../../src/platform/windows-job.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 const original=resolve(process.argv[2]),root=mkdtempSync(resolve('.factory/codex-guidance-replay-'));
 const json=file=>JSON.parse(readFileSync(file,'utf8')),hash=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -77,7 +77,7 @@ try{
   actualIdleRefresh:true,actualChangedMarker:true,originalFixtureFailed:true,originalDatabaseReadOnly:true,originalHistoryUnchanged:true,
   acknowledgmentReplayBoundary:'Reconstructed at the retained owned message end. The original acknowledgment byte offset was not recorded; this replay does not verify that original exact boundary.',
   userConfigurationBeforeHashRetained:false,usage,stopped,containmentAbsent:true,terminalRemoved:true,
-  readerSourceSha256:hash(readFileSync(resolve('src/codex-instructions.ts'))),
+  readerSourceSha256:hash(readFileSync(resolve('src/agents/codex-instructions.ts'))),
   scope:'Actual two-turn production idle refresh changed the native result; corrected reader replay recognizes retained owned guidance. Original failed fixture retained. No fresh final-parser run, public human controls, visible refresh notice, skills, cutover or delivery qualified.'};
  writeFileSync(join(root,'proof.json'),JSON.stringify(proof,null,2));console.log(JSON.stringify(proof));
 }finally{factory?.close();store.close();}

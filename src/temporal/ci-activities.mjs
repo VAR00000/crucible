@@ -4,11 +4,11 @@ import {mkdirSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isDeepStrictEqual} from 'node:util';
-import {githubActionsCi} from '../github-actions-ci.ts';
-import {remoteCi} from '../remote-ci.ts';
-import {publishInvocationArtifact,readScopedInvocationArtifact} from '../invocation-input.ts';
+import {githubActionsCi} from '../checks/github-actions-ci.ts';
+import {remoteCi} from '../checks/remote-ci.ts';
+import {publishInvocationArtifact,readScopedInvocationArtifact} from '../contracts/invocation-input.ts';
 import {FactoryStore} from '../store.ts';
-import {recordTicketCi} from '../tickets.ts';
+import {recordTicketCi} from '../work/tickets.ts';
 
 const ci=remoteCi(githubActionsCi());
 export const recoverRemoteCiExports=ci.recoverExports;
@@ -39,7 +39,7 @@ function progressWriter(request){
     const temporary=path+'.'+randomUUID()+'.tmp';
     try{
       mkdirSync(directory,{recursive:true});
-      /** @type {import('../ci-check.ts').CiRunProgress} */
+      /** @type {import('../checks/ci-check.ts').CiRunProgress} */
       const progress={identity,candidate,base,name:check.name,url:run?.url,github:run?.github,lockWait,at:new Date().toISOString()};
       writeFileSync(temporary,JSON.stringify(progress),{flag:'wx'});
       renameSync(temporary,path);

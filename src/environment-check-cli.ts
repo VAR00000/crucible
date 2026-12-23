@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
-import {ENVIRONMENT_UNAVAILABLE_EXIT, environmentUnavailableMarker, runEnvironmentProbe, type EnvironmentCheckSpec} from './environments.ts';
-import {commandLaunch, windowsExecutablePath} from './windows-command.ts';
+import {ENVIRONMENT_UNAVAILABLE_EXIT, environmentUnavailableMarker, runEnvironmentProbe, type EnvironmentCheckSpec} from './checks/environments.ts';
+import {commandLaunch, windowsExecutablePath} from './platform/windows-command.ts';
 
 /**
  * Runs one environment check (#615): the profile's probe first, retried a few times, then the check's own command.

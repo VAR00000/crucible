@@ -6,9 +6,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
-import type {CiCheck, CiReceipt} from '../src/ci-check.ts';
-import {computeContractCoverage, loadProjectContract, parseProjectContract} from '../src/project-contract.ts';
-import {loadProject} from '../src/project.ts';
+import type {CiCheck, CiReceipt} from '../src/checks/ci-check.ts';
+import {computeContractCoverage, loadProjectContract, parseProjectContract} from '../src/project/project-contract.ts';
+import {loadProject} from '../src/project/project.ts';
 import {FactoryStore} from '../src/store.ts';
 
 const yaml = `api:

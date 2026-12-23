@@ -10,12 +10,12 @@ import {Context} from '@temporalio/activity';
 import {Client} from '@temporalio/client';
 import {NativeConnection,Worker} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import {captureInstructions} from '../../src/engineering-skills.ts';
-import {ticketRelatedSteps,timedEvents} from '../../src/dashboard-data.ts';
-import {GitDelivery} from '../../src/git.ts';
-import {readInvocationInput} from '../../src/invocation-input.ts';
-import {suppliedAssignment} from '../../src/invariant-verdict.ts';
-import {terminalEvents} from '../../src/temporal-workflow-reports.ts';
+import {captureInstructions} from '../../src/contracts/engineering-skills.ts';
+import {ticketRelatedSteps,timedEvents} from '../../src/dashboard/dashboard-data.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
+import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
+import {terminalEvents} from '../../src/work/temporal-workflow-reports.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {factoryWorkflows,sharedTemporalService} from './service.mjs';
 
@@ -37,7 +37,7 @@ test(`contribution lead head: ${mode}`,{skip:herdrCoreSkip,timeout:90_000},async
   await git.command(repo,'config','core.autocrlf','false');
   writeFileSync(join(repo,'lead.txt'),'old\n');
   await git.command(repo,'add','.');await git.command(repo,'commit','-m','base');
-  const project={id:'p',repo,target:'main',autonomy:'ask',maxRepairRounds:4,
+  const project={id:'p',repo,target:'main',maxRepairRounds:4,
     checks:[{name:'whitespace',kind:'test',executable:'git',args:['diff','--check']}]};
   const id=randomUUID(),base=await git.target(project),owner=await git.create(project,id,join(root,'owner'));
   const instructions=captureInstructions(root),reviewed=[],triages=[];

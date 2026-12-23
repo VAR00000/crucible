@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
-import {smokeAgents} from '../src/release-smoke.ts';
+import {smokeAgents} from '../src/install/release-smoke.ts';
 
 const profile = 'C:/smoke/profile.json';
 
@@ -24,5 +24,5 @@ test('release smoke names the role, configured and expected settings, and the pr
 
 test('the release checklist names the smoke profile among the files to update when a test model changes', () => {
   const engineering = readFileSync(new URL('../docs/ENGINEERING.md',import.meta.url),'utf8');
-  assert.match(engineering,/When a test model changes, update `src\/test-model\.ts`[^\n]*smoke profile/);
+  assert.match(engineering,/When a test model changes, update `src\/install\/test-model\.ts`[^\n]*smoke profile/);
 });

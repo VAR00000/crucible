@@ -6,8 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {architectureWords} from '../src/architecture-budget.ts';
-import {loadProject} from '../src/project.ts';
+import {architectureWords} from '../src/checks/architecture-budget.ts';
+import {loadProject} from '../src/project/project.ts';
 
 const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 
@@ -43,4 +43,13 @@ test('architecture check is a fast project check that fails over the word budget
   writeFileSync(join(repo,'crucible.json'),JSON.stringify({...config,architecture:{words:0}}));
   assert.match(run().stderr,/architecture must be/);
   assert.throws(()=>loadProject(join(repo,'crucible.json')),/architecture must be/);
+});
+
+test('comment stripping scans for markers: nested openers, unclosed comments and long runs stay linear',()=>{
+  assert.equal(architectureWords('a <!-- <!-- b --> c'),2);
+  assert.equal(architectureWords('a <!-- never closed b'),4);
+  assert.equal(architectureWords('a <!--> b'),2);
+  const started=Date.now();
+  assert.equal(architectureWords('<!--'.repeat(50000)),0);
+  assert.ok(Date.now()-started<2000);
 });

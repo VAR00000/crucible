@@ -1,5 +1,5 @@
 // Replays the stream-json and transcript shapes observed from Claude Code 2.1.332 print mode.
-import {appendFileSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
+import {appendFileSync,existsSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 const args=process.argv.slice(2),scenario=process.env.FAKE_CLAUDE_SCENARIO??'complete';
 const input=readFileSync(0,'utf8');
@@ -25,6 +25,27 @@ if(scenario==='limit'&&!args.includes('--resume')){
  emit({type:'assistant',parent_tool_use_id:null,message:{model,content:[{type:'text',text:'Reading the brief.'}]}});row('end_turn');
  emit({type:'assistant',parent_tool_use_id:null,message:{model,content:[{type:'text',text:"You've hit your 5-hour limit · resets 3pm (Europe/Berlin)"}]}});
  emit({type:'result',subtype:'success',is_error:true,result:"You've hit your 5-hour limit · resets 3pm (Europe/Berlin)",num_turns:1});
+ process.exit(1);
+}
+// Ended by the system in the middle of the turn; Windows reports an access violation.
+if(['killed','killed-waiting','gave-up'].includes(scenario)){
+ emit({type:'assistant',parent_tool_use_id:null,message:{model,content:[{type:'text',text:'Reading the brief.'}]}});row('end_turn');
+ if(scenario==='gave-up')process.exit(1);
+ // Out of memory while a background task runs, in the middle of a line.
+ if(scenario==='killed-waiting'){
+  emit({type:'system',subtype:'background_tasks_changed',tasks:[{task_id:'task1'}]});
+  emit({type:'result',subtype:'success',is_error:false,result:'Still waiting for the tests.',num_turns:1});
+  await new Promise(resolve=>process.stdout.write('{"type":"assistant","message":{"con',resolve));
+ }
+ if(process.platform==='win32')process.exit(-1073741819);
+ process.kill(process.pid,'SIGKILL');await new Promise(()=>{setInterval(()=>{},1000);});
+}
+// No connection: 'offline' until the second resume, 'unreachable' for good.
+if(scenario==='unreachable'||scenario==='offline'&&!existsSync(process.env.FAKE_CLAUDE_ARGS+'.tried-again')){
+ if(args.includes('--resume'))writeFileSync(process.env.FAKE_CLAUDE_ARGS+'.tried-again','');
+ const answer='API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED).';
+ emit({type:'assistant',parent_tool_use_id:null,message:{model,content:[{type:'text',text:answer}]}});row('end_turn');
+ emit({type:'result',subtype:'success',is_error:true,result:answer,num_turns:1});
  process.exit(1);
 }
 emit({type:'assistant',parent_tool_use_id:null,message:{model,content:[{type:'tool_use',id:'toolu_bg',name:'Agent',input:{run_in_background:true,prompt:'x'}}]}});row('tool_use');

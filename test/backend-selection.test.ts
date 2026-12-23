@@ -5,7 +5,7 @@ import {mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {FactoryStore} from '../src/store.ts';
-import type {BackendSelection,CliBackend} from '../src/backend-config.ts';
+import type {BackendSelection,CliBackend} from '../src/agents/backend-config.ts';
 
 function selection(cli:CliBackend,model='native-model'):BackendSelection{
  const binding={cli,model,reasoning:'low'};

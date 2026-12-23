@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {bundledPrice} from '../src/cost-budget.ts';
-import {collectAnswers, decisionSummary, preferred, productModels, readQuestions} from '../src/installer-questions.ts';
+import {bundledPrice} from '../src/checks/cost-budget.ts';
+import {collectAnswers, decisionSummary, preferred, productModels, readQuestions} from '../src/install/installer-questions.ts';
 
 test('setup asks one superagent question for the selected tool and defaults to yes', async () => {
   const prompts: string[] = [];
@@ -19,14 +19,14 @@ test('setup asks one superagent question for the selected tool and defaults to y
 });
 
 test('setup recommends every role on every CLI by one rule, and every recommended model has a bundled price (#781, #784)', () => {
-  const roles = ['orchestrator', 'developer', 'verifier', 'triage', 'rulingReview'] as const;
+  const roles = ['orchestrator', 'developer', 'verifier', 'triage'] as const;
   for (const cli of ['codex', 'copilot', 'claude'] as const) {
     for (const id of [...productModels[cli].general, ...productModels[cli].review])
       assert.ok(bundledPrice(cli, id), `${cli} ${id} has no bundled price`);
     for (const role of roles) {
       const binding = preferred(cli, undefined, role);
       assert.ok(binding && bundledPrice(cli, binding.model), `${cli} ${role}`);
-      const review = role === 'verifier' || role === 'rulingReview';
+      const review = role === 'verifier';
       assert.equal(binding.model, (review ? productModels[cli].review : productModels[cli].general)[0]);
       assert.equal(binding.reasoning, review && cli !== 'claude' ? 'high' : 'medium', `${cli} ${role}`);
     }
@@ -36,11 +36,19 @@ test('setup recommends every role on every CLI by one rule, and every recommende
   const catalog = (ids: string[]) => ({present: true, signedIn: true, models: ids.map(id => ({id, reasoning: efforts}))});
   const off = {present: false, signedIn: false, models: []};
   const copilot = (ids: string[]) => ({copilot: catalog(ids), codex: off, claude: off});
-  assert.deepEqual(preferred('copilot', copilot(['gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra', 'claude-opus-5.5']), 'rulingReview'),
+  assert.deepEqual(preferred('copilot', copilot(['gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra', 'claude-opus-5.5']), 'verifier'),
     {cli: 'copilot', model: 'gpt-6.2-astra', reasoning: 'high'});
   // The same model gets the same effort on every CLI: Claude Opus reviews at medium, also through Copilot.
   assert.deepEqual(preferred('copilot', copilot(['gpt-6.1-sol', 'claude-opus-5.5']), 'verifier'),
     {cli: 'copilot', model: 'claude-opus-5.5', reasoning: 'medium'});
+  assert.equal(preferred('copilot', copilot(['claude-opus-5.5', 'claude-opus-5.6']), 'verifier')?.model, 'claude-opus-5.6');
+  // Claude setup takes the 5.6 models first and keeps 5.5 where 5.6 is not offered.
+  const claude = (ids: string[]) => ({claude: catalog(ids), codex: off, copilot: off});
+  const older = ['claude-opus-5-5', 'claude-sonnet-5-5'], both = [...older, 'claude-opus-5-6', 'claude-sonnet-5-6'];
+  for (const [ids, version] of [[both, '5-6'], [older, '5-5']] as const) {
+    assert.deepEqual(preferred('claude', claude([...ids]), 'developer'), {cli: 'claude', model: `claude-sonnet-${version}`, reasoning: 'medium'});
+    assert.deepEqual(preferred('claude', claude([...ids]), 'verifier'), {cli: 'claude', model: `claude-opus-${version}`, reasoning: 'medium'});
+  }
   assert.deepEqual(preferred('copilot', copilot(['gpt-6.1-sol', 'claude-haiku-5.5']), 'developer'),
     {cli: 'copilot', model: 'gpt-6.1-sol', reasoning: 'medium'});
 });

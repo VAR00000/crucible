@@ -8,10 +8,10 @@ import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { HerdrAdapter } from '../src/herdr.ts';
-import { processIdentity } from '../src/process-identity.ts';
-import { readWorkerJobScope } from '../src/windows-job.ts';
-import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
+import { HerdrAdapter } from '../src/agents/herdr.ts';
+import { processIdentity } from '../src/platform/process-identity.ts';
+import { readWorkerJobScope } from '../src/platform/windows-job.ts';
+import {defaultHerdrCorePath} from '../src/agents/herdr-core-path.ts';
 
 const execute = promisify(execFile);
 test('a replacement observer reattaches the same live writer after an isolated Core crash', {skip: herdrCoreSkip}, async (t) => {

@@ -7,9 +7,9 @@ import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
-import {GitDelivery} from '../src/git.ts';
-import {judgeRulingReview,parseTriageDecision,reviewedRuling,settleTriage,type RulingReview,type TriageContext,type TriageDecision} from '../src/orchestrator-triage.ts';
-import {finalReviewVerdict,roleResult} from '../src/role-result.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {judgeRulingReview,parseTriageDecision,reviewedRuling,settleTriage,type RulingReview,type TriageContext,type TriageDecision} from '../src/checks/orchestrator-triage.ts';
+import {finalReviewVerdict,roleResult} from '../src/checks/role-result.ts';
 // @ts-expect-error The activities are plain JavaScript.
 import {prepareOrchestratorTriage,readRulingReview} from '../src/temporal/triage-activities.mjs';
 

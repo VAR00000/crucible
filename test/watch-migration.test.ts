@@ -5,8 +5,8 @@ import {syncBuiltinESMExports} from 'node:module';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test,type TestContext} from 'node:test';
-import {copyLegacyWatchQueue,WatchQueue} from '../src/watch-queue.ts';
-import {prepareHookRegistration} from '../src/watch-security.ts';
+import {copyLegacyWatchQueue,WatchQueue} from '../src/superagent/watch-queue.ts';
+import {prepareHookRegistration} from '../src/superagent/watch-security.ts';
 import {assertProtectedWatcher,database,hold,now,readWatchAcl,readWatchAcls,sandboxGroup,snapshot,watchAcl,watchCli,watchHookState,watchState as state} from './watch-fixtures.ts';
 
 test('legacy conversion ignores views and reads only tables with the expected columns',t=>{

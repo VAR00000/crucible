@@ -8,7 +8,7 @@ import {test,type TestContext} from 'node:test';
 import {setImmediate as flush, setTimeout as delay} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
-import * as releases from '../src/public-releases.ts';
+import * as releases from '../src/install/public-releases.ts';
 
 const published = (tag_name:string, prerelease=false, draft=false) => ({tag_name,prerelease,draft});
 const response = (body:unknown) => new Response(JSON.stringify(body));
@@ -141,7 +141,7 @@ test('the automatic lookup can finish after the requesting process has exited',a
       return new Response(JSON.stringify({tag_name:'v2.1.0',draft:false,prerelease:false,body:'Fixture text'}));
     };
   `);
-  const now = new Date(), module = new URL('../src/public-releases.ts',import.meta.url).href;
+  const now = new Date(), module = new URL('../src/install/public-releases.ts',import.meta.url).href;
   const caller = await promisify(execFile)(process.execPath,['--input-type=module','-e',`
     import {dailyReleaseNotice,launchReleaseCheck} from ${JSON.stringify(module)};
     const notice = await dailyReleaseNotice(process.argv[1],'2.0.0','stable',{

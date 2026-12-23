@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {compareReleaseVersions,releaseVersion} from '../src/release-version.ts';
+import {compareReleaseVersions,releaseVersion} from '../src/contracts/release-version.ts';
 
 test('release versions preserve a canary sequence and its channel', () => {
   const version = '1.4.0-canary.20261204.2';
@@ -26,6 +26,7 @@ test('release versions sort by core, day and numeric canary sequence before stab
   const ordered = ['1.3.9', day, day+'.2', day+'.10', day+'.9007199254740992',
     day+'.9007199254740993', '1.4.0-canary.20261205', '1.4.0', '1.4.1-canary.20261204'];
   assert.deepEqual([...ordered].reverse().sort(compareReleaseVersions),ordered);
+  assert.deepEqual([...ordered].sort(compareReleaseVersions),ordered,'either argument may be the stable release');
   assert.equal(compareReleaseVersions('v'+day+'.2',day+'.2'),0);
   assert.equal(compareReleaseVersions(day,day+'.1'),0);
 });

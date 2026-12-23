@@ -23,7 +23,7 @@ An issue tracker may be public, and even a private one is read by people outside
 - **Names**: project and repository names and ids, company, customer and product names, people. Write `my-project`, `<repo>`, `the project`.
 - **Their tracker**: ticket numbers and titles from the project's own tracker, branch names that carry them.
 - **Their content**: code, file names that reveal the domain, requirement text, review findings quoted from the work, model output about the project.
-- **The machine**: user names, home paths, machine and network names, addresses, tokens, sign-in links. Write `<state>`, `<checkout>`, `%LOCALAPPDATA%`.
+- **The machine**: user names, home paths, machine and network names, addresses, tokens, sign-in links. Write `<state>`, `<checkout>`, `%LOCALAPPDATA%` (`~/.local/share` on Linux).
 - **Technology only when it matters**: "a .NET repository" is rarely needed; "a check that takes 40 s" usually is.
 
 Describe the command, state, observed output and expected result. If the defect depends on private detail, give the owner the neutral draft and discuss that evidence privately. Inspect screenshots and pasted logs for identifiers before including them.

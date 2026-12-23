@@ -8,11 +8,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {setTimeout} from 'node:timers/promises';
-import {HerdrAdapter,type Invocation} from '../src/herdr.ts';
-import {nativeCompletion} from '../src/native-worker-completion.ts';
-import {NativeWorkerJournal} from '../src/native-worker.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {attachWorkerJob,inspectWorkerJob} from '../src/windows-job.ts';
+import {HerdrAdapter,type Invocation} from '../src/agents/herdr.ts';
+import {nativeCompletion} from '../src/agents/native-worker-completion.ts';
+import {NativeWorkerJournal} from '../src/agents/native-worker.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {attachWorkerJob,inspectWorkerJob} from '../src/platform/windows-job.ts';
 
 const observation=(path:string,content:string)=>({path,bytes:Buffer.byteLength(content),sha256:createHash('sha256').update(content).digest('hex')});
 

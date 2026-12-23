@@ -6,10 +6,10 @@ import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {FactoryStore} from '../src/store.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
-import type {NativeDelegationEvent} from '../src/native-helpers.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {wakeCopilotReports,observeCopilotReport,reconcileCopilotReports,copilotWorkflowReportInput} from '../src/copilot-reports.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
+import type {NativeDelegationEvent} from '../src/agents/native-helpers.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {wakeCopilotReports,observeCopilotReport,reconcileCopilotReports,copilotWorkflowReportInput} from '../src/agents/copilot-reports.ts';
 
 function fixture(ownerIdentity?:string,plan?:import('../src/store.ts').Intake['plan']){
  const root=mkdtempSync(join(tmpdir(),'hf-copilot-report-')),db=join(root,'factory.sqlite'),store=new FactoryStore(db);

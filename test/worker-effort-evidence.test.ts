@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {assertMetadataOnlyWorker,assertLowWorkerExecution} from './live/worker-effort-evidence.ts';

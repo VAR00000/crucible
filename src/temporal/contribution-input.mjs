@@ -1,12 +1,13 @@
 import {isDeepStrictEqual} from 'node:util';
 import {ApplicationFailure} from '@temporalio/activity';
-import {readInvocationInput,retainInvocationInput} from '../invocation-input.ts';
-import {bindSourceMvpReview} from '../copilot.ts';
-import {scopeVerifierArchitecture} from '../architecture.ts';
-import {repairReviewInstructions,sourceRepairReview} from '../source-repair-review.ts';
+import {readInvocationInput,retainInvocationInput} from '../contracts/invocation-input.ts';
+import {bindSourceMvpReview} from '../agents/copilot.ts';
+import {scopeVerifierArchitecture} from '../checks/architecture.ts';
+import {repairReviewInstructions,sourceRepairReview} from '../checks/source-repair-review.ts';
 import {isContributionInput,sourceVerificationInput} from './contribution-context.ts';
 import {bindContributionReview} from './assignments.mjs';
-import {fileScopeImpact} from '../change-impact.ts';
+import {fileScopeImpact} from '../checks/change-impact.ts';
+import {reviewGuideSection} from '../checks/review-guide.ts';
 
 export async function prepareSourceVerification(invocation,context,sourceMvp,contribution){
   try{
@@ -14,7 +15,8 @@ export async function prepareSourceVerification(invocation,context,sourceMvp,con
        sourceMvp.binding.policyHash!==context.policyHash))throw Error('Source MVP review binding differs from verification context');
     const {stdinArtifact:_,...launch}=invocation;
     const contributions=context.contributions;
-    const {rejectedReview,...current}=context;
+    // The guide is Verifier input read here at review time, not part of the recorded candidate context.
+    const {rejectedReview,reviewGuide,...current}=context;
     const repairReview=rejectedReview&&await sourceRepairReview(invocation.cwd,current.candidate,rejectedReview);
     // The Verifier answers only for the invariants in the scope of the candidate it judges.
     const read=readInvocationInput(invocation);
@@ -23,13 +25,18 @@ export async function prepareSourceVerification(invocation,context,sourceMvp,con
     const bound=sourceMvp?bindSourceMvpReview(original??'',sourceMvp.binding,sourceMvp.acceptance):original;
     const instructions=repairReview?repairReviewInstructions:context.reconciledReview?
       'Use reconciledReview as prior independent evidence. Inspect the target and candidate deltas and their effect on the accepted requirements. Return a current verdict for the bound candidate and base.':undefined;
-    const guidance=[instructions,
+    const guide=reviewGuide&&reviewGuideSection(invocation.cwd,context.base);
+    const guidance=[instructions,guide,
       context.narrowedAcceptance?'Use narrowedAcceptance as the current acceptance. For each item, in order, report met and a note with evidence from this candidate.':undefined,
       contribution?'For each finding, cite where the fix belongs as a repository-relative file:line. Put supporting locations in evidence.':undefined].filter(Boolean);
     const stdin=sourceVerificationInput(guidance.length?(bound??'')+'\n\n'+guidance.join('\n\n'):bound,
       contributions,{...current,impact:fileScopeImpact(current.impact,current.lessonScopeExempt),
         contributions,...(repairReview?{repairReview}:{})});
-    return retainInvocationInput({...launch,stdin});
+    // The Verifier reads the logs, coverage and running-app evidence of these checks, which lie outside its worktree.
+    const checkOutput=[...new Set((context.checks??[]).map(check=>check.directory).filter(Boolean))];
+    const sources=launch.mvpReadSources;
+    return retainInvocationInput({...launch,stdin,...(checkOutput.length?{mvpReadSources:{...sources,
+      directories:[...new Set([...sources?.directories??[],...checkOutput])]}}:{})});
   }catch(error){return {finding:`Source verifier input is unresolved: ${error.message}`};}
 }
 

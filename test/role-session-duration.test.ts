@@ -7,8 +7,8 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {setTimeout} from 'node:timers/promises';
 import {test} from 'node:test';
-import {invocationTimeouts} from '../src/timeouts.ts';
-import {HerdrAdapter} from '../src/herdr.ts';
+import {invocationTimeouts} from '../src/platform/timeouts.ts';
+import {HerdrAdapter} from '../src/agents/herdr.ts';
 
 test('role sessions have no default elapsed-time cutoff while explicit limits and command bounds remain available',()=>{
  const defaults=invocationTimeouts({});

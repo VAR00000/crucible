@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
@@ -9,16 +9,16 @@ import {tmpdir} from 'node:os';
 import {delimiter,join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {Context} from '@temporalio/activity';
-import {backendIntakeCommand} from '../src/backend-command.ts';
-import {codexPermissionFingerprint} from '../src/codex-permissions.ts';
-import {dashboardCredentials,ownerKey} from '../src/dashboard-auth.ts';
-import {HerdrAdapter,type Invocation} from '../src/herdr.ts';
-import {loadProject} from '../src/project.ts';
+import {backendIntakeCommand} from '../src/agents/backend-command.ts';
+import {codexPermissionFingerprint} from '../src/agents/codex-permissions.ts';
+import {dashboardCredentials,ownerKey} from '../src/platform/dashboard-auth.ts';
+import {HerdrAdapter,type Invocation} from '../src/agents/herdr.ts';
+import {loadProject} from '../src/project/project.ts';
 import {FactoryStore,type Intake} from '../src/store.ts';
-import {hashSuperagentToken} from '../src/superagent-queue.ts';
-import {ensureTemporalRoute} from '../src/temporal-route.ts';
-import {planningQuestionNotice,planningWatchHold} from '../src/watch-events.ts';
-import {ownerRound} from '../src/intake-workflow.ts';
+import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
+import {ensureTemporalRoute} from '../src/project/temporal-route.ts';
+import {planningQuestionNotice,planningWatchHold} from '../src/superagent/watch-events.ts';
+import {ownerRound} from '../src/work/intake-workflow.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {cliDouble,fixture,fixtureGit,limits} from './superagent-fixture.ts';
 
@@ -36,13 +36,14 @@ function startFixture(t:TestContext,settings:Record<string,unknown>={}){
   writeFileSync(request,'Use JSON.');
   writeFileSync(brief,JSON.stringify({outcome:'Use JSON.',acceptance:['The response is JSON.']}));
   const token='sa_'+randomBytes(32).toString('base64url'),name='lookout';
-  queue.installSuperagent({name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits});
+  // No test here waits a claim out, and a loaded Windows runner spends more than the fixture's 5 s lease between a claim and its check (#968).
+  queue.installSuperagent({name,tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits,leaseMs:120_000});
   const tracker=fakeTrackerTools(state);
   const run=cliDouble(state,{
     './backend-model-inspection.ts':`export async function inspectBackendModels(){ throw Error('Unexpected provider probe'); }`,
     './temporal-delegation.ts':`
       import {appendFileSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
-      import {openTickets} from ${JSON.stringify(new URL('../src/tickets.ts',import.meta.url).href)};
+      import {openTickets} from ${JSON.stringify(new URL('../src/work/tickets.ts',import.meta.url).href)};
       export function assertIntakeTarget(){}
       export async function processTemporalConsoleTurn(store,_state,id){
         const intake=store.intake(id);
@@ -159,7 +160,7 @@ test('superagent start uses the registered project file and refuses caller copie
   assert.equal(existsSync(f.dispatch),false);
 });
 
-test('a project start grant binds the effective tracker, architecture rules and triage auto-apply',t=>{
+test('a project start grant binds the effective tracker, architecture rules and triage settings',t=>{
   const f=startFixture(t,{architecture:{rules:'rules.md'}}),rule=join(f.repo,'rules.md');
   writeFileSync(rule,'Keep the API stable.');
   writeFileSync(join(f.repo,'other.md'),'Do not read this alternate rules file.');
@@ -169,7 +170,7 @@ test('a project start grant binds the effective tracker, architecture rules and 
   f.refuse(f.submit,/worker permissions changed/i);
   f.configure({architecture:{rules:'other.md'}});
   f.refuse(f.intake,/worker permissions changed/i);
-  f.configure({triage:{autoApply:true}});
+  f.configure({triage:{narrowingRounds:3}});
   f.refuse(f.submit,/worker permissions changed/i);
   f.configure();
   writeFileSync(rule,'A changed house rule.');
@@ -178,17 +179,13 @@ test('a project start grant binds the effective tracker, architecture rules and 
   f.git('remote','set-url','origin','https://github.com/acme/other.git');
   f.refuse(f.submit,/worker permissions changed/i);
   f.git('remote','set-url','origin','https://github.com/acme/widgets.git');
-  const global=join(f.state,'crucible','config.json');
-  mkdirSync(join(f.state,'crucible'));
-  writeFileSync(global,JSON.stringify({version:1,triage:{autoApply:true}}));
-  f.refuse(f.submit,/worker permissions changed/i);
   assert.deepEqual(f.store.intakes(),[]);
   assert.deepEqual(f.tracker.calls(),[]);
-  assert.notEqual(f.grant().permissionsHash,original.permissionsHash);
+  assert.equal(f.grant().permissionsHash,original.permissionsHash,'restoring the project file restores the approved policy');
   const result=f.run(f.submit,f.name);
   assert.equal(result.status,0,result.stderr);
   assert.deepEqual(f.store.intakes()[0]?.temporalProject?.tracker,{type:'github',repo:'acme/widgets'});
-  assert.deepEqual(f.store.intakes()[0]?.temporalProject?.triage,{autoApply:true});
+  assert.deepEqual(f.store.intakes()[0]?.temporalProject?.triage,{autoApply:false});
   assert.equal(f.tracker.calls().filter(call=>call.args.includes('create')).length,1);
 });
 
@@ -355,8 +352,8 @@ test('checks declared by the project\'s own delivered setup ticket carry a boots
   const delivered=commitProjectFile(f,'Declare checks');
   assert.equal(registration().status,'missing');
   assert.match(registration().reason,/stale: checks/);
-  assert.match(registration().reason,/Superagent page.*or with crucible superagent permissions lookout --grant start/s);
-  f.refuse(f.intake,/checks changed.*Superagent page/s);
+  assert.match(registration().reason,/owner can re-approve with crucible superagent permissions lookout --grant start/s);
+  f.refuse(f.intake,/checks changed.*re-approve with crucible superagent permissions/s);
   // A ticket that is not the Crucible-assigned setup ticket, or not delivered, does not count.
   const goal=f.store.createIntake(f.original.id,'Set up the project.');
   const setupItem={key:'gate-setup',gateSetup:true as const,outcome:'Set up project checks',acceptance:[],covers:[],dependencies:[]};
@@ -376,7 +373,7 @@ test('checks declared by the project\'s own delivered setup ticket carry a boots
   f.configure({checks:declared,bootstrap:undefined});
   assert.equal(registration().status,'done');
   // The next start capture stores the carried grant once (the CLI's intake and submit go through it).
-  const {captureSuperagentStart}=await import('../src/superagent-start.ts');
+  const {captureSuperagentStart}=await import('../src/superagent/superagent-start.ts');
   const localAppData=process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA=f.state;
   try{
@@ -426,7 +423,7 @@ test('a bootstrap carry-over never stores a grant whose worker permissions also 
   const commit=commitProjectFile(f,'Declare checks and change permissions');
   f.store.claimTicket({intake:goal.id,outcome:'gate-setup',title:'Set up',reason:'local',
     settlement:{outcome:'Delivered',commit,closed:true,at:new Date().toISOString()}} as never);
-  const {captureSuperagentStart}=await import('../src/superagent-start.ts');
+  const {captureSuperagentStart}=await import('../src/superagent/superagent-start.ts');
   const localAppData=process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA=f.state;
   try{
@@ -654,7 +651,7 @@ test('the owner starting a settled plan resolves the planning event a superagent
   const brief=()=>JSON.parse(f.run(['superagent','brief',event,'--json'],f.name).stdout);
   assert.equal(brief().handled,false);
   // A start that is refused answers nothing, so the claim stays with the superagent.
-  const {ownerStartsPlan}=await import('../src/superagent-actions.ts');
+  const {ownerStartsPlan}=await import('../src/superagent/superagent-actions.ts');
   await assert.rejects(ownerStartsPlan(f.state,f.store,plan.id,false,async()=>{throw Error('Temporal route changed during admission');}),/route changed/);
   assert.equal(brief().handled,false);
   assert.equal(f.queue.superagents.snapshot().events.find(item=>item.event.id===event)?.claim?.name,f.name);
@@ -673,7 +670,7 @@ test('the owner starting a settled plan resolves the planning event a superagent
 test('planning start refuses a stale grant, another credential and a scoped watcher',async t=>{
   const f=startFixture(t);
   const grant=f.grant();
-  const {holdsAdmittingStartGrant}=await import('../src/superagent-start.ts');
+  const {holdsAdmittingStartGrant}=await import('../src/superagent/superagent-start.ts');
   const credential=f.queue.superagents.credential(f.name).credential;
   const actor={name:f.name,run:randomUUID(),credential};
   const root=f.store.createIntake(f.original.id,'Use JSON.',{project:loadProject(f.config),backend:null,
@@ -702,7 +699,7 @@ test('planning start refuses a stale grant, another credential and a scoped watc
     holdType:'planning',hold:planningWatchHold(settled.id,index,settled.messages[index]!.content),
     event:{kind:'needs-owner',project:settled.project,goal:settled.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
   const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===settled.id)!.event.id;
-  const {superagentBrief}=await import('../src/superagent-brief.ts');
+  const {superagentBrief}=await import('../src/superagent/superagent-brief.ts');
   const offers=async(scope?:{project?:string;goal?:string})=>(await superagentBrief(f.state,f.queue.superagents,event,actor,scope))
     .commands.some(command=>command.startsWith('crucible superagent answer '+event));
   assert.equal(await offers(),true);
@@ -789,6 +786,42 @@ test('a settled plan started with delegated owner authority is attributed to the
   assert.match(f.run(['superagent','log']).stdout,new RegExp(`${f.name} as owner start \\(handled\\) ${event}`));
 });
 
+// Live run, day 6: "Only plan this, do not start it: I will start it myself" was started by the superagent once the plan had settled.
+test('a plan the owner kept back is not started by a superagent\'s answer, only on the owner\'s word (#1125)',t=>{
+  const f=startFixture(t);
+  const granted=f.run(['superagent','permissions',f.name,'--grant','owner','--project','sample']);
+  assert.equal(granted.status,0,granted.stderr);
+  const draft=f.store.createIntake(f.original.id,'Use YAML. Only plan this, do not start it.',{project:loadProject(f.config),backend:null});
+  const plan=f.store.updateIntake(draft.id,draft.revision,{pending:false,ready:true,start:false,planOnly:true,
+    brief:{outcome:'Use YAML.',acceptance:['The response is YAML.'],dependencies:[]},
+    messages:[...draft.messages,{role:'assistant',content:'Plan ready, not started.',ownerPending:true}]});
+  const index=plan.messages.length-1;
+  f.queue.observe({time:new Date().toISOString(),complete:true,active:[plan.id],uncertain:[],candidates:[{key:'kept',stable:true,
+    holdType:'planning',hold:planningWatchHold(plan.id,index,plan.messages[index]!.content),
+    event:{kind:'needs-owner',project:plan.project,goal:plan.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
+  const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===plan.id)!.event.id;
+  assert.equal(f.run(['superagent','claim',event],f.name).status,0);
+  const brief=JSON.parse(f.run(['superagent','brief',event,'--json'],f.name).stdout);
+  assert.ok(!brief.commands.some((command:string)=>command.startsWith('crucible superagent answer ')),JSON.stringify(brief.commands));
+  assert.match(brief.ruling,new RegExp(`kept its start.*crucible delegate ${plan.id} ${plan.revision} --as ${f.name}`));
+  const file=join(f.state,'start.json');
+  writeFileSync(file,JSON.stringify({decision:'start',reason:'The goal it waited for is delivered.'}));
+  const refused=f.run(['superagent','answer',event,file,'--json'],f.name);
+  assert.equal(refused.status,1,refused.stdout);
+  assert.match(refused.stderr,/The owner asked for this plan only and kept its start/);
+  assert.deepEqual([f.store.intake(plan.id).messages.length,f.store.intake(plan.id).start],[plan.messages.length,false]);
+  // The same words sent as a reply under owner authority do not start it either.
+  const words=join(f.state,'start.txt');
+  writeFileSync(words,'start');
+  const replied=f.run(['intake',f.config,words,plan.id],f.name);
+  assert.equal(replied.status,1,replied.stdout);
+  assert.match(replied.stderr,/The owner asked for this plan only and kept its start/);
+  assert.equal(f.store.intake(plan.id).revision,plan.revision);
+  // The person told the chat to start it.
+  const started=f.run(['delegate',plan.id,String(plan.revision)],f.name);
+  assert.equal(started.status,0,started.stderr);
+});
+
 // #826 (public #37 comment): the owner can delegate owner authority to a named identity, per project or for every project.
 test('owner authority delegated to a superagent runs goal commands under --as, inside its projects only',t=>{
   const f=startFixture(t);
@@ -800,7 +833,7 @@ test('owner authority delegated to a superagent runs goal commands under --as, i
   f.refuse(['project','archive','sample'],/Missing permission 'owner'.*--grant owner \[--project <id>\]/s);
   const missing=f.run(['superagent','permissions',f.name,'--grant','owner','--project','missing']);
   assert.equal(missing.status,1);
-  assert.match(missing.stderr,/No registered project has the id missing/);
+  assert.match(missing.stderr,/No registered project has the ID missing/);
   assert.ok(permissions('--grant','owner','--project','sample').includes('owner'));
   assert.deepEqual(f.queue.superagents.get(f.name).ownerProjects,['sample']);
   // An id that also names a folder beside the command is still an id (#828).
@@ -858,7 +891,7 @@ test('feature delivery follows an approved branch across intake, submit and publ
   f.git('add','crucible.json');
   f.git('commit','-m','Approve delivery namespaces');
   const grant=f.grant();
-  const {GitDelivery}=await import('../src/git.ts');
+  const {GitDelivery}=await import('../src/project/git.ts');
   const git=new GitDelivery(),main=f.store.project('sample'),base=await git.target(main);
   const admit=(command:string[],branch:string)=>{
     const result=f.run([...command,'--delivery-branch',branch],f.name);
@@ -919,6 +952,11 @@ test('feature delivery refuses unapproved, stale, redirected, divergent and poli
   reject('feature/dangling',/symbolic|direct branch/i);
   reject('feature/old',/main changed crucible\.json since feature\/old forked from it\. Merge main into feature\/old/);
   reject('feature/policy',/ARCHITECTURE.md/);
+  // Without the setting the owner reads which line to add to which file, never a prefix that the setting refuses (day 6 live run).
+  f.configure({deliveryBranches:undefined});
+  f.grant();
+  reject('feature/geometry',/delivers only to main\. To allow feature\/geometry, add "deliveryBranches": \["feature\/\*"\] to .*crucible\.json and commit it/);
+  for(const branch of ['geometry','factory/geometry','feature/x.lock'])reject(branch,/^(?!.*"deliveryBranches").*Choose a delivery branch/s);
   f.configure({deliveryBranches:['feature/*','new/*']});
   reject('new/test',/worker permissions changed/i);
   assert.equal(existsSync(join(f.repo,'.git','refs','heads','new','test')),false);
@@ -937,7 +975,7 @@ test('feature delivery keeps a branch behind the integration tip at its fork poi
   f.git('add','other.txt');
   f.git('commit','-m','Main moves on');
   f.grant();
-  const {GitDelivery}=await import('../src/git.ts');
+  const {GitDelivery}=await import('../src/project/git.ts');
   const git=new GitDelivery(),fork=(await git.command(f.repo,'rev-parse','feature/behind')).trim();
   const result=f.run([...f.submit,'--delivery-branch','feature/behind'],f.name);
   assert.equal(result.status,0,result.stderr);
@@ -955,8 +993,8 @@ test('a refused request removes the delivery branch it created, and the store tr
   const f=startFixture(t,{deliveryBranches:['feature/*']});
   f.git('add','crucible.json');
   f.git('commit','-m','Approval base');
-  const {GitDelivery}=await import('../src/git.ts');
-  const {deliveryProject,discardCreatedDelivery,retainCreatedDelivery}=await import('../src/delivery-branch.ts');
+  const {GitDelivery}=await import('../src/project/git.ts');
+  const {deliveryProject,discardCreatedDelivery,retainCreatedDelivery}=await import('../src/project/delivery-branch.ts');
   const git=new GitDelivery(),project=loadProject(f.config);
   const created=await deliveryProject(f.store,project,'feature/refused');
   assert.ok(await git.featureHead(f.repo,'feature/refused'));
@@ -1039,7 +1077,7 @@ test('a legacy start grant without a snapshot recovers the approved checks from 
 test('a delivery that changes the checks queues a stale start grant notice and records its passing checks for setup status (#52)',async t=>{
   const f=startFixture(t);
   f.grant();
-  const {settleTicket}=await import('../src/tickets.ts');
+  const {settleTicket}=await import('../src/work/tickets.ts');
   const goal=f.store.createIntake(f.original.id,'Add lint.');
   f.store.claimTicket({intake:goal.id,outcome:'feature',title:'Add lint',reason:'local'});
   f.configure({checks:[...f.original.checks,lintCheck]});
@@ -1049,7 +1087,7 @@ test('a delivery that changes the checks queues a stale start grant notice and r
   assert.equal(rest.length,0);
   assert.equal(notice.recipient,f.name);
   assert.equal(notice.kind,'escalation');
-  assert.match(notice.reason,/start grant for lookout is now stale.*lint added.*Superagent page.*--grant start --project 'sample'/s);
+  assert.match(notice.reason,/start grant for lookout is now stale.*lint added.*re-approve with crucible superagent permissions lookout --grant start --project 'sample'/s);
   // Settling again, or delivering a goal that leaves the checks alone, adds nothing.
   await settleTicket(f.store,goal.id,'feature',{outcome:'Delivered',commit});
   assert.equal(watchEvents(f.state).length,1);
@@ -1066,6 +1104,35 @@ test('a delivery that changes the checks queues a stale start grant notice and r
   assert.equal(status.checks.status,'done',JSON.stringify(status.checks));
   assert.deepEqual(status.checks.unverified,[]);
   assert.equal(status.readiness.find((row:{kind:string})=>row.kind==='checks').status,'done');
+});
+
+test('approving a stale start grant again settles every notice up to the approved checks, and so does a delivery that restores them (#1018)',async t=>{
+  const f=startFixture(t);
+  f.grant();
+  const {settleTicket}=await import('../src/work/tickets.ts'),{WatchQueue}=await import('../src/superagent/watch-queue.ts');
+  const deliver=async(name:string,checks:typeof f.original.checks)=>{
+    const goal=f.store.createIntake(f.original.id,name);
+    f.store.claimTicket({intake:goal.id,outcome:'feature',title:name,reason:'local'});
+    f.configure({checks});
+    await settleTicket(f.store,goal.id,'feature',{outcome:'Delivered',commit:commitProjectFile(f,name)});
+  };
+  const queue=new WatchQueue(f.state);
+  try{
+    const open=()=>queue.superagents.snapshot().events.filter(item=>item.event.grantHolder===f.name&&item.status!=='handled').map(item=>item.event.id);
+    // Two deliveries change the checks before the owner acts: the approval covers the second state, which settles both notices.
+    await deliver('Add lint',[...f.original.checks,lintCheck]);
+    await deliver('Rename lint',[...f.original.checks,{...lintCheck,name:'style'}]);
+    assert.equal(open().length,2);
+    // A delivery the approved project file does not show yet keeps its own notice.
+    queue.noticeStaleStartGrant({id:'later-checks',superagent:f.name,project:f.original.id,goal:'g',reason:'Stale.',checksHash:'later'});
+    f.grant();
+    assert.deepEqual(open(),['later-checks']);
+    await deliver('Drop lint',f.original.checks);
+    assert.equal(open().length,2);
+    // Back to the approved checks: nothing is stale any more.
+    await deliver('Restore lint',[...f.original.checks,{...lintCheck,name:'style'}]);
+    assert.deepEqual(open(),[]);
+  }finally{queue.close();}
 });
 
 test('checks that have not run say what verification is asked for and the readiness row agrees (#52)',t=>{
@@ -1085,7 +1152,7 @@ test('the resume digest names which check changed for a stale start grant (#52, 
   const f=startFixture(t,{checks:[{name:'test',executable:'npm',args:['test']}]});
   f.grant();
   f.configure({checks:[{name:'test',executable:'npm',args:['run','test:fast']},{name:'lint',executable:'npm',args:['run','lint']}]});
-  const {completeResumeDigest}=await import('../src/superagent-resume-sources.ts');
+  const {completeResumeDigest}=await import('../src/superagent/superagent-resume-sources.ts');
   const digest=await completeResumeDigest(f.state,f.queue.resumeDigest(f.name),f.queue.superagents.get(f.name).startGrants);
   assert.equal(digest.ownerBlockers.length,1);
   assert.match(digest.ownerBlockers[0]!.detail,/stale \(checks \(test command npm test -> npm run test:fast; lint added \(npm run lint\)\)\)/);
@@ -1096,7 +1163,7 @@ test('the resume digest names which check changed for a stale start grant (#52, 
 // A delivery that changes them makes the grant stale, unless the grant was approved while the project was a bootstrap repository and the
 // change is the project's own delivered setup ticket (#42). These replay the delivery through the real Git publication.
 async function deliverLint(f:ReturnType<typeof startFixture>,{checkedOut=true}={}){
-  const {GitDelivery}=await import('../src/git.ts');
+  const {GitDelivery}=await import('../src/project/git.ts');
   commitProjectFile(f,'Configure');
   const project={repo:f.repo,target:'main'},delivery=new GitDelivery();
   const base=await delivery.target(project);
@@ -1270,7 +1337,7 @@ test('a self-approval notice with a long weakened list can still be acknowledged
 });
 
 test('weakened checks are described by the self-approval comparison, and tightening or adding is not weakening (#67)',async()=>{
-  const {selfApprovalWeakening}=await import('../src/self-approval.ts');
+  const {selfApprovalWeakening}=await import('../src/checks/self-approval.ts');
   const base={cleanChecks:true,timeout:1,checks:[selfCheck('test',{mutation:{maxSurvivors:1},coverage:{report:'r',minLines:50,baseline:'b'}})] as never[]};
   const tighter={...base,checks:[selfCheck('test',{mutation:{maxSurvivors:0},coverage:{report:'r',minLines:60,minBranches:10,baseline:'b'}}),selfCheck('extra')] as never[],timeout:5};
   assert.deepEqual(selfApprovalWeakening(base as never,tighter as never),[]);

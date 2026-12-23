@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {nativeStopContinuation} from '../../src/native-journal.ts';
+import {nativeStopContinuation} from '../../src/agents/native-journal.ts';
 type Event={id?:string;type:string;agentId?:string;data:any};
 type Expected={job:string;candidate:string;fingerprint:string;input:{id:string;event?:string;prompt:string}};
 export function copilotForegroundReplyRendered(text:string,screen:string,copies=1){

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadProject } from '../src/project.ts';
-import { combineFirstPasses } from '../src/temporal/invocation-workflow.ts';
+import { loadProject } from '../src/project/project.ts';
+import {combineFirstPasses} from '../src/temporal/ticket-decisions.ts';
 
 // The signed verdict stays byte-identical to what the Verifier wrote; a missing second opinion is reported beside it.
 test('an unavailable extra pass leaves the passing verdict untouched and is reported beside it', () => {

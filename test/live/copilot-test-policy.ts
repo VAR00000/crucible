@@ -1,17 +1,17 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {readFileSync,existsSync,realpathSync} from 'node:fs';
 import {join,dirname,isAbsolute,resolve,win32} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {QUALIFIED_BACKEND_VERSIONS} from '../../src/backend-preflight.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {inspectWorkerJob} from '../../src/windows-job.ts';
+import {QUALIFIED_BACKEND_VERSIONS} from '../../src/agents/backend-preflight.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../../src/platform/windows-job.ts';
 import {publicPolicyDigest} from './public-provider-policy.ts';
 import {assertCopilotSettingsPreserved,type CopilotSettingsSnapshot} from './copilot-settings.ts';
-import type {Invocation} from '../../src/herdr.ts';
-import {isNativeSessionUuid} from '../../src/native-model.ts';
+import type {Invocation} from '../../src/agents/herdr.ts';
+import {isNativeSessionUuid} from '../../src/agents/native-model.ts';
 import {assertTestLaunch,assertTestModelTree} from './model-policy.ts';
 
 export interface CopilotTestPolicy {
@@ -46,7 +46,7 @@ export function readCopilotTestPolicy(executable:string,proofFile:string):Copilo
  const installed=join(home,'installed-plugins/_direct/test-model-policy'),plugin=join(policyRoot,'test-model-policy');
  const files=[proofFile,join(plugin,'plugin.json'),join(plugin,'com.github.copilot/extensions/test-model-policy/extension.mjs'),
   join(installed,'plugin.json'),join(installed,'com.github.copilot/extensions/test-model-policy/extension.mjs'),
-  fileURLToPath(new URL('../../src/test-model.ts',import.meta.url)),fileURLToPath(new URL('./model-policy.ts',import.meta.url)),fileURLToPath(new URL('./copilot-settings.ts',import.meta.url)),fileURLToPath(import.meta.url)]
+  fileURLToPath(new URL('../../src/install/test-model.ts',import.meta.url)),fileURLToPath(new URL('./model-policy.ts',import.meta.url)),fileURLToPath(new URL('./copilot-settings.ts',import.meta.url)),fileURLToPath(import.meta.url)]
   .map(path=>({path,sha256:publicPolicyDigest(path)}));
  const policy={executable,sha256:proof.executableHash,home,app,policyRoot,files,userSettings:json(join(policyRoot,'baseline.json')).userSettings};
  assertCopilotTestPolicy(policy);return policy;

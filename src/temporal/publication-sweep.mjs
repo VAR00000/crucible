@@ -1,12 +1,12 @@
 import {existsSync, readFileSync, realpathSync} from 'node:fs';
 import {join, relative, sep} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {setTimeout as delay} from 'node:timers/promises';
 import {isDeepStrictEqual} from 'node:util';
-import {GitDelivery} from '../git.ts';
-import {canonicalPath, samePath, stateLocation} from '../path-identity.ts';
+import {GitDelivery} from '../project/git.ts';
+import {canonicalPath, samePath, stateLocation} from '../platform/path-identity.ts';
 import {FactoryStore} from '../store.ts';
 import {recordPublicationOutcome} from './publication-ownership.mjs';
+import {retryLocked} from '../platform/repository-lock.ts';
 import {temporalWorkerAddress} from './worker-connection.mjs';
 
 // Release 7 reservations recorded the author's directory but no workflow identity.
@@ -44,23 +44,17 @@ async function closedPublicationStatus(client,goal){
   }catch{/* An unavailable readback cannot establish that the holder ended. */}
 }
 
-async function retryPublicationLock(database,operation,signal){
+/** Wait for the repository lock without blocking its holder, also on connections with a synchronous busy timeout. */
+export async function retryPublicationLock(database,operation,signal,waitMs){
   const {timeout}=database.prepare('PRAGMA busy_timeout').get();
-  const deadline=Date.now()+5000;
-  for(let backoff=25;;backoff=Math.min(backoff*2,500)){
-    signal?.throwIfAborted();
-    try{
-      // Yield between attempts even on connections with a synchronous busy timeout.
-      if(timeout)database.exec('PRAGMA busy_timeout=0');
-      try{return operation();}
-      finally{if(timeout)database.exec(`PRAGMA busy_timeout=${timeout}`);}
-    }catch(error){
-      const code=error?.errcode&255,remaining=deadline-Date.now();
-      if((code!==5&&code!==6)||remaining<=0)throw error;
-      await delay(Math.min(backoff,remaining),undefined,{signal});
-    }
-  }
+  return retryLocked(()=>{
+    if(timeout)database.exec('PRAGMA busy_timeout=0');
+    try{return operation();}
+    finally{if(timeout)database.exec(`PRAGMA busy_timeout=${timeout}`);}
+  },signal,waitMs);
 }
+
+export const beginPublication=(database,signal,waitMs)=>retryPublicationLock(database,()=>database.exec('BEGIN IMMEDIATE'),signal,waitMs);
 
 export async function sweepClosedPublication(database,client,stateFile,signal){
   if(!client)return;

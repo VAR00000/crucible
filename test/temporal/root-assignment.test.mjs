@@ -1,5 +1,5 @@
 import '../require-harness.ts';
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import {caseOutcome} from '../case-fixture.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -11,20 +11,20 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { captureInstructions } from '../../src/engineering-skills.ts';
-import { GitDelivery } from '../../src/git.ts';
-import { HerdrAdapter } from '../../src/herdr.ts';
-import { prepareProject } from '../../src/startup.ts';
+import { captureInstructions } from '../../src/contracts/engineering-skills.ts';
+import { GitDelivery } from '../../src/project/git.ts';
+import { HerdrAdapter } from '../../src/agents/herdr.ts';
+import { prepareProject } from '../../src/project/startup.ts';
 import { assignmentFingerprint } from '../../src/temporal/assignment-client.ts';
 import { FactoryStore } from '../../src/store.ts';
-import { readInvocationInput } from '../../src/invocation-input.ts';
+import { readInvocationInput } from '../../src/contracts/invocation-input.ts';
 import { captureGoalManifest, prepareAggregateGoalReview, prepareGoalOutcome, readAggregateGoalReview, readGoalPlan } from '../../src/temporal/goal-preparation.ts';
 import { delegateTemporalIntake } from '../../src/temporal/delegate-intake.mjs';
 import { prepareRootAssignment } from '../../src/temporal/root-assignment.ts';
 import { prepareAssignments } from '../../src/temporal/assignments.mjs';
-import { evaluateMvpHook } from '../../src/mvp-hook.ts';
-import { suppliedAssignment } from '../../src/invariant-verdict.ts';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import { evaluateMvpHook } from '../../src/guard/mvp-hook.ts';
+import { suppliedAssignment } from '../../src/checks/invariant-verdict.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 

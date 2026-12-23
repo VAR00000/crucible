@@ -1,8 +1,8 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {classRepairInstruction,lessonInstruction} from '../src/findings-ledger.ts';
-import {eligibleNarrowing,nextLoopAction,type LoopAction} from '../src/loop-controller.ts';
+import {classRepairInstruction,lessonInstruction} from '../src/checks/findings-ledger.ts';
+import {eligibleNarrowing,nextLoopAction,type LoopAction} from '../src/work/loop-controller.ts';
 
 type Inputs=Parameters<typeof nextLoopAction>[0];
 

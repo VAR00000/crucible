@@ -6,8 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {test,type TestContext} from 'node:test';
-import {repositoryProjectFile} from '../src/backend-config.ts';
-import {projectFileName} from '../src/project.ts';
+import {repositoryProjectFile} from '../src/agents/backend-config.ts';
+import {projectFileName} from '../src/project/project.ts';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 

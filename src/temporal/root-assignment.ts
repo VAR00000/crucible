@@ -1,24 +1,26 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { ApplicationFailure } from '@temporalio/activity';
-import { prototypeBootstrapRefusal } from '../prototype-delivery.ts';
-import { PROTOTYPE_BOOTSTRAP_REFUSED } from '../temporal-evidence-signatures.ts';
-import {suppliesScopedInvariants} from '../invariant-verdict.ts';
-import {readInvocationInput} from '../invocation-input.ts';
+import { prototypeBootstrapRefusal } from '../project/prototype-delivery.ts';
+import { PROTOTYPE_BOOTSTRAP_REFUSED } from '../contracts/temporal-evidence-signatures.ts';
+import {suppliesScopedInvariants} from '../checks/invariant-verdict.ts';
+import {currentRuleNumbers,numberedRules,ruleNames} from '../checks/architecture.ts';
+import {reviewGuideAt} from '../checks/review-guide.ts';
+import {readInvocationInput} from '../contracts/invocation-input.ts';
 import { dirname, join } from 'node:path';
-import { caseTickets, caseWasOverridden } from '../case-dispatch.ts';
-import { backendAgentCommand } from '../backend-command.ts';
-import type { BackendSelection } from '../backend-config.ts';
-import { briefCaseList, closedCaseBlock, formatCaseBlock, omitCaseBlocks } from '../closed-cases.ts';
-import { factoryWorkspaceBranch, GitDelivery } from '../git.ts';
-import type { GoalRoleInvocationIds } from '../native-model.ts';
-import type { Invocation } from '../herdr.ts';
-import { validateSourceArtifact } from '../issues.ts';
-import { validatePlan } from '../planning.ts';
-import { bootstrapAcceptance, missingChecks, type Project } from '../project.ts';
-import { roleInvocationPolicy } from '../role-invocation-policy.ts';
-import { supplyTemporalEvidenceReader, type RecoveryReaderBinding } from '../recovery-evidence.ts';
+import { caseTickets, caseWasOverridden } from '../checks/case-dispatch.ts';
+import { backendAgentCommand } from '../agents/backend-command.ts';
+import type { BackendSelection } from '../agents/backend-config.ts';
+import { briefCaseList, closedCaseBlock, formatCaseBlock, omitCaseBlocks } from '../checks/closed-cases.ts';
+import { factoryWorkspaceBranch, GitDelivery } from '../project/git.ts';
+import type { GoalRoleInvocationIds } from '../agents/native-model.ts';
+import type { Invocation } from '../agents/herdr.ts';
+import { validateSourceArtifact } from '../project/issues.ts';
+import { validatePlan } from '../work/planning.ts';
+import { bootstrapAcceptance, missingChecks, type Project } from '../project/project.ts';
+import { roleInvocationPolicy } from '../guard/role-invocation-policy.ts';
+import { supplyTemporalEvidenceReader, type RecoveryReaderBinding } from '../checks/recovery-evidence.ts';
 import type { AgreedDocument, Intake, Job } from '../store.ts';
-import { invocationTimeouts } from '../timeouts.ts';
+import { invocationTimeouts } from '../platform/timeouts.ts';
 import type { invocationProof } from './workflows.ts';
 
 interface RootAssignment {
@@ -33,9 +35,10 @@ interface RootAssignment {
   roleIds?: GoalRoleInvocationIds;
   remainingAcceptance?:string[];
   ticketSource?: Job['ticketSource'];
+  ownerRequest?: Job['ownerRequest'];
 }
 
-export {bootstrapAcceptance} from '../project.ts';
+export {bootstrapAcceptance} from '../project/project.ts';
 
 const SEED_MESSAGE = 'Record the architecture agreed at intake';
 /**
@@ -67,6 +70,14 @@ export async function seedAgreedDocuments(git: GitDelivery, path: string, base: 
   return { commit: await git.candidate(path, true), paths };
 }
 
+/** The tickets of the plan that are delivered before `item`, directly or through another ticket. */
+function prerequisites(plan: NonNullable<Intake['plan']>, item: NonNullable<Intake['plan']>[number]) {
+  const found = new Set([item]);
+  for (const {dependencies} of found) for (const other of plan) if (dependencies.includes(other.key)) found.add(other);
+  found.delete(item);
+  return [...found];
+}
+
 // The outer admission path supplies the retained identity and base. Preparation
 // may be repeated before dispatch but cannot rebind an existing worktree.
 export async function prepareRootAssignment(intake: Intake, project: Project, root: RootAssignment): Promise<Parameters<typeof invocationProof>> {
@@ -79,7 +90,7 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
   validatePlan(intake.plan, brief.acceptance);
   const planned = intake.plan?.find(item => item.key === root.planKey);
   if (intake.plan && !planned) throw new Error('Root assignment requires its retained plan key');
-  const {effect: _effect, ...change} = brief;
+  const {effect: _effect, numberedRules: plannedRules, ...change} = brief;
   if ((planned ? planned.prototype : brief.prototype) && project.bootstrap)
     // Retrying cannot change the plan: refuse once, and the goal blocks this ticket with the message.
     throw ApplicationFailure.create({message:prototypeBootstrapRefusal,type:PROTOTYPE_BOOTSTRAP_REFUSED,nonRetryable:true});
@@ -96,14 +107,25 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
   const workspace = await git.create(project, root.id, checkout, root.base);
   const documents = planned ? planned.documents : brief.documents;
   const seeded = await seedAgreedDocuments(git, workspace.path, root.base, documents);
+  // The approved rule can already have new text from this plan: an agreed ARCHITECTURE.md, or a ticket this one waits for.
+  const earlier = planned ? prerequisites(intake.plan!, planned) : [];
+  const rewritten = [planned ?? brief, ...earlier].some(item => item.documents?.some(document => document.path === 'ARCHITECTURE.md'))
+    ? assignment.changesDecision : earlier.flatMap(item => item.changesDecision ?? []);
+  const rules = assignment.changesDecision && plannedRules
+    ? currentRuleNumbers(assignment.changesDecision, plannedRules, numberedRules(workspace.path), rewritten) : undefined;
+  if (rules) assignment.changesDecision = rules.numbers;
+  // A rule that this ticket's own agreed document removes was still there before it.
+  const before = rules?.gone.length ? ruleNames(await git.command(workspace.path, 'show', root.base + ':ARCHITECTURE.md').catch(() => '')) : [];
+  const gone = rules?.gone.filter(name => !before.some(rule => rule.name === name)) ?? [];
   const artifactDirectory = join(root.directory, 'artifacts');
   mkdirSync(artifactDirectory, { recursive: true });
   const job: Job = {
     ...assignment, id: root.id, project: project.id, phase: 'Working', revision: 0, generation: 1, briefRevision: 1,
-    instructions, workspace, artifactDirectory, sources: intake.sources, context: [intake.notes, plannedContext(planned ?? brief)].filter(Boolean).join('\n\n'),
+    instructions, workspace, artifactDirectory, sources: intake.sources, context: [intake.notes, plannedContext(planned ?? brief),
+      ...gone.map(name => `ARCHITECTURE.md no longer has the rule ${name} that this ticket was approved to change. No other rule may change in its place.`)].filter(Boolean).join('\n\n'),
     ...(planned ? {goal: {intake: intake.id, key: planned.key, outcome: brief.outcome, covers: planned.covers,
       acceptance: planned.covers.map(index => ({index, text: brief.acceptance[index]!}))}} : {}),
-    ticketSource: root.ticketSource,
+    ticketSource: root.ticketSource, ownerRequest: root.ownerRequest,
     ...(seeded ? { seededDocuments: seeded } : {}),
     ...(brief.security ? { securityReview: brief.security } : {}),
   };
@@ -145,9 +167,11 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
     if(typeof body==='string')caseList=closedCaseBlock(body);
   }
   const verifier=make('verifier');
+  const reviewGuide=reviewGuideAt(workspace.path,root.base);
   return [make('developer'), [], {
     invocation: verifier, base: root.base, project, repair: true, deliver: true,
     ...(suppliesScopedInvariants(readInvocationInput(verifier)) ? {scopedInvariants: true as const} : {}),
+    ...(reviewGuide ? {reviewGuide} : {}),
     team: { ...resultBrief, project, directory: join(root.directory, 'team'), owner: job.id,
       ...(caseList!==undefined?{caseList}:{}),
       ...(root.workspaceRoot ? {workspaceRoot:root.workspaceRoot} : {}),

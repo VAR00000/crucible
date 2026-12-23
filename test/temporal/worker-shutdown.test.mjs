@@ -10,7 +10,7 @@ import {test} from 'node:test';
 import {Client} from '@temporalio/client';
 import {NativeConnection} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import {HerdrAdapter} from '../../src/herdr.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {service,factoryWorkflows} from './service.mjs';
 

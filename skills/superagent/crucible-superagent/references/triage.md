@@ -23,7 +23,7 @@ From `crucible superagent brief <event> --as <name> --json`:
 
 ## 3. Decide who answers
 
-When a separable part could ship independently and further repairs would delay it, bring the owner a narrowing recommendation while repair is active. Narrowing is an owner action outside the connected chat; the chat cannot run `crucible narrow`. The next eligible rejection brings the request to triage, even below `triage.narrowingRounds`. Send any proposed acceptance deferral to the owner through this path. **Narrow as proposed** appears after independent clearance. The owner approves it for the current brief unless the project authorizes automatic application. Read the objection when review cannot clear it. At delivery, verify the **Narrowed** link and the final Verifier's evidence for each kept criterion on the delivered commit.
+When a separable part could ship independently and further repairs would delay it, bring the owner a narrowing recommendation while repair is active. `crucible narrow` needs owner authority for the project; without it, narrowing is the owner's. The next eligible rejection brings the request to triage, even below `triage.narrowingRounds`. Send any proposed acceptance deferral to the owner through this path. The owner approves **Narrow as proposed** for the current brief, or keeps the acceptance. At delivery, verify the **Narrowed** link and the final Verifier's evidence for each kept criterion on the delivered commit.
 
 - Covered by documents, earlier owner answers, or it only *tightens or clarifies* without changing the product → you answer, and report it.
 - Changes what the product does or how it reads to users (style rules, what gets rejected, what gets shown) and nothing settles it → the human. Give your recommendation and the cost of waiting (which tickets are stuck behind it).
@@ -44,6 +44,6 @@ When the Verifier keeps asking for a failing run that cannot exist, such as for 
 
 ## Timing rules of thumb
 
-- Step in at the **second** repeat of a class. Crucible does the same: a finding the Verifier marks as an undefined term goes to the Orchestrator for a ruling at once, repairs stop at the second rejection of one class at the same spot, and the proposed ruling reaches the owner as a plain three-line card with one recommended action. It is not applied without the owner unless `triage.autoApply` is on. Each extra round costs 15–30 minutes. Before anyone turns `triage.autoApply` on, check `crucible triage report`: it lists proposals that would have applied but the owner refused.
+- Step in at the **second** repeat of a class. Crucible does the same: a finding the Verifier marks as an undefined term goes to the Orchestrator for a ruling at once, repairs stop at the second rejection of one class at the same spot, and the proposed ruling reaches the owner as a plain three-line card with one recommended action. It is never applied without the owner. Each extra round costs 15–30 minutes.
 - One ticket at nine rounds means the brief was wrong. Fix the *next* brief, not just this ticket.
 - A stuck ticket blocks its dependents. Always tell the human what is waiting behind a pending decision.

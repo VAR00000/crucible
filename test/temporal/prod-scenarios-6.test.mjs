@@ -1,10 +1,19 @@
 import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
+import {readFileSync,writeFileSync} from 'node:fs';
+import {dirname,join} from 'node:path';
 import {test} from 'node:test';
-import {hashSuperagentToken,superagentDefaults} from '../../src/superagent-queue.ts';
-import {watchObservation} from '../../src/watch-events.ts';
-import {scenario,withWorker} from './prod-harness.mjs';
+import {Context} from '@temporalio/activity';
+import {assignmentFingerprint} from '../../src/work/assignment-fingerprint.ts';
+import {CostLedger,costLedgerFile,normalizedCostState} from '../../src/checks/cost-budget.ts';
+import {invocationCost} from '../../src/runtime/invocation-cost.ts';
+import {FactoryStore} from '../../src/store.ts';
+import {hashSuperagentToken,superagentDefaults} from '../../src/superagent/superagent-queue.ts';
+import {costBudgetHold} from '../../src/contracts/temporal-evidence-signatures.ts';
+import {watchObservation} from '../../src/superagent/watch-events.ts';
+import {unissuedPlanningTurns} from '../../src/work/unissued-planning-turns.ts';
+import {goAsk,brief,grantedRequest,assertDelivering,scenario,withWorker} from './prod-harness.mjs';
 
 // Production scenarios, continued from prod-scenarios-5.test.mjs.
 
@@ -58,5 +67,145 @@ test('prod scenario: a scoped identity pauses another identity, narrows back wit
     assert.deepEqual(s.queue.superagents.selfApprovalNotices().filter(line=>/Superagent lookout/.test(line)),[]);
     await observe();
     assert.ok(!s.queue.superagents.snapshot().events.some(item=>item.event.kind==='banner'&&/Superagent lookout used owner authority/.test(item.event.detail??'')&&item.status!=='handled'));
+  });
+});
+
+// #1014 (live run, 2026-12-21): a chat whose shell lacked one variable the worker was started with answered a planning question. The refusal
+// left the reply stored, so the goal stayed in planning with nothing running, no Needs you, and an event nobody could claim again.
+test('prod scenario: a planning answer from a shell the worker does not match changes nothing, and the same answer then works',{timeout:300_000},async t=>{
+  const s=await scenario(t);
+  await withWorker(s,async()=>{
+    const {request,route,current}=await grantedRequest(s),before=s.store.intake(request.id);
+    // The worker runs with another default state than the CLI's shell.
+    const own=process.env.CRUCIBLE_DEFAULT_STATE;
+    process.env.CRUCIBLE_DEFAULT_STATE=s.state+'-other';
+    let release;
+    try{release=s.store.claimRunner({...s.binding,identity:'worker'});}
+    finally{if(own===undefined)delete process.env.CRUCIBLE_DEFAULT_STATE;else process.env.CRUCIBLE_DEFAULT_STATE=own;}
+    try{
+      await assert.rejects(s.decide(route,'proceed'),/different native launch environment.*CRUCIBLE_DEFAULT_STATE/s);
+      const reply=await s.run.async(['intake',s.config,s.request,request.id,'--json']);
+      assert.equal(reply.status,1,reply.stdout);
+      assert.match(reply.stderr,/different native launch environment/);
+      assert.deepEqual(s.store.intake(request.id),before,'neither refusal stored a reply');
+      const view=await s.poll();
+      assert.ok(view.needsYou.some(goal=>goal.id===request.id),'the question still waits for its answer');
+    }finally{release();}
+    await s.superagent(['superagent','claim',route]);
+    s.replies.push({message:goAsk,notes:'Use JSON.',brief,ready:true,start:false,ownerPending:true});
+    await s.decide(route,'proceed');
+    await assertDelivering(s,request,current);
+  });
+});
+
+test('prod scenario: a reply whose planning turn never started returns to Needs you after 5 minutes and takes a new reply',{timeout:300_000},async t=>{
+  const s=await scenario(t);
+  await withWorker(s,async()=>{
+    const {request}=await grantedRequest(s),sweep=unissuedPlanningTurns(s.state),at=Date.now();
+    // The command stopped between storing the reply and issuing its turn.
+    const stored=s.store.intake(request.id);
+    s.store.requestIntakeMessage(request.id,'proceed',{revision:stored.revision,backend:stored.temporalBackend});
+    const running=async()=>(await s.poll()).running;
+    assert.ok((await running()).some(goal=>goal.id===request.id&&goal.state==='planning'));
+    assert.deepEqual(sweep(await running(),at),[]);
+    assert.deepEqual(sweep(await running(),at+4*60_000),[]);
+    assert.deepEqual(sweep(await running(),at+5*60_000),[request.id]);
+    const held=(await s.poll()).needsYou.find(goal=>goal.id===request.id);
+    assert.match(held?.question??'',/never started.*Reply again to go on, or discard/);
+    assert.ok(s.planningEvent(request.id),'the owner and the superagent get an event');
+    s.replies.push({message:goAsk,notes:'Use JSON.',brief,ready:true,start:false,ownerPending:true});
+    await s.owner(['intake',s.config,s.request,request.id,'--json']);
+    assert.equal(s.store.intake(request.id).ready,true);
+  });
+});
+
+test('prod scenario: a planning turn whose command stopped while starting it is found again, or returns to Needs you when it never arrived',{timeout:300_000},async t=>{
+  const s=await scenario(t);
+  const {recoverPlanningTurns}=await import('../../src/temporal/planning-recovery.ts');
+  await withWorker(s,async()=>{
+    const {request}=await grantedRequest(s),at=Date.now();
+    const notifications={state:s.state,reported:new Map(),unacknowledged:new Map()};
+    const recover=now=>recoverPlanningTurns(s.store,s.client,s.binding,new AbortController().signal,notifications,now);
+    // The command recorded its start as issued and stopped before it recorded the run.
+    const issue=()=>{
+      const before=s.store.intake(request.id),stored=s.store.requestIntakeMessage(request.id,'proceed',{revision:before.revision,backend:before.temporalBackend});
+      const id=randomUUID(),invocation={id,directory:join(s.state,'invocations',id),cwd:s.store.project('sample').repo,executable:process.execPath,args:[]};
+      const fingerprint=assignmentFingerprint([invocation]);
+      const turn=s.store.recordTemporalAdmission(request.id,{revision:stored.revision,...s.binding,workflowType:'intakeTurnWorkflow',fingerprint});
+      assert.ok(s.store.claimTemporalStart(request.id,turn.workflowId));
+      return {invocation,fingerprint,workflowId:turn.workflowId};
+    };
+    // Temporal never received this one.
+    issue();
+    await recover(at);
+    await recover(at+4*60_000);
+    assert.equal(s.store.intake(request.id).pending,true);
+    await recover(at+5*60_000);
+    const held=(await s.poll()).needsYou.find(goal=>goal.id===request.id);
+    assert.match(held?.question??'',/never started.*Reply again to go on, or discard/);
+    // Temporal received this one, and its reply is read like any other.
+    const {invocation,fingerprint,workflowId}=issue();
+    s.replies.push({message:goAsk,notes:'Use JSON.',brief,ready:true,start:false,ownerPending:true});
+    await s.client.start('intakeTurnWorkflow',{workflowId,taskQueue:s.binding.taskQueue,args:[invocation],memo:{assignmentFingerprint:fingerprint}});
+    await s.waitFor('the planning reply',async()=>{await recover(at);return s.store.intake(request.id).ready;});
+  });
+});
+
+// #1015 (live run, 2026-12-21): a goal passed its token limit between the Developer and the Verifier. The Verifier's start was refused and the
+// goal waited as "Verifier reviewing" with no Verifier running, nothing under Needs you and no event for the superagent.
+for(const stage of ['planning','delivery'])test(`prod scenario: a ${stage} turn over the cost budget waits under Needs you until the raised budget is re-checked`,{timeout:300_000},async t=>{
+  const s=await scenario(t);
+  const configured=JSON.parse(readFileSync(s.config,'utf8'));
+  const limit=tokens=>writeFileSync(s.config,JSON.stringify({...configured,costBudgets:{goal:{tokens}}}));
+  /** The worker's own budget check at the start of a turn (activities.mjs executeInvocation): undefined when the turn may run. */
+  const admission=invocation=>{
+    const store=new FactoryStore(join(s.state,'factory.sqlite'),{readOnly:true});
+    try{
+      const decision=invocationCost(store,Context.current().info.workflowExecution,invocation,'claude');
+      return decision.admitted?undefined:{state:'unavailable',directory:invocation.directory,failure:decision.reason,failureCode:costBudgetHold};
+    }finally{store.close();}
+  };
+  const spent=goal=>{
+    const ledger=new CostLedger(costLedgerFile(s.state)),policy={goal:{tokens:10}},id=randomUUID();
+    const scope={state:normalizedCostState(s.state),project:'sample',repository:normalizedCostState(dirname(s.config)),goal,role:'developer'};
+    try{ledger.admit(id,scope,'claude',policy);ledger.observe(id,[{input:8,output:4,cached:0}],policy);}finally{ledger.close();}
+  };
+  await withWorker(s,async()=>{
+    const {request,route,current}=await grantedRequest(s),settled={message:goAsk,notes:'Use JSON.',brief,ready:true,start:false,ownerPending:true};
+    limit(10);
+    spent(request.id);
+    if(stage==='planning')s.replies.push(admission,settled);
+    else{s.replies.push(settled);s.deliver.push(admission);}
+    // The command that answers waits for the planning turn, and with it for the budget.
+    const answered=s.decide(route,'proceed');
+    if(stage==='delivery')await answered;
+    const held=await s.waitFor('the budget wait under Needs you',async()=>
+      (await s.poll()).needsYou.find(goal=>goal.id===current().id&&goal.needs.some(need=>need.kind==='cost-budget')));
+    assert.equal(held.step,'Cost budget reached');
+    const need=held.needs.find(item=>item.kind==='cost-budget');
+    assert.match(need.summary,/reached its limit.*Raise the budget and Re-check, or stop the goal/);
+    assert.equal(need.suggestions[0].action,'recheck');
+    assert.deepEqual(held.needs.filter(item=>item.attention).map(item=>item.kind),['cost-budget']);
+    const event=s.planningEvent(held.id);
+    assert.ok(event,'the superagent gets an event for the wait');
+    const told=JSON.parse((await s.superagent(['superagent','brief',event,'--json'])).stdout);
+    assert.match(told.goal.reason,/reached its limit/);
+    // The chat's command carries its identity and a reason: without them a connected chat is refused.
+    assert.ok(told.commands.some(line=>line.startsWith(`crucible recheck --intake ${held.id} --reason "`)&&line.includes(` --as "${s.name}"`)),told.commands.join('\n'));
+    const owner=JSON.parse((await s.owner(['superagent','brief',event,'--json'])).stdout);
+    assert.ok(owner.commands.some(line=>line.startsWith('crucible recheck --intake '+held.id)),owner.commands.join('\n'));
+
+    limit(100);
+    // The superagent runs the command its brief names; the owner runs the plain one.
+    if(stage==='planning')await s.superagent(['recheck','--intake',held.id,'--reason','The owner raised the limit to 100 tokens.']);
+    else await s.owner(['recheck','--intake',held.id]);
+    await answered;
+    const clear=await s.waitFor('the wait to clear',async()=>{
+      const view=await s.poll();
+      return [...view.running,...view.needsYou].some(goal=>goal.id===current().id&&!goal.needs?.some(item=>item.kind==='cost-budget'))&&view;
+    });
+    assert.ok(!clear.needsYou.some(goal=>goal.needs?.some(item=>item.kind==='cost-budget')));
+    assert.ok(!s.queue.superagents.snapshot().events.some(item=>item.event.id===event&&item.status!=='handled'),'the event closes with the wait');
+    if(stage==='delivery')await s.waitFor('the Developer to start again',()=>s.roles.length>1);
   });
 });

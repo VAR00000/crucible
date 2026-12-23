@@ -7,15 +7,15 @@ import {promisify} from 'node:util';
 import {randomUUID,createHash} from 'node:crypto';
 import {setTimeout} from 'node:timers/promises';
 import {testDelegatePlugin,installTestDelegatePolicy,installedVersion,testModel} from './model-policy.ts';
-import {QUALIFIED_BACKEND_VERSIONS} from '../../src/backend-preflight.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {inspectWorkerJob} from '../../src/windows-job.ts';
+import {QUALIFIED_BACKEND_VERSIONS} from '../../src/agents/backend-preflight.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../../src/platform/windows-job.ts';
 import {copyCopilotTestSettings,assertCopilotSettingsPreserved} from './copilot-settings.ts';
-import {writeNativeLaunch} from '../../src/native-launch-environment.ts';
-import {captureInstructions} from '../../src/engineering-skills.ts';
-import {nativeModelPlugin,retainedNativeModel} from '../../src/native-worker-model.ts';
-import {requestWorkerModelRead} from '../../src/worker-model-observation.ts';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {writeNativeLaunch} from '../../src/platform/native-launch-environment.ts';
+import {captureInstructions} from '../../src/contracts/engineering-skills.ts';
+import {nativeModelPlugin,retainedNativeModel} from '../../src/agents/native-worker-model.ts';
+import {requestWorkerModelRead} from '../../src/agents/worker-model-observation.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 const parentFlag=process.argv.indexOf('--proof-parent');
 const proofParent=parentFlag<0?resolve('.factory'):process.argv[parentFlag+1];
@@ -75,8 +75,8 @@ writeFileSync(join(entry,'extension.mjs'),`
 const ownerEntry=join(root,'owner.mjs');
 writeFileSync(ownerEntry,`import {spawnSync} from 'node:child_process';
   import {writeFileSync} from 'node:fs';
-  import {attachWorkerJob} from ${JSON.stringify(new URL('../../src/windows-job.ts',import.meta.url).href)};
-  import {processIdentity} from ${JSON.stringify(new URL('../../src/process-identity.ts',import.meta.url).href)};
+  import {attachWorkerJob} from ${JSON.stringify(new URL('../../src/platform/windows-job.ts',import.meta.url).href)};
+  import {processIdentity} from ${JSON.stringify(new URL('../../src/platform/process-identity.ts',import.meta.url).href)};
   const identity=processIdentity(process.pid);attachWorkerJob(${JSON.stringify(id)},process.pid,identity);
   writeFileSync(${JSON.stringify(join(root,'owner.json'))},JSON.stringify({pid:process.pid,identity,job:${JSON.stringify(id)}}));
   const result=spawnSync(${JSON.stringify(executable)},['--no-auto-update','--session-id',${JSON.stringify(id)},'--model','${testModel.modelId}',

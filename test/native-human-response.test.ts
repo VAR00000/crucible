@@ -5,9 +5,9 @@ import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {FactoryStore} from '../src/store.ts';
-import {captureNativeInput,syncNativeInput,nativeUserEvents,pendingNativeQuestion} from '../src/native-journal.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {captureNativeInput,syncNativeInput,nativeUserEvents,pendingNativeQuestion} from '../src/agents/native-journal.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 
 function fixture(){
  const root=mkdtempSync(join(tmpdir(),'hf-human-response-')),session=crypto.randomUUID(),home=join(root,'home'),directory=join(home,'session-state',session);mkdirSync(directory,{recursive:true});

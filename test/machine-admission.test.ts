@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { acquireSourceSlot, releaseSourceSlot, type SourceSlot } from '../src/temporal/source-slots.mjs';
-import { readParallelism, ticketAdmission } from '../src/machine-probe.ts';
-import { GB } from '../src/parallelism.ts';
-import { goalView, type GoalFacts } from '../src/dashboard-model.ts';
-import { MachineLeases } from '../src/machine-leases.ts';
+import { readParallelism, ticketAdmission } from '../src/runtime/machine-probe.ts';
+import { GB } from '../src/runtime/parallelism.ts';
+import { goalView, type GoalFacts } from '../src/dashboard/dashboard-model.ts';
+import { MachineLeases } from '../src/runtime/machine-leases.ts';
 
 process.env.CRUCIBLE_MACHINE_LEASES='1';
 

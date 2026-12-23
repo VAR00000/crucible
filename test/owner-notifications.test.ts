@@ -7,16 +7,16 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {checkDashboardCredentials,dashboardCredentials,dashboardNotificationsFile,ownerKey} from '../src/dashboard-auth.ts';
-import {GitDelivery} from '../src/git.ts';
-import {inspectOwnerNotifications,OwnerNotifications} from '../src/owner-notifications.ts';
-import {rememberState} from '../src/startup.ts';
-import {runSuperagentDecision} from '../src/superagent-actions.ts';
+import {checkDashboardCredentials,dashboardCredentials,dashboardNotificationsFile,ownerKey} from '../src/platform/dashboard-auth.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {inspectOwnerNotifications,OwnerNotifications} from '../src/superagent/owner-notifications.ts';
+import {rememberState} from '../src/project/startup.ts';
+import {runSuperagentDecision} from '../src/superagent/superagent-actions.ts';
 import {FactoryStore} from '../src/store.ts';
-import {hashSuperagentToken,type Decision} from '../src/superagent-queue.ts';
-import {generateVapidKeys,sendWebPush,vapidAuthorization,type PushMessage} from '../src/web-push.ts';
-import type {WatchCandidate} from '../src/watch-events.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
+import {hashSuperagentToken,type Decision} from '../src/superagent/superagent-queue.ts';
+import {generateVapidKeys,sendWebPush,vapidAuthorization,type PushMessage} from '../src/platform/web-push.ts';
+import type {WatchCandidate} from '../src/superagent/watch-events.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {database,requireHookFixtureRoot,watchState} from './watch-fixtures.ts';
 
 const subscription=(label:string)=>({endpoint:'https://fcm.googleapis.com/fcm/send/'+label,keys:{
@@ -104,7 +104,7 @@ test('hold operations durably settle both deadlines before acting',async t=>{
       assert.equal(related().length,1);
       assert.equal(mark()?.escalatedAt,at);
     });
-    const {auditStateConsistency}=await import('../src/consistency-audit.ts');
+    const {auditStateConsistency}=await import('../src/install/consistency-audit.ts');
     assert.deepEqual((await auditStateConsistency(state,undefined,{offline:true})).findings,[]);
   }finally{pushes.close();queue.close();}
 });
@@ -292,6 +292,7 @@ test(`offline notify drains two escalations with push status ${status}`,t=>{
     {encoding:'utf8',windowsHide:true,env:{...process.env,LOCALAPPDATA:state}});
   assert.ifError(result.error);
   assert.equal(result.status,status===201?0:1,result.stderr||result.stdout);
+  // Two holds are two things, even with the same reason.
   if(status===201)assert.equal(readFileSync(receipt,'utf8'),'attempted\nattempted\n');
   else{
     assert.equal(readFileSync(receipt,'utf8'),'attempted\n');
@@ -303,7 +304,7 @@ test('phone delivery follows real watcher events with device switches, rate limi
   const state=watchState(t),directory=dashboardCredentials(state,state),queue=new WatchQueue(state);
   let now=Date.now();
   const sent:{endpoint:string;message:PushMessage}[]=[];
-  const options={now:()=>now,send:async({endpoint}:ReturnType<typeof subscription>,message:PushMessage)=>{
+  const options={now:()=>now,gather:0,send:async({endpoint}:ReturnType<typeof subscription>,message:PushMessage)=>{
     sent.push({endpoint,message});return 201;
   }};
   let store=new OwnerNotifications(directory,options);
@@ -311,7 +312,8 @@ test('phone delivery follows real watcher events with device switches, rate limi
     const phone=subscription('phone'),tablet=subscription('tablet');
     const phoneId=store.subscribe(phone,'Phone'),tabletId=store.subscribe(tablet,'Tablet');
     const publicKey=store.settings().publicKey;
-    store.setKinds(tabletId,['goal-ended']);
+    store.setKinds(tabletId,['goal-ended'],true);
+    assert.equal(store.settings().devices.find(device=>device.id===tabletId)?.privateText,true);
     const item=(kind:WatchCandidate['event']['kind']):WatchCandidate=>({key:kind,event:{kind,project:'Example project',goal:'Example goal',
       ticket:'#12',reason:'Example private reason'}});
     queue.observe({time:new Date(now).toISOString(),complete:true,active:['Example goal'],uncertain:[],candidates:[item('needs-owner'),item('banner'),item('progress')]});
@@ -322,7 +324,9 @@ test('phone delivery follows real watcher events with device switches, rate limi
     store.observe(queue);
     await store.deliver();
     assert.deepEqual(sent.map(row=>row.endpoint).sort(),[phone.endpoint,tablet.endpoint]);
-    assert.match(sent.find(row=>row.endpoint===phone.endpoint)!.message.body,/needs your attention/);
+    // A push names the goal and its need, and opens that goal (#955).
+    assert.deepEqual(sent.find(row=>row.endpoint===phone.endpoint)!.message,
+      {title:'Needs you: Example goal',body:'Example private reason (#12)',url:'/#detail=Example%20goal'});
     await store.deliver();
     assert.equal(sent.length,2,'each device sends only one wake within the cooldown');
     queue.observe({...end,active:[],candidates:[]});
@@ -334,12 +338,13 @@ test('phone delivery follows real watcher events with device switches, rate limi
     const first=queue.wakeEventsAfter(0).events.find(event=>event.kind==='needs-owner')!;
     assert.equal((await store.escalate(first.id,queue)).sent,0,'the delivered event is already deduplicated and the tablet muted escalations');
     for(let i=0;i<4;i++){now+=60_000;await store.deliver();}
-    assert.equal(sent.filter(row=>row.endpoint===phone.endpoint).length,4);
+    // The warning cleared before it was due, and the ending and the idle notice went out as one digest.
+    assert.equal(sent.filter(row=>row.endpoint===phone.endpoint).length,2);
     assert.equal(sent.filter(row=>row.endpoint===tablet.endpoint).length,1);
-    for(const {message} of sent){
+    // A device that keeps its lock screen private gets the fixed sentence, and the link still opens the goal.
+    for(const {message} of sent.filter(row=>row.endpoint===tablet.endpoint)){
       assert.deepEqual(Object.keys(message).sort(),['body','url']);
-      assert.equal(message.url,'/');
-      assert.doesNotMatch(JSON.stringify(message),/Example|#12/);
+      assert.doesNotMatch(message.body,/Example|#12/);
     }
     assert.equal((await store.escalate('superagent.example-outage',queue)).sent,1);
     assert.equal((await store.escalate('superagent.example-outage',queue)).sent,0);
@@ -349,6 +354,70 @@ test('phone delivery follows real watcher events with device switches, rate limi
     assert.equal(inspectOwnerNotifications(directory).lastDelivery?.status,'accepted');
     store.remove(phoneId);
     assert.deepEqual(store.settings().devices.map(item=>item.id),[tabletId]);
+  }finally{store.close();queue.close();}
+});
+
+test('a passing warning never pushes, a lasting one pushes after two minutes, and news that arrives together is one push',async t=>{
+  const state=watchState(t),queue=new WatchQueue(state);
+  let now=Date.now();
+  const sent:PushMessage[]=[];
+  const store=new OwnerNotifications(dashboardCredentials(state,state),{now:()=>now,send:async(_subscription,message)=>{sent.push(message);return 201;}});
+  const titles=new Map([['a','Use JSON'],['b','Add CSV']]);
+  const observe=(active:string[],candidates:WatchCandidate[])=>{
+    queue.observe({time:new Date(now).toISOString(),complete:true,active,uncertain:[],candidates});
+    store.observe(queue,goal=>titles.get(goal));
+  };
+  const down:WatchCandidate={key:'worker-down',event:{kind:'banner',project:null,goal:null,ticket:null,reason:'The Factory worker is down.'}};
+  const ending=(goal:string):WatchCandidate=>({key:'end-'+goal,event:{kind:'goal-ended',project:'p',goal,ticket:null,state:'delivered',reason:'Goal delivered.'}});
+  try{
+    store.subscribe(subscription('quiet-phone'));
+    // #952: a restart's worker comes up within a minute.
+    observe(['a','b'],[down]);
+    now+=50_000;
+    await store.deliver();
+    observe(['a','b'],[]);
+    now+=2*60_000;
+    await store.deliver();
+    assert.deepEqual(sent,[],'the warning cleared before it was due');
+    // A warning that is still there after two minutes needs the owner.
+    observe(['a','b'],[down]);
+    now+=2*60_000-1;
+    await store.deliver();
+    assert.equal(sent.length,0);
+    now++;
+    observe(['a','b'],[down]);
+    await store.deliver();
+    assert.deepEqual(sent,[{title:'Warning',body:'The Factory worker is down.',url:'/'}]);
+    // #954: two goals end in one poll and nothing runs: one digest.
+    now+=60_000;
+    observe([],[down,ending('a'),ending('b')]);
+    assert.equal((await store.deliver()).sent,0,'endings wait a minute for the goals that end with them');
+    now+=60_000;
+    observe([],[down]);
+    assert.equal((await store.deliver()).sent,1);
+    now+=60_000;
+    assert.equal((await store.deliver()).sent,0);
+    assert.deepEqual(sent[1],{title:'2 goals ended',body:'2 goals delivered: Use JSON, Add CSV. Nothing is running.',url:'/'});
+    assert.equal(sent.length,2);
+  }finally{store.close();queue.close();}
+});
+
+test('an escalation and its goal-less copy with the same reason are one push that opens the goal',async t=>{
+  const state=watchState(t),queue=new WatchQueue(state);
+  let now=Date.now();
+  const sent:PushMessage[]=[];
+  const store=new OwnerNotifications(dashboardCredentials(state,state),{now:()=>now,send:async(_subscription,message)=>{sent.push(message);return 201;}});
+  try{
+    store.subscribe(subscription('one-escalation'));
+    queue.observe({time:new Date(now).toISOString(),complete:true,active:['a'],uncertain:[],candidates:[
+      {key:'goal',event:{kind:'escalation',project:'p',goal:'a',ticket:'#4',reason:'Pick-up deadline missed.'}},
+      {key:'request',event:{kind:'escalation',project:'p',goal:null,ticket:null,reason:'Pick-up deadline missed.'}},
+    ]});
+    store.observe(queue,goal=>goal==='a'?'Use JSON':undefined);
+    assert.equal((await store.deliver()).sent,1);
+    now+=60_000;
+    assert.equal((await store.deliver()).sent,0);
+    assert.deepEqual(sent,[{title:'Escalation: Use JSON',body:'Pick-up deadline missed. (#4)',url:'/#detail=a'}]);
   }finally{store.close();queue.close();}
 });
 
@@ -451,7 +520,7 @@ test('four stalled devices free a slot for an older hold on a healthy phone with
     now+=10_000;
     stalled[0]!.send.reject(new Error('Push request timed out'));
     await new Promise<void>(resolve=>setImmediate(resolve));
-    assert.deepEqual(received,[{at:started+10_000,body:'Crucible needs your attention.'}]);
+    assert.deepEqual(received,[{at:started+10_000,body:'Hold'}]);
     assert.equal(attempts.length,5,'the freed slot went to the fifth device');
   }finally{
     for(const {send} of stalled)send.resolve(503);
@@ -499,12 +568,17 @@ test('a new hold bypasses the wake backlog and stale wakes are counted and prune
       queue.observe({time:new Date(now).toISOString(),complete:true,active:['g'],uncertain:[],candidates});
       store.observe(queue);
     };
-    observe(Array.from({length:25},(_,i)=>item(`old-${i}`,'banner')));
+    const old=Array.from({length:25},(_,i)=>item(`old-${i}`,'banner'));
+    observe(old);
+    await store.deliver();
+    assert.equal(messages.length,0,'a warning pushes only once it has shown for two minutes (#952)');
+    now+=2*60_000;
+    observe(old);
     await store.deliver();
     now+=10_000;
-    observe([item('hold','needs-owner')]);
+    observe([...old,item('hold','needs-owner')]);
     await store.deliver();
-    assert.deepEqual(messages,['Crucible has a warning.','Crucible needs your attention.']);
+    assert.deepEqual(messages,['old-0','hold']);
     now+=5*60_000;
     assert.equal((await store.deliver()).dropped,24);
     assert.equal((await store.deliver()).dropped,0);
@@ -565,10 +639,10 @@ test('direct escalation waits behind a queued open hold',async t=>{
     store.observe(queue);
     now++;
     await store.escalate('fixture.direct',queue);
-    assert.deepEqual(messages,['Crucible needs your attention.']);
+    assert.deepEqual(messages,['Hold']);
     now+=10_000;
     assert.equal((await store.deliver()).sent,1);
-    assert.deepEqual(messages,['Crucible needs your attention.','A Crucible event needs your attention.']);
+    assert.deepEqual(messages,['Hold','A Crucible event needs your attention.']);
   }finally{store.close();queue.close();}
 });
 
@@ -636,7 +710,7 @@ test('every device gets older holds and escalations before newer routine wakes',
   const state=watchState(t),directory=dashboardCredentials(state,state),queue=new WatchQueue(state);
   let now=Date.now();
   const messages=new Map<string,string[]>();
-  const store=new OwnerNotifications(directory,{now:()=>now,send:async({endpoint},message)=>{
+  const store=new OwnerNotifications(directory,{now:()=>now,settle:0,send:async({endpoint},message)=>{
     (messages.get(endpoint)??messages.set(endpoint,[]).get(endpoint)!).push(message.body);
     return 201;
   }});
@@ -660,10 +734,8 @@ test('every device gets older holds and escalations before newer routine wakes',
     now+=10_000;
     observe(['g'],[hold,item('newer warning','banner')]);
     await store.deliver();
-    for(const device of [phone,tablet])assert.deepEqual(messages.get(device.endpoint),[
-      'Crucible needs your attention.','A Crucible event needs your attention.',
-    ]);
-    assert.deepEqual(messages.get(muted.endpoint),['Crucible has a warning.','Crucible has a warning.']);
+    for(const device of [phone,tablet])assert.deepEqual(messages.get(device.endpoint),['hold','escalation']);
+    assert.deepEqual(messages.get(muted.endpoint),['warning','newer warning']);
   }finally{store.close();queue.close();}
 });
 
@@ -671,13 +743,12 @@ test('phone collapses a wake in backoff with a new identical warning',async t=>{
   const state=watchState(t),queue=new WatchQueue(state);
   let now=Date.now();
   const messages:string[]=[];
-  const store=new OwnerNotifications(dashboardCredentials(state,state),{now:()=>now,send:async(_subscription,message)=>{
+  const store=new OwnerNotifications(dashboardCredentials(state,state),{now:()=>now,settle:0,send:async(_subscription,message)=>{
     messages.push(message.body);return messages.length===1?503:201;
   }});
-  const warn=(key:string)=>{
-    queue.observe({time:new Date(now).toISOString(),complete:true,active:[],uncertain:[],candidates:[
-      {key,event:{kind:'banner',project:null,goal:null,ticket:null,reason:'Same warning'}},
-    ]});
+  const warn=(...keys:string[])=>{
+    queue.observe({time:new Date(now).toISOString(),complete:true,active:[],uncertain:[],candidates:keys.map(key=>
+      ({key,event:{kind:'banner',project:null,goal:null,ticket:null,reason:'Same warning'}}))});
     store.observe(queue);
   };
   try{
@@ -685,13 +756,13 @@ test('phone collapses a wake in backoff with a new identical warning',async t=>{
     warn('first');
     assert.equal((await store.deliver()).failed,1);
     now++;
-    warn('second');
+    warn('first','second');
     assert.equal((await store.deliver()).queued,1);
     now+=30_000;
     assert.equal((await store.deliver()).sent,1);
     now+=10_000;
     assert.equal((await store.deliver()).sent,0);
-    assert.deepEqual(messages,['Crucible has a warning.','Crucible has a warning. (2 events)']);
+    assert.deepEqual(messages,['Same warning','Same warning (2 events)']);
   }finally{store.close();queue.close();}
 });
 
@@ -699,7 +770,7 @@ test('phone offers an escalation of a warning in feed order',async t=>{
   const state=watchState(t),queue=new WatchQueue(state);
   let now=Date.now();
   const messages:string[]=[];
-  const store=new OwnerNotifications(dashboardCredentials(state,state),{now:()=>now,send:async(_subscription,message)=>{
+  const store=new OwnerNotifications(dashboardCredentials(state,state),{now:()=>now,settle:0,send:async(_subscription,message)=>{
     messages.push(message.body);return 201;
   }});
   const observe=(candidate:WatchCandidate)=>queue.observe({
@@ -715,7 +786,7 @@ test('phone offers an escalation of a warning in feed order',async t=>{
     assert.equal((await store.deliver()).sent,1);
     now+=10_000;
     assert.equal((await store.deliver()).sent,1);
-    assert.deepEqual(messages,['Crucible has a warning.','A Crucible event needs your attention.']);
+    assert.deepEqual(messages,['Warning','Escalated warning']);
   }finally{store.close();queue.close();}
 });
 
@@ -723,7 +794,7 @@ test('phone scans past the backlog for open holds, skips resolved holds, and cou
   const state=watchState(t),directory=dashboardCredentials(state,state),queue=new WatchQueue(state);
   let now=Date.now();
   const messages:string[]=[];
-  const store=new OwnerNotifications(directory,{now:()=>now,send:async(_subscription,message)=>{
+  const store=new OwnerNotifications(directory,{now:()=>now,settle:0,gather:0,send:async(_subscription,message)=>{
     messages.push(message.body);return 201;
   }});
   const item=(key:string,kind:WatchCandidate['event']['kind'],reason=key):WatchCandidate=>({
@@ -744,7 +815,7 @@ test('phone scans past the backlog for open holds, skips resolved holds, and cou
     observe([...backlog,item('idle-one','idle','Same idle'),item('idle-two','idle','Same idle'),item('open','needs-owner')]);
     store.observe(queue);
     assert.equal((await store.deliver()).sent,1);
-    assert.deepEqual(messages,['Crucible needs your attention.']);
+    assert.deepEqual(messages,['open']);
     const open=queue.wakeEventsAfter(0).holds.find(event=>event.hold)!;
     const db=new DatabaseSync(dashboardNotificationsFile(directory),{readOnly:true});
     try{
@@ -757,7 +828,7 @@ test('phone scans past the backlog for open holds, skips resolved holds, and cou
       await store.deliver();
     }
     assert.deepEqual(messages,[
-      'Crucible needs your attention.','Crucible has a warning. (260 events)','Crucible is idle. (2 events)',
+      'open','Same warning (260 events)','Nothing is running.',
     ]);
     observe([item('later-idle-one','idle','Later idle')]);
     store.observe(queue);
@@ -765,7 +836,7 @@ test('phone scans past the backlog for open holds, skips resolved holds, and cou
     observe([item('later-idle-two','idle','Later idle')]);
     store.observe(queue);
     assert.equal((await store.deliver()).sent,1);
-    assert.deepEqual(messages.slice(3),['Crucible is idle. (2 events)']);
+    assert.deepEqual(messages.slice(3),['Nothing is running.']);
   }finally{store.close();queue.close();}
 });
 
@@ -814,7 +885,7 @@ test(`a superagent in ${mode} mode suppresses the initial wake and a missed pick
   const state=watchState(t),directory=dashboardCredentials(state,state),queue=new WatchQueue(state);
   const pickupMs=10_000,sent=new Map<string,PushMessage>();
   let now=Date.now();
-  const store=new OwnerNotifications(directory,{now:()=>now,send:async({endpoint},message)=>{sent.set(endpoint,message);return 201;}});
+  const store=new OwnerNotifications(directory,{now:()=>now,settle:0,send:async({endpoint},message)=>{sent.set(endpoint,message);return 201;}});
   try{
     queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(randomUUID()),
       ...(mode==='automatic'?{launcher:{executable:process.execPath,args:[],cwd:state,protocol:true}}:{}),
@@ -847,8 +918,8 @@ test(`a superagent in ${mode} mode suppresses the initial wake and a missed pick
     observe([hold,{key:'warning',event:{kind:'banner',project:null,goal:null,ticket:null,reason:'Private warning'}}]);
     store.observe(queue);
     assert.equal((await store.deliver()).sent,2);
-    assert.deepEqual(sent.get(phone.endpoint),{body:'A Crucible event needs your attention.',url:'/'});
-    assert.deepEqual(sent.get(muted.endpoint),{body:'Crucible has a warning.',url:'/'});
+    assert.deepEqual(sent.get(phone.endpoint),{title:'Escalation: private',body:'Pick-up deadline missed. (#13)',url:'/#detail=private'});
+    assert.deepEqual(sent.get(muted.endpoint),{title:'Warning',body:'Private warning',url:'/'});
     assert.equal((await store.escalate(escalation.id,queue)).sent,0);
   }finally{store.close();queue.close();}
 });
@@ -877,7 +948,7 @@ for(const resolution of ['completed','overdue','explicit','detector offline','la
       store.observe(queue);
       await store.deliver();
       if(resolution==='expired heartbeat'||resolution==='outside scope'||resolution==='detector offline'||resolution==='restart'){
-        assert.deepEqual(sent.map(message=>message.body),['Crucible needs your attention.']);
+        assert.deepEqual(sent.map(message=>message.body),['Private diagnostic (#13)']);
         if(resolution==='expired heartbeat'||resolution==='restart'){
           now+=10_001;
           if(resolution==='restart'){
@@ -906,7 +977,7 @@ for(const resolution of ['completed','overdue','explicit','detector offline','la
         assert.throws(()=>queue.superagents.claim(id,actor,now),/Pick-up deadline missed/i);
         store.observe(queue);
         assert.equal((await store.deliver()).sent,1);
-        assert.equal(sent[0]?.body,'A Crucible event needs your attention.');
+        assert.equal(sent[0]?.body,'Pick-up deadline missed. (#13)');
         return;
       }
       queue.superagents.claim(id,actor,++now);
@@ -918,13 +989,14 @@ for(const resolution of ['completed','overdue','explicit','detector offline','la
         queue.escalateSuperagent(id,actor,'The owner must decide.',now);
         store.observe(queue);
         await store.deliver();
-        assert.deepEqual(sent.map(message=>message.body),['A Crucible event needs your attention.']);
+        assert.deepEqual(sent.map(message=>message.body),['The owner must decide. (#13)']);
       }
       now+=60_000;
       queue.tickSuperagent(now);
       store.observe(queue);
       await store.deliver();
-      assert.deepEqual(sent.map(message=>message.body),resolution==='completed'?[]:['A Crucible event needs your attention.']);
+      assert.deepEqual(sent.map(message=>message.body),resolution==='completed'?[]:
+        [resolution==='overdue'?'Handling deadline missed. (#13)':'The owner must decide. (#13)']);
     }finally{store.close();queue.close();}
   });
 }

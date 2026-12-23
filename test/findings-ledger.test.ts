@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { classRepairInstruction, emptyLedger, ledgerNotes, ledgerText, recordRejection, recordRulings, replanReason, upsertDecision, verdictFindings } from '../src/findings-ledger.ts';
-import { sourceVerdict } from '../src/source-verdict.ts';
-import { type LedgerView } from '../src/findings-ledger.ts';
+import { classRepairInstruction, emptyLedger, ledgerNotes, ledgerText, recordRejection, recordRulings, replanReason, upsertDecision, verdictFindings } from '../src/checks/findings-ledger.ts';
+import { sourceVerdict } from '../src/checks/source-verdict.ts';
+import { type LedgerView } from '../src/checks/findings-ledger.ts';
 // @ts-expect-error The activities are plain JavaScript.
 import { recordFindingsRejection, recordFindingsRulings } from '../src/temporal/activities.mjs';
 // @ts-expect-error The ledger store is plain JavaScript.

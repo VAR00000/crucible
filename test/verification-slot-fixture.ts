@@ -20,7 +20,7 @@ export function buildScopedVerificationJob(input:string,root:string,scope:string
 
 /** Use the native helper with private job and mutex names in this contained file and its descendants. */
 export function verificationSlotPreload(root:string,temporary:string,scope:string):string{
- const fixture=join(temporary,'verification'),src=join(fixture,'src');
+ const fixture=join(temporary,'verification'),src=join(fixture,'src','platform');
  mkdirSync(src,{recursive:true});
  if(process.platform==='linux'){
   // Descendants inherit the scope; the Linux helper appends it to every slot name.
@@ -39,7 +39,7 @@ if((inside(process.argv[1])||inside(process.cwd()))&&!inside(tmpdir()))
 `);
   return `--import=${pathToFileURL(preload).href}`;
  }
- const original=join(root,'src','windows-job.ts'),scoped=join(src,'windows-job.ts');
+ const original=join(root,'src','platform','windows-job.ts'),scoped=join(src,'windows-job.ts');
  copyFileSync(original,scoped);
  copyWindowsJobImports(src);
  buildScopedVerificationJob(join(root,'scripts','windows-job.cs'),fixture,scope);
@@ -58,7 +58,7 @@ const inside=path=>{
 if((inside(process.argv[1])||inside(process.cwd()))&&!inside(tmpdir()))
  process.env.TEMP=process.env.TMP=process.env.TMPDIR=temporary;
 const original=${JSON.stringify(pathToFileURL(original).href)};
-const compiled=${JSON.stringify(pathToFileURL(join(root,'dist','src','windows-job.js')).href)};
+const compiled=${JSON.stringify(pathToFileURL(join(root,'dist','src','platform','windows-job.js')).href)};
 const scoped=${JSON.stringify(pathToFileURL(scoped).href)};
 registerHooks({resolve(specifier,context,nextResolve){
  const target=nextResolve(specifier,context);

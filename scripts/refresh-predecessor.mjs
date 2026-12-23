@@ -6,7 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {releaseVersion} from '../src/release-version.ts';
+import {releaseVersion} from '../src/contracts/release-version.ts';
 
 const [tag] = process.argv.slice(2);
 if (!tag || !releaseVersion(tag) || releaseVersion(tag).tag !== tag) {

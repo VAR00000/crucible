@@ -1,6 +1,6 @@
 // Execute the Git effect inside the existing retained native invocation boundary.
 import {DatabaseSync} from 'node:sqlite';
-import {GitDelivery,TargetCollision,TargetWorktreeDirty} from '../git.ts';
+import {GitDelivery,TargetCollision,TargetWorktreeDirty} from '../project/git.ts';
 import {jointPublicationExpired} from './publication-ownership.mjs';
 
 const {database,invocation,publication,project,candidate,base}=JSON.parse(process.argv[2]);

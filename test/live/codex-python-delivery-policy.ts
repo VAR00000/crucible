@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync,realpathSync} from 'node:fs';
-import type {CliCommand} from '../../src/cli-runtime.ts';
+import type {CliCommand} from '../../src/platform/cli-runtime.ts';
 
 export interface CodexBindingReceipt {
  executable:string;version:string;expectedSha256:string;observedSha256:string;

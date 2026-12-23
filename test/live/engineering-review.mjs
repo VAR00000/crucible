@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import {testModelPreferences,requireTestModelSupport,assertTestModelTree,assertTestLaunch,withTestDelegatePolicy} from './model-policy.ts';
 // Opt-in actual independent reviewer counterexamples; no developer is running.
 import assert from 'node:assert/strict';
@@ -6,10 +6,10 @@ import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,copyFileSync} from 'nod
 import {resolve,join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {setTimeout} from 'node:timers/promises';
-import {copilotCommand} from '../../dist/src/copilot.js';
-import {HerdrAdapter} from '../../dist/src/herdr.js';
-import {GitDelivery} from '../../dist/src/git.js';
-import {invocationTimeouts} from '../../dist/src/timeouts.js';
+import {copilotCommand} from '../../dist/src/agents/copilot.js';
+import {HerdrAdapter} from '../../dist/src/agents/herdr.js';
+import {GitDelivery} from '../../dist/src/project/git.js';
+import {invocationTimeouts} from '../../dist/src/platform/timeouts.js';
 await requireTestModelSupport();
 mkdirSync(resolve('.factory'),{recursive:true});
 const root=mkdtempSync(resolve('.factory/engineering-review-')),home=join(root,'copilot');mkdirSync(home);

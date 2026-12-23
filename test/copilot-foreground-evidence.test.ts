@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {copilotForegroundReplyEvidence,copilotForegroundUsage,copilotForegroundReplyRendered} from './live/copilot-foreground-evidence.ts';
-import {nativeStopContinuation} from '../src/native-journal.ts';
+import {nativeStopContinuation} from '../src/agents/native-journal.ts';
 
 test('foreground status needs current root context, findings and the actual independent verdict',()=>{
  const expected={job:'12345678-job',candidate:'candidate',fingerprint:'verified-report',input:{id:'captured-input',event:'human-event',prompt:'Report the retained review'}};

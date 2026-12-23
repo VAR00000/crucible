@@ -20,7 +20,7 @@ Ask for a `prototype` to answer one question, such as what happens when the owne
 
 ## An external fact blocks the feature
 
-Ask for the missing decision or fact to be recorded, along with the work it affects. If the choice remains open during execution, use **Needs you** to see what Crucible needs and answer the hold where offered.
+Ask for the missing decision or fact to be recorded, along with the work it affects. If the choice remains open during execution, **Needs you** shows what Crucible needs. Answer in your superagent chat.
 
 ## The issue is already ready
 

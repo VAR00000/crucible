@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 // Opt-in native backend metadata qualification. No assignment or model turn is requested.
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
@@ -8,7 +8,7 @@ import {join,resolve} from 'node:path';
 import {homedir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {FactoryStore} from '../../src/store.ts';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 const root=mkdtempSync(resolve('.factory/backend-run-startup-')),repo=join(root,'repo'),state=join(root,'state'),app=join(root,'appdata');
 for(const directory of [repo,state,join(app,'herdr-factory')])mkdirSync(directory,{recursive:true});

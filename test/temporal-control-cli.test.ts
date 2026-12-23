@@ -8,7 +8,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {test} from 'node:test';
 import {Connection,WorkflowClient} from '@temporalio/client';
 import {FactoryStore} from '../src/store.ts';
-import {controlRoutedAssignment,routedAssignmentStatus} from '../src/temporal-assignment-status.ts';
+import {controlRoutedAssignment,routedAssignmentStatus} from '../src/work/temporal-assignment-status.ts';
 
 test('CLI status gives the selected outcome revision accepted by amend, pause and resume',t=>{
   const root=mkdtempSync(join(tmpdir(),'crucible-control-cli-'));

@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {nativeDiscussionEvidence,nativeSendLifetimeEvidence} from './live/codex-foreground-evidence.ts';

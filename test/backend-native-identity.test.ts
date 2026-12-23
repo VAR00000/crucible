@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';
@@ -8,8 +8,8 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
 
 function fixture(){
  const root=mkdtempSync(join(tmpdir(),'hf-backend-native-')),repo=join(root,'repo');mkdirSync(repo);

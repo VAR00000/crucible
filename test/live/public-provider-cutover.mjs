@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 // Opt-in public Codex -> Copilot -> Codex startup qualification. Prepare without inference first.
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,copyFileSync,realpathSync,appendFileSync} from 'node:fs';
@@ -10,19 +10,19 @@ import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {FactoryStore} from '../../src/store.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {inspectWorkerJob} from '../../src/windows-job.ts';
-import {findCliExecutable} from '../../src/cli-runtime.ts';
-import {QUALIFIED_BACKEND_VERSIONS} from '../../src/backend-preflight.ts';
-import {validateNativeFrontendHandover,handoverNativeFrontends} from '../../src/native-handover.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../../src/platform/windows-job.ts';
+import {findCliExecutable} from '../../src/platform/cli-runtime.ts';
+import {QUALIFIED_BACKEND_VERSIONS} from '../../src/agents/backend-preflight.ts';
+import {validateNativeFrontendHandover,handoverNativeFrontends} from '../../src/agents/native-handover.ts';
 import {writeNativeTestPolicy,probeNativeTestPolicy} from './codex-test-policy.ts';
 import {writeGuardedPublicCodex} from './codex-public-policy.ts';
 import {assertCopilotSettingsPreserved} from './copilot-settings.ts';
 import {assertTestJournal} from './model-policy.ts';
-import {nativeBootstrap,nativeStopContinuation} from '../../src/native-journal.ts';
+import {nativeBootstrap,nativeStopContinuation} from '../../src/agents/native-journal.ts';
 import {publicPolicyDigest as digest,validatePublicProviderPolicy,claimPublicProviderRun,publicProviderLauncherSource} from './public-provider-policy.ts';
 import {observeTestResources} from './resource-observer.ts';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 const execute=promisify(execFile),json=file=>JSON.parse(readFileSync(file,'utf8'));
 const canonical=path=>win32.toNamespacedPath(realpathSync.native(path)).toLowerCase();

@@ -1,14 +1,14 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {existsSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {applyBackendRebind,backendRebind,effectiveProvider,readBackendRebind,recordBackendRebind} from '../src/backend-rebind.ts';
-import type {BackendSelection} from '../src/backend-config.ts';
-import type {Invocation} from '../src/herdr.ts';
+import {applyBackendRebind,backendRebind,effectiveProvider,readBackendRebind,recordBackendRebind} from '../src/agents/backend-rebind.ts';
+import type {BackendSelection} from '../src/agents/backend-config.ts';
+import type {Invocation} from '../src/agents/herdr.ts';
 
 const claude:BackendSelection={configuration:{version:1,roles:{
  orchestrator:{cli:'claude',model:'claude-opus-5-5',reasoning:'medium'},
@@ -91,7 +91,7 @@ test('rebinding keeps the permissions the work was admitted with, in both direct
  const codex=(args:string[]):BackendSelection=>({configuration:{version:1,roles:{
   orchestrator:{cli:'codex',model:testModel.modelId,reasoning:'medium'},developer:{cli:'codex',model:testModel.modelId,reasoning:'medium'},verifier:{cli:'codex',model:testModel.modelId,reasoning:'medium'}}},
   commands:{codex:{executable:'C:/new/codex.exe',args}}});
- const {launchedMode}=await import('../src/dashboard-data.ts');
+ const {launchedMode}=await import('../src/dashboard/dashboard-data.ts');
  // submit --no-yolo while the active selection is elevated: the new executable, never --yolo.
  const sandboxed=codexRole('developer',{args:[],backendCommand:{executable:'C:/codex.exe',args:[],network:['pypi.org'],approvalWaitMinutes:10}});
  const lowered=recordBackendRebind(sandboxed,codex(['--yolo']))!;

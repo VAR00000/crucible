@@ -8,9 +8,9 @@ import {tmpdir} from 'node:os';
 import {join,parse,relative,toNamespacedPath} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {processIdentity} from '../src/process-identity.ts';
-import {inspectTestLeftovers,testScratchRegistries} from '../src/test-leftovers.ts';
-import {formatScratchCleanup,pruneTestScratch} from '../src/test-scratch.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {inspectTestLeftovers,testScratchRegistries} from '../src/install/test-leftovers.ts';
+import {formatScratchCleanup,pruneTestScratch} from '../src/install/test-scratch.ts';
 import {finishSuiteScratch,reapStoppedSuites,reportLimit} from './suite-scratch.ts';
 
 const later=()=>Date.now()+2*86400_000;

@@ -4,10 +4,10 @@ import {test} from 'node:test';
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {GitDelivery} from '../src/git.ts';
-import {goalProject} from '../src/dependent-tickets.ts';
-import {retryOrigin} from '../src/intake-workflow.ts';
-import type {Project} from '../src/project.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {goalProject} from '../src/work/dependent-tickets.ts';
+import {retryOrigin} from '../src/work/intake-workflow.ts';
+import type {Project} from '../src/project/project.ts';
 import {FactoryStore} from '../src/store.ts';
 
 // #814: views, cleanup and refusals after an in-place project target move (#808).
@@ -53,7 +53,7 @@ test('a plan approved before the move is planned again instead of starting on ei
   const {delegateTemporalIntake}=await import(new URL('../src/temporal/delegate-intake.mjs',import.meta.url).href);
   await assert.rejects(delegateTemporalIntake(f.store,f.root,f.before.id,f.before.revision,async()=>{
     throw Error('Fixture reached goal worker startup');
-  }),/The project moved to dev after this plan was approved for main\. Start work again to plan it on the new target\./);
+  }),/The project moved to dev after this plan was approved for main\. Start a new request to plan it on the new target\./);
   // An admission recorded before the move keeps its target: the refusal is only for plans not admitted yet.
   const admitted=f.store.updateIntake(f.before.id,f.before.revision,{temporalAdmission:{revision:f.before.revision,cancelStartRequested:true} as never});
   await assert.rejects(delegateTemporalIntake(f.store,f.root,admitted.id,admitted.revision,async()=>{

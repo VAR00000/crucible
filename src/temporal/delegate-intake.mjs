@@ -1,21 +1,22 @@
-import { deliveryState } from '../delivery-start.ts';
+import { deliveryState } from '../project/delivery-start.ts';
 import { join } from 'node:path';
 import { Client, Connection } from '@temporalio/client';
-import { caseBriefIdentity, caseQuestion, matchesCaseIdentity, missingCaseTicket } from '../case-dispatch.ts';
-import { captureInstructions } from '../engineering-skills.ts';
-import { resolveAdmissionBackend } from '../backend-startup.ts';
-import { repositoryProjectFile, sameBackendSelection } from '../backend-config.ts';
-import { recordedProjectFile } from '../dashboard-actions.ts';
-import { assertTemporalIssueSources } from '../issues.ts';
-import { intakeProject } from '../intake-workflow.ts';
-import { GoalDependencyRefused, returnedPlanQuestion, unresolvedGoalDependencies, waitingReceipt } from '../goal-dependencies.ts';
-import { addGateSetup, openTickets, ticketView } from '../tickets.ts';
+import { caseBriefIdentity, caseQuestion, matchesCaseIdentity, missingCaseTicket } from '../checks/case-dispatch.ts';
+import { captureInstructions } from '../contracts/engineering-skills.ts';
+import { resolveAdmissionBackend } from '../agents/backend-startup.ts';
+import { repositoryProjectFile, sameBackendSelection } from '../agents/backend-config.ts';
+import { recordedProjectFile } from '../project/project-file.ts';
+import { assertTemporalIssueSources } from '../project/issues.ts';
+import { intakeProject } from '../work/intake-workflow.ts';
+import { GoalDependencyRefused, PlanReturned, returnedPlanQuestion, unresolvedGoalDependencies, waitingReceipt } from '../work/goal-dependencies.ts';
+import { addGateSetup, claimPlanTickets, openTickets, takenTicketsQuestion, ticketView } from '../work/tickets.ts';
 import { reconcileRoutedGoal, startRoutedGoal } from './assignment-client.ts';
 import { ensureTemporalWorker } from './worker-startup.mjs';
-import { GitDelivery } from '../git.ts';
+import { GitDelivery } from '../project/git.ts';
 import { bootstrapChecks } from './policy.mjs';
-import { prototypeBootstrapRefusal, refusesPrototypeOnBootstrap } from '../prototype-delivery.ts';
-import { temporalConnectTimeout, temporalRpc, temporalWorkflowTimeout } from '../temporal-rpc.ts';
+import { prototypeBootstrapRefusal, refusesPrototypeOnBootstrap } from '../project/prototype-delivery.ts';
+import { temporalConnectTimeout, temporalRpc, temporalWorkflowTimeout } from '../work/temporal-rpc.ts';
+import {assertContinuationScope} from '../work/continuation-scope.ts';
 
 /** A settled plan that never started and waits for the owner's go. */
 function waitsForGo(intake) {
@@ -41,13 +42,13 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
   if (initial.temporalAdmission?.cancelStartRequested) throw new Error('Delivery start cancellation is pending');
   const initialDelivery = deliveryState(initial);
   if (initialDelivery.kind === 'idle' || initialDelivery.kind === 'queued' || initialDelivery.kind === 'waiting' || initialDelivery.kind === 'ended' && !initialDelivery.admission) {
-    store.assertContinuationScope(initial);
+    assertContinuationScope(store,initial);
     assertTemporalIssueSources(initial.sources, 'goal delegation');
     // One rule for every plan approved before an in-place target move, bootstrap or not: it was planned against the old
     // target, so it is planned again instead of starting there or following the move unseen.
     const registered=store.project(initial.project),captured=initial.temporalProject;
     if(captured&&!initial.temporalAdmission&&!initial.temporalGoalManifest&&(captured.repo!==registered.repo||(captured.delivery?.integration??captured.target)!==registered.target))
-      throw new Error(`The project moved to ${registered.target} after this plan was approved for ${captured.delivery?.integration??captured.target}. Start work again to plan it on the new target.`);
+      throw new Error(`The project moved to ${registered.target} after this plan was approved for ${captured.delivery?.integration??captured.target}. Start a new request to plan it on the new target.`);
     const project=intakeProject(store,initial);
     const missing = missingCaseTicket(project,initial,initial.caseHold?.key) ?? missingCaseTicket(project,initial);
     if (dispatchAsIs && (!missing || !initial.caseHold || !matchesCaseIdentity(missing,initial.caseHold.key))) {
@@ -87,7 +88,7 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
       if (initial.startWait?.goal !== waiting.id) {
         store.updateIntake(id, revision, { startWait: { goal: waiting.id, title: waiting.title, since: new Date().toISOString(),
           ...(initial.startWait?.ownerStart || ownerStart ? { ownerStart: true } : {}) },
-          start: true, deliveryStartAt: undefined, deliveryStartFailure: undefined, deliveryStartWasIssued: undefined, deliveryStartReissued: undefined,
+          start: true, ...(ownerStart ? { ownerStart: 'command', planOnly: undefined } : {}), deliveryStartAt: undefined, deliveryStartFailure: undefined, deliveryStartWasIssued: undefined, deliveryStartReissued: undefined,
           ...(answeredNow ? { messages: answeredNow } : {}) });
       }
       // A wait is the expected outcome, not a failure: the receipt says what it waits for and every caller reports it as success (live run).
@@ -98,6 +99,18 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
         messages: [...initial.messages, { role: 'assistant', content: returnedPlanQuestion(unresolved), ownerPending: true }] });
     }
     throw new GoalDependencyRefused(unresolved, false);
+  }
+  // A teammate can have the ticket already. The owner decides, and starting again after that question means to start anyway (#1113).
+  const asked = initial.ticketsTaken;
+  const confirmed = asked && (asked.startAnyway || ownerStart || initial.messages.slice(asked.message + 1).some(message => message.role === 'user'));
+  const claimed = initial.temporalAdmission ? {taken:[]} : await claimPlanTickets(store, initial, confirmed ? asked.holders : undefined);
+  if (claimed.taken.length) {
+    const question = takenTicketsQuestion(claimed.taken), last = initial.messages.at(-1);
+    const messages = last?.role === 'assistant' && last.content === question ? initial.messages : [...initial.messages, { role: 'assistant', content: question, ownerPending: true }];
+    store.updateIntake(id, revision, { startWait: undefined, start: false, deliveryStartAt: undefined, deliveryStartFailure: undefined, deliveryStartWasIssued: undefined,
+      deliveryStartReissued: undefined, messages, ...(ownerStart ? { planOnly: undefined } : {}),
+      ticketsTaken: { message: messages.length - 1, holders: { ...asked?.holders, ...Object.fromEntries(claimed.taken.map(ticket => [ticket.url, ticket.holders])) } } });
+    throw new PlanReturned(question);
   }
   // The instructions are pinned when the settled plan is approved, even if worker startup then fails.
   // The owner starting a plan that waited for the go answers its question, so it is not open once delivery runs (#38).
@@ -111,6 +124,9 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
       // A retry from a landed wait keeps the time the start was first tried, so a start that keeps failing stalls and ends (public #64).
       deliveryStartAt:initial.startWait?.landed&&initial.deliveryStartAt?initial.deliveryStartAt:Date.now(),deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,deliveryStartReissued:undefined}:{}),
     ...(answered?{messages:answered}:{}),
+    // The owner started a plan that was asked for without its execution, so a retry may start it too (#1125).
+    ...(ownerStart?{ownerStart:'command',planOnly:undefined}:{}),
+    ...(confirmed?{ticketsTaken:{...asked,startAnyway:true}}:{}),
   }).revision;
   const worker = await ensureWorker(store, state, id);
   const assertCurrent = expected => {
@@ -169,7 +185,7 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
     if (admitted.startWait) store.updateIntake(id, admitted.revision, { startWait: undefined });
     const { workflowId, runId } = admitted.temporalAdmission;
     return { engine: 'temporal', workflowId, runId, ...(opened.tickets.length ? {tickets:opened.tickets.map(ticketView)} : {}),
-      ...(opened.notice ? {ticketNotice:opened.notice} : {}) };
+      ...(claimed.notice || opened.notice ? {ticketNotice:[claimed.notice, opened.notice].filter(Boolean).join(' ')} : {}) };
   };
   if (providedClient) return dispatch(providedClient);
   const connection = Connection.lazy({ address: worker.address, connectTimeout: temporalConnectTimeout });

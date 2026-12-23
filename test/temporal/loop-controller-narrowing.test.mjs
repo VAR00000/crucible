@@ -22,11 +22,12 @@ const trackedScope={...fixtureTriageCommands,trackedGoal:true,boundRoles:true,ti
     citations:[kept,deferred],cases:[{finding:'F2',decided:'The follow-up verifies publication.'}]},
   passingCriteria:[{met:true,note:'Observed the captured release.'}]};
 
-for(const owner of [false,true])test(`one ladder turn can narrow with ${owner?'owner approval':'automatic application'}`,
+// Since #970 only the owner applies a narrowing.
+for(const owner of [true])test('one ladder turn can narrow with owner approval',
   {timeout:120_000},async t=>{
-    const passWhen=owner?'Settled by the owner: narrow':'Settled by Orchestrator (conservative): narrow';
+    const passWhen='Settled by the owner: narrow';
     let answered=false;
-    const {result,triages,developer,deliveryBriefs}=await triageScenario(t,{...trackedScope,autoApply:!owner,decision:narrow,
+    const {result,triages,developer,deliveryBriefs}=await triageScenario(t,{...trackedScope,decision:narrow,
       maxRepairRounds:owner?5:2,roundFindings:owner?[findings[0],...scopeFindings]:scopeFindings,passWhen,
       review:{...trackedScope.review,cases:[{finding:owner?'F3':'F2',decided:'The follow-up verifies publication.'}]},
       drive:owner?async(handle,{needs,controlRevision})=>{
@@ -45,7 +46,7 @@ for(const owner of [false,true])test(`one ladder turn can narrow with ${owner?'o
 
 test('a Developer ruling request can propose narrowing below the automatic trigger',{timeout:120_000},async t=>{
   const {result,triages,deliveryBriefs}=await triageScenario(t,{...trackedScope,developerAsks:true,decision:narrow,
-    roundFindings:scopeFindings,passWhen:'Settled by Orchestrator (conservative): narrow',
+    roundFindings:scopeFindings,passWhen:'Settled by the owner: narrow',
     review:{...trackedScope.review,cases:[{finding:'F1',decided:'The follow-up verifies publication retries.'}]}});
   assert.deepEqual(triages.map(({stop,narrowing})=>[stop,narrowing?.rounds]),[['replan',1]]);
   assert.deepEqual(deliveryBriefs.at(-1),[kept]);
@@ -60,7 +61,7 @@ test('a ruling on another point goes to the owner with pending narrowing before 
       if(!needs||shown)return false;
       shown=true;
       assert.equal(countDevelopers(root),2);
-      assert.equal(decided?.[0]?.kind,'rule');
+      assert.equal(decided?.length??0,0);
       assert.deepEqual(needs.narrowingRequest?.acceptance,[kept]);
       assert.deepEqual(needs.narrowingRequest?.deferred,[deferred]);
       assert.equal(needs.narrowingRequest?.by,'developer');

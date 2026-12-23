@@ -1,7 +1,7 @@
-import type {SuperagentRegistration} from '../src/superagent-queue.ts';
-import type {DashboardView} from '../src/dashboard-model.ts';
-import {superagentPermissions} from '../src/superagent-queue.ts';
-import {superagentReach} from '../src/superagent-reach.ts';
+import type {SuperagentRegistration} from '../src/superagent/superagent-queue.ts';
+import type {DashboardView} from '../src/dashboard/dashboard-model.ts';
+import {superagentPermissions} from '../src/superagent/superagent-queue.ts';
+import {superagentReach} from '../src/superagent/superagent-reach.ts';
 
 export function superagentDashboardSnapshot(view:DashboardView,now:number) {
   const time=new Date(now).toISOString(),goal=view.needsYou[0]!,outcome=goal.outcomes[0]!;
@@ -11,6 +11,8 @@ export function superagentDashboardSnapshot(view:DashboardView,now:number) {
   goal.superagentAnswer=answer;
   view.superagent={
     detectorHeartbeat:time,
+    // 'now' is the moment the fixture is served; a test sets an older time to see a stale answer (#928).
+    reachCheckedAt:'now',
     registrations:([
       {name:'lookout',method:'superagent',project:goal.project,events:['needs-owner'],paused:false,lastEvent:event.id,lastWake:time,lastWakeResult:'timed-out',
         superagent:{name:'lookout',tool:'codex',createdBy:'owner',createdAt:time,permissions:['watch','answer'],listening:true,lastHeartbeat:time,

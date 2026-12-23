@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {testModelPreferences,assertTestPreferences,assertTestModelEvents,assertTestLaunch,installedVersion,configureTestDelegates,testDelegateToolPolicy,assertTestModelTree} from './live/model-policy.ts';

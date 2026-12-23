@@ -30,14 +30,13 @@ for(const [label,brief,finding] of [
   assert.equal(developer.length,2);
 });
 
-test('a repeated class sends the case block through independent review and owner approval', {timeout:120_000},async t=>{
+test('a repeated class sends the case block to the owner for approval', {timeout:120_000},async t=>{
   const {result,triages,reviews,seen,developer}=await triageScenario(t,{...fixtureTriageCommands,boundRoles:true,
     decision:{...ruling,caseBlock:block,nowAccepted:['Release requests missing a previously required date']},review:noConflict,
     passWhen:'Fixture never bypasses findings after the ruling',drive:answerOnce(items=>items.find(item=>item.decision)),
     roundFindings:[{},{},{criteria,finding:{summary:'A different date format is refused',case:'none'}}]});
   assert.equal(triages.length,1);
-  assert.equal(reviews.length,1);
-  assert.ok(reviews[0].prompt.includes(block));
+  assert.equal(reviews.length,0,'no ruling review runs (#970)');
   assert.equal(developer.length,3);
   assert.ok(developer.slice(0,2).every(input=>!input.includes(block)));
   const hold=seen.find(report=>report.needs?.ask)?.needs;
@@ -48,12 +47,12 @@ test('a repeated class sends the case block through independent review and owner
   assert.deepEqual(result.verification.followUps,['A different date format is refused']);
 });
 
-test('an uncleared case list does not change the ticket', {timeout:120_000},async t=>{
+test('a case list the owner does not approve does not change the ticket', {timeout:120_000},async t=>{
   const {result,triages,reviews,seen,developer}=await triageScenario(t,{...fixtureTriageCommands,
-    decision:{...ruling,caseBlock:block},review:{verdict:'unsure'},
-    passWhen:'Owner: keep the acceptance as written.',drive:answerOnce(items=>items.find(item=>item.recommended))});
+    decision:{...ruling,caseBlock:block},
+    passWhen:'Owner: keep the acceptance as written.',drive:answerOnce(items=>items.find(item=>!item.decision))});
   assert.equal(triages.length,1);
-  assert.equal(reviews.length,1);
+  assert.equal(reviews.length,0);
   assert.ok(seen.some(report=>report.needs?.ask));
   assert.equal(result.reports.decided?.length??0,0);
   assert.ok(developer.every(input=>!input.includes(block)));

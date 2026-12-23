@@ -1,11 +1,11 @@
 import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {FactoryStore} from './store.ts';
-import {nativeCodexChat} from './codex-frontend.ts';
-import {nativeChat} from './native-frontend.ts';
+import {nativeCodexChat} from './frontend/codex-frontend.ts';
+import {nativeChat} from './frontend/native-frontend.ts';
 import {fileURLToPath} from 'node:url';
-import type {BackendConfiguration,BackendSelection} from './backend-config.ts';
-import type {CliCommand} from './cli-runtime.ts';
+import type {BackendConfiguration,BackendSelection} from './agents/backend-config.ts';
+import type {CliCommand} from './platform/cli-runtime.ts';
 
 // A dedicated lifetime is essential: exiting closes the owned kernel job before
 // another frontend can pass the persisted PID/creation-identity ownership fence.

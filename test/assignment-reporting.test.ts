@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {relayWorkerReports} from '../src/native-notifications.ts';
+import {relayWorkerReports} from '../src/frontend/native-notifications.ts';
 
 test('the main conversation reports retained contributor outcomes without calling them source delivery',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-assignment-reporting-')),store=new FactoryStore(join(root,'factory.sqlite'));

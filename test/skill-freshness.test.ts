@@ -8,8 +8,8 @@ import {randomUUID} from 'node:crypto';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {DatabaseSync} from 'node:sqlite';
-import {inspectWorkerJob,launchContainedProcess,readProcessIdentity} from '../src/windows-job.ts';
-import {deliverSkillFreshnessNotice,evaluateSkillFreshness,inspectUpstream,runSkillFreshness,selectedSkillFiles,shouldStartSkillFreshnessCheck,skillBundleIdentity,skillFreshnessDirectory,startSkillFreshnessCheck,type SkillSnapshot} from '../src/skill-freshness.ts';
+import {inspectWorkerJob,launchContainedProcess,readProcessIdentity} from '../src/platform/windows-job.ts';
+import {deliverSkillFreshnessNotice,evaluateSkillFreshness,inspectUpstream,runSkillFreshness,selectedSkillFiles,shouldStartSkillFreshnessCheck,skillBundleIdentity,skillFreshnessDirectory,startSkillFreshnessCheck,type SkillSnapshot} from '../src/superagent/skill-freshness.ts';
 
 const snap=(revision:string,files:Record<string,Record<string,string>>,catalog:string[]=['alpha']) : SkillSnapshot=>({revision,files,catalog});
 async function settleFixtureBeforeCleanup(root:string,release:()=>void,pending:Promise<unknown>[]):Promise<boolean>{
@@ -301,7 +301,7 @@ test('an equivalent check in another process reuses the active installation chec
  first=startSkillFreshnessCheck(state,install,api);
  let child:{pid:number;identity:string}|undefined;
  try{
-  await started;const source=fileURLToPath(new URL('../src/skill-freshness.ts',import.meta.url));
+  await started;const source=fileURLToPath(new URL('../src/superagent/skill-freshness.ts',import.meta.url));
   const script=`import {appendFileSync,writeFileSync} from 'node:fs';import {createHash} from 'node:crypto';import {startSkillFreshnessCheck} from ${JSON.stringify(pathToFileURL(source).href)};
 const [state,root,requests,done,started]=process.argv.slice(1);writeFileSync(started,'started');
 const blob=value=>createHash('sha1').update('blob '+Buffer.byteLength(value)+'\\0').update(value).digest('hex');
@@ -336,7 +336,7 @@ test('an overlapping waiter consumes token-bound completion while marker and pro
  const {createHash}=await import('node:crypto'),blob=(value:string)=>createHash('sha1').update(`blob ${Buffer.byteLength(value)}\0`).update(value).digest('hex');writeFileSync(join(base,'bundle.json'),JSON.stringify({revision:'a'.repeat(40),license:blob(license),readme:blob(attribution),skills:{alpha:[{path:'SKILL.md',blob:blob(content)}]}}));mkdirSync(state);
  const bundle=skillBundleIdentity(install)!,token=randomUUID(),identity=readProcessIdentity(process.pid);assert.ok(identity);const owner={token,bundleIdentity:bundle,pid:process.pid,identity,startedAt:new Date(Date.now()-1000).toISOString()};writeFileSync(marker,JSON.stringify(owner));
  const unfinished={status:'checking',checkedAt:new Date(Date.now()-500).toISOString(),pin:'a'.repeat(40),bundleIdentity:bundle,baseline:'a'.repeat(40),changed:[],addedSkills:[],removedSkills:[],changedProvenance:[],changeSet:null};writeFileSync(join(state,'freshness.json'),JSON.stringify({bundle,report:unfinished}));
- const writer=new DatabaseSync(join(state,'freshness-lock.sqlite'));writer.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE;');let pending:Promise<import('../src/skill-freshness.ts').SkillFreshnessReport>|undefined,writerClosed=false,cleaned=false;
+ const writer=new DatabaseSync(join(state,'freshness-lock.sqlite'));writer.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE;');let pending:Promise<import('../src/superagent/skill-freshness.ts').SkillFreshnessReport>|undefined,writerClosed=false,cleaned=false;
  try{pending=runSkillFreshness(state,install);await delay(80);
   const completed={...unfinished,status:'current',checkedAt:new Date().toISOString()};writeFileSync(join(state,'freshness.json'),JSON.stringify({bundle,completedCheckToken:token,lastSuccess:completed,report:completed}));writer.exec('COMMIT;');writer.close();writerClosed=true;
   const observed=await Promise.race([pending.then(report=>({report})),delay(2000).then(()=>undefined)]);assert.equal(observed?.report.status,'current','the waiter consumes the completed token without waiting for producer exit or marker deletion');assert.equal(existsSync(marker),true);assert.equal(readProcessIdentity(process.pid),identity);

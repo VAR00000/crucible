@@ -14,10 +14,10 @@ import * as activities from '../../src/temporal/activities.mjs';
 import {executeFixtureCommand,factoryWorkflows,service} from './service.mjs';
 import {reconcileIntakeTurn,recordedPlanningDirectory} from '../../src/temporal/intake-turn-client.ts';
 import {assignmentFingerprint,startRoutedIntakeTurn} from '../../src/temporal/assignment-client.ts';
-import {retainInvocationInput} from '../../src/invocation-input.ts';
-import {correctPlanningReply} from '../../src/planning-correction.ts';
+import {retainInvocationInput} from '../../src/contracts/invocation-input.ts';
+import {correctPlanningReply} from '../../src/work/planning-correction.ts';
 import {FactoryStore} from '../../src/store.ts';
-import {GitDelivery} from '../../src/git.ts';
+import {GitDelivery} from '../../src/project/git.ts';
 
 async function fixtureService(t,root){
   try{return await service(root);}

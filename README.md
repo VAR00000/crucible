@@ -21,8 +21,6 @@
   <img src="docs/images/readme/hero.png" alt="A software factory on your machine: a superagent chat reports a delivered ticket that the Verifier accepted and the checks passed, in front of the Crucible dashboard's Now page">
 </p>
 
-> This page describes the newest canary, `v1.5.0-canary.20261223.2`. For the latest stable release, v1.4.2, read [its README](https://github.com/VAR00000/crucible/blob/v1.4.2/README.md).
-
 Crucible is a local software factory. Give it a written request or links to existing GitHub issues for a project. Its Orchestrator turns the request into a plan of tickets with acceptance criteria. Coding agents implement each ticket in an isolated Git worktree, and independent agents review the result. The runtime runs the project's own checks on a clean checkout by default and merges verified work into the target branch. The owner answers decisions the agents cannot settle.
 
 You work with Crucible through your **superagent**: your own Claude Code, Codex or Copilot CLI chat with the Crucible skill. You tell it what you want; it starts and steers the work, answers what it is allowed to answer and brings you the rest. The dashboard is where you watch the work and see what waits for your decision.
@@ -39,15 +37,15 @@ What Crucible does, one line each. Each name links to more detail. **(1.5)** mar
 - **[One superagent or several](#one-overall-superagent-or-one-per-project):** one chat for everything, or a separate one per project, each with its own permissions.
 - **[Events, waking and reminders](#how-events-reach-it):** questions, warnings and finished work arrive in your chat. With no chat open, Crucible can wake the superagent itself, and you can schedule regular work such as a daily health check.
 - **[Guided setup](#get-started):** once the prerequisites are in place, one command installs Crucible, then your agent walks you through setting up each project.
-- **[Exploring your app](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#exploring-the-app) (1.5):** on request or on a schedule, the superagent uses your app in a browser the way a user would, and plans a fix for each bug it can repeat, for you to start.
+- **[Exploring your app](docs/REFERENCE.md#exploring-the-app) (1.5):** on request or on a schedule, the superagent uses your app in a browser the way a user would, and plans a fix for each bug it can repeat, for you to start.
 
 ### Plan
 
 - **[Questions before work](#intake-routes):** the Orchestrator settles what is unclear first, by asking you, looking up facts or trying a prototype, and writes down what "done" means.
 - **[Tickets that fit together](#how-a-ticket-flows):** a big request becomes several tickets with their dependencies, and independent ones run in parallel.
-- **[New projects](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#new-repositories-and-bootstrap):** start from an empty folder. The first ticket sets up the project's checks before feature work begins.
+- **[New projects](docs/REFERENCE.md#new-repositories-and-bootstrap):** start from an empty folder. The first ticket sets up the project's checks before feature work begins.
 - **[Architecture rules](#what-steers-the-agents):** your written rules and decisions guide every agent, and the Verifier reports on each rule that applies.
-- **[Issue trackers](https://github.com/VAR00000/crucible/blob/canary/docs/INTEGRATIONS.md#ticket-trackers):** start from a GitHub issue, which Crucible reads, or link an Azure DevOps work item and describe it in your request. Crucible assigns them to you when the work starts, asks first if a teammate already has one, and comments on them and closes them when the work lands.
+- **[Issue trackers](docs/INTEGRATIONS.md#ticket-trackers):** start from a GitHub issue, which Crucible reads, or link an Azure DevOps work item and describe it in your request. Crucible assigns them to you when the work starts, asks first if a teammate already has one, and comments on them and closes them when the work lands.
 
 ### Build and review
 
@@ -56,19 +54,19 @@ What Crucible does, one line each. Each name links to more detail. **(1.5)** mar
 - **[Independent review](#roles-models-and-personas):** a separate Verifier judges the committed result against the ticket. Up to three can review the first attempt.
 - **[Automatic repair](#how-a-ticket-flows):** rejected work goes back to the Developer, up to a limit you set. A ticket that stays stuck comes to you with a proposed way forward.
 - **[Any mix of models](#roles-models-and-personas):** give each role its own CLI, model and effort, so one provider's model can check another's work.
-- **[Joint merges](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#overlapping-tickets):** tickets that turn out to change the same files can be merged, reviewed and checked as one. Overlaps known at planning run one after the other.
-- **[Security review](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#security-review):** when planning calls for one, for example because the work touches secrets or untrusted input, the review must show evidence for each risk it named.
+- **[Joint merges](docs/REFERENCE.md#overlapping-tickets):** tickets that turn out to change the same files can be merged, reviewed and checked as one. Overlaps known at planning run one after the other.
+- **[Security review](docs/REFERENCE.md#security-review):** when planning calls for one, for example because the work touches secrets or untrusted input, the review must show evidence for each risk it named.
 - **[Your review guide](#what-steers-the-agents) (1.5):** a `REVIEW.md` in your project tells the Verifier where to look.
-- **[Code map](https://github.com/VAR00000/crucible/blob/canary/docs/INTEGRATIONS.md#codebase-memory-mcp):** an optional index helps agents find functions and their callers in larger repositories.
+- **[Code map](docs/INTEGRATIONS.md#codebase-memory-mcp):** an optional index helps agents find functions and their callers in larger repositories.
 - **[Hosted Developers](#configuration):** optionally build in Claude cloud, Codex cloud or Copilot. The result is still checked on your machine.
 
 ### Check before delivery
 
 - **[Your own checks](#quality-gates-tests-lint-coverage-and-mutation):** the tests, lint, coverage and mutation testing you configure run on a clean checkout, and nothing that fails them is delivered.
-- **[Hosted CI](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#remote-ci-checks):** delivery can also wait for your pipeline on GitHub Actions to pass.
-- **[Real environments](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#environment-profiles):** run checks against a test or staging system and investigate problems there, within the access you set.
-- **[Running-app check](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#running-app-evidence) (1.5):** the Verifier also looks at screenshots or output of the running app, and a pull request you ask for can show the screenshots. Off until you turn it on.
-- **[Final review](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#stage-conformance-review):** a goal with several tickets ends with one review of the whole result, and up to five places where it drifted from your architecture become follow-up tickets.
+- **[Hosted CI](docs/REFERENCE.md#remote-ci-checks):** delivery can also wait for your pipeline on GitHub Actions to pass.
+- **[Real environments](docs/REFERENCE.md#environment-profiles):** run checks against a test or staging system and investigate problems there, within the access you set.
+- **[Running-app check](docs/REFERENCE.md#running-app-evidence) (1.5):** the Verifier also looks at screenshots or output of the running app, and a pull request you ask for can show the screenshots. Off until you turn it on.
+- **[Final review](docs/REFERENCE.md#stage-conformance-review):** a goal with several tickets ends with one review of the whole result, and up to five places where it drifted from your architecture become follow-up tickets.
 
 ### Watch
 
@@ -76,17 +74,17 @@ What Crucible does, one line each. Each name links to more detail. **(1.5)** mar
 - **[Needs you](#needs-you):** one list of everything that waits for your decision, with the possible answers. You answer in your superagent chat.
 - **[Project map](#projects) (1.5):** each project as one graph you move and zoom, on desktop and phone: what is done, what runs now, what comes next and what waits for you.
 - **[Phone app and notifications](#on-your-phone):** the same pages on your phone, with a push when something needs you.
-- **[Agents in Herdr](https://github.com/VAR00000/crucible/blob/canary/docs/INTEGRATIONS.md#agent-terminals) (1.5):** when your superagent chat runs in Herdr, the Developers and Verifiers at work are listed under it, and a click opens their terminal.
-- **[Project rules](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#rules-section) (1.5):** on each project's page, every rule, how it is enforced and what it caught recently. [Rule or check?](https://github.com/VAR00000/crucible/blob/canary/docs/RULES-AND-CHECKS.md) helps you choose.
+- **[Agents in Herdr](docs/INTEGRATIONS.md#agent-terminals) (1.5):** when your superagent chat runs in Herdr, the Developers and Verifiers at work are listed under it, and a click opens their terminal.
+- **[Project rules](docs/REFERENCE.md#rules-section) (1.5):** on each project's page, every rule, how it is enforced and what it caught recently. [Rule or check?](docs/RULES-AND-CHECKS.md) helps you choose.
 
 ### Run it
 
-- **[Survives restarts](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#dashboard-autostart):** running work continues after a restart, a crash or a power cut. A step that was cut off runs again.
+- **[Survives restarts](docs/REFERENCE.md#dashboard-autostart):** running work continues after a restart, a crash or a power cut. A step that was cut off runs again.
 - **[Budgets and capacity](#budgets-capacity-and-time):** limit tokens or dollars per goal and per day, and how much runs at once. Work pauses at a limit.
 - **[Feature branch delivery](#deliver-follow-ups-to-one-pull-request):** collect several goals on one branch for a single pull request.
 - **[Stable and canary releases](#stable-and-canary-releases):** choose how early you get changes. An update carries running goals over, or names the ones that must finish first.
-- **[Health check](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#commands):** `crucible doctor` finds problems in the installation, and `--fix` repairs what it can.
-- **[Standard Windows accounts](https://github.com/VAR00000/crucible/blob/canary/docs/INSTALL.md#non-admin-windows-account) (1.5):** Crucible runs without admin rights and lists the few one-time steps that need an administrator.
+- **[Health check](docs/REFERENCE.md#commands):** `crucible doctor` finds problems in the installation, and `--fix` repairs what it can.
+- **[Standard Windows accounts](docs/INSTALL.md#non-admin-windows-account) (1.5):** Crucible runs without admin rights and lists the few one-time steps that need an administrator.
 
 ## Architecture overview
 
@@ -165,8 +163,8 @@ flowchart TB
 
 1. Install Crucible using [Quick start](#quick-start).
 2. Accept setup's default to install the skill for your agent tool and register the `superagent` identity.
-3. Open your agent chat and ask it to set up a project. It walks you through checks, rules, tracker, models, budgets and its own permissions, and connects the chat. [Superagent skill](https://github.com/VAR00000/crucible/blob/canary/skills/superagent/crucible-superagent/SKILL.md)
-4. From then on, ask your superagent for work in plain words. Open the dashboard to watch; answer what needs you in the chat. [Dashboard sign-in](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#dashboard-sign-in)
+3. Open your agent chat and ask it to set up a project. It walks you through checks, rules, tracker, models, budgets and its own permissions, and connects the chat. [Superagent skill](skills/superagent/crucible-superagent/SKILL.md)
+4. From then on, ask your superagent for work in plain words. Open the dashboard to watch; answer what needs you in the chat. [Dashboard sign-in](docs/REFERENCE.md#dashboard-sign-in)
 
 ## Superagents
 
@@ -251,7 +249,7 @@ Crucible's dashboard watches every goal every few seconds and puts each change i
 | Automatic waking | Install with `--launcher auto`. The dashboard starts or resumes the identity's standing session for each event, within limits you set (default: at most one run at a time, a 60-second gap, 6 runs an hour, 24 a day, 15 minutes a run). | Nobody keeps a chat open, for example overnight. |
 | Manual listening | The agent runs `crucible watch wait --name <name> --as <name>` in the background and handles each event it returns. | Any other harness, scripts or experiments. |
 
-In [Herdr](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#operating-crucible), a connected chat's tab is named after what the superagent looks after, such as `🔥 webshop superagent`. `crucible superagent reopen on` opens all superagent chats again when you open Herdr after a restart.
+In [Herdr](docs/REFERENCE.md#operating-crucible), a connected chat's tab is named after what the superagent looks after, such as `🔥 webshop superagent`. `crucible superagent reopen on` opens all superagent chats again when you open Herdr after a restart.
 
 Claude Code, Codex and Copilot CLI all work as connected chats and as woken sessions. Copilot CLI needs its experimental mode for a connected chat, because Crucible delivers messages to it through a small extension.
 
@@ -313,7 +311,7 @@ Setup offers to install the skill for your chosen agent and register an identity
 - `crucible superagent pause <name>` and `resume <name>` stop and restart its event delivery.
 - `crucible superagent remove <name>` revokes its token, releases its claims and removes its skill copy if nothing else uses it.
 
-See the [superagent skills](https://github.com/VAR00000/crucible/blob/canary/skills/superagent/README.md) and the [operating reference](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#operating-crucible) for every command and flag.
+See the [superagent skills](skills/superagent/README.md) and the [operating reference](docs/REFERENCE.md#operating-crucible) for every command and flag.
 
 ## The dashboard
 
@@ -368,7 +366,7 @@ When a superagent has claimed a hold, the card names it and when it claimed it. 
 
 Drag to move, pinch or Ctrl+wheel to zoom, and use **Whole project** to go back to the overview. On a phone the overview has one or two columns and scrolls down. From afar you read the requests, and the small arrow says that a tap flies in to one: anywhere on it, until its tickets fill the screen. Tap a ticket for its card: the step it is in, its repairs, what it waits for and holds up, and how earlier attempts ended. A request of one ticket opens that card at once, and closing a card takes you back. **Open full ticket** opens the same page as from the list, with every round, what the Verifier rejected and why, and the event history. Tap a green tick or a line at the bottom for the tickets behind it. **Full screen** gives the graph the whole window.
 
-The tabs above the graph switch between projects, and **Project details** opens the project's setup, readiness, spend and rules. What the project's setup still lacks is one line above the graph, such as **3 setup notes**, that opens the same page. For a project bound to GitHub or Azure DevOps, one more line lists the tracker's open work items that no request works on yet, in priority order. An Azure DevOps project is often shared, so its queue lists only the repository's scope (a parent work item, area path, tag or saved query that init infers and `crucible setup tracker scope` changes) plus the work items Crucible filed or bound, never the whole project; see [Azure DevOps queue scope](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#azure-devops-queue-scope). A queued item shows the first line of its description. **Show archived** lists archived projects. To archive or remove a project, ask the superagent (`crucible project archive|remove`; removal shows a preview first). Project details ends with **Rules**: the project's invariants by area and how each is enforced, read-only like the rest. [Rules section](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#rules-section)
+The tabs above the graph switch between projects, and **Project details** opens the project's setup, readiness, spend and rules. What the project's setup still lacks is one line above the graph, such as **3 setup notes**, that opens the same page. For a project bound to GitHub or Azure DevOps, one more line lists the tracker's open work items that no request works on yet, in priority order. An Azure DevOps project is often shared, so its queue lists only the repository's scope (a parent work item, area path, tag or saved query that init infers and `crucible setup tracker scope` changes) plus the work items Crucible filed or bound, never the whole project; see [Azure DevOps queue scope](docs/REFERENCE.md#azure-devops-queue-scope). A queued item shows the first line of its description. **Show archived** lists archived projects. To archive or remove a project, ask the superagent (`crucible project archive|remove`; removal shows a preview first). Project details ends with **Rules**: the project's invariants by area and how each is enforced, read-only like the rest. [Rules section](docs/REFERENCE.md#rules-section)
 
 ### Superagent
 
@@ -382,7 +380,7 @@ Below it, **Listeners** adds each one's scope, events, `start` grants, deadlines
 
 <img src="docs/images/dashboard-phone.png" alt="The Now page on a phone, with the tab bar at the bottom" width="300">
 
-On a phone the same pages sit behind a tab bar at the bottom. Open the dashboard at its HTTPS address over Tailscale, sign in once, and install it as an app (on iPhone and iPad: **Add to Home Screen**). Then tap the bell, open **Send notifications to your devices** and choose **Enable on this device** to get push notifications for holds, warnings, ended goals and superagent escalations, each switchable per device. A push names the goal and what it needs and opens that goal; **Hide goal names on the lock screen** keeps one device's text generic. [Owner notifications](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#owner-notifications)
+On a phone the same pages sit behind a tab bar at the bottom. Open the dashboard at its HTTPS address over Tailscale, sign in once, and install it as an app (on iPhone and iPad: **Add to Home Screen**). Then tap the bell, open **Send notifications to your devices** and choose **Enable on this device** to get push notifications for holds, warnings, ended goals and superagent escalations, each switchable per device. A push names the goal and what it needs and opens that goal; **Hide goal names on the lock screen** keeps one device's text generic. [Owner notifications](docs/REFERENCE.md#owner-notifications)
 
 ### Other things on the dashboard
 
@@ -397,7 +395,7 @@ Crucible publishes on two channels. You choose one per installation and can swit
 
 | | Stable | Canary |
 | --- | --- | --- |
-| What it is | A tested release such as `v1.4.2`, the newest release on the repository's `main` branch. | A prerelease such as `v1.5.0-canary.20261222` from the `canary` branch. Fixes and features reach it first, often the same day they are made. |
+| What it is | A tested release such as `v1.5.0`, the newest release on the repository's `main` branch. | A prerelease such as `v1.5.0-canary.20261222` from the `canary` branch. Fixes and features reach it first, often the same day they are made. |
 | How often | When a series of canaries has proven itself and the version is promoted. | Whenever there is a fix or feature worth shipping. A second canary on the same UTC day gets a sequence number, such as `v1.5.0-canary.20261222.2`. |
 | What it has passed | Everything a canary passed, plus the release pull request's checks on `main`. | The full CI on the exact published tree (every test shard on Windows and on Linux, the setup checks and a real upgrade on Windows from the latest stable and canary releases), then a live end-to-end run of real projects with real agents that must end with no findings (the owner can waive the Windows release smoke, and the release notes say so). |
 | Release notes | The full changelog of the version. | Only what changed since the previous canary of the same version, with the full list folded below. |
@@ -410,7 +408,7 @@ crucible update --check                 # show what the next update would instal
 crucible update                         # install it
 crucible update --channel canary        # switch to canary and install the newest one
 crucible update --channel stable        # go back to the newest stable release
-crucible update v1.4.2                  # install a named version
+crucible update v1.5.0                  # install a named version
 ```
 
 A stable release is promoted from a published canary (or a staged revision) of the same version, with the changelog folded into one version section, after the complete test suite and CI on the exact commit pass. A version number is shared by its canaries and its stable release, so `1.5.0` canaries lead up to stable `1.5.0`.
@@ -419,11 +417,11 @@ Each update first backs up the Factory database and the watcher queue. Going bac
 
 ## Settings that shape the work
 
-These are the settings people ask about most. The full list is under [Configuration](#configuration) and in the [configuration reference](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md).
+These are the settings people ask about most. The full list is under [Configuration](#configuration) and in the [configuration reference](docs/REFERENCE.md).
 
 ### Quality gates: tests, lint, coverage and mutation
 
-A project's `checks` are its whole quality policy. Crucible runs them on a clean checkout of every candidate and delivers nothing that fails them. There is no hidden language-specific gate: if you want lint, coverage or mutation testing to block delivery, you configure it, and a configured tool that is missing fails the check instead of quietly passing. [Rule or check?](https://github.com/VAR00000/crucible/blob/canary/docs/RULES-AND-CHECKS.md) explains, with examples, what to leave to a check and what to record as an architecture rule.
+A project's `checks` are its whole quality policy. Crucible runs them on a clean checkout of every candidate and delivers nothing that fails them. There is no hidden language-specific gate: if you want lint, coverage or mutation testing to block delivery, you configure it, and a configured tool that is missing fails the check instead of quietly passing. [Rule or check?](docs/RULES-AND-CHECKS.md) explains, with examples, what to leave to a check and what to record as an architecture rule.
 
 | Gate | How to turn it on | What blocks delivery |
 | --- | --- | --- |
@@ -431,7 +429,7 @@ A project's `checks` are its whole quality policy. Crucible runs them on a clean
 | Lint | `crucible setup checks add lint -- npm run lint`. Setup suggests a linter for your stack: Biome or ESLint for npm, Ruff or flake8 for Python, `dotnet format --verify-no-changes`, `go vet`, `cargo clippy -- -D warnings`. A suggestion marked "to install" becomes the first ticket's job. | Any lint error. |
 | Coverage | `crucible setup coverage --report coverage/lcov.info --min-lines 80 --min-branches 70 --baseline coverage-baseline.json -- npm run coverage`. Reads LCOV, Cobertura XML or a Go cover profile. | A failed run, a missing or stale report, a total under a minimum, or a total more than 0.5 points below the baseline committed on the target branch, so a change can never quietly lower coverage. |
 | Mutation | A top-level `mutation` object with your mutation tool's command and `maxSurvivors` (default 0). Crucible passes the changed files in `HERDR_MUTATION_FILES` and expects a JSON list of surviving mutants. | More survivors than allowed. The Developer gets the list of survivors to kill. |
-| Running app | Ask your superagent. A ticket writes a script that starts your app and saves screenshots, and sets it as the top-level `appEvidence` object. It runs on tickets that change what users see. The Verifier gets the screenshots, and a pull request you ask for can show them. [Details and limits](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#running-app-evidence) | The script fails or saves nothing, or the Verifier sends the work back for what it sees. |
+| Running app | Ask your superagent. A ticket writes a script that starts your app and saves screenshots, and sets it as the top-level `appEvidence` object. It runs on tickets that change what users see. The Verifier gets the screenshots, and a pull request you ask for can show them. [Details and limits](docs/REFERENCE.md#running-app-evidence) | The script fails or saves nothing, or the Verifier sends the work back for what it sees. |
 | Architecture rules | Numbered invariants in `ARCHITECTURE.md`, or named rules such as `## LEDGER-001` in `docs/invariants/*.md`, each with an optional `scope:` of paths. | The Verifier must report on every rule in scope. A violation, or a change to a rule without authorization, sends the ticket back. |
 | Evals | For behaviour a model produces: a check that runs a small fixed case set against a pinned model and exits non-zero below a pass rate, usually `full` and `exclusive`. | A pass rate under the threshold. |
 | Remote CI | A check with `"kind": "ci"` that waits for your hosted pipeline's result on the candidate. | A failed or missing pipeline result. |
@@ -507,20 +505,20 @@ For machine-wide defaults, put `"version": 1` with `default` and `roles` at the 
 ## Quick start
 
 ```powershell
-npx "github:VAR00000/crucible#v1.4.2" setup
+npx "github:VAR00000/crucible#v1.5.0" setup
 ```
 
 Then hand over to your agent: see [Get started](#get-started).
 
 Find the latest version tag on the repository's Tags page and substitute it in the command. [Crucible Tags](https://github.com/VAR00000/crucible/tags)
 
-Crucible runs on native Windows and on Linux (glibc, x64 or arm64); check the [Linux requirements and limits](https://github.com/VAR00000/crucible/blob/canary/docs/INSTALL.md#linux) first there, and use a tag of a [release that supports Linux](https://github.com/VAR00000/crucible/blob/canary/docs/INSTALL.md#linux-limits). Use a terminal with Node.js and Git. On Windows a standard (non-admin) account works; see [Non-admin Windows account](https://github.com/VAR00000/crucible/blob/canary/docs/INSTALL.md#non-admin-windows-account) for the one-time administrator steps. This command runs the selected repository's build code with your permissions before setup asks any questions. To inspect the code first, clone the repository, check out the pinned release and review it before running the manual commands below. For agent-assisted installs, use the [installation runbook](https://github.com/VAR00000/crucible/blob/canary/docs/INSTALL.md). After setup, run `doctor` using the command path setup printed.
+Crucible runs on native Windows and on Linux (glibc, x64 or arm64); check the [Linux requirements and limits](docs/INSTALL.md#linux) first there, and use a tag of a [release that supports Linux](docs/INSTALL.md#linux-limits). Use a terminal with Node.js and Git. On Windows a standard (non-admin) account works; see [Non-admin Windows account](docs/INSTALL.md#non-admin-windows-account) for the one-time administrator steps. This command runs the selected repository's build code with your permissions before setup asks any questions. To inspect the code first, clone the repository, check out the pinned release and review it before running the manual commands below. For agent-assisted installs, use the [installation runbook](docs/INSTALL.md). After setup, run `doctor` using the command path setup printed.
 
 ### Manual setup
 
 Use native Windows or Linux with Git (2.44 or newer on Linux), Node.js 24.12 or newer, Docker with Compose, Herdr and the signed-in agent CLIs you configure. Install the target project's own tools. For GitHub issues, install and sign in to `gh`.
 
-Only run these commands in a new, authorized release checkout after checking for an existing installation. Follow the [manual installation steps](https://github.com/VAR00000/crucible/blob/canary/docs/INSTALL.md#appendix-manual-installation) for the path, state and command checks.
+Only run these commands in a new, authorized release checkout after checking for an existing installation. Follow the [manual installation steps](docs/INSTALL.md#appendix-manual-installation) for the path, state and command checks.
 
 ```powershell
 npm ci
@@ -530,7 +528,7 @@ npm run link-cli
 
 The link installs `crucible` and the deprecated `herdr-factory` alias.
 
-Start Docker. For a new bundled deployment with free ports, set the local database credential as described in [Temporal setup](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#temporal-setup), then run this from the Crucible checkout. If a deployment is live, ask its owner whether to connect to it or choose separate ports.
+Start Docker. For a new bundled deployment with free ports, set the local database credential as described in [Temporal setup](docs/REFERENCE.md#temporal-setup), then run this from the Crucible checkout. If a deployment is live, ask its owner whether to connect to it or choose separate ports.
 
 ```powershell
 docker compose -f deploy/temporal/compose.yaml up -d --wait
@@ -544,7 +542,7 @@ Change to the root of the target repository. This example assumes a Node project
 crucible init --check "tests=node --test" --backend-cli codex --model gpt-6.2-sol --reasoning low
 ```
 
-`init` creates `crucible.json`, adds `AGENTS.md` if missing and commits the setup files. It uses the current branch as the target. If your directory is empty and you omit `--check`, it can start in [bootstrap mode](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#new-repositories-and-bootstrap).
+`init` creates `crucible.json`, adds `AGENTS.md` if missing and commits the setup files. It uses the current branch as the target. If your directory is empty and you omit `--check`, it can start in [bootstrap mode](docs/REFERENCE.md#new-repositories-and-bootstrap).
 
 If `init` lists missing steering documents, ask the Orchestrator for the Architecture intake route to record them.
 
@@ -576,7 +574,7 @@ Normally your superagent runs these commands for you. `intake` prints the Orches
 
 ### Deliver follow-ups to one pull request
 
-Keep the integration branch in `target`. Configure `"deliveryBranches": ["feature/*"]` and use `--delivery-branch feature/json` on each fresh `intake` or `submit` for that pull request. The branch stays local. [Branch rules and start grants](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#feature-branch-delivery)
+Keep the integration branch in `target`. Configure `"deliveryBranches": ["feature/*"]` and use `--delivery-branch feature/json` on each fresh `intake` or `submit` for that pull request. The branch stays local. [Branch rules and start grants](docs/REFERENCE.md#feature-branch-delivery)
 
 ## How a ticket flows
 
@@ -699,7 +697,7 @@ Crucible applies a fixed method at intake, development and review, built from Ma
 | Findings ledger | Developer, Verifier, Orchestrator during triage | The runtime records findings and rulings. A repeated class can require a class-wide repair or stop repairs for replanning. |
 | `.factory/lessons.md` | Orchestrator in controlled intake, Developer, Verifier | The Verifier reviews new lessons. The runtime enforces a 40-line cap when the candidate changes the file. |
 
-See [intake routes and an invariant example](https://github.com/VAR00000/crucible/blob/canary/docs/SKILL-WORKFLOW.md), [worker, superagent and third-party skills](https://github.com/VAR00000/crucible/blob/canary/docs/SKILLS.md) and [engineering and verification](https://github.com/VAR00000/crucible/blob/canary/docs/ENGINEERING.md).
+See [intake routes and an invariant example](docs/SKILL-WORKFLOW.md), [worker, superagent and third-party skills](docs/SKILLS.md) and [engineering and verification](docs/ENGINEERING.md).
 
 ## What it is built on
 
@@ -721,23 +719,23 @@ Project limits follow linked worktrees; projects sharing a repository share its 
 
 Ask your superagent to start, change, re-plan, pause, resume or cancel work; it acts within the permissions you gave it and tells you what it did. It also answers holds and approvals and overrides an applied decision for you; the dashboard only shows them. `crucible project archive` hides an idle project (**Show archived** brings it back on the dashboard) and `crucible project remove` removes it completely, after a preview and the typed project ID.
 
-The dashboard normally listens on port 8240, or on the port you gave setup; a dashboard without a recorded port takes the next free one when another program or user has 8240. It is opened at its per-install address `http://hf-<id>.localhost:8240` (127.0.0.1 and localhost pages move there). `crucible dashboard` opens a one-use owner link. On a phone, use Tailscale Serve on the host and allow your login under `dashboard.tailscaleUsers` with the matching HTTPS origin. See [dashboard sign-in](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#dashboard-sign-in) for setup and revocation.
+The dashboard normally listens on port 8240, or on the port you gave setup; a dashboard without a recorded port takes the next free one when another program or user has 8240. It is opened at its per-install address `http://hf-<id>.localhost:8240` (127.0.0.1 and localhost pages move there). `crucible dashboard` opens a one-use owner link. On a phone, use Tailscale Serve on the host and allow your login under `dashboard.tailscaleUsers` with the matching HTTPS origin. See [dashboard sign-in](docs/REFERENCE.md#dashboard-sign-in) for setup and revocation.
 
-Setup offers dashboard autostart (a scheduled task on Windows, a systemd user timer on Linux). On an existing installation, use `crucible doctor --fix` to register a missing task and `crucible doctor --json` to check the task and dashboard. `crucible dashboard --ensure` is the background start that leaves a serving dashboard in place. See [dashboard autostart](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#dashboard-autostart).
+Setup offers dashboard autostart (a scheduled task on Windows, a systemd user timer on Linux). On an existing installation, use `crucible doctor --fix` to register a missing task and `crucible doctor --json` to check the task and dashboard. `crucible dashboard --ensure` is the background start that leaves a serving dashboard in place. See [dashboard autostart](docs/REFERENCE.md#dashboard-autostart).
 
-On Windows, `crucible tray on` adds an icon next to the clock: green while the dashboard runs, red when it does not. A click opens the dashboard. See [dashboard tray icon](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#dashboard-tray-icon).
+On Windows, `crucible tray on` adds an icon next to the clock: green while the dashboard runs, red when it does not. A click opens the dashboard. See [dashboard tray icon](docs/REFERENCE.md#dashboard-tray-icon).
 
-Run `crucible --help` for the available commands and their arguments. Use `--state <directory>` with project commands to select a different state. The [command reference](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#commands) explains goal controls, dashboard sign-in and watcher registrations.
+Run `crucible --help` for the available commands and their arguments. Use `--state <directory>` with project commands to select a different state. The [command reference](docs/REFERENCE.md#commands) explains goal controls, dashboard sign-in and watcher registrations.
 
-State normally lives in `%LOCALAPPDATA%\crucible` (Linux: `~/.local/share/crucible`). The worker removes eligible delivered worktrees and later reclaims safely stopped worktrees after their retention period. See [cleanup and retained work](https://github.com/VAR00000/crucible/blob/canary/docs/CLEANUP.md).
+State normally lives in `%LOCALAPPDATA%\crucible` (Linux: `~/.local/share/crucible`). The worker removes eligible delivered worktrees and later reclaims safely stopped worktrees after their retention period. See [cleanup and retained work](docs/CLEANUP.md).
 
 ### Updates
 
-Run `crucible update --check` to see the next release and `crucible update` to install it. Use `crucible update --channel canary` for canaries or `crucible update --channel stable` to return to the last stable release. You can also name a published version tag. Close Orchestrators before updating. Running goals keep running: update checks that their histories replay on the new release and moves them to it, or names why they must finish first. [Update procedure](https://github.com/VAR00000/crucible/blob/canary/docs/INSTALL.md#update)
+Run `crucible update --check` to see the next release and `crucible update` to install it. Use `crucible update --channel canary` for canaries or `crucible update --channel stable` to return to the last stable release. You can also name a published version tag. Close Orchestrators before updating. Running goals keep running: update checks that their histories replay on the new release and moves them to it, or names why they must finish first. [Update procedure](docs/INSTALL.md#update)
 
-`crucible version`, the dashboard footer and `crucible doctor` show the installed channel. The footer and doctor show available updates from that channel. Set `"checkForUpdates": false` in the installation's `.factory/installation.json` to turn off automatic checks. [Release checks](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#release-channels)
+`crucible version`, the dashboard footer and `crucible doctor` show the installed channel. The footer and doctor show available updates from that channel. Set `"checkForUpdates": false` in the installation's `.factory/installation.json` to turn off automatic checks. [Release checks](docs/REFERENCE.md#release-channels)
 
-After updating, read the release notes in the terminal or open **What's new** on the dashboard. Use `crucible whatsnew --json` to read the notes and actions as data. [Changelog](https://github.com/VAR00000/crucible/blob/canary/CHANGELOG.md)
+After updating, read the release notes in the terminal or open **What's new** on the dashboard. Use `crucible whatsnew --json` to read the notes and actions as data. [Changelog](CHANGELOG.md)
 
 ### Versions
 
@@ -745,14 +743,14 @@ Crucible uses major.minor.patch versions. Patch releases contain fixes only. Min
 
 ## Configuration
 
-Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\crucible\config.json` (Linux: `~/.local/share/crucible/config.json`). See the [configuration reference](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md) for defaults, precedence and examples.
+Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\crucible\config.json` (Linux: `~/.local/share/crucible/config.json`). See the [configuration reference](docs/REFERENCE.md) for defaults, precedence and examples.
 
 | File | Top-level key | Meaning |
 | --- | --- | --- |
 | Project | `id` | Stable project identifier. |
 | Project | `repo` | Repository path relative to the config, or an absolute path. |
 | Project | `target` | Local branch that receives delivery. |
-| Project | `checks` | Required local commands and opt-in [remote CI checks](https://github.com/VAR00000/crucible/blob/canary/docs/REFERENCE.md#remote-ci-checks). |
+| Project | `checks` | Required local commands and opt-in [remote CI checks](docs/REFERENCE.md#remote-ci-checks). |
 | Project | `remoteWriters` | Set `enabled: true` to authorize hosted Developer turns using the private `origin` remote and a connected superagent chat. `runner` picks the host: `claude` (Claude cloud session, the default), `codex` (Codex cloud task) or `copilot` (Copilot coding agent); Codex cloud and Copilot need the owner's account set up for them, so a project names them explicitly. `codexEnvironment` names the Codex cloud environment ID. `maxConcurrent` defaults to 4. Turns fall back to local execution when no chat or slot is available. Claude and Copilot writers run Crucible's guard as a hook; Codex cloud runs no repository hooks. The Runner checks Codex and Copilot results against the ticket's write scope again on return. The Runner verifies returned work locally. |
 | Project | `remoteWriterProtectedPaths` | Extra repository-relative files or directories remote writer results cannot change. Matches are case-insensitive. |
 | Project | `bootstrap` | Lets a new repository start with empty checks and declare them in its first delivery. |
@@ -780,7 +778,7 @@ Most settings have a guided command, so you rarely edit the file by hand. Run `c
 
 ## Develop Crucible
 
-Crucible refuses its own repository, its worktrees and other clones as targets. Make Crucible changes directly in a separate worktree and follow the [repository instructions](https://github.com/VAR00000/crucible/blob/canary/AGENTS.md). You can develop and test Crucible on Windows or Linux ([development](https://github.com/VAR00000/crucible/blob/canary/docs/ENGINEERING.md#development-on-windows-and-linux)); every change must pass the CI on both.
+Crucible refuses its own repository, its worktrees and other clones as targets. Make Crucible changes directly in a separate worktree and follow the [repository instructions](AGENTS.md). You can develop and test Crucible on Windows or Linux ([development](docs/ENGINEERING.md#development-on-windows-and-linux)); every change must pass the CI on both.
 
 | Command | What it runs |
 | --- | --- |
@@ -793,23 +791,23 @@ Crucible refuses its own repository, its worktrees and other clones as targets. 
 | `npm test` | The full harness, including Temporal scenarios and the Python helper test. |
 | `npm test -- test/dashboard.test.ts` | A focused file through the containment harness. |
 
-The harness runs bounded pools and runs files that hold shared machine resources alone. Run one harness command at a time. The [Temporal scenarios](https://github.com/VAR00000/crucible/blob/canary/test/temporal), watcher and browser tests, and tests that use Herdr or private temporary directories require the harness. See the [cleanup guide](https://github.com/VAR00000/crucible/blob/canary/docs/CLEANUP.md) and [live fixture rules](https://github.com/VAR00000/crucible/blob/canary/test/live/README.md).
+The harness runs bounded pools and runs files that hold shared machine resources alone. Run one harness command at a time. The [Temporal scenarios](test/temporal), watcher and browser tests, and tests that use Herdr or private temporary directories require the harness. See the [cleanup guide](docs/CLEANUP.md) and [live fixture rules](test/live/README.md).
 
 ### Documentation
 
 | Document | Purpose |
 | --- | --- |
-| [Workflow example](https://github.com/VAR00000/crucible/blob/canary/docs/WORKFLOW-EXAMPLE.md) | Follow an example from intake to delivery. |
-| [Rule or check?](https://github.com/VAR00000/crucible/blob/canary/docs/RULES-AND-CHECKS.md) | Decide what to record as an invariant and what to leave to a static check or test. |
-| [Engineering methods](https://github.com/VAR00000/crucible/blob/canary/docs/ENGINEERING.md) | Developer, Verifier and runtime responsibilities. |
-| [Skills and intake routes](https://github.com/VAR00000/crucible/blob/canary/docs/SKILL-WORKFLOW.md) | Choose a method for a request. |
-| [Installation runbook for agents](https://github.com/VAR00000/crucible/blob/canary/docs/INSTALL.md) | Hand this to an agent to install Crucible and walk you through the choices. |
-| [Superagent skill](https://github.com/VAR00000/crucible/blob/canary/skills/superagent/README.md) | Let an agent run Crucible for you by writing requests, answering holds, watching runs and filing defects. |
-| [Integrations](https://github.com/VAR00000/crucible/blob/canary/docs/INTEGRATIONS.md) | Trackers, Herdr, Glassbox and Codebase Memory. |
+| [Workflow example](docs/WORKFLOW-EXAMPLE.md) | Follow an example from intake to delivery. |
+| [Rule or check?](docs/RULES-AND-CHECKS.md) | Decide what to record as an invariant and what to leave to a static check or test. |
+| [Engineering methods](docs/ENGINEERING.md) | Developer, Verifier and runtime responsibilities. |
+| [Skills and intake routes](docs/SKILL-WORKFLOW.md) | Choose a method for a request. |
+| [Installation runbook for agents](docs/INSTALL.md) | Hand this to an agent to install Crucible and walk you through the choices. |
+| [Superagent skill](skills/superagent/README.md) | Let an agent run Crucible for you by writing requests, answering holds, watching runs and filing defects. |
+| [Integrations](docs/INTEGRATIONS.md) | Trackers, Herdr, Glassbox and Codebase Memory. |
 
 ## Known limits
 
-- Execution is single-machine, on native Windows or on Linux ([Linux limits](https://github.com/VAR00000/crucible/blob/canary/docs/INSTALL.md#linux-limits)). macOS is not supported.
+- Execution is single-machine, on native Windows or on Linux ([Linux limits](docs/INSTALL.md#linux-limits)). macOS is not supported.
 - Temporal bounds goal history. Current slot waiting stays inside activities to avoid repeated workflow events. Very long goals have no automatic history rollover.
 - Delivery can update a checklist Crucible created in a tracker. Acceptance checkboxes on pre-existing issues stay as written.
 

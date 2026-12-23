@@ -5,14 +5,14 @@ import {randomUUID} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {inspectWorkerJob,launchContainedProcess,workerJobMembership} from '../src/windows-job.ts';
-import {InstalledGlassboxLauncher,type GlassboxReviewRecord} from '../src/glassbox-review.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {inspectWorkerJob,launchContainedProcess,workerJobMembership} from '../src/platform/windows-job.ts';
+import {InstalledGlassboxLauncher,type GlassboxReviewRecord} from '../src/checks/glassbox-review.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 
 test('Glassbox process execution begins only after its exact process is in its owned containment group',async t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-glassbox-contained-')),id=randomUUID(),marker=join(root,'started'),script=join(root,'probe.mjs'),receiptPath=join(root,'glassbox-process.json');
  let shutdownConfirmed=false;t.after(()=>{if(shutdownConfirmed)rmSync(root,{recursive:true,force:true});});
- const identityModule=new URL('../src/process-identity.ts',import.meta.url).href,jobModule=new URL('../src/windows-job.ts',import.meta.url).href;
+ const identityModule=new URL('../src/platform/process-identity.ts',import.meta.url).href,jobModule=new URL('../src/platform/windows-job.ts',import.meta.url).href;
  writeFileSync(script,`import {writeFileSync} from 'node:fs';import {processIdentity} from ${JSON.stringify(identityModule)};import {workerJobMembership} from ${JSON.stringify(jobModule)};
   const identity=processIdentity(process.pid);if(!identity||workerJobMembership(${JSON.stringify(id)},process.pid,identity)!=='owned')process.exit(31);
   writeFileSync(${JSON.stringify(marker)},'contained-before-first-effect');setInterval(()=>{},1000);`);

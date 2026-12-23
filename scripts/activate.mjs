@@ -2,27 +2,30 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { checkActivationCredentials, inspectActivationPort } from '../src/activation-preflight.ts';
+import { checkActivationCredentials, inspectActivationPort } from '../src/install/activation-preflight.ts';
 import { dashboardListeners as readDashboardListeners, DEFAULT_PORT } from '../src/dashboard-launch.ts';
-import { deliveryState } from '../src/delivery-start.ts';
-import { processIdentity } from '../src/process-identity.ts';
+import { deliveryState } from '../src/project/delivery-start.ts';
+import { processIdentity } from '../src/platform/process-identity.ts';
 import { FactoryStore, TEMPORAL_WORKER_PROTOCOL } from '../src/store.ts';
-import { inspectWindowsProcesses, installationProcesses, workerRestartFailure } from '../src/installation-processes.ts';
-import { applyInstallationEnvironment, knownInstallationStates, pathKey, readInstallation } from '../src/installation-profile.ts';
-import { inspectActivationProcesses, restartInstallationWorkerInChild } from '../src/installer-system.ts';
-import { stopOwnedProcess } from '../src/windows-job.ts';
-import { installedGit } from '../src/windows-long-paths.ts';
-import { factoryHome, stateOverride } from '../src/state-home.ts';
-import { refreshInstalledSuperagentSkills } from '../src/superagent-install.ts';
-import { recordMissingWorkerExit, workerLogger } from '../src/worker-log.ts';
-import { workerStartCommand } from '../src/worker-supervision.ts';
+import { inspectProcesses, installationProcesses, linuxPathHolders, workerRestartFailure } from '../src/install/installation-processes.ts';
+import { applyInstallationEnvironment, knownInstallationStates, pathKey, readInstallation } from '../src/platform/installation-profile.ts';
+import { inspectActivationProcesses, restartInstallationWorkerInChild } from '../src/install/installer-system.ts';
+import { stopOwnedProcess } from '../src/platform/windows-job.ts';
+import { installedGit } from '../src/platform/windows-long-paths.ts';
+import { bundledNpmCli } from '../src/platform/npm-cli.ts';
+import { quotedArgument } from '../src/platform/shell-quote.ts';
+import { factoryHome, stateOverride } from '../src/platform/state-home.ts';
+import { refreshInstalledSuperagentSkills } from '../src/superagent/superagent-install.ts';
+import { recordMissingWorkerExit, workerLogger } from '../src/runtime/worker-log.ts';
+import { workerStartCommand } from '../src/runtime/worker-supervision.ts';
 import { activationMarker, lockInstallationStartup } from '../src/worker-ownership.ts';
 import { activatedReleaseDatabaseManifest, checkReleaseLocations, formatVersion, installedCommit, legacyCheckoutStates, legacyReleaseBackup, moveLegacyReleaseBackups, readPackageVersion,
-  readReleaseHistory, recordRelease, releaseBackupPath, releaseDatabaseManifest, releaseDatabasePaths, releaseDatabaseSchema, releaseLock } from '../src/release.ts';
-import { compareReleaseVersions, releaseVersion } from '../src/release-version.ts';
-import { hasSmokeDelivery } from '../src/release-smoke.ts';
+  readReleaseHistory, recordRelease, releaseBackupPath, releaseDatabaseManifest, releaseDatabasePaths, releaseDatabaseSchema, releaseLock } from '../src/platform/release.ts';
+import { compareReleaseVersions, releaseVersion } from '../src/contracts/release-version.ts';
+import { hasSmokeDelivery } from '../src/install/release-smoke.ts';
 
 const installation = fileURLToPath(new URL('../', import.meta.url));
 const releaseBranch = 'main';
@@ -44,8 +47,20 @@ function checked(result, command) {
 
 export { installationProcesses };
 
+// Windows refuses to rename what another process holds, which fails the step and restores the release. Linux renames it anyway.
+async function refuseHeld(paths) {
+  if (process.platform !== 'linux') return;
+  // A stopped worker's children take a moment to exit.
+  for (const deadline = Date.now() + 5_000;;) {
+    const holders = linuxPathHolders(paths);
+    if (!holders.length) return;
+    if (Date.now() >= deadline) throw Error('PID ' + holders.join(', ') + ' still uses ' + paths[0] + '. Close it, then retry.');
+    await delay(100);
+  }
+}
+
 export function inspectInstallation(root, defaultState, pid) {
-  return installationProcesses(root, inspectWindowsProcesses(pid), { defaultState });
+  return installationProcesses(root, inspectProcesses(pid), { defaultState });
 }
 
 export async function runningGoals(states, temporal = () => import('@temporalio/client'), { ownerHolds = true, uncertainStarts = false } = {}) {
@@ -250,7 +265,7 @@ export async function activate(root, target, {
   force = false, defaultState = process.env.CRUCIBLE_DEFAULT_STATE ?? factoryHome(process.env.LOCALAPPDATA ?? '.'), states = [],
   dashboardPort = DEFAULT_PORT,
   git = args => run(installedGit(root), args, { cwd: root, timeout: 30_000, env: {...process.env, GIT_OPTIONAL_LOCKS: '0'} }),
-  inspect = () => inspectActivationProcesses(root, inspectWindowsProcesses(), defaultState,
+  inspect = () => inspectActivationProcesses(root, inspectProcesses(), defaultState,
     [defaultState, ...states, ...legacyCheckoutStates(root)]),
   running = runningGoals,
   dashboardListeners = readDashboardListeners, listenerCommand, probePort,
@@ -258,7 +273,7 @@ export async function activate(root, target, {
   stop = ({ pid, identity }) => stopOwnedProcess(pid, identity),
   restartWorker,
   npm = (args, cwd) => {
-    const executable = process.env.npm_execpath ?? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    const executable = process.env.npm_execpath ?? bundledNpmCli();
     checked(run(process.execPath, [executable, '--prefix', cwd, ...args], { cwd, stdio: 'inherit' }), 'npm ' + args.join(' '));
   },
   smoke = () => smokeTest(root), dashboard = (state, port) => startDashboard(root, state, port),
@@ -340,7 +355,7 @@ export async function activate(root, target, {
         const label = goal.title ? `"${goal.title}" (${goal.workflowId})` : goal.workflowId;
         const tickets = goal.blockedTickets?.map(ticket => ticket.url).join(', ');
         return tickets
-          ? `Goal ${label} is waiting on ${tickets}. Answer or Re-check it, or close the goal with \`crucible cancel --intake ${goal.intake} --state "${goal.state}"\`.`
+          ? `Goal ${label} is waiting on ${tickets}. Answer or Re-check it, or close the goal with \`crucible cancel --intake ${goal.intake} --state ${quotedArgument(goal.state)}\`.`
           : `Goal ${label} in ${goal.state}`;
       });
       throw Error([notice, 'Finish or cancel these goals first.', ...open].join('\n'));
@@ -395,6 +410,7 @@ export async function activate(root, target, {
       const restore = checkStateCompatibility(defaultState,previous,next,knownStates,selection.channel,printRollback);
       if (restore.length && !restoreApproved) throw Error('The state changed during activation. Retry downgrade to review the backup.');
       step = 'database restore';
+      for (const {path} of restore) await refuseHeld(['', '-wal', '-shm', '-journal'].map(suffix => path + suffix));
       for (const {path,label,backup,savedSchema,backupDirectory} of restore) {
         mkdirSync(backupDirectory,{recursive:true});
         const directory = mkdtempSync(join(backupDirectory,'restore-'));
@@ -426,6 +442,7 @@ export async function activate(root, target, {
     npm(['ci'], staging);
     if (!lockfile.equals(readFileSync(join(staging, 'package-lock.json'))) ||
         !lockfile.equals(readFileSync(join(root, 'package-lock.json')))) throw Error('The lockfile changed during dependency installation.');
+    await refuseHeld([join(root,'node_modules')]);
     save(join(root,'node_modules'),join(scratch,'node_modules'));
     renameSync(join(staging, 'node_modules'), join(root, 'node_modules'));
     step = 'npm run build';
@@ -541,11 +558,12 @@ if (process.argv[1] && key(process.argv[1]) === key(fileURLToPath(import.meta.ur
     const states = [...knownInstallationStates(installation), ...(stateOverride() ? [resolve(stateOverride())] : [])];
     for (const state of values.state ?? []) states.push(resolve(state));
     if (!target || surplus.length) throw Error('Usage: npm run activate -- <commit-or-branch> [--force] [--state <directory>]...');
-    if (process.platform !== 'win32' || key(process.cwd()) !== key(installation))
-      throw Error('Run activation from the Windows installation checkout.');
+    const linux = process.platform === 'linux';
+    if ((process.platform !== 'win32' && !linux) || key(process.cwd()) !== key(installation))
+      throw Error('Run activation from the ' + (linux ? '' : 'Windows ') + 'installation checkout.');
     if (profile) {
       applyInstallationEnvironment(profile);
-      const {checkUpdateCommandLinks,createInstallerSystem} = await import('../src/installer-system.ts');
+      const {checkUpdateCommandLinks,createInstallerSystem} = await import('../src/install/installer-system.ts');
       checkUpdateCommandLinks(createInstallerSystem({}), profile);
     }
     await activate(installation, target, { force: values.force, states, dashboardPort: profile?.answers.Q9.port });

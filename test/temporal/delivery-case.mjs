@@ -12,10 +12,10 @@ import {Client} from '@temporalio/client';
 import {defaultPayloadConverter} from '@temporalio/common';
 import {NativeConnection,Worker} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import {GitDelivery} from '../../src/git.ts';
-import {HerdrAdapter} from '../../src/herdr.ts';
-import {copilotCommand} from '../../src/copilot.ts';
-import {captureInstructions} from '../../src/engineering-skills.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
+import {copilotCommand} from '../../src/agents/copilot.ts';
+import {captureInstructions} from '../../src/contracts/engineering-skills.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {sharedTemporalService,factoryWorkflows} from './service.mjs';
 

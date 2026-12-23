@@ -3,13 +3,13 @@ import {fileURLToPath} from 'node:url';
 import {NativeConnection,Runtime,DefaultLogger} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import * as activities from '../../src/temporal/activities.mjs';
-import {GitDelivery} from '../../src/git.ts';
+import {GitDelivery} from '../../src/project/git.ts';
 import {setTimeout} from 'node:timers/promises';
 import {writeFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {Context} from '@temporalio/activity';
-import {HerdrAdapter} from '../../src/herdr.ts';
-import {checkEnvironment} from '../../src/check-environment.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
+import {checkEnvironment} from '../../src/checks/check-environment.ts';
 import {executeFixtureCommand} from './service.mjs';
 import {usesRemoteWriter} from '../../src/temporal/remote-writer-activity.ts';
 

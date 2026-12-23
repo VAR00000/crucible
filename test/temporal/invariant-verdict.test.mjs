@@ -8,8 +8,8 @@ import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {Client} from '@temporalio/client';
 import {Runtime,DefaultLogger} from '@temporalio/worker';
-import {GitDelivery} from '../../src/git.ts';
-import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../../src/invariant-verdict.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../../src/checks/invariant-verdict.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {acquireFixtureDispatchSlot,executeFixtureCommand,sharedTemporalService} from './service.mjs';
 

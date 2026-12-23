@@ -1,12 +1,12 @@
 import {createHash} from 'node:crypto';
 import {dirname,join} from 'node:path';
-import {DeliveryPolicyChanged,GitDelivery} from '../git.ts';
-import {changeImpact} from '../change-impact.ts';
-import {LEGACY_PROJECT_FILE,loadProject,missingChecks,PROJECT_FILE,projectCheckInvocations,projectFileName,requiredProjectChecks} from '../project.ts';
-import {invocationTimeouts} from '../timeouts.ts';
-import {affectedChecksForCandidate} from '../startup.ts';
-import {verificationPolicyHash} from '../verification-policy.ts';
-import {LESSONS_FILE,lessonScopeChange,lessonsOverCap} from '../lessons.ts';
+import {DeliveryPolicyChanged,GitDelivery} from '../project/git.ts';
+import {changeImpact} from '../checks/change-impact.ts';
+import {LEGACY_PROJECT_FILE,loadProject,missingChecks,PROJECT_FILE,projectCheckInvocations,projectFileName,requiredProjectChecks} from '../project/project.ts';
+import {invocationTimeouts} from '../platform/timeouts.ts';
+import {affectedChecksForCandidate} from '../project/startup.ts';
+import {verificationPolicyHash} from '../checks/verification-policy.ts';
+import {LESSONS_FILE,lessonScopeChange,lessonsOverCap} from '../checks/lessons.ts';
 
 // Every project uses one policy: its configured commands, a Git sanity check and independent review.
 export async function preparePolicy(author,candidate,base,project,verificationSlot,admitChecks,retainedPolicyHash,bindWorkspace=true){

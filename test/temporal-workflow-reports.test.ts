@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {appendFileSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
@@ -7,13 +7,13 @@ import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {FactoryStore} from '../src/store.ts';
-import {relayTemporalGoalReports} from '../src/native-notifications.ts';
-import {observeCodexFactory,relayCodexReports} from '../src/codex-reports.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {relayTemporalGoalReports} from '../src/frontend/native-notifications.ts';
+import {observeCodexFactory,relayCodexReports} from '../src/frontend/codex-reports.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 import {Connection,WorkflowClient} from '@temporalio/client';
-import {collectRunnerApprovalReports} from '../src/temporal-workflow-reports.ts';
-import {wakeCopilotReports} from '../src/copilot-reports.ts';
+import {collectRunnerApprovalReports} from '../src/work/temporal-workflow-reports.ts';
+import {wakeCopilotReports} from '../src/agents/copilot-reports.ts';
 
 function fixture(temporalRoute=false){
  const root=mkdtempSync(join(tmpdir(),'hf-temporal-reports-')),database=join(root,'factory.sqlite');

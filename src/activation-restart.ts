@@ -1,8 +1,8 @@
 import {existsSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {hasCompleteNativeLaunchEnvironment, nativeChildEnvironment} from './native-launch-environment.ts';
-import type {InstallationProcess} from './installation-processes.ts';
+import {hasCompleteNativeLaunchEnvironment, nativeChildEnvironment} from './platform/native-launch-environment.ts';
+import type {InstallationProcess} from './install/installation-processes.ts';
 import {FactoryStore} from './store.ts';
 import {activationInProgress,assertWorkerState,ownsWorker} from './worker-ownership.ts';
 

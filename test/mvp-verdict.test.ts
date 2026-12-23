@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {validateMvpReview} from '../src/mvp-verdict.ts';
+import {validateMvpReview} from '../src/guard/mvp-verdict.ts';
 
 const binding={candidate:'candidate-sha',base:'base-sha',briefRevision:2,policyHash:'policy-sha'};
 const acceptance=['Exports current vendor schema','Preserves existing identifiers'];

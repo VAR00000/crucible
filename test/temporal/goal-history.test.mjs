@@ -337,7 +337,7 @@ const goalPause=(paused,expectedRevision)=>update('setAssignmentPaused','goal-'+
 for(const [name,retained,replaying] of [
   ['an ordinary blocked outcome closes without a publication activity',false,false],
   ['a retained publication records the goal outcome before closure',true,false],
-  ['an ordinary blocked outcome replays an already recorded publication activity',false,true],
+  ['an ordinary blocked outcome replays without a publication activity',false,true],
 ])test(name,async t=>{
   const workflow=await execution(t),key='alpha';
   const admission=scheduled(await begin(workflow,[key]),'acquireGoalSlot');
@@ -349,10 +349,9 @@ for(const [name,retained,replaying] of [
   const blocked={...outcome(key),delivery:{status:'unavailable',finding:reason,...(retained?{retainedPublication:true}:{})}};
   const release=scheduled(await workflow.activate([finished(child.seq,blocked)]),'releaseGoalSlot');
   const jobs=[resolveActivity(release.seq,undefined)];
-  if(replaying)jobs.push({notifyHasPatch:{patchId:'record-goal-publication-outcome'}});
   const ending=await workflow.activate(jobs,{isReplaying:replaying});
   const expected={key,workflowId:outcomeId(key),evidenceDirectory:key,status:'Blocked',reason};
-  if(!retained&&!replaying){
+  if(!retained){
     assert.deepEqual(completedGoal(ending),[expected]);
     assert.ok(!ending.some(command=>command.setPatchMarker||command.scheduleActivity));
     return;

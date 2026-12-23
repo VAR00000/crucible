@@ -5,8 +5,8 @@ import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {openTracker,parseTrackerConfig} from '../src/tracker.ts';
-import {inferAzureScope,trackerScopeFromSpec} from '../src/tracker-scope-inference.ts';
+import {openTracker,parseTrackerConfig} from '../src/project/tracker.ts';
+import {inferAzureScope,trackerScopeFromSpec} from '../src/project/tracker-scope-inference.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {cliDouble} from './superagent-fixture.ts';
 
@@ -130,7 +130,7 @@ test('setup tracker scope saves an explicit or inferred scope and setup status s
     process.env[key]=env[key];
   }
   const status=async()=>{
-    const {readSetupStatus,formatSetupStatus}=await import('../src/setup-status.ts');
+    const {readSetupStatus,formatSetupStatus}=await import('../src/install/setup-status.ts');
     const read=await readSetupStatus(state,repo,{localAppData:root});
     return {json:read.repository.tracker,text:formatSetupStatus(read)};
   };
@@ -220,7 +220,7 @@ test('setup status shows a tracker binding check it could not finish as unverifi
     const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
     Object.assign(process.env,{AZ_EXECUTABLE:env.AZ_EXECUTABLE,FAKE_TRACKER_LOG:env.FAKE_TRACKER_LOG},extra);
     try{
-      const {readSetupStatus}=await import('../src/setup-status.ts');
+      const {readSetupStatus}=await import('../src/install/setup-status.ts');
       return (await readSetupStatus(state,repo,{localAppData:root})).repository.tracker;
     }finally{for(const key of keys)previous[key]===undefined?delete process.env[key]:process.env[key]=previous[key];}
   };
@@ -233,4 +233,69 @@ test('setup status shows a tracker binding check it could not finish as unverifi
   const done=await status({});
   assert.equal(done.status,'done');
   assert.match(done.reason,/creates Issue work items and closes them as Done/);
+});
+
+test('bind-time inference also reads the work items a commit is linked to through its Development link (#933)',async t=>{
+  const {root,env,calls}=fixture();
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const repo=join(root,'repo');
+  execFileSync('git',['init','-q','-b','main',repo]);
+  const commit=(message:string)=>{
+    execFileSync('git',['-C',repo,'-c','user.name=F','-c','user.email=f@example.invalid','commit','-q','--allow-empty','-m',message]);
+    return execFileSync('git',['-C',repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+  };
+  const first=commit('No mention at all'),second=commit('Also no mention');
+  execFileSync('git',['-C',repo,'remote','add','origin','https://dev.azure.com/acme/Shop/_git/widgets']);
+  // An unpushed local commit is no part of the walk: it starts at the remote-tracking tip.
+  execFileSync('git',['-C',repo,'update-ref','refs/remotes/origin/main',second]);
+  const unpushed=commit('Local only');
+  // The commits name no work item; only their ArtifactLinks (vstfs:///Git/Commit/...) do: stories 11 and 13 sit under Feature 10.
+  const commits={FAKE_AZ_COMMIT_ITEMS:JSON.stringify({[first]:[11],[second]:[13],[unpushed]:[99]})};
+  const linked=await inferAzureScope(base,repo,{...env,...commits});
+  assert.deepEqual(linked,{ok:true,value:{kind:'parent',value:'10',inferred:true}});
+  const walk=calls().find(call=>call.action==='commits')!;
+  assert.deepEqual(walk.args.slice(0,18),['devops','invoke','--area','git','--resource','commits','--route-parameters','project=Shop','repositoryId=widgets',
+    '--http-method','GET','--api-version','7.1','--query-parameters','searchCriteria.itemVersion.versionType=commit','searchCriteria.itemVersion.version='+second,
+    'searchCriteria.$top=200','searchCriteria.includeWorkItems=true'],'One GET walk from the remote-tracking tip');
+  assert.equal(walk.patch,undefined,'no body: ids cannot be combined with other parameters');
+  // The repository's own project names the route when it differs from the tracker's.
+  execFileSync('git',['-C',repo,'remote','set-url','origin','https://dev.azure.com/acme/Other/_git/widgets']);
+  await inferAzureScope(base,repo,{...env,...commits});
+  assert.ok(calls().filter(call=>call.action==='commits').at(-1)!.args.includes('project=Other'));
+  execFileSync('git',['-C',repo,'remote','set-url','origin','https://dev.azure.com/acme/Shop/_git/widgets']);
+  // A commit with no link and no mention is no evidence.
+  assert.equal((await inferAzureScope(base,repo,env)).ok,false);
+  // A refusal of only the commits call, or one that times out, leaves the pull request and AB# evidence (pull request 5 links story 11).
+  const mention=commit('Colour picker, AB#13');
+  execFileSync('git',['-C',repo,'update-ref','refs/remotes/origin/main',mention]);
+  for(const [name,extra,options] of [['refused',{FAKE_AZ_FAIL_ONCE:'commits:ERROR: TF401019'},{}],
+    ['timed out',{FAKE_AZ_SLEEP_MS:'3000',FAKE_AZ_SLEEP_ONLY:'commits'},{commitsMs:500}]] as const){
+    const result=await inferAzureScope(base,repo,{...env,FAKE_AZ_PR_ITEMS:'{"5":[11]}',...commits,...extra},options);
+    assert.deepEqual(result,{ok:true,value:{kind:'parent',value:'10',inferred:true}},name);
+  }
+});
+
+test('the Development-link walk starts at origin/HEAD, then origin/main, origin/master, and takes an upstream only under origin (#933)',async t=>{
+  const {root,env,calls}=fixture();
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const repo=join(root,'repo'),git=(...args:string[])=>execFileSync('git',['-C',repo,'-c','user.name=F','-c','user.email=f@example.invalid',...args],{encoding:'utf8'}).trim();
+  execFileSync('git',['init','-q','-b','main',repo]);
+  const shas=['a','b','c','d','e'].map(message=>{git('commit','-q','--allow-empty','-m',message);return git('rev-parse','HEAD');});
+  git('remote','add','origin','https://dev.azure.com/acme/Shop/_git/widgets');
+  const tip=async()=>{
+    await inferAzureScope(base,repo,env);
+    return calls().filter(call=>call.action==='commits').at(-1)?.args.find(arg=>arg.startsWith('searchCriteria.itemVersion.version='))?.split('=')[1];
+  };
+  git('update-ref','refs/remotes/upstream/dev',shas[4]!);git('config','branch.main.remote','upstream');git('config','branch.main.merge','refs/heads/dev');
+  assert.equal(await tip(),undefined,'an upstream outside origin is no tip');
+  git('update-ref','refs/remotes/origin/master',shas[0]!);
+  assert.equal(await tip(),shas[0]);
+  git('update-ref','refs/remotes/origin/main',shas[1]!);
+  assert.equal(await tip(),shas[1],'origin/main before origin/master');
+  git('update-ref','refs/remotes/origin/feature',shas[3]!);git('config','branch.main.remote','origin');git('config','branch.main.merge','refs/heads/feature');
+  assert.equal(await tip(),shas[1],'origin/main before an origin upstream');
+  git('update-ref','-d','refs/remotes/origin/main');git('update-ref','-d','refs/remotes/origin/master');
+  assert.equal(await tip(),shas[3],'an origin upstream is accepted last');
+  git('update-ref','refs/remotes/origin/dev',shas[2]!);git('symbolic-ref','refs/remotes/origin/HEAD','refs/remotes/origin/dev');
+  assert.equal(await tip(),shas[2],'origin/HEAD first');
 });

@@ -3,8 +3,8 @@ import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
-import {showWindowsFreshnessNotice} from '../../src/windows-freshness-notice.ts';
-import {deliverSkillFreshnessNotice,runSkillFreshness} from '../../src/skill-freshness.ts';
+import {showWindowsFreshnessNotice} from '../../src/platform/windows-freshness-notice.ts';
+import {deliverSkillFreshnessNotice,runSkillFreshness} from '../../src/superagent/skill-freshness.ts';
 
 if(process.platform!=='win32')throw Error('This acceptance requires native Windows');
 const root=mkdtempSync(join(tmpdir(),'hf-windows-notice-'));
@@ -40,5 +40,5 @@ const root=mkdtempSync(join(tmpdir(),'hf-windows-notice-'));
  assert.equal(receipts.length,2);assert.notEqual(receipts[0].nonce,receipts[1].nonce,'each outage after recovery must actually display a new native notice');
  const proof={at:new Date().toISOString(),receipt,display:record,recoveryReceipts:receipts,scope:'Actual Windows native freshness notification helper, recovery and renewed outage, exact displayed-event and contained shutdown; controlled upstream, no model turn.'};
  writeFileSync(join(root,'proof.json'),JSON.stringify(proof,null,2),{flag:'wx'});
- writeFileSync(join(root,'source.json'),JSON.stringify({helperSha256:createHash('sha256').update(readFileSync(new URL('../../scripts/windows-freshness-notice.ps1',import.meta.url))).digest('hex'),implementationSha256:createHash('sha256').update(readFileSync(new URL('../../src/windows-freshness-notice.ts',import.meta.url))).digest('hex')}),{flag:'wx'});
+ writeFileSync(join(root,'source.json'),JSON.stringify({helperSha256:createHash('sha256').update(readFileSync(new URL('../../scripts/windows-freshness-notice.ps1',import.meta.url))).digest('hex'),implementationSha256:createHash('sha256').update(readFileSync(new URL('../../src/platform/windows-freshness-notice.ts',import.meta.url))).digest('hex')}),{flag:'wx'});
  console.log(JSON.stringify({root,proof}));

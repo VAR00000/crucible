@@ -3,10 +3,12 @@ import {execFileSync} from 'node:child_process';
 import {existsSync,readFileSync,readdirSync,mkdirSync,writeFileSync,realpathSync} from 'node:fs';
 import {isAbsolute,join,relative,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import type {ModelPreferences} from '../../src/copilot-session.ts';
-import type {Invocation} from '../../src/herdr.ts';
-import type {AgentCommand,IntakeCommand} from '../../src/role-command.ts';
-import {testModel} from '../../src/test-model.ts';
+import type {ModelPreferences} from '../../src/agents/copilot-session.ts';
+import type {Invocation} from '../../src/agents/herdr.ts';
+import type {AgentCommand,IntakeCommand} from '../../src/agents/role-command.ts';
+import {testModel} from '../../src/install/test-model.ts';
+import {defaultCopilot} from '../../src/agents/copilot.ts';
+import {packageDirectories} from '../../src/agents/copilot-catalog.ts';
 
 export {testModel};
 export function installedVersion(output:string){return /Copilot CLI (\d+\.\d+\.\d+)/.exec(output)?.[1];}
@@ -77,7 +79,7 @@ export function installTestDelegatePolicy(home:string,directory:string){
   assert.ok(existsSync(join(home,'config.json'))||existsSync(join(home,'settings.json')),
     'Copy the fixture configuration before installing its policy');
   const plugin=testDelegatePlugin(directory);
-  execFileSync(process.env.COPILOT_EXECUTABLE??'copilot.exe',['plugin','install',plugin],
+  execFileSync(process.env.COPILOT_EXECUTABLE??defaultCopilot,['plugin','install',plugin],
     {encoding:'utf8',windowsHide:true,timeout:30000,env:{...process.env,COPILOT_HOME:home}});
   return plugin;
 }
@@ -182,12 +184,12 @@ export function requireTestModelSupport():Promise<void>{
   return supported??=checkSupport();
 }
 async function checkSupport(){
-  const requested=process.env.COPILOT_EXECUTABLE??'copilot.exe';
-  const executable=isAbsolute(requested)?requested:execFileSync('where.exe',[requested],{encoding:'utf8',windowsHide:true}).trim().split(/\r?\n/)[0]!;
+  const requested=process.env.COPILOT_EXECUTABLE??defaultCopilot;
+  const executable=isAbsolute(requested)?requested:execFileSync(process.platform==='win32'?'where.exe':'which',[requested],{encoding:'utf8',windowsHide:true}).trim().split(/\r?\n/)[0]!;
   const version=installedVersion(execFileSync(executable,['--version'],{encoding:'utf8',windowsHide:true}));
   assert.ok(version,'Cannot identify installed Copilot CLI for test model/Low capability check');
-  const sdk=process.env.COPILOT_SDK_PATH??join(process.env.LOCALAPPDATA!,'copilot/pkg/win32-x64',version,'copilot-sdk');
-  assert.ok(existsSync(join(sdk,'index.js')),'Installed Copilot SDK unavailable; cannot verify test model/Low support');
+  const sdk=process.env.COPILOT_SDK_PATH??packageDirectories(process.env.LOCALAPPDATA!).map(directory=>join(directory,version,'copilot-sdk')).find(existsSync);
+  assert.ok(sdk&&existsSync(join(sdk,'index.js')),'Installed Copilot SDK unavailable; cannot verify test model/Low support');
   const {CopilotClient}=await import(pathToFileURL(join(sdk,'index.js')).href);
   const client=new CopilotClient({connection:{kind:'stdio',path:executable}});
   try{

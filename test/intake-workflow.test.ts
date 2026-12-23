@@ -1,22 +1,23 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
-import {goAfterStart,intakeProject,openIntakeQuestion,ownerRound,repeatedPlanningRounds,routeSuggestion} from '../src/intake-workflow.ts';
-import {chatMessage} from '../src/superagent-chat.ts';
-import {planningQuestionNotice} from '../src/watch-events.ts';
-import {copilotIntakeCommand} from '../src/copilot.ts';
-import {backendIntakeCommand} from '../src/backend-command.ts';
-import {captureInstructions,nativeAgentPrompt} from '../src/engineering-skills.ts';
-import {validateIntakeReply} from '../src/planning.ts';
-import {planShapes} from '../src/planning-correction.ts';
+import {goAfterStart,intakeProject,openIntakeQuestion,ownerRound,repeatedPlanningRounds,routeSuggestion} from '../src/work/intake-workflow.ts';
+import {chatMessage} from '../src/superagent/superagent-chat.ts';
+import {planningQuestionNotice} from '../src/superagent/watch-events.ts';
+import {copilotIntakeCommand} from '../src/agents/copilot.ts';
+import {backendIntakeCommand} from '../src/agents/backend-command.ts';
+import {captureInstructions,nativeAgentPrompt} from '../src/contracts/engineering-skills.ts';
+import {validateIntakeReply} from '../src/work/planning.ts';
+import {nativeOrchestratorPromptSize,promptBudgets} from '../src/install/prompt-budgets.ts';
+import {planShapes} from '../src/work/planning-correction.ts';
 import {FactoryStore} from '../src/store.ts';
-import {evaluateMvpHook,readMvpHookPolicy} from '../src/mvp-hook.ts';
-import {prepareMvpHooks} from '../src/mvp-native-hooks.ts';
+import {evaluateMvpHook,readMvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {prepareMvpHooks} from '../src/guard/mvp-native-hooks.ts';
 
 process.env.CRUCIBLE_READ_GUARD='enforce';
 
@@ -154,7 +155,7 @@ test('the shared intake guidance carries the route table once and reaches the na
   assert.ok(native.startsWith('# Native factory Orchestrator\n'),'The role contract opens the prompt');
   assert.ok(native.indexOf('## Start condition')<700&&native.indexOf('Work starts when you save `ready:true` with a valid `brief` through `factory-answer`')<1000,'The start rule leads the native prompt');
   assert.match(native,/your reply's JSON is the `result` of `factory-answer`, the `intakeWorkflow` and `environments` lines are those fields in `factory-context`/);
-  assert.ok(native.replaceAll(snapshot.directory.replaceAll('\\','/'),'<capture>').length<=32000,'The native Orchestrator prompt stays at most 32,000 characters');
+  assert.ok(nativeOrchestratorPromptSize(snapshot)<=promptBudgets.nativeOrchestrator.characters,'The native Orchestrator prompt stays within its character budget');
   assert.match(native,/\[diagnosing-bugs\]\([^)]+SKILL\.md\)/,'Every route skill is an exact bundled reference');
   const store=new FactoryStore(join(root,'factory.sqlite'));
   try{
@@ -181,7 +182,13 @@ test('the shared intake guidance carries the route table once and reaches the na
     assert.doesNotMatch(skipped.split('\nContext:\n')[0]!,/environments:/,'Only a project with environments gets the investigation line');
     const environments=[{name:'test',purpose:'Shared test tenant',level:'unattended' as const,tools:[{name:'azure-mcp',kind:'mcp' as const,access:'read' as const},
       {name:'deploy.ps1',kind:'cli' as const,access:'write' as const}],probe:{executable:'az',args:['account','show']}}];
-    const investigating=copilotIntakeCommand({...intake,instructions:snapshot},{...project,environments}).stdin!.split('\nContext:\n')[0]!;
+    // The owner's own Copilot configuration offers `azure-mcp`: the line names it available, whatever the host's real home holds.
+    const ownerHome=mkdtempSync(join(tmpdir(),'hf-intake-owner-')),savedHome={HOME:process.env.HOME,USERPROFILE:process.env.USERPROFILE,COPILOT_HOME:process.env.COPILOT_HOME};
+    mkdirSync(join(ownerHome,'.copilot'));writeFileSync(join(ownerHome,'.copilot','mcp-config.json'),JSON.stringify({mcpServers:{'azure-mcp':{command:'azure-mcp'}}}));
+    Object.assign(process.env,{HOME:ownerHome,USERPROFILE:ownerHome});delete process.env.COPILOT_HOME;
+    let investigating:string;
+    try{investigating=copilotIntakeCommand({...intake,instructions:snapshot},{...project,environments}).stdin!.split('\nContext:\n')[0]!;}
+    finally{for(const [key,value] of Object.entries(savedHome)){if(value===undefined)delete process.env[key];else process.env[key]=value;}rmSync(ownerHome,{recursive:true,force:true});}
     assert.match(investigating,/environments: test \[unattended\] read tools: azure-mcp \(mcp\)\. Investigation route: read an environment only through its read tools and `crucible env check <name>`, never a write tool/);
     assert.doesNotMatch(investigating,/deploy\.ps1/);
     assert.match(guidance,/\| Defect seen in a declared environment \| investigation \(`environments` line\), then diagnosing-bugs \|/);
@@ -253,7 +260,7 @@ test('the planning turn states its start condition first and once, and stays unr
     assert.match(controlled,/include reconciling `ARCHITECTURE\.md` and the affected ADR in acceptance/);
     assert.match(controlled,/state model before writing tickets, even when intake skips a route/);
     assert.match(controlled,/never authority to execute/);assert.match(controlled,/Keep credentials out of notes, briefs and tickets/);
-    assert.ok(readFileSync(resolve('prompts/roles/planning.md'),'utf8').length<=11200,'The planning contract stays short');
+    assert.ok(readFileSync(resolve('prompts/roles/planning.md'),'utf8').length<=promptBudgets.planning.characters,'The planning contract stays short');
     assert.doesNotMatch(controlled,/intake\.sources/,'Source rules are supplied only with sources');
     const sourced=copilotIntakeCommand({...intake,sources:[{url:'https://example.invalid/1',message:0,status:'unavailable',directory:root}]} as typeof intake,project).stdin!;
     assert.match(sourced.split('\nContext:\n')[0]!,/Read the latest relevant issue snapshots in intake\.sources\.[^\n]*report the cause and ask for pasted text or a restored link/);
@@ -331,7 +338,7 @@ test('both planning and active replies retain the explicit owner-pending signal'
 });
 
 test('a bare go-ahead on a settled brief starts the work; anything more is a conversation',async()=>{
-  const {isGoAhead}=await import('../src/planning.ts');
+  const {isGoAhead}=await import('../src/work/planning.ts');
   for(const message of ['proceed','Proceed.','skip','go ahead','yes','just do it'])assert.equal(isGoAhead(message),true,message);
   for(const message of ['proceed, but keep floats',"don't proceed",'what does skip mean?',undefined])assert.equal(isGoAhead(message),false,String(message));
 });

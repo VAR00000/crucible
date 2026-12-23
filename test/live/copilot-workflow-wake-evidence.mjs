@@ -6,9 +6,9 @@ import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {DatabaseSync,backup} from 'node:sqlite';
 import {FactoryStore} from '../../src/store.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {inspectWorkerJob} from '../../src/windows-job.ts';
-import {reconcileCopilotReports} from '../../src/copilot-reports.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../../src/platform/windows-job.ts';
+import {reconcileCopilotReports} from '../../src/agents/copilot-reports.ts';
 import {assertCopilotTestPolicy} from './copilot-test-policy.ts';
 import {assertTestModelEvents} from './model-policy.ts';
 import {copilotForegroundUsage} from './copilot-foreground-evidence.ts';
@@ -40,7 +40,7 @@ try{
  assert.equal(store.intake(intake.id).native.workflowReports.pending.status,'processed');
  const proof={session:native.session,report:report.id,message:report.message,systemAdmission:true,humanInputPreserved:true,
   currentParserReplay:true,cleanup,usage:copilotForegroundUsage(events),nativeSource:control.source,
-  parserSource:createHash('sha256').update(readFileSync(resolve('src/copilot-reports.ts'))).digest('hex'),
+  parserSource:createHash('sha256').update(readFileSync(resolve('src/agents/copilot-reports.ts'))).digest('hex'),
   limitation:'Native wake succeeded; original fixture assertion required omitted clientTurnId metadata and remains failed. Final pinned-format reconciliation is qualified by model-free retained replay, not a repeated inference run. Worker return was simulated; no full provider parity claim.'};
  writeFileSync(join(root,'replay-audit.json'),JSON.stringify(proof,null,2));console.log(JSON.stringify({audit:join(root,'replay-audit.json'),usage:proof.usage}));
 }finally{store.close();}

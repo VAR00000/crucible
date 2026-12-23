@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 // Opt-in, zero-turn public default startup. Never sends composer input.
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
@@ -9,13 +9,13 @@ import {homedir} from 'node:os';
 import {pathToFileURL} from 'node:url';
 import {randomUUID,createHash} from 'node:crypto';
 import {FactoryStore} from '../../src/store.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {inspectWorkerJob,stopOwnedProcess,workerJobMembership} from '../../src/windows-job.ts';
-import {writeNativeLaunch} from '../../src/native-launch-environment.ts';
-import {prepareCodebaseMemory,codebaseMemoryCacheRoot,codebaseMemoryRuntimeRoot} from '../../src/codebase-memory.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {inspectWorkerJob,stopOwnedProcess,workerJobMembership} from '../../src/platform/windows-job.ts';
+import {writeNativeLaunch} from '../../src/platform/native-launch-environment.ts';
+import {prepareCodebaseMemory,codebaseMemoryCacheRoot,codebaseMemoryRuntimeRoot} from '../../src/memory/codebase-memory.ts';
 import {writeNativeTestPolicy} from './codex-test-policy.ts';
 import {writeGuardedPublicCodex,assertGuardedPublicCodex} from './codex-public-policy.ts';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 const execute=promisify(execFile),option=name=>process.argv[process.argv.indexOf(name)+1];
 assert.ok(process.argv.includes('--codex'),'Supply --codex with the qualified absolute native executable');
@@ -51,13 +51,13 @@ await git('add','.');await git('commit','-m','cold startup fixture');
 const baseline=await git('rev-parse','HEAD');
 const sourcePaths=['src','prompts/roles'].flatMap(directory=>readdirSync(directory,{recursive:true,withFileTypes:true})
  .filter(entry=>entry.isFile()).map(entry=>join(entry.parentPath,entry.name)));
-sourcePaths.push('src/test-model.ts','test/live/codex-cold-startup.mjs','test/live/codex-public-policy.ts','test/live/codex-public-policy.cs','test/live/codex-test-policy.ts');
+sourcePaths.push('src/install/test-model.ts','test/live/codex-cold-startup.mjs','test/live/codex-public-policy.ts','test/live/codex-public-policy.cs','test/live/codex-test-policy.ts');
 const sources=sourcePaths.sort().map(path=>({path:resolve(path),sha256:hash(resolve(path))}));
 const sourceDigest=createHash('sha256').update(JSON.stringify(sources.map(({path,sha256})=>[relative('.',path),sha256]))).digest('hex');
 const hc=async(...args)=>JSON.parse((await execute(core,args,{windowsHide:true,timeout:15000,maxBuffer:4*1024*1024})).stdout);
 const store=new FactoryStore(join(state,'factory.sqlite')),job=randomUUID(),ownerPath=join(root,'launcher-owner.json');
 const cli=resolve('src/cli.ts'),entry=join(root,'entry.mjs'),launcher=join(root,'launch.mjs'),observations=[];
-writeFileSync(entry,`import {writeFileSync} from 'node:fs';import {attachWorkerJob} from ${JSON.stringify(pathToFileURL(resolve('src/windows-job.ts')).href)};import {processIdentity} from ${JSON.stringify(pathToFileURL(resolve('src/process-identity.ts')).href)};attachWorkerJob(${JSON.stringify(job)},process.pid,processIdentity(process.pid));writeFileSync(${JSON.stringify(ownerPath)},JSON.stringify({pid:process.pid,identity:processIdentity(process.pid),job:${JSON.stringify(job)}}));process.argv=${JSON.stringify([process.execPath,cli,'--state',state,'--yolo'])};await import(${JSON.stringify(pathToFileURL(cli).href)});`);
+writeFileSync(entry,`import {writeFileSync} from 'node:fs';import {attachWorkerJob} from ${JSON.stringify(pathToFileURL(resolve('src/platform/windows-job.ts')).href)};import {processIdentity} from ${JSON.stringify(pathToFileURL(resolve('src/platform/process-identity.ts')).href)};attachWorkerJob(${JSON.stringify(job)},process.pid,processIdentity(process.pid));writeFileSync(${JSON.stringify(ownerPath)},JSON.stringify({pid:process.pid,identity:processIdentity(process.pid),job:${JSON.stringify(job)}}));process.argv=${JSON.stringify([process.execPath,cli,'--state',state,'--yolo'])};await import(${JSON.stringify(pathToFileURL(cli).href)});`);
 writeNativeLaunch(launcher,entry,[],environment);
 console.log(JSON.stringify({root,stage:'prepared'}));
 let terminal,outcome;

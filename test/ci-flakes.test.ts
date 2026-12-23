@@ -112,6 +112,15 @@ test('the aggregate CI step enforces three distinct runs in seven days, with exa
   git('commit', '-qm', 'Fix source');
   const allowed = run();
   assert.equal(allowed.status, 0, allowed.stderr);
+  // Without a listed source, the file of the same name counts, in src/ or in a module folder.
+  writeFileSync(ledger, JSON.stringify({sources: {}, occurrences}));
+  mkdirSync(join(fixture, 'src', 'agents'));
+  writeFileSync(join(fixture, 'src', 'agents', 'brittle.ts'), 'fixed');
+  git('add', 'src/agents');
+  git('commit', '-qm', 'Fix the module source');
+  writeFileSync(event, JSON.stringify({before: git('rev-parse', 'HEAD~1').toString().trim()}));
+  const moduleSource = run();
+  assert.equal(moduleSource.status, 0, moduleSource.stderr);
 });
 
 test('maintainer refresh ranks recent tests and deduplicates reports across matrix jobs and reruns', () => {

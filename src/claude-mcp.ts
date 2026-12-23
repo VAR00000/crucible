@@ -1,8 +1,8 @@
 import {McpServer,fromJsonSchema,type JsonSchemaType} from '@modelcontextprotocol/server';
 import {serveStdio} from '@modelcontextprotocol/server/stdio';
-import {answerArgumentSchema,openNativeFactory,type NativeTool} from './native-tools.ts';
-import {assertClaudeParent} from './claude-frontend.ts';
-import {restoreTemporalNativeEnvironment} from './native-launch-environment.ts';
+import {answerArgumentSchema,openNativeFactory,type NativeTool} from './frontend/native-tools.ts';
+import {assertClaudeParent} from './agents/claude-frontend.ts';
+import {restoreTemporalNativeEnvironment} from './platform/native-launch-environment.ts';
 
 // Stdio only: the bound Claude Orchestrator process launches this bridge. Human
 // turns are captured by its UserPromptSubmit hook, never by a model tool call.

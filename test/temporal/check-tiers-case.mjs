@@ -8,9 +8,9 @@ import {test} from 'node:test';
 import {Client} from '@temporalio/client';
 import {NativeConnection} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import {GitDelivery} from '../../src/git.ts';
-import {HerdrAdapter} from '../../src/herdr.ts';
-import {checkEnvironment} from '../../src/check-environment.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
+import {checkEnvironment} from '../../src/checks/check-environment.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {executeFixtureCommand,factoryWorkflows,sharedTemporalService} from './service.mjs';
 

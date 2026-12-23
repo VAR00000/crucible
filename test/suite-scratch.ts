@@ -1,9 +1,9 @@
 import {randomUUID} from 'node:crypto';
 import {copyFileSync,lstatSync,mkdirSync,readdirSync,realpathSync,rmSync,statSync} from 'node:fs';
 import {join} from 'node:path';
-import {processIdentity} from '../src/process-identity.ts';
-import {checkedTestRunRoot,ifPresent,testEvidenceWarning,testRunId,testRunOwner,type TestRun} from '../src/test-leftovers.ts';
-import {pruneTestScratch,verifyTestShutdown} from '../src/test-scratch.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {checkedTestRunRoot,ifPresent,testEvidenceWarning,testRunId,testRunOwner,type TestRun} from '../src/install/test-leftovers.ts';
+import {pruneTestScratch,verifyTestShutdown} from '../src/install/test-scratch.ts';
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 
 export const reportLimit=5,reportBytes=1024*1024;

@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {mkdirSync,readFileSync,writeFileSync,readdirSync,openSync,readSync,closeSync,realpathSync} from 'node:fs';
 import {join,resolve,relative,isAbsolute} from 'node:path';
@@ -6,10 +6,10 @@ import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
-import type {CliCommand} from '../../src/cli-runtime.ts';
+import type {CliCommand} from '../../src/platform/cli-runtime.ts';
 import {nativeTestPolicyArgs} from './codex-test-policy.ts';
-import {nativeLaunchEnvironment} from '../../src/native-launch-environment.ts';
-import {CODEBASE_MEMORY_TOOLS,codebaseMemoryProjectId} from '../../src/codebase-memory.ts';
+import {nativeLaunchEnvironment} from '../../src/platform/native-launch-environment.ts';
+import {CODEBASE_MEMORY_TOOLS,codebaseMemoryProjectId} from '../../src/memory/codebase-memory.ts';
 
 const hash=(path:string)=>{
  const digest=createHash('sha256'),file=openSync(path,'r'),buffer=Buffer.alloc(64*1024);
@@ -49,9 +49,9 @@ async function writeGuardedPublicCodexMode(directory:string,policy:{catalog:stri
  const selected=nativeLaunchEnvironment(environment),bridgePaths=Object.fromEntries(['HERDR_CORE_PATH','HERDR_APP_PATH'].flatMap(name=>{
   const path=selected[name];return path===null?[]:[[name,{path,sha256:hash(path!)}]];
  }));
- const sourcePaths=['codebase-memory.ts','native-launch-environment.ts','invocation-worker.ts','herdr.ts','codex-worker.ts',
-  'mvp-hook.ts','mvp-hook-cli.ts','mvp-native-hooks.ts','mvp-read-scope.ts','mvp-read-shell.ts','serialized-check.ts',
-  ...(metadataOnly?['codex-session.ts','codex-ui.ts']:[])]
+ const sourcePaths=['memory/codebase-memory.ts','platform/native-launch-environment.ts','invocation-worker.ts','agents/herdr.ts','agents/codex-worker.ts',
+  'guard/mvp-hook.ts','mvp-hook-cli.ts','guard/mvp-native-hooks.ts','guard/mvp-read-scope.ts','guard/mvp-read-shell.ts','checks/serialized-check.ts',
+  ...(metadataOnly?['agents/codex-session.ts','agents/codex-ui.ts']:[])]
   .map(name=>fileURLToPath(new URL('../../src/'+name,import.meta.url)));
  if(remoteGrant?.sourceTool)sourcePaths.push(realpathSync.native(remoteGrant.sourceTool));
  const sourceFiles=sourcePaths.map(path=>({path,sha256:hash(path)}));

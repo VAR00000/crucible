@@ -5,12 +5,12 @@ import {mkdirSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {pathToFileURL} from 'node:url';
-import {dashboardView,goalView,verdictView,type DashboardView,type GoalFacts,type OutcomeFacts,type TimedEvent} from '../src/dashboard-model.ts';
-import {DashboardData} from '../src/dashboard-data.ts';
-import {GitDelivery} from '../src/git.ts';
-import type {Project} from '../src/project.ts';
+import {dashboardView,goalView,verdictView,type DashboardView,type GoalFacts,type OutcomeFacts,type TimedEvent} from '../src/dashboard/dashboard-model.ts';
+import {DashboardData} from '../src/dashboard/dashboard-data.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import type {Project} from '../src/project/project.ts';
 import {FactoryStore} from '../src/store.ts';
-import {terminalEvents} from '../src/temporal-workflow-reports.ts';
+import {terminalEvents} from '../src/work/temporal-workflow-reports.ts';
 
 export const longRequestTitle = 'Validate the checksum for the example import and report failures for the record '.padEnd(200,'x');
 
@@ -379,8 +379,8 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
             :[event('Rejected',6,id+'/verifier',{verdict}),event('Working',5.5,id+'/developer-repair-1')])],
         tail:{role:pass?'Runner':'Developer',text:pass?'npm test':'Editing src/ledger_lab/store.py',at:at(0.2)}})]});
   };
-  const context = (projects:DashboardView['projects']=[{id:'fixture-toolkit',name:'fixture-toolkit',canStart:true,orchestrator:{state:'open'}},
-    {id:'rust-workbench',name:'rust-workbench',canStart:false,orchestrator:{state:'blocked',reason:'The claude CLI is not signed in; run claude auth login, then run crucible again.'}}]) =>
+  const context = (projects:DashboardView['projects']=[{id:'fixture-toolkit',name:'fixture-toolkit'},
+    {id:'rust-workbench',name:'rust-workbench'}]) =>
     ({at:'now',state:'C:\\Users\\dev\\fixture-state',build:'fixture',temporalUi:'http://localhost:8233/',health:{temporal:'up' as const,worker:'up' as const},projects});
   const views = (goals:GoalFacts[]) => goals.map(item=>goalView(item,now));
   // The Orchestrator settles stops: one ticket asks the owner one question, another runs under a decision with a team.
@@ -394,7 +394,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
       events:[event('Working',80),event('Rejected',60,'w/verifier'),event('Triage',3,'w/triage'),event('NeedsOwner',1)]})]});
   const askingForRule = {...asking,outcomes:asking.outcomes.map(item=>({...item,needs:{...item.needs!,ask:{
     ...ask,ruleCard:{summary:['Secrets in imported text kept getting through.','Check imported text for three supported forms.',
-      'Would refuse: files that contain a password.'] as [string,string,string],why:'The proposal still needs an independent check.',
+      'Would refuse: files that contain a password.'] as [string,string,string],why:'This proposal needs your decision.',
     fullRule:'Check only the three supported forms.\n\n'+('A long description of how the rule applies near the limit. '.repeat(28))+'End of rule.'},
     suggestions:[{...ask.suggestions[0]!,label:'Use the proposed rule',why:'Gives the work a concrete rule.',consequence:'Apply the proposed limit.'},
       {...ask.suggestions[1]!,label:'Keep trying under the current wording',consequence:'Work may stop again.'}]}}}))};
@@ -450,7 +450,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
   return {
     'phone-run':dashboardView(views([phoneRun,...Array.from({length:11},(_,index)=>
       delivered('phone-earlier-'+index,String(201+index),'Earlier report change '+(index+1),90+index,6))]),
-      context([{id:'fixture-toolkit',name:'fixture-toolkit',canStart:true,
+      context([{id:'fixture-toolkit',name:'fixture-toolkit',
         parallelism:'Parallelism auto: 1 agent, 0 checks running · 1 queued (CPU 95%)'}])),
     'phone-hold':dashboardView(views([phoneHold]),context()),
     'phone-hold-after-replan':dashboardView(views([{...phoneHold,outcomes:phoneHold.outcomes.slice(0,1)}]),context()),
@@ -490,8 +490,8 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
     'final-review-rejected':dashboardView(views([reviewRejected]),context()),
     resumed:dashboardView(views([resumed,...history]),context()),
     reruns:dashboardView(views([{...splitBlocked,superseded:true},splitPartly,earlierCancelled,earlierBlocked,...history]),context()),
-    orchestrator:dashboardView(views([asking,teamed,...history]),context([{id:'fixture-toolkit',name:'fixture-toolkit',canStart:true,orchestrator:{state:'open'},
-      parallelism:'Parallelism auto: 3 agents, 1 check running (CPU 41%)'},{id:'rust-workbench',name:'rust-workbench',canStart:false,archived:true}])),
+    orchestrator:dashboardView(views([asking,teamed,...history]),context([{id:'fixture-toolkit',name:'fixture-toolkit',
+      parallelism:'Parallelism auto: 3 agents, 1 check running (CPU 41%)'},{id:'rust-workbench',name:'rust-workbench',archived:true}])),
     'split-graph':dashboardView(views([graphGoal,graphEarlier('g7-old3',['registry'],250),graphEarlier('g7-old2',['registry'],300,'cancelled'),graphEarlier('g7-old1',['base','registry'],400,'blocked'),...history]),context()),
   };
 }

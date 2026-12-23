@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {roleReminder,roleResult,RoleFormatError} from '../src/role-result.ts';
+import {finalReviewVerdict,roleReminder,roleResult,RoleFormatError} from '../src/checks/role-result.ts';
 
 function reply(...contents:string[]){
  const directory=mkdtempSync(join(tmpdir(),'hf-role-result-'));
@@ -61,4 +61,18 @@ test('bounded triage owns the single correction for a malformed role answer',()=
  const output='I would keep the existing rule.';
  assert.equal(roleReminder(output,'Decide how to proceed.',new Set(),'triage'),undefined);
  assert.match(roleReminder(output,'Return the role result.',new Set())!,/only that JSON object/);
+});
+
+test('an apostrophe escaped as in JavaScript does not lose the verdict',()=>{
+ // Haiku passed a candidate in the live run with \' inside the strings of its verdict (#1024).
+ const quoted=String.raw`{"candidate":"abc1234","pass":true,"summary":"REVIEW.md rule \'Block it.\' holds","note":"C:\\'s and \n stay"}`;
+ assert.throws(()=>JSON.parse(quoted));
+ assert.deepEqual(roleResult(reply(quoted)),{candidate:'abc1234',pass:true,summary:"REVIEW.md rule 'Block it.' holds",note:"C:\\'s and \n stay"});
+ assert.equal(roleReminder(quoted,'Return the role result.',new Set()),undefined);
+ assert.deepEqual(finalReviewVerdict(String.raw`{"verdict":"keep","why\'s":"it\'s fine"}`),{verdict:'keep',"why's":"it's fine"});
+});
+
+test('the reminder names what does not parse in a reply that looks like JSON',()=>{
+ const broken='{"candidate":"abc1234","pass":true,"summary":"a "quoted" word"}';
+ assert.match(roleReminder(broken,'Return the role result.',new Set())!,/only that JSON object, nothing else\. It was not valid JSON: .*position \d+/);
 });

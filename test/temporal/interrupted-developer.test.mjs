@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {Client} from '@temporalio/client';
 import {NativeConnection,Worker} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import {service} from './service.mjs';
 
 // A power-off or Windows stop kills the Developer's process and the worker that observed it. The restarted worker finds the

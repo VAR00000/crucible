@@ -7,11 +7,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
 import {test,type TestContext} from 'node:test';
-import {GitDelivery} from '../src/git.ts';
-import type {Project} from '../src/project.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import type {Project} from '../src/project/project.ts';
 import {FactoryStore} from '../src/store.ts';
-import {prepareProject,delegateNativeIntake} from '../src/startup.ts';
-import {captureInstructions} from '../src/engineering-skills.ts';
+import {prepareProject,delegateNativeIntake} from '../src/project/startup.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import {captureGoalManifest} from '../src/temporal/goal-preparation.ts';
 import {assignmentFingerprint} from '../src/temporal/assignment-client.ts';
 

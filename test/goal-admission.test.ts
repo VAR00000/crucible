@@ -11,7 +11,7 @@ import { Connection, WorkflowNotFoundError } from '@temporalio/client';
 import { notifySlotChange, waitForActivityAdmission, waitForGoalAdmission, waitForSlotChange } from '../src/temporal/goal-admission.ts';
 import { acquireGoalSlot } from '../src/temporal/goal-preparation.ts';
 import { acquireSourceSlot, releaseSourceSlot } from '../src/temporal/source-slots.mjs';
-import { GitDelivery } from '../src/git.ts';
+import { GitDelivery } from '../src/project/git.ts';
 
 test('six hours of machine pressure stays inside one activity with bounded retries', async () => {
   const sixHours = 6 * 60 * 60_000;

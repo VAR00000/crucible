@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,mkdirSync,writeFileSync,appendFileSync,rmSync} from 'node:fs';
@@ -8,12 +8,12 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {FactoryStore} from '../src/store.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
-import {nativeBootstrap,nativeStopContinuation} from '../src/native-journal.ts';
-import {codexInputObserver,syncCodexInput} from '../src/codex-input.ts';
-import {CodexRpcError} from '../src/codex-connection.ts';
-import {codexReportText} from '../src/codex-report-context.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
+import {nativeBootstrap,nativeStopContinuation} from '../src/agents/native-journal.ts';
+import {codexInputObserver,syncCodexInput} from '../src/frontend/codex-input.ts';
+import {CodexRpcError} from '../src/agents/codex-connection.ts';
+import {codexReportText} from '../src/agents/codex-report-context.ts';
 
 function fixture(continuation?:{ready?:boolean;submit:(prompt:string,expectedTurnId?:string,reportId?:string)=>Promise<void>;error:(error:unknown)=>void}){
  const root=mkdtempSync(join(tmpdir(),'hf-codex-input-'));
@@ -159,7 +159,7 @@ test('native workflow reports wait for an idle Codex turn without creating human
 });
 
 test('Codex report relay batches observed methods and delegates, retaining unseen changes while stopped',async()=>{
- const {relayCodexReports}=await import('../src/codex-reports.ts');
+ const {relayCodexReports}=await import('../src/frontend/codex-reports.ts');
  const sent:{text:string;turn?:string}[]=[],f=fixture({submit:async(text,turn)=>{sent.push({text,turn});},error:()=>{}});
  try{
   const seen=new Map<string,string>();
@@ -267,7 +267,7 @@ test('a refused context start retains reports until the next successful native t
 
 for(const version of ['0.166.0','0.171.0'])
 test(`the native ${version} context journal reconciles an uncertain report without treating human text as evidence`,async()=>{
- const {relayCodexReports}=await import('../src/codex-reports.ts');
+ const {relayCodexReports}=await import('../src/frontend/codex-reports.ts');
  const f=fixture(),journal=join(f.root,'rollout.jsonl'),seen=new Map<string,string>();
  const append=(row:unknown)=>appendFileSync(journal,JSON.stringify(row)+'\n');
  let sends=0;

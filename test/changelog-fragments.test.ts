@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {changelogFragmentDirectory, changelogFragments, fragmentNotes, foldChangelog, formatWhatsNew, isChangelogFragment, releaseNotes} from '../src/changelog.ts';
+import {changelogFragmentDirectory, changelogFragments, fragmentNotes, foldChangelog, formatWhatsNew, isChangelogFragment, pinSetupCommand, releaseNotes, setupCommandDocs} from '../src/install/changelog.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -47,6 +47,15 @@ test('folding starts a missing or empty version section', () => {
   assert.equal(foldChangelog('# Changelog\n', '1.2.3', '- New.'), '# Changelog\n\n## 1.2.3\n\n- New.\n');
   assert.equal(foldChangelog('# Changelog\n\n## 1.2.30\n\n- Other.\n', '1.2.3', '- New.'),
     '# Changelog\n\n## 1.2.3\n\n- New.\n\n## 1.2.30\n\n- Other.\n');
+});
+
+test('folding puts the released version in every documented setup command', () => {
+  for (const path of setupCommandDocs) {
+    const text = readFileSync(join(root, path), 'utf8'), pinned = pinSetupCommand(text, '98.76.54');
+    assert.equal(pinned.match(/crucible#v98\.76\.54" setup/g)?.length, 1, path);
+    assert.equal(pinned.match(/crucible#v(?!98\.76\.54)\d[^"]*" setup/), null, path);
+  }
+  assert.equal(pinSetupCommand('npx "github:VAR00000/crucible#v1.0.0" update --install', '2.0.0'), 'npx "github:VAR00000/crucible#v1.0.0" update --install');
 });
 
 // Public #51: two canaries of one version share a CHANGELOG section, so the notes between them are the fragments added in between.

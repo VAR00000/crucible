@@ -11,7 +11,9 @@ const composeFile = fileURLToPath(new URL('./compose.yaml', import.meta.url));
 const volumeKey = 'temporal-postgres';
 
 function docker(env, args, timeout = 15_000, input) {
-  return execFileSync('docker', args, {
+  // Tests stand in for Docker with a Node script: Windows cannot execFile a .cmd shim, and a runner's real docker.exe would win on PATH.
+  const script = env?.HERDR_TEST_DOCKER_SCRIPT;
+  return execFileSync(script ? process.execPath : 'docker', script ? [script, ...args] : args, {
     env, input, encoding: 'utf8', stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout, windowsHide: true,
   });
 }
@@ -20,9 +22,10 @@ function inspect(env, type, id, field) {
   return JSON.parse(docker(env, [type, 'inspect', '--format', '{{json .' + field + '}}', id]));
 }
 
-/** Images follow moving tags; a retained volume accepts the same image repository, and PostgreSQL only within its major version. */
+/** Images are pinned in upstream.json (tag plus digest); a retained volume accepts the same image repository, and PostgreSQL only within its major version. */
 export function compatibleImage(service, recorded, configured) {
-  const split = reference => {
+  const split = full => {
+    const reference = typeof full === 'string' ? full.replace(/@sha256:[a-f0-9]+$/, '') : full;
     const colon = reference.lastIndexOf(':');
     return colon > reference.lastIndexOf('/') ? [reference.slice(0, colon), reference.slice(colon + 1)] : [reference, 'latest'];
   };
@@ -166,8 +169,39 @@ export function localTemporalDeployment({ directory, projectName = defaultProjec
   return temporalCompose({ projectName, env: { ...env, HERDR_TEMPORAL_DB_PASSWORD: password } });
 }
 
+const versionOf = text => /^v?(\d+(?:\.\d+)*)/.exec(String(text ?? ''))?.[1];
+const tagOf = reference => {
+  const bare = String(reference ?? '').replace(/@sha256:[a-f0-9]+$/, ''), colon = bare.lastIndexOf(':');
+  return colon > bare.lastIndexOf('/') ? bare.slice(colon + 1) : undefined;
+};
+function isNewer(candidate, pin) {
+  const a = candidate.split('.').map(Number), b = pin.split('.').map(Number);
+  for (let index = 0; index < Math.max(a.length, b.length); index++) {
+    const difference = (a[index] ?? 0) - (b[index] ?? 0);
+    if (difference) return difference > 0;
+  }
+  return false;
+}
+
 /**
- * Pull the current images and bring every service up on them, keeping the retained PostgreSQL volume.
+ * Refuses an update that would run an older server or PostgreSQL than the existing containers (schemas only move forward).
+ * The Temporal version comes from com.temporal.server.version, else from the image tag; org.opencontainers.image.version is
+ * never read because older temporalio/server images inherit the base image's 1.15.x. PostgreSQL compares only the major.
+ */
+function refuseDowngrade(env, container, service, pinnedImage) {
+  const info = inspect(env, 'container', container, 'Config');
+  const labelled = versionOf(info?.Labels?.['com.temporal.server.version']);
+  const running = service === 'postgres' ? versionOf(tagOf(info?.Image)) : labelled ?? versionOf(tagOf(info?.Image));
+  const pinned = versionOf(tagOf(pinnedImage));
+  if (!running || !pinned) return;
+  const part = version => service === 'postgres' ? version.split('.')[0] : version;
+  if (isNewer(part(running), part(pinned))) {
+    throw new Error(`The running ${service} ${part(running)} is newer than the pinned ${part(pinned)}; refusing to downgrade it. Update Crucible to a release that pins ${part(running)} or newer, or recreate the deployment through the qualified recovery procedure.`);
+  }
+}
+
+/**
+ * Pull the pinned images (compose.yaml, kept equal to upstream.json) and bring every service up on them, keeping the retained PostgreSQL volume.
  * Compose recreates only services whose image changed; the schema service runs to completion before the
  * new server starts, so schema upgrades apply on their own. Running it again with nothing new changes nothing.
  */
@@ -180,6 +214,10 @@ export async function updateTemporalDeployment({ directory, projectName = defaul
   }
   await ensureReady();
   const config = JSON.parse(run('config', '--no-interpolate', '--format', 'json'));
+  for (const service of ['temporal', 'postgres']) {
+    const container = run('ps', '--all', '--quiet', service).trim();
+    if (container) refuseDowngrade(env, container, service, config.services[service].image);
+  }
   config.volumes[volumeKey] = { name: config.volumes[volumeKey].name, external: true };
   const password = env.HERDR_TEMPORAL_DB_PASSWORD ?? readFileSync(join(directory, 'postgres-password'), 'utf8');
   docker({ ...env, HERDR_TEMPORAL_DB_PASSWORD: password }, ['compose', '--project-directory', dirname(composeFile), '--project-name', config.name,

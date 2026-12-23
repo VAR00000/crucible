@@ -3,8 +3,8 @@ import {readFileSync,writeFileSync,existsSync,openSync,readSync,closeSync} from 
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
-import {processIdentity} from '../../src/process-identity.ts';
-import type {BackendBinding} from '../../src/backend-config.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import type {BackendBinding} from '../../src/agents/backend-config.ts';
 import {assertGuardedPublicCodex,type GuardedPublicCodex} from './codex-public-policy.ts';
 import {assertCopilotSettingsPreserved,type CopilotSettingsSnapshot} from './copilot-settings.ts';
 
@@ -39,9 +39,9 @@ export function publicProviderLauncherSource(control:PublicProviderPolicy&{root:
  return `
  import assert from 'node:assert/strict';
  import {writeFileSync} from 'node:fs';
- import {attachWorkerJob} from ${JSON.stringify(new URL('../../src/windows-job.'+extension,import.meta.url).href)};
- import {processIdentity} from ${JSON.stringify(new URL('../../src/process-identity.'+extension,import.meta.url).href)};
- import {readBackendConfiguration} from ${JSON.stringify(new URL('../../src/backend-config.'+extension,import.meta.url).href)};
+ import {attachWorkerJob} from ${JSON.stringify(new URL('../../src/platform/windows-job.'+extension,import.meta.url).href)};
+ import {processIdentity} from ${JSON.stringify(new URL('../../src/platform/process-identity.'+extension,import.meta.url).href)};
+ import {readBackendConfiguration} from ${JSON.stringify(new URL('../../src/agents/backend-config.'+extension,import.meta.url).href)};
  import {validatePublicProviderPolicy} from ${JSON.stringify(import.meta.url)};
  const identity=processIdentity(process.pid);attachWorkerJob(${JSON.stringify(lifetime.job)},process.pid,identity);
  writeFileSync(${JSON.stringify(lifetime.owner)},JSON.stringify({job:${JSON.stringify(lifetime.job)},pid:process.pid,identity}));

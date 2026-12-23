@@ -10,16 +10,18 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {Context} from '@temporalio/activity';
 import * as activities from '../../src/temporal/activities.mjs';
 import {recoverPlanningTurns,watchPlanningTurns} from '../../src/temporal/planning-recovery.ts';
-import {watchObservation} from '../../src/watch-events.ts';
-import {suppliedAssignment} from '../../src/invariant-verdict.ts';
-import {readInvocationInput} from '../../src/invocation-input.ts';
+import {watchObservation} from '../../src/superagent/watch-events.ts';
+import {openCostHolds} from '../../src/dashboard/dashboard-data.ts';
+import {withSuperagentDashboard} from '../../src/dashboard/dashboard-superagent.ts';
+import {withStallNotices} from '../../src/dashboard/dashboard-stall-view.ts';
+import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
+import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
 import {caseOutcome} from '../case-fixture.ts';
-import {dashboardSuperagentStartGrant} from '../../src/dashboard-superagent.ts';
-import {loadProject} from '../../src/project.ts';
-import {startGrantFreshness} from '../../src/superagent-start.ts';
-import {performAction} from '../../src/dashboard-actions.ts';
+import {loadProject} from '../../src/project/project.ts';
+import {startGrantFreshness} from '../../src/superagent/superagent-start.ts';
 import {brief,goAsk,routeQuestion,scenario} from './prod-harness.mjs';
-import {ExitLedger,readGraphRecord,stuckStates} from './stuck-state-oracle.mjs';
+import {ExitLedger,PausingLedger,readGraphRecord,stuckStates} from './stuck-state-oracle.mjs';
+import {OwnerAttention,glanceProblems} from './owner-attention-oracle.mjs';
 import {afterDeveloperCommit,graphModes,startGraph} from './graph-refresh-sim.mjs';
 
 /*
@@ -61,8 +63,10 @@ async function day(t){
     // A role of a goal that is not finishing works until the goal may finish, or until its worker stops.
     if(role==='developer'||role==='verifier'){
       const context=Context.current();
-      // The real wrapper records the launch before the role does anything, so a power-off leaves started.json.
-      mkdirSync(invocation.directory,{recursive:true});writeFileSync(join(invocation.directory,'started.json'),JSON.stringify({id:invocation.id,startedAt:new Date().toISOString()}));
+      // The real wrapper records the launch (its manifest, then started.json) before the role does anything, so a power-off leaves both and
+      // the stop that a pause, an Override or a revoke sends can acknowledge the cancellation (a manifest-less launch is refused as unreconciled).
+      mkdirSync(invocation.directory,{recursive:true});writeFileSync(join(invocation.directory,'invocation.json'),JSON.stringify(invocation));
+      writeFileSync(join(invocation.directory,'started.json'),JSON.stringify({id:invocation.id,startedAt:new Date().toISOString()}));
       if(role==='developer'&&vanishes(vanishDeveloper,goal))return {state:'interrupted',directory:invocation.directory};
       while(!finish.has(goal)){
         if(role==='developer'&&vanishes(vanishDeveloper,goal))return {state:'interrupted',directory:invocation.directory};
@@ -122,7 +126,10 @@ async function day(t){
 
   /** One dashboard poll, as the dashboard process runs it (src/dashboard.ts advanceWatch), at the simulated time. */
   const delivered=new Set();
-  let lastView;
+  let lastView,step='start';
+  // The owner's phone, subscribed on the dashboard: every push it gets is checked against what the dashboard shows.
+  const attention=new OwnerAttention({now});
+  t.after(()=>attention.close());
   const tick=async()=>{
     const view=await s.data.refresh();
     for(const goal of view.history)if(goal.state==='delivered')delivered.add(goal.id);
@@ -131,16 +138,17 @@ async function day(t){
     s.queue.reportDetector(now());
     s.queue.observe(watchObservation({...observed,at:new Date(now()).toISOString()},undefined,s.data.stallObservations));
     s.queue.tickSuperagent(now());
+    await attention.observe(s.queue,view,at(step));
     jump=0;
     lastView=view;
     return view;
   };
 
-  const findings=[],ledger=new ExitLedger();
+  const findings=[],ledger=new ExitLedger(),pausingGoals=new PausingLedger();
   /** What `crucible doctor` reports of deliveries (offline: the recorded receipts and the target), for the oracle's delivery-warning rules (#65, #66). */
   const auditFor=async()=>{
-    const {auditConsistency}=await import('../../src/consistency-audit.ts');
-    const {resolveLanding}=await import('../../src/land-cli.ts');
+    const {auditConsistency}=await import('../../src/install/consistency-audit.ts');
+    const {resolveLanding}=await import('../../src/work/land-cli.ts');
     const {findings:all}=await auditConsistency(s.store,{offline:true});
     return {findings:all.filter(finding=>finding.kind==='delivery-missing'),
       accepts:(goal,outcome)=>{try{resolveLanding(s.state,s.store,goal,outcome);}catch(error){return error.message;}},
@@ -169,7 +177,7 @@ async function day(t){
    * the owner can see work: a connected chat that is reachable, and a check a delivery passed.
    */
   const healthOf=async(view,verify)=>{
-    const {superagentListenerRow}=await import('../../src/installer.ts');
+    const {superagentListenerRow}=await import('../../src/install/installer.ts');
     const {row}=await superagentListenerRow(s.state,async()=>view.running.length+view.needsYou.length>0);
     const chats=s.queue.superagents.snapshot(now()).registrations.filter(item=>item.reach.chatConnected).map(item=>item.name);
     const health={doctor:{row,chats}};
@@ -183,18 +191,31 @@ async function day(t){
     }
     return health;
   };
+  let captured=0;
   const checkpoint=async(label,settling=[],{verify=false}={})=>{
     let view,problems;
+    step=label;
     for(const deadline=Date.now()+graceMs;;await delay(1000)){
       view=await tick();
       const events=s.queue.superagents.snapshot(now()).events;
       const graphs=graphRuns.flatMap(run=>{try{return [readGraphRecord(run.label,run.directory,run.cwd,{head:run.head})];}catch{return [];}});
       const health=await healthOf(view,verify);
-      problems=[...stuckStates({view,store:s.store,events,settling:new Set(settling),audit:await auditFor(),staleGrants:await staleGrants(),graphs,health}),...ledger.loops(view)];
+      problems=[...stuckStates({view,store:s.store,events,settling:new Set(settling),audit:await auditFor(),staleGrants:await staleGrants(),graphs,health,costHolds:openCostHolds(s.state)}),...ledger.loops(view),
+        // The owner reads every goal's status at a glance on the dashboard.
+        ...glanceProblems(view).filter(problem=>!settling.some(id=>problem.includes(id)))];
       if(!problems.length||Date.now()>deadline)break;
     }
     ledger.settle(view);
+    problems.push(...pausingGoals.checkpoint(view));
     for(const problem of problems)findings.push(`${at(label)}: ${problem}`);
+    // The portal walk (scripts/portal-walk/walk.mjs) serves each checkpoint's owner view, with the superagent records, to a browsing agent.
+    if(process.env.PORTAL_WALK_CAPTURE){
+      const superagent=s.queue.superagents.snapshot(now(),[...view.needsYou,...view.running,...view.drafts,...view.history].map(goal=>goal.id));
+      writeFileSync(join(process.env.PORTAL_WALK_CAPTURE,`${String(++captured).padStart(2,'0')}.json`),
+        JSON.stringify({label:at(label),view:{...withStallNotices(withSuperagentDashboard(view,superagent),s.queue.openStalls()),superagent}}));
+    }
+    // Each phone push was worth reading: about a goal under Needs you, and not the same hold again.
+    findings.push(...attention.take());
     return view;
   };
   /** What every unfinished goal is doing, by `crucible status`, for a timeout's message. */
@@ -252,15 +273,15 @@ async function day(t){
     let host;
     const make=async()=>{
       if(host)return host;
-      const {queueControls,runningGoalControls,setGoalPaused,onceOnlySteps}=await import('../../src/factory-pause-host.ts');
+      const {queueControls,runningGoalControls,setGoalPaused,onceOnlySteps}=await import('../../src/install/factory-pause-host.ts');
       return host={state:s.state,actor:'owner',now:()=>new Date(now()),sleep:ms=>delay(ms),print:()=>{},
         goals:()=>runningGoalControls([s.state]),pauseGoal:(goal,id)=>setGoalPaused(goal,true,id),resumeGoal:(goal,id)=>setGoalPaused(goal,false,id),
         onceOnly:()=>onceOnlySteps([s.state]),...queueControls(s.state,'owner'),
         stopProcesses:async()=>['worker'],startProcesses:async()=>['worker'],setAutostart:async()=>[]};
     };
     return {
-      pause:async()=>(await import('../../src/factory-pause.ts')).pauseFactory(await make(),{timeoutMs:60_000,pollMs:500}),
-      resume:async()=>(await import('../../src/factory-pause.ts')).resumeFactory(await make()),
+      pause:async()=>(await import('../../src/work/factory-pause.ts')).pauseFactory(await make(),{timeoutMs:60_000,pollMs:500}),
+      resume:async()=>(await import('../../src/work/factory-pause.ts')).resumeFactory(await make()),
     };
   };
   /**
@@ -290,8 +311,44 @@ async function day(t){
         return results.find(result=>result.status!==0)??results.at(-1);
       }finally{await s.owner(['superagent','permissions',s.name,'--revoke','owner',...scope]);}
     };
+    /**
+     * The owner's way out of a hold. The dashboard is read-only (#976): the owner answers in the superagent chat, so the way is a CLI
+     * command, run by the owner or, on the clicks' coin, by the superagent under owner authority (#76). An answer to the hold
+     * goes through the hold's superagent event, which every owner hold raises.
+     */
+    const ownerWay=async(goal,need,way,event)=>{
+      const bySuperagent=click()<0.5,outcome=way.outcome??need.outcome;
+      const answer=async value=>{
+        if(!event)return {status:1,stderr:'the hold raised no superagent event to answer it through'};
+        const file=join(s.state,randomUUID()+'.json');
+        writeFileSync(file,JSON.stringify({answer:value,reason:'The owner chose this way out.'}));
+        const claim=['superagent','claim',event.event.id],respond=['superagent','answer',event.event.id,file,'--json'];
+        // The owner answers without claiming; the superagent claims first.
+        return bySuperagent?asOwner(true,[claim,respond],'sample'):s.run.async(respond);
+      };
+      // A way out is also an answer on the event (#973): a coin picks the answer verb or the way's own command.
+      if(event&&['recheck','continue-dependants'].includes(way.action)&&click()<0.5){
+        const respond=['superagent','answer',event.event.id,s.wayFile(way.action,'The owner chose this way out.'),'--json'];
+        return bySuperagent?asOwner(true,[['superagent','claim',event.event.id],respond],'sample'):s.run.async(respond);
+      }
+      switch(way.action){
+        case 'amend':return answer(way.answer);
+        case 'approve':return answer('approve');
+        case 'recheck':return asOwner(bySuperagent,['recheck','--intake',goal.id,...outcome?[outcome]:[]],'sample');
+        case 'continue-dependants':return asOwner(bySuperagent,['continue-dependants',goal.id],'sample');
+        case 'start':return asOwner(bySuperagent,['delegate',goal.id,String(goal.revision)],'sample');
+        case 'dispatch-as-is':return asOwner(bySuperagent,['delegate',goal.id,String(goal.revision),'--dispatch-as-is'],'sample');
+        case 'pause':case 'resume':{
+          const status=await s.run.async(['status','--intake',goal.id,'--json']);
+          const revision=status.status===0?JSON.parse(status.stdout).controlRevision:undefined;
+          if(revision===undefined)return {status:1,stderr:'status --intake gave no control revision: '+status.stderr.trim()};
+          return asOwner(bySuperagent,[way.action,'--intake',goal.id,String(revision),randomUUID(),...outcome?[outcome]:[]],'sample');
+        }
+      }
+      return {status:1,stderr:`no command for ${way.action}`};
+    };
     // Goals by the request that opened them; a request that waited starts under its own or a continuation's id.
-    const goals=new Map(),trail=[],squashed=new Map(),changing=new Set();
+    const goals=new Map(),trail=[],squashed=new Map(),changing=new Set(),revokes=new Set();
     const admitted=root=>{const intake=current(root);return intake.temporalAdmission?.runId?intake.id:undefined;};
     const live=()=>[...goals.keys()].filter(root=>!delivered.has(current(root).id));
     // Ways out the walk can take with scripted models. A reply, an answer or a retry starts a planning turn that has no scripted
@@ -306,10 +363,12 @@ async function day(t){
         .map(need=>({goal,need})));
       if(!open.length)return 'no open hold';
       const {goal,need}=pick(open);
-      // A final review whose reviewer omitted its evidence arrays offers Integrate on the reviewer pass (a dashboard amend with answer A1).
+      // A final review whose reviewer omitted its evidence arrays offers Integrate on the reviewer pass (an owner answer A1).
       const accept=omitReviews.has(goal.id)?need.suggestions.find(item=>item.action==='amend'&&item.answer):undefined;
       // A Developer or Verifier that a power-off killed again and again holds with an answer that runs it again.
-      const again=!accept&&need.suggestions.find(item=>item.action==='amend'&&item.answer&&/^Run the (?:Developer|review) again$/.test(item.label));
+      const again=!accept&&need.suggestions.find(item=>item.action==='amend'&&item.answer&&(/^Run the (?:Developer|review) again$/.test(item.label)||
+        // Only the hold a revoked decision raises (not the Orchestrator's or the target's holds that offer the same label).
+        item.label==='Keep the acceptance'&&/How should ".*" be judged now\?/.test(need.summary)));
       const way=accept??again??need.suggestions.find(item=>item.primary&&!item.rare)??need.suggestions.find(item=>!item.rare);
       if(!way)return `no way out on ${goal.id}`;
       if(!accept&&!again&&!scripted.has(way.action))return `${way.label} on ${goal.id} left (not scripted)`;
@@ -321,23 +380,22 @@ async function day(t){
       // The coin is drawn every time, so a seed replays the same walk.
       const bySuperagent=random()<0.5;
       if(again){
-        // Either may answer it: the superagent with `superagent answer` {answer}, or the owner on the dashboard.
+        // Either may answer it: the superagent with `superagent answer` {answer}, or the owner through the superagent route.
         if(event&&bySuperagent&&(await s.run.async(['superagent','claim',event.event.id],s.name)).status===0){
           const file=join(s.state,randomUUID()+'.json');
-          writeFileSync(file,JSON.stringify({answer:again.answer,reason:'The role was interrupted by a restart; the host is stable again.'}));
+          writeFileSync(file,JSON.stringify({answer:again.answer,reason:'The offered way out is the one that fits the held ticket.'}));
           const answered=await s.run.async(['superagent','answer',event.event.id,file,'--json'],s.name);
           if(answered.status!==0)findings.push(`${at('walk '+seed)}: the superagent's offered ${way.label} on ${goal.id} was refused: ${answered.stderr.trim()}`);
           return `superagent ${way.label} on ${goal.id}`;
         }
-        const result=await performAction(s.state,{kind:'amend',intake:goal.id,outcome:way.outcome,hold:way.hold,answer:way.answer,revision:goal.revision},
-          {launch:args=>s.owner(args)});
-        if(!result.ok)findings.push(`${at('walk '+seed)}: the owner's offered ${way.label} on ${goal.id} was refused: ${result.message}`);
+        const result=await ownerWay(goal,need,way,event);
+        if(result.status!==0)findings.push(`${at('walk '+seed)}: the owner's offered ${way.label} on ${goal.id} was refused: ${result.stderr.trim()}`);
         return `owner ${way.label} on ${goal.id}`;
       }
       if(accept){
         omitReviews.delete(goal.id);
         // The answer is the owner's alone: a superagent without owner authority is refused it and escalates; with the authority
-        // the owner delegated (granted for this answer and revoked after) it takes the answer, as the owner's dashboard does.
+        // the owner delegated (granted for this answer and revoked after) it takes the answer, as the owner's own answer does.
         if(event&&bySuperagent&&(await s.run.async(['superagent','claim',event.event.id],s.name)).status===0){
           const file=join(s.state,randomUUID()+'.json');
           writeFileSync(file,JSON.stringify({answer:accept.answer,reason:'The reviewer passed; the source review recorded its evidence.'}));
@@ -349,9 +407,8 @@ async function day(t){
           if(answered.status!==0)findings.push(`${at('walk '+seed)}: the superagent's delegated ${way.label} on ${goal.id} was refused: ${answered.stderr.trim()}`);
           return `superagent with owner authority: ${way.label} on ${goal.id}`;
         }
-        const result=await performAction(s.state,{kind:'amend',intake:goal.id,outcome:way.outcome,hold:way.hold,answer:way.answer,revision:goal.revision},
-          {launch:args=>s.owner(args)});
-        if(!result.ok)findings.push(`${at('walk '+seed)}: the owner's offered ${way.label} on ${goal.id} was refused: ${result.message}`);
+        const result=await ownerWay(goal,need,way,event);
+        if(result.status!==0)findings.push(`${at('walk '+seed)}: the owner's offered ${way.label} on ${goal.id} was refused: ${result.stderr.trim()}`);
         return `owner ${way.label} on ${goal.id}`;
       }
       // Continue on Needs you has its CLI route (#76): the superagent runs it under owner authority for the project, on the clicks' own coin.
@@ -361,14 +418,12 @@ async function day(t){
         return `superagent with owner authority: ${way.label} on ${goal.id}`;
       }
       if(way.action==='recheck'&&event&&bySuperagent&&(await s.run.async(['superagent','claim',event.event.id],s.name)).status===0){
-        const done=await s.run.async(['superagent','recheck',event.event.id,'--reason','The reviewer is back.'],s.name);
+        const done=await s.run.async(['superagent','answer',event.event.id,s.wayFile('recheck','The reviewer is back.')],s.name);
         if(done.status!==0)findings.push(`${at('walk '+seed)}: the superagent's offered ${way.label} on ${goal.id} was refused: ${done.stderr.trim()}`);
         return `superagent ${way.label} on ${goal.id}`;
       }
-      const result=await performAction(s.state,{kind:way.action==='answer'?'reply':way.action,intake:goal.id,outcome:way.outcome??need.outcome,
-        hold:way.hold,answer:way.answer,revision:goal.revision},
-        {launch:args=>s.owner(args)});
-      if(!result.ok)findings.push(`${at('walk '+seed)}: the owner's offered ${way.label} on ${goal.id} was refused: ${result.message}`);
+      const result=await ownerWay(goal,need,way,event);
+      if(result.status!==0)findings.push(`${at('walk '+seed)}: the owner's offered ${way.label} on ${goal.id} was refused: ${result.stderr.trim()}`);
       return `owner ${way.label} on ${goal.id}`;
     };
     // The superagent's next request is refused while its start grant is stale, so a stale grant is left first, by whichever way the coin picks.
@@ -376,6 +431,45 @@ async function day(t){
       const grant=s.queue.superagents.get(s.name).startGrants?.find(item=>item.project==='sample');
       const freshness=grant&&await startGrantFreshness(s.state,s.name,grant);
       if(freshness&&'changes' in freshness)await reapprove(random()<0.5,`walk ${seed}`);
+    };
+    // The ticket of a running goal has a decision on record (the Orchestrator's ruling is written to the ticket's ledger by the
+    // production activity that records it), and the owner overrides it with `revoke --intake`, from the superagent chat or, on
+    // a coin, as the superagent under owner authority (#76, public follow-up #934). The ticket returns to the owner, whose
+    // way out the end of the walk takes; the oracle reads the state after it.
+    const revokeDecision=async bySuperagent=>{
+      const open=live().filter(root=>admitted(root)&&!finish.has(admitted(root)));
+      for(const root of open){
+        const intake=current(root),workflow=intake.temporalAdmission.workflowId;
+        for(const ticket of s.store.tickets(intake.id)){
+          const key=ticket.outcome;
+          if(revokes.has(intake.id+'\0'+key))continue;
+          const child=await s.client.getHandle(`${workflow}/outcome/${key}`).describe().catch(()=>undefined);
+          if(child?.status.name!=='RUNNING')continue;
+          revokes.add(intake.id+'\0'+key);
+          const id='D-'+randomUUID();
+          await activities.recordTicketDecision({state:join(s.state,'factory.sqlite'),intake:intake.id,key},{id,kind:'rule',title:'One accepted format',
+            text:'Accept only one format; every other form is reported undated.',by:'orchestrator',at:new Date().toISOString(),status:'active',settles:'format class'});
+          const view=await tick(),shown=s.goalOf(view,intake.id)?.outcomes?.find(outcome=>outcome.key===key)?.decisions?.find(item=>item.id===id);
+          if(!shown)findings.push(`${at('walk '+seed)}: the dashboard does not show decision ${id} of ${intake.id}/${key}`);
+          const revoked=await asOwner(bySuperagent,['revoke','--intake',intake.id,key,id],'sample');
+          if(revoked.status!==0)findings.push(`${at('walk '+seed)}: ${bySuperagent?'the superagent under owner authority':'the owner'} could not revoke ${id} of ${intake.id}/${key}: ${(revoked.stderr||revoked.stdout).trim().slice(0,300)}`);
+          // The ticket returns to the owner with the revoked-decision hold; a ticket that stays "Pausing" or shows no hold is a finding (#934).
+          const holdShown=async()=>{
+            for(const deadline=Date.now()+60_000;Date.now()<deadline;await delay(1000)){
+              const goal=s.goalOf(await tick(),intake.id);
+              if((goal?.needs??(goal?.need?[goal.need]:[])).some(need=>!need.answered&&need.kind!=='external-wait'&&/How should ".*" be judged now\?/.test(need.summary)))return 'hold';
+              // Delivering a ticket whose decision was just revoked is wrong, not a way out.
+              if(delivered.has(intake.id))return 'delivered';
+            }
+            return 'none';
+          };
+          const shownHold=await holdShown();
+          if(shownHold==='delivered')findings.push(`${at('walk '+seed)}: ${intake.id}/${key} was delivered right after decision ${id} was revoked`);
+          else if(shownHold==='none')findings.push(`${at('walk '+seed)}: no revoked-decision hold appeared on ${intake.id}/${key} after ${id} was revoked`);
+          return `${bySuperagent?'superagent with owner authority':'owner'} revokes decision ${id} on ${intake.id}/${key}`;
+        }
+      }
+      return undefined;
     };
     const actions={
       open:async()=>{
@@ -455,13 +549,13 @@ async function day(t){
         await s.run.async(['superagent','claim',asked],s.name);
         const escalated=await s.run.async(['notify','escalate',asked],s.name);
         if(escalated.status!==0)findings.push(`${at('walk '+seed)}: the superagent could not escalate the repeated question of ${opened.id}: ${escalated.stderr.trim()}`);
-        // The owner answers on the dashboard: the plan settles and starts.
+        // The owner answers the escalated question with their own reply (crucible intake <file> <message> <goal>): the plan settles and starts.
         s.replies.push({message:'Settled.',notes:'Use JSON.',brief,ready:true,start:true,ownerPending:false});
-        let launched='';
-        const result=await performAction(s.state,{kind:'reply',intake:current(opened.id).id,text:'Use JSON, and start it.',revision:current(opened.id).revision},
-          {launch:args=>s.owner(args).catch(error=>{launched=error.message;throw error;})});
-        if(!result.ok)findings.push(`${at('walk '+seed)}: the owner's answer to the escalated question of ${opened.id} was refused: ${result.message} ${launched.slice(-600)}`);
-        return `superagent escalates ${opened.id} after the same answer 3 times; owner ${result.ok?'answers':'is refused'}`;
+        const reply=join(s.state,randomUUID()+'.txt');
+        writeFileSync(reply,'Use JSON, and start it.');
+        const result=await s.run.async(['intake',s.config,reply,current(opened.id).id,'--json']);
+        if(result.status!==0)findings.push(`${at('walk '+seed)}: the owner's answer to the escalated question of ${opened.id} was refused: ${result.stderr.trim().slice(-600)}`);
+        return `superagent escalates ${opened.id} after the same answer 3 times; owner ${result.status===0?'answers':'is refused'}`;
       },
       // A grill-with-docs round is the owner's (public #77): the superagent's own answer is refused, with or without owner authority,
       // and the owner's decision for each question, relayed in one answer, settles and starts the plan.
@@ -539,7 +633,7 @@ async function day(t){
         checksChanged=true;
         return `${id} will add the ${name} check`;
       },
-      // The stale grant is left by the owner on the dashboard or by the superagent itself under owner authority, whichever the coin picks.
+      // The stale grant is left by the owner's re-grant or by the superagent itself under owner authority, whichever the coin picks.
       reapprove:async()=>{
         if(![...changing].some(id=>delivered.has(current(id).id)))return 'no delivered goal changed the checks';
         const identity=s.queue.superagents.get(s.name),grant=identity.startGrants?.find(item=>item.project==='sample');
@@ -574,7 +668,7 @@ async function day(t){
           if(gone.has(item.event.goal)||item.event.project==='sample')findings.push(`${at('walk '+seed)}: the watcher still holds ${item.event.kind} ${item.event.id} of the removed project`);
         for(const banner of view.banners)if(mentions(JSON.stringify(banner)))findings.push(`${at('walk '+seed)}: a warning still names the removed project: ${JSON.stringify(banner).slice(0,200)}`);
         for(const item of [...view.needsYou,...view.running,...view.drafts,...view.history])if(gone.has(item.id))findings.push(`${at('walk '+seed)}: the dashboard still shows ${item.id}`);
-        const {auditConsistency}=await import('../../src/consistency-audit.ts');
+        const {auditConsistency}=await import('../../src/install/consistency-audit.ts');
         const audit=await auditConsistency(s.store,{address:s.binding.address,namespace:s.binding.namespace});
         for(const finding of audit.findings)if(mentions(finding.line))findings.push(`${at('walk '+seed)}: the consistency audit (doctor) still reports: ${finding.line}`);
         // The same ID registers again as a new project, and its first request starts as on day one.
@@ -589,7 +683,7 @@ async function day(t){
         goals.set(id,{});
         return `${bySuperagent?'superagent under owner authority':'owner'} removes the finished project and the next request registers it again (${id})`;
       },
-      // #76: what the owner clicks away on the dashboard, from a terminal: an owner-authority notice and an escalation marked handled
+      // #76: what the owner clears from a terminal: an owner-authority notice and an escalation marked handled
       // (an escalation of a sample hold claimed and completed by the superagent under owner authority for sample), and a schedule paused
       // and resumed (owner authority for all projects). The owner or the superagent acts, whichever the clicks' coin picks.
       clicks:async()=>{
@@ -614,6 +708,9 @@ async function day(t){
         refused(`schedule ${paused?'resume':'pause'}`,await asOwner(bySuperagent,['schedule',paused?'resume':'pause','daily']));
         if(s.queue.superagents.schedules().find(item=>item.name==='daily').paused===paused)findings.push(`${at('walk '+seed)}: schedule ${paused?'resume':'pause'} left the schedule as it was`);
         done.push(`${paused?'resumes':'pauses'} the daily schedule`);
+        // Override of a ticket's decision (#76, #934), on the same coin. It draws nothing itself, but it changes the state that later steps draw their choices from (exitAction's open holds), so a seed that revokes replays a different walk after it.
+        const overridden=await revokeDecision(bySuperagent);
+        if(overridden)done.push(overridden);
         return `${who} ${done.join(', ')}`;
       },
       later:async()=>{const hours=1+Math.floor(random()*3);pass(hours);return `${hours} h later`;},
@@ -650,6 +747,10 @@ async function day(t){
         }
         const tip=git('commit-tree',tree,'-p',base,'-m','Squash of the goal PR');
         git('update-ref','refs/heads/main',tip,head);
+        // The owner's checkout follows the squash, as `git pull` after a forge squash-merge or a local `git merge --squash` leaves it.
+        // A moved ref alone leaves the index and files at the old head: the owner's own edit then reads as uncommitted, and the next
+        // delivery rightly stops at "Commit or stash" (#946).
+        git('read-tree','-m','-u',head,tip);
         for(const goal of picked)squashed.set(goal,{base,tip});
         return `owner squash-merges ${[...picked].join(' + ')} into one commit (${extra} extra edit)`;
       },
@@ -738,7 +839,7 @@ async function day(t){
   };
   /**
    * Leaves a stale start grant by the way the grant offers: the superagent re-approves it itself from its chat when the owner granted it
-   * owner authority (granted for this and revoked after), or the owner approves on the dashboard (#67, #42).
+   * owner authority (granted for this and revoked after), or the owner re-grants it with `superagent permissions` (#67, #42).
    */
   const reapprove=async(bySuperagent,label)=>{
     if(bySuperagent){
@@ -748,22 +849,19 @@ async function day(t){
       if(done.status!==0)findings.push(`${at(label)}: the superagent's self-approval was refused: ${done.stderr.trim()}`);
       await s.owner(['superagent','permissions',s.name,'--revoke','owner','--project','sample']);
     }else{
-      const granted=await dashboardSuperagentStartGrant(s.state,{kind:'superagent-start-grant',name:s.name,project:'sample'});
-      if(!granted.ok)findings.push(`${at(label)}: the owner's dashboard re-approval was refused: ${granted.message}`);
+      const granted=await s.run.async(['superagent','permissions',s.name,'--grant','start','--project','sample']);
+      if(granted.status!==0)findings.push(`${at(label)}: the owner's re-approval was refused: ${granted.stderr.trim()}`);
     }
     checksChanged=false;
     await checkpoint(`${label}: start grant re-approved`);
   };
   /** Waits until no planning turn runs and every scripted reply was read. */
   const settle=()=>s.waitFor('the Factory to settle',async()=>{await tick();return !s.store.intakes().some(item=>item.pending);},60_000);
-  return {walk,request,pauseHost,reapprove,markChecksChanged:()=>{checksChanged=true;},graphRuns,s,git,finish,heldReviews,edits,tick,checkpoint,waitFor,goal,delivered:deliveredGoal,boot,powerOff,terminateAll,current,answer,findings,ledger,now,
+  return {walk,request,pauseHost,reapprove,markChecksChanged:()=>{checksChanged=true;},graphRuns,s,git,finish,heldReviews,edits,tick,checkpoint,waitFor,goal,delivered:deliveredGoal,boot,powerOff,terminateAll,current,answer,findings,ledger,now,attention,
     advance:pass};
 }
 
 test('day in the life: an owner and a superagent across three days of one install, with the stuck-state oracle after every step',{timeout:600_000},async t=>{
-  // Delivery checks run under the Runner's contained check owner, which this Linux container's sandbox refuses ("outside its
-  // recorded containment"); Windows CI runs the whole day.
-  if(process.platform!=='win32'&&!process.env.CRUCIBLE_PROD_CHECKS)return t.skip('The contained check owner needs Windows');
   const d=await day(t),{s}=d;
   let goalA,goalB,goalC,goalD,goalE,goalF;
   try{
@@ -837,7 +935,7 @@ test('day in the life: an owner and a superagent across three days of one instal
       await d.checkpoint('goal C delivered');
 
       // Goal D, started by the superagent, changes the project's checks. Its delivery makes the start grant stale: the
-      // superagent and the owner are told, the next start is refused with what changed, and the owner re-approves on the dashboard.
+      // superagent and the owner are told, the next start is refused with what changed, and the owner re-approves it.
       goalD=await d.request('goal D');
       d.edits.set(goalD,cwd=>{
         const file=join(cwd,'crucible.json');
@@ -858,7 +956,7 @@ test('day in the life: an owner and a superagent across three days of one instal
       s.replies.length=0;
       await d.checkpoint('stale start grant');
       // The owner granted the superagent owner authority for the project: it re-approves the grant itself from its chat.
-      // (The random walk takes the owner's dashboard way out as well.)
+      // (The random walk takes the owner's own way out as well.)
       await d.reapprove(true,'goal D');
       assert.equal(s.queue.superagents.log().filter(row=>row.action==='self-approve start').length,1,'the self-approval is in the action log');
 
@@ -886,7 +984,7 @@ test('day in the life: an owner and a superagent across three days of one instal
       await s.superagent(['superagent','claim',event]);
       d.heldReviews.delete(goalE);
       d.ledger.took(goalE,hold.need,'the superagent\'s Re-check');
-      await s.superagent(['superagent','recheck',event,'--reason','The reviewer is back.']);
+      await s.superagent(['superagent','answer',event,s.wayFile('recheck','The reviewer is back.')]);
       await d.delivered(goalE);
       await d.checkpoint('goal E delivered after its re-check');
       d.advance(6);
@@ -916,6 +1014,7 @@ test('day in the life: an owner and a superagent across three days of one instal
   }finally{
     await d.terminateAll();
   }
+  t.diagnostic(`owner attention over three days: ${JSON.stringify(d.attention.report())}`);
   assert.deepEqual(d.findings,[],'the stuck-state oracle found these during the day');
   assertGraphRuns(d.graphRuns);
 });
@@ -961,13 +1060,14 @@ test('day in the life: a Developer commit followed by a graph refresh, one that 
   assert.deepEqual(stuckStates({...noProblem,health:{}}),[]);
 });
 
-// Fixed seeds keep CI deterministic; DAY_IN_THE_LIFE_SEEDS=<count> explores that many new seeds (printed on failure).
-const explore=Number(process.env.DAY_IN_THE_LIFE_SEEDS)||0;
-const seeds=explore?Array.from({length:explore},()=>Math.floor(Math.random()*2**32)):[20261215];
+// Fixed seeds keep CI deterministic; DAY_IN_THE_LIFE_SEEDS=<count> explores that many new seeds (printed on failure), and a
+// comma-separated list of seeds (DAY_IN_THE_LIFE_SEEDS=2807601974,4006628417) replays those.
+const requested=String(process.env.DAY_IN_THE_LIFE_SEEDS??''),listed=requested.split(',').map(Number).filter(seed=>Number.isInteger(seed)&&seed>1000);
+const explore=Number(requested)||0;
+const seeds=listed.length?listed:explore?Array.from({length:explore},()=>Math.floor(Math.random()*2**32)):[20261215];
 for(const seed of seeds)test(`day in the life: random walk, seed ${seed}`,{timeout:600_000},async t=>{
-  if(process.platform!=='win32'&&!process.env.CRUCIBLE_PROD_CHECKS)return t.skip('The contained check owner needs Windows');
   const d=await day(t);
-  // Dashboard actions reach the scenario's Temporal service and namespace.
+  // In-process Temporal reads reach the scenario's Temporal service and namespace.
   const binding={HERDR_TEMPORAL_ADDRESS:d.s.binding.address,HERDR_TEMPORAL_NAMESPACE:d.s.binding.namespace};
   const previous=Object.fromEntries(Object.keys(binding).map(name=>[name,process.env[name]]));
   Object.assign(process.env,binding);
@@ -979,6 +1079,7 @@ for(const seed of seeds)test(`day in the life: random walk, seed ${seed}`,{timeo
     d.s.queue.connectSuperagentChat({name:d.s.name},'chat',d.now());
     trail=await d.walk(seed,Number(process.env.DAY_IN_THE_LIFE_STEPS)||16);
     t.diagnostic(`seed ${seed}: ${trail.join(' | ')}`);
+    t.diagnostic(`seed ${seed}: owner attention ${JSON.stringify(d.attention.report())}`);
   }finally{await d.terminateAll();}
   assert.deepEqual(d.findings,[],`seed ${seed}, steps: ${trail.join(' | ')}`);
 });

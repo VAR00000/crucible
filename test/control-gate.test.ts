@@ -8,8 +8,8 @@ import {spawn,execFile,type ChildProcess} from 'node:child_process';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {controlGateSource} from './live/control-gate-source.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {launchContainedProcess,inspectWorkerJob} from '../src/windows-job.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {launchContainedProcess,inspectWorkerJob} from '../src/platform/windows-job.ts';
 
 test('a controlled witness survives a Windows heartbeat sharing hold and resumes publication',{skip:process.platform!=='win32'&&'Only Windows sharing modes can hold a file against replacement'},async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-control-sharing-')),ready=join(root,'ready.json'),beat=join(root,'heartbeat.json');

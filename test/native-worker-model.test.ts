@@ -1,12 +1,12 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {nativeModelArgs} from '../src/native-model.ts';
-import {retainedNativeModel,nativeModelPlugin} from '../src/native-worker-model.ts';
+import {nativeModelArgs} from '../src/agents/native-model.ts';
+import {retainedNativeModel,nativeModelPlugin} from '../src/agents/native-worker-model.ts';
 import {execFileSync} from 'node:child_process';
 
 test('restoring the observed model replaces launch defaults without changing assignment arguments',()=>{

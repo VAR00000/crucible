@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
-// The crucible.cmd and PowerShell startup path is a Windows operation; Linux supports development only.
+// The crucible.cmd and PowerShell startup path is a Windows operation.
 const windowsPowerShellStartup=process.platform!=='win32'&&'PowerShell Orchestrator startup is a Windows operation';
 import {test} from 'node:test';
 import {writeFileSync,readFileSync,existsSync,rmSync,mkdirSync,mkdtempSync} from 'node:fs';
@@ -11,12 +11,12 @@ import {randomUUID} from 'node:crypto';
 import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {FactoryStore} from '../src/store.ts';
-import {HerdrAdapter} from '../src/herdr.ts';
-import {retainedCheckEnvironment} from '../src/check-receipt.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {inspectWorkerJob} from '../src/windows-job.ts';
-import {stateTaskQueue} from '../src/worker-queue.ts';
-import {completeNativeLaunchEnvironment,hasCompleteNativeLaunchEnvironment,nativeChildEnvironment,nativeLaunchEnvironment,nativeLaunchFingerprint,nativeLaunchIdentity,nativeLaunchMismatch,nativeProbeEnvironment,restoreTemporalNativeEnvironment,temporalNativeEnvironment,writeNativeLaunch} from '../src/native-launch-environment.ts';
+import {HerdrAdapter} from '../src/agents/herdr.ts';
+import {retainedCheckEnvironment} from '../src/checks/check-receipt.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../src/platform/windows-job.ts';
+import {stateTaskQueue} from '../src/runtime/worker-queue.ts';
+import {completeNativeLaunchEnvironment,hasCompleteNativeLaunchEnvironment,nativeChildEnvironment,nativeLaunchEnvironment,nativeLaunchFingerprint,nativeLaunchIdentity,nativeLaunchMismatch,nativeProbeEnvironment,restoreTemporalNativeEnvironment,temporalNativeEnvironment,writeNativeLaunch} from '../src/platform/native-launch-environment.ts';
 
 test('native worker launches carry experimental read enforcement and clear a stale setting',()=>{
  const enforce={CRUCIBLE_READ_GUARD:'enforce'};
@@ -32,7 +32,7 @@ test('native worker launches carry experimental read enforcement and clear a sta
   assert.equal(process.env.CRUCIBLE_READ_GUARD,undefined);
  }finally{restoreTemporalNativeEnvironment(previous);}
 });
-import {canonicalPath} from '../src/path-identity.ts';
+import {canonicalPath} from '../src/platform/path-identity.ts';
 import {workerInstallation} from '../src/worker-ownership.ts';
 import {core,fixture,hc,projectStartupFixture,until} from './native-launch-environment-fixture.ts';
 

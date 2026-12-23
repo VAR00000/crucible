@@ -5,7 +5,7 @@ import {execFileSync,spawnSync} from 'node:child_process';
 import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {basename,dirname,join,resolve} from 'node:path';
-import {codexSessionEnvironment} from '../src/codex-session.ts';
+import {codexSessionEnvironment} from '../src/agents/codex-session.ts';
 
 test('native scratch keeps full-range Git operations usable below deep invocation directories', {skip:process.platform!=='win32'}, t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-scratch-'));

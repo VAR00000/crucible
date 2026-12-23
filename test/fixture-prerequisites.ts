@@ -5,7 +5,7 @@ import {once} from 'node:events';
 import {existsSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {delimiter,join} from 'node:path';
-import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
+import {defaultHerdrCorePath} from '../src/agents/herdr-core-path.ts';
 
 const hosted = process.env.GITHUB_ACTIONS === 'true';
 const core = process.env.HERDR_CORE_PATH ?? defaultHerdrCorePath();
@@ -31,6 +31,10 @@ async function socketUnavailable():Promise<string|false>{
   }
 }
 export const herdrCoreSkip=!existsSync(core)?`Herdr Core CLI is missing at ${core}`:await socketUnavailable();
+
+/** For a script launched straight into Core: its Linux terminal does not get the harness's job directory. */
+export const coreJobDirectory=()=>process.platform==='linux'
+  ?`process.env.CRUCIBLE_LINUX_JOB_DIRECTORY=${JSON.stringify(process.env.CRUCIBLE_LINUX_JOB_DIRECTORY)};\n`:'';
 
 // Herdr Core tests that failed once CI started running them (#755). Each names its follow-up issue; remove the entry with the fix.
 export const knownHerdrCoreFailures:Record<string,{reason:string;platform?:NodeJS.Platform}> = {};

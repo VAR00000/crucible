@@ -8,15 +8,15 @@ import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {launchFixtureSync} from './fixture-process.ts';
-import {codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryToolName,CODEBASE_MEMORY_SERVER} from '../src/codebase-memory.ts';
-import {DEFAULT_CODEBASE_MEMORY_LIMITS,codebaseMemoryLimitsText,parseCodebaseMemoryLimits} from '../src/codebase-memory-limits.ts';
-import {indexInvocationCodebaseMemory} from '../src/codebase-memory-hooks.ts';
+import {codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryToolName,CODEBASE_MEMORY_SERVER} from '../src/memory/codebase-memory.ts';
+import {DEFAULT_CODEBASE_MEMORY_LIMITS,codebaseMemoryLimitsText,parseCodebaseMemoryLimits} from '../src/memory/codebase-memory-limits.ts';
+import {indexInvocationCodebaseMemory} from '../src/memory/codebase-memory-hooks.ts';
 import {beginCommitRefresh,graphCommitNotice,readRefreshState,reconcileRefreshState,runCommitRefresh,settleBackgroundRefresh,
- writeInvocationRecord,processAlive,refreshWaitMs,runnerIdentity,stopRefreshRunner,type RefreshState} from '../src/codebase-memory-refresh.ts';
-import {graphUnused,sumCodebaseMemoryUsage} from '../src/codebase-memory-usage.ts';
-import {graphUseNote,recentGraphUse} from '../src/codebase-memory-unused.ts';
+ writeInvocationRecord,processAlive,refreshWaitMs,runnerIdentity,stopRefreshRunner,type RefreshState} from '../src/memory/codebase-memory-refresh.ts';
+import {graphUnused,sumCodebaseMemoryUsage} from '../src/memory/codebase-memory-usage.ts';
+import {graphUseNote,recentGraphUse} from '../src/memory/codebase-memory-unused.ts';
 import {FactoryStore} from '../src/store.ts';
-import {isCodebaseMemoryGraphTool} from '../src/codebase-memory-hooks.ts';
+import {isCodebaseMemoryGraphTool} from '../src/memory/codebase-memory-hooks.ts';
 
 /** A real worktree with a fake graph CLI (the executable is node, `cli` is the script in the worktree): the test double the #62 tests use. */
 function fixture(t:TestContext,delayMs=0){

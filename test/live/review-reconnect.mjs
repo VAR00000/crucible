@@ -6,10 +6,10 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {setTimeout} from 'node:timers/promises';
 import {FactoryStore} from '../../dist/src/store.js';
-import {GitDelivery} from '../../dist/src/git.js';
-import {verifiedResult} from '../../dist/src/assignment-result.js';
+import {GitDelivery} from '../../dist/src/project/git.js';
+import {verifiedResult} from '../../dist/src/work/assignment-result.js';
 import {assertTestPreferences,assertTestModelTree,requireTestModelSupport,installTestDelegatePolicy} from './model-policy.ts';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 assert.ok(process.argv[2],'Supply a completed autonomous-review fixture directory');
 const root=resolve(process.argv[2]),control=JSON.parse(readFileSync(join(root,'control.json'),'utf8'));

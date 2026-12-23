@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { loadProject } from '../src/project.ts';
-import { resolveOwnerTimeoutHours } from '../src/backend-config.ts';
+import { loadProject } from '../src/project/project.ts';
+import { resolveOwnerTimeoutHours } from '../src/agents/backend-config.ts';
 
 const load = (extra: Record<string, unknown>) => {
   const root = mkdtempSync(join(tmpdir(), 'hf-autonomy-')), file = join(root, 'crucible.json');
@@ -13,11 +13,11 @@ const load = (extra: Record<string, unknown>) => {
   return loadProject(file);
 };
 
-test('autonomy defaults to conservative handling and accepts ask; anything else is rejected', () => {
-  assert.equal(load({}).autonomy, undefined, 'absent means the conservative default');
-  assert.equal(load({ autonomy: 'ask' }).autonomy, 'ask');
-  assert.equal(load({ autonomy: 'conservative' }).autonomy, 'conservative');
-  assert.throws(() => load({ autonomy: 'always' }), /autonomy must be "ask" or "conservative"/);
+test('the removed autonomy and triage.autoApply settings load as before or name their removal (#970)', () => {
+  // A leftover autonomy loads unchanged and has no effect; start grants approved before #970 hashed it.
+  for (const autonomy of ['ask', 'conservative']) assert.equal(load({ autonomy }).autonomy, autonomy);
+  assert.deepEqual(load({ triage: { autoApply: false, narrowingRounds: 3 } }).triage, { narrowingRounds: 3 });
+  assert.throws(() => load({ triage: { autoApply: true } }), /triage.autoApply was removed/);
 });
 
 test('parallelism is auto or explicit positive caps', () => {

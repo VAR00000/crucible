@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {windowsShellTool} from '../src/check-environment.ts';
+import {windowsShellTool} from '../src/checks/check-environment.ts';
 
 test('npm lifecycle tool lookup follows cmd.exe, including NoDefaultCurrentDirectoryInExePath',{skip:process.platform!=='win32'},t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-shell-tool-')),cwd=join(root,'cwd'),bin=join(root,'bin');

@@ -1,8 +1,8 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {answeredQuestion,goAfterStart} from '../src/intake-workflow.ts';
-import {replyOwnerPending} from '../src/planning.ts';
+import {answeredQuestion,goAfterStart} from '../src/work/intake-workflow.ts';
+import {keepsPlanOnly,replyOwnerPending,saidByOwner} from '../src/work/planning.ts';
 
 const flags=(fields:Partial<Parameters<typeof replyOwnerPending>[0]>)=>({ready:true,start:false,starting:false,goAhead:false,ownerPending:undefined,...fields});
 const options=[true,false,undefined];
@@ -18,6 +18,32 @@ test('a go-ahead that starts a held plan answers its question; a reply that star
     assert.equal(replyOwnerPending(flags({starting:true,goAhead:true,ownerPending})),false);
     assert.equal(replyOwnerPending(flags({starting:true,start:true,ownerPending})),ownerPending);
   }
+});
+
+// #1125: "Only plan this, do not start it" was started by a "proceed" on the scope line of that plan.
+test('a plan the owner asked for without its execution starts only on a go-ahead for the settled plan',()=>{
+  const words={start:false,goAhead:false},go={start:false,goAhead:true};
+  assert.equal(keepsPlanOnly({...go,asked:true}),true,'the settled reply says it is a plan only');
+  assert.equal(keepsPlanOnly({...go,before:true}),true,'the scope question said it');
+  assert.equal(keepsPlanOnly({start:true,goAhead:true,before:true}),true,'the planner forgot it on the scope answer');
+  assert.equal(keepsPlanOnly({...words,before:true}),true);
+  assert.equal(keepsPlanOnly({start:true,goAhead:false,before:true}),false,'the owner asked for the work in their own words');
+  assert.equal(keepsPlanOnly({...go,asked:true,before:false}),false,'the go-ahead answered the settled plan');
+  assert.equal(keepsPlanOnly(go),false,'an ordinary request starts on its go-ahead');
+  assert.equal(keepsPlanOnly({...go,asked:true,before:'answered'}),true,'a "yes" to another question inside the settled plan');
+  assert.equal(keepsPlanOnly({start:true,goAhead:true,before:'answered'}),false,'a "yes" that the planner reads as the start');
+});
+
+// #1128: a start that the owner gave needs no superagent's grant, so only the owner's own words may count.
+test('only a message the owner wrote is the owner’s start',()=>{
+  const superagent={name:'lookout',credential:'c',checksHash:'a',permissionsHash:'b'},user=(fields={})=>({role:'user' as const,content:'start',...fields});
+  const settled={role:'assistant' as const,content:'Plan settled.'};
+  assert.equal(saidByOwner({messages:[user()]}),true,'the owner’s own request');
+  assert.equal(saidByOwner({superagent,messages:[user(),settled,user()]}),true,'the owner answers in a superagent’s request');
+  assert.equal(saidByOwner({superagent,messages:[user(),settled]}),false,'the superagent sent the request');
+  assert.equal(saidByOwner({superagent,messages:[user(),settled,user({superagentStart:'k'})]}),false,'a start grant answered');
+  assert.equal(saidByOwner({messages:[user(),settled,user({superagentDecision:'k'})]}),false,'a superagent relayed a decision');
+  assert.equal(saidByOwner({messages:[]}),false);
 });
 
 test('an unsettled reply keeps the ownerPending it carried',()=>{

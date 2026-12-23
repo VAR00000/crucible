@@ -1,5 +1,5 @@
 import '../require-harness.ts';
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreTestSkip} from '../fixture-prerequisites.ts';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,readdirSync,} from 'node:fs';
@@ -14,12 +14,12 @@ import {Client} from '@temporalio/client';
 import {defaultPayloadConverter} from '@temporalio/common';
 import {NativeConnection,Worker} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import {GitDelivery} from '../../src/git.ts';
-import {HerdrAdapter} from '../../src/herdr.ts';
-import {captureInstructions} from '../../src/engineering-skills.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
+import {captureInstructions} from '../../src/contracts/engineering-skills.ts';
 import * as factoryActivities from '../../src/temporal/activities.mjs';
 import {sharedTemporalService,factoryWorkflows,privateCheckRuntime} from './service.mjs';
-import {bundledNpmCli} from '../../src/npm-cli.ts';
+import {bundledNpmCli} from '../../src/platform/npm-cli.ts';
 
 const startTemporal=sharedTemporalService();
 

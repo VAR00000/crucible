@@ -8,13 +8,13 @@ import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Client} from '@temporalio/client';
 import {NativeConnection} from '@temporalio/worker';
-import {GitDelivery} from '../../src/git.ts';
+import {GitDelivery} from '../../src/project/git.ts';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import {executeFixtureCommand,factoryWorkflows,privateCheckRuntime,sharedTemporalService} from './service.mjs';
 
 const startTemporal=sharedTemporalService();
 import {fileURLToPath} from 'node:url';
-import {serializedCheck} from '../../src/serialized-check.ts';
+import {serializedCheck} from '../../src/checks/serialized-check.ts';
 
 export function checkContentionCase(mode){
 test(`contention handles ${mode}`,{skip:herdrCoreTestSkip(`contention handles ${mode}`),timeout:180_000},async t=>{

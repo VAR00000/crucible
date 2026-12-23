@@ -1,10 +1,10 @@
 import {execFile} from 'node:child_process';
 import {setImmediate} from 'node:timers/promises';
 import {promisify} from 'node:util';
-import {searchCodebaseMemoryLocations} from '../codebase-memory.ts';
-import {ticketEvidencePath} from '../mvp-read-shell.ts';
-import {projectGitEnvironment} from '../project-git-environment.ts';
-import {installedGit} from '../windows-long-paths.ts';
+import {searchCodebaseMemoryLocations} from '../memory/codebase-memory.ts';
+import {ticketEvidencePath} from '../guard/mvp-read-shell.ts';
+import {projectGitEnvironment} from '../platform/project-git-environment.ts';
+import {installedGit} from '../platform/windows-long-paths.ts';
 
 const execute=promisify(execFile);
 const maxFiles=8,fileBytes=4_000,filesBytes=9_000,evidenceBytes=12_000;

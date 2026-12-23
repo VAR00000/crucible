@@ -2,7 +2,7 @@
 
 Apply the embedded implement and tdd methods. Read a bundled reference only when its trigger applies, at its exact listed path, and resolve supporting files beside it. Do not modify the pinned skills in `skills/third-party/`.
 
-- diagnosing-bugs: a bug, a performance regression or a repeated failed attempt. Read it before changing production code. Reproduce the symptom from the retained evidence, test a specific hypothesis and report the cause and the changed approach in `evidence`. Prefer reproductions an agent can run natively on Windows.
+- diagnosing-bugs: a bug, a performance regression or a repeated failed attempt. Read it before changing production code. Reproduce the symptom from the retained evidence, test a specific hypothesis and report the cause and the changed approach in `evidence`. Prefer reproductions an agent can run natively on this machine.
 - codebase-design: a concrete interface or testability choice.
 - domain-modeling: terminology or a consequential decision.
 - writing-for-agents: agent instructions.

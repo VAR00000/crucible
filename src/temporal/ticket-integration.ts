@@ -1,4 +1,6 @@
 import {defineQuery,defineSignal} from '@temporalio/workflow';
+import type {TicketIntegrationStep} from '../contracts/record-types.ts';
+export type {TicketIntegrationStep} from '../contracts/record-types.ts';
 
 export const integrationCollectionMs=15_000;
 export const integrationRunMs=30*60_000;
@@ -25,20 +27,6 @@ export interface TicketIntegrationMember {
   acceptance:string[];
   authorDirectory:string;
   evidenceDirectory:string;
-}
-
-export interface TicketIntegrationStep {
-  keys:string[];
-  files:string[];
-  conflicts?:string[];
-  state:'collecting'|'integrating'|'withdrawing'|'delivered'|'fallback';
-  workflowId?:string;
-  directory:string;
-  verificationDirectory?:string;
-  startedAt:string;
-  deadlineAt?:string;
-  finishedAt?:string;
-  reason?:string;
 }
 
 export interface IntegratedDelivery {

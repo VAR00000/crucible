@@ -1,12 +1,12 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { modelFamily, parseBackendLayer, resolveBackendConfiguration, triageBindings } from '../src/backend-config.ts';
-import { GitDelivery } from '../src/git.ts';
+import { modelFamily, parseBackendLayer, resolveBackendConfiguration, triageBindings } from '../src/agents/backend-config.ts';
+import { GitDelivery } from '../src/project/git.ts';
 // @ts-expect-error The activities are plain JavaScript.
 import { observedRulingModel, prepareOrchestratorTriage } from '../src/temporal/triage-activities.mjs';
 

@@ -6,12 +6,12 @@ import { tmpdir } from 'node:os';
 import { join, } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
-import { HerdrAdapter, INVOCATION_DEADLINE } from '../src/herdr.ts';
+import { HerdrAdapter, INVOCATION_DEADLINE } from '../src/agents/herdr.ts';
 
-import { processIdentity } from '../src/process-identity.ts';
-import { loadProject, projectCheckInvocations } from '../src/project.ts';
-import { verificationPolicyHash } from '../src/verification-policy.ts';
-import { invocationTimeouts } from '../src/timeouts.ts';
+import { processIdentity } from '../src/platform/process-identity.ts';
+import { loadProject, projectCheckInvocations } from '../src/project/project.ts';
+import { verificationPolicyHash } from '../src/checks/verification-policy.ts';
+import { invocationTimeouts } from '../src/platform/timeouts.ts';
 
 test('project check plans retain per-command budgets and the configured fallback', () => {
   const author = {id:'author', directory:'artifacts', cwd:'workspace'};

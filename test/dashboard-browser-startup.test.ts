@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {join} from 'node:path';
 import {readFileSync,writeFileSync} from 'node:fs';
-import {base,browser,fixture,fromMore,held,now,open,overflow,recorded,recordedAction,resizeDashboard,root,shot,shots,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
+import {base,browser,fixture,held,now,offersInChat,open,overflow,resizeDashboard,root,shot,shots,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
 
 test('on the first loaded mobile portrait frame, navigation clears the header and the Now heading',async t=>{
   if (skip()) return t.skip(skip() as string);
@@ -50,7 +50,14 @@ test('a dropped dashboard connection shows the startup animation until a fresh s
     const boot = page.locator('#boot');
     await boot.waitFor({timeout:6000});
     assert.equal(await boot.locator('#boot-status').innerText(),'Loading…');
-    assert.equal(await boot.locator('.boot-bar').isVisible(),true);
+    assert.equal(await boot.locator('.boot-art').isVisible(),true);
+    assert.equal(await page.evaluate(()=>document.elementFromPoint(20,innerHeight-10)?.closest('.desk-rail')!==null),true,'the navigation stays in reach');
+    // Clear while it refreshes and while it fades: the header and the navigation never go dark. elementFromPoint above skips a layer without taps.
+    const clear = await page.evaluateHandle(()=>{
+      const layer = document.getElementById('boot')!, seen = [getComputedStyle(layer).backgroundColor];
+      new MutationObserver(()=>seen.push(getComputedStyle(layer).backgroundColor)).observe(document.documentElement,{attributes:true,attributeFilter:['class']});
+      return seen;
+    });
     assert.equal(await page.getByText('Reconnecting…',{exact:true}).count(),0);
     const release = await held(page);
     const pending = page.waitForRequest('**/api/dashboard');
@@ -60,6 +67,8 @@ test('a dropped dashboard connection shows the startup animation until a fresh s
     use('running');
     release();
     await boot.waitFor({state:'hidden',timeout:6000});
+    const seen = await clear.jsonValue();
+    assert.ok(seen.length>1&&seen.every(colour=>colour==='rgba(0, 0, 0, 0)'),seen.join());
     assert.ok(await page.locator('[data-desk-row]').first().isVisible(),'the fresh snapshot is visible');
     assert.equal(await page.locator('#updated').innerText(),'Online');
   } finally {await page.close();}
@@ -79,15 +88,43 @@ test('the shared dark shell and loading mark paint before data in both system th
       assert.equal(await page.getByRole('navigation',{name:'Pages'}).getByRole('link',{name:'Superagent'}).isVisible(),true);
       assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).backgroundColor),'rgb(16, 17, 23)');
       assert.equal(await page.locator('meta[name=theme-color]').getAttribute('content'),'#101117');
+      const covered = await page.evaluate(()=>[[20,20],[195,800],[380,400]].map(([x,y])=>document.elementFromPoint(x!,y!)?.id));
+      assert.deepEqual(covered,['boot','boot','boot'],'the loading screen covers the page until its first data');
       const header = page.locator('.brand');
       const before = await header.boundingBox();
       release();
       await page.waitForFunction(()=>!document.documentElement.classList.contains('booting'));
-      assert.equal(await page.locator('#boot').isVisible(),false);
+      assert.notEqual(await page.evaluate(()=>document.elementFromPoint(20,20)?.id),'boot','a tap reaches the page while the loading screen fades');
+      await page.locator('#boot').waitFor({state:'hidden'});
       assert.equal(await page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button').count(),5);
       assert.deepEqual(await header.boundingBox(),before,'the brand does not shift');
     } finally {await page.close();}
   }
+});
+
+test('page and section titles are set in the served serif, and with reduced motion the loading screen stands still',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  use('busy');
+  const context = await browser!.newContext({viewport:{width:390,height:844},reducedMotion:'reduce'}), page = await context.newPage();
+  try {
+    const release = await held(page);
+    await signIn(page);
+    await page.locator('#boot .boot-art').waitFor();
+    assert.equal(await page.evaluate(()=>document.getAnimations().filter(item=>(item.effect as KeyframeEffect).target?.closest('#boot')).length),0);
+    release();
+    await page.locator('#desktop h1').waitFor();
+    assert.equal(await page.locator('#boot').isVisible(),false,'and it goes at once');
+    const titles = await page.locator('#desktop :is(h1,.now-board h2)').evaluateAll(nodes=>nodes.map(node=>getComputedStyle(node).fontFamily));
+    assert.ok(titles.length>3 && titles.every(family=>family.startsWith('"Source Serif 4"')),titles.join('\n'));
+    assert.doesNotMatch(await page.locator('#desktop .desk-rail h2').evaluate(node=>getComputedStyle(node).fontFamily),/Source Serif/,'the small label of the project list is no title');
+    // The policy allows the file and the browser can read it; the letters beyond Latin-1 load only when a title has them.
+    assert.deepEqual(await page.evaluate(async()=>{
+      await document.fonts.ready;
+      const state = () => [...document.fonts].map(font=>font.status), before = state();
+      await document.fonts.load('460 35px "Source Serif 4"','ő');
+      return [before,state()];
+    }),[['unloaded','loaded'],['loaded','loaded']]);
+  } finally {await context.close();}
 });
 
 test('a slow first load says Still connecting; a failed one says Offline and retries on Retry',async t=>{
@@ -107,13 +144,20 @@ test('a slow first load says Still connecting; a failed one says Offline and ret
   } catch (error) {await page.close();throw error;}
   const failing = await browser!.newPage({viewport:{width:390,height:844}});
   try {
+    await failing.clock.install({time:now});
     await failing.route('**/api/dashboard',route=>route.abort());
     await signIn(failing);
+    // A tab the system reloads on return often starts before the network: it keeps connecting for 15 s first (#960).
+    await failing.clock.runFor(5_000);
+    assert.equal(await failing.evaluate(()=>document.documentElement.classList.contains('boot-failed')),false);
+    await failing.clock.runFor(12_000);
     await failing.waitForFunction(()=>document.documentElement.classList.contains('boot-failed'));
     assert.equal(await failing.locator('#boot-status').innerText(),'Offline: the dashboard is not answering.');
     const retry = failing.getByRole('button',{name:'Retry'});
     assert.equal(await retry.isVisible(),true);
     await shot(failing,'shell-offline');
+    await failing.keyboard.press('Tab');
+    assert.equal(await failing.evaluate(()=>document.activeElement?.id),'boot-retry','the keyboard does not run behind the loading screen');
     await failing.unroute('**/api/dashboard');
     await retry.click();
     await failing.waitForFunction(()=>!document.documentElement.classList.contains('boot-failed')&&!document.documentElement.classList.contains('booting'));
@@ -137,7 +181,7 @@ test('a browser signed out last time shows no skeleton on the way to the sign-in
     assert.equal(await page.locator('.skeleton-row:visible').count(),0,'no skeleton that turns into the sign-in page');
     release();
     await page.locator('#signedout').waitFor();
-    assert.equal(await page.locator('#boot').isVisible(),false);
+    await page.locator('#boot').waitFor({state:'hidden'});
   } finally {await page.close();}
 });
 
@@ -175,12 +219,28 @@ test('the pinned web app starts on the Crucible launch image and its colours mat
     // Fetched by the page itself: its owner origin is a *.localhost name only the browser resolves.
     const fetched = await page.evaluate(hrefs=>Promise.all(hrefs.map(href=>fetch(href).then(response=>[response.status,response.headers.get('content-type')]))),images.map(item=>item.href));
     assert.ok(fetched.every(([status,type])=>status===200&&type==='image/png'),JSON.stringify(fetched));
+    // The logo stays where it is when the page takes over from the launch image.
+    const drawn = await page.evaluate(async()=>{
+      const image = new Image();image.src = '/splash/splash-1170x2532-dark.png';await image.decode();
+      const canvas = document.createElement('canvas');canvas.width = image.width;canvas.height = image.height;
+      const pen = canvas.getContext('2d')!;pen.drawImage(image,0,0);
+      const {data} = pen.getImageData(0,0,canvas.width,canvas.height), rows:number[] = [], columns:number[] = [];
+      for (let at = 0;at<data.length;at += 4) if (Math.abs(data[at]!-data[0]!)>40) {rows.push(Math.floor(at/4/canvas.width));columns.push(at/4%canvas.width);}
+      document.documentElement.classList.add('booting');
+      const mark = document.querySelector('.boot-mark')!.getBoundingClientRect();
+      document.documentElement.classList.remove('booting');
+      const least = (values:number[]) => values.reduce((low,value)=>Math.min(low,value)), most = (values:number[]) => values.reduce((high,value)=>Math.max(high,value));
+      return {image:{left:least(columns)/3,right:most(columns)/3,top:least(rows)/3,bottom:most(rows)/3},mark:{left:mark.left,right:mark.right,top:mark.top,bottom:mark.bottom}};
+    });
+    assert.ok(drawn.image.left>=drawn.mark.left-1&&drawn.image.right<=drawn.mark.right+1&&drawn.image.top>=drawn.mark.top-1&&drawn.image.bottom<=drawn.mark.bottom+1
+      &&drawn.image.right-drawn.image.left>drawn.mark.right-drawn.mark.left-14,JSON.stringify(drawn));
     const manifest = await page.evaluate(()=>fetch('/manifest.webmanifest').then(response=>response.json()));
     const theme = await page.locator('meta[name=theme-color]').getAttribute('content');
     assert.deepEqual([manifest.background_color,manifest.theme_color],[theme,theme]);
     // The first-paint stylesheets load from the dashboard origin under its CSP.
     const policy = await page.evaluate(()=>fetch('/').then(response=>response.headers.get('content-security-policy')!));
     assert.match(policy,/style-src 'self';/);
+    assert.match(policy,/font-src 'self';/);
     assert.deepEqual(await page.locator('head link[rel=stylesheet]').evaluateAll(links=>
       links.map(link=>[(link as HTMLLinkElement).getAttribute('href'),!!(link as HTMLLinkElement).sheet])),
       [['/dashboard.css',true],['/desktop.css',true]]);
@@ -198,8 +258,8 @@ test('between checks and merge a ticket says what happens: the final review of t
   const page = await open('final-review',{width:390,height:844});
   try {
     await tab(page,'Now');
-    const row = page.locator('[data-desk-row="fr1/activities"]');
-    assert.match(await row.locator('.now-step-chip').innerText(),/^Final review of the whole goal/i);
+    const row = page.locator('[data-desk-row="fr1"]');
+    assert.match(await row.locator('.now-step-chip').innerText(),/^#76 Final review of the whole goal/i);
     assert.match(await row.locator('time').innerText(),/\d+ min/);
     assert.doesNotMatch(await row.innerText(),/src\/report\/activities\.py/);
     await row.locator('.desk-ticket').click();
@@ -221,7 +281,7 @@ test('a live ticket keeps the split request reachable from Now',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('multi',{width:390,height:844});
   try {
-    await page.locator('#now-running .desk-ticket',{hasText:'Budgets file parser'}).click();
+    await page.locator('#now-running .desk-ticket',{hasText:'Monthly budgets per category'}).click();
     await page.getByRole('button',{name:'Open the whole request'}).click();
     assert.match(await page.locator('.desk-request-progress').innerText(),/1 of 3 delivered/);
   } finally {await page.close();}
@@ -306,26 +366,23 @@ test('the detail sheet pulls down to close: a short pull springs back, a long on
   } finally {await page.close();}
 });
 
-test('a project can be archived and restored to the picker with Show archived',async t=>{
+test('an archived project comes back to the project tabs with Show archived',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('busy',{width:390,height:844,path:'/projects?project=rust-workbench'});
   try {
-    const picker = page.getByRole('combobox',{name:'Project',exact:true});
-    assert.deepEqual(await picker.locator('option').allInnerTexts(),['fixture-toolkit','rust-workbench']);
-    const summary = page.locator('.desk-project-summary');
-    assert.match(await summary.innerText(),/rust-workbench[\s\S]*idle/);
-    page.once('dialog',dialog=>{assert.match(dialog.message(),/^Archive rust-workbench\?/);void dialog.accept();});
-    await fromMore(summary,'Archive project');
-    await recordedAction('archive');
-    assert.deepEqual(recorded().at(-1),{kind:'archive',project:'rust-workbench'});
+    const tabs = page.getByRole('navigation',{name:'Projects'}), workbench = tabs.locator('.desk-project-tab',{hasText:'rust-workbench'});
+    await tabs.locator('.desk-project-tab',{hasText:'fixture-toolkit'}).waitFor();
+    assert.equal(await tabs.locator('.desk-project-tab').count(),2);
+    assert.match(await tabs.locator('[aria-current=page]').innerText(),/rust-workbench\s+idle/);
+    // The owner archives it with crucible project archive (the page changes nothing, #976).
     const archived = structuredClone(states.busy!);
     archived.projects = archived.projects.map(project=>project.id==='rust-workbench'?{...project,archived:true}:project);
     writeFileSync(fixture,JSON.stringify(archived));
-    await picker.locator('option',{hasText:'rust-workbench'}).waitFor({state:'detached'});
-    await summary.getByRole('button',{name:'Show archived (1)'}).click();
-    assert.equal(await picker.locator('option',{hasText:'rust-workbench'}).count(),1);
+    await workbench.waitFor({state:'detached'});
+    await tabs.getByRole('button',{name:'Show archived (1)'}).click();
+    await workbench.waitFor();
     await page.reload();
-    await summary.getByRole('button',{name:'Hide archived (1)'}).waitFor();
+    await tabs.getByRole('button',{name:'Hide archived (1)'}).waitFor();
   } finally {await page.close();}
 });
 
@@ -334,51 +391,50 @@ test('at 390 px worker activity, update age and project summary fit',async t=>{
   const page = await open('orchestrator',{width:390,height:844,mobile:true});
   try {
     await tab(page,'Now');
-    const row = page.locator('[data-desk-row^="t2/"]:not(.desk-contributor)').first();
+    const row = page.locator('[data-desk-row="t2"]');
     assert.ok(await row.locator('.now-step-chip').isVisible());
     assert.doesNotMatch(await row.innerText(),/pytest/);
     assert.ok(await row.locator('time').isVisible());
     await tab(page,'Projects');
-    const header = page.locator('.desk-project-summary');
-    const name = (await header.locator('h2').boundingBox())!;
-    const line = (await header.locator('p').first().boundingBox())!;
-    assert.ok(line.y>=name.y+name.height-1&&Math.abs(name.x-line.x)<2);
+    // The names of the projects, the graph's own counts and the graph follow each other without a gap or an overlap.
+    const boxes = await Promise.all(['.desk-project-tabs','.map-bar','.map-space'].map(item=>page.locator(item).boundingBox()));
+    assert.ok(boxes.every((box,index)=>!index||box!.y>=boxes[index-1]!.y+boxes[index-1]!.height-1),JSON.stringify(boxes));
+    assert.ok(boxes[2]!.height>400,'the graph gets most of the phone');
     assert.equal(await overflow(page),0);
   } finally {await page.close();}
 });
 
-test('a folded dashboard warning without a watcher event keeps its age and can be marked handled',async t=>{
+test('a dashboard warning without a watcher event keeps its age and can be hidden in this browser',async t=>{
   if (skip()) return t.skip(skip() as string);
   const snapshot={...structuredClone(states.idle!),banners:['Fixture warning one','Fixture warning two']};
   const page=await open('idle',{snapshot});
   try{
-    const fold=page.locator('.banner-fold');
-    const summary=fold.locator('summary');
-    await summary.click();
-    const first=page.locator('.banner').filter({hasText:'Fixture warning one'});
-    const second=page.locator('.banner').filter({hasText:'Fixture warning two'});
+    await page.locator('#bell').click();
+    const first=page.locator('#warnings li').filter({hasText:'Fixture warning one'});
+    const second=page.locator('#warnings li').filter({hasText:'Fixture warning two'});
     const detected=await second.locator('time').getAttribute('datetime');
     assert.ok(detected);
-    await first.getByRole('button',{name:'Mark handled'}).click();
+    await first.getByRole('button',{name:'Hide'}).click();
     await first.waitFor({state:'detached'});
     await page.clock.fastForward(60_000);
     await page.reload();
+    await page.getByRole('button',{name:'Notifications, 1 warning',exact:true}).click();
     await second.waitFor();
     assert.equal(await first.count(),0);
     assert.equal(await second.locator('time').getAttribute('datetime'),detected);
-    assert.equal(await second.getByRole('button',{name:'Mark handled'}).count(),1);
+    assert.equal(await second.getByRole('button',{name:'Hide'}).count(),1);
   }finally{await page.close();}
 });
 
-test('at phone width the Orchestrator\'s question is tapped by answer, a decision shows with Override, and a team ticket shows its contributors',async t=>{
+test('at phone width the Orchestrator\'s question lists its answers, a decision shows, and a team ticket shows its contributors',async t=>{
   if (skip()) return t.skip(skip() as string);
   const scenario = states.orchestrator!;
   const page = await open('orchestrator',{width:390,height:844,mobile:true});
   try {
     await tab(page,'Now');
-    const lead = page.locator('[data-desk-row^="t2/"]:not(.desk-contributor)').first();
+    const lead = page.locator('[data-desk-row="t2"]');
     const decided = page.locator('#desk-detail .decided-line');
-    const team = page.locator('[data-desk-row^="t2/"]');
+    const team = page.locator('[data-desk-row^="t2"]');
     const waitingTicket = page.locator('[data-desk-row="t1/capture"]');
     assert.equal(await team.count(),1,'one row represents the team ticket');
     assert.equal(await waitingTicket.isVisible(),true,'Now also shows the ticket waiting for the owner');
@@ -401,9 +457,7 @@ test('at phone width the Orchestrator\'s question is tapped by answer, a decisio
     assert.equal(await contributors.count(),2);
     assert.equal(await decided.locator('details').evaluate(node=>(node as HTMLDetailsElement).open),true,'live activity keeps decision history open');
     await shot(page,'now-decision-detail');
-    await decided.getByRole('button',{name:'Override'}).click();
-    await recordedAction('revoke');
-    assert.deepEqual(recorded().at(-1),{kind:'revoke',intake:'t2',outcome:'coverage',decision:'D-5e1f2a9c'});
+    assert.equal(await decided.getByRole('button',{name:'Override'}).count(),0,'an override goes through the superagent chat');
     await page.keyboard.press('Escape');
     await tab(page,'Needs you');
     const need = page.locator('.desk-case').first();
@@ -411,14 +465,7 @@ test('at phone width the Orchestrator\'s question is tapped by answer, a decisio
     assert.deepEqual(await need.locator('.action-amendment').allInnerTexts(),scenario.needsYou[0]!.need!.suggestions
       .filter(item=>item.action==='amend').map(item=>item.text));
     await shot(page,'needs-question');
-    await need.getByRole('button',{name:/^Keep the acceptance/}).tap();
-    await recordedAction('amend');
-    assert.deepEqual(recorded().at(-1),{kind:'amend',intake:'t1',outcome:'capture',hold:'H2',answer:'A1'});
-    await tab(page,'Projects');
-    await page.locator('.desk-project-summary details.more-menu > summary').click();
-    assert.equal(await page.getByRole('menuitem',{name:/^Archive project/}).count(),1);
-    await shot(page,'more-archive');
-    await page.keyboard.press('Escape');
+    await offersInChat(need,'Keep the acceptance');
     await tab(page,'Now');
     await lead.locator('.desk-ticket').tap();
     await page.locator('#sheet:not([hidden])').waitFor();

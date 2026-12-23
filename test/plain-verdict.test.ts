@@ -4,16 +4,16 @@ import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {GitDelivery} from '../src/git.ts';
-import {ticketVerdictInGoal} from '../src/ticket-verdict.ts';
-import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/invariant-verdict.ts';
-import {closedCaseBlock} from '../src/closed-cases.ts';
-import {readInvocationInput} from '../src/invocation-input.ts';
-import {LESSONS_FILE} from '../src/lessons.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {ticketVerdictInGoal} from '../src/work/ticket-verdict.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/checks/invariant-verdict.ts';
+import {closedCaseBlock} from '../src/checks/closed-cases.ts';
+import {readInvocationInput} from '../src/contracts/invocation-input.ts';
+import {LESSONS_FILE} from '../src/checks/lessons.ts';
 import {sourceVerificationInput} from '../src/temporal/contribution-context.ts';
 import {preparePolicy} from '../src/temporal/policy.mjs';
-import type {ChangeImpact} from '../src/change-impact.ts';
-import type {Invocation} from '../src/herdr.ts';
+import type {ChangeImpact} from '../src/checks/change-impact.ts';
+import type {Invocation} from '../src/agents/herdr.ts';
 
 type Verdict={candidate?:string;pass:boolean;status:string;findings:string[];evidence:string[];followUps?:string[];checkSuggestions?:string[];outsideContribution?:true;ledger?:{finding:number;kind?:string;term?:string;acceptance?:string}[]};
 type ReadVerification=(invocation:{id:string;cwd:string;directory:string;stdin?:string},candidate:string,base:string,
@@ -211,6 +211,18 @@ test('bound source verdicts require all note conversion conditions',async t=>{
     assert.deepEqual(verdict.findings,[edge.summary]);
     assert.equal(verdict.ledger?.[0]?.acceptance,acceptance);
     assert.equal(verdict.followUps,undefined);
+  });
+  // #1076: planning wrote the case list and the criteria, so a requirement it lost is in neither; the quoted sentence keeps it blocking.
+  await t.test('a finding that quotes the owner\'s request is never turned into a note',async()=>{
+    const acceptance='The reader also reports the line number.',summary=`The owner asked "${acceptance}" and it is missing`;
+    // The tag and the quoted sentence each keep it blocking: a real run gave the sentence in the summary only.
+    for(const [index,[tag,ledger]] of ([['owner',[]],['none',[{finding:1,acceptance}]]] as const).entries()){
+      const verdict=await assess(`owner-request-${index}`,list,[{summary,case:tag}],{criteria,ledger});
+      assert.equal(verdict.status,'rejected');
+      assert.equal(verdict.findings?.length,1);
+      assert.match(verdict.findings![0]!,/The reader also reports the line number/);
+      assert.equal(verdict.followUps,undefined);
+    }
   });
   const passed=await assess('only-note',list,[edge],{criteria});
   assert.equal(passed.status,'passed');

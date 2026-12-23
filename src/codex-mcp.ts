@@ -1,10 +1,10 @@
 import {McpServer,fromJsonSchema,type JsonSchemaType} from '@modelcontextprotocol/server';
 import {serveStdio} from '@modelcontextprotocol/server/stdio';
-import {answerArgumentSchema,openNativeFactory,type NativeBinding,type NativeTool} from './native-tools.ts';
-import {processIdentity} from './process-identity.ts';
-import {openCodexModelConnection} from './codex-model-connection.ts';
-import {callCodexFactoryTool} from './codex-tool-call.ts';
-import {restoreTemporalNativeEnvironment} from './native-launch-environment.ts';
+import {answerArgumentSchema,openNativeFactory,type NativeBinding,type NativeTool} from './frontend/native-tools.ts';
+import {processIdentity} from './platform/process-identity.ts';
+import {openCodexModelConnection} from './frontend/codex-model-connection.ts';
+import {callCodexFactoryTool} from './frontend/codex-tool-call.ts';
+import {restoreTemporalNativeEnvironment} from './platform/native-launch-environment.ts';
 
 // Only the owned Codex process may supply native actor metadata on this stdio
 // channel. No network listener or model tool can manufacture human capture.

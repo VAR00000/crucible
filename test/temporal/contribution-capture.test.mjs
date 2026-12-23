@@ -9,8 +9,8 @@ import {test} from 'node:test';
 import {Client} from '@temporalio/client';
 import {NativeConnection,Worker} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import {GitDelivery} from '../../src/git.ts';
-import {captureInstructions} from '../../src/engineering-skills.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import {captureInstructions} from '../../src/contracts/engineering-skills.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import {service,factoryWorkflows} from './service.mjs';
 

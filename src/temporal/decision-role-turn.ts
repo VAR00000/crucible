@@ -1,9 +1,9 @@
 import {existsSync} from 'node:fs';
-import {backendIntakeCommand} from '../backend-command.ts';
-import {triageBindings,type BackendSelection,type DecisionRole} from '../backend-config.ts';
-import type {Invocation} from '../herdr.ts';
-import type {Project} from '../project.ts';
-import {invocationTimeouts} from '../timeouts.ts';
+import {backendIntakeCommand} from '../agents/backend-command.ts';
+import {triageBindings,type BackendSelection,type DecisionRole} from '../agents/backend-config.ts';
+import type {Invocation} from '../agents/herdr.ts';
+import type {Project} from '../project/project.ts';
+import {invocationTimeouts} from '../platform/timeouts.ts';
 
 /** Prepare triage and ruling review with the read-only policy used for planning. */
 export function roleTurn(team:{project:Project;backend?:BackendSelection},

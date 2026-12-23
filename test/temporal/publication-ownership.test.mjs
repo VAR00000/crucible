@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { GitDelivery } from '../../src/git.ts';
+import { GitDelivery } from '../../src/project/git.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { clearPublication, publicationOwnership, reservePublication } from '../../src/temporal/publication-ownership.mjs';

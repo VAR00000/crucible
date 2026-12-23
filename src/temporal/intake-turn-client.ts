@@ -1,19 +1,21 @@
+import type {ReconcileIntakeTurn} from '../work/temporal-delegation.ts';
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { defaultPayloadConverter, WorkflowNotFoundError, type WorkflowClient, type WorkflowHandle } from '@temporalio/client';
-import type { Invocation } from '../herdr.ts';
-import { validateSourceArtifact, type IssueSource } from '../issues.ts';
-import { readScopedInvocationArtifact } from '../invocation-input.ts';
-import { applyCasePlanning } from '../case-dispatch.ts';
-import { intakeProject } from '../intake-workflow.ts';
-import { isGoAhead, replyOwnerPending, validateIntakeReply } from '../planning.ts';
+import type { Invocation } from '../agents/herdr.ts';
+import { validateSourceArtifact, type IssueSource } from '../project/issues.ts';
+import { readScopedInvocationArtifact } from '../contracts/invocation-input.ts';
+import { applyCasePlanning } from '../checks/case-dispatch.ts';
+import { intakeProject } from '../work/intake-workflow.ts';
+import { isGoAhead, keepsPlanOnly, replyOwnerPending, saidByOwner, validateIntakeReply } from '../work/planning.ts';
 import type { FactoryStore, Intake, TemporalAdmission } from '../store.ts';
-import { matchesTemporalAssignment } from '../temporal-assignment-status.ts';
-import { boundedPlanningResumeDirectory } from '../temporal-planning-artifact.ts';
-import { readbackUnavailable } from '../temporal-rpc.ts';
-import { assignmentFingerprint } from '../assignment-fingerprint.ts';
+import { matchesTemporalAssignment } from '../work/temporal-assignment-status.ts';
+import { boundedPlanningResumeDirectory } from '../work/temporal-planning-artifact.ts';
+import { readbackUnavailable } from '../work/temporal-rpc.ts';
+import { assignmentFingerprint } from '../work/assignment-fingerprint.ts';
 import type { intakeTurnWorkflow } from './workflows.ts';
+import {assertContinuationScope} from '../work/continuation-scope.ts';
 
 export async function recordedPlanningDirectory(handle: WorkflowHandle<typeof intakeTurnWorkflow>, turn: TemporalAdmission) {
   const { events } = await handle.fetchHistory();
@@ -48,6 +50,21 @@ export async function recordedPlanningDirectory(handle: WorkflowHandle<typeof in
   if (!result) return;
   const observed = defaultPayloadConverter.fromPayload<{ state: string; exitCode?: number; directory: string }>(result);
   if (observed?.state === 'completed' && observed.exitCode === 0 && observed.directory === invocation.directory) return invocation.directory;
+}
+
+/** Records the run of a planning turn whose start was issued but never acknowledged. False when Temporal has no such workflow. */
+export async function acknowledgeIntakeTurn(client: WorkflowClient, store: FactoryStore, intake: Intake, address: string): Promise<boolean> {
+  const turn = intake.temporalTurn!;
+  const execution = await client.getHandle(turn.workflowId).describe().catch(error => {
+    if (error instanceof WorkflowNotFoundError) return undefined;
+    throw error;
+  });
+  if (!execution) return false;
+  if (!matchesTemporalAssignment(execution, turn.taskQueue, turn.fingerprint, 'intakeTurnWorkflow')) {
+    throw new Error('Temporal planning run does not match its retained intake');
+  }
+  store.recordTemporalAdmission(intake.id, { ...turn, address: turn.address ?? address }, execution.runId);
+  return true;
 }
 
 export async function reconcileIntakeTurn(client: WorkflowClient, store: FactoryStore, id: string) {
@@ -135,16 +152,18 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
     return fail(unavailable + ' because the saved reply is missing or invalid.');
   }
   const project=intakeProject(store,latest);
-  const { message, notes, ready, start, brief, plan, ownerPending, caseHold, caseAnswers } = applyCasePlanning(project,latest,validated);
-  if(ready&&latest.continuationOf)try{store.assertContinuationScope({...latest,brief,plan});}
+  const { message, notes, ready, start, brief, plan, ownerPending, planOnly: asked, caseHold, caseAnswers } = applyCasePlanning(project,latest,validated);
+  if(ready&&latest.continuationOf)try{assertContinuationScope(store,{...latest,brief,plan});}
   catch(error){return fail((error as Error).message);}
   // "proceed" or "skip" on a suggested route or scope line asks for the work to be done; some models settle it without start.
   const prompt = latest.messages.findLast(item => item.role === 'user');
   const goAhead = ready && isGoAhead(prompt?.content);
-  const starting = !prompt?.superagentDecision && (start || goAhead);
+  // Only the owner's words end a plan-only request, so a start that a superagent's answer brought does not count here.
+  const planOnly = keepsPlanOnly({ asked, before: latest.planOnly, start: start && !prompt?.superagentDecision, goAhead });
+  const starting = !prompt?.superagentDecision && !planOnly && (start || goAhead);
   const pending = replyOwnerPending({ready,start,starting,goAhead,ownerPending});
   const changes = {
-    pending: false, ready, start: starting, deliveryStartAt: starting ? Date.now() : undefined, notes, brief, plan, caseHold, caseAnswers, lastError: undefined,
+    pending: false, ready, start: starting, ownerStart: starting && saidByOwner(latest) ? 'reply' : undefined, planOnly: planOnly || undefined, deliveryStartAt: starting ? Date.now() : undefined, notes, brief, plan, caseHold, caseAnswers, lastError: undefined,
     // A go-ahead starts a plan the reply still held for it; the owner already answered that question (#38).
     messages: [...latest.messages, { role: 'assistant', content: message,
       ...(pending!==undefined?{ownerPending:pending}:{}) }],
@@ -161,3 +180,5 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
     throw error;
   }
 }
+
+reconcileIntakeTurn satisfies ReconcileIntakeTurn;

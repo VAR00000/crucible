@@ -4,8 +4,8 @@ import {appendFileSync,closeSync,mkdirSync,mkdtempSync,openSync,readFileSync,wri
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {NativeWorkerJournal} from '../src/native-worker.ts';
-import {TicketCheckTokenBudget} from '../src/ticket-need-budget.ts';
+import {NativeWorkerJournal} from '../src/agents/native-worker.ts';
+import {TicketCheckTokenBudget} from '../src/contracts/ticket-need-budget.ts';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 
@@ -92,7 +92,7 @@ test('a journal disappearing during resumed attachment fails instead of spinning
  const file=join(directory,'events.jsonl');writeFileSync(file,JSON.stringify({type:'session.start',data:{sessionId:'owned'}})+'\n');
  const script=join(home,'probe.mjs');writeFileSync(script,`
  import fs from 'node:fs';import {syncBuiltinESMExports} from 'node:module';import assert from 'node:assert/strict';
- import {NativeWorkerJournal} from ${JSON.stringify(new URL('../src/native-worker.ts',import.meta.url).href)};
+ import {NativeWorkerJournal} from ${JSON.stringify(new URL('../src/agents/native-worker.ts',import.meta.url).href)};
  const original=fs.statSync;fs.statSync=(path,...args)=>{const value=original(path,...args);fs.unlinkSync(path);return value;};syncBuiltinESMExports();
  const output=fs.openSync(${JSON.stringify(join(home,'output.jsonl'))},'w');
  try{assert.throws(()=>new NativeWorkerJournal('owned',output,{resume:true}),/progress|unavailable|incomplete/);}finally{fs.closeSync(output);}

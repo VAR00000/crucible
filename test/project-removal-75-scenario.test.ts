@@ -9,9 +9,9 @@ import {FactoryStore} from '../src/store.ts';
 import {cliDouble,fixtureGit} from './superagent-fixture.ts';
 
 // The #75 production scenario: a compiled project is archived after its goals finished, its assignment worktrees hold only ignored bin/ and obj/,
-// the owner opens Remove project in the dashboard, reads the preview, ticks the one checkbox and removes it. The dashboard action runs the same
-// code as the real server (performAction), and the CLI is the real crucible process; a goal that finished is read without Temporal.
-test('public #75 scenario: archived compiled project, finished goals, worktrees with only ignored bin/ and obj/: preview, tick the box, remove',async t=>{
+// the owner reads the preview and removes it with --discard-unlanded. The CLI is the real crucible process (the superagent runs the same
+// command with --as); a goal that finished is read without Temporal.
+test('public #75 scenario: archived compiled project, finished goals, worktrees with only ignored bin/ and obj/: preview, then remove with --discard-unlanded',async t=>{
   const state=mkdtempSync(join(tmpdir(),'crucible-75-scenario-'));
   const {repo}=fixtureGit(state);
   const git=(...args:string[])=>{
@@ -37,7 +37,7 @@ test('public #75 scenario: archived compiled project, finished goals, worktrees 
     writeFileSync(join(path,'bin','Debug','net8.0','App.dll'),'built');writeFileSync(join(path,'obj','Debug','App.cache'),'built');
     worktrees.push(path);
   }
-  const {setArchived}=await import('../src/dashboard-archive.ts');
+  const {setArchived}=await import('../src/project/dashboard-archive.ts');
   setArchived(state,project.id,true);
   store.close();
 
@@ -53,14 +53,13 @@ test('public #75 scenario: archived compiled project, finished goals, worktrees 
   assert.deepEqual(preview.removes.leftovers.map((item:{path:string})=>item.path).sort(),[...worktrees].sort());
   assert.ok(preview.removes.bytes>0);
 
-  // The dashboard's preview endpoint and the dialog's two steps: refused until the box is ticked, then removed.
-  const {performAction}=await import('../src/dashboard-actions.ts');
-  const unticked=await performAction(state,{kind:'remove-project',project:project.id,confirm:project.id},{busy:()=>undefined});
-  assert.equal(unticked.ok,false);
-  assert.match(unticked.message,/untracked or ignored files/);
+  // The owner's two steps through the CLI (the superagent runs the same command with --as): refused until --discard-unlanded, then removed.
+  const unticked=run(['project','remove',project.id,'--confirm',project.id]);
+  assert.equal(unticked.status,1);
+  assert.match(unticked.stderr,/untracked or ignored files/);
   assert.ok(worktrees.every(path=>existsSync(join(path,'bin','Debug','net8.0','App.dll'))),'nothing was removed by the refusal');
-  const ticked=await performAction(state,{kind:'remove-project',project:project.id,confirm:project.id,discardUnlanded:true},{busy:()=>undefined});
-  assert.equal(ticked.ok,true,ticked.message);
+  const ticked=run(['project','remove',project.id,'--confirm',project.id,'--discard-unlanded']);
+  assert.equal(ticked.status,0,ticked.stderr);
   assert.ok(worktrees.every(path=>!existsSync(path)),'the worktrees and their build output are gone');
   assert.equal(git('branch','--list','factory/*').trim(),'');
   assert.equal(existsSync(join(repo,'App.cs')),true,'the repository is untouched');

@@ -5,8 +5,8 @@ import {randomUUID} from 'node:crypto';
 import {mkdtempSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {assertClaudeParent,claudeForegroundLaunch,claudeHookCapture,CLAUDE_FACTORY_SERVER} from '../src/claude-frontend.ts';
-import {CODEBASE_MEMORY_SERVER} from '../src/codebase-memory.ts';
+import {assertClaudeParent,claudeForegroundLaunch,claudeHookCapture,CLAUDE_FACTORY_SERVER} from '../src/agents/claude-frontend.ts';
+import {CODEBASE_MEMORY_SERVER} from '../src/memory/codebase-memory.ts';
 
 function launch(extra:{args?:string[];resuming?:boolean;memory?:boolean}={}){
  const directory=mkdtempSync(join(tmpdir(),'hf-claude-frontend-')),session=randomUUID();

@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {superagentDashboardSnapshot} from './superagent-dashboard-fixture.ts';
-import {base,browser,fixtureLink,fixture,nextDashboardPoll,now,open,overflow,recorded,recordedAction,shot,skip,states,tab} from './dashboard-browser-fixture.ts';
+import {superagentReach} from '../src/superagent/superagent-reach.ts';
+import {base,browser,fixtureLink,fixture,nextDashboardPoll,now,open,overflow,shot,skip,states} from './dashboard-browser-fixture.ts';
 
-for(const width of [390,1440])test(`Superagent page and hold decision at ${width}px`,async t=>{
+for(const width of [390,1440])test(`Superagent page shows state read-only, and the hold decision, at ${width}px`,async t=>{
   if(skip())return t.skip(skip() as string);
   const snapshot=superagentDashboardSnapshot(structuredClone(states['phone-hold-after-replan']!),now);
   const identity=snapshot.superagent!.registrations[0]!.superagent!;
@@ -13,9 +14,11 @@ for(const width of [390,1440])test(`Superagent page and hold decision at ${width
   identity.startGrants=[{project:'approved-project',repo:'repo',target:'main',checksHash:'a'.repeat(64),permissionsHash:'b'.repeat(64)}];
   const page=await open('phone-hold-after-replan',{width,snapshot});
   try{
-    await page.locator('#banners .banner-fold > summary').click();
-    await page.getByText('Superagent event unhandled: A ticket needs an owner decision.',{exact:false}).first().waitFor({timeout:5000});
-    await page.getByText('Superagent escalation for lookout', {exact:false}).first().waitFor({timeout:5000});
+    await page.locator('#bell').click();
+    const warnings=page.getByRole('dialog',{name:'Notifications'});
+    await warnings.getByText('Superagent event unhandled: A ticket needs an owner decision.',{exact:false}).first().waitFor({timeout:5000});
+    await warnings.getByText('Superagent escalation for lookout', {exact:false}).first().waitFor({timeout:5000});
+    await warnings.getByRole('button',{name:'Close',exact:true}).click();
     const ticket=page.locator('#now-needs .desk-ticket').first();
     await ticket.click();
     await page.locator('#desk-detail').getByRole('link',{name:'Superagent decision'}).first().click();
@@ -44,63 +47,22 @@ for(const width of [390,1440])test(`Superagent page and hold decision at ${width
     await section.getByText('approved-project',{exact:true}).waitFor({timeout:5000});
     assert.equal(await overflow(page),0);
     await shot(page,`superagent-${width}`);
-    await section.getByRole('button',{name:'Resume lookout',exact:true}).click();
-    await recordedAction('superagent-pause');
-    assert.deepEqual(recorded().at(-1),{kind:'superagent-pause',name:'lookout',paused:false});
-    await section.getByRole('button',{name:'Release event-claim',exact:true}).click();
-    await recordedAction('superagent-release');
-    assert.deepEqual(recorded().at(-1),{kind:'superagent-release',event:'event-claim'});
-    const listener=section.getByRole('listitem').filter({has:page.getByRole('button',{name:'Resume lookout',exact:true})});
-    await listener.getByText('11111111-1111-4111-8111-111111111111',{exact:true}).waitFor();
-    await listener.getByText('Change wake limits',{exact:true}).click();
-    await listener.getByRole('spinbutton',{name:'Runs per day'}).fill('4');
-    await listener.getByRole('button',{name:'Save wake limits'}).click();
-    await recordedAction('superagent-limits');
-    assert.deepEqual(recorded().at(-1),{kind:'superagent-limits',name:'lookout',limits:{minIntervalMs:60_000,runsPerHour:6,runsPerDay:4,maxRunMs:900_000}});
-    await listener.getByRole('button',{name:'Reset standing session'}).click();
-    await recordedAction('superagent-reset-session');
-    assert.deepEqual(recorded().at(-1),{kind:'superagent-reset-session',name:'lookout'});
-    // The owner re-approves a start grant, or grants one for another project, with one click and no command (#42).
-    page.once('dialog',dialog=>void dialog.accept());
-    await listener.getByRole('button',{name:'Re-approve start for approved-project',exact:true}).click();
-    await recordedAction('superagent-start-grant');
-    assert.deepEqual(recorded().at(-1),{kind:'superagent-start-grant',name:'lookout',project:'approved-project'});
-    await listener.getByText('Change permissions',{exact:true}).click();
-    assert.equal(await listener.getByRole('checkbox',{name:/^(start|configure)$/}).count(),0);
-    await listener.getByRole('checkbox',{name:'cancel',exact:true}).check();
-    await listener.getByRole('button',{name:'Save permissions',exact:true}).click();
-    await recordedAction('superagent-permissions');
-    assert.deepEqual(recorded().at(-1),{kind:'superagent-permissions',name:'lookout',grant:['cancel'],revoke:[]});
-    // Owner authority is a per-project choice (#828), separate from where lookout listens: every project and all projects are offered (public #84).
-    assert.equal(await listener.getByRole('checkbox',{name:'owner',exact:true}).count(),0);
-    const ownerChoices=listener.getByRole('group',{name:'Owner authority'}).getByRole('checkbox');
-    const offered=await ownerChoices.evaluateAll(inputs=>inputs.map(input=>(input as HTMLInputElement).value));
-    assert.ok(offered.includes(snapshot.superagent!.registrations[0]!.project!)&&offered.includes('*'),offered.join(', '));
-    await listener.locator(`input[name="owner-project"][value="${snapshot.superagent!.registrations[0]!.project}"]`).check();
-    const sent=recorded().length;
-    await listener.getByRole('button',{name:'Save permissions',exact:true}).click();
-    for(let attempt=0;attempt<100&&recorded().length===sent;attempt++)await new Promise(resolve=>setTimeout(resolve,50));
-    assert.deepEqual(recorded().at(-1)?.ownerProjects,[snapshot.superagent!.registrations[0]!.project]);
-    await section.getByRole('button',{name:'Pause schedule Daily check',exact:true}).click();
-    await recordedAction('superagent-schedule-pause');
-    assert.deepEqual(recorded().at(-1),{kind:'superagent-schedule-pause',name:'Daily check',paused:true});
+    // The page shows the superagent's state and changes none of it (#976): the owner acts with the superagent commands.
+    for(const name of ['Resume lookout','Release event-claim','Pause schedule Daily check','Reset standing session','Re-approve start for approved-project'])
+      assert.equal(await section.getByRole('button',{name,exact:true}).count(),0,name);
+    assert.equal(await section.getByText(/^Change (wake limits|permissions)$/).count(),0);
+    assert.equal(await section.locator('input, textarea').count(),0);
+    const listener=section.getByRole('listitem').filter({hasText:'11111111-1111-4111-8111-111111111111'});
+    await listener.first().waitFor();
+    await listener.first().getByText(/^Owner authority: /).waitFor();
     for (const row of snapshot.superagent!.events) row.status='handled';
     writeFileSync(fixture,JSON.stringify(snapshot));
     await nextDashboardPoll(page);
-    assert.equal(await page.locator('#banners .superagent-warning').count(),0);
+    assert.equal(await page.locator('#warnings li').count(),0);
     await section.locator('.superagent-handled > summary').click();
     assert.match(await section.locator('#superagent-event-event-escalation').innerText(),/Escalation[\s\S]*Handled/);
     await page.getByRole('button',{name:'Sign out',exact:true}).click();
-    await page.getByRole('button',{name:'Resume lookout',exact:true}).waitFor({state:'hidden',timeout:5000});
     await page.getByRole('heading',{name:'Superagent',exact:true}).waitFor();
-    assert.equal(await page.getByRole('button',{name:'Resume lookout',exact:true}).count(),0);
-    assert.equal(await page.getByText('Change wake limits',{exact:true}).count(),0);
-    const unsigned=await page.evaluate(async()=>{
-      const response=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({kind:'superagent-remove',name:'lookout'})});
-      return response.status;
-    });
-    assert.equal(unsigned,401);
   }finally{await page.close();}
 });
 
@@ -182,107 +144,6 @@ test('the Superagent decision link survives the sign-in redirect and the owner p
   }finally{await fresh.close();await page.close();}
 });
 
-function startSnapshot(state:keyof typeof states,chat:{session:string;failure:string|null}|null={session:'chat',failure:null}){
-  const snapshot=superagentDashboardSnapshot(structuredClone(states[state]!),now);
-  const registration=snapshot.superagent!.registrations[0]!;
-  registration.superagent!.permissions.push('start');
-  registration.superagent!.startGrants=[{project:registration.project!,repo:'repo',target:'main',checksHash:'a'.repeat(64),permissionsHash:'b'.repeat(64)}];
-  if(chat)registration.chat=chat;
-  return {snapshot,project:registration.project!};
-}
-
-test('Start work goes to the connected superagent, or directly to the Orchestrator, with the reason shown',async t=>{
-  if(skip())return t.skip(skip() as string);
-  const {snapshot,project}=startSnapshot('phone-hold-after-replan');
-  const page=await open('phone-hold-after-replan',{width:1016,snapshot});
-  try{
-    await page.goto(base+'/#start='+encodeURIComponent(project));
-    await page.locator('#start-text').waitFor();
-    await page.locator('#start-text').fill('Plan the remaining tickets');
-    assert.deepEqual(await page.locator('#start-form button').allInnerTexts(),['Send to lookout','Send to the Orchestrator directly']);
-    assert.match(await page.locator('#start-hint').innerText(),/lookout shapes the request/);
-    await page.getByRole('button',{name:'Send to lookout',exact:true}).click();
-    await recordedAction('start-request');
-    assert.deepEqual(recorded().at(-1),{kind:'start-request',project,name:'lookout',text:'Plan the remaining tickets'});
-    await page.locator('#sheet').waitFor({state:'hidden'});
-    // The secondary button always creates an owner intake.
-    await page.goto(base+'/#start='+encodeURIComponent(project));
-    await page.locator('#start-text').fill('Plan it directly');
-    await page.getByRole('button',{name:'Send to the Orchestrator directly',exact:true}).click();
-    await recordedAction('new');
-    assert.deepEqual(recorded().at(-1),{kind:'new',project,text:'Plan it directly'});
-  }finally{await page.close();}
-});
-
-test('Start work without a connected superagent says why and sends to the Orchestrator as before',async t=>{
-  if(skip())return t.skip(skip() as string);
-  const unreachable=startSnapshot('phone-hold-after-replan',{session:'chat',failure:'Claude Code session chat not found.'});
-  const page=await open('phone-hold-after-replan',{width:1016,snapshot:unreachable.snapshot});
-  try{
-    await page.goto(base+'/#start='+encodeURIComponent(unreachable.project));
-    await page.locator('#start-text').fill('Plan the remaining tickets');
-    assert.match(await page.locator('#start-hint').innerText(),/^lookout is unreachable: sending to the Orchestrator directly\./);
-    assert.deepEqual(await page.locator('#start-form button:visible').allInnerTexts(),['Send to the Orchestrator']);
-    await page.getByRole('button',{name:'Send to the Orchestrator',exact:true}).click();
-    await recordedAction('new');
-    assert.deepEqual(recorded().at(-1),{kind:'new',project:unreachable.project,text:'Plan the remaining tickets'});
-  }finally{await page.close();}
-  // No start grant at all: the composer is as it was.
-  const plain=superagentDashboardSnapshot(structuredClone(states['phone-hold-after-replan']!),now);
-  const other=await open('phone-hold-after-replan',{width:1016,snapshot:plain});
-  try{
-    await other.goto(base+'/#start='+encodeURIComponent(plain.superagent!.registrations[0]!.project!));
-    await other.locator('#start-text').waitFor();
-    assert.deepEqual(await other.locator('#start-form button:visible').allInnerTexts(),['Send to the Orchestrator']);
-    assert.doesNotMatch(await other.locator('#start-hint').innerText(),/lookout/);
-  }finally{await other.close();}
-});
-
-test('a compose suggestion on a ticket carries the ticket and goal into the superagent request',async t=>{
-  if(skip())return t.skip(skip() as string);
-  const {snapshot}=startSnapshot('final-review-rejected');
-  const page=await open('final-review-rejected',{width:390,mobile:true,snapshot});
-  try{
-    await tab(page,'Needs you');
-    await page.locator('.desk-case .desk-case-title button').click();
-    await page.locator('#sheet').getByRole('button',{name:'Ask the Orchestrator'}).click();
-    await page.locator('#start-source').waitFor();
-    assert.match(await page.locator('#start-source').innerText(),/goal /);
-    await page.getByRole('button',{name:/^Send to lookout$/}).click();
-    await recordedAction('start-request');
-    const sent=recorded().at(-1);
-    assert.equal(sent.kind,'start-request');
-    assert.equal(typeof sent.goal,'string');
-    assert.match(sent.text,/Make reports consistent/);
-  }finally{await page.close();}
-});
-
-test('a start request nobody picks up offers the same text to the Orchestrator directly, and a started goal links back',async t=>{
-  if(skip())return t.skip(skip() as string);
-  const {snapshot,project}=startSnapshot('phone-hold-after-replan');
-  const time=new Date(now).toISOString();
-  const request={id:'start-1',time,kind:'start-request' as const,project,goal:null,ticket:null,reason:'The owner asks to start work: Plan it',
-    startRequest:{text:'Plan it with the whole story'}};
-  snapshot.superagent!.events=[{event:request,status:'unhandled',escalatedAt:time,escalation:'Pick-up deadline missed.',registrations:['lookout']},
-    {event:{...request,id:'start-2',startRequest:{text:'Done already',intake:'goal-77'}},status:'handled',registrations:['lookout']},
-    {event:{...request,id:'escalation-1',kind:'escalation',relatedEvent:'start-1',superagent:'lookout',startRequest:undefined,
-      reason:'Pick-up deadline missed.'},status:'pending',registrations:['owner-watch']}];
-  const page=await open('phone-hold-after-replan',{width:1016,snapshot});
-  try{
-    const banner=page.locator('#banners .superagent-warning',{hasText:'Pick-up deadline missed.'}).first();
-    await banner.waitFor();
-    await banner.getByRole('button',{name:'Send to the Orchestrator directly'}).click();
-    await recordedAction('new');
-    assert.deepEqual(recorded().filter(item=>item.kind==='new').at(-1),{kind:'new',project,text:'Plan it with the whole story'});
-    await recordedAction('superagent-handle-warning');
-    await page.goto(base+'/superagent?event=start-2');
-    const row=page.locator('#superagent-event-start-2');
-    await row.waitFor();
-    assert.match(await row.innerText(),/Request[\s\S]*Done already[\s\S]*Started goal[\s\S]*goal-77/);
-    assert.equal(await row.getByRole('link',{name:'goal-77'}).getAttribute('href'),'/#detail=goal-77');
-  }finally{await page.close();}
-});
-
 function longSnapshot(){
   const snapshot=superagentDashboardSnapshot(structuredClone(states['phone-hold-after-replan']!),now);
   const sa=snapshot.superagent!,template=sa.events[0]!,answer=sa.log[0]!;
@@ -331,6 +192,7 @@ for(const width of [390,1440])test(`Superagent events and action log stay short 
     await line.getByText('Detected',{exact:true}).waitFor();
     // The log opens to 20 grouped entries, folds repeats and hides reads by default.
     await log.locator('> summary').click();
+    await log.locator('.superagent-log-entry').nth(19).waitFor();
     assert.equal(await log.locator('.superagent-log-entry').count(),20);
     assert.ok(await log.locator('.superagent-day').count()>=1);
     assert.equal(await log.getByText('watch list',{exact:false}).count(),0);
@@ -338,6 +200,7 @@ for(const width of [390,1440])test(`Superagent events and action log stay short 
     await log.getByText(/watch list × \d+/).first().waitFor();
     assert.equal(await log.locator('.superagent-log-entry').count(),20);
     await log.getByRole('button',{name:'Show 20 more'}).click();
+    await log.locator('.superagent-log-entry').nth(39).waitFor();
     assert.equal(await log.locator('.superagent-log-entry').count(),40);
     // Refusals stay in the default view.
     await log.getByRole('combobox',{name:'Show'}).selectOption({label:'Decisions and changes'});
@@ -387,7 +250,6 @@ test('Clear handled hides handled events from the page, never an open one, and S
     await page.goto(base+'/superagent');
     await events.getByRole('button',{name:'Show cleared',exact:true}).click();
     assert.match(await events.locator('.superagent-handled > summary').innerText(),/^Handled \(200\)$/);
-    assert.equal(recorded().length,0,'clearing deletes nothing on the server');
   }finally{await page.close();}
 });
 
@@ -404,5 +266,192 @@ test('a decision link opens the collapsed, filtered action log at its entry',asy
     await entry.waitFor();
     assert.equal(await entry.locator('details').evaluate(node=>(node as HTMLDetailsElement).open),true);
     assert.equal(await entry.isVisible(),true);
+  }finally{await page.close();}
+});
+
+test('the action log asks the server for each page and filter instead of holding the whole log (#926)',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const snapshot=longSnapshot();
+  const page=await open('phone-hold-after-replan',{width:1016,snapshot});
+  const asked:string[]=[];
+  page.on('request',request=>{if(request.url().includes('/api/superagent-log'))asked.push(new URL(request.url()).search);});
+  try{
+    const shipped=page.waitForResponse(response=>response.url().endsWith('/api/dashboard')&&response.ok());
+    await page.goto(base+'/superagent');
+    const body=JSON.parse(await (await shipped).text()).snapshot.superagent;
+    assert.equal(body.log.length,50,'a poll carries only the newest rows of the 500');
+    assert.equal(body.logTotal,500);
+    const log=page.locator('.superagent-log');
+    await log.waitFor();
+    assert.deepEqual(asked,[],'a closed log asks for nothing');
+    await log.locator('> summary').click();
+    await log.locator('.superagent-log-entry').nth(19).waitFor();
+    assert.match(asked.at(-1)!,/filter=changes/);
+    await log.getByRole('combobox',{name:'Show'}).selectOption({label:'Everything'});
+    await log.getByText(/watch list × \d+/).first().waitFor();
+    assert.match(asked.at(-1)!,/filter=all/);
+    await log.getByRole('button',{name:'Show 20 more'}).click();
+    await log.locator('.superagent-log-entry').nth(39).waitFor();
+    assert.match(asked.at(-1)!,/before=\d+/);
+    assert.match(asked.at(-1)!,/limit=20/);
+  }finally{await page.close();}
+});
+
+test('the Superagent page shows how old the reach answer is and marks it stale when old, when the page stopped polling, or when the server is gone (#928)',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const snapshot=superagentDashboardSnapshot(structuredClone(states['phone-hold-after-replan']!),now);
+  const page=await open('phone-hold-after-replan',{width:1016,snapshot});
+  try{
+    await page.goto(base+'/superagent');
+    const age=page.locator('.superagent-reach-age');
+    await age.waitFor();
+    await page.locator('.superagent-state[data-reach]').first().waitFor();
+    assert.match(await age.innerText(),/^Reach checked \d+ s ago\.$/);
+    assert.equal(await age.getAttribute('data-stale'),'false');
+    assert.doesNotMatch(await page.locator('.superagent-state[data-reach]').first().innerText(),/as of/);
+    // The server's answer is old: the page says so and no longer shows each state as current. (The page runs on the test clock.)
+    snapshot.superagent!.reachCheckedAt=new Date(now-10*60_000).toISOString();
+    writeFileSync(fixture,JSON.stringify(snapshot));
+    await nextDashboardPoll(page);
+    await page.locator('.superagent-reach-age[data-stale="true"]').waitFor();
+    assert.match(await age.innerText(),/Reach checked 10 min \d\d s ago\. Out of date: The server last checked this/);
+    assert.match(await page.locator('.superagent-state[data-reach]').first().innerText(),/\(as of 10 min/);
+    assert.equal(await page.locator('.superagent-state.stale').count(),await page.locator('.superagent-state[data-reach]').count());
+    // A fresh answer clears it.
+    snapshot.superagent!.reachCheckedAt=new Date(now).toISOString();
+    writeFileSync(fixture,JSON.stringify(snapshot));
+    await nextDashboardPoll(page);
+    await page.locator('.superagent-reach-age[data-stale="false"]').waitFor();
+    // The page stops hearing from the server: the last answer stays but is marked stale, and its age keeps counting.
+    await page.route('**/api/dashboard',route=>route.abort());
+    await page.clock.runFor(5_000);
+    assert.equal(await age.getAttribute('data-stale'),'false','one failed poll is not an outage: the connection indicator waits 30 s too');
+    await page.clock.runFor(30_000);
+    // The shell hides its content behind "Loading…" while the server is gone, so the mark is read from the page, not its pixels.
+    await page.locator('.superagent-reach-age[data-stale="true"]').waitFor({state:'attached'});
+    assert.match(await age.textContent()??'',/not answering/);
+    assert.match(await page.locator('.superagent-state[data-reach]').first().textContent()??'',/\(as of /);
+  }finally{await page.close();}
+});
+
+test('an old snapshot served again with a problem still reads as stale: the page ages the reach answer by the response time (#928)',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const snapshot=superagentDashboardSnapshot(structuredClone(states['phone-hold-after-replan']!),now);
+  const page=await open('phone-hold-after-replan',{width:1016,snapshot});
+  try{
+    await page.goto(base+'/superagent');
+    await page.locator('.superagent-reach-age[data-stale="false"]').waitFor();
+    // What a server that failed its last refreshes sends: the old snapshot, a problem, and a response stamped now.
+    snapshot.superagent!.reachCheckedAt=new Date(now-10*60_000).toISOString();
+    // A stamp cached inside the old snapshot (as the server once wrote it) would make it read fresh; the response's own time wins.
+    (snapshot.superagent as {reachServedAt?:string}).reachServedAt=snapshot.superagent!.reachCheckedAt;
+    writeFileSync(fixture,JSON.stringify(snapshot));
+    await page.route('**/api/dashboard',async route=>{
+      // The test process cannot resolve the page's *.localhost name: ask the loopback address under the same Host.
+      const request=route.request(),url=new URL(request.url()),
+        response=await route.fetch({url:'http://127.0.0.1:'+url.port+url.pathname,headers:{...request.headers(),host:url.host}}),body=await response.json();
+      await route.fulfill({status:200,body:JSON.stringify({...body,problem:'The dashboard could not read Factory state; showing the last snapshot.'}),
+        headers:{'content-type':'application/json; charset=utf-8','x-served-at':new Date(now).toISOString(),'cache-control':'no-store'}});
+    });
+    await nextDashboardPoll(page);
+    await page.locator('.superagent-reach-age[data-stale="true"]').waitFor();
+    assert.match(await page.locator('.superagent-reach-age').innerText(),/Out of date: The server last checked this 10 min/);
+  }finally{await page.close();}
+});
+
+test('a failed action log read is tried again with the next refresh, and so is a failed decision lookup (#926)',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const snapshot=longSnapshot();
+  snapshot.superagent!.log[400]={...snapshot.superagent!.log[400]!,id:7002,action:'note',event:'old-note',decision:'Old note'};
+  const page=await open('phone-hold-after-replan',{width:1016,snapshot});
+  try{
+    let failing=true;
+    await page.route('**/api/superagent-log*',route=>failing?route.fulfill({status:500,body:'{}'}):route.continue());
+    await page.goto(base+'/superagent');
+    const log=page.locator('.superagent-log');
+    await log.locator('> summary').click();
+    await log.getByText('The action log could not be read. It is tried again with the next refresh.').waitFor();
+    failing=false;
+    await nextDashboardPoll(page);
+    await log.locator('.superagent-log-entry').nth(5).waitFor();
+    // A decision link whose lookup failed on the first read is looked up again, with a quiet log.
+    failing=true;
+    await page.goto(base+'/superagent?decision=7002');
+    await page.locator('#superagent-decision').waitFor();
+    await page.getByText('Decision 7002 is not in the recent action log.').waitFor();
+    failing=false;
+    await nextDashboardPoll(page);
+    await page.locator('#superagent-decision pre',{hasText:'Old note'}).waitFor();
+  }finally{await page.close();}
+});
+
+test('a handled event keeps its outcome after its rows leave the log window, and a link resolved through answers still opens the log (#926)',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const snapshot=longSnapshot();
+  const sa=snapshot.superagent!;
+  sa.log[300]={...sa.log[300]!,id:7003,action:'escalate',result:'escalated',event:'bulk-5',decision:'Escalated it'};
+  const handled=sa.events.find(row=>row.event.id==='bulk-5')!;
+  handled.handledBy=undefined;
+  // The row a link names is in `answers` and far outside the 50-row window of the log.
+  sa.log[301]={...sa.log[301]!,id:7004,action:'note',event:'answered',decision:'Answered row'};
+  sa.answers=[sa.log[301]!];
+  const page=await open('phone-hold-after-replan',{width:1016,snapshot});
+  try{
+    await page.goto(base+'/superagent?decision=7004');
+    await page.locator('.superagent-log li[data-selected="true"]').waitFor();
+    await page.locator('.superagent-handled > summary').click();
+    assert.match(await page.locator('#superagent-event-bulk-5 > details > summary').innerText(),/Handled \(escalated\)/);
+  }finally{await page.close();}
+});
+
+/**
+ * Shift left of the portal walk's superagent question (#974, #978): is it connected, on which chat and backend, when did it last reach
+ * Crucible, what may it do and what did it do last. A superagent that is down puts that one line on top of the main page.
+ */
+for(const width of [1440,390])test(`the Superagent panel answers who answers for the owner, and a superagent that is down goes on top, at ${width}px (#978)`,async t=>{
+  if(skip())return t.skip(skip() as string);
+  const snapshot=superagentDashboardSnapshot(structuredClone(states['phone-hold-after-replan']!),now);
+  const lookout=snapshot.superagent!.registrations[0]!;
+  lookout.chat={session:'Crucible owner chat',failure:null};
+  lookout.reach=superagentReach(lookout);
+  lookout.superagent!.ownerProjects=['sample'];
+  const page=await open('phone-hold-after-replan',{width,snapshot});
+  try{
+    // Up: nothing on top of the main page.
+    assert.equal(await page.locator('#superagent-down').isHidden(),true);
+    await page.goto(base+'/superagent');
+    const panel=page.getByRole('region',{name:'Who answers for you',exact:true});
+    await panel.getByText('Superagent: connected.',{exact:false}).waitFor();
+    const row=panel.getByRole('listitem').filter({hasText:'lookout'}).first();
+    for(const [label,value] of [['Chat','Crucible owner chat'],['Backend','Codex'],['Permissions','watch, answer'],['Owner authority','sample']] as const){
+      await row.getByText(label,{exact:true}).waitFor();
+      await row.getByText(value,{exact:true}).waitFor();
+    }
+    await row.getByText('Connected',{exact:true}).waitFor();
+    assert.match(await row.locator('dt:text-is("Last reached Crucible") + dd').innerText(),/\d\d:\d\d/);
+    // Its last actions come from the identity's action log and link to each decision.
+    await row.getByRole('link',{name:'answer',exact:true}).waitFor();
+    assert.equal(await panel.locator('button, input, select, textarea').count(),0,'the panel only reads');
+    assert.equal(await overflow(page),0);
+    await shot(page,`superagent-panel-${width}`);
+    // Down: no superagent is connected. The one line moves to the top of the main page, above everything else.
+    for(const entry of snapshot.superagent!.registrations){
+      entry.chat=undefined;entry.superagent!.listening=false;delete entry.superagent!.waking;entry.reach=superagentReach(entry);
+    }
+    writeFileSync(fixture,JSON.stringify(snapshot));
+    await page.goto(base+'/');
+    const line=page.locator('#superagent-down');
+    await line.getByText('Superagent: not connected.',{exact:false}).waitFor();
+    await line.getByRole('link',{name:'Superagent page',exact:true}).waitFor();
+    const top=(await line.boundingBox())!,content=(await page.locator('#desktop').boundingBox())!;
+    assert.ok(top.y+top.height<=content.y,'the line sits above the page content');
+    assert.equal(await overflow(page),0);
+    // Down: connected, but it has not reached Crucible for over a day.
+    lookout.chat={session:'Crucible owner chat',failure:null};
+    lookout.reach=superagentReach(lookout);
+    writeFileSync(fixture,JSON.stringify(snapshot));
+    await nextDashboardPoll(page);
+    await line.getByText(/^Superagent: not seen recently\. lookout last reached Crucible .+ ago\./).waitFor();
+    await shot(page,`superagent-down-${width}`);
   }finally{await page.close();}
 });

@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fallbackGitIdentity} from '../src/git-identity.ts';
+import {fallbackGitIdentity} from '../src/platform/git-identity.ts';
 
 function repository(){
  const root=mkdtempSync(join(tmpdir(),'hf-git-identity-'));writeFileSync(join(root,'.gitconfig'),'[user]\n\tuseConfigOnly = true\n');

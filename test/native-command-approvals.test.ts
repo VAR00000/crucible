@@ -1,16 +1,16 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {existsSync,mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {GitDelivery} from '../src/git.ts';
-import type {Invocation} from '../src/herdr.ts';
-import {NativeCommandApprovals,approvalAnswerPath,approvalResponse,readPendingNativeApprovals,writeApprovalAnswer} from '../src/native-command-approvals.ts';
-import {DEFER_CODEX_SERVER_REQUEST} from '../src/codex-connection.ts';
-import {roleInvocationPolicy} from '../src/role-invocation-policy.ts';
-import {applyBackendRebind} from '../src/backend-rebind.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import type {Invocation} from '../src/agents/herdr.ts';
+import {NativeCommandApprovals,approvalAnswerPath,approvalResponse,readPendingNativeApprovals,writeApprovalAnswer} from '../src/guard/native-command-approvals.ts';
+import {DEFER_CODEX_SERVER_REQUEST} from '../src/agents/codex-connection.ts';
+import {roleInvocationPolicy} from '../src/guard/role-invocation-policy.ts';
+import {applyBackendRebind} from '../src/agents/backend-rebind.ts';
 
 async function fixture(){
  const root=mkdtempSync(join(tmpdir(),'hf-command-approval-')),repo=join(root,'repo'),git=new GitDelivery();mkdirSync(repo);

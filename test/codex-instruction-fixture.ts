@@ -1,4 +1,4 @@
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import './require-harness.ts';
 import {mkdtempSync,writeFileSync,appendFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -6,10 +6,10 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {FactoryStore} from '../src/store.ts';
-import {processIdentity} from '../src/process-identity.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
-import {captureInstructions,nativeAgentPrompt} from '../src/engineering-skills.ts';
-import {codexInstructionBoundary} from '../src/codex-instructions.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
+import {captureInstructions,nativeAgentPrompt} from '../src/contracts/engineering-skills.ts';
+import {codexInstructionBoundary} from '../src/agents/codex-instructions.ts';
 
 export function codexInstructionFixture(suffix=''){
  const root=mkdtempSync(join(tmpdir(),'hf-codex-guidance-'+suffix));

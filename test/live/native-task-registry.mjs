@@ -4,12 +4,12 @@ import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:
 import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {setTimeout} from 'node:timers/promises';
-import {GitDelivery} from '../../src/git.ts';
-import {HerdrAdapter} from '../../src/herdr.ts';
-import {copilotCommand} from '../../src/copilot.ts';
-import {captureInstructions} from '../../src/engineering-skills.ts';
-import {invocationTimeouts} from '../../src/timeouts.ts';
-import {processIdentity} from '../../src/process-identity.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
+import {copilotCommand} from '../../src/agents/copilot.ts';
+import {captureInstructions} from '../../src/contracts/engineering-skills.ts';
+import {invocationTimeouts} from '../../src/platform/timeouts.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
 import {testModelPreferences,requireTestModelSupport,assertTestLaunch,assertTestModelTree} from './model-policy.ts';
 
 await requireTestModelSupport();
@@ -30,7 +30,7 @@ else{
   writeFileSync(join(entry,'extension.mjs'),`
     import {joinSession} from '@github/copilot-sdk/extension';
     import {existsSync,readFileSync,writeFileSync,renameSync} from 'node:fs';
-    import {processIdentity} from ${JSON.stringify(new URL('../../src/process-identity.ts',import.meta.url).href)};
+    import {processIdentity} from ${JSON.stringify(new URL('../../src/platform/process-identity.ts',import.meta.url).href)};
     import {configureTestDelegates,testModel} from ${JSON.stringify(new URL('./model-policy.ts',import.meta.url).href)};
     import {setTimeout} from 'node:timers/promises';
     const output=${JSON.stringify(output)},release=${JSON.stringify(release)};

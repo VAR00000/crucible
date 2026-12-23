@@ -1,15 +1,15 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,writeFileSync,rmSync,mkdirSync} from 'node:fs';
 import {join,resolve,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {assertCopilotCodingInvocation,assertStoppedCopilotAttempt} from './live/copilot-coding-policy.ts';
-import type {Invocation} from '../src/herdr.ts';
+import type {Invocation} from '../src/agents/herdr.ts';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {processIdentity} from '../src/process-identity.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 
 test('coding qualification distinguishes model roles from tool checks and rejects mixed or incomplete launches',t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-coding-policy-')),executable=join(root,'copilot.exe');writeFileSync(executable,'pinned');

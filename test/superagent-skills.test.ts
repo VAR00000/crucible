@@ -5,17 +5,17 @@ import {tmpdir} from 'node:os';
 import {dirname,isAbsolute,join,relative,resolve} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {readSetupStatus} from '../src/setup-status.ts';
-import {installSuperagent,removeSuperagent,replaceSuperagentSkill} from '../src/superagent-install.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
-import type {GoalResult,GoalState,OutcomeState} from '../src/dashboard-model.ts';
-import {superagentPermissions} from '../src/superagent-queue.ts';
-import {remoteWriterKinds,watchKinds} from '../src/watch-events.ts';
+import {readSetupStatus} from '../src/install/setup-status.ts';
+import {installSuperagent,removeSuperagent,replaceSuperagentSkill} from '../src/superagent/superagent-install.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
+import type {GoalResult,GoalState,OutcomeState} from '../src/dashboard/dashboard-model.ts';
+import {superagentPermissions} from '../src/superagent/superagent-queue.ts';
+import {remoteWriterKinds,watchKinds} from '../src/superagent/watch-events.ts';
 import {goalStatus,outcomeStatus,PHASES} from '../tools/dashboard/view.js';
 const limits={pickupMs:10_000,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000};
 
 const root=fileURLToPath(new URL('../',import.meta.url));
-const names=['crucible','crucible-setup','crucible-intake','crucible-holds','crucible-operate','crucible-cloud'];
+const names=['crucible','crucible-setup','crucible-intake','crucible-holds','crucible-operate','crucible-cloud','crucible-explore'];
 const namesWithWatcher=['crucible-superagent',...names];
 
 function assertAgentOwnedInstructions(directories:string[]){
@@ -117,6 +117,29 @@ test('install and refresh ship the short skills and every router target',t=>{
   for(const name of namesWithWatcher)assert.equal(existsSync(join(skills,name)),false,name);
 });
 
+// #975: the explore skill ships to every backend with its router route, intake journeys and scheduled-reminder route.
+test('every backend installs the explore skill and the router, intake and reminder routes to it',t=>{
+  for(const tool of ['claude','codex','copilot'] as const){
+    const home=mkdtempSync(join(tmpdir(),'hf-skill-explore-')),state=join(home,'state');
+    const env={USERPROFILE:home,LOCALAPPDATA:home},queue=new WatchQueue(state,{autoOwnerWake:false});
+    t.after(()=>{queue.close();rmSync(home,{recursive:true,force:true});});
+    const installed=installSuperagent(queue,state,root,{name:'explorer',tool,...limits},env);
+    const skills=dirname(installed.skill),read=(name:string)=>readFileSync(join(skills,name,'SKILL.md'),'utf8');
+    const explore=read('crucible-explore');
+    assert.match(explore,/docs\/journeys\.md/,tool);
+    assert.match(explore,/crucible env check <profile> --as <name>/,tool);
+    assert.match(explore,/Retry every suspected bug once from a fresh page\. Only a bug that happens again counts/,tool);
+    assert.match(explore,/plan without starting/,tool);
+    assert.match(explore,/`read-only`, browser tool `read`[^\n]*never submit/,tool);
+    assert.match(explore,/`ask-first` \| nothing/,tool);
+    assert.match(explore,/leave its hold for the owner and never start it yourself/,tool);
+    assert.match(explore,/crucible schedule add explore-weekly --name <name>/,tool);
+    assert.match(read('crucible'),/\|[^\n]*explore[^\n]*\.\.\/crucible-explore\/SKILL\.md/i,tool);
+    assert.match(read('crucible-intake'),/docs\/journeys\.md/,tool);
+    assert.match(readFileSync(join(skills,'crucible-superagent','references','watchers.md'),'utf8'),/`scheduled`[^\n]*crucible-explore/,tool);
+  }
+});
+
 test('the installed intake skill resolves every route method from the skills path in setup status',async t=>{
   const home=mkdtempSync(join(tmpdir(),'hf-skill-methods-')),state=join(home,'state'),empty=join(home,'empty');
   const env={USERPROFILE:home,LOCALAPPDATA:home},queue=new WatchQueue(state,{autoOwnerWake:false});
@@ -161,7 +184,10 @@ test('Claude installs the routing rules without replacing personal memory',t=>{
   }
   assert.match(router,/# Crucible\s+The superagent never edits product code or tests/);
   assert.match(router,/no command lines, flags or JSON keys/i);
-  assert.match(setup,/ListAgents.*This session is/);
+  // The chat's own name is a label, never the identity, and connect finds the chat without it (#1043).
+  assert.match(router,/Your identity is the superagent that Crucible connected to this chat, never the chat's own name\. `crucible superagent list` opens with "This chat is superagent …"/);
+  assert.match(router,/never install, connect or switch to an identity because it matches the chat's name/);
+  for(const skill of [router,setup])assert.doesNotMatch(skill,/superagent connect --session/);
   assert.match(setup,/readyWithDefaults/);
   assert.match(setup,/setup checks add/);
   assert.match(setup,/checks\.suggestions[\s\S]*setup coverage[\s\S]*installed: false[\s\S]*intake/);
@@ -284,7 +310,7 @@ test('the glossary defines every dashboard status, goal result, status value, ev
   for(const permission of superagentPermissions)assert.ok(permissions.has(permission),'permission '+permission);
   const status=section('Goal results and `crucible status`');
   // Temporal's execution statuses plus every status Crucible reports itself when there is no readable run.
-  const reported=readFileSync(join(root,'src','temporal-assignment-status.ts'),'utf8');
+  const reported=readFileSync(join(root,'src','work','temporal-assignment-status.ts'),'utf8');
   const statuses=[...reported.matchAll(/status: ?'([A-Z_]+)' as const/g)].map(match=>match[1]!);
   assert.ok(statuses.includes('START_NOT_ISSUED')&&statuses.includes('HISTORY_UNAVAILABLE'),statuses.join(', '));
   for(const word of [...Object.keys(results),'RUNNING','COMPLETED','CANCELLED','TERMINATED','FAILED','TIMED_OUT',...statuses])assert.ok(status.includes('`'+word+'`'),word);

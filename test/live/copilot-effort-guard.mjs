@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 // Opt-in zero-inference qualification before a same-provider effort-continuation fixture.
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
@@ -7,17 +7,17 @@ import {randomUUID,createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
-import {HerdrAdapter} from '../../src/herdr.ts';
-import {GitDelivery} from '../../src/git.ts';
-import {inspectWorkerJob} from '../../src/windows-job.ts';
-import {processIdentity} from '../../src/process-identity.ts';
+import {HerdrAdapter} from '../../src/agents/herdr.ts';
+import {GitDelivery} from '../../src/project/git.ts';
+import {inspectWorkerJob} from '../../src/platform/windows-job.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
 import {prepareCopilotTestPolicy,assertCopilotTestPolicy} from './copilot-test-policy.ts';
 import {copilotEffortPlugin} from './copilot-effort-plugin.ts';
 import {writeCopilotMetadataGate} from './copilot-metadata-gate.ts';
 import {publicPolicyDigest} from './public-provider-policy.ts';
 import {observeTestResources} from './resource-observer.ts';
 import {assertNoCopilotModelWork} from './copilot-effort-evidence.ts';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 const json=file=>JSON.parse(readFileSync(file,'utf8'));
 const rows=(file,allowIncompleteTail=false)=>{
@@ -34,8 +34,8 @@ console.log(JSON.stringify({root,phase}));
 const resources=observeTestResources(join(root,'resources.jsonl'),()=>({phase,invocation:active?.id}));
 const git=new GitDelivery(),execution=new HerdrAdapter(),run=promisify(execFile);
 const hc=async(...args)=>JSON.parse((await run(core,args,{windowsHide:true,timeout:15000,maxBuffer:2*1024*1024})).stdout);
-const sources=['src/invocation-worker.ts','src/native-worker-model.ts','src/worker-model-observation.ts','src/herdr.ts','src/native-launch-environment.ts',
- 'src/process-identity.ts','src/windows-job.ts','test/live/copilot-effort-plugin.ts','test/live/copilot-metadata-gate.ts','test/live/copilot-effort-evidence.ts','test/live/copilot-effort-guard.mjs'];
+const sources=['src/invocation-worker.ts','src/agents/native-worker-model.ts','src/agents/worker-model-observation.ts','src/agents/herdr.ts','src/platform/native-launch-environment.ts',
+ 'src/platform/process-identity.ts','src/platform/windows-job.ts','test/live/copilot-effort-plugin.ts','test/live/copilot-metadata-gate.ts','test/live/copilot-effort-evidence.ts','test/live/copilot-effort-guard.mjs'];
 const hashes=Object.fromEntries(sources.map(file=>[resolve(file),publicPolicyDigest(file)]));
 const validateSources=()=>{for(const [file,sha256] of Object.entries(hashes))assert.equal(publicPolicyDigest(file),sha256,'Bound guard source changed');};
 let policy,gate,proof,failure;

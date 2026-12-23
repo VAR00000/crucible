@@ -9,10 +9,10 @@ import {setTimeout} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import {before,describe,test} from 'node:test';
 import {pathToFileURL} from 'node:url';
-import {GitDelivery} from '../src/git.ts';
+import {GitDelivery} from '../src/project/git.ts';
 import {FactoryStore} from '../src/store.ts';
 import {signedInAgentCiSkip, herdrCoreSkip} from './fixture-prerequisites.ts';
-import {defaultHerdrCorePath} from '../src/herdr-core-path.ts';
+import {defaultHerdrCorePath} from '../src/agents/herdr-core-path.ts';
 
 const execute=promisify(execFile),cli=resolve('src/cli.ts');
 // The stand-ins answer only the metadata commands startup needs. Exercise real CLI discovery,

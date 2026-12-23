@@ -1,19 +1,23 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {claudeCatalogFrom,CLAUDE_MODELS} from '../src/claude-catalog.ts';
-import {collectClaudeCatalog} from '../src/claude-catalog.ts';
-import {validateBackendModels,validateBackendStartup,type BackendCatalog} from '../src/backend-preflight.ts';
-import type {BackendConfiguration} from '../src/backend-config.ts';
+import {claudeCatalogFrom,CLAUDE_MODELS} from '../src/agents/claude-catalog.ts';
+import {collectClaudeCatalog} from '../src/agents/claude-catalog.ts';
+import {validateBackendModels,validateBackendStartup,type BackendCatalog} from '../src/agents/backend-preflight.ts';
+import type {BackendConfiguration} from '../src/agents/backend-config.ts';
 
 test('the Claude catalog is inference-free metadata: version, login state and the pinned model list',()=>{
  const catalog=claudeCatalogFrom('2.1.332 (Claude Code)\n',JSON.stringify({loggedIn:true,authMethod:'claude.ai'}));
  assert.equal(catalog.cli,'claude');assert.equal(catalog.version,'2.1.332');assert.equal(catalog.authenticated,true);
- assert.deepEqual(catalog.models,CLAUDE_MODELS);
+ const ids=(version:string)=>claudeCatalogFrom(version+' (Claude Code)','{"loggedIn":true}').models.map(model=>model.id);
+ const all=CLAUDE_MODELS.map(model=>model.id);
+ for(const version of ['2.1.354','2.2.0','3.0.0'])assert.deepEqual(ids(version),all,version);
+ // Claude Code before 2.1.354 does not have the 5.6 models, so setup falls back to 5.5 there.
+ for(const version of ['2.1.332','2.1.353','2.0.400'])assert.deepEqual(ids(version),all.filter(id=>!id.endsWith('-5-6')),version);
  assert.ok(catalog.models.some(model=>model.id==='claude-haiku-5-5'&&model.reasoning.includes('low')));
  const signedOut=claudeCatalogFrom('2.1.332 (Claude Code)',JSON.stringify({loggedIn:false}));
  assert.equal(signedOut.authenticated,false);assert.deepEqual(signedOut.models,[]);

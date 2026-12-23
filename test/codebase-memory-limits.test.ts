@@ -7,9 +7,9 @@ import {EventEmitter} from 'node:events';
 import type {spawn} from 'node:child_process';
 import {test,type TestContext} from 'node:test';
 import {admitIndexedCodebaseMemory,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryProviderArgs,inspectCodebaseMemoryGraphs,
- observeCodebaseMemoryProject,pruneCodebaseMemoryGraphs,refreshCodebaseMemoryIndex,retireCodebaseMemoryProject} from '../src/codebase-memory.ts';
-import {DEFAULT_CODEBASE_MEMORY_LIMITS,parseCodebaseMemoryLimits,resolveCodebaseMemoryLimits,killTree,runWithProgress,startupIndexBudgetMs,storedGraphCount} from '../src/codebase-memory-limits.ts';
-import {resolveCodebaseMemoryLimits as resolved} from '../src/codebase-memory-limits.ts';
+ observeCodebaseMemoryProject,pruneCodebaseMemoryGraphs,refreshCodebaseMemoryIndex,retireCodebaseMemoryProject} from '../src/memory/codebase-memory.ts';
+import {DEFAULT_CODEBASE_MEMORY_LIMITS,parseCodebaseMemoryLimits,resolveCodebaseMemoryLimits,killTree,runWithProgress,startupIndexBudgetMs,storedGraphCount} from '../src/memory/codebase-memory-limits.ts';
+import {resolveCodebaseMemoryLimits as resolved} from '../src/memory/codebase-memory-limits.ts';
 
 const scratch=(t:TestContext)=>{const root=mkdtempSync(join(tmpdir(),'hf-cbm-limits-'));t.after(()=>rmSync(root,{recursive:true,force:true}));return root;};
 const envelope=(value:unknown)=>({stdout:JSON.stringify({content:[{type:'text',text:JSON.stringify(value)}]})});

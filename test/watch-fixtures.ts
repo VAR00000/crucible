@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
-import {dashboardView,goalView,type GoalFacts,type Health} from '../src/dashboard-model.ts';
-import {watchObservation} from '../src/watch-events.ts';
+import {dashboardView,goalView,type GoalFacts,type Health} from '../src/dashboard/dashboard-model.ts';
+import {watchObservation} from '../src/superagent/watch-events.ts';
 import {executeFixture,executeFixtureSync} from './fixture-process.ts';
 import {chmodSync,existsSync,mkdtempSync,rmSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import type {TestContext} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {WatchQueue} from '../src/watch-queue.ts';
-import {checkHookSecurity} from '../src/watch-security.ts';
-import {windowsPowerShellEnvironment} from '../src/windows-powershell.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
+import {checkHookSecurity} from '../src/superagent/watch-security.ts';
+import {windowsPowerShellEnvironment} from '../src/platform/windows-powershell.ts';
 
 export const sandboxGroup='S-1-5-32-545'; // BUILTIN\Users serves as a non-privileged group.
 export const administrators='S-1-5-32-544';

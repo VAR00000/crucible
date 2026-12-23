@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
@@ -7,10 +7,10 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {execFileSync,spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {processIdentity} from '../src/process-identity.ts';
-import {inspectWorkerJob} from '../src/windows-job.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
+import {inspectWorkerJob} from '../src/platform/windows-job.ts';
 import {FactoryStore} from '../src/store.ts';
-import {nativeCodexChat,codexResumeSession,publishCodexThread,codexFrontendCommand} from '../src/codex-frontend.ts';
+import {nativeCodexChat,codexResumeSession,publishCodexThread,codexFrontendCommand} from '../src/frontend/codex-frontend.ts';
 
 test('foreground bridge overrides only transport keys and retains native per-server policy',()=>{
  const policy=['-c','mcp_servers.herdr_factory.enabled=false','-c','mcp_servers.herdr_factory.disabled_tools=["factory-answer"]'];
@@ -69,8 +69,8 @@ test('Codex foreground requires the real Herdr PTY before reserving conversation
 
 test('a vanished frontend PID cannot release ownership while its verified kernel job still contains processes',async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-codex-owner-')),job=randomUUID(),script=join(root,'owned.mjs');
- writeFileSync(script,`import {attachWorkerJob} from ${JSON.stringify(new URL('../src/windows-job.ts',import.meta.url).href)};
- import {processIdentity} from ${JSON.stringify(new URL('../src/process-identity.ts',import.meta.url).href)};
+ writeFileSync(script,`import {attachWorkerJob} from ${JSON.stringify(new URL('../src/platform/windows-job.ts',import.meta.url).href)};
+ import {processIdentity} from ${JSON.stringify(new URL('../src/platform/process-identity.ts',import.meta.url).href)};
  attachWorkerJob(${JSON.stringify(job)},process.pid,processIdentity(process.pid));console.log('ready');setInterval(()=>{},1000);`);
  const child=spawn(process.execPath,[script],{windowsHide:true,stdio:['ignore','pipe','pipe']});
  const identity=processIdentity(child.pid!)!;const exited=new Promise(resolve=>child.once('exit',resolve));

@@ -1,10 +1,10 @@
 import {spawn} from 'node:child_process';
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {codebaseMemoryProjectId} from '../../src/codebase-memory.ts';
-import {DEFAULT_CODEBASE_MEMORY_LIMITS} from '../../src/codebase-memory-limits.ts';
-import {previouslyIndexedHead} from '../../src/codebase-memory-hooks.ts';
-import {readRefreshState,reconcileRefreshState,runCommitRefresh,settleBackgroundRefresh,writeInvocationRecord} from '../../src/codebase-memory-refresh.ts';
+import {codebaseMemoryProjectId} from '../../src/memory/codebase-memory.ts';
+import {DEFAULT_CODEBASE_MEMORY_LIMITS} from '../../src/memory/codebase-memory-limits.ts';
+import {previouslyIndexedHead} from '../../src/memory/codebase-memory-hooks.ts';
+import {readRefreshState,reconcileRefreshState,runCommitRefresh,settleBackgroundRefresh,writeInvocationRecord} from '../../src/memory/codebase-memory-refresh.ts';
 
 /*
  * The graph side of a Developer run, for scenarios whose roles are scripted (#71): what the worker's startup, its commit hook and its exit leave

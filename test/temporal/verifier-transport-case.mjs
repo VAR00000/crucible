@@ -12,10 +12,10 @@ import { Client, WorkflowClient } from '@temporalio/client';
 import { Context } from '@temporalio/activity';
 import { DefaultLogger, NativeConnection, Runtime } from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
-import { GitDelivery } from '../../src/git.ts';
-import { HerdrAdapter, readInvocationResult } from '../../src/herdr.ts';
+import { GitDelivery } from '../../src/project/git.ts';
+import { HerdrAdapter, readInvocationResult } from '../../src/agents/herdr.ts';
 import { FactoryStore } from '../../src/store.ts';
-import { routedAssignmentStatus } from '../../src/temporal-assignment-status.ts';
+import { routedAssignmentStatus } from '../../src/work/temporal-assignment-status.ts';
 import * as activities from '../../src/temporal/activities.mjs';
 import { startRoutedAssignment } from '../../src/temporal/assignment-client.ts';
 import { evidenceReferences, matchingEvidenceReferences } from '../../src/temporal/evidence-references.mjs';
@@ -170,7 +170,7 @@ test(`Windows Temporal verifier transport: ${mode}`,
           const method = candidateDuringStartup ? 'target' : 'candidate';
           const movedRepo = candidateDuringStartup ? workspace.path : repo;
           writeFileSync(launcher, `
-            import { GitDelivery } from ${JSON.stringify(new URL('../../src/git.ts', import.meta.url).href)};
+            import { GitDelivery } from ${JSON.stringify(new URL('../../src/project/git.ts', import.meta.url).href)};
             const read = GitDelivery.prototype.${method};
             GitDelivery.prototype.${method} = async function (...args) {
               const result = await read.apply(this, args);
@@ -365,7 +365,7 @@ test(`Windows Temporal verifier transport: ${mode}`,
           // The real Windows wrapper and Job Object still own this process.
           const session = randomUUID(), rollout = join(invocation.directory, 'rollout.jsonl');
           await activities.executeInvocation({ ...local, args: ['--input-type=module', '-e', `
-            import { connectCodex } from ${JSON.stringify(new URL('../../src/codex-connection.ts', import.meta.url).href)};
+            import { connectCodex } from ${JSON.stringify(new URL('../../src/agents/codex-connection.ts', import.meta.url).href)};
             class FixtureSocket extends EventTarget {
               send(text) {
                 const { id, method } = JSON.parse(text);

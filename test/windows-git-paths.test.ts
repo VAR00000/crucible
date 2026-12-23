@@ -6,9 +6,9 @@ import {mkdirSync,mkdtempSync,readFileSync,realpathSync,symlinkSync,writeFileSyn
 import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join,parse,toNamespacedPath} from 'node:path';
-import {GitDelivery} from '../src/git.ts';
-import {findHelperExecutable} from '../src/helper-executable.ts';
-import {installedGit,windowsLongPathWarning} from '../src/windows-long-paths.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {findHelperExecutable} from '../src/platform/helper-executable.ts';
+import {installedGit,windowsLongPathWarning} from '../src/platform/windows-long-paths.ts';
 
 test('the Windows long-path probe reports the exact fixes for disabled settings',()=>{
  const key=String.raw`HKLM\SYSTEM\CurrentControlSet\Control\FileSystem`;

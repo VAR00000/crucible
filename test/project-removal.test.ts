@@ -5,10 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
-import {formatRemovalPreview,previewProjectRemoval,removeProject,RemovalRefused,treeBytes,treeConcurrency} from '../src/project-removal.ts';
-import {hashSuperagentToken} from '../src/superagent-queue.ts';
+import {formatRemovalPreview,previewProjectRemoval,removeProject,RemovalRefused,treeBytes,treeConcurrency} from '../src/install/project-removal.ts';
+import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
 import {FactoryStore} from '../src/store.ts';
-import {WatchQueue} from '../src/watch-queue.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {fixtureGit,limits} from './superagent-fixture.ts';
 import {spawnSync} from 'node:child_process';
 
@@ -211,8 +211,10 @@ test('a worktree and branch of a goal that ran on another repository are removed
   store.registerProject({id:DOOMED,repo:other,target:'main',checks:[]});
   const intake=store.createIntake(DOOMED,'Work elsewhere',{project:{id:DOOMED,repo:other,target:'main',checks:[]},backend:null});
   store.updateIntake(intake.id,intake.revision,{dashboardDismissedAt:new Date().toISOString()});
-  // The project is registered on another repository since: the goal's own capture still names the repository its work ran on.
-  store.registerProject({id:DOOMED,repo,target:'main',checks:[]});
+  // An older release registered the project on another repository since: the goal's own capture still names the repository its work ran on.
+  const database=new DatabaseSync(store.filename);
+  database.prepare('UPDATE projects SET document=? WHERE id=?').run(JSON.stringify({id:DOOMED,repo,target:'main',checks:[]}),DOOMED);
+  database.close();
   assert.equal(store.project(DOOMED).repo,repo);
   assert.equal(store.intake(intake.id).temporalProject?.repo,other);
   const assignment='assignment-elsewhere',branch='factory/'+assignment,path=join(state,'worktrees',assignment,'work');
@@ -341,7 +343,7 @@ test('a worktree that lost its .git file inside another git work tree is reporte
   assert.equal(store.projects().some(item=>item.id===DOOMED),true);
 });
 
-test('a project whose worktrees hold only ignored build output is removed end to end through the dashboard action (public #75)',async t=>{
+test('a project whose worktrees hold only ignored build output is removed end to end (public #75)',async t=>{
   const state=mkdtempSync(join(tmpdir(),'crucible-remove-build-output-'));
   const {git,store,path,branch}=worktreeFixture(t,state,state);
   t.after(()=>rmSync(state,{recursive:true,force:true}));
@@ -355,14 +357,11 @@ test('a project whose worktrees hold only ignored build output is removed end to
   assert.deepEqual(preview.removes.dirty,[]);
   assert.deepEqual(preview.removes.leftovers.map(item=>item.path),[path],'the build output is what stands in the way');
   assert.ok(preview.removes.worktrees[0]!.bytes>0);
-  const {performAction}=await import('../src/dashboard-actions.ts');
-  // The dashboard dialog sends no discard flag until the owner ticks the box: removal is refused and nothing is removed.
-  const refused=await performAction(state,{kind:'remove-project',project:DOOMED,confirm:DOOMED},{busy:()=>undefined});
-  assert.equal(refused.ok,false);
-  assert.match(refused.message,/untracked or ignored files/);
+  // Without the discard flag, removal is refused and nothing is removed.
+  await assert.rejects(removeProject(state,store,DOOMED,{finished:async()=>true}),
+    (error:Error)=>error instanceof RemovalRefused&&/untracked or ignored files/.test(error.message));
   assert.equal(existsSync(join(path,'bin','Debug','App.dll')),true);
-  const done=await performAction(state,{kind:'remove-project',project:DOOMED,confirm:DOOMED,discardUnlanded:true},{busy:()=>undefined});
-  assert.equal(done.ok,true,done.message);
+  await removeProject(state,store,DOOMED,{finished:async()=>true,discardUnlanded:true});
   assert.equal(existsSync(path),false,'the worktree and its build output are gone');
   assert.equal(git('branch','--list',branch).trim(),'');
   const after=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});

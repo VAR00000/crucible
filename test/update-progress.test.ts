@@ -5,7 +5,7 @@ import {closeSync, mkdtempSync, openSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {elapsedText, startHeartbeat} from '../src/update-progress.ts';
+import {elapsedText, startHeartbeat} from '../src/install/update-progress.ts';
 
 test('elapsed time reads as seconds, then minutes and seconds', () => {
   assert.equal(elapsedText(7), '7s');

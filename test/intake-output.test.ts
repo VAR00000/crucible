@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {failedTurn,intakeReplyText,turnReply,writeIntakeReply} from '../src/intake-output.ts';
+import {failedTurn,intakeReplyText,turnReply,writeIntakeReply} from '../src/work/intake-output.ts';
 
 test('the file-based intake reply reads as text for a human, with the full JSON kept in a file',()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-intake-output-'));

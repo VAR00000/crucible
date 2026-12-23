@@ -1,14 +1,14 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync,mkdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,win32} from 'node:path';
-import {CODEX_NETWORK_PROFILE,admitCodexWorkerViewer,prepareCodexThread,persistCodexThread,validateCodexThreadDirectory} from '../src/codex-session.ts';
-import {codexPermissionFingerprint} from '../src/codex-permissions.ts';
-import {codexRoleCommand} from '../src/codex-worker.ts';
+import {CODEX_NETWORK_PROFILE,admitCodexWorkerViewer,prepareCodexThread,persistCodexThread,validateCodexThreadDirectory} from '../src/agents/codex-session.ts';
+import {codexPermissionFingerprint} from '../src/agents/codex-permissions.ts';
+import {codexRoleCommand} from '../src/agents/codex-worker.ts';
 
 test('an authenticated worker can proceed while its viewer is still opening',async()=>{
  const binding={cli:'codex' as const,model:testModel.modelId,reasoning:'low'};
@@ -105,7 +105,8 @@ test('authorized fresh workers select an allowed workspace profile without chang
  await prepareCodexThread(connection,{binding:{cli:'codex',model:testModel.modelId,reasoning:'low'},cwd,prompt:'Delegated coding and checks.',workspace:true});
  const launch=calls.find(call=>call.method==='thread/start')!;
  assert.equal(launch.params.permissions,':workspace');
- assert.deepEqual(launch.params.config.projects,{[win32.resolve(cwd).toLowerCase()]:{trust_level:'trusted'}});
+ // Codex keys trust by canonical path and lower-cases it only on Windows.
+ assert.deepEqual(launch.params.config.projects,{[process.platform==='win32'?win32.resolve(cwd).toLowerCase():cwd]:{trust_level:'trusted'}});
  for(const key of ['approvalPolicy','approvalsReviewer','sandbox','baseInstructions'])assert.equal(Object.hasOwn(launch.params,key),false);
  assert.equal(calls.filter(call=>call.method==='config/read').length,1);
 });
@@ -132,7 +133,8 @@ for(const override of [false,true])test(`an external worker worktree preserves s
  assert.ok(launch);assert.equal(Object.hasOwn(launch,'permissions'),false);assert.deepEqual(launch.config,{model_reasoning_effort:'low'});
 });
 
-for(const policy of ['sandbox','profile','untrusted','extended-path','resumed','denied'])test(`delegated workspace selection preserves native ${policy} restrictions`,async()=>{
+for(const policy of ['sandbox','profile','untrusted','extended-path','resumed','denied'])test(`delegated workspace selection preserves native ${policy} restrictions`,
+ {skip:policy==='extended-path'&&process.platform!=='win32'&&'Extended-length \\\\?\\ paths exist only on Windows'},async()=>{
  let launch:Record<string,any>|undefined;
  const connection={request:async<T>(method:string,params:Record<string,unknown>):Promise<T>=>{
   if(method==='config/read')return {config:{sandbox_mode:policy==='sandbox'?'read-only':null,

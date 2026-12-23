@@ -3,8 +3,8 @@ import {appendFileSync,closeSync,openSync,realpathSync} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {CODEBASE_MEMORY_TOOLS,codebaseMemoryProjectId} from './codebase-memory.ts';
-import {codebaseMemoryLifecyclePath,codebaseMemoryStderrPath,readCodebaseMemoryLifecycle} from './codebase-memory-usage.ts';
+import {CODEBASE_MEMORY_TOOLS,codebaseMemoryProjectId} from './memory/codebase-memory.ts';
+import {codebaseMemoryLifecyclePath,codebaseMemoryStderrPath,readCodebaseMemoryLifecycle} from './memory/codebase-memory-usage.ts';
 
 type Json = Record<string,unknown>;
 type Id = string|number;

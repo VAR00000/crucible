@@ -1,5 +1,5 @@
 import './require-harness.ts';
-import {testModel} from '../src/test-model.ts';
+import {testModel} from '../src/install/test-model.ts';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
@@ -8,9 +8,9 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {promisify} from 'node:util';
 import {FactoryStore} from '../src/store.ts';
-import {GitDelivery} from '../src/git.ts';
-import {backendAgentCommand} from '../src/backend-command.ts';
-import type {BackendConfiguration} from '../src/backend-config.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {backendAgentCommand} from '../src/agents/backend-command.ts';
+import type {BackendConfiguration} from '../src/agents/backend-config.ts';
 
 const execute=promisify(execFile);
 const activities:string='../src/temporal/activities.mjs';

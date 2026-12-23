@@ -6,9 +6,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {GitDelivery} from '../src/git.ts';
-import {openNativeFactory} from '../src/native-tools.ts';
-import {processIdentity} from '../src/process-identity.ts';
+import {GitDelivery} from '../src/project/git.ts';
+import {openNativeFactory} from '../src/frontend/native-tools.ts';
+import {processIdentity} from '../src/platform/process-identity.ts';
 
 async function fixture(){
  const root=mkdtempSync(join(tmpdir(),'hf-publication-')),repo=join(root,'repo'),state=join(root,'state');mkdirSync(repo);mkdirSync(state);const git=new GitDelivery();

@@ -1,0 +1,105 @@
+// One status per ticket (#972): the ticket workflow computes it from its own state and serves it in the `workflowReports`
+// query, so the portal, the watcher and the stall checks read the same words instead of rebuilding them from events.
+// Plain functions only: the workflow bundle imports this module.
+import {MERGE_CONFLICT_STAGE,SENT_BACK_STAGE} from './loop-controller.ts';
+import type {TemporalLifecycleEvent} from './temporal-workflow-reports.ts';
+
+export type StepEvent = Pick<TemporalLifecycleEvent,'stage'|'directory'|'at'|'detail'|'check'>;
+
+/** Who the ticket waits on: a model turn (agent), Crucible's own step, the owner, another ticket or the repository. */
+export type WaitingOn = 'agent'|'crucible'|'owner'|'goal'|null;
+export interface TicketStatus {state:'running'|'waiting';step:string;since?:string;waitingOn:WaitingOn;
+  hold?:{id?:string;kind:string;reason:string}}
+
+const agentStages = new Set(['Working','Submitted','Verifying','Triage','Reviewing ruling','Rejected','GateRejected','Unavailable',
+  MERGE_CONFLICT_STAGE,SENT_BACK_STAGE]);
+
+/** The status of a running ticket: its owner hold first, then a pause, then the step its last lifecycle event names. */
+export function ticketStatus(input:{events:readonly StepEvent[];needs?:{id?:string;kind:string;reason:string};paused:boolean;pausing?:boolean;
+  target:string}):TicketStatus {
+  const {events,needs}=input;
+  if (needs) return {state:'waiting',step:needs.kind==='recheck'?'Waiting for your Re-check':'Waiting for your decision',
+    since:events.findLast(event=>event.stage==='NeedsOwner')?.at,waitingOn:'owner',
+    hold:{...(needs.id?{id:needs.id}:{}),kind:needs.kind,reason:needs.reason}};
+  if (input.pausing) return {state:'waiting',step:'Pausing',waitingOn:'crucible'};
+  if (input.paused) return {state:'waiting',step:'Paused',waitingOn:'owner'};
+  const last = events.at(-1);
+  const {step,since} = currentStep(last?.stage==='Delivered'?undefined:last,attempts(rounds([...events]))-1,input.target);
+  return {state:'running',step,...(since?{since}:{}),
+    waitingOn:last?.stage==='Waiting'?'goal':last&&agentStages.has(last.stage)?'agent':'crucible'};
+}
+
+/** A short title: the first sentence, cut at a word boundary. */
+export function shortTitle(text:string|undefined, limit=72):string {
+  const line = (text??'').trim().split(/\r?\n/)[0]!.replace(/\s+/g,' ').replace(/`/g,'');
+  const sentence = /^(.+?[.!?])(\s|$)/.exec(line)?.[1] ?? line;
+  if (sentence.length<=limit) return sentence.replace(/\.$/,'');
+  return sentence.slice(0,limit-1).replace(/\s+\S*$/,'').replace(/[,;:]$/,'')+'…';
+}
+
+export const leaf = (directory:string) => directory.replace(/[\\/]+$/,'').split(/[\\/]/).at(-1)!;
+
+/**
+ * Splits events into attempts in the order they ran: every new Developer invocation opens one, whatever its directory is
+ * called (`developer-repair-2`, `developer-repair-2-resume-1-…`, `developer-repair-3-resume-2`).
+ */
+export type Round<T extends StepEvent = StepEvent> = T[] & {continued?:true};
+export function rounds<T extends StepEvent>(events:T[]):Round<T>[] {
+  const result:Round<T>[] = [[]];
+  let developer:string|undefined, held = false;
+  for (const event of events) {
+    if (event.stage==='Working' && leaf(event.directory)!==developer) {
+      if (developer!==undefined && result.at(-1)!.length) result.push([]);
+      developer = leaf(event.directory);
+    } else if (held && event.stage!=='Working') {
+      // The workflow resumed after a hold without a new Developer (a Re-check): the same attempt continues in its own part.
+      result.push(Object.assign([] as T[],{continued:true as const}));
+    }
+    held = event.stage==='NeedsOwner';
+    result.at(-1)!.push(event);
+  }
+  return result;
+}
+/** Attempts: rounds that started a Developer, not the parts a Re-check continued. */
+export const attempts = (all:Round<StepEvent>[]) => all.filter(round=>!round.continued).length;
+
+const workspaceWord = (workspace?:string) => workspace==='clean' ? 'clean checkout' : workspace==='developer' ? 'Developer worktree' : '';
+
+export function checkLabel(check:NonNullable<StepEvent['check']>) {
+  const workspace = workspaceWord(check.checkWorkspace);
+  if (check.tier) return check.tier.charAt(0).toUpperCase()+check.tier.slice(1)+' check'+(workspace?' ('+workspace+')':'');
+  return `${check.phase==='integration'?'integration check':'check'} ${check.position} of ${check.total}`;
+}
+
+export function currentStep(event:StepEvent|undefined, round:number, target:string):{step:string; since?:string} {
+  if (!event) return {step:'Starting'};
+  const since = event.check?.startedAt ?? event.at;
+  switch (event.stage) {
+    case 'Working': return {step:round?`Developer repairing (round ${round})`:'Developer working',since};
+    case 'Submitted': return {step:event.detail??'Verifier starting',since};
+    case 'GateRejected': return {step:'Required checks failed; output goes to the Developer',since};
+    case 'Verifying': return {step:'Verifier reviewing',since};
+    case 'Triage': return {step:'Orchestrator triage',since};
+    case 'Verified': return {step:'Checks starting',since};
+    case 'Rejected': return {step:'Verifier rejected; findings go to the Developer',since};
+    case MERGE_CONFLICT_STAGE: return {step:'Merge conflict with the target; the Developer resolves it',since};
+    case SENT_BACK_STAGE: return {step:'Sent back before review; the Developer repairs its submission',since};
+    case 'Unavailable': return {step:'No valid verdict; Factory is deciding the next step',since};
+    case 'Integrating': return {step:`Integrating into ${target}`,since};
+    case 'Waiting': return {step:'Waiting: '+(event.detail?shortTitle(event.detail,120):'a prerequisite'),since};
+    case 'Delivered': return {step:'Delivered',since};
+    case 'Completed': return {step:'Report ready',since};
+  }
+  if (event.check) {
+    const label = checkLabel(event.check);
+    const name = label[0]!.toUpperCase()+label.slice(1);
+    if (event.stage==='Checking') return {step:name+(event.check.startedAt?' running':' queued'),since};
+    if (event.stage==='CheckPassed'){
+      if(event.check.position<event.check.total)return {step:`${name} passed; next check starting`,since};
+      return {step:event.check.tier&&event.check.phase==='candidate'?name+' passed':'Checks passed',since};
+    }
+    if (event.stage==='CheckFailed') return {step:name+' failed; output goes to the Developer',since};
+    if (event.stage==='CheckSuperseded') return {step:name+' superseded; rechecking',since};
+  }
+  return {step:event.stage,since};
+}

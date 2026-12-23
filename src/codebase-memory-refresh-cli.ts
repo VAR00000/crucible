@@ -1,6 +1,6 @@
 import {dirname} from 'node:path';
-import {readMvpHookPolicy} from './mvp-hook.ts';
-import {logRefresh,runCommitRefresh} from './codebase-memory-refresh.ts';
+import {readMvpHookPolicy} from './guard/mvp-hook.ts';
+import {logRefresh,runCommitRefresh} from './memory/codebase-memory-refresh.ts';
 
 // Detached by the PostToolUse hook after a Developer's commit: node codebase-memory-refresh-cli <policy.json>
 const path=process.argv[2];

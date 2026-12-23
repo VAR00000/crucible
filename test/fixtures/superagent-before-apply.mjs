@@ -1,6 +1,6 @@
 import {writeSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
-import {WatchQueue} from '../../src/watch-queue.ts';
+import {WatchQueue} from '../../src/superagent/watch-queue.ts';
 
 const [state,id,operation,run,time]=process.argv.slice(2);
 const queue=new WatchQueue(state,{autoOwnerWake:false});

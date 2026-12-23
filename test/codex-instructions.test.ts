@@ -5,9 +5,9 @@ import {writeFileSync,appendFileSync,renameSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {codexInstructionObserver,codexInstructionBoundary} from '../src/codex-instructions.ts';
-import {observeCodexFactory} from '../src/codex-reports.ts';
-import {captureNativeInput} from '../src/native-journal.ts';
+import {codexInstructionObserver,codexInstructionBoundary} from '../src/agents/codex-instructions.ts';
+import {observeCodexFactory} from '../src/frontend/codex-reports.ts';
+import {captureNativeInput} from '../src/agents/native-journal.ts';
 import {codexInstructionFixture as fixture} from './codex-instruction-fixture.ts';
 
 test('a loaded Codex revision requires native guidance and a canonical response in the observed turn',()=>{

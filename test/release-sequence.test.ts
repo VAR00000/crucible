@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {legacySequenceNote, recordedSetupVersion, releaseSequence} from '../src/release-sequence.ts';
+import {legacySequenceNote, recordedSetupVersion, releaseSequence} from '../src/install/release-sequence.ts';
 
 // The public tag list on 2026-12-12, when #871 reached an owner's install (#875).
 const published = ['v1.0.0','v1.0.1','v1.0.2','v1.1.0','v1.1.1','v1.2.0','v1.2.1','v1.3.0','v1.3.0-canary.20261203','v1.4.0',

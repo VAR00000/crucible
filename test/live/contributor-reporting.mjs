@@ -6,11 +6,11 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {setTimeout} from 'node:timers/promises';
 import {FactoryStore,RUNNER_PROTOCOL} from '../../dist/src/store.js';
-import {HerdrAdapter} from '../../dist/src/herdr.js';
-import {relayWorkerReports} from '../../dist/src/native-notifications.js';
+import {HerdrAdapter} from '../../dist/src/agents/herdr.js';
+import {relayWorkerReports} from '../../dist/src/frontend/native-notifications.js';
 import {rejectedQualityReport} from './contributor-quality.mjs';
 import {assertTestPreferences,assertTestModelTree,requireTestModelSupport,installTestDelegatePolicy} from './model-policy.ts';
-import {defaultHerdrCorePath} from '../../src/herdr-core-path.ts';
+import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
 assert.ok(process.argv[2],'Supply the existing contributor fixture');
 const root=resolve(process.argv[2]),control=JSON.parse(readFileSync(join(root,'control.json'),'utf8'));

@@ -1,4 +1,4 @@
-import {testModel} from '../../src/test-model.ts';
+import {testModel} from '../../src/install/test-model.ts';
 // Opt-in native MCP qualification. Default is model-free; --model adds one test model/Low turn.
 import assert from 'node:assert/strict';
 import {spawn,execFile} from 'node:child_process';
@@ -9,18 +9,18 @@ import {join,resolve} from 'node:path';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {FactoryStore} from '../../src/store.ts';
-import {attachWorkerJob} from '../../src/windows-job.ts';
-import {processIdentity} from '../../src/process-identity.ts';
-import {findCliExecutable} from '../../src/cli-runtime.ts';
-import {connectCodex} from '../../src/codex-connection.ts';
-import {codexSessionModels} from '../../src/codex-model.ts';
-import {readCodexFamily} from '../../src/codex-family.ts';
-import {auditCodexResultReceipts} from '../../src/codex-receipts.ts';
-import {CodexRoleEvents} from '../../src/codex-role-events.ts';
-import {collectCodexRole,codexRoleCommand} from '../../src/codex-worker.ts';
-import {captureInstructions} from '../../src/engineering-skills.ts';
-import {codebaseMemoryProviderArgs,codebaseMemoryProjectId,CODEBASE_MEMORY_SERVER,CODEBASE_MEMORY_TOOLS} from '../../src/codebase-memory.ts';
-import {indexInvocationCodebaseMemory} from '../../src/codebase-memory-hooks.ts';
+import {attachWorkerJob} from '../../src/platform/windows-job.ts';
+import {processIdentity} from '../../src/platform/process-identity.ts';
+import {findCliExecutable} from '../../src/platform/cli-runtime.ts';
+import {connectCodex} from '../../src/agents/codex-connection.ts';
+import {codexSessionModels} from '../../src/agents/codex-model.ts';
+import {readCodexFamily} from '../../src/agents/codex-family.ts';
+import {auditCodexResultReceipts} from '../../src/agents/codex-receipts.ts';
+import {CodexRoleEvents} from '../../src/agents/codex-role-events.ts';
+import {collectCodexRole,codexRoleCommand} from '../../src/agents/codex-worker.ts';
+import {captureInstructions} from '../../src/contracts/engineering-skills.ts';
+import {codebaseMemoryProviderArgs,codebaseMemoryProjectId,CODEBASE_MEMORY_SERVER,CODEBASE_MEMORY_TOOLS} from '../../src/memory/codebase-memory.ts';
+import {indexInvocationCodebaseMemory} from '../../src/memory/codebase-memory-hooks.ts';
 import {writeNativeTestPolicy,verifyNativeTestPolicy} from './codex-test-policy.ts';
 import {probeNativeTestPolicy} from './codex-test-policy.ts';
 
@@ -84,7 +84,7 @@ try{
   const directory=join(root,'invocation');mkdirSync(directory);
   roleManifest={id,directory,cwd:repo,executable,args:roleDisabled?['-c','mcp_servers.herdr_factory.enabled=false']:[],backend,instructions:suppliedInstructions,stdin:'Read-only native resource qualification.'};
   writeFileSync(join(directory,'invocation.json'),JSON.stringify(roleManifest));
-  nativeCommand=roleBuilt?(await import('../../dist/src/codex-worker.js')).codexRoleCommand(roleManifest):codexRoleCommand(roleManifest);
+  nativeCommand=roleBuilt?(await import('../../dist/src/agents/codex-worker.js')).codexRoleCommand(roleManifest):codexRoleCommand(roleManifest);
  }
  const server=spawn(nativeCommand.executable,[...nativeCommand.args,'app-server','--listen','ws://127.0.0.1:0','--ws-auth','capability-token','--ws-token-sha256',hash],
   {cwd:repo,windowsHide:true,stdio:['ignore','pipe','pipe']});

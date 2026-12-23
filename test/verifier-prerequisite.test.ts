@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { readRecoveryEvidence, recoveryEvidence } from '../src/recovery-evidence.ts';
+import { readRecoveryEvidence, recoveryEvidence } from '../src/checks/recovery-evidence.ts';
 import { type Job } from '../src/store.ts';
 
 
