@@ -45,7 +45,22 @@ You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, H
 - **Your superagent runs it for you.** It starts work, follows it and answers what you [allow it to answer](docs/SUPERAGENT.md#what-it-is-allowed-to-do). Everything it does is logged.
 - **It keeps going.** Work survives restarts, crashes and power cuts, and pauses at the [budget](docs/SETTINGS.md#budgets-capacity-and-time) you set.
 
-There is much more, such as phone notifications, architecture rules, issue trackers and checks against real environments: [all features, one line each](docs/FEATURES.md).
+There is much more, such as phone notifications, issue trackers and checks against real environments: [all features, one line each](docs/FEATURES.md).
+
+## Static checks and invariants
+
+Agents forget rules, above all in the tenth feature. In Crucible, your project's rules decide what is delivered. There are two kinds, and you choose both:
+
+- **Static checks** are tools that read the code, such as lint, a type check or a secret scan. They stop what a tool can see, such as a page that talks to the database directly, and they give the same answer every time.
+- **Invariants** are promises in plain words that must always hold, such as "an order total is never negative". The Developer gets them before it builds. The Verifier, a separate agent, must then report on every one that applies to the change.
+
+If a check fails, or an invariant is broken or missing from the report, the work goes back for repair.
+
+**Why both?** Say a new refund feature passes lint and every test, because no test tries a refund. It can still push an order total below zero. The Verifier has the rule in front of it and can send the work back. An agent can miss something too, so the guide shows how to back an invariant with a test.
+
+To add one, tell your superagent: "Add an invariant: an order total is never negative. Back it with a test."
+
+[Which rule belongs where, with examples](docs/RULES-AND-CHECKS.md)
 
 ## How it works
 
@@ -146,6 +161,7 @@ In the picture, each ring is one run. Each piece of a ring is one area of the re
 | Read | To |
 | --- | --- |
 | [Install, update and remove](docs/INSTALL.md) | Set Crucible up, by yourself or with an agent. |
+| [Static checks and invariants](docs/RULES-AND-CHECKS.md) | Choose the rules your project must never break, and set them up. |
 | [Superagents](docs/SUPERAGENT.md) | Decide what your superagent does and may do. |
 | [Dashboard](docs/DASHBOARD.md) | Know what every page and status word means. |
 | [Settings](docs/SETTINGS.md) | Choose checks, models, budgets and limits. |
