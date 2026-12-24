@@ -9,7 +9,7 @@ When Crucible says "Delivered" on something really hard, is it true? To find out
   <img src="images/hard-projects/nine-runs.svg" alt="Three dials, one per project, each with three rings, one per run. A ring has a piece for every area of the request, lit when all hidden checks in it passed.">
 </picture></p>
 
-**The result:** in all nine runs, every hidden check passed. All 102 tickets were delivered, and all 114 areas were right. That is not the same as perfect. Longer searches afterwards found five bugs in the spreadsheets, and in four of the nine runs a reminder to look helped to find a problem. [What went wrong](#what-went-wrong) has the details.
+**The result:** in all nine runs, every hidden check passed, both when Crucible first said "Delivered" and at the end. All 102 tickets were delivered, and all 114 areas were right. That is not the same as perfect. Longer searches afterwards found five bugs in the spreadsheets, and in four of the nine runs a reminder to look helped to find a problem. [What went wrong](#what-went-wrong) has the details.
 
 ## How a run works
 
@@ -195,11 +195,11 @@ This is where the time of that run went:
 | Shared spreadsheet 2 | 12 of 12 | 14 of 14, three small bugs found later | 378 of 378 | 7 | 6.2 hours | 74.3 million, about $44 |
 | Shared spreadsheet 3 | 13 of 13 | 14 of 14, one bug found later | 378 of 378 | 5 | 6.9 hours | 84.1 million, about $45 |
 
-The time runs from the request to the last delivery, with the power cut and the wait for the usage limit. The dollar figure is Crucible's estimate at list prices. The tokens and dollars are lower bounds, because Crucible counted too few tokens for some agents. In the three database runs, at least 5, 3 and 28 million are missing. We have not checked the other runs.
+The time runs from the request to the last delivery, with the power cut and the wait for the usage limit. The dollar figure is Crucible's estimate at list prices. The tokens and dollars are lower bounds, because Crucible counted too few tokens for some agents. The logs show about 57 million more: 28 million in the third database run, 12 million in the third Acorn run and 5 million or less in each of the others. So all nine runs together used about 800 million tokens, not the 741 million recorded. The dollars are not recalculated.
 
 ## What went wrong
 
-No area failed its hidden checks. These things went wrong all the same:
+No area failed its hidden checks. These things went wrong all the same. Where it says that 1.5.1 fixes something, these runs do not prove it, because they used the version before:
 
 - **Known bugs that nobody passed on.** In all three spreadsheet runs, the reviewer's notes about the bugs above did not reach the superagent, so it reported that nothing was missing. Version 1.5.1 passes such notes on.
 - **Lost work that looked busy.** This is the ticket of the second SQL database run that is described above. Crucible started it again and again without success and told nobody. Without the reminder, the run would not have finished. Pausing the work did not help either. In 1.5.1 such a ticket starts again by itself, and it asks the owner when that keeps failing.
