@@ -8,7 +8,7 @@ Crucible records what every agent turn spends and attributes it to the goal, tic
 - The Project page: spend over 7 or 30 days, today against the project and machine limits, and each goal against its limit.
 - `crucible status --json` → `cost`: the same numbers per goal, ticket and repair round.
 
-Each total names runs that finished with **usage unknown** (the provider reported nothing, so the real spend is higher) and runs still **in flight** (not reported yet).
+Each total names runs that finished with **usage unknown** (the provider reported nothing, so the real spend is higher) and runs still **in flight** (not reported yet). A total marked **partly unknown** misses some usage too, for example the last output of a Claude worker that was stopped.
 
 ## Planning within a budget
 

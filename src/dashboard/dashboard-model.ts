@@ -1430,7 +1430,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     }
     if (goal.caseHold && !goal.dismissed && !goal.superseded) return {...base,state:'question',step:goal.caseHold.exhausted?'Acceptance needs your decision':'Acceptance needs your reply',
       since:end,rounds:0,pipeline:front,active:false,needsYou:true,question:goal.caseHold.question,revision:goal.revision,
-      ...(goal.planningError?{reason:`The planning turn after the last answer failed, so the question is still open. ${sentence(goal.planningError)}`,
+      ...(goal.planningError?{reason:`${ANSWER_FAILED} ${goal.planningError}`,
         failedAnswers:(goal.conversation??[]).length-1-(goal.conversation??[]).findLastIndex(message=>message.role==='assistant')}:{}),
       actions:['reply' as const,...(goal.caseOverrideAllowed?['dispatch-as-is' as const]:[]),'discard']};
     if (goal.startWait&&!goal.dismissed) return {...base,state:'waiting',step:`Plan settled; waiting on goal ${goal.startWait.goal} to land`,waitsForGoal:goal.startWait.goal,
@@ -1593,6 +1593,8 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     ...(unreadable?{reason:goal.unavailableReason??'The workflow status could not be read.'}:{})};
 }
 
+/** Opens the reason of an acceptance question whose last answer ended in a failed planning turn; the whole error follows it. */
+const ANSWER_FAILED = 'The planning turn after the last answer failed, so the question is still open.';
 const plain = (text:string|undefined) => (text??'').replace(/\*\*|`/g,'').replace(/\s+/g,' ').trim();
 /** The first sentence, without a leading "Blocked:" or "Blocked after N repair rounds:" the need's kind already says. */
 function sentence(text:string|undefined, limit=200):string {
@@ -1641,7 +1643,7 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
       suggestions:ordered([{label:'Start delivery',action:'start',primary:true,why:'Files the tickets and starts the work as planned.'},
         {label:'Answer',action:'answer',why:'Change the plan before it starts.'},goal.actions.includes('discard')&&{label:'Discard',action:'discard',rare:true}])};
     const quick = (goal.replies??[]).flatMap(word=>REPLIES[word] ? [{...REPLIES[word]!,action:'reply' as const}] : []);
-    return {kind:'question',question:goal.question,summary:goal.pipeline[0]?.state==='failed'?'Planning failed.': (goal.failedAnswers?goal.reason+' ':'')+'The Orchestrator asks: '+sentence(goal.question,220),
+    return {kind:'question',question:goal.question,summary:goal.pipeline[0]?.state==='failed'?'Planning failed.': (goal.failedAnswers?`${ANSWER_FAILED} ${sentence(goal.reason?.slice(ANSWER_FAILED.length))} `:'')+'The Orchestrator asks: '+sentence(goal.question,220),
       suggestions:ordered([...quick.map((item,index)=>index ? item : {...item,primary:true as const}),
         {label:'Answer',action:'answer',why:'Give your own reply.',...(quick.length?{}:{primary:true as const})},
         goal.actions.includes('dispatch-as-is')&&{label:'Dispatch as is',action:'dispatch-as-is',why:'Approve this ticket without a case block.'},

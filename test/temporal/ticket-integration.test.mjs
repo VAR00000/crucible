@@ -49,7 +49,8 @@ const cases={merge:'three overlapping tickets deliver in one integration round',
   reject:'a rejected integration returns each verified ticket to its delivery path',
   'lost-ack':'a settlement timeout and a lost final reply cannot repeat a landed publication',
   'resumed-publication':'settlement recovers the merge published under a resumed invocation',
-  'external-publication':'settlement recognizes a different commit containing every group member',
+  'external-publication':'a merge of the group that somebody else published is verified again for each ticket',
+  'lossy-publication':'work that a merge by somebody else lost is not delivered until it is back on the target',
   pause:'a dashboard pause after offers excludes that ticket from joint publication',
   resume:'a ticket paused during collection can offer again after resume and get a reply',
   cancel:'a ticket cancelled during joint verification is excluded from delivery'};
@@ -80,7 +81,8 @@ for(const [mode,name] of Object.entries(cases))test(name,
   if(!existsSync(temporalFixtureCli(process.cwd())))return t.skip('Temporal fixture CLI is unavailable');
   const fail=mode==='reject';
   const blockedPath=mode==='dirty'?files[0]:mode==='collision'?'joint-addition.txt':undefined;
-  const recovering=['lost-ack','resumed-publication','external-publication'].includes(mode);
+  const external=mode==='external-publication'||mode==='lossy-publication',separate=fail||external;
+  const recovering=external||['lost-ack','resumed-publication'].includes(mode);
   const keys=mode==='pause'||mode==='cancel'?['alpha','gamma']:mode==='resume'||blockedPath?firstWave.slice(0,2):firstWave;
   const authorsStarted=new Set(),draftsReady=Promise.withResolvers();
   const root=mkdtempSync(join(tmpdir(),'hf-int-')),repo=join(root,'repo'),git=new GitDelivery();
@@ -160,14 +162,16 @@ for(const [mode,name] of Object.entries(cases))test(name,
       authorKey.set(author.id,key);
       sourceVerifier.set(review.invocation.id,key);
       return [role(author,String.raw`const key=${JSON.stringify(key)};
-        if(fs.readFileSync(0,'utf8').includes('Repair attempt')){
+        const repairing=fs.readFileSync(0,'utf8').includes('Repair attempt');
+        if(repairing&&fs.existsSync(git('rev-parse','--git-path','MERGE_HEAD'))){
           for(const file of files){
             const lines=[...git('show','HEAD:'+file).split('\n'),...git('show','MERGE_HEAD:'+file).split('\n')];
             fs.writeFileSync(file,[...new Set(lines)].sort().join('\n')+'\n');
           }
         }else for(const file of files)fs.appendFileSync(file,key+'\n');
         git('add','--',...files);git('commit','-m',key);${submitted}`),children,
-      {...review,invocation:role(review.invocation,`${loop}(${JSON.stringify(key)}));${verdict(true,key,[{kind:'wrong-result',note:'Wrong in '+key}])}`)}];
+      {...review,invocation:role(review.invocation,`${mode==='lossy-publication'?`const kept=files.every(file=>fs.readFileSync(file,'utf8').split(/\\r?\\n/).includes(${JSON.stringify(key)}));`:
+        `const kept=true;${loop}(${JSON.stringify(key)}));`}${verdict('kept',key,[{kind:'wrong-result',note:'Wrong in '+key}])}`)}];
     },
     prepareGoalIntegration:async(...args)=>{
       if(mode==='pause'&&!integrations.length){
@@ -240,8 +244,10 @@ for(const [mode,name] of Object.entries(cases))test(name,
         await command('commit','--allow-empty','-m','Target advanced after the interrupted publication');
         return {status:'unavailable',finding:'The resumed publisher lost its completion.'};
       }
-      if(group&&mode==='external-publication'){
-        const candidate=outcome.verification.candidate,tree=await command('rev-parse',candidate+'^{tree}');
+      if(group&&external){
+        // The lossy merge has every ticket's commit as a parent and the work of the first ticket only.
+        const candidate=outcome.verification.candidate;
+        const tree=await command('rev-parse',(mode==='lossy-publication'?review.integrationMembers[0].candidate:candidate)+'^{tree}');
         const parents=[base,...review.integrationMembers.map(member=>member.candidate).reverse()];
         publishedCommit=await command('commit-tree',tree,...parents.flatMap(parent=>['-p',parent]),'-m','An independent merge');
         assert.notEqual(publishedCommit,candidate);
@@ -383,7 +389,7 @@ for(const [mode,name] of Object.entries(cases))test(name,
   const deliveredKeys=keys.filter(key=>mode!=='cancel'||key!=='gamma');
   assert.deepEqual(result.outcomes.map(({key,status})=>[key,status]),keys.map(key=>[key,deliveredKeys.includes(key)?'Delivered':'Blocked']));
   const head=await git.target(project);
-  const deliveredCommit=publishedCommit??head;
+  const deliveredCommit=external?undefined:publishedCommit??head;
   for(const file of files)assert.deepEqual((await command('show',head+':'+file)).split(/\r?\n/).sort(),[...deliveredKeys,'baseline'].sort());
   if(mode==='cancel'){
     assert.ok(publications.every(item=>!item.members?.includes('gamma')));
@@ -391,20 +397,27 @@ for(const [mode,name] of Object.entries(cases))test(name,
   }
   if(mode==='pause'||mode==='resume')return;
   assert.equal(integrations.length,1,'one joint integration attempt');
-  assert.equal(publications.length,fail?3:recovering&&mode!=='lost-ack'?0:1,'tickets do not publish individually after the group landed');
+  assert.equal(publications.length,separate?3:recovering&&mode!=='lost-ack'?0:1,'tickets publish individually only when Crucible did not land the group');
   assert.equal(result.aggregate.pass,true);
   if(!fail){
-    assert.deepEqual(repairs,[]);
+    if(mode==='lossy-publication')assert.ok(repairs.length>=2,'the tickets whose work was lost are repaired');
+    else assert.deepEqual(repairs,[]);
     assert.deepEqual([...new Set(checksOnMerge)].sort(),checkedFiles);
-    if(publications.length)assert.equal(publications[0].base,base);
+    if(publications.length&&!external)assert.equal(publications[0].base,base);
     for(const commit of Object.values(integrations[0].commits))assert.equal(await git.hasCommitAncestor(repo,commit,head),true);
   }
+  const reviewed=new Map();
   for(const receipt of result.outcomes){
     const child=client.workflow.getHandle(receipt.workflowId);
     const outcome=await child.result();
-    assert.equal(outcome.ticketIntegration.state,fail?'fallback':'delivered');
+    assert.equal(outcome.ticketIntegration.state,separate?'fallback':'delivered');
     if(fail)assert.match(outcome.ticketIntegration.reason,/Merged behavior was lost/);
-    else{
+    else if(external){
+      // What each ticket's own review passed is what the ticket delivered, on top of the merge.
+      assert.equal(outcome.delivery.commit,outcome.verification.candidate);
+      reviewed.set(receipt.key,outcome.delivery.commit);
+      assert.equal(await git.hasCommitAncestor(repo,publishedCommit,outcome.delivery.commit),true);
+    }else{
       assert.equal(outcome.verification.candidate,integrations[0].commits[receipt.key]);
       assert.equal(outcome.delivery.commit,deliveredCommit);
       assert.notEqual(outcome.verification.directory,integrations[0].review);
@@ -421,7 +434,9 @@ for(const [mode,name] of Object.entries(cases))test(name,
   },()=>`Ticket settlement incomplete. Still open: ${open.join(', ')||'none'}. Tracker closes: ${closeCalls().length}/${keys.length}.`,testTimeoutMs/2,t.signal);
   assert.equal(bindings.filter(binding=>binding.settlement?.outcome==='Delivered').length,keys.length);
   assert.equal(closeCalls().length,keys.length);
-  if(!fail)for(const binding of bindings){
+  // A ticket closed because of the outside merge would name that merge.
+  if(external)for(const binding of bindings)assert.equal(binding.settlement.commit,reviewed.get(binding.outcome));
+  if(!separate)for(const binding of bindings){
     assert.equal(binding.settlement.commit,deliveredCommit);
     assert.equal(binding.settlement.verifiedCandidate,integrations[0].commits[binding.outcome]);
   }

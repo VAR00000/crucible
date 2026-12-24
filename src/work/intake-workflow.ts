@@ -117,25 +117,35 @@ export const repeatedAnswerLimit=3;
  * How many of the latest rounds repeat the same answer while the plan stays unsettled and each reply asks the owner again.
  * The question's wording does not count: the live Orchestrator rewords it every round. Every round is a full Orchestrator
  * turn, so a superagent that keeps giving the same answer stops and escalates instead of repeating it.
- * An answer whose turn failed is a round too: it leaves the question open with no reply behind it (#1196). So is a request that failed
- * before any question, and is sent again with the same words (#1197).
+ * An answer whose turn failed is no such round: nobody read it (#1199). `failedPlanningAnswers` counts those.
  */
 export function repeatedPlanningRounds(intake:Pick<Intake,'messages'|'ready'>):number{
-  const same=(left:string,right:string)=>left.replace(/\s+/g,' ').trim().toLowerCase()===right.replace(/\s+/g,' ').trim().toLowerCase();
-  const asked=intake.messages.findLastIndex(message=>message.role==='assistant'),failed=intake.messages.slice(asked+1);
-  const messages=intake.messages.slice(0,asked+1),question=messages.at(-1),answer=failed.at(-1)??messages.at(-2);
-  if(intake.ready||answer?.role!=='user'||!failed.length&&(question?.role!=='assistant'||question.ownerPending===false))return 0;
+  const asked=intake.messages.findLastIndex(message=>message.role==='assistant'),question=intake.messages[asked];
+  const answer=intake.messages.at(-1)?.role==='user'?intake.messages.at(-1):intake.messages[asked-1];
+  if(intake.ready||question?.ownerPending===false||answer?.role!=='user'||
+    !intake.messages.slice(asked+1).every(given=>sameAnswer(given.content,answer.content)))return 0;
   let rounds=0;
-  for(const given of failed.reverse()){
-    if(!same(given.content,answer.content))return rounds;
+  for(let index=asked;index>=1;){
+    const asked=intake.messages[index]!,given=intake.messages[index-1]!;
+    if(asked.role!=='assistant'||given.role!=='user'||asked.ownerPending===false||!sameAnswer(given.content,answer.content))break;
     rounds++;
-  }
-  for(let index=messages.length-1;index>=1;index-=2){
-    const asked=messages[index]!,given=messages[index-1]!;
-    if(asked.role!=='assistant'||given.role!=='user'||asked.ownerPending===false||!same(given.content,answer.content))break;
-    rounds++;
+    // The answers before this one had a failed turn, so the question they were given to is further back.
+    for(index--;intake.messages[index]?.role==='user';)index--;
   }
   return rounds;
+}
+
+const sameAnswer=(left:string,right:string)=>left.replace(/\s+/g,' ').trim().toLowerCase()===right.replace(/\s+/g,' ').trim().toLowerCase();
+
+/**
+ * How many of the latest planning turns failed on the same answer (#1196, #1197). At the limit a superagent stops sending that answer by
+ * itself. Other words, such as the owner's, still plan the request again, and the owner's decisions for a round are never limited:
+ * the turn may have failed only because the provider was away (#1199).
+ */
+export function failedPlanningAnswers(intake:Pick<Intake,'messages'|'ready'|'pending'|'lastError'>,answer=intake.messages.at(-1)?.content):number{
+  if(intake.ready||intake.pending||!intake.lastError||answer===undefined)return 0;
+  const failed=intake.messages.slice(intake.messages.findLastIndex(message=>message.role==='assistant')+1);
+  return failed.length-1-failed.findLastIndex(given=>!sameAnswer(given.content,answer));
 }
 
 /**

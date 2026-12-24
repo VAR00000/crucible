@@ -230,6 +230,74 @@ test('a Claude result with several models prices each model from its own breakdo
   'an incomplete breakdown keeps the totals');
 });
 
+const claudeResult=(usage:number[],models:Record<string,number[]>)=>({type:'result',
+ usage:{input_tokens:usage[0],output_tokens:usage[1],cache_read_input_tokens:usage[2],cache_creation_input_tokens:usage[3]},
+ modelUsage:claudeModels(models)});
+const claudeModels=(models:Record<string,number[]>)=>Object.fromEntries(Object.entries(models).map(([model,[input,output,cached,created]])=>
+ [model,{inputTokens:input,outputTokens:output,cacheReadInputTokens:cached,cacheCreationInputTokens:created}]));
+const claudeMessage=(id:string,input:number,parent:string|null=null)=>({type:'assistant',parent_tool_use_id:parent,
+ message:{id,model:'claude-sonnet-5-6',usage:{input_tokens:input,output_tokens:1,cache_read_input_tokens:100,cache_creation_input_tokens:10}}});
+const counts=(usage:ProviderUsage)=>usage.samples().map(({model,input,output,cached,cacheCreation})=>[model,input,output,cached,cacheCreation]);
+
+test('every result of a Claude process counts, with its sub-agents (#1205)',()=>{
+ const usage=new ProviderUsage('claude');
+ usage.beginClaude(0);
+ usage.claude(claudeResult([56,49008,4315332,187629],{'claude-sonnet-5-6':[56,49008,4315332,187629]}),0);
+ // A background command ended after the final answer, so Claude Code ran one more turn.
+ usage.claude(claudeMessage('late',4),0);
+ assert.equal(counts(usage).length,2,'the turn after a result counts while it runs');
+ usage.claude(claudeResult([4,2250,202140,2658],{'claude-sonnet-5-6':[60,51258,4517472,190287]}),0);
+ assert.deepEqual(counts(usage),[['claude-sonnet-5-6',60,51258,4517472,190287]]);
+ usage.claude(claudeMessage('late',4),0);
+ assert.equal(counts(usage).length,1,'a message that a result covers is not counted again');
+ const agents=new ProviderUsage('claude');
+ agents.claude(claudeResult([54,44321,3431598,171588],{'claude-sonnet-5-6':[90,92779,5343644,542658]}),0);
+ assert.deepEqual(counts(agents),[['claude-sonnet-5-6',90,92779,5343644,542658]]);
+ const plain=new ProviderUsage('claude');
+ plain.claude(claudeResult([10,5,100,1],{}),0);
+ plain.claude(claudeResult([2,1,50,0],{}),0);
+ assert.deepEqual(counts(plain),[[undefined,10,5,100,1],[undefined,2,1,50,0]],'without a breakdown the turns add up');
+});
+
+test('a resumed Claude process counts only its own usage, whether or not Claude Code restored the earlier totals (#1205)',()=>{
+ const before=claudeModels({'claude-sonnet-5-6':[100,50,1000,10],'claude-haiku-5-5':[40,20,0,0]});
+ const run=(models:Record<string,number[]>)=>{
+  const usage=new ProviderUsage('claude');
+  usage.beginClaude(1,before);
+  usage.claude(claudeResult([7,3,1200,5],models),1);
+  return counts(usage);
+ };
+ assert.deepEqual(run({'claude-sonnet-5-6':[107,53,2200,15],'claude-haiku-5-5':[40,20,0,0]}),[['claude-sonnet-5-6',7,3,1200,5]]);
+ assert.deepEqual(run({'claude-sonnet-5-6':[7,3,1200,5]}),[['claude-sonnet-5-6',7,3,1200,5]]);
+ // A retry that ends without an answer, such as a connection still down, used nothing.
+ const failed=new ProviderUsage('claude');
+ failed.beginClaude(1,before);
+ failed.claude({type:'assistant',parent_tool_use_id:null,message:{id:'error',model:'<synthetic>',
+  usage:{input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0}}},1);
+ assert.deepEqual(failed.samples(),[{}],'an error message of Claude Code itself is not usage of a model');
+ failed.claude({...claudeResult([0,0,0,0],{}),modelUsage:before},1);
+ assert.deepEqual(counts(failed),[['claude-sonnet-5-6',0,0,0,0],['claude-haiku-5-5',0,0,0,0]]);
+});
+
+test('a Claude worker that is stopped keeps the usage it had shown until then (#1205)',t=>{
+ const state=mkdtempSync(join(tmpdir(),'crucible-stopped-cost-'));
+ const ledger=new CostLedger(join(state,'agent-spend.sqlite'));
+ t.after(()=>{ledger.close();rmSync(state,{recursive:true,force:true});});
+ const scope:CostScope={state,project:'sample',repository:'sample',goal:'goal',role:'developer'};
+ const at='2026-12-10T12:00:00Z',start={scope,provider:'claude' as const,at};
+ // Without a limit there is no admitted row; the first message creates it.
+ const usage=new ProviderUsage('claude',(samples,pending)=>{if(!pending)ledger.observe('run',samples,{},at,undefined,undefined,'claude',start);});
+ usage.beginClaude(0);
+ usage.claude(claudeMessage('one',5),0);
+ usage.claude(claudeMessage('one',5),0);
+ usage.claude(claudeMessage('two',6,'agent'),0);
+ const spend=()=>budgetStatus(ledger,state,[{scope,policy:{}}],at).goals[0]!.spend;
+ assert.deepEqual([spend().tokens,spend().usageStatus,spend().inFlight],[231,'complete',1]);
+ ledger.finishInvocation('run');
+ assert.deepEqual([spend().tokens,spend().usageStatus,spend().costStatus,spend().inFlight],[231,'partly unknown','partly unknown',0],
+  'the output of its last messages was never reported');
+});
+
 test('Claude prices cover dated, long-context and alias model names, and setup can recommend dollar limits',()=>{
  const roles=[{backend:'claude' as const,model:'sonnet'},{backend:'claude' as const,model:'claude-opus-5-5[1m]'},
   {backend:'claude' as const,model:'claude-haiku-4-5-20251001'}];

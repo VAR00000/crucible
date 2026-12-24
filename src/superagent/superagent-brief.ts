@@ -2,7 +2,7 @@ import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {DashboardData} from '../dashboard/dashboard-data.ts';
 import type {DashboardView} from '../dashboard/dashboard-model.ts';
-import {openIntakeQuestion,ownerRound,ownerRoundShape,planningFailed,repeatedAnswerLimit,repeatedPlanningRounds,type OwnerRound} from '../work/intake-workflow.ts';
+import {failedPlanningAnswers,openIntakeQuestion,ownerRound,ownerRoundShape,planningFailed,repeatedAnswerLimit,repeatedPlanningRounds,type OwnerRound} from '../work/intake-workflow.ts';
 import {LESSONS_FILE} from '../checks/lessons.ts';
 import type {SuperagentActor,SuperagentQueue} from './superagent-queue.ts';
 import {FactoryStore} from '../store.ts';
@@ -21,17 +21,21 @@ export const restartReplyShape='The settled plan\'s delivery start ended before 
 export const cancelledStartShape='The owner cancelled this delivery before it started. A superagent does not restart it: ask the owner, or send a new request if the person asks for the work again.';
 
 /** The same answer came back with the same question: another answer repeats a full Orchestrator turn. */
-export const repeatedQuestionShape=`This planning question came back after ${repeatedAnswerLimit} identical answers, and answering it again repeats the same turn. It needs the owner: escalate it with crucible notify escalate <event> --reason "<the question, what was answered and why it did not settle>".`;
+export const repeatedQuestionShape=`This planning question came back after ${repeatedAnswerLimit} identical answers, and answering it again repeats the same turn. It needs the owner: escalate it with crucible notify escalate <event> --as <name> --reason "<the question, what was answered and why it did not settle>".`;
 
 /** The planning turn failed: `goal.question` holds the reasons, and a decision plans the same request again (#1197). */
 export const failedPlanningShape='Planning failed; the brief\'s question gives the reasons. Write {"decision":"<what the Orchestrator should do differently>","reason":"<evidence>"} and use the answer command: it plans the same request again. When the house rules changed, restore the approved files first, or ask the owner to approve the changed rules and send a new request. The owner can discard the draft instead.';
+
+/** Planning failed again and again on the same answer. The way on stays open, but the owner hears of it first (#1199). */
+export const failedAgainShape=(round:boolean)=>`Planning failed ${repeatedAnswerLimit} times or more on the same answer. Tell the owner first, with crucible notify escalate <event> --as <name> --reason "<why it failed>". `+
+  (round?'Send the same ownerDecisions again only once the cause is fixed. ':'The same answer is refused now; answer with what the owner says. ');
 
 /** Planning holds have no offered answers: the superagent writes its reply as a decision. */
 export const planningReplyShape='A planning question offers no answer ids. Write your reply as {"decision":"<reply, such as proceed or start>","reason":"<evidence>"} and use the answer command.';
 
 const quote=(arg:string)=>'"'+arg.replaceAll('"','\\"')+'"';
 
-export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor:SuperagentActor|undefined,view:DashboardView,steering:string[],now=Date.now(),planningAnswer=false,context:{projectFile?:string;repeatedQuestion?:boolean;ownerRound?:OwnerRound;planOnly?:string;planningFailed?:boolean}={}){
+export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor:SuperagentActor|undefined,view:DashboardView,steering:string[],now=Date.now(),planningAnswer=false,context:{projectFile?:string;repeatedQuestion?:boolean;ownerRound?:OwnerRound;planOnly?:string;planningFailed?:boolean;failedAgain?:boolean}={}){
   const {projectFile:registeredFile}=context;
   const {event,hold,holdType,outcome,work,resolution}=superagents.event(id,actor,now);
   if(actor)superagents.markStaleGoalEvent(event,actor.name);
@@ -96,7 +100,7 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
     :(!permissions||permissions.includes('amend')
     ?'For a ruling that is not an offered answer, write {"decision":"<the person\'s ruling>","reason":"<evidence>"} and use the answer command.'
     :`A ruling that is not an offered answer needs the owner's amend grant: crucible superagent permissions ${quote(actor!.name)} --grant amend`)
-    :commands.some(command=>command.startsWith('crucible superagent answer '))&&holdType==='planning'?goal?.deliveryStartNeedsOwner?restartReplyShape:round?(context.planningFailed?'The planning turn that carried the owner\'s decisions failed; the brief\'s question gives the reasons. Read the round again with crucible conversation '+event.goal+suffix+', and send the same ownerDecisions again once the cause is fixed. ':'')+ownerRoundShape(round):context.planningFailed?failedPlanningShape:planningReplyShape:cancelledStart&&holdType==='planning'?cancelledStartShape:repeated?repeatedQuestionShape:holdType==='planning'?context.planOnly??null:null;
+    :commands.some(command=>command.startsWith('crucible superagent answer '))&&holdType==='planning'?goal?.deliveryStartNeedsOwner?restartReplyShape:(actor&&context.failedAgain?failedAgainShape(!!round):'')+(round?(context.planningFailed?'The planning turn that carried the owner\'s decisions failed; the brief\'s question gives the reasons. Read the round again with crucible conversation '+event.goal+suffix+', and send the same ownerDecisions again once the cause is fixed. ':'')+ownerRoundShape(round):context.planningFailed?failedPlanningShape:planningReplyShape):cancelledStart&&holdType==='planning'?cancelledStartShape:repeated?repeatedQuestionShape:holdType==='planning'?context.planOnly??null:null;
   // Ask the Orchestrator needs owner authority: it is a new request (public #63).
   // An open owner round does not offer it: only the owner's decisions answer it, through its hold (public #77).
   if(asOwner&&actionable&&hold&&goal&&!round)
@@ -124,7 +128,7 @@ export async function superagentBrief(state:string,superagents:SuperagentQueue,i
       running:[],needsYou:[],history:[],recent:[],drafts:[]},[]);
   }
   const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
-  let steering:string[]=[],planningAnswer=false,repeatedQuestion=false,failed=false,planOnly:string|undefined,registered:string|undefined,round:OwnerRound|undefined;
+  let steering:string[]=[],planningAnswer=false,repeatedQuestion=false,failed=false,failedAgain=false,planOnly:string|undefined,registered:string|undefined,round:OwnerRound|undefined;
   try{
     const intake=event.goal?store.intakes(event.project).find(item=>item.id===event.goal):undefined;
     if(intake?.ready&&!intake.temporalAdmission)planOnly=planOnlyRefusal(store,actor,intake);
@@ -133,6 +137,7 @@ export async function superagentBrief(state:string,superagents:SuperagentQueue,i
       !intake.temporalAdmission&&!intake.native&&!intake.pending&&(!intake.ready||
         !!actor&&!planOnly&&(holdsAdmittingStartGrant(store,superagents.get(actor.name).startGrants,actor,intake,scope)||ownsProject(superagents,actor.name,intake.project))));
     failed=!!intake&&planningFailed(intake);
+    failedAgain=!!intake&&failedPlanningAnswers(intake)>=repeatedAnswerLimit;
     repeatedQuestion=!!intake&&!intake.dashboardDismissedAt&&!intake.pending&&repeatedPlanningRounds(intake)>=repeatedAnswerLimit;
     const project=intake?.temporalProject??store.projects().find(item=>item.id===event.project);
     if(intake&&!intake.dashboardDismissedAt&&!intake.pending)round=ownerRound(intake);
@@ -144,7 +149,7 @@ export async function superagentBrief(state:string,superagents:SuperagentQueue,i
     const data=new DashboardData(state,ui,'superagent',()=>undefined);
     try {
       const view=await data.refresh(undefined,undefined,{project:event.project,intake:event.goal,readOnly:true});
-      return buildSuperagentBrief(superagents,id,actor,view,steering,Date.now(),planningAnswer,{projectFile:registered,repeatedQuestion,ownerRound:round,planOnly,planningFailed:failed});
+      return buildSuperagentBrief(superagents,id,actor,view,steering,Date.now(),planningAnswer,{projectFile:registered,repeatedQuestion,ownerRound:round,planOnly,planningFailed:failed,failedAgain});
     } finally {data.close();}
   }
   const view={state,at:new Date().toISOString(),build:'',temporalUi:ui,banners:[],projects:[],running:[],needsYou:[],history:[],recent:[],drafts:[]};

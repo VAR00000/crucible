@@ -1425,9 +1425,25 @@ test('a deferred hold shows its reason, and a settled plan waiting on a goal lea
   assert.equal(parked.need?.attention,false);
   assert.equal(parked.need?.superagentHandling,'Deferred: Waits for goal-x (waits for goal goal-x to land)');
   // A failed planning turn is no settled plan: deferred, it stays the owner's to see (#1197).
-  const failed={...view,needsYou:view.needsYou.map(goal=>goal.id==='q3'?{...goal,step:'Planning failed',planningReadbackFailed:true as const}:goal)};
+  const failed={...view,needsYou:view.needsYou.map(goal=>goal.id==='q3'?{...goal,step:'Planning failed',planningReadbackFailed:true as const,actions:['reply','discard'] as typeof goal.actions}:goal)};
   const shown=withSuperagentDashboard(failed,queue.superagents.snapshot()).needsYou.find(goal=>goal.id==='q3')!;
   assert.deepEqual([shown.step,shown.need?.superagentHandling],['Planning failed','Deferred: Waits for goal-x (waits for goal goal-x to land)']);
+  // Nor is an open question, such as the one about acceptance (#1199).
+  const withNeed=(facts:Partial<GoalFacts>)=>{const shown=goalView(goal({id:'q3',project:plan.project,...facts}),now);return {...shown,need:needOf(shown)};};
+  for(const facts of [{caseHold:{key:'k',question:'What counts as acceptance?'}},{lastSpeaker:'assistant' as const,ownerPending:true,lastReply:'CSV or JSON?',turns:[{at:new Date(now).toISOString(),end:new Date(now).toISOString()}]}]){
+    const open=withNeed({admitted:false,outcomes:[],tickets:[],...facts});
+    const kept=withSuperagentDashboard({...view,needsYou:[open]},queue.superagents.snapshot());
+    assert.deepEqual([kept.needsYou.map(item=>item.step),kept.drafts.some(item=>item.id==='q3')],[[open.step],false]);
+    assert.match(kept.needsYou[0]!.need!.superagentHandling!,/^Deferred: /);
+    assert.notEqual(kept.needsYou[0]!.need!.attention,false);
+  }
+  // A delivery start that failed keeps its place too, and says that it was put off.
+  const unstarted=withNeed({admitted:false,outcomes:[],tickets:[],ready:true,
+    deliveryStartProblem:{step:'Delivery could not start',reason:'The worker is unreachable.'}});
+  assert.equal(unstarted.deliveryStartNeedsOwner,true);
+  const put=withSuperagentDashboard({...view,needsYou:[unstarted]},queue.superagents.snapshot()).needsYou[0]!;
+  assert.deepEqual([put.step,put.need?.kind],[unstarted.step,'crucible-fault']);
+  assert.match(put.need!.superagentHandling!,/^Deferred: /);
   // The parked plan is a draft the owner can still open, not a case that needs them.
   const block=projectBlocks(waiting).find(item=>item.id===plan.project)!;
   assert.ok(block.drafts.some(goal=>goal.id==='q3'));
@@ -3992,6 +4008,10 @@ test('an acceptance question whose last answer ended in a failed planning turn s
   assert.ok(asked!.hold);
   assert.deepEqual([again!.hold,third!.hold],[asked!.hold,asked!.hold]);
   assert.match(needOf(failed)!.summary,/^The planning turn after the last answer failed, so the question is still open\. The intake role did not complete successfully\. The Orchestrator asks: What observable result/);
+  // The brief reads the reason, so it carries the whole error; the card keeps the first sentence (#1199).
+  const long=held({planningError:'The CLI is signed out. Run claude auth login in a terminal. Then answer again.',conversation:conversation('JSON')});
+  assert.match(long.reason!,/signed out\. Run claude auth login in a terminal\. Then answer again\.$/);
+  assert.match(needOf(long)!.summary,/still open\. The CLI is signed out\. The Orchestrator asks: /);
 });
 
 test('a question that starts with a number keeps its first sentence on the card (#1197)',()=>{

@@ -6,7 +6,7 @@ import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
-import {goAfterStart,intakeProject,openIntakeQuestion,ownerRound,repeatedPlanningRounds,routeSuggestion} from '../src/work/intake-workflow.ts';
+import {failedPlanningAnswers,goAfterStart,intakeProject,openIntakeQuestion,ownerRound,repeatedPlanningRounds,routeSuggestion} from '../src/work/intake-workflow.ts';
 import {chatMessage} from '../src/superagent/superagent-chat.ts';
 import {planningQuestionNotice} from '../src/superagent/watch-events.ts';
 import {copilotIntakeCommand} from '../src/agents/copilot.ts';
@@ -320,11 +320,20 @@ test('repeated planning rounds count identical answers while the plan stays unse
   assert.equal(rounds(['Yes.','It was delivered.','It was delivered.']),2,'a different answer starts the count again');
   assert.equal(rounds(['It was delivered.','It was delivered.'],true),0,'a settled plan is not asked again');
   assert.equal(repeatedPlanningRounds({ready:false,messages:[user('a'),{...assistant('Done.'),ownerPending:false}]}),0,'no open question');
-  // An answer whose planning turn failed leaves the question open with no reply behind it (#1196).
-  const failed=(...answers:string[])=>repeatedPlanningRounds({ready:false,messages:[user('Add divide'),{...assistant('Which ID?'),ownerPending:true},...answers.map(user)]});
-  assert.equal(failed('It is 7.','it is 7. ','It is 7.'),3,'failed turns count as rounds');
-  assert.equal(failed('It is 8.','It is 7.'),1);
-  assert.equal(repeatedPlanningRounds({ready:false,messages:['Add divide','Again.','again. ','Again.'].map(user)}),3,'also before any question (#1197)');
+  // An answer whose planning turn failed was read by nobody, so it is no round; it has its own count (#1199).
+  const asked=(before:string[],answers:string[])=>({ready:false,pending:false,lastError:'It failed.',messages:[user('Add divide'),{...assistant('Which ID?'),ownerPending:true},
+    ...before.flatMap(answer=>[user(answer),{...assistant('Which ID?'),ownerPending:true}]),...answers.map(user)]});
+  assert.equal(repeatedPlanningRounds(asked([],['It is 7.','it is 7. ','It is 7.'])),0);
+  assert.equal(repeatedPlanningRounds(asked(['It is 7.','It is 7.','It is 7.'],['It is 7.'])),3,'the Orchestrator asked again three times before the failure');
+  assert.equal(repeatedPlanningRounds(asked(['It is 7.','It is 7.','It is 7.'],['It is 8.'])),0,'a different answer');
+  const between=[user('Add divide'),...['It is 7.','It is 7.','It is 7.'].flatMap(answer=>[{...assistant('Which ID?'),ownerPending:true},user(answer),user(answer)]),{...assistant('Which ID?'),ownerPending:true}];
+  assert.equal(repeatedPlanningRounds({ready:false,messages:between}),3,'a failed turn between two rounds does not start the count again');
+  assert.equal(failedPlanningAnswers(asked([],['It is 7.','it is 7. ','It is 7.'])),3);
+  assert.equal(failedPlanningAnswers(asked([],['It is 7.','It is 7.','It is 7.']),'The owner says: try again.'),0,'new words are not that answer');
+  assert.equal(failedPlanningAnswers(asked([],['It is 8.','It is 7.'])),1);
+  assert.equal(failedPlanningAnswers(asked(['It is 7.','It is 7.'],['It is 7.'])),1,'only failed turns count');
+  assert.equal(failedPlanningAnswers({...asked([],['It is 7.']),pending:true}),0,'a turn that still runs has not failed');
+  assert.equal(failedPlanningAnswers({ready:false,pending:false,lastError:'It failed.',messages:['Add divide','Again.','again. ','Again.'].map(user)}),3,'also before any question (#1197)');
 });
 
 // Public #77: a round of a human-facing skill route is the owner's to answer, in full; the event and brief say so.

@@ -20,16 +20,17 @@ export function withSuperagentDashboard(view:DashboardView,superagent:Superagent
     const chats=chatsFor(goal),held=(need:Need):Need=>({...need,chats});
     const goalClaims=claims.filter(row=>row.goal===goal.id),goalDeferrals=deferrals.filter(row=>row.goal===goal.id);
     const matches=(hold:{type:string;id?:string;outcome?:string},need:Need)=>{
-      if(hold.type==='planning')return need.kind==='question';
+      // A delivery start that failed is held by a planning event too.
+      if(hold.type==='planning')return need.kind==='question'||!!goal.deliveryStartNeedsOwner&&need.outcome===undefined;
       if(hold.outcome!==need.outcome)return false;
       if(hold.type==='worker')return need.kind==='approval';
       if(hold.id!==undefined)return hold.id===need.id;
       return ['owner-decision','re-check','re-planning'].includes(need.kind);
     };
-    // A settled plan parked behind another goal waits there as a draft: it is not something the owner must answer now. A request whose
-    // planning failed is no settled plan, so it stays in Needs you (#1197).
+    // A settled plan parked behind another goal waits there as a draft: it is not something the owner must answer now. Only a settled
+    // plan can be started: an open question or a failed planning stays in Needs you (#1197, #1199).
     const planWait=goalDeferrals.find(({hold})=>hold.type==='planning');
-    const waiting=!!planWait&&goal.state==='question'&&goal.needsYou&&!goal.outcomes.length&&!goal.planningReadbackFailed;
+    const waiting=!!planWait&&goal.state==='question'&&goal.needsYou&&!goal.outcomes.length&&goal.actions.includes('start');
     const mark=(unheld:Need):Need=>{
       const need=held(unheld);
       const claimed=goalClaims.find(({hold})=>matches(hold,need));

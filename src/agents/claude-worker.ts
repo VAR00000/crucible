@@ -1,4 +1,4 @@
-import type {ProviderUsage} from './provider-usage.ts';
+import type {ClaudeModelUsage,ProviderUsage} from './provider-usage.ts';
 import {spawn} from 'node:child_process';
 import {closeSync,existsSync,fstatSync,mkdirSync,openSync,readdirSync,readFileSync,readSync,writeFileSync,writeSync} from 'node:fs';
 import {homedir} from 'node:os';
@@ -160,6 +160,21 @@ export function prepareClaudePlugin(invocation:Invocation):string{
  const mvp=prepareMvpHooks(invocation);
  if(mvp){mkdirSync(join(plugin,'hooks'),{recursive:true});writeFileSync(join(plugin,'hooks','hooks.json'),JSON.stringify(mvp.claudeHooks));}
  return plugin;
+}
+
+/**
+ * The totals that `--resume` restores: Claude Code writes them to the transcript as `cost-state` when a process ends by itself,
+ * so after a killed one they are older or absent.
+ */
+export function claudeRestoredUsage(transcript:string,session:string):ClaudeModelUsage|undefined{
+ let text;try{text=readFileSync(transcript,'utf8');}catch{return;}
+ for(const line of text.split('\n').reverse()){
+  if(!line.includes('"cost-state"'))continue;
+  try{
+   const row=JSON.parse(line);
+   if(row.type==='cost-state'&&row.sessionId===session&&row.modelUsage&&typeof row.modelUsage==='object')return row.modelUsage;
+  }catch{/* A half-written line is not a saved state. */}
+ }
 }
 
 export function claudeWorkerArgs(invocation:Invocation,plugin:string,options:{resume?:string}):string[]{
@@ -446,7 +461,7 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
     const held=options.admitFollowUp?.();
     if(held)await held;
    }
-   options.usage?.beginClaude(launches);
+   options.usage?.beginClaude(launches,resumeSession?claudeRestoredUsage(transcript?.path??resume!.path,session):undefined);
    try{return await turn(resumeSession,prompt,launches++);}
    catch(error){
     if(budget||!(error instanceof ProviderLimit))throw error;

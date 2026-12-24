@@ -15,13 +15,13 @@
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A524.12-5FA04E?logo=nodedotjs&logoColor=white" alt="Node.js 24.12 or later">
 </p>
 
-<h3 align="center">Ask your agent in plain words. Crucible plans, builds, reviews, tests and merges the work.</h3>
+<h3 align="center">Describe the work to your agent. Crucible plans, builds, reviews, tests and merges it.</h3>
 
 <p align="center">
   <img src="docs/images/readme/hero.png" alt="A software factory on your machine: a superagent chat reports a delivered ticket that the Verifier accepted and the checks passed, in front of the Crucible dashboard's Now page">
 </p>
 
-Crucible is a software factory that runs on your own machine. You say what you want in your own Claude Code, Codex or Copilot chat. Crucible turns it into tickets, builds each one in its own Git worktree, has a separate agent review it, runs your project's checks on a clean checkout and merges only what passes. You decide what only you can decide.
+Crucible is a software factory that runs on your own machine. You describe the work in your Claude Code, Codex or Copilot chat. Crucible splits it into tickets, builds each one in its own Git worktree, has a separate agent review it, runs your project's checks on a clean checkout and merges only what passes. Decisions about scope and requirements stay with you.
 
 ## Get started
 
@@ -32,39 +32,39 @@ Crucible is a software factory that runs on your own machine. You say what you w
    ```
 
 2. Answer setup's questions. Its defaults install the skill that turns your agent chat into your **superagent**.
-3. Open that chat and ask it to set up a project. It walks you through checks, rules, models, budgets and what it may do on its own.
-4. From then on, ask for work in plain words, and watch it on the dashboard.
+3. Open that chat and ask it to set up a project. It guides you through checks, rules, models, budgets and permissions.
+4. Request work in that chat and follow it on the dashboard.
 
 You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, Herdr, and at least one signed-in agent CLI. The command runs the selected release's build code with your permissions before setup asks any questions; to read the code first, install it [by hand](docs/OPERATING.md#manual-setup). The [installation guide](docs/INSTALL.md) has every step, and you can hand it to an agent.
 
 ## What it does
 
-- **Asks before it builds.** It clears up what is vague, writes down what "done" means and splits a big request into [tickets that fit together](docs/HOW-IT-WORKS.md#how-a-ticket-flows).
-- **One agent builds, another judges.** A separate Verifier reviews every result, on [any mix of models](docs/SETTINGS.md#roles-models-and-personas) you like. Rejected work goes back for repair.
-- **Your checks decide.** Nothing that fails your [tests, lint, coverage or mutation testing](docs/SETTINGS.md#quality-gates-tests-lint-coverage-and-mutation) is delivered.
-- **Your superagent runs it for you.** It starts work, follows it and answers what you [allow it to answer](docs/SUPERAGENT.md#what-it-is-allowed-to-do). Everything it does is logged.
-- **It keeps going.** Work survives restarts, crashes and power cuts, and pauses at the [budget](docs/SETTINGS.md#budgets-capacity-and-time) you set.
+- **Requirements first.** Crucible clarifies open questions, records acceptance criteria and splits large requests into [coordinated tickets](docs/HOW-IT-WORKS.md#how-a-ticket-flows).
+- **Independent review.** A separate Verifier agent reviews every result. You [choose the model for each role](docs/SETTINGS.md#roles-models-and-personas). Rejected work returns to the Developer for repair.
+- **Enforced quality checks.** Nothing that fails your [tests, lint, coverage or mutation testing](docs/SETTINGS.md#quality-gates-tests-lint-coverage-and-mutation) is delivered.
+- **Delegated operation.** Your superagent starts work, monitors it and answers questions [within the permissions you grant](docs/SUPERAGENT.md#what-it-is-allowed-to-do). Its actions are logged.
+- **Durable execution.** Work resumes after restarts, crashes and power cuts, and pauses at the [budget](docs/SETTINGS.md#budgets-capacity-and-time) you set.
 
-There is much more, such as phone notifications, issue trackers and checks against real environments: [all features, one line each](docs/FEATURES.md).
+Crucible also supports phone notifications, issue trackers and checks against real environments. See the [full feature list](docs/FEATURES.md).
 
 ## Static checks and invariants
 
-Agents forget rules, above all in the tenth feature. In Crucible, your project's rules decide what is delivered. There are two kinds, and you choose both:
+AI agents do not reliably follow project rules, especially as a codebase grows. Crucible therefore verifies every change against the rules you define before it is delivered. There are two kinds of rule:
 
-- **Static checks** are tools that read the code, such as lint, a type check or a secret scan. They stop what a tool can see, such as a page that talks to the database directly, and they give the same answer every time.
-- **Invariants** are promises in plain words that must always hold, such as "an order total is never negative". The Developer gets them before it builds. The Verifier, a separate agent, must then report on every one that applies to the change.
+- **Static checks** are tools that analyze the code without running it, such as linters, type checkers and secret scanners. They give the same result every time and suit rules that a tool can detect, such as "pages never access the database directly".
+- **Invariants** are written requirements that must always hold, such as "an order total is never negative". The Developer agent receives them before it starts. The Verifier must then report on each one that applies to the change.
 
-If a check fails, or an invariant is broken or missing from the report, the work goes back for repair.
+If a check fails, or an invariant is violated or missing from the report, the work returns for repair.
 
-**Why both?** Say a new refund feature passes lint and every test, because no test tries a refund. It can still push an order total below zero. The Verifier has the rule in front of it and can send the work back. An agent can miss something too, so the guide shows how to back an invariant with a test.
+The two complement each other. For example, a new refund feature can pass linting and all existing tests and still allow a negative order total, because no test covers refunds. The Verifier reviews the change against the invariant and can reject it. Because an agent's review can also miss a defect, we recommend a test for each invariant where possible.
 
-To add one, tell your superagent: "Add an invariant: an order total is never negative. Back it with a test."
+To add an invariant, ask your superagent: "Add an invariant: an order total is never negative. Back it with a test."
 
-[Which rule belongs where, with examples](docs/RULES-AND-CHECKS.md)
+[How to choose between checks and invariants, with examples](docs/RULES-AND-CHECKS.md)
 
 ## How it works
 
-Orange is your side, grey is Crucible itself, blue is the work of its AI agents and green is your repository.
+Orange marks what you use, grey Crucible's own components, blue its AI agents and green your repository.
 
 ```mermaid
 ---
@@ -129,42 +129,42 @@ flowchart TB
 
 ![The Now page: counters for Needs you, Work in progress, Up next and Delivered, then the tickets that need you with the chat to answer in, what happened since you last looked, and the work in progress](docs/images/dashboard-now.png)
 
-The dashboard shows what runs, what was delivered, what it cost and what waits for you, on your computer and [on your phone](docs/DASHBOARD.md#on-your-phone). You answer in your superagent chat. [Tour of the dashboard](docs/DASHBOARD.md)
+The dashboard shows work in progress, deliveries, costs and open questions, on your computer and [on your phone](docs/DASHBOARD.md#on-your-phone). You answer in your superagent chat. [Tour of the dashboard](docs/DASHBOARD.md)
 
 ## Tested on hard projects
 
-When Crucible says that something is "Delivered", can you rely on it? To find out, we gave it three projects that are hard even for experienced developers:
+How reliable is the status "Delivered"? We tested Crucible on three projects that are demanding even for experienced developers:
 
 - **Acorn parser:** a deep change inside a widely used JavaScript library.
 - **SQL database:** a small database of its own, from an empty folder.
 - **Shared spreadsheet:** several people edit one sheet at once, also offline.
 
-Crucible builds each project three times, from one written request, with nobody there to answer questions. On the way we cut the power for ten minutes and ask for one thing more. Only when it says "Delivered" do we test the result, with hundreds of checks that it never saw.
+Crucible built each project three times from one written request, without anyone answering questions. Each run included a simulated ten-minute power cut and one change request. After delivery, we graded the result with hundreds of checks that Crucible had not seen.
 
-**Eight of the nine runs are graded so far, and every check passed in all eight.** Longer searches afterwards still found five bugs in the spreadsheets.
+**In all nine runs, every check passed.** Extended testing afterwards found five bugs in the spreadsheet runs.
 
-In the picture, each ring is one run. Each piece of a ring is one area of the request, such as "undo", and it is green when all checks for that area passed.
+In the chart, each ring is one run and each segment is one area of the request, such as "undo". A segment is green when all checks for that area passed.
 
 <p><picture>
   <source media="(max-width: 600px)" srcset="docs/images/hard-projects/nine-runs-phone.svg">
   <img src="docs/images/hard-projects/nine-runs.svg" alt="Three dials, one per project: the Acorn parser, a SQL database and a shared spreadsheet. Each has a ring per run with a piece for every area of the request, lit when all hidden checks in it passed.">
 </picture></p>
 
-[See the projects, every result and what went wrong](docs/HARD-PROJECTS.md)
+[Projects, detailed results and known problems](docs/HARD-PROJECTS.md)
 
 ## Releases
 
-**Stable** is the tested release that setup installs. **Canary** gets fixes and features first, often the same day. Switch any time with `crucible update --channel canary` or `--channel stable`. [How the channels differ](docs/OPERATING.md#stable-and-canary-releases) · [Changelog](CHANGELOG.md)
+**Stable** is the tested release that setup installs. **Canary** gets fixes and features first, often the same day. Switch at any time with `crucible update --channel canary` or `--channel stable`. [How the channels differ](docs/OPERATING.md#stable-and-canary-releases) · [Changelog](CHANGELOG.md)
 
 ## Documentation
 
 | Read | To |
 | --- | --- |
-| [Install, update and remove](docs/INSTALL.md) | Set Crucible up, by yourself or with an agent. |
-| [Static checks and invariants](docs/RULES-AND-CHECKS.md) | Choose the rules your project must never break, and set them up. |
-| [Superagents](docs/SUPERAGENT.md) | Decide what your superagent does and may do. |
+| [Install, update and remove](docs/INSTALL.md) | Set up Crucible, manually or with an agent. |
+| [Static checks and invariants](docs/RULES-AND-CHECKS.md) | Define and enforce the rules of your project. |
+| [Superagents](docs/SUPERAGENT.md) | Configure your superagent's tasks and permissions. |
 | [Schedule work](docs/SCHEDULING.md) | Set a recurring or one-time reminder and check what the agent did. |
-| [Dashboard](docs/DASHBOARD.md) | Know what every page and status word means. |
+| [Dashboard](docs/DASHBOARD.md) | Look up every page and status. |
 | [Settings](docs/SETTINGS.md) | Choose checks, models, budgets and limits. |
 | [Worked example](docs/WORKFLOW-EXAMPLE.md) | Follow one real feature from the request to the delivered commit, with pictures. |
 | [All documents](docs/README.md) | Find the rest, with the full command and configuration reference. |

@@ -18,7 +18,7 @@ import {FactoryStore,type Intake} from '../src/store.ts';
 import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
 import {ensureTemporalRoute} from '../src/project/temporal-route.ts';
 import {failedPlanningNotice,planningQuestionNotice,planningWatchHold} from '../src/superagent/watch-events.ts';
-import {ownerRound,planningFailed} from '../src/work/intake-workflow.ts';
+import {failedPlanningAnswers,ownerDecisionsReply,ownerRound,planningFailed} from '../src/work/intake-workflow.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {cliDouble,fixture,fixtureGit,limits} from './superagent-fixture.ts';
 
@@ -1485,22 +1485,43 @@ test('an owner-round planning hold takes a superagent answer only with the owner
   assert.equal(f.store.intake(again.held.id).messages.length,failed.messages.length,'nothing reached the Orchestrator');
   // So does an ordinary round, whose failed turn has its own event (#1197).
   const plain=asked('Plan the archive with grill-with-docs.');
+  // The same decisions failed three times during an outage. No Orchestrator read them, so they may be sent again (#1199).
+  const ownerDecisions=[1,2,3].map(question=>({question,decision:'As recommended.'})),relayed={role:'user' as const,content:ownerDecisionsReply(ownerDecisions,f.name)};
   const broken=f.store.updateIntake(plain.held.id,plain.held.revision,{lastError:'The intake role did not complete successfully',planningReadbackFailureRevision:plain.held.revision+1,
-    messages:[...plain.held.messages,{role:'user',content:'Q1: No.'}]});
+    messages:[...plain.held.messages,relayed,relayed,relayed]});
+  assert.equal(failedPlanningAnswers(broken),3);
   f.queue.observe({time:new Date().toISOString(),complete:true,active:[broken.id],uncertain:[],candidates:[failedPlanningNotice(broken.id,broken.project,broken.revision,ownerRound(broken))]});
   const reopened=f.queue.superagents.snapshot().events.find(item=>item.event.goal===broken.id&&item.status!=='handled'&&item.event.id!==plain.event)!.event;
   assert.deepEqual([reopened.route,reopened.audience],['grill-with-docs','owner']);
   assert.equal(f.run(['superagent','claim',reopened.id],f.name).status,0);
-  assert.match(JSON.parse(f.run(['superagent','brief',reopened.id,'--json'],f.name).stdout).ruling,/^The planning turn that carried the owner's decisions failed/);
+  assert.match(JSON.parse(f.run(['superagent','brief',reopened.id,'--json'],f.name).stdout).ruling,/^Planning failed 3 times[^\n]*Tell the owner first[^\n]*only once the cause is fixed\. The planning turn that carried the owner's decisions failed/);
   for(const args of [['superagent','answer',reopened.id,around,'--json'],['intake',f.config,continuation,broken.id,'--json']]){
     const result=f.run(args,f.name);
     assert.equal(result.status,1,result.stdout);
     assert.match(result.stderr,/owner's own decision for each question/);
   }
-  writeFileSync(around,JSON.stringify({ownerDecisions:[1,2,3].map(question=>({question,decision:'As recommended.'})),reason:'The owner decided each question.'}));
+  writeFileSync(around,JSON.stringify({ownerDecisions,reason:'The owner decided each question.'}));
   assert.equal(f.run(['superagent','claim',reopened.id],f.name).status,0);
   const resent=f.run(['superagent','answer',reopened.id,around,'--json'],f.name);
   assert.equal(resent.status,0,resent.stderr);
+  // Any other request stops the same answer after three failures, and takes the owner's words in its place.
+  const draft=f.store.createIntake(f.original.id,'Use JSON.',{project:loadProject(f.config),backend:null}),tries=Array.from({length:3},()=>({role:'user' as const,content:'Plan it again.'}));
+  const stuck=f.store.updateIntake(draft.id,draft.revision,{pending:false,lastError:'The provider refused.',planningReadbackFailureRevision:draft.revision+1,messages:[...draft.messages,...tries]});
+  f.queue.observe({time:new Date().toISOString(),complete:true,active:[stuck.id],uncertain:[],candidates:[failedPlanningNotice(stuck.id,stuck.project,stuck.revision)]});
+  const failedEvent=f.queue.superagents.snapshot().events.find(item=>item.event.goal===stuck.id)!.event.id;
+  const send=(decision:string)=>{
+    writeFileSync(around,JSON.stringify({decision,reason:'The failure is over.'}));
+    assert.equal(f.run(['superagent','claim',failedEvent],f.name).status,0);
+    return f.run(['superagent','answer',failedEvent,around,'--json'],f.name);
+  };
+  const same=send('plan it again. ');
+  assert.equal(same.status,1,same.stdout);
+  assert.match(same.stderr,/Planning failed 3 times on this same answer/);
+  const told=JSON.parse(f.run(['superagent','brief',failedEvent,'--json'],f.name).stdout);
+  assert.match(told.ruling,/^Planning failed 3 times[^\n]*answer with what the owner says/);
+  assert.ok(told.commands.some((command:string)=>command.startsWith('crucible superagent answer ')));
+  const words=send('The owner says: the provider is back, plan it again.');
+  assert.equal(words.status,0,words.stderr);
   // The owner's own answer needs no attestation.
   const owned=asked('Plan the import with grill-with-docs.');
   const file=join(f.state,'owner.json');

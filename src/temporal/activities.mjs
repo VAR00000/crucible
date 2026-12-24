@@ -735,25 +735,24 @@ function readIntegrationPublication(directory,workflowId){
   }catch(error){if(error.code!=='ENOENT')throw error;}
 }
 
-// Reconcile a lost acknowledgement against the target ref. Joint publication can also be proved by ancestry.
-async function landedPublication(git,project,commit,members){
+// Reconcile a lost acknowledgement against the target ref. Only the reserved, verified commit proves a publication. The tickets' own
+// commits prove nothing: somebody else's merge can have them all as ancestors and still have lost their work (#1200).
+async function landedPublication(git,project,commit,{advanced=false}={}){
   const target=await git.target(project);
   if(target===commit)return commit;
-  if(!members)return;
-  const contains=candidate=>git.hasCommitAncestor(project.repo,candidate,target,{strict:true});
-  if(commit&&await contains(commit))return commit;
-  if(members.length&&(await Promise.all(members.map(member=>contains(member.candidate)))).every(Boolean))return target;
+  // The target can have moved on since a joint publication landed. Known limit: this commit counts too when somebody else merged it
+  // between its reservation and its publication, which normally lie moments apart.
+  if(advanced&&commit&&await git.hasCommitAncestor(project.repo,commit,target,{strict:true}))return commit;
 }
 
 // The publication worker shares this write lock. Sealing also fences a late publisher.
-async function sealIntegrationPublication(lock,git,project,directory,workflowId,reservation,members){
+async function sealIntegrationPublication(lock,git,project,directory,workflowId,reservation){
   const previous=readIntegrationPublication(directory,workflowId);
   let delivery=previous?.delivery;
   if(!delivery){
     const effect=reservation?.effect;
-    const policyHash=reservation?.integration?.policyHash??members?.[0]?.policyHash;
-    const base=effect?.base??members?.[0]?.base;
-    const commit=policyHash&&await landedPublication(git,project,effect?.candidate,members??[]);
+    const policyHash=reservation?.integration?.policyHash,base=effect?.base;
+    const commit=policyHash&&await landedPublication(git,project,effect?.candidate,{advanced:true});
     if(commit){
       const commits=base&&await git.hasCommitAncestor(project.repo,base,commit)
         ?await publicationCommits(git,project,base,commit):undefined;
@@ -785,7 +784,7 @@ export async function settleIntegrationPublication({manifest,identity,group,memb
   const own=reservation?.effect?.kind==='temporal-delivery'&&reservation.integration?.workflowId===group.workflowId&&
     (group.pausableDeadline?reservation.integration.settlementDirectory===group.settlementDirectory:
       reservation.integration.expiresAt===group.expiresAt);
-  const delivery=await sealIntegrationPublication(lock,git,project,directory,group.workflowId,own?reservation:undefined,members);
+  const delivery=await sealIntegrationPublication(lock,git,project,directory,group.workflowId,own?reservation:undefined);
   lock.exec('COMMIT');
   if(delivery)closePublishedTickets({project,temporalRoute:route,ticket:{intake:intake.id},integrationMembers:members},
     delivery.commit,undefined,{directory},undefined,delivery.commits);
@@ -1041,7 +1040,10 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       const reconciliation=join(owner.directory,'publication-reconciliation.json');
       writeFileSync(reconciliation,JSON.stringify({candidate,base,policyHash:current.policyHash,
         publication:previous,observation:observed,checks:outcome.checks,integrationChecks:outcome.integrationChecks,verification:verdict},null,2));
-      clearPublication(lock,reservation);lock.exec('COMMIT');
+      // Settlement finds a landed group by its reservation or by this record.
+      if(group)await sealIntegrationPublication(lock,git,project,group.settlementDirectory??owner.directory,group.workflowId,reservation);
+      else clearPublication(lock,reservation);
+      lock.exec('COMMIT');
       closePublishedTickets(review,candidate,verifier,owner,outcome.followUps,commits);
       return {status:'delivered',commit:candidate,base,commits,policyHash:current.policyHash,reconciliation};
     }

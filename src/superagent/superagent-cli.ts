@@ -19,7 +19,7 @@ import {acceptClaudeInbound,claudeInboundWarning,readClaudeInbound} from '../age
 import {setTimeout as delay} from 'node:timers/promises';
 import {deliveryCancelledBeforeStart} from '../project/delivery-start.ts';
 import {answeredQuestion,askedMessageIndex,goAfterStart,intakeProject,openIntakeQuestion,ownerDecisionsReply,ownerRound,ownerRoundQuestions,ownerRoundRefusal,ownerRoundShape,
-  planningFailed,repeatedAnswerLimit,repeatedPlanningRounds,unissuedStart} from '../work/intake-workflow.ts';
+  failedPlanningAnswers,planningFailed,repeatedAnswerLimit,repeatedPlanningRounds,unissuedStart} from '../work/intake-workflow.ts';
 import {splitList,unknownListItem} from '../platform/option-list.ts';
 import {reportOutput} from '../platform/report-output.ts';
 import {grantProjectStart,holdsAdmittingStartGrant,ownerOnlyAnswerRefusal,ownsProject,planOnlyRefusal,registeredProjectFor,staleChangeText,startGrantFreshness,type ProjectStartGrant} from './superagent-start.ts';
@@ -489,6 +489,8 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
     if(refusal)throw new SuperagentDecisionRefused(refusal);
     if(capped&&!parent.pending&&repeatedPlanningRounds(parent)>=repeatedAnswerLimit)
       throw new SuperagentDecisionRefused(`The same question came back after ${repeatedAnswerLimit} identical answers. It needs the owner: escalate it with crucible notify escalate instead of answering again.`);
+    if(capped&&!round&&failedPlanningAnswers(parent,decision.decision)>=repeatedAnswerLimit)
+      throw new SuperagentDecisionRefused(`Planning failed ${repeatedAnswerLimit} times on this same answer. Escalate it with crucible notify escalate, then answer with what the owner says.`);
     // A settled plan waits for the go-ahead. The start grant that admitted the request gives it, like the owner (#824).
     if(!continuing&&parent.ready&&!start)
       throw new SuperagentDecisionRefused('Starting this plan needs the owner’s approval: only the start grant that admitted the request may start it.');

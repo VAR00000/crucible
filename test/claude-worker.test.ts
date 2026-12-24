@@ -238,6 +238,18 @@ test('a usage limit waits for the stated reset and continues the same session in
  assert.match(resumed.stdin,/usage limit has reset/);
 });
 
+test('a resumed role counts only its own usage, though Claude Code reports the whole session (#1205)',async()=>{
+ const own=[{input:7,output:2,cached:0,cacheCreation:1,model:'claude-haiku-5-5'}];
+ const first=fixture(),usage=new ProviderUsage('claude');
+ await run(first,'cost-state',undefined,undefined,usage);
+ assert.deepEqual(usage.samples(),own);
+ const path=claudeTranscriptPath(first.invocation.id,first.invocation.cwd,{CLAUDE_CONFIG_DIR:first.config});
+ const second=fixture('developer',{nativeResume:{provider:'claude',session:first.invocation.id,path} as Invocation['nativeResume'],
+  stdin:'ROLE PROMPT'},{cwd:first.invocation.cwd,config:first.config}),resumed=new ProviderUsage('claude');
+ await run(second,'cost-state',undefined,undefined,resumed);
+ assert.deepEqual(resumed.samples(),own);
+});
+
 test('a ticket whose worker loses the connection waits, tries again and goes on in the same session (#1109)',async()=>{
  const f=fixture(),waited:number[]=[],waits:{offline?:boolean;reason:string;attempt:number}[]=[];
  await run(f,'offline',async ms=>{waited.push(ms);waits.push(f.records.get('provider-wait') as typeof waits[number]);});
