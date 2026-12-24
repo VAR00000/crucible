@@ -2,7 +2,7 @@
 
 [Back to README](../README.md#tested-on-hard-projects)
 
-When Crucible says "Delivered" on something really hard, is it true? To find out, it builds three difficult projects, each three times from the same start. Then its results are graded with checks that it never saw. Five of the nine runs are graded so far. The others are added here as they finish, failures included.
+When Crucible says "Delivered" on something really hard, is it true? To find out, it builds three difficult projects, each three times from the same start. Then its results are graded with checks that it never saw. Six of the nine runs are graded so far. The others are added here as they finish, failures included.
 
 <p><picture>
   <source media="(max-width: 600px)" srcset="images/hard-projects/nine-runs-phone.svg">
@@ -107,6 +107,15 @@ The review of the whole request sent it back once. It had found a real bug befor
   <img src="images/hard-projects/tickets-tarn.svg" alt="The 14 tickets of the first SQL database run on a time line of six and three quarter hours, with building, review, the one time that review sent work back, the power cut and the usage limit">
 </picture></p>
 
+**The second run** also ended with every check right, but it needed a push. The power cut hit one ticket in its first half second, and Crucible did not notice that this work was lost. The other tickets went on, but this one showed "working" for 41 minutes, until the superagent got its reminder to look. It cancelled the ticket and ordered it again, together with the seven that waited for it. The run cost about 1.6 times as much as the first one.
+
+<p><picture>
+  <source media="(max-width: 600px)" srcset="images/hard-projects/tickets-tarn-2-phone.svg">
+  <img src="images/hard-projects/tickets-tarn-2.svg" alt="The 18 tickets of the second SQL database run on a time line of eleven and a half hours, with building, review, the three times that review sent work back, the power cut and two usage limits">
+</picture></p>
+
+Review sent back three tickets, each for a real fault. A longer search on the finished database, with 720 random databases compared with SQLite, 150 kills and 4,800 simulated crashes, found nothing wrong.
+
 ## A shared spreadsheet that works offline
 
 Like a small Google Sheets: several people edit at once, also without a connection, with formulas, undo and view-only users. No library for shared editing, formulas or grids was allowed.
@@ -155,7 +164,8 @@ This is where the time of that run went:
 | Acorn 2 | 4 of 4 | 12 of 12 | 4,171 of 4,171 | 1 | 12.5 hours | 65.0 million, about $20 |
 | Acorn 3 | running | | | | | |
 | SQL database 1 | 14 of 14 | 12 of 12 | 223 of 223 | 1 | 6.7 hours | 75.2 million, about $41 |
-| SQL database 2 | running | | | | | |
+| SQL database 2 | 18 of 18 | 12 of 12 | 223 of 223 | 3 | 11.5 hours | 130.2 million, about $66 |
+| SQL database 3 | running | | | | | |
 | Shared spreadsheet 1 | 12 of 12 | 14 of 14, one bug found later | 378 of 378 | 6 | 6.6 hours | 72.0 million, about $38 |
 | Shared spreadsheet 2 | 12 of 12 | 14 of 14, three small bugs found later | 378 of 378 | 7 | 6.2 hours | 74.3 million, about $44 |
 | Shared spreadsheet 3 | running | | | | | |
@@ -164,15 +174,16 @@ The time runs from the request to the last delivery, with the power cut and the 
 
 ## What went wrong
 
-So far, with five of the nine runs graded:
+So far, with six of the nine runs graded:
 
 - **Known bugs that nobody passed on.** In both spreadsheet runs, the reviewer's notes about the bugs above did not reach the superagent, so it reported that nothing was missing. The next version, 1.5.1, passes such notes on.
+- **Lost work that looked busy.** This is the ticket of the second SQL database run that is described above. Crucible started it again and again without success and told nobody. Without the reminder, the run would not have finished. Pausing the work did not help either. In 1.5.1 such a ticket starts again by itself, and it asks the owner when that keeps failing.
 - **A limit met by a trick.** In the second Acorn run, the builder changed how the finished file is made, so that comments were cut from it. That hid that the file was too large. The superagent noticed it when it got a reminder to look, and had it undone. We do not know whether the review would have caught it.
-- **Hours spent on speed.** That run needed four rounds of repair to meet the limits for speed and size, before any review. Its last ticket then spent an hour and a half on a limit that it missed by less than the test machine can measure.
+- **Hours spent on speed.** The same Acorn run needed four rounds of repair to meet the limits for speed and size, before any review. Its last ticket then spent an hour and a half on a limit that it missed by less than the test machine can measure.
 - **A review that did not start again by itself.** In the first SQL database run, the account's usage limit and then a stop of the whole machine hit during the last review of the whole request. The builders go on by themselves after that. This review asked the owner instead, although there was nothing to decide, and the superagent chat had to start it again. In 1.5.1 it starts by itself.
 - **Agents that could not stop their own hung commands.** In the first spreadsheet run, four finished reviews waited about ten minutes each for a command that the reviewer itself wanted to end, about 45 minutes in all. The result was not affected. In 1.5.1 they can stop them.
-- **Mistakes in our own checks.** As first written, 40 of 218 checks failed for the database, 7 of 378 for the first spreadsheet, 2 of 378 for the second and 2 of 4,086 for Acorn. They asked for things that the request does not list, most of them one option for indexes, which the database rightly refused. Every correction was compared with the request, and the whole result was graded again.
-- **The usage limit.** The account reached it twice, and the test machines were stopped at the same time. We started them again after the reset. The first time cost the runs that were under way about 25 minutes, the second time about two and a half hours. Apart from the review above, they went on by themselves where they had stopped.
+- **Mistakes in our own checks.** As first written, 40 of 218 checks failed for the first database, 2 of 218 for the second, 7 of 378 for the first spreadsheet, 2 of 378 for the second spreadsheet and 2 of 4,086 for Acorn. They asked for things that the request does not list, most of them one option for indexes, which the database rightly refused. Every correction was compared with the request, and the whole result was graded again.
+- **The usage limit.** The account has reached it three times so far, and the test machines were stopped at the same time. We started them again after the reset. The first time cost the runs that were under way about 25 minutes, the second time about two and a half hours, the third time about an hour and a half. Apart from the review above, they went on by themselves where they had stopped.
 
 The full list, with every failed area, follows when all nine runs are graded.
 
