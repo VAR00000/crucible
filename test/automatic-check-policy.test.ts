@@ -10,7 +10,7 @@ import {test,type TestContext} from 'node:test';
 import {GitDelivery} from '../src/project/git.ts';
 import type {Project} from '../src/project/project.ts';
 import {FactoryStore} from '../src/store.ts';
-import {prepareProject,delegateNativeIntake} from '../src/project/startup.ts';
+import {prepareProject} from '../src/project/startup.ts';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import {captureGoalManifest} from '../src/temporal/goal-preparation.ts';
 import {assignmentFingerprint} from '../src/temporal/assignment-client.ts';
@@ -62,16 +62,6 @@ test('saved automatic Node startup selects and executes newly declared affected 
   assert.equal(await f.git.command(f.repo,'status','--porcelain'),'');
 });
 
-test('next ordinary assignment captures refreshed inferred checks through normal admission',async t=>{
-  const f=await fixture(t);await f.addAffected();
-  const intake=f.store.createIntake(f.initial.id,'Implement the scoped change');
-  const ready=f.store.updateIntake(intake.id,intake.revision,{pending:false,ready:true,
-    brief:{outcome:caseOutcome('Implement the scoped change','The changed behavior works.'),acceptance:['The changed behavior works'],dependencies:[]}});
-  const job=await delegateNativeIntake(f.store,ready);
-  assert.deepEqual(f.store.project(job.project).checks.map(check=>check.args.at(-1)),['check','build','test:delivery']);
-  assert.equal(f.store.get(job.id).phase,'Queued');
-});
-
 test('explicit broad configuration and fresh-integration requirements remain authoritative',async t=>{
   const f=await fixture(t);await f.addAffected();
   const checks=f.initial.checks.map(check=>({...check,runOnIntegration:true}));
@@ -106,7 +96,7 @@ test('canonical legacy automatic Node defaults gain affected checks without chan
   assert.deepEqual((await prepareProject(f.repo,f.store)).checks,legacy.checks);
 });
 
-test('a new Temporal goal captures affected checks without restarting the already-open foreground',async t=>{
+test('a new Temporal goal captures affected checks without a restart',async t=>{
   const f=await fixture(t),intake=temporalGoal(f);await f.addAffected();
   const path=join(f.repo,'package.json'),packageManifest=JSON.parse(readFileSync(path,'utf8'));
   packageManifest.scripts.build='node --version';

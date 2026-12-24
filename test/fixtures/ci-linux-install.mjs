@@ -228,6 +228,9 @@ async function run() {
     cli(['update', plan.candidate.tag, '--channel', 'canary'], {label: 'update to the candidate', timeout: longCommand});
     const updated = await verify(releases.candidate, 'canary');
     assert.notEqual(updated.pid, booted.pid, 'The update must restart the dashboard on the candidate');
+    // Moves the Temporal containers that setup created to the candidate's pins and leaves the checkout clean for the next update (#1136).
+    run('npm', ['run', 'update', '--', 'temporal'], {cwd: checkout, label: 'npm run update -- temporal'});
+    assert.equal(gitAt(checkout, 'status', '--porcelain'), '');
 
     await smokeOwnerCommands({scratch, checkout, state, data, env, prefix, commit: releases.candidate, record});
 

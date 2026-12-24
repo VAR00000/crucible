@@ -3,9 +3,8 @@ import { join } from 'node:path';
 import { Client, Connection } from '@temporalio/client';
 import { caseBriefIdentity, caseQuestion, matchesCaseIdentity, missingCaseTicket } from '../checks/case-dispatch.ts';
 import { captureInstructions } from '../contracts/engineering-skills.ts';
-import { resolveAdmissionBackend } from '../agents/backend-startup.ts';
-import { repositoryProjectFile, sameBackendSelection } from '../agents/backend-config.ts';
-import { recordedProjectFile } from '../project/project-file.ts';
+import { resolveIntakeBackend } from '../agents/backend-startup.ts';
+import { sameBackendSelection } from '../agents/backend-config.ts';
 import { assertTemporalIssueSources } from '../project/issues.ts';
 import { intakeProject } from '../work/intake-workflow.ts';
 import { GoalDependencyRefused, PlanReturned, returnedPlanQuestion, unresolvedGoalDependencies, waitingReceipt } from '../work/goal-dependencies.ts';
@@ -33,9 +32,10 @@ function answeredGoAhead(messages) {
 export async function delegateTemporalIntake(store, state, id, revision, ensureWorker = ensureTemporalWorker, providedClient, yolo, dispatchAsIs = false, ownerStart = false) {
   let initial = store.intake(id);
   const route = store.temporalRouteForIntake(id);
+  if (initial.native?.discussionOnly || initial.native?.codexGoalPaused)
+    throw new Error('The terminal planner chat held this plan, and Crucible 1.5.1 removed that chat. Send the request again with crucible intake.');
   if (!route || initial.revision !== revision || initial.pending || (!initial.ready && !initial.caseHold) || initial.dashboardDismissedAt ||
-      !initial.brief || initial.invocation || initial.job || initial.jobs?.length ||
-      initial.native?.discussionOnly || initial.native?.codexGoalPaused) {
+      !initial.brief || initial.invocation || initial.job || initial.jobs?.length) {
     throw new Error('Delegate only a current settled intake on the selected Temporal route');
   }
   store.assertTemporalDispatchOpen(id, 'temporalAdmission');
@@ -144,10 +144,8 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
   // Superagent starts already checked and captured the same policy the manifest will use.
   if (!approved.temporalAdmission && (!approved.temporalBackend?.frozenPermissions || yolo !== undefined)) {
     const project = intakeProject(store,approved);
-    const recorded = approved.projectConfigFile === undefined ? recordedProjectFile(state, project.id) : undefined;
-    const projectConfigFile = approved.projectConfigFile ?? recorded ?? repositoryProjectFile(project.repo);
     const instructions = approved.instructions ?? captureInstructions(state);
-    const temporalBackend = await resolveAdmissionBackend(store, project, approved, projectConfigFile, instructions, yolo, { verifyProject: !!recorded });
+    const { projectConfigFile, temporalBackend } = await resolveIntakeBackend(store, state, project, approved, instructions, yolo);
     approved = assertCurrent(approvedRevision);
     if (!approved.temporalAdmission && (!approved.instructions || approved.projectConfigFile !== projectConfigFile ||
         !approved.temporalBackend?.admitted || !sameBackendSelection(approved.temporalBackend, temporalBackend))) {

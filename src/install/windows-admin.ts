@@ -1,7 +1,7 @@
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {chmodSync,copyFileSync,existsSync,linkSync,lstatSync,mkdirSync,mkdtempSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {tmpdir,userInfo} from 'node:os';
 import {dirname,join} from 'node:path';
 import {defaultHerdrCorePath} from '../agents/herdr-core-path.ts';
 import {temporalAddressKey} from '../platform/installation-profile.ts';
@@ -9,7 +9,9 @@ import type {Row} from './installer.ts';
 
 /** What setup and doctor need from the installer: tests pass plain objects. */
 export interface AdminSystem {platform:NodeJS.Platform;env:NodeJS.ProcessEnv;print(line:string):void;ask(question:string):Promise<string>;
- run(command:string,args:string[]):{ok:boolean;text?:string}}
+ run(command:string,args:string[]):{ok:boolean;text?:string};
+ /** The account name without its domain; the operating system's answer unless a test gives one. */
+ accountName?():string}
 
 /**
  * Reads `whoami /groups` (run through the installer system): the token's integrity level, docker-users, and the Administrators
@@ -19,6 +21,19 @@ export interface AdminSystem {platform:NodeJS.Platform;env:NodeJS.ProcessEnv;pri
 export function parseWhoami(text:string){
  return {known:/"S-1-16-\d+"/.test(text),elevated:/"S-1-16-(?:12288|16384)"/.test(text),dockerUsers:/^"[^"]*\\docker-users"/im.test(text),
   administrator:/"S-1-5-32-544"/.test(text)};
+}
+
+/**
+ * The account as `DOMAIN\name`. It does not come from USERDOMAIN and USERNAME, because code scanning reads printed environment
+ * values as leaked secrets. whoami.exe writes in the console's code page, where a letter such as ü is damaged, so it gives only the
+ * domain, and none that arrived damaged.
+ */
+function windowsAccount(system:AdminSystem){
+ let name='',domain='';
+ try{name=system.accountName?system.accountName():userInfo().username;}catch{/* The rows still help without a name. */}
+ if(!name)return 'this Windows account';
+ try{const said=system.run('whoami.exe',[]);if(said.ok)domain=/^\s*([^\\\uFFFD?\r\n]+)\\/.exec(said.text??'')?.[1]??'';}catch{/* A name without its domain is still a name. */}
+ return domain?`${domain}\\${name}`:name;
 }
 
 /**
@@ -32,7 +47,7 @@ export function windowsAdmin(system:AdminSystem,rows:Row[]):Row[]{
  try{result=system.run('whoami.exe',['/groups','/fo','csv','/nh']);}catch{return rows;}
  const {known,elevated,dockerUsers,administrator}=parseWhoami(result.ok?result.text??'':'');
  if(!known)return rows;
- const user=[system.env.USERDOMAIN,system.env.USERNAME].filter(Boolean).join('\\')||'this Windows account';
+ const user=windowsAccount(system);
  const info=(note:string,details?:string[]):Row=>({name:'Windows account',ok:true,required:false,info:true,note,details});
  if(elevated)return [...rows,info(`${user} is elevated (administrator).`)];
  if(administrator)return [...rows,info(`${user} is an administrator, not elevated: rerun setup from an elevated terminal to fix the admin items yourself.`)];

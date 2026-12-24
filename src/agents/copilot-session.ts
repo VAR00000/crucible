@@ -20,7 +20,7 @@ export function modelSelection(role:CopilotRole,preferences?:ModelPreferences):M
 
 // Responsibility comes from the assignment. Every role inherits the native
 // tool/integration surface and actual platform permissions.
-export function copilotSessionArgs(repo:string,role:CopilotRole,options:{resume?:boolean;foreground?:boolean;preferences?:ModelPreferences}={}):string[]{
+export function copilotSessionArgs(repo:string,role:CopilotRole,options:{resume?:boolean;preferences?:ModelPreferences}={}):string[]{
   const selection=modelSelection(role,options.preferences);
   return options.resume?[]:[
     '--model',selection.modelId,...(selection.reasoningEffort?['--reasoning-effort',selection.reasoningEffort]:[])];

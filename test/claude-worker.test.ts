@@ -6,7 +6,10 @@ import {randomUUID} from 'node:crypto';
 import {closeSync,existsSync,mkdirSync,mkdtempSync,openSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {spawn} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
+import {inspectWorkerJob} from '../src/platform/windows-job.ts';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import {authorizeProviderRetry,ClaudeStream,claudeModelMatches,claudeTranscriptPath,prepareClaudePlugin,ProviderWaits,providerLimit,runClaudeWorker,waitsForConnection} from '../src/agents/claude-worker.ts';
 import {roleResult} from '../src/checks/role-result.ts';
@@ -92,6 +95,13 @@ test('the factory plugin carries pinned skills and the Claude guard hook bound t
   assert.ok(!command.includes('\\'),'shell-neutral forward-slash paths');
   const policy=JSON.parse(readFileSync(join(f.invocation.directory,'mvp-guard','policy.json'),'utf8'));
   assert.equal(policy.codeOnlyReview,role==='verifier'?true:undefined);
+ }
+});
+
+test('a command that a Verifier leaves running cannot hold its verdict; a Developer keeps background commands',async()=>{
+ for(const [role,background] of [['verifier','1'],['developer',undefined]] as const){
+  const f=fixture(role);await run(f);
+  assert.equal(JSON.parse(readFileSync(f.argsFile,'utf8')).background,background,role);
  }
 });
 
@@ -183,6 +193,36 @@ test('a verdict that skips a supplied invariant gets one reminder for the comple
  assert.equal(g.records.has('claude-format-retry'),false,'no invariants supplied, no reminder');
 });
 
+test('after its wait a decision turn without a permit ends on its own time; a Verifier waits for its worker (#1137)',{timeout:120_000},async()=>{
+ // The real wrapper with nobody to answer it: its activity gave up. The preload shortens the wait for the limit, not the role's time.
+ const launch=async(extra:Partial<Invocation>)=>{
+  const f=fixture('verifier',{codebaseMemory:false,timeoutMs:15_000,...extra}),{directory,id}=f.invocation,at=(name:string)=>join(directory,name+'.json');
+  const preload=join(f.config,'..','short-wait.mjs'),manifest=at('invocation');
+  writeFileSync(preload,'const real=setTimeout;globalThis.setTimeout=(run,ms,...rest)=>real(run,ms>=30_000?17_000:ms,...rest);');
+  writeFileSync(manifest,JSON.stringify(f.invocation));writeFileSync(at('provider-wait-control'),JSON.stringify({id}));
+  const wrapper=spawn(process.execPath,['--import',pathToFileURL(preload).href,fileURLToPath(new URL('../src/invocation-worker.ts',import.meta.url)),manifest],
+   {env:{...process.env,CLAUDE_CONFIG_DIR:f.config,FAKE_CLAUDE_SCENARIO:'limit',FAKE_CLAUDE_ARGS:f.argsFile},windowsHide:true,stdio:'ignore'});
+  const exited=new Promise<void>(resolve=>wrapper.once('exit',()=>resolve()));
+  const ended=()=>Promise.race([exited,delay(60_000,undefined,{ref:false}).then(()=>assert.fail('the wrapper still runs'))]);
+  const waitFor=async(name:string)=>{for(const end=Date.now()+60_000;!existsSync(at(name));await delay(50))assert.ok(Date.now()<end,`no ${name}`);};
+  return {id,at,ended,waitFor,wrapper};
+ };
+ const decision=await launch({agent:undefined,decisionRole:'triage'}),verifier=await launch({});
+ try{
+  await decision.waitFor('provider-wait-ready');
+  assert.ok(!existsSync(decision.at('deadline')),'the wait itself, longer than the limit, used none of it');
+  await verifier.waitFor('provider-wait-ready');
+  await decision.ended();
+  assert.ok(existsSync(decision.at('deadline')));
+  assert.ok(!existsSync(verifier.at('deadline')));
+  writeFileSync(verifier.at('provider-wait-control'),JSON.stringify({id:verifier.id,attempt:1,decision:'resume',expiresAt:Date.now()+60_000}));
+  await verifier.ended();
+  assert.equal(JSON.parse(readFileSync(verifier.at('result'),'utf8')).exitCode,0);
+ }finally{
+  for(const {id,at,wrapper} of [decision,verifier])if(wrapper.exitCode===null&&wrapper.signalCode===null){if(existsSync(at('containment')))inspectWorkerJob(id,true);else wrapper.kill();}
+ }
+});
+
 test('a usage limit waits for the stated reset and continues the same session instead of failing',async()=>{
  const f=fixture(),waited:number[]=[];
  await run(f,'limit',async ms=>{waited.push(ms);assert.ok(f.records.has('provider-wait'),'the wait is recorded before it starts');});
@@ -196,6 +236,18 @@ test('a usage limit waits for the stated reset and continues the same session in
  const resumed=JSON.parse(readFileSync(f.argsFile,'utf8'));
  assert.equal(resumed.args[resumed.args.indexOf('--resume')+1],f.invocation.id,'the same session continues');
  assert.match(resumed.stdin,/usage limit has reset/);
+});
+
+test('a resumed role counts only its own usage, though Claude Code reports the whole session (#1205)',async()=>{
+ const own=[{input:7,output:2,cached:0,cacheCreation:1,model:'claude-haiku-5-5'}];
+ const first=fixture(),usage=new ProviderUsage('claude');
+ await run(first,'cost-state',undefined,undefined,usage);
+ assert.deepEqual(usage.samples(),own);
+ const path=claudeTranscriptPath(first.invocation.id,first.invocation.cwd,{CLAUDE_CONFIG_DIR:first.config});
+ const second=fixture('developer',{nativeResume:{provider:'claude',session:first.invocation.id,path} as Invocation['nativeResume'],
+  stdin:'ROLE PROMPT'},{cwd:first.invocation.cwd,config:first.config}),resumed=new ProviderUsage('claude');
+ await run(second,'cost-state',undefined,undefined,resumed);
+ assert.deepEqual(resumed.samples(),own);
 });
 
 test('a ticket whose worker loses the connection waits, tries again and goes on in the same session (#1109)',async()=>{
@@ -245,7 +297,7 @@ test('only a lost connection or a provider that is down is waited out (#1109)',(
   'Not logged in · Please run /login','stream disconnected','Prompt is too long','The test expects 503 on a timeout'])assert.equal(next(text),undefined,text);
 });
 
-test('limits and lost connections are counted apart, and no wait outlasts the role (#1109)',()=>{
+test('limits and lost connections are counted apart, and no try outlasts the role (#1109)',()=>{
  const offline='API Error: Connection error.',limit="You've hit your 5-hour limit",minutes=(wait?:{ms:number})=>wait&&wait.ms/60_000;
  const role=new ProviderWaits({waitsForConnection:true});
  assert.deepEqual(Array.from({length:8},()=>minutes(role.next(offline))),[1,2,4,5,5,5,5,5]);
@@ -257,10 +309,11 @@ test('limits and lost connections are counted apart, and no wait outlasts the ro
  const now=Date.now();let ends:number|null=now+30*60_000;
  const bounded=new ProviderWaits({waitsForConnection:true,deadlineAt:()=>ends});
  assert.ok(bounded.next(offline,now));
- assert.equal(bounded.next(offline,now+26*60_000),undefined,'the owner reads of the connection, not of the time limit');
- ends=now+60*60_000;assert.ok(bounded.next(offline,now+26*60_000),'the limit moved: a wait for the budget or the machine does not count');
+ assert.ok(bounded.next(offline,now+26*60_000),'the wait itself does not use up the time (#1137)');
+ assert.equal(bounded.next(offline,now+27*60_000),undefined,'the owner reads of the connection, not of the time limit');
+ ends=now+60*60_000;assert.ok(bounded.next(offline,now+27*60_000),'the limit moved: no wait counts');
  const agent={role:'verifier'} as Invocation['agent'];
- assert.deepEqual([waitsForConnection({agent}),waitsForConnection({decisionRole:'triage'}),waitsForConnection({}),waitsForConnection({agent,finalReviewAttempt:'single'})],[true,true,false,false]);
+ assert.deepEqual([waitsForConnection({agent}),waitsForConnection({decisionRole:'triage'}),waitsForConnection({})],[true,true,false]);
 });
 
 test('a stop requested during a Claude provider wait prevents a second launch',async()=>{
@@ -307,10 +360,11 @@ test('Codex limit messages give a reset time too',()=>{
  assert.ok(providerLimit("You've hit your usage limit. Try again at 3:45 PM.",now)!.resumeAt);
 });
 
-test('a Claude role whose process the system ended counts as vanished; one that ends by itself, and a final review, keep their failure (#1115)',async()=>{
+test('a Claude role whose process the system ended counts as vanished; one that ends by itself keeps its failure (#1115)',async()=>{
  for(const [role,scenario] of [['developer','killed'],['verifier','killed'],['developer','killed-waiting']] as const)
   await assert.rejects(run(fixture(role),scenario,undefined,undefined,new ProviderUsage('claude')),
    {code:'ROLE_PROCESS_KILLED',message:/^Claude Code was ended from outside before it gave a result \((SIGKILL|0xC0000005)\)$/});
- for(const [f,scenario] of [[fixture(),'gave-up'],[fixture('verifier',{finalReviewAttempt:'single'}),'killed']] as const)
-  await assert.rejects(run(f,scenario),(error:NodeJS.ErrnoException)=>error.code===undefined&&/exited before completing its assigned turn/.test(error.message));
+ // A final review starts again after a vanish too (#1137).
+ await assert.rejects(run(fixture('verifier',{finalReviewAttempt:'single'}),'killed'),{code:'ROLE_PROCESS_KILLED'});
+ await assert.rejects(run(fixture(),'gave-up'),(error:NodeJS.ErrnoException)=>error.code===undefined&&/exited before completing its assigned turn/.test(error.message));
 });

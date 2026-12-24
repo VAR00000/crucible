@@ -395,8 +395,9 @@ test('setup status verifies saved checks and recommends budgets for known models
   assert.equal(checked.checks.status,'failing');
   assert.deepEqual(checked.checks.results,[{name:'fails',exitCode:7},{name:'passes',exitCode:0}]);
   assert.equal(read().checks.status,'failing');
+  // Verifying again reruns what failed, because the repair is usually in the project and not in the command. A pass is kept.
   read('--verify-checks');
-  assert.equal(readFileSync(output,'utf8'),'fail\npass\n');
+  assert.equal(readFileSync(output,'utf8'),'fail\npass\nfail\n');
   // A newly saved check is not done before it runs, and verifying it reruns only that check.
   const config=JSON.parse(readFileSync(file,'utf8'));
   config.checks=[config.checks[1],{name:'added',executable:process.execPath,
@@ -407,9 +408,28 @@ test('setup status verifies saved checks and recommends budgets for known models
   assert.deepEqual(added.checks.unverified,['added']);
   const verified=read('--verify-checks').checks;
   assert.deepEqual([verified.unverified,verified.results],[[],[{name:'passes',exitCode:0},{name:'added',exitCode:0}]]);
-  assert.equal(readFileSync(output,'utf8'),'fail\npass\nadded\n');
+  assert.equal(readFileSync(output,'utf8'),'fail\npass\nfail\nadded\n');
   assert.deepEqual(checked.budgets.limits,{goal:{usd:3}});
   assert.deepEqual(checked.budgets.recommendation,{goal:{usd:3},projectDay:{usd:10}});
+});
+
+test('a check that failed at setup passes on the next --verify-checks once the project is repaired',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-setup-repaired-')),repo=join(root,'repo'),state=join(root,'state');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(repo);
+  execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'pipe'});
+  useGlobalConfig(t,join(root,'global.json'));
+  writeFileSync(join(repo,'crucible.json'),JSON.stringify({id:'sample',repo:'.',target:'main',checks:[
+    {name:'tests',executable:process.execPath,args:['-e','process.exit(require("node:fs").existsSync("repaired.txt")?0:1)']}]}));
+  const verify=()=>{
+    const result=spawnSync(process.execPath,[cli,'setup','status',repo,'--state',state,'--json','--verify-checks'],
+      {cwd:repo,encoding:'utf8',env:{...process.env,LOCALAPPDATA:root}});
+    assert.equal(result.status,0,result.stderr||result.stdout);
+    return JSON.parse(result.stdout).checks.results;
+  };
+  assert.deepEqual(verify(),[{name:'tests',exitCode:1}]);
+  writeFileSync(join(repo,'repaired.txt'),'');
+  assert.deepEqual(verify(),[{name:'tests',exitCode:0}]);
 });
 
 test('setup recommends dollar limits for Claude roles and refuses a dollar limit it cannot price (#765)',t=>{

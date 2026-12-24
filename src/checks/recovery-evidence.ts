@@ -18,7 +18,7 @@ const hash=(bytes:Buffer|string)=>createHash('sha256').update(bytes).digest('hex
 function descriptorHash(fd:number){const buffer=Buffer.alloc(65536),digest=createHash('sha256');let count,offset=0;while((count=readSync(fd,buffer,0,buffer.length,offset))>0){digest.update(buffer.subarray(0,count));offset+=count;}return digest.digest('hex');}
 function fileHash(path:string){const fd=openSync(path,'r');try{return descriptorHash(fd);}finally{closeSync(fd);}}
 function resource(id:string,path:string):Resource{const before=statSync(path),sha256=fileHash(path),after=statSync(path);if(before.size!==after.size||before.mtimeMs!==after.mtimeMs||before.ino!==after.ino)throw Error('Retained evidence changed while binding');return {id,path:resolve(path),realpath:realpathSync.native(path),bytes:before.size,sha256};}
-function retained(directory:string,name:string,content:string){const path=join(directory,hash(content)+'-'+name);try{writeFileSync(path,content,{flag:'wx'});}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;if(readFileSync(path,'utf8')!==content)throw Error('Retained recovery resource changed');}return path;}
+function retained(directory:string,name:string,content:string){const path=join(directory,hash(content)+'-'+name);try{writeFileSync(path,content,{flag:'wx',flush:true});}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;if(readFileSync(path,'utf8')!==content)throw Error('Retained recovery resource changed');}return path;}
 // Agents run the reader through PowerShell on Windows and a POSIX shell elsewhere.
 const windows=process.platform==='win32';
 const quote=(value:string)=>"'"+value.replaceAll("'",windows?"''":"'\\''")+"'";

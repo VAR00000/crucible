@@ -10,14 +10,14 @@ import type {Row} from '../src/install/installer.ts';
 const standard='"BUILTIN\\Users","Alias","S-1-5-32-545","Mandatory group"\n"Mandatory Label\\Medium Mandatory Level","Label","S-1-16-8192","Mandatory group"\n';
 const elevated='"BUILTIN\\Administrators","Alias","S-1-5-32-544","Owner"\n"Mandatory Label\\High Mandatory Level","Label","S-1-16-12288","Mandatory group"\n';
 const dockerGroup='"PC\\docker-users","Alias","S-1-5-21-1-1001","Mandatory group"\n';
-const env={USERDOMAIN:'CORP',USERNAME:'sam',LOCALAPPDATA:'/tmp/la'};
+const env={LOCALAPPDATA:'/tmp/la'};
 const filtered='"BUILTIN\\Administrators","Alias","S-1-5-32-544","Group used for deny only"\n'+standard;
 const make=()=>{const printed:string[]=[],asked:string[]=[];return {printed,asked,system:{platform:'win32' as NodeJS.Platform,env:{...env} as NodeJS.ProcessEnv,
- print:(line:string)=>{printed.push(line);},ask:async(question:string)=>{asked.push(question);return 'yes';},run:(_command:string,_args:string[])=>({ok:false,text:''} as {ok:boolean;text?:string})}};};
+ accountName:()=>'sam',print:(line:string)=>{printed.push(line);},ask:async(question:string)=>{asked.push(question);return 'yes';},run:(_command:string,_args:string[])=>({ok:false,text:''} as {ok:boolean;text?:string})}};};
 /** windowsAdmin reads the token through system.run('whoami.exe'), so each case hands the system its whoami output. */
 const windowsAdmin=(system:ReturnType<typeof make>['system'],rows:Row[],text:string)=>{
  const calls:string[][]=[];
- return admin({...system,run:(command,args)=>{calls.push([command,...args]);return command==='whoami.exe'?{ok:true,text}:{ok:false,text:''};}},rows);
+ return admin({...system,run:(command,args)=>{calls.push([command,...args]);return command==='whoami.exe'?{ok:true,text:args.length?text:'CORP\\SAM\r\n'}:{ok:false,text:''};}},rows);
 };
 const row=(name:string,ok:boolean,note='n',required=true):Row=>({name,ok,note,required});
 
@@ -72,6 +72,14 @@ test('whoami goes through system.run and an empty or failed answer adds nothing'
  assert.equal(out,rows);
  assert.equal(admin({...system,run:()=>{throw Error('no whoami');}},rows),rows);
  assert.equal(admin({...system,run:()=>({ok:false,text:standard})},rows),rows);
+});
+
+test('the account row keeps letters that whoami damages, and a missing name or domain does not break it',()=>{
+ const note=(accountName:()=>string,said:{ok:boolean;text?:string})=>admin({...make().system,accountName,run:(_command,args)=>args.length?{ok:true,text:standard}:said},[]).at(-1)!.note;
+ assert.match(note(()=>'Jürgen',{ok:true,text:'corp\\j\uFFFDrgen'}),/^corp\\Jürgen is a standard user/);
+ assert.match(note(()=>'sam',{ok:true,text:'b\uFFFDro\\sam'}),/^sam is a standard user/);
+ assert.match(note(()=>'sam',{ok:false,text:'CORP\\sam'}),/^sam is a standard user/);
+ assert.match(note(()=>{throw Error('no such user');},{ok:true,text:'corp\\sam'}),/^this Windows account is a standard user/);
 });
 
 test('missing Docker asks IT and names the no-Docker route; a bundled-off Docker row stays quiet',()=>{

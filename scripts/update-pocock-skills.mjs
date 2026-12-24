@@ -1,5 +1,5 @@
 // Re-pin the bundled Matt Pocock skills to an upstream release (default: the latest release),
-// the single update step for the skill freshness notice.
+// the single update step for them.
 // Usage: npm run update:skills [-- <tag-or-commit>] [--root <factory-checkout>]
 // The pin can be newer than the latest release; then only a named commit moves it (`-- main` for the newest).
 // Review the resulting diff under skills/third-party/matt-pocock, and compare the repository-owned adaptations

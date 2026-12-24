@@ -34,7 +34,7 @@ The Orchestrator reads the request, any linked issue snapshots and relevant repo
 | `improve-codebase-architecture` | Survey the relevant modules and ADRs. Present supported improvements, then use `grilling` and `codebase-design` to explore the selected option. | An architecture survey and, if selected for implementation, a scoped refactor with behavior to preserve. |
 | `writing-for-agents` | Identify which instructions the affected agents actually receive. Read the current rules, edit the relevant guidance and check that the instructions still agree. | A scoped edit to agent-facing docs, skills or instructions. |
 
-The bundle also includes `ask-matt` as a router reference, plus `setup-matt-pocock-skills`, `implement-spec`, `handoff`, `wait-what`, `triage` and `to-questionnaire` as supporting methods. The table above lists the Orchestrator's intake routes. [Full skill catalogue](SKILLS.md#skill-catalogue)
+The bundle also includes `setup-matt-pocock-skills`, `handoff`, `triage` and `to-questionnaire` as supporting methods. The table above lists the Orchestrator's intake routes. [Full skill catalogue](SKILLS.md#skill-catalogue)
 
 ## Turn the decision into tickets
 

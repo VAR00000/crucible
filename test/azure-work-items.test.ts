@@ -165,12 +165,8 @@ test('review of #80: acceptance after a close reads the process\'s closed state,
   assert.ok(created.ok);
   const ref=created.value;
   const marked=await openTracker(config,root,{...agile,FAKE_AZ_STATE:'Closed'})!
-    .markAcceptance(ref,[{text:'Totals correct',met:true}],{writtenHash:created.value.acceptanceHash,closed:true});
+    .markAcceptance(ref,[{text:'Totals correct',met:true}],{writtenHash:created.value.acceptanceHash});
   assert.equal(marked.ok,true,JSON.stringify(marked));
-  const stillOpen=await openTracker(config,root,{...agile,FAKE_AZ_STATE:'Active'})!
-    .markAcceptance(ref,[{text:'Totals correct',met:true}],{writtenHash:created.value.acceptanceHash,closed:true});
-  assert.deepEqual(stillOpen,{ok:false,reason:'The work item is open.'});
-
   const configured=openTracker({...config,closedState:'Resolved'},root,agile)!;
   assert.equal((await configured.close(ref,undefined)).ok,true);
   assert.equal(calls().at(-1)!.fields!['System.State'],'Resolved');

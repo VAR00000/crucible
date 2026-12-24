@@ -1,4 +1,5 @@
 import {classRepairInstruction,ledgerText,lessonInstruction,type FindingsLedger,type LedgerView} from '../checks/findings-ledger.ts';
+import {noProgress,type RepairMark} from './repair-progress.ts';
 import type {NarrowingEvidence,NarrowingRequest} from '../checks/orchestrator-triage.ts';
 
 type Rung='repair'|'focused'|'triaged'|'owner-hold'|'owner-answered'|'ended';
@@ -10,6 +11,8 @@ export interface RejectionSignals {
   focus?:'class-note'|'rebuttal'|'check-note';
   triage?:'recurring'|'after-ruling'|'undefined-term';
   owner?:'contradiction'|'historical-only';
+  /** The last repair brought the work no closer (#1181). */
+  stalled?:boolean;
 }
 
 export interface RepairKinds {verifier:number;check:number;merge:number}
@@ -73,8 +76,9 @@ export function nextLoopAction(inputs:LoopInputs):LoopAction{
         // The resumed attempt and one repair are the two attempts after an answer.
         return {kind:rejection>=2?'owner-hold':'repair'};
       }
-      if(rejection>=limit)return {kind:'owner-hold'};
-      if(rung!=='triaged'&&(signals.triage||rejection===limit-2))return {kind:'triage'};
+      // One different approach was tried and the same problem is back: another round would repeat it.
+      if(rejection>=limit||signals.stalled&&rung==='triaged')return {kind:'owner-hold'};
+      if(rung!=='triaged'&&(signals.triage||signals.stalled||rejection===limit-2))return {kind:'triage'};
       return {kind:rejection>=2||signals.focus||rung==='focused'?'focused-repair':'repair'};
     }
     case 'attempt-hold':
@@ -134,6 +138,8 @@ export class LoopController {
   private readonly limit:number;
   private readonly repairKinds:RepairKinds={verifier:0,check:0,merge:0};
   private executionRepairs={rounds:0,sourceChanges:0,merges:0,last:undefined as {cause:RepairCause;candidate?:string}|undefined};
+  private failedRounds:RepairMark[]=[];
+  private approachGiven=false;
   private checkHoldOpen=false;
   private amendedCheckHold=false;
   constructor(limit:number){this.limit=limit;}
@@ -162,7 +168,17 @@ export class LoopController {
 
   resetExecutionRepairs():void{
     this.executionRepairs={rounds:0,sourceChanges:0,merges:0,last:undefined};
+    this.failedRounds=[];
+    this.approachGiven=false;
   }
+
+  /** Why the last repair of this brief brought nothing. keepFailure adds the round once it counts. */
+  noProgress(mark:RepairMark):string|undefined{return noProgress(this.failedRounds,mark);}
+  keepFailure(mark:RepairMark):void{this.failedRounds.push(mark);}
+
+  /** The Orchestrator may send the Developer on with a different approach once per brief; after that the owner is asked. */
+  get canChangeApproach():boolean{return !this.approachGiven;}
+  changeApproach():void{this.approachGiven=true;}
 
   get waitingOnCheck():boolean{return this.checkHoldOpen;}
   get checkHoldAmended():boolean{return this.amendedCheckHold;}

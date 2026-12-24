@@ -109,7 +109,7 @@ test('Windows conversion warns before consent and keeps waits, unread events and
   assert.equal(before.protected,false);
   assert.ok(before.rules.some(rule=>rule.sid===sandboxGroup&&rule.inherited));
   assert.ok(beforeFile.rules.some(rule=>rule.sid===sandboxGroup&&rule.inherited));
-  const args=['--name','new-webhook','--webhook','http://127.0.0.1:1','--secret-file','secret'];
+  const args=['--name','new-command','--command','echo new'];
   const consent=(output:string)=>{
     assert.ok(output.includes(watcher),output);
     assert.match(output,/inheritance.*SYSTEM.*Administrators/i);
@@ -138,7 +138,7 @@ test('Windows conversion warns before consent and keeps waits, unread events and
   assert.deepEqual(readWatchAcl(directory),beforeState);
   const converted=new WatchQueue(directory);
   try {
-    assert.deepEqual(converted.list().map(item=>item.name),['acknowledged','new-webhook','reader']);
+    assert.deepEqual(converted.list().map(item=>item.name),['acknowledged','new-command','reader']);
     assert.equal((await converted.wait('reader',{timeoutMs:0}))?.kind,'needs-owner');
     assert.equal(await converted.wait('acknowledged',{timeoutMs:0}),undefined);
   } finally {converted.close();}

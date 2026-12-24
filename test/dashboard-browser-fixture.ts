@@ -151,7 +151,7 @@ export async function offersInChat(scope:Locator,label:string) {
   await answer.waitFor({timeout:5000});
   const text = await answer.innerText();
   assert.ok(text.includes(label),`"${label}" is not listed in: ${text}`);
-  assert.match(text,/Answer in your superagent chat(: |\.)|No superagent chat connected\. Connect one from your chat with crucible superagent connect/);
+  assert.match(text,/Answer in your superagent chat(: |\.)|No superagent chat connected( for .+)?\. Connect one from your chat with crucible superagent connect/);
   assert.equal(await scope.getByRole('button',{name:label,exact:true}).count(),0,`"${label}" is a button`);
 }
 export const overflow = (page:Page) => page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);

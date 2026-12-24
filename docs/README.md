@@ -9,7 +9,13 @@ Start with the [README](../README.md): what Crucible does and how to install it.
 | [All features](FEATURES.md) | What Crucible does, one line each. |
 | [How Crucible works](HOW-IT-WORKS.md) | The parts, a ticket step by step, the engineering method and what steers the agents. |
 | [Superagents](SUPERAGENT.md) | What your superagent does, how events reach it and what it may do. |
+| [Scheduling](SCHEDULING.md) | Set up a one-time or recurring reminder, test delivery and troubleshoot a missed run. |
 | [The dashboard](DASHBOARD.md) | Every page and status word. |
+| [Phone and notifications](PHONE.md) | Open the dashboard on your phone and get a push when something needs you. |
+| [Checks](CHECKS.md) | Set up tests, lint and coverage, and see that they can stop a bad change. |
+| [Hosted CI](HOSTED-CI.md) | Make delivery wait for your GitHub Actions run. |
+| [Real environments](ENVIRONMENTS.md) | Connect a preview or test system, run checks on it and let the superagent try your app. |
+| [Cloud Developers](HOSTED-DEVELOPERS.md) | Let Developers work in Claude cloud, Codex cloud or Copilot. |
 | [Settings](SETTINGS.md) | Quality gates, models, budgets, limits and the configuration table. |
 | [Operating Crucible](OPERATING.md) | Daily use, updates, stable and canary releases, and setup by hand. |
 | [Worked example](WORKFLOW-EXAMPLE.md) | Follow one real feature from the request to the delivered commit, with pictures. |
@@ -18,7 +24,7 @@ Start with the [README](../README.md): what Crucible does and how to install it.
 | [Engineering methods](ENGINEERING.md) | Who answers for what on a ticket, how your rules are enforced and what counts as evidence. |
 | [Bundled skills](SKILLS.md) | The methods Crucible's agents use. |
 | [Configuration and command reference](REFERENCE.md) | Every setting and command. |
-| [Integrations](INTEGRATIONS.md) | Agent terminals, Codebase Memory, ticket trackers and Glassbox. |
+| [Integrations](INTEGRATIONS.md) | Agent terminals, Codebase Memory and ticket trackers. |
 | [Cleanup and retained work](CLEANUP.md) | What Crucible removes by itself and what it keeps. |
 | [Security notes](SECURITY.md) | What the worker read guard covers. |
 

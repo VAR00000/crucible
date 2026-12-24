@@ -8,13 +8,11 @@ import {join,resolve} from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {tmpdir} from 'node:os';
-import {randomUUID} from 'node:crypto';
 import {sameBackendCommand,sameBackendSelection} from '../src/agents/backend-config.ts';
 import {FactoryStore} from '../src/store.ts';
 import {GitDelivery} from '../src/project/git.ts';
-import {processIdentity} from '../src/platform/process-identity.ts';
 import {resolveAdmissionBackend,retainedIntakeBackend} from '../src/agents/backend-startup.ts';
-import {configureStartupBackend,prepareStartupBackend} from '../src/work/startup-backend.ts';
+import {prepareStartupBackend} from '../src/work/startup-backend.ts';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import type {BackendConfiguration} from '../src/agents/backend-config.ts';
 import {Connection,WorkflowClient} from '@temporalio/client';
@@ -52,13 +50,13 @@ async function fixture(claimRunner=true){
  return {state,git,project,store,configuration,qualified,close(){release();store.close();if(!claimRunner)rmSync(state,{recursive:true,force:true});}};
 }
 
-for(const command of ['chat','intake'])test(`public ${command} rejects invalid global configuration before project setup or runtime state creation`,async t=>{
+test('public intake rejects invalid global configuration before project setup or runtime state creation',async t=>{
  const root=mkdtempSync(join(tmpdir(),'hf-public-backend-')),app=join(root,'appdata'),state=join(root,'must-not-create');
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  mkdirSync(join(app,'herdr-factory'),{recursive:true});writeFileSync(join(app,'herdr-factory','config.json'),'not valid json');
  const message=join(root,'message.txt');
- if(command==='intake')writeFileSync(message,'Plan the fixture.');
- const args=[command,join(root,'missing-project.json'),command==='chat'?'--plain':message,'--state',state];
+ writeFileSync(message,'Plan the fixture.');
+ const args=['intake',join(root,'missing-project.json'),message,'--state',state];
  await assert.rejects(promisify(execFile)(process.execPath,[resolve('src/cli.ts'),...args],
   {cwd:root,windowsHide:true,env:{...process.env,LOCALAPPDATA:app},timeout:5000}),{stderr:/Invalid backend configuration/});
  assert.equal(existsSync(state),false);
@@ -146,29 +144,6 @@ test('a secondary assignment cannot inherit permissions from another project or 
   assert.deepEqual(normal?.commands.codex?.args,[]);
   f.store.requestSelection(f.project,backend);
   await assert.rejects(prepareStartupBackend(f.store,f.project,f.state,f.configuration,{inspect:f.qualified,inheritSelection:true}),/selection.*reconcil/i);
- }finally{f.close();}
-});
-
-test('invalid provider preflight and unsafe foreground ownership cannot mutate startup selection or the old session',async()=>{
- const f=await fixture(false);try{
-  const intake=f.store.createNativeIntake(f.project.id,{session:randomUUID(),owner:{pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()}});
-  const before=f.store.selection(),native=f.store.intake(intake.id),runner=f.store.runnerOwner();
-  await assert.rejects(configureStartupBackend(f.store,f.project,f.state,'unused',f.configuration,{native:false,inspect:async()=>{throw Error('Provider capability unavailable');}}),/capability unavailable/);
-  assert.deepEqual(f.store.selection(),before);assert.deepEqual(f.store.intake(intake.id),native);
-  await assert.rejects(configureStartupBackend(f.store,f.project,f.state,'unused',f.configuration,{native:false,inspect:f.qualified}),/containment/);
-  assert.deepEqual(f.store.selection(),before);assert.deepEqual(f.store.intake(intake.id),native);assert.deepEqual(f.store.runnerOwner(),runner);
- }finally{f.close();}
-});
-
-test('unsupported foreground prerequisites and native-to-plain mode fail before provider probing or retirement',async()=>{
- const f=await fixture(false);try{
-  const intake=f.store.createNativeIntake(f.project.id,{session:randomUUID(),owner:{pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()}});
-  const before=f.store.selection(),native=f.store.intake(intake.id);let probes=0;
-  const inspect=async()=>{probes++;return f.qualified();};
-  await assert.rejects(configureStartupBackend(f.store,f.project,f.state,'unused',f.configuration,{native:true,inspect}),/Herdr PTY/);
-  await assert.rejects(configureStartupBackend(f.store,{...f.project,concurrency:1},f.state,'unused',f.configuration,{native:true,inspect}),/capacity|slot/i);
-  await assert.rejects(configureStartupBackend(f.store,f.project,f.state,'unused',f.configuration,{native:false,intake:intake.id,inspect}),/controlled|plain/i);
-  assert.equal(probes,0);assert.deepEqual(f.store.selection(),before);assert.deepEqual(f.store.intake(intake.id),native);
  }finally{f.close();}
 });
 

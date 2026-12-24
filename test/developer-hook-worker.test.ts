@@ -18,7 +18,6 @@ import {invocationProof} from '../src/temporal/invocation-workflow.ts';
 import {type InvocationOutcome} from '../src/temporal/invocation-types.ts';
 import {bundledNpmCli} from '../src/platform/npm-cli.ts';
 
-process.env.CRUCIBLE_READ_GUARD='enforce';
 
 const wrapper=fileURLToPath(new URL('../src/invocation-worker.ts',import.meta.url));
 const brief={outcome:'Deliver the fixture change',acceptance:['The revised README is committed']};
@@ -112,7 +111,7 @@ async function scriptedDeveloper(mode:'commit'|'guard denial'|'build denial'|'de
   ...roleInvocationPolicy('developer',{id,outcome:brief.outcome,effect:'change',instructions,workspace},project)};
  const manifest=join(directory,'invocation.json');writeFileSync(manifest,JSON.stringify(invocation));
  const child=launchFixtureSync(process.execPath,[wrapper,manifest],{cwd:workspace.path,timeout:90_000,
-  env:{...process.env,COPILOT_HOME:join(root,'copilot'),...(mode==='build denial'?{CRUCIBLE_READ_GUARD:'observe'}:{})}});
+  env:{...process.env,COPILOT_HOME:join(root,'copilot')}});
  const completion=readInvocationResult(invocation);
  const log=join(directory,'stderr.log');
  const stderr=(child.status!==0||completion.exitCode!==0)&&existsSync(log)?readFileSync(log,'utf8').trim():'';

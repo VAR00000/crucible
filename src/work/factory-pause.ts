@@ -51,7 +51,7 @@ export function readFactoryPause(state:string):FactoryPauseRecord|undefined {
 export function writeFactoryPause(state:string,record:FactoryPauseRecord):void {
   mkdirSync(state,{recursive:true});
   const file=factoryPauseFile(state),temp=`${file}.${process.pid}.${randomUUID().slice(0,8)}.tmp`;
-  writeFileSync(temp,JSON.stringify(record,null,2)+'\n');
+  writeFileSync(temp,JSON.stringify(record,null,2)+'\n',{flush:true});
   renameSync(temp,file);
 }
 
@@ -82,7 +82,7 @@ export interface FactoryHost {
   goals():Promise<GoalControl[]>;
   pauseGoal(goal:PausedGoal,updateId:string):Promise<void>;
   resumeGoal(goal:PausedGoal,updateId:string):Promise<void>;
-  /** Steps running now that fail for good if the worker stops (delivery, merge, final review). */
+  /** Steps running now without another attempt, so they are lost if the worker stops (preparing a joint merge, a CI read, an agent's run that a restart already interrupted). */
   onceOnly():Promise<OnceOnlyStep[]>;
   schedules():NamedPause[];
   setSchedule(name:string,paused:boolean):void;

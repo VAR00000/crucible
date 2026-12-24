@@ -34,6 +34,12 @@ const specifiers = (value: string) => oneLine(value).replaceAll('%', '%%');
 const quoted = (value: string) => '"' + specifiers(value).replaceAll('\\', '\\\\').replaceAll('"', '\\"') + '"';
 const argument = (value: string) => quoted(value).replaceAll('$', () => '$$');
 
+/** The settings a written unit records, by name. */
+function recordedSettings(unit = ''): Map<string, string> {
+  return new Map([...unit.matchAll(/^Environment="([A-Za-z_]+)=(.*)"$/gm)].map(([, name, value]) =>
+    [name!, value!.replace(/\\(["\\])/g, '$1').replaceAll('%%', '%')]));
+}
+
 export function unitAction(executable: string, root: string, script: string, state: string): TaskAction {
   return {executable, directory: root, arguments: `${argument(script)} dashboard --ensure --state ${argument(state)}`};
 }
@@ -44,10 +50,17 @@ const execStart = (action: TaskAction) =>
   `ExecStart=systemd-run --user --scope --quiet --collect -- ${argument(action.executable)} ${action.arguments}`;
 const workingDirectory = (action: TaskAction) => `WorkingDirectory=${specifiers(action.directory)}`;
 
-const serviceUnit = (action: TaskAction, env: NodeJS.ProcessEnv) => ['[Unit]', marker, '', '[Service]', 'Type=oneshot',
+/**
+ * A setting that is recorded but missing here is kept: `doctor --fix` or `update` from cron or ssh must not take the
+ * proxy away (#1071). PATH always comes from this shell, because an old one can be wrong.
+ */
+const serviceUnit = (action: TaskAction, env: NodeJS.ProcessEnv, recorded: Map<string, string>) => ['[Unit]', marker, '', '[Service]', 'Type=oneshot',
   'TimeoutStartSec=2min', workingDirectory(action),
   ...env.PATH ? [`Environment=${quoted(`PATH=${lastingPath(env.PATH)}`)}`] : [],
-  ...inherited.flatMap(name => env[name] ? [`Environment=${quoted(`${name}=${env[name]}`)}`] : []),
+  ...inherited.flatMap(name => {
+    const value = env[name] || recorded.get(name);
+    return value ? [`Environment=${quoted(`${name}=${value}`)}`] : [];
+  }),
   execStart(action), ''].join('\n');
 // OnStartupSec covers the start of the user manager (boot with lingering, otherwise sign-in).
 const timerUnit = ['[Unit]', marker, '', '[Timer]', 'OnStartupSec=0', 'OnCalendar=*:0/5', 'AccuracySec=10s', '',
@@ -93,8 +106,18 @@ export function dashboardUnit(system: TaskHost, key: string, operation: 'inspect
   const user = userInfo().username;
   const lingering = () => system.run('loginctl', ['show-user', user, '-p', 'Linger']).text === 'Linger=yes';
 
-  const expected = serviceUnit(action, system.env);
-  // Another shell's environment does not make a unit wrong; only installing records it again.
+  const recorded = recordedSettings(read(service));
+  const expected = serviceUnit(action, system.env, recorded);
+  // Another shell's environment does not make a unit wrong; only installing records it again. Doctor names the
+  // difference without the values, which can hold a proxy password.
+  const otherSettings = () => {
+    const kept = recordedSettings(read(service));
+    const names = (test: (name: string) => boolean) => inherited.filter(test);
+    const only = names(name => kept.has(name) && !system.env[name]);
+    const differ = names(name => !!system.env[name] && kept.get(name) !== system.env[name]);
+    return [...only.length ? [`It keeps ${only.join(', ')} from an earlier shell; this shell has no value.`] : [],
+      ...differ.length ? [`This shell has another value for ${differ.join(', ')}; doctor --fix records it.`] : []].join(' ');
+  };
   const settings = (text = '') => text.replace(/^Environment=.*\n/gm, '');
   const state = () => {
     const current = read(service), timer = read(name);
@@ -154,5 +177,6 @@ export function dashboardUnit(system: TaskHost, key: string, operation: 'inspect
   const status = !sameOwner ? 'mismatch' : !exists ? 'missing' : !previous && !owned ? 'unrecorded' :
     owned && valid && running || disabled ? 'correct' : 'mismatch';
   if (status !== 'correct') return {status, name, changed};
-  return {status, name, changed, task: {name, action, boot: lingering(), interval: 'PT5M'}};
+  const settingsNote = otherSettings();
+  return {status, name, changed, ...settingsNote ? {settingsNote} : {}, task: {name, action, boot: lingering(), interval: 'PT5M'}};
 }

@@ -40,7 +40,7 @@ export async function updateFindingsLedger(location,update){
     try{const retained=JSON.parse(readFileSync(path,'utf8'));if(retained?.version===1&&Array.isArray(retained.entries))ledger=retained;}catch{/* First entry. */}
     const {ledger:next,view}=await update(ledger);
     // An update that only reads leaves the file as it is.
-    if(next!==ledger||!statExists(path))writeFileSync(path+'.tmp',JSON.stringify({...next,...(next.decisions??ledger.decisions?{decisions:next.decisions??ledger.decisions}:{})},null,2));
+    if(next!==ledger||!statExists(path))writeFileSync(path+'.tmp',JSON.stringify({...next,...(next.decisions??ledger.decisions?{decisions:next.decisions??ledger.decisions}:{})},null,2),{flush:true});
     else return view;
     renameSync(path+'.tmp',path);
     return view;

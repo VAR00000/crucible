@@ -20,7 +20,7 @@ import {acknowledgeGoalPause,invocationProof} from './invocation-workflow.ts';
 import {runFinalGoalReview} from './final-goal-review.ts';
 import {amendInstruction,goalPrerequisites,holdResumeGranted,inheritGoalPause,outcomeHold,setAssignmentPaused} from './invocation-activities.ts';
 import {acceptedEvidence,acceptReviewerPass} from './ticket-decisions.ts';
-import {type AwaitFinalReviewEvidence,type GoalManifest,type GoalOutcome,type InvocationOutcome,type PauseAcknowledgement} from './invocation-types.ts';
+import {type AwaitFinalReviewEvidence,type GoalManifest,type GoalOutcome,type InvocationOutcome,type PauseAcknowledgement,type Review} from './invocation-types.ts';
 
 const goalPreparation=proxyActivities<{
   readGoalPlan(manifest:GoalManifest,includeTrackerTickets?:true):Promise<GoalOutcome[]>;
@@ -319,7 +319,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   const admitted=new Set<string>();
   let dispatchFailure:{error:unknown}|undefined;
   let publicationAggregate:InvocationOutcome['aggregate'];
-  let reviewOwnerTimeoutMs:number|undefined;
+  let reviewOwnerTimeoutMs:number|undefined,livePatches:Review['livePatches'];
   const evidence=new Map<string,AggregateOutcomeEvidence>();
   const planningChecks=new Map<string,TicketNeedCheck>();
   const unsavedPlanning=new Set<string>();
@@ -354,7 +354,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   }
   const eligible=new Set<string>();
   const offers=new Map<string,TicketIntegrationMember>();
-  const published=new Map<string,{delivery:IntegratedDelivery;candidate:string;step?:TicketIntegrationStep}>();
+  const published=new Map<string,{delivery:IntegratedDelivery;candidate:string;step?:TicketIntegrationStep;followUps?:string[]}>();
   let collecting=false;
   const reply=async(member:Pick<TicketIntegrationMember,'key'|'workflowId'|'offerId'>,update:IntegrationUpdate)=>{
     const child=children.get(member.workflowId);
@@ -386,7 +386,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
     const scope=new CancellationScope({cancellable:true});
     const run:NonNullable<typeof integrationRun>=integrationRun={members,scope};
     activeStages++;
-    let step:TicketIntegrationStep|undefined,delivery:IntegratedDelivery|undefined,reason:string|undefined;
+    let step:TicketIntegrationStep|undefined,delivery:IntegratedDelivery|undefined,reason:string|undefined,noted:string[]|undefined;
     let publicationHeld=false;
     // The parent owns the deadline so the child can keep its verified candidate across a hold.
     const timer=new CancellationScope();
@@ -423,6 +423,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
         children.set(workflowId,child);
         const result=await (await child).result();
         const verdict=result.verification,landed=result.delivery;
+        noted=result.followUps;
         if(verdict?.directory)step.verificationDirectory=verdict.directory;
         unconfirmedVerifierStop||=result.unconfirmedVerifierStop===true;
         if(result.state==='completed'&&result.exitCode===0&&verdict?.pass&&landed?.status==='delivered'&&
@@ -458,7 +459,9 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
     const finishedAt=new Date().toISOString();
     const finished:TicketIntegrationStep={...(step??{keys:members.map(member=>member.key),files:[],directory:members[0]!.evidenceDirectory,
       startedAt:finishedAt}),state:delivery?'delivered':'fallback',finishedAt,...(reason&&!delivery?{reason:reason.slice(0,2000)}:{})};
-    if(delivery)for(const member of members)published.set(member.key,{delivery,candidate:member.candidate,step:finished});
+    // What the review of the merge noted belongs to all of them; the first one carries it.
+    if(delivery)for(const [index,member] of members.entries())
+      published.set(member.key,{delivery,candidate:member.candidate,step:finished,...(noted&&!index?{followUps:noted}:{})});
     return {finished:true,step:finished,...(delivery?{delivery}:{})};
   };
   setHandler(integrationPublicationHold,async request=>{await integrationRun?.publicationHold?.(request);});
@@ -714,6 +717,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
         const args=prepared;
         if(args[2])args[2]={...args[2],concurrentDelivery:true};
         reviewOwnerTimeoutMs??=args[2]?.ownerResponseTimeoutMs;
+        livePatches=args[2]?.livePatches??livePatches;
         if(item===finalChange&&args[2])args[2]={...args[2],goalPublication:true};
         if(pausedByUser)await condition(()=>!pausedByUser||!!stopped());
         if(stopped())return stopped()!;
@@ -784,11 +788,11 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
         const delivered=verified&&!!result.verification?.candidate&&landed?.status==='delivered'&&
           (landed.commit===result.verification.candidate&&landed.base===result.verification.base||!!jointDelivery)&&!!landed.policyHash;
         const aggregateFailure=result.aggregate?.failureCode===TEMPORAL_ISSUE_SOURCE_UNAVAILABLE?result.aggregate:undefined;
-        const followUps=result.followUps??result.verification?.followUps;
+        const followUps=[...new Set([...result.followUps??result.verification?.followUps??[],...jointDelivery?.followUps??[]])];
         const deliveredCommits=landed?.commits??jointDelivery?.delivery.commits;
         const receipt:GoalOutcomeReceipt={key:item.key,workflowId,evidenceDirectory:aggregateFailure?.directory??result.verification?.directory??result.directory,
           ...(result.secondOpinion?{secondOpinion:result.secondOpinion}:{}),
-          ...(delivered&&followUps?.length?{followUps}:{}),
+          ...(delivered&&followUps.length?{followUps}:{}),
           ...(delivered&&jointDelivery?{deliveredCommit:jointDelivery.delivery.commit,verifiedCandidate:jointDelivery.candidate}:{}),
           ...(delivered&&deliveredCommits?.length?{deliveredCommit:landed.commit,deliveredCommits}:{}),
           status:delivered?'Delivered':'Blocked',...(delivered&&result.narrowed?{narrowed:result.narrowed}:{}),...(result.unconfirmedVerifierStop?{unconfirmedVerifierStop:true}:{})};
@@ -916,7 +920,10 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   const failure=settled.find(result=>result.status==='rejected');
   if(failure?.status==='rejected')throw failure.reason;
   const outcomes=plan.map(item=>receipts.get(item.key)!);
-  const remaining=outcomes.filter(outcome=>outcome.status!=='Cancelled');
+  // A ticket cancelled after it started settles as blocked. The goal review leaves it out like one that never started (#1079).
+  const reviewsRest=!!livePatches?.includes('review-after-cancellations');
+  const dropped=(outcome:GoalOutcomeReceipt)=>outcome.status==='Cancelled'||reviewsRest&&outcome.status==='Blocked'&&!!outcome.cancelled;
+  const remaining=outcomes.filter(outcome=>!dropped(outcome));
   if(pausedByUser)await condition(()=>!pausedByUser);
   if(remaining.every(outcome=>outcome.status==='Superseded'))return outcomes;
   const blocked=remaining.filter(outcome=>outcome.status==='Blocked').map(outcome=>
@@ -925,7 +932,9 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   if(finalChange&&(blocked.length||publicationAggregate&&'pass' in publicationAggregate))
     return {outcomes,aggregate:publicationAggregate??{pass:false,finding:blockedFinding}};
   if(terminalChange&&blocked.length)return {outcomes,aggregate:{pass:false,finding:blockedFinding}};
-  if(remaining.length>1&&blocked.length===0){
+  // One ticket of a split goal is not compared with the whole request, so the last one left still needs the goal's review (#1079).
+  const lastOneLeft=remaining.length===1&&outcomes.length>1&&reviewsRest;
+  if((remaining.length>1||lastOneLeft)&&blocked.length===0){
     const awaitEvidence:AwaitFinalReviewEvidence=async (waiting,deadline)=>{
       activeStages--;
       aggregateHold={id:`H${++holdSequence}`,kind:'recheck',reason:waiting.reason,resumeCondition:waiting.resumeCondition,
@@ -952,12 +961,12 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
     };
     let aggregate:FinalReviewResult;
     activeStages++;
-    const reviewOutcomes=outcomes.flatMap<AggregateReviewOutcome>(({key,status,reason})=>
-      status==='Cancelled'?[{key,status,reason}]:evidence.get(key)??[]);
+    const reviewOutcomes=outcomes.flatMap<AggregateReviewOutcome>(outcome=>
+      dropped(outcome)?[{key:outcome.key,status:'Cancelled',reason:outcome.reason??'the human cancelled it'}]:evidence.get(outcome.key)??[]);
     try{aggregate=await runFinalGoalReview(manifest,reviewOutcomes,executeVerifier,awaitEvidence,boundary,
       undefined,reviewOwnerTimeoutMs,undefined,
       // Each delivered outcome's source review passed with observed evidence; the owner's acceptance stands on it.
-      [...recordedEvidence].flatMap(([key,lines])=>acceptedEvidence(key,lines)),'goal-final-review-accept');}
+      [...recordedEvidence].flatMap(([key,lines])=>acceptedEvidence(key,lines)),'goal-final-review-accept',{livePatches});}
     finally{activeStages--;}
     if(pausedByUser)await condition(()=>!pausedByUser);
     return {outcomes,aggregate};

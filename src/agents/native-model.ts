@@ -26,16 +26,3 @@ export function nativeModelArgs(args:string[],choice:ModelChoice):string[]{
   }
   return [...retained,'--model',choice.modelId,...(choice.reasoningEffort?['--reasoning-effort',choice.reasoningEffort]:[])];
 }
-
-export function chooseModel(models:AvailableModel[],current:ModelChoice,args:{model?:unknown;reasoning?:unknown}):ModelChoice{
-  const requested=args.model??current.modelId;
-  if(typeof requested!=='string'||!requested.trim())throw Error('A model identifier is required');
-  const model=models.find(item=>item.id.toLowerCase()===requested.toLowerCase());
-  if(!model||model.policy?.state==='disabled')throw Error('Model is unavailable; list available models before choosing');
-  const supported=model.capabilities?.supports?.reasoning_effort;
-  const reasoning=args.reasoning??(model.id===current.modelId?current.reasoningEffort:undefined)
-    ??(supported?.includes('medium')?'medium':supported?.[0]);
-  if(reasoning!==undefined&&(typeof reasoning!=='string'||!supported?.includes(reasoning)))
-    throw Error(`${model.id} supports reasoning: ${supported?.join(', ')??'no configurable levels'}`);
-  return {modelId:model.id,...(reasoning===undefined?{}:{reasoningEffort:reasoning})};
-}

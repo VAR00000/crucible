@@ -43,10 +43,11 @@ function parseStallSettings(value:unknown):StallSettings {
 export function parseParallelism(value:unknown):Parallelism{
   if(value==='auto')return value;
   const caps=value as Record<string,unknown>;
+  // stepDownAfterSeconds belonged to the machine leases that 1.5.1 removed. A saved one is accepted and does nothing.
   const keys=['maxParallelTickets','maxAgentsPerTicket','maxLocalJobs','stepDownAfterSeconds'];
   if(!caps||typeof caps!=='object'||Array.isArray(caps)||Object.keys(caps).some(key=>!keys.includes(key))||
     Object.values(caps).some(cap=>!Number.isSafeInteger(cap)||(cap as number)<1))
-    throw new Error('parallelism must be "auto" or an object with positive integer maxParallelTickets, maxAgentsPerTicket, maxLocalJobs or stepDownAfterSeconds');
+    throw new Error('parallelism must be "auto" or an object with positive integer maxParallelTickets, maxAgentsPerTicket or maxLocalJobs');
   return caps as ParallelismCaps;
 }
 
@@ -162,6 +163,29 @@ function checkProblem(check:unknown):string{
   if(declared.kind==='test'&&(typeof declared.executable!=='string'||!Array.isArray(declared.args)||declared.args.some(arg=>typeof arg!=='string')))
     return 'a command check needs a string "executable" and "args" as an array of strings';
   return 'check the "tier", "exclusive", "runOnIntegration", "runOnContribution", "verificationClass" and "crossBaseInputs" values of this check';
+}
+
+/** Every top-level setting of crucible.json. The superagent's settings reference and docs/SETTINGS.md explain each one (invariant 13). */
+export const projectSettings=['id','repo','target','deliveryBranches','checks','bootstrap','coverage','mutation','appEvidence','environments','costBudgets','backend','review',
+  'maxRepairRounds','triage','holds','intake','planning','architecture','tracker','permissions','remoteWriters','remoteWriterProtectedPaths','parallelism','concurrency',
+  'timeouts','checkBudget','cleanChecks','cleanup','stall','codebaseMemory','setup'] as const;
+
+/** The keys inside a setting whose reader drops an unknown one; the other readers refuse it. */
+const settingKeys={intake:['workflow'],holds:['ownerTimeoutHours'],
+  tracker:['type','repo','organization','project','workItemType','areaPath','closedState','scope']};
+
+/** A misspelled setting would silently do nothing. `autonomy` is a leftover older versions wrote (#970). */
+export function unknownSettingWarnings(value:object):string[]{
+  const project=value as Record<string,unknown>;
+  const strange=(part:unknown,known:readonly string[],where='')=>part&&typeof part==='object'
+    ?Object.keys(part).filter(key=>!known.includes(key)&&!key.startsWith('$')).map(key=>where+key):[];
+  const unknown=[...strange(project,[...projectSettings,'autonomy']),
+    ...(Array.isArray(project.checks)?project.checks:[]).flatMap(check=>check?.kind==='ci'?[]:[
+      ...strange(check,[...checkCommandKeys,...(check?.kind==='affected'?['components','sharedPaths','default']:[])],`check ${check?.name}: `),
+      ...(check?.kind==='affected'?['components','default']:[]).flatMap(key=>[check[key]].flat()
+        .flatMap(command=>strange(command,['executable','args',...(key==='components'?['paths']:[])],`check ${check.name}: ${key}.`)))]),
+    ...Object.entries(settingKeys).flatMap(([key,known])=>strange(project[key],known,key+'.'))];
+  return unknown.length?[`The project file has settings Crucible does not know, so they do nothing: ${unknown.join(', ')}. Correct the name or remove them.`]:[];
 }
 
 /** Reads a project config or committed revision. Init can inspect empty checks for its setup report. */

@@ -32,7 +32,7 @@ import {readAppliedUpdates} from '../src/platform/update-applied.ts';
 import {FactoryStore} from '../src/store.ts';
 import {GitDelivery} from '../src/project/git.ts';
 import {codebaseMemoryProjectId} from '../src/memory/codebase-memory.ts';
-import {rememberState} from '../src/project/startup.ts';
+import {rememberState} from './remembered-state.ts';
 import {githubActionsCi} from '../src/checks/github-actions-ci.ts';
 import {remoteCi} from '../src/checks/remote-ci.ts';
 import type {CiBranchCleanup} from '../src/checks/ci-check.ts';
@@ -194,13 +194,13 @@ function fixture(t: TestContext, {setupSuperagent = false, version = installedVe
     }
     const task = tasks.get(name);
     const status = !sameOwner ? 'mismatch' : !task ? 'missing' : !request.previous && !changed ? 'unrecorded' :
-      (changed || owned) && matches(request.action) ? 'correct' : 'mismatch';
+      // As in the script, a disabled task is right only as the answer to disabling it.
+      (changed || owned) && matches(request.action) && (!task.disabled || request.operation === 'disable') ? 'correct' : 'mismatch';
     return {ok: true, text: JSON.stringify({name, status, task, changed})};
   };
   const env = {LOCALAPPDATA: base, USERPROFILE: base, XDG_CONFIG_HOME: join(base, 'config-home'), COPILOT_HOME: join(base, 'copilot'),
-    CRUCIBLE_READ_GUARD:'observe',
     CRUCIBLE_INSTALL_ROOT: root, CRUCIBLE_INSTALL_STATE: state, CRUCIBLE_INSTALL_CONFIG: config,
-    CRUCIBLE_INSTALL_PREFIX: prefix, CLAUDE_CONFIG_DIR: join(base, 'claude'), CRUCIBLE_MACHINE_LEASES:'0'};
+    CRUCIBLE_INSTALL_PREFIX: prefix, CLAUDE_CONFIG_DIR: join(base, 'claude')};
   let listening = false, temporalListening = false, fetched = false;
   const system: Partial<InstallerSystem> = {
     platform: process.platform, windowsBuild: 26100, nodeVersion: '26.0.0', env,
@@ -223,6 +223,7 @@ function fixture(t: TestContext, {setupSuperagent = false, version = installedVe
         writeFileSync(join(root, 'package.json'), JSON.stringify({name:'crucible',version}));
       }
       if (args[0] === 'branch') return {ok: true, text: 'main'};
+      if (args[0] === 'show' && args[1]?.endsWith(':scripts/install-environment.mjs')) return {ok: true, text: "platform !== 'linux'"};
       // Only setup's channel check (HEAD on main) is an ancestor by default; update's target is no descendant unless a test says so.
       if (args[0] === 'merge-base' && args[1] === '--is-ancestor' && args[2] !== 'HEAD') return {ok: false, text: ''};
       if (args[0] === 'fetch') fetched = true;
@@ -1160,10 +1161,8 @@ test('offline doctor checks temporary configuration and state without live prere
   assert.equal(report.checks.find((check: {name: string}) => check.name === 'Windows helper')?.status, windows ? 'PASS' : undefined);
   assert.equal(report.checks.find((check: {name: string}) => check.name === 'Runtime checks')?.status, 'SKIP');
   assert.deepEqual(report.notifications,{devices:[],lastDelivery:null,dropped:0});
-  assert.deepEqual(report.readGuard,{mode:'observe',releases:[]});
-  assert.equal(report.checks.find((check: {name: string}) => check.name === 'Read guard')?.detail,'observe');
+  assert.deepEqual(report.readGuard,{releases:[]});
   assert.match(report.checks.find((check: {name: string}) => check.name === 'Owner notifications')?.detail,/0 subscribed devices/);
-  assert.ok(report.checks.every((check: {name: string}) => check.name !== 'Machine leases'));
 
   const first={id:'old',version:'1.4.0',commit:'a'.repeat(40),activatedAt:'2026-03-01T00:00:00Z',previous:null,changes:[]};
   const second={...first,id:'new',version:'1.4.1',activatedAt:'2026-03-02T00:00:00Z',previous:first.id};
@@ -1175,18 +1174,12 @@ test('offline doctor checks temporary configuration and state without live prere
     writeFileSync(join(directory,'events.jsonl'),JSON.stringify({type:'tool.read_denied',invocation:'fixture-'+index,
       at:release.activatedAt,observed,reason:'fixture refusal'})+'\n');
   }
-  f.env.CRUCIBLE_READ_GUARD='enforce';
   f.output.length=0;
   assert.equal(await f.run(['doctor','--offline','--json']),0);
-  assert.deepEqual(JSON.parse(f.output.join('\n')).readGuard,{mode:'enforce',releases:[
+  assert.deepEqual(JSON.parse(f.output.join('\n')).readGuard,{releases:[
     {release:first.id,version:first.version,observed:0,enforced:1},
     {release:second.id,version:second.version,observed:1,enforced:1},
   ]});
-
-  f.env.CRUCIBLE_MACHINE_LEASES = '1';
-  f.output.length = 0;
-  assert.equal(await f.run(['doctor', '--offline', '--json']), 0);
-  assert.equal(JSON.parse(f.output.join('\n')).checks.find((check: {name: string}) => check.name === 'Machine leases')?.status, 'PASS');
 
   f.output.length = 0;
   writeFileSync(f.config, '{"default":');
@@ -2341,6 +2334,24 @@ test('update refuses an older release on the same channel before stopping anythi
   assert.ok(!f.calls.includes('activate'));
 });
 
+linuxTest('update on Linux names a release without Linux support as a blocker, together with the others (#1073)', async t => {
+  const f = fixture(t, {version: '4.6.0'}), run = f.system.run!;
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  f.system.linked = () => ({root: f.root, valid: true});
+  // The setup script of 1.4.2, which knows Windows only.
+  f.system.run = (...call) => call[0] === 'git' && call[1][0] === 'show' ?
+    {ok: true, text: "if (platform !== 'win32') return 'Crucible’s installer runs on native Windows.';"} : run(...call);
+  for (const dry of [true, false]) {
+    f.output.length = 0;
+    assert.equal(await f.run(['update', 'v4.5.6', ...(dry ? ['--dry-run'] : [])]), 1, f.output.join('\n'));
+    const text = f.output.join('\n');
+    assert.match(text, /cannot start\. Nothing was changed; fix these first:/);
+    assert.match(text, /4\.5\.6 has no Linux support: it installs only on Windows/);
+    assert.match(text, /4\.5\.6 is older than the installed 4\.6\.0/);
+  }
+  assert.ok(!f.calls.includes('activate'));
+});
+
 test('production scenario #872: update names every blocker at once and changes nothing; the dry run proves the fix', async t => {
   // The owner's steps: a running goal, then the dashboard port, then the version direction, each found only after the last fix.
   const f = fixture(t);
@@ -3058,6 +3069,29 @@ test('doctor reports the pause instead of worker and listener failures (#60)', a
   f.output.length = 0;
   await f.run(['doctor', '--offline']);
   assert.match(f.output.join('\n'), /Factory paused since .* by owner/);
+});
+
+test('doctor --fix during a pause leaves autostart and the worker off until resume (#1070)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const off = () => windows ? [...f.tasks.values()].every(task => task.disabled) : f.autostarts().every(name => !f.systemd.enabled.has(name));
+  assert.ok(!off());
+  assert.equal(await f.run(['pause']), 0, f.output.join('\n'));
+  assert.ok(off());
+  f.system.worker = () => ({running: false, canStart: true, intake: true}) as never;
+  f.system.fixWorker = async () => { throw Error('a paused Factory starts no worker'); };
+  for (const fix of [[], ['--fix']]) {
+    f.output.length = 0;
+    await f.run(['doctor', '--json', ...fix]);
+    const report = JSON.parse(f.output.join('\n'));
+    assert.equal(report.autostart.status, 'paused');
+    assert.match(report.autostart.detail, /Switched off by the pause until crucible resume/);
+    assert.doesNotMatch(f.output.join('\n'), /a paused Factory starts no worker/);
+    assert.ok(off(), 'autostart stays off');
+  }
+  f.system.fixWorker = async () => true;
+  assert.equal(await f.run(['resume']), 0, f.output.join('\n'));
+  assert.ok(!off());
 });
 
 test('a connected superagent chat cannot run installation-wide pause, resume or uninstall --stop-only (#60)', async t => {

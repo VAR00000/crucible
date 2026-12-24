@@ -9,7 +9,7 @@ import {test} from 'node:test';
 import {Client} from '@temporalio/client';
 import {FactoryStore} from '../../src/store.ts';
 import {addGateSetup,openTickets} from '../../src/work/tickets.ts';
-import {verificationCandidateContext} from '../../src/temporal/contribution-context.ts';
+import {reviewedCandidate} from '../../src/checks/invariant-verdict.ts';
 import {GitDelivery} from '../../src/project/git.ts';
 import {loadProject} from '../../src/project/project.ts';
 import * as activities from '../../src/temporal/activities.mjs';
@@ -87,7 +87,7 @@ for(const mode of /** @type {const} */ (['failure','missing','deadline','mutatio
         if(mode==='passing'||mode==='repair'){
           assert.equal(result.verification.pass,true);
           const {stdin}=JSON.parse(readFileSync(join(result.verification.directory,'invocation.json'),'utf8'));
-          const context=verificationCandidateContext(stdin);
+          const context=reviewedCandidate(stdin);
           assert.equal(context?.deterministicGate,true);
           assert.ok(Array.isArray(context.checks));
           assert.deepEqual(context.checks.map(({name,tier,exitCode})=>({name,tier,exitCode})),

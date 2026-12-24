@@ -21,6 +21,7 @@ import type {AggregateOutcomeEvidence} from './goal-preparation.ts';
 import type {LivePatch} from './live-patches.ts';
 import type {TicketIntegrationGroup,TicketIntegrationMember,TicketIntegrationStep,IntegrationUpdate} from './ticket-integration.ts';
 import type {RepairKinds,LoopController} from '../work/loop-controller.ts';
+import type {FailurePrint} from '../checks/failure-print.ts';
 import type {CheckContention} from '../runtime/shared-check.ts';
 import type {BuildStepEvidence} from '../checks/project-check-step.ts';
 import type {FinalReviewResult} from '../work/final-review.ts';
@@ -32,7 +33,7 @@ export type {PauseAcknowledgement} from '../contracts/record-types.ts';
 
 export interface InvocationActivities {
   executeInvocation(invocation:Invocation,cost?:CostAdmission):Promise<Pick<InvocationOutcome,
-    'state'|'directory'|'exitCode'|'failure'|'failureCode'|'stopRequested'|'model'|'verificationTiming'|'execution'|'checkContention'|'buildSteps'|'remoteWriterFallback'>>;
+    'state'|'directory'|'exitCode'|'failure'|'failureCode'|'stopRequested'|'model'|'verificationTiming'|'execution'|'checkContention'|'buildSteps'|'remoteWriterFallback'|'launchFailure'>>;
   stopInvocation(invocation:Invocation,holdRecoveredVerifier?:true):Promise<void|'unstarted'|'stopped'>;
 }
 
@@ -46,7 +47,7 @@ export type EffectiveBase={from:number;invocation:string;review?:string;outcome?
 
 /** A contribution's amendments. `base` is its input before any amendment, kept across a resume; `revoked` names texts
  * its parent revoked after they were applied, and `rebuild` makes it rebuild its input without them (#816). */
-export interface Amendments {instructions:string[];applied:number;base?:EffectiveBase;revoked?:string[];rebuild?:true}
+export interface Amendments {instructions:string[];applied:number;base?:EffectiveBase;revoked?:string[];rebuild?:true;/** Texts among them that the Orchestrator ruled itself: they approve no rule change (#1156). */automatic?:string[]}
 
 export interface LedgerLocation {state:string;intake:string;key:string;decisionRun?:string}
 
@@ -74,7 +75,11 @@ export interface Verification {correctable?:true;vanished?:true;candidate?:strin
   /** The Verifier's class and repeat notes on its findings. */
   ledger?:LedgerNote[]}
 
-export interface CheckFailure {name?:string;tier?:'fast'|'full';stage:'candidate'|'integration';afterReview?:true;kind?:'ci'}
+export interface CheckFailure {name?:string;tier?:'fast'|'full';stage:'candidate'|'integration';afterReview?:true;kind?:'ci';
+  /** It failed again on a second run of the same candidate, before any repair (#1181). */
+  repeated?:true;
+  /** What the check said, to compare with other runs of it (#1181). */
+  print?:FailurePrint}
 
 export interface OwnerHold {kind:'recheck'|'decision'|'replan';reason:string;
   ownerOnly?:true;
@@ -102,13 +107,14 @@ export interface TriageAutoApplyDecision {wouldApply:boolean;reason:string}
 
 export type TriageDryRunAnswer={kind:'proposal'|'other';by:'owner'|'superagent';answer:string;label:string}|{kind:'instruction';by:'owner'|'superagent'}|{kind:'recheck'|'expired'};
 
-export type TriageSettlement='applied'|{finding:string}|{ask:NonNullable<OwnerHold['ask']>;autoApply?:TriageAutoApplyDecision};
+/** `approach`: how the Developer goes on under the unchanged acceptance (#1181). */
+export type TriageSettlement='applied'|{finding:string}|{approach:string}|{ask:NonNullable<OwnerHold['ask']>;autoApply?:TriageAutoApplyDecision};
 
 export interface TriageRequest {id:string;directory:string;owner:Invocation;team:Team;location:LedgerLocation;stop:TriageStop;reason:string;verdicts:string[];checkTail?:string;
   recurringClass?:string;autonomy?:'ask';bounded?:true;afterRuling?:true;ledger?:string;base?:string;checkSetup?:true;
   requireCaseList?:true;
   contradiction?:LedgerView['contradicted'];narrowing?:NarrowingEvidence;narrowingRequest?:NarrowingRequest;
-  canNarrow?:boolean;context?:TriageContext;previousError?:string;previousAnswer?:string}
+  canNarrow?:boolean;approach?:true;context?:TriageContext;previousError?:string;previousAnswer?:string}
 
 export interface Policy {checks?:Invocation[];ciChecks?:CiCheck[];reuseOnIntegration?:boolean[];impact?:ChangeImpact;lessonScopeExempt?:true;policyHash?:string;finding?:string;repairRequired?:boolean;resumeCondition?:string;verificationSlot?:true}
 
@@ -117,7 +123,7 @@ export interface SourceVerificationContext {/** The project has a REVIEW.md at t
 
 export interface ResultBrief {id:string;outcome:string;acceptance:string[];briefRevision?:number;feedback?:string[];caseList?:ClosedCase[]|null}
 
-export interface Team extends ResultBrief {directory:string;workspaceRoot?:string;project:Project;effect?:'change';prototype?:true;owner?:string;backend?:BackendSelection;rolePolicy?:1;evidenceReader?:RecoveryReaderBinding}
+export interface Team extends ResultBrief {directory:string;workspaceRoot?:string;project:Project;effect?:'change';prototype?:true;owner?:string;/** The ticket's findings ledger once the owner has ruled on it, as its roles read it. */ledger?:string;backend?:BackendSelection;rolePolicy?:1;evidenceReader?:RecoveryReaderBinding}
 
 export interface AssignmentRequest {base:string;assignments:Assignment[]}
 
@@ -126,6 +132,8 @@ export type GoalPrerequisites={aggregate?:{manifest:GoalManifest;key:string;outc
 export interface Review {/** Patch ids the preparing Activity decided: a late check of one reads this recorded input and never calls patched(), whose answer in a replaying activation is false (#920). */
   livePatches?:readonly LivePatch[];/** The Verifier's input supplies a scoped invariant, so verification narrows it to the candidate (#760). */
   scopedInvariants?:true;/** The project has a REVIEW.md at the base commit; the Verifier receives it at review time. */reviewGuide?:true;checkSuggestionTicket?:Pick<LedgerLocation,'state'|'intake'|'key'>;deterministicGate?:true;candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team;narrowingRounds?:number;narrowed?:NarrowedTicket;
+  /** What the owner's answers and amendments add to the ticket, for the final review of its goal. */
+  amendments?:string[];
   targetSatisfaction?:true;preflightDecision?:DecisionRecord;initialLedgerView?:LedgerView;
   /** Null represents a current ticket with no applied narrowing. Earlier histories omit the field. */
   narrowingDecision?:string|null;
@@ -179,7 +187,9 @@ export interface InvocationOutcome {
   missingCheckLauncher?:true;
   buildSteps?:BuildStepEvidence;
   remoteWriterFallback?:string;
-  authoredCandidate?:string;repairKinds?:RepairKinds;contribution?:{key:string;dependencies:string[];base?:string};contributionNotes?:string[];rebuttal?:true;output?:string;aggregate?:FinalReviewResult;state:string;exitCode?:number;directory:string;execution?:Invocation;model?:ModelChoice;verificationModel?:ModelChoice;verificationTiming?:VerificationTiming;failure?:string;failureCode?:string;contributions?:InvocationOutcome[];verification?:Verification;verifierTransportFailures?:VerifierTransportFailure[];unconfirmedVerifierStop?:true;checks?:CheckObservation[];repairs?:number;repairHistory?:{attempts:RepairAttempt[];omitted:number};delivery?:Delivery;integrationChecks?:CheckObservation[];amendment?:{source:string;revision:number;instructions:string[]};assignment?:{effect:'change';phase:'Contributed';candidate:string;base:string;integrated?:true};assignmentRequests?:AssignmentRequest;requiredVerification?:boolean}
+  /** Why no try of this launch started its role; the state is then interrupted. */
+  launchFailure?:string;
+  authoredCandidate?:string;repairKinds?:RepairKinds;contribution?:{key:string;dependencies:string[];base?:string};contributionNotes?:string[];rebuttal?:true;output?:string;failurePrint?:FailurePrint;aggregate?:FinalReviewResult;state:string;exitCode?:number;directory:string;execution?:Invocation;model?:ModelChoice;verificationModel?:ModelChoice;verificationTiming?:VerificationTiming;failure?:string;failureCode?:string;contributions?:InvocationOutcome[];verification?:Verification;verifierTransportFailures?:VerifierTransportFailure[];unconfirmedVerifierStop?:true;checks?:CheckObservation[];repairs?:number;repairHistory?:{attempts:RepairAttempt[];omitted:number};delivery?:Delivery;integrationChecks?:CheckObservation[];amendment?:{source:string;revision:number;instructions:string[]};assignment?:{effect:'change';phase:'Contributed';candidate:string;base:string;integrated?:true};assignmentRequests?:AssignmentRequest;requiredVerification?:boolean}
 
 export interface PassedCheckReview {verifier:Invocation;verification:Verification;model?:ModelChoice;followUps?:string[];secondOpinion?:string;firstPassVerifiersCompleted?:number}
 
@@ -220,6 +230,10 @@ export interface TicketRun {
   vanishedDevelopers:number;
   /** Verifier runs that ended with no result because their process was gone: the first resumes in place, the next goes back to the ticket. */
   vanishedVerifiers:number;
+  /** What this ticket's reviews noted without blocking on it, in every round. Absent for a ticket prepared before #1146. */
+  reviewNotes?:Set<string>;
+  /** What a failing check said on the old version, so that it runs there once and not after every repair (#1181). */
+  oldVersion?:{key:string;result?:{passed:true}|{passed:false;print?:FailurePrint}};
   explicitPause:boolean;
   controlRevision:number;
   pauseAfterOperation:boolean;
@@ -294,7 +308,7 @@ export interface TicketRun {
 export type EscalationContext={
   outcome:InvocationOutcome;
   checkStop:RejectedAttempt|undefined;
-  triage:(stop:TriageStop,reason:string,recurringClass?:string,hold?:OwnerHold)=>Promise<TriageSettlement|undefined>;
+  triage:(stop:TriageStop,reason:string,recurringClass?:string,hold?:OwnerHold,approach?:boolean)=>Promise<TriageSettlement|undefined>;
 };
 
 export type Deadline='owner-response'|number;

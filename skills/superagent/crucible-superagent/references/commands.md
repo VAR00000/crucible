@@ -1,11 +1,10 @@
 # Commands and evidence
 
-Crucible runs on native Windows and on Linux. Use the state from setup or the state set in your wake environment. On Linux, read `%LOCALAPPDATA%` as `~/.local/share` (or `$XDG_DATA_HOME`).
+Commands and options that are not here are in [less common commands](less-common-commands.md). Crucible runs on native Windows and on Linux. Use the state from setup or the state set in your wake environment. On Linux, read `%LOCALAPPDATA%` as `~/.local/share` (or `$XDG_DATA_HOME`).
 
 | What | Where |
 | --- | --- |
 | Default state | `%LOCALAPPDATA%\crucible` |
-| Native run artifacts | `<state>\native\<intake-id>\`, only for a goal with an interactive Orchestrator foreground. A Temporal goal has none: read `crucible status --intake <id>` (its `orchestrator` shows any session) and the dashboard. |
 | Dashboard | the address from `crucible doctor --json` (`dashboard.url`), `setup status` or `dashboard --ensure`: the per-install `http://hf-<id>.localhost:<port>`, never a hand-typed 127.0.0.1 page (the owner session does not work there) |
 | Dashboard data | `<dashboard>/api/dashboard` |
 | Dashboard startup and restart log | `<state>\dashboard\dashboard.log` |
@@ -16,7 +15,7 @@ Crucible runs on native Windows and on Linux. Use the state from setup or the st
 
 ## Start a request
 
-Prepare the brief from the owner's requirements. Keep every superagent and owner credential out of the request, brief and acceptance criteria. If the session has no credential, load the identity's `tokenFile` using [installation and recovery](watchers.md#install-and-start) in the state named by setup status. Run `crucible superagent list --as <name> --json` and look for the project in `startGrants`. A grant with `stale` will be refused: `stale.changes` names what moved (for example `target main -> dev`, `checks`, `worker permissions`) and `stale.fix` is the owner's re-approval. A target move keeps the same project; the re-approval moves it. Use the registered project file path in `crucible intake <project.json> <request.txt> --as <name> --json` for a fresh conversation or `crucible submit <project.json> <brief.json> --as <name>` for a settled brief. Use the granted worker policy as-is. If Crucible refuses a credential, remove it before retrying.
+Prepare the brief from the owner's requirements. Keep every superagent and owner credential out of the request, brief and acceptance criteria. If the session has no credential, load the identity's `tokenFile` using [installation and recovery](watchers.md#install-and-start) in the state named by setup status. Run `crucible superagent list --as <name> --json` and look for the project in `startGrants`. A grant with `stale` will be refused: `stale.changes` names what moved (for example `target main -> dev`, `checks`, `worker permissions`) and `stale.fix` is the owner's re-approval. A target move keeps the same project; the re-approval moves it. Use the registered project file path in `crucible intake <project.json> <request.txt> --as <name> --json` for a fresh conversation or `crucible submit <project.json> <brief.json> --as <name>` for a settled brief (`{"outcome": "…", "acceptance": ["…"]}`). Use the granted worker policy as-is. If Crucible refuses a credential, remove it before retrying.
 
 For a feature branch, add `--delivery-branch <branch>` to a fresh `intake` or `submit`. Use a prefix approved in `deliveryBranches`. For another request on the same pull request, repeat the branch name from the earlier goal's `temporalProject.target`; a branch behind the integration tip needs no merge unless Crucible's refusal asks for one. Omit the flag for replies and retries. Keep the project target and existing commits in place. A local delivery grants no push permission.
 
@@ -28,8 +27,8 @@ If the grant is missing, stale or the configuration changed, report what changed
 
 These act on one goal. Each needs the permission named in [authority](authority.md) or owner authority for the goal's project; read the control revision and request IDs from `crucible status --intake <id> --as <name> --json` first.
 
-- Ask the goal's live Orchestrator a question: `crucible send <intake-id> <message.txt> --reason "<why>" --as <name>`.
-- Change running instructions: `crucible amend --intake <intake-id> <revision> <request-id> <message.txt> [outcome] --as <name>`.
+- Ask the Orchestrator about the goal: send the question as a new request, `crucible intake <project.json> <message.txt> --as <name>`, and name the goal and ticket in the message.
+- Change running instructions: `crucible amend --intake <intake-id> <revision> <request-id> <message.txt> [outcome] --as <name>`. To let the ticket change a recorded rule, start a line with `Change the recorded rule <number or ID>:`. A changed value also changes the acceptance examples that only follow from it, so the owner need not name those.
 - Pause or resume one goal or outcome: `crucible pause --intake <intake-id> <revision> <request-id> [outcome] --as <name>`, and `crucible resume` the same way. Without `--intake` these act on the whole Factory and need owner authority for all projects ([Operate](../../crucible-operate/SKILL.md)).
 - Withdraw a goal or outcome: `crucible cancel --intake <intake-id> [outcome] --as <name>`. It cannot be undone; do it only when the owner asks.
 - Run a failed outcome again: `crucible retry --intake <intake-id> <outcome> --as <name>`. Ask for narrowing at the next eligible Verifier rejection: `crucible narrow --intake <intake-id> <outcome> --as <name>`.
@@ -42,7 +41,9 @@ These act on one goal. Each needs the permission named in [authority](authority.
 
 Use `crucible status --intake <id> --as <name> --json` and the dashboard's ticket details. Read `crucible conversation <id> --as <name>` for the scoped planning history. The delivery commit must be on the requested target branch, the bound ticket must report the same outcome, and required checks and reviews must have passed for that candidate. Use retained Runner reports for check results. Give the owner a pass or the defects, with evidence paths. The owner handles publication.
 
-When the owner has you open or update the pull request of a project with the running-app check, add the delivery's screenshots to it. Follow **Add screenshots to a PR** in `prompts/roles/engineering-operations.md`, in the folder that holds the `skills` directory setup status names, and read `evidence.screenshots` from `crucible status --intake <id> <outcome> --as <name> --json` where it says `evidence_for`.
+In the same JSON, `followUps` lists wrong results that a review noted without rejecting for them. A delivery can pass with one, so never say that nothing is missing while one is unread. Try those under `aggregate` in the delivered code: the final review judged the tickets' notes again and kept the most important. Without an `aggregate`, try those of the ticket. Read the lists under `outcomeReceipts[]` too, and try each note that touches what the owner asked for. A note from an earlier review may be fixed since. Tell the owner which ones are real, with the input and the result, and offer a request to fix them. Smaller remarks, such as missing tests, stay with the review on the dashboard.
+
+When the owner has you open or update the pull request of a project with the running-app check, add the delivery's screenshots to it. Follow [pr-screenshots.md](pr-screenshots.md).
 
 A squash merge of the delivered range counts as delivered, also when several goals were squashed into one commit, including stacked goals where a later goal rewrote an earlier goal's lines; the dashboard says **Delivered to <target> (squash-merged)**. When a delivery still shows **Delivery not confirmed** although its change is on the target, record the landing with `crucible land <goal> <base>..<tip> [--outcome <key>] --as <name>`; it also works for local tickets without a tracker, also when their ticket row is already settled as delivered. `crucible doctor` reports such a delivery as unconfirmed (possibly squash-merged together with other changes) and names the same command; after the landing neither doctor nor the dashboard warns. A landing for an outcome whose ticket binding is still pending is refused until it settles.
 
@@ -56,7 +57,7 @@ The dashboard supervises workers after a crash or reboot. Read its warning and `
 crucible run --intake <id> --event <event> --reason "<evidence>" --as <name> --state "<directory>"
 ```
 
-Confirm the command reports `"worker": "ready"` and the goal advances or shows its retained pause.
+Confirm the command reports `"worker": "ready"` and the goal advances or shows its retained pause. For a goal that has ended the command fails: nothing runs again, and the work needs a new request.
 
 ## Owner-authorized operations
 
@@ -69,9 +70,3 @@ For Claude startup failures, check that `claude auth status --json` exits succes
 For an update, run `crucible update --check --json` and then `crucible update --dry-run` in the owner context. The dry run lists every blocker at once (goals that cannot move to the release, a dashboard port it cannot verify, command links, disk space, a release older than the installed one) and changes nothing. Running goals do not block by themselves: update replays them on the new release and moves them there. Only when the dry run says a goal cannot continue (a worker protocol change or a history that does not replay), let it finish or, with the owner's approval, cancel it. With approval, close Orchestrators and run `crucible update` with the approved channel or release tag. Update stops and restarts its own worker and dashboard: never kill Crucible processes by hand, because the worker relaunches its dashboard. If the installed release's update fails on its own dashboard port, run the target release's updater once with `npx "github:VAR00000/crucible#<tag>" update --install <checkout>` and the same options. If an update fails, the previous release stays installed; restore a stopped worker with `crucible doctor --fix --install <checkout>` and the dashboard with `crucible dashboard --ensure`. The updater reports SQLite backups. After the update, read `crucible whatsnew --json` and use `doctor --json` to verify the checkable actions.
 
 If the authorized owner context is unavailable, report the blocked action and the authority it requires. Keep the scoped identity on watcher commands.
-
-## Coordinate heavy commands
-
-When the owner enables `CRUCIBLE_MACHINE_LEASES=1`, wrap authorized heavy commands that share the Factory's table with `crucible lease run`. Start exclusive suites from an unleased shell. If Crucible cannot verify ancestry for a legacy worker lease, wait for the reported lease to end.
-
-Use `--urgent` on `lease run` or `lease acquire` when the owner requests priority. Use `crucible lease list` to report queue order and stale holders. Give the owner the stale lease's ID, PID and timestamp for an override decision. After approval, run `crucible lease release <id> --stale` against the same table. For a plain harness lease, point both commands at the harness table with `CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY` set to `%LOCALAPPDATA%\Temp\Crucible-Test-Leases` or the run's configured directory.

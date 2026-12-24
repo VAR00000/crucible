@@ -22,8 +22,8 @@ State the audience, affected documents and source of truth. `writing-for-agents`
 
 ## Requested retrospective or process improvement
 
-Ask the interactive Orchestrator to use `retro` on a named outcome and its observed evidence. Project lessons can be retained in `.factory/lessons.md`. The owner can explicitly promote a recorded lesson to the global architecture rules with `crucible promote-lesson`. See [command details](../REFERENCE.md#commands).
+Ask your superagent to follow the bundled [`retro`](../../skills/third-party/matt-pocock/retro/SKILL.md) skill on a named outcome and its observed evidence. Project lessons can be retained in `.factory/lessons.md`. To make one a rule for every project, add it to the global `%LOCALAPPDATA%\crucible\architecture.md`.
 
 ## Requested PR or publication
 
-The normal delivery target is a local branch. To request publication, name the branch and destination and authorize the remote action explicitly. The interactive Orchestrator has a `pr` method for that request. Treat the observed local commit and the resulting remote or PR evidence as separate outcomes.
+The normal delivery target is a local branch. To request publication, name the branch and destination and authorize the remote action explicitly. The bundled [`pr`](../../skills/third-party/matt-pocock/pr/SKILL.md) skill describes how to write the pull request. Treat the observed local commit and the resulting remote or PR evidence as separate outcomes.

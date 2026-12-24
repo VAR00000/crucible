@@ -24,6 +24,8 @@ Implemented stall reporting uses current Temporal status and retained worker evi
 
 The watcher observes a lock or machine-slot wait with a confirmed holder, a running agent turn or check without output or a state transition, and an active goal with open tickets and no running, queued or owner-wait work. The native verification slot lookup reads current Job Object members. Project `stall.resourceMinutes` and `stall.activityMinutes` default to 30 and 45 minutes. The first confirmed stranded observation supplies its since time. This case has no time threshold.
 
+Temporal tries a failing activity again without an end, and only its own description says so. So the dashboard reads the descriptions of a running goal, its tickets and their parts, and of a planning turn. It reports an activity after ten failures in a row, a workflow task after five and a paused activity at once, whatever the ticket's own record says. A step that no worker takes is reported after `stall.resourceMinutes`. A wait for a free slot also ends its tries with a failure, which is marked benign and not reported. The event's reason keeps fixed wording, and the last failure is its `detail`.
+
 The watcher queue retains the event and its open episode. Incomplete observations preserve the episode. Confirmed progress or settlement closes it. A later recurrence can raise a new event, including when a poll detects both intervening progress and a new idle interval on the same invocation. The dashboard renders the same evidence in a banner and Needs you. The episode carries no authority to alter work, recover it, or settle an owner decision. Temporal retains the execution lifecycle.
 
 ## Dashboard refresh
@@ -38,4 +40,4 @@ Run `node scripts/profile-dashboard.mjs idle` and `node scripts/profile-dashboar
 
 ## Qualification
 
-The [Temporal integration proof](../../src/temporal/README.md) records which boundaries its fixtures exercise. Controlled agents and isolated services establish fixture behavior. Native provider execution, outage recovery, lost acknowledgements and worker-upgrade replay each require evidence on the relevant deployment and profile.
+The notes on the Temporal runtime in the development docs record which boundaries its fixtures exercise. Controlled agents and isolated services establish fixture behavior. Native provider execution, outage recovery, lost acknowledgements and worker-upgrade replay each require evidence on the relevant deployment and profile.

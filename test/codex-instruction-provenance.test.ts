@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {appendFileSync} from 'node:fs';
 import {randomUUID,createHash} from 'node:crypto';
-import {codexInstructionObserver,codexInstructionJournal} from '../src/agents/codex-instructions.ts';
+import {codexInstructionJournal} from '../src/agents/codex-instructions.ts';
 import {codexInstructionFixture as fixture} from './codex-instruction-fixture.ts';
 
 for(const kind of ['application','disabled','hook','foreign-turn','wrong-key'])test(`native application assignment context requires explicit scope and current provider provenance: ${kind}`,()=>{
@@ -28,7 +28,7 @@ for(const kind of ['application','disabled','hook','foreign-turn','wrong-key'])t
 
 for(const kind of ['acknowledged','provider-unannotated','unacknowledged','wrong-id','wrong-hash','client-authored','malformed-client-flag','hook-source','turn-before-ack','context-before-ack','partial-context-before-ack','old-history'])test(`refreshed factory context requires its acknowledged producer and a later native turn: ${kind}`,()=>{
  const f=fixture();try{
-  const observer=codexInstructionObserver(f.factory,f.source),checkpoint={id:randomUUID(),sha256:createHash('sha256').update(f.prompt).digest('hex')};
+  const observer=f.observe(),checkpoint={id:randomUUID(),sha256:createHash('sha256').update(f.prompt).digest('hex')};
   if(kind==='wrong-hash')checkpoint.sha256='0'.repeat(64);
   const row:any=f.context(`<herdr-factory-guidance id="${kind==='wrong-id'?randomUUID():checkpoint.id}">\n${f.prompt}\n</herdr-factory-guidance>`);
   const meta=row.payload.internal_chat_message_metadata_passthrough;meta.content_item_kinds=['unknown'];delete meta.content_item_metadata;
@@ -51,10 +51,10 @@ for(const kind of ['acknowledged','provider-unannotated','unacknowledged','wrong
    f.append(f.response());observer.refresh();
   }
   else observer.refresh();
-  const loaded=f.store.intake(f.intake.id).native!.loadedInstructions;
+  const loaded=f.loaded();
   if(['acknowledged','provider-unannotated'].includes(kind)){
-   assert.equal(loaded?.revision,f.snapshot.revision);assert.equal(loaded.transport,'factoryInjection');assert.equal(loaded.source?.checkpoint,checkpoint.id);
-  }else assert.equal(loaded?.revision,undefined);
+   assert.equal(loaded?.matches,true);assert.equal(loaded.transport,'factoryInjection');assert.equal(loaded.source?.checkpoint,checkpoint.id);
+  }else assert.equal(loaded?.matches,undefined);
   observer.close();
  }finally{f.close();}
 });

@@ -8,7 +8,7 @@ Crucible records what every agent turn spends and attributes it to the goal, tic
 - The Project page: spend over 7 or 30 days, today against the project and machine limits, and each goal against its limit.
 - `crucible status --json` → `cost`: the same numbers per goal, ticket and repair round.
 
-Each total names runs that finished with **usage unknown** (the provider reported nothing, so the real spend is higher) and runs still **in flight** (not reported yet).
+Each total names runs that finished with **usage unknown** (the provider reported nothing, so the real spend is higher) and runs still **in flight** (not reported yet). A total marked **partly unknown** misses some usage too, for example the last output of a Claude worker that was stopped.
 
 ## Planning within a budget
 
@@ -16,7 +16,7 @@ With a limit set, the Orchestrator's planning turn names the limit and the spend
 
 ## At 80 % and at the limit
 
-At 80 % of a limit the dashboard shows a warning that names the request, and watchers get a banner event. A request's own warning goes when the request ends. At the limit no new agent turn starts in that scope; running turns finish, and the goal is held for the owner under Needs you (**Cost budget reached**) with the spend so far and the reason. You get a `needs-owner` event for it; it has no answer to give, only the two ways out below.
+At 80 % of a limit the dashboard shows a warning that names the request, and watchers get a banner event. A request's own warning goes when the request ends. At the limit no new agent turn starts in that scope; running turns finish, and the goal is held for the owner under Needs you (**Cost budget reached**) with the spend so far and the reason. You get a `needs-owner` event for it; it has no answer to give, only the two ways out below. A `crucible intake` whose planning turn is held ends at once with the reason in `need`: the request is saved, so do not send it again.
 
 When you report a budget hold, name the recorded spend, the usage-unknown runs and the in-flight runs, and offer the owner two ways out:
 

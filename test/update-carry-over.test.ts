@@ -4,7 +4,7 @@ import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {describeOpen,replayOnRelease,workerProtocol,type OpenWorkflow} from '../src/install/update-carry-over.ts';
+import {describeOpen,onceOnlyRefusal,replayOnRelease,workerProtocol,type OpenWorkflow} from '../src/install/update-carry-over.ts';
 
 const workflow=(id:string,title?:string):OpenWorkflow=>({state:'s',address:'a',namespace:'n',workflowId:id,runId:'r-'+id,
   workflowType:'goalWorkflow',intake:'intake-'+id,...(title?{title}:{})});
@@ -32,4 +32,13 @@ test('the worker protocol comes from the release source and goals are named once
   assert.equal(workerProtocol('export const OTHER=1;'),undefined);
   assert.equal(describeOpen([workflow('a','Build the shop'),{...workflow('child'),intake:'intake-a',title:'Build the shop'},workflow('b')]),
     '"Build the shop", intake-b');
+});
+
+test('an update that a running step holds back says how long that can take and how to go on (#1137)',()=>{
+  const step=(activityType:string)=>[{activityType,attempt:2,maximumAttempts:2}];
+  const short=onceOnlyRefusal([workflow('a','Build the shop'),{...workflow('b'),onceOnly:step('inspectRemoteCi')}]);
+  assert.equal(short,'intake-b is running a step that would be lost if the worker stopped (inspectRemoteCi). Run update again in a few minutes.');
+  // An agent that waits for its usage limit is not done in a few minutes.
+  assert.match(onceOnlyRefusal([{...workflow('a','Build the shop'),onceOnly:step('executeInvocation')}]),
+    /^"Build the shop" is running .* waits for a usage limit, that can take hours: crucible pause ends the wait and keeps every goal\. Then run update, and crucible resume after it\.$/);
 });

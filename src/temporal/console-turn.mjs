@@ -8,13 +8,14 @@ import { captureInstructions } from '../contracts/engineering-skills.ts';
 import { assertTemporalIssueSources, githubIssueArgs, nextIssue } from '../project/issues.ts';
 import { withTemporalIntake } from '../work/temporal-assignment-status.ts';
 import { invocationTimeouts } from '../platform/timeouts.ts';
+import { planningCostHold } from '../runtime/invocation-cost.ts';
 import { intakeProject } from '../work/intake-workflow.ts';
 import { startRoutedIntakeTurn } from './assignment-client.ts';
 import { reconcileIntakeTurn } from './intake-turn-client.ts';
 import { ensureTemporalWorker } from './worker-startup.mjs';
 
-function verifyPlanningInputs(store, turn, sourceOnly) {
-  if (sourceOnly || turn.temporalTurn?.startIssued || turn.temporalTurn?.runId) return turn;
+function verifyPlanningInputs(store, turn) {
+  if (turn.temporalTurn?.startIssued || turn.temporalTurn?.runId) return turn;
   const issue = turn.temporalTurnInvocation ? turn.temporalTurnIssue : nextIssue(turn);
   if (issue) return turn;
   assertTemporalIssueSources(turn.sources, 'planning');
@@ -22,7 +23,8 @@ function verifyPlanningInputs(store, turn, sourceOnly) {
     try { assertArchitectureRules(intakeProject(store, turn), turn.planningArchitectureRules); }
     catch (error) {
       if (!(error instanceof ArchitectureRulesChanged)) throw error;
-      return store.updateIntake(turn.id, turn.revision, { pending: false, ready: false, lastError: error.message });
+      return store.updateIntake(turn.id, turn.revision, { pending: false, ready: false, lastError: error.message,
+        planningReadbackFailureRevision: turn.revision + 1 });
     }
   }
   return turn;
@@ -51,14 +53,6 @@ function reserveConsoleInvocation(store, state, turn) {
   return store.updateIntake(turn.id, turn.revision, { instructions, temporalTurnInvocation: spec });
 }
 
-export function processConsoleTurn(store, state, id, signal, ensureWorker = ensureTemporalWorker) {
-  return processTurn(store, state, id, signal, ensureWorker);
-}
-
-export function processNativeSources(store, state, id, signal, ensureWorker = ensureTemporalWorker) {
-  return processTurn(store, state, id, signal, ensureWorker, true);
-}
-
 /**
  * Reads a finished planning run back. The Worker's recovery does the same, and only this command starts the next step: when the Worker was first,
  * also before this read, the command goes on from what is stored (#1111). `revision` is the one the command last saw.
@@ -74,16 +68,14 @@ async function readBack(store, id, revision, read) {
   }
 }
 
-async function processTurn(store, state, id, signal, ensureWorker, sourceOnly = false) {
+/** Returns the settled turn, or a pending one that a cost budget holds: it goes on once the owner re-checks it, without this command (#1121). */
+export async function processConsoleTurn(store, state, id, signal, ensureWorker = ensureTemporalWorker) {
   let turn = store.intake(id);
-  const answeringCase = !sourceOnly && turn.caseHold && turn.native?.input?.completed && !turn.native.owner?.retiring;
-  if (!store.temporalRouteForIntake(id) || (!answeringCase && Boolean(turn.native) !== sourceOnly) || turn.job || turn.jobs?.length || turn.temporalAdmission) {
+  const answeringCase = turn.caseHold && turn.native?.input?.completed && !turn.native.owner?.retiring;
+  if (!store.temporalRouteForIntake(id) || (turn.native && !answeringCase) || turn.job || turn.jobs?.length || turn.temporalAdmission) {
     throw new Error('Temporal planning needs an unassigned intake on the selected route');
   }
-  const input = turn.native?.input?.id;
-  const shouldProcess = intake => intake.pending && (!sourceOnly || (input && intake.native?.input?.id === input
-    && !intake.native.input.completed && !intake.native.owner?.retiring && !!nextIssue(intake)));
-  if (!shouldProcess(turn)) return turn;
+  if (!turn.pending) return turn;
   signal.throwIfAborted();
   const address = process.env.HERDR_TEMPORAL_ADDRESS ?? turn.temporalTurn?.address;
   let worker;
@@ -94,21 +86,21 @@ async function processTurn(store, state, id, signal, ensureWorker, sourceOnly = 
         worker = await ensureWorker(store, state, id);
         signal.throwIfAborted();
       }));
-    if (!shouldProcess(turn)) return turn;
+    if (!turn.pending) return turn;
     signal.throwIfAborted();
   }
   store.assertTemporalDispatchOpen(id, 'temporalTurn');
-  turn = verifyPlanningInputs(store, turn, sourceOnly);
-  if (!shouldProcess(turn)) return turn;
+  turn = verifyPlanningInputs(store, turn);
+  if (!turn.pending) return turn;
   worker ??= await ensureWorker(store, state, id);
   const connection = await Connection.connect({ address: worker.address, connectTimeout: 5_000 });
   try {
     const client = new Client({ connection, namespace: worker.namespace });
-    while (shouldProcess(turn)) {
+    while (turn.pending) {
       signal.throwIfAborted();
       store.assertTemporalDispatchOpen(id, 'temporalTurn');
-      turn = verifyPlanningInputs(store, turn, sourceOnly);
-      if (!shouldProcess(turn)) return turn;
+      turn = verifyPlanningInputs(store, turn);
+      if (!turn.pending) return turn;
       turn = reserveConsoleInvocation(store, state, turn);
       try {
         await connection.withDeadline(Date.now() + 10_000, () => startRoutedIntakeTurn(
@@ -126,6 +118,7 @@ async function processTurn(store, state, id, signal, ensureWorker, sourceOnly = 
       while (turn.pending && turn.revision === revision) {
         signal.throwIfAborted();
         turn = await readBack(store, id, revision, () => connection.withDeadline(Date.now() + 5_000, () => reconcileIntakeTurn(client.workflow, store, id)));
+        if (planningCostHold(store, turn)) return turn;
         if (turn.pending && turn.revision === revision) await delay(500, undefined, { signal });
       }
     }

@@ -12,8 +12,8 @@ import { backendAgentCommand } from '../agents/backend-command.ts';
 import { optionalProjectContract, readContractCoverage } from '../checks/contract-coverage.ts';
 import { contractFile, parseProjectContract } from '../project/project-contract.ts';
 import { conformanceFindings, conformanceGuidance, fileConformanceTickets, securitySection, securitySectionFindings, type ConformanceFinding, type FiledConformance } from '../checks/review-obligations.ts';
-import { withoutCaseBlocks } from '../checks/closed-cases.ts';
-import type { BoundedFinalReviewRead } from '../work/final-review.ts';
+import { amendedValueRule, withoutCaseBlocks } from '../checks/closed-cases.ts';
+import { finalReviewTimeout, type BoundedFinalReviewRead } from '../work/final-review.ts';
 import type { GoalReview } from '../work/goal-review.ts';
 import { ownerRequest } from '../work/owner-request.ts';
 import type { Invocation } from '../agents/herdr.ts';
@@ -59,7 +59,7 @@ import { notifySlotChange, waitForActivityAdmission } from './goal-admission.ts'
 import type {TicketIntegrationMember} from './ticket-integration.ts';
 import {bootstrapChecks} from './policy.mjs';
 import {verificationPolicyHash} from '../checks/verification-policy.ts';
-import type {LedgerView} from '../checks/findings-ledger.ts';
+import {wrongResults,type LedgerView} from '../checks/findings-ledger.ts';
 // @ts-ignore Only the Temporal compiler configuration includes JavaScript modules.
 import {readInitialFindingsRulings} from './ledger-store.mjs';
 import {livePatchIds} from './live-patches.ts';
@@ -122,17 +122,13 @@ export async function captureGoalManifest(store: FactoryStore, id: string, revis
   const selectedProject=intake.temporalProject??refreshInferredNodeChecks(currentProject,store);
   const goal: GoalInput = {
     intake: approvedIntake,project:selectedProject,
-    directory,backend,parent:intake.native?.owner?.terminal,route,ownerRequest:ownerRequest(intake),
+    directory,backend,parent:intake.native?.owner?.terminal,route,ownerRequest:ownerRequest(intake,id=>store.intakes().find(item=>item.id===id)),
   };
   planFor(goal);
   const bytes = JSON.stringify(goal);
   mkdirSync(directory, { recursive: true });
-  try { writeFileSync(path, bytes, { flag: 'wx' }); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    if(readFileSync(path,'utf8')!==bytes)
-      throw new Error('Retained goal manifest differs from the approved goal');
-  }
+  if(!publishInvocationArtifact(path,bytes)&&readFileSync(path,'utf8')!==bytes)
+    throw new Error('Retained goal manifest differs from the approved goal');
   const sha256=createHash('sha256').update(bytes).digest('hex');
   store.bindTemporalGoalManifest(id,revision,path,sha256,route.attempt);
   // Only an inferred refresh of the record read above is written back: a record an owner's setup command refreshed since (a removed
@@ -412,9 +408,9 @@ export async function admitGoalSlot(project:Project,route:GoalInput['route']|und
   return acquireSourceSlot(project,route,owner,async(granted,queued)=>{
     const held=await heldTickets(client,granted.filter(slot=>slot.address===address&&slot.namespace===namespace));
     const active=granted.length-held;
-    const {limit,resumeLimit,stepDown,report}=ticketAdmission(project.parallelism,{tickets:active,agents:active,local:0},queued,
+    const {limit}=ticketAdmission(project.parallelism,{tickets:active,agents:active,local:0},queued,
       route?.state?{state:stateLocation(route.state),project:project.id}:undefined,sample?.());
-    return {held,limit:held+limit,...(resumeLimit===undefined?{}:{resumeLimit:held+resumeLimit,stepDown,report})};
+    return {held,limit:held+limit};
   },{...waiter,execution,client:client.workflow,isLive:async execution=>{
     if(waiter&&execution.workflowId===workflowExecution.workflowId&&execution.runId===workflowExecution.runId)return true;
     return isGoalRunLive(client,execution);
@@ -457,16 +453,12 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
   mkdirSync(directory, { recursive: true });
   // Preserve the outcome identity even when cancellation leaves no receipt.
   const keyPath = join(directory, 'outcome-key.txt');
-  try { writeFileSync(keyPath, outcome.key, { flag: 'wx' }); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    if (readFileSync(keyPath, 'utf8') !== outcome.key) throw Error('Prepared assignment changed outcome identity');
-  }
+  if (!publishInvocationArtifact(keyPath, outcome.key) && readFileSync(keyPath, 'utf8') !== outcome.key)
+    throw Error('Prepared assignment changed outcome identity');
   const basePath = join(directory, 'base.txt');
   if (!existsSync(basePath)) {
     const current = await new GitDelivery().target(goal.project);
-    try { writeFileSync(basePath, current, { flag: 'wx' }); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    publishInvocationArtifact(basePath, current);
   }
   const base = readFileSync(basePath, 'utf8');
   const planned=goal.intake.plan?.find(item=>item.key===outcome.key);
@@ -579,7 +571,7 @@ export async function prepareGoalIntegration(manifest:GoalManifest,members:Ticke
       const patch='ticket-'+(index+1)+'.diff';
       const diff=await git.command(project.repo,'diff','--no-ext-diff','--no-textconv','--binary',base,member.candidate,'--');
       mkdirSync(author.directory,{recursive:true});
-      writeFileSync(join(author.directory,patch),diff+'\n',{flag:'wx'});
+      writeFileSync(join(author.directory,patch),diff+'\n',{flag:'wx',flush:true});
       inputs.push({key:member.key,outcome:member.outcome,acceptance:member.acceptance,candidate:member.candidate,patch,
         authorEvidence:member.authorDirectory,verifierEvidence:member.evidenceDirectory});
     }
@@ -951,8 +943,7 @@ export async function prepareAggregateGoalReview(
     if(delivered&&!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(target)){
       throw ApplicationFailure.nonRetryable('No delivered commit contains every outcome');
     }
-    try { writeFileSync(basePath, target, { flag: 'wx' }); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    publishInvocationArtifact(basePath, target);
   }
   const target = readFileSync(basePath, 'utf8');
   const candidate = unpublished?.candidate ?? target;
@@ -1017,6 +1008,10 @@ export async function prepareAggregateGoalReview(
     : '';
   const supersessionGuidance=superseded.length?'\nThe owner confirmed goalReview.superseded. Review the current outcomes and remaining acceptance. Treat the listed replacements as scope decisions.':'';
   const cancellationGuidance=cancellations.length?'\nThe owner cancelled the pending work listed in goalReview.cancelled. Review the remaining outcomes and acceptance.':'';
+  const noteGuidance=reviewedOutcomes.some(item=>item.followUps?.length)
+    ?'\nThe ticket reviews noted goalReview.outcomes[].followUps without blocking on them. Judge each in the candidate against the whole request: what an earlier ticket delivered is new here, not pre-existing. Report one that clears the rejection bar as a finding, repeat those that remain below it in followUps as wrong-result, word for word, the most important first, and leave out one that the candidate no longer has.'
+    :'';
+  const amendmentGuidance=reviewedOutcomes.some(outcome=>outcome.amendments?.length)?'\n'+amendedValueRule:'';
   const contractGuidance = contractCoverage
     ? '\nUse goalReview.contractCoverage. List each missing invariant in findings. Report pending coverage as informational goalEvidence.'
     : '';
@@ -1028,8 +1023,8 @@ export async function prepareAggregateGoalReview(
     : '';
   const captured = new Set(reviewSources.filter(source => source.status==='read'));
   const sources = captured.size ? [...intakeSources??[], ...captured] : intakeSources;
-  const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance + ticketGuidance + supersessionGuidance + cancellationGuidance + contractGuidance + conformanceGuidance + securityGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
-    timeoutMs: invocationTimeouts(reviewProject).verifier, instructions, codebaseMemory: reviewProject.codebaseMemory,
+  const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance + ticketGuidance + supersessionGuidance + cancellationGuidance + noteGuidance + amendmentGuidance + contractGuidance + conformanceGuidance + securityGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
+    timeoutMs: finalReviewTimeout(invocationTimeouts(reviewProject).verifier), instructions, codebaseMemory: reviewProject.codebaseMemory,
     ...(sources?.length ? { temporalIssueSources: sources } : {}),
     ...(command.backend || command.nativeCopilot ? { modelObservation: 1 } : {}),
     ...roleInvocationPolicy('verifier', job, reviewProject, goal.parent) };
@@ -1090,6 +1085,8 @@ export async function readAggregateGoalReview(manifest: GoalManifest, prepared: 
       return fix('The final review verdict needs a boolean "pass" and a "findings" array of nonempty strings.', ['pass', 'findings']);
     }
     const goalEvidence = evidenceStrings(result.goalEvidence) ? result.goalEvidence : [];
+    const wrong = wrongResults(result);
+    const noted = wrong.length ? {followUps:wrong} : {};
     const hasEvidence = evidenceStrings(result.evidence) && goalEvidence.length > 0;
     // Reviews prepared before these obligations keep their original contract.
     const conformance = obligations?.conformance ? conformanceFindings(result.conformance) : [];
@@ -1099,7 +1096,7 @@ export async function readAggregateGoalReview(manifest: GoalManifest, prepared: 
     if (result.pass && result.findings.length === 0 && !security.length && conformance && !hasEvidence && sourceEvidence?.length &&
         !contractReport?.findings?.length) {
       return { ...location, pass:true, repairable:false, status:'passed', findings:[], evidence:sourceEvidence,
-        ...(contractReport ? {contractCoverage:contractReport.summary} : {}),
+        ...(contractReport ? {contractCoverage:contractReport.summary} : {}), ...noted,
         ...(conformance.length ? {conformance} : {}) };
     }
     if (result.pass && !hasEvidence) {
@@ -1119,7 +1116,7 @@ export async function readAggregateGoalReview(manifest: GoalManifest, prepared: 
     const repairable = !pass && !!repairOutcome && result.repairOutcome === repairOutcome;
     // A passing stage's conformance findings become follow-up tickets in fileStageConformance, after this read.
     return { ...location, pass, repairable, status: pass ? 'passed' : 'rejected', findings, evidence: goalEvidence,
-      ...(contractReport ? {contractCoverage:contractReport.summary} : {}),
+      ...(contractReport ? {contractCoverage:contractReport.summary} : {}), ...noted,
       ...(pass && conformance?.length ? {conformance} : {}) };
   } catch (error) {
     return {...invalid, reason:'The final review verdict could not be read: '+(error instanceof Error?error.message:String(error)).split(/\r?\n/,1)[0]};

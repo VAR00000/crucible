@@ -773,9 +773,11 @@ test('an unchanged last ticket still gets a final review, with CLI Re-check and 
     const crashing=await begin();
     observe('crashing reviewer goal started');
     assert.match((await hold(crashing.handle,'H1')).reason,/^Final review could not run: Fixture reviewer crashed/);
-    assert.deepEqual(crashAttempts.map(([,attempt])=>attempt),[1,1]);
-    assert.notEqual(crashAttempts[0][0],crashAttempts[1][0]);
-    assert.deepEqual(stopped,crashAttempts.map(([id])=>id));
+    // Two reviewers, each asked for twice: the second attempt takes over a reviewer that outlived its worker.
+    assert.deepEqual(crashAttempts.map(([,attempt])=>attempt),[1,2,1,2]);
+    const crashed=[...new Set(crashAttempts.map(([id])=>id))];
+    assert.equal(crashed.length,2);
+    assert.deepEqual(stopped,crashed);
     phase='pass';
     await recheck(crashing.intake);
     assert.equal((await crashing.handle.result()).aggregate.pass,true);

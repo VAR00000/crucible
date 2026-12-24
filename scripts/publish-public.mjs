@@ -1,9 +1,10 @@
+import '../src/platform/local-app-data.ts';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {isAbsolute, join, relative, resolve, sep} from 'node:path';
-import {changelogFragments, isChangelogFragment, parseChangelog, pinSetupCommand, setupCommandDocs} from '../src/install/changelog.ts';
+import {changelogFragmentPaths, changelogFragments, isChangelogFragment, parseChangelog, pinSetupCommand, setupCommandDocs} from '../src/install/changelog.ts';
 import {compareReleaseVersions,releaseVersion} from '../src/contracts/release-version.ts';
 import {legacySequenceNote,releaseSequence} from '../src/install/release-sequence.ts';
 import {hasSmokeDelivery,recordReleaseSmoke} from '../src/install/release-smoke.ts';
@@ -240,7 +241,7 @@ function releaseNotes(source, previous, commit, scan) {
     .slice(0, 10).map(subject => '- ' + subject);
 }
 
-// Fragments in changes/ are entries for the current version that are not folded into CHANGELOG.md yet.
+// Fragments in docs/changes/ are entries for the current version that are not folded into CHANGELOG.md yet.
 function changelogSection(markdown, version, fragments = '') {
   for (const section of markdown.split(/^## /m).slice(1)) {
     const [heading, ...lines] = section.trimEnd().split(/\r?\n/);
@@ -445,7 +446,7 @@ function publish(settings, scratch, report) {
   const fragments = changelogFragments(entries.filter(entry=>isChangelogFragment(entry.path) && entry.mode!=='120000')
     .map(({path})=>({path,text:publishedText(path)})));
   if (!canary && fragments)
-    throw Error('changes/ holds changelog fragments. Run npm run changelog:fold, commit, and stage that revision before publishing stable.');
+    throw Error('docs/changes/ holds changelog fragments. Run npm run changelog:fold, commit, and stage that revision before publishing stable.');
   const oldSetup = canary ? undefined : setupCommandDocs.find(path => {const text = publishedText(path) ?? '';return pinSetupCommand(text, version)!==text;});
   if (oldSetup)
     throw Error(oldSetup+' names another release in its setup command. Run npm run changelog:fold, commit, and stage that revision before publishing stable.');
@@ -724,7 +725,7 @@ function publish(settings, scratch, report) {
     } catch { return; }
   }
   function committedFragments(read, commit) {
-    return changelogFragments(read(['ls-tree', '-z', '--name-only', commit, '--', 'changes/']).split('\0')
+    return changelogFragments(read(['ls-tree', '-z', '--name-only', commit, '--', ...changelogFragmentPaths]).split('\0')
       .filter(isChangelogFragment).map(path=>({path,text:read(['show', commit+':'+path])})));
   }
   function publishTag(git, merged, date, {read = git, staged = false, advance = false, planned} = {}) {

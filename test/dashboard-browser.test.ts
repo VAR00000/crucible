@@ -96,7 +96,7 @@ test('a phone shows current work and keeps project and worker details reachable'
     await tab(page,'Projects');
     const project = page.locator('.desk-project-summary');
     await project.waitFor();
-    assert.equal(await project.innerText(),'Parallelism auto: 1 agent, 0 checks running · 1 queued (CPU 95%)','what the graph does not say');
+    assert.equal(await project.innerText(),'Parallelism auto: 1 ticket running · 1 queued (CPU 95%)','what the graph does not say');
     assert.match(await page.locator('.map-counts').innerText(),/11\s+Delivered/);
     assert.equal(await overflow(page),0);
   } finally {await page.close();}
@@ -172,7 +172,7 @@ for (const width of [390,1440]) {
   test(`Now shows open warnings without worker guard statistics at ${width}px`,async t=>{
     if (skip()) return t.skip(skip() as string);
     const guardInfo = 'Worker guard, 1.4.0 (2026.12.06.4): 2 refused · 41 observed';
-    const warning = 'Machine leases unavailable. Run crucible doctor on the Factory machine.';
+    const warning = 'Agent spend is unavailable.';
     const snapshot = {...states.idle!,guardInfo,banners:[warning]};
     const page = await open('idle',{width,mobile:width===390,snapshot});
     try {

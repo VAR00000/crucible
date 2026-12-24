@@ -365,7 +365,7 @@ export async function activate(root, target, {
     if (foregrounds.length && olderProtocol && force)
       throw Error('Close ' + foregrounds.map(name).join(', ') + ' before activating an older worker protocol.');
     if (foregrounds.length && !force) throw Error('Close ' + foregrounds.map(name).join(', ') + ' before activating or pass --force.');
-    for (const process of foregrounds) print('Warning: ' + name(process) + ' keeps the old code until reopened.');
+    for (const process of foregrounds) print('Warning: ' + name(process) + ' belongs to a planner chat that this release removed. Close it.');
     if (cleanRelease(git) !== previous) throw Error('The checkout changed during activation preflight.');
     checkReleaseLocations(root,knownStates);
     for (const state of knownStates) moveLegacyReleaseBackups(state);

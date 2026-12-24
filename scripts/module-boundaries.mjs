@@ -101,7 +101,7 @@ export function checkBoundaries({files,read,map,exceptions}){
   for(const edge of [...wrong].sort())if(!allowed.has(edge)){
     const [file,target]=edge.split(' -> ');
     problems.push(`src/${file} (${owner.get(file).name}) must not import src/${target} (${owner.get(target).name}), a module above it. `+
-      'Move the shared part down; see docs/ENGINEERING.md "Module boundaries".');
+      'Move the shared part down; see "Module boundaries" in the development docs.');
   }
   const stale=[...allowed].filter(edge=>!wrong.has(edge)).sort();
   for(const edge of stale)problems.push(`The exception "${edge}" is no longer needed. Remove it from scripts/module-exceptions.json.`);

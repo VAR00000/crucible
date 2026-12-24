@@ -343,12 +343,3 @@ export function readApprovalAnswer(directory:string,pending:Pick<NativeApprovalV
   return answer.decision==='accept'&&!approvalPresentation(pending).declineOnly?{decision:'accept',by}:answer.decision==='decline'?{decision:'decline',by}:undefined;
  }catch{return;}
 }
-
-/** Read-only projection for the existing Orchestrator notification path. */
-export function readPendingNativeApprovals(invocation:Pick<Invocation,'id'|'directory'>):NativeApprovalView[]{
- try{
-  const session=JSON.parse(readFileSync(join(invocation.directory,'native-session.json'),'utf8'));
-  if(session.id!==invocation.id||typeof session.session!=='string')return [];
-  return retainedApprovals(invocation).filter(item=>item.thread===session.session&&['pending','decision-issued'].includes(item.status));
- }catch{return [];}
-}

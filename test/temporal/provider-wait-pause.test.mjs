@@ -19,10 +19,11 @@ import {service} from './service.mjs';
 
 Runtime.install({logger:new DefaultLogger('WARN')});
 
-test('a ready provider retry stays held through a failed control read and stops on pause',{timeout:5000},async t=>{
+for(const [cli,native] of [['Codex',{backend:{cli:'codex',model:testModel.modelId,reasoning:'low'}}],['Copilot',{nativeCopilot:true}]])
+test(`a ready ${cli} retry stays held through a failed control read and stops on pause`,{timeout:5000},async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-provider-wait-control-'));
   const spec={id:randomUUID(),directory:root,cwd:root,executable:process.execPath,args:[],
-    agent:{role:'developer',name:'Provider wait fixture'},backend:{cli:'codex',model:testModel.modelId,reasoning:'low'}};
+    agent:{role:'developer',name:'Provider wait fixture'},...native};
   const control=()=>JSON.parse(readFileSync(join(root,'provider-wait-control.json'),'utf8'));
   let queries=0,stopped=false;
   t.mock.method(Context,'current',()=>({

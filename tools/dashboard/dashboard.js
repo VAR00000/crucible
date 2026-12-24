@@ -2,7 +2,6 @@ import {answerWhere,approvalRequester,archivedCount,checkResults,checkSeconds,cl
 import {desktopDashboard} from '/desktop.js';
 import {contractCheckRecord} from '/project-view.js';
 import {notificationSettings} from '/notifications.js';
-import {machineLeaseRow} from '/view.js';
 import {dashboardWarnings,renderSuperagentPage,showReachFreshness,superagentDownLine,superagentPanel} from '/superagent-view.js';
 
 const $ = id => document.getElementById(id);
@@ -85,8 +84,8 @@ const HELP = {
 function helpFor(name) {
   if (/^Repair(?: \d+)?$/.test(name)) return 'The same Developer fixes what the step before it rejected. '+HELP.repair;
   if (/^(Waiting for|Not started: waits for) #/.test(name)) return 'This ticket can start after its prerequisite tickets are delivered.';
-  if (/^Waiting for provider limit\b/.test(name)) return 'The Factory resumes this ticket automatically when the provider limit resets.';
-  if (/^Waiting for the provider connection\b/.test(name)) return 'The worker could not reach its provider. The Factory tries again by itself and the ticket goes on where it stopped.';
+  if (/^(Final review w|W)aiting for provider limit\b/.test(name)) return 'The Factory resumes this ticket automatically when the provider limit resets.';
+  if (/^(Final review w|W)aiting for the provider connection\b/.test(name)) return 'The worker could not reach its provider. The Factory tries again by itself and the ticket goes on where it stopped.';
   return HELP[name] ?? '';
 }
 const stepAnchor = (owner, step) => 'step-'+owner+'-'+step.id;
@@ -282,12 +281,12 @@ function toast(text, tone, action, ms=6000) {
  * superagent chat, which runs the matching command under owner authority. A rule card leaves out the amendment text its full
  * rule already holds.
  */
-function answerInChat(controls, label, chats, amendments=true) {
+function answerInChat({goal,label,content}, controls, amendments=true) {
   const seen = new Set(), options = controls.filter(item=>!seen.has(item.label)&&seen.add(item.label));
   return h('div',{class:'answer-in-chat',role:'group','aria-label':'How to answer'+(label?': '+label:'')},
     options.length?h('ul',{class:'need-options'},options.map(item=>h('li',{class:item.primary?'primary':null},
       h('strong',null,item.label),item.why?' '+item.why:'',amendments&&item.action==='amend'&&item.text?h('span',{class:'action-amendment'},item.text):null))):null,
-    answerWhere(h,chats));
+    answerWhere(h,content.chats,[goal.projectName??goal.project]));
 }
 const ownerTarget = card => ({detail:card.goal.id,ticket:card.ticketKey,needKey:card.key});
 /** What happened in one sentence, the latest findings when they matter, and the ways out. */
@@ -297,7 +296,7 @@ function needBlock(entry, inSheet=false) {
   const questionBlock = showQuestion ? h('div',{class:'orchestrator'},h('p',{class:'who'},'Orchestrator'),
     message(question,'question-'+(inSheet?'sheet-':'card-')+encodeURIComponent(entry.key))) : null;
   // Nothing to answer (a removed ticket's notice) says nothing about the chat.
-  const answer = controls.length||showQuestion ? answerInChat(controls,entry.label,content.chats) : null;
+  const answer = controls.length||showQuestion ? answerInChat(entry,controls) : null;
   const handling = content.superagentHandling?h('p',{class:'rule-note'},content.superagentHandling):null;
   const landing = entry.outcome?.handLandingNotice?h('p',{class:'rule-note'},entry.outcome.handLandingNotice):null;
   if (notice) return h('div',{class:'need','data-need':content.kind},handling,h('p',{class:'need-summary'},notice),questionBlock,answer,
@@ -311,7 +310,7 @@ function needBlock(entry, inSheet=false) {
       ...card.summary.map(line=>h('p',{class:'need-summary'},line)),
       h('p',{class:'rule-note'},card.why),
       content.recheckReason?h('p',{class:'rule-note'},content.recheckReason):null,
-      answerInChat(controls,entry.label,content.chats,false),h('p',{class:'rule-note'},card.blocked),fullRule,questionBlock);
+      answerInChat(entry,controls,false),h('p',{class:'rule-note'},card.blocked),fullRule,questionBlock);
   }
   return h('div',{class:'need need-'+content.kind,'data-need':content.kind},handling,landing,
     h('p',{class:'need-summary'},content.summary),
@@ -932,7 +931,6 @@ function render() {
   looked();
   renderSheet();
   $('state').textContent = 'State '+view.state+' · '+releaseFooter(view.release,view.versionLabel,view.updateAvailable,view.releaseChannel);
-  renderMachineLeases();
   renderSuperagentDown();
   warnings();
 }
@@ -979,18 +977,6 @@ addEventListener('pageshow',event=>{if (event.persisted) setTimeout(()=>{leftPag
 function looked() {
   if (document.visibilityState!=='visible' || !(Date.parse(view.at)>(Date.parse(stored(localStorage,LOOKED_KEY)??'')||0))) return;
   try {localStorage.setItem(LOOKED_KEY,view.at);} catch {/* Storage may be disabled; the feed then reads the last 24 hours. */}
-}
-function renderMachineLeases() {
-  const box=$('machine-leases'), rows=PAGE==='home'&&section==='now'?[]:machineLeaseRow(view), key=JSON.stringify(rows);
-  box.hidden=!rows.length;
-  if(box.dataset.key===key)return;
-  box.dataset.key=key;
-  if(!rows.length){box.replaceChildren();return;}
-  const items=rows.map(({label,since:at})=>{
-    const time=h('time',{datetime:at,title:new Date(at).toLocaleString()},clock(at));
-    return h('li',null,label,' since ',time);
-  });
-  box.replaceChildren(h('h2',{id:'machine-leases-title'},'Machine leases'),h('ul',null,...items));
 }
 function showReadOnly(result) {
   const box = $('readonly');
@@ -1080,7 +1066,7 @@ function signedOut(result) {
     for (const id of ['desktop','superagent-page','whats-new-page','superagent-down']) $(id).hidden = true;
     opened.clear();expanded.clear();
     focusAfter = '';
-    $('state').textContent = '';$('updated').removeAttribute('title');renderMachineLeases();
+    $('state').textContent = '';$('updated').removeAttribute('title');
     $('toast').classList.remove('show','actionable');$('toast').replaceChildren();
     const sheet = $('sheet');
     if (sheet.contains(document.activeElement)) document.activeElement.blur();

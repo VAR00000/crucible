@@ -511,9 +511,9 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
   const panelBlock=panel&&h('section',{class:'superagent-section superagent-panel card','aria-labelledby':'superagent-panel-title'},
     h('h3',{id:'superagent-panel-title'},'Who answers for you'),
     panel.down?h('p',{class:'superagent-down',role:'status'},panel.down)
-      :h('p',{class:'superagent-up'},'Superagent: connected. Answer Needs you and give instructions in its chat.'),
+      :h('p',{class:'superagent-up'},'Superagent: connected.'+(panel.agents.some(agent=>agent.connected&&agent.chat)?' Answer Needs you and give instructions in its chat.':'')),
     panel.agents.length?h('ul',{class:'superagent-items'},panel.agents.map(agent=>h('li',null,
-      title(agent.name,agent.connected?'Connected':agent.unreachable?'Chat unreachable':'Not connected',agent.connected?agent.recent?'listening':'quiet':'unhandled'),
+      title(agent.name,agent.connected?agent.chat?'Connected':agent.state:agent.unreachable?'Chat unreachable':'Not connected',agent.connected?agent.recent?'listening':'quiet':'unhandled'),
       data([['Chat',agent.chat??'No chat connected'],['Backend',agent.backend],
         ['Last reached Crucible',date(h,agent.lastSeen)],['Permissions',agent.permissions.join(', ')||'None'],
         ['Owner authority',ownerScope(agent.ownerProjects)],

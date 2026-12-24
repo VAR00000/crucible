@@ -303,6 +303,40 @@ test('a ticket withdrawn after reservation and before native dispatch fences the
   assert.equal(await target(),candidate);
 });
 
+test('settlement knows a group that its resumed publisher landed, also when the reply was lost and the target moved on',async t=>{
+  const {deliver,owner,project,repo,git,base,candidate,policy}=await fixture(t,'fast');
+  const previous={...owner,id:'previous',directory:join(dirname(owner.directory),'previous')};
+  // The reservation names the database as the product does, in lower case on Windows.
+  const common=realpathSync.native(join(repo,'.git')),database=join(process.platform==='win32'?common.toLowerCase():common,'herdr-factory-owner.sqlite');
+  const integrationGroup={workflowId:'goal/integration/group',expiresAt:Date.now()+60_000,pausableDeadline:true,settlementDirectory:owner.directory};
+  const members=[{key:'alpha',workflowId:'goal/outcome/alpha',offerId:'offer',base,candidate,policyHash:policy.policyHash}];
+  const identity=temporalPublicationProcess(previous);
+  const publication={...identity,cwd:repo,executable:process.execPath,timeoutMs:300000,args:[publicationWorker,JSON.stringify({database,
+    invocation:previous.id,publication:identity.id,project:{repo,target:'main'},candidate,base})]};
+  {
+    using db=new DatabaseSync(database);
+    db.exec('CREATE TABLE IF NOT EXISTS ownership (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL)');
+    reservePublication(db,{state:previous.directory,owner:{pid:process.pid,identity:processIdentity(process.pid)},
+      effect:{kind:'temporal-delivery',invocation:previous.id,candidate,base,publication},
+      integration:{...integrationGroup,policyHash:policy.policyHash}});
+  }
+  mkdirSync(publication.directory,{recursive:true});
+  writeFileSync(join(publication.directory,'invocation.json'),JSON.stringify(publication));
+  writeFileSync(join(publication.directory,'started.json'),JSON.stringify({id:publication.id}));
+  writeFileSync(join(publication.directory,'result.json'),JSON.stringify({id:publication.id,exitCode:0}));
+  await git.publish(project,candidate,base);
+  const client={withDeadline:(_deadline,read)=>read(),workflow:{getHandle:()=>({query:async()=>'offer',describe:async()=>({status:{name:'RUNNING'}})})}};
+  const landed=await deliver({integrationGroup,integrationMembers:members,priorOwners:[previous],ticket:{intake:'fixture',key:'alpha'}},
+    {info:{attempt:1,workflowExecution:{workflowId:integrationGroup.workflowId}},client});
+  assert.equal(landed.status,'delivered',JSON.stringify(landed));
+  assert.ok(landed.reconciliation,'the resumed publisher read back what the previous one published');
+  await git.command(repo,'commit','--allow-empty','-m','target moved on');
+  const path=join(dirname(owner.directory),'goal.json'),goal=JSON.stringify({directory:dirname(owner.directory),project,intake:{id:'fixture'}});
+  writeFileSync(path,goal);
+  const settled=await settleIntegrationPublication({manifest:{path,sha256:createHash('sha256').update(goal).digest('hex')},identity:'group',group:integrationGroup,members});
+  assert.equal(settled?.commit,candidate);
+});
+
 test('a partial checkout cleanup can leave locked files without stranding the next attempt',{skip:process.platform!=='win32'&&'Only Windows sharing locks keep an open file from being removed'},async t=>{
   const root=mkdtempSync(join(tmpdir(),'tier-')),repo=join(root,'repo'),git=new GitDelivery();
   t.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -362,6 +396,14 @@ test('stale cleanup cannot remove a newly owned checkout even if the path is reu
   assert.equal(existsSync(second.path),true);
   assert.equal(await git.candidate(second.path),candidate);
   assert.equal(await removeCheckWorkspace(project,second.path,second.owner),undefined);
+});
+
+test('a pass that a worker before #1146 recorded without its notes still delivers',async t=>{
+  const f=await fixture(t,'fast'),note='An empty range adds a row';
+  writeFileSync(join(f.root,'verifier','stdout.log'),JSON.stringify({candidate:f.candidate,pass:true,findings:[],evidence:['Checked the candidate'],followUps:[note]}));
+  assert.deepEqual((await readVerification({id:'verifier',cwd:f.owner.cwd,directory:join(f.root,'verifier')},f.candidate,f.base)).followUps,[note]);
+  assert.equal(f.evidence.verification.followUps,undefined);
+  assert.equal((await f.deliver()).status,'delivered');
 });
 
 test('publication reuses a passing check in the clean checkout and rejects a changed receipt cwd',async t=>{

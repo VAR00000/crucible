@@ -28,7 +28,7 @@ Crucible is a software factory that runs on your own machine. You describe the w
 1. Run this in a terminal with Node.js and Git:
 
    ```powershell
-   npx "github:VAR00000/crucible#v1.5.0" setup
+   npx "github:VAR00000/crucible#v1.5.1" setup
    ```
 
 2. Answer setup's questions. Its defaults install the skill that turns your agent chat into your **superagent**.
@@ -163,6 +163,7 @@ In the chart, each ring is one run and each segment is one area of the request, 
 | [Install, update and remove](docs/INSTALL.md) | Set up Crucible, manually or with an agent. |
 | [Static checks and invariants](docs/RULES-AND-CHECKS.md) | Define and enforce the rules of your project. |
 | [Superagents](docs/SUPERAGENT.md) | Configure your superagent's tasks and permissions. |
+| [Schedule work](docs/SCHEDULING.md) | Set a recurring or one-time reminder and check what the agent did. |
 | [Dashboard](docs/DASHBOARD.md) | Look up every page and status. |
 | [Settings](docs/SETTINGS.md) | Choose checks, models, budgets and limits. |
 | [Worked example](docs/WORKFLOW-EXAMPLE.md) | Follow one real feature from the request to the delivered commit, with pictures. |

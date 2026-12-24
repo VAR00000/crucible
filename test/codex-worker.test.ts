@@ -429,8 +429,7 @@ test('a killed Codex server counts as a vanished role, although its connection i
  const later=<T>(value:T)=>new Promise<T>(resolve=>setTimeout(resolve,20,value));
  await assert.rejects(codexRoleEnd(agent,later({component:'child',code:null,signal:'SIGKILL' as const}),lost),{code:'ROLE_PROCESS_KILLED',message:/Codex was ended from outside .*SIGKILL/});
  await assert.rejects(codexRoleEnd(agent,Promise.resolve({component:'child',code:0xC0000005,signal:null}),never),{code:'ROLE_PROCESS_KILLED',message:/0xC0000005/});
- // A server that ends by itself, a connection lost while the server lives, and a final review keep their failure.
+ // A server that ends by itself and a connection lost while the server lives keep their failure.
  await assert.rejects(codexRoleEnd(agent,Promise.resolve({component:'child',code:1,signal:null}),never),/exited before role completion \(1\)/);
  await assert.rejects(codexRoleEnd(agent,never,lost,20),/^Error: Codex connection closed$/);
- await assert.rejects(codexRoleEnd({...agent,finalReviewAttempt:'single'},later({component:'child',code:null,signal:'SIGKILL' as const}),lost),/^Error: Codex connection closed$/);
 });

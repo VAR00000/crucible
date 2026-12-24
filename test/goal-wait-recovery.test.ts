@@ -12,7 +12,6 @@ import {FactoryStore} from '../src/store.ts';
 import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {deliveryState} from '../src/project/delivery-start.ts';
 import {unresolvedGoalDependencies} from '../src/work/goal-dependencies.ts';
-import {awaitsImplement} from '../src/frontend/console-chat.ts';
 import {startGoalWaiters} from '../src/temporal/planning-recovery.ts';
 import {startRoutedIntakeTurn} from '../src/temporal/assignment-client.ts';
 import {fixtureGit} from './superagent-fixture.ts';
@@ -217,19 +216,6 @@ test('a start that is issued while it is given back stays issued (#1128)',t=>{
   assert.equal(store.intake(plan.id).revision,seen.revision,'issuing a start does not advance the revision');
   assert.equal(store.returnStart(seen,'Start it as the owner.'),false);
   assert.equal(store.intake(plan.id).temporalAdmission?.startIssued,true);
-});
-
-test('the plain console leaves a settled plan to /implement, so nothing starts it meanwhile (#1128)',t=>{
-  const {store,planned}=setup(t);
-  const plan=planned('Use the library',[],true);
-  assert.equal(deliveryState(plan).kind,'queued');
-  const kept=awaitsImplement(store,plan);
-  assert.deepEqual([kept.ready,kept.start,kept.deliveryStartAt,kept.messages.at(-1)?.ownerPending],[true,false,undefined,true]);
-  assert.equal(deliveryState(kept).kind,'idle');
-  assert.equal(awaitsImplement(store,kept),kept);
-  // The console closed while /implement, or crucible delegate elsewhere, was starting the plan.
-  const started=store.updateIntake(kept.id,kept.revision,{start:true,ownerStart:'command'});
-  assert.equal(awaitsImplement(store,started),started);
 });
 
 // Round-2 review of #64: every retry rewrote the start time, so a start that kept failing never stalled, was never re-issued and never ended.

@@ -1,23 +1,21 @@
-import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,readdirSync,readFileSync,rmSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
+import {join} from 'node:path';
 import type {CliBackend} from '../agents/backend-config.ts';
 import type {EnvironmentProfile} from './environments.ts';
 import {processIdentity} from '../platform/process-identity.ts';
 
 /**
  * Investigation-route MCP servers (#855). A profile tool of kind `mcp` names a server from the owner's own CLI
- * configuration. Copilot and Codex load every server the owner configured, so for them Crucible attaches nothing and
- * instead disables each profile server it does not attach (ask-first, write tools, missing credentials). Claude runs
- * with `--strict-mcp-config`, so only the attached servers, written to a private temporary file for the session,
- * load at all. A definition is read at launch and never stored in Crucible state.
+ * configuration. Copilot and Codex load every server the owner configured. A Copilot planning turn keeps the profile's
+ * read servers and disables each other profile server (ask-first, write tools, missing credentials); a Codex turn runs
+ * without them, so it disables all of them. Claude runs with `--strict-mcp-config`, so it loads none.
  */
 const RESERVED=/^herdr_factory/i;
 const serverName=/^[\w-]{1,64}$/;
 const TEMP_PREFIX='crucible-env-mcp-';
 type Server=Record<string,unknown>;
 type Json=Record<string,unknown>;
-interface Options {env?:NodeJS.ProcessEnv;platform?:NodeJS.Platform}
 
 const isTable=(value:unknown):value is Json=>!!value&&typeof value==='object'&&!Array.isArray(value);
 
@@ -33,8 +31,7 @@ function profileNames(environments:readonly EnvironmentProfile[]|undefined){
  return {all:[...all],candidates:[...candidates],blocked};
 }
 
-
-/** Headless turns attach no servers: every profile `mcp` read tool is unavailable there. */
+/** Claude and Codex turns attach no servers: every profile `mcp` read tool is unavailable there. */
 export const environmentMcpAllUnavailable=(environments:readonly EnvironmentProfile[]|undefined):Set<string>=>new Set(profileNames(environments).all);
 
 /** Why a profile `mcp` read tool is unavailable, for the `environments` line: a name another tool or an ask-first profile blocks, else a server the owner's configuration does not offer. */
@@ -43,40 +40,18 @@ export function environmentMcpReasons(environments:readonly EnvironmentProfile[]
  return new Map([...names].map(name=>[name,blocked.has(name)?'blocked: also named by a write tool or an ask-first profile':'not configured or disabled by the owner']));
 }
 
-/** Every profile `mcp` server minus those the launch attached, computed from the current profiles so an edited profile is never stale. */
-export const environmentMcpMissing=(environments:readonly EnvironmentProfile[]|undefined,attached:readonly string[]=[]):string[]=>
- profileNames(environments).all.filter(name=>!attached.includes(name));
-
 const home=(env:NodeJS.ProcessEnv)=>env.USERPROFILE||env.HOME||homedir();
 const readJson=(path:string):Json=>{
  try{const value=JSON.parse(readFileSync(path,'utf8'));return isTable(value)?value:{};}catch{return {};}
 };
 const servers=(value:unknown):Record<string,Server>=>isTable(value)?value as Record<string,Server>:{};
-const strings=(value:unknown):string[]=>Array.isArray(value)?value.filter((item):item is string=>typeof item==='string'):[];
 
-/** Compare paths as Claude keys them: forward slashes, no trailing slash, case-insensitive on Windows. */
+/** Compare paths as the CLIs key them: forward slashes, no trailing slash, case-insensitive on Windows. */
 const pathKey=(path:string,platform:NodeJS.Platform)=>{
  const value=path.replaceAll('\\','/').replace(/\/+$/,'');
  return platform==='win32'?value.toLowerCase():value;
 };
 
-/**
- * Claude, in precedence order: user scope, the project's `.mcp.json` servers the owner approved, then this project's
- * local scope (`projects["<path>"].mcpServers` in `.claude.json`). A `.mcp.json` server the owner never approved, or
- * disabled, is not taken: Claude itself would not load it without that approval.
- */
-function claudeServers(repo:string,env:NodeJS.ProcessEnv,platform:NodeJS.Platform):Record<string,Server>{
- const config=env.CLAUDE_CONFIG_DIR,user=readJson(config?join(config,'.claude.json'):join(home(env),'.claude.json'));
- const wanted=pathKey(repo,platform),projects=servers(user.projects);
- const key=Object.keys(projects).find(candidate=>pathKey(candidate,platform)===wanted),local=key?projects[key]:undefined;
- const settings=[readJson(join(config||join(home(env),'.claude'),'settings.json')),readJson(join(repo,'.claude','settings.json')),
-  readJson(join(repo,'.claude','settings.local.json')),local??{}];
- const all=settings.some(item=>item.enableAllProjectMcpServers===true);
- const enabled=new Set(settings.flatMap(item=>strings(item.enabledMcpjsonServers))),disabled=new Set(settings.flatMap(item=>strings(item.disabledMcpjsonServers)));
- const project=Object.fromEntries(Object.entries(servers(readJson(join(repo,'.mcp.json')).mcpServers))
-  .filter(([name])=>!disabled.has(name)&&(all||enabled.has(name))));
- return {...servers(user.mcpServers),...project,...servers(local?.mcpServers)};
-}
 /** Copilot CLI: `mcp-config.json` under COPILOT_HOME (default ~/.copilot). */
 const copilotServers=(env:NodeJS.ProcessEnv)=>servers(readJson(join(env.COPILOT_HOME||join(home(env),'.copilot'),'mcp-config.json')).mcpServers);
 
@@ -151,9 +126,9 @@ function parseToml(text:string):Json{
  }
  return root;
 }
-/** Parse failures of owner config files seen since the last `takeConfigWarnings`: the launch prints them, so the owner knows exclusions may be off. */
+/** Parse failures of owner config files seen since the last `takeConfigWarnings`: the command prints them, so the owner knows exclusions may be off. */
 const configWarnings:string[]=[];
-export const takeConfigWarnings=():string[]=>configWarnings.splice(0);
+const takeConfigWarnings=():string[]=>configWarnings.splice(0);
 const readToml=(path:string):Json=>{
  if(!existsSync(path))return {};
  try{return parseToml(readFileSync(path,'utf8').replace(/^\uFEFF/,''));}
@@ -161,84 +136,51 @@ const readToml=(path:string):Json=>{
 };
 
 /**
- * Codex's configured servers and whether each is enabled, from CODEX_HOME `config.toml` and, when the user config marks the
- * project trusted, the project's `.codex/config.toml` layer (its settings win). Limits: the app-server `config/read` call
- * that Crucible's catalog preflight uses runs in a short-lived process before the Orchestrator launches and its result is
- * not carried to the launch, so the files are read directly; managed/system config layers and profile-scoped overrides are
- * not seen, and an unparseable file counts as no servers.
+ * The names of Codex's configured servers, from CODEX_HOME `config.toml` and, when the user config marks the project
+ * trusted, the project's `.codex/config.toml` layer. Limits: managed/system config layers and profile-scoped overrides
+ * are not seen, and an unparseable file counts as no servers.
  */
-function codexServers(repo:string,env:NodeJS.ProcessEnv,platform:NodeJS.Platform):Map<string,boolean>{
- const user=readToml(join(env.CODEX_HOME||join(home(env),'.codex'),'config.toml')),found=new Map<string,boolean>();
- const layers=[servers(user.mcp_servers)];
+function codexServers(repo:string,env:NodeJS.ProcessEnv,platform:NodeJS.Platform):Set<string>{
+ const user=readToml(join(env.CODEX_HOME||join(home(env),'.codex'),'config.toml')),found=new Set(Object.keys(servers(user.mcp_servers)));
  const wanted=pathKey(repo,platform),projects=servers(user.projects);
  const key=Object.keys(projects).find(candidate=>pathKey(candidate,platform)===wanted);
- if(key&&projects[key]?.trust_level==='trusted')layers.push(servers(readToml(join(repo,'.codex','config.toml')).mcp_servers));
- for(const layer of layers)for(const [name,definition] of Object.entries(layer)){
-  const enabled=isTable(definition)&&typeof definition.enabled==='boolean'?definition.enabled:found.get(name)??true;
-  found.set(name,enabled);
- }
+ if(key&&projects[key]?.trust_level==='trusted')for(const name of Object.keys(servers(readToml(join(repo,'.codex','config.toml')).mcp_servers)))found.add(name);
  return found;
 }
 
 const usable=(name:string)=>serverName.test(name)&&!RESERVED.test(name);
-/** What the owner's configuration offers for one CLI: loadable server names, every configured name, and Claude's definitions. */
-function owned(cli:CliBackend,repo:string,{env=process.env,platform=process.platform}:Options){
- if(cli==='codex'){const found=codexServers(repo,env,platform);return {names:new Set([...found].filter(([,on])=>on).map(([name])=>name)),configured:new Set(found.keys()),definitions:{} as Record<string,Server>};}
- const definitions=cli==='claude'?claudeServers(repo,env,platform):copilotServers(env),names=new Set(Object.keys(definitions));
- return {names,configured:names,definitions};
-}
-
-/**
- * Codex splits a `-c` key on `.` without unquoting, so a name outside `[\w-]+` cannot be addressed and gets no exclusion
- * (an inline-table override of `mcp_servers` is not known to merge rather than replace the owner's table). Such a server is
- * never attached, so its profile tool is unavailable, but Codex may still load it.
- */
-const exclusion=(cli:CliBackend,name:string)=>cli==='codex'?(/^[\w-]+$/.test(name)?['-c',`mcp_servers.${name}.enabled=false`]:[]):cli==='copilot'?['--disable-mcp-server='+name]:[];
 
 export interface EnvironmentMcpPlan {
- cli:CliBackend;
- /** Profile read-tool servers this session loads for the Orchestrator. */
+ /** Profile read-tool servers this turn loads. */
  attached:string[];
- /** Profile read-tool servers this session does not have: not configured, disabled by the owner, or blocked. */
+ /** Profile read-tool servers this turn does not have: not configured or blocked. */
  unavailable:string[];
- /** Every profile `mcp` server not attached; the launch turns each into an exclusion where the CLI loads owner servers by default. */
- excluded:string[];
- /** Launch arguments that need no file: Codex and Copilot exclusions. */
+ /** The exclusion of every profile `mcp` server not attached. */
  args:string[];
- definitions:Record<string,Server>;
- /** Owner config files that could not be parsed: their servers are not seen, so exclusions for them may be missing. */
- warnings:string[];
 }
 
-/** Decide, from the owner's own configuration, which profile servers are attached and which are excluded. Writes nothing. */
-export function planEnvironmentMcp(environments:readonly EnvironmentProfile[]|undefined,cli:CliBackend,repo:string,options:Options={}):EnvironmentMcpPlan{
+/** Decide, from the owner's own Copilot configuration, which profile servers a planning turn keeps and which it disables. */
+export function planEnvironmentMcp(environments:readonly EnvironmentProfile[]|undefined,env:NodeJS.ProcessEnv=process.env):EnvironmentMcpPlan{
  const {all,candidates,blocked}=profileNames(environments);
- if(!all.length)return {cli,attached:[],unavailable:[],excluded:[],args:[],definitions:{},warnings:[]};
- takeConfigWarnings();const {names,configured,definitions}=owned(cli,repo,options),warnings=takeConfigWarnings();
- const attached=candidates.filter(name=>!blocked.has(name)&&usable(name)&&names.has(name));
- const unavailable=candidates.filter(name=>!attached.includes(name)),excluded=all.filter(name=>!attached.includes(name));
- // Codex rejects a table with only `enabled`, so it is disabled only where the owner's config defines the server.
- const args=excluded.filter(name=>cli!=='codex'||configured.has(name)).flatMap(name=>exclusion(cli,name));
- return {cli,attached,unavailable,excluded,args,warnings,definitions:Object.fromEntries(attached.map(name=>[name,definitions[name]!]))};
+ if(!all.length)return {attached:[],unavailable:[],args:[]};
+ const configured=copilotServers(env),attached=candidates.filter(name=>!blocked.has(name)&&usable(name)&&Object.hasOwn(configured,name));
+ return {attached,unavailable:candidates.filter(name=>!attached.includes(name)),
+  args:all.filter(name=>!attached.includes(name)).map(name=>'--disable-mcp-server='+name)};
 }
 
 /**
- * Arguments for a Codex headless turn (background intake and coordination): it attaches no servers, so every profile server
- * the owner's Codex configuration defines is disabled. Other CLIs need none here (Copilot's come from the plan, Claude is strict).
+ * Arguments for a Codex turn: it attaches no servers, so every profile server the owner's Codex configuration defines is
+ * disabled (Codex rejects a table with only `enabled`). Other CLIs need none here: Copilot's come from the plan, Claude is strict.
+ * Codex splits a `-c` key on `.` without unquoting, so a name outside `[\w-]+` cannot be addressed and gets no exclusion.
  */
-export function environmentMcpHeadlessArgs(environments:readonly EnvironmentProfile[]|undefined,cli:CliBackend,repo:string,options:Options={}):string[]{
+export function environmentMcpHeadlessArgs(environments:readonly EnvironmentProfile[]|undefined,cli:CliBackend,repo:string,
+ {env=process.env,platform=process.platform}:{env?:NodeJS.ProcessEnv;platform?:NodeJS.Platform}={}):string[]{
  if(cli!=='codex')return [];
  const {all}=profileNames(environments);if(!all.length)return [];
- takeConfigWarnings();const {configured}=owned(cli,repo,options);
+ takeConfigWarnings();const configured=codexServers(repo,env,platform);
  for(const warning of takeConfigWarnings())process.stderr.write(warning+'\n');
- return all.filter(name=>configured.has(name)).flatMap(name=>exclusion(cli,name));
+ return all.filter(name=>configured.has(name)&&/^[\w-]+$/.test(name)).flatMap(name=>['-c',`mcp_servers.${name}.enabled=false`]);
 }
-
-/** Declared read-tool server names this CLI's session will not have. */
-export const environmentMcpUnavailable=(environments:readonly EnvironmentProfile[]|undefined,cli:CliBackend,repo:string,
- env:NodeJS.ProcessEnv=process.env,platform:NodeJS.Platform=process.platform):Set<string>=>new Set(planEnvironmentMcp(environments,cli,repo,{env,platform}).unavailable);
-
-export interface EnvironmentMcpLaunch {args:string[];attached:string[];unavailable:string[];excluded:string[];warnings:string[];cleanup:()=>void}
 
 const alive=(pid:number)=>{try{process.kill(pid,0);return true;}catch(error){return (error as NodeJS.ErrnoException).code==='EPERM';}};
 /**
@@ -247,10 +189,12 @@ const alive=(pid:number)=>{try{process.kill(pid,0);return true;}catch(error){ret
  */
 export const environmentMcpScratchRoot=(env:NodeJS.ProcessEnv=process.env,platform:NodeJS.Platform=process.platform):string=>
  platform==='win32'?join(env.USERPROFILE||homedir(),'AppData','Local','Temp'):tmpdir();
-const scratchRoot=()=>environmentMcpScratchRoot();
 
-/** Remove `crucible-env-mcp-*` directories whose owning process (pid and creation identity) no longer runs. */
-export function sweepEnvironmentMcpDirectories(root:string=scratchRoot()):void{
+/**
+ * Remove the `crucible-env-mcp-*` directories of Claude planner chats up to 1.5.0 whose owning process (pid and creation identity) no
+ * longer runs. They can hold server credentials.
+ */
+export function sweepEnvironmentMcpDirectories(root:string=environmentMcpScratchRoot()):void{
  let entries:string[];try{entries=readdirSync(root);}catch{return;}
  for(const entry of entries){
   const match=entry.startsWith(TEMP_PREFIX)&&/^(\d+)-/.exec(entry.slice(TEMP_PREFIX.length));if(!match)continue;
@@ -260,25 +204,6 @@ export function sweepEnvironmentMcpDirectories(root:string=scratchRoot()):void{
    const identity=alive(pid)?processIdentity(pid):undefined;
    if(alive(pid)&&(owner.identity===undefined||identity===undefined||identity===owner.identity))continue;
    rmSync(directory,{recursive:true,force:true});
-  }catch{ /* A directory that cannot be inspected is left for the next launch. */ }
+  }catch{ /* A directory that cannot be inspected is left for the next cleanup. */ }
  }
 }
-
-/** Make the plan launchable: only Claude needs a file, a private temporary one removed by `cleanup`. */
-export function launchEnvironmentMcp(plan:EnvironmentMcpPlan):EnvironmentMcpLaunch{
- const {attached,unavailable,excluded,warnings}=plan,none={attached,unavailable,excluded,warnings,cleanup:()=>{}};
- if(plan.cli!=='claude'||!attached.length)return {...none,args:plan.args};
- const root=scratchRoot();mkdirSync(root,{recursive:true});sweepEnvironmentMcpDirectories(root);
- const directory=mkdtempSync(join(root,`${TEMP_PREFIX}${process.pid}-`)),file=join(directory,'environment-mcp.json');
- const cleanup=()=>rmSync(directory,{recursive:true,force:true});
- try{
-  writeFileSync(join(directory,'owner.json'),JSON.stringify({pid:process.pid,identity:(()=>{try{return processIdentity(process.pid);}catch{return undefined;}})()}));
-  writeFileSync(file,JSON.stringify({mcpServers:plan.definitions}),{mode:0o600});
- }catch(error){cleanup();throw error;}
- return {...none,cleanup,args:['--mcp-config',resolve(file)]};
-}
-
-/** Plan and launch in one step (no file for Codex and Copilot). */
-export const environmentMcpLaunch=(environments:readonly EnvironmentProfile[]|undefined,cli:CliBackend,repo:string,
- env:NodeJS.ProcessEnv=process.env,platform:NodeJS.Platform=process.platform):EnvironmentMcpLaunch=>
- launchEnvironmentMcp(planEnvironmentMcp(environments,cli,repo,{env,platform}));

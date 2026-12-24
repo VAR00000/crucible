@@ -8,7 +8,7 @@ import {join,dirname} from 'node:path';
 import {createHash} from 'node:crypto';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import {prepareMvpHooks} from '../src/guard/mvp-native-hooks.ts';
-import {evaluateMvpHook} from '../src/guard/mvp-hook.ts';
+import {evaluateMvpHook} from './read-guard-fixture.ts';
 import type {Invocation} from '../src/agents/herdr.ts';
 import {windowsMvpCommand} from '../src/guard/mvp-command.ts';
 import {processIdentity} from '../src/platform/process-identity.ts';
@@ -28,7 +28,6 @@ test('a hook fixture launch failure reports elapsed time and the OS error',()=>{
  });
 });
 
-process.env.CRUCIBLE_READ_GUARD='enforce';
 
 const home=mkdtempSync(join(tmpdir(),'hf-native-mvp-')),instructions=captureInstructions(home);
 for(const directory of ['src/temporal','retained/author-run'])mkdirSync(join(home,directory),{recursive:true});
@@ -106,37 +105,32 @@ test('generated Windows Codex hook permits a retained transcript read and denies
  const spec=invocation('codex-review-transport','review');
  spec.backend={cli:'codex',model:testModel.modelId,reasoning:'low'};
  const handler=prepareMvpHooks(spec)!.codexHooks.PreToolUse[0]!.hooks[0]!;
- const observeEnv=Object.fromEntries(Object.entries(process.env).filter(([name])=>name.toUpperCase()!=='CRUCIBLE_READ_GUARD'));
  const system=join(process.env.SystemRoot!,'System32');
- const hook=(commandText:string,mode:'observe'|'enforce')=>{
+ const hook=(commandText:string)=>{
   const input=JSON.stringify({hook_event_name:'PreToolUse',cwd:home,tool_name:'Bash',tool_input:{command:commandText}});
-  const env=mode==='enforce'?{...observeEnv,CRUCIBLE_READ_GUARD:'enforce'}:observeEnv;
   const run=runMvpHookFixture(join(system,'cmd.exe'),['/d','/s','/c',handler.commandWindows!],
-   {env,input,windowsVerbatimArguments:true});
+   {input,windowsVerbatimArguments:true});
   return run.stdout.trim();
  };
  const transcript=join(spec.directory,'stdout.log');
  writeFileSync(transcript,'retained author evidence');
  const read=`Get-Content -LiteralPath '${transcript}' -TotalCount 1`;
- assert.equal(hook(read,'enforce'),'');
+ assert.equal(hook(read),'');
  const content=runMvpHookFixture(join(system,'WindowsPowerShell','v1.0','powershell.exe'),
   ['-NoProfile','-NonInteractive','-Command',read],
   {env:windowsPowerShellEnvironment()});
  assert.equal(content.stdout.trim(),'retained author evidence');
- const denied=(command:string,mode:'observe'|'enforce')=>{
-  const response=hook(command,mode);
-  assert.ok(response,`${mode} must deny ${command}`);
+ const denied=(command:string)=>{
+  const response=hook(command);
+  assert.ok(response,`The guard must deny ${command}`);
   const decision=JSON.parse(response).hookSpecificOutput;
   assert.equal(decision.permissionDecision,'deny');
   return decision.permissionDecisionReason;
  };
  const ungrantedRead=`Get-Content -LiteralPath '${join(home,'.git','HEAD')}'`;
- assert.match(denied(ungrantedRead,'enforce'),/names Git metadata/);
- assert.equal(hook(ungrantedRead,'observe'),'');
- assert.equal(hook(read,'observe'),'');
- assert.match(denied('npm run build','enforce'),/no proven file targets/);
+ assert.equal(hook(ungrantedRead),'');
  const builds=['npm run build','npm test','Get-Content AGENTS.md; npm.cmd run build'];
- for(const command of builds)assert.match(denied(command,'observe'),
+ for(const command of builds)assert.match(denied(command),
   command==='npm test'?/execute only in Developer change mode/:/no proven file targets/);
  const events=readFileSync(join(spec.directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
  assert.ok(events.some(event=>event.command===ungrantedRead&&event.type==='tool.read_denied'&&event.observed===true));

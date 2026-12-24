@@ -193,6 +193,32 @@ test('skips private files and reports references in published files', t => {
   assert.match(result.stderr, /drafts-guide\.md:1: excluded path drafts/);
 });
 
+test('a published file may name agent guidance that every repository has, but not link to an excluded one', t => {
+  const f = fixture(t);
+  f.mkdir('docs');
+  f.write('AGENTS.md', 'private@'+'example.biz');
+  f.write('REVIEW.md', 'private@'+'example.biz');
+  f.write('.publish-exclude', 'AGENTS.md\nREVIEW.md\n');
+  f.write('README.md', 'Put an `AGENTS.md` and a `REVIEW.md` at the root of your project.\n');
+  f.write('docs/guide.md', 'Your `AGENTS.md` guides the agents.\n');
+  const clean = f.scan();
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.match(clean.stdout, /Public scan passed \(2 paths\)/);
+
+  f.write('docs/guide.md', 'See [the rules](../'+'AGENTS.md).\n');
+  const result = f.scan();
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /docs\/guide\.md:1: excluded path AGENTS\.md/);
+
+  f.write('docs/guide.md', 'Public notes\n');
+  for (const link of ['[the rules](AGENTS'+'.md)', '[the rules](./AGENTS'+'.md#review)', '<a href="AGENTS'+'.md">rules</a>', '[rules]: AGENTS'+'.md', '@AGENTS'+'.md']) {
+    f.write('README.md', link+'\n');
+    const linked = f.scan();
+    assert.equal(linked.status, 1, link);
+    assert.match(linked.stderr, /README\.md:1: excluded path AGENTS\.md/);
+  }
+});
+
 test('finishes a scan of the current tree within five seconds', t => {
   const f = fixture(t);
   const start = performance.now();

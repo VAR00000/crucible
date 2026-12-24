@@ -11,7 +11,7 @@ import {FactoryStore} from '../store.ts';
 export interface OpenWorkflow {
   state:string; address:string; namespace:string; workflowId:string; runId:string; workflowType:string;
   intake?:string; title?:string;
-  /** Steps running now that would fail for good if the worker stopped; update waits for them. */
+  /** Steps running now that would be lost if the worker stopped; update waits for them. */
   onceOnly?:OnceOnlyStep[];
 }
 
@@ -82,6 +82,17 @@ export async function openWorkflows(states:string[],reader:TemporalReader):Promi
     for(const {execution,labels} of roots)await visit(state,execution,labels);
   }
   return [...found.values()];
+}
+
+export const onceOnlyNames=(workflows:OpenWorkflow[]):string=>
+  [...new Set(workflows.flatMap(workflow=>workflow.onceOnly??[]).map(step=>step.activityType))].join(', ');
+
+/** Why update stops before it changed anything. An agent's run that a restart already interrupted can wait for its usage limit for hours (#1137). */
+export function onceOnlyRefusal(workflows:OpenWorkflow[]):string {
+  const waiting=workflows.filter(workflow=>workflow.onceOnly?.length);
+  return `${describeOpen(waiting)} is running a step that would be lost if the worker stopped (${onceOnlyNames(waiting)}). Run update again in a few minutes.`+
+    (waiting.some(workflow=>workflow.onceOnly!.some(step=>step.activityType==='executeInvocation'))
+      ?' If its agent waits for a usage limit, that can take hours: crucible pause ends the wait and keeps every goal. Then run update, and crucible resume after it.':'');
 }
 
 export interface ReplayResult {workflow:OpenWorkflow;error?:string}

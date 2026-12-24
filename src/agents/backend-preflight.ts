@@ -15,7 +15,7 @@ export interface BackendCatalog {
  version:string;
  authenticated:boolean;
  models:{id:string;name?:string;reasoning:string[];enabled:boolean}[];
- startup?:{cwd:string;hookReviews:number;hookErrors:number;factoryBridgeEnabled?:boolean;factoryBridgeMissingTools?:string[];codexPermissionFingerprint?:string};
+ startup?:{cwd:string;hookReviews:number;hookErrors:number;codexPermissionFingerprint?:string};
 }
 
 export function validateBackendStartup(configuration:BackendConfiguration,catalogs:BackendCatalog[],cwd:string):void{
@@ -23,12 +23,12 @@ export function validateBackendStartup(configuration:BackendConfiguration,catalo
  for(const cli of new Set(Object.values(configuration.roles).map(role=>role.cli))){
   const catalog=catalogs.find(item=>item.cli===cli)!;
   if(cli!=='codex')continue;
-  validateCodexStartup(catalog,cwd,configuration.roles.orchestrator.cli==='codex');
+  validateCodexStartup(catalog,cwd);
  }
 }
 
-/** Workspace capability checks; worker contexts do not require foreground control tools. */
-export function validateCodexStartup(catalog:BackendCatalog,cwd:string,foreground:boolean):void{
+/** Workspace capability checks. */
+export function validateCodexStartup(catalog:BackendCatalog,cwd:string):void{
   if(!validBackendVersion(catalog.version))throw Error('Codex CLI version is unavailable or invalid');
   const startup=catalog.startup;
   if(!startup)throw Error('Codex startup hook evidence is unavailable');
@@ -38,12 +38,6 @@ export function validateCodexStartup(catalog:BackendCatalog,cwd:string,foregroun
   }catch{throw Error('Codex startup hook scope does not match the selected repository');}
   if(startup.hookErrors!==0)throw Error('Codex startup hook inventory is unavailable');
   if(startup.hookReviews!==0)throw Error('Codex startup hooks require ordinary provider review');
-  if(foreground){
-   if(startup.factoryBridgeEnabled===false)throw Error('Codex factory bridge is disabled by native provider configuration');
-   if(startup.factoryBridgeEnabled!==true)throw Error('Codex factory bridge policy evidence is unavailable');
-   if(!Array.isArray(startup.factoryBridgeMissingTools))throw Error('Codex factory bridge tool-policy evidence is unavailable');
-   if(startup.factoryBridgeMissingTools.length)throw Error('Codex factory bridge required tools are unavailable under native provider configuration');
-  }
 }
 
 /** Strict pin for reproducible acceptance fixtures only. */

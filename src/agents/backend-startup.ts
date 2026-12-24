@@ -1,6 +1,7 @@
 import type {FactoryStore,Intake} from '../store.ts';
 import type {Project} from '../project/project.ts';
-import {BACKEND_ROLES,readAdmissionConfiguration,sameBackendBinding,sameBackendSelection,type BackendConfiguration,type BackendSelection} from './backend-config.ts';
+import {recordedProjectFile} from '../project/project-file.ts';
+import {BACKEND_ROLES,readAdmissionConfiguration,repositoryProjectFile,sameBackendBinding,sameBackendSelection,type BackendConfiguration,type BackendSelection} from './backend-config.ts';
 import type {CliCommand} from '../platform/cli-runtime.ts';
 import {inspectBackendModels,type BackendSkillContext} from './backend-model-inspection.ts';
 import {captureInstructions} from '../contracts/engineering-skills.ts';
@@ -35,9 +36,17 @@ export async function resolveAdmissionBackend(store:FactoryStore,project:Project
  const qualified=[intake.temporalBackend,fromProject?active.backend:undefined].find(selection=>
   selection&&matchesQualifiedRoles(selection,configuration));
  const selection=qualified??{configuration,commands:configuration
-  ?await qualifyBackendCommands(configuration,app,project.repo,[{cwd:project.repo,snapshot,foreground:false}],{inspect})
+  ?await qualifyBackendCommands(configuration,app,project.repo,[{cwd:project.repo,snapshot}],{inspect})
   :{copilot:{executable:process.env.COPILOT_EXECUTABLE??(process.platform==='win32'?'copilot.exe':'copilot'),args:[]}}};
  return {...withPermissionOverride(selection,permissions.yolo,permissions),admitted:true};
+}
+
+/** The backend and project file an intake runs on when nothing captured them yet, as delivery resolves them at admission. */
+export async function resolveIntakeBackend(store:FactoryStore,state:string,project:Project,intake:Pick<Intake,'temporalBackend'|'projectConfigFile'>,
+ snapshot:ReturnType<typeof captureInstructions>,yolo?:boolean){
+ const recorded=intake.projectConfigFile===undefined?recordedProjectFile(state,project.id):undefined;
+ const projectConfigFile=intake.projectConfigFile??recorded??repositoryProjectFile(project.repo);
+ return {projectConfigFile,temporalBackend:await resolveAdmissionBackend(store,project,intake,projectConfigFile,snapshot,yolo,{verifyProject:!!recorded})};
 }
 
 export function matchesQualifiedRoles(selection:BackendSelection,configuration:BackendConfiguration|undefined):boolean{

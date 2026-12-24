@@ -30,7 +30,6 @@ let seed;
 before(() => {
   // The harness gives each file a private Core session. Reuse it and its Node compilation cache.
   process.env.NODE_COMPILE_CACHE = join(tmpdir(), 'verifier-node-cache');
-  process.env.CRUCIBLE_MACHINE_LEASES = '0';
 });
 
 async function seedRepository() {

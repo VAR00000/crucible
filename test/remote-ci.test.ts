@@ -9,6 +9,7 @@ import {registerHooks} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {CostLedger,costLedgerFile} from '../src/checks/cost-budget.ts';
 import {withCiExportLock} from '../src/checks/ci-export-lock.ts';
 import {auditConsistency,recoverRecordedResults} from '../src/install/consistency-audit.ts';
 import {DatabaseSync} from 'node:sqlite';
@@ -126,6 +127,20 @@ for(const mode of ['retry passes','retry fails','retry interrupted','retry deadl
     if(mode==='retry deadline')assert.match(evidence,/runs\/2[\s\S]*deadline expired[\s\S]*Second suite[\s\S]*could not lock config[\s\S]*Log reading stopped/);
   });
 }
+
+test('the spend ledger and the export lock share their folder, also one an earlier release made (#1187)',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'crucible-lease-folder-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const held=(env:NodeJS.ProcessEnv)=>withCiExportLock('owner/repository',env,AbortSignal.timeout(60_000),async()=>'held');
+  const first=join(root,'first'),previous=process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY;
+  process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY=first;
+  try{new CostLedger(costLedgerFile(root)).close();}
+  finally{process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY=previous;}
+  assert.equal(await held({CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:first}),'held');
+  const older=join(root,'older');
+  mkdirSync(older,{mode:0o755});
+  assert.equal(await held({CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:older}),'held');
+});
 
 test('an export CI check requires a complete, safe destination and author',()=>{
   assert.deepEqual(config([local,exportCheck]).ciChecks,[Object.fromEntries(Object.entries(exportCheck).filter(([,value])=>value!==undefined))]);

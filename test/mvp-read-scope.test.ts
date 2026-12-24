@@ -9,11 +9,11 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import type {Invocation} from '../src/agents/herdr.ts';
-import {evaluateMvpHook,type HookProvider,type MvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import type {HookProvider,MvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {evaluateMvpHook} from './read-guard-fixture.ts';
 import {prepareMvpHooks} from '../src/guard/mvp-native-hooks.ts';
 import {runMvpHookFixture} from './mvp-hook-process-fixture.ts';
 
-process.env.CRUCIBLE_READ_GUARD='enforce';
 
 const root=mkdtempSync(join(tmpdir(),'hf-read-scope-'));
 const workspace=join(root,'Assigned Worktree'),sibling=join(root,'Assigned Worktree Neighbor');
@@ -66,17 +66,16 @@ function native(provider:HookProvider,tool:string,path:string){
 const base=(mode:'review'|'change'):MvpHookPolicy=>({version:1,invocation:'read-fixture',cwd:workspace,snapshot,
  mode,allowedPaths:null,...(mode==='review'?{codeOnlyReview:true}:{})});
 
-test('native reads admit installed resources and the three predecessor files',()=>{
+test('native reads admit installed resources and no other file of the installation',()=>{
  const policy=base('review');
  for(const resource of ['src/temporal/worker-startup.mjs','prompts/roles/verifier.md',
   'skills/worker/code-review/SKILL.md','skills/superagent/crucible-superagent/SKILL.md',
-  'skills/third-party/matt-pocock/writing-for-agents/SKILL.md','experiments/temporal/run-worker.mjs',
-  'experiments/temporal/worker-startup.mjs','experiments/temporal/publication-worker.mjs']){
+  'skills/third-party/matt-pocock/writing-for-agents/SKILL.md']){
   const path=fileURLToPath(new URL('../'+resource,import.meta.url));
   assert.equal(evaluateMvpHook(policy,'codex',native('codex','read_file',path)).allowed,true,resource);
  }
- const legacyDirectory=fileURLToPath(new URL('../experiments/temporal',import.meta.url));
- assert.equal(evaluateMvpHook(policy,'codex',native('codex','list_dir',legacyDirectory)).allowed,false);
+ const outside=fileURLToPath(new URL('../scripts',import.meta.url));
+ assert.equal(evaluateMvpHook(policy,'codex',native('codex','list_dir',outside)).allowed,false);
 });
 
 test('Git object and history reads use the assigned branch and reserved base',()=>{
@@ -298,7 +297,7 @@ for(const provider of providers){
   shell('git blame --contents ../contents.txt source/sample.ts',false);
  });
 
- test(provider+' generated hook allows owned reads and records each sibling refusal',()=>{
+ test(provider+' generated hook allows owned reads and records each sibling read',()=>{
   const directory=join(root,'invocations',provider);
   const invocation:Invocation={id:provider,directory,cwd:workspace,executable:process.execPath,args:['--add-dir',sibling],instructions:snapshot,
    agent:{role:'verifier',name:'Fixture'},mvpMode:'review',
@@ -319,10 +318,7 @@ for(const provider of providers){
   for(const file of [source,transcript,join(snapshot.directory,'roles','verifier.md'),join(snapshot.directory,'skills','code-review','SKILL.md'),
    fileURLToPath(new URL('../src/mvp-hook-cli.ts',import.meta.url)),process.execPath])
    assert.equal(run(file),'',file);
-  for(let i=0;i<2;i++){
-   const response=JSON.parse(run(other)),decision=provider==='copilot'?response:response.hookSpecificOutput;
-   assert.equal(decision.permissionDecision,'deny');assert.ok(decision.permissionDecisionReason.includes(JSON.stringify(other)));
-  }
+  for(let i=0;i<2;i++)assert.equal(run(other),'');
   const events=readFileSync(join(directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
   assert.equal(events.length,2);
   for(const event of events){
@@ -330,6 +326,8 @@ for(const provider of providers){
    assert.equal(event.invocation,invocation.id);
    assert.equal(event.provider,provider);
    assert.equal(event.path,other);
+   assert.equal(event.observed,true);
+   assert.ok(event.reason.includes(JSON.stringify(other)));
   }
  });
 }

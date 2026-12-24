@@ -188,7 +188,7 @@ try {
     (await import(pathToFileURL(runtime).href)).dashboardNodeOptions;
   child = fork(join(checkout,'src','dashboard.ts'), ['--state',state,'--port','0'], {
     execArgv:[...nodeOptions,'--import',pathToFileURL(preload).href], cwd:checkout, windowsHide:true, stdio:['ignore','pipe','inherit','ipc'],
-    env:{...process.env,LOCALAPPDATA:scratch,CRUCIBLE_CONFIG:join(scratch,'config.json'),CRUCIBLE_MACHINE_LEASES:'0',
+    env:{...process.env,LOCALAPPDATA:scratch,CRUCIBLE_CONFIG:join(scratch,'config.json'),
       HERDR_FACTORY_DASHBOARD:'off',HF_DASHBOARD_PREVIEW:'0',HERDR_TEMPORAL_ADDRESS:'127.0.0.1:1',
       HERDR_CORE_PATH:join(scratch,'no-live-core')},
   });

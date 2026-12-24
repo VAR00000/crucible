@@ -17,10 +17,10 @@ The dashboard is where you watch the factory. It is read-only: every decision th
 | **In progress** | No agent is working right now: Crucible itself runs a check or a merge, or is starting the next step. |
 | **Repairing** | The Verifier or a check sent the ticket back, and the Developer is fixing it. |
 | **Waiting** / **Queued** | The ticket waits for another ticket, a free slot or a busy check, or a settled plan waits for another goal to land. |
-| **Paused** | You or your superagent paused it. It continues after a resume. |
+| **Paused** | You or your superagent paused it. It stays under Work in progress and continues after a resume. |
 | **Stuck** | It made no progress past its limit. The ticket says what it was doing. |
 | **Provider limit** | The agent CLI reported a usage limit. The ticket resumes when the limit resets. |
-| **No connection** | A Claude or Codex worker cannot reach its model provider. The ticket tries again by itself every few minutes, for 2 to 3 hours, and goes on where it stopped. A ticket on Copilot CLI still ends (a tracked parity gap). |
+| **No connection** | A worker cannot reach its model provider. The ticket tries again by itself every few minutes, for 2 to 3 hours, and goes on where it stopped. |
 | **Needs you** | It cannot continue without your answer: a held ticket, a planning question or a plan that waits for your go. |
 | **Draft** | An intake conversation that has not started work yet. |
 | **Delivered** | Verified and merged into the target branch. **Delivered (not verified)** marks an old delivery without a recorded candidate. |
@@ -57,6 +57,8 @@ The tabs above the graph switch between projects, and **Project details** opens 
 
 ## Superagent
 
+For [scheduled reminders](SCHEDULING.md), check the last time the reminder fired, then find its `scheduled` event under **Events**. The handling result and any linked goal tell you what happened after that.
+
 ![The Superagent page: Who answers for you with each superagent's chat, permissions and last actions, then the listeners and the events they received](images/dashboard-superagent.png)
 
 The **Superagent** page opens with **Who answers for you**: each superagent, whether its chat is connected, when it last reached Crucible, what it may do and its last actions. While none is connected, or none was seen in the last 24 hours, every page of the dashboard says so at the top.
@@ -67,7 +69,7 @@ Below it, **Listeners** adds each one's scope, events, `start` grants, deadlines
 
 <img src="images/dashboard-phone.png" alt="The Now page on a phone, with the tab bar at the bottom" width="300">
 
-On a phone the same pages sit behind a tab bar at the bottom. Open the dashboard at its HTTPS address over Tailscale, sign in once, and install it as an app (on iPhone and iPad: **Add to Home Screen**). Then tap the bell, open **Send notifications to your devices** and choose **Enable on this device** to get push notifications for holds, warnings, ended goals and superagent escalations, each switchable per device. A push names the goal and what it needs and opens that goal; **Hide goal names on the lock screen** keeps one device's text generic. [Owner notifications](REFERENCE.md#owner-notifications)
+[Set it up step by step](PHONE.md). On a phone the same pages sit behind a tab bar at the bottom. Open the dashboard at its HTTPS address over Tailscale, sign in once, and install it as an app (on iPhone and iPad: **Add to Home Screen**). Then tap the bell, open **Send notifications to your devices** and choose **Enable on this device** to get push notifications for holds, warnings, ended goals and superagent escalations, each switchable per device. A push names the goal and what it needs and opens that goal; **Hide goal names on the lock screen** keeps one device's text generic. [Owner notifications](REFERENCE.md#owner-notifications)
 
 ## Other things on the dashboard
 

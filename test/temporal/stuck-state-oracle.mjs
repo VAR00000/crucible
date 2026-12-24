@@ -1,6 +1,6 @@
 import {deliveryCancelledBeforeStart,deliveryState} from '../../src/project/delivery-start.ts';
 import {isGoAhead} from '../../src/work/planning.ts';
-import {repeatedAnswerLimit,repeatedPlanningRounds} from '../../src/work/intake-workflow.ts';
+import {failedPlanningAnswers,ownerRound,repeatedAnswerLimit,repeatedPlanningRounds} from '../../src/work/intake-workflow.ts';
 import {execFileSync} from 'node:child_process';
 import {existsSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -127,6 +127,7 @@ export function stuckStates({view,store,events,settling=new Set(),now=Date.now()
     if(intake.startWait&&back===intake.id&&chain.every(id=>id>=intake.id))problems.push(`waits in a loop (live run): ${[...chain,intake.id].join(' -> ')}`);
     // Live run: the same answer given again and again to the same question. At the limit the question goes to the owner; more is a loop.
     if(repeatedPlanningRounds(intake)>repeatedAnswerLimit)problems.push(`planning loop (live run): ${intake.id} got the same answer ${repeatedPlanningRounds(intake)} times to the same question`);
+    if(!ownerRound(intake)&&failedPlanningAnswers(intake)>repeatedAnswerLimit)problems.push(`planning loop (#1199): ${intake.id} failed ${failedPlanningAnswers(intake)} times on the same answer`);
     // Live run 3: a settled plan nobody started and nobody is asked about (the reply called nothing pending), or a go answer
     // that opened no planning turn and no admission. Both leave "Delivery not started yet" with no hold.
     const last=intake.messages.at(-1);
@@ -142,6 +143,9 @@ export function stuckStates({view,store,events,settling=new Set(),now=Date.now()
     // Between the approval and the admission the goal shows planning too; a start that stalls there is the #64 rule's.
     if(shown?.state==='planning'&&!intake.pending&&!['running','queued','starting'].includes(state.kind))
       problems.push(`planning with no planning turn (#58): ${describe(shown)}`);
+    // #1196: the turn of a superagent's answer runs on whatever CLI the answer captured, so an answer without one runs on the wrong CLI.
+    if(intake.temporalBackend===undefined&&intake.messages.some(message=>message.superagentDecision))
+      problems.push(`a superagent's answer planned without a chosen CLI (#1196): ${intake.id}`);
     // #1014: a stored message whose planning turn no command issued, or whose issued start has no recorded run.
     if(shown?.state==='planning'&&intake.pending&&!intake.temporalTurn?.runId&&!intake.temporalAdmission&&!intake.native&&!intake.invocation)
       problems.push(`a planning turn that never started (#1014): ${describe(shown)}`);

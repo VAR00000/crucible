@@ -13,7 +13,9 @@ export interface GoalReview {
   superseded?:{outcome:string;acceptance:string[];replacement:string}[];
   cancelled?:{outcome:string;reason?:string}[];
   outcomes: { id: string; outcome: string; acceptance: string[]; briefRevision: number; covers: number[];
-    dependencies: string[]; commit: string; context?: string;result?:AssignmentResult; ticketSource?:IssueReviewSource; ciChecks?:CiReceipt[]; narrowed?:NarrowedTicket }[];
+    dependencies: string[]; commit: string; context?: string;result?:AssignmentResult; ticketSource?:IssueReviewSource; ciChecks?:CiReceipt[]; narrowed?:NarrowedTicket;
+    /** Wrong results its reviews noted without blocking on them. */
+    followUps?:string[] }[];
 }
 export function goalReview(store: FactoryStore, job: Job): GoalReview | undefined {
   if (!job.goal || !job.candidate) return;

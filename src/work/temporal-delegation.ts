@@ -61,13 +61,6 @@ export async function reconcileTemporalPlanningTurn(client: WorkflowClient, stor
   return runtime.reconcileIntakeTurn(client,store,intake);
 }
 
-export async function processTemporalNativeSources(store: FactoryStore, state: string, intake: string, signal: AbortSignal) {
-  const runtime = await import(new URL('src/temporal/console-turn.mjs', factoryRoot).href) as {
-    processNativeSources(store: FactoryStore, state: string, intake: string, signal: AbortSignal): Promise<ReturnType<FactoryStore['intake']>>;
-  };
-  return runtime.processNativeSources(store, state, intake, signal);
-}
-
 /** Human startup is the native launch authority; a background-relaunched Worker in another environment is handed over. */
 export async function refreshStaleTemporalWorker(store: FactoryStore, state: string): Promise<boolean> {
   const owner = store.runnerIsAlive() ? store.runnerOwner() : undefined;

@@ -228,7 +228,7 @@ function requestingCandidate(t: TestContext, prepare: (f: ReturnType<typeof fixt
   git(f.bare, 'branch', 'canary', base);
   mkdirSync(join(f.source, '.github/workflows'), {recursive: true});
   f.put('.github/workflows/canary-release.yml', 'name: Canary release\n');
-  f.put('changes/1-requested.md', '- A requested fragment.\n');
+  f.put('docs/changes/1-requested.md', '- A requested fragment.\n');
   f.put('README.md', 'staged candidate\n');
   prepare(f);
   const revision = f.commit('Prepare candidate');
@@ -237,6 +237,17 @@ function requestingCandidate(t: TestContext, prepare: (f: ReturnType<typeof fixt
   f.setClock('2026-12-31T12:00:00Z');
   return {...f, base, staged: git(f.bare, 'rev-parse', 'next'), revision};
 }
+
+test('on Linux the smoke record goes to the user data folder, not into the checkout', {skip: process.platform === 'win32' && 'Windows always sets LOCALAPPDATA'}, t => {
+  const f = requestingCandidate(t);
+  f.ci('next', f.staged);
+  const data = join(f.temporary, 'data');
+  const result = f.publishWith({CRUCIBLE_STATE: undefined, HERDR_FACTORY_STATE: undefined, CRUCIBLE_DEFAULT_STATE: undefined, LOCALAPPDATA: undefined, XDG_DATA_HOME: data},
+    f.revision, '--channel', 'canary', '--override-smoke', 'No Windows smoke machine');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(readFileSync(join(data, 'crucible', 'release-smoke.jsonl'), 'utf8'), /No Windows smoke machine/);
+  assert.equal(git(f.source, 'status', '--porcelain'), '');
+});
 
 test('a staged commit with the release workflow is published through a release request branch', t => {
   const f = requestingCandidate(t);
@@ -488,9 +499,9 @@ test('canary notes include changelog fragments and stable refuses them until fol
   f.setClock('2026-12-31T23:30:00Z');
   f.prepareHotfix();
   f.put('CHANGELOG.md','# Changelog\n\n## '+version+'\n\n- A folded change.\n\n## 5.4.2\n\n'+changelogSection+'\n');
-  f.put('changes/README.md','# Changelog fragments\n');
-  f.put('changes/2-second.md','- The second fragment.\n');
-  f.put('changes/1-first.md','- The first fragment.\n- Its second entry.\n');
+  f.put('docs/changes/README.md','# Changelog fragments\n');
+  f.put('docs/changes/2-second.md','- The second fragment.\n');
+  f.put('docs/changes/1-first.md','- The first fragment.\n- Its second entry.\n');
   const next = f.commit('Add changelog fragments');
   const before = git(f.bare,'show-ref');
   const stable = f.publish(next,'--channel','stable');
@@ -517,11 +528,11 @@ test('a later canary lists only the entries added since the previous canary, wit
   const f = fixture(t);
   f.prepareHotfix();
   f.put('CHANGELOG.md','# Changelog\n\n## '+version+'\n\n- A folded change.\n\n## 5.4.2\n\n'+changelogSection+'\n');
-  f.put('changes/1-first.md','- The first fragment.\n  It continues here.\n');
+  f.put('docs/changes/1-first.md','- The first fragment.\n  It continues here.\n');
   const first = f.publish(f.commit('Publish the first canary'),'--channel','canary','--merge');
   assert.equal(first.status,0,first.stderr);
   assert.ok(readFileSync(f.log,'utf8').replaceAll('\r','').includes('## Changelog\n\n- The first fragment.\n  It continues here.\n- A folded change.\n-F\n'));
-  f.put('changes/2-second.md','- The second fragment.\n');
+  f.put('docs/changes/2-second.md','- The second fragment.\n');
   const second = f.publish(f.commit('Publish the second canary'),'--channel','canary','--merge');
   assert.equal(second.status,0,second.stderr);
   assert.ok(readFileSync(f.log,'utf8').replaceAll('\r','').includes('## Changes since the previous canary\n\n- The second fragment.\n\n'+
@@ -532,7 +543,7 @@ test('a later canary lists only the entries added since the previous canary, wit
   // tag at the first canary, which keeps the tag sequence and leaves the second canary commit untagged.
   const tags = git(f.bare,'tag','--list','*-canary.*').split(/\r?\n/).sort();
   git(f.bare,'tag','-f',tags.at(-1)!,tags[0]+'^{commit}');
-  f.put('changes/3-third.md','- The third fragment.\n');
+  f.put('docs/changes/3-third.md','- The third fragment.\n');
   const third = f.publish(f.commit('Publish the third canary'),'--channel','canary','--merge');
   assert.equal(third.status,0,third.stderr);
   assert.ok(readFileSync(f.log,'utf8').replaceAll('\r','').includes('## Changes since the previous canary\n\n- The second fragment.\n'+
@@ -543,7 +554,7 @@ test('canary notes accept fragments when the version section is still empty', t 
   const f = fixture(t);
   f.prepareHotfix();
   f.put('CHANGELOG.md','# Changelog\n\n## '+version+'\n\n## 5.4.2\n\n'+changelogSection+'\n');
-  f.put('changes/1-only.md','- The only change.\n');
+  f.put('docs/changes/1-only.md','- The only change.\n');
   const result = f.publish(f.commit('Start the version with a fragment'),'--channel','canary','--merge');
   assert.equal(result.status,0,result.stderr);
   assert.ok(readFileSync(f.log,'utf8').replaceAll('\r','').includes('## Changelog\n\n- The only change.\n-F\n'));

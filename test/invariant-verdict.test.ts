@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {test} from 'node:test';
+import {test,type TestContext} from 'node:test';
 import {GitDelivery} from '../src/project/git.ts';
-import {criteriaReminder,invariantFindings,listInvariants,missingInvariants,ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment} from '../src/checks/invariant-verdict.ts';
+import {changedRules,criteriaReminder,invariantFindings,listInvariants,missingInvariants,ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment} from '../src/checks/invariant-verdict.ts';
+import {emptyLedger,LEDGER_HEADER,ledgerText,ownerChangedRules,recordRejection,recordRulings,revokeRuling,type FindingsLedger} from '../src/checks/findings-ledger.ts';
 import {roleReminder,FORMAT_REMINDER} from '../src/checks/role-result.ts';
 import {validateIntakeReply} from '../src/work/planning.ts';
 import {applyCasePlanning} from '../src/checks/case-dispatch.ts';
@@ -124,7 +125,20 @@ test('an approved rule change follows its rule when the numbers shift, and never
   assert.deepEqual(currentRuleNumbers([7],[{index:1,name:'a'}],[{index:1,name:'a'}]),{numbers:[7],gone:[]},'a named rule has its own number');
 });
 
-test('a verdict is rejected for a violated, unflagged, unrecorded or missing invariant whatever pass says',async t=>{
+test('an amendment changes the recorded rules it names at the start of a line, and no others (#1119)',()=>{
+  for(const [text,named] of [
+    ['Change the recorded rule MATH-001: range(n) returns a list.',['MATH-001']],
+    ['Keep the tests.\n- Owner: Change the recorded invariants math-001, `6` and 13: see below.',['MATH-001','6','13']],
+    ['\uFEFFChange the recorded rule 13 to allow floats.',['13']],
+    ['Do not change the recorded rule 6.',[]],
+    ['Ask me first if you need to\nchange the recorded rule 6.',[]],
+    ['Update rule 6 tests so they use the CLI.',[]],
+    ['Change the recorded rule about rounding.',[]],
+  ] as const)assert.deepEqual(changedRules(text),named,text);
+});
+
+/** A repository whose first candidate changes rule 1 in code only and whose second one also records it, and the Factory's reading of a verdict on either. */
+async function verdicts(t:TestContext){
   const root=mkdtempSync(join(tmpdir(),'hf-invariant-verdict-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
   const repo=join(root,'repo'),git=new GitDelivery();mkdirSync(repo);
   await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','T');await git.command(repo,'config','user.email','t@example.invalid');
@@ -137,13 +151,17 @@ test('a verdict is rejected for a violated, unflagged, unrecorded or missing inv
   writeFileSync(join(repo,'ARCHITECTURE.md'),'## Invariants\n1. Amounts are integer cents, except statistics.\n6. Rounding is half away from zero.\n');
   await git.command(repo,'commit','-am','record the decision');
   const recorded=await git.command(repo,'rev-parse','HEAD');
-  const read=async(name:string,candidate:string,verdict:object,assignment:object={role:'verifier',architecture:{invariants}})=>{
+  const read=async(name:string,candidate:string,verdict:object,assignment:object={role:'verifier',architecture:{invariants}},appended='')=>{
     const directory=join(root,name);mkdirSync(directory);await git.command(repo,'checkout','-q','--detach',candidate);
     writeFileSync(join(directory,'stdout.log'),JSON.stringify({type:'assistant.message',provider:'codex',data:{content:JSON.stringify({candidate,...verdict}),toolRequests:[]}})+'\n');
-    return readVerification({id:name,cwd:repo,directory,stdin:input(assignment)},candidate,base);
+    return readVerification({id:name,cwd:repo,directory,stdin:input(assignment)+appended},candidate,base);
   };
   const held=[{index:1,status:'held',evidence:'cents'},{index:6,status:'held',evidence:'half away'}];
-  const changed=[{index:1,status:'changed',evidence:'statistics use floats'},held[1]];
+  return {floats,recorded,read,held,changed:[{index:1,status:'changed',evidence:'statistics use floats'},held[1]]};
+}
+
+test('a verdict is rejected for a violated, unflagged, unrecorded or missing invariant whatever pass says',async t=>{
+  const {floats,recorded,read,held,changed}=await verdicts(t);
   assert.equal((await read('held',floats,{pass:true,findings:[],invariants:held})).status,'passed');
   const violated=await read('violated',floats,{pass:true,findings:[],invariants:[{index:1,status:'violated',evidence:'stats.js divides by 100'},held[1]]});
   assert.equal(violated.status,'rejected','a pass with a violated invariant is a rejection');
@@ -156,6 +174,32 @@ test('a verdict is rejected for a violated, unflagged, unrecorded or missing inv
   const missing=await read('missing',floats,{pass:true,findings:[],invariants:[held[0]]});
   assert.equal(missing.status,'rejected');assert.match(missing.findings[0]!,/invariant 6/);
   assert.equal((await read('none-supplied',floats,{pass:true,findings:[]},{role:'verifier'})).status,'passed','without recorded invariants nothing changes');
+});
+
+test('a running ticket may change the recorded rule the owner names on it, and no other (#1119)',async t=>{
+  const {floats,recorded,read,changed}=await verdicts(t),verdict={pass:true,findings:[],invariants:changed};
+  const text='Change the recorded rule 1: statistics may use floats.',ruling=`Settled by the owner, ruling 1 for "statistics": Float statistics.\nRule: ${text}`;
+  // As the workflow writes them: this run's amendments, then the ticket's ledger, which a rerun keeps.
+  const amended=(name:string,candidate:string,ledger:FindingsLedger,amendments=text)=>read(name,candidate,verdict,undefined,
+    `\n\nAccepted assignment amendments:\n${amendments}${LEDGER_HEADER}${ledgerText(ledger)}\n`);
+  const approved=recordRulings(emptyLedger(),[ruling],2,'run',{decision:'D-1'});
+  assert.equal((await amended('approved',recorded,approved,ruling)).status,'passed');
+  assert.match((await amended('unrecorded',floats,approved,ruling)).findings[0]!,/does not update ARCHITECTURE\.md/);
+  for(const [name,ledger,amendments] of [
+    ['another rule',recordRulings(emptyLedger(),['Change the recorded rule 6: round half to even.'],2,'run')],
+    ['revoked',revokeRuling(approved,'D-1','2026-12-23T19:00:00Z')],
+    ['applied itself',recordRulings(emptyLedger(),[text],2,'run',{by:'orchestrator'})],
+    ['a finding',recordRejection(emptyLedger(),{run:'run',round:1,briefRevision:1,findings:[text],notes:[]}).ledger],
+    ['a number from an earlier run',approved,'Keep the export.'],
+  ] as const){
+    const {status,findings}=await amended(name,recorded,ledger,amendments);
+    assert.equal(status,'rejected',name);
+    assert.match(findings[0]!,/that starts "Change the recorded rule 1:"/,'the refusal names the way out');
+  }
+  // An ID never moves to another rule, so a rerun keeps the approval.
+  const named=[{index:7,id:'MATH-001',rule:'**MATH-001** range is lazy.'}],rerun=recordRulings(emptyLedger(),['Change the recorded rule MATH-001: range returns a list.'],2,'earlier-run');
+  assert.deepEqual(ownerChangedRules(LEDGER_HEADER+ledgerText(rerun)+'\n',named),[7]);
+  assert.match(invariantFindings(named,[{index:7,status:'changed'}],{changesDecision:[],recordChanged:true})[0]!,/"Change the recorded rule MATH-001:"/);
 });
 
 test('a verdict whose criteria do not match the current acceptance one to one is re-asked once, like a malformed verdict',()=>{

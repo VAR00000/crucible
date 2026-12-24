@@ -8,6 +8,7 @@ import {Context} from '@temporalio/activity';
 import {assignmentFingerprint} from '../../src/work/assignment-fingerprint.ts';
 import {CostLedger,costLedgerFile,normalizedCostState} from '../../src/checks/cost-budget.ts';
 import {invocationCost} from '../../src/runtime/invocation-cost.ts';
+import {canonicalPath} from '../../src/platform/path-identity.ts';
 import {FactoryStore} from '../../src/store.ts';
 import {hashSuperagentToken,superagentDefaults} from '../../src/superagent/superagent-queue.ts';
 import {costBudgetHold} from '../../src/contracts/temporal-evidence-signatures.ts';
@@ -151,32 +152,46 @@ test('prod scenario: a planning turn whose command stopped while starting it is 
   });
 });
 
+/** No command waits for a planning turn that a budget holds, so the worker saves its result once it ran (watchPlanningTurns). */
+async function savedByWorker(s,id){
+  const {recoverPlanningTurns}=await import('../../src/temporal/planning-recovery.ts');
+  await recoverPlanningTurns(s.store,s.client,s.binding,new AbortController().signal);
+  return !s.store.intake(id).pending;
+}
+
+/** A budget of the scenario's project (`goal` or `projectDay`), and 12 tokens that a goal has spent. */
+function budgeted(s,scopeName){
+  const configured=JSON.parse(readFileSync(s.config,'utf8'));
+  return {
+    limit:tokens=>writeFileSync(s.config,JSON.stringify({...configured,costBudgets:{[scopeName]:{tokens}}})),
+    /** The worker's own budget check at the start of a turn (activities.mjs executeInvocation): undefined when the turn may run. */
+    admission(invocation){
+      const store=new FactoryStore(join(s.state,'factory.sqlite'),{readOnly:true});
+      try{
+        const decision=invocationCost(store,Context.current().info.workflowExecution,invocation,'claude');
+        return decision.admitted?undefined:{state:'unavailable',directory:invocation.directory,failure:decision.reason,failureCode:costBudgetHold};
+      }finally{store.close();}
+    },
+    spent(goal){
+      const ledger=new CostLedger(costLedgerFile(s.state)),policy={goal:{tokens:10}},id=randomUUID();
+      const scope={state:normalizedCostState(s.state),project:'sample',repository:canonicalPath(dirname(s.config)),goal,role:'developer'};
+      try{ledger.admit(id,scope,'claude',policy);ledger.observe(id,[{input:8,output:4,cached:0}],policy);}finally{ledger.close();}
+    },
+  };
+}
+
 // #1015 (live run, 2026-12-21): a goal passed its token limit between the Developer and the Verifier. The Verifier's start was refused and the
 // goal waited as "Verifier reviewing" with no Verifier running, nothing under Needs you and no event for the superagent.
 for(const stage of ['planning','delivery'])test(`prod scenario: a ${stage} turn over the cost budget waits under Needs you until the raised budget is re-checked`,{timeout:300_000},async t=>{
   const s=await scenario(t);
-  const configured=JSON.parse(readFileSync(s.config,'utf8'));
-  const limit=tokens=>writeFileSync(s.config,JSON.stringify({...configured,costBudgets:{goal:{tokens}}}));
-  /** The worker's own budget check at the start of a turn (activities.mjs executeInvocation): undefined when the turn may run. */
-  const admission=invocation=>{
-    const store=new FactoryStore(join(s.state,'factory.sqlite'),{readOnly:true});
-    try{
-      const decision=invocationCost(store,Context.current().info.workflowExecution,invocation,'claude');
-      return decision.admitted?undefined:{state:'unavailable',directory:invocation.directory,failure:decision.reason,failureCode:costBudgetHold};
-    }finally{store.close();}
-  };
-  const spent=goal=>{
-    const ledger=new CostLedger(costLedgerFile(s.state)),policy={goal:{tokens:10}},id=randomUUID();
-    const scope={state:normalizedCostState(s.state),project:'sample',repository:normalizedCostState(dirname(s.config)),goal,role:'developer'};
-    try{ledger.admit(id,scope,'claude',policy);ledger.observe(id,[{input:8,output:4,cached:0}],policy);}finally{ledger.close();}
-  };
+  const {limit,admission,spent}=budgeted(s,'goal');
   await withWorker(s,async()=>{
     const {request,route,current}=await grantedRequest(s),settled={message:goAsk,notes:'Use JSON.',brief,ready:true,start:false,ownerPending:true};
     limit(10);
     spent(request.id);
     if(stage==='planning')s.replies.push(admission,settled);
     else{s.replies.push(settled);s.deliver.push(admission);}
-    // The command that answers waits for the planning turn, and with it for the budget.
+    // The command that answers waits for the planning turn, but not for a budget that holds it (#1121).
     const answered=s.decide(route,'proceed');
     if(stage==='delivery')await answered;
     const held=await s.waitFor('the budget wait under Needs you',async()=>
@@ -200,6 +215,7 @@ for(const stage of ['planning','delivery'])test(`prod scenario: a ${stage} turn 
     if(stage==='planning')await s.superagent(['recheck','--intake',held.id,'--reason','The owner raised the limit to 100 tokens.']);
     else await s.owner(['recheck','--intake',held.id]);
     await answered;
+    if(stage==='planning')await s.waitFor('the plan to be saved',()=>savedByWorker(s,held.id));
     const clear=await s.waitFor('the wait to clear',async()=>{
       const view=await s.poll();
       return [...view.running,...view.needsYou].some(goal=>goal.id===current().id&&!goal.needs?.some(item=>item.kind==='cost-budget'))&&view;
@@ -207,5 +223,29 @@ for(const stage of ['planning','delivery'])test(`prod scenario: a ${stage} turn 
     assert.ok(!clear.needsYou.some(goal=>goal.needs?.some(item=>item.kind==='cost-budget')));
     assert.ok(!s.queue.superagents.snapshot().events.some(item=>item.event.id===event&&item.status!=='handled'),'the event closes with the wait');
     if(stage==='delivery')await s.waitFor('the Developer to start again',()=>s.roles.length>1);
+  });
+});
+
+// #1121 (live run, 2026-12-23): `crucible intake` waited for minutes without a word while the daily budget was used up, and the turn that ran
+// after the owner had raised the limit still told them to raise it.
+test('prod scenario: a request over the daily budget is saved, its command says why nothing happens and ends, and it is planned after the re-check',{timeout:180_000},async t=>{
+  const s=await scenario(t),{limit,admission,spent}=budgeted(s,'projectDay');
+  await withWorker(s,async()=>{
+    limit(10);
+    spent('an earlier goal');
+    s.replies.push(admission,{message:goAsk,notes:'Use JSON.',brief,ready:true,start:false,ownerPending:true});
+    const held=JSON.parse((await s.owner(['intake',s.config,s.request,'--json'])).stdout),[{id}]=s.store.intakes();
+    assert.deepEqual([held.id,held.pending,held.need.kind],[id,true,'cost-budget']);
+    assert.match(held.need.reason,/^Project sample daily budget reached its limit\. 12 tokens recorded, 0 tokens left/);
+    assert.match(held.next,new RegExp(`^crucible recheck --intake ${id} `));
+    // Sending the same request once more says it in words.
+    const text=(await s.owner(['intake',s.config,s.request,id])).stdout;
+    assert.match(text,/^Planning has not started\. Project sample daily budget reached its limit/);
+    assert.ok(text.includes(`The request is saved as ${id}. Raise the limit (crucible setup budget), then let it go on with: crucible recheck --intake ${id}`),text);
+
+    limit(100);
+    await s.owner(['recheck','--intake',id]);
+    await s.waitFor('the plan without any command waiting for it',async()=>await savedByWorker(s,id)&&s.goalOf(await s.poll(),id)?.question===goAsk||undefined);
+    assert.match(s.prompts.at(-1),/This project may spend 10 tokens per UTC day; 12 tokens used today\. These amounts are from when the request came in\..*do not report it as used up/);
   });
 });

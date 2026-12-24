@@ -14,15 +14,8 @@ import type {SuperagentActor} from './superagent-queue.ts';
 export type WatchCommand='register'|'list'|'unregister'|'wait'|'ack';
 
 function wakeMethod(fields:ReadonlyMap<string,string>,args?:string[]):WatchWake {
-  const command=fields.get('command'),webhook=fields.get('webhook'),secret=fields.get('secret-file');
-  const logOutput=fields.has('log-output');
+  const command=fields.get('command'),logOutput=fields.has('log-output');
   if(command)return {method:'command',cwd:process.cwd(),command:args?{executable:command,args}:{line:command},...(logOutput?{logOutput:true}:{})};
-  if(webhook) {
-    let url:URL;
-    try {url=new URL(webhook);}catch {throw Error('Provide an HTTP or HTTPS watcher URL.');}
-    if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error('Provide an HTTP or HTTPS watcher URL without embedded credentials.');
-    return {method:'webhook',url:url.href,secretFile:resolve(secret!)};
-  }
   return {method:'wait'};
 }
 

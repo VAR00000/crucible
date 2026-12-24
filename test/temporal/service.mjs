@@ -13,6 +13,7 @@ import { localTemporalDeployment } from '../../deploy/temporal/compose-service.m
 import { temporalFixtureCli } from '../../src/platform/temporal-fixture-path.ts';
 import { checkEnvironment, checkInputFiles } from '../../src/checks/check-environment.ts';
 import { failedCheckOutput } from '../../src/checks/check-output.ts';
+import { failedCheckPrint } from '../../src/checks/failure-print.ts';
 import { readInvocationInput } from '../../src/contracts/invocation-input.ts';
 import { buildScopedVerificationJob } from '../verification-slot-fixture.ts';
 import { executeFixture } from '../fixture-process.ts';
@@ -73,15 +74,15 @@ export async function executeFixtureCommand(spec) {
     writeFileSync(join(spec.directory,'stdout.log'),result.stdout);
     writeFileSync(join(spec.directory,'stderr.log'),result.stderr);
     writeFileSync(join(spec.directory,'result.json'),JSON.stringify({id:spec.id,exitCode,checkInputs}));
-    return {state:'completed',directory:spec.directory,exitCode,...(exitCode?{output:failedCheckOutput(spec.directory)}:{})};
+    return {state:'completed',directory:spec.directory,exitCode,...(exitCode?{output:failedCheckOutput(spec.directory),
+      ...(spec.checkName?{failurePrint:failedCheckPrint(spec.directory,{cwd:spec.cwd})}:{})}:{})};
   }finally{clearInterval(heartbeat);}
 }
 
 export async function privateCheckRuntime(root, installer) {
   const runtime = join(root, 'runtime');
   mkdirSync(runtime);
-  // The legacy publication entry remains part of the installed runtime.
-  for (const path of ['src', 'experiments/temporal', 'package.json'])
+  for (const path of ['src', 'package.json'])
     cpSync(join(installer, path), join(runtime, path), { recursive: true });
   symlinkSync(join(installer, 'node_modules'), join(runtime, 'node_modules'), 'junction');
   // Both the Temporal Activities and Core-created wrappers must use the private slot.

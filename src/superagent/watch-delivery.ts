@@ -1,6 +1,4 @@
 import {spawn} from 'node:child_process';
-import {createHmac} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chatSendBudgetMs,claudeSessionLookup,resolveClaudeSession,retryClaudeSession,type ClaudeSessionLookup} from '../agents/claude-sessions.ts';
 import {chatMessage,claudeChatSender,type ChatSender} from './superagent-chat.ts';
@@ -15,7 +13,6 @@ import {watchBusy,type WatchQueue,type WatchResult,type WatchWake} from './watch
 import {watchCommandEntry} from './watch-security.ts';
 
 type CommandHook=Extract<WatchWake,{method:'command'}>;
-type Webhook=Extract<WatchWake,{method:'webhook'}>;
 
 function outputSample(line:string) {
   const text=line.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'').replace(/[\x00-\x1f\x7f]/g,'').trim();
@@ -39,20 +36,6 @@ function captureOutput(logOutput:boolean) {
     get bytes() {return bytes;},
     sample:()=>outputSample(line.toString('utf8'))
   };
-}
-
-async function post(wake:Webhook,json:string,signal:AbortSignal):Promise<WatchResult> {
-  let secret:Buffer;
-  try {secret=await readFile(wake.secretFile,{signal});}
-  catch {return {failure:signal.aborted?'Webhook timed out or stopped.':'Webhook secret file could not be read.'};}
-  if(!secret.length)return {failure:'Webhook secret file is empty.'};
-  const signature='sha256='+createHmac('sha256',secret).update(json).digest('hex');
-  try {
-    const response=await fetch(wake.url,{method:'POST',body:json,redirect:'error',signal,
-      headers:{'content-type':'application/json','x-crucible-signature':signature}});
-    void response.body?.cancel().catch(()=>{});
-    return response.ok?{}:{failure:`Webhook returned HTTP ${response.status}.`};
-  } catch {return {failure:signal.aborted?'Webhook timed out or stopped.':'Webhook request failed.'};}
 }
 
 function runCommand(wake:CommandHook,json:string,signal:AbortSignal):Promise<WatchResult> {
@@ -128,7 +111,7 @@ export class WatchDelivery {
         const route=this.queue.chatRoute(name,this.now());
         if(route==='connected')continue;
         const auto=method==='superagent';
-        if(route==='fallback'&&(method==='wait'||(auto?!this.queue.superagentWakeDue(name,this.now()):!this.queue.hookDue(name,Date.now()))))continue;
+        if(route==='fallback'&&(method==='wait'||method==='webhook'||(auto?!this.queue.superagentWakeDue(name,this.now()):!this.queue.hookDue(name,Date.now()))))continue;
         const operation=(route==='send'?this.deliverChat(name):this.deliver(name,auto)).finally(()=>this.running.delete(name));
         this.running.set(name,operation);
         started.push(operation);
@@ -174,11 +157,10 @@ export class WatchDelivery {
     const json=JSON.stringify(claim.event);
     const started=performance.now();
     let result:WatchResult;
-    try {result=await (claim.wake.method==='command'?runCommand(claim.wake,json,signal):post(claim.wake,json,signal));}
+    try {result=await runCommand(claim.wake,json,signal);}
     catch {result={failure:'Watcher delivery could not start.'};}
     const retryAt=Date.now()+this.retryMs;
-    result={...(claim.wake.method==='command'?{exitCode:null,stdoutBytes:0,stderrBytes:0}:{}),
-      ...result,durationMs:Math.round(performance.now()-started)};
+    result={exitCode:null,stdoutBytes:0,stderrBytes:0,...result,durationMs:Math.round(performance.now()-started)};
     await this.settle(()=>this.queue.settle(claim,result,retryAt));
   }
 

@@ -132,8 +132,7 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
       if (activationInProgress()) throw Error('Factory activation is in progress');
       const entry = fileURLToPath(new URL('./run-worker.mjs', import.meta.url));
       const mode = diagnose ? ['--diagnostic-start'] : skipDashboardStart ? ['--skip-dashboard-start'] : [];
-      const terminal = await launchFactoryProcess(state, entry, [state, stateRestart?'':intake, address, namespace, ...mode],
-        undefined, environment);
+      const terminal = await launchFactoryProcess(state, entry, [state, stateRestart?'':intake, address, namespace, ...mode], environment);
       const deadline = Date.now() + 15_000;
       while (!store.runnerIsAlive()) {
         const detail = await inspectFactoryTerminal(state, terminal, environment);

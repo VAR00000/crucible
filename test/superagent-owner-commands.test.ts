@@ -26,7 +26,6 @@ function setup(t:Parameters<typeof fixture>[0],scope:{project?:string}={},decisi
       export const activeWorkerIntake=async()=>undefined;
       export const requestTemporalSuperagentDecision=${decision};
     `,
-    './foreground-send.ts':`export const sendForeground=async(_state,request)=>({id:request.id,session:request.session,status:'accepted'});`,
   },token,queue.state);
   return {state,queue,goal,run};
 }
@@ -60,20 +59,22 @@ test('a project-scoped superagent is refused a re-check outside its scope, namin
   assert.match(refused.stderr,/scope.*elsewhere.*owner.*superagent scope/s);
 });
 
-test('owner authority lets a superagent send to the Orchestrator, owner-only otherwise',async t=>{
+test('owner authority lets a superagent discard a draft, owner-only otherwise',async t=>{
   const {state,queue,goal,run}=setup(t);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  store.updateIntake(goal.id,goal.revision,{pending:false,
+    messages:[...goal.messages,{role:'assistant',content:'Which format?'}]});
+  store.close();
   await queue.requirePrivateSuperagentQueue();
-  const message=join(state,'message.txt');
-  writeFileSync(message,'Please restore the reviewer.');
-  const args=['send',goal.id,randomUUID(),randomUUID(),message,'--reason','Reviewer evidence is missing.'];
+  const args=['discard',goal.id];
   const refused=run(args,'lookout');
   assert.equal(refused.status,1,refused.stdout);
-  assert.match(refused.stderr,/Missing permission 'owner'.*from their own terminal/s);
+  assert.match(refused.stderr,/Missing permission 'discard'.*owner authority for its project/s);
   queue.superagents.permissions('lookout',['owner'],[],{project:'sample'});
   const owned=run(args,'lookout');
   assert.equal(owned.status,0,owned.stderr+owned.stdout);
   const log=queue.superagents.log('lookout');
-  assert.ok(log.some(row=>row.action==='send'&&row.authority==='owner'&&row.result==='ok'&&row.reason?.includes('Reviewer evidence is missing.')),JSON.stringify(log));
+  assert.ok(log.some(row=>row.action==='discard'&&row.authority==='owner'&&row.result==='requested'),JSON.stringify(log));
 });
 
 test('an identity releases its own claim made under an earlier run',async t=>{

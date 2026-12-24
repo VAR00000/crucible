@@ -7,6 +7,8 @@ export interface TokenSample {
  model?:string;
  effort?:string;
 }
+/** Claude Code's per-model totals, in a result's `modelUsage` and in the transcript's `cost-state`. */
+export type ClaudeModelUsage=Record<string,{inputTokens?:unknown;outputTokens?:unknown;cacheReadInputTokens?:unknown;cacheCreationInputTokens?:unknown}>;
 const count=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:undefined;
 const label=(value:unknown)=>typeof value==='string'&&value.trim()?value:undefined;
 
@@ -25,7 +27,9 @@ export class ProviderUsage {
  private readonly baselines=new Map<string,TokenSample>();
  private readonly codexTotals=new Map<string,TokenSample>();
  private readonly claudeMessages=new Map<string,string>();
- private readonly claudeResults=new Set<number>();
+ private readonly claudeSettled=new Set<string>();
+ private readonly claudeTurns=new Map<number,{count:number;tokens:number}>();
+ private readonly claudeRestored=new Map<number,ClaudeModelUsage>();
  private baselineFromLast:boolean;
  private readonly provider:UsageProvider;
  private readonly changed:(samples:TokenSample[],pending?:true)=>void;
@@ -58,7 +62,11 @@ export class ProviderUsage {
   this.observedCodexTurns.clear();
   if(observed&&this.reported.delete('codex-turn:'+this.codexAttempt))this.changed(this.samples());
  }
- beginClaude(attempt:number){this.pending(attempt+':pending');}
+ /** `restored` is what the resumed session had used before this process; Claude Code counts on from there. */
+ beginClaude(attempt:number,restored?:ClaudeModelUsage){
+  if(restored)this.claudeRestored.set(attempt,restored);
+  this.pending(attempt+':pending');
+ }
  codex(params:any){
   const key=label(params?.threadId),total=params?.tokenUsage?.total;
   if(this.provider!=='codex'||!key||!total)return;
@@ -88,40 +96,74 @@ export class ProviderUsage {
  claude(row:any,attempt:number){
   if(this.provider!=='claude')return;
   const prefix=attempt+':';
-  if(row?.type==='result'&&row.usage){
-   this.claudeResults.add(attempt);
-   const {usage}=row,models=Object.keys(row.modelUsage??{});
-   for(const key of this.reported.keys())if(key.startsWith(prefix))this.reported.delete(key);
-   const amounts=sample(usage.input_tokens,usage.output_tokens,usage.cache_read_input_tokens,usage.cache_creation_input_tokens,
-    models.length===1?models[0]:models.length?'unknown':undefined);
-   // Claude Code's per-model breakdown also covers background and subagent calls that the top-level totals can leave out,
-   // so a complete breakdown is priced per model; otherwise the totals stand.
-   const byModel=models.map(model=>{
-    const value=row.modelUsage[model];
-    return sample(value?.inputTokens,value?.outputTokens,value?.cacheReadInputTokens,value?.cacheCreationInputTokens,model);
-   });
-   const complete=byModel.length>1&&byModel.every(value=>
-    (['input','output','cached','cacheCreation'] as const).every(field=>value[field]!==undefined));
-   if(complete){
-    for(const entry of byModel)this.reported.set(prefix+entry.model,entry);
-    this.changed(this.samples());
-   }else this.record(prefix,amounts);
+  if(row?.type==='result'&&row.usage){this.claudeResult(row,attempt,prefix);return;}
+  if(row?.type==='assistant'){
+   // Counts at the message's start, so its output stays unknown until the result: a stopped worker keeps this much.
+   const {id,usage,model}=row.message??{},key=prefix+label(id);
+   // Claude Code writes its own error messages as a model of this name.
+   if(!label(id)||!usage||model==='<synthetic>'||this.reported.has(key)||this.claudeSettled.has(key))return;
+   this.reported.delete(prefix+'pending');
+   this.record(key,sample(usage.input_tokens,undefined,usage.cache_read_input_tokens,usage.cache_creation_input_tokens,model));
    return;
   }
-  if(row?.type!=='stream_event'||this.claudeResults.has(attempt))return;
+  if(row?.type!=='stream_event')return;
   const event=row.event,channel=prefix+(label(row.parent_tool_use_id)??'');
   if(event?.type==='message_start'){
    const message=event.message,usage=message?.usage,id=label(message?.id);
    if(!usage||!id)return;
    const key=prefix+id;
+   if(this.claudeSettled.has(key))return;
    this.claudeMessages.set(channel,key);
    this.reported.delete(prefix+'pending');
    this.record(key,sample(usage.input_tokens,usage.output_tokens,usage.cache_read_input_tokens,usage.cache_creation_input_tokens,message.model));
   }else if(event?.type==='message_delta'){
    const key=this.claudeMessages.get(channel),output=count(event.usage?.output_tokens);
-   if(key&&output!==undefined)this.record(key,{...this.reported.get(key),output});
+   if(key&&output!==undefined&&this.reported.has(key))this.record(key,{...this.reported.get(key),output});
   }
  }
+ /**
+  * One process can report several results: a background command that ends after the final answer starts another turn.
+  * `usage` covers that turn's main loop only. `modelUsage` covers the session with its sub-agents and background calls.
+  */
+ private claudeResult(row:any,attempt:number,prefix:string){
+  const {usage}=row,breakdown:ClaudeModelUsage=row.modelUsage??{},models=Object.keys(breakdown);
+  const amounts=sample(usage.input_tokens,usage.output_tokens,usage.cache_read_input_tokens,usage.cache_creation_input_tokens,
+   models.length===1?models[0]:models.length?'unknown':undefined);
+  const turns=this.claudeTurns.get(attempt)??{count:0,tokens:0};
+  turns.count++;turns.tokens+=tokens([amounts]);
+  this.claudeTurns.set(attempt,turns);
+  const entries=claudeProcessUsage(breakdown,this.claudeRestored.get(attempt),turns.tokens);
+  const total=prefix+'total:',turn=prefix+'turn:';
+  for(const key of this.reported.keys()){
+   if(!key.startsWith(prefix))continue;
+   const settled=key.startsWith(total)||key.startsWith(turn);
+   if(!settled)this.claudeSettled.add(key);
+   if(entries||!settled)this.reported.delete(key);
+  }
+  if(entries)for(const entry of entries)this.reported.set(total+entry.model,entry);
+  else this.reported.set(turn+turns.count,amounts);
+  this.changed(this.samples());
+ }
+}
+
+const tokens=(samples:TokenSample[])=>samples.reduce((sum,{input,output,cached,cacheCreation})=>
+ sum+(input??0)+(output??0)+(cached??0)+(cacheCreation??0),0);
+
+/** What this process used per model, or nothing when the breakdown is incomplete or smaller than its own turns' usage. */
+function claudeProcessUsage(breakdown:ClaudeModelUsage,restored:ClaudeModelUsage|undefined,turns:number):TokenSample[]|undefined{
+ for(const base of restored?[restored,{}]:[{}]){
+  const entries=Object.entries(breakdown).map(([model,value])=>{
+   const rest=(field:keyof ClaudeModelUsage[string])=>{
+    const upper=count(value?.[field]),lower=count((base as ClaudeModelUsage)[model]?.[field])??0;
+    return upper!==undefined&&upper>=lower?upper-lower:undefined;
+   };
+   return sample(rest('inputTokens'),rest('outputTokens'),rest('cacheReadInputTokens'),rest('cacheCreationInputTokens'),model);
+  });
+  const used=entries.filter(entry=>tokens([entry]));
+  if(entries.length&&tokens(entries)>=turns&&entries.every(entry=>
+   (['input','output','cached','cacheCreation'] as const).every(field=>entry[field]!==undefined)))return used.length?used:entries;
+ }
+ return undefined;
 }
 
 function difference(total:TokenSample,base:TokenSample):TokenSample{

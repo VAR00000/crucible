@@ -1,12 +1,11 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {readdirSync,readFileSync} from 'node:fs';
+import {readFileSync} from 'node:fs';
 import {join,posix} from 'node:path';
 import {test} from 'node:test';
 import {closedCaseBlock} from '../src/contracts/case-blocks.ts';
 
-// The rules in docs/modules/, one file per source module: each names the tests that prove it, and the rules about how the
-// source is written (rather than how it behaves) are proven here.
+// The module rules (AREA-001 and so on, kept with the development docs) about how the source is written, rather than how it behaves.
 const {sourceFiles}=await import(new URL('../scripts/module-boundaries.mjs',import.meta.url).href) as {sourceFiles:()=>string[]};
 const root=join(import.meta.dirname,'..'),files=sourceFiles();
 const read=(path:string)=>readFileSync(join(root,path),'utf8');
@@ -47,21 +46,6 @@ function calls(text:string,names:string):{line:number;call:string}[]{
     return {line:text.slice(0,match.index).split('\n').length,call:text.slice(match.index,end+1)};
   });
 }
-
-test('every module has its invariants, and each names existing tests',()=>{
-  const modules=(JSON.parse(read('scripts/module-map.json')) as {modules:{name:string}[]}).modules.map(module=>module.name).sort();
-  assert.deepEqual(readdirSync(join(root,'docs/modules')).sort(),modules.map(name=>name+'.md'),'one rule file per module of scripts/module-map.json');
-  for(const name of modules){
-    for(const rule of read(`docs/modules/${name}.md`).split(/^## /m).slice(1)){
-      const id=rule.split('\n',1)[0]!.trim();
-      assert.match(id,new RegExp(`^${name.toUpperCase()}-\\d{3}$`));
-      const checks=[...rule.matchAll(/^check: (\S+) "(.+)"$/gm)];
-      assert.ok(checks.length&&checks.length===rule.match(/^check:/gm)?.length,`${id} needs lines such as: check: test/<file> "<test name>"`);
-      for(const [,file,title] of checks)
-        assert.ok(read(file!).replaceAll("\\'","'").includes(title!),`${id} is proven by "${title}", which ${file} does not have. Point it at the test that proves it now.`);
-    }
-  }
-});
 
 test('the workflow bundle imports no Node module (TEMPORAL-001)',()=>{
   const {chains,walked}=outsideLoads('temporal/workflows.ts',name=>name.startsWith('@temporalio/'));
@@ -105,4 +89,28 @@ test('a damaged or repeated case block never reads as absent (CONTRACTS-001)',()
   assert.equal(closedCaseBlock('No cases here.'),undefined);
   for(const damaged of [block+block,block.replace('"id"','id'),block.replace('"One"','""'),block.slice(0,-4),'~~~crucible-cases\n~~~\n'])
     assert.equal(closedCaseBlock(damaged),null,damaged);
+});
+
+test('only the wait for a free slot may call its failure benign (TEMPORAL-004)',()=>{
+  const benign=files.filter(file=>/\bBENIGN\b|category\s*:/.test(read('src/'+file))&&file.startsWith('temporal/'));
+  assert.deepEqual(benign,['temporal/goal-admission.ts'],'a benign failure is a normal wait, so nobody is told when it goes on for ever');
+});
+
+test('a record that running work reads is flushed before it can be found (TEMPORAL-005)',()=>{
+  const reasons=new Map([
+    ['runtime/machine-probe.ts','a cache, probed again'],
+    ['runtime/worker-log.ts','a log'],
+    ['checks/ci-export.ts','a scratch copy for one export'],
+    ['agents/herdr-core-fixture.ts','a download for the tests'],
+    ['contracts/engineering-skills.ts','a copy that is checked by its digest and made again'],
+  ]);
+  const area=/^(?:invocation-worker\.ts$|(?:temporal|work|agents|checks|contracts|project|state|runtime)\/)/;
+  const writes=files.filter(file=>area.test(file)).flatMap(file=>calls(read('src/'+file),'writeFileSync|writeFile').map(call=>({file,...call})));
+  // Under a temporary name, or only when the file does not exist yet: both are found, and taken as whole, by whoever comes next.
+  const records=writes.filter(({call})=>/flag\s*:\s*'wx'/.test(call)||/^\w+\([^,]*(?:tmp|temp|staging|staged)/i.test(call));
+  assert.ok(records.length>10,'the scan finds the records');
+  const open=records.filter(({call})=>!/flush\s*:\s*true/.test(call));
+  assert.deepEqual(open.filter(({file})=>!reasons.has(file)).map(({file,line,call})=>`src/${file}:${line} ${call.slice(0,140)}`),[],
+    'after a loss of power the file exists and is empty: use publishInvocationArtifact or pass flush:true');
+  assert.deepEqual([...reasons.keys()].filter(file=>!open.some(item=>item.file===file)),[],'an exemption that nothing needs any more');
 });

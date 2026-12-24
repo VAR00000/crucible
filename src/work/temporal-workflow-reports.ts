@@ -1,9 +1,8 @@
-import type {FactoryStore} from '../store.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
-import {finalReviewCouldNotRun,type FinalReviewHold} from './final-review.ts';
+import {type FinalReviewHold} from './final-review.ts';
 import type {TicketNeedCheck,TicketSupersessionHold} from '../contracts/ticket-need.ts';
-import {readPendingNativeApprovals} from '../guard/native-command-approvals.ts';
 import {readScopedInvocationArtifact} from '../contracts/invocation-input.ts';
+import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import type {CiReceipt} from '../checks/ci-check.ts';
 import type {TicketIntegrationStep} from '../contracts/record-types.ts';
@@ -47,31 +46,20 @@ export interface TemporalReportSnapshot {
  progressUnavailable?:boolean;
  unavailableOutcomes?:string[];
  workPending?:true;
+ /** Steps of the goal, its tickets and their parts that keep failing or that nobody takes. */
+ failing?:import('./failing-steps.ts').FailingStep[];
  invocations?:{id:string;directory:string}[];
  startedAt?:string;closedAt?:string;pausedByUser?:boolean;controlPhase?:string;
  /** Outcomes ready to run that wait for the machine's ticket limit. */
  queued?:string[];
 }
-export function finalReviewSummary(snapshot:Pick<TemporalReportSnapshot,'aggregate'|'aggregateUnavailable'|'aggregateContractCoverage'>):string{
- if(snapshot.aggregateUnavailable)return ' '+finalReviewCouldNotRun(snapshot.aggregateUnavailable);
- const verdict=snapshot.aggregate===undefined?'':snapshot.aggregate?' Independent aggregate review passed.':' Independent aggregate review did not pass.';
- return verdict+(snapshot.aggregateContractCoverage?' Contract coverage: '+snapshot.aggregateContractCoverage+'.':'');
-}
-export type TemporalReportReader=(store:FactoryStore,intake:string,address:string)=>Promise<TemporalReportSnapshot>;
-export interface TemporalWorkflowReport {
- key:string;signature:string;event:'temporal-workflow'|'native-approval';payload:{intake:string;runId?:string;outcome?:string;stage:string;[key:string]:unknown};
- message:string;level:'info'|'warning';requiresContext?:boolean;
-}
 
-const clean=(text:string)=>text.replace(/[\p{Cc}\p{Cf}]/gu,' ').slice(0,160);
-const checkVerbs:Partial<Record<string,string>>={
- Checking:'queued',CheckPassed:'passed',CheckFailed:'failed',CheckSuperseded:'discarded superseded',
- Waiting:'waiting on a prerequisite for',
-};
-export const inspectTemporalReport:TemporalReportReader=async(...args)=>(await import('./temporal-assignment-status.ts')).inspectTemporalGoalReports(...args);
-
-/** Augment the exact Workflow observation with the Windows slot receipt. */
-export function observeTemporalCheckStarts<T extends Pick<TemporalProgress,'events'|'revision'|'paused'|'status'>>(progress:T):T {
+/**
+ * Augment the exact Workflow observation with the start receipts of its checks, and with the role runs that execute now (`active`):
+ * one that waits for its place on the machine is not among them.
+ */
+export function observeTemporalCheckStarts<T extends Pick<TemporalProgress,'events'|'revision'|'paused'|'status'>>(progress:T,
+ active?:{id:string;directory:string}[]):T {
  if(progress.paused)return progress;
  const events=progress.events.map(event=>{
   if(event.revision!==progress.revision||event.stage!=='Checking'||!event.check)return event;
@@ -87,6 +75,11 @@ export function observeTemporalCheckStarts<T extends Pick<TemporalProgress,'even
  });
  // The workflow cannot see a native check start, so its record says queued; the observed start makes it running (#972).
  const last=events.at(-1),status=progress.status;
+ // A review waits for its place in its own workflow, so the ticket's record says reviewing from the start (#1124). A Copilot Verifier
+ // also resumes there, in a directory of its own. A review with a result has ended, and its verdict is on the way.
+ if(active&&status?.state==='running'&&last?.stage==='Verifying'&&!existsSync(join(last.directory,'result.json'))&&
+  !events.some(event=>event.stage==='Verifying'&&active.some(({id,directory})=>id===event.invocation||directory.startsWith(event.directory+'-resume-'))))
+  return {...progress,events,status:{...status,step:'Verifier queued',waitingOn:'crucible'}};
  const started=status?.state==='running'&&/ queued$/.test(status.step)&&last?.check?.startedAt&&last!==progress.events.at(-1)?last.check.startedAt:undefined;
  return {...progress,events,...(started?{status:{...status!,step:status!.step.replace(/ queued$/,' running'),since:started}}:{})};
 }
@@ -185,114 +178,4 @@ export function terminalEvents(result:{directory?:string;gateFirst?:true;verific
   push('Delivered',lastDirectory??result.directory,{...(candidate?{candidate}:{}),...(base?{base}:{}),...(policyHash?{policyHash}:{})});
  }
  return events;
-}
-
-function approvalReports(intake:string,invocations:{id:string;directory:string}[],seen:ReadonlyMap<string,string>,runId?:string):TemporalWorkflowReport[]{
- return invocations.flatMap(invocation=>readPendingNativeApprovals(invocation).flatMap(({observedAt,...approval})=>{
-  const key=JSON.stringify(['native-approval',intake,runId,approval.invocation,approval.thread,approval.turn,approval.item,approval.requestId]);
-  const signature=JSON.stringify(approval);
-  if(seen.get(key)===signature)return [];
-  return [{key,signature,event:'native-approval' as const,payload:{intake,runId,stage:approval.status,approval},
-   message:`Goal ${intake}: native approval ${approval.status} for invocation ${clean(approval.invocation)}`+
-    `${approval.command?' command '+JSON.stringify(clean(approval.command)):''}. `+
-    (approval.status==='pending'?'The provider is waiting for its native approval decision.':'A scoped decision was issued; command completion remains unconfirmed.'),
-   level:'warning' as const}];
- }));
-}
-
-/** Surface current Runner approvals from earlier goals in this same native conversation. */
-export function collectRunnerApprovalReports(store:FactoryStore,id:string,seen:ReadonlyMap<string,string>):TemporalWorkflowReport[]{
- const current=store.intake(id),native=current.native;
- if(!native||native.owner?.retiring||native.codexGoalPaused||current.pending||native.input&&!native.input.completed)return [];
- const jobs=new Set<string>();
- return store.intakes(current.project).filter(origin=>origin.native?.session===native.session&&
-  (!origin.native.owner||origin.native.owner.token===native.owner?.token)).flatMap(origin=>{
-   const invocations=store.conversationAssignments(origin).flatMap(job=>{
-    if(jobs.has(job.id)||!job.invocation||job.control||job.suspended||['Paused','Cancelled'].includes(job.phase))return [];
-    jobs.add(job.id);return [job.invocation.spec];
-   });
-   return approvalReports(origin.id,invocations,seen);
-  });
-}
-
-/** Read only the current native conversation's retained goals. No dispatch or model calls. */
-export async function collectTemporalWorkflowReports(store:FactoryStore,id:string,seen:ReadonlyMap<string,string>,
- read:TemporalReportReader=inspectTemporalReport):Promise<TemporalWorkflowReport[]>{
- const current=store.intake(id),native=current.native;
- if(!native||native.owner?.retiring||native.codexGoalPaused||current.pending||native.input&&!native.input.completed)return [];
- const origins=new Map(store.temporalForegroundGoals(current)
-  .filter(origin=>store.temporalRouteForIntake(origin.id)).map(origin=>[origin.id,origin]));
- for(const origin of store.intakes(current.project)){
-  if(origin.native?.session===native.session&&(!origin.native.owner||origin.native.owner.token===native.owner?.token)&&
-    origin.temporalAdmission?.workflowType==='goalWorkflow'&&origin.temporalAdmission.runId)origins.set(origin.id,origin);
- }
- const collected=await Promise.all([...origins.values()].map(async origin=>{
-  const admission=origin.temporalAdmission!,prefix=JSON.stringify(['temporal',origin.id,admission.runId]);
-  if(seen.has(prefix+':final'))return [];
-  const reports:TemporalWorkflowReport[]=[];
-  const add=(key:string,signature:string,stage:string,detail:string,extra:Record<string,unknown>={},
-   severity:'info'|'warning'|'actionable'='info')=>{
-   if(seen.get(key)===signature)return;
-   reports.push({key,signature,event:'temporal-workflow',payload:{intake:origin.id,runId:admission.runId!,stage,...extra},
-    message:`Temporal goal ${origin.id}: ${detail}`,level:severity==='info'?'info':'warning',
-    ...(severity==='actionable'?{requiresContext:true}:{})});
-  };
-  let snapshot:TemporalReportSnapshot;
-  try{
-   snapshot=await read(store,origin.id,admission.address??process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233');
-   if(snapshot.runId!==admission.runId)throw Error('Observed run does not match the retained goal');
-  }catch{
-   add(prefix+':availability','unavailable','Unavailable','status unavailable; the retained goal and its last evidence remain unchanged.',{},'warning');
-   return reports;
-  }
-  if(snapshot.paused)return [];
-  reports.push(...approvalReports(origin.id,snapshot.invocations??[],seen,admission.runId));
-  if(snapshot.progressUnavailable)
-   add(prefix+':availability','unavailable','Unavailable','child status unavailable; reporting outcome receipts from the retained goal.',{},'warning');
-  else if(seen.get(prefix+':availability')==='unavailable')
-   add(prefix+':availability','available','Available','status readback restored; following states come from the retained run.');
-  for(const progress of snapshot.progress??[]){
-   if(progress.paused)continue;
-   const stream=prefix+JSON.stringify([progress.key,progress.runId]);
-   const acknowledged=Number(seen.get(stream)??0);
-   const checkStream=stream+JSON.stringify(['checks',progress.revision]);
-   const runningStream=checkStream+':started';
-   for(const event of progress.events.filter(event=>event.revision===progress.revision)){
-    if(event.check){
-     const {position,total,phase,startedAt}=event.check;
-     const verb=checkVerbs[event.stage];
-     const checkLabel=`${phase==='integration'?'integration':'required'} check ${position} of ${total}`;
-     const extra={outcome:progress.key,workflowId:progress.workflowId,childRunId:progress.runId,...event};
-     const runnerMessage=(action:string)=>`outcome ${clean(progress.key)} · Runner ${action} ${checkLabel}.`;
-     if(verb&&event.sequence>Number(seen.get(checkStream)??0))
-      add(checkStream,String(event.sequence),event.stage,runnerMessage(verb)+
-       (event.detail?' '+event.detail.replace(/[\p{Cc}\p{Cf}]/gu,' ').slice(0,1000):''),extra,
-       event.stage==='CheckFailed'||event.stage==='Waiting'?'warning':'info');
-     if(event.stage==='Checking'&&startedAt&&event.sequence>=Number(seen.get(checkStream)??0)&&
-      event.sequence>Number(seen.get(runningStream)??0))
-      add(runningStream,String(event.sequence),'CheckRunning',runnerMessage('started'),{...extra,stage:'CheckRunning',at:startedAt});
-     continue;
-    }
-    if(event.sequence<=acknowledged)continue;
-    if(snapshot.receipts.some(receipt=>receipt.key===progress.key&&receipt.status===event.stage))continue;
-    add(stream,String(event.sequence),event.stage,
-     `outcome ${clean(progress.key)} ${event.stage}${event.candidate?' at '+clean(event.candidate):''}.`+
-      (event.detail?' '+event.detail.replace(/[\p{Cc}\p{Cf}]/gu,' ').slice(0,1000):''),
-     {outcome:progress.key,workflowId:progress.workflowId,childRunId:progress.runId,...event},
-     ['Rejected',MERGE_CONFLICT_STAGE,SENT_BACK_STAGE,'Unavailable','Waiting','NeedsOwner','CheckContention'].includes(event.stage)?'warning':'info');
-   }
-  }
-  for(const receipt of snapshot.receipts){
-   add(prefix+JSON.stringify(['outcome',receipt.key]),JSON.stringify(receipt),receipt.status,
-    `outcome ${clean(receipt.key)} ${receipt.status}.`,{outcome:receipt.key,workflowId:receipt.workflowId},
-    receipt.status==='Blocked'?'actionable':'info');
-  }
-  if(snapshot.status!=='RUNNING'&&!snapshot.progressUnavailable){
-   const summary=finalReviewSummary(snapshot);
-   const failed=snapshot.status!=='COMPLETED'||snapshot.aggregate===false||snapshot.receipts.some(receipt=>receipt.status==='Blocked');
-   add(prefix+':final',snapshot.status,snapshot.status,snapshot.status+'.'+summary,{},failed?'actionable':'info');
-  }
-  return reports;
- }));
- return collected.flat();
 }

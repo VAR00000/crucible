@@ -3,6 +3,7 @@ import {basename,dirname,join,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {GitDelivery,KeepWorktreeError,UncommittedChangesError} from '../project/git.ts';
 import {HerdrAdapter} from '../agents/herdr.ts';
+import {sweepEnvironmentMcpDirectories} from '../checks/environment-mcp.ts';
 import {insidePath,samePath} from '../platform/path-identity.ts';
 import type {Project} from '../project/project.ts';
 import type {FactoryStore,Intake} from '../store.ts';
@@ -186,6 +187,7 @@ async function cleanupRetiredChecks(repo:string,state:string,git:GitDelivery):Pr
 }
 
 export async function cleanupProjectWorktrees(store:FactoryStore,state:string,project:CleanupProject,observe?:ObserveGoal):Promise<CleanupResult[]>{
+ sweepEnvironmentMcpDirectories();
  const git=new GitDelivery(),results=await cleanupRetiredChecks(project.repo,state,git);
  observe??=await cleanupObserver(store);
  const {installedCodebaseMemory,retireCodebaseMemoryProject}=await import('../memory/codebase-memory.ts');

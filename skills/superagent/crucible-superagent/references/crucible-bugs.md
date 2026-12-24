@@ -46,4 +46,4 @@ Seen <date time UTC>, release <version and commit>, on <operating system>.
 
 Priority to suggest: (1) stops unattended runs, (2) loses or misreports work, (3) speed, (4) cosmetics.
 
-Fixing Crucible is a separate job: [maintaining-crucible.md](maintaining-crucible.md).
+Report the defect and leave the fix to Crucible's developers. Never edit the installation, because the next update would refuse or undo the change.

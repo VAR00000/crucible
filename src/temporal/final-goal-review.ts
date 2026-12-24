@@ -1,21 +1,27 @@
 // The final goal review a ticket workflow runs for its goal (#971).
-import type {GoalManifest,InvocationOutcome,AwaitFinalReviewEvidence,ReviewWait} from './invocation-types.ts';
+import type {GoalManifest,InvocationOutcome,AwaitFinalReviewEvidence,Review,ReviewWait} from './invocation-types.ts';
 import type {AggregateReviewOutcome,prepareAggregateGoalReview,AggregateReviewBinding,} from './goal-preparation.ts';
 import type {Invocation} from '../agents/herdr.ts';
-import {finalReviewCorrection,finalReviewCouldNotRun,type FinalReviewResult,type FinalReviewUnavailable} from '../work/final-review.ts';
-import {CancellationScope,upsertMemo,uuid4,isCancellation,patched} from '@temporalio/workflow';
+import {finalReviewCorrection,finalReviewCouldNotRun,finalReviewOutOfTime,type FinalReviewResult,type FinalReviewUnavailable} from '../work/final-review.ts';
+import {CancellationScope,TimeoutFailure,upsertMemo,uuid4,isCancellation,patched} from '@temporalio/workflow';
 import {retiredPatch} from './retired-patches.ts';
 import {finalReviewStop,boundedFinalReviewActivities,stageConformanceActivities} from './invocation-activities.ts';
-import {invocationLocation,underlyingFailureMessage,incompleteModelTurn,incompleteTwice,aggregateReviewBinding,finalReviewWindow} from './ticket-decisions.ts';
+import {invocationLocation,underlyingFailureMessage,incompleteModelTurn,incompleteTwice,aggregateReviewBinding,finalReviewWindow,interruptedReview,interruptedReviewRuns,vanishedRole} from './ticket-decisions.ts';
 import type {AssignmentWait} from '../work/assignment-result.ts';
 import {retryModelInvocation,decidedPatch,correctionInvocation} from './ticket-run-steps.ts';
-import {TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../contracts/temporal-evidence-signatures.ts';
+import {PROVIDER_WAIT_PAUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../contracts/temporal-evidence-signatures.ts';
 import {DEFAULT_OWNER_TIMEOUT_HOURS,MILLISECONDS_PER_HOUR} from '../contracts/owner-hold.ts';
+
+/** The worker or its machine went away under the review: Temporal gave up waiting for them, and no reviewer reported a failure. */
+const workerLost=(error:unknown):boolean=>error instanceof TimeoutFailure||error instanceof Error&&workerLost(error.cause);
 
 export async function runFinalGoalReview(manifest:GoalManifest,outcomes:AggregateReviewOutcome[],
   executeVerifier:(spec:Invocation)=>Promise<InvocationOutcome>,awaitEvidence:AwaitFinalReviewEvidence,
   boundary?:()=>Promise<void>,unpublished?:Parameters<typeof prepareAggregateGoalReview>[3],
-  ownerTimeoutMs?:number,targetMoved?:()=>Promise<boolean>,acceptEvidence?:string[],acceptPatch?:string):Promise<FinalReviewResult>{
+  ownerTimeoutMs?:number,targetMoved?:()=>Promise<boolean>,acceptEvidence?:string[],acceptPatch?:string,
+  decided?:Pick<Review,'livePatches'>):Promise<FinalReviewResult>{
+  // Not retired yet: stable 1.5.0 lacks this marker. A review that started before it keeps the clock around the whole review (#1137).
+  const workingTime=!!decided?.livePatches?.includes('final-review-working-time')||patched('final-review-working-time');
   const noVerdict='The final review returned no usable verdict.';
   let failureReason=noVerdict;
   let deadline:number|undefined,stopPending:Invocation|undefined,unconfirmedStop=false;
@@ -43,9 +49,22 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
     return false;
   };
   const attempt=async ():Promise<FinalReviewResult|{waiting:AssignmentWait}|undefined>=>{
-    let retryIncomplete=false;
+    let retryIncomplete=false,interruptions=0;
     failureNote='';acceptable=undefined;
     for(let n=0;n<2;n++){
+      // A run that lost its process, worker or machine is not one of the two tries: the review starts again, up to a limit.
+      const startAgain=(timeout?:string)=>{
+        if(++interruptions<interruptedReviewRuns)n--;
+        else{failureReason=interruptedReview(timeout);n=2;}
+      };
+      const interrupted=(run:InvocationOutcome)=>{
+        if(!workingTime)return false;
+        // The owner paused while the reviewer waited for its provider.
+        if(run.failureCode===PROVIDER_WAIT_PAUSED)n--;
+        else if(vanishedRole(run))startAgain();
+        else return false;
+        return true;
+      };
       if(boundary)await boundary();
       failureCode=undefined;attemptInputs=undefined;verdictRefusal=undefined;
       try{
@@ -55,6 +74,7 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
       }catch(error){
         if(CancellationScope.current().consideredCancelled||isCancellation(error))throw error;
         failureReason=underlyingFailureMessage(error);
+        if(workingTime&&workerLost(error))startAgain(failureReason);
         continue;
       }
       attemptInputs=`${prepared.candidate}@${prepared.target}|${prepared.invocation.backend?`${prepared.invocation.backend.cli}:${prepared.invocation.backend.model}`:''}`;
@@ -74,6 +94,10 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
           const incomplete:boolean=incompleteModelTurn(observed)&&decidedPatch(prepared,'retry-incomplete-model-turn');
           failureReason=retryIncomplete&&incomplete?incompleteTwice:`The Verifier did not complete (${detail}).`;
           retryIncomplete=incomplete;
+          if(!interrupted(observed)&&workingTime&&observed.failureCode==='INVOCATION_DEADLINE'){
+            failureReason=finalReviewOutOfTime(prepared.invocation.timeoutMs);
+            n=2;
+          }
           if(stopPending&&!await stop())return;
           continue;
         }
@@ -90,7 +114,9 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
           if(redone.state==='completed')stopPending=undefined;
           let reread=false;
           if(stopPending||redone.exitCode!==0||redone.failure||redone.failureCode){
+            const again=interrupted(redone);
             if(stopPending&&!await stop())return;
+            if(again)continue;
           }else{
             reread=true;
             binding=aggregateReviewBinding({...prepared,invocation:correction});reviewed=redone.directory;
@@ -113,6 +139,7 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
       }catch(error){
         if(CancellationScope.current().consideredCancelled||isCancellation(error))throw error;
         failureReason=underlyingFailureMessage(error);
+        if(workingTime&&workerLost(error))startAgain(failureReason);
         if(stopPending&&!await stop())return;
       }
     }
@@ -134,11 +161,11 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
     let result:Awaited<ReturnType<typeof attempt>>;
     try{
       if(accepted){result=accepted;accepted=undefined;}
-      else if(await stop())result=await CancellationScope.withTimeout(finalReviewWindow,attempt);
+      else if(await stop())result=workingTime?await attempt():await CancellationScope.withTimeout(finalReviewWindow,attempt);
     }catch(error){
       await stop();
       if(CancellationScope.current().consideredCancelled)throw error;
-      failureReason=isCancellation(error)?'The final review reached its 20-minute limit.':underlyingFailureMessage(error);
+      failureReason=!workingTime&&isCancellation(error)?finalReviewOutOfTime():underlyingFailureMessage(error);
     }
     // A passed stage files its conformance findings as follow-up tickets (#562), outside the review's time window;
     // only verdicts that carry findings reach the activity.

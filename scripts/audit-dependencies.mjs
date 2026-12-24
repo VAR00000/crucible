@@ -160,7 +160,7 @@ export function main(argv = process.argv.slice(2), {cwd = process.cwd(), run = a
   for (const line of warnings) annotate('warning', line);
   for (const line of errors) annotate('error', line);
   if (errors.length)
-    console.error(`\n${errors.length} problem(s). Update the dependency, or accept an advisory that does not affect Crucible in ${auditAllowlistFile} (see docs/ENGINEERING.md#dependency-audit).`);
+    console.error(`\n${errors.length} problem(s). Update the dependency, or accept an advisory that does not affect Crucible in ${auditAllowlistFile} (see "Dependency audit and code scanning" in the development docs).`);
   else console.log('No unaccepted high or critical advisories in production dependencies.');
   return errors.length ? 1 : 0;
 }

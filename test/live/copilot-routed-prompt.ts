@@ -1,15 +1,23 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync,realpathSync,writeFileSync} from 'node:fs';
-import {copilotForegroundUsage} from './copilot-foreground-evidence.ts';
 import {assertTestModelEvents,testModel} from './model-policy.ts';
 
 export const routedReviewAxes=['standards','spec'] as const;
 export interface RoutedCopilotReview { prefix:string; prompts:Record<(typeof routedReviewAxes)[number],string> }
 export interface RoutedCopilotPromptBinding {session:string;grant:string;ready:string;witnessCwd?:string;witnessJournal?:string;review?:RoutedCopilotReview;
  sourcePause?:{control:string;receipt:string;baseline:string;draft:string}}
-type NativeEvents=Parameters<typeof copilotForegroundUsage>[0];
+type NativeEvents={id?:string;type:string;agentId?:string;data:any}[];
 type WitnessInput={sessionId?:string;agentId?:string;agentType?:string;parentAgentId?:string;cwd?:string;prompt?:string};
+
+function usageSummary(events:NativeEvents){
+ const records=events.filter(event=>event.type==='session.usage_record'),identified=records.filter(event=>typeof event.data?.usage?.apiCallId==='string'&&event.data.usage.apiCallId);
+ const usage=new Map(identified.map(event=>[event.data.usage.apiCallId,event.data.usage]));
+ const sum=(key:string)=>usage.size&&identified.length===records.length&&[...usage.values()].every(item=>typeof item[key]==='number'&&Number.isFinite(item[key]))
+  ?[...usage.values()].reduce((total,item)=>total+item[key],0):null;
+ const input=sum('inputTokens'),cached=sum('cacheReadTokens'),output=sum('outputTokens');
+ return {available:usage.size>0,complete:input!==null&&cached!==null&&output!==null,calls:usage.size,input,cached,output};
+}
 
 /** The SDK can stream a child start before the configuration receipt. Its prompt gate still requires that receipt. */
 export function assertRoutedCopilotModelProgress(events:NativeEvents){
@@ -36,7 +44,7 @@ export function auditRoutedCopilotTurn(events:NativeEvents){
   assert.equal(event.data?.usage?.model,testModel.modelId);
   assert.equal(event.data?.usage?.reasoningEffort,testModel.reasoningEffort);
  }
- return {turns,delegates:events.filter(event=>event.type==='subagent.started').length,usage:copilotForegroundUsage(events)};
+ return {turns,delegates:events.filter(event=>event.type==='subagent.started').length,usage:usageSummary(events)};
 }
 
 /** Admit only a configured child of the owned root task, once per permitted scope. */

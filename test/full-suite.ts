@@ -2,12 +2,9 @@ import {fork,spawn,spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmdirSync,rmSync,writeFileSync} from 'node:fs';
 import {availableParallelism,tmpdir} from 'node:os';
-import {basename,join} from 'node:path';
+import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {machineLeasesEnabled} from '../src/runtime/machine-lease-settings.ts';
-import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 import {formatScratchCleanup,pruneTestScratch,scratchRegistries} from '../src/install/test-scratch.ts';
-import {testLeaseAdmitted,testLeaseKind,type TestLeaseBinding} from './test-lease.ts';
 import {describeFlake,writeFlakeReport,type Flake} from './flake-report.ts';
 import {temporalFixtureCli} from '../src/platform/temporal-fixture-path.ts';
 
@@ -43,7 +40,8 @@ export function shardFiles(files:string[],{index,count}:SuiteShard,previous:Reco
   return {file,seconds,weight:seconds*(SERIAL_FILES.has(file)||highSubprocessLoad(file)||file===pythonFile?4:
    file.startsWith('test/temporal/')?4/3:1)};
  });
- const dedicated=weighted.filter(({seconds})=>seconds>=180).sort((a,b)=>b.seconds-a.seconds).slice(0,count-1);
+ // At most half of the shards hold a single file, so a system with few shards still spreads the rest.
+ const dedicated=weighted.filter(({seconds})=>seconds>=180).sort((a,b)=>b.seconds-a.seconds).slice(0,Math.floor(count/2));
  if(index<=dedicated.length)return [dedicated[index-1]!.file];
  const shared=weighted.filter(file=>!dedicated.includes(file)).sort((a,b)=>b.weight-a.weight);
  // Stable ties keep the name order and favor the lowest shard index.
@@ -63,11 +61,11 @@ export function readShardTimings(root:string):Record<string,number>{
 /**
  * The Windows verification slot and shared test-scratch reaper run alone.
  * herdr.test.ts also needs an uncontended native process exit for its large journal test.
- * The machine lease tests start nested Windows harnesses and need uncontended process startup.
  * The wake authority test temporarily makes a named Windows wake marker unreadable.
  * The worker supervision test needs uncontended Windows CLI startup for its ownership checks.
  * The activation goal test needs an uncontended Temporal startup before exercising retained workflows.
  * The Docker outage and full recreation tests need uncontended time on the Docker daemon.
+ * The ticket integration test waits for many short workflow steps, which time out beside the slow scenario files.
  */
 // These scenarios stop a server and assert recovery from its retained database, or test fixture lifecycle itself.
 const privateDevServerFiles=[
@@ -75,10 +73,10 @@ const privateDevServerFiles=[
  'recovery-pause','recovery-pause-child-self-resume','recovery-pause-independent','recovery-pause-nested',
  'recovery-pause-nested-self-cancel','recovery-pause-nested-self-resume',
 ].map(name=>`test/temporal/${name}.test.mjs`);
-export const SERIAL_FILES=new Set(['test/herdr.test.ts','test/machine-leases.test.ts','test/verification-slot.test.ts','test/test-scratch.test.ts',
+export const SERIAL_FILES=new Set(['test/herdr.test.ts','test/verification-slot.test.ts','test/test-scratch.test.ts',
  'test/superagent-waking.test.ts','test/worker-supervision.test.ts','test/temporal/activation-goals.test.mjs',
  'test/temporal/deploy/persistence.test.mjs','test/temporal/deploy/persistence-recreation.test.mjs',
- 'test/temporal/deploy/persistence-restart.test.mjs',...privateDevServerFiles]);
+ 'test/temporal/deploy/persistence-restart.test.mjs','test/temporal/ticket-integration.test.mjs',...privateDevServerFiles]);
 const privateDevServers=new Set(privateDevServerFiles);
 const highSubprocessLoad=(file:string)=>file==='test/temporal/deploy/persistence-restart.test.mjs'||
  file==='test/temporal/parallel-source-competing-dependencies.test.mjs'||
@@ -96,9 +94,9 @@ export function suitePools(files:string[],cores=availableParallelism()){
 }
 
 /** Runs every non-live test file, each through run-tests.ts containment, in bounded pools, and prints a per-file summary. */
-export async function runFullSuite(root:string,{fast=false,passThrough=[],selectedFiles,focusedFiles,shard,suiteLease,
+export async function runFullSuite(root:string,{fast=false,passThrough=[],selectedFiles,focusedFiles,shard,
  retryFailed=process.env.GITHUB_ACTIONS==='true'}: {
- fast?:boolean;passThrough?:string[];selectedFiles?:string[];shard?:SuiteShard;suiteLease?:TestLeaseBinding;
+ fast?:boolean;passThrough?:string[];selectedFiles?:string[];shard?:SuiteShard;
  focusedFiles?:string[];retryFailed?:boolean;
 }={}):Promise<number>{
  const timeout=Number(process.env.HERDR_FACTORY_TEST_FILE_TIMEOUT_MS??15*60_000);
@@ -109,12 +107,7 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  if(!shard)try{
   const recorded=JSON.parse(readFileSync(timings,'utf8'));
   if(recorded&&typeof recorded==='object'&&!Array.isArray(recorded)){
-   // Carry forward pre-1.4.0 timings until a run has observed the new paths.
-   previous=Object.fromEntries(Object.entries(recorded).map(([file,seconds])=>{
-    const path=file.replace(/^experiments\/temporal\/test\//,'test/temporal/')
-     .replace(/^deploy\/temporal\//,'test/temporal/deploy/');
-    return [path,recorded[path]??seconds];
-   }));
+   previous=recorded;
   }
  }catch{/* No recorded timings. */}
  const inventory=focusedFiles??suiteFiles(root,fast);
@@ -126,11 +119,9 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  const files=focusedFiles??(shard?shardFiles(selected,shard,previous):selected);
  const label=focusedFiles?'focused':selectedFiles?'affected':fast?'fast':'full';
  const stem=`${label}-suite${shard?`-shard-${shard.index}-of-${shard.count}`:''}`;
- const perRunReports=machineLeasesEnabled(),latest=join(reports,stem+'-latest');
- const logs=perRunReports?mkdtempSync(join(reports,stem+'-')):latest;
- const report=perRunReports?join(logs,'failures.log'):latest+'.log';
+ const logs=join(reports,stem+'-latest'),report=logs+'.log';
  writeFileSync(report,'');
- if(!perRunReports){rmSync(logs,{recursive:true,force:true});mkdirSync(logs);}
+ rmSync(logs,{recursive:true,force:true});mkdirSync(logs);
  type Row={file:string;tests:number;pass:number;fail:number;skip:number;begin:number;ms:number;status:string};
  const rows:Row[]=[],failedAttempts=new Map<string,Flake>(),flakes:Flake[]=[];
  const started=performance.now();
@@ -184,23 +175,18 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  const runFile=async(file:string,retry=false)=>{
   if(interrupted)return;
   const begin=performance.now();
-  const inheritsLease=suiteLease&&testLeaseKind(false,[file]);
   const namespace=namespaces.get(file);
   const child=spawn(process.execPath,['test/run-tests.ts',...passThrough,'--test-reporter=tap','--',file],
-   {cwd:root,env:{...process.env,HERDR_FACTORY_TEST_WORKFLOW_BUNDLE:workflowBundle,HERDR_FACTORY_TEST_SUITE_LEASE:suiteLease?.id,
+   {cwd:root,env:{...process.env,HERDR_FACTORY_TEST_WORKFLOW_BUNDLE:workflowBundle,
     HERDR_FACTORY_TEST_SUITE_CHILD:'1',HERDR_FACTORY_TEST_TEMPORAL_ADDRESS:namespace?temporalAddress:undefined,
-    HERDR_FACTORY_TEST_TEMPORAL_NAMESPACE:namespace&&temporalAddress?(retry?namespace+'-retry':namespace):undefined,
-    ...(suiteLease?{CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:suiteLease.directory}:{})},windowsHide:true,
-    stdio:inheritsLease?['ignore','pipe','pipe','ipc']:['ignore','pipe','pipe']});
+    HERDR_FACTORY_TEST_TEMPORAL_NAMESPACE:namespace&&temporalAddress?(retry?namespace+'-retry':namespace):undefined},windowsHide:true,
+    stdio:['ignore','pipe','pipe']});
   running.add(child);
   let output='';
   child.stdout!.setEncoding('utf8').on('data',data=>{output+=data;});
   child.stderr!.setEncoding('utf8').on('data',data=>{output+=data;});
   let timedOut=false;
-  let timer:ReturnType<typeof setTimeout>|undefined;
-  const startTimeout=()=>{timer=setTimeout(()=>{timedOut=true;child.kill();},timeout);};
-  if(inheritsLease)child.once('message',message=>{if(message===testLeaseAdmitted)startTimeout();});
-  else startTimeout();
+  const timer=setTimeout(()=>{timedOut=true;child.kill();},timeout);
   const code=await new Promise<number>(resolve=>child.once('close',value=>resolve(value??1)));
   privateStarts += [...output.matchAll(/^(?:# )?Temporal dev server start: /gm)].length;
   clearTimeout(timer);running.delete(child);
@@ -286,10 +272,7 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  rows.sort((a,b)=>a.file<b.file?-1:a.file>b.file?1:0);
  const observed=Object.fromEntries(rows.map(row=>[row.file,Math.round(row.ms/1000)]));
  // Keep the assignment stable for other shards reading the same timing snapshot.
- if(perRunReports){
-  writeFileSync(join(logs,'file-seconds.json'),JSON.stringify(observed));
-  if(!shard&&!focusedFiles)writeSuiteAtomicFile(timings,JSON.stringify({...previous,...observed}));
- }else writeFileSync(shard||focusedFiles?latest+'-file-seconds.json':timings,JSON.stringify(shard||focusedFiles?observed:{...previous,...observed}));
+ writeFileSync(shard||focusedFiles?logs+'-file-seconds.json':timings,JSON.stringify(shard||focusedFiles?observed:{...previous,...observed}));
  const sum=(key:'tests'|'pass'|'fail'|'skip')=>rows.reduce((total,row)=>total+row[key],0);
  const failed=rows.filter(row=>!['ok','skip','FLAKY'].includes(row.status));
  console.log(`\n${'Status'.padEnd(11)}${'Tests'.padStart(6)}${'Pass'.padStart(6)}${'Fail'.padStart(6)}${'Skip'.padStart(6)}${'Seconds'.padStart(9)}  File`);
@@ -304,10 +287,6 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  }
  console.log(`\nTotal: ${rows.length}/${files.length} files, ${sum('tests')} tests, ${sum('pass')} pass, ${sum('fail')} fail, ${sum('skip')} skip, `
   +`${failed.length} failing files, ${((performance.now()-started)/60_000).toFixed(1)} min.`);
- if(perRunReports){
-  writeSuiteAtomicFile(latest+'.json',JSON.stringify({directory:basename(logs)}));
-  console.log(`Test reports: ${logs}`);
- }
  if(failed.length)console.log(`Failing file output: ${report}`);
  return failed.length||interrupted?1:0;
 }

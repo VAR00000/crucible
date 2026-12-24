@@ -90,10 +90,6 @@ test('only ordering alone is rejected as a reason, and input forms are required 
   assert.ok(validateIntakeReply(reply([item('weights', { outcome: 'Validate portfolio weights sum to one', acceptance: ['Weights that do not sum to one are rejected', 'b'] })]), false),
     'an internal invariant is not an external input');
   assert.throws(() => validateIntakeReply(reply([item('feed', { outcome: 'Parse the Feed XML feed', acceptance: ['a', 'b'] })]), false), /names no accepted input form/);
-  const { planSchema: plan } = await import('../src/frontend/native-tools.ts') as any;
-  const dependency = plan.items.properties.dependencies.items;
-  assert.ok(JSON.stringify(dependency).includes('"reason"'), 'the native tool schema offers {key, reason} dependencies');
-  assert.ok(plan.items.properties.inputs && plan.items.properties.team, 'the native tool schema offers inputs and team');
 });
 
 test('a reply retained before reasoned dependencies still reads back after activation', () => {

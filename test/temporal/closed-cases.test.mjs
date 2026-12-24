@@ -1,6 +1,8 @@
 import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
+import {amendedValueRule} from '../../src/checks/closed-cases.ts';
 import {answerOnce,fixtureTriageCommands,noConflict,ruling,triageScenario} from './orchestrator-triage-case.mjs';
 
 const block=['```crucible-cases','{"cases":[{"id":"pubdate","text":"Read dated items with numeric offsets"}]}','```'].join('\n');
@@ -59,18 +61,26 @@ test('a case list the owner does not approve does not change the ticket', {timeo
 });
 
 test('the rejection limit sends a repeated class directly to the owner', {timeout:120_000},async t=>{
-  let answered=false;
-  const {result,triages,reviews,seen}=await triageScenario(t,{...fixtureTriageCommands,maxRepairRounds:2,
+  let answered=false,guarded=false;
+  const {result,triages,reviews,seen,developer,verifier}=await triageScenario(t,{...fixtureTriageCommands,maxRepairRounds:2,
     roundFindings:[{finding:'First pubDate failure'},{finding:'Second pubDate failure'}],
     drive:async(handle,report)=>{
       if(answered||!report.needs)return false;
       answered=true;
       await handle.executeUpdate('amendAssignment',{args:[{expectedRevision:report.controlRevision,
         hold:report.needs.id,instruction:'Keep the original acceptance and repair the reported date behavior.'}]});
+      // A ticket amended by an older release has no marker, so its running role keeps the input it was started with (#1127).
+      while(!guarded){
+        guarded=(await handle.fetchHistory()).events.some(({markerRecordedEventAttributes:marker})=>marker?.markerName==='core_patch'&&
+          Buffer.from(marker.details?.['patch-data']?.payloads?.[0]?.data??'').toString().includes('"amended-value-rule"'));
+        if(!guarded)await delay(100);
+      }
       return true;
     }});
   assert.equal(result.verification.pass,true);
   assert.ok(seen.some(report=>report.needs));
   assert.equal(triages.length,0);
   assert.equal(reviews.length,0);
+  // Both learn that an example of an older value follows the amendment (#1127).
+  for(const inputs of [developer,verifier])assert.deepEqual(inputs.map(input=>input.includes(amendedValueRule)),[...inputs.slice(1).map(()=>false),true]);
 });

@@ -16,18 +16,8 @@ function useTemporary(t:import('node:test').TestContext,directory:string){
   os.tmpdir=()=>directory;syncBuiltinESMExports();
   t.after(()=>{os.tmpdir=original;syncBuiltinESMExports();});
 }
-import {testLeaseKind} from './test-lease.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-
-test('full and fast suites lease exclusively, while focused tests choose by resource use', () => {
-  assert.equal(testLeaseKind(true,[]),'suite');
-  assert.equal(testLeaseKind(false,['test/parallelism.test.ts']),undefined);
-  assert.equal(testLeaseKind(false,['test\\temporal\\parallel-source.test.mjs']),'scenario');
-  assert.equal(testLeaseKind(false,['test/dashboard-browser-desktop.test.ts']),'browser');
-  assert.equal(testLeaseKind(false,['test/dashboard.test.ts']),undefined);
-  assert.equal(testLeaseKind(false,['test/dashboard-browser.test.ts','test/dispatch-slots.test.ts']),'suite');
-});
 
 test('the CI shards cover the full inventory exactly once, including every fast file', () => {
   const files = suite.suiteFiles(root);
@@ -45,7 +35,6 @@ test('the CI shards cover the full inventory exactly once, including every fast 
   assert.ok(pools.temporal.includes('test/temporal/goal-history-replay.test.mjs'));
   assert.ok(pools.temporal.includes('test/temporal/store-recovery.test.mjs'));
   assert.ok(pools.serial.includes('test/temporal/deploy/persistence.test.mjs'));
-  assert.ok(pools.serial.includes('test/machine-leases.test.ts'),'lease tests launch nested Windows harnesses');
   assert.ok(pools.serial.includes('test/superagent-waking.test.ts'));
   assert.ok(pools.serial.includes('test/worker-supervision.test.ts'));
   assert.ok(pools.serial.includes('test/temporal/activation-goals.test.mjs'));
@@ -113,7 +102,7 @@ test('a consistency finding fails the CI shard without retrying against a new st
       process.exitCode=1;
     }
   `);
-  process.env={...previous,TEMP:directory,TMP:directory,TMPDIR:directory,GITHUB_ACTIONS:'true',CRUCIBLE_MACHINE_LEASES:'off'};
+  process.env={...previous,TEMP:directory,TMP:directory,TMPDIR:directory,GITHUB_ACTIONS:'true'};
   useTemporary(t,directory);
   delete process.env.HERDR_FACTORY_TEST_FILES;
   delete process.env.CRUCIBLE_TEST_FLAKE_REPORT;
@@ -170,7 +159,7 @@ for(const {fast,shard,stem,timings} of [
   writeFileSync(join(directory,'test','run-tests.ts'),"console.log('not ok 1 - report fixture'); process.exitCode = 1;");
   const flakes=join(directory,'flakes.json');
   process.env={...previous,TEMP:directory,TMP:directory,TMPDIR:directory,GITHUB_ACTIONS:'true',
-    CRUCIBLE_MACHINE_LEASES:'off',CRUCIBLE_TEST_FLAKE_REPORT:flakes};
+    CRUCIBLE_TEST_FLAKE_REPORT:flakes};
   useTemporary(t,directory);
   delete process.env.GITHUB_STEP_SUMMARY;
   delete process.env.HERDR_FACTORY_TEST_FILES;

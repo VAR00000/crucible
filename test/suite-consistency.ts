@@ -28,8 +28,14 @@ function stateStore(path:string){
 }
 
 type StateStore=NonNullable<ReturnType<typeof stateStore>>;
+/** Another test file of the run may remove its scratch while this one audits the shared folder. It audits its own stores first (#1165). */
+const isGone=(error:unknown)=>(error as NodeJS.ErrnoException).code==='ENOENT';
+const entries=(folder:string)=>{
+  try{return readdirSync(folder,{withFileTypes:true});}
+  catch(error){if(isGone(error))return [];throw error;}
+};
 function* directoryStores(root:string):Generator<StateStore>{
-  for(const entry of readdirSync(root,{withFileTypes:true})){
+  for(const entry of entries(root)){
     const path=join(root,entry.name);
     if(entry.isDirectory()&&entry.name!=='node_modules')yield* directoryStores(path);
     if(entry.isFile()){
@@ -101,7 +107,7 @@ async function auditSuiteDirectories(paths:string[],excluded:ReadonlyMap<string,
         if(copiedState||!isSqliteReadOnly(error))throw error;
         await audit(state,database,kind,true);
       }
-    }catch(error){problems.add(isSqliteLocked(error)?`audit skipped: ${database} locked`:String(error));}
+    }catch(error){if(!isGone(error))problems.add(isSqliteLocked(error)?`audit skipped: ${database} locked`:String(error));}
   }
   if(problems.size)throw Error(auditFailure+'\n'+[...problems].join('\n'));
 }

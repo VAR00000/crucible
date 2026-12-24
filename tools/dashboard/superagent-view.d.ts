@@ -1,4 +1,5 @@
 import type {SuperagentAction,SuperagentSnapshot} from '../../src/superagent/superagent-queue.ts';
+import type {WatchEvent} from '../../src/superagent/watch-events.ts';
 import type {DashboardView} from '../../src/dashboard/dashboard-model.ts';
 
 export function dashboardWarnings<T>(
@@ -13,6 +14,8 @@ export type OpenWarnings={listed:{key:string;text:string}[];serious:boolean;trou
 export const warningSettleMs:number;
 export function readableWarning(message:string,view?:Partial<DashboardView>):string;
 
+/** The superagent events the page lists as warnings: open escalations, and unhandled events without one. */
+export function superagentWarningEvents(snapshot?:SuperagentSnapshot):WatchEvent[];
 export function superagentWarnings<T>(
   h:(tag:string,attrs:Record<string,string>,...contents:(T|string)[])=>T,
   snapshot?:SuperagentSnapshot,

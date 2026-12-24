@@ -1,19 +1,17 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {execFileSync,spawnSync} from 'node:child_process';
+import {execFileSync,} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {existsSync,mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {test} from 'node:test';
-import {fileURLToPath} from 'node:url';
 import {FactoryStore} from '../src/store.ts';
 import {announceBlockedTicket,claimPlanTickets,openTickets,settleTicket,settleObservedTickets,takenTicketsQuestion} from '../src/work/tickets.ts';
 import type {Project} from '../src/project/project.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {nextIssue} from '../src/project/issues.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/checks/invariant-verdict.ts';
-import {setArchived} from '../src/project/dashboard-archive.ts';
 import {bootstrapAcceptance} from '../src/temporal/root-assignment.ts';
 import {acceptanceSection} from '../src/checks/acceptance-checklist.ts';
 import {exemptFixtureConsistency} from './suite-consistency.ts';
@@ -612,20 +610,6 @@ function retainedVerifier(store:FactoryStore,intake:ReturnType<typeof settledInt
   return directory;
 }
 
-function retainDeliveries(root:string,receipts:{id:string;evidenceDirectory:string}[]){
-  mkdirSync(join(root,'dashboard'),{recursive:true});
-  writeFileSync(join(root,'dashboard','retained-reports.json'),JSON.stringify({reports:Object.fromEntries(receipts.map(({id,evidenceDirectory})=>
-    [id,{value:{runId:id,status:'COMPLETED',receipts:[{key:'outcome',status:'Delivered',evidenceDirectory}]}}]))}));
-}
-
-function runBackfill(root:string,env:NodeJS.ProcessEnv,...options:string[]){
-  const run=spawnSync(process.execPath,[fileURLToPath(new URL('../src/cli.ts',import.meta.url)),
-    'backfill-acceptance','--state',root,...options],{cwd:root,env:{...env,LOCALAPPDATA:root,FAKE_TRACKER_STATE:'CLOSED'},
-    encoding:'utf8',timeout:15_000,windowsHide:true});
-  assert.equal(run.status,0,run.stderr);
-  return run.stdout;
-}
-
 for(const integrated of [false,true])test(integrated?'a joint delivery settles at the merge commit and retains the ticket’s own acceptance':
   'a delivered goal receipt supplies per-criterion evidence when it settles the ticket',async()=>{
   const {store,env,root}=fixture({type:'github',repo:'acme/widgets'});
@@ -634,7 +618,7 @@ for(const integrated of [false,true])test(integrated?'a joint delivery settles a
     const acceptance=['CSV includes a header','The report records when it ran'];
     const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
     await openTickets(store,intake.id,{env});
-    const bodyFile=join(root,'calls.jsonl.body'),opened=readFileSync(bodyFile,'utf8');
+    const bodyFile=join(root,'calls.jsonl.body');
     const candidate='a'.repeat(40),deliveredCommit=integrated?'b'.repeat(40):candidate;
     const evidenceDirectory=retainedVerifier(store,intake,acceptance,[true,false],candidate);
     const receipt={key:'outcome',status:'Delivered',evidenceDirectory,...(integrated?{deliveredCommit,verifiedCandidate:candidate}:{})};
@@ -644,8 +628,6 @@ for(const integrated of [false,true])test(integrated?'a joint delivery settles a
     assert.equal(store.tickets(intake.id)[0]?.settlement?.evidenceDirectory,evidenceDirectory);
     if(integrated){
       assert.equal(store.tickets(intake.id)[0]?.settlement?.verifiedCandidate,candidate);
-      writeFileSync(bodyFile,opened);
-      assert.match(runBackfill(root,env),/Would tick CSV includes a header/);
     }
   }finally{store.close();}
 });
@@ -749,184 +731,6 @@ test('a delivered ticket closes after its GitHub repository was renamed, and a r
       assert.ok(writes.every(args=>args[2]===`https://github.com/${configured}/issues/41`),'every write names the configured repository: '+JSON.stringify(writes));
     }finally{store.close();}
   }
-});
-
-test('backfill refuses a saved binding in a different GitHub repository',async()=>{
-  const {store,env,calls,root}=fixture({type:'github',repo:'acme/widgets'});
-  exemptFixtureConsistency(root,'The foreign binding is seeded with an unpublished delivery.');
-  try{
-    const acceptance=['Export CSV'],commit='a'.repeat(40);
-    const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
-    const binding=(await openTickets(store,intake.id,{env})).tickets[0]!;
-    const evidenceDirectory=retainedVerifier(store,intake,acceptance,[true],commit);
-    retainDeliveries(root,[{id:intake.id,evidenceDirectory}]);
-    store.saveTicket({...binding,ticket:{...binding.ticket!,url:'https://api.github.com/repos/acme/other/issues/41'},
-      settlement:{outcome:'Delivered',closed:true,commit,at:'2026-12-01T20:00:00Z'}});
-    const before=calls().length;
-    assert.doesNotMatch(runBackfill(root,env,'--apply'),/Ticked/);
-    assert.ok(calls().slice(before).every(call=>call.args[0]==='api'),'only the two repository names are looked up (#1047)');
-  }finally{store.close();}
-});
-
-for(const {moveOn,conflict} of [{moveOn:1,conflict:false},{moveOn:2,conflict:false},{moveOn:2,conflict:true}])
-  test(`Azure backfill skips an item moved before ${conflict?'the conflict comment':`acceptance read ${moveOn}`}`,async()=>{
-    const {store,env,calls,root}=fixture({type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Widgets'});
-    exemptFixtureConsistency(root,'The moved-item backfill fixture seeds a delivery without publishing a Git commit.');
-    try{
-      const acceptance=['Export CSV'],commit='a'.repeat(40);
-      const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
-      const binding=(await openTickets(store,intake.id,{env})).tickets[0]!;
-      const evidenceDirectory=retainedVerifier(store,intake,acceptance,[true],commit);
-      store.saveTicket({...binding,settlement:{outcome:'Delivered',closed:true,commit,evidenceDirectory,at:'2026-12-01T20:00:00Z'}});
-      const file=join(root,'calls.jsonl.acceptance');
-      if(conflict)writeFileSync(file,'<p>Owner changed the criteria</p>');
-      const before=calls().length,original=readFileSync(file,'utf8');
-      const output=runBackfill(root,{...env,FAKE_AZ_STATE:'Done',FAKE_AZ_MOVE_ON_SHOW:String(moveOn)},'--apply');
-      assert.match(output,/Widgets\/_workitems\/edit\/7\s+Skipped\..*project/i);
-      assert.doesNotMatch(output,/Ticked|posted as a comment/);
-      // Reads only: the work item (and the process's states to tell a closed item), never a write.
-      assert.deepEqual(calls().slice(before).filter(call=>call.action!=='workItemTypes').map(call=>call.args[2]),Array<string>(moveOn).fill('show'));
-      assert.equal(readFileSync(file,'utf8'),original);
-      if(conflict)assert.match(runBackfill(root,{...env,FAKE_AZ_STATE:'Done'},'--apply'),/Review results were posted as a comment/);
-    }finally{store.close();}
-  });
-
-test('backfill cannot borrow an earlier review of the same commit when the final pass has no criteria',async()=>{
-  const {store,env,calls,root}=fixture({type:'github',repo:'acme/widgets'});
-  exemptFixtureConsistency(root,'The competing verifier reports refer to a synthetic delivery commit.');
-  try{
-    const acceptance=['Export CSV'],commit='a'.repeat(40);
-    const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
-    const binding=(await openTickets(store,intake.id,{env})).tickets[0]!;
-    retainedVerifier(store,intake,acceptance,[true],commit);
-    retainedVerifier(store,intake,acceptance,undefined,commit,'verifier-repair-2');
-    store.saveTicket({...binding,settlement:{outcome:'Delivered',closed:true,commit,at:'2026-12-01T20:00:00Z'}});
-    const file=join(root,'calls.jsonl.body'),body=readFileSync(file,'utf8'),before=calls().length;
-    assert.match(runBackfill(root,env,'--apply'),/per-criterion.*evidence/i);
-    assert.equal(readFileSync(file,'utf8'),body);
-    assert.equal(calls().length,before);
-  }finally{store.close();}
-});
-
-test('backfill previews verified checkboxes on delivered tickets in open projects and applies them idempotently',async()=>{
-  const {store,env,calls,root,project}=fixture({type:'github',repo:'acme/widgets'});
-  exemptFixtureConsistency(root,'The saved ticket deliveries and mismatched verifier report use unpublished commit hashes.');
-  const candidate='a'.repeat(40),at='2026-12-01T19:40:00.000Z';
-  const file=join(root,'calls.jsonl.body');
-  try{
-    const acceptance=['CSV includes a header','The report records when it ran','Rows use UTF-8'];
-    const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
-    const binding=(await openTickets(store,intake.id,{env})).tickets[0]!;
-    const original=readFileSync(file,'utf8').replace('- [ ] Rows use UTF-8','- [X] Rows use UTF-8');
-    writeFileSync(file,original);
-    const evidenceDirectory=retainedVerifier(store,intake,acceptance,[true,false,true],candidate);
-    const settlement={outcome:'Delivered' as const,closed:true,commit:candidate,at,evidenceDirectory};
-    store.saveTicket({...binding,settlement});
-
-    store.registerProject({...project,id:'archived'});
-    const archived=store.createIntake('archived','Another report',{brief:intake.brief});
-    store.claimTicket({...binding,intake:archived.id,ticket:{...binding.ticket!,id:'42',url:'https://github.com/acme/widgets/issues/42'},settlement});
-    setArchived(root,'archived',true);
-    const current=settledIntake(store,{brief:{outcome:'Open report',acceptance,dependencies:[],ticket:{ref:'#43'}}});
-    await openTickets(store,current.id,{env});
-    const unsupported=settledIntake(store,{brief:{outcome:'Old report',acceptance,dependencies:[],ticket:{ref:'#44'}}});
-    const unsupportedBinding=(await openTickets(store,unsupported.id,{env})).tickets[0]!;
-    const unrelated=retainedVerifier(store,unsupported,acceptance,[true,true,true],'b'.repeat(40));
-    store.saveTicket({...unsupportedBinding,settlement:{outcome:'Delivered',closed:true,commit:candidate,at}});
-    retainDeliveries(root,[{id:unsupported.id,evidenceDirectory:unrelated}]);
-    const before=calls().length;
-
-    const preview=runBackfill(root,env);
-    assert.match(preview,/issues\/41[\s\S]*Would tick[\s\S]*CSV includes a header/);
-    assert.match(preview,/issues\/44[\s\S]*evidence/i);
-    assert.doesNotMatch(preview,/issues\/(42|43)|Rows use UTF-8|The report records/);
-    assert.equal(readFileSync(file,'utf8'),original);
-    assert.deepEqual(calls().slice(before).map(call=>[call.args[1],call.args[2]]),[['view',binding.ticket!.url]]);
-
-    assert.match(runBackfill(root,env,'--apply'),/Ticked CSV includes a header/);
-    const updated=original.replace('- [ ] CSV includes a header','- [x] CSV includes a header');
-    assert.equal(readFileSync(file,'utf8'),updated);
-    assert.doesNotMatch(runBackfill(root,env,'--apply'),/Ticked/);
-    assert.equal(readFileSync(file,'utf8'),updated);
-    assert.deepEqual(calls().slice(before).map(call=>call.args[1]),['view','view','view','edit','view']);
-    assert.deepEqual(store.tickets(intake.id),[{...binding,settlement}]);
-  }finally{store.close();}
-});
-
-test('backfill uses the retained delivery receipt and the decisions in effect at delivery',async()=>{
-  const {store,env,calls,root}=fixture({type:'github',repo:'acme/widgets'});
-  exemptFixtureConsistency(root,'The retained goal receipt supplies a synthetic delivery commit.');
-  try{
-    const acceptance=['CSV works','JSON works'];
-    const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
-    const binding=(await openTickets(store,intake.id,{env})).tickets[0]!;
-    const file=join(root,'calls.jsonl.body'),body=readFileSync(file,'utf8');
-    store.saveTicket({...binding,settlement:{outcome:'Delivered',closed:true,at:'2026-12-01T20:00:00Z'}});
-    const evidenceDirectory=retainedVerifier(store,intake,acceptance,[true,true],'b'.repeat(40));
-    retainDeliveries(root,[{id:intake.id,evidenceDirectory}]);
-    mkdirSync(join(root,'ledgers'));
-    const ledger=createHash('sha256').update(binding.ticket!.url).digest('hex').slice(0,32)+'.json';
-    writeFileSync(join(root,'ledgers',ledger),JSON.stringify({decisions:[{id:'D-01234567',kind:'rule',title:'Limit exports to CSV',
-      text:'Exclude JSON.',by:'owner',at:'2026-12-01T19:40:00Z',status:'revoked',revokedAt:'2026-12-02T18:00:00Z',
-      impact:{acceptanceLinesTouched:['JSON works']}}]}));
-    const preview=runBackfill(root,env);
-    assert.match(preview,/Would tick CSV works/);
-    assert.doesNotMatch(preview,/JSON works/);
-    const ownerEdit='A new note from the owner.';
-    assert.match(runBackfill(root,{...env,FAKE_TRACKER_OWNER_EDIT:ownerEdit},'--apply'),/Review results were posted as a comment/);
-    assert.equal(readFileSync(file,'utf8'),ownerEdit+'\n\n'+body);
-    const callsAfter=calls().slice(-3);
-    assert.deepEqual(callsAfter.map(call=>call.args[1]),['view','view','comment']);
-    assert.match(callsAfter.at(-1)!.stdin,/JSON works.*owner decision.*Limit exports to CSV/);
-    assert.doesNotMatch(runBackfill(root,env,'--apply'),/Ticked CSV works/);
-    assert.equal(readFileSync(file,'utf8'),ownerEdit+'\n\n'+body);
-    assert.equal(calls().filter(call=>call.args[1]==='comment').length,1);
-  }finally{store.close();}
-});
-
-for(const ownerEdit of [undefined,'Owner saved another requirement.'])test('backfill stops an archived project before '+(ownerEdit?'posting a conflict comment':'editing a ticket'),async()=>{
-  const {store,env,calls,root}=fixture({type:'github',repo:'acme/widgets'});
-  exemptFixtureConsistency(root,'The archived-project backfill fixture seeds an unpublished delivery.');
-  try{
-    const acceptance=['Export CSV'],commit='a'.repeat(40);
-    const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
-    const binding=(await openTickets(store,intake.id,{env})).tickets[0]!;
-    const evidenceDirectory=retainedVerifier(store,intake,acceptance,[true],commit);
-    retainDeliveries(root,[{id:intake.id,evidenceDirectory}]);
-    store.saveTicket({...binding,settlement:{outcome:'Delivered',closed:true,commit,at:'2026-12-01T20:00:00Z'}});
-    const before=calls().length;
-    runBackfill(root,{...env,FAKE_TRACKER_OWNER_EDIT:ownerEdit,FAKE_TRACKER_ARCHIVE_ON_VIEW:'2',
-      FAKE_TRACKER_ARCHIVE_FILE:join(root,'dashboard','archived.json')},'--apply');
-    assert.deepEqual(calls().slice(before).map(call=>call.args[1]),['view','view']);
-  }finally{store.close();}
-});
-
-test('backfill records at most one conflict comment across runs and bindings of the same issue',async()=>{
-  const {store,env,calls,root}=fixture({type:'github',repo:'acme/widgets'});
-  exemptFixtureConsistency(root,'Both bindings record a synthetic delivery commit for the conflict test.');
-  try{
-    const acceptance=['Export CSV'],commit='a'.repeat(40);
-    const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance,dependencies:[]}});
-    const binding=(await openTickets(store,intake.id,{env})).tickets[0]!;
-    const evidenceDirectory=retainedVerifier(store,intake,acceptance,[true],commit);
-    const settlement={outcome:'Delivered' as const,closed:true,commit,at:'2026-12-01T20:00:00Z'};
-    store.saveTicket({...binding,settlement});
-    retainDeliveries(root,[{id:intake.id,evidenceDirectory}]);
-    const conflict={...env,FAKE_TRACKER_CHANGE_UPDATED_AT:'1',FAKE_TRACKER_OWNER_EDIT:'Owner saved another requirement.'};
-    runBackfill(root,conflict);
-    assert.equal(calls().filter(call=>['edit','comment'].includes(call.args[1]!)).length,0,'preview does not write');
-    // Reset the fake to the body recorded at planning so the next attempt also sees a change between reads.
-    const original=calls()[0]!.stdin;
-    writeFileSync(join(root,'calls.jsonl.body'),original);
-    assert.match(runBackfill(root,conflict,'--apply'),/Review results were posted as a comment/);
-
-    const next=settledIntake(store,{brief:intake.brief});
-    store.claimTicket({...binding,intake:next.id,ticket:{...binding.ticket!,url:'https://api.github.com/repos/ACME/WIDGETS/issues/41'},settlement});
-    retainDeliveries(root,[{id:next.id,evidenceDirectory:retainedVerifier(store,next,acceptance,[true],commit)}]);
-    writeFileSync(join(root,'calls.jsonl.body'),original);
-    runBackfill(root,conflict,'--apply');
-    assert.equal(calls().filter(call=>call.args[1]==='comment').length,1);
-  }finally{store.close();}
 });
 
 test('a delivered ticket never shows a factory obligation as unmet',async()=>{

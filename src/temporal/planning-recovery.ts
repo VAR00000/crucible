@@ -5,7 +5,7 @@ import type {FactoryStore,Intake} from '../store.ts';
 import {WatchQueue} from '../superagent/watch-queue.ts';
 import {failedPlanningNotice,planningQuestionNotice} from '../superagent/watch-events.ts';
 import {workerLogger} from '../runtime/worker-log.ts';
-import {ownerRound} from '../work/intake-workflow.ts';
+import {askedMessageIndex,ownerRound} from '../work/intake-workflow.ts';
 import {acknowledgeIntakeTurn,reconcileIntakeTurn} from './intake-turn-client.ts';
 import {failUnissuedTurn,unissuedAfter} from '../work/unissued-planning-turns.ts';
 import {deliveryStartAgain,deliveryState} from '../project/delivery-start.ts';
@@ -15,8 +15,12 @@ import {holdsAdmittingStartGrant,ownsProject} from '../superagent/superagent-sta
 
 function recoveredNotice(draft:Intake) {
   if(draft.pending||draft.dashboardDismissedAt)return;
-  if(!draft.ready&&draft.lastError&&draft.planningReadbackFailureRevision===draft.revision)
-    return failedPlanningNotice(draft.id,draft.project,draft.revision);
+  if(!draft.ready&&draft.lastError&&draft.planningReadbackFailureRevision===draft.revision){
+    // The acceptance question before the failed answer is open again: the same event as the dashboard's, which takes an answer (#1196).
+    const index=draft.caseHold?askedMessageIndex(draft):-1;
+    if(index>=0)return planningQuestionNotice(draft.id,draft.project,null,draft.messages[index]!.content.trim().slice(0,6000),index,undefined,ownerRound(draft),draft.messages.length-1-index);
+    return failedPlanningNotice(draft.id,draft.project,draft.revision,ownerRound(draft));
+  }
   const reply=draft.messages.at(-1);
   // The next revision is the applied readback, including when another observer applied it.
   if(draft.temporalTurn?.runId&&draft.revision===draft.temporalTurn.revision+1&&reply?.role==='assistant'&&

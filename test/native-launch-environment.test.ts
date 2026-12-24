@@ -1,10 +1,8 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
-// The crucible.cmd and PowerShell startup path is a Windows operation.
-const windowsPowerShellStartup=process.platform!=='win32'&&'PowerShell Orchestrator startup is a Windows operation';
 import {test} from 'node:test';
-import {writeFileSync,readFileSync,existsSync,rmSync,mkdirSync,mkdtempSync} from 'node:fs';
+import {writeFileSync,readFileSync,rmSync,mkdirSync,mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve,dirname,delimiter} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -13,143 +11,51 @@ import {promisify} from 'node:util';
 import {FactoryStore} from '../src/store.ts';
 import {HerdrAdapter} from '../src/agents/herdr.ts';
 import {retainedCheckEnvironment} from '../src/checks/check-receipt.ts';
-import {processIdentity} from '../src/platform/process-identity.ts';
 import {inspectWorkerJob} from '../src/platform/windows-job.ts';
 import {stateTaskQueue} from '../src/runtime/worker-queue.ts';
-import {completeNativeLaunchEnvironment,hasCompleteNativeLaunchEnvironment,nativeChildEnvironment,nativeLaunchEnvironment,nativeLaunchFingerprint,nativeLaunchIdentity,nativeLaunchMismatch,nativeProbeEnvironment,restoreTemporalNativeEnvironment,temporalNativeEnvironment,writeNativeLaunch} from '../src/platform/native-launch-environment.ts';
+import {completeNativeLaunchEnvironment,hasCompleteNativeLaunchEnvironment,nativeChildEnvironment,nativeLaunchEnvironment,nativeLaunchIdentity,nativeLaunchMismatch,nativeProbeEnvironment,writeNativeLaunch} from '../src/platform/native-launch-environment.ts';
 
-test('native worker launches carry experimental read enforcement and clear a stale setting',()=>{
- const enforce={CRUCIBLE_READ_GUARD:'enforce'};
- assert.equal(nativeChildEnvironment(enforce).CRUCIBLE_READ_GUARD,'enforce');
- assert.equal(temporalNativeEnvironment(enforce).CRUCIBLE_READ_GUARD,'enforce');
- assert.equal(temporalNativeEnvironment({}).CRUCIBLE_READ_GUARD,null);
- assert.notEqual(nativeLaunchFingerprint(enforce),nativeLaunchFingerprint({}));
- const previous=temporalNativeEnvironment();
+test('settings that 1.5.1 removed never reach a worker, and records of 1.5.0 that set them stay valid',()=>{
+ const retired={CRUCIBLE_READ_GUARD:'enforce',CRUCIBLE_MACHINE_LEASES:'1'};
+ const child=nativeChildEnvironment(retired,{...nativeLaunchEnvironment(retired),...retired});
+ for(const name of Object.keys(retired)){
+  assert.equal(child[name],undefined);
+  // 1.5.0 refuses a worker record without the setting, and the owner can go back to it.
+  assert.equal(completeNativeLaunchEnvironment(retired)[name],null);
+ }
+ assert.equal(nativeLaunchFingerprint(retired),nativeLaunchFingerprint({}));
+ // A 1.5.0 worker recorded with both on still restarts, and is still the same worker.
+ const recorded={...completeNativeLaunchEnvironment({}),...retired};
+ assert.equal(hasCompleteNativeLaunchEnvironment(recorded),true);
+ const owner=nativeLaunchIdentity({});
+ assert.equal(nativeLaunchMismatch({nativeEnvironment:'recorded by 1.5.0',nativeLaunchSettings:{...owner.nativeLaunchSettings,...retired}},{}),undefined);
+ assert.match(nativeLaunchMismatch({nativeEnvironment:'recorded by 1.5.0',nativeLaunchSettings:{...owner.nativeLaunchSettings,...retired,CODEX_HOME:'other'}},{})??'',/^CODEX_HOME /);
+ const root=mkdtempSync(join(tmpdir(),'hf-retired-settings-')),entry=join(root,'entry.mjs');
  try{
-  restoreTemporalNativeEnvironment(enforce);
-  assert.equal(process.env.CRUCIBLE_READ_GUARD,'enforce');
-  restoreTemporalNativeEnvironment({});
-  assert.equal(process.env.CRUCIBLE_READ_GUARD,undefined);
- }finally{restoreTemporalNativeEnvironment(previous);}
+  const file=writeNativeLaunch(join(root,'launch.mjs'),entry,[],{CODEX_HOME:root}),now=readFileSync(file,'utf8');
+  assert.doesNotMatch(now,/CRUCIBLE_(?:READ_GUARD|MACHINE_LEASES)/);
+  const at=(text:string)=>now.replace(',"PATHEXT":',text+',"PATHEXT":'),end=(text:string)=>now.replace(/\};\n/,text+'};\n');
+  // 1.5.0 wrote an unset setting last and a set one between the others. Releases before each setting wrote none.
+  for(const old of [end(',"CRUCIBLE_MACHINE_LEASES":null,"CRUCIBLE_READ_GUARD":null'),end(',"CRUCIBLE_MACHINE_LEASES":null'),
+   at(',"CRUCIBLE_MACHINE_LEASES":"1","CRUCIBLE_READ_GUARD":"enforce"')]){
+   assert.notEqual(old,now);
+   writeFileSync(file,old);
+   assert.equal(writeNativeLaunch(file,entry,[],{CODEX_HOME:root,...retired}),file);
+   assert.equal(readFileSync(file,'utf8'),old);
+   assert.throws(()=>writeNativeLaunch(file,entry,[],{CODEX_HOME:join(root,'other')}),/Retained native launch environment changed/);
+  }
+ }finally{rmSync(root,{recursive:true,force:true});}
 });
 import {canonicalPath} from '../src/platform/path-identity.ts';
 import {workerInstallation} from '../src/worker-ownership.ts';
-import {core,fixture,hc,projectStartupFixture,until} from './native-launch-environment-fixture.ts';
+import {core,fixture,hc,until} from './native-launch-environment-fixture.ts';
 
 const execute=promisify(execFile);
+const nativeLaunchFingerprint=(environment?:NodeJS.ProcessEnv)=>nativeLaunchIdentity(environment).nativeEnvironment;
 
-test('PowerShell startup recovers a missing project Orchestrator with a live Worker and a different PATH',{skip:herdrCoreSkip||windowsPowerShellStartup},async t=>{
- const {f,repo,git,store,project,route,draft,hold,settledSelection,backend,configFile,configContents,preflightHold,preflightEntered,
-  binding,startWorker,originalWorker,originalWorkerTerminal,start,transcript,detach,observeCoreOwners,list,coreState,stale,staleTerminal}=await projectStartupFixture(t);
- writeFileSync(preflightHold,'');
- const firstViewer=await start(repo);
- let workerTerminal:string;
- try{
-  await until(async()=>{
-   const detail=await hc('get','--json',firstViewer);
-   assert.equal(detail.state,'live',(await hc('read','--json',firstViewer)).text);
-   return existsSync(preflightEntered);
-  });
-  assert.equal((await hc('get','--json',originalWorkerTerminal)).pid,originalWorker.pid);
-  assert.equal(processIdentity(originalWorker.pid),originalWorker.identity);
-  await hc('kill','--json',originalWorkerTerminal);
-  await until(async()=>(await hc('get','--json',originalWorkerTerminal)).state==='finished'&&!store.runnerIsAlive());
-  workerTerminal=await startWorker({...binding,address:'replacement-fixture'});
-  await until(()=>store.runnerIsAlive());
-  assert.equal(store.runnerOwner()?.nativeEnvironment,originalWorker.nativeEnvironment);
-  assert.notDeepEqual(store.runnerOwner()?.temporal,originalWorker.temporal);
- }finally{
-  rmSync(preflightHold);
-  await observeCoreOwners();
- }
- let failedRecovery='';
- await until(async()=>{
-  failedRecovery=(await hc('read','--json',firstViewer)).text;
-  return (await hc('get','--json',firstViewer)).state==='finished'||failedRecovery.includes('Fixture Orchestrator');
- });
- assert.match(failedRecovery,/selected Worker or repository route changed before Orchestrator startup/);
- assert.equal((await hc('get','--json',firstViewer)).exit_code,1);
- assert.deepEqual(store.selection(),settledSelection);
- assert.deepEqual(store.intake(draft.id),draft);
- assert.deepEqual(store.temporalAdmissionControl(draft.id),hold);
- const workerOwner=store.runnerOwner()!;
- for(const {flags,error} of [
-  {flags:['-MatchingPath','-OtherTemporal'],error:/original native account, authorization and a Core PTY/},
- ]){
-  const viewer=await start(repo,...flags);
-  await until(async()=>(await hc('get','--json',viewer)).state==='finished')
-   .catch(async error=>{throw Error(`${error.message}: ${flags.join(' ')} viewer screen:
-${(await hc('read','--json',viewer)).text}`);});
-  assert.match((await hc('read','--json',viewer)).text,error);
-  assert.equal((await hc('get','--json',viewer)).exit_code,1);
-  assert.deepEqual(store.intake(draft.id),draft);
-  assert.deepEqual(store.runnerOwner(),workerOwner);
- }
- const viewers=await Promise.all([start(repo),start(repo,'-Yolo')]);
- let transcripts:string[];
- try{transcripts=await Promise.all(viewers.map(transcript));}
- finally{await observeCoreOwners();}
- const [recovered]=store.nativeFrontends(project.id);
- assert.ok(recovered);assert.equal(recovered.id,draft.id);assert.equal(recovered.notes,draft.notes);
- assert.notEqual(processIdentity(stale.pid),stale.identity);
- assert.deepEqual(recovered.native?.backendCommand?.args,[]);
- assert.equal(store.nativeFrontends(project.id).length,1);
- const startupTerminals=await Promise.all((await list('factory-state='+coreState)).map(item=>hc('get','--json',item.address)));
- assert.equal(startupTerminals.filter(item=>item.state==='live').length,1);
- const recoveredTerminal=recovered.native!.owner!.terminal!;
- for(const output of transcripts)assert.ok(output.includes('Fixture Orchestrator '+recoveredTerminal+'; yolo=True'),output);
- for(const viewer of viewers)await detach(viewer);
- for(const flags of [[],['-Yolo']]){
-  const repeat=await start(repo,...flags);
-  assert.ok((await transcript(repeat)).includes('Fixture Orchestrator '+recoveredTerminal));
-  await detach(repeat);
- }
- assert.deepEqual(store.intake(draft.id),recovered);
- assert.deepEqual(store.temporalAdmissionControl(draft.id),hold);
- const runningSelection=store.selection();
- writeFileSync(configFile,JSON.stringify({version:1,default:backend,roles:{developer:{...backend,model:'unavailable-model'}}}));
- try{
-  const edited=await start(repo,'-MatchingPath');
-  try{await until(async()=>(await hc('get','--json',edited)).state==='finished');}
-  finally{await observeCoreOwners();}
-  assert.match((await hc('read','--json',edited)).text,/unavailable-model/);
-  assert.equal((await hc('get','--json',edited)).exit_code,1);
-  assert.deepEqual(store.selection(),runningSelection);
-  assert.deepEqual(store.intake(draft.id),recovered);
- }finally{writeFileSync(configFile,configContents);}
-
-
- for(const [branch,flags,inherited,terminalState] of [['normal',[],staleTerminal,'finished'],['elevated',['-Yolo'],workerTerminal,'live']] as const){
-  const checkout=join(f.root,branch);
-  await git.command(repo,'worktree','add','-b',branch,checkout,'HEAD');
-  assert.equal((await hc('get','--json',inherited)).state,terminalState);
-  const viewer=await start(checkout,'-MatchingPath','-InheritedTerminal',inherited,...flags);
-  try{await transcript(viewer);}finally{await observeCoreOwners();}
-  const id=store.selection().active!,fresh=store.nativeFrontends(id)[0]!,freshTerminal=fresh.native!.owner!.terminal!;
-  assert.equal(store.project(id).target,branch);
-  assert.notEqual(freshTerminal,inherited,'PowerShell must open a Core terminal it owns');
-  assert.notEqual(freshTerminal,recoveredTerminal);
-  assert.deepEqual(fresh.native!.backendCommand!.args,flags.length?['--yolo']:[]);
-  await detach(viewer);
- }
- const hostedCheckout=join(f.root,'hosted');
- await git.command(repo,'worktree','add','-b','hosted',hostedCheckout,'HEAD');
- const hosted=await start(hostedCheckout,'-MatchingPath','-InsideHerdr');
- try{
-  await transcript(hosted);
-  await until(async()=>(await hc('read','--json',hosted)).text.includes('Temporal address=replacement-fixture'));
- }finally{await observeCoreOwners();}
- const hostedProject=store.project(store.selection().active!);
- assert.equal(hostedProject.target,'hosted');
- assert.equal(store.nativeFrontends(hostedProject.id)[0]?.native?.owner?.terminal,hosted);
- assert.deepEqual(store.runnerOwner(),workerOwner);
- assert.equal((await hc('get','--json',workerTerminal)).pid,workerOwner.pid);
- assert.deepEqual(store.temporalRouteForRepository(repo),route);
-});
-
-// Interactive startup is the native launch authority: a Temporal Worker started from another environment is
+// A start from the shell is the native launch authority: a Temporal Worker started from another environment is
 // fenced so the next start uses the human's own environment (no retained run is bound to it here).
-test('interactive startup fences a Temporal Worker that runs with another native environment',async t=>{
+test('a start fences a Temporal Worker that runs with another native environment',async t=>{
  const f=fixture(),store=new FactoryStore(join(f.root,'factory.sqlite')),worker=join(f.root,'worker.mjs');
  const taskQueue=stateTaskQueue(store.filename);
  writeFileSync(worker,`import {FactoryStore} from ${JSON.stringify(new URL('../src/store.ts',import.meta.url).href)};
@@ -171,13 +77,15 @@ test('interactive startup fences a Temporal Worker that runs with another native
  assert.equal(store.runnerOwner()!.nativeEnvironment,nativeLaunchFingerprint(other));
  const {replaceStaleTemporalWorker}=await import(new URL('../src/temporal/worker-startup.mjs',import.meta.url).href) as
   {replaceStaleTemporalWorker(store:FactoryStore,state:string):Promise<boolean>};
- const previous=temporalNativeEnvironment();
- t.after(()=>restoreTemporalNativeEnvironment(previous));
- restoreTemporalNativeEnvironment({...temporalNativeEnvironment(f.environment)});
+ const saved={...process.env};
+ t.after(()=>{for(const name of Object.keys(nativeLaunchEnvironment()))restore(name,saved[name]);});
+ const restore=(name:string,value:string|null|undefined)=>{if(value===undefined||value===null)delete process.env[name];else process.env[name]=value;};
+ const use=(environment:NodeJS.ProcessEnv)=>{for(const [name,value] of Object.entries(nativeLaunchEnvironment(environment)))restore(name,value);};
+ use(f.environment);
  assert.equal(await replaceStaleTemporalWorker(store,f.root),true);
  await until(()=>closed);
  assert.equal(store.runnerIsAlive(),false);
- restoreTemporalNativeEnvironment({...temporalNativeEnvironment(other)});
+ use(other);
  assert.equal(await replaceStaleTemporalWorker(store,f.root),false,'Nothing is left to hand over');
 });
 
@@ -223,18 +131,9 @@ test('PATH compares the first resolved file for each native tool', {skip:process
   nativeLaunchFingerprint({...bash,PATHEXT:'.CMD;.EXE'}));
 });
 
-test('only opted-in machine leases change the native environment fingerprint',()=>{
- const disabled={CRUCIBLE_MACHINE_LEASES:'0'},enabled={CRUCIBLE_MACHINE_LEASES:'1'};
- assert.equal(nativeLaunchFingerprint(disabled),nativeLaunchFingerprint({}));
- assert.notEqual(nativeLaunchFingerprint(enabled),nativeLaunchFingerprint({}));
- assert.equal(temporalNativeEnvironment(disabled).CRUCIBLE_MACHINE_LEASES,null);
- assert.equal(temporalNativeEnvironment(enabled).CRUCIBLE_MACHINE_LEASES,'1');
-});
-
 test('the verification slot setting reaches Core-launched checks and keeps older launch records valid (#789)',()=>{
  const slots={HERDR_FACTORY_VERIFICATION_SLOTS:'2'};
  assert.equal(nativeChildEnvironment(slots).HERDR_FACTORY_VERIFICATION_SLOTS,'2');
- assert.equal(temporalNativeEnvironment(slots).HERDR_FACTORY_VERIFICATION_SLOTS,'2');
  // A CLI shell without the setting still matches a Runner that sets it, in both directions.
  assert.equal(nativeLaunchFingerprint(slots),nativeLaunchFingerprint({}));
  assert.equal(nativeLaunchMismatch(nativeLaunchIdentity(slots),{}),undefined);
@@ -262,25 +161,13 @@ test('the verification slot setting reaches Core-launched checks and keeps older
 
 test('a retained worker restart restores the installation state and filters captured environment keys',()=>{
  const state=resolve('fixture-state');
- const capture=nativeLaunchEnvironment({CRUCIBLE_DEFAULT_STATE:state,PATH:'fixture-bin',CRUCIBLE_MACHINE_LEASES:'1'});
+ const capture=nativeLaunchEnvironment({CRUCIBLE_DEFAULT_STATE:state,PATH:'fixture-bin'});
  const child=nativeChildEnvironment({NODE_OPTIONS:'--no-warnings',PATH:'caller-bin'},
   {...capture,NODE_OPTIONS:'--trace-warnings',FIXTURE_SECRET:'discard this field'});
  assert.equal(child.CRUCIBLE_DEFAULT_STATE,state);
- assert.equal(child.CRUCIBLE_MACHINE_LEASES,'1');
  assert.equal(child.PATH,'fixture-bin');
  assert.equal(child.NODE_OPTIONS,'--no-warnings');
  assert.equal(child.FIXTURE_SECRET,undefined);
-});
-
-test('optional Temporal CLI restores historical, explicitly absent and configured snapshots',t=>{
- const original=temporalNativeEnvironment();
- t.after(()=>restoreTemporalNativeEnvironment(original));
- const captured={...original};delete captured.TEMPORAL_CLI;
- for(const snapshot of [captured,{...captured,TEMPORAL_CLI:null},{...captured,TEMPORAL_CLI:'fixture.exe'}]){
-  process.env.TEMPORAL_CLI='other.exe';
-  restoreTemporalNativeEnvironment(snapshot);
-  assert.equal(process.env.TEMPORAL_CLI,snapshot.TEMPORAL_CLI??undefined);
- }
 });
 
 test('owned invocation receives caller native settings paths across the real Herdr service boundary',{skip: herdrCoreSkip},async t=>{
@@ -308,7 +195,7 @@ test('owned invocation receives caller native settings paths across the real Her
 test('the check environment probe restores exactly what a native launch restores',()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-native-probe-'));
  try{
-  for(const environment of [{...process.env,PATHEXT:'.COM;.EXE',CRUCIBLE_MACHINE_LEASES:'0'},{...process.env,CRUCIBLE_MACHINE_LEASES:'1'}]){
+  for(const environment of [{...process.env,PATHEXT:'.COM;.EXE'},process.env]){
    const source=readFileSync(writeNativeLaunch(join(root,randomUUID()+'.mjs'),join(root,'entry.mjs'),[],environment),'utf8');
    const captured=JSON.parse(/^const environment=(.*);$/m.exec(source)![1]!);
    assert.deepEqual(nativeProbeEnvironment(environment),captured);
@@ -339,14 +226,13 @@ test('native launch clears stale selectors and retains its captured environment 
  const relative='relative-native-home',expected=resolve(relative);
  writeFileSync(entry,`import {writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(output)},JSON.stringify({
   cleared:process.env.COPILOT_HOME===undefined,resolved:process.env.CODEX_HOME===${JSON.stringify(expected)},
-  machineLeasesCleared:process.env.CRUCIBLE_MACHINE_LEASES===undefined,
   executableSelectorsCleared:process.env.COPILOT_EXECUTABLE===undefined&&process.env.GH_EXECUTABLE===undefined}));`);
  const environment={PATH:process.env.PATH,CODEX_HOME:relative,GH_TOKEN:'SYNTHETIC_CALLER_CREDENTIAL'};
  writeNativeLaunch(file,entry,[],environment);const original=readFileSync(file,'utf8');
  assert.equal(original.includes('SYNTHETIC_CALLER_CREDENTIAL'),false);
  await execute(process.execPath,[file],{windowsHide:true,timeout:10000,env:{...process.env,COPILOT_HOME:'stale-service-home',
-  CODEX_HOME:'stale-service-home',COPILOT_EXECUTABLE:'stale-copilot',GH_EXECUTABLE:'stale-gh',CRUCIBLE_MACHINE_LEASES:'1'}});
- assert.deepEqual(JSON.parse(readFileSync(output,'utf8')),{cleared:true,resolved:true,machineLeasesCleared:true,executableSelectorsCleared:true});
+  CODEX_HOME:'stale-service-home',COPILOT_EXECUTABLE:'stale-copilot',GH_EXECUTABLE:'stale-gh'}});
+ assert.deepEqual(JSON.parse(readFileSync(output,'utf8')),{cleared:true,resolved:true,executableSelectorsCleared:true});
  writeNativeLaunch(file,entry,[],{...environment,GH_TOKEN:'DIFFERENT_CREDENTIAL'});
  assert.throws(()=>writeNativeLaunch(file,entry,[],{...environment,COPILOT_HOME:f.home}),/Retained native launch environment changed/);
  assert.equal(readFileSync(file,'utf8'),original);

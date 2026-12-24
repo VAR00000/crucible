@@ -546,18 +546,6 @@ test('a start grant retries its own retained intake that never started a run, an
   refuse(['intake',config,request,retained.id],/fresh intake.*Ask the owner/i);
 });
 
-test('superagent credentials cannot dispatch owner lease commands',t=>{
-  const {state,queue}=fixture(t,requireHookFixtureRoot()),token='sa_'+randomBytes(32).toString('base64url');
-  queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits});
-  const run=cliDouble(state,{
-    './machine-lease-settings.ts':'export const machineLeasesEnabled=()=>true;',
-    './lease-cli.ts':'export async function leaseCommand(){ return 0; }',
-  },token);
-  const refused=run(['lease','list','--json'],'lookout');
-  assert.equal(refused.status,1,refused.stdout);
-  assert.match(refused.stderr,/Missing permission 'owner'/);
-});
-
 test('a superagent can explicitly escalate a claimed hold through the durable queue',t=>{
   const {state,queue}=fixture(t,requireHookFixtureRoot()),token='sa_'+randomBytes(32).toString('base64url');
   queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),
@@ -684,7 +672,7 @@ test('every superagent JSON report redacts planted credentials while keeping eve
     './temporal-assignment-status.ts':`
       const report={reason:${JSON.stringify(message)}};
       export const activeWorkerIntake=async()=>undefined,inspectTemporalIntake=async()=>report,
-        requestTemporalControl=async()=>report;
+        requestTemporalControl=async()=>report,observeCleanupGoal=async()=>undefined;
       export async function requestTemporalSuperagentDecision(_store,_goal,_address,_outcome,_hold,_key,_decision,_actor,fence){ fence(); }
     `,
     './temporal-delegation.ts':`export const restoreTemporalWorker=async()=>true;`,
@@ -749,7 +737,7 @@ test('superagent skill discovery includes the cru alias',()=>{
 test('the superagent skill pairs anticipating owner needs with stopping repeated failures',()=>{
   const skill=readFileSync(new URL('../skills/superagent/crucible-operate/SKILL.md',import.meta.url),'utf8');
   assert.match(skill,/^\*\*Anticipate[^\r\n]*\r?\n[^\r\n]+\r?\n\r?\n\*\*Waiters must be able to finish\.\*\*/m);
-  assert.ok(skill.includes("heavy work (test suites, installs, builds, agent turns) goes through Crucible's own capacity controls (machine leases, the heavy-test lock, the project's parallelism caps), and on a 4-core machine at most two heavy jobs run at once;"));
+  assert.ok(skill.includes("heavy work (test suites, installs, builds, agent turns) goes through Crucible's own capacity controls (the project's parallelism caps), and on a 4-core machine at most two heavy jobs run at once;"));
 });
 
 test('the superagent skill places the background wait rule immediately before the convergence rule',()=>{
@@ -1360,7 +1348,7 @@ test('a hold that refuses a superagent ruling offers it only to the owner and to
 
 // Public #61: the answer that integrates on a reviewer pass without its evidence arrays is the owner's. A default superagent is not
 // offered it and `superagent answer` refuses it; the owner and an identity with owner authority over the project give it.
-test('the answer that integrates on the reviewer pass is offered to and accepted from the owner only, and is not recommended',async t=>{
+test('an answer that is the owner\'s alone is offered to and accepted from the owner only, and integrating on the reviewer pass is not recommended',async t=>{
   const {buildSuperagentBrief}=await import('../src/superagent/superagent-brief.ts');
   const {ownerOnlyAnswerRefusal}=await import('../src/superagent/superagent-start.ts');
   const {queue,superagents}=fixture(t);
@@ -1384,6 +1372,16 @@ test('the answer that integrates on the reviewer pass is offered to and accepted
   assert.match(ownerOnlyAnswerRefusal(superagents,actor,'sample',accept)??'',/owner/i);
   assert.equal(ownerOnlyAnswerRefusal(superagents,undefined,'sample',accept),undefined);
   assert.equal(ownerOnlyAnswerRefusal(superagents,actor,'sample',{}),undefined);
+  // An answer that changes a recorded rule is the owner's too (#1119).
+  const rule={id:'A1',label:'Use the proposed rule',consequence:'Changes the recorded rule 6.',amendment:'Settled by the owner, ruling 1 for "rounding": Round to even.\nRule: Change the recorded rule 6: round half to even.'};
+  const keep={id:'A2',label:'Keep trying under the current wording',consequence:'Work may stop again.',amendment:'Owner: keep the current acceptance.'};
+  goal.outcomes[0]!.ask!.suggestions=[rule,keep];
+  const withheld=buildSuperagentBrief(superagents,event,actor,view,[],start+1);
+  assert.deepEqual(withheld.proposal?.suggestions,[keep]);
+  assert.match(withheld.ruling??'',/One answer of this hold is the owner's and is not listed here\. Escalate/);
+  assert.match(ownerOnlyAnswerRefusal(superagents,actor,'sample',rule)??'',/Changing a recorded rule is the owner's answer\. Escalate it with crucible notify escalate; /);
+  assert.equal(ownerOnlyAnswerRefusal(superagents,actor,'sample',keep),undefined);
+  goal.outcomes[0]!.ask!.suggestions=[accept];
   superagents.setPermissionsAndOwnerProjects('lookout',[],['amend'],['sample'],start+2);
   const delegated=buildSuperagentBrief(superagents,event,actor,view,[],start+3);
   assert.deepEqual(delegated.proposal?.suggestions.map(item=>item.id),['A1']);
@@ -1561,6 +1559,24 @@ test('a hold deferred until a time returns when the time passes, and a claim ove
   assert.equal(run(['superagent','defer',event,'--reason','Again','--until-goal','g'],'lookout').status,0);
   assert.equal(run(['superagent','claim',event],'lookout').status,0);
   assert.equal(queue.superagents.snapshot(back).events.find(item=>item.event.id===event)!.deferred,undefined);
+});
+
+test('a deferred hold returns and escalates also when its superagent was paused meanwhile (#1152)',async t=>{
+  const {queue,now,event,run}=deferralFixture(t);
+  claimedBy(run,event);
+  const until=now+limits.handlingMs*2;
+  assert.equal(run(['superagent','defer',event,'--reason','Wait for the fix','--until',new Date(until).toISOString()],'lookout').status,0);
+  queue.superagents.pause('lookout',true,now+1000);
+  queue.superagents.pause('lookout',false,now+2000);
+  const view=(time:number)=>queue.superagents.snapshot(time).events.find(item=>item.event.id===event)!;
+  queue.tickSuperagent(until-1);
+  assert.ok(view(until-1).deferred,'a pause does not end the deferral');
+  const back=until+1;
+  queue.tickSuperagent(back);
+  assert.deepEqual([view(back).deferred,view(back).escalation],[undefined,undefined]);
+  assert.equal((await queue.wait('lookout',{timeoutMs:0}))?.id,event,'the superagent gets the question again');
+  queue.tickSuperagent(back+limits.pickupMs+1);
+  assert.equal(view(back+limits.pickupMs+1).escalation,'Pick-up deadline missed.');
 });
 
 test('defer needs a live claim, a reason and exactly one condition, and the owner can answer a deferred hold (#46)',t=>{

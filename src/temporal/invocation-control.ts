@@ -1,5 +1,5 @@
 import {CancellationScope,condition,defineSignal,getExternalWorkflowHandle,setHandler,uuid4,workflowInfo} from '@temporalio/workflow';
-import type {TicketRun} from './invocation-types.ts';
+import type {Review,TicketRun} from './invocation-types.ts';
 import {integrationCollectionMs,integrationMessageMs,integrationRunMs,integrationSettlementMs,offerTicketIntegration,
   ticketIntegrationAdmission,ticketIntegrationUpdate,withdrawTicketIntegration,type TicketIntegrationMember,type TicketIntegrationStep} from './ticket-integration.ts';
 
@@ -76,7 +76,8 @@ export async function waitAtPauseBoundary(run:TicketRun){
   run.control.phase='Running';
 }
 
-export async function waitForGoalPublication(run:TicketRun){
+/** Waits until the goal says whether the other tickets are delivered, and returns what it said. */
+export async function waitForGoalPublication(run:TicketRun):Promise<Pick<Review,'aggregate'|'goalPrerequisites'>>{
   while(run.currentReview?.goalPublication&&!run.currentReview.goalPrerequisites){
     await waitAtPauseBoundary(run);
     run.inheritedAtBoundary=true;
@@ -84,6 +85,7 @@ export async function waitForGoalPublication(run:TicketRun){
     finally{run.inheritedAtBoundary=false;}
   }
   await waitAtPauseBoundary(run);
+  return {aggregate:run.currentReview?.aggregate,goalPrerequisites:run.currentReview?.goalPrerequisites};
 }
 
 // Integrate and finish.

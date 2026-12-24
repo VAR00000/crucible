@@ -1,4 +1,4 @@
-import {createHash,randomUUID} from 'node:crypto';
+import {createHash} from 'node:crypto';
 import {existsSync,readFileSync,statSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {dirname,join} from 'node:path';
@@ -6,11 +6,9 @@ import {budgetStatus,CostLedger,costLedgerFile,mergeCostPolicy,normalizedCostSta
 import {costProjectFile,globalFile,invocationScope,policyFor} from '../checks/planning-budget.ts';
 export {goalCostPolicy,planningBudgetLine} from '../checks/planning-budget.ts';
 import {canonicalPath} from '../platform/path-identity.ts';
-import {type Project} from '../project/project.ts';
-import {ProviderUsage,type TokenSample,type UsageProvider} from '../agents/provider-usage.ts';
+import {ProviderUsage,type UsageProvider} from '../agents/provider-usage.ts';
 import type {Invocation} from '../agents/herdr.ts';
 import type {FactoryStore,Intake} from '../store.ts';
-import {costBudgetHold} from '../contracts/temporal-evidence-signatures.ts';
 import {retainedNativeModel} from '../agents/native-worker-model.ts';
 
 export interface CostAdmission {ticket?:string;repair?:number}
@@ -45,64 +43,6 @@ export function invocationCost(store:FactoryStore,execution:Omit<CostWake,'invoc
  }finally{ledger.close();}
 }
 
-interface ForegroundTurnCost {
- id:string;state:string;scope:CostScope;projectFile?:string;provider:UsageProvider;at:string;model?:string;effort?:string;
-}
-
-export function foregroundHasCostLimits(project:Project,intake?:Intake){
- return hasCostLimits(policyFor(costProjectFile(intake?.temporalProject??project,intake)));
-}
-
-/** The live foreground stays bound to its current intake even when that intake has no workflow yet. */
-export function startForegroundCost(store:FactoryStore,intake:Intake,provider:UsageProvider,model?:string,effort?:string,busy=false,deferred=false):ForegroundTurnCost{
- const state=dirname(store.filename),scope=invocationScope(store,intake,'orchestrator'),at=new Date().toISOString();
- const projectFile=costProjectFile(intake.temporalProject??store.project(intake.project),intake);
- const turn={id:randomUUID(),state,scope,projectFile,provider,at,model,effort};
- if(deferred)return turn;
- const policy=policyFor(projectFile);
- if(!hasCostLimits(policy))return turn;
- if(busy)throw Error('Wait until the current Codex turn finishes before submitting another turn.');
- const ledger=new CostLedger(costLedgerFile(state));
- try{
-  const decision=ledger.admit(turn.id,scope,provider,policy,at,true,undefined,'foreground:'+scope.goal);
-  if(!decision.admitted)throw Object.assign(Error(decision.reason),{code:costBudgetHold});
-  return turn;
- }finally{ledger.close();}
-}
-
-export function recordForegroundCost(turn:ForegroundTurnCost,samples:TokenSample[],finished=false){
- const ledger=new CostLedger(costLedgerFile(turn.state));
- try{ledger.record(turn.id,turn.scope,turn.provider,policyFor(turn.projectFile),turn.at,samples,turn.model,turn.effort,finished);}
- finally{ledger.close();}
-}
-
-export function foregroundCodexUsage(store:FactoryStore,intake:Intake,model?:string,effort?:string,busy=false,deferred=false,
- failed=(error:unknown)=>process.stderr.write('Orchestrator: Could not record Codex usage. '+String(error)+'\n')){
- const turn=startForegroundCost(store,intake,'codex',model,effort,busy,deferred);
- let finished=false,scheduled:NodeJS.Immediate|undefined;
- const save=()=>{
-  scheduled=undefined;
-  try{recordForegroundCost(turn,usage.samples(),finished);}catch(error){failed(error);}
- };
- const persist=()=>{
-  if(!deferred){recordForegroundCost(turn,usage.samples(),finished);return;}
-  if(!finished||scheduled)return;
-  scheduled=setImmediate(save);
- };
- const usage=new ProviderUsage('codex',persist,true);
- const finish=()=>{if(!finished){finished=true;persist();}};
- return {usage,finish,close(){
-  try{finish();}catch(error){failed(error);}
-  if(scheduled){clearImmediate(scheduled);save();}
- }};
-}
-
-export function foregroundCostRechecked(store:FactoryStore,goal:string):boolean{
- const state=dirname(store.filename);
- return readCostLedger(state,ledger=>ledger.holds(normalizedCostState(state),goal)
-  .some(hold=>hold.id==='foreground:'+goal&&!!hold.recheck))??false;
-}
-
 export function clearInvocationCost(state:string,invocation:Pick<Invocation,'id'|'directory'>){
  const path=costLedgerFile(state);
  if(!existsSync(path))return;
@@ -135,6 +75,13 @@ export function requestCostRecheck(store:FactoryStore,goal:string,ticket?:string
 export function hasCostHold(store:FactoryStore,goal:string,workflowId:string){
  const state=dirname(store.filename);
  return readCostLedger(state,ledger=>ledger.holds(normalizedCostState(state),goal).some(hold=>hold.wake?.workflowId===workflowId))??false;
+}
+
+/** Why this planning turn waits for a budget, until the owner re-checks it. */
+export function planningCostHold(store:FactoryStore,intake:Intake):string|undefined{
+ const state=dirname(store.filename),workflowId=intake.pending?intake.temporalTurn?.workflowId:undefined;
+ return workflowId===undefined?undefined:readCostLedger(state,ledger=>
+  ledger.holds(normalizedCostState(state),intake.id).find(hold=>hold.wake?.workflowId===workflowId&&!hold.recheck)?.reason);
 }
 
 export function invocationSpendReport(state:string,store?:FactoryStore,visible?:Intake[],restricted=false){

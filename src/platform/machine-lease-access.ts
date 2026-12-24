@@ -1,12 +1,16 @@
 import {execFileSync} from 'node:child_process';
-import {lstatSync,mkdirSync} from 'node:fs';
+import {chmodSync,existsSync,lstatSync,mkdirSync} from 'node:fs';
 import {dirname,isAbsolute,join} from 'node:path';
 import {nativeAclOptions,nativeAclPath,readWindowsAccess,windowsAclRules} from './windows-acl.ts';
 import {windowsPathAccess,withWindowsJobExecutable} from './windows-job.ts';
 import {windowsPowerShellEnvironment} from './windows-powershell.ts';
 
+/** The folder of this account's machine-wide databases, or nothing without a per-user data folder. */
+export const machineLeaseDirectory=(env:NodeJS.ProcessEnv=process.env):string|undefined=>
+  env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY??(env.LOCALAPPDATA?join(env.LOCALAPPDATA,'Crucible-Leases'):undefined);
+
 export function machineLeasePath(env:NodeJS.ProcessEnv=process.env):string {
-  const directory=env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY??(env.LOCALAPPDATA&&join(env.LOCALAPPDATA,'Crucible-Leases'));
+  const directory=machineLeaseDirectory(env);
   if(!directory||!isAbsolute(directory))throw Error('Machine lease directory must be absolute. Set LOCALAPPDATA to the account’s local application data.');
   return join(directory,'machine-leases.sqlite');
 }
@@ -25,7 +29,15 @@ try {
     [void][IO.Directory]::CreateDirectory($dir, (New-ProtectedDirectoryAcl -OwnerOnly))
     $raw = Read-PathAcl $dir $true $false
   }
-  if (!($raw.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected)) {
+  $protected = [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected
+  if ($env:CRUCIBLE_LEASE_ACCESS_CREATE -eq '1' -and !($raw.ControlFlags -band $protected)) {
+    # Releases before 1.5.1 made this folder for the spend ledger with inherited rules (#1187). Close it when only this
+    # account and Windows itself could write there.
+    Assert-Acl $raw $writeMask -ChildTemplates
+    [IO.Directory]::SetAccessControl($dir, (New-ProtectedDirectoryAcl -OwnerOnly))
+    $raw = Read-PathAcl $dir $true $false
+  }
+  if (!($raw.ControlFlags -band $protected)) {
     throw 'The machine lease directory inherits its access rules.'
   }
   Assert-Acl $raw -1 -ChildTemplates -OwnerOnly
@@ -60,26 +72,34 @@ function nativeLeaseReport(path:string):string|undefined {
   }
 }
 
-/** Check the private directory and SQLite sidecars before opening the table. */
+/** The native helper's verdict, or undefined when it cannot read these paths. */
+function nativeLeaseVerdict(path:string):'missing'|'ready'|'unsafe'|undefined {
+  const directory=dirname(path),output=nativeLeaseReport(path);
+  if(output===undefined)return;
+  const {User,Elevated,Watcher:folder,Files}=readWindowsAccess(directory,output,(file,detail)=>{throw refusal(file,detail);});
+  if(typeof Elevated!=='boolean')throw refusal(directory,'The native ACL report has a missing or invalid Elevated flag.');
+  const {pathIsSafe,aclIsSafe}=windowsAclRules(User,true,Elevated);
+  if(folder===null&&Files.length===0)return 'missing';
+  return pathIsSafe(folder,true)&&folder.Path===directory&&folder.Protected&&aclIsSafe(folder,-1,true)&&
+    Files.length===leaseSuffixes.length&&Files.every((file,index)=>file===null||
+      file.Path===path+leaseSuffixes[index]&&pathIsSafe(file,false)&&file.Links===1&&aclIsSafe(file,-1))?'ready':'unsafe';
+}
+
+/** Creates a database's folder when it is missing; the shared machine folder is private to this account from the start. */
+export function createDatabaseFolder(path:string):void {
+  const directory=dirname(path);
+  if(directory!==machineLeaseDirectory())mkdirSync(directory,{recursive:true});
+  else if(!existsSync(directory))checkMachineLeaseAccess(path,true);
+}
+
+/** Check the private directory and SQLite sidecars before opening the table. `create` also makes or closes the directory. */
 export function checkMachineLeaseAccess(path:string,create=false):boolean {
   const directory=dirname(path);
   if(!create&&!lstatSync(directory,{throwIfNoEntry:false}))return false;
   if(process.platform==='win32'){
-    const output=nativeLeaseReport(path);
-    let unsafe=false;
-    if(output!==undefined){
-      const {User,Elevated,Watcher:folder,Files}=readWindowsAccess(directory,output,(file,detail)=>{throw refusal(file,detail);});
-      if(typeof Elevated!=='boolean')throw refusal(directory,'The native ACL report has a missing or invalid Elevated flag.');
-      const {pathIsSafe,aclIsSafe}=windowsAclRules(User,true,Elevated);
-      if(folder===null&&Files.length===0){
-        if(!create)return false;
-      }else{
-        if(pathIsSafe(folder,true)&&folder.Path===directory&&folder.Protected&&aclIsSafe(folder,-1,true)&&
-           Files.length===leaseSuffixes.length&&Files.every((file,index)=>file===null||
-            file.Path===path+leaseSuffixes[index]&&pathIsSafe(file,false)&&file.Links===1&&aclIsSafe(file,-1)))return true;
-        unsafe=true;
-      }
-    }
+    const verdict=nativeLeaseVerdict(path),unsafe=verdict==='unsafe';
+    if(verdict==='ready')return true;
+    if(verdict==='missing'&&!create)return false;
     try{
       const result=execFileSync(join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe'),
         ['-NoProfile','-NonInteractive','-EncodedCommand',accessScript],{
@@ -87,7 +107,8 @@ export function checkMachineLeaseAccess(path:string,create=false):boolean {
           encoding:'utf8',stdio:'pipe',windowsHide:true,timeout:referenceTimeout,
         }).trim();
       if(result==='ready'){
-        if(unsafe)throw refusal(path,'The native ACL reader could not verify access.');
+        // Creating may have closed a folder with inherited rules, so the helper looks again.
+        if(unsafe&&(!create||nativeLeaseVerdict(path)==='unsafe'))throw refusal(path,'The native ACL reader could not verify access.');
         return true;
       }
       if(result==='missing'&&!create)return false;
@@ -101,7 +122,12 @@ export function checkMachineLeaseAccess(path:string,create=false):boolean {
       throw Error(`Could not verify machine lease permissions at '${path}'${code?` (${code})`:''}.`,{cause:error});
     }
   }
-  if(create)mkdirSync(directory,{recursive:true,mode:0o700});
+  if(create){
+    mkdirSync(directory,{recursive:true,mode:0o700});
+    // Releases before 1.5.1 made this folder for the spend ledger with the default mode (#1187).
+    const made=lstatSync(directory);
+    if(made.isDirectory()&&made.uid===process.getuid?.()&&made.mode&0o077&&!(made.mode&0o002))chmodSync(directory,0o700);
+  }
   for(const file of [directory,path,path+'-journal',path+'-wal',path+'-shm']){
     const stat=lstatSync(file,{throwIfNoEntry:false});
     if(stat&&(stat.uid!==process.getuid?.()||(file===directory?!stat.isDirectory()||!!(stat.mode&0o077):

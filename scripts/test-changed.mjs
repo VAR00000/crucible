@@ -62,6 +62,8 @@ export function selectTests(paths,contents,changed){
   if(!affected&&!prose.test(path))unmapped.push(path);
   // The boundary test reads every source file, so no import leads to it. Selected last: it covers no behavior.
   if(/^src\//.test(path))add('test/module-boundaries.test.ts',`module boundaries of ${path}`);
+  // Likewise the test of the documents' links and of what each document is about.
+  if(/\.md$/.test(path)&&!/^(?:docs\/changes|test\/fixtures)\//.test(path))add('test/docs.test.ts',`links and subject of ${path}`);
  }
  return {selected,unmapped};
 }

@@ -2,7 +2,7 @@
 import {captureDependants,goalProject} from './dependent-tickets.ts';
 import {stateLocation} from '../platform/path-identity.ts';
 import type {Project} from '../project/project.ts';
-import type {FactoryStore,Intake} from '../store.ts';
+import {unansweredPlannerChat,type FactoryStore,type Intake} from '../store.ts';
 import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
 import {retainedTicketReports} from './ticket-verdict.ts';
 import {deliveryCancelledBeforeStart,deliveryState} from '../project/delivery-start.ts';
@@ -45,13 +45,24 @@ const questionMarker=/^[\s>]*(?:❓\s*)?\*\*Q(\d+)\b/gm;
 // `1. Which format?`, `**1.** Which format?`: a numbered line that asks something.
 const numberedQuestion=/^[\s>]*(?:\*\*)?(\d+)[.)](?:\*\*)?\s[^\n]*\?/gm;
 
+type AskedIntake=Pick<Intake,'messages'>&Partial<Pick<Intake,'ready'|'lastError'|'pending'>>;
+
+/** The last planning turn failed and left no question that is asked again by itself: a decision on its event plans the request again (#1197). */
+export const planningFailed=(intake:Pick<Intake,'caseHold'|'ready'|'lastError'|'planningReadbackFailureRevision'|'revision'>):boolean=>
+  !intake.caseHold&&!intake.ready&&!!intake.lastError&&intake.planningReadbackFailureRevision===intake.revision;
+
+/** Where the message is that may still ask something: the last one, or the question before answers whose planning turn failed (#1196). */
+export function askedMessageIndex(intake:AskedIntake):number{
+  return !intake.ready&&intake.lastError&&!intake.pending?intake.messages.findLastIndex(message=>message.role==='assistant'):intake.messages.length-1;
+}
+
 /**
  * The owner round the open planning question asks, or undefined. Only the last Orchestrator message decides it: it announces one of the
  * owner routes (`Route: <route>.`), or it asks in the grilling skill's own format (❓ **Q1**). The request, a route suggestion and its reply,
  * and the routes of earlier rounds never make a round the owner's, so a later round on another route, or with neither marker, is not one.
  */
-export function ownerRound(intake:Pick<Intake,'messages'|'ready'>&Partial<Pick<Intake,'temporalAdmission'>>):OwnerRound|undefined{
-  const last=intake.messages.at(-1);
+export function ownerRound(intake:AskedIntake&Pick<Intake,'ready'>&Partial<Pick<Intake,'temporalAdmission'>>):OwnerRound|undefined{
+  const last=intake.messages[askedMessageIndex(intake)];
   // A settled plan asks for its go, not a round; a running goal's open question can still be one, by the same rule.
   if(intake.ready&&!intake.temporalAdmission?.runId||last?.role!=='assistant'||last.ownerPending===false)return;
   const announced=announcedRoute.exec(last.content)?.[1]?.toLowerCase();
@@ -106,18 +117,35 @@ export const repeatedAnswerLimit=3;
  * How many of the latest rounds repeat the same answer while the plan stays unsettled and each reply asks the owner again.
  * The question's wording does not count: the live Orchestrator rewords it every round. Every round is a full Orchestrator
  * turn, so a superagent that keeps giving the same answer stops and escalates instead of repeating it.
+ * An answer whose turn failed is no such round: nobody read it (#1199). `failedPlanningAnswers` counts those.
  */
 export function repeatedPlanningRounds(intake:Pick<Intake,'messages'|'ready'>):number{
-  const same=(left:string,right:string)=>left.replace(/\s+/g,' ').trim().toLowerCase()===right.replace(/\s+/g,' ').trim().toLowerCase();
-  const {messages}=intake,question=messages.at(-1),answer=messages.at(-2);
-  if(intake.ready||question?.role!=='assistant'||question.ownerPending===false||answer?.role!=='user')return 0;
+  const asked=intake.messages.findLastIndex(message=>message.role==='assistant'),question=intake.messages[asked];
+  const answer=intake.messages.at(-1)?.role==='user'?intake.messages.at(-1):intake.messages[asked-1];
+  if(intake.ready||question?.ownerPending===false||answer?.role!=='user'||
+    !intake.messages.slice(asked+1).every(given=>sameAnswer(given.content,answer.content)))return 0;
   let rounds=0;
-  for(let index=messages.length-1;index>=1;index-=2){
-    const asked=messages[index]!,given=messages[index-1]!;
-    if(asked.role!=='assistant'||given.role!=='user'||asked.ownerPending===false||!same(given.content,answer.content))break;
+  for(let index=asked;index>=1;){
+    const asked=intake.messages[index]!,given=intake.messages[index-1]!;
+    if(asked.role!=='assistant'||given.role!=='user'||asked.ownerPending===false||!sameAnswer(given.content,answer.content))break;
     rounds++;
+    // The answers before this one had a failed turn, so the question they were given to is further back.
+    for(index--;intake.messages[index]?.role==='user';)index--;
   }
   return rounds;
+}
+
+const sameAnswer=(left:string,right:string)=>left.replace(/\s+/g,' ').trim().toLowerCase()===right.replace(/\s+/g,' ').trim().toLowerCase();
+
+/**
+ * How many of the latest planning turns failed on the same answer (#1196, #1197). At the limit a superagent stops sending that answer by
+ * itself. Other words, such as the owner's, still plan the request again, and the owner's decisions for a round are never limited:
+ * the turn may have failed only because the provider was away (#1199).
+ */
+export function failedPlanningAnswers(intake:Pick<Intake,'messages'|'ready'|'pending'|'lastError'>,answer=intake.messages.at(-1)?.content):number{
+  if(intake.ready||intake.pending||!intake.lastError||answer===undefined)return 0;
+  const failed=intake.messages.slice(intake.messages.findLastIndex(message=>message.role==='assistant')+1);
+  return failed.length-1-failed.findLastIndex(given=>!sameAnswer(given.content,answer));
 }
 
 /**
@@ -157,11 +185,12 @@ export async function retireIntake(store:FactoryStore,intake:Intake,kind:'discar
   intake=await recoverIntakeDeliveryStart(store,intake);
   if(kind==='discard'){
     const state=deliveryState(intake);
-    if(!(state.kind==='ended'&&state.failure)&&intake.messages.at(-1)?.role!=='assistant'&&!intake.lastError&&!intake.continuedDependantsOf)
+    if(!(state.kind==='ended'&&state.failure)&&intake.messages.at(-1)?.role!=='assistant'&&!intake.lastError&&!intake.continuedDependantsOf&&
+      !unansweredPlannerChat(intake))
       return {ok:false,message:'Only an unanswered plan or a settled conversation can be discarded.'};
   }else if(!await finishedIntake(store,intake))return {ok:false,message:'Only finished work can be dismissed.'};
   store.updateIntake(intake.id,intake.revision,
-    {dashboardDismissedAt:new Date().toISOString(),...(kind==='discard'?{ready:false}:{})},{discard:kind==='discard'});
+    {dashboardDismissedAt:new Date().toISOString(),...(kind==='discard'?{ready:false,...(unansweredPlannerChat(intake)?{pending:false}:{})}:{})},{discard:kind==='discard'});
   return {ok:true,message:kind==='discard'?'Draft discarded.':'Dismissed.'};
 }
 

@@ -2,10 +2,11 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
-import type {WatchCandidate,WatchEvent} from '../src/superagent/watch-events.ts';
+import {dashboardBanner,type WatchCandidate,type WatchEvent} from '../src/superagent/watch-events.ts';
 import {chatMessage} from '../src/superagent/superagent-chat.ts';
 import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
 import type {WatchQueue} from '../src/superagent/watch-queue.ts';
+import {superagentWarningEvents} from '../tools/dashboard/superagent-view.js';
 import {fixture,limits} from './superagent-fixture.ts';
 
 const day=86_400_000,yesterday=Date.UTC(2026,11,14,12),connect=yesterday+day;
@@ -51,6 +52,40 @@ test('an escalation closes once its goal ended or its event was handled (public 
   const waited:WatchEvent[]=[];
   for(let event;(event=await queue.wait('lookout',{timeoutMs:0}));)waited.push(event);
   assert.deepEqual(waited.filter(event=>event.kind==='escalation'),[]);
+});
+
+test('the escalation of a warning closes when the warning clears, and a warning that is over never escalates (#1092)',t=>{
+  const {queue}=fixture(t);
+  install(queue,'lookout',yesterday-1);
+  queue.connectSuperagentChat({name:'lookout'},'chat',yesterday);
+  const budget=(goal:string)=>dashboardBanner(`Cost budget [2026-12-23/goal/${goal}] Goal ${goal} budget reached 80% of its limit.`);
+  const outage=dashboardBanner('Temporal is not reachable at 127.0.0.1:1.');
+  observe(queue,yesterday,['a','b'],[budget('a'),budget('b'),outage]);
+  const late=yesterday+limits.pickupMs+1;
+  // Request b ends before anyone picked up its warning: there is nothing left to escalate.
+  observe(queue,yesterday+1,['a'],[budget('a'),outage]);
+  queue.tickSuperagent(late);
+  const rows=(now:number)=>queue.superagents.snapshot(now).events;
+  const warning=(goal:string)=>rows(late).find(({event})=>event.detail?.includes(`Goal ${goal} `))!;
+  const escalations=(now:number)=>rows(now).filter(({event})=>event.kind==='escalation');
+  assert.deepEqual(new Set(escalations(late).map(({event})=>event.relatedEvent)),
+    new Set([warning('a').event.id,rows(late).find(({event})=>event.reason==='Temporal is unreachable.')!.event.id]));
+  assert.equal(warning('b').status,'handled');
+  assert.equal(superagentWarningEvents(queue.superagents.snapshot(late)).length,2);
+  // A view the dashboard could not refresh says nothing about the warnings.
+  queue.observe({time:new Date(late+1).toISOString(),complete:false,active:[],uncertain:[],candidates:[]});
+  assert.equal(superagentWarningEvents(queue.superagents.snapshot(late+1)).length,2);
+  // Request a ends too, while Temporal is still away: only the escalation of its warning closes.
+  observe(queue,late+2,[],[outage]);
+  assert.deepEqual(superagentWarningEvents(queue.superagents.snapshot(late+2)).map(event=>event.relatedEvent),
+    [rows(late).find(({event})=>event.reason==='Temporal is unreachable.')!.event.id]);
+  assert.equal(warning('a').status,'handled');
+  assert.equal(escalations(late+2).find(({event})=>event.relatedEvent===warning('a').event.id)?.status,'handled');
+  // A warning that was only out of sight for a moment, as when the cost records cannot be read, is reported and escalates again.
+  observe(queue,late+3,['a'],[budget('a'),outage]);
+  queue.tickSuperagent(late+3+limits.pickupMs+1);
+  assert.equal(superagentWarningEvents(queue.superagents.snapshot(late+3+limits.pickupMs+1))
+    .filter(event=>rows(late+3).some(row=>row.event.id===event.relatedEvent&&row.event.detail?.includes('Goal a '))).length,1);
 });
 
 test('watch ack applies one scope rule to escalations and a refusal names what excluded it (public #50)',t=>{

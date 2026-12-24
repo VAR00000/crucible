@@ -1,7 +1,8 @@
 import {createHash} from 'node:crypto';
-import {existsSync,mkdirSync,readFileSync} from 'node:fs';
-import {dirname,join} from 'node:path';
+import {existsSync,readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {createDatabaseFolder,machineLeaseDirectory} from '../platform/machine-lease-access.ts';
 import {stateIdentity} from '../platform/state-home.ts';
 import type {TokenSample,UsageProvider} from '../agents/provider-usage.ts';
 
@@ -284,8 +285,7 @@ export function hasCostLimits(policy:CostPolicy):boolean{
 }
 
 export function costLedgerFile(state:string,env:NodeJS.ProcessEnv=process.env):string{
- const directory=env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY??(env.LOCALAPPDATA?join(env.LOCALAPPDATA,'Crucible-Leases'):state);
- return join(directory,'agent-spend.sqlite');
+ return join(machineLeaseDirectory(env)??state,'agent-spend.sqlite');
 }
 
 export function normalizedCostState(state:string):string{
@@ -299,7 +299,7 @@ function spend(rows:UsageRow[],prices:CostPolicy['prices']):SpendTotal{
  for(const row of rows){
   const running=row.run==='admitted';
   total.inFlight+=Number(running);
-  // A running invocation without usage yet is pending, not unknown.
+  // A running invocation without usage yet is pending, not unknown; so is the output of a message it is still writing.
   let unknown=row.usage==='unknown'&&!running,unknownCost=unknown,unpriced=false;
   total.unreported+=Number(unknown);
   for(const {input,output,cached,cacheCreation,model} of row.usage==='unknown'?[]:row.usage){
@@ -309,7 +309,7 @@ function spend(rows:UsageRow[],prices:CostPolicy['prices']):SpendTotal{
    total.tokens+=(input??0)+(output??0)+(inclusive?0:(cached??0)+(cacheCreation??0));
    const missingCreation=(row.provider==='claude'||row.provider==='copilot')&&cacheCreation===undefined;
    knownUsage ||= [input,output,cached,cacheCreation].some(count=>count!==undefined);
-   unknown ||= input===undefined||output===undefined||cached===undefined||missingCreation;
+   unknown ||= input===undefined||output===undefined&&!running||cached===undefined||missingCreation;
    const name=model??row.model;
    const price=name!=='unknown'?modelPrice(prices,row.provider,name):undefined;
    if(!price){
@@ -326,7 +326,7 @@ function spend(rows:UsageRow[],prices:CostPolicy['prices']):SpendTotal{
    const charges=[paidInput===undefined?undefined:paidInput*price.input,output===undefined?undefined:output*price.output,
     cached===undefined?undefined:cached*price.cached,creationCost];
    knownCost ||= charges.some((charge,index)=>charge!==undefined&&(index!==3||cacheCreation!==undefined));
-   unknownCost ||= charges.some(charge=>charge===undefined);
+   unknownCost ||= charges.some((charge,index)=>charge===undefined&&!(index===1&&running));
    total.usd+=charges.reduce<number>((sum,charge)=>sum+(charge??0),0)/1_000_000;
   }
   total.unknown+=Number(unknown);
@@ -385,7 +385,8 @@ function holdReason(scope:CostScope,budgets:BudgetState[]):string{
 export class CostLedger {
  private readonly db:DatabaseSync;
  constructor(path:string,readOnly=false){
-  if(!readOnly)mkdirSync(dirname(path),{recursive:true});
+  // The machine's ledger shares its folder with the CI export lock, which refuses a folder that others can read.
+  if(!readOnly)createDatabaseFolder(path);
   this.db=new DatabaseSync(path,{readOnly,timeout:5000});
   if(!readOnly)this.db.exec(`
    CREATE TABLE IF NOT EXISTS cost_usage(id TEXT PRIMARY KEY, day TEXT NOT NULL, state TEXT NOT NULL, goal TEXT NOT NULL, document TEXT NOT NULL);

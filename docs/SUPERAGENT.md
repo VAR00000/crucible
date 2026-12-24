@@ -90,7 +90,7 @@ Claude Code, Codex and Copilot CLI all work as connected chats and as woken sess
 | Event | When it arrives |
 | --- | --- |
 | `needs-owner` | A ticket hold, planning question or permission request appears in **Needs you**. |
-| `stalled` | A ticket or CI run made no progress past its limit. It closes by itself when the work moves again. |
+| `stalled` | A ticket or CI run made no progress past its limit. It also arrives when one of Crucible's own steps failed ten times in a row, is paused in Temporal, or is taken by no worker. It closes by itself when the work moves again. |
 | `banner` | A dashboard warning appears, such as a stopped worker or a failing Temporal server. |
 | `goal-ended` | A goal finished, failed, was cancelled or stopped. |
 | `idle` | No goals are running any more (overall superagents only). |
@@ -99,9 +99,11 @@ Claude Code, Codex and Copilot CLI all work as connected chats and as woken sess
 | `hold-resolved` | Someone else answered a hold this superagent had claimed. |
 | `progress` | A ticket was delivered (opt in with `--events`; it never wakes anyone). |
 
-Deadlines keep a silent superagent from stalling work. By default it has ten minutes to pick an event up and sixty minutes to handle it. A missed deadline marks the event **Unhandled** on the dashboard and records an escalation for you. The hold itself still waits for your answer until its own owner deadline (seven days by default).
+Deadlines keep a silent superagent from stalling work. By default it has ten minutes to pick an event up and sixty minutes to handle it. A missed deadline marks the event **Unhandled** on the dashboard and records an escalation for you. The hold itself still waits for your answer until its own owner deadline (seven days by default), and you can give that answer in the chat.
 
-Schedules give a superagent regular work, such as a daily health check or a reminder to look at a result later:
+A message can get lost when your chat's model is at a usage limit or its connection drops. Crucible repeats a question that the chat did nothing about after 15 minutes, then less and less often. After an update, each connected chat reads the release notes, tells you what is new and loads its new skills.
+
+A [schedule](SCHEDULING.md) sends a note to one superagent. Use `--cron` for a recurring UTC time or `--at` for one future time. Try the [five-minute delivery test](SCHEDULING.md#test-delivery-in-five-minutes) to check that your agent picks up the event and records a result.
 
 ```powershell
 crucible schedule add daily-health --name superagent --cron '0 9 * * *' --note 'Review Factory health.'

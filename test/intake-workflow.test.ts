@@ -6,20 +6,19 @@ import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
-import {goAfterStart,intakeProject,openIntakeQuestion,ownerRound,repeatedPlanningRounds,routeSuggestion} from '../src/work/intake-workflow.ts';
+import {failedPlanningAnswers,goAfterStart,intakeProject,openIntakeQuestion,ownerRound,repeatedPlanningRounds,routeSuggestion} from '../src/work/intake-workflow.ts';
 import {chatMessage} from '../src/superagent/superagent-chat.ts';
 import {planningQuestionNotice} from '../src/superagent/watch-events.ts';
 import {copilotIntakeCommand} from '../src/agents/copilot.ts';
 import {backendIntakeCommand} from '../src/agents/backend-command.ts';
-import {captureInstructions,nativeAgentPrompt} from '../src/contracts/engineering-skills.ts';
+import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import {validateIntakeReply} from '../src/work/planning.ts';
-import {nativeOrchestratorPromptSize,promptBudgets} from '../src/install/prompt-budgets.ts';
-import {planShapes} from '../src/work/planning-correction.ts';
+import {promptBudgets} from '../src/install/prompt-budgets.ts';
 import {FactoryStore} from '../src/store.ts';
-import {evaluateMvpHook,readMvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {readMvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {evaluateMvpHook} from './read-guard-fixture.ts';
 import {prepareMvpHooks} from '../src/guard/mvp-native-hooks.ts';
 
-process.env.CRUCIBLE_READ_GUARD='enforce';
 
 const user=(content:string)=>({role:'user' as const,content}),assistant=(content:string)=>({role:'assistant' as const,content});
 
@@ -122,8 +121,8 @@ test('intake and coordination guard admit supplied sources without granting adja
   }finally{store.close();}
 });
 
-test('the shared intake guidance carries the route table once and reaches the native and file-based Orchestrator',async()=>{
-  // The planning contract holds the one copy; the running-goal file shared by both Orchestrator paths repeats none of it.
+test('the shared intake guidance carries the route table once and reaches the Orchestrator',async()=>{
+  // The planning contract holds the one copy; the running-goal file repeats none of it.
   const guidance=readFileSync(resolve('prompts/roles/planning.md'),'utf8');
   assert.doesNotMatch(readFileSync(resolve('prompts/roles/engineering-intake.md'),'utf8'),/Suggested route|\| Request \||grill-with-docs|`documents:|`inputs:/);
   assert.match(guidance,/`ready:true` with `start:false` only when[^\n]*latest message carries `superagentDecision`/);
@@ -137,38 +136,21 @@ test('the shared intake guidance carries the route table once and reaches the na
   assert.match(guidance,/never a ticket per method step/);
   assert.match(guidance,/A first message that only asks a question gets an answer\. A closed request starts directly: a trivial fix whose exact change is stated, or a small feature naming what to add and where/);
   assert.match(guidance,/never blocks local work/);
-  for(const role of ['orchestrator','native-orchestrator'])
-    assert.doesNotMatch(readFileSync(resolve(`prompts/roles/${role}.md`),'utf8'),/grill-with-docs/,`${role} defers to the shared intake guidance instead of repeating it`);
+  assert.doesNotMatch(readFileSync(resolve('prompts/roles/orchestrator.md'),'utf8'),/grill-with-docs/,'The follow-up contract defers to the shared intake guidance instead of repeating it');
 
   const root=mkdtempSync(join(tmpdir(),'hf-intake-workflow-')),repo=join(root,'repo');mkdirSync(repo);
   execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'ignore',windowsHide:true});
   const snapshot=captureInstructions(root);
-  const native=nativeAgentPrompt(snapshot);
-  assert.ok(native.includes('| Bug or regression | diagnosing-bugs'),'Native Copilot, Codex and Claude Orchestrators receive the table');
-  // The native Orchestrator receives the planning contract's sections verbatim, each once, and its own start rule instead of the planning turn's.
-  const captured=readFileSync(join(snapshot.directory,'roles/planning.md'),'utf8').split(/\n(?=## )/).map(part=>part.trimEnd());
-  for(const name of ['When to ask instead','Reading','Route','Invariants','Brief and plan','Scope','Notes and communication']){
-    const section=captured.find(part=>part.startsWith(`## ${name}\n`))!;
-    assert.equal(native.split(section).length,2,name);
-  }
-  assert.doesNotMatch(native,/This turn is read-only|"start":true|`start:true`/);
-  assert.ok(native.startsWith('# Native factory Orchestrator\n'),'The role contract opens the prompt');
-  assert.ok(native.indexOf('## Start condition')<700&&native.indexOf('Work starts when you save `ready:true` with a valid `brief` through `factory-answer`')<1000,'The start rule leads the native prompt');
-  assert.match(native,/your reply's JSON is the `result` of `factory-answer`, the `intakeWorkflow` and `environments` lines are those fields in `factory-context`/);
-  assert.ok(nativeOrchestratorPromptSize(snapshot)<=promptBudgets.nativeOrchestrator.characters,'The native Orchestrator prompt stays within its character budget');
-  assert.match(native,/\[diagnosing-bugs\]\([^)]+SKILL\.md\)/,'Every route skill is an exact bundled reference');
   const store=new FactoryStore(join(root,'factory.sqlite'));
   try{
     const project={id:'p',repo,target:'main',checks:[]};store.registerProject(project);
     const intake=store.createIntake('p','The report month totals look wrong across years');
     const command=backendIntakeCommand(undefined,{});
     const prompt=command({...intake,instructions:snapshot},project,undefined,undefined,store).stdin!;
-    assert.ok(prompt.includes('| Bug or regression | diagnosing-bugs'),'The file-based intake receives the same table');
-    for(const handoff of [native,prompt]){
-      assert.match(handoff,/\| Very large work with unresolved decisions \| wayfinder/);
-      assert.match(handoff,/map decisions breadth-first in `notes`/);
-      assert.ok(handoff.includes(`[wayfinder](${join(snapshot.directory,'skills/wayfinder/SKILL.md').replaceAll('\\','/')})`));
-    }
+    assert.ok(prompt.includes('| Bug or regression | diagnosing-bugs'),'The planning turn receives the table');
+    assert.match(prompt,/\| Very large work with unresolved decisions \| wayfinder/);
+    assert.match(prompt,/map decisions breadth-first in `notes`/);
+    assert.ok(prompt.includes(`[wayfinder](${join(snapshot.directory,'skills/wayfinder/SKILL.md').replaceAll('\\','/')})`));
     assert.match(prompt,/\[diagnosing-bugs\]\([^)]+SKILL\.md\)/);
     assert.match(prompt,/intakeWorkflow: suggest; if this is new work beyond a question or a trivial stated fix, reply with the one-line route suggestion/);
     assert.match(prompt,/first reply.*ARCHITECTURE\.md.*CONTEXT\.md.*GLOSSARY\.md.*docs\/adr\/.*\.factory\/lessons\.md/);
@@ -207,9 +189,8 @@ test('the planning turn states its start condition first and once, and stays unr
     const job=store.accept({project:'p',outcome:'Implement CSV export',acceptance:['Exports CSV'],dependencies:[]});
     const controlled=copilotIntakeCommand(intake,project).stdin!.split('\nContext:\n')[0]!;
     const active=copilotIntakeCommand(intake,project,job).stdin!.split('\nContext:\n')[0]!;
-    const native=nativeAgentPrompt(instructions);
     const handoff=/Work starts only when your final JSON has `ready:true` and `start:true` with a valid brief/g;
-    for(const prompt of [controlled,active,native]){
+    for(const prompt of [controlled,active]){
       assert.doesNotMatch(prompt,/explicit implementation (?:command|delegation)|explicit delegation|ask the owner for a go-ahead when the plan is ready|the human starts it explicitly/i);
       assert.match(prompt,/ownerPending:true.*open question/);
     }
@@ -252,7 +233,6 @@ test('the planning turn states its start condition first and once, and stays unr
       assert.match(controlled,new RegExp(`\\[${route}\\]\\([^)]+SKILL\\.md\\)`));
     }
     assert.doesNotMatch(controlled,/Waiting for owned commands|Stop That Shit|Defect reports|Factory quality and evidence|brief\.effect|coordination/);
-    for(const shape of Object.values(planShapes))assert.ok(controlled.includes(shape),'The planning turn keeps '+shape);
     assert.match(controlled,/`inputs:\[\{input,accepted,otherwise\}\]` only when a ticket parses or validates external input/);
     assert.match(controlled,/Delivery, merge and closing belong to the factory, never to acceptance/);
     assert.match(controlled,/Never drop a requested feature, supported failure case, required test/);
@@ -286,18 +266,7 @@ test('the planning turn states its start condition first and once, and stays unr
     assert.match(coordinating,/For a coordination request \(`intake\.coordination`\), no owner message is needed[^\n]*Return complete amendments for the requesting outcome and every affected sibling[^\n]*The requesting job must be amended[^\n]*return no pause, resume, cancel or execution override/);
     assert.match(coordinating,/A coordination request authorizes only amendments inside the original goal/);
     assert.doesNotMatch(coordinating,/\n- Return a control only when|\. Only the owner's messages authorize controls/,'No unconditional owner-only rule contradicts the coordination mode');
-    // Rules the native Orchestrator needs in the prompt, not behind a path.
-    assert.match(native,/Source and documentation changes belong to the Developer's candidate[^\n]*Where a method in the bundled references says to write, update or create a file, draft that text in your reply and put it in `notes`, `documents` or acceptance/);
-    assert.match(native,/A planning route ends when the start condition holds, whatever the delegation policy says about a method's completion criteria/);
-    assert.match(native,/explicit refspec, `<commit>:refs\/heads\/<branch>`, and confirm the remote ref/);
-    assert.match(native,/`publication:\{source,base\}`[^\n]*`publication_readback:\{id,source,base,sourceRef,baseRef\}`[^\n]*Only a current `clean` readback supports a mergeability claim/);
-    assert.match(native,/inspect `factory-model` \(`list:true` for choices\), apply the setting with the captured `turn` before saving your answer/);
-    assert.match(native,/30–45 seconds, never above 60\. Silence or a timeout does not prove termination: inspect the handle/);
-    assert.match(native,/Never force-push, merge a pull request or push to a different branch without authorization/);
     assert.ok(active.replaceAll(instructions.directory.replaceAll('\\','/'),'<capture>').length<=10000,'The follow-up turn stays short');
-    assert.doesNotMatch(native,handoff);
-    assert.match(native,/The runner starts a settled goal automatically/);
-    assert.match(native,/`discussionOnly:true`.*persists across turns/);
   }finally{store.close();}
 });
 
@@ -351,6 +320,20 @@ test('repeated planning rounds count identical answers while the plan stays unse
   assert.equal(rounds(['Yes.','It was delivered.','It was delivered.']),2,'a different answer starts the count again');
   assert.equal(rounds(['It was delivered.','It was delivered.'],true),0,'a settled plan is not asked again');
   assert.equal(repeatedPlanningRounds({ready:false,messages:[user('a'),{...assistant('Done.'),ownerPending:false}]}),0,'no open question');
+  // An answer whose planning turn failed was read by nobody, so it is no round; it has its own count (#1199).
+  const asked=(before:string[],answers:string[])=>({ready:false,pending:false,lastError:'It failed.',messages:[user('Add divide'),{...assistant('Which ID?'),ownerPending:true},
+    ...before.flatMap(answer=>[user(answer),{...assistant('Which ID?'),ownerPending:true}]),...answers.map(user)]});
+  assert.equal(repeatedPlanningRounds(asked([],['It is 7.','it is 7. ','It is 7.'])),0);
+  assert.equal(repeatedPlanningRounds(asked(['It is 7.','It is 7.','It is 7.'],['It is 7.'])),3,'the Orchestrator asked again three times before the failure');
+  assert.equal(repeatedPlanningRounds(asked(['It is 7.','It is 7.','It is 7.'],['It is 8.'])),0,'a different answer');
+  const between=[user('Add divide'),...['It is 7.','It is 7.','It is 7.'].flatMap(answer=>[{...assistant('Which ID?'),ownerPending:true},user(answer),user(answer)]),{...assistant('Which ID?'),ownerPending:true}];
+  assert.equal(repeatedPlanningRounds({ready:false,messages:between}),3,'a failed turn between two rounds does not start the count again');
+  assert.equal(failedPlanningAnswers(asked([],['It is 7.','it is 7. ','It is 7.'])),3);
+  assert.equal(failedPlanningAnswers(asked([],['It is 7.','It is 7.','It is 7.']),'The owner says: try again.'),0,'new words are not that answer');
+  assert.equal(failedPlanningAnswers(asked([],['It is 8.','It is 7.'])),1);
+  assert.equal(failedPlanningAnswers(asked(['It is 7.','It is 7.'],['It is 7.'])),1,'only failed turns count');
+  assert.equal(failedPlanningAnswers({...asked([],['It is 7.']),pending:true}),0,'a turn that still runs has not failed');
+  assert.equal(failedPlanningAnswers({ready:false,pending:false,lastError:'It failed.',messages:['Add divide','Again.','again. ','Again.'].map(user)}),3,'also before any question (#1197)');
 });
 
 // Public #77: a round of a human-facing skill route is the owner's to answer, in full; the event and brief say so.

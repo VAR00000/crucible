@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import childProcess,{execFile,type ExecException,type ExecFileOptionsWithStringEncoding,type ExecFileSyncOptionsWithStringEncoding} from 'node:child_process';
-import {createHmac,randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import fs,{existsSync,linkSync,mkdirSync,readFileSync,statSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {syncBuiltinESMExports} from 'node:module';
@@ -280,7 +280,7 @@ test('shared watcher and queue permissions refuse hook registration and skip exi
     }
     for(const path of paths) {
       watchAcl(path,{grant:'Modify'});
-      assert.throws(()=>queue.register({name:'refused',wake:{method:'webhook',url:'http://127.0.0.1:1',secretFile:output}}),
+      assert.throws(()=>queue.register({name:'refused',wake}),
         error=>String(error).includes(path)&&(process.platform!=='win32'||String(error).includes(sandboxGroup)));
       assert.equal(queue.hookWarning,undefined);
       if(path!==file)watchAcl(path);
@@ -909,48 +909,33 @@ test('wait blocks on an empty queue, consumes each event once, and ack only supp
   } finally {producer.close();queue.close();}
 });
 
-test('signed webhook retries are durable and do not hold up the working registration',async t=>{
+test('a webhook registration saved by 1.5.0 wakes nobody, is named to the owner and leaves the others working',async t=>{
   const directory=watchHookState(t);
   if(!directory)return;
-  const secretFile=join(directory,'secret.txt'),secret='test key\n';
-  writeFileSync(secretFile,secret);
-  const attempts:{path:string;body:string;signature:string|undefined}[]=[];
-  let releaseSlow:()=>void=()=>{};
-  const server=createServer(async(request,response)=>{
-    const chunks:Buffer[]=[];
-    for await(const chunk of request)chunks.push(chunk);
-    const body=Buffer.concat(chunks).toString();
-    attempts.push({path:request.url!,body,signature:request.headers['x-crucible-signature'] as string|undefined});
-    if(request.url==='/slow'&&attempts.filter(item=>item.path==='/slow').length===1) {
-      releaseSlow=()=>{if(!response.headersSent)response.writeHead(503).end('private response body');};
-    } else response.writeHead(204).end();
-  });
+  let posts=0;
+  const server=createServer((_request,response)=>{posts++;response.writeHead(204).end();});
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
-  let queue=new WatchQueue(directory),delivery=new WatchDelivery(queue,{retryMs:20});
+  const queue=new WatchQueue(directory),delivery=new WatchDelivery(queue,{retryMs:20});
   try {
-    const origin=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
-    queue.register({name:'slow',wake:{method:'webhook',url:origin+'/slow',secretFile}});
-    queue.register({name:'fast',wake:{method:'webhook',url:origin+'/fast',secretFile}});
+    const command=(name:string)=>queue.register({name,wake:{method:'command',cwd:directory,command:{executable:process.execPath,args:['-e',`require('node:fs').writeFileSync('ran-${name}','')`]}}});
+    command('works');command('old-hook');
+    using saved=new DatabaseSync(database(directory));
+    saved.prepare("UPDATE watch_registrations SET document=json_set(document,'$.wake',json(?)) WHERE name='old-hook'")
+      .run(JSON.stringify({method:'webhook',url:`http://127.0.0.1:${(server.address() as {port:number}).port}/hook`,secretFile:join(directory,'gone.txt')}));
     queue.observe(snapshot([hold('H1')]));
-    const pending=delivery.pump();
-    const deadline=Date.now()+2500;
-    while((!attempts.some(item=>item.path==='/slow')||!log(directory).some(item=>item.event==='delivered'&&item.name==='fast'))&&Date.now()<deadline)await delay(5);
-    assert.ok(log(directory).some(item=>item.event==='delivered'&&item.name==='fast'));
-    releaseSlow();
-    await pending;
-    assert.ok(log(directory).some(item=>item.event==='failure'&&item.name==='slow'));
-    await delivery.stop();
-    queue.close();
-    queue=new WatchQueue(directory);
-    delivery=new WatchDelivery(queue,{retryMs:20});
-    await delay(30);
     await delivery.pump();
-    assert.deepEqual(attempts.map(item=>item.path).sort(),['/fast','/slow','/slow']);
-    for(const attempt of attempts)assert.equal(attempt.signature,'sha256='+createHmac('sha256',secret).update(attempt.body).digest('hex'));
-    assert.equal(new Set(attempts.map(item=>item.body)).size,1);
-    assert.ok(!readFileSync(join(directory,'watcher.log'),'utf8').includes('private response body'));
+    await delivery.pump();
+    assert.ok(existsSync(join(directory,'ran-works')));
+    assert.equal(posts,0);
+    assert.equal(queue.list().find(item=>item.name==='old-hook')?.method,'webhook');
+    assert.match(queue.hookWarning??'',/removed in Crucible 1\.5\.1, so nothing wakes old-hook\. .*crucible watch unregister/);
+    queue.unregister('old-hook');
+    command('old-hook');
+    assert.equal(queue.hookWarning,undefined);
+    queue.observe(snapshot([hold('H1'),hold('H2')]));
+    await delivery.pump();
+    assert.ok(existsSync(join(directory,'ran-old-hook')));
   } finally {
-    releaseSlow();
     await delivery.stop();
     queue.close();
     server.closeAllConnections();

@@ -11,7 +11,6 @@ const deviceName=/^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])(?
 // All of src/ (or dist/src/), the folder above this module's.
 const localToolDirectory=dirname(dirname(fileURLToPath(import.meta.url)));
 const installedReadDirectories=['src/temporal',rolePromptsDirectory,'skills/worker','skills/superagent','skills/third-party'];
-const predecessorEntries=['run-worker.mjs','worker-startup.mjs','publication-worker.mjs'];
 
 export class ReadScopeError extends Error {
  readonly path:string|undefined;
@@ -134,13 +133,11 @@ export class ReadScope {
    throw new ReadScopeError(cwd,'has changed since the invocation was bound');
   const installation=realLocation(instructionRoot());
   const installedDirectories=installedReadDirectories.map(path=>resolve(installation,path));
-  const forwarders=predecessorEntries.map(entry=>resolve(installation,'experiments/temporal',entry))
-   .filter(path=>lstatSync(path,{throwIfNoEntry:false})?.isFile());
   this.directories=[this.workspace,grants?.instructions??realLocation(instructions),realLocation(localToolDirectory),
    ...installedDirectories,...(grants?.sources?.directories??[])];
   if(grants)this.directories.push(grants.invocation);
   else if(legacyInvocation)this.directories.push(realLocation(legacyInvocation));
-  this.files=[realLocation(process.execPath),...forwarders,...(grants?.providerExecutable?[grants.providerExecutable]:[]),
+  this.files=[realLocation(process.execPath),...(grants?.providerExecutable?[grants.providerExecutable]:[]),
    ...(grants?.sources?.files??[])];
  }
 

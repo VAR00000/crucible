@@ -27,9 +27,10 @@ export function goalCostPolicy(store:Pick<FactoryStore,'project'>,intake:Intake)
 
 /**
  * One line for the Orchestrator's planning turn when a cost budget applies: the limits, the spend so far and what to do when a
- * plan probably needs more (#619). Without a limit there is no line.
+ * plan probably needs more (#619). Without a limit there is no line. A `queued` turn is written before its budget is checked and starts only
+ * once there is room, so a limit that is used up now has been raised, or a new day has begun, by the time it is read (#1121).
  */
-export function planningBudgetLine(store:Pick<FactoryStore,'project'|'filename'>,intake:Intake,at=new Date().toISOString()):string|undefined{
+export function planningBudgetLine(store:Pick<FactoryStore,'project'|'filename'>,intake:Intake,at=new Date().toISOString(),queued=false):string|undefined{
  // The line informs planning; an unreadable budget file or a busy ledger never fails the planning turn.
  let policy:ReturnType<typeof policyFor>;
  try{policy=goalCostPolicy(store,intake);}catch{return;}
@@ -48,10 +49,14 @@ export function planningBudgetLine(store:Pick<FactoryStore,'project'|'filename'>
   const unknown=units.filter(unit=>!known.includes(unit)).map(unit=>unit==='usd'?'unknown dollars':'unknown tokens');
   return [shown,...unknown].filter(Boolean).join(' and ');
  };
+ const full=(limit:{tokens?:number;usd?:number}|undefined,total:NonNullable<typeof spent>['goal']|undefined)=>
+  !!limit&&!!total&&(['tokens','usd'] as const).some(unit=>limit[unit]!==undefined&&total[unit]>=limit[unit]!);
  const lines=[
   ...(policy.goal?[`this goal may spend ${amounts(policy.goal)}; it has used ${used(policy.goal,spent?.goal)} so far.`]:[]),
   ...(policy.projectDay?[`This project may spend ${amounts(policy.projectDay)} per UTC day; ${used(policy.projectDay,spent?.projectDay)} used today.`]:[]),
   ...(policy.machineDay?[`This machine may spend ${amounts(policy.machineDay)} per UTC day; ${used(policy.machineDay,spent?.machineDay)} used today.`]:[]),
+  ...(queued&&(full(policy.goal,spent?.goal)||full(policy.projectDay,spent?.projectDay)||full(policy.machineDay,spent?.machineDay))?
+   ['These amounts are from when the request came in. A limit that reads as used up has made room since, or this turn would not run: do not report it as used up.']:[]),
   ...(policy.goal?.usd!==undefined||policy.projectDay?.usd!==undefined||policy.machineDay?.usd!==undefined?['Dollar amounts are estimated from tokens.']:[]),
  ];
  return 'Cost budget: '+lines.join(' ')+' Plan within what is left. When the plan probably needs more, say so in your reply with a rough '+

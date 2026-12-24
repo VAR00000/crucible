@@ -11,11 +11,10 @@ import {blockedRoots,shortReason} from '../platform/outcome-text.ts';
 import {prototypeDelivery} from '../project/prototype-delivery.ts';
 import {expiredOwnerResponse} from '../contracts/owner-hold.ts';
 import {narrowedTicket,type DecisionRecord,type NarrowedTicket,type Remainder} from '../checks/orchestrator-triage.ts';
-import {acceptanceSection,backfillProjectClosed,checklist,existingOutcomeTicket,openTracker,projectTracker,rerunOutcomeRef,ticketAcceptanceRegistration,ticketIdentity,confirmedTicketRef,
+import {acceptanceSection,checklist,existingOutcomeTicket,openTracker,projectTracker,rerunOutcomeRef,ticketAcceptanceRegistration,ticketIdentity,confirmedTicketRef,
   type AcceptanceItem,type TicketRef,type Tracker} from '../project/tracker.ts';
-import {archivedProjects} from '../project/dashboard-archive.ts';
 import {stateLocation} from '../platform/path-identity.ts';
-import {decisionsAt,retainedTicketReports,retainedTicketVerdict,ticketCriteriaMatchCommit,ticketVerdictInGoal} from './ticket-verdict.ts';
+import {decisionsAt,retainedTicketVerdict,ticketCriteriaMatchCommit,ticketVerdictInGoal} from './ticket-verdict.ts';
 import type {TicketCriterionEvidence} from '../contracts/ticket-need.ts';
 import type {CiReceipt} from '../checks/ci-check.ts';
 import {ciEvidenceText} from '../checks/remote-ci.ts';
@@ -494,63 +493,6 @@ export async function settleObservedTickets(store:FactoryStore,id:string,goal:Ob
     }catch{/* A ticket settlement must leave the other tickets eligible. */}
   }catch{/* Ticket settlement never affects status reporting. */}
   return store.tickets(id);
-}
-
-interface BackfillResult {url:string;ticked?:string[];skipped?:string}
-
-/** Revisit closed tracker tickets with retained delivery evidence, without settling the outcome again. */
-export async function backfillTicketAcceptance(store:FactoryStore,{apply=false,env}:Options & {apply?:boolean}={}):Promise<BackfillResult[]>{
-  const state=stateLocation(store.filename),archived=new Set(archivedProjects(state)),reports=retainedTicketReports(state);
-  const open=new Set(store.projects().map(item=>item.id).filter(id=>!archived.has(id)));
-  const latest=new Map<string,{intake:Intake;binding:TicketBinding;tracker:Tracker;ref:TicketRef}>();
-  for(const intake of store.intakes()){
-    if(!open.has(intake.project))continue;
-    const bindings=store.tickets(intake.id).filter(binding=>binding.ticket);
-    if(!bindings.length)continue;
-    const tracker=trackerFor(store,intake,{env});
-    if(!tracker)continue;
-    for(const binding of bindings){
-      const ref=await confirmedTicketRef(tracker,binding.ticket!);
-      const identity=ref&&ticketIdentity(tracker,ref);
-      if(ref&&identity)latest.set(identity,{intake,binding,tracker,ref});
-    }
-  }
-  const results:BackfillResult[]=[];
-  for(const [identity,{intake,binding,tracker,ref}] of latest){
-    const {settlement}=binding,{url}=ref;
-    if(settlement?.outcome!=='Delivered'||settlement.pending||!settlement.closed||!acceptsChecklist(tracker,binding))continue;
-    const run=intake.temporalAdmission?.runId,report=run?reports[run]?.value:undefined;
-    const receipt=report&&report.runId===run&&report.status!=='RUNNING'&&Array.isArray(report.receipts)
-      ?report.receipts.find(item=>item?.key===binding.outcome&&item.status==='Delivered'):undefined;
-    const decisions=decisionsForDelivery(state,binding.ticket!.url,settlement.at,receipt?.narrowed);
-    const verdict=retainedTicketVerdict(store.filename,intake,binding.outcome,decisions,
-      {directory:settlement.evidenceDirectory??receipt?.evidenceDirectory,commit:settlement.verifiedCandidate??settlement.commit});
-    if(!verdict?.met){results.push({url,skipped:'No retained per-criterion delivery evidence.'});continue;}
-    const {reviewed,changed,verified}=acceptanceItems(intake,binding.outcome,{outcome:'Delivered',...verdict,decisions},project(store,intake));
-    if(!verified||!reviewed.some(item=>item.met)){results.push({url,skipped:'No unchanged criterion was verified.'});continue;}
-    const canWrite=()=>!archivedProjects(state).includes(intake.project)&&store.projects().some(item=>item.id===intake.project);
-    try{
-      const update=await tracker.markAcceptance(ref,reviewed,{...writtenAcceptance(binding),apply,closed:true,canWrite});
-      if(!update.ok){results.push({url,skipped:update.reason});continue;}
-      const {ticked,complete,conflict,repeated}=update.value;
-      if(conflict){
-        const detail=[conflict,repeated?.length?repeatedNote(repeated):''].filter(Boolean).join(' ');
-        if(!apply){results.push({url,skipped:detail});continue;}
-        const commented=await tracker.comment(ref,'Crucible acceptance backfill for commit '+(settlement.commit??verdict.commit)+'.'+
-          acceptanceText(reviewed,true,changed,conflict,repeated),()=>{
-            const claim=store.claimBackfillComment(identity,canWrite);
-            if(claim==='closed')return backfillProjectClosed;
-            if(claim==='recorded')return 'A backfill comment has already been attempted.';
-          });
-        const skipped=commented.ok?detail+' Review results were posted as a comment.'
-          :commented.reason===backfillProjectClosed?commented.reason:detail+' '+commented.reason;
-        results.push({url,skipped});
-      }else if(repeated?.length)results.push({url,ticked,skipped:repeatedNote(repeated)});
-      else if(ticked.length)results.push({url,ticked});
-      else if(!complete)results.push({url,skipped:'No uniquely matching unchecked acceptance item.'});
-    }catch(error){results.push({url,skipped:String(error)});}
-  }
-  return results;
 }
 
 /** A resumed Activity may see its claim again after the tracker accepted the comment. */

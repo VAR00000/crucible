@@ -13,7 +13,7 @@ import {GitDelivery,KeepWorktreeError,UncommittedChangesError} from '../project/
 import {insidePath,samePath} from '../platform/path-identity.ts';
 import {removeOwnedDirectory} from '../platform/remove-owned-directory.ts';
 import {releaseBackupDirectory} from '../platform/release.ts';
-import type {FactoryStore,Intake,Job} from '../store.ts';
+import {unansweredPlannerChat,type FactoryStore,type Intake,type Job} from '../store.ts';
 import {ticketLedgerName} from '../work/ticket-verdict.ts';
 
 const settledPhases=['Delivered','Completed','Contributed','Cancelled'];
@@ -133,8 +133,8 @@ export async function removalGoals(store:FactoryStore,intakes:Intake[],finished=
     // Idle: a conversation or draft, or a goal of the legacy runner.
     const jobs=[...new Set([intake.job,...intake.jobs??[]].filter((id):id is string=>!!id))].flatMap(id=>{try{return [store.get(id)];}catch{return [];}});
     if(jobs.some(job=>!settledPhases.includes(job.phase)||job.invocation||job.control)){add('running',cancel);continue;}
+    if(unansweredPlannerChat(intake)){add('draft',discard);continue;}
     if(intake.pending||intake.invocation){add('planning',cancel);continue;}
-    if(intake.native?.owner&&!intake.native.owner.retiring&&intake.messages.length){add('planning',cancel);continue;}
     if(intake.messages.at(-1)?.role==='assistant'&&!jobs.length||intake.ready||intake.start){add('draft',discard);continue;}
     add('finished');
   }

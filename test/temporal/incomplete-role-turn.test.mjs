@@ -228,7 +228,9 @@ for(const [name,vanishLimit,concurrency,holdPause,dependent] of [['two vanished 
             const down=await handle.executeUpdate('setAssignmentPaused',{args:[{paused:true,expectedRevision:control.controlRevision}]});
             await handle.executeUpdate('setAssignmentPaused',{args:[{paused:false,expectedRevision:down.controlRevision}]});
           }
-          await ticket.executeUpdate('answerHold',{args:[{hold:report.needs.id,answer:'A1',expectedRevision:report.controlRevision}]}).then(()=>answers++,()=>{});
+          await ticket.executeUpdate('answerHold',{args:[{hold:report.needs.id,answer:'A1',expectedRevision:report.controlRevision,
+            // A superagent's answer names what it chose: the label here, because the answer amends nothing (#1190).
+            ...(dependent?{superagentDecision:ask.suggestions[0].label}:{})}]}).then(()=>answers++,()=>{});
         }
       }
       const goal=await handle.result();

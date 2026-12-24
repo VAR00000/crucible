@@ -10,7 +10,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {checkDashboardCredentials,dashboardCredentials,dashboardNotificationsFile,ownerKey} from '../src/platform/dashboard-auth.ts';
 import {GitDelivery} from '../src/project/git.ts';
 import {inspectOwnerNotifications,OwnerNotifications} from '../src/superagent/owner-notifications.ts';
-import {rememberState} from '../src/project/startup.ts';
+import {rememberState} from './remembered-state.ts';
 import {runSuperagentDecision} from '../src/superagent/superagent-actions.ts';
 import {FactoryStore} from '../src/store.ts';
 import {hashSuperagentToken,type Decision} from '../src/superagent/superagent-queue.ts';
@@ -84,9 +84,9 @@ test('hold operations durably settle both deadlines before acting',async t=>{
           finally{clock.mock.restore();}
         },
       };
-      if(['assertClaim','release','beginDecision','assertAttempt'].includes(entry))
+      // The session that claimed the hold in time renews its lapsed claim, so the owner's late answer still goes through (#1144).
+      if(entry==='assertAttempt'||deadline==='Pick-up'&&['assertClaim','release','beginDecision'].includes(entry))
         assert.throws(operations[entry],/Claim this event/);
-      else if(deadline==='Pick-up'&&entry==='claim')assert.throws(operations.claim,/Pick-up deadline missed/);
       else operations[entry]();
       const related=()=>queue.wakeEventsAfter(cursor).events.filter(row=>row.kind==='escalation');
       assert.equal(related().length,1,'the operation durably recorded the escalation before the detector tick');
@@ -95,7 +95,7 @@ test('hold operations durably settle both deadlines before acting',async t=>{
       assert.equal(mark()?.escalation,`${deadline} deadline missed.`);
       pushes.observe(queue);
       assert.equal((await pushes.deliver()).sent,1);
-      if(deadline==='Handling'&&entry==='claim')
+      if(entry==='claim')
         for(let retry=0;retry<3;retry++)superagents.claim(id,actor,now+=60_000);
       queue.tickSuperagent(now+=60_000);
       pushes.observe(queue);
@@ -974,7 +974,8 @@ for(const resolution of ['completed','overdue','explicit','detector offline','la
       assert.equal(sent.length,0);
       if(resolution==='late claim'){
         now+=10_001;
-        assert.throws(()=>queue.superagents.claim(id,actor,now),/Pick-up deadline missed/i);
+        // The late claim holds, so the owner's answer can go through the chat, and the owner still hears of the miss once (#1144).
+        assert.equal(queue.superagents.claim(id,actor,now).name,actor.name);
         store.observe(queue);
         assert.equal((await store.deliver()).sent,1);
         assert.equal(sent[0]?.body,'Pick-up deadline missed. (#13)');

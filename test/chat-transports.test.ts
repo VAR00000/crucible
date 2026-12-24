@@ -9,7 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {test,type TestContext} from 'node:test';
 import {chatMarked,chatSessionIds} from '../src/contracts/chat-cli.ts';
 import {codexChatSender,codexQueueReceipt} from '../src/superagent/codex-chat.ts';
-import {allowCopilotChat,copilotChatExtension,copilotChatRoot,copilotChatSender,copilotLiveSessions,deliverCopilotInbox,drainCopilotInbox,
+import {allowCopilotChat,copilotChatExtension,copilotChatRoot,copilotChatSender,copilotLiveSessions,deliverCopilotInbox,
   installCopilotChatExtension} from '../src/superagent/copilot-chat.ts';
 import {chatSessionRun} from '../src/superagent/superagent-cli.ts';
 import {hashSuperagentToken,superagentDefaults,type SuperagentTool} from '../src/superagent/superagent-queue.ts';
@@ -107,22 +107,23 @@ test('a Copilot chat retry waits for the request the extension already took inst
   assert.deepEqual(readdirSync(inbox),[]);
 });
 
-test('a Copilot inbox request is sent once, answered, and cancelled when nobody takes it (#779, #786)',async t=>{
+test('a Copilot inbox request returns the answer of the extension, and is cancelled when nobody takes it (#779, #786)',async t=>{
   const inbox=join(scratch(t,'crucible-copilot-inbox-'),'inbox');
-  const sent:unknown[]=[];
-  const id=randomUUID(),pending=deliverCopilotInbox(inbox,id,'hello',AbortSignal.timeout(5_000),10);
-  await delay(50);
-  await drainCopilotInbox(inbox,async request=>{sent.push(request);return 'message-1';});
-  await drainCopilotInbox(inbox,async request=>{sent.push(request);return 'message-2';});
-  assert.deepEqual(await pending,{sent:true,message:'message-1'});
-  assert.deepEqual(sent,[{id,text:'hello'}]);
-  const refused=deliverCopilotInbox(inbox,randomUUID(),'hello',AbortSignal.timeout(5_000),10);
-  await delay(50);
-  await drainCopilotInbox(inbox,async()=>{throw Error('Session is busy');});
-  assert.deepEqual(await refused,{sent:false,error:'Session is busy'});
+  /** Takes the waiting request and answers it, as the chat extension does. */
+  const answer=async(id:string,result:unknown)=>{
+    while(!existsSync(join(inbox,id+'.json')))await delay(10);
+    const request=JSON.parse(readFileSync(join(inbox,id+'.json'),'utf8'));
+    renameSync(join(inbox,id+'.json'),join(inbox,id+'.taken'));
+    writeFileSync(join(inbox,id+'.result.json'),JSON.stringify(result));rmSync(join(inbox,id+'.taken'));
+    return request;
+  };
+  for(const result of [{sent:true,message:'message-1'},{sent:false,error:'Session is busy'}]){
+    const id=randomUUID(),pending=deliverCopilotInbox(inbox,id,'hello',AbortSignal.timeout(5_000),10);
+    assert.deepEqual(await answer(id,result),{id,text:'hello'});
+    assert.deepEqual(await pending,result);
+  }
   // A request nobody took before the sender gave up is withdrawn, so it can never arrive later.
   assert.deepEqual(await deliverCopilotInbox(inbox,randomUUID(),'late',AbortSignal.timeout(100),10),{cancelled:true});
-  await drainCopilotInbox(inbox,async()=>{throw Error('A withdrawn request was sent');});
   assert.deepEqual(readdirSync(inbox),[]);
 });
 

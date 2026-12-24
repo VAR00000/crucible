@@ -16,9 +16,17 @@ type CheckResult={name:string;exitCode:number|null;error?:string;failure?:string
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const resultKey=(check:CheckCommand,timeout:number)=>digest(check.mutation||check.kind==='affected'?[check,checkBudget(check,timeout),'delivery-environment']:[check,checkBudget(check,timeout)]);
 
+// Results are written one by one after their check ran, so no project waits while another one's checks run (#1077).
+const createTable='CREATE TABLE IF NOT EXISTS check_result (project TEXT NOT NULL, check_key TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY (project,check_key))';
+const saveResult='INSERT OR REPLACE INTO check_result (project,check_key,result) VALUES (?,?,?)';
+function named(error:unknown):unknown{
+  return (((error as {errcode?:number}|undefined)?.errcode??0)&255)===5
+    ?Error('Another Crucible command is saving check results. Run this command again in a moment.',{cause:error}):error;
+}
+
 /**
  * Setup feedback for an owner-approved check policy. Delivery still requires Runner evidence.
- * Each check's result is cached under its own command and budget, so saving one more check runs only that check.
+ * Each check's result is cached under its own command and budget, so `verify` runs only new checks and those that failed.
  * Without `verify`, nothing runs; a check without a recorded result is reported in `unverified`.
  */
 export function setupCheckResults(state:string,repo:string,file:string,checks:CheckCommand[],timeout:number,verify:boolean):
@@ -33,20 +41,19 @@ export function setupCheckResults(state:string,repo:string,file:string,checks:Ch
     assertNotFactoryRepository(repo,undefined,false,state);
     mkdirSync(state,{recursive:true});
   }else if(!existsSync(path))return unverified();
-  const db=new DatabaseSync(path,{readOnly:!verify,timeout:1000});
+  const db=new DatabaseSync(path,{readOnly:!verify,timeout:verify?5000:1000});
   try{
-    if(verify){
-      db.exec('BEGIN IMMEDIATE');
-      db.exec('CREATE TABLE IF NOT EXISTS check_result (project TEXT NOT NULL, check_key TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY (project,check_key))');
-    }else if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='check_result'").get())return unverified();
+    if(verify)db.exec(createTable);
+    else if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='check_result'").get())return unverified();
     const read=db.prepare('SELECT result FROM check_result WHERE project=? AND check_key=?');
     const saved=keys.map(key=>read.get(project,key));
     const env=verify?projectGitEnvironment():undefined;
-    const write=verify?db.prepare('INSERT OR REPLACE INTO check_result (project,check_key,result) VALUES (?,?,?)'):undefined;
+    const write=verify?db.prepare(saveResult):undefined;
     const results:CheckResult[]=[],missing:string[]=[];
     checks.forEach((check,index)=>{
-      const row=saved[index];
-      if(row){results.push({...JSON.parse(String(row.result)) as CheckResult,name:check.name});return;}
+      const row=saved[index],known=row&&{...JSON.parse(String(row.result)) as CheckResult,name:check.name};
+      // A pass is kept. A failure runs again when asked, because its repair is usually in the project and not in the command.
+      if(known&&(!verify||check.environment||known.exitCode===0&&!known.failure)){results.push(known);return;}
       // An environment check reaches a real environment: setup never runs it; the Runner does at delivery (#615).
       if(!verify||check.environment){missing.push(check.name);return;}
       // The environment a delivery gives the check (invocation-worker.ts), with no candidate: nothing changed, so a mutation command
@@ -71,12 +78,9 @@ export function setupCheckResults(state:string,repo:string,file:string,checks:Ch
       write!.run(project,keys[index]!,JSON.stringify(outcome));
       results.push(outcome);
     });
-    if(verify)db.exec('COMMIT');
     return {results,unverified:missing};
-  }catch(error){
-    if(verify&&db.isTransaction)db.exec('ROLLBACK');
-    throw error;
-  }finally{db.close();}
+  }catch(error){throw named(error);}
+  finally{db.close();}
 }
 
 /** Records observed results for checks, as a verification run would. Used for runs observed outside setup status. */
@@ -84,13 +88,14 @@ export function recordSetupCheckResults(state:string,repo:string,file:string,che
   results:{name:string;exitCode:number|null}[]){
   const project=digest([canonicalPath(repo),canonicalPath(file)]);
   mkdirSync(state,{recursive:true});
-  const db=new DatabaseSync(join(state,'setup-checks.sqlite'),{timeout:1000});
+  const db=new DatabaseSync(join(state,'setup-checks.sqlite'),{timeout:5000});
   try{
-    db.exec('CREATE TABLE IF NOT EXISTS check_result (project TEXT NOT NULL, check_key TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY (project,check_key))');
-    const write=db.prepare('INSERT OR REPLACE INTO check_result (project,check_key,result) VALUES (?,?,?)');
+    db.exec(createTable);
+    const write=db.prepare(saveResult);
     for(const check of checks){
       const result=results.find(item=>item.name===check.name);
       if(result)write.run(project,resultKey(check,timeout),JSON.stringify(result));
     }
-  }finally{db.close();}
+  }catch(error){throw named(error);}
+  finally{db.close();}
 }
