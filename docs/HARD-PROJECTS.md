@@ -2,16 +2,18 @@
 
 [Back to README](../README.md#tested-on-hard-projects)
 
-When Crucible says "Delivered" on something really hard, is it true? To find out, it builds three difficult projects, each three times from the same start. Then its results are graded with checks that it never saw. Eight of the nine runs are graded so far. The last one is added here when it finishes, failures included.
+When Crucible says "Delivered" on something really hard, is it true? To find out, it builds three difficult projects, each three times from the same start. Then its results are graded with checks that it never saw.
 
 <p><picture>
   <source media="(max-width: 600px)" srcset="images/hard-projects/nine-runs-phone.svg">
   <img src="images/hard-projects/nine-runs.svg" alt="Three dials, one per project, each with three rings, one per run. A ring has a piece for every area of the request, lit when all hidden checks in it passed.">
 </picture></p>
 
+**The result:** in all nine runs, every hidden check passed. All 102 tickets were delivered, and all 114 areas were right. That is not the same as perfect. Longer searches afterwards found five bugs in the spreadsheets, and in four of the nine runs a reminder to look helped to find a problem. [What went wrong](#what-went-wrong) has the details.
+
 ## How a run works
 
-- **One written request.** Each project starts from one to three pages of requirements, handed over in one message to a superagent chat. The owner is away: nobody answers questions or helps. When nothing has changed for 30 to 60 minutes, the chat gets a reminder to look.
+- **One written request.** Each project starts from one to three pages of requirements, handed over in one message to a superagent chat. The owner is away: nobody answers questions or helps. When nothing has changed for 30 minutes or longer, the chat gets a reminder to look.
 - **Sonnet builds, Opus reviews.** Both run at medium effort, with Crucible's normal settings, on the canary v1.5.0-canary.20261223.
 - **The power goes out.** During every run, every program is killed for ten minutes. The work has to go on by itself.
 - **The owner wants one thing more.** While the work is under way, a change request arrives.
@@ -123,6 +125,15 @@ The review of the whole request sent it back once. It had found a real bug befor
 
 Review sent back three tickets, each for a real fault. A longer search on the finished database, with 720 random databases compared with SQLite, 150 kills and 4,800 simulated crashes, found nothing wrong.
 
+**The third run** cut the work into 20 tickets and took the longest: all 223 checks right after 12.1 hours. During the last ticket, the builder saw that sorting by hundreds of columns ignored the time limit and took up to 1.3 GB of memory, and called it fine. The superagent noticed that when it got a reminder to look, and had it repaired. After the delivery it compared about 28,000 statements with SQLite by itself, found small differences and had those fixed as well.
+
+<p><picture>
+  <source media="(max-width: 600px)" srcset="images/hard-projects/tickets-tarn-3-phone.svg">
+  <img src="images/hard-projects/tickets-tarn-3.svg" alt="The 20 tickets of the third SQL database run on a time line of twelve hours, with building, review, the six times that review sent work back, the power cut and a usage limit">
+</picture></p>
+
+The same longer search as in the second run found nothing wrong in this database either.
+
 ## A shared spreadsheet that works offline
 
 Like a small Google Sheets: several people edit at once, also without a connection, with formulas, undo and view-only users. No library for shared editing, formulas or grids was allowed.
@@ -172,35 +183,34 @@ This is where the time of that run went:
 
 ## All nine runs
 
-| Run | Tickets delivered | Areas right | Hidden checks passed | Sent back by review | Time | Tokens |
+| Run | Tickets delivered | Areas right | Hidden checks passed | Sent back by review | Time | Tokens, at least |
 | --- | --- | --- | --- | --- | --- | --- |
 | Acorn 1 | 3 of 3 | 12 of 12 | 4,171 of 4,171 | 0 | 2.6 hours | 25.9 million, about $11 |
 | Acorn 2 | 4 of 4 | 12 of 12 | 4,171 of 4,171 | 1 | 12.5 hours | 65.0 million, about $20 |
 | Acorn 3 | 6 of 6 | 12 of 12 | 4,171 of 4,171 | 0 | 8.4 hours | 49.3 million, about $17 |
 | SQL database 1 | 14 of 14 | 12 of 12 | 223 of 223 | 1 | 6.7 hours | 75.2 million, about $41 |
 | SQL database 2 | 18 of 18 | 12 of 12 | 223 of 223 | 3 | 11.5 hours | 130.2 million, about $66 |
-| SQL database 3 | running | | | | | |
+| SQL database 3 | 20 of 20 | 12 of 12 | 223 of 223 | 6 | 12.1 hours | 165.4 million, about $72 |
 | Shared spreadsheet 1 | 12 of 12 | 14 of 14, one bug found later | 378 of 378 | 6 | 6.6 hours | 72.0 million, about $38 |
 | Shared spreadsheet 2 | 12 of 12 | 14 of 14, three small bugs found later | 378 of 378 | 7 | 6.2 hours | 74.3 million, about $44 |
 | Shared spreadsheet 3 | 13 of 13 | 14 of 14, one bug found later | 378 of 378 | 5 | 6.9 hours | 84.1 million, about $45 |
 
-The time runs from the request to the last delivery, with the power cut and the wait for the usage limit. The dollar figure is Crucible's estimate at list prices.
+The time runs from the request to the last delivery, with the power cut and the wait for the usage limit. The dollar figure is Crucible's estimate at list prices. The tokens and dollars are lower bounds, because Crucible counted too few tokens for some agents. In the three database runs, at least 5, 3 and 28 million are missing. We have not checked the other runs.
 
 ## What went wrong
 
-So far, with eight of the nine runs graded:
+No area failed its hidden checks. These things went wrong all the same:
 
-- **Known bugs that nobody passed on.** In all three spreadsheet runs, the reviewer's notes about the bugs above did not reach the superagent, so it reported that nothing was missing. The next version, 1.5.1, passes such notes on.
+- **Known bugs that nobody passed on.** In all three spreadsheet runs, the reviewer's notes about the bugs above did not reach the superagent, so it reported that nothing was missing. Version 1.5.1 passes such notes on.
 - **Lost work that looked busy.** This is the ticket of the second SQL database run that is described above. Crucible started it again and again without success and told nobody. Without the reminder, the run would not have finished. Pausing the work did not help either. In 1.5.1 such a ticket starts again by itself, and it asks the owner when that keeps failing.
 - **A test that hung.** In the third spreadsheet run, a test that the builder had written badly stopped Crucible's own check for half an hour. The superagent found the cause when it got its reminder, and had the test corrected. Without the reminder, Crucible would have reported it after 45 minutes.
+- **One ticket at a time for too long.** In the third SQL database run, Crucible kept to one ticket at a time after a busy minute, although there was room for more. A finished ticket waited more than half an hour only to be merged. Version 1.5.1 fixes this.
 - **A limit met by a trick.** In the second Acorn run, the builder changed how the finished file is made, so that comments were cut from it. That hid that the file was too large. The superagent noticed it when it got a reminder to look, and had it undone. We do not know whether the review would have caught it. In 1.5.1 the reviewer must approve every such change to how a project is built or tested.
 - **Hours spent on speed.** The same Acorn run needed four rounds of repair to meet the limits for speed and size, before any review. Its last ticket then spent an hour and a half on a limit that it missed by less than the test machine can measure.
 - **A review that did not start again by itself.** In the first SQL database run, the account's usage limit and then a stop of the whole machine hit during the last review of the whole request. The builders go on by themselves after that. This review asked the owner instead, although there was nothing to decide, and the superagent chat had to start it again. In 1.5.1 it starts by itself.
 - **Agents that could not stop their own hung commands.** In the first spreadsheet run, four finished reviews waited about ten minutes each for a command that the reviewer itself wanted to end, about 45 minutes in all. The result was not affected. In 1.5.1 they can stop them. In the third spreadsheet run, about ten commands hung for five to ten minutes each. That was another cause, a hung test that the builder itself waits for, and 1.5.1 does not solve it yet.
-- **Mistakes in our own checks.** As first written, 40 of 218 checks failed for the first database, 2 of 218 for the second, 7 of 378 for the first spreadsheet, 2 of 378 for the second spreadsheet and 2 of 4,086 for Acorn. They asked for things that the request does not list, most of them one option for indexes, which the database rightly refused. Every correction was compared with the request, and the whole result was graded again.
-- **The usage limit.** The account has reached it four times so far, and the test machines were stopped at the same time. We started them again after the reset. The first time cost the runs that were under way about 25 minutes, the second time about two and a half hours, the third time about an hour and a half, the fourth time about 20 minutes. Apart from the review above, they went on by themselves where they had stopped.
-
-The full list, with every failed area, follows when all nine runs are graded.
+- **Mistakes in our own checks.** As first written, 40 of 218 checks failed for the first database, 2 of 218 for the second, 1 of 218 for the third, 7 of 378 for the first spreadsheet, 2 of 378 for the second spreadsheet and 2 of 4,086 for Acorn. They asked for things that the request does not list, most of them one option for indexes, which the database rightly refused. Every correction was compared with the request, and the whole result was graded again.
+- **The usage limit.** The account reached it four times, and the test machines were stopped at the same time. We started them again after the reset. The first time cost the runs that were under way about 25 minutes, the second time about two and a half hours, the third time about an hour and a half, the fourth time about 20 minutes. Apart from the review above, they went on by themselves where they had stopped.
 
 ## What this does not show
 
