@@ -49,7 +49,7 @@ There is much more, such as phone notifications, architecture rules, issue track
 
 ## Tested on hard projects
 
-Crucible gets three difficult projects to build, three times each, and loses power in the middle of every run. Then the result is graded with checks it never saw. Three of the nine runs are graded so far.
+Crucible gets three difficult projects to build, three times each, and loses power in the middle of every run. Then the result is graded with checks it never saw. Four of the nine runs are graded so far.
 
 <p><picture>
   <source media="(max-width: 600px)" srcset="docs/images/hard-projects/nine-runs-phone.svg">
