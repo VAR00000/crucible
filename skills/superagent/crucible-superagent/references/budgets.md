@@ -16,7 +16,7 @@ With a limit set, the Orchestrator's planning turn names the limit and the spend
 
 ## At 80 % and at the limit
 
-At 80 % of a limit the dashboard shows a warning that names the request, and watchers get a banner event. A request's own warning goes when the request ends. At the limit no new agent turn starts in that scope; running turns finish, and the goal is held for the owner under Needs you (**Cost budget reached**) with the spend so far and the reason. You get a `needs-owner` event for it; it has no answer to give, only the two ways out below.
+At 80 % of a limit the dashboard shows a warning that names the request, and watchers get a banner event. A request's own warning goes when the request ends. At the limit no new agent turn starts in that scope; running turns finish, and the goal is held for the owner under Needs you (**Cost budget reached**) with the spend so far and the reason. You get a `needs-owner` event for it; it has no answer to give, only the two ways out below. A `crucible intake` whose planning turn is held ends at once with the reason in `need`: the request is saved, so do not send it again.
 
 When you report a budget hold, name the recorded spend, the usage-unknown runs and the in-flight runs, and offer the owner two ways out:
 

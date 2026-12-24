@@ -5,7 +5,7 @@ import {mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
-import {captureInstructions,engineeringGuidance,nativeAgentPrompt} from '../src/contracts/engineering-skills.ts';
+import {captureInstructions,engineeringGuidance} from '../src/contracts/engineering-skills.ts';
 import {validateIntakeReply,validatePlan} from '../src/work/planning.ts';
 
 test('the Orchestrator roles and the Verifier profile receive the captured planning Stop Ladder alongside the full pinned skill',()=>{
@@ -17,11 +17,11 @@ test('the Orchestrator roles and the Verifier profile receive the captured plann
     assert.ok(prompt.includes(policy),role+' must apply planning policy before publishing a plan');
     assert.ok(prompt.includes(skill),role+' must have complete Stop That Shit guidance');
   }
-  // The Orchestrator profiles receive the plan-time scope rules in the planning contract's own wording, once.
+  // The Orchestrator profile receives the plan-time scope rules in the planning contract's own wording, once.
   const contract=readFileSync(join(snapshot.directory,'roles/planning.md'),'utf8');
   const scope=contract.slice(contract.indexOf('## Scope\n'),contract.indexOf('\n## Notes and communication')).trim();
   assert.match(scope,/Check the plan once:[\s\S]*traces to the request, an existing contract, an observed problem or a concrete material risk[\s\S]*Never drop a requested feature[\s\S]*Add no planning round, research, reviewer or approval to certify simplicity/);
-  for(const prompt of [nativeAgentPrompt(snapshot),engineeringGuidance('intake',snapshot,{embed:[]}).prompt]){
+  for(const prompt of [engineeringGuidance('intake',snapshot,{embed:[]}).prompt]){
     assert.equal(prompt.split(scope).length,2,'An Orchestrator profile carries the scope rules exactly once');
     assert.ok(!prompt.includes(policy)&&!prompt.includes(skill));
   }
@@ -61,25 +61,21 @@ test('planning keeps acceptance light and diagnoses repeated rejections before d
   assert.match(running,/The answer, a scope change and a Re-check are the owner's decisions, never yours/);
   assert.match(running,/Never bypass a failed required check, a real defect, the independent review, an explicit pause or preserved user work/);
   const snapshot=captureInstructions(mkdtempSync(join(tmpdir(),'hf-running-goal-')));
-  for(const prompt of [nativeAgentPrompt(snapshot),engineeringGuidance('intake',snapshot,{embed:[]}).prompt]){
+  for(const prompt of [engineeringGuidance('intake',snapshot,{embed:[]}).prompt]){
     assert.ok(prompt.includes(running.trim()));
     assert.doesNotMatch(prompt,/Stop Ladder diagnosis|BLOCKER|SPECULATIVE|narrowing triage|Still needed\?/);
   }
 });
 
-test('the controlled and native Orchestrators receive the plan JSON shapes up front',async()=>{
-  const {planSchema}=await import('../src/frontend/native-tools.ts');
+test('the Orchestrator receives the plan JSON shapes up front',()=>{
   const shapes=[
     'dependencies:[{on:"<key>",reason:"needs <key>\'s code: <what> | edits the same files: <paths>"}]',
     'inputs:[{input,accepted,otherwise}]',
     'team:[{slice,files:[…],acceptance:[…]}]',
   ];
-  // One copy: the planning contract, whose sections the native Orchestrator receives.
-  for(const [role,prompt] of [['controlled',readFileSync(resolve('prompts/roles/planning.md'),'utf8')],['native',engineeringGuidance('native').prompt]] as const){
-    for(const shape of shapes)assert.equal(prompt.split(shape).length,2,role+' needs '+shape+' once');
-    assert.match(prompt,/inputs.*only.*parses or validates external input/i);
-  }
-  for(const shape of shapes)assert.ok(JSON.stringify(planSchema).includes(JSON.stringify(shape).slice(1,-1)),shape);
+  const prompt=readFileSync(resolve('prompts/roles/planning.md'),'utf8');
+  for(const shape of shapes)assert.equal(prompt.split(shape).length,2,shape+' once');
+  assert.match(prompt,/inputs.*only.*parses or validates external input/i);
 });
 
 test('a redundant duplicate outcome is rejected before intake can delegate its plan',()=>{
@@ -160,7 +156,7 @@ test('a capture taken before the Orchestrator contracts keeps its original compo
   const snapshot=captureInstructions(mkdtempSync(join(tmpdir(),'hf-legacy-orchestrator-')));
   const manifestPath=join(snapshot.directory,'instructions.json'),profilesPath=join(snapshot.directory,'profiles.json');
   const profiles=JSON.parse(readFileSync(profilesPath,'utf8'));
-  for(const role of ['intake','native']){
+  for(const role of ['intake']){
     delete profiles[role].ownRules;delete profiles[role].planning;
     profiles[role].embedded=['grill-with-docs','grilling','domain-modeling','architecture'];
     profiles[role].references=profiles[role].references.filter((name:string)=>!profiles[role].embedded.includes(name));
@@ -172,14 +168,9 @@ test('a capture taken before the Orchestrator contracts keeps its original compo
   writeFileSync(manifestPath,JSON.stringify(manifest));
   const legacy={directory:snapshot.directory,revision:sha(JSON.stringify(manifest.files))};
   const read=(path:string)=>readFileSync(join(legacy.directory,path),'utf8');
-  const native=nativeAgentPrompt(legacy),guidance=engineeringGuidance('intake',legacy,{embed:[]});
-  assert.ok(native.startsWith('Bundled intake workflow:\n'));
-  assert.ok(native.endsWith(read('roles/native-orchestrator.md')));
-  for(const prompt of [native,guidance.prompt]){
-    for(const path of ['roles/planning-scope.md','vendor/stop-that-shit/skills/stop-that-shit/SKILL.md','roles/engineering-intake.md','roles/execution-waits.md','roles/engineering-quality.md'])
-      assert.ok(prompt.includes(read(path)),path);
-    assert.match(prompt,/### grilling\nSource: /,'The methods stay embedded');
-  }
-  assert.ok(native.includes(read('roles/engineering-operations.md')));
+  const guidance=engineeringGuidance('intake',legacy,{embed:[]});
+  for(const path of ['roles/planning-scope.md','vendor/stop-that-shit/skills/stop-that-shit/SKILL.md','roles/engineering-intake.md','roles/execution-waits.md','roles/engineering-quality.md'])
+    assert.ok(guidance.prompt.includes(read(path)),path);
+  assert.match(guidance.prompt,/### grilling\nSource: /,'The methods stay embedded');
   assert.equal(guidance.contractFirst,undefined);
 });

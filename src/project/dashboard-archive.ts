@@ -20,7 +20,7 @@ export function setArchived(state:string,project:string,archived:boolean):boolea
   const next = archived ? [...current,project] : current.filter(item=>item!==project);
   mkdirSync(join(state,'dashboard'),{recursive:true});
   const temporary = archiveFile(state)+'.'+process.pid+'.tmp';
-  writeFileSync(temporary,JSON.stringify({version:1,archived:next},null,2));
+  writeFileSync(temporary,JSON.stringify({version:1,archived:next},null,2),{flush:true});
   renameSync(temporary,archiveFile(state));
   return true;
 }

@@ -380,7 +380,10 @@ export function week(run){
       await owner(['cancel','--intake',id],'cancel again');
       await driveUntil(['again'],ended,10*60_000);
       await capture('cancelled (day 6)');
-      await owner(['run','--intake',id],'run again');
+      // Nothing brings a cancelled request back, and the command says so (#1131). The owner sends it again.
+      const rerun=await cli(['run','--intake',id]);
+      if(rerun.status===0||!/was cancelled at .*Send it as a new request/.test(rerun.stderr))finding(`crucible run on the cancelled request again answered: ${rerun.stdout}${rerun.stderr}`);
+      await intake('again','Add sign(x) to src/math.mjs with a node:test test: -1, 0 or 1.');
     }
     await driveUntil(['celsius','later','prototype','branch','trio','again'],ended,60*60_000);
     await math('celsius','toCelsius(100)===37.78','toCelsius');

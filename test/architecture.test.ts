@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
 import {architectureRules,architectureRulesLine,recordedArchitecture} from '../src/checks/architecture.ts';
-import {captureInstructions,engineeringGuidance,engineeringMethods,installNativeSkills,nativeAgentPrompt,nativeSkillRoot} from '../src/contracts/engineering-skills.ts';
+import {captureInstructions,engineeringGuidance,engineeringMethods,installNativeSkills,nativeSkillRoot} from '../src/contracts/engineering-skills.ts';
 import {copilotCommand,copilotIntakeCommand} from '../src/agents/copilot.ts';
 import {FactoryStore} from '../src/store.ts';
 import {loadProject} from '../src/project/project.ts';
@@ -21,8 +21,8 @@ test('the factory-owned architecture skill and its profiles are in the catalogue
     'Codex discovers the captured skills root, so the skill is there with its exact bytes');
   const plugin=join(root,'plugin');installNativeSkills(plugin,snapshot);
   assert.ok(existsSync(join(plugin,'skills/architecture/SKILL.md')),'Copilot and Claude plugin staging carries the skill');
-  // The native Orchestrator and the planning turn can run the route: both embed the method from its exact captured source.
-  for(const prompt of [nativeAgentPrompt(snapshot),engineeringMethods('intake',snapshot,{embed:['architecture']}).prompt]){
+  // The planning turn can run the route: it embeds the method from its exact captured source.
+  for(const prompt of [engineeringMethods('intake',snapshot,{embed:['architecture']}).prompt]){
     assert.match(prompt,/### architecture\nSource: [^\n]+\/skills\/architecture\/SKILL\.md\n/,'Both planning paths name the exact source');
     assert.ok(prompt.includes('## 2. Choose the stack and its idiom'),'The method is embedded in full, not left to an optional read');
   }
@@ -46,7 +46,7 @@ test('the generic method understands first, answers the stack questions from pri
     [/only what its dependents need/,'a lean foundation'],[/provable independently is its own ticket/,'independent proofs split off']] as const)
     assert.match(skill,rule,lesson);
   assert.doesNotMatch(skill,/profile/i);
-  // The planning contract is the one copy; the native Orchestrator receives its sections.
+  // The planning contract is the one copy.
   const intake=readFileSync(resolve('prompts/roles/planning.md'),'utf8');
   assert.match(intake,/keep the invariant and adjust the request, or change the decision/);
   assert.match(intake,/`changesDecision:\[<invariant number or ID>\]`/);assert.match(intake,/a bare proceed on a scope line does not/);
@@ -136,7 +136,7 @@ test('the Orchestrator gets the house rules; the Developer and Verifier get the 
         assert.match(prompt,/Runner owns command execution for required checks/i);
         assert.match(prompt,/separately authorized focused probes through the supplied `checkScheduler`\. If busy, wait and retry\./i);
         assert.match(prompt,/Report environment or pipeline problems[^\r\n]*busy ports[^\r\n]*outside `findings`/i);
-        assert.match(prompt,/The Runner enforces violations and requires `changesDecision` plus an updated record for a changed rule/);
+        assert.match(prompt,/The Runner enforces violations\. A changed rule needs `changesDecision` or an owner amendment naming it, plus an updated record/);
         assert.match(prompt,/Cite the invariant number and short title, using `existing-contract` for a structured blocker/);
       }
     }

@@ -7,7 +7,7 @@ Answer a question about a dashboard or `crucible status` word from this page, in
 - **Request**: what the owner asks for, in a chat or the terminal. One request opens one intake.
 - **Intake**: the planning conversation with the Orchestrator. Each exchange is a **turn** (Temporal ID `factory-turn-<intake>-<n>`). "Planning turn retained as intake <id>" is printed before every planning turn and names the intake it is recorded under; it is not a failure. A failed turn replies "The planning turn failed: …" and exits non-zero.
 - **Intake reply fields**: `ready` means the plan is settled and waits for the go; `started` lists the tickets of a goal that started; `next` is the command to continue, start or follow it.
-- **Who answers for you**: the Superagent page's panel. Per superagent: **Connected** or **Not connected**, its chat, backend, when it last reached Crucible (any command it ran), its permissions, owner authority and last actions. When none is connected or none reached Crucible in the last 24 hours, its one line (`Superagent: none connected`, `not connected` or `not seen recently`) moves to the top of every dashboard page.
+- **Who answers for you**: the Superagent page's panel. Per superagent: **Connected** (its chat), **Listening**, **Awake** or **Wakes automatically** (no chat, but reachable) or **Not connected**, its chat, backend, when it last reached Crucible (any command it ran), its permissions, owner authority and last actions. When none is connected or none reached Crucible in the last 24 hours, its one line (`Superagent: none connected`, `not connected` or `not seen recently`) moves to the top of every dashboard page.
 - **Draft**: an intake whose plan is not started yet. The dashboard lists it under **Drafts**.
 - **Work in progress**: the dashboard's list on **Now** with one row per running goal: **Stage** (each live ticket's step), **Who** (the agent role and model, the Runner for checks, Crucible for a merge, or nobody while it waits), **In stage** (time in that step) and **Spend** (the goal's recorded spend so far, estimated dollars; `+` when part is unknown). The owner acts through this chat, never on the page.
 - **Goal**: the delivery run of one started intake. It has the same ID as its intake.
@@ -40,7 +40,7 @@ State is the goal or ticket `state` in the dashboard data (`/api/dashboard`); a 
 | Your reply | question | The Orchestrator asked a question. Lists show it as **Needs you**. | Answer it. |
 | Needs you | (any, with a hold) | A hold: a decision, Re-check or approval only the owner can give. | Read the question and answer it. |
 | Answer in your superagent chat: <Backend> chat “<name>” | (Needs you item) | The connected superagent chat that holds this item: its backend and chat name, from the superagent records. | Answer in that chat. |
-| No superagent chat connected | (Needs you item) | No connected, reachable chat receives this item's `needs-owner` events. | Connect a chat: `crucible superagent connect --as <superagent>`, from that chat. |
+| No superagent chat connected for <project> | (Needs you item) | No connected, reachable chat receives the `needs-owner` events of this item's project; a chat of another project may be connected. | Connect a chat: `crucible superagent connect --as <superagent>`, from that chat. |
 | Goal not found | (detail) | A link or push named a goal the dashboard no longer holds. | Ask the superagent chat about the goal. |
 | as of <time> | (header) | When the dashboard last read every ticket's status from its workflow; the superagent reads the same record. | None. |
 | Worker down | (header) | Work waits and no Factory worker has run for a minute. It stays until a worker runs, also when the warning behind the bell is hidden. | Do what the warning says, usually `crucible run`. |
@@ -50,16 +50,16 @@ State is the goal or ticket `state` in the dashboard data (`/api/dashboard`); a 
 | Number on the bell | (header) | The open warnings. Amber counts them; red says that one of them stops the work or makes the page unreliable. | Open the bell and read them. |
 | Waiting for you | waiting | A step waits for the owner's approval or terminal prompt. | Answer it. |
 | Waiting | waiting | Waits on something outside the worker: CI, a repository, a prerequisite, or the resume after an answered hold. | None; it resumes by itself. |
-| Provider limit | waiting | The model provider's usage limit; resumes at the shown time. | None. |
-| No connection | waiting | A Claude or Codex worker cannot reach its model provider; tries again by itself for 2 to 3 hours. A Copilot ticket still ends (a tracked parity gap). | None. |
+| Provider limit | waiting | The model provider's usage limit; resumes at the shown time. **Final review waiting for provider limit** is the same wait of the whole goal's reviewer. | None. |
+| No connection | waiting | A worker cannot reach its model provider; tries again by itself for 2 to 3 hours, the final reviewer of a goal for an hour or more. | None. |
 | Paused | waiting | Paused by the owner or a superagent. | Resume when wanted. |
-| Queued | queued, (tracker issue) | A ticket waits for a machine slot or its prerequisite tickets, or the scheduler held it under machine pressure. On the Projects page: an open tracker issue no goal has taken. | None, or start a request for that issue. |
+| Queued | queued, (tracker issue) | A ticket waits for a machine slot or its prerequisite tickets. Under machine pressure the scheduler starts no new ones. On the Projects page: an open tracker issue no goal has taken. | None, or start a request for that issue. |
 | In progress elsewhere | (tracker issue) | A branch outside Crucible works that tracker issue: its name has the issue's number, such as `work-12`, `fix/12` or `12-login-form` with a word from the issue's title. | None. |
 | Running | running | An AI agent (Developer, Verifier or Orchestrator) is working now. | None. |
 | Stuck | running | A running ticket or its CI made no progress past the project's stall limit. | Find out why; tell the owner if it needs them. |
-| Repairing | running | The Developer is fixing a rejection or failed check. | None. |
-| In progress | running | No AI agent is working right now: Crucible itself runs a step (a check or a merge) or starts the next one. | None. |
-| Preparing a ruling / Ruling review | running | Repairs stopped because a problem kept coming back; the Orchestrator proposes a rule for the owner. Ruling review appears only on goals started before 1.4.3, where a reviewer checked the rule first. | Asked to decide. |
+| Repairing | running | The Developer is fixing a rejection or failed check. A run that takes over from an interrupted one stays on its attempt. | None. |
+| In progress | running | No AI agent is working right now: Crucible itself runs a step (a check or a merge), starts the next one, or keeps a review waiting for a free place on the machine (**Verifier queued**). | None. |
+| Preparing a ruling / Ruling review | running | Repairs stopped because a problem kept coming back or a repair made no progress; the Orchestrator gives the Developer a different approach, or proposes a rule or asks a question for the owner. Ruling review appears only on goals started before 1.4.3, where a reviewer checked the rule first. | Asked to decide. |
 | Not started | held, queued | Never ran: a prerequisite ticket stopped, or (graph only) it has not started yet. | Fix or rerun a stopped prerequisite. |
 | Blocked | blocked | Stopped after its repairs or by a hold it cannot pass. | Read the reason; rerun, amend or cancel. |
 | Crucible fault | blocked | Crucible itself failed (for example a guard denied a needed command). | File the defect; Run again once fixed. |
@@ -73,7 +73,7 @@ State is the goal or ticket `state` in the dashboard data (`/api/dashboard`); a 
 | Cancelled | stopped | Cancelled by the owner or a superagent. | None. |
 | Stopped | stopped | The run ended early (terminated, failed or timed out), finished with **Delivery not confirmed**, or ended with its remaining tickets cancelled ("2 of 3 delivered, 1 cancelled"). | Rerun if still wanted; for Delivery not confirmed, see below. |
 | External wait | waiting | Graph word for a wait outside the Factory. | None. |
-| Unknown | unknown | Status could not be read yet. | Refresh. |
+| Unknown | unknown | Status could not be read yet. A request that just started, or any running one after the dashboard restarts, stays under **Work in progress** with the step **Reading its status** until its first report arrives. | Refresh. |
 
 **Since you last looked** (on **Now**, right below Needs you) lists what ended or was decided after this browser last showed the dashboard: **Delivered** (a goal with result `delivered`), **Failed** (result `blocked`, `failed`, `terminated` or `timed-out`; a cancel is not a failure) and **Decided for you** (an action a superagent took under owner authority, from its action log). The browser keeps the time of its last look in its own storage, so another device has its own feed; the first look from a browser covers the last 24 hours. It only reports: the owner asks about or acts on an item in the chat.
 
@@ -99,12 +99,12 @@ A finished goal's `result` on the dashboard is one of `delivered`, `completed` (
 | Kind | Meaning |
 | --- | --- |
 | `needs-owner` | A hold: a question, Re-check or approval. Needs a decision. |
-| `stalled` | A ticket or CI run made no progress past its limit (the **Stuck** chip). Closes by itself when work moves. |
+| `stalled` | A ticket or CI run made no progress past its limit (the **Stuck** chip), or one of Crucible's own steps keeps failing, is paused in Temporal or is taken by no worker. Crucible keeps trying; `detail` holds the last failure, so tell the owner what to repair (a full disk, a missing folder). Closes by itself when work moves. |
 | `banner` | A dashboard warning, such as the worker or Temporal being down. A banner with warning key `chat-unreachable:<name>` means the connected chat's session can no longer be found (for example after it was closed), or that several open sessions share its name (rename one with `/rename`): reconnect it from the chat with `crucible superagent connect --as <name>`. Events for that chat wait instead of escalating one by one. |
 | `goal-ended` | A goal finished. |
 | `idle` | Nothing is running. |
 | `start-request` | No longer raised: the owner asks for work in the chat (the dashboard is read-only). A registration saved with it still loads. |
-| `escalation` | A handling deadline or limit passed. The chat's identity can acknowledge it with `watch ack`. |
+| `escalation` | A deadline or limit passed. The hold it names can still be claimed and answered; the escalation of a warning closes when the warning clears. The chat's identity can acknowledge it with `watch ack`. |
 | Waiting on goal | A settled plan whose brief depends on another goal: the dashboard shows `Plan settled; waiting on goal <id> to land` never `planning`, and it needs nobody. The start is retried when that goal is delivered, also across an update; if it is cancelled or fails, the request returns as a hold. |
 | Deferred | A superagent parked a claimed hold until a goal ends or a time passes (`Deferred: <reason>`). It does not escalate and returns as a normal event. |
 | `progress` | Opt-in progress notes. |

@@ -228,7 +228,7 @@ export class GitDelivery {
       rmdirSync(path);
       path=mkdtempSync(logical+'-');
     }
-    writeFileSync(path+'.active',JSON.stringify({repository,owner,identity:checkoutIdentity(path),...(objectOnly?{objectOnly:true}:{})}),{flag:'wx'});
+    writeFileSync(path+'.active',JSON.stringify({repository,owner,identity:checkoutIdentity(path),...(objectOnly?{objectOnly:true}:{})}),{flag:'wx',flush:true});
     try {
       const {checkoutRepo,checkoutPath} = this.worktreeAddPath(repo,path);
       await this.command(checkoutRepo,'-c',`core.hooksPath=${devNull}`,'worktree','add','--detach','--lock',
@@ -314,7 +314,7 @@ export class GitDelivery {
     }
     const bytes=await this.removeOwnedWorktree(repo,path,state,identity,registration,remove,undefined,verifyNoWriters,{
       retire,discard,
-      mark:()=>{if(intent)writeFileSync(marker,intent,{flag:'wx'});},
+      mark:()=>{if(intent)writeFileSync(marker,intent,{flag:'wx',flush:true});},
     });
     if(bytes!=='busy')rmSync(marker,{force:true});
     return bytes;

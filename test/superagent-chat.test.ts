@@ -130,6 +130,12 @@ test('chat sender requires exactly one SendMessage to the intended session with 
   assert.equal(await run(assistant(correct),receipt,result),undefined);
   assert.equal(await run(assistant(call('wrong-chat',text)),receipt,result),'Claude Code SendMessage addressed a different session.');
   assert.equal(await run(assistant(call(session,text+' ')),receipt,result),'Claude Code SendMessage text did not match the Crucible message.');
+  // Haiku sometimes sends the whole object of the prompt: the chat has the full text, so it counts (#1041). Any other object does not.
+  const wrapped=JSON.stringify({session,text}),echo={type:'user',message:{content:[{type:'tool_result',tool_use_id:'send-1',content:'Sent: '+wrapped}]}};
+  assert.equal(await run(assistant(call(session,wrapped)),echo,result),undefined);
+  assert.equal(await run(assistant(call(session,wrapped)),result),'Claude Code did not confirm delivery.');
+  for(const other of [{session,text:text+' '},{session:'other',text},{text}])
+    assert.equal(await run(assistant(call(session,JSON.stringify(other))),receipt,result),'Claude Code SendMessage text did not match the Crucible message.');
   assert.equal(await run(assistant(correct,correct),receipt,result),'Claude Code must make exactly one SendMessage call.');
   assert.equal(await run(assistant(correct),receipt,result,assistant({...correct,id:'send-2'})),
     'Claude Code must make exactly one SendMessage call.');

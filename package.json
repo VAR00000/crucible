@@ -1,6 +1,6 @@
 {
   "name": "crucible",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "crucibleReleaseCapabilities": [
     "canary-sequence",
     "stable-release-request"
@@ -71,12 +71,12 @@
   "herdrFactoryCrossBaseInputs": {
     "check": {
       "exclude": [
-        "assets/crucible-transparent.png"
+        "docs/images/crucible-transparent.png"
       ]
     },
     "build": {
       "exclude": [
-        "assets/crucible-transparent.png"
+        "docs/images/crucible-transparent.png"
       ]
     }
   },

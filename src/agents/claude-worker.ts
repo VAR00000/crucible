@@ -201,12 +201,16 @@ export function providerOffline(text:string):ProviderHold|undefined{
 }
 /** Recognizes Claude's limit messages ("You've hit your 5-hour limit · resets 3pm (Europe/Berlin)", "Claude AI usage limit reached|1735689600"). */
 export function providerLimit(text:string,now=Date.now()):ProviderHold|undefined{
- if(!/usage limit|hit your [^\n]{0,40}limit|rate limit (reached|exceeded)|limit reached/i.test(text))return;
+ return /usage limit|hit your [^\n]{0,40}limit|rate limit (reached|exceeded)|limit reached/i.test(text)?limitHold(text,now):undefined;
+}
+/** The hold of a message that is known to be about a limit, with the reset time that it names. */
+function limitHold(text:string,now:number):ProviderHold{
  const reason=text.replace(/\s+/g,' ').trim().slice(0,200);
  const epoch=/limit reached\|(\d{10})/i.exec(text)?.[1];
  if(epoch)return {reason:reason.replace(/\|\d{10}/,''),resumeAt:new Date(Number(epoch)*1000).toISOString()};
  // Codex: "... try again in 2 hours 5 minutes." or "... try again at Nov 28th, 2026 3:45 PM." / "... try again at 3:45 PM."
- const after=/try again in ((?:\d+\s*(?:days?|hours?|minutes?|seconds?)[\s,]*(?:and\s+)?)+)/i.exec(text)?.[1];
+ // GitHub Copilot: "Sorry, you have been rate-limited. Please wait 5 hours 52 minutes before trying again or consider switching to Auto."
+ const after=/(?:try again in|please wait) ((?:\d+\s*(?:days?|hours?|minutes?|seconds?)[\s,]*(?:and\s+)?)+)/i.exec(text)?.[1];
  if(after){
   const unit:Record<string,number>={d:86400_000,h:3600_000,m:60_000,s:1000};
   const ms=[...after.matchAll(/(\d+)\s*([dhms])/gi)].reduce((sum,match)=>sum+Number(match[1])*unit[match[2]!.toLowerCase()]!,0);
@@ -235,6 +239,16 @@ export function providerLimit(text:string,now=Date.now()):ProviderHold|undefined
   if(at>now)return {reason,resumeAt:new Date(at).toISOString()};
  }
  return {reason};
+}
+/** What Copilot CLI's `session.error` says about a failure. Its kind and status decide, so the wording may change. */
+export interface CopilotFailure {errorType?:string;errorCode?:string;statusCode?:number;message?:string}
+/** Recognizes a limit, a lost connection or a provider that is down in Copilot CLI's `session.error`, which follows its own retries. */
+export function copilotHold({errorType,errorCode,statusCode,message}:CopilotFailure,now=Date.now()):ProviderHold|undefined{
+ const said=message??'Copilot CLI gave no reason';
+ if(errorType==='rate_limit'||errorType==='quota'&&errorCode!=='billing_not_configured')return limitHold(said,now);
+ // Every failed request is a `query`. Without a status none was answered: "Could not connect to …", "… retried 5 times … Failed native model HTTP request: …".
+ if(errorType!=='query'||(statusCode===undefined?!/^Could not connect to|\bretried \d+ times|HTTP request/i.test(said):statusCode<500))return;
+ return {reason:said.replace(/\s+/g,' ').slice(0,200),offline:true};
 }
 const MAX_PROVIDER_WAITS=8,MAX_OFFLINE_WAITS=24;
 const continueTurn='Continue the assigned turn where you stopped and finish with the required JSON result.';
@@ -276,23 +290,29 @@ export class ProviderWaits{
  private readonly role:{waitsForConnection:boolean;deadlineAt?:()=>number|null};
  constructor(role:{waitsForConnection:boolean;deadlineAt?:()=>number|null}){this.role=role;}
  /** The wait that this failure asks for; undefined when it is none, or when the waits are used up. */
- next(text:string,now=Date.now()):ProviderWait|undefined{
-  const {waitsForConnection,deadlineAt}=this.role,hold=providerLimit(text,now)??(waitsForConnection?providerOffline(text):undefined);
-  if(!hold)return;
+ next(failure:string|ProviderHold|undefined,now=Date.now()):ProviderWait|undefined{
+  const {waitsForConnection,deadlineAt}=this.role,hold=typeof failure==='string'?providerLimit(failure,now)??providerOffline(failure):failure;
+  if(!hold||hold.offline&&!waitsForConnection)return;
   const turn=hold.offline?++this.connections:++this.limits,ms=providerWaitMs(hold,turn,now);
   if(turn>(hold.offline?MAX_OFFLINE_WAITS:MAX_PROVIDER_WAITS))return;
-  // Past the role's time limit the owner would read of the limit and not of the lost connection.
+  // The wait itself does not use up the role's time. Another try past its limit would tell the owner of the limit and not of the lost connection.
   const ends=deadlineAt?.();
-  if(hold.offline&&typeof ends==='number'&&now+ms+offlineTryMs>=ends)return;
+  if(hold.offline&&typeof ends==='number'&&now+offlineTryMs>=ends)return;
   return {hold,ms,attempt:++this.attempts};
  }
 }
-/**
- * A ticket's Developer, Verifier or decision waits for a lost connection. A planning turn has a person at the prompt, who can retry it, and a goal's
- * final review has 20 minutes for all its attempts.
- */
-export const waitsForConnection=(invocation:Pick<Invocation,'agent'|'decisionRole'|'finalReviewAttempt'>):boolean=>
- !!(invocation.agent||invocation.decisionRole)&&!invocation.finalReviewAttempt;
+/** Every role of a ticket or a goal waits for a lost connection. A planning turn has a person at the prompt, who can retry it. */
+export const waitsForConnection=(invocation:Pick<Invocation,'agent'|'decisionRole'>):boolean=>!!(invocation.agent||invocation.decisionRole);
+
+/** A usage limit or a lost connection is a wait, not a failure: record it for the dashboard, then wait until the role may go on. */
+export async function waitForProvider(invocation:Pick<Invocation,'id'|'directory'>,provider:'claude'|'copilot',{hold,ms,attempt}:ProviderWait,
+ record:(name:string,value:unknown)=>void,sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))):Promise<void>{
+ record('provider-wait',{id:invocation.id,provider,reason:hold.reason,...(hold.offline?{offline:true}:{}),since:new Date().toISOString(),
+  resumeAt:new Date(Date.now()+ms).toISOString(),attempt});
+ await sleep(ms);
+ await authorizeProviderRetry(invocation,attempt,record);
+ record('provider-wait-ended',{id:invocation.id,provider,at:new Date().toISOString(),attempt});
+}
 
 function render(event:Normalized):string|undefined{
  const data=event.data as Record<string,any>|undefined,prefix=event.agentId?'  [subagent] ':'';
@@ -361,7 +381,9 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
   transcript??=new ClaudeTranscript(resuming?resume!.path:claudeTranscriptPath(session,invocation.cwd),session);
   observe();
  };
- const child=spawn(invocation.executable,args,{cwd:invocation.cwd,windowsHide:true,stdio:['pipe','pipe','pipe']});
+ // A Verifier's commands only read. One that passes its timeout ends there: in the background it would hold the verdict up to 10 minutes.
+ const env=invocation.agent?.role==='verifier'?{...process.env,CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:'1'}:process.env;
+ const child=spawn(invocation.executable,args,{cwd:invocation.cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']});
  const identity=child.pid?processIdentity(child.pid):undefined;
  record(attempt?`claude-child-${attempt}`:'claude-child',{id:invocation.id,childPid:child.pid,childIdentity:identity,provider:'claude',session,resumed:!!resumeSession});
  let failure:Error|undefined;
@@ -417,8 +439,7 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
  return answer;
  };
  let launches=0;const waits=new ProviderWaits({waitsForConnection:waitsForConnection(invocation),deadlineAt:options.deadlineAt});
- const sleep=options.sleep??((ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms)));
- /** A usage limit or a lost connection is a wait, not a failure: record it for the dashboard, wait, then continue the same session. */
+ /** One turn; after a wait for the provider it continues in the same session. */
  const attempt=async(resumeSession:string|undefined,prompt:string):Promise<string>=>{
   for(;;){
    if(launches){
@@ -429,13 +450,8 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
    try{return await turn(resumeSession,prompt,launches++);}
    catch(error){
     if(budget||!(error instanceof ProviderLimit))throw error;
-    const {hold,ms,attempt}=error.wait;
-    record('provider-wait',{id:invocation.id,provider:'claude',reason:hold.reason,...(hold.offline?{offline:true}:{}),since:new Date().toISOString(),
-     resumeAt:new Date(Date.now()+ms).toISOString(),attempt});
-    await sleep(ms);
-    await authorizeProviderRetry(invocation,attempt,record);
-    record('provider-wait-ended',{id:invocation.id,provider:'claude',at:new Date().toISOString(),attempt});
-    if(transcript){resumeSession=session;prompt=providerContinuePrompt(hold);}
+    await waitForProvider(invocation,'claude',error.wait,record,options.sleep);
+    if(transcript){resumeSession=session;prompt=providerContinuePrompt(error.wait.hold);}
    }
   }
  };

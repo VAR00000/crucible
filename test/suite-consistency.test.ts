@@ -1,12 +1,12 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
-import {exemptFixtureConsistency} from './suite-consistency.ts';
+import {exemptFixtureConsistency,fixtureStores} from './suite-consistency.ts';
 
 for(const corrupt of [true,false])test(corrupt?'a corrupt watcher queue fails its owning test file':'the audit reads legacy watcher queues',t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-audit-corrupt-'));
@@ -137,3 +137,20 @@ for(const unlockDuringCleanup of [true,false]){
     });
   });
 }
+
+test('the audit passes over a scratch folder that another test file removes meanwhile (#1165)',t=>{
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'hf-audit-gone-')));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const folders=['first','second'].map(name=>join(root,name));
+  for(const folder of folders){
+    mkdirSync(folder);
+    writeFileSync(join(folder,'store.db'),'');
+  }
+  const found:string[]=[];
+  for(const {path} of fixtureStores(root)){
+    found.push(path);
+    // The listing of the root still names the other folder.
+    for(const folder of folders)if(folder!==dirname(path))rmSync(folder,{recursive:true});
+  }
+  assert.equal(found.length,1);
+});

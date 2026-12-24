@@ -600,12 +600,12 @@ test('prod scenario: after a canary update whatsnew lists the new changes and do
   t.after(()=>{rmSync(state,{recursive:true,force:true});rmSync(repo,{recursive:true,force:true});});
   const git=(...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd:repo,encoding:'utf8'}).trim();
   git('init','-q');
-  mkdirSync(join(repo,'changes'));
+  mkdirSync(join(repo,'docs','changes'),{recursive:true});
   writeFileSync(join(repo,'CHANGELOG.md'),'# Changelog\n\n## 1.4.1\n');
-  writeFileSync(join(repo,'changes','old.md'),'- A change both canaries share.\n');
+  writeFileSync(join(repo,'docs','changes','old.md'),'- A change both canaries share.\n');
   git('add','.');git('commit','-q','-m','canary 20261214');
   const first=git('rev-parse','HEAD');
-  writeFileSync(join(repo,'changes','pub51-new.md'),'- A change only the second canary has.\n');
+  writeFileSync(join(repo,'docs','changes','pub51-new.md'),'- A change only the second canary has.\n');
   git('add','.');git('commit','-q','-m','canary 20261214.2');
   const second=git('rev-parse','HEAD');
   const at=new Date('2026-12-15T07:40:00Z');
@@ -993,7 +993,7 @@ test('prod scenario: crucible pause pauses a running goal and stops the worker, 
 
 // Public #56 and #54, as the owner saw them: a ticket held for a re-check while no listener was connected has no enrolled event.
 // A superagent holding recheck re-checks it by command with no owner action; owner authority adds Ask the Orchestrator.
-test('prod scenario: a superagent re-checks a held ticket with no enrolled event, and asks the Orchestrator under owner authority',{timeout:600_000},async t=>{
+test('prod scenario: a superagent re-checks a held ticket with no enrolled event, and retries one only under owner authority',{timeout:600_000},async t=>{
   const s=await scenario(t);
   const git=(cwd,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd,encoding:'utf8'}).trim();
   // The project's check cannot reach its port, which the Runner reports as an environment problem: the ticket waits for a re-check.
@@ -1039,17 +1039,15 @@ test('prod scenario: a superagent re-checks a held ticket with no enrolled event
     assert.equal(rechecked.status,0,rechecked.stderr);
     assert.ok(s.queue.superagents.snapshot().log.some(entry=>entry.superagent===s.name&&entry.action==='recheck'&&entry.result==='ok'&&
       entry.goal===plan.id&&entry.reason==='The reviewer evidence is restored.'),'the audit names the identity, goal and reason');
-    // Ask the Orchestrator is owner authority's: refused with the grant named, then allowed once the owner delegates.
-    const message=join(s.state,'ask.txt');
-    writeFileSync(message,'Please restore the reviewer.');
-    const ask=['send',plan.id,randomUUID(),randomUUID(),message,'--reason','The reviewer cannot run.'];
+    // Retrying a ticket is owner authority's: refused with the grant named, then let through once the owner delegates, to a ticket with nothing to retry.
+    const ask=['retry','--intake',plan.id,held.key];
     const refused=await s.run.async(ask,s.name);
     assert.notEqual(refused.status,0);
     assert.match(refused.stderr,/Missing permission 'owner'.*own terminal/s,refused.stderr);
     await s.owner(['superagent','permissions',s.name,'--grant','owner','--project','sample']);
     const sent=await s.run.async(ask,s.name);
     assert.doesNotMatch(sent.stderr,/Missing permission|Unknown option/,sent.stderr);
-    assert.ok(s.queue.superagents.snapshot().log.some(entry=>entry.superagent===s.name&&entry.action==='send'&&entry.authority==='owner'),
+    assert.ok(s.queue.superagents.snapshot().log.some(entry=>entry.superagent===s.name&&entry.action==='retry'&&entry.authority==='owner'),
       'the audit names the delegated owner authority');
   });
 });

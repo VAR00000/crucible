@@ -1,42 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GB, admit, nextState, parallelismLine, schedulerLimits, type Load, type MachineSample, type SchedulerState } from '../src/runtime/parallelism.ts';
+import { parseParallelism } from '../src/project/project.ts';
 
 const machine = (extra: Partial<MachineSample> = {}): MachineSample => ({ cores: 4, totalMemory: 16 * GB, freeMemory: 10 * GB, cpu: 0.3, at: 0, ...extra });
 const idle: Load = { tickets: 0, agents: 0, local: 0 };
 
-test('ordinary leases share the local bound and an exclusive lease stops every new start', t => {
-  const previous=process.env;
-  process.env={...previous,CRUCIBLE_MACHINE_LEASES:'1'};
-  t.after(()=>{process.env=previous;});
-  const load = {...idle, local: 1, leases:{local:1,exclusive:false,draining:false}};
-  const limits = schedulerLimits({maxLocalJobs:2}, machine(), load, undefined);
-  assert.equal(admit('local', limits, load).admitted, false);
-  assert.equal(admit('agent', limits, load).admitted, true);
-  const exclusive = {...idle, leases:{local:0,exclusive:true,draining:false}};
-  const stopped = schedulerLimits('auto', machine(), exclusive, undefined);
-  for (const kind of ['ticket','agent','local'] as const) {
-    assert.equal(stopped[kind==='ticket'?'tickets':kind==='agent'?'agents':'local'],0);
-    assert.match(admit(kind, stopped, exclusive).reason!, /exclusive machine lease/);
-  }
-});
-
-test('step-down is optional and begins only after the additional continuous pressure window', t => {
-  const previous=process.env;
-  process.env={...previous,CRUCIBLE_MACHINE_LEASES:'1'};
-  t.after(()=>{process.env=previous;});
-  const sample = machine({cpu:0.99, at:180_000});
+test('a saved stepDownAfterSeconds from 1.5.0 is accepted and changes nothing', () => {
+  const sample = machine({cpu:0.99, at:180_000}), running = {tickets:1,agents:1,local:0};
   const held:SchedulerState = {mode:'hold',changedAt:60_000,pressureSince:0};
-  const occupied={tickets:1,agents:1,local:0};
-  assert.equal(schedulerLimits('auto', sample, idle, held).stepDown, 'resume');
-  assert.equal(schedulerLimits({stepDownAfterSeconds:120}, {...sample,at:179_999}, occupied, held).stepDown, 'keep');
-  assert.equal(schedulerLimits({stepDownAfterSeconds:120}, sample, occupied, held).stepDown, 'pause');
-  assert.equal(schedulerLimits({stepDownAfterSeconds:120}, sample, idle, held).stepDown, 'keep');
-  const calm=machine({at:300_000,cpu:0.6,freeMemory:2.5*GB});
-  const recovering=nextState(held,calm,idle);
-  assert.equal(schedulerLimits({stepDownAfterSeconds:120},calm,idle,recovering).stepDown,'keep');
-  const recovered={...calm,at:360_000};
-  assert.equal(schedulerLimits({stepDownAfterSeconds:120},recovered,idle,nextState(recovering,recovered,idle)).stepDown,'resume');
+  const saved = parseParallelism({maxLocalJobs:2,stepDownAfterSeconds:120});
+  assert.deepEqual(schedulerLimits(saved, sample, running, held), schedulerLimits({maxLocalJobs:2}, sample, running, held));
+  assert.throws(() => parseParallelism({maxLocalJobs:0}), /positive integer maxParallelTickets, maxAgentsPerTicket or maxLocalJobs$/);
 });
 
 test('auto sizes itself from the machine: on 4 cores and 16 GB it starts from 2 tickets, 3 agents each and 2 local jobs', () => {
@@ -53,8 +28,9 @@ test('auto sizes itself from the machine: on 4 cores and 16 GB it starts from 2 
 
 test('pressure sustained for a window holds admission, headroom sustained longer grows it again, with no flapping', () => {
   let state: SchedulerState | undefined;
-  const step = (at: number, extra: Partial<MachineSample>, load: Load = { tickets: 2, agents: 3, local: 1 }) => {
-    state = nextState(state, machine({ at, ...extra }), load);
+  const load: Load = { tickets: 2, agents: 3, local: 1 };
+  const step = (at: number, extra: Partial<MachineSample>) => {
+    state = nextState(state, machine({ at, ...extra }));
     return schedulerLimits('auto', machine({ at, ...extra }), load, state);
   };
   assert.equal(step(0, { cpu: 0.95 }).mode, 'grow', 'a spike alone changes nothing');
@@ -69,23 +45,44 @@ test('pressure sustained for a window holds admission, headroom sustained longer
     'pressure holds a second ticket that the machine would otherwise take');
   assert.equal(admit('ticket', held, { tickets: 2, agents: 3, local: 1 }).admitted, false);
   assert.match(admit('ticket', held, { tickets: 2, agents: 3, local: 1 }).reason!, /machine limit/);
-  assert.equal(step(150_000, { cpu: 0.5 }).mode, 'hold', 'a moderate sample is neither pressure nor headroom');
-  assert.equal(step(160_000, { cpu: 0.4 }).mode, 'hold');
-  assert.equal(step(250_000, { cpu: 0.4 }).mode, 'hold', 'headroom must last two minutes');
+  assert.equal(step(150_000, { cpu: 0.8 }).mode, 'hold', 'a fairly busy sample is neither pressure nor headroom');
+  assert.equal(step(160_000, { cpu: 0.8 }).mode, 'hold');
+  assert.equal(step(161_000, { cpu: 0.4 }).mode, 'hold');
+  assert.equal(step(279_000, { cpu: 0.4 }).mode, 'hold', 'headroom must last two minutes');
   assert.equal(step(281_000, { cpu: 0.4 }).mode, 'grow');
   assert.equal(step(282_000, { freeMemory: 1.5 * GB }).mode, 'grow');
   assert.equal(step(343_000, { freeMemory: 1.5 * GB }).mode, 'hold', 'low free memory is pressure too');
-  assert.equal(step(344_000, { cpu: 0.3 }, { ...idle, slowChecks: 1 }).mode, 'hold', 'a check far over its median is pressure');
 });
 
-test('exclusive and local work stay bounded, provider waits lower that backend, and an idle machine always admits one', () => {
+// #1192: one Developer's own tests kept four cores 42 to 68% busy, so two minutes always below 50% never came.
+test('the tests of one running agent do not keep the hold on, a machine that stays busy does', () => {
+  const growsAfter = (samples: number[]) => {
+    let state: SchedulerState = { mode: 'hold', changedAt: 0 };
+    for (let at = 5_000; at <= 30 * 60_000; at += 5_000) {
+      state = nextState(state, machine({ at, cpu: samples[at / 5_000 % samples.length]! }));
+      if (state.mode === 'grow') return at;
+    }
+    return undefined;
+  };
+  assert.equal(growsAfter([0.42, 0.68, 0.47, 0.55, 0.49, 0.61, 0.44, 0.48, 0.66, 0.46, 0.49]), 125_000);
+  assert.ok(growsAfter([0.45, 0.5, 0.95, 0.5, 0.6, 0.55])! <= 150_000, 'a short peak does not start the two minutes again');
+  assert.equal(growsAfter([0.8]), undefined);
+  assert.equal(growsAfter([0.95, 0.95, 0.55]), undefined);
+  let state: SchedulerState = { mode: 'hold', changedAt: 0 };
+  for (let at = 5_000; at <= 180_000; at += 5_000) {
+    state = nextState(state, machine({ at, cpu: at <= 50_000 ? 0.1 : 0.95 }));
+    assert.equal(state.mode, 'hold', 'a calm start does not end the hold under pressure');
+  }
+  const low = nextState({ mode: 'hold', changedAt: 0, headroom: { since: 0, at: 0, spare: 0 } }, machine({ at: 180_000, freeMemory: 3 * GB }));
+  assert.equal(low.mode, 'hold', 'little free memory holds however idle the CPU is');
+});
+
+test('exclusive and local work stay bounded, and an idle machine always admits one', () => {
   const limits = schedulerLimits('auto', machine(), idle, undefined);
   assert.equal(admit('local', limits, { tickets: 1, agents: 1, local: 2 }).admitted, false);
   assert.equal(admit('local', limits, { tickets: 1, agents: 1, local: 1 }).admitted, true);
-  assert.equal(admit('agent', limits, { tickets: 1, agents: 1, local: 0, waitingByBackend: { codex: 1 } }, 'codex').admitted, false);
-  assert.equal(admit('agent', limits, { tickets: 1, agents: 1, local: 0, waitingByBackend: { codex: 1 } }, 'claude').admitted, true);
   const pressed = schedulerLimits('auto', machine({ cpu: 0.99, freeMemory: 0.5 * GB }), idle, { mode: 'hold', changedAt: 0 });
   assert.equal(admit('ticket', pressed, idle).admitted, true, 'nothing runs, so one ticket may start');
   assert.equal(parallelismLine(schedulerLimits('auto', machine({ cpu: 0.88 }), { tickets: 2, agents: 3, local: 1 }, { mode: 'hold', changedAt: 0 }),
-    { tickets: 2, agents: 3, local: 1 }, 2, machine({ cpu: 0.88 })), 'Parallelism auto: 3 agents, 1 check running · 2 queued (CPU 88%, holding)');
+    { tickets: 2, agents: 3, local: 1 }, 2, machine({ cpu: 0.88 })), 'Parallelism auto: 2 tickets running · 2 queued (CPU 88%, holding)');
 });

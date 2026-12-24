@@ -10,6 +10,7 @@ import * as activities from '../../src/temporal/activities.mjs';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import {connectTemporalWorker} from '../../src/temporal/worker-connection.mjs';
 import {formatCaseBlock} from '../../src/checks/closed-cases.ts';
+import {reviewedCandidate} from '../../src/checks/invariant-verdict.ts';
 import {DashboardData} from '../../src/dashboard/dashboard-data.ts';
 import {loadProject} from '../../src/project/project.ts';
 import {FactoryStore} from '../../src/store.ts';
@@ -25,6 +26,11 @@ import {acquireFixtureGoalSlot,factoryWorkflows,service} from './service.mjs';
  * instead of launching a CLI unless the scenario finishes it.
  */
 
+/** A Verifier's answer that the ticket needs each change to what it is judged by (#1183); nothing when its input lists none. */
+export const neededMeasures=input=>{
+  const paths=(reviewedCandidate(input)?.measureChanges??[]).map(change=>change.path);
+  return paths.length?{measureChanges:[{paths,status:'needed',why:'The ticket asks for it'}]}:{};
+};
 export const src=name=>JSON.stringify(new URL('../../src/'+name,import.meta.url).href);
 export const cases=[{id:'json',text:'The response is JSON.'}];
 export const brief={outcome:'Use JSON.\n\n'+formatCaseBlock(cases),acceptance:[cases[0].text],dependencies:[]};
@@ -35,7 +41,8 @@ export async function scenario(t,{tool='codex',modules={}}={}){
   // Close everything before the fixture removes its directory: open handles block that removal on Windows.
   const closers=[];
   t.after(async()=>{for(const close of closers.reverse())await close();});
-  const {state,queue}=fixture(t),{repo,git}=fixtureGit(state);
+  // A scenario polls while its commands write to the same queue, so its connection waits its turn like theirs.
+  const {state,queue}=fixture(t,undefined,750),{repo,git}=fixtureGit(state);
   // The worker runs in this process with the state its production launcher sets: check checkouts go under <state>/c, not
   // under the nested artifact paths, which pass the Windows path limit.
   const factoryState=process.env.HERDR_TEMPORAL_FACTORY_STATE;

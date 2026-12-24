@@ -1,6 +1,6 @@
-# Rule or check? How to choose
+# Static checks and invariants
 
-[Back to README](../README.md#quality-gates-tests-lint-coverage-and-mutation) · [Invariant format](REFERENCE.md#architecture-invariants) · [Check settings](REFERENCE.md#project-checks)
+[Quality gates](SETTINGS.md#quality-gates-tests-lint-coverage-and-mutation) · [Invariant format](REFERENCE.md#architecture-invariants) · [Check settings](REFERENCE.md#project-checks)
 
 This guide is for owners of a project that Crucible builds. It helps you decide what to write down as an invariant (the dashboard calls it a rule) and what to leave to a static check or a test.
 
@@ -73,7 +73,7 @@ These come from the request for the feature. The Developer writes the test with 
 
 ### Invariants only a review can judge
 
-Crucible has one for its own code: [every change in behaviour updates the documentation in the same change](../ARCHITECTURE.md#invariants). A test can notice that an entry is missing, but not whether the text is right. Keep rules like this rare.
+"Every change in how the shop works updates its help pages in the same change" is one. A test can notice that an entry is missing, but not whether the text is right. Keep rules like this rare.
 
 ### Neither
 
@@ -92,6 +92,16 @@ Here is how the two work together on "an order total is never negative".
 3. Later, a ticket adds refunds with its own calculation. The test still passes, because it only tries discount codes. Lint passes too, because the code is valid.
 4. The Verifier has the rule in front of it. It sees that a refund can push the total below zero and sends the work back.
 5. The Developer moves the limit to the one place every total goes through and adds a refund test. From then on, a test guards that case too.
+
+## How to add a static check
+
+Ask your superagent: "Tell me which checks this project has and which you would add, and set up the ones I approve." To do it yourself, run the tool's command once to see that it passes, then add it in the project's folder:
+
+```sh
+crucible setup checks add lint -- npm run lint
+```
+
+This saves the check to `crucible.json`. Commit that file on your target branch. From then on, the check runs on every ticket's change. [Set up your project's checks](CHECKS.md) has every step.
 
 ## How to write a good invariant
 
@@ -134,4 +144,4 @@ The project page of the dashboard has a [Rules section](REFERENCE.md#rules-secti
 
 If a static check now covers a rule completely, ask to take the rule off the invariant list. The check keeps enforcing it.
 
-Changing or removing a rule is your decision. When a request conflicts with an invariant, Crucible asks whether to keep the rule or change it.
+Changing or removing a rule is your decision. When a request conflicts with an invariant, Crucible asks whether to keep the rule or change it. If that shows up only while a ticket runs, the answer on its card names the rule it changes, or you can [name the rule yourself](REFERENCE.md#change-a-rule-on-a-running-ticket).

@@ -54,7 +54,7 @@ export async function setGoalPaused(goal:PausedGoal,paused:boolean,updateId:stri
   }finally{store.close();}
 }
 
-/** Steps that would fail for good if the worker stopped now: final review, delivery, merge and the like. */
+/** Steps that would be lost if the worker stopped now, because they have no attempt left. Every other role and step goes on or starts again after resume. */
 export async function onceOnlySteps(states:string[]):Promise<OnceOnlyStep[]> {
   const reader=await temporalReader();
   try{

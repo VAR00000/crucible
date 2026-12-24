@@ -17,6 +17,7 @@ import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
 import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
 import {terminalEvents} from '../../src/work/temporal-workflow-reports.ts';
 import * as activities from '../../src/temporal/activities.mjs';
+import {livePatchIds} from '../../src/temporal/live-patches.ts';
 import {factoryWorkflows,sharedTemporalService} from './service.mjs';
 
 const startTemporal=sharedTemporalService();
@@ -45,7 +46,10 @@ test(`contribution lead head: ${mode}`,{skip:herdrCoreSkip,timeout:90_000},async
   const role=(name,script)=>({id:id+'-'+name,directory:join(root,name),cwd:owner.path,instructions,
     executable:process.execPath,args:['-e',setup+script],timeoutMs:15000});
   const author={...role('lead',String.raw`
-    if(!input.includes('Returned contributions:\n')){
+    if(input.includes('Repair evidence:\n')){
+      fs.writeFileSync('name.txt','projection\n');git('add','name.txt');git('commit','-m','Name the projection');
+      console.log(JSON.stringify({candidate:head()}));
+    }else if(!input.includes('Returned contributions:\n')){
       console.log(JSON.stringify({candidate:head(),assignments:${JSON.stringify(keys)}.map(key=>({key,effect:'change',
         outcome:'Implement '+key,acceptance:['Write '+key+'.txt'],
         ...(${mode==='noop'}&&key==='second'?{dependencies:['projection']}:{})}))}));
@@ -65,7 +69,9 @@ test(`contribution lead head: ${mode}`,{skip:herdrCoreSkip,timeout:90_000},async
   const verifier=role('verifier',String.raw`
     if(${mode!=='hold'})assert.equal(fs.readFileSync('lead.txt','utf8'),'published\n');
     if(${mode==='conflict'})assert.equal(fs.readFileSync('projection.txt','utf8'),'lead and helper\n');
-    console.log(JSON.stringify({candidate:head(),pass:true,findings:[],evidence:['Read the assembled source']}));`);
+    const once=${JSON.stringify(join(root,'lead-rejected'))},rejects=${mode==='collect'}&&!fs.existsSync(once);
+    if(rejects)fs.writeFileSync(once,'');
+    console.log(JSON.stringify({candidate:head(),pass:!rejects,findings:rejects?['lead.txt:1: Name the projection']:[],evidence:['Read the assembled source']}));`);
   let leadHead;
   const advanceLead=async()=>{
     assert.equal(leadHead,undefined);
@@ -97,7 +103,8 @@ test(`contribution lead head: ${mode}`,{skip:herdrCoreSkip,timeout:90_000},async
             ${mode==='hold'}||${mode==='repair'}&&!published?[${JSON.stringify(finding)}]:
             ${mode==='review'||mode==='conflict'}&&!published?['The lead field is missing']:[];
           console.log(JSON.stringify({candidate:head(),base:scope.base,pass:!findings.length,findings,
-            ledger:findings.length?[{finding:1,class:${JSON.stringify(mechanism)},readingPoint:'projection reader'}]:[],evidence:['Read the projection and publisher']}));`]}}};
+            ledger:findings.length?[{finding:1,class:${JSON.stringify(mechanism)},readingPoint:'projection reader'}]:[],evidence:['Read the projection and publisher'],
+            ...(${mode==='collect'}&&!published?{followUps:[{kind:'wrong-result',note:'An empty projection prints null'}]}:{})}));`]}}};
     }),
     executeInvocation:async spec=>{
       const result=await activities.executeInvocation(spec);
@@ -150,7 +157,7 @@ test(`contribution lead head: ${mode}`,{skip:herdrCoreSkip,timeout:90_000},async
       const client=new Client({connection:server.connection, namespace: server.namespace});
       await worker.runUntil(async()=>{
         const handle=await client.workflow.start('invocationProof',{workflowId:id,taskQueue:id,args:[author,[],{
-          invocation:verifier,base,project,repair:true,team:{id:'lead',outcome:'Assemble the projections',acceptance:['Preserve published values'],
+          invocation:verifier,base,project,repair:true,livePatches:livePatchIds,team:{id:'lead',outcome:'Assemble the projections',acceptance:['Preserve published values'],
             directory:join(root,'team'),project},...(mode==='hold'?{ticket:{intake:'fixture',key:'lead'},
               temporalRoute:{state:join(root,'factory.sqlite'),admission:'temporal',attempt:'fixture'}}:{}),
         }]});
@@ -212,6 +219,11 @@ test(`contribution lead head: ${mode}`,{skip:herdrCoreSkip,timeout:90_000},async
           assert.equal(result.contributions[0].assignment.base,leadHead);
           assert.equal(result.contributions[0].repairKinds?.verifier??0,mode==='repair'?1:0);
           assert.equal(result.contributions[0].repairKinds?.merge??0,mode==='conflict'?1:0);
+          // #1146: the review on the newer lead said nothing about it, and the lead's own first review was rejected after that.
+          if(mode==='collect'){
+            assert.equal(result.repairs,1);
+            assert.deepEqual(result.followUps,['An empty projection prints null']);
+          }
           if(mode==='conflict'){
             const [attempt]=result.contributions[0].repairHistory.attempts;
             assert.deepEqual([attempt.kind,attempt.base,attempt.verification.status],['merge',leadHead,'rejected']);

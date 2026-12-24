@@ -5,6 +5,7 @@ import {existsSync,mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {livePatchIds} from '../../src/temporal/live-patches.ts';
 import {temporalFixtureCli} from '../../src/platform/temporal-fixture-path.ts';
 import {finalReviewTestOptions,withWorkflowProgress} from './goal-history-progress.mjs';
 
@@ -28,7 +29,7 @@ test('current histories replay while running, waiting for the owner, in final re
     activities:{
       readGoalPlan:()=>['first','second'].map(key=>({key,effect:'change',dependencies:[]})),
       readGoalConcurrency:()=>1,acquireGoalSlot:()=>true,releaseGoalSlot:()=>{},goalSlotYielded:()=>{},
-      prepareGoalOutcome:(_manifest,{key})=>[spec(key),[],{invocation:spec(key+'-verifier'),base,project,deliver:true}],
+      prepareGoalOutcome:(_manifest,{key})=>[spec(key),[],{invocation:spec(key+'-verifier'),base,project,deliver:true,livePatches:livePatchIds}],
       acquireDispatchSlot:()=>({admitted:true}),releaseDispatchSlot:()=>{},
       executeInvocation:async invocation=>{
         if(invocation.id==='first'){entered.resolve();await authorGate.promise;}

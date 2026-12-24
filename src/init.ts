@@ -341,8 +341,7 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
       checks: project.bootstrap ? 'bootstrap: declared by the setup ticket' : !project.checks.length ? 'no configured check commands' : [...project.checks.map(check => [check.executable, ...check.args].join(' ')),
         ...(project.ciChecks??[]).map(check=>`${check.name} (GitHub Actions ${check.workflow} on ${check.export?.repository??check.remote})`)]},
       backend};
-    const next=`cd "${result.repo}" and run crucible to describe a goal to the Orchestrator `+
-      `(or: crucible intake "${result.file}" <message.txt>).`;
+    const next=`describe a goal in your superagent chat, or run crucible intake "${result.file}" <message.txt>.`;
     const findings=result.findings;
     const lines=new Set(findings.map(finding=>finding.line));
     const messages=result.messages.filter(message=>!lines.has(message));

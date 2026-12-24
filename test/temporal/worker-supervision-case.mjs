@@ -64,7 +64,7 @@ test(name,{skip:herdrCoreTestSkip(name),timeout:170_000},async t=>{
   const store=new FactoryStore(join(state,'factory.sqlite'));
   let server,goal,dashboard,dashboardClosed,passed=false;
   try{
-    for(const path of ['src','experiments/temporal','deploy/temporal','scripts','tools/dashboard','package.json'])
+    for(const path of ['src','deploy/temporal','scripts','tools/dashboard','package.json'])
       cpSync(join(checkout,path),join(runtime,path),{recursive:true});
     symlinkSync(join(checkout,'node_modules'),join(runtime,'node_modules'),'junction');
     const jobs=join(runtime,'scripts','windows-job.cs');

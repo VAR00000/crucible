@@ -5,6 +5,8 @@ interface IntakeReplyDocument {
  id:string;revision:number;ready:boolean;next:string;lastError?:string;
  continuationOf?:string;trackerNotice?:string;warnings?:string[];
  status?:{status:string};
+ /** The planning turn has not run: it waits for the owner. */
+ need?:{kind:'cost-budget';reason:string};
  messages:{role:string;content:string}[];
  started?:{status?:string;message?:string;tickets?:{outcome:string;url?:string}[];ticketNotice?:string};
 }
@@ -33,6 +35,8 @@ export function intakeReplyText(document:IntakeReplyDocument,file:string):string
  const failure=failedTurn(document);
  const link=document.continuationOf?`Linked intake ${document.id} continues planning from ${document.continuationOf}.`:undefined;
  if(failure)return [`The planning turn failed: ${failure}`,...(link?[link]:[]),`Full record: ${file}`,`Retry or reply with: ${document.next}`].join('\n');
+ if(document.need)return [`Planning has not started. ${document.need.reason}`,
+  `The request is saved as ${document.id}. Raise the limit (crucible setup budget), then let it go on with: ${document.next}`,`Full record: ${file}`].join('\n');
  const reply=turnReply(document)??'(The Orchestrator sent no message.)';
  const lines=[reply,''];
  if(link)lines.push(link);

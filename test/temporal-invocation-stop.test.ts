@@ -2,13 +2,15 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { asyncLocalStorage, type Context } from '@temporalio/activity';
 import { HerdrAdapter, type Invocation } from '../src/agents/herdr.ts';
 import { claimInvocationStartup } from '../src/agents/invocation-startup.ts';
+import { budgetStatus, CostLedger, costLedgerFile } from '../src/checks/cost-budget.ts';
+import { costInvocationId } from '../src/runtime/invocation-cost.ts';
 
 const activitiesModule = '../src/temporal/activities.mjs';
 
@@ -79,4 +81,97 @@ test('Temporal stops the retained check if startup won before launch acknowledge
   const context = { info: { activityType: 'stopInvocation' }, heartbeat: () => {} } as unknown as Context;
   assert.equal(await asyncLocalStorage.run(context, () => activities.stopInvocation(invocation)), 'stopped');
   assert.deepEqual(stop.mock.calls[0]?.arguments, [{id: invocation.id, directory: invocation.directory, address: `retained:${invocation.id}`}]);
+});
+
+test('a launch whose tries all fail counts as interrupted with its reason, and only while its role never started (#1164)', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hf-invocation-stop-'));
+  const activities = await import(activitiesModule);
+  t.mock.method(HerdrAdapter.prototype, 'find', async () => { throw Error('Core cannot open its database'); });
+  const attempt = (invocation: Invocation, number: number) => asyncLocalStorage.run({ info: { activityType: 'executeInvocation', attempt: number },
+    heartbeat: () => {}, cancellationSignal: new AbortController().signal } as unknown as Context, () => activities.executeInvocation(invocation));
+  const invocation = (name: string): Invocation => ({ id: randomUUID(), directory: join(root, name), cwd: root,
+    executable: process.execPath, args: [], checkName: 'unit' });
+  const failing = invocation('failing'), running = invocation('running');
+  await assert.rejects(attempt(failing, 9), /Core cannot open its database/, 'a passing outage recovers by itself');
+  assert.deepEqual(await attempt(failing, 10), { state: 'interrupted', directory: failing.directory, launchFailure: 'Core cannot open its database' });
+  await assert.rejects(new HerdrAdapter().launch(failing), /startup was cancelled/, 'nothing can start it afterwards');
+  claimInvocationStartup(running, 'launch');
+  await assert.rejects(attempt(running, 90), /Core cannot open its database/, 'a role that may run is never given up');
+});
+
+test('a launch whose folder cannot be created counts as interrupted too, and its stop settles, unless Core knows of it (#1170)', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hf-invocation-stop-'));
+  const activities = await import(activitiesModule);
+  // A drive that is gone: the folder can be neither created nor read.
+  symlinkSync(join(root, 'gone'), join(root, 'drive'), 'junction');
+  const invocation: Invocation = { id: randomUUID(), directory: join(root, 'drive', 'check'), cwd: root,
+    executable: process.execPath, args: [], checkName: 'unit' };
+  const run = (activityType: string, attempt: number, action: (invocation: Invocation) => unknown) => asyncLocalStorage.run({ info: { activityType, attempt },
+    heartbeat: () => {}, cancellationSignal: new AbortController().signal } as unknown as Context, async () => action(invocation));
+  const known = t.mock.method(HerdrAdapter.prototype, 'find', async () => ({ id: invocation.id, address: 'terminal', directory: invocation.directory }));
+  await assert.rejects(run('executeInvocation', 90, activities.executeInvocation), /ENOENT/, 'it was launched before the drive went away');
+  await assert.rejects(run('stopInvocation', 1, activities.stopInvocation));
+  known.mock.mockImplementation(async () => undefined as never);
+  await assert.rejects(run('executeInvocation', 9, activities.executeInvocation), /ENOENT/);
+  const observed = await run('executeInvocation', 10, activities.executeInvocation) as { state: string; launchFailure: string };
+  assert.equal(observed.state, 'interrupted');
+  assert.match(observed.launchFailure, /ENOENT/);
+  assert.equal(await run('stopInvocation', 1, activities.stopInvocation), 'unstarted');
+  await assert.rejects(run('deliverCandidate', 90, activities.executeInvocation), /ENOENT/, 'a publication keeps its identity and is never given up');
+});
+
+test('a launch that is given up ends its cost row (#1170)', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hf-invocation-stop-')), previous = process.env.HERDR_TEMPORAL_FACTORY_STATE;
+  process.env.HERDR_TEMPORAL_FACTORY_STATE = root;
+  t.after(() => { if (previous === undefined) delete process.env.HERDR_TEMPORAL_FACTORY_STATE; else process.env.HERDR_TEMPORAL_FACTORY_STATE = previous; });
+  const activities = await import(activitiesModule);
+  const invocation: Invocation = { id: randomUUID(), directory: join(root, 'check'), cwd: root, executable: process.execPath, args: [], checkName: 'unit' };
+  const scope = { state: root, project: 'p', repository: 'p', goal: 'goal', role: 'developer' as const }, policy = { goal: { tokens: 100 } };
+  using ledger = Object.assign(new CostLedger(costLedgerFile(root)), { [Symbol.dispose]() { ledger.close(); } });
+  assert.equal(ledger.admit(costInvocationId(invocation), scope, 'claude', policy).admitted, true);
+  const inFlight = () => budgetStatus(ledger, root, [{ scope, policy }]).goals[0]!.spend.inFlight;
+  assert.equal(inFlight(), 1);
+  t.mock.method(HerdrAdapter.prototype, 'launch', async () => { throw Error('Core cannot open its database'); });
+  await asyncLocalStorage.run({ info: { activityType: 'executeInvocation', attempt: 10 }, heartbeat: () => {},
+    cancellationSignal: new AbortController().signal } as unknown as Context, () => activities.executeInvocation(invocation));
+  assert.equal(inFlight(), 0);
+});
+
+test('a backend change that can never be recorded, and a parent folder that is a file, end the launch and the resume too (#1171)', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hf-invocation-stop-'));
+  const activities = await import(activitiesModule);
+  t.mock.method(HerdrAdapter.prototype, 'find', async () => undefined);
+  const attempt = (invocation: Invocation, number: number) => asyncLocalStorage.run({ info: { activityType: 'executeInvocation', attempt: number },
+    heartbeat: () => {}, cancellationSignal: new AbortController().signal } as unknown as Context, () => activities.executeInvocation(invocation));
+  const rebound: Invocation = { id: randomUUID(), directory: join(root, 'rebound'), cwd: root, executable: process.execPath, args: [], checkName: 'unit' };
+  mkdirSync(rebound.directory);
+  // Recorded for a selection that has changed back since.
+  writeFileSync(join(rebound.directory, 'backend-rebind.json'), '{}');
+  await assert.rejects(attempt(rebound, 9), /no longer matches the current selection/);
+  const observed = await attempt(rebound, 10);
+  assert.equal(observed.state, 'interrupted');
+  assert.match(observed.launchFailure, /no longer matches the current selection/);
+  writeFileSync(join(root, 'file'), '');
+  const blocked: Invocation = { ...rebound, id: randomUUID(), directory: join(root, 'file', 'check') };
+  assert.match((await attempt(blocked, 10)).launchFailure, /ENOTDIR|EEXIST|ENOENT/);
+  assert.deepEqual(await activities.prepareResume(blocked), { paused: false, cancelled: false, checkpoint: undefined });
+});
+
+test('a replaced Verifier whose dispatch was refused before it was recorded ends its cost row (#1171)', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hf-invocation-stop-')), previous = process.env.HERDR_TEMPORAL_FACTORY_STATE;
+  process.env.HERDR_TEMPORAL_FACTORY_STATE = root;
+  t.after(() => { if (previous === undefined) delete process.env.HERDR_TEMPORAL_FACTORY_STATE; else process.env.HERDR_TEMPORAL_FACTORY_STATE = previous; });
+  const activities = await import(activitiesModule);
+  // No claim can be written there, so no try reached Core.
+  writeFileSync(join(root, 'file'), '');
+  const invocation = { id: randomUUID(), directory: join(root, 'file', 'verifier'), cwd: root, executable: process.execPath, args: [], checkName: 'unit',
+    verifierTransportPredecessor: { id: randomUUID(), directory: join(root, 'first'), fenceDispatch: true } } as unknown as Invocation;
+  const scope = { state: root, project: 'p', repository: 'p', goal: 'goal', role: 'verifier' as const }, policy = { goal: { tokens: 100 } };
+  using ledger = Object.assign(new CostLedger(costLedgerFile(root)), { [Symbol.dispose]() { ledger.close(); } });
+  ledger.admit(costInvocationId(invocation), scope, 'claude', policy);
+  t.mock.method(HerdrAdapter.prototype, 'launch', async (_: Invocation, beforeStart: () => Promise<void>) => { await beforeStart(); });
+  const observed = await asyncLocalStorage.run({ info: { activityType: 'executeInvocation', attempt: 1 }, heartbeat: () => {},
+    cancellationSignal: new AbortController().signal } as unknown as Context, () => activities.executeInvocation(invocation));
+  assert.equal(observed.state, 'unavailable');
+  assert.equal(budgetStatus(ledger, root, [{ scope, policy }]).goals[0]!.spend.inFlight, 0);
 });

@@ -11,18 +11,25 @@
 // that copy's configuration names this checkout as its self-target, because
 // Crucible refuses to export a checkout it runs from.
 //
+// The public CI cannot run the tests that .publish-exclude leaves out, nor follow links in the private documents,
+// so those tests run here first, and a failure stops the export.
+//
 // --hotfix puts the export in the hotfix lane (scripts/ci-hotfix-lane.ts): it first cancels the other
 // candidate runs on the public repository, so its jobs get the account's runners at once. A normal
 // export whose run was cancelled that way waits for the hotfix, reruns its cancelled jobs and
 // reports that result. Runner CI checks are never cancelled. Use --hotfix only for a fix the owner needs released urgently.
 //
-// Exit codes: 0 the CI run passed, 1 it failed or could not run, 2 usage error.
+// The code scan of the same commit (security.yml) is over long before; when it failed, the export fails too.
+//
+// Exit codes: 0 the CI run passed, 1 it, the code scan or a private test failed or could not run, 2 usage error.
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,mkdtempSync,symlinkSync,writeFileSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
+import {codeScanOfRun} from './code-scan-findings.mjs';
+import {isPublishedPath,parsePublishExclusions,publishExcludeFile} from './public-scan.mjs';
 import {cancelledForHotfix,clearLaneForHotfix,cloudPrefix,hotfixPrefix,resumeAfterHotfix,type LaneApi} from './ci-hotfix-lane.ts';
 
 const repo=fileURLToPath(new URL('..',import.meta.url)).replace(/\/$/,'');
@@ -46,6 +53,20 @@ symlinkSync(join(repo,'node_modules'),join(runner,'node_modules'));
 writeFileSync(join(appData,'crucible','config.json'),JSON.stringify({version:1,selfTarget:repo}));
 git('worktree','add','--detach',worktree,candidate);
 process.env.LOCALAPPDATA=appData;
+/** Run the private tests on the candidate's own tree, where the harness finds its Git repository and this checkout's packages. */
+function privateTests(){
+  const tree=join(work,'private'),paths=new Set(git('ls-tree','-r','--name-only',candidate).split('\n'));
+  const excluded=parsePublishExclusions(paths.has(publishExcludeFile)?git('show',`${candidate}:${publishExcludeFile}`):'');
+  const tests=[...paths].filter(path=>path==='test/docs.test.ts'||/^test\/.*\.test\.(?:ts|mjs)$/.test(path)&&!isPublishedPath(path,excluded));
+  if(!tests.length)return;
+  git('worktree','add','--detach',tree,candidate);
+  try{
+    // A copy, because the harness refuses packages that resolve into another checkout.
+    execFileSync('cp',['-R',join(repo,'node_modules'),join(tree,'node_modules')]);
+    // Standard output holds only the result, so the test report goes to standard error.
+    execFileSync(process.execPath,['test/run-tests.ts',...tests],{cwd:tree,stdio:['ignore',2,2]});
+  }finally{git('worktree','remove','--force',tree);}
+}
 const publicRepository='VAR00000/crucible';
 const laneApi:LaneApi=(method,path)=>{
   const output=execFileSync('gh',['api','-X',method,`repos/${publicRepository}/${path}`],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
@@ -53,6 +74,7 @@ const laneApi:LaneApi=(method,path)=>{
 };
 
 try{
+  privateTests();
   if(hotfix)clearLaneForHotfix(laneApi);
   const import_=(path:string)=>import(pathToFileURL(join(runner,path)).href);
   const {FactoryStore}=await import_('src/store.ts');
@@ -79,6 +101,11 @@ try{
     const conclusion=resumeAfterHotfix(laneApi,runId,started+check.timeoutMs,clock);
     console.log(JSON.stringify({status:conclusion==='success'?'passed':'failed',conclusion,run:result.run,resumedAfterHotfix:true},null,1));
     passed=conclusion==='success';
+  }
+  if(passed){
+    const scan=codeScanOfRun(laneApi,runId);
+    if(scan.failed)passed=false;
+    if(scan.note)console.error('CI passed. '+scan.note);
   }
   process.exitCode=passed?0:1;
 }finally{

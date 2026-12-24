@@ -9,7 +9,6 @@ import {applyBackendRebind} from '../agents/backend-rebind.ts';
 import {isRuling,ledgerForRun,ledgerText,revokeRuling,rulingsView,upsertDecision} from '../checks/findings-ledger.ts';
 import {briefCaseList} from '../checks/closed-cases.ts';
 import {GitDelivery} from '../project/git.ts';
-import {machineLeasesEnabled} from '../runtime/machine-lease-settings.ts';
 import {judgeRulingReview,parseTriageDecision,refusedProposalQuestion,rulingReviewPrompt,settleTriage,triagePrompt} from '../checks/orchestrator-triage.ts';
 import {finalReviewVerdict,RoleFormatError,roleResult} from '../checks/role-result.ts';
 import {FactoryStore} from '../store.ts';
@@ -89,6 +88,7 @@ export async function prepareOrchestratorTriage(request){
     ledger:request.ledger??ledgerText(ledger,request.bounded?request.recurringClass:undefined),verdicts:request.verdicts,
     ...(request.checkTail?{checkTail:request.checkTail}:{}),...(request.recurringClass?{recurringClass:request.recurringClass}:{}),
     ...(request.checkSetup?{checkSetup:true}:{}),
+    ...(request.approach?{approach:true}:{}),
     ...(request.narrowing?{narrowing:request.narrowing}:{}),
     ...(request.narrowingRequest?{narrowingRequest:request.narrowingRequest}:{}),
     ...(request.canNarrow!==undefined?{canNarrow:request.canNarrow}:{}),
@@ -320,7 +320,12 @@ export async function acquireDispatchSlot(invocation,owner,workflowId,wait){
   return acquireDispatchSlotWithSample(invocation,owner,workflowId,wait);
 }
 
+// Crucible's own merge of a moved target is a few seconds of Git and no agent. It holds the finished ticket up, so it
+// never waits for a place on the machine (#1192).
+const ownMerge=workflowId=>/\/reconcile\/[^/]+$/.test(workflowId);
+
 export async function acquireDispatchSlotWithSample(invocation,owner,workflowId,wait,sample){
+  if(!invocation.agent&&ownMerge(workflowId))return {admitted:true};
   const {admitDispatch,dispatchTicket}=await import('./dispatch-slots.mjs');
   const {Context}=await import('@temporalio/activity');
   let parallelism;
@@ -346,7 +351,7 @@ export async function acquireDispatchSlotWithSample(invocation,owner,workflowId,
     try{const {status}=await client.workflow.getHandle(other.slice(0,other.lastIndexOf('/'))).describe();return status.name!=='RUNNING';}catch{return false;}
   }:undefined;
   const acquire=async()=>{
-    const request={repo:invocation.cwd,owner,ticket:dispatchTicket(workflowId),parallelism,stale,client:client?.workflow};
+    const request={repo:invocation.cwd,owner,ticket:dispatchTicket(workflowId),parallelism,stale,client:client?.workflow,state:stateRoot};
     const remote=invocation.agent?.role==='developer'&&invocation.remoteWriter;
     const state=process.env.HERDR_TEMPORAL_FACTORY_STATE;
     if(remote&&state&&!existsSync(join(invocation.directory,remoteWriterFallbackFile)))try{
@@ -359,12 +364,8 @@ export async function acquireDispatchSlotWithSample(invocation,owner,workflowId,
         if(/database is (?:locked|busy)/i.test(error.message))return {admitted:false,reason:'queued: repository reservation busy'};
         throw error;
       }
-      if(!machineLeasesEnabled())return {admitted:true};
-      // Some direct invocations have no repository slot store. The native wrapper still takes a machine reservation.
-      const {MachineLeases}=await import('../runtime/machine-leases.ts');
-      const {leaseAdmissionBlocker}=await import('../runtime/parallelism.ts');
-      const reason=leaseAdmissionBlocker(new MachineLeases().load());
-      return reason?{admitted:false,reason:'queued: '+reason}:{admitted:true};
+      // Some direct invocations have no repository slot store.
+      return {admitted:true};
     }
   };
   if(!wait)return acquire();

@@ -36,4 +36,5 @@ export const repairReviewInstructions =
   'Review the prior independent rejection, the exact Git diff in repairReview, and behavior directly affected by the repair. ' +
   'Use the retained verdict as evidence and reuse assessments that still apply. Where structuredBlockers is true, read the BLOCKER entries in mvpReview.findings. ' +
   'Check every outstanding blocker, include any material blocker found in the current review, and keep unrelated nonblocking observations as follow-ups. ' +
+  'Repeat in `followUps`, word for word, each wrong-result note of that verdict that still holds. ' +
   'Return an independent verdict for the current candidate with the required evidence and bindings.';

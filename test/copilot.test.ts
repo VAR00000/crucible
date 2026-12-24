@@ -34,23 +34,6 @@ for(const role of ['developer','verifier'] as const){
  });
 }
 
-test('Crucible agent instructions assign local focus and configured suite gates',()=>{
- const guidance=readFileSync(new URL('../AGENTS.md',import.meta.url),'utf8');
- assert.match(guidance,/Use `npm run test:changed` for focused development verification/);
- assert.match(guidance,/`npm test -- test\/example\.test\.ts`/);
- assert.doesNotMatch(guidance,/gates every change/);
- assert.match(guidance,/The Runner executes the fast and complete suite gates through configured checks/);
-});
-
-test('Crucible manual maintenance guidance carries suite timing through merge and activation',()=>{
- const guidance=readFileSync(new URL('../docs/ENGINEERING.md',import.meta.url),'utf8');
- const policy=guidance.split(/^## Manual suite gates\r?$/m)[1]?.split(/^## /m)[0]??'';
- assert.match(policy,/`npm run test:fast`.*gates every change/);
- assert.match(policy,/complete `npm test`.*before merging to `main`.*workflow or runtime paths/);
- assert.match(policy,/complete suite.*at least once before an activation that follows several merged changes/);
- assert.match(policy,/docs-, dashboard- or prompt-only change.*activated on `test:fast` plus its own focused or browser tests/);
-});
-
 test('Developer receives the exact commands admitted by the check policy',()=>{
  const repo=process.cwd(),project={id:'fixture',repo,target:'main',checks:[
   {name:'focused',kind:'test' as const,executable:'npm',args:['test','--','file with spaces.test.js']},
@@ -86,11 +69,9 @@ test('verifier authority identifies candidate readiness before Runner delivery w
 });
 
 test('resuming a native conversation preserves its Copilot model and reasoning selection',()=>{
-  const args=copilotSessionArgs(process.cwd(),'orchestrator',{resume:true,foreground:true});
+  const args=copilotSessionArgs(process.cwd(),'orchestrator',{resume:true});
   assert.ok(!args.includes('--model'),'Resume must not replace the model selected through Copilot');
   assert.ok(!args.includes('--reasoning-effort'),'Resume must not combine a forced model with retained incompatible reasoning');
-  assert.ok(!args.includes('--disable-builtin-mcps'),'The foreground keeps native integrations');
-  assert.ok(!args.includes('--disable-mcp-server'),'The foreground keeps user-configured integrations');
 });
 
 test('the default Copilot command is the one this platform installs',t=>{

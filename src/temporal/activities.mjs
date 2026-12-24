@@ -11,8 +11,8 @@ import {ApplicationFailure,Context} from '@temporalio/activity';
 import {setTimeout} from 'node:timers/promises';
 import {executeRemoteWriter,stopRemoteWriter,usesRemoteWriter} from './remote-writer-activity.ts';
 import {existsSync,readFileSync,realpathSync,renameSync,writeFileSync,mkdirSync} from 'node:fs';
-import {classifyCaseFindings,ledgerForRun,recordRejection,recordRulings,rulingsView,verdictFindings} from '../checks/findings-ledger.ts';
-import {join} from 'node:path';
+import {classifyCaseFindings,wrongResults,ledgerForRun,ownerChangedRules,recordRejection,recordRulings,rulingsView,verdictFindings} from '../checks/findings-ledger.ts';
+import {dirname,join} from 'node:path';
 import {insidePath} from '../platform/path-identity.ts';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
@@ -27,11 +27,13 @@ import {createHash} from 'node:crypto';
 import {validateIntakeReply} from '../work/planning.ts';
 import {publishInvocationArtifact,readInvocationInput,retainInvocationInput} from '../contracts/invocation-input.ts';
 import {hasNativeLaunchEvidence,invocationStartupDecision} from '../agents/invocation-startup.ts';
-import {recoveryInput,verificationCandidateContext} from './contribution-context.ts';
+import {recoveryInput} from './contribution-context.ts';
 import {RoleFormatError,roleResult} from '../checks/role-result.ts';
 import {assignmentWait,} from '../work/assignment-result.ts';
+import {repairEvidence} from './outcome-reason.ts';
 import {validateMvpReview} from '../guard/mvp-verdict.ts';
-import {invariantFindings,isArchitectureRecord,suppliedAssignment,suppliedInvariants} from '../checks/invariant-verdict.ts';
+import {measureFindings,measureReminder} from '../checks/measure-verdict.ts';
+import {invariantFindings,isArchitectureRecord,reviewedCandidate,suppliedAssignment,suppliedInvariants} from '../checks/invariant-verdict.ts';
 import {planningRequiresSecurity,securitySectionFindings} from '../checks/review-obligations.ts';
 import {prototypeFindings} from '../project/prototype-delivery.ts';
 import {exceedsInlineSourceVerdict,namesCandidate,readRetainedSourceVerdict,retainedSourceEvidence,retainedSourceFindings,sourceVerdict} from '../checks/source-verdict.ts';
@@ -47,6 +49,7 @@ import {checkReceiptRefusal,fixtureCheckReady,hasPassingCheckReceipt,retainedChe
 import {checkInputFiles} from '../checks/check-environment.ts';
 import {readAffectedPaths} from '../checks/affected-checks.ts';
 import {failedCheckOutput} from '../checks/check-output.ts';
+import {failedCheckPrint} from '../checks/failure-print.ts';
 import {checkBuildStepEvidence} from '../checks/npm-check-steps.ts';
 import {CHECK_FIXTURE_PREREQUISITE,PLANNING_ARCHITECTURE_CHANGED,PROVIDER_WAIT_PAUSED,costBudgetHold} from '../contracts/temporal-evidence-signatures.ts';
 import {FactoryStore} from '../store.ts';
@@ -206,13 +209,16 @@ export async function changedFailedCheckInputs(spec,receipt,next,checkout){
   }catch{return false;}
 }
 
+/** The same verdict, whatever it noted: a worker before #1146 recorded the same review without its notes. */
+const sameVerdict=(current,recorded)=>isDeepStrictEqual({...current,followUps:undefined},{...recorded,followUps:undefined});
+
 export async function canRetainCheckReview(spec,verdict,sourceMvp){
   try{
     if(readFileSync(join(spec.directory,'invocation.json'),'utf8')!==JSON.stringify(spec))return false;
     const observed=readInvocationResult(spec);
     if(observed.state!=='completed'||observed.exitCode!==0||observed.failure||observed.failureCode)return false;
     const current=await readVerification(spec,verdict.candidate,verdict.base,sourceMvp,true);
-    return current.pass&&isDeepStrictEqual(current,verdict);
+    return current.pass&&sameVerdict(current,verdict);
   }catch{return false;}
 }
 
@@ -353,20 +359,23 @@ async function readBoundVerification(invocation,candidate,base,sourceMvp,compact
       return fields(['Independent verdict lacks the matching candidate or a pass value']);
     if(contribution&&[raw.base,raw.mvpReview?.binding?.base].some(reported=>reported!==undefined&&!namesCandidate(reported,base)))
       return rejected(['Independent verdict names a different contribution base']);
-    const input=retainedVerificationInput(invocation);
+    const input=reviewedInput(invocation,retainedVerificationInput(invocation));
     // A pass counts only with the security section planning required for this goal (#576).
     const security=securitySectionFindings(suppliedAssignment(input)?.securityReview,raw);
     if(security.length&&verifierFindings(raw).length===0)return fields(security);
     const {verdict:result,notes}=classifyCaseFindings(raw,input);
     const findings=verifierFindings(result);
-    const checkSuggestions=verificationCandidateContext(input)?.deterministicGate&&Array.isArray(raw.checkSuggestions)
+    // Nor does a pass that skips a change to what the candidate is judged by; the same Verifier is asked, not the Developer (#1183).
+    const unanswered=!findings.length&&measureReminder(result,input);
+    if(unanswered)return fields([unanswered]);
+    const checkSuggestions=reviewedCandidate(input)?.deterministicGate&&Array.isArray(raw.checkSuggestions)
       ?raw.checkSuggestions.filter(value=>typeof value==='string'&&value.trim()).slice(0,8).map(value=>value.trim().slice(0,500))
       :[];
-    const caseEvidence={followUps:notes,raw,checkSuggestions};
+    const caseEvidence={followUps:[...new Set([...notes,...wrongResults(result)])],raw,checkSuggestions};
     // Recorded invariants are enforced here, not argued: the Verifier reports each one; a violation, an unflagged or
     // unrecorded change, or a missing report rejects the candidate whatever `pass` says.
     const architecture=[...await readInvariantsVerdict(invocation,candidate,base,result,input),
-      ...await readPrototypeVerdict(invocation,candidate,base,input),...await readNamedRulesVerdict(invocation,candidate,base)];
+      ...await readPrototypeVerdict(invocation,candidate,base,input),...await readNamedRulesVerdict(invocation,candidate,base),...measureFindings(raw)];
     if(architecture.length)return sourceVerdict(invocation,candidate,base,false,[...architecture,...findings],result,compactLargeEvidence,false,caseEvidence);
     const contributionVerdict=async (pass,findings,locations,structured=false)=>{
       const verdict=sourceVerdict(invocation,candidate,base,pass,findings,result,compactLargeEvidence,structured,caseEvidence);
@@ -414,7 +423,20 @@ function retainedVerificationInput(invocation){
   return readInvocationInput(spec);
 }
 
-/** Invariant findings for a verdict, from the invariants and decision changes the Verifier was actually given. */
+/** The input a verdict answers. A correction turn holds only the correction (same session), or adds it after the original input. */
+function reviewedInput(invocation,input,seen=new Set()){
+  if(reviewedCandidate(input))return input;
+  const manifest=join(invocation.directory,'invocation.json');
+  const spec=existsSync(manifest)?JSON.parse(readFileSync(manifest,'utf8')):{},before=spec.nativeResume?.directory;
+  // A session can be continued more than once, so the original input can lie several turns back.
+  if(before&&before!==invocation.directory&&!seen.has(before)&&existsSync(join(before,'invocation.json'))){
+    const earlier={directory:before};
+    return reviewedInput(earlier,retainedVerificationInput(earlier),new Set([...seen,before]))??input;
+  }
+  return spec.stdinArtifact?readInvocationInput({...spec,stdin:undefined})??input:input;
+}
+
+/** Invariant findings for a verdict, from the invariants and decision changes the Verifier was actually given, the owner's on this ticket included. */
 async function readInvariantsVerdict(invocation,candidate,base,result,input){
   const {invariants,changesDecision,reference}=suppliedInvariants(suppliedAssignment(input));
   if(!invariants.length)return [];
@@ -423,7 +445,7 @@ async function readInvariantsVerdict(invocation,candidate,base,result,input){
     const changed=await new GitDelivery().command(invocation.cwd,'diff','--name-only','--no-renames',reference??base,candidate,'--');
     recordChanged=changed.split(/\s+/).some(isArchitectureRecord);
   }
-  return invariantFindings(invariants,result.invariants,{changesDecision,recordChanged});
+  return invariantFindings(invariants,result.invariants,{changesDecision:[...changesDecision,...ownerChangedRules(input,invariants)],recordChanged});
 }
 
 /**
@@ -468,7 +490,7 @@ export async function prepareReconciledReview(previous,current){
     if(context.candidate!==verification.candidate||context.base!==verification.base||context.policyHash!==current.policyHash)return;
     const verdict=await readBoundVerification(verifier,verification.candidate,verification.base,sourceMvp,
       Boolean(verification.verdictSha256),false);
-    if(!isDeepStrictEqual(verdict,verification))return;
+    if(!sameVerdict(verdict,verification))return;
     const cwd=verifier.cwd,git=new GitDelivery();
     if(await inspectCandidate(verifier,current.base)!==current.candidate||
        !await git.hasCommitAncestor(cwd,verification.base,current.base)||
@@ -497,7 +519,7 @@ export async function prepareSourceRepair(invocation,instructions,outcome){
       const findings=structuredBlockers
         ?result.mvpReview.findings.filter(finding=>finding.classification==='BLOCKER').map(finding=>finding.summary)
         :[...await readInvariantsVerdict(verifier,candidate,base,result,input),...await readPrototypeVerdict(verifier,candidate,base,input),
-          ...await readNamedRulesVerdict(verifier,candidate,base),
+          ...await readNamedRulesVerdict(verifier,candidate,base),...measureFindings(raw),
           ...verifierFindings(result)];
       return {findings:findings.length?findings:[unspecifiedSourceFinding],evidence:result.evidence??[]};
     }));
@@ -511,7 +533,7 @@ export async function prepareSourceRepair(invocation,instructions,outcome){
       findings:restore(verification.findings,retainedSourceFindings,'findings'),
       evidence:restore(verification.evidence,retainedSourceEvidence,'evidence')}};
     const {stdinArtifact:_,...launch}=invocation;
-    return retainInvocationInput({...launch,stdin:(readInvocationInput(invocation)??'')+instructions+JSON.stringify(evidence)});
+    return retainInvocationInput({...launch,stdin:(readInvocationInput(invocation)??'')+instructions+repairEvidence(evidence)});
   }catch(error){return {finding:`Source repair evidence is unresolved: ${error.message}`};}
 }
 
@@ -528,6 +550,17 @@ function publicationInvocation(owner,project,candidate,base,database,retry=0){
   return {...identity,cwd:project.repo,
     executable:process.execPath,timeoutMs:300000,args:[fileURLToPath(new URL('./publication-worker.mjs',import.meta.url)),
       JSON.stringify({database,invocation:owner.id,publication:identity.id,project:{repo:project.repo,target:project.target,delivery:project.delivery},candidate,base})]};
+}
+
+/** Whether this publication lost its startup claim: then its Git command never ran and never will. */
+const publicationNeverRan=publication=>invocationStartupDecision(publication)==='cancel';
+
+/** The identity for this retry. One whose worker was lost before it claimed its start never ran, so it doesn't count (#1171). */
+function nextPublication(owner,project,candidate,base,database,retry=0){
+  for(let index=0;;index++){
+    const publication=publicationInvocation(owner,project,candidate,base,database,index);
+    if(!publicationNeverRan(publication)&&retry--===0)return publication;
+  }
 }
 
 function retainedPublicationInvocation(owner,project,candidate,base,database,publication){
@@ -556,13 +589,17 @@ export async function stopPublication(owner,review,candidate){
   context.heartbeat({stoppingPublication:owner.id});
   const directory=foldCase(realpathSync.native(await new GitDelivery().command(review.project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
   const database=join(directory,'herdr-factory-owner.sqlite');
-  const publication=publicationInvocation(owner,review.project,candidate,review.base,database,review.publicationRetry);
   const lock=existsSync(database)?new DatabaseSync(database,{readOnly:true}):undefined;
   let reservation;
   try{
     const row=lock?.prepare('SELECT document FROM ownership WHERE id=1').get();
     ({reservation}=publicationOwnership(JSON.parse(row?.document??'null'),review.temporalRoute));
   }finally{lock?.close();}
+  // The reserved identity first: a repeated stop has already cancelled it, and must not look for the next one.
+  const reserved=reservation?.effect?.invocation===owner.id&&
+    retainedPublicationInvocation(owner,review.project,candidate,review.base,database,reservation.effect.publication);
+  const publication=reserved&&isDeepStrictEqual(reservation.effect.publication,reserved)?reserved:
+    nextPublication(owner,review.project,candidate,review.base,database,review.publicationRetry);
   if(!existsSync(join(publication.directory,'invocation.json'))){
     if(reservation?.effect?.invocation===owner.id)throw Error('Publication launch remains unacknowledged');
     if(await new HerdrAdapter().find(publication))throw Error('Native publication exists without its launch manifest');
@@ -607,6 +644,7 @@ export async function reconcileAmendedPublication(owner,review){
           const recorded=JSON.parse(readFileSync(manifest,'utf8')),input=JSON.parse(recorded.args[1]);
           if(input.base!==review.base)continue;
           const publication=publicationInvocation(previous,review.project,input.candidate,review.base,database,retry);
+          if(publicationNeverRan(publication))continue;
           if(!isDeepStrictEqual(recorded,publication))throw Error('Completed publication identity changed');
           const handle=await adapter.find(publication)??{id:publication.id,directory:publication.directory,address:`retained:${publication.id}`};
           const result=publicationReceipt(publication,await adapter.observe(handle),input.candidate,review.base);
@@ -640,7 +678,8 @@ export async function reconcileAmendedPublication(owner,review){
     if(receipt&&(receipt.base!==base||!isDeepStrictEqual(receipt.reservation,previous)))throw Error('Amendment reconciliation evidence changed');
     context.cancellationSignal.throwIfAborted();
     mkdirSync(owner.directory,{recursive:true});
-    writeFileSync(path,JSON.stringify({purpose:'observed-effect-before-amendment',base,reservation:previous,observation},null,2));
+    writeFileSync(path+'.tmp',JSON.stringify({purpose:'observed-effect-before-amendment',base,reservation:previous,observation},null,2),{flush:true});
+    renameSync(path+'.tmp',path);
     clearPublication(lock,reservation);
     lock.exec('COMMIT');
     return {base,reconciliation:path};
@@ -655,10 +694,10 @@ function closeDeliveredTicket(review,commit,verdictDirectory,owner,verifiedCandi
   // The exact verdict and retained scope decisions determine which original requirements were met.
   let met,followUps=[];
   try{
-    const assessed=verdictDirectory&&classifyCaseFindings(roleResult(verdictDirectory),
-      retainedVerificationInput({directory:verdictDirectory}));
+    const raw=verdictDirectory&&roleResult(verdictDirectory);
+    const assessed=raw&&classifyCaseFindings(raw,retainedVerificationInput({directory:verdictDirectory}));
     const verdict=assessed?.verdict;
-    if(verdict?.pass===true&&namesCandidate(verdict.candidate,verifiedCandidate))followUps=assessed.notes;
+    if(verdict?.pass===true&&namesCandidate(verdict.candidate,verifiedCandidate))followUps=[...assessed.notes,...wrongResults(raw)];
     if(verdict?.pass===true&&namesCandidate(verdict.candidate,verifiedCandidate)&&
       Array.isArray(verdict.criteria)&&verdict.criteria.length&&verdict.criteria.every(item=>typeof item?.met==='boolean')){
       met=verdict.criteria.map(item=>item.met);
@@ -680,9 +719,9 @@ function closeDeliveredTicket(review,commit,verdictDirectory,owner,verifiedCandi
 
 function closePublishedTickets(review,commit,verifier,owner,extraNotes,commits){
   if(!review.integrationMembers){closeDeliveredTicket(review,commit,verifier?.directory,owner,commit,extraNotes,commits);return;}
-  for(const member of review.integrationMembers){
+  for(const [index,member] of review.integrationMembers.entries()){
     closeDeliveredTicket({...review,ticket:{intake:review.ticket.intake,key:member.key},team:{acceptance:member.acceptance}},
-      commit,member.evidenceDirectory,owner,member.candidate,undefined,commits);
+      commit,member.evidenceDirectory,owner,member.candidate,index?undefined:extraNotes,commits);
   }
 }
 
@@ -725,7 +764,7 @@ async function sealIntegrationPublication(lock,git,project,directory,workflowId,
     const path=integrationPublicationPath(directory),record=JSON.stringify({workflowId,...(delivery?{delivery}:{})});
     mkdirSync(directory,{recursive:true});
     if(previous){
-      writeFileSync(path+'.tmp',record);
+      writeFileSync(path+'.tmp',record,{flush:true});
       renameSync(path+'.tmp',path);
     }else if(!publishInvocationArtifact(path,record))throw Error('Joint publication evidence changed');
   }
@@ -816,7 +855,7 @@ export async function recordGoalPublicationOutcome(manifest,outcome){
   lock.exec('COMMIT');
 }
 
-export async function deliverCandidate(owner,review,outcome,policy,verifier,sourceMvp,checkout){
+export async function deliverCandidate(owner,review,outcome,policy,verifier,sourceMvp,checkout,neverRan=0){
   let lock,readReservation,effect;
   const context=Context.current(),beat=()=>context.heartbeat({delivery:owner.id});
   let heartbeat=globalThis.setInterval(beat,1000);
@@ -829,7 +868,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     const directory=await common(project.repo);
     if(await common(owner.cwd)!==directory||await common(verifier.cwd)!==directory)throw Error('Delivery evidence belongs to another repository');
     const database=join(directory,'herdr-factory-owner.sqlite');
-    const publication=publicationInvocation(owner,project,candidate,base,database,review.publicationRetry);
+    const publication=nextPublication(owner,project,candidate,base,database,review.publicationRetry);
     effect={kind:'temporal-delivery',invocation:owner.id,candidate,base,publication};
     // Reuse the repository ownership database as the local Git-effect mutex.
     // An existing runner record, including unreconciled ownership, remains authoritative.
@@ -842,6 +881,13 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     if(reservation){
       await sweepClosedPublication(lock,context.client?.workflow,route?.state,context.cancellationSignal);
       context.cancellationSignal.throwIfAborted();
+      ({reservation,route}=selected());
+    }
+    if([owner,...(review.priorOwners??[])].some(item=>item.directory===reservation?.state)&&reservation.effect?.publication&&
+      publicationNeverRan(reservation.effect.publication)){
+      await beginPublication(lock,context.cancellationSignal);
+      if(isDeepStrictEqual(selected().reservation,reservation))clearPublication(lock,reservation);
+      lock.exec('COMMIT');
       ({reservation,route}=selected());
     }
     if(!reservation||jointPublicationExpired(reservation)){
@@ -973,7 +1019,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
        !isDeepStrictEqual(sourceMvp.acceptance,review.team?.acceptance??[])))throw Error('Source MVP review brief or policy changed');
     const verdict=await readVerification(verifier,candidate,base,sourceMvp,Boolean(outcome.verification.verdictSha256),undefined,
       review.narrowingDecision?review.team?.acceptance:undefined);
-    if(!verdict.pass||!isDeepStrictEqual(verdict,outcome.verification))throw Error('Independent verdict changed or did not pass');
+    if(!verdict.pass||!sameVerdict(verdict,outcome.verification))throw Error('Independent verdict changed or did not pass');
     if(await git.candidate(owner.cwd)!==candidate)throw Error('Candidate changed before publication');
     const confirmJointMembers=group?async()=>{
       if(Date.now()>=group.expiresAt||!await integrationMembersReady(context,review.integrationMembers))
@@ -1024,6 +1070,8 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     heartbeat=globalThis.setInterval(beat,1000);
     const receipt=publicationReceipt(publication,observed,candidate,base);
     if(!receipt){
+      if(observed.state!=='running'&&publicationNeverRan(publication)&&neverRan<2)
+        return await deliverCandidate(owner,review,outcome,policy,verifier,sourceMvp,checkout,neverRan+1);
       if(review.integrationMembers&&!group&&observed.state!=='running'){
         // A terminal failure at the publication boundary lets the source tickets resume once the effect is known absent.
         await beginPublication(lock);
@@ -1173,6 +1221,18 @@ export async function clearCostHold(scheduled){
   if(state)clearInvocationCost(state,temporalVerifierArtifactLocation(scheduled));
 }
 
+/** Tries of one launch before it counts as interrupted: 1 to 4 minutes, by whether a try fails at once or waits for its worker (#1164). */
+const launchTries=10;
+
+/**
+ * Whether no role of this launch runs. With the claim none ever will. Where the claim can't be written (a full disk, a folder that
+ * can't be created), nothing was launched while even the manifest is missing: Core gets a launch only after that (#1170).
+ */
+async function launchIsOver(adapter,invocation){
+  try{return adapter.fenceUnstartedInvocation(invocation);}
+  catch{return nothingLaunched(adapter,invocation).catch(()=>false);}
+}
+
 export async function executeInvocation(scheduled,admission){
   const context=Context.current(),adapter=new HerdrAdapter();
   const beforeStart=typeof admission==='function'?admission:undefined;
@@ -1181,17 +1241,12 @@ export async function executeInvocation(scheduled,admission){
   const invocation=temporalVerifierArtifactLocation(scheduled);
   const recovered=invocation!==scheduled;
   const execution=recovered?{execution:invocation}:{};
-  // A CLI-submitted goal joins the live Orchestrator's reports when its first role starts. The worker is
-  // listed in Herdr under the superagent chat connected to its goal, without a pane. Presentation never owns execution.
+  // The worker is listed in Herdr under the superagent chat connected to its goal, without a pane. Presentation never owns execution.
   let listedUnder=[];
   if(invocation.agent&&invocation.mvpEvidenceReader)try{
-    const scope=temporalEvidenceScope(invocation.mvpEvidenceReader),store=new FactoryStore(scope.state);
-    try{
-      const source=store.intake(scope.intake),route=store.temporalRouteForIntake(source.id);
-      if(source.project===scope.project&&route?.attempt===scope.routeAttempt&&route.state===scope.state)store.temporalWorkerForeground(source.id);
-      listedUnder=connectedChatTerminals(store.state,scope.project,scope.intake);
-    }finally{store.close();}
-  }catch{/* Foreground reporting is optional. */}
+    const scope=temporalEvidenceScope(invocation.mvpEvidenceReader);
+    listedUnder=connectedChatTerminals(dirname(scope.state),scope.project,scope.intake);
+  }catch{/* The listing is optional. */}
   const state=process.env.HERDR_TEMPORAL_FACTORY_STATE;
   const workerInfo=state?context.info:undefined;
   const previousWorker=workerInfo?.heartbeatDetails?.workerPid;
@@ -1238,12 +1293,25 @@ export async function executeInvocation(scheduled,admission){
     if(pauseRecorded())return await settlePause();
     if(recoveredStop())
       return {state:'unavailable',directory:invocation.directory,failure:stopped.message,failureCode:VERIFIER_TRANSPORT_STOPPED,...execution};
-    if(!hosted)recordBackendRebind(invocation,await currentBackendSelection(invocation));
-    const provider=hosted?'claude':effectiveProvider(invocation),controlledWait=provider==='claude'||provider==='codex';
+    const finishCost=()=>{
+      if(state)try{finishInvocationCost(state,invocation);}
+      catch(error){workerLogger(state)('cost-finish',{invocation:invocation.id,reason:String(error)});}
+    };
+    // The fence proves that no try started the role and that none will, so its owner can run it again or ask.
+    // A publication is never given up here: its delivery starts the next one itself.
+    const neverStarted=async error=>{
+      if(context.info.activityType!=='executeInvocation'||context.info.attempt<launchTries||context.cancellationSignal.aborted||
+        !await launchIsOver(adapter,invocation))throw error;
+      finishCost();
+      return {state:'interrupted',directory:invocation.directory,launchFailure:error.message.replace(/\s+/g,' ').trim().slice(0,500),...execution};
+    };
+    if(!hosted)try{recordBackendRebind(invocation,await currentBackendSelection(invocation));}
+    catch(error){return await neverStarted(error);}
+    const provider=hosted?'claude':effectiveProvider(invocation),controlledWait=!!provider;
     const waitControl=join(invocation.directory,'provider-wait-control.json');
     const writeWaitControl=value=>{
       const staging=waitControl+'.tmp';
-      writeFileSync(staging,JSON.stringify({id:invocation.id,...value}));
+      writeFileSync(staging,JSON.stringify({id:invocation.id,...value}),{flush:true});
       renameSync(staging,waitControl);
     };
     const budgetBlocked=new Error('The invocation is waiting for a cost budget re-check');
@@ -1269,9 +1337,9 @@ export async function executeInvocation(scheduled,admission){
       });
     }finally{
       // A remote writer reports no provider usage here: once it settles, its admission is no longer in flight.
-      if(state)try{finishInvocationCost(state,invocation);}
-      catch(error){workerLogger(state)('cost-finish',{invocation:invocation.id,reason:String(error)});}
+      finishCost();
     }
+    let lostLaunch;
     const planningRules=invocation.planningArchitectureRules;
     const handle=await adapter.launch(invocation,predecessor||recovered||controlledWait||planningRules||beforeStart||costCheck?async()=>{
       if(planningRules)assertArchitectureRules({repo:invocation.cwd,architecture:planningRules.settings},planningRules.files);
@@ -1345,15 +1413,21 @@ export async function executeInvocation(scheduled,admission){
           await context.client.connection.workflowService.pauseActivity({namespace,execution,id,reason,identity:'herdr-factory'});
         });
       }
-      if(!admissionFailures.has(error))throw error;
+      if(!admissionFailures.has(error)){
+        lostLaunch=await neverStarted(error);
+        return error;
+      }
       if(error===paused)return error;
       // A retried activity may have lost its earlier Core response. Fence that
       // request before reporting a hold, even if its controls or Git now differ.
-      if(predecessor?.fenceDispatch&&verifierDispatchRecorded(invocation)&&await stopInvocation(invocation)==='stopped')
-        return dispatchUnavailable;
+      if(predecessor?.fenceDispatch&&verifierDispatchRecorded(invocation)){
+        if(await stopInvocation(invocation)==='stopped')return dispatchUnavailable;
+      // Without a recorded dispatch no try reached Core, so the spend that this one admitted ends here.
+      }else if(predecessor?.fenceDispatch)finishCost();
       return error;
     });
     if(handle===paused)return await settlePause();
+    if(lostLaunch)return lostLaunch;
     if(handle===budgetBlocked)return {state:'unavailable',directory:invocation.directory,failure:budgetReason,failureCode:costBudgetHold};
     if(handle instanceof Error)return {state:'unavailable',directory:invocation.directory,failure:handle.message,
       failureCode:admissionFailures.get(handle),...execution};
@@ -1396,6 +1470,8 @@ export async function executeInvocation(scheduled,admission){
       const output=!invocation.agent&&!invocation.nativeCopilot&&observed.exitCode!==0&&
         (observed.state==='completed'||invocation.checkName&&observed.state!=='running')
         ?failedCheckOutput(observed.directory??invocation.directory):undefined;
+      const failurePrint=output&&invocation.checkName&&observed.state==='completed'?failedCheckPrint(observed.directory??invocation.directory,
+        {cwd:invocation.cwd,commits:[invocation.checkAdmission?.candidate,invocation.checkAdmission?.base]}):undefined;
       const attempt=controlledWait?readWait()?.attempt:undefined;
       const costWaiting=controlledWait&&invocationCostWait(invocation)?.waiting===true;
       if(costWaiting&&observed.state==='running'&&Date.now()>=nextWaitQuery){
@@ -1423,8 +1499,11 @@ export async function executeInvocation(scheduled,admission){
         }
       }
       const buildSteps=checkBuildStepEvidence(invocation,observed,output);
-      if(observed.state!=='running')return {...observed,directory:invocation.directory,...execution,...(output?{output}:{}),
+      // A worker that is gone may not have ended its own row.
+      if(observed.state==='interrupted')finishCost();
+      if(observed.state!=='running')return {...observed,directory:invocation.directory,...execution,...(output?{output}:{}),...(failurePrint?{failurePrint}:{}),
         ...(buildSteps?{buildSteps}:{}),
+        ...(observed.state==='interrupted'&&invocationStartupDecision(invocation)==='cancel'?{launchFailure:'its process ended before it reported its start'}:{}),
         ...((invocation.agent||invocation.decisionRole||invocation.nativeCopilot)&&
           (observed.state!=='completed'||observed.exitCode!==0||observed.failure)&&verifierStopRecorded(invocation)?{stopRequested:true}:{}),
         ...(invocation.nativeCopilot?{model:observedCopilotModel(invocation)}:{})};
@@ -1482,9 +1561,12 @@ function requireStoppedNativeBinding(adapter,invocation,provider){
 }
 
 async function noLaunchAtOverlongLocation(adapter,invocation){
+  return exceedsWindowsComponentLimit(invocation.directory)&&nothingLaunched(adapter,invocation);
+}
+
+async function nothingLaunched(adapter,invocation){
   // A cancelled, paused Activity can omit its prior attempts from history. Check the actual native identity.
-  return exceedsWindowsComponentLimit(invocation.directory) &&
-    !existsSync(join(invocation.directory,'invocation.json')) && !hasNativeLaunchEvidence(invocation.directory) &&
+  return !existsSync(join(invocation.directory,'invocation.json')) && !hasNativeLaunchEvidence(invocation.directory) &&
     !verifierDispatchRecorded(invocation) && !await adapter.find(invocation) && inspectWorkerJob(invocation.id)<=0;
 }
 
@@ -1673,7 +1755,7 @@ export async function stopInvocation(scheduled,holdRecoveredVerifier=false){
     if(retainedManifest?readFileSync(manifest,'utf8')!==JSON.stringify(invocation):hasNativeLaunchEvidence(invocation.directory))
       throw Error('Invocation launch needs reconciliation before cancellation can be acknowledged');
     if(!fenced&&!recovered&&context.info.activityType==='stopInvocation'&&!exceedsWindowsComponentLimit(invocation.directory)&&
-      adapter.fenceUnstartedInvocation(invocation))return finish('unstarted');
+      await launchIsOver(adapter,invocation))return finish('unstarted');
     if(!retainedManifest)
       throw Error('Invocation launch needs reconciliation before cancellation can be acknowledged');
     const exact={id:invocation.id,directory:invocation.directory,address:`retained:${invocation.id}`};
@@ -1726,11 +1808,7 @@ export async function retainIntakeReply(directory) {
   }
   const path = join(directory, 'intake-reply.json');
   const bytes = JSON.stringify(reply);
-  try { writeFileSync(path, bytes, { flag: 'wx' }); }
-  catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    if (readFileSync(path, 'utf8') !== bytes) return { finding: 'The retained intake reply changed' };
-  }
+  if (!publishInvocationArtifact(path, bytes) && readFileSync(path, 'utf8') !== bytes) return { finding: 'The retained intake reply changed' };
   return { path, sha256: createHash('sha256').update(bytes).digest('hex') };
 }
 

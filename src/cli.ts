@@ -3,21 +3,17 @@ import './platform/local-app-data.ts';
 import {invocationSpendReport} from './runtime/invocation-cost.ts';
 import {openOnDesktop} from './platform/desktop-browser.ts';
 import {installedGit} from './platform/windows-long-paths.ts';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync,mkdirSync, readFileSync,statSync,writeFileSync } from 'node:fs';
-import {createHash,randomUUID} from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
 import { FactoryStore } from './store.ts';
 import { GitDelivery } from './project/git.ts';
 import {deliveryProject,discardCreatedDelivery,retainCreatedDelivery} from './project/delivery-branch.ts';
 import { loadProject, projectFileName, type Project } from './project/project.ts';
 import {samePath} from './platform/path-identity.ts';
-import { attachOrchestrator, callerCoreTerminal } from './agents/chat.ts';
-import {chat} from './frontend/console-chat.ts';
 import { ensureTemporalRoute } from './project/temporal-route.ts';
-import { prepareProject, repositoryOrchestrator, repositoryState, rememberState } from './project/startup.ts';
+import { prepareProject, repositoryState } from './project/startup.ts';
 import {watchWorker} from './runtime/worker-watch.ts';
 import {openWorkerView} from './agents/herdr-view.ts';
 import {failedTurn,intakeReplyText,writeIntakeReply} from './work/intake-output.ts';
@@ -27,32 +23,25 @@ import {isStartWord} from './state/intake-question.ts';
 import {activeRelease,formatVersion,installationRelease,installedCommit,readPackageVersion} from './platform/release.ts';
 import {formatWhatsNew,fragmentNotes,precedingCommit,precedingVersion,readChangelog,releaseNotes,withFragmentNotes} from './install/changelog.ts';
 import {releaseVersion} from './contracts/release-version.ts';
-import {nativeChat} from './frontend/native-frontend.ts';
-import {nativeChildEnvironment} from './platform/native-launch-environment.ts';
-import {describeBackendConfiguration,projectBackendLayer,readBackendConfiguration,sameBackendBinding,sameBackendSelection,startupProjectFile,type BackendConfiguration} from './agents/backend-config.ts';
+import {describeBackendConfiguration,projectBackendLayer,readBackendConfiguration,sameBackendSelection,startupProjectFile,type BackendConfiguration} from './agents/backend-config.ts';
 import {installationSelfTarget} from './platform/self-target.ts';
 import {retainedIntakeBackend} from './agents/backend-startup.ts';
-import {configureStartupBackend,prepareStartupBackend} from './work/startup-backend.ts';
+import {goalOrchestrator} from './work/goal-orchestrator.ts';
+import {prepareStartupBackend} from './work/startup-backend.ts';
 import {launchOptions} from './agents/launch-options.ts';
 import {resolvePermissions} from './guard/permissions.ts';
 import {splitList} from './platform/option-list.ts';
 import {watchKinds} from './superagent/watch-events.ts';
 import {superagentPermissions} from './superagent/superagent-queue.ts';
-import {checkAndNotifySkillFreshness,launchSkillFreshnessCheck,shouldStartSkillFreshnessCheck} from './superagent/skill-freshness.ts';
 import {factoryHome,stateOverride} from './platform/state-home.ts';
 import {dashboardPreview} from './platform/dashboard-auth.ts';
-import {startupStateHome} from './install/state-migration.ts';
 import {windowsLongPathWarning} from './platform/windows-long-paths.ts';
-import {assertRecoveredWorker,lockOrchestratorStartup,matchingOrchestrator,openOrchestrator,startupWorkerPath,validateOrchestratorLaunch,type OrchestratorLaunch} from './work/orchestrator-startup.ts';
 import {applyInstallationEnvironment, distributionRoot, readInstallation, registerInstallationState,
   type Installation} from './platform/installation-profile.ts';
 
 import {watchCommand,type WatchCommand} from './superagent/watch-cli.ts';
 import {connectedChatBlocking,drainOwnerWakes,isConnectedSuperagentChat,readRemoteWriterRequests,superagentInstalled,WatchQueue,type ChatMatch} from './superagent/watch-queue.ts';
 import type {RemoteWriterReport} from './agents/remote-writer.ts';
-import {leaseKinds,type LeaseKind} from './runtime/machine-leases.ts';
-import {machineLeasesEnabled} from './runtime/machine-lease-settings.ts';
-import type {LeaseCommand} from './runtime/lease-cli.ts';
 import type {SuperagentInvocation} from './superagent/superagent-cli.ts';
 import {SuperagentTokenPathError} from './superagent/superagent-queue.ts';
 import {assertSuperagentStartText,captureSuperagentStart,planOnlyRefusal,retainSuperagentStart,SuperagentStartRefused} from './superagent/superagent-start.ts';
@@ -75,17 +64,13 @@ const wakeLimitOptions=['min-interval-seconds','runs-per-hour','runs-per-day','m
 const wakeLimitUsage=' [--min-interval-seconds <seconds>] [--runs-per-hour <count>] [--runs-per-day <count>] [--max-run-seconds <seconds>]';
 const jsonUsage=' [--json]';
 const commands: Record<string, CommandSyntax> = {
-  chat: {usage: ' [project.json] [intake-id] [--plain | --native]'+permissionUsage,
-    operands: [0,2], options: ['plain','native','internal-foreground',...permissions]},
   init: {usage: ' [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private | --public] [--force] [--yes] [--dry-run] [--json]'+permissionUsage,
     operands: [0,1], options: ['id','check','backend-cli','model','reasoning','github','private','public','force','yes','dry-run','json',...permissions]},
   intake: {usage: ' <project.json> <message.txt> [intake-id] [--delivery-branch <branch>] [--issue <id or URL>] [--json]'+permissionUsage+superagentUsage, operands: [2,3], options: ['json','retry-from','retry-report','delivery-branch','issue',...permissions]},
-  send: {usage: ' <intake-id> [<session-id> <request-uuid>] <message.txt> [--request <uuid>] [--reason <text>]'+superagentUsage, operands: [2,4], options: ['reason','request']},
   conversation: {usage: ' [intake-id]'+superagentUsage, operands: [0,1]},
   delegate: {usage: ' <intake-id> <revision> [--dispatch-as-is]'+permissionUsage, operands: [2,2], options: [...permissions,'dispatch-as-is']},
   submit: {usage: ' <project.json> <brief.json> [--delivery-branch <branch>] [--issue <id or URL>]'+permissionUsage+superagentUsage, operands: [2,2], options: ['delivery-branch','issue',...permissions]},
   status: {usage: ' [--intake <intake-id> [outcome]]'+superagentUsage, operands: [0,1], options: ['intake','json']},
-  'backfill-acceptance': {usage: ' [--apply]', options: ['apply']},
   version: {usage: ' [--json]', options: ['json']},
   '--version': {usage: ' [--json]', options: ['json']},
   whatsnew: {usage: ' [--since <version>] [--json]', options: ['since','json']},
@@ -106,7 +91,6 @@ const commands: Record<string, CommandSyntax> = {
   config: {usage: ' [project.json] [--json]'+permissionUsage, operands: [0,1], options: ['json',...permissions]},
   cleanup: {usage: ' [--scratch | <project.json>]', options: ['scratch'], operands: [0,1]},
   release: {usage: ' [project.json]', operands: [0,1]},
-  'promote-lesson': {usage: ' [project.json] <line-or-text>', operands: [1,2]},
   run: {usage: ' --intake <intake-id> [--event <id> --reason <text>]'+superagentUsage, options: ['intake','event','reason'], requires: 'intake'},
   pause: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]\n       crucible pause [--timeout <seconds>] [--state <directory>]...   (the whole Factory: the owner, or --as <name> with owner authority for all projects)', operands: [2,3], options: ['intake'], requires: 'intake'},
   resume: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]\n       crucible resume [--state <directory>]...   (the whole Factory: the owner, or --as <name> with owner authority for all projects)', operands: [2,3], options: ['intake'], requires: 'intake'},
@@ -118,8 +102,8 @@ const commands: Record<string, CommandSyntax> = {
   revoke: {usage: ' --intake <intake-id> <outcome> <decision-id>'+superagentUsage, operands: [2,2], options: ['intake'], requires: 'intake'},
   'continue-dependants': {usage: ' <intake-id>'+superagentUsage, operands: [1,1]},
   watch: {usage: ' <job-id> [--once]', operands: [1,1], options: ['once']},
-  'watch register': {usage: ' --name <name> [--project <id>] [--goal <id>] [--events <a,b>] [--wake <method>] [--command "<cmd>" [--log-output] | --webhook <url> --secret-file <path>] [--yes]',
-    options: ['name','project','goal','events','wake','command','webhook','secret-file','log-output','yes'], requires: 'name'},
+  'watch register': {usage: ' --name <name> [--project <id>] [--goal <id>] [--events <a,b>] [--wake <method>] [--command "<cmd>" [--log-output]] [--yes]',
+    options: ['name','project','goal','events','wake','command','log-output','yes'], requires: 'name'},
   'watch list': {usage: ' [--name <name> --progress]'+superagentUsage, options: ['name','progress']},
   'watch unregister': {usage: ' --name <name>', options: ['name'], requires: 'name'},
   'watch wait': {usage: ' --name <name> [--timeout <seconds>] [--no-detector-check]'+superagentUsage, options: ['name','timeout','no-detector-check'], requires: 'name'},
@@ -127,12 +111,6 @@ const commands: Record<string, CommandSyntax> = {
   'notify test': {usage: ' [--json]', options: ['json']},
   'notify escalate': {usage: ' <event-id>'+superagentUsage+' [--reason <text>] [--json]', operands: [1,1], options: ['reason','json']},
   'notify handled': {usage: ' <event-id>'+superagentUsage+' [--reason <text>] [--json]', operands: [1,1], options: ['reason','json']},
-  'lease acquire': {usage: ' --kind <suite|scenario|browser|agent|build> [--exclusive] [--urgent] [--max-wait <seconds>] [--max-duration <seconds>] [--owner-pid <pid>] [--json]',
-    options: ['kind','exclusive','urgent','max-wait','max-duration','owner-pid','json'], requires:'kind'},
-  'lease release': {usage: ' <id> [--owner-pid <pid> | --stale] [--json]', operands:[1,1], options:['owner-pid','stale','json']},
-  'lease run': {usage: ' --kind <suite|scenario|browser|agent|build> [--exclusive] [--urgent] [--max-wait <seconds>] -- <command> [args...]',
-    options: ['kind','exclusive','urgent','max-wait'], requires:'kind'},
-  'lease list': {usage: ' [--json]', options:['json']},
   'superagent install': {usage:' <name> --tool <codex|claude|copilot> [--project <id>] [--goal <id>] [--events <a,b>] [--daily-check] [--keep-skill] '+
     '[--pickup-seconds <seconds>] [--handling-seconds <seconds>] [--listening-seconds <seconds>] [--lease-seconds <seconds>]'+
     ' [--launcher <auto|absolute executable> [--launcher-cwd <directory>] [--launcher-protocol]]'+wakeLimitUsage+jsonUsage,
@@ -191,24 +169,29 @@ const commands: Record<string, CommandSyntax> = {
     operands: [0,1], options: ['install','state','list-states','channel','check','dry-run','json','verbose'], installer: true},
   uninstall: {usage: ' [--install <checkout>] [--state <directory>]... [--stop-only]',
     options: ['install','state','stop-only'], installer: true},
-  'skill-freshness-check': {usage: '', internal: true},
 };
-const valueOptions = new Set(['words','state','delivery-branch','issue','internal-foreground','request','id','check','backend-cli','model','reasoning','origin','intake','retry-from','retry-report',
-  'name','project','goal','day','events','wake','command','webhook','secret-file','timeout','install','answers','channel','since',
-  'kind','max-wait','max-duration','owner-pid','until-goal','until',
+const valueOptions = new Set(['words','state','delivery-branch','issue','request','id','check','backend-cli','model','reasoning','origin','intake','retry-from','retry-report',
+  'name','project','goal','day','events','wake','command','timeout','install','answers','channel','since',
+  'until-goal','until',
   'as','confirm','remove-identity','session','url','commit','branch','patch','tool','grant','revoke','cron','at','note','reason','event','outcome','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
   'launcher','launcher-cwd','report','min-lines','min-branches','baseline',...wakeLimitOptions]);
 /** List options and the names they accept. PowerShell forwards an unquoted `a,b` as "a b" or separate arguments (public #44), so the words after the option that are all names of its list belong to it. */
 const listOptions:Readonly<Record<string,readonly string[]>> = {events:watchKinds,grant:superagentPermissions,revoke:superagentPermissions};
 const exclusiveOptions = [
-  ['plain','native'], permissions, ['private','public'], ['no-open','origin','revoke'], ['origin','revoke','ensure'],
-  ['yes','answers'], ['use-existing','separate'], ['command','webhook'],['cron','at'],['owner-pid','stale'],
+  permissions, ['private','public'], ['no-open','origin','revoke'], ['origin','revoke','ensure'],
+  ['yes','answers'], ['use-existing','separate'], ['cron','at'],
 ];
+
+/** Commands a later release removed, with what to use instead. */
+const removedCommands:Record<string,string>={
+  chat:'The planner chat in the terminal was removed in Crucible 1.5.1. Ask in your superagent chat (crucible superagent connect), or send a request with crucible intake.',
+  send:'crucible send was removed in Crucible 1.5.1 with the planner chat in the terminal. Send the question as a new request with crucible intake.',
+};
 
 function showUsage(command?: string, error?: string): never {
   const lines = Object.entries(commands).flatMap(([name,spec]) => {
     if (command ? name!==command&&!name.startsWith(command+' ') : spec.internal) return [];
-    const state = command&&!spec.installer&&!name.startsWith('lease ') ? ' [--state <directory>]' : '';
+    const state = command&&!spec.installer ? ' [--state <directory>]' : '';
     const syntax=name==='setup checks add'||name==='setup coverage'?spec.usage.replace(' -- ',state+' -- '):spec.usage+state;
     return ['crucible '+name+syntax];
   });
@@ -253,18 +236,15 @@ function parseCommandLine(input: string[]) {
     flags.push({name,value,inline:equals>=0});
   }
   const base = words.shift();
-  if(base==='lease'&&!machineLeasesEnabled()){
-    writeFileSync(2,'Machine leases are off. Set CRUCIBLE_MACHINE_LEASES=1 to enable them.\n');
-    process.exit(1);
-  }
   const setupAction='setup '+words.slice(0,2).join(' ');
   const actionWords=base==='setup'&&Object.hasOwn(commands,setupAction)?2:1;
   const child = base+' '+words.slice(0,actionWords).join(' ');
-  const grouped=['watch','project','contract','env','architecture','notify','lease','superagent','schedule','remote-run'].includes(base??'');
+  const grouped=['watch','project','contract','env','architecture','notify','superagent','schedule','remote-run'].includes(base??'');
   const subcommand = (grouped||base==='setup')&&Object.hasOwn(commands,child);
   const name = subcommand ? child : base;
   if (subcommand) words.splice(0,actionWords);
-  const command = name??'chat';
+  if (name===undefined&&!input.length) showUsage();
+  const command = name??'';
   // Without --intake, pause and resume act on the whole installation through the installer (#60).
   const factoryWide=(command==='pause'||command==='resume')&&!flags.some(flag=>flag.name==='intake');
   const spec = factoryWide ? {...commands[command]!,installer:true,operands:[0,0] as [number,number],options:['install','state','timeout'],requires:undefined} :
@@ -273,7 +253,7 @@ function parseCommandLine(input: string[]) {
   const fail = (message: string): never => showUsage(known,message);
   if (head.some(arg => arg==='--help'||arg==='-h')||input.length===1&&base==='help') showUsage(known);
   if (grouped&&!subcommand&&input.length===1&&name!=='project') showUsage(name);
-  if (!spec) return fail(name==='project'?'Choose archive, unarchive or remove.':name==='notify'?'Choose test, escalate or handled.':'Unknown command.');
+  if (!spec) return fail(name==='project'?'Choose archive, unarchive or remove.':name==='notify'?'Choose test, escalate or handled.':removedCommands[command]??(command?'Unknown command.':'Provide a command.'));
   if (name===undefined&&tail) fail('Provide a command before --.');
   if (tail?.length===0) fail('Provide arguments after --.');
 
@@ -283,11 +263,11 @@ function parseCommandLine(input: string[]) {
   if (!spec.installer) allowed.add('state');
   for (const {name:flag,value,inline} of flags) {
     if (!allowed.has(flag)) fail('Unknown option for this command.');
-    const takesValue = valueOptions.has(flag)&&!(flag==='check'&&command==='update');
+    const takesValue = valueOptions.has(flag)&&!(flag==='check'&&command==='update')&&!(flag==='revoke'&&command==='dashboard');
     if (takesValue&&!value) fail('--'+flag+' requires a value.');
     if ((inline&&(!spec.installer||!takesValue))||(!takesValue&&value!==undefined&&flag==='check'))
       fail('Use --'+flag+' without a value.');
-    if (options.has(flag)&&!spec.installer&&!['check','plain','native',...permissions].includes(flag))
+    if (options.has(flag)&&!spec.installer&&!['check',...permissions].includes(flag))
       fail('--'+flag+' may be specified once.');
     options.set(flag,value??'true');
   }
@@ -308,23 +288,11 @@ function parseCommandLine(input: string[]) {
       (tail||['launcher-cwd','launcher-protocol',...wakeLimitOptions].some(flag=>options.has(flag)))) fail('Use --launcher to configure automatic waking.');
 
   const watcher = name?.startsWith('watch ') ? name.slice(6) as WatchCommand : undefined;
-  const lease = name?.startsWith('lease ') ? name.slice(6) as LeaseCommand : undefined;
-  const forwarding = watcher==='register'&&options.has('command')||lease==='run'||
+  const forwarding = watcher==='register'&&options.has('command')||
     name==='superagent install'&&options.has('launcher')||name==='setup checks add'||name==='setup coverage';
   if((name==='setup checks add'||name==='setup coverage')&&!tail?.[0])fail('Use -- followed by a check command.');
   if(name==='setup budget'&&!options.has('goal')&&!options.has('day'))fail('Provide --goal or --day.');
   if(name?.startsWith('setup ')&&name!=='setup checks add'&&name!=='setup coverage'&&tail)fail('Only setup checks add and setup coverage accept a command after --.');
-  if(lease==='run'&&!tail?.[0])fail('Use -- followed by a command.');
-  if(lease&&lease!=='run'&&tail)fail('Only lease run accepts a command after --.');
-  if(options.has('kind')&&!leaseKinds.includes(options.get('kind') as LeaseKind))fail('Choose suite, scenario, browser, agent or build for --kind.');
-  const wait=options.get('max-wait');
-  if(wait!==undefined&&(!/^\d+(?:\.\d+)?$/.test(wait)||Number(wait)*1000>Number.MAX_SAFE_INTEGER-Date.now()))
-    fail('--max-wait requires a non-negative number of seconds.');
-  const duration=options.get('max-duration');
-  if(duration!==undefined&&(!/^\d+(?:\.\d+)?$/.test(duration)||Number(duration)<=0||Number(duration)*1000>8.64e15-Date.now()))
-    fail('--max-duration requires a positive number of seconds.');
-  const pid=options.get('owner-pid');
-  if(pid!==undefined&&(!/^[1-9]\d*$/.test(pid)||Number(pid)>0xffffffff))fail('--owner-pid requires a process ID.');
   const operands = forwarding ? words : [...words,...(tail??[])];
   if (name==='superagent resume'&&!operands.length&&!options.has('as')) fail('Name the listener to resume, or use --as <name> for the catch-up digest.');
   const [min,max] = spec.operands??[0,0];
@@ -336,21 +304,16 @@ function parseCommandLine(input: string[]) {
     fail('Use --scratch without a project file.');
   if(name==='land'&&options.has('in-progress')===(operands.length===2))
     fail('Provide a commit range or use --in-progress.');
-  if(lease==='release'){
-    const id=options.has('stale')?/^[a-z0-9-]+$/i:/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-    if(!id.test(operands[0]??''))fail('Provide a machine lease ID from lease acquire or lease list.');
-  }
   if (watcher==='list'&&options.has('name')!==options.has('progress'))
     fail('--name and --progress must be used together.');
   if(watcher==='ack'&&options.has('as')&&!options.has('name'))fail('--name is required with --as.');
   if (watcher==='register') {
     if (tail&&!forwarding) fail('Use --command <executable> to pass arguments after --.');
-    if (options.has('webhook')!==options.has('secret-file')) fail('--webhook and --secret-file must be used together.');
     if (options.has('log-output')&&!forwarding) fail('--log-output requires --command.');
-    if (options.has('yes')&&!forwarding&&!options.has('webhook')) fail('--yes requires --command or --webhook.');
+    if (options.has('yes')&&!forwarding) fail('--yes requires --command.');
     const wake = options.get('wake');
-    if (wake!==undefined&&wake!==(forwarding?'command':options.has('webhook')?'webhook':'wait'))
-      fail('--wake must match the configured wait, command or webhook method.');
+    if (wake!==undefined&&wake!==(forwarding?'command':'wait'))
+      fail('--wake must match the configured wait or command method.');
   }
   const timeout = options.get('timeout');
   if (timeout!==undefined&&(!/^\d+(?:\.\d+)?$/.test(timeout)||!Number.isFinite(Number(timeout)*1000)))
@@ -364,22 +327,15 @@ function parseCommandLine(input: string[]) {
   if (revision!==undefined&&(!revision.trim()||!Number.isSafeInteger(Number(revision))||Number(revision)<0))
     fail('Provide a non-negative integer revision.');
 
-  let foregroundLaunch: OrchestratorLaunch | undefined;
-  const foreground = options.get('internal-foreground');
-  if (foreground!==undefined) {
-    try { foregroundLaunch = JSON.parse(foreground) as OrchestratorLaunch; }
-    catch { fail('--internal-foreground requires a launch request.'); }
-    if (!foregroundLaunch?.name||!foregroundLaunch.context) fail('--internal-foreground requires a launch request.');
-  }
   const intake = options.get('intake');
   // Superagent commands read --intake as an option; the goal commands take it as their first operand.
   const args = [...command.split(' '),...(intake===undefined||command.startsWith('superagent ')?[]:['--intake',intake]),...operands];
-  return {args, options, spec, command, factoryWide, watcher, lease, commandArgs: forwarding?tail:undefined, foregroundLaunch, flags};
+  return {args, options, spec, command, factoryWide, watcher, commandArgs: forwarding?tail:undefined, flags};
 }
 
 // Resolve help and reject malformed input before selecting a state or dispatching a command.
 const input = process.argv.slice(2);
-const {args,options,spec,command:commandName,factoryWide,watcher,lease,commandArgs,foregroundLaunch,flags} = parseCommandLine(input);
+const {args,options,spec,command:commandName,factoryWide,watcher,commandArgs,flags} = parseCommandLine(input);
 const startupCommand = args[0]!;
 // A project check: it reads only the repository, before any Factory state or startup work.
 if(commandName==='architecture check'){
@@ -389,10 +345,10 @@ if(commandName==='architecture check'){
 const asSuperagent=options.get('as'),superagentToken=process.env.CRUCIBLE_SUPERAGENT_TOKEN,superagentRun=process.env.CRUCIBLE_SUPERAGENT_RUN;
 const missingIntakeIdentity='Intake without --as would act as owner. Use --as <name> for the scoped superagent identity or ask the owner to run this command.';
 /** Owner commands that a connected superagent chat may not run without --as: goal and hold control and permission changes. */
-const ownerControlCommands=new Set(['intake','submit','delegate','send','amend','pause','resume','cancel','retry','narrow','recheck','run','discard','dismiss','land',
+const ownerControlCommands=new Set(['intake','submit','delegate','amend','pause','resume','cancel','retry','narrow','recheck','run','discard','dismiss','land',
   'revoke','continue-dependants','notify handled','schedule pause','schedule resume',
   'superagent answer','superagent permissions','superagent remove','superagent limits','superagent scope','superagent reset-session',
-  'superagent pause','superagent resume','superagent reopen','schedule add','schedule remove','watch register','watch unregister','remote-run cancel-request','project archive','project unarchive','project remove','promote-lesson']);
+  'superagent pause','superagent resume','superagent reopen','schedule add','schedule remove','watch register','watch unregister','remote-run cancel-request','project archive','project unarchive','project remove']);
 /** Why a chat counts as the connected one, in the owner's words (#42). */
 const chatMatchReason=(blocking:{name:string;match:ChatMatch}|undefined)=>{
   if(!blocking)return '';
@@ -442,14 +398,6 @@ if (spec.installer&&!asSuperagent) {
   await new Promise<void>((resolve,reject)=>process.stdout.write('',error=>error?reject(error):resolve()));
   process.exit(code);
 }
-if(lease&&!asSuperagent){
-  const {leaseCommand}=await import('./runtime/lease-cli.ts');
-  let code=1;
-  const operand=options.has('stale')?args[2]:args[2]?.toLowerCase();
-  try{code=await leaseCommand(lease,options,operand,commandArgs);}
-  catch(error){writeFileSync(2,(error as Error).message+'\n');}
-  process.exit(code);
-}
 if(startupCommand==='cleanup'&&options.has('scratch')&&!asSuperagent){
   try{
     const {formatScratchCleanup,pruneTestScratch,scratchRegistries}=await import('./install/test-scratch.ts');
@@ -463,7 +411,7 @@ if(startupCommand==='cleanup'&&options.has('scratch')&&!asSuperagent){
 const stateOption = options.get('state');
 const explicitState = stateOption ?? stateOverride();
 const previewDashboard = startupCommand==='dashboard'&&dashboardPreview();
-const readOnly = previewDashboard||['status','version','--version','whatsnew','config','conversation','watch','backfill-acceptance'].includes(startupCommand);
+const readOnly = previewDashboard||['status','version','--version','whatsnew','config','conversation','watch'].includes(startupCommand);
 let installation: Installation | undefined;
 try {
   installation = readInstallation(distributionRoot);
@@ -473,17 +421,13 @@ try {
   process.exit(1);
 }
 // --yolo/--no-yolo decide one start; otherwise the configured permissions.yolo (project, then global, built-in on) applies.
-const {plain,nativeRequested,yolo}=launchOptions([...options.keys()].map(flag=>'--'+flag));
+const {yolo}=launchOptions([...options.keys()].map(flag=>'--'+flag));
 const yoloFlag=yolo?true:options.has('no-yolo')?false:undefined;
 const assignmentLaunch:{inheritSelection:true;yolo?:boolean;permissions?:{network:string[];approvalWaitMinutes:number}}={inheritSelection:true,yolo:yoloFlag};
 let effectiveYolo=yoloFlag??false;
-// A human start (the Orchestrator) after the rename moves %LOCALAPPDATA%\herdr-factory to %LOCALAPPDATA%\crucible when
-// that is safe; every other command uses whichever of the two is the home.
-const humanStart = startupCommand === 'chat' && !foregroundLaunch&&!asSuperagent;
 let state:string;
 try{
-  state = resolve(explicitState ?? process.env.CRUCIBLE_DEFAULT_STATE ?? (humanStart
-    ? await startupStateHome(process.env.LOCALAPPDATA!) : factoryHome(process.env.LOCALAPPDATA??'.')));
+  state = resolve(explicitState ?? process.env.CRUCIBLE_DEFAULT_STATE ?? factoryHome(process.env.LOCALAPPDATA??'.'));
 }catch(error){console.error(error instanceof Error?error.message:String(error));process.exit(1);}
 if(installationControl){
   try{
@@ -721,10 +665,10 @@ if(commandName.startsWith('setup ')){
     const recorded=(fields:string[]|undefined)=>fields===undefined?'':fields.length?' The stored project record now matches it ('+fields.join(', ')+').':
       ' The stored project record already matched it.';
     if(commandName==='setup sync'){
-      const {file,fields,moved}=await syncSetupRecord(state,selector);
+      const {file,fields,moved,warnings=[]}=await syncSetupRecord(state,selector);
       writeFileSync(1,output().text(moved?`Moved project ${moved.id} from ${moved.from} to ${moved.to}. Its goals and settings came along. `+
         'If a superagent may start work for it, approve that again: crucible setup status names the command.':fields.length?'Updated the stored project record from '+file+' ('+fields.join(', ')+').':
-        'The stored project record already matches '+file+'.')+'\n');
+        'The stored project record already matches '+file+'.')+warnings.map(warning=>' Warning: '+warning).join('')+'\n');
     }else{
       const {file,synced,note,warning}=await writeSetupSettings(state,selector,commandName,args.slice(commandName.split(' ').length),options,commandArgs);
       // Unlike init, setup commands leave the edit uncommitted, so the owner reviews it with their other changes (#864).
@@ -809,7 +753,6 @@ if(startupCommand==='whatsnew'){
   } catch (error) {console.error((error as Error).message);process.exit(1);}
   process.exit(0);
 }
-const nativeMode=!plain&&(nativeRequested||!!(process.stdin.isTTY&&process.stdout.isTTY));
 const temporalIntakeCommand = options.has('intake');
 try{
   if(!jsonOutput&&(startupCommand==='config'||startupCommand==='init')){
@@ -822,14 +765,6 @@ try{
     const selfTarget=installationSelfTarget(localAppData,state);
     console.log(output().json({...backend,...(selfTarget===undefined?{}:{selfTarget})},2));process.exit(0);
   }
-  if(startupCommand==='promote-lesson'){
-    // Layer 3 of shared memory: only the owner promotes a project lesson into the house rules.
-    const explicit=args.length>2,file=explicit?resolve(args[1]!):startupProjectFile(undefined),selector=args.at(-1)!;
-    if(!file)throw Error('Provide the project file to promote its lesson.');
-    const {promoteLesson}=await import('./checks/lessons.ts');
-    const project=loadProject(file,undefined,state),rules=join(factoryHome(process.env.LOCALAPPDATA!),'architecture.md');
-    console.log(`Promoted to ${rules}: ${promoteLesson(project.repo,selector,rules,project.id)}`);process.exit(0);
-  }
   if(startupCommand==='init'){
     const {initCommand}=await import('./init.ts');
     const initFlags=flags.filter(({name})=>name!=='state'&&name!=='json'&&!permissions.includes(name))
@@ -838,7 +773,7 @@ try{
     process.exit(0);
   }
   // Project settings (crucible.json, herdr-factory.json or an explicit project.json) refine the global file per role and field.
-  if(!superagentContext&&!temporalIntakeCommand&&['chat','intake'].includes(startupCommand)){
+  if(!superagentContext&&!temporalIntakeCommand&&startupCommand==='intake'){
     const projectFile=args[1]?resolve(args[1]):startupProjectFile(undefined);
     startupConfiguration=readBackendConfiguration(process.env.LOCALAPPDATA!,projectFile?projectBackendLayer(projectFile):undefined);
     const permissions=resolvePermissions(process.env.LOCALAPPDATA!,projectFile,yoloFlag);
@@ -847,8 +782,8 @@ try{
     assignmentLaunch.permissions={network:permissions.network,approvalWaitMinutes:permissions.approvalWaitMinutes};
   }
 }catch(error){console.error(String(error));process.exit(1);}
-if(!superagentContext&&explicitState===undefined&&((startupCommand==='chat'&&!args[1])||temporalIntakeCommand||
-  ['status','conversation','watch','open','send','cleanup','dashboard','notify','project','discard','dismiss','continue-dependants','land','backfill-acceptance'].includes(startupCommand))){
+if(!superagentContext&&explicitState===undefined&&(temporalIntakeCommand||
+  ['status','conversation','watch','open','cleanup','dashboard','notify','project','discard','dismiss','continue-dependants','land'].includes(startupCommand))){
   state=await repositoryState(process.cwd(),state);
 }
 if(commandName==='env list'||commandName==='env check'){
@@ -887,38 +822,9 @@ if(startupCommand==='notify'){
   process.exit(await notifyCommand(state,args[2],jsonOutput));
 }
 const stateFile = join(state, 'factory.sqlite');
-if (installation && !superagentContext && ['chat', 'intake', 'submit'].includes(startupCommand)) {
+if (installation && !superagentContext && ['intake', 'submit'].includes(startupCommand)) {
   try { registerInstallationState(installation, state); }
   catch (error) { console.error((error as Error).message); process.exit(1); }
-}
-if(startupCommand==='send'){
-  try{
-    // `send <goal> <message.txt>` picks the goal's only live Orchestrator session (public #63); the long form names the session.
-    if(args.length===4)throw Error('Usage: crucible send <intake-id> [<session-id> <request-uuid>] <message.txt>');
-    const long=args.length===5,goal=args[1]!,messageFile=long?args[4]!:args[2]!,explicitId=long?args[3]!:options.get('request');
-    const {sendForeground,deliveredSendCount}=await import('./superagent/foreground-send.ts'),{resolveSendTarget}=await import('./work/goal-orchestrator.ts');
-    const target=resolveSendTarget(state,goal,long?args[2]:undefined);
-    if(target&&'status' in target){console.log(output().json({status:target.status,reason:target.reason,sessions:target.sessions,...target.instead?{instead:target.instead}:{}},2));process.exit(3);}
-    const intake=target?.intake??goal,session=target?.session??args[2]!;
-    const text=readFileSync(messageFile,'utf8');
-    // The same goal, session and message since the last delivery is one request, so a re-run after a pending answer (exit 2) never sends
-    // twice, while a later message repeating earlier text ("continue") is a new one.
-    const id=explicitId??(()=>{const hex=createHash('sha256').update(JSON.stringify([goal,session,text,deliveredSendCount(state,intake,session)])).digest('hex');
-      return `${hex.slice(0,8)}-${hex.slice(8,12)}-4${hex.slice(13,16)}-8${hex.slice(17,20)}-${hex.slice(20,32)}`;})();
-    if(delegatedOwner){
-      // Owner authority for the goal's project covers Ask the Orchestrator, as the dashboard offers it (public #54).
-      const {superagentText,auditSuperagentCommand}=await import('./superagent/superagent-actions.ts');
-      const reason=superagentText(options.get('reason'),'The reason (--reason <text>)',delegatedOwner.token);
-      assertSuperagentStartText(state,delegatedOwner.token,text);
-      const result=await sendForeground(state,{intake,session,id,text});
-      auditSuperagentCommand(state,delegatedOwner.actor.name,'send',undefined,`Ask the Orchestrator of ${intake}: ${reason}`,result.status==='accepted'?'ok':'failed','owner');
-      console.log(output().json(result));
-      process.exit(result.status==='accepted'?0:result.status==='pending'?2:3);
-    }
-    const result=await sendForeground(state,{intake,session,id,text});
-    console.log(output().json(result));
-    process.exit(result.status==='accepted'?0:result.status==='pending'?2:3);
-  }catch(error){console.error(String(error));process.exit(1);}
 }
 if(readOnly&&!existsSync(stateFile)){
   if(previewDashboard||temporalIntakeCommand||startupCommand==='watch'||(startupCommand==='conversation'&&args[1])){
@@ -927,29 +833,16 @@ if(readOnly&&!existsSync(stateFile)){
   }
   if(startupCommand==='status'){
     console.log(output().json({release:activeRelease(state),goals:[],...(jsonOutput?{cost:invocationSpendReport(state),remoteWriterRequests:remoteWriterStatus()}:{})},2));
-  }else if(startupCommand==='backfill-acceptance')console.log('No delivered tickets found.');
-  else console.log('[]');
+  }else console.log('[]');
   process.exit(0);
 }
 if(!readOnly)mkdirSync(state, { recursive: true });
-if(startupCommand==='skill-freshness-check'){
-  if(process.platform==='win32'){
-    const {attachWorkerJob,readProcessIdentity}=await import('./platform/windows-job.ts');
-    const identity=readProcessIdentity(process.pid);
-    if(!identity)throw Error('Skill freshness process identity is unavailable');
-    attachWorkerJob(randomUUID(),process.pid,identity);
-  }
-  await checkAndNotifySkillFreshness(state,root);
-  process.exit(0);
-}
-const applyBackfill=startupCommand==='backfill-acceptance'&&options.has('apply');
-const store = new FactoryStore(stateFile,{readOnly:readOnly&&!applyBackfill,copiedState:previewDashboard});
+const store = new FactoryStore(stateFile,{readOnly,copiedState:previewDashboard});
 // The dashboard starts with the Factory and keeps running after this command exits.
-if(!superagentContext&&!readOnly&&((['chat','intake','submit','delegate'].includes(startupCommand)&&!foregroundLaunch)||(temporalIntakeCommand&&startupCommand==='run'))){
+if(!superagentContext&&!readOnly&&(['intake','submit','delegate'].includes(startupCommand)||(temporalIntakeCommand&&startupCommand==='run'))){
   const {announceDashboard}=await import('./dashboard-launch.ts');
   await announceDashboard(state);
 }
-let releaseForeground: (() => void) | undefined;
 try {
   const command = startupCommand;
   const branch=options.get('delivery-branch');
@@ -976,99 +869,7 @@ try {
       }finally{queue.close();}
     }
   }
-  if (command === 'chat') {
-    if(!foregroundLaunch){
-      const {missingPrerequisites}=await import('./install/prerequisites.ts');
-      const missing=missingPrerequisites(startupConfiguration);
-      if(missing.length)throw Error(missing.join(' '));
-    }
-    const implicitNative=process.platform==='win32'&&!args[1]&&nativeMode;
-    const existing=implicitNative&&!foregroundLaunch?await repositoryOrchestrator(process.cwd(),store):undefined;
-    // Configuration edits require preflight and handover. A viewer launch preserves the owner's permissions.
-    const viewer=matchingOrchestrator(store,existing,startupConfiguration);
-    if(viewer){
-      const attached=await attachOrchestrator(store,viewer);
-      if(attached!==undefined){store.close();process.exit(attached);}
-    }
-    const project=args[1]?loadProject(resolve(args[1]),undefined,state):await prepareProject(process.cwd(),store);
-    if(foregroundLaunch)await validateOrchestratorLaunch(store,state,project,startupConfiguration,foregroundLaunch);
-    const implicitForeground=implicitNative&&!foregroundLaunch&&(project.concurrency??Infinity)>=2;
-    const callerPty=implicitForeground?await callerCoreTerminal():undefined;
-    const implicitEnvironment=explicitState===undefined;
-    if(implicitForeground&&!callerPty){
-      const flags=permissions.filter(flag=>options.has(flag)).map(flag=>'--'+flag);
-      process.exitCode=await openOrchestrator(store,state,project,fileURLToPath(import.meta.url),flags,startupConfiguration,implicitEnvironment);
-    }else{
-      let liveForeground;
-      if(foregroundLaunch||implicitForeground){
-        releaseForeground=await lockOrchestratorStartup(state,project);
-        liveForeground=await repositoryOrchestrator(process.cwd(),store);
-        const winner=matchingOrchestrator(store,liveForeground,startupConfiguration);
-        if(winner?.project===project.id){
-          const attached=foregroundLaunch?0:await attachOrchestrator(store,winner,()=>{releaseForeground?.();releaseForeground=undefined;});
-          if(attached!==undefined){releaseForeground?.();store.close();process.exit(attached);}
-          liveForeground=await repositoryOrchestrator(process.cwd(),store);
-        }
-        if(foregroundLaunch?.worker)assertRecoveredWorker(store,project,startupConfiguration,foregroundLaunch.worker);
-      }
-      const selected=store.selection(),configurationMatches=isDeepStrictEqual(startupConfiguration,selected.backend?.configuration);
-      const recovery=implicitForeground&&callerPty?await startupWorkerPath(store,state,project,startupConfiguration,!liveForeground&&implicitEnvironment):undefined;
-      if(recovery)process.env.PATH=recovery.path;
-      let intake=args[2];
-      if(!args[1]){
-        console.log(`Project: ${project.repo}; local delivery branch: ${project.target}.`);
-        const previous=store.intakes(project.id).reverse().filter(item=>!store.matchesRetiredTemporalAssignment(item));
-        const retained=(foregroundLaunch||implicitForeground)&&configurationMatches&&selected.active===project.id
-          ?previous.find(item=>item.native?.owner&&sameBackendBinding(startupConfiguration?.roles.orchestrator,item.native.backend)):undefined;
-        intake=(retained??previous.find(item=>!['Delivered','Completed'].includes(store.goalStatus(item.id).phase))??previous[0])?.id;
-      }
-      if(intake){
-        const conversation=store.intake(intake);
-        if(conversation.project!==project.id)throw Error('Conversation belongs to another project');
-        if(store.matchesRetiredTemporalAssignment(conversation))throw Error('Use status --intake to read the retired Temporal conversation');
-      }
-      const retained=intake?store.intake(intake).native:undefined;
-      const retainedForegroundCommand=(foregroundLaunch||implicitForeground)&&configurationMatches&&retained?.owner&&
-        sameBackendBinding(startupConfiguration?.roles.orchestrator,retained.backend)?retained.backendCommand:undefined;
-      const startup=await configureStartupBackend(store,project,state,fileURLToPath(import.meta.url),startupConfiguration,{
-        intake,native:nativeMode,yolo:retainedForegroundCommand?.args.includes('--yolo')??effectiveYolo,retainedForegroundCommand,permissions:assignmentLaunch.permissions,
-        recoveredWorker:foregroundLaunch?.worker??recovery?.worker});
-      if(shouldStartSkillFreshnessCheck(command,args))launchSkillFreshnessCheck(fileURLToPath(import.meta.url),state,root);
-      if(!args[1]){if(!startup)store.registerProject(project);await rememberState(project.repo,state);}
-      intake=startup?.intake??intake;
-      if(nativeMode){
-        if(releaseForeground){
-          const unlock=releaseForeground;
-          const observe=setInterval(()=>{
-            if(store.nativeFrontends(project.id).some(item=>item.native?.owner?.terminal===process.env.HC_TERMINAL_ID&&!item.native?.owner?.retiring))releaseForeground?.();
-          },100).unref();
-          releaseForeground=()=>{clearInterval(observe);releaseForeground=undefined;unlock();};
-        }
-        if(startup){
-          const directory=join(state,'native');mkdirSync(directory,{recursive:true});
-          const request=join(directory,'startup-'+randomUUID()+'.json');
-          writeFileSync(request,JSON.stringify({state,project:project.id,intake,startup:startup.selection,startupRevision:startup.revision,cli:fileURLToPath(import.meta.url)}),{flag:'wx'});
-          const worker=fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'./native-frontend-worker.ts':'./native-frontend-worker.js',import.meta.url));
-          const options={cwd:project.repo,stdio:'inherit' as const,windowsHide:true,env:nativeChildEnvironment()};
-          if(releaseForeground){
-            const foreground=spawn(process.execPath,[worker,request],options);
-            const ignoreInterrupt=()=>{}; // The PTY foreground handles Ctrl+C.
-            process.on('SIGINT',ignoreInterrupt);
-            try{
-              process.exitCode=await new Promise<number>((resolve,reject)=>{
-                foreground.once('error',reject);
-                foreground.once('close',code=>resolve(code??1));
-              });
-            }finally{process.off('SIGINT',ignoreInterrupt);}
-          }else{
-            const foreground=spawnSync(process.execPath,[worker,request],options);
-            if(foreground.error)throw foreground.error;process.exitCode=foreground.status??1;
-          }
-        }else await nativeChat(store,project,state,fileURLToPath(import.meta.url),intake);
-      }
-      else await chat(store, project, state, fileURLToPath(import.meta.url), intake, yoloFlag);
-    }
-  } else if (command === 'watch') {
+  if (command === 'watch') {
     await watchWorker(store,args[1]!,options.has('once'));
   } else if (command === 'project' && (args[1]==='archive'||args[1]==='unarchive')) {
     // Hides a project from the dashboard (or brings it back); its history stays. The dashboard itself refuses while work runs there.
@@ -1142,7 +943,7 @@ try {
   } else if (command === 'open') {
     const intake=store.intakes().find(item=>item.id===args[1]);
     if(intake?.temporalAdmission){const {openGoalWorkers}=await import('./work/goal-workers.ts');console.log(output().json(await openGoalWorkers(store,intake.id),2));}
-    else console.log(await openWorkerView(store,state,args[1]!));
+    else console.log(await openWorkerView(store,args[1]!));
   } else if (command === 'intake') {
     const file=resolve(args[1]!);
     const message = readFileSync(args[2]!, 'utf8');
@@ -1260,8 +1061,12 @@ try {
         }
         console.log(jsonOutput ? output().json(document,2) : intakeReplyText(document, file));
       };
-      if (result.ready && result.start && !result.temporalAdmission) {
-        // A settled brief the human asked to have built starts at once, as in the native Orchestrator.
+      const held=result.pending?(await import('./runtime/invocation-cost.ts')).planningCostHold(store,result):undefined;
+      if (held) {
+        printReply({ ...visible, need: { kind: 'cost-budget', reason: held },
+          next: `crucible recheck --intake ${result.id}${actingAs?` --reason "<evidence>" --as ${actingAs}`:''}${stateSuffix}` });
+      } else if (result.ready && result.start && !result.temporalAdmission) {
+        // A settled brief the human asked to have built starts at once.
         const { delegateSelectedTemporalIntake } = await import('./work/temporal-delegation.ts');
         const receipt = await startPlan(store, result.id, () => delegateSelectedTemporalIntake(store, state, result.id, result.revision, yoloFlag));
         printReply({ ...visible, started: receipt, next: `crucible status --intake ${result.id}${stateSuffix}` });
@@ -1330,6 +1135,10 @@ try {
       } else if (!restored) {
         throw new Error('Worker recovery needs a retained intake admission or issued planning turn on the selected Temporal route. A settled plan that has not started is started with crucible delegate <intake-id> <revision>; discard a draft that cannot start and send the request again.');
       } else {
+        // A worker brings nothing back that has ended (#1131). An unreachable Temporal is no answer to that.
+        const {observeCleanupGoal}=await import('./work/temporal-assignment-status.ts');
+        const goal=await observeCleanupGoal(store,store.intake(intake)).catch(()=>undefined);
+        if(goal&&!goal.active)throw new Error(`This request ${goal.cancelled?'was cancelled':'ended'}${goal.closedAt?` at ${new Date(goal.closedAt).toISOString().slice(0,16).replace('T',' ')} UTC`:''}, so nothing runs again. Send it as a new request: crucible intake <project.json> <message.txt>`);
         // A superagent's run restores the worker only: say so when this plan's start still needs issuing.
         const startNote = superagentContext && unissuedStart(plan) ? {note:`The worker is restored, but the start was not issued. The owner starts it with crucible run --intake ${intake}, or answer the planning event with the start answer (crucible superagent answer ... start).`} : {};
         console.log(output().json({engine:'temporal',intake,worker:'ready',...startNote},2));
@@ -1351,8 +1160,7 @@ try {
       });
       const {control,...details}='control' in status?status:{...status,control:undefined};
       const {controlRevision,revision:_appliedRevision,...controlState}=control??{};
-      const {goalOrchestrator}=await import('./work/goal-orchestrator.ts');
-      const report=output().json({...details,orchestrator:goalOrchestrator(store,intake),...(control?{controlRevision,control:controlState}:{}),release:activeRelease(state),...(jsonOutput?{cost:invocationSpendReport(state,store,[store.intake(intake)],!!(superagentContext?.scope?.project||superagentContext?.scope?.goal)),remoteWriterRequests:remoteWriterStatus(intake)}:{})},2);
+      const report=output().json({...details,orchestrator:goalOrchestrator,...(control?{controlRevision,control:controlState}:{}),release:activeRelease(state),...(jsonOutput?{cost:invocationSpendReport(state,store,[store.intake(intake)],!!(superagentContext?.scope?.project||superagentContext?.scope?.goal)),remoteWriterRequests:remoteWriterStatus(intake)}:{})},2);
       if (unreachable) {
         console.error(`Temporal is not reachable at ${unreachable}. Showing the last recorded state. Restore the Temporal connection first.`);
         console.log(report);
@@ -1481,24 +1289,11 @@ try {
     }
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
     const visible=store.intakes().filter(intake=>superagentSees(superagentContext,intake));
-    const {goalOrchestrator}=await import('./work/goal-orchestrator.ts');
     const goals=await Promise.all(visible.map(async intake => ({ intake: intake.id, project: intake.project,
-      ...(intake.release?{release:intake.release}:{}),orchestrator:goalOrchestrator(store,intake.id),
+      ...(intake.release?{release:intake.release}:{}),orchestrator:goalOrchestrator,
       status: intake.temporalAdmission || (intake.pending && intake.temporalTurn)
         ? await temporalConversationStatus(store,intake.id,address,undefined,{readOnly}) : store.goalStatus(intake.id) })));
     console.log(output().json({release:activeRelease(state),goals,...(jsonOutput?{cost:invocationSpendReport(state,store,visible,!!(superagentContext?.scope?.project||superagentContext?.scope?.goal)),remoteWriterRequests:remoteWriterStatus()}:{})},2));
-  } else if (command === 'backfill-acceptance') {
-    const {backfillTicketAcceptance}=await import('./work/tickets.ts');
-    const apply=applyBackfill;
-    const changes=await backfillTicketAcceptance(store,{apply});
-    if(!apply)console.log('Dry run. Use --apply to update the checkboxes shown below.');
-    const lines:string[]=[];
-    for(const {url,ticked,skipped} of changes){
-      lines.push(url);
-      if(skipped)lines.push('  Skipped. '+skipped);
-      for(const item of ticked??[])lines.push((apply?'  Ticked ':'  Would tick ')+item);
-    }
-    console.log(lines.length?output().text(lines.join('\n')):'No acceptance boxes to update.');
   } else if (command === 'cleanup') {
     const project = args[1] ? loadProject(resolve(args[1]),undefined,state) : await prepareProject(process.cwd(), store);
     const { cleanupProjectWorktrees, formatCleanupResults } = await import('./work/worktree-cleanup.ts');
@@ -1578,8 +1373,7 @@ try {
   }else console.error(redactCredentials(String(error)));
   process.exitCode = 1;
 } finally {
-  try { releaseForeground?.(); }
-  finally { store.close(); }
+  store.close();
   const wakeExit=await ownerWakeExit(0,superagentContext?state:undefined);
   if(wakeExit)process.exitCode ||= wakeExit;
 }

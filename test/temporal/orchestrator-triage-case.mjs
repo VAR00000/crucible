@@ -50,15 +50,18 @@ export const fixtureTriageCommands={executeCheck:executeFixtureCommand,prepareRe
   return {};
 }};
 
-/** Runs one ticket until it gets the expected rule or owner answer. */
+/**
+ * Runs one ticket until it gets the expected rule or owner answer. With `changedRule`, the answer changes recorded rule 10 to that
+ * text. With `finalReviews`, the ticket is the last of its goal, and the list gets the outcomes that each final review is given.
+ */
 export async function triageScenario(t,{decision=ruling,review=noConflict,passWhen='Settled by the owner',
   triageScript,drive,acceptProposals=!drive,contradict=false,undefinedTerm=false,developerAsks=false,boundRoles=false,
   ticketOutcome='Capture Feed releases inside the window',ticketAcceptance=acceptance,
   term='dated item',finding='A new pubDate corner is accepted',className=mechanism,roundFindings,oversizedAdr=false,missingRules,
   autoApply=true,exclusiveFull=false,trackedGoal=false,narrowingRounds,bindRemainder=activities.bindSplitRemainder,
   recordDecision=activities.recordTicketDecision,prepareResume=activities.prepareResume,executeCheck=activities.executeInvocation,
-  seedTicket,seedLedger,passingCriteria,contributionFinding,unchangedDuringRepair=false,pollMs=200,
-  environmentalCheck=false,recordRejection=activities.recordFindingsRejection,maxRepairRounds=5,
+  seedTicket,seedLedger,passingCriteria,changedRule,finalReviews,reviewOptions,contributionFinding,unchangedDuringRepair=false,pollMs=200,
+  environmentalCheck=false,checkScript,prepareCheckWorkspace=activities.prepareCheckWorkspace,recordRejection=activities.recordFindingsRejection,maxRepairRounds=5,
   checkTimeoutMs,sharedChecksRunning=activities.sharedChecksRunning,changedFailedCheckInputs=activities.changedFailedCheckInputs}={}){
   const root=mkdtempSync(join(tmpdir(),'hf-triage-')),repo=join(root,'repo'),git=new GitDelivery();
   mkdirSync(repo);
@@ -78,7 +81,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   const afterFirstReview=scopedCheck
     ?`require('node:fs').existsSync(${JSON.stringify(verifierInputs)}) && `:'';
   const project={id:'triage',repo,target:'main',checks:[{name:exclusiveFull?'full':'unit',kind:'test',executable:process.execPath,
-    args:['-e',environmentalCheck?`if (${afterFirstReview}!require('node:fs').existsSync(${JSON.stringify(environmentReady)})) {
+    args:['-e',checkScript?checkScript(root):environmentalCheck?`if (${afterFirstReview}!require('node:fs').existsSync(${JSON.stringify(environmentReady)})) {
       console.error(${JSON.stringify(typeof environmentalCheck==='string'?environmentalCheck:'port is busy')}); process.exit(17);
     }`:''],
     ...(environmentalCheck?{tier:'full'}:{}),
@@ -94,7 +97,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   }
   const base=await git.target(project),id=randomUUID(),workspace=await git.create(project,id,join(root,'owner'));
   const inputs=join(root,'developer-inputs.jsonl');
-  const contributorInputs=join(root,'contributor-inputs.jsonl');
+  const contributorInputs=join(root,'contributor-inputs.jsonl'),contributionVerifierInputs=join(root,'contribution-verifier-inputs.jsonl');
   const common="const fs=require('node:fs'),git=(...args)=>require('node:child_process').execFileSync('git',args,{encoding:'utf8'}).trim();";
   const role=(name,script)=>({id:id+'-'+name,directory:join(root,name),cwd:workspace.path,executable:process.execPath,args:['-e',common+script],timeoutMs:120000});
   const author=role('developer',`const input=fs.readFileSync(0,'utf8');fs.appendFileSync(${JSON.stringify(inputs)},JSON.stringify(input)+'\\n');
@@ -106,6 +109,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     if(!${unchangedDuringRepair}||!input.includes('Repair attempt')){
       fs.appendFileSync('feed.py','# corner\\n');
     ${trackedGoal?`fs.writeFileSync('publish_releases',input.includes('narrow this ticket')?'off\\n':'on\\n');git('add','publish_releases');`:''}
+      if(${!!changedRule}&&input.includes(${JSON.stringify(passWhen)})){fs.writeFileSync('ARCHITECTURE.md','## Invariants\\n\\n10. '+${JSON.stringify(changedRule)}+'\\n');git('add','ARCHITECTURE.md');}
       git('add','feed.py');git('commit','-m','repair');
     }
     console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),summary:'done',evidence:['ran']}));`);
@@ -119,13 +123,15 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     const decision=${contradict}&&input.includes('Settled by ')?/"decision":"(D-[0-9a-f-]+)"/.exec(input)?.[1]:undefined;
     const amended=input.includes(${JSON.stringify(passWhen)});
     if(${trackedGoal}&&amended&&input.includes('narrow this ticket'))require('node:assert/strict').equal(fs.readFileSync('publish_releases','utf8').trim(),'off');
-    console.log(JSON.stringify(amended||rounds&&!current?{candidate:head,pass:true,findings:[],evidence:['judged by the rule'],criteria:${JSON.stringify(passingCriteria)}}
-      :{candidate:head,pass:false,criteria:current?.criteria,findings:[decision?'Z timestamps are refused':current?.finding??${JSON.stringify(finding)}],
+    const invariants=${!!changedRule}?[{index:10,status:amended?'changed':'held',evidence:'read feed.py'}]:undefined;
+    console.log(JSON.stringify(amended||rounds&&!current?{candidate:head,pass:true,findings:[],evidence:['judged by the rule'],criteria:${JSON.stringify(passingCriteria)},invariants}
+      :{candidate:head,pass:false,invariants,criteria:current?.criteria,findings:[decision?'Z timestamps are refused':current?.finding??${JSON.stringify(finding)}],
         ledger:[{finding:1,class:current?.class??${JSON.stringify(className)},readingPoint:current?.readingPoint??'publication_instant',
           ...(current?.acceptance?{acceptance:current.acceptance}:{}),
           ...(current?.repeatOf?{repeatOf:current.repeatOf}:{}),...(${undefinedTerm}?{kind:'undefined-term',term:${JSON.stringify(term)},inputClass:${JSON.stringify(finding)}}:{}),
           ...(decision?{contradicts:{decision,cites:${JSON.stringify(acceptance[0])}}}:{})}],evidence:['read feed.py']}));`);
-  verifier.stdin=ROLE_ASSIGNMENT+JSON.stringify({role:'verifier',outcome:ticketOutcome,acceptance:ticketAcceptance})+ROLE_EVIDENCE;
+  verifier.stdin=ROLE_ASSIGNMENT+JSON.stringify({role:'verifier',outcome:ticketOutcome,acceptance:ticketAcceptance,
+    ...(changedRule?{architecture:{invariants:[{index:10,rule:invariant}]}}:{})})+ROLE_EVIDENCE;
   const children=[];
   if(contributionFinding){
     const childProject={...project,maxRepairRounds:2,
@@ -137,12 +143,15 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
       git('add','helper.txt');git('commit','-m','Update helper');
       console.log(JSON.stringify({candidate:git('rev-parse','HEAD')}));`),cwd:child.path,stdin:'Update the helper.'};
     const childVerifier={...role('contribution-verifier',`
-      const pass=${!!contributionFinding.pass}||fs.readFileSync(0,'utf8').includes(${JSON.stringify(passWhen)});
+      const input=fs.readFileSync(0,'utf8');fs.appendFileSync(${JSON.stringify(contributionVerifierInputs)},JSON.stringify(input)+'\\n');
+      const pass=${!!contributionFinding.pass}||input.includes(${JSON.stringify(passWhen)});
       console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass,
         findings:pass?[]:[${JSON.stringify(contributionFinding.finding)}],ledger:pass?[]:[${JSON.stringify(contributionFinding.note)}],
         checkSuggestions:${JSON.stringify(contributionFinding.checkSuggestions??[])},
         evidence:['Reviewed helper.txt']}));`),cwd:child.path};
-    children.push({key:'helper',invocation,review:{invocation:childVerifier,base,project:childProject,repair:true,sourceContribution:true}});
+    children.push({key:'helper',invocation,review:{invocation:childVerifier,base,project:childProject,repair:true,sourceContribution:true,
+      ...(contributionFinding.livePatches?{livePatches:contributionFinding.livePatches}:{})},
+      ...(contributionFinding.amendments?{amendments:contributionFinding.amendments}:{})});
   }
   const triages=[],reviews=[];
   const receipts=(id,directory,cli,model)=>{
@@ -210,6 +219,8 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
       readGoalPlan:async()=>[{key:'feed',effect:'change',dependencies:[]}],readGoalConcurrency:async()=>1,
       acquireGoalSlot:async()=>true,releaseGoalSlot:async()=>{},goalSlotYielded:async()=>{},
       prepareGoalOutcome:async()=>[author,children,reviewSpec],acquireDispatchSlot:acquireFixtureDispatchSlot,
+    }:{}),
+    ...(trackedGoal||finalReviews?{
       deliverCandidate:async(owner,review,outcome,policy)=>{
         // The workflow and real assessment gate delivery. Publish the exact candidate without a Core terminal.
         deliveryBriefs.push(review.team.acceptance);
@@ -221,6 +232,13 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
         return {status:'delivered',commit:candidate,base,policyHash:policy.policyHash};
       },
     }:{}),
+    ...(finalReviews?{
+      prepareAggregateGoalReview:async(_manifest,outcomes,identity,unpublished)=>{
+        finalReviews.push(outcomes);
+        return {candidate:unpublished.candidate,target:base,fingerprint:'fixture',invocation:{...role('final-'+identity,''),cwd:repo}};
+      },
+      readAggregateGoalReview:async(_manifest,{candidate,invocation})=>({pass:true,candidate,directory:invocation.directory,findings:[],evidence:['both outcomes reviewed']}),
+    }:{}),
     executeInvocation:async invocation=>{
       if(preparedAnswers.has(invocation.id))return runDecisionFixture(invocation);
       if(invocation.checkName&&checkRuntime)return checkRuntime.executeInvocation(invocation);
@@ -230,6 +248,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
         :executeFixtureCommand(invocation);
     },
     sharedChecksRunning,
+    prepareCheckWorkspace,
     changedFailedCheckInputs,
     stopInvocation:(spec,...args)=>(spec.checkName&&checkRuntime?checkRuntime:activities).stopInvocation(spec,...args),
     bindSplitRemainder:(...args)=>{
@@ -273,7 +292,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   let route={state:join(root,'factory.sqlite'),admission:'temporal',attempt:'fixture'},intake='intake';
   const manifest={path:'fixture',sha256:'fixture'};
   let admission,goalId;
-  if(exclusiveFull||trackedGoal){
+  if(exclusiveFull||trackedGoal||finalReviews){
     const store=new FactoryStore(route.state);
     try{
       ensureTemporalRoute(store,project);
@@ -299,7 +318,8 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   const reviewSpec={invocation:verifier,base,project,repair:true,team,temporalRoute:route,ticket:{intake,key:'feed'},
     ...(initialLedgerView?{initialLedgerView}:{}),
     ...(trackedGoal?{narrowingRounds:resolveNarrowingRounds(process.env.LOCALAPPDATA,project.triage)}:{}),
-    ...(exclusiveFull||trackedGoal?{deliver:true}:{})};
+    ...(finalReviews?{aggregate:{manifest,key:'feed',outcomes:[]}}:{}),
+    ...(exclusiveFull||trackedGoal||finalReviews?{deliver:true}:{}),...reviewOptions};
   const seen=[];
   let handle,goal;
   // Since #970 only the owner applies a proposal. With acceptProposals (the default without a drive), the owner accepts
@@ -370,7 +390,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     }finally{store.close();}
   }
   const lines=file=>existsSync(file)?readFileSync(file,'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line)):[];
-  return {result,triages,reviews,seen,developer:lines(inputs),verifier:lines(verifierInputs),contributor:lines(contributorInputs),root,launched,prepareAttempts,remainderBindings,
+  return {result,triages,reviews,seen,developer:lines(inputs),verifier:lines(verifierInputs),contributor:lines(contributorInputs),contributionVerifier:lines(contributionVerifierInputs),root,launched,prepareAttempts,remainderBindings,
     trackerCalls:tracker?.calls(),deliveryBriefs,checkSuggestions};
 }
 

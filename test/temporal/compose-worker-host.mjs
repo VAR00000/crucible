@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Client, Connection, WorkflowNotFoundError } from '@temporalio/client';
 import { GitDelivery } from '../../src/project/git.ts';
-import { nativeLaunchFingerprint } from '../../src/platform/native-launch-environment.ts';
+import { nativeLaunchIdentity } from '../../src/platform/native-launch-environment.ts';
 import { FactoryStore, TEMPORAL_WORKER_PROTOCOL } from '../../src/store.ts';
 import { factoryTaskQueue } from '../../src/temporal/worker-queue.mjs';
 import { ensureTemporalWorker } from '../../src/temporal/worker-startup.mjs';
@@ -44,7 +44,7 @@ test('the host worker announces actual polling and shuts down on request', async
   try {
     const startup = await Promise.race([ready.promise, running]);
     assert.deepEqual(startup, binding);
-    const owner = { pid: process.pid, identity: 'fixture-identity', token: randomUUID(), nativeEnvironment: nativeLaunchFingerprint(), protocol: TEMPORAL_WORKER_PROTOCOL,
+    const owner = { pid: process.pid, identity: 'fixture-identity', token: randomUUID(), nativeEnvironment: nativeLaunchIdentity().nativeEnvironment, protocol: TEMPORAL_WORKER_PROTOCOL,
       temporal: binding };
     const store = { temporalRouteForIntake: () => initialRoute, intake: () => ({}),
       runnerIsAlive: () => true, runnerOwner: () => owner };

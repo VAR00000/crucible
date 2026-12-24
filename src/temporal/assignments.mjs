@@ -10,7 +10,9 @@ import {backendAgentCommand} from '../agents/backend-command.ts';
 import {roleInvocationPolicy} from '../guard/role-invocation-policy.ts';
 import {supplyTemporalEvidenceReader} from '../checks/recovery-evidence.ts';
 import {invocationTimeouts} from '../platform/timeouts.ts';
-import {ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment,suppliesScopedInvariants} from '../checks/invariant-verdict.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment,suppliedInvariants,suppliesScopedInvariants} from '../checks/invariant-verdict.ts';
+import {currentRuleNumbers,namedRules,numberedRules} from '../checks/architecture.ts';
+import {ownerChangedRules} from '../checks/findings-ledger.ts';
 import {readInvocationInput} from '../contracts/invocation-input.ts';
 import {livePatchIds} from './live-patches.ts';
 import {reviewGuideAt} from '../checks/review-guide.ts';
@@ -58,6 +60,9 @@ export async function prepareAssignments(owner,team,request,identities,retainedK
   if(await new GitDelivery().candidate(owner.cwd)!==request.base)throw Error('Owner source changed before assignment preparation');
   const deadlines=invocationTimeouts(team.project);
   const commandForRole=backendAgentCommand(team.backend?.configuration,team.backend?.commands??{},team.backend?.admitted,team.backend?.frozenPermissions);
+  // The rules the ticket may change, from planning or from the owner while it runs, are the contributions' to change too (#1156).
+  const input=(readInvocationInput(owner)??'')+(team.ledger??''),{invariants,changesDecision}=suppliedInvariants(suppliedAssignment(input));
+  const approved=[...new Set([...changesDecision,...ownerChangedRules(input,invariants)])];
   const children=[];
   for(const [index,assignment]of request.assignments.entries()){
     const identity=identities[index],directory=join(team.directory,identity.job),artifactDirectory=join(directory,'artifacts');
@@ -66,10 +71,12 @@ export async function prepareAssignments(owner,team,request,identities,retainedK
     if(await new GitDelivery().candidate(workspace.path,true)!==request.base)throw Error('Contributor source no longer matches its reserved draft');
     mkdirSync(artifactDirectory,{recursive:true});
     const effect='change';
+    const rules=approved.length?currentRuleNumbers(approved,namedRules(invariants.filter(item=>!item.id)),numberedRules(workspace.path),approved).numbers:[];
     const job={id:identity.job,project:team.project.id,generation:1,briefRevision:1,phase:'Working',dependencies:[],effect,
       outcome:assignment.outcome,acceptance:assignment.acceptance,instructions:owner.instructions,workspace,artifactDirectory,
       // A contribution to a throwaway prototype keeps its code out of the candidate like its owner.
       ...(team.prototype?{prototype:true}:{}),
+      ...(rules.length?{changesDecision:rules}:{}),
       assignment:{parent:team.id,owner:team.owner??team.id,key:assignment.key,invocation:owner.id,base:request.base},
       context:'Shared parent acceptance: '+JSON.stringify({outcome:team.outcome,acceptance:team.acceptance})};
     const task=assignment.outcome.replace(/[\x00-\x1f\x7f\s]+/g,' ').trim();

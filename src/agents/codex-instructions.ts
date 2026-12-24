@@ -2,9 +2,7 @@ import {openSync,closeSync,readSync,fstatSync,statSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {isAbsolute} from 'node:path';
 import type {CodexNotification} from './codex-connection.ts';
-import {nativeAgentPrompt} from '../contracts/engineering-skills.ts';
 import {validBackendVersion} from './backend-preflight.ts';
-import type {FactoryStore,Intake,NativeFrontend} from '../store.ts';
 import {realIdentity} from '../platform/path-identity.ts';
 
 const identity=(stat:{dev:number;ino:number;birthtimeMs:number})=>`${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
@@ -55,32 +53,6 @@ export function readCodexResumeRollout(path:string,session:string,cwd:string,pre
   if(prefix&&prefixSha!.digest('hex')!==prefix.sha256)throw Error('Native Codex rollout no longer contains the previously bound history');
   return {identity:identity(before),bytes,sha256:sha.digest('hex')};
  }finally{closeSync(fd);}
-}
-
-/** Native context plus current-turn output is observation, never new authority. */
-export function codexInstructionObserver(factory:{context():{intake:Intake};store:Pick<FactoryStore,'updateIntake'>},source:CodexInstructionSource){
- const initial=factory.context(),owner=initial.intake.native?.owner?.token;
- const current=()=>{
-  const value=factory.context(),native=value.intake.native;
-  if(!owner||native?.owner?.token!==owner||native.backend?.cli!=='codex'||native.session!==source.session
-   ||native.codexSession?.id!==source.session||native.codexSession.path!==source.path)
-   throw Error('Native Codex instruction source ownership changed');
-  return value;
- };
- let expected:{revision:string;prompt:string}|undefined;
- const retain=(evidence:CodexInstructionEvidence|undefined)=>{
-  const {intake}=current();
-  const snapshot=intake.native?.suppliedInstructions;
-  let value:NativeFrontend['loadedInstructions'];
-  if(snapshot&&evidence){
-   if(expected?.revision!==snapshot.revision)expected={revision:snapshot.revision,prompt:nativeAgentPrompt(snapshot).trim()};
-   const {text,...observed}=evidence;
-   value={...observed,owner:owner!,revision:text.trim()===expected.prompt?snapshot.revision:undefined};
-  }
-  if(JSON.stringify(intake.native!.loadedInstructions)!==JSON.stringify(value))
-   factory.store.updateIntake(intake.id,intake.revision,{native:{...intake.native!,loadedInstructions:value}});
- };
- return codexInstructionJournal(source,{validate:current,publish:retain});
 }
 
 /** Shared native journal reader; callers retain only hashes/offsets, never prompt text. */

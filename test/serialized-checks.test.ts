@@ -9,14 +9,14 @@ import {setTimeout} from 'node:timers/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
-import {evaluateMvpHook,type MvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import type {MvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {evaluateMvpHook} from './read-guard-fixture.ts';
 import {configuredCheckCommand,serializedCheck,serializedCheckShell,checkWorkspaceKey} from '../src/checks/serialized-check.ts';
 import {inspectWorkerJob} from '../src/platform/windows-job.ts';
 import {processIdentity} from '../src/platform/process-identity.ts';
 import {exclusiveCheckKey} from '../src/project/project.ts';
 import {observeSharedCheck} from '../src/runtime/shared-check.ts';
 
-process.env.CRUCIBLE_READ_GUARD='enforce';
 
 const execute=promisify(execFile);
 

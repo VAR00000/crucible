@@ -12,9 +12,9 @@ import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {readLiveProcessIdentity} from '../src/platform/windows-job.ts';
 
 export const limits={pickupMs:10_000,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000};
-export function fixture(t:TestContext,root=tmpdir()){
+export function fixture(t:TestContext,root=tmpdir(),busyMs=0){
   const state=mkdtempSync(join(root,'crucible-superagent-'));
-  const queue=new WatchQueue(state);
+  const queue=new WatchQueue(state,{busyMs});
   t.after(()=>{queue.close();rmSync(state,{recursive:true,force:true});});
   return {state,queue,superagents:queue.superagents};
 }

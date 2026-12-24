@@ -147,7 +147,7 @@ test('the invocation worker fails a coverage check below its minimum and retains
       coverage:{report:'lcov.info',minLines,files:['src/a.js']}};
     writeFileSync(join(directory,'invocation.json'),JSON.stringify(invocation));
     await promisify(execFile)(process.execPath,[worker,join(directory,'invocation.json')],
-      {env:{...process.env,CRUCIBLE_MACHINE_LEASES:'0'},timeout:20_000}).catch(()=>undefined);
+      {timeout:20_000}).catch(()=>undefined);
     return {result:JSON.parse(readFileSync(join(directory,'result.json'),'utf8')),
       summary:JSON.parse(readFileSync(join(directory,'coverage.json'),'utf8'))};
   };

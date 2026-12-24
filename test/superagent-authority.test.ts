@@ -54,7 +54,7 @@ test('the authority reference holds the table generated from the model (#84)',()
 test('authorization reads its permission, project-owner, self and notice rules from the model (#84)',()=>{
   // The routes the owner-parity tests pin (#826, #929, #76); the model is now their only source.
   assert.deepEqual([...delegableOwnerCommands].sort(),['amend','cancel','continue-dependants','delegate','discard','dismiss','intake','land','narrow','notify handled','pause',
-    'project archive','project remove','project unarchive','recheck','resume','retry','revoke','run','send','submit','superagent release'].sort());
+    'project archive','project remove','project unarchive','recheck','resume','retry','revoke','run','submit','superagent release'].sort());
   assert.deepEqual([...noticedOwnerCommands].sort(),['pause','project remove','resume','superagent install','superagent limits','superagent permissions','superagent remove',
     'superagent reset-session','superagent scope','uninstall','watch register','watch unregister'].sort());
   assert.deepEqual([...selfWideningCommands].sort(),['superagent permissions','superagent scope']);

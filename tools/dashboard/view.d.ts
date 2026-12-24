@@ -124,7 +124,7 @@ export function twoLines(wide:number,narrow:boolean):boolean;
 export const GRAPH:Readonly<Record<'width'|'gap'|'head'|'line'|'start'|'dot'|'lane'|'text',number>>;
 export function graphLayout(graph:ProjectGraph,stage:{width:number;height:number;narrow?:boolean},measure?:(text:string)=>number):
   {width:number;height:number;lead:number;margin:number;links:GraphLink[];scale:{all:number;min:number;home:number}};
-export function machineLeaseRow(view:DashboardView|undefined):{label:string;since:string|undefined}[];
 export const connectCommand:string;
 export function needChats(view:DashboardView|undefined):{superagent?:string;tool?:string;session:string}[];
-export function answerWhere(h:(tag:string,attrs:Record<string,unknown>|null,...children:unknown[])=>unknown,chats:unknown):unknown;
+export function answerWhere(h:(tag:string,attrs:Record<string,unknown>|null,...children:unknown[])=>unknown,chats:unknown,projects?:string[],brief?:boolean):unknown;
+export function answerPlaces(items:unknown[]):{shared?:{chats?:unknown[];projects:string[]};rows:{chats?:unknown[];projects:string[]}[]};

@@ -1,7 +1,8 @@
 import {createHash} from 'node:crypto';
-import {existsSync,mkdirSync,readFileSync} from 'node:fs';
-import {dirname,join} from 'node:path';
+import {existsSync,readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {createDatabaseFolder,machineLeaseDirectory} from '../platform/machine-lease-access.ts';
 import {stateIdentity} from '../platform/state-home.ts';
 import type {TokenSample,UsageProvider} from '../agents/provider-usage.ts';
 
@@ -284,8 +285,7 @@ export function hasCostLimits(policy:CostPolicy):boolean{
 }
 
 export function costLedgerFile(state:string,env:NodeJS.ProcessEnv=process.env):string{
- const directory=env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY??(env.LOCALAPPDATA?join(env.LOCALAPPDATA,'Crucible-Leases'):state);
- return join(directory,'agent-spend.sqlite');
+ return join(machineLeaseDirectory(env)??state,'agent-spend.sqlite');
 }
 
 export function normalizedCostState(state:string):string{
@@ -385,7 +385,8 @@ function holdReason(scope:CostScope,budgets:BudgetState[]):string{
 export class CostLedger {
  private readonly db:DatabaseSync;
  constructor(path:string,readOnly=false){
-  if(!readOnly)mkdirSync(dirname(path),{recursive:true});
+  // The machine's ledger shares its folder with the CI export lock, which refuses a folder that others can read.
+  if(!readOnly)createDatabaseFolder(path);
   this.db=new DatabaseSync(path,{readOnly,timeout:5000});
   if(!readOnly)this.db.exec(`
    CREATE TABLE IF NOT EXISTS cost_usage(id TEXT PRIMARY KEY, day TEXT NOT NULL, state TEXT NOT NULL, goal TEXT NOT NULL, document TEXT NOT NULL);

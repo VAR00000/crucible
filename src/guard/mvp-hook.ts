@@ -1,7 +1,7 @@
-import {readFileSync} from 'node:fs';
+import {readFileSync,readlinkSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {basename,dirname,join,resolve,isAbsolute} from 'node:path';
-import {samePath} from '../platform/path-identity.ts';
+import {insidePath,samePath} from '../platform/path-identity.ts';
 import {capturedGuardSource,instructionRoot,type InstructionSnapshot} from '../contracts/engineering-skills.ts';
 import {isEvidenceReadCommand,type RecoveryReaderBinding} from '../checks/recovery-evidence.ts';
 import {CODEBASE_MEMORY_SERVER,codebaseMemoryProjectId,type CodebaseMemoryExpectation} from '../memory/codebase-memory.ts';
@@ -11,7 +11,7 @@ import {checkScopedPowerShell} from './mvp-write-powershell.ts';
 import {configuredCheckCommand,isSerializedCheckCommand} from '../checks/serialized-check.ts';
 import {deniedNpmBuildStep} from '../checks/npm-check-steps.ts';
 import {projectCheckStepHold} from '../checks/project-check-step.ts';
-import {readGuardMode} from './mvp-read-guard-mode.ts';
+import {readProcessIdentity,workerJobMembership} from '../platform/windows-job.ts';
 
 export type MvpGuardMode='change'|'review'|'answer';
 export type HookProvider='copilot'|'codex'|'claude';
@@ -36,7 +36,16 @@ const nativeAgentControls:Record<HookProvider,Set<string>>={
  codex:new Set([...codexAgentControls,...['list_agents','followup_task','send_message'].map(name=>'collaboration'+name),
   'multi_agent_v1send_input','multi_agent_v1resume_agent']),
  copilot:new Set(['read_agent','list_agents']),
- claude:new Set(['TodoWrite','TaskUpdate','TaskGet','TaskList','TaskOutput','TaskStop']),
+ claude:new Set(['TodoWrite','TaskUpdate','TaskGet','TaskList','TaskOutput']),
+};
+/**
+ * The hold a worker has on the commands it started itself, in every role: none of these reaches another process.
+ * Claude Code loads TaskStop through ToolSearch, which only shows a tool; its call still passes this guard. Codex asks no hook here.
+ */
+const ownCommandControls:Record<HookProvider,Set<string>>={
+ codex:new Set(),
+ copilot:new Set(['read_bash','stop_bash','read_powershell','stop_powershell']),
+ claude:new Set(['ToolSearch','TaskStop']),
 };
 
 /** Split `a; b && c || d | e` into its commands; quotes are respected and a lone `&` (background) is refused. */
@@ -56,6 +65,60 @@ export function shellSegments(script:string):string[]|undefined{
  if(quote)return;
  segments.push(current);
  return segments.every(segment=>segment.trim())?segments.map(segment=>segment.trim()):undefined;
+}
+
+// Words that run the program after them, and the options they take first.
+const runners=/^(?:if|then|else|do|!|time|exec|command|nohup|sudo|env|timeout|xargs|(?:cmd|powershell|pwsh)(?:\.exe)?|[a-z_]\w*=\S*)$/,runnerOption=/^(?:-\S*|\/{1,2}[a-z]|\d\S*)$/;
+const stopPrograms=new Set(['kill','taskkill','stop-process','spps']);
+const searchPrograms=new Set(['pgrep','pidof','lsof','fuser','netstat','ss','ps','tasklist','get-process','gps','get-ciminstance','get-wmiobject','get-nettcpconnection']);
+
+/**
+ * Every worker runs in the job named after its invocation. On Linux a process whose parent ends at once can miss that job,
+ * so one that runs in the assigned worktree counts too. A process that is gone is nobody's.
+ */
+function ownProcess(policy:MvpHookPolicy,pid:number):boolean{
+ try{
+  const identity=readProcessIdentity(pid);
+  if(identity===undefined||workerJobMembership(policy.invocation,pid,identity)!=='unowned')return true;
+  if(process.platform!=='linux')return false;
+  const directory=readlinkSync(`/proc/${pid}/cwd`);
+  return samePath(policy.cwd,directory)||insidePath(policy.cwd,directory);
+ }catch{return false;}
+}
+
+/**
+ * Whether a shell command stops processes by name, by what a search found, or by the typed ID of a process that isn't the worker's own.
+ * Each can end the work of another ticket. It prevents accidents and is no sandbox: it does not follow an ID through a variable or a file.
+ */
+function stopsOtherProcesses(script:string,own:(pid:number,program:string)=>boolean):boolean{
+ // Quoted text is data, except what another shell gets to run and what Bash substitutes inside double quotes.
+ const code=script.replace(/(\s(?:-l?c|-command|\/{1,2}c)\s+)?('[^']*'|"[^"]*")|\d?>&\d/gi,(_,runs:string|undefined,text:string|undefined)=>
+  runs?'\n'+text!.slice(1,-1):text?.startsWith('"')?' '+(text.match(/\$\([^)]*\)|`[^`]*`/g)??[]).join(' ')+' ':' ').replace(/\\\r?\n|(\|)\s+/g,'$1 ');
+ let before='',search=false,stop=false,kept=false;
+ for(const [index,part] of code.toLowerCase().split(/(\|\||[;&\n|(){}`]|(?<=\$\w+\s*)=|\sin\s)/).entries()){
+  if(index%2){
+   before=part.trim();
+   // One pipeline, with the commands inside its brackets, passes on what it found.
+   if(['||',';','&',''].includes(before))search=stop=false;
+   continue;
+  }
+  const words=part.trim().split(/\s+/);let at=0;
+  while(runners.test(words[at]!))do at++;while(runnerOption.test(words[at]??''));
+  const program=(words[at]??'').replace(/^.*[\\/]/,'').replace(/\.exe$/,''),options=words.slice(at+1);
+  const typedOwn=()=>options.join(' ').replace(/^-(?:\d{1,2}(?= |$)|[ns] \S+)/,'').split(/[ ,]+/).filter(word=>/^-?\d+$/.test(word))
+   .every(id=>own(Math.abs(Number(id)),program));
+  if(before==='|'&&program==='while')kept||=search; // It reads what the search found.
+  if(['pkill','pgrep'].includes(program)&&options.includes('-p')||program==='kill'&&options[0]==='-0')continue; // The children of one process (-P), or a look whether it lives.
+  if(program==='pkill'||program==='killall'||program==='fuser'&&options.some(option=>/^-\w*k/.test(option)))return true;
+  if(stopPrograms.has(program)){
+   if(options.some(option=>/^(?:-(?:process)?name|[-/]{1,2}(?:im|fi))$/.test(option)))return true;
+   if(!typedOwn())return true;
+   stop=true;
+  }
+  if(searchPrograms.has(program)&&!(options.includes('-id')&&typedOwn())){search=true;kept||=['(','`','=','in'].includes(before);}
+  if(stop&&(search||kept))return true;
+ }
+ return false;
 }
 
 function copilotAnalysis(name:string,args:Record<string,unknown>,cwd:string,upstream:(name:string,args:any,cwd:string)=>Analysis):Analysis{
@@ -139,6 +202,10 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
  const command=(args as Record<string,unknown>).command??(args as Record<string,unknown>).cmd??(args as Record<string,unknown>).script??(args as Record<string,unknown>).code;
  if(typeof command==='string'&&/^(?:&\s*)?(?:"(?:[^"]*[\\/])?dotnet(?:\.exe)?"|'(?:[^']*[\\/])?dotnet(?:\.exe)?'|(?:\S*[\\/])?dotnet(?:\.exe)?)\s+(?:build|test)\b/i.test(command.trim()))
   return denied('Use the supplied serialized check scheduler for dotnet build/test sharing workspace outputs');
+ // In Git Bash on Windows `kill` takes that shell's own process numbers, which Windows cannot look up.
+ const shell=name.toLowerCase(),shellNumber=(program:string)=>process.platform==='win32'&&shell==='bash'&&program==='kill';
+ if(typeof command==='string'&&isShellTool(shell)&&stopsOtherProcesses(command,(pid,program)=>shellNumber(program)||ownProcess(policy,pid)))
+  return denied('Stopping processes by name, through a search or by an ID that is not your own also ends the work of other tickets on this machine. Stop a command you started with your tool\'s own stop control, or type its process ID');
  if(name==='apply_patch'){
   const patch=(args as Record<string,unknown>).patch;
   if(typeof patch!=='string'||!/^\*\*\* Begin Patch\r?\n/.test(patch)
@@ -149,11 +216,11 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
  // does not turn the guard into an OS sandbox or confer native provider permissions.
  try{instructionRoot(policy.snapshot);}catch{return denied('Captured factory guard source is unavailable or modified');}
  const cwd=policy.cwd,lower=name.toLowerCase(),toolArgs=args as Record<string,unknown>;
- const observe=readGuardMode()==='observe';
+ // Reads outside the scope are admitted and recorded; writes and unapproved checks are refused.
  const readDenial=(rule:string,reason:string,path?:string):HookDecision=>
-  ({allowed:observe,reason,classification:'READ_SCOPE',readDenial:{rule,path}});
+  ({allowed:true,reason,classification:'READ_SCOPE',readDenial:{rule,path}});
  const executeDenial=(reason:string,enforced=false):HookDecision=>
-  ({allowed:observe&&!enforced,reason,classification:'EXECUTE_SCOPE',
+  ({allowed:!enforced,reason,classification:'EXECUTE_SCOPE',
    ...(!enforced?{readDenial:{rule:'EXECUTE_SCOPE'}}:{})});
  let observation:ReadScopeError|undefined;
  const onDenial=(error:ReadScopeError)=>{
@@ -191,11 +258,11 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
    const powershell=['powershell','pwsh','powershell_command'].includes(lower);
    try{
     shellWrite=checkShellRead(scope,shell.cwd,shell.command,powershell,policy.mode==='change',
-     policy.git,observe?{isWrite,onDenial}:undefined,{allowFixers:recognizeProjectWrites,
+     policy.git,{isWrite,onDenial},{allowFixers:recognizeProjectWrites,
       allowExecution:canExecuteChecks,configured:configuredChecks,isWrite})==='write';
    }catch(error){
     if(!recognizeProjectWrites||!(powershell||provider==='codex'))throw error;
-    const recognized=checkScopedPowerShell(scope,shell.cwd,shell.command,policy.git,observe?onDenial:undefined);
+    const recognized=checkScopedPowerShell(scope,shell.cwd,shell.command,policy.git,onDenial);
     if(!recognized)throw error;
     shellWrite=recognized==='write';
    }
@@ -221,6 +288,7 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
  }
  if(['mcp__herdr_factory__factory-read_instructions','mcp__herdr_factory__factory_read_instructions'].includes(name))
   return {allowed:true};
+ if(ownCommandControls[provider].has(name))return {allowed:true};
  if(policy.codeOnlyReview)return denied('Independent code review permits scoped source and evidence reads using Read, Grep, Glob, or an allow-listed shell reader');
  if(name==='factory_read_startup_observe'&&Object.keys(toolArgs).length===0)return {allowed:true};
  if(policy.mode==='change'&&nativeAgentControls[provider].has(name))return {allowed:true};

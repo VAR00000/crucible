@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
-import {loadProject,parseTriageSettings,projectFileCandidates,type Project} from '../project/project.ts';
+import {loadProject,parseTriageSettings,projectFileCandidates,unknownSettingWarnings,type Project} from '../project/project.ts';
 import {projectCheckWarnings} from '../checks/project-check-warnings.ts';
 import {parsePermissions,permissionsSection,resolvePermissionLayers} from '../guard/permissions.ts';
 import {parseDashboardOrigins} from '../platform/dashboard-auth.ts';
@@ -59,8 +59,11 @@ export function parseBackendLayer(value:unknown,level:'global'|'project'):Backen
   roles:Object.fromEntries(Object.entries(roles).map(([role,setting])=>[role,binding(setting)]))};
 }
 
+/** Every top-level setting of the global config.json; any other is refused. The superagent's settings reference and docs/SETTINGS.md explain each one (invariant 13). */
+export const globalSettings=['version','default','roles','permissions','costBudgets','triage','holds','dashboard','codebaseMemoryLimits','projectDefaults','superagentChatCommand','selfTarget'] as const;
+
 function backendFields(value:unknown,level:'global'|'project'){
- const object=record(value,level==='global'?['version','default','roles','permissions','dashboard','triage','holds','projectDefaults','selfTarget','superagentChatCommand','codebaseMemoryLimits','costBudgets']:['default','roles']);
+ const object=record(value,level==='global'?[...globalSettings]:['default','roles']);
  if(level==='global'&&object.version!==1)throw new ConfigurationRuleError('version must be 1');
  return object;
 }
@@ -324,7 +327,7 @@ export function describeBackendConfiguration(localAppData:string,projectFile?:st
   return [role,binding?{...binding,from:sources?.[role]}:fallback];
  }));
  return {global:globalFile,project:projectFile??null,codebaseMemoryLimits:resolveCodebaseMemoryLimits(localAppData),
-  ...(Object.keys(costBudgets).length?{costBudgets}:{}),roles,warnings:projectFile&&project?projectCheckWarnings(projectFile,project):[],
+  ...(Object.keys(costBudgets).length?{costBudgets}:{}),roles,warnings:projectFile&&project?[...projectCheckWarnings(projectFile,project),...unknownSettingWarnings(project)]:[],
   permissions:{yolo:{value:permissions.yolo,from:permissions.from.yolo},network:{value:permissions.network,from:permissions.from.network},
    approvalWaitMinutes:{value:permissions.approvalWaitMinutes,from:permissions.from.approvalWaitMinutes}}};
 }

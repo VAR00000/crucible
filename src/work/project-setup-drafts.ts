@@ -4,6 +4,7 @@ import {resolveAdmissionBackend} from '../agents/backend-startup.ts';
 import {captureInstructions} from '../contracts/engineering-skills.ts';
 import {turnReply} from './intake-output.ts';
 import type {Project} from '../project/project.ts';
+import {planningCostHold} from '../runtime/invocation-cost.ts';
 import type {DraftableSetupFinding} from '../project/project-setup-findings.ts';
 import {FactoryStore} from '../store.ts';
 import {processTemporalConsoleTurn} from './temporal-delegation.ts';
@@ -40,11 +41,11 @@ export async function draftProjectSetup(state:string,project:Project,finding:Dra
       const result=await processTemporalConsoleTurn(store,state,intake.id,new AbortController().signal);
       const draft=turnReply(result);
       if(!draft||result.pending||result.ready||result.start||result.lastError)
-        throw Error(result.lastError??'The Orchestrator did not return a draft.');
+        throw Error(result.lastError??planningCostHold(store,result)??'The Orchestrator did not return a draft.');
       const directory=join(state,'project-setup-drafts');
       mkdirSync(directory,{recursive:true});
       const file=join(directory,`${intake.id}-${finding.kind}.md`);
-      writeFileSync(file,draft+'\n',{flag:'wx'});
+      writeFileSync(file,draft+'\n',{flag:'wx',flush:true});
       return file;
     }finally{
       const current=store.intake(intake.id);

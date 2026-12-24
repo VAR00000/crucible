@@ -3,7 +3,7 @@ import type {TicketRun,InvocationOutcome,TriageRequest,OwnerHold,TriageSettlemen
 import type {Invocation} from '../agents/herdr.ts';
 import {runAssignmentChild,startNested} from './invocation-workflow.ts';
 import {workflowInfo,isCancellation,CancellationScope,uuid4,upsertMemo} from '@temporalio/workflow';
-import {triageOwnerReason,askAbout,reviewedRuling,triageAmendment,splitAmendment,type TriageContext,type TriageDecision,type TriageStop,type RulingReview,type DecisionRecord} from '../checks/orchestrator-triage.ts';
+import {approachNote,triageOwnerReason,askAbout,reviewedRuling,triageAmendment,splitAmendment,type TriageContext,type TriageDecision,type TriageStop,type RulingReview,type DecisionRecord} from '../checks/orchestrator-triage.ts';
 import {decisionActivities} from './invocation-activities.ts';
 import {observeStage,derivedArtifactDirectory,amend,triageQuestion,ruleRecordFields,narrowingRecordFields} from './ticket-decisions.ts';
 import {decisionId,bindRemainder,briefScope} from './ticket-run-steps.ts';
@@ -30,7 +30,7 @@ export async function proposeTriage(run:TicketRun,outcome:InvocationOutcome,reas
  * The Orchestrator triages the stop before the owner sees it. A re-check or enabled, cleared proposal can proceed here.
  * An owner question, including a proposal held for approval, becomes the hold's ask.
  */
-export async function decideTriage(run:TicketRun,outcome:InvocationOutcome,stop:TriageStop,reason:string,recurringClass?:string,hold?:OwnerHold):Promise<TriageSettlement|undefined>{
+export async function decideTriage(run:TicketRun,outcome:InvocationOutcome,stop:TriageStop,reason:string,recurringClass?:string,hold?:OwnerHold,approach=false):Promise<TriageSettlement|undefined>{
   const team=run.review?.team;
   const loop=run.loop;
   if(!loop||!team||run.currentReview?.sourceContribution||!run.ledgerLocation)return;
@@ -49,6 +49,7 @@ export async function decideTriage(run:TicketRun,outcome:InvocationOutcome,stop:
   const request:TriageRequest={id:uuid4(),directory:derivedArtifactDirectory(run.owner.directory,`-triage-${turn}`),owner:run.owner,team,
     location:run.ledgerLocation,stop,reason,verdicts:findings.slice(0,8),...(outcome.verification?.checkFailure?{checkTail:findings.join(' ').slice(-2000)}:{}),
     ...(hold?.checkSetup?{checkSetup:true}:{}),
+    ...(approach&&!pending&&loop.canChangeApproach?{approach:true}:{}),
     ...(pending?{narrowing:pending.evidence,narrowingRequest:pending}:hold?.narrowing?{narrowing:hold.narrowing}:{}),
     ...(run.scopedNarrowing?{canNarrow:!!run.narrowingRounds}:{}),
     ...(recurring&&recurring.count>=2&&recurring.class===recurringClass?{requireCaseList:true}:{}),
@@ -75,6 +76,11 @@ export async function decideTriage(run:TicketRun,outcome:InvocationOutcome,stop:
     run.recheckRequests++;
     observeStage(run,'Decided',run.owner,outcome.verification?.candidate,outcome.verification?.base,`Orchestrator decided: re-check (${decision.why})`);
     return 'applied';
+  }
+  if(decision.kind==='approach'){
+    loop.changeApproach();
+    observeStage(run,'Decided',run.owner,outcome.verification?.candidate,outcome.verification?.base,`Orchestrator decided: a different approach (${decision.approach} ${decision.why})`);
+    return {approach:approachNote(decision)};
   }
   // Since #970 the owner decides every rule, split and narrowing, with no independent review and nothing applied by the
   // Orchestrator; the triage context of a current workflow says so (ownerDecides).

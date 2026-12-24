@@ -18,8 +18,8 @@ import {readSuperagentChatCommand} from '../agents/backend-config.ts';
 import {acceptClaudeInbound,claudeInboundWarning,readClaudeInbound} from '../agents/claude-inbound.ts';
 import {setTimeout as delay} from 'node:timers/promises';
 import {deliveryCancelledBeforeStart} from '../project/delivery-start.ts';
-import {answeredQuestion,goAfterStart,intakeProject,openIntakeQuestion,ownerDecisionsReply,ownerRound,ownerRoundQuestions,ownerRoundRefusal,ownerRoundShape,
-  repeatedAnswerLimit,repeatedPlanningRounds,unissuedStart} from '../work/intake-workflow.ts';
+import {answeredQuestion,askedMessageIndex,goAfterStart,intakeProject,openIntakeQuestion,ownerDecisionsReply,ownerRound,ownerRoundQuestions,ownerRoundRefusal,ownerRoundShape,
+  planningFailed,repeatedAnswerLimit,repeatedPlanningRounds,unissuedStart} from '../work/intake-workflow.ts';
 import {splitList,unknownListItem} from '../platform/option-list.ts';
 import {reportOutput} from '../platform/report-output.ts';
 import {grantProjectStart,holdsAdmittingStartGrant,ownerOnlyAnswerRefusal,ownsProject,planOnlyRefusal,registeredProjectFor,staleChangeText,startGrantFreshness,type ProjectStartGrant} from './superagent-start.ts';
@@ -30,7 +30,7 @@ import {loadProject} from '../project/project.ts';
 import {samePath} from '../platform/path-identity.ts';
 import {unknownProject} from '../state/project-identity.ts';
 import {assertRegisteredScope} from './registered-scope.ts';
-import {planningWatchHold,type WatchKind} from './watch-events.ts';
+import {failedPlanningHold,planningWatchHold,type WatchKind} from './watch-events.ts';
 import {chatIdentities,chatIdentityLine,WatchQueue} from './watch-queue.ts';
 import {chatProcessRuns,openChat} from './chat-reopen.ts';
 import {chatTabName,markChatTab,releaseChatTab} from './chat-tab.ts';
@@ -447,6 +447,13 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
   assertIntakeTarget(store,id);
   const parent=store.intake(id),containsDecision=(intake:Intake)=>intake.messages.some(message=>
     message.superagentDecision===key||message.superagentStart===key);
+  // `crucible submit` captures no backend, and a planning turn without one runs on the built-in Copilot (#1196).
+  const planningBackend=async(of:Intake)=>{
+    if(of.temporalBackend!==undefined)return of.temporalBackend;
+    const {resolveIntakeBackend}=await import('../agents/backend-startup.ts'),{captureInstructions}=await import('../contracts/engineering-skills.ts');
+    try{return (await resolveIntakeBackend(store,state,intakeProject(store,of),of,of.instructions??captureInstructions(state))).temporalBackend;}
+    catch(error){throw new SuperagentDecisionRefused((error as Error).message);}
+  };
   let intake=containsDecision(parent)?parent:store.intakes(parent.project).find(item=>item.continuationOf===id&&containsDecision(item));
   if(!intake){
     if(parent.dashboardDismissedAt)throw new SuperagentDecisionRefused('The owner dismissed this planning conversation. It needs no answer.');
@@ -465,13 +472,16 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
       const {delegateSelectedTemporalIntake}=await import('../work/temporal-delegation.ts');
       return waitingOf(await delegateSelectedTemporalIntake(store,state,parent.id,parent.revision,undefined,false,!capped));
     }
-    const continuing=!!openIntakeQuestion(parent),question=parent.messages.at(-1),start=canStart(parent);
+    const continuing=!!openIntakeQuestion(parent),start=canStart(parent);
+    // A planning turn that failed leaves its answer last and the acceptance question before it open, so that question takes another answer (#1196).
+    const index=askedMessageIndex(parent),question=parent.messages[index];
+    // A planning turn that failed takes a decision on its own event, whether or not a question came before it (#1197).
+    const open=planningFailed(parent)?failedPlanningHold(id,parent.revision):question?.role==='assistant'&&question.ownerPending!==false?planningWatchHold(id,index,question.content):undefined;
     const kept=!continuing&&parent.ready?planOnly(parent):undefined;
     if(kept)throw new SuperagentDecisionRefused(kept);
     if(!continuing&&(parent.temporalAdmission||parent.native||parent.job||parent.jobs?.length)||!store.temporalRouteForIntake(id))
       throw new SuperagentDecisionRefused('This planning conversation needs a reply from its owner terminal.');
-    if(decision.answer!==undefined||!continuing&&parent.pending||question?.role!=='assistant'||
-      question.ownerPending===false||!hold||planningWatchHold(id,parent.messages.length-1,question.content)!==hold)
+    if(decision.answer!==undefined||!continuing&&parent.pending||!hold||open!==hold)
       throw new SuperagentDecisionRefused('The planning question changed. Read a fresh brief before answering.');
     // An owner round takes the owner's own decision for each question. A superagent relays them, with or without owner authority;
     // the owner's own answer needs none, and is checked only when it names questions itself (public #77).
@@ -492,13 +502,20 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
     const {assertRunnerNativeEnvironment}=await import('../agents/chat.ts');
     try{assertRunnerNativeEnvironment(store);}
     catch(error){throw new SuperagentDecisionRefused((error as Error).message);}
+    const backend=await planningBackend(parent);
     fence();
     const superagent={key,start};
-    intake=continuing?store.continueIntakePlanning(id,parent.revision,decision.decision,intakeProject(store,parent),parent.temporalBackend??null,superagent):
-      store.requestIntakeMessage(id,decision.decision,{revision:parent.revision,backend:parent.temporalBackend,superagent});
+    intake=continuing?store.continueIntakePlanning(id,parent.revision,decision.decision,intakeProject(store,parent),backend,superagent):
+      store.requestIntakeMessage(id,decision.decision,{revision:parent.revision,backend,superagent});
     if(!containsDecision(intake))throw new SuperagentDecisionRefused('The owner already replied to this question.');
   }
   if(intake.pending){
+    // An answer that an earlier version stored without a backend, and whose turn never started.
+    if(intake.temporalBackend===undefined&&!intake.temporalTurnInvocation){
+      const temporalBackend=await planningBackend(intake);
+      fence();
+      intake=store.updateIntake(intake.id,intake.revision,{temporalBackend});
+    }
     // The usual console turn processes the retained reply. It cannot admit work from a superagent decision.
     intake=await processTemporalConsoleTurn(store,state,intake.id,new AbortController().signal);
   }
@@ -826,7 +843,8 @@ export async function superagentCommand(command:string,state:string,root:string,
           if(missed.length)digest.missed=missed.map(({event,kind,goal})=>({event,kind,goal}));
           superagents.record({superagent:actor.name,action:'resume digest',result:'ok'});
           // The identity has read the catch-up, so the chat is not sent it again.
-          superagents.clearResumePending(actor.name,Date.now());
+          superagents.clearResumePending(actor.name,Date.parse(digest.at));
+          superagents.settleChatReminders(actor.name);
           print(digest,renderResume(digest));
           if(missed.length)queue.clearMissedChatEvents(actor.name,'Shown by crucible superagent resume.',Date.now(),missed.map(item=>item.event));
           break;

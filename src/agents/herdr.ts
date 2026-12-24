@@ -20,6 +20,7 @@ function lastInvocationOutput(directory:string) {
   }).sort((left,right)=>right.modifiedAt.localeCompare(left.modifiedAt))[0];
 }
 
+/** machine-admitted.json and machineLeasePending come from commands that 1.5.0 or older started with machine leases on. */
 function commandAdmission(directory:string,verification:boolean) {
   const path=join(directory,verification?'verification-started.json':'machine-admitted.json');
   return existsSync(path)?JSON.parse(readFileSync(path,'utf8')):undefined;
@@ -32,6 +33,15 @@ export function invocationCostWait(invocation:Pick<Invocation,'id'|'directory'>)
   if(wait.id!==invocation.id)throw Error('Cost wait identity mismatch');
   if(wait.waiting===true||wait.waiting===false&&(wait.deadlineAt===null||Number.isFinite(wait.deadlineAt)))return wait;
   throw Error('Invalid cost wait evidence');
+}
+
+/** When the role runs out of time: never while it waits, and later by what it waited. A budget, a usage limit or a lost connection does not use up its time. */
+function deadlineAfterWaits(handle:Pick<Handle,'id'|'directory'>,deadlineAt:number):number|null{
+  const cost=invocationCostWait(handle);
+  const [wait,ended]=['provider-wait.json','provider-wait-ended.json'].map(name=>
+    readInvocationRecord(join(handle.directory,name),true) as {attempt:number;deadlineAt?:number|null}|undefined);
+  if(cost?.waiting||wait&&wait.attempt!==ended?.attempt)return null;
+  return Math.max(deadlineAt,cost?.deadlineAt??0,ended?.deadlineAt??0);
 }
 
 export function invocationProgress(handle:Pick<Handle,'id'|'directory'>) {
@@ -182,7 +192,11 @@ export class HerdrAdapter {
         exceedsWindowsComponentLimit(invocation.directory)) throw new InvocationDirectoryError(failure);
       throw error;
     }
-    if (invocationStartupDecision(invocation)==='cancel') throw Error('Invocation startup was cancelled');
+    if (invocationStartupDecision(invocation)==='cancel') {
+      const lost={ id: invocation.id, address: `retained:${invocation.id}`, directory: invocation.directory };
+      if(await this.lostBeforeContainment(lost))return lost;
+      throw Error('Invocation startup was cancelled');
+    }
     const manifest = join(invocation.directory, 'invocation.json');
     if (existsSync(manifest) && readFileSync(manifest, 'utf8') !== JSON.stringify(invocation)) throw new Error('Invocation manifest mismatch');
     const existing = await this.find(invocation);
@@ -368,20 +382,37 @@ export class HerdrAdapter {
     return this.workerContainmentVersion(handle)!==undefined;
   }
 
-  /** New workers are not stoppable until their exact kernel owner is published. */
+  /**
+   * A worker that ended before its containment receipt (a power-off, #1164) ran no role: the startup claim follows that
+   * receipt. Claiming it here keeps a late worker from starting one, so its owner can count the launch as interrupted.
+   */
+  private async lostBeforeContainment(handle:Handle):Promise<boolean>{
+    if(this.workerContainmentVersion(handle)!==2||this.recordedProcessIsAlive(handle)||
+      (await this.terminal(handle))?.state==='live')return false;
+    // Read the receipt last: a worker that is gone writes no more.
+    return this.hasWorkerJob(handle)==='pending'&&claimInvocationStartup(handle,'cancel');
+  }
+
+  /** New workers are not stoppable until their exact kernel owner is published. One lost before that has nothing to stop. */
   private async waitForWorkerContainment(handle:Handle):Promise<void>{
-    const deadline=Date.now()+15000;let unownedDeadline:number|undefined;
+    const deadline=Date.now()+15000;let unownedDeadline:number|undefined,nextLook=Date.now()+1000;
     while(Date.now()<deadline){
       const ownership=this.hasWorkerJob(handle);
       if(ownership==='ready')return;
-      if(invocationStartupDecision(handle)==='cancel')throw Error('Invocation startup was cancelled');
+      const cancelled=invocationStartupDecision(handle)==='cancel';
+      // The receipt normally takes less than a second, and each look at a process starts one on Windows.
+      if(cancelled||Date.now()>=nextLook){
+        if(await this.lostBeforeContainment(handle))return;
+        nextLook=Date.now()+1000;
+      }
+      if(cancelled)throw Error('Invocation startup was cancelled');
       if(ownership==='unowned'){
         unownedDeadline??=Date.now()+250;
         if(Date.now()>=unownedDeadline)throw new Error('Native containment receipt does not match exact wrapper kernel ownership');
       }else unownedDeadline=undefined;
       await new Promise(resolve=>setTimeout(resolve,25));
     }
-    throw new Error('Native process containment readiness remains unresolved');
+    throw new Error('The worker did not confirm its process within 15 seconds');
   }
 
   /** Observe the exact recorded processes and their named job on this host. */
@@ -498,13 +529,13 @@ export class HerdrAdapter {
         const commandStart=commandAdmission(handle.directory,!!manifest.verificationSlot)??
           (manifest.verificationSlot||started.machineLeasePending?undefined:started);
         if(commandStart && commandStart.id!==handle.id) throw Error('Command admission identity mismatch');
-        const costWait=manifest.agent||manifest.backend||manifest.nativeCopilot?invocationCostWait(handle):undefined;
-        const deadlineAt=costWait?(costWait.waiting?null:costWait.deadlineAt):commandStart?Date.parse(commandStart.startedAt)+timeout:null;
+        const limit=commandStart?Date.parse(commandStart.startedAt)+timeout:null;
+        const deadlineAt=limit!==null&&(manifest.agent||manifest.backend||manifest.nativeCopilot)?deadlineAfterWaits(handle,limit):limit;
         if (timeout>0&&commandStart&&deadlineAt!==null&&Date.now()>=deadlineAt) {
           const timedOutAt=new Date().toISOString();
           const elapsed=Date.parse(timedOutAt)-Date.parse(commandStart.startedAt);
           const path=join(handle.directory,'deadline-observed.json');
-          if(!existsSync(path))writeFileSync(path,JSON.stringify({id:handle.id,timeoutMs:timeout,
+          publishInvocationArtifact(path,JSON.stringify({id:handle.id,timeoutMs:timeout,
             deadlineAt,timedOutAt,
             verificationTiming:manifest.verificationSlot?{...commandStart,runMs:elapsed}:undefined}));
           await this.stop(handle);
@@ -549,7 +580,7 @@ export class HerdrAdapter {
     }
     if(this.requiresWorkerContainment(handle)){
       await this.waitForWorkerContainment(handle);
-      return this.stop(handle);
+      if(this.hasWorkerJob(handle)!=='pending')return this.stop(handle);
     }
     const failure=this.treeStopRecord(handle),failurePath=join(handle.directory,'tree-stop-error.json');
     if(failure&&!failure.confirmed&&processIdentity(failure.pid)!==failure.identity)throw new Error('Native process tree stop remains unresolved after its root disappeared');

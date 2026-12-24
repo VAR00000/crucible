@@ -209,6 +209,7 @@ export async function updateTemporalDeployment({ directory, projectName = defaul
   const { run, ensureReady } = localTemporalDeployment({ directory, projectName, env });
   run('pull', '--quiet');
   if (!run('ps', '--all', '--quiet', 'temporal').trim()) {
+    if (projectName !== defaultProject) throw new Error(`The Compose project ${projectName} has no Temporal containers. Run crucible setup to start them.`);
     log('Temporal images pulled; no local deployment exists yet (it starts with the Factory).');
     return;
   }

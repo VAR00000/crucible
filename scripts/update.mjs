@@ -1,25 +1,28 @@
-// Update everything that follows upstream: npm dependencies, the Temporal images and running
-// services, the Codebase Memory executable, and the Temporal CLI and Herdr Core used by the Factory's own tests.
-// Everything except npm installs the exact version pinned in upstream.json; nothing resolves a latest release.
-// Usage: npm run update [-- npm temporal codebase-memory temporal-cli herdr-core]   (default: all steps)
+// Update everything that upstream.json pins: the Temporal images and running services, the Codebase Memory
+// executable, and the Temporal CLI and Herdr Core used by the Factory's own tests. Nothing resolves a latest release.
+// npm dependencies stay as package-lock.json has them: `crucible update` refuses a checkout whose lock file changed (#1136).
+// Usage: npm run update [-- temporal codebase-memory temporal-cli herdr-core]   (default: all steps)
 // The Matt Pocock skills stay pinned: npm run update:skills
 import {execFileSync} from 'node:child_process';
 import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {updateTemporalDeployment} from '../deploy/temporal/compose-service.mjs';
 import {updateCodebaseMemory,windowsTar} from '../src/memory/codebase-memory.ts';
 import {downloadVerifiedAsset} from '../src/project/github-release.ts';
 import {installHerdrCoreFixture} from '../src/agents/herdr-core-fixture.ts';
+import {readInstallation} from '../src/platform/installation-profile.ts';
 import {factoryHome} from '../src/platform/state-home.ts';
 import {readUpstreamPins} from '../src/platform/upstream-pins.ts';
 
 const root=fileURLToPath(new URL('..',import.meta.url));
 const failures=[];
 const selected=process.argv.slice(2);
+const steps=['temporal','codebase-memory','temporal-cli','herdr-core'],unknown=selected.find(name=>!steps.includes(name));
+if(unknown)throw Error(`npm run update has no step ${unknown}. Its steps: ${steps.join(', ')}.`);
 async function step(key,name,action){
  if(selected.length&&!selected.includes(key))return;
  console.log(`\n== ${name}`);
@@ -41,11 +44,17 @@ async function downloadTemporalCli(releases,version,asset,scratch){
  }
 }
 
-await step('npm','npm dependencies',()=>{
- if(process.platform==='win32')execFileSync(process.env.ComSpec??'cmd.exe',['/d','/s','/c','npm update'],{cwd:root,stdio:'inherit',windowsHide:true});
- else execFileSync('npm',['update'],{cwd:root,stdio:'inherit'});
+await step('temporal','Temporal images and services',async()=>{
+ const profile=readInstallation(root);
+ if(profile?.answers.Q3.mode==='existing')return `not started by Crucible, left alone: ${profile.answers.Q3.address}`;
+ // A manual installation: it has no record, or the one that `crucible doctor --fix` made, which names no Compose project.
+ if(!profile?.temporalProject)return updateTemporalDeployment({directory:join(factoryHome(process.env.LOCALAPPDATA??''),'temporal')});
+ const {temporalComposeEnvironment,temporalPasswordFile}=await import('../src/install/installer-system.ts');
+ const file=temporalPasswordFile(profile),password=readFileSync(file,'utf8');
+ if(!/^[a-f0-9]{64}$/.test(password))throw Error(`${file} does not hold the password that setup wrote. Restore it first.`);
+ return updateTemporalDeployment({directory:dirname(file),projectName:profile.temporalProject,
+  env:{...process.env,...temporalComposeEnvironment(profile,password)}});
 });
-await step('temporal','Temporal images and services',()=>updateTemporalDeployment({directory:join(factoryHome(process.env.LOCALAPPDATA??''),'temporal')}));
 await step('codebase-memory','Codebase Memory',async()=>{
  const result=await updateCodebaseMemory();
  if(result.status==='newer')return `${result.version} is newer than the pin, kept`;

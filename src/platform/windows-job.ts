@@ -8,7 +8,7 @@ import {availableParallelism} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {linuxProcessIdentity} from './linux-process-identity.ts';
-import {inspectJob,jobMembership,linuxJobExecutable} from './linux-job.ts';
+import {inspectJob,jobMembership,linuxJobExecutable,markJob} from './linux-job.ts';
 
 export const windowsSystem='S-1-5-18',windowsAdministrators='S-1-5-32-544',windowsCreatorOwner='S-1-3-0';
 export const windowsTrustedInstaller='S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464';
@@ -300,6 +300,10 @@ export function attachWorkerJob(id:string,pid:number,identity:string):void{
   if(!Number.isSafeInteger(pid)||pid<=0||!/^\d+$/.test(identity))throw new Error('Invalid worker process identity');
   invoke(['attach',String(pid),identity,jobName(id)]);
 }
+/** The attached process names its job in what it starts from now on, so that on Linux a program that detaches itself ends with it (#1069). A Job Object needs no name. */
+export function markWorkerJob(id:string):void{
+  if(process.platform==='linux')markJob(jobName(id));
+}
 
 /**
  * Concurrent long verification commands on the local host: one per eight
@@ -512,23 +516,6 @@ export function readLiveProcessIdentity(pid:number):string|undefined {
   if(result==='absent')return;
   if(!/^\d+$/.test(result))throw Error('Could not establish live process identity');
   return result;
-}
-
-export function readLeaseCaller(pid?:number):WorkerProcessIdentity|undefined {
-  if(pid!==undefined&&(!Number.isInteger(pid)||pid<=0||pid>0x7fffffff))return;
-  const result=invoke(['lease-caller',String(process.pid),String(process.ppid),String(pid??0)],{timeout:5_000});
-  if(result==='unrelated')return;
-  const receipt=/^([1-9]\d*) ([1-9]\d*)$/.exec(result);
-  if(!receipt)throw Error('Invalid machine lease owner receipt');
-  return {pid:Number(receipt[1]),identity:receipt[2]!};
-}
-
-export function leaseAncestry(requester:WorkerProcessIdentity,owner:WorkerProcessIdentity):'inside'|'unrelated'|'unverified' {
-  try{
-    const result=invoke(['lease-ancestry',String(requester.pid),requester.identity,String(owner.pid),owner.identity],{timeout:5_000});
-    if(result==='inside'||result==='unrelated')return result;
-  }catch{/* An unavailable ancestry probe cannot establish that the requester is outside the lease. */}
-  return 'unverified';
 }
 
 /**

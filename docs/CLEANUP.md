@@ -1,6 +1,6 @@
 # Cleanup and retained work
 
-[Back to README](../README.md#operating-crucible)
+[Operating Crucible](OPERATING.md)
 
 ## Project worktrees
 
@@ -21,13 +21,8 @@ Cleanup checks repository ownership, tracked edits and process identity. A held 
 
 Keep `%LOCALAPPDATA%\crucible` and any migration junction from `%LOCALAPPDATA%\herdr-factory` (on Linux, both are under `~/.local/share` or `$XDG_DATA_HOME`). SQLite records, registered worktrees and Temporal history can retain the old paths.
 
-## Crucible development scratch
+## Temporary files and disk space
 
-- Run a test file with `node test/run-tests.ts <file>`. The harness assigns each run an owned scratch directory and a job (a Windows Job Object on Windows). At startup it checks for abandoned services and prunes verified scratch after 24 hours without writes. Set `CRUCIBLE_TEST_SCRATCH_MAX_AGE_HOURS` to change the age.
-- Scratch registries live under the active Temp directory and its sibling Windows session Temp directories, including `%LOCALAPPDATA%\Temp\2`. From a worktree root, cleanup also checks `.factory/test-scratch`. Set `CRUCIBLE_TEST_SCRATCH_WORKTREE=1` to put new harness runs there, or `0` to limit scanning to Temp.
-- Run `crucible cleanup --scratch` or `node test/run-tests.ts --reap` from the worktree root to apply the same checks immediately. The output lists removed directories and the number of file bytes removed.
-- `crucible-env-mcp-<pid>-*` directories in the user's Temp directory (`%LOCALAPPDATA%\Temp` on Windows) hold a Claude Orchestrator's temporary MCP server file. The session removes its own on exit and every Orchestrator launch removes those whose owning process (pid and creation identity) no longer runs, so a leftover from a crash may be deleted by hand once that process is gone. They can hold server credentials.
-- Pruning requires an ended owner and verified shutdown. Scratch containing a reparse point, Git metadata, a Factory state database or a `retain-scratch` marker stays in place. Historical `hf-*` directories and separately run live fixtures stay in place when they lack harness ownership records.
-- `crucible doctor` reports test scratch size, leftover services, and free space on the state and Temp volumes. It warns below 5 GB by default. Set `CRUCIBLE_DISK_WARNING_GB` to change the threshold.
-- To stop a separately verified legacy Herdr test session in PowerShell, clear `HC_SOCKET` and `HC_TERMINAL_ID` from the shell environment, set `$env:HC_SESSION = '<factory-test-uuid>'`, then run `hc server stop`. In a POSIX shell, `unset HC_SOCKET HC_TERMINAL_ID` and `export HC_SESSION=<factory-test-uuid>`.
-- Failed runs that complete teardown keep up to five reports of up to 1 MiB each in the scratch registry's `reports` directory. With leases enabled, each suite writes its own directory of per-file logs, a failure log and timings. The harness atomically publishes the relative run directory in the `directory` field of `*-latest.json`. With leases off, the harness replaces the suite's `*-latest` directory and adjacent `*-latest.log` on each run. CI collects `fast-suite-latest.log` and `full-suite-shard-*-latest.log`.
+- `crucible-env-mcp-<pid>-*` directories in the user's Temp directory (`%LOCALAPPDATA%\Temp` on Windows) are left over from a terminal planner chat of 1.5.0 or older that crashed. They can hold server credentials. Each cleanup sweep and `crucible cleanup` remove those whose owning process no longer runs.
+- `crucible doctor` reports free space on the state and Temp volumes and warns below 5 GB. Set `CRUCIBLE_DISK_WARNING_GB` to change the threshold.
+- Its **Test scratch** row counts what test runs of Crucible itself left in the Temp directory. `crucible cleanup --scratch` removes the folders whose run has ended and which nobody has written to for 24 hours. It keeps any folder that holds Git metadata or a Factory database.

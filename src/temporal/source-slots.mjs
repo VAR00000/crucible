@@ -6,9 +6,6 @@ import {GitDelivery} from '../project/git.ts';
 import {publicationOwnership} from './publication-ownership.mjs';
 import {sweepClosedPublication} from './publication-sweep.mjs';
 import {notifySlotChange} from './goal-admission.ts';
-import {MachineLeases} from '../runtime/machine-leases.ts';
-import {machineLeasesEnabled} from '../runtime/machine-lease-settings.ts';
-import {leaseAdmissionBlocker,MINIMUM_PRESSURE_PAUSE} from '../runtime/parallelism.ts';
 
 const slotSchema=`CREATE TABLE IF NOT EXISTS temporal_outcome_slots (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL UNIQUE,route TEXT NOT NULL,
@@ -135,7 +132,6 @@ export async function acquireSourceSlot(project,route,owner,admission,waiter){
   const {workflowId,runId,address,namespace}=waiter?.execution??{};
   if(typeof workflowId!=='string'||!workflowId||typeof runId!=='string'||!runId)throw Error('Source slot needs its Temporal run');
   if(typeof address!=='string'||!address||typeof namespace!=='string'||!namespace)throw Error('Source slot needs its Temporal binding');
-  const leasesEnabled=machineLeasesEnabled();
   let database;
   try{
     database=await slotDatabase(project);
@@ -143,19 +139,18 @@ export async function acquireSourceSlot(project,route,owner,admission,waiter){
     const capacity=project.concurrency??null,routeKey=JSON.stringify(route??null);
     if(!await migrateSlotDatabase(database,project,route,routeKey,waiter))return false;
     if(await reapClosedSlots(database,route,routeKey,waiter))return false;
-    let dynamic=Infinity,resumeLimit,held=0,stepDown,report;
+    let dynamic=Infinity,held=0;
     if(admission){
       const granted=database.prepare('SELECT owner,workflowId,runId,address,namespace FROM temporal_outcome_slots WHERE granted=1').all();
       if(!granted.some(slot=>slot.owner===owner)){
         const queued=database.prepare('SELECT COUNT(*) queued FROM temporal_outcome_slots WHERE granted=0 AND owner<>?').get(owner).queued+1;
         const admitted=await admission(granted,queued);
-        if(typeof admitted==='number')dynamic=admitted;else{({limit:dynamic,resumeLimit,held,stepDown,report}=admitted);}
+        if(typeof admitted==='number')dynamic=admitted;else{({limit:dynamic,held}=admitted);}
       }
     }
     waiter.signal?.throwIfAborted();
     database.exec('BEGIN IMMEDIATE');
     verifyRoute(database,route);
-    if(leasesEnabled&&!slotColumns(database).has('pausedAt'))database.exec('ALTER TABLE temporal_outcome_slots ADD COLUMN pausedAt TEXT');
     database.prepare(`INSERT INTO temporal_outcome_slots(owner,route,capacity,granted,workflowId,runId,address,namespace) VALUES (?,?,?,0,?,?,?,?)
       ON CONFLICT(owner) DO NOTHING`).run(owner,routeKey,capacity,workflowId,runId,address,namespace);
     const retained=database.prepare('SELECT * FROM temporal_outcome_slots WHERE owner=?').get(owner);
@@ -169,34 +164,12 @@ export async function acquireSourceSlot(project,route,owner,admission,waiter){
     }
     if(retained.granted){database.exec('COMMIT');return true;}
     const active=database.prepare('SELECT COUNT(*) used,MIN(capacity) capacity FROM temporal_outcome_slots WHERE granted=1').get();
-    if(!leasesEnabled){
-      const limit=Math.min((capacity??Infinity)+held,(active.capacity??Infinity)+held,dynamic);
-      const next=database.prepare('SELECT owner FROM temporal_outcome_slots WHERE granted=0 ORDER BY sequence LIMIT 1').get();
-      const granted=next.owner===owner&&active.used<limit;
-      if(granted)database.prepare(retained.pausedAt
-        ?'UPDATE temporal_outcome_slots SET granted=1,pausedAt=NULL WHERE owner=?'
-        :'UPDATE temporal_outcome_slots SET granted=1 WHERE owner=?').run(owner);
-      database.exec('COMMIT');
-      return granted;
-    }
-    if(stepDown==='pause'&&active.used>held)database.prepare(`UPDATE temporal_outcome_slots SET pausedAt=? WHERE sequence=(
-      SELECT MAX(sequence) FROM temporal_outcome_slots WHERE granted=0
-      AND NOT EXISTS (SELECT 1 FROM temporal_outcome_slots WHERE pausedAt IS NOT NULL))`).run(new Date().toISOString());
-    const next=database.prepare(stepDown==='resume'
-      ? 'SELECT owner,pausedAt FROM temporal_outcome_slots WHERE granted=0 ORDER BY pausedAt IS NULL,sequence LIMIT 1'
-      : 'SELECT owner,pausedAt FROM temporal_outcome_slots WHERE granted=0 AND pausedAt IS NULL ORDER BY sequence LIMIT 1').get();
-    const limit=Math.min((capacity??Infinity)+held,(active.capacity??Infinity)+held,next?.pausedAt?resumeLimit??dynamic:dynamic);
-    const ready=next?.owner===owner&&active.used<limit&&
-      (!next.pausedAt||Date.now()-Date.parse(next.pausedAt)>=MINIMUM_PRESSURE_PAUSE);
-    const commit=granted=>{
-      if(granted)database.prepare('UPDATE temporal_outcome_slots SET granted=1,pausedAt=NULL WHERE owner=?').run(owner);
-      const paused=report?database.prepare('SELECT owner,pausedAt AS at FROM temporal_outcome_slots WHERE pausedAt IS NOT NULL ORDER BY sequence').all():[];
-      database.exec('COMMIT');
-      return {granted,paused};
-    };
-    const decision=(ready?new MachineLeases().atAdmission(load=>commit(!leaseAdmissionBlocker(load))):undefined)??commit(false);
-    report?.(decision.paused);
-    return decision.granted;
+    const limit=Math.min((capacity??Infinity)+held,(active.capacity??Infinity)+held,dynamic);
+    const next=database.prepare('SELECT owner FROM temporal_outcome_slots WHERE granted=0 ORDER BY sequence LIMIT 1').get();
+    const granted=next.owner===owner&&active.used<limit;
+    if(granted)database.prepare('UPDATE temporal_outcome_slots SET granted=1 WHERE owner=?').run(owner);
+    database.exec('COMMIT');
+    return granted;
   }catch(error){if(error.errcode===5)return false;throw error;}
   finally{if(database?.isTransaction)database.exec('ROLLBACK');database?.close();}
 }

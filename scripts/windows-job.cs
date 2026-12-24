@@ -58,10 +58,6 @@ public static class FactoryProcessJob {
                 Console.WriteLine("ok"); return 0;
             }
             if (args.Length == 5 && args[0] == "member") { Console.WriteLine(Member(args[1], int.Parse(args[2]), long.Parse(args[3]), args[4])); return 0; }
-            if (args.Length == 4 && args[0] == "lease-caller") { Console.WriteLine(LeaseCaller(int.Parse(args[1]), int.Parse(args[2]), int.Parse(args[3]))); return 0; }
-            if (args.Length == 5 && args[0] == "lease-ancestry") {
-                Console.WriteLine(LeaseAncestry(int.Parse(args[1]), long.Parse(args[2]), int.Parse(args[3]), long.Parse(args[4]))); return 0;
-            }
             if (args.Length == 3 && args[0] == "watch-acl" && (args[2] == "full" || args[2] == "queue")) {
                 ReadWatchAccess(args[1], args[2] == "full"); return 0;
             }
@@ -424,78 +420,6 @@ public static class FactoryProcessJob {
             childCreated = parentCreated;
         }
         return true;
-    }
-
-    static string LeaseAncestry(int requester, long requesterCreated, int owner, long ownerCreated) {
-        var parents = ProcessParents();
-        if (LiveCreationTime(requester) != requesterCreated) return "unverified";
-        var seen = new HashSet<int>();
-        int pid = requester;
-        for (long created = requesterCreated; created >= ownerCreated;) {
-            if (pid == owner && created == ownerCreated) return "inside";
-            int parent;
-            if (!seen.Add(pid) || !parents.TryGetValue(pid, out parent)) return "unverified";
-            if (parent == 0) return "unrelated";
-            long parentCreated = LiveCreationTime(parent);
-            // A missing or reused parent may hide a still-live ancestor.
-            if (parentCreated == 0 || parentCreated > created) return "unverified";
-            pid = parent;
-            created = parentCreated;
-        }
-        return "unrelated";
-    }
-
-    static string LeaseCaller(int command, int caller, int target) {
-        var parents = ProcessParents();
-        int parent;
-        long callerCreated = LiveCreationTime(caller), commandCreated = LiveCreationTime(command);
-        if (!parents.TryGetValue(command, out parent) || parent != caller || callerCreated == 0 || callerCreated > commandCreated)
-            return "unrelated";
-        // PowerShell invokes the shim through cmd. A shell executing a build owns its own leases.
-        while (IsCrucibleCommandShim(caller, callerCreated)) {
-            if (!parents.TryGetValue(caller, out parent) || parent <= 0) return "unrelated";
-            long parentCreated = LiveCreationTime(parent);
-            if (parentCreated == 0 || parentCreated > callerCreated) return "unrelated";
-            caller = parent;
-            callerCreated = parentCreated;
-        }
-        if (target == 0) target = caller;
-        long targetCreated = LiveCreationTime(target);
-        if (!HasLiveAncestor(parents, target, targetCreated, caller, callerCreated)) return "unrelated";
-        var culture = System.Globalization.CultureInfo.InvariantCulture;
-        return target.ToString(culture) + " " + targetCreated.ToString(culture);
-    }
-
-    static bool IsCrucibleCommandShim(int pid, long identity) {
-        IntPtr process = OpenProcess(0x101410, false, pid); // Query information, read memory, synchronize.
-        if (process == IntPtr.Zero) return false;
-        try {
-            if (CreationTicks(process) != identity) throw new InvalidOperationException("The lease caller changed");
-            int length = 32768, width;
-            var image = new StringBuilder(length);
-            Check(QueryFullProcessImageName(process, 0, image, ref length));
-            if (!String.Equals(Path.GetFileName(image.ToString()), "cmd.exe", StringComparison.OrdinalIgnoreCase)) return false;
-            var parameters = TestProcessParameters(process, out width);
-            string commandLine = parameters == null ? null : TestProcessCommandLine(process, parameters, width);
-            if (commandLine == null) throw new InvalidOperationException("The lease caller command line is unavailable");
-            const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
-            var shell = Regex.Match(commandLine, @"^(?:""[^""]+""|[^\s""]+)\s+(?:/(?:[adsqu]|[efv]:(?:on|off))\s+)*/c\s*(.+)$", options);
-            if (!shell.Success) return false;
-            string command = shell.Groups[1].Value.Trim();
-            // cmd /c can quote the whole command when it starts with a quoted path or call.
-            if (command.EndsWith("\"", StringComparison.Ordinal) && Regex.IsMatch(command, @"^""(?:""|call\s)", options))
-                command = command.Substring(1, command.Length - 2);
-            var script = Regex.Match(command, @"^(?:call\s+)?(?:""([^""]+)""|([^\s""]+))(?=\s|$)", options);
-            if (!script.Success) return false;
-            string path = script.Groups[1].Success ? script.Groups[1].Value : script.Groups[2].Value;
-            if (!String.Equals(Path.GetFileName(path), "crucible.cmd", StringComparison.OrdinalIgnoreCase)) return false;
-            bool quoted = false;
-            foreach (char character in command) {
-                if (character == '"') quoted = !quoted;
-                else if (!quoted && "&|()<>^".IndexOf(character) >= 0) return false;
-            }
-            return !quoted;
-        } finally { CloseHandle(process); }
     }
 
     static void HoldCheckoutLock(string key) {

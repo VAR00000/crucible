@@ -7,10 +7,16 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {GitDelivery} from '../src/project/git.ts';
 import type {Invocation} from '../src/agents/herdr.ts';
-import {NativeCommandApprovals,approvalAnswerPath,approvalResponse,readPendingNativeApprovals,writeApprovalAnswer} from '../src/guard/native-command-approvals.ts';
+import {NativeCommandApprovals,approvalAnswerPath,approvalResponse,writeApprovalAnswer} from '../src/guard/native-command-approvals.ts';
 import {DEFER_CODEX_SERVER_REQUEST} from '../src/agents/codex-connection.ts';
 import {roleInvocationPolicy} from '../src/guard/role-invocation-policy.ts';
 import {applyBackendRebind} from '../src/agents/backend-rebind.ts';
+
+/** The retained requests that still wait or whose decision is not confirmed. */
+function openApprovals(invocation:{directory:string}):{status:string;command?:string;cwd?:string;scopes?:string;reason?:string;waitUntil?:string}[]{
+ const file=join(invocation.directory,'native-approvals.json');
+ return existsSync(file)?JSON.parse(readFileSync(file,'utf8')).requests.filter((item:{status:string})=>['pending','decision-issued'].includes(item.status)):[];
+}
 
 async function fixture(){
  const root=mkdtempSync(join(tmpdir(),'hf-command-approval-')),repo=join(root,'repo'),git=new GitDelivery();mkdirSync(repo);
@@ -66,7 +72,7 @@ for(const branch of ['main','release/main'])test('one scoped dry-run fetch reads
   assert.equal(await f.git.command(remote,'show-ref'),remoteBefore);
   assert.equal(readFileSync(fetchHead,'utf8'),'retained fetch evidence\n');
   assert.equal(readFileSync(join(f.workspace.path,'a.txt'),'utf8'),'active source edit');
-  assert.deepEqual(readPendingNativeApprovals(f.invocation),[]);
+  assert.deepEqual(openApprovals(f.invocation),[]);
   assert.equal(await f.handler().handle(f.request('reconnected',{command})),DEFER_CODEX_SERVER_REQUEST);
  }finally{f.close();}
 });
@@ -85,7 +91,7 @@ test('dry-run fetch preserves '+mode+' boundary',async()=>{
   if(mode==='human decision')override.availableDecisions=['decline','cancel'];
   writeFileSync(join(f.directory,'invocation.json'),JSON.stringify(f.invocation));
   assert.equal(await f.handler().handle(f.request('fetch',override)),DEFER_CODEX_SERVER_REQUEST);
-  assert.equal(readPendingNativeApprovals(f.invocation)[0]?.status,'pending');
+  assert.equal(openApprovals(f.invocation)[0]?.status,'pending');
  }finally{f.close();}
 });
 
@@ -98,7 +104,7 @@ test('one scoped native approval advances only its owned worktree and retains th
   handler.observe({method:'item/completed',params:{threadId:'thread',turnId:'turn',item:{id:'item',type:'commandExecution',status:'completed',exitCode:0}}});
   assert.equal(await f.git.command(f.workspace.path,'rev-parse','HEAD'),f.candidate);
   assert.equal(await f.git.target({repo:f.repo,target:'main'}),f.base);
-  assert.deepEqual(readPendingNativeApprovals(f.invocation),[]);
+  assert.deepEqual(openApprovals(f.invocation),[]);
   assert.equal(await f.handler().handle(f.request('reconnected')),DEFER_CODEX_SERVER_REQUEST,'Reconnect cannot approve a second execution');
  }finally{f.close();}
 });
@@ -143,11 +149,11 @@ test('native approval waits remain visible for network and unbound commands with
  const f=await fixture();try{
   const handler=f.handler(),command='git fetch --dry-run origin main';
   assert.equal(await handler.handle(f.request('fetch',{command,networkApprovalContext:{host:'github.com',protocol:'https'}})),DEFER_CODEX_SERVER_REQUEST);
-  const waits=readPendingNativeApprovals(f.invocation);
+  const waits=openApprovals(f.invocation);
   assert.equal(waits.length,1);assert.equal(waits[0]?.command,command);assert.equal(waits[0]?.status,'pending');
   assert.equal(await f.git.command(f.workspace.path,'rev-parse','HEAD'),f.base);
   handler.observe({method:'serverRequest/resolved',params:{threadId:'thread',requestId:'fetch'}});
-  assert.deepEqual(readPendingNativeApprovals(f.invocation),[]);
+  assert.deepEqual(openApprovals(f.invocation),[]);
  }finally{f.close();}
 });
 
@@ -211,7 +217,7 @@ test('resumed workers retain a prior native denial instead of automatically appr
    observedAt:new Date().toISOString(),
   }]}));
   assert.equal(await f.handler().handle(f.request()),DEFER_CODEX_SERVER_REQUEST);
-  assert.equal(readPendingNativeApprovals(f.invocation)[0]?.status,'pending');
+  assert.equal(openApprovals(f.invocation)[0]?.status,'pending');
  }finally{f.close();}
 });
 
@@ -271,7 +277,7 @@ test('a command request retains the full command, working directory and every re
  const f=await fixture();try{
   const additionalPermissions={fileSystem:{write:['C:/outside']}},networkApprovalContext={host:'example.invalid',protocol:'https'};
   await f.handler().handle(f.request('scopes',{additionalPermissions,networkApprovalContext}));
-  const [pending]=readPendingNativeApprovals(f.invocation);
+  const [pending]=openApprovals(f.invocation);
   assert.equal(pending?.command,f.command);
   assert.equal(pending?.cwd,f.workspace.path);
   assert.deepEqual(JSON.parse(pending!.scopes!),{additionalPermissions,networkApprovalContext});
@@ -299,8 +305,8 @@ test('an undecided request waits for the owner: the dashboard answer reaches the
   handler.bindThread('thread');handler.observe({method:'turn/started',params:{threadId:'thread',turn:{id:'turn'}}});
   const command='python -c "print(1)"';
   const answer=handler.decide(f.request('network',{command,reason:'Fetch PyPI metadata'}));
-  for(let attempt=0;attempt<100&&!readPendingNativeApprovals(f.invocation).some(item=>item.waitUntil);attempt++)await new Promise(resolve=>setTimeout(resolve,5));
-  const [pending]=readPendingNativeApprovals(f.invocation);
+  for(let attempt=0;attempt<100&&!openApprovals(f.invocation).some(item=>item.waitUntil);attempt++)await new Promise(resolve=>setTimeout(resolve,5));
+  const [pending]=openApprovals(f.invocation);
   assert.equal(pending?.reason,'Fetch PyPI metadata');assert.ok(Date.parse(pending!.waitUntil!)>Date.now());
   assert.ok(writeApprovalAnswer(f.directory,{invocation:f.invocation.id,thread:'thread',requestId:'network',decision:'accept',by:'dashboard'}));
   assert.deepEqual(await answer,{decision:'accept'});

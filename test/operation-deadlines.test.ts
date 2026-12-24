@@ -76,3 +76,28 @@ test('project deadlines reject timer overflow and removed quality limits, and in
   writeFileSync(file,JSON.stringify({...configuration,timeouts:{quality:7200000}}));
   assert.throws(()=>loadProject(file),/developer, verifier and check/);
 });
+
+test('a role never runs out of time while it waits, and gets back what it waited (#1137)',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-deadline-wait-')),adapter=new HerdrAdapter(),handle={id:'waiting-role',address:'fixture',directory};
+  const minutes=(value:number)=>Date.now()+value*60_000,write=(name:string,value:object)=>writeFileSync(join(directory,name+'.json'),JSON.stringify({id:handle.id,...value}));
+  // Core shows the role's terminal open; nothing real is stopped.
+  t.mock.method(adapter as unknown as {terminal():Promise<object>},'terminal',async()=>({state:'live',address:'fixture'}));
+  const stop=t.mock.method(adapter,'stop',async()=>{});
+  const observed=async()=>{const {state,failureCode}=await adapter.observe(handle);return failureCode??state;};
+  write('invocation',{directory,cwd:directory,executable:process.execPath,args:[],timeoutMs:20*60_000,agent:{role:'verifier',name:'Final review'}});
+  write('started',{startedAt:new Date(minutes(-90)).toISOString(),timeoutMs:20*60_000,deadlineAt:minutes(-70)});
+  // A usage limit reached after some minutes of work resets an hour later.
+  write('provider-wait',{attempt:1});
+  assert.equal(await observed(),'running');
+  write('provider-wait-ended',{attempt:1,deadlineAt:minutes(5)});
+  assert.equal(await observed(),'running','the limit moved by the wait');
+  write('cost-wait',{waiting:true});
+  assert.equal(await observed(),'running');
+  write('cost-wait',{waiting:false,deadlineAt:minutes(-1)});
+  write('provider-wait',{attempt:2});
+  assert.equal(await observed(),'running','a second wait');
+  assert.equal(stop.mock.callCount(),0);
+  write('provider-wait-ended',{attempt:2,deadlineAt:minutes(-2)});
+  assert.equal(await observed(),INVOCATION_DEADLINE,'its own time still ends');
+  assert.equal(stop.mock.callCount(),1);
+});

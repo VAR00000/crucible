@@ -60,7 +60,7 @@ import {finalReviewReport} from '../src/work/final-review.ts';
 import {requestTemporalControl,routedAssignmentStatus,temporalConversationStatus} from '../src/work/temporal-assignment-status.ts';
 import {dashboardBanner,watchObservation,type StallSample,type WatchCandidate} from '../src/superagent/watch-events.ts';
 import {inspectWatchQueue,WatchQueue} from '../src/superagent/watch-queue.ts';
-import {collectPlanningStalls,collectStalls} from '../src/dashboard/dashboard-stall-data.ts';
+import {collectStalls,failingSamples} from '../src/dashboard/dashboard-stall-data.ts';
 import {withStallNotices} from '../src/dashboard/dashboard-stall-view.ts';
 import {cliDouble,fixtureGit,limits} from './superagent-fixture.ts';
 import {verificationSlotPreload} from './verification-slot-fixture.ts';
@@ -71,10 +71,6 @@ import type {TemporalReportSnapshot} from '../src/work/temporal-workflow-reports
 import type {TicketStatus} from '../src/work/ticket-status.ts';
 import {assignmentFingerprint} from '../src/temporal/assignment-client.ts';
 import {deliveryState} from '../src/project/delivery-start.ts';
-import {nativeForegroundMeter,finishNativeForegroundTurn} from '../src/frontend/native-foreground-cost.ts';
-import {nativeBootstrap} from '../src/agents/native-journal.ts';
-import {openNativeFactory,type NativeBinding} from '../src/frontend/native-tools.ts';
-import {nativeWorkerJournalPath} from '../src/agents/native-worker.ts';
 
 test('outcome status reports a queued delivery before its start is issued',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-queued-outcome-'));
@@ -957,10 +953,10 @@ test('the dashboard stall collector binds current provider, process and goal evi
     if(provider==='mixed')return Response.json({total_count:2,workflow_runs:[completed,{...row,id:11,status:'queued'}]});
     return Response.json({total_count:provider==='absent'?0:1,workflow_runs:provider==='absent'?[]:[{...row,status:'in_progress'}]});
   };
-  const poll=async (minutes:number,leases?:Parameters<typeof collectStalls>[3]['leases'])=>{
+  const poll=async (minutes:number)=>{
     const snapshot={...view,at:at(minutes)};
     const sample=await collectStalls(goal,report,exported?project:nonExport,{state:join(state,'factory.sqlite'),now:Date.parse(snapshot.at),
-      directory:path=>[directory,lockDirectory].includes(path)?path:undefined,fetcher,leases});
+      directory:path=>[directory,lockDirectory].includes(path)?path:undefined,fetcher});
     queue.observe(watchObservation(snapshot,undefined,sample?new Map([[goal.id,sample]]):undefined));
     return queue.openStalls().map(({event})=>event.stall);
   };
@@ -997,42 +993,51 @@ test('the dashboard stall collector binds current provider, process and goal evi
   assert.deepEqual(await poll(29),[]);
   assert.match((await poll(61))[0]?.waitsFor??'',/exceeded its timeout/);
   report.progress=[{...child,events:[{...ci,at:at(62),stage:'Checking',ci:undefined,check:{name:'Local check',position:1,total:1,phase:'candidate'}}]}];
-  const lease={id:invocation,requestedAt:at(62),kind:'build',exclusive:false,priority:'normal',pid:42,identity:'5',work:'local'} as const;
-  const holderLease={...lease,id:'holder',pid:123,acquiredAt:at(61)};
-  const leases={waiting:[{...lease,waitReason:'machine job slots are full'}],held:[holderLease],expired:[]};
-  assert.deepEqual(await poll(92,leases),[]);
-  await t.test('the second queued job names the machine slot holders and raises one notice',async()=>{
-    const queued={...leases,waiting:[{...lease,id:'first-waiter',waitReason:'machine job slots are full'},
-      {...lease,waitReason:'earlier build lease request'}]};
-    assert.match((await poll(93,queued))[0]?.waitsFor??'',/held by PID 123/);
-    const event=queue.openStalls()[0]!.event.id;
-    await poll(94,queued);
-    assert.deepEqual(queue.openStalls().map(({event})=>event.id),[event]);
-  });
-  await t.test('a machine wait with an unknown holder raises one notice',async()=>{
-    const result=join(directory,'result.json');
-    writeFileSync(result,JSON.stringify({id:invocation}));
-    await poll(94,{...leases,waiting:[]});
-    rmSync(result);
-    const queued={...leases,held:[],waiting:[{...lease,waitReason:'machine slot admission'}]};
-    assert.match((await poll(94,queued))[0]?.waitsFor??'',/holder unknown/i);
-    const event=queue.openStalls()[0]!.event.id;
-    await poll(95,queued);
-    assert.deepEqual(queue.openStalls().map(({event})=>event.id),[event]);
-  });
-  const [planningWait]=collectPlanningStalls({id:invocation,directory},{directory:path=>path,leases:{
-    ...leases,waiting:[{...lease,work:'agent',waitReason:'exclusive suite lease held'}],
-    held:[{...holderLease,exclusive:true,kind:'suite',work:undefined}],
-  }});
-  assert.match(planningWait?.waitsFor??'',/suite lease held by PID 123/);
   report.invocations=[{id:invocation,directory}];
   writeFileSync(join(directory,'verification-started.json'),JSON.stringify({id:invocation,startedAt:at(94)}));
-  assert.deepEqual(await poll(95,{...leases,waiting:[]}),[]);
+  assert.deepEqual(await poll(95),[]);
   assert.equal((await poll(140))[0]?.case,'activity');
   const checking=report.progress;
   report.progress=[];
   report.unavailableOutcomes=[outcome.key];
   assert.equal((await poll(141))[0]?.case,'activity');
+  await t.test('a notice about a step that nobody takes outlives a restart of the worker and of the dashboard (#1171)',async()=>{
+    const own=new WatchQueue(mkdtempSync(join(tmpdir(),'hf-untaken-')),{autoOwnerWake:false});
+    t.after(()=>own.close());
+    const look=(minutes:number,workerSince?:number,partial?:true)=>{
+      const samples=partial?[]:failingSamples([{id:'run/7',step:'Resuming an agent',since:at(0),kind:'unclaimed'}],workerSince===undefined?undefined:Date.parse(at(workerSince)));
+      own.observe(watchObservation({...view,at:at(minutes)},undefined,new Map([[goal.id,{samples,...(partial?{partial}:{})}]])));
+      return own.openStalls().map(({event})=>event.id);
+    };
+    assert.deepEqual(look(29,0),[]);
+    const [told]=look(31,0);
+    assert.ok(told);
+    assert.deepEqual([look(32),look(33,33),look(64,33),look(65,33,true)],[[told],[told],[told],[told]]);
+    own.observe(watchObservation({...view,at:at(66)},undefined,new Map([[goal.id,{samples:[]}]])));
+    assert.deepEqual(own.openStalls(),[],'it closes once the step is taken');
+    const fail=(minutes:number,workerLost?:true)=>{
+      const samples=failingSamples([{id:'run/8',step:'Resuming an agent',since:at(minutes),kind:'failing',attempts:30,...(workerLost?{workerLost}:{})}],Date.parse(at(minutes)));
+      own.observe(watchObservation({...view,at:at(minutes)},undefined,new Map([[goal.id,{samples}]])));
+      return own.openStalls().map(({event})=>event.id);
+    };
+    const [failed]=fail(67);
+    assert.ok(failed);
+    assert.deepEqual([fail(68,true),fail(69)],[[failed],[failed]],'a restart while a failing step runs neither closes its notice nor raises it again');
+  });
+  await t.test('a goal that answers nothing but its failing step keeps the notice it had and raises that step once (#1171)',async()=>{
+    const kept=queue.openStalls()[0]!.event.id;
+    const answered={progress:report.progress,invocations:report.invocations};
+    Object.assign(report,{progress:undefined,invocations:undefined,
+      failing:[{id:'run/workflow',step:'Crucible\'s own workflow',since:at(142),kind:'failing',attempts:5,detail:'secret failure text'}]});
+    assert.deepEqual((await poll(141)).map(stall=>stall?.case),['activity','failing']);
+    await poll(142);
+    const failed=queue.openStalls().map(({event})=>event);
+    assert.deepEqual([failed.length,failed[0]?.id],[2,kept]);
+    assert.doesNotMatch(failed[1]!.reason,/secret/);
+    assert.equal(failed[1]!.detail,'secret failure text');
+    Object.assign(report,answered);
+    delete report.failing;
+  });
   report.progress=checking;
   delete report.unavailableOutcomes;
   const stream=join(directory,'claude-stream.jsonl');
@@ -1133,6 +1138,7 @@ test('ticket tiles partition the retained tickets by phase and owner attention',
     {state:'waiting',step:'Waiting for CI',bucket:'running'},
     {state:'waiting',step:'Waiting for provider limit, resumes ~12:00',bucket:'running'},
     {state:'waiting',step:'Waiting for the provider connection, next try ~12:00',bucket:'running'},
+    {state:'waiting',step:'Final review waiting for provider limit, resumes ~12:00',bucket:'running'},
     {state:'waiting',step:'Leaving joint integration',bucket:'running'},
     {state:'waiting',step:'Waiting to resume',resumingAfterHold:true,bucket:'running'},
     {state:'waiting',step:'Waiting for CI',needsOwner:'recheck',bucket:'needs'},
@@ -1418,6 +1424,10 @@ test('a deferred hold shows its reason, and a settled plan waiting on a goal lea
   assert.equal(parked.waitsForGoal,'goal-x');
   assert.equal(parked.need?.attention,false);
   assert.equal(parked.need?.superagentHandling,'Deferred: Waits for goal-x (waits for goal goal-x to land)');
+  // A failed planning turn is no settled plan: deferred, it stays the owner's to see (#1197).
+  const failed={...view,needsYou:view.needsYou.map(goal=>goal.id==='q3'?{...goal,step:'Planning failed',planningReadbackFailed:true as const}:goal)};
+  const shown=withSuperagentDashboard(failed,queue.superagents.snapshot()).needsYou.find(goal=>goal.id==='q3')!;
+  assert.deepEqual([shown.step,shown.need?.superagentHandling],['Planning failed','Deferred: Waits for goal-x (waits for goal goal-x to land)']);
   // The parked plan is a draft the owner can still open, not a case that needs them.
   const block=projectBlocks(waiting).find(item=>item.id===plan.project)!;
   assert.ok(block.drafts.some(goal=>goal.id==='q3'));
@@ -1444,7 +1454,7 @@ test('a late pick-up leaves the hold unhandled in the dashboard before the next 
     key:'hold',hold:'H1',stable:true,event:{kind:'needs-owner',project:'project',goal:'goal',ticket:'#13',reason:'Decision needed'},
   }]});
   const event=queue.superagents.snapshot(now).events[0]!.event.id,late=now+10_001;
-  assert.throws(()=>queue.superagents.claim(event,actor,late),/Pick-up deadline missed/i);
+  assert.throws(()=>queue.superagents.assertClaim(event,actor,late),/Claim this event/);
   const snapshot=queue.superagents.snapshot(late);
   const hold=snapshot.events.find(item=>item.event.id===event);
   assert.equal(hold?.status,'unhandled');
@@ -1468,7 +1478,7 @@ test('the dashboard drops acknowledged and handled escalation banners while reta
   }]});
   const source=queue.superagents.snapshot(now).events.find(item=>item.event.kind==='needs-owner')!.event.id;
   const late=now+10_001;
-  assert.throws(()=>queue.superagents.claim(source,actor,late),/Pick-up deadline missed/);
+  assert.throws(()=>queue.superagents.assertClaim(source,actor,late),/Claim this event/);
   const snapshot=()=>queue.superagents.snapshot(late);
   const escalation=snapshot().events.find(item=>item.event.relatedEvent===source)!.event.id;
   const banners=()=>superagentWarnings((_tag:unknown,_attrs:unknown,...contents:unknown[])=>contents,snapshot());
@@ -1568,7 +1578,9 @@ test('the dashboard API redacts credentials pasted into goal and superagent repo
   const reason='Copied '+[native,superagent,bearer].join(' / ');
   const store=new FactoryStore(join(state,'factory.sqlite'));
   store.registerProject({id:'sample',repo:state,target:'main',checks:[]});
-  store.createNativeIntake('sample',{session:randomUUID(),owner:{pid:process.pid,identity:'1234',token:native}});
+  // 1.5.0 recorded a planner chat's owner token on its intake.
+  const chat=store.createIntake('sample','A planner chat of 1.5.0');
+  store.updateIntake(chat.id,chat.revision,{native:{session:randomUUID(),owner:{pid:process.pid,identity:'1234',token:native}}});
   store.close();
   view.needsYou[0]!.title=reason;
   const {superagentDashboardSnapshot}=await import('./superagent-dashboard-fixture.ts');
@@ -1775,11 +1787,6 @@ test('the Superagent page snapshot exposes a project start grant and its audit',
 });
 import {openIntakeQuestion,retireIntake} from '../src/work/intake-workflow.ts';
 import {watchAcl,watchHookState} from './watch-fixtures.ts';
-import {MachineLeases} from '../src/runtime/machine-leases.ts';
-import {machineLeaseRow} from '../tools/dashboard/view.js';
-import {acquireSourceSlot,releaseSourceSlot} from '../src/temporal/source-slots.mjs';
-import {ticketAdmission} from '../src/runtime/machine-probe.ts';
-import {GB} from '../src/runtime/parallelism.ts';
 import {assertContinuationScope} from '../src/work/continuation-scope.ts';
 
 const NOW = Date.parse('2026-11-27T12:00:00Z');
@@ -2164,68 +2171,6 @@ test('the project graph endpoint reads only the selected registered tracker',asy
       ['gh','api','repos/acme/widgets/issues','GET',''],
     ]);
   },{...fake.env,FAKE_GH_OPEN_ISSUES_FILE:rows});
-});
-
-function dashboardLeaseTable(t:TestContext):MachineLeases {
-  const previous=process.env;
-  process.env={...previous,CRUCIBLE_MACHINE_LEASES:'1',
-    CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:join(mkdtempSync(join(tmpdir(),'hf-dashboard-machine-')),'shared')};
-  t.after(()=>{process.env=previous;});
-  return new MachineLeases();
-}
-
-test('the dashboard reads held and waiting machine leases from outside its state', async t => {
-  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-leases-'));
-  new FactoryStore(join(state,'factory.sqlite')).close();
-  const table=dashboardLeaseTable(t);
-  const holder=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{windowsHide:true,stdio:'ignore'});
-  const closed=once(holder,'close');
-  t.after(async()=>{holder.kill();await closed;});
-  assert.ok(holder.pid);
-  const build=await table.acquire({kind:'build',work:'local',pid:holder.pid,waitMs:0});
-  const controller=new AbortController();
-  const waiting=table.acquire({kind:'suite',exclusive:true,signal:controller.signal});
-  void waiting.catch(()=>{});
-  const data=new DashboardData(state,context.temporalUi,'',()=>undefined);
-  data.observeTemporal=async()=>{};
-  try {
-    const snapshot=await data.refresh();
-    assert.deepEqual(machineLeaseRow(snapshot),[
-      {label:`Held · build · Crucible PID ${holder.pid}`,since:build.acquiredAt},
-      {label:`Waiting · suite (exclusive) · PID ${process.pid} · build lease held`,since:table.list().waiting[0]?.requestedAt},
-    ]);
-    assert.equal(JSON.stringify(snapshot.machineLeases).includes(build.identity),false);
-    delete process.env.CRUCIBLE_MACHINE_LEASES;
-    const disabled=await data.refresh();
-    assert.deepEqual(machineLeaseRow(disabled),[]);
-    assert.equal(disabled.machineLeases,undefined);
-    assert.ok(disabled.banners.every(banner=>!banner.includes('Machine leases')));
-    process.env.CRUCIBLE_MACHINE_LEASES='1';
-  }finally{controller.abort();await assert.rejects(waiting,{name:'AbortError'});table.release(build.id,build);}
-  assert.deepEqual(machineLeaseRow(await data.refresh()),[]);
-});
-
-test('the dashboard identifies a Crucible check waiting on an exclusive suite and shows an expired holder',async t=>{
-  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-lease-expiry-'));
-  new FactoryStore(join(state,'factory.sqlite')).close();
-  const table=dashboardLeaseTable(t),now=Date.now();
-  t.mock.timers.enable({apis:['Date'],now});
-  await table.acquire({kind:'browser',waitMs:0,maxDurationMs:1_000});
-  t.mock.timers.setTime(now+300);
-  const suite=await table.acquire({kind:'suite',exclusive:true,waitMs:0});
-  const controller=new AbortController();
-  const waiting=table.acquire({kind:'build',work:'local',signal:controller.signal});
-  void waiting.catch(()=>{});
-  const data=new DashboardData(state,context.temporalUi,'',()=>undefined);
-  data.observeTemporal=async()=>{};
-  try{
-    const snapshot=await data.refresh();
-    assert.deepEqual(machineLeaseRow(snapshot),[
-      {label:`Held · suite (exclusive) · PID ${process.pid}`,since:suite.acquiredAt},
-      {label:`Waiting · build · Crucible PID ${process.pid} · exclusive suite lease held`,since:new Date(now+300).toISOString()},
-      {label:`Expired · browser · PID ${process.pid} · heartbeat missed`,since:new Date(now+250).toISOString()},
-    ]);
-  }finally{controller.abort();await assert.rejects(waiting,{name:'AbortError'});table.release(suite.id,suite);}
 });
 
 test('a rejected final review is a goal-level need and leaves every delivered ticket delivered',()=>{
@@ -2821,6 +2766,7 @@ test('an answerable repair cap offers re-check before any other action',()=>{
   assert.deepEqual(combined.needs?.map(need=>[need.kind,need.outcome,need.question]),[
     ['re-check','first',undefined],['question',undefined,'Which format is next?']
   ]);
+  assert.equal(combined.needs?.[1]?.summary,'The Orchestrator asks: Which format is next?','the ticket\'s reason stays with the ticket');
   const single=goalView(goal({openPlanningQuestion:'Which format is next?',outcomes:[stopped]}),NOW);
   const oneTicket=dashboardView([single],context).needsYou[0]!;
   assert.deepEqual(oneTicket.needs?.map(need=>[need.kind,need.outcome,need.question]),[
@@ -3613,12 +3559,10 @@ test('a multi-outcome goal shows each outcome with its own ticket, step and depe
 test('the dashboard shows the outcome at repository admission and the sibling waiting its turn',()=>{
   const view = goalView(goal({outcomes:[
     outcome({key:'first',queued:'machine limit'}),
-    outcome({key:'second',queued:'machine pressure',machinePausedAt:at(2)}),
-    outcome({key:'third'}),
+    outcome({key:'second'}),
   ]}),NOW);
   assert.deepEqual(view.outcomes.map(({key,state,step,since})=>[key,state,step,since]),[
-    ['first','queued','Queued: machine limit',undefined],['second','queued','Paused by the scheduler under sustained machine pressure',at(2)],
-    ['third','queued','Waiting to start',undefined],
+    ['first','queued','Queued: machine limit',undefined],['second','queued','Waiting to start',undefined],
   ]);
   assert.equal(view.needsYou,false);
   // #677: a goal runs only while a ticket is worked; all tickets queued is a wait, named by the first ticket's wait.
@@ -3736,6 +3680,8 @@ test('the wait that a worker recorded reaches the dashboard until it ends (#1109
   assert.equal(providerWait(directory),undefined);
   write('provider-wait.json',{provider:'codex',reason:'unexpected status 503',offline:true,since,resumeAt,attempt:1});
   assert.deepEqual(providerWait(directory),{stage:'Waiting',directory,at:since,detail:'Codex cannot be reached: unexpected status 503',offline:true,resumeAt});
+  write('provider-wait.json',{provider:'copilot',reason:'503',offline:true,attempt:1});
+  assert.equal(providerWait(directory)?.detail,'Copilot cannot be reached: 503');
   write('provider-wait-ended.json',{attempt:1});
   assert.equal(providerWait(directory),undefined);
   write('provider-wait.json',{provider:'claude',reason:"You've hit your limit",attempt:2});
@@ -3979,6 +3925,19 @@ test('goal facts read the planning policy and ticket labels from the same retain
   });
 });
 
+test('a ticket whose next step waits for a place on the machine says so, with the reason (#1192)',()=>{
+  const reason='machine limit (auto; holding: CPU 90%)';
+  const superseded=event('CheckSuperseded',2,'a/developer',{check:{tier:'fast',phase:'candidate',position:1,total:1} as never});
+  const read=(more:Partial<OutcomeFacts>)=>goalView(goal({outcomes:[outcome({events:[superseded],...more})]}),NOW).outcomes[0]!;
+  const waiting=read({slotWait:{reason,since:at(1)}});
+  assert.deepEqual([waiting.state,waiting.step,waiting.since,waiting.reason,waiting.next],['waiting','Waiting for a free place on this machine',at(1),
+    'Machine limit (auto; holding: CPU 90%)','Nothing to do; it starts when a place is free.']);
+  const view=goalView(goal({outcomes:[outcome({events:[superseded],slotWait:{reason,since:at(1)}})]}),NOW);
+  assert.equal(view.needsYou,false,'it ends by itself, so it does not ask for the owner');
+  assert.match(read({}).step,/superseded; rechecking$/);
+  assert.equal(read({events:[event('Queued',1)]}).step,'Waiting for a free place on this machine');
+});
+
 test('repository contention is visible in the dashboard and intake status before a re-check opens',async t=>{
   const reason='Goal goal-a holds the repository for ticket A-1, candidate candidate-a.';
   const waiting=event('Waiting for repository',1,'a/developer',{detail:reason});
@@ -4016,6 +3975,32 @@ test('repository contention is visible in the dashboard and intake status before
     assert.equal((await routedAssignmentStatus(client,store,intake.id)).phase,phase);
     assert.equal((await routedAssignmentStatus(client,store,intake.id,'B-1')).phase,phase);
   }finally{store.close();}
+});
+
+test('an acceptance question whose last answer ended in a failed planning turn stays open and says so (#1196)',()=>{
+  const question='What observable result should count as acceptance for “Use JSON”?';
+  const held=(extra:Partial<GoalFacts>)=>goalView(goal({admitted:false,outcomes:[],tickets:[],caseHold:{key:'k',question},conversation:[{role:'assistant',text:question}],...extra}),NOW);
+  assert.equal(held({}).reason,undefined);
+  const failed=held({planningError:'The intake role did not complete successfully',planningReadbackFailed:true,
+    conversation:[{role:'assistant',text:question},{role:'user',text:'JSON'}]});
+  assert.deepEqual([failed.state,failed.needsYou,failed.question,failed.planningReadbackFailed],['question',true,question,undefined]);
+  // A turn can fail between two looks: the failed answer alone makes the next event, on the same hold.
+  const conversation=(...answers:string[])=>[{role:'assistant' as const,text:question},...answers.map(text=>({role:'user' as const,text}))];
+  const notice=(extra:Partial<GoalFacts>)=>watchObservation(dashboardView([held(extra)],context)).candidates.find(item=>item.holdType==='planning')!;
+  const [asked,again,third]=[notice({conversation:conversation()}),...[['JSON'],['JSON','JSON']].map(answers=>notice({conversation:conversation(...answers),planningError:'It failed.'}))];
+  assert.equal(new Set([asked!.key,again!.key,third!.key]).size,3);
+  assert.ok(asked!.hold);
+  assert.deepEqual([again!.hold,third!.hold],[asked!.hold,asked!.hold]);
+  assert.match(needOf(failed)!.summary,/^The planning turn after the last answer failed, so the question is still open\. The intake role did not complete successfully\. The Orchestrator asks: What observable result/);
+});
+
+test('a question that starts with a number keeps its first sentence on the card (#1197)',()=>{
+  const asks=(lastReply:string)=>needOf(goalView(goal({admitted:false,outcomes:[],tickets:[],lastSpeaker:'assistant',ownerPending:true,lastReply}),NOW))!.summary;
+  assert.equal(asks('1. Confirm the architecture draft below. Then start.'),'The Orchestrator asks: 1. Confirm the architecture draft below.');
+  assert.equal(asks('1. Confirm the architecture draft below'),'The Orchestrator asks: 1. Confirm the architecture draft below.');
+  assert.equal(asks('1. Confirm the draft below\n2. Choose a format'),'The Orchestrator asks: 1. Confirm the draft below.');
+  assert.equal(asks('1. Upgrade Node to 22. Use the LTS build.'),'The Orchestrator asks: 1. Upgrade Node to 22.');
+  assert.equal(asks('Which format? CSV or JSON.'),'The Orchestrator asks: Which format?');
 });
 
 test('configured CI is planned once and delivery requires its results and an observed merge',async t=>{
@@ -4235,6 +4220,13 @@ test('a provider wait and an owner question carry independent attention flags',(
   assert.equal(paused.running[0]?.step,'Paused');
   assert.equal(paused.running[0]?.needs?.[0]?.attention,false);
   assert.deepEqual(paused.needsYou,[]);
+  // The board follows the data: a pause is the owner's own choice and asks nothing (#1035).
+  for(const outcomes of [[provider],[provider,outcome({key:'second',ticket:ticket('43')})]]){
+    const view=dashboardView([goalView(goal({paused:'user',outcomes}),NOW)],context);
+    const sections=nowBoard(view,projectBlocks(view));
+    assert.deepEqual(sections.find(section=>section.id==='needs')?.rows,[]);
+    assert.deepEqual(sections.find(section=>section.id==='running')?.rows.map(row=>row.chip.label),['Paused']);
+  }
 });
 
 test('an old worker exit is silent while the dashboard is idle',async t=>{
@@ -4877,6 +4869,53 @@ for(const kind of ['ticket-satisfaction','integration'] as const)test(`the watch
   assert.deepEqual(await poll(28),[]);
 });
 
+test('a goal whose own workflow fails is told by a dashboard that never read it, and a planning turn too, without an answer nothing closes (#1171)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-failing-goal-'));
+  const {repo}=fixtureGit(state);
+  const binding=(id:string)=>({revision:0,namespace:'default',taskQueue:'fixture',fingerprint:id,workflowId:id,runId:id,routeAttempt:'fixture'});
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  store.registerProject({id:'p',repo,target:'main',checks:[]});
+  const planning=store.createIntake('p','Planning'),id=randomUUID();
+  store.updateIntake(planning.id,planning.revision,{pending:true,temporalTurn:binding('plan'),
+    temporalTurnInvocation:{id,directory:join(state,'invocations',id),cwd:repo,executable:process.execPath,args:[]}});
+  const goal=store.createIntake('p','Admitted',{brief:{outcome:'Work',acceptance:['fixture'],dependencies:[]}});
+  store.updateIntake(goal.id,goal.revision,{temporalAdmission:binding('goal')});
+  store.close();
+  t.mock.method(FactoryStore.prototype,'runnerOwner',()=>({pid:process.pid,identity:'fixture'}));
+  t.mock.method(FactoryStore.prototype,'runnerIsAlive',()=>true);
+  const data=new DashboardData(state,'http://localhost:8233/','',()=>undefined);
+  t.after(()=>data.close());
+  data.observeTemporal=async()=>{data.health={value:{runs:new Set(['plan','goal'])}};};
+  const fixture='data:text/javascript,'+encodeURIComponent(`export const answers={down:false};
+    export const workerIntakeCandidates=()=>[];
+    export async function inspectTemporalGoalReports(){throw Error('Workflow task failed');}
+    export async function inspectFailingSteps({runId}){
+      if(answers.down)throw Error('No answer');
+      return [{id:runId+'/workflow',step:'Crucible\\'s own workflow',since:new Date().toISOString(),kind:'failing',attempts:6}];
+    }`);
+  const hooks=registerHooks({resolve(specifier,context,next){
+    if(context.parentURL?.endsWith('/src/dashboard/dashboard-data.ts')&&specifier.endsWith('/temporal-assignment-status.ts'))
+      return {url:fixture,shortCircuit:true};
+    return next(specifier,context);
+  }});
+  t.after(()=>hooks.deregister());
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  t.after(()=>queue.close());
+  // Last, because an open database blocks the removal on Windows.
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const poll=async()=>{
+    queue.observe(watchObservation(await data.refresh(undefined,undefined,{watchStalls:true,mode:'both'}),undefined,data.stallObservations));
+    return queue.openStalls().map(({event})=>event);
+  };
+  const told=await poll();
+  assert.deepEqual(told.map(event=>event.goal).sort(),[goal.id,planning.id].sort());
+  const {answers}=await import(fixture);
+  answers.down=true;
+  assert.deepEqual((await poll()).map(event=>event.id),told.map(event=>event.id),'without an answer both stay open');
+  answers.down=false;
+  assert.deepEqual((await poll()).map(event=>event.id),told.map(event=>event.id),'and are not told twice');
+});
+
 test('the watcher reads planning artifacts and a late goal report on the next refresh',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-stall-readback-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
@@ -5450,6 +5489,11 @@ test('the data layer binds tickets, times events from receipts and reads the fin
     assert.match(only!.temporal!,/workflows\/goal%2Foutcome\/child$/);
     const view = goalView(facts);
     assert.equal(view.step,'Developer repairing (round 1)');
+    // A first run that was interrupted and ran again is no repair, so the repair keeps its number and its findings (#1124).
+    events.splice(1,0,{stage:'Working',sequence:1,revision:0,invocation:'dev-again',directory:developer+'-resume-1-0b2d'});
+    const interrupted = goalView(await data.goalFacts(store,intake,'testbed'));
+    assert.equal(interrupted.step,'Developer repairing (round 1)');
+    assert.deepEqual(interrupted.outcomes[0]!.repairs?.map(item=>[item.round,item.cause]),[[1,'Verifier']]);
     data.health = {value:{runs:new Set()}};
     assert.equal(goalView(await data.goalFacts(store,intake,'testbed')).step,'Run ended; refreshing','a run Temporal no longer lists is not shown as running');
   } finally {store.close();rmSync(state,{recursive:true,force:true});}
@@ -5777,6 +5821,14 @@ test('a ticket waiting for a joint offer reply shows the deadline and a departed
   const waiting=goalView(goal({outcomes:[ready]}),NOW).outcomes[0]!;
   assert.equal(waiting.step,'Waiting for overlapping tickets');
   assert.match(waiting.pipeline.find(step=>step.id==='ticket-integration')?.note??'',/until/i);
+  // Crucible ends these waits by itself, so they are not the owner's (#1159).
+  for(const state of ['collecting','withdrawing'] as const){
+    const alone=dashboardView([goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('41'),events,integration:{...collecting,state}})]}),NOW)],context);
+    assert.deepEqual(alone.needsYou,[],state);
+    assert.match(alone.running[0]?.next??'',/^Nothing to do; Factory resumes it automatically/);
+    const sections=nowBoard(alone,projectBlocks(alone));
+    assert.deepEqual(sections.filter(section=>section.count).map(section=>section.id),['running'],state);
+  }
   const sibling=outcome({key:'b',ticket:ticket('42'),events:[event('Working',1)]});
   const snapshot=dashboardView([goalView(goal({outcomes:[ready,sibling]}),NOW)],context);
   const board=nowBoard(snapshot,projectBlocks(snapshot));
@@ -6164,79 +6216,10 @@ test('a delivered outcome carries its check time per tier, budget warnings and f
   } finally {rmSync(state,{recursive:true,force:true});}
 });
 
-test('the dashboard uses the process receipt for start times after machine leases are switched off',t=>{
-  const root=mkdtempSync(join(tmpdir(),'hf-dashboard-machine-admission-')),directory=join(root,'check-0');
-  const leases=process.env.CRUCIBLE_MACHINE_LEASES;
-  t.after(()=>rmSync(root,{recursive:true,force:true}));
-  t.after(()=>{
-    if(leases===undefined)delete process.env.CRUCIBLE_MACHINE_LEASES;
-    else process.env.CRUCIBLE_MACHINE_LEASES=leases;
-  });
-  process.env.CRUCIBLE_MACHINE_LEASES='1';
-  mkdirSync(directory);
-  const id='check',admittedAt=at(2);
-  writeFileSync(join(directory,'started.json'),JSON.stringify({id,startedAt:at(12),machineLeasePending:true}));
-  writeFileSync(join(directory,'machine-admitted.json'),JSON.stringify({id,startedAt:admittedAt}));
-  writeFileSync(join(directory,'result.json'),JSON.stringify({id,exitCode:0,completedAt:at(1)}));
-  assert.equal(checkRuns(root)[0]?.runMs,60_000);
-  const events=[{stage:'Checking',directory,invocation:id,sequence:1,revision:0,
-    check:{phase:'candidate',tier:'fast',name:'test',position:1,total:1}}] as const;
-  const [admitted]=timedEvents(root,[...events]);
-  assert.equal(admitted?.at,admittedAt);
-  assert.equal(admitted?.check?.startedAt,admittedAt);
-  delete process.env.CRUCIBLE_MACHINE_LEASES;
-  const [disabled]=timedEvents(root,[...events]);
-  assert.equal(disabled?.at,at(12));
-  assert.equal(disabled?.check?.startedAt,at(12));
-});
-
 test('a paused goal counts its time from the pause, not from the step it was in',()=>{
   const view = goalView(goal({paused:'user',pausedAt:at(2),outcomes:[outcome({events:[event('Working',40)]})]}),NOW);
   assert.equal(view.step,'Paused');
   assert.equal(view.since,at(2));
-});
-
-test('the dashboard keeps a pressure pause visible until its ticket claims the freed slot',async t=>{
-  dashboardLeaseTable(t);
-  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-pressure-')),repo=join(state,'repo');
-  childProcess.execFileSync('git',['init','-b','main',repo],{stdio:'ignore',windowsHide:true});
-  const store=new FactoryStore(join(state,'factory.sqlite'));
-  t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
-  const project={id:'p',repo,target:'main',checks:[],concurrency:1};
-  store.registerProject(project);
-  const created=store.createIntake('p','Two tickets',{brief:{outcome:'Two tickets',acceptance:['done'],dependencies:[]},backend:null});
-  const execution={workflowId:'goal',runId:'01a21c6f-d98d-7eb4-bd66-084d9404f44d',address:'127.0.0.1:7233',namespace:'default'};
-  const intake={...created,plan:['older','newest'].map(key=>({key,outcome:key,acceptance:['done'],covers:[0],dependencies:[]})),
-    temporalAdmission:{...execution,revision:0,taskQueue:'q',fingerprint:'f'}};
-  const data=new DashboardData(state,context.temporalUi);
-  data.reports.set(execution.runId,{value:{status:'RUNNING',runId:execution.runId,receipts:[],queued:['older','newest'],
-    progress:[]}});
-  const owner=(key:string)=>`${execution.workflowId}/${execution.runId}/${key}`;
-  const sample={cores:4,totalMemory:16*GB,freeMemory:3*GB,cpu:0.3,at:0};
-  t.mock.timers.enable({apis:['Date'],now:0});
-  const clock=(at:number,cpu:number)=>{sample.at=at;sample.cpu=cpu;t.mock.timers.setTime(at);};
-  const acquire=(key:string)=>acquireSourceSlot(project,undefined,owner(key),(granted,queued)=>({held:0,
-    ...ticketAdmission({maxParallelTickets:1,stepDownAfterSeconds:1},{tickets:granted.length,agents:granted.length,local:0},
-      queued,{state,project:'p'},sample)}),{execution,isLive:async()=>true});
-  const pause=async()=> (await data.goalFacts(store,intake,'testbed')).outcomes.find(item=>item.key==='newest')?.machinePausedAt;
-  assert.equal(await acquire('running'),true);
-  assert.equal(await acquire('older'),false);
-  clock(1_000,0.99);
-  assert.equal(await acquire('newest'),false);
-  clock(62_000,0.99);
-  assert.equal(await acquire('newest'),false);
-  assert.equal(await pause(),new Date(62_000).toISOString());
-  delete process.env.CRUCIBLE_MACHINE_LEASES;
-  assert.equal(await pause(),undefined);
-  process.env.CRUCIBLE_MACHINE_LEASES='1';
-  await releaseSourceSlot(project,undefined,owner('running'));
-  clock(63_000,0.6);
-  assert.equal(await acquire('newest'),false);
-  clock(123_000,0.6);
-  assert.equal(await acquire('older'),false);
-  assert.equal(await pause(),new Date(62_000).toISOString());
-  assert.equal(await acquire('newest'),true);
-  assert.equal(await pause(),undefined);
 });
 
 test('the dashboard distinguishes a pending user pause from a confirmed pause',async()=>{
@@ -7364,6 +7347,52 @@ test('after its checks a ticket of a split request shows every phase until it is
     assert.equal(view.step,'#16: final review of the whole goal');
     assert.deepEqual(view.finalReview,{state:'running',at:at(2)});
     assert.equal(view.pipeline.find(step=>step.name==='Final review')!.state,'current');
+    // The workflow says that it runs the final review. A project whose checks all run before the ticket's review records no later one (#1137).
+    const status = {state:'running' as const,step:'Final review of the whole goal',waitingOn:'agent' as const};
+    const passed = [check('Checking',26,1,1,'fast','candidate',26),check('CheckPassed',25,1,1,'fast','candidate')], held = event('NeedsOwner',10,'b/developer',{detail:'Final review could not run: The review was interrupted.'});
+    const reviewed = (checks:TimedEvent[],startedAt:number,extra:Partial<OutcomeFacts>={},after:TimedEvent[]=[],result:Partial<NonNullable<GoalFacts['aggregateReview']>>={}) => goalView(goal({outcomes:[delivered,outcome({key:'activities',title:'Activities',ticket:ticket('16','Activities'),status,events:[
+      event('Working',40,'b/developer'),event('Submitted',27,'b/developer'),...checks,event('Verifying',24,'b/verifier'),event('Verified',22,'b/verifier'),...after],...extra})],
+      aggregateReview:{directory:'x',at:at(startedAt),...result}}),NOW).outcomes.find(item=>item.key==='activities')!;
+    const fast = reviewed(passed,2);
+    assert.deepEqual([fast.step,fast.state,fast.since],['Final review of the whole goal','running',at(2)]);
+    assert.deepEqual(fast.pipeline.slice(2,5).map(step=>[step.name,step.state,step.note]),[['Checks','done','Fast check (clean checkout) passed'],['Waiting for sibling tickets','done','all tickets checked'],
+      ['Final review of the whole goal','current','the Verifier reviews all tickets together']]);
+    assert.equal(reviewed([check('Checking',30,1,1,'fast','candidate',30),check('CheckFailed',29,1,1,'fast','candidate'),...passed],2).step,'Final review of the whole goal','a check that passed on its second run');
+    assert.equal(reviewed(passed,2,{status:{state:'running',step:'Checks starting',waitingOn:'crucible'}}).step,'Checks starting','only the workflow says that the review runs');
+    // The owner answered "Final review could not run": the review that runs again is named, not "Waiting to resume".
+    for (const checks of [passed,[...passed,check('Checking',21,2,2,'full','integration',21),check('CheckPassed',20,2,2,'full','integration')]]) {
+      const again = reviewed(checks,2,{needs:null},[held]), starting = reviewed(checks,12,{needs:null},[held]);
+      assert.deepEqual([again.step,again.state,again.since],['Final review of the whole goal','running',at(2)]);
+      assert.deepEqual([starting.step,starting.since],['Final review of the whole goal',undefined],'the reviewer from before the answer is not the one that runs');
+    }
+    assert.equal(reviewed(passed,12,{needs:null,status:undefined},[held]).step,'Waiting to resume');
+    const shared = event('CheckContention',26,'b/check-fast',{detail:'Another ticket used the database.'});
+    assert.equal(reviewed([...passed,shared],2,{needs:null},[held]).step,'Final review of the whole goal','a wait for a shared check stands after the checks');
+    // It passed: the merge is next, also when the last thing recorded is the hold.
+    const integrating = {state:'running' as const,step:'NeedsOwner',waitingOn:'crucible' as const};
+    for (const after of [[],[held]])
+      assert.equal(reviewed(passed,2,{needs:null,status:integrating},after,{end:at(1),pass:true}).step,'Final review passed; merging next');
+    // Without any check there is still a review that waits.
+    assert.match(reviewed([],2,{},[],{wait:event('Waiting',1,'x',{resumeAt:new Date(NOW+70*60_000).toISOString()})}).step,/^Final review waiting for provider limit, resumes/);
+    // The reviewer waits for its provider (#1137): said with the review's name, and nothing for the owner to do.
+    const resumeAt = new Date(NOW+70*60_000).toISOString();
+    writeFileSync(join(review,'verifier','provider-wait.json'),JSON.stringify({provider:'claude',reason:"You've hit your 5-hour limit",since:at(1),resumeAt,attempt:1}));
+    const limited = aggregateReview(native)!;
+    view = goalView(facts(limited),NOW);
+    ticket16 = view.outcomes.find(item=>item.key==='activities')!;
+    assert.match(ticket16.step,/^Final review waiting for provider limit, resumes ~\d\d:\d\d$/);
+    assert.deepEqual([ticket16.state,ticket16.since,ticket16.reason,view.state,view.needsYou],['waiting',at(1),"Provider usage limit: You've hit your 5-hour limit",'waiting',false]);
+    assert.equal(ticket16.pipeline.find(step=>step.name==='Final review of the whole goal')!.state,'current');
+    assert.match(needOf(view)!.summary,/^Final review waiting for provider limit, resumes ~\d\d:\d\d\. Nothing to do: it resumes by itself\.$/);
+    // The same on a goal whose tickets are all delivered.
+    view = goalView({...facts(limited),outcomes:[delivered,{...delivered,key:'activities',title:'Activities'}]},NOW);
+    assert.match(view.step,/^Final review waiting for provider limit, resumes ~\d\d:\d\d$/);
+    assert.deepEqual([view.state,view.needsYou,view.reason],['waiting',false,"Provider usage limit: You've hit your 5-hour limit"]);
+    // Paused during that wait: the owner resumes it, not the clock.
+    view = goalView({...facts(limited),paused:'paused',outcomes:[delivered,{...delivered,key:'activities',title:'Activities'}]},NOW);
+    assert.doesNotMatch(view.step,/provider limit/);
+    assert.deepEqual([view.reason,view.next],[undefined,undefined]);
+    rmSync(join(review,'verifier','provider-wait.json'));
     // Rejected: its sentence and the ticket it sends back.
     view = goalView(facts({...running,end:at(1),pass:false,summary:'The activities report omits the budget column.',sendsBack:'activities'}),NOW);
     ticket16 = view.outcomes.find(item=>item.key==='activities')!;
@@ -8111,6 +8140,9 @@ test('a goal whose undelivered tickets the owner cancelled says how it ended',()
   const some=ended(['sum','product','range'],['range']);
   assert.deepEqual([some.state,some.result,some.step,some.needsYou],['stopped','completed','2 of 3 delivered, 1 cancelled',false]);
   assert.equal(some.pipeline.find(step=>step.id==='final-review')?.note,'No final review, because a ticket was cancelled.');
+  const reviewed=goalView(goal({status:'RUNNING',outcomes:['sum','product','range'].map(key=>outcome({key,
+    ...(key==='range'?{cancelled:true,receipt:{status:'Blocked'}}:{receipt:{status:'Delivered'},events:[event('Working',20),event('Delivered',6)],deliveryMatch:'exact',delivered:'abc'})}))}),NOW);
+  assert.match(reviewed.step,/^Final review/,'the rest of the goal is under review (#1079)');
   const none=ended(['sum','range'],['sum','range']);
   assert.deepEqual([none.result,none.step],['cancelled','Cancelled']);
 });
@@ -8600,6 +8632,13 @@ test('a project whose target is develop: a delivery on the repository main is co
   assert.deepEqual(audit.map(finding=>finding.goal),[side.id],'the audit agrees with the dashboard on both');
 });
 
+/** Records an assignment on its intake as releases with the planner chat did. */
+function linkAssignment(filename:string,intake:string,job:string){
+  const database=new DatabaseSync(filename);
+  try{database.prepare("UPDATE intakes SET document=json_set(document,'$.job',?,'$.jobs',json_array(?),'$.delegatedRevision',json_extract(document,'$.revision')) WHERE id=?").run(job,job,intake);}
+  finally{database.close();}
+}
+
 test('a delivered conversation assignment the audit calls unconfirmed has a hand landing Crucible accepts, and recording it clears the finding (#66)',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-audit-assignment-'));
   const {repo}=fixtureGit(state),git=new GitDelivery();
@@ -8616,10 +8655,10 @@ test('a delivered conversation assignment the audit calls unconfirmed has a hand
   await run('commit','-q','-m','Delivered change');
   const candidate=await git.command(repo,'rev-parse','HEAD');
   await run('checkout','-q','main');
-  const draft=store.createIntake('p','Conversation');
-  const intake=store.updateIntake(draft.id,draft.revision,{ready:true,pending:false,
-    brief:{outcome:'Conversation change',acceptance:['A change'],dependencies:[]}});
-  const delegated=store.delegateIntake(intake.id,intake.revision);
+  const draft=store.createIntake('p','Conversation'),brief={outcome:'Conversation change',acceptance:['A change'],dependencies:[]};
+  const intake=store.updateIntake(draft.id,draft.revision,{ready:true,pending:false,brief});
+  const delegated=store.accept({project:'p',...brief});
+  linkAssignment(store.filename,intake.id,delegated.id);
   const job=store.update(delegated.id,delegated.revision,'delivered',{phase:'Delivered',deliveredCommit:candidate});
   const findings=async()=>(await auditConsistency(store,{offline:true})).findings.filter(finding=>finding.kind==='delivery-missing');
   const [missing]=await findings();
@@ -8874,6 +8913,24 @@ test('706 the timeline marks parallel workers, explains a stop, and attaches rul
   assert.equal(repair?.reason,'The owner cancelled the run.');
 });
 
+test('an interrupted Developer run continues its attempt, and only a rejection starts a repair (#1124)',()=>{
+  const view=(...events:TimedEvent[])=>outcomeView(outcome({events}),{status:'RUNNING',target:'main'},new Map(),new Set());
+  const first=view(event('Working',60),event('Working',50,'a/developer-resume-1-0b2d'));
+  assert.equal(first.step,'Developer working');
+  assert.equal(first.rounds,0);
+  const ran=(item:ReturnType<typeof view>)=>item.pipeline.filter(step=>step.state!=='todo').map(step=>[step.name,step.stopReason]);
+  assert.deepEqual(ran(first),[['Developer','Superseded by a new attempt'],['Developer',undefined]]);
+  assert.deepEqual(pipelineLanes(first).map(lane=>lane.label),['Round 1 · initial attempt']);
+  const verdict={pass:false,summary:'Rejected: missing test',points:['missing test'],findings:['missing test']};
+  const repair=view(event('Working',60),event('Verifying',54,'a/verifier'),event('Rejected',52,'a/verifier',{verdict} as Partial<TimedEvent>),
+    event('Working',44,'a/developer-repair-1'),event('Working',38,'a/developer-repair-1-resume-1-0b2d'));
+  assert.equal(repair.step,'Developer repairing (round 1)');
+  assert.equal(repair.rounds,1);
+  assert.deepEqual(ran(repair).map(([name])=>name),['Developer','Verifier','Repair 1','Repair 1']);
+  assert.equal(ran(repair)[2]![1],'Superseded by a new attempt');
+  assert.deepEqual(pipelineLanes(repair).map(lane=>lane.label),['Round 1 · initial attempt','Round 2 · repair 1']);
+});
+
 test('684 a ticket with two owner rulings and an interrupted repair explains every step, in order, in one attempt numbering',()=>{
   const verdict={pass:false,summary:'Rejected: missing test',points:['missing test'],findings:['missing test']};
   const events=[event('Working',60),event('Submitted',55),event('Verifying',54,'a/verifier'),event('Rejected',52,'a/verifier',{verdict} as Partial<TimedEvent>),
@@ -8998,7 +9055,7 @@ for(const [name,reader,options,expected] of [
   assert.equal(dashboard?.reason,brief.goal?.reason);
 });
 
-test('694 the dashboard names a run whose report has not been read yet instead of showing Starting',async t=>{
+test('694 a run that Temporal lists but whose report has not been read yet is work in progress, and says why its status is missing (#1100)',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-dashboard-unread-'));
   const {repo}=fixtureGit(state);
   const store=new FactoryStore(join(state,'factory.sqlite'));
@@ -9008,9 +9065,9 @@ test('694 the dashboard names a run whose report has not been read yet instead o
   const runId=randomUUID();
   store.updateIntake(intake.id,intake.revision,{temporalAdmission:{runId,revision:0,namespace:'default',taskQueue:'fixture',
     fingerprint:'fixture',workflowId:'goal'}});
-  t.mock.method(DashboardData.prototype,'observeTemporal',async function(this:DashboardData){
-    this.health={value:{runs:new Set([runId])}};
-  });
+  // Temporal's list can be older than the start: the run is missing from it at first (the page's own polls keep what they read).
+  let listed:string[]=[];
+  t.mock.method(DashboardData.prototype,'observeTemporal',async function(this:DashboardData){this.health={value:{runs:new Set(listed)}};});
   const fixture='data:text/javascript,'+encodeURIComponent('export function inspectTemporalGoalReports(){return new Promise(()=>{});}');
   const hooks=registerHooks({resolve(specifier,scope,next){
     if(scope.parentURL?.endsWith('/src/dashboard/dashboard-data.ts')&&specifier.endsWith('/temporal-assignment-status.ts'))
@@ -9022,11 +9079,29 @@ test('694 the dashboard names a run whose report has not been read yet instead o
   t.mock.method(globalThis,'setTimeout',(fn:()=>void,ms:number)=>timeout(fn,ms===4000?0:ms));
   const data=new DashboardData(state,'http://localhost:8233','',()=>undefined);
   t.after(()=>data.close());
-  const view=await data.refresh();
-  const goal=[...view.running,...view.needsYou,...view.drafts,...view.recent,...view.history].find(item=>item.id===intake.id);
+  assert.equal((await data.refresh(undefined,undefined,{mode:'both'})).history[0]?.step,'Status unavailable');
+  listed=[runId];
+  const view=await data.refresh(undefined,undefined,{mode:'both'});
+  const [goal]=view.running;
+  assert.equal(goal?.id,intake.id);
   assert.equal(goal?.state,'unknown');
-  assert.equal(goal?.step,'Status unavailable');
+  assert.equal(goal?.step,'Reading its status');
   assert.equal(goal?.reason,`The workflow for run ${runId} has not been read yet.`);
+  assert.deepEqual([view.history,view.recent].map(goals=>goals.map(({id})=>id)),[[],[]]);
+  // The watcher neither ends such a goal nor trusts its missing holds.
+  const observed=watchObservation(view);
+  assert.deepEqual([observed.active,observed.uncertain,observed.candidates.filter(({event})=>event.goal)],[[intake.id],[intake.id],[]]);
+  // The page lists it once, as a request and not as a ticket that waits for its turn.
+  const board=nowBoard(view,projectBlocks(view));
+  assert.deepEqual(board.filter(({rows})=>rows.length).map(({id,rows})=>[id,rows.map(row=>row.currentStep)]),[['running',['Reading its status']]]);
+  const graph=projectGraph(view,'p');
+  assert.deepEqual(graph.blocks.flatMap(block=>block.open.map(node=>[node.kind,node.word])),[['unknown','Unknown']]);
+  assert.deepEqual(graph.lines.filter(line=>line.kind!=='queued'),[]);
+  // A run that Temporal does not list stays where it was.
+  listed=[];
+  const gone=await data.refresh(undefined,undefined,{mode:'both'});
+  assert.deepEqual(gone.running,[]);
+  assert.equal(gone.history[0]?.step,'Status unavailable');
 });
 
 test('694 an admitted goal with a run but no report is unknown with a reason, not Starting',()=>{
@@ -9040,6 +9115,9 @@ test('694 an admitted goal with a run but no report is unknown with a reason, no
   assert.equal(unread.step,'Status unavailable');
   assert.equal(unread.reason,'The workflow status could not be read.');
   assert.equal(goalView({...facts,unavailableReason:undefined}).step,'Starting');
+  // Nothing is known about the tickets of a run that has not been read yet, so they do not read as stopped (#1100).
+  const [ticket]=goalView({...facts,unread:true,outcomes:[outcome({events:[]})]}).outcomes;
+  assert.deepEqual([ticket!.state,ticket!.step],['queued','Reading its status']);
 });
 
 test('cost budget banners produce one watcher event per scope and UTC day',t=>{
@@ -9150,44 +9228,6 @@ test('the dashboard shows partly unknown spend on a cost hold',t=>{
  const view=structuredClone(fixtureStates(Date.parse(at)).running!);
  view.banners=costBanners(ledger,state,at);
  assert.match(view.banners.join(' '),/Goal goal is held.*10 tokens recorded.*partly unknown usage/);
-});
-
-test('the dashboard shows the new session prompt under its own held goal',async t=>{
- const state=mkdtempSync(join(tmpdir(),'crucible-session-budget-'));
- const {repo}=fixtureGit(state),store=new FactoryStore(join(state,'factory.sqlite'));
- t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
- for(const [name,value] of Object.entries({COPILOT_HOME:join(state,'copilot'),CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY:state,
-  CRUCIBLE_CONFIG:join(state,'global.json')})){
-  const previous=process.env[name];process.env[name]=value;
-  t.after(()=>{if(previous===undefined)delete process.env[name];else process.env[name]=previous;});
- }
- const configFile=join(repo,'crucible.json');
- writeFileSync(configFile,JSON.stringify({costBudgets:{goal:{tokens:10}}}));
- store.registerProject({id:'sample',repo,target:'main',checks:[],configFile});
- const owner={pid:process.pid,identity:processIdentity(process.pid)!,token:randomUUID()},session=randomUUID();
- const previous=store.createNativeIntake('sample',{owner,session});
- const path=join(state,'binding.json');
- const binding:NativeBinding={state,project:'sample',intake:previous.id,session,...owner,bootstrap:nativeBootstrap};
- writeFileSync(path,JSON.stringify(binding));
- const factory=openNativeFactory(path);
- try{
-  const meter=nativeForegroundMeter(factory,path),sessionId=randomUUID(),prompt='Plan an independent report';
-  assert.equal(meter.submit({sessionId,cwd:repo,prompt}),undefined);
-  const journal=nativeWorkerJournalPath(sessionId);
-  mkdirSync(dirname(journal),{recursive:true});
-  writeFileSync(journal,JSON.stringify({type:'session.usage_record',data:{usage:{apiCallId:'first',
-   model:'gpt-6-luna',inputTokens:8,outputTokens:2,cacheReadTokens:0,cacheWriteTokens:0}}})+'\n');
-  finishNativeForegroundTurn(path,owner.token);
-  assert.equal(meter.submit({sessionId,cwd:repo,prompt:'Continue'})?.decision,'block');
-  const id=factory.binding().intake,data=new DashboardData(state,'http://127.0.0.1:1');
-  try{
-   const view=await data.refresh(undefined,undefined,{mode:'publish',readOnly:true});
-   const goals=[...view.running,...view.needsYou,...view.drafts,...view.recent,...view.history];
-   assert.equal(goals.find(goal=>goal.id===id)?.title,prompt);
-   assert.ok(view.banners.some(banner=>banner.includes(`Goal ${id} is held`)));
-   assert.ok(view.banners.every(banner=>!banner.includes(`Goal ${previous.id} is held`)));
-  }finally{data.close();}
- }finally{factory.close();}
 });
 
 test('the dashboard reports a daily hold on the day a follow-up spends its budget',t=>{

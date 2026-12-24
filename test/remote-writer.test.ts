@@ -115,6 +115,9 @@ test('prepares an isolated run branch with a standalone Claude hook', async t =>
     const result = hook('Bash', {command});
     assert.equal(result.status, 0, result.stderr);
   }
+  // The writer can end its own hung command: Claude Code loads the deferred TaskStop through ToolSearch.
+  assert.equal(hook('ToolSearch', {query: 'select:TaskStop'}).status, 0);
+  assert.equal(hook('TaskStop', {task_id: 'biqxqavvh'}).status, 0);
   const search = hook('Glob', {pattern: '**/*.txt'});
   assert.equal(search.status, 0, search.stderr);
   denial(hook('Glob', {pattern: '../*.txt'}));
@@ -162,6 +165,9 @@ test('a Copilot run installs the guard as a cloud agent hook and takes the resul
   assert.match(search.stderr, /scoped search instead/);
   assert.equal(JSON.parse(search.stdout).permissionDecision, 'deny');
   allowed(hook('report_progress', {commitMessage: 'Progress', prDescription: '- [x] done'}));
+  allowed(hook('read_bash', {shellId: '1', delay: 30}));
+  allowed(hook('stop_bash', {shellId: '1'}));
+  denied(hook('write_bash', {shellId: '1', input: 'npm run unconfigured{enter}'}));
   denied(hook('github-mcp-server-get_file_contents', {owner: 'o', repo: 'r', path: 'x'}));
 
   // Copilot branches from the run branch and pushes its own pull request branch.

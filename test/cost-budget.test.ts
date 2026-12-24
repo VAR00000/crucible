@@ -446,6 +446,10 @@ test('a planning turn names the goal budget, the spend so far and what to do whe
  // The planning turn of every backend carries it under "This turn".
  const turn=copilotIntakeCommand(intake,store.project('sample'),undefined,undefined,store).stdin!;
  assert.ok(turn.split('\n\nPinned methods:')[0]!.includes(line));
+ // A queued turn starts only once its budget has room again, so it does not tell the owner to raise a limit that they raised (#1121).
+ writeFileSync(projectFile,JSON.stringify({costBudgets:{goal:{tokens:100_000}}}));
+ assert.match(copilotIntakeCommand(intake,store.project('sample'),undefined,undefined,store).stdin!,/it has used 120,000 tokens so far\. These amounts are from when the request came in\..*do not report it as used up\./);
+ assert.doesNotMatch(planningBudgetLine(store,intake)!,/when the request came in/,'a live chat reads the amounts as they are now');
 });
 
 test('a removed project takes the warnings of its own goals along, and its spend stays in the totals (#1093)',t=>{

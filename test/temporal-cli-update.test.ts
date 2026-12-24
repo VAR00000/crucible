@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
-function runUpdate(t: TestContext, failure: 'none' | 'cleanup' | 'download-twice' | 'download-and-cleanup' = 'none') {
+function runUpdate(t: TestContext, failure: 'none' | 'cleanup' | 'download-twice' | 'download-and-cleanup' = 'none', steps = ['temporal-cli']) {
   const root = mkdtempSync(join(tmpdir(), 'hf-cli-update-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const scratch = join(root, 'scratch');
@@ -29,6 +29,7 @@ function runUpdate(t: TestContext, failure: 'none' | 'cleanup' | 'download-twice
     const stubs = new Map([
       ['../deploy/temporal/compose-service.mjs', 'export const updateTemporalDeployment = () => { throw Error("Unexpected deployment"); }'],
       ['../src/platform/state-home.ts', 'export const factoryHome = () => { throw Error("Unexpected state access"); }'],
+      ['../src/platform/installation-profile.ts', 'export const readInstallation = () => undefined;'],
       ['../src/platform/upstream-pins.ts', 'export const readUpstreamPins = () => ({temporalCli: {version: "1.10.0", sha256: {}}});'],
       ['../src/agents/herdr-core-fixture.ts', 'export const installHerdrCoreFixture = () => { throw Error("Unexpected Herdr Core install"); }'],
       ['../src/memory/codebase-memory.ts', 'export const windowsTar = () => "mock-tar", updateCodebaseMemory = () => { throw Error("Unexpected install"); }'],
@@ -62,7 +63,7 @@ function runUpdate(t: TestContext, failure: 'none' | 'cleanup' | 'download-twice
     };
     syncBuiltinESMExports();
     await import(pathToFileURL(process.argv[1]).href);
-  `, script, 'temporal-cli'], { encoding: 'utf8', windowsHide: true,
+  `, script, ...steps], { encoding: 'utf8', windowsHide: true,
     env: { ...process.env, TEMP: scratch, TMP: scratch, TMPDIR: scratch,
       HF_TEST_CLI_UPDATE_FAIL: failure } });
   assert.ifError(run.error);
@@ -101,4 +102,17 @@ test('Temporal CLI update reports the download error and exhausted cleanup error
   assert.equal(run.status, 1, run.stderr);
   assert.match(run.stderr, /fixture checksum failed/);
   assert.match(run.stderr, /EBUSY: fixture directory is locked/);
+});
+
+test('a plain npm run update runs no npm command, which would rewrite the lock file (#1136)', t => {
+  const { run } = runUpdate(t, 'none', []);
+  assert.match(run.stdout, /Update finished with failures: Temporal images and services, Codebase Memory, Herdr Core test fixture\n/,
+    'the stand-ins of every step but the Temporal CLI refuse to run');
+  assert.doesNotMatch(run.stdout + run.stderr, /npm/);
+});
+
+test('npm run update refuses a step it does not have', t => {
+  const { run } = runUpdate(t, 'none', ['temporal-cli', 'npm']);
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stderr, /no step npm/);
 });

@@ -1,4 +1,5 @@
 import type {ProviderUsage} from './provider-usage.ts';
+import {copilotHold,type CopilotFailure,type ProviderHold} from './claude-worker.ts';
 import {existsSync,openSync,closeSync,fstatSync,readSync,writeSync,statSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {homedir} from 'node:os';
@@ -37,6 +38,8 @@ export class NativeWorkerJournal {
   sessionInfo:{session:string;path:string;version?:string;cwd?:string}|undefined;
   complete=false;
   error:string|undefined;
+  /** The wait that the session's error asks for, when it is a limit or a lost connection. */
+  hold:ProviderHold|undefined;
   get assignmentStarted():boolean{return this.requested;}
   get completionSource():ObservedNativeJournal|undefined{
     const path=nativeWorkerJournalPath(this.session);
@@ -51,7 +54,9 @@ export class NativeWorkerJournal {
       const file=nativeWorkerJournalPath(session),length=statSync(file).size;this.replaying=true;
       while(this.offset<length){const before=this.offset;this.capture();if(this.offset<=before)throw Error('Retained native worker journal is unavailable; attachment made no progress');}
       if(!this.identified||this.partial||this.decoder.end()||statSync(file).size!==length)throw Error('Retained native worker journal is incomplete or changed during attachment');
-      this.replaying=false;this.requested=false;this.finalAnswer=false;this.complete=false;this.error=undefined;
+      this.replaying=false;this.requested=false;this.finalAnswer=false;this.complete=false;this.error=undefined;this.hold=undefined;
+      // The agents of the process that ended run no more. One that gets a new message counts again.
+      this.children.clear();this.initialChildTurns.clear();
     }
   }
 
@@ -133,7 +138,7 @@ export class NativeWorkerJournal {
           this.finalAnswer=!event.data?.toolRequests?.length&&typeof event.data?.content==='string'&&!!event.data.content.trim();
         }
         if(event.type==='assistant.turn_end'&&this.requested&&this.finalAnswer&&!this.children.size)this.complete=true;
-        if(event.type==='session.error')this.error=String(event.data?.message??'Native session error');
+        if(event.type==='session.error'){this.error=String(event.data?.message??'Native session error');this.hold=copilotHold((event.data??{}) as CopilotFailure);}
       }
     }finally{closeSync(fd);}
   }

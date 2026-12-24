@@ -245,17 +245,30 @@ export function needChats(view) {
   return known ? [...seen.values()] : undefined;
 }
 /**
- * Where the owner answers (#977): the backend and name of each superagent chat that holds it, or that no chat is connected and how to
- * connect one, or just the chat when superagent state could not be read (chats undefined). `h` builds the element, so both layouts and the tests share the words.
+ * Where the owner answers (#977): the backend and name of each superagent chat that holds it, or that no chat is connected for `projects`
+ * and how to connect one, or just the chat when superagent state could not be read (chats undefined). `brief` leaves out how to connect.
+ * `h` builds the element, so both layouts and the tests share the words.
  */
-export function answerWhere(h, chats) {
+export function answerWhere(h, chats, projects=[], brief=false) {
   // Unread superagent state is not "none connected".
   if (chats===undefined) return h('p',{class:'answer-where','data-chat':'unknown'},'Answer in your superagent chat.');
   const held = list(chats).filter(chat=>chat?.session);
-  if (!held.length) return h('p',{class:'answer-where','data-chat':'none'},'No superagent chat connected. Connect one from your chat with ',
-    h('code',null,connectCommand),', then answer there.');
+  // A chat of another project may be connected, so "none" names the projects it speaks of (#1107).
+  const none = 'No superagent chat connected'+(projects.length?' for '+[...new Set(projects)].join(' or '):'')+'.';
+  if (!held.length) return h('p',{class:'answer-where','data-chat':'none'},...brief?[none]:[none+' Connect one from your chat with ',
+    h('code',null,connectCommand),', then answer there.']);
   const names = [...new Set(held.map(chat=>(chatTools[chat.tool]??'Superagent')+' chat “'+chat.session+'”'))];
   return h('p',{class:'answer-where','data-chat':'connected'},'Answer in your superagent chat: '+names.join(' or ')+'.');
+}
+/**
+ * Where the rows under Needs you are answered: `shared` when one sentence is true for all of them, otherwise a place for each row,
+ * because every project can have its own superagent (#1123). A row that asks nothing, such as a paused goal, names no chat.
+ */
+export function answerPlaces(items) {
+  const rows = items.map(row=>({chats:needChats({needsYou:[row.goal]}),projects:[row.projectName??row.project]}));
+  const known = rows.filter(row=>row.chats);
+  if (new Set(known.map(row=>JSON.stringify(row.chats))).size>1) return {rows};
+  return {...rows.length?{shared:{chats:known[0]?.chats,projects:known.flatMap(row=>row.projects)}}:{},rows:[]};
 }
 
 /**
@@ -664,7 +677,7 @@ function ticketBucket(outcome, card, workerRecoveryNeedsOwner) {
   if (phase==='needs-owner' || outcome.needsOwner || card?.attention ||
       outcome.approval || /waiting for your approval|waiting at a terminal prompt|^Waiting: Command approval needed\b/i.test(outcome.step)) return 'needs';
   if (phase==='external-wait') {
-    return /^(Waiting for provider limit|Waiting for the provider connection|Waiting for CI|Leaving joint integration)\b/i.test(outcome.step) ? active : 'queued';
+    return /^((Final review )?waiting for (provider limit|the provider connection)|Waiting for CI|Leaving joint integration)\b/i.test(outcome.step) ? active : 'queued';
   }
   return active;
 }
@@ -888,8 +901,8 @@ function nowRows(snapshot,blocks,trackers,now) {
   const stallIds=new Set(stalls.map(stall=>stall.id));
   const stalled=(goal,outcome)=>stalls.some(stall=>stall.goal===goal.id&&stall.outcome===outcome?.key);
   const working=new Map();
-  const running=(goal,outcome,live)=>{
-    const row=queueRow(goal,outcome,live);
+  const running=(goal,outcome,live,chip)=>{
+    const row={...queueRow(goal,outcome,live),...(chip?{chip}:{})};
     // A ticket already listed under Needs you is the owner's, not part of the goal's work in progress.
     if(results.has(row.id))return;
     const since=row.since??outcome?.since??goal.since??goal.startedAt;
@@ -912,8 +925,11 @@ function nowRows(snapshot,blocks,trackers,now) {
     live.set(goal.id,new Map(work.map(row=>[row.outcome?.key,row])));
     if(goal.actions.includes('resume')){
       const item=goal.outcomes.length===1?goal.outcomes[0]:undefined;
-      add({...queueRow(goal,item),chip:{label:'Paused',tone:'waiting'}},'needs');
-    }else if(goal.state==='planning'||!goal.outcomes.length||
+      const chip={label:'Paused',tone:'waiting'};
+      // A pause by itself asks nothing of the owner, who chose it (#1035).
+      if(goal.needsYou)add({...queueRow(goal,item),chip},'needs');
+      else running(goal,item,undefined,chip);
+    }else if(['planning','unknown'].includes(goal.state)||!goal.outcomes.length||
       goal.finalReview?.state==='running'&&!goal.outcomes.some(outcome=>/^Final review\b/i.test(outcome.step))){
       running(goal,undefined,work.find(row=>!row.outcome));
     }
@@ -930,7 +946,7 @@ function nowRows(snapshot,blocks,trackers,now) {
       if(age>=0&&age<=86400_000) add({...queueRow(goal,outcome),updated},'delivered');
     }else if(goal.active&&(bucket==='running'||bucket==='queued'&&phase==='external-wait'||stalled(goal,outcome))&&phase!=='paused'){
       running(goal,outcome,live.get(goal.id)?.get(outcome.key));
-    }else if(goal.active&&['not-started','waits-for-ticket'].includes(phase)&&!outcome.ticket?.closed){
+    }else if(goal.active&&goal.state!=='unknown'&&['not-started','waits-for-ticket'].includes(phase)&&!outcome.ticket?.closed){
       add(queueRow(goal,outcome),'queued');
     }
   }
@@ -1132,18 +1148,6 @@ export function splitProgress(goal) {
       .filter(([state])=>count(state)).map(([state,word])=>count(state)+' '+word)].join(' · ');
 }
 
-export function machineLeaseRow(view) {
-  const leases=view?.machineLeases;
-  if(!leases)return [];
-  const item=(state,lease,date,reason)=>({
-    label:`${state} · ${lease.kind}${lease.exclusive?' (exclusive)':''} · ${lease.work?'Crucible ':''}PID ${lease.pid}${reason?' · '+reason:''}`,
-    since:date,
-  });
-  return [...leases.held.map(lease=>item('Held',lease,lease.acquiredAt)),
-    ...leases.waiting.map(lease=>item('Waiting',lease,lease.requestedAt,lease.waitReason)),
-    ...(leases.expired??[]).map(lease=>item('Expired',lease,lease.expiredAt,lease.expiryReason))];
-}
-
 export function dashboardSnapshot(snapshot) {
   for (const goal of dashboardGoals(snapshot)) {
     if (!Array.isArray(goal.outcomes)) Object.assign(goal,{outcomes:[],detailsUnavailable:true});
@@ -1201,8 +1205,9 @@ function graphDot(entry, open) {
   if (kind==='needs' && word==='Paused') kind = 'paused';
   if (phase==='open') word = 'Open again';
   if (['Superseded','Report ready'].includes(word)) kind = 'over';
-  if (!open && goal && !['done','queued','over'].includes(kind)) {
-    if (goal.state==='unknown') [kind,word] = ['unknown',DOTS.unknown.word];
+  const unknown = goal?.state==='unknown';
+  if ((!open||unknown) && goal && !['done','queued','over'].includes(kind)) {
+    if (unknown) [kind,word] = ['unknown',DOTS.unknown.word];
     else {
       // Nothing runs or waits for the owner once the request ended.
       kind = 'stopped';
@@ -1225,7 +1230,7 @@ function requestDot(goal, tickets, isOpen) {
   if (!card && open.length) return;
   const shown = goalStatus(goal,card);
   const kind = !isOpen ? goal.state==='unknown'?'unknown':'stopped' : card ? card.answered?'wait':'needs' :
-    list(goal.actions).includes('resume') ? 'paused' : shown.ownerStep ? 'needs' : {planning:'running',running:'running',waiting:'wait',question:'needs',blocked:'needs'}[goal.state] ?? 'next';
+    list(goal.actions).includes('resume') ? 'paused' : shown.ownerStep ? 'needs' : {planning:'running',running:'running',waiting:'wait',question:'needs',blocked:'needs',unknown:'unknown'}[goal.state] ?? 'next';
   const word = kind==='needs' ? DOTS.needs.word : !isOpen||goal.state==='planning'||kind==='next' ? shown.label : DOTS[kind].word;
   const step = text(goal.step), name = !tickets.length ? text(goal.title)??detailsUnavailable : /final review|publication/i.test(step??'') ? step : 'The whole request';
   return {key:'request:'+goal.id,request:true,kind,word,label:'Request',name,active:ACTIVE.has(kind),ready:false,stage:0,before:[],after:[],

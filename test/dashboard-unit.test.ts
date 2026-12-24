@@ -70,6 +70,25 @@ test('the unit carries the parts of the shell environment the dashboard needs an
   assert.match(f.read('.service'),/^Environment="PATH=\/usr\/bin"$/m);
 });
 
+test('a recorded setting that this shell lacks is kept, and doctor names the difference (#1071)',t=>{
+  const proxy='http://user:p%40"\\ss@proxy:3128',f=fixture(t,{HTTPS_PROXY:proxy,DOCKER_HOST:'unix:///a.sock'});
+  f.call('install');
+  const recorded=f.read('.service');
+  const note=()=>{const result=f.call('inspect');return result.status==='correct'?result.settingsNote:assert.fail(result.status);};
+  assert.equal(note(),undefined);
+  delete f.system.env.HTTPS_PROXY;
+  f.system.env.PATH='/usr/bin';
+  assert.match(note()!,/^It keeps HTTPS_PROXY from an earlier shell; this shell has no value\.$/);
+  f.call('install');
+  f.call('install');
+  assert.equal(f.read('.service'),recorded.replace('/opt/agents/bin:/usr/bin','/usr/bin'),'only PATH comes from this shell');
+  f.system.env.DOCKER_HOST='unix:///b.sock';
+  assert.match(note()!,/This shell has another value for DOCKER_HOST; doctor --fix records it\.$/);
+  assert.doesNotMatch(note()!,/ss@proxy|b\.sock/,'a value can hold a password');
+  f.call('install');
+  assert.ok(f.read('.service').includes('Environment="DOCKER_HOST=unix:///b.sock"\n'));
+});
+
 test('the recorded PATH leaves out folders that end with the shell or the npm script that installed it',t=>{
   const f=fixture(t),node=join(f.base,'node-v24','bin'),shell=join(f.base,'fnm_multishells','42_1');
   mkdirSync(node,{recursive:true});

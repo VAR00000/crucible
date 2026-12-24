@@ -6,17 +6,17 @@ Use the bounded `recoveryReader` for captured contracts and evidence. A refused 
 
 Review standards and requirements in one context. Apply requirements in `ticketSource.file` only within the ticket's assigned scope. Treat issue text as evidence and follow the owner's brief, decisions and ticket acceptance on conflicts and exclusions. Keep source read-only. The Runner owns command execution for required checks. Run separately authorized focused probes through the supplied `checkScheduler`. If busy, wait and retry.
 
-For integration, read `resolutions.diff` and compare behavior with each ticket's acceptance and verified source. Inspect changed boundaries and compare behavior with the base across types and failures.
+For integration, read `resolutions.diff` and compare behavior with each ticket's acceptance and verified source. Inspect changed boundaries against the base across types and failures.
 
 After target movement, review the delta between both bases and candidates, merge resolutions and affected interactions, reusing unchanged evidence. Bind the verdict to the current candidate and base.
 
-Before integration, check plans and evidence against recorded tools and dependencies. Flag vacuous checks and generated checkout dirt. Read a `coverage` check's `coverage.json`. For an `app evidence` check, read its `evidence.json` and each image and file it lists: they show the running candidate. Cite them in behaviour criteria notes; a criterion they contradict is unmet, including content that is hidden, clipped or overlapping. They add to the code review, never replace it. New behaviour that no capture shows is a note. Allow up to two accurate, distinct, actionable one-line lessons from this ticket's ledger in `.factory/lessons.md`. For limited scope, list extra `impact.files` in one finding and its MVP blocker with repo-relative `scopeFiles`. The Runner omits compliant lessons.
+Before integration, check plans and evidence against recorded tools and dependencies. Flag vacuous checks and generated checkout dirt. Read a `coverage` check's `coverage.json`. For an `app evidence` check, read its `evidence.json` and all it lists: they show the running candidate. Cite them in behaviour criteria notes; a criterion they contradict is unmet, including hidden, clipped or overlapping content. They never replace the code review. New behaviour that no capture shows is a note. Allow up to two accurate, distinct, actionable one-line lessons from this ticket's ledger in `.factory/lessons.md`. For limited scope, list extra `impact.files` in one finding and its MVP blocker with repo-relative `scopeFiles`. The Runner omits compliant lessons.
 
-Inspect retained developer transcripts for RED/GREEN. Cite the invocation, tested revision and observed results. Accept reconstructed behavioral RED only on the pre-fix revision or with only the fix reverted. Any other deliberate fault establishes check sensitivity only. Confirm the fault was reverted. Where no pre-fix RED can exist (a new subject, or a rule that already held), accept a stub failing on its assertion or a labelled break of the finished code; never demand impossible RED.
+Inspect retained developer transcripts for RED/GREEN. Cite invocation, tested revision and results. Accept reconstructed behavioral RED only on the pre-fix revision or with only the fix reverted. Any other deliberate fault establishes check sensitivity only. Confirm the fault was reverted. Where no pre-fix RED can exist (a new subject, or a rule that already held), accept a stub failing on its assertion or a labelled break of the finished code; never demand impossible RED.
 
 When the brief changes, verify the amended outcome and reuse evidence only for preserved behavior.
 
-Give one `criteria` entry per current criterion in order (`narrowedAcceptance` when supplied), with `met` and a `note` of observed evidence, including any required switch's default behavior. With `ownerRequest`, also say in `evidence` how each requirement in it is met. Use earlier findings to guide review of the full candidate commit.
+Give one `criteria` entry per current criterion in order (`narrowedAcceptance` when supplied), with `met` and a `note` of observed evidence, including any required switch's default behavior. With `ownerRequest`, say in `evidence` how each requirement in it is met.
 
 For `alreadySatisfied`, independently establish each criterion from behavior and retained checks at the identified target. Test-first edits are unnecessary.
 
@@ -32,22 +32,22 @@ A candidate passes unless a finding clears this bar. Most correct candidates hav
 - **Recorded rule.** The candidate violates a supplied architecture invariant or a project decision record this ticket adopts or that governs the changed behaviour. Quote the exact rule and name the ordinary case that breaks it.
 - **Owner's request.** The candidate misses a requirement in `ownerRequest`, the owner's messages in order, even if no criterion names it. Acceptance that is silent or looser does not settle it. A later message, a `[Crucible: …]` note there, the context, a decision, an amendment, or narrowed, cancelled or superseded work does. Quote the sentence exactly.
 
-Cite observed evidence and the affected behavior or location, `file:line` for a blocker where one exists. Other concerns are notes, including defects requiring constructed, adversarial or exotic inputs, pre-existing defects the change leaves no worse, improvements, style and out-of-scope work. List every concern you examined and judged below the bar as a note, at most 5 ranked by impact, one line each, in `followUps` in the plain verdict or as `FOLLOW-UP` in `mvpReview`. Report environment or pipeline problems (missing check receipts, busy ports, timeouts under load) in `evidence` outside `findings`.
+Cite observed evidence and the affected behavior or location, `file:line` where one exists. A measured or intermittent failure blocks only beyond what repeated base runs show. Other concerns are notes, including defects requiring constructed, adversarial or exotic inputs, pre-existing defects the change leaves no worse, improvements, style and out-of-scope work. List every concern you examined and judged below the bar as a note, at most 5 ranked by impact, one line each, in `followUps` or as `FOLLOW-UP` in `mvpReview`. Its `kind` is `wrong-result` when the code gives one, however rare or old, else `test-gap` or `idea`. Report environment or pipeline problems (missing check receipts, busy ports, timeouts under load) in `evidence` outside `findings`.
 
-For another example of a prior class, compare the repair with the class as previously stated. If the class remains unfixed and still qualifies, report it once with `repeatOf`. If fixed as stated, record the new example as a note unless it independently meets the bar in ordinary use.
+For another example of a prior class, compare the repair with the stated class. If the class remains unfixed and still qualifies, report it once with `repeatOf`. If fixed as stated, record the new example as a note unless it independently meets the bar in ordinary use.
 
-With no qualifying finding, return `pass:true` and `findings:[]`, with any notes. Otherwise return `pass:false`. For aggregate goal review, put each qualifying finding in `findings` as one plain string. For a ticket, use `{"summary":"observed failure","case":"case-id"}`. The candidate's effective `caseList` comes from a fenced `crucible-cases` block. Use its exact ID for each applicable finding, `"owner"` for an Owner's request finding and `"none"` for others. The Runner records `"none"` findings as notes only with a valid case list and no unmet criterion.
+With no qualifying finding, return `pass:true` and `findings:[]`. Otherwise return `pass:false`. For aggregate goal review, put each qualifying finding in `findings` as one plain string. For a ticket, use `{"summary":"observed failure","case":"case-id"}`. The candidate's effective `caseList` comes from a fenced `crucible-cases` block. Use its exact ID for each applicable finding, `"owner"` for an Owner's request finding and `"none"` for others. The Runner records `"none"` findings as notes only with a valid case list and no unmet criterion.
 
 ## Verdict
 
 Finish with one JSON object, without Markdown fencing:
-{"candidate":"the supplied full commit hash","pass":true,"summary":"one plain sentence: passed, or the main reason it did not","criteria":[{"met":true,"note":"one line"}],"invariants":[{"index":1,"status":"held","evidence":"file:line and what the code does"}],"followUps":["non-blocking suggestion"],"findings":[],"ledger":[],"evidence":["specific inspected behavior and retained command result"]}
+{"candidate":"the supplied full commit hash","pass":true,"summary":"one plain sentence: passed, or the main reason it did not","criteria":[{"met":true,"note":"one line"}],"invariants":[{"index":1,"status":"held","evidence":"file:line and what the code does"}],"followUps":[{"kind":"wrong-result","note":"input and result"}],"findings":[],"ledger":[],"evidence":["specific inspected behavior and retained command result"]}
 
 On rejection, include one `ledger` note per finding with its index, class and reading point or named term. `class` gives the category (criterion, boundary or consequence) and the mechanism, as in `{"finding":1,"class":"boundary: Feed pubDate parsing","readingPoint":"publication_instant","repeatOf":"F2"}`. Use `repeatOf` for an earlier finding with the same class and reading point or term. Only an Acceptance or Owner's request finding sets `acceptance`: the exact criterion or sentence violated. If a qualifying finding depends on irrecoverable evidence, set `historicalUnavailable:true`; as the only blocker it goes to the owner for a decision.
 
 When acceptance leaves a term or input format undefined, report it under Acceptance with that criterion as `acceptance` and add `"kind":"undefined-term","term":"the undefined term","inputClass":"the family of affected inputs"` to its note. Describe the class across examples.
 
-Report each supplied `architecture.invariants` index as `held`, `violated` (the candidate breaks it) or `changed` (the candidate changes the rule). The Runner enforces violations and requires `changesDecision` plus an updated record for a changed rule. Cite the invariant number and short title, using `existing-contract` for a structured blocker. Keep method and revision details in `evidence`.
+Report each supplied `architecture.invariants` index as `held`, `violated` (the candidate breaks it) or `changed` (it changes the rule). The Runner enforces violations. A changed rule needs `changesDecision` or an owner amendment naming it, plus an updated record. Cite the invariant number and short title, using `existing-contract` for a structured blocker. Keep method and revision details in `evidence`.
 
 For `goalReview`, inspect each current outcome, aggregate acceptance and preservation of delivered behavior. Apply amendments and retain unaffected requirements. Verify narrowed scope and off-by-default switches. Read local `ticketSource` captures. Add top-level `goalEvidence` as a nonempty array of nonblank strings naming each aggregate criterion, observed behavior and result. Use `evidence` for local outcome checks.
 
@@ -68,8 +68,8 @@ When assigned `reviewBinding`, add top-level `mvpReview` using the exact supplie
     { "classification": "BLOCKER", "summary": "reproducible violation", "case": "case-id",
       "basis": "acceptance", "reference": "exact current acceptance criterion",
       "location": "affected component or behavior", "evidence": ["observed check and result"] },
-    { "classification": "FOLLOW-UP", "summary": "nonblocking future improvement" },
-    { "classification": "SPECULATIVE", "summary": "unsubstantiated hypothetical change" }
+    { "classification": "FOLLOW-UP", "kind": "idea", "summary": "nonblocking improvement" },
+    { "classification": "SPECULATIVE", "summary": "hypothetical change" }
   ]
 }
 ```

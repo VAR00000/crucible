@@ -32,6 +32,12 @@ test('selectTests keeps dashboard, harness and workflow coverage and lists uncer
   assert.deepEqual(unmapped,['package.json','src/unknown.ts']);
 });
 
+test('a changed document selects the test of its links and subject',()=>{
+  const {selected,unmapped}=selectTests(['test/docs.test.ts'],()=>'',['docs/guide.md','docs/changes/entry.md','test/fixtures/shop/README.md']);
+  assert.deepEqual(selected,new Map([['test/docs.test.ts',new Set(['links and subject of docs/guide.md'])]]));
+  assert.deepEqual(unmapped,[]);
+});
+
 test('test:changed dry run records the revision pair and why each path triggers the complete suite',t=>{
   const repo=mkdtempSync(join(tmpdir(),'hf-test-changed-'));
   t.after(()=>rmSync(repo,{recursive:true,force:true}));

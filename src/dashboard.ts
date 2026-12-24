@@ -181,6 +181,8 @@ function advanceWatch(view?:DashboardView,problem?:string) {
     if(!pendingObservations.length)watcherOverflow=false;
     watcher.queue.tickSuperagent();
     watcher.queue.syncLog();
+    // Right before the messages go out, so that each of them is written after the updates it names.
+    watcher.queue.noteUpdates();
     void watcher.delivery.pump().catch(failed);
     void watcher.reopener.look().catch(error=>{if(!watcherStopping)log('chat-reopen-error',{stack:errorStack(error)});});
     advanceNotifications(watcher.queue);

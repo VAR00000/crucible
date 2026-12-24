@@ -11,7 +11,8 @@ import {CodexRoleEvents} from '../src/agents/codex-role-events.ts';
 import {GitDelivery} from '../src/project/git.ts';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import {readBackendConfiguration,resolveNarrowingRounds,type BackendSelection} from '../src/agents/backend-config.ts';
-import {evaluateMvpHook,readMvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {readMvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {evaluateMvpHook} from './read-guard-fixture.ts';
 import {prepareMvpHooks} from '../src/guard/mvp-native-hooks.ts';
 import type {TriageContext} from '../src/checks/orchestrator-triage.ts';
 import {loadProject} from '../src/project/project.ts';
@@ -19,7 +20,6 @@ import {readGoalTicketCheck,recordGoalTicketChecks} from '../src/temporal/goal-p
 // @ts-expect-error The activities are plain JavaScript.
 import {prepareOrchestratorTriage,prepareRulingReview,readOrchestratorTriage,readRulingReview} from '../src/temporal/triage-activities.mjs';
 
-process.env.CRUCIBLE_READ_GUARD='enforce';
 
 const ctx:TriageContext={stop:'replan',reason:'Define imported reports',brief:{outcome:'Import reports',acceptance:['Require approval.']},
   ledger:'{"entries":[]}',verdicts:[],autonomy:'conservative',rulings:0,bounded:true};

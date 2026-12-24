@@ -14,7 +14,7 @@ import {HerdrAdapter,type Handle} from '../src/agents/herdr.ts';
 import {serializedCheck,checkWorkspaceKey} from '../src/checks/serialized-check.ts';
 import {inspectWorkerJob,stopOwnedProcess} from '../src/platform/windows-job.ts';
 import {processIdentity} from '../src/platform/process-identity.ts';
-import {nativeLaunchFingerprint,writeNativeLaunch} from '../src/platform/native-launch-environment.ts';
+import {nativeLaunchIdentity,writeNativeLaunch} from '../src/platform/native-launch-environment.ts';
 import {claimFixtureController,prepareFixtureController} from './live/fixture-controller.ts';
 import {FactoryStore} from '../src/store.ts';
 import {assertRunnerNativeEnvironment} from '../src/agents/chat.ts';
@@ -137,10 +137,10 @@ test('an abruptly exited live fixture controller stops its Core worker without s
  const workerId=crypto.randomUUID(),workerDirectory=join(root,'fixture-worker');
  writeFileSync(script,`import {HerdrAdapter} from ${JSON.stringify(new URL('../src/agents/herdr.ts',import.meta.url).href)};
  import {claimFixtureController,prepareFixtureController} from ${JSON.stringify(new URL('./live/fixture-controller.ts',import.meta.url).href)};
- import {nativeLaunchFingerprint} from ${JSON.stringify(new URL('../src/platform/native-launch-environment.ts',import.meta.url).href)};
+ import {nativeLaunchIdentity} from ${JSON.stringify(new URL('../src/platform/native-launch-environment.ts',import.meta.url).href)};
  import {writeFileSync} from 'node:fs';
- const root=${JSON.stringify(root)},control=${JSON.stringify(control)},launchFingerprint=nativeLaunchFingerprint(),claim=prepareFixtureController(root,control);claimFixtureController(claim);const workerFingerprint=nativeLaunchFingerprint(claim.environment);
- if(nativeLaunchFingerprint()!==launchFingerprint)throw Error('Fixture controller changed the native launch environment');
+ const root=${JSON.stringify(root)},control=${JSON.stringify(control)},launchFingerprint=nativeLaunchIdentity().nativeEnvironment,claim=prepareFixtureController(root,control);claimFixtureController(claim);const workerFingerprint=nativeLaunchIdentity(claim.environment).nativeEnvironment;
+ if(nativeLaunchIdentity().nativeEnvironment!==launchFingerprint)throw Error('Fixture controller changed the native launch environment');
  const handle=await new HerdrAdapter(${JSON.stringify(core)},claim.environment).launch({id:${JSON.stringify(workerId)},directory:${JSON.stringify(workerDirectory)},
   cwd:${JSON.stringify(workspace)},executable:process.execPath,args:['-e',${JSON.stringify(`setInterval(()=>{},1000)`)}],timeoutMs:0});
  writeFileSync(${JSON.stringify(marker)},JSON.stringify({handle,claim,launchFingerprint,workerFingerprint}));setInterval(()=>{},1000);`);
@@ -160,8 +160,8 @@ test('an abruptly exited live fixture controller stops its Core worker without s
   const watcher=JSON.parse(readFileSync(join(workerDirectory,'check-owner.json'),'utf8'));
   assert.equal(watcher.owner,`${actual.claim.id}|${actual.claim.pid}|${actual.claim.identity}`,'Core must receive the exact controller identity metadata');
   assert.equal(processIdentity(watcher.pid),watcher.identity,'The watcher file must identify its own helper process');
-  assert.equal(actual.launchFingerprint,nativeLaunchFingerprint(env),'The caller native launch environment must remain unchanged');
-  assert.equal(actual.workerFingerprint,nativeLaunchFingerprint({...env,HERDR_FACTORY_CHECK_OWNER:`${actual.claim.id}|${actual.claim.pid}|${actual.claim.identity}`}),
+  assert.equal(actual.launchFingerprint,nativeLaunchIdentity(env).nativeEnvironment,'The caller native launch environment must remain unchanged');
+  assert.equal(actual.workerFingerprint,nativeLaunchIdentity({...env,HERDR_FACTORY_CHECK_OWNER:`${actual.claim.id}|${actual.claim.pid}|${actual.claim.identity}`}).nativeEnvironment,
    'The worker launch fingerprint must bind only the exact controller identity metadata');
   assert.ok(inspectWorkerJob(workerId)>0);
   assert.ok(inspectWorkerJob(unrelatedId)>0,'The unrelated worker must be live before the controller exits');
@@ -232,9 +232,9 @@ test('Runner lease fingerprints the exact controller-bound worker environment',(
  process.env.HERDR_FACTORY_CHECK_OWNER=`${controller.id}|${controller.pid}|${controller.identity}`;
  try{
   const release=store.claimRunner();
-  try{claimFixtureController(controller);assert.equal(nativeLaunchFingerprint(),nativeLaunchFingerprint(controller.environment),
+  try{claimFixtureController(controller);assert.equal(nativeLaunchIdentity().nativeEnvironment,nativeLaunchIdentity(controller.environment).nativeEnvironment,
    'Controller and Runner native launch environments must match');
-   assert.equal(store.runnerOwner()?.nativeEnvironment,nativeLaunchFingerprint(controller.environment),
+   assert.equal(store.runnerOwner()?.nativeEnvironment,nativeLaunchIdentity(controller.environment).nativeEnvironment,
    'The Runner lease must bind the exact controller/MCP worker environment');assertRunnerNativeEnvironment(store);}
   finally{release();}
  }finally{if(previous===undefined)delete process.env.HERDR_FACTORY_CHECK_OWNER;else process.env.HERDR_FACTORY_CHECK_OWNER=previous;store.close();}

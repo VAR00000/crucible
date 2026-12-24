@@ -8,7 +8,8 @@ import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {GitDelivery} from '../../src/project/git.ts';
 import {captureInstructions} from '../../src/contracts/engineering-skills.ts';
-import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
+import {emptyLedger,LEDGER_HEADER,ledgerText,recordRulings} from '../../src/checks/findings-ledger.ts';
 import {serializedCheckShell} from '../../src/checks/serialized-check.ts';
 import {prepareAssignments} from '../../src/temporal/assignments.mjs';
 
@@ -25,6 +26,32 @@ test('a contribution to a throwaway prototype keeps the prototype rule and its o
     assert.match(suppliedAssignment(child.invocation.stdin)?.prototype?.rule??'',/Throwaway prototype/);
     assert.ok(suppliedAssignment(child.review.invocation.stdin)?.prototype,'the contributor\'s Verifier gate applies too');
     assert.ok(child.invocation.mvpArtifactDirectory?.endsWith('artifacts'));
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+// #1156: a contribution was held to a recorded rule its ticket was allowed to change.
+test('a contribution may change the recorded rules its ticket may change, by planning or by the owner while it runs',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-team-rules-')),repo=join(root,'repo');mkdirSync(repo);
+  const git=new GitDelivery();await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Factory Proof');await git.command(repo,'config','user.email','proof@example.invalid');
+  const rules=['**Input order.** Rows keep their input order.','**Plain ids.** Ids are lower case.','**One writer.** Only the store writes.'];
+  writeFileSync(join(repo,'ARCHITECTURE.md'),'# Architecture\n\n## Invariants\n\n'+rules.map((rule,index)=>`${index+1}. ${rule}`).join('\n')+'\n');
+  await git.command(repo,'add','.');await git.command(repo,'commit','-m','baseline');
+  const project={id:'p',repo,target:'main',checks:[]},base=await git.target(project),instructions=captureInstructions(root);
+  const amendment='Change the recorded rule 3: the importer writes too.';
+  const ledger=LEDGER_HEADER+ledgerText(recordRulings(emptyLedger(),[amendment],1,'ticket'))+'\n';
+  const assignment=changesDecision=>ROLE_ASSIGNMENT+JSON.stringify({changesDecision,architecture:{invariants:rules.map((rule,index)=>({index:index+1,rule}))}})+ROLE_EVIDENCE;
+  const contribution=async(stdin,team={})=>{
+    const [child]=await prepareAssignments({id:randomUUID(),cwd:repo,instructions,stdin},
+      {id:'owner',owner:'owner',outcome:'Import rows',acceptance:['Rows imported'],project,directory:join(root,randomUUID()),effect:'change',rolePolicy:1,...team},
+      {base,assignments:[{key:'importer',outcome:'Write the importer',acceptance:['Rows written']}]},
+      [{job:randomUUID(),author:randomUUID(),verifier:randomUUID()}]);
+    return [child.invocation,child.review.invocation].map(role=>suppliedAssignment(role.stdin)?.changesDecision);
+  };
+  try{
+    assert.deepEqual(await contribution(assignment([1])),[[1],[1]],'planned');
+    assert.deepEqual(await contribution(assignment([1])+'\n'+amendment,{ledger}),[[1,3],[1,3]],'planned and amended');
+    assert.deepEqual(await contribution(assignment([])),[undefined,undefined],'nothing is changed without the owner');
+    assert.deepEqual(await contribution(assignment([]),{ledger}),[undefined,undefined],'a number from an earlier run, whose amendment this run lacks, names nothing');
   }finally{rmSync(root,{recursive:true,force:true});}
 });
 

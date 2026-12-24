@@ -3,7 +3,7 @@
 
 import type {DecisionRecord,NarrowingEvidence} from './orchestrator-triage.ts';
 import {verificationCaseList} from './closed-cases.ts';
-import {reviewedAcceptance} from './invariant-verdict.ts';
+import {changedRules,reviewedAcceptance,type Invariant} from './invariant-verdict.ts';
 import {LESSONS_FILE} from './change-impact.ts';
 
 /** `revoked`: a ruling the owner withdrew; it settles nothing and its class counts again. */
@@ -157,6 +157,28 @@ export const FOLLOW_UP_CAP=5;
 export function capFollowUps(notes:readonly string[]):{followUps:string[];dropped:number}{
   const distinct=[...new Set(notes.map(note=>note.trim()).filter(Boolean))];
   return {followUps:distinct.slice(0,FOLLOW_UP_CAP),dropped:Math.max(0,distinct.length-FOLLOW_UP_CAP)};
+}
+
+/** A Verifier's notes as it gave them, with their kind. Older verdicts list plain sentences. */
+export function reviewNotes(value:unknown):{kind?:unknown;note:string}[]{
+  return Array.isArray(value)?value.flatMap(item=>{
+    const {kind,note,summary}=typeof item==='string'?{note:item,kind:undefined,summary:undefined}:(item??{}) as Record<string,unknown>;
+    const text=note??summary;
+    return typeof text==='string'&&text.trim()?[{kind,note:text.trim()}]:[];
+  }):[];
+}
+/** Ends a note that the last review of a ticket did not repeat. */
+export const earlierReview=' (From an earlier review; the last one did not repeat it.)';
+/**
+ * The notes that name a wrong result. Only these leave the verdict (#1146): test gaps and ideas stay on its dashboard page. A note
+ * with another kind or none counts as one. `mvpReview` often repeats the plain list without kinds, so there only the kind counts.
+ */
+export function wrongResults(verdict:Record<string,unknown>):string[]{
+  const plain=reviewNotes(verdict.followUps),bound=(verdict.mvpReview as {findings?:unknown}|null|undefined)?.findings;
+  const listed=plain.filter(({kind})=>kind!=='test-gap'&&kind!=='idea');
+  const found=listed.length||!Array.isArray(bound)?listed
+    :reviewNotes(bound.filter(item=>item?.classification==='FOLLOW-UP')).filter(({kind})=>kind==='wrong-result');
+  return capFollowUps(found.map(({note})=>note.replace(earlierReview,'').slice(0,900))).followUps;
 }
 
 /** Convert findings together only when a structured verdict establishes all acceptance criteria. */
@@ -385,6 +407,24 @@ export function ledgerText(ledger:FindingsLedger,focus?:string):string{
   const shown=[...new Set([...rulings.slice(first),...recent,...focused])].sort((a,b)=>Number(a.id.slice(1))-Number(b.id.slice(1)));
   return JSON.stringify({omitted:rulings.length+findings.length-shown.length,entries:shown.map(promptEntry),
     ...(first?{rulingOmissions:`${first} older rulings omitted: ${rulings.slice(0,first).map(entry=>entry.id).join(', ')}`}:{})});
+}
+
+/** What heads the ledger's one line of JSON in a role input. */
+export const LEDGER_HEADER='\n\nFindings ledger of this ticket (rulings and the latest findings; settled entries are decided):\n';
+
+/**
+ * The supplied invariants the owner let this running ticket change: those an amendment or an approved ruling names (#1119).
+ * A ruling that applied itself and a revoked one have another status. A rerun keeps the ledger, but a rule may have another
+ * number by then: a number counts only while the owner's words stand among this run's amendments, before the ledger.
+ */
+export function ownerChangedRules(input:string|undefined,invariants:readonly Invariant[]):number[]{
+  // The first one: the project's own review guide follows the ledger.
+  const start=input?.indexOf(LEDGER_HEADER)??-1;
+  if(!input||start<0)return [];
+  const {entries}=JSON.parse(input.slice(start+LEDGER_HEADER.length).split('\n',1)[0]!) as {entries:Pick<LedgerEntry,'status'|'summary'>[]};
+  const named=entries.filter(entry=>entry.status==='settled-by-owner').flatMap(({summary})=>
+    changedRules(summary).filter(name=>!Number(name)||input.slice(0,start).includes(summary)));
+  return invariants.filter(item=>named.includes(item.id??String(item.index))).map(item=>item.index);
 }
 
 /** The bounded view after rulings were recorded. */

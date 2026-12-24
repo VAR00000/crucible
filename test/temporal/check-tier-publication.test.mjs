@@ -364,6 +364,14 @@ test('stale cleanup cannot remove a newly owned checkout even if the path is reu
   assert.equal(await removeCheckWorkspace(project,second.path,second.owner),undefined);
 });
 
+test('a pass that a worker before #1146 recorded without its notes still delivers',async t=>{
+  const f=await fixture(t,'fast'),note='An empty range adds a row';
+  writeFileSync(join(f.root,'verifier','stdout.log'),JSON.stringify({candidate:f.candidate,pass:true,findings:[],evidence:['Checked the candidate'],followUps:[note]}));
+  assert.deepEqual((await readVerification({id:'verifier',cwd:f.owner.cwd,directory:join(f.root,'verifier')},f.candidate,f.base)).followUps,[note]);
+  assert.equal(f.evidence.verification.followUps,undefined);
+  assert.equal((await f.deliver()).status,'delivered');
+});
+
 test('publication reuses a passing check in the clean checkout and rejects a changed receipt cwd',async t=>{
   const f=await fixture(t,'fast');
   assert.notEqual(f.receipt.cwd,f.owner.cwd);

@@ -1,7 +1,7 @@
 // Activity proxies, signals and updates of the ticket workflow (#971).
 import {proxyActivities,defineSignal,defineUpdate} from '@temporalio/workflow';
 import type {InvocationActivities,TransportCause,InvocationLocation,VerifierTransportFailure,SourceMvpReview,Verification,Policy,InvocationOutcome,SourceVerificationContext,ResultBrief,AssignmentRequest,OwnerHold,Team,Contribution,CheckObservation,CheckReceiptOrigin,ReconciliationReviewOrigin,ReconciledReview,LedgerLocation,TriageRequest,Review,Delivery,GoalPrerequisites,PauseAcknowledgement,PauseRequest} from './invocation-types.ts';
-import {invocationOptions,replacementOptions,finalReviewWindow,finalReviewCleanupOptions,assessmentOptions} from './ticket-decisions.ts';
+import {invocationOptions,replacementOptions,finalReviewCleanupOptions,assessmentOptions} from './ticket-decisions.ts';
 import {ticketCheckExecutionOptions} from '../contracts/ticket-need.ts';
 import type {Invocation} from '../agents/herdr.ts';
 import {admissionActivityOptions} from './admission-activity-options.ts';
@@ -25,9 +25,11 @@ export const replacementExecution=proxyActivities<Pick<InvocationActivities,'exe
 
 export const replacementStop=proxyActivities<Pick<InvocationActivities,'stopInvocation'>>({...replacementOptions,startToCloseTimeout:'2 minutes'});
 
-export const finalReviewExecution=proxyActivities<Pick<InvocationActivities,'executeInvocation'>>({...replacementOptions,
-  startToCloseTimeout:finalReviewWindow,scheduleToCloseTimeout:finalReviewWindow,
-  retry:{maximumAttempts:1}});
+/**
+ * The reviewer's own process keeps its time limit, so this only has to outlast its waits for usage limits (8 waits of up to 6 hours). The heartbeat
+ * finds a lost worker, and the second attempt takes over a reviewer that outlived it (#1137).
+ */
+export const finalReviewExecution=proxyActivities<Pick<InvocationActivities,'executeInvocation'>>({...replacementOptions,startToCloseTimeout:'3 days'});
 
 export const ticketCheckExecution=proxyActivities<Pick<InvocationActivities,'executeInvocation'>>(ticketCheckExecutionOptions);
 

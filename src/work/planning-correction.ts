@@ -1,15 +1,6 @@
 export const MAX_PLAN_REFUSALS=3;
-/** End-of-turn holds per open owner input before the turn is allowed to end. */
-export const MAX_STOP_BLOCKS=3;
-export const MISSING_PLAN_RESULT='Role produced no structured result';
 
 export type PlanningReply={path:string;sha256:string}|{finding:string;correction?:true;directory?:string};
-
-export const planShapes={
-  dependencies:`dependencies:[{on:"<key>",reason:"needs <key>'s code: <what> | edits the same files: <paths>"}]`,
-  inputs:'inputs:[{input,accepted,otherwise}]',
-  team:'team:[{slice,files:[…],acceptance:[…]}]',
-};
 
 const example={
   message:'Plan settled.',notes:'Preserve the existing article format.',ready:true,start:true,

@@ -28,7 +28,7 @@ const workflow = parse(readFileSync(join(root, '.github', 'workflows', 'ci.yml')
 const job = workflow.jobs['linux-install'];
 
 test('the stand-in Codex answers the catalog setup and doctor read, signed in with the test model', async () => {
-  const catalog = await collectCodexCatalog({executable: process.execPath, args: [fixture('ci-fake-codex.mjs')]}, [], 30_000);
+  const catalog = await collectCodexCatalog({executable: process.execPath, args: [fixture('ci-fake-codex.mjs')]}, 30_000);
   assert.equal(catalog.authenticated, true);
   const model = catalog.models.find(item => item.id === testModel.modelId);
   assert.ok(model?.reasoning.includes(testModel.reasoningEffort), JSON.stringify(catalog.models));

@@ -1,18 +1,18 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { LESSONS_FILE, lessonsOverCap, promoteLesson, readLessons } from '../src/checks/lessons.ts';
+import { LESSONS_FILE, lessonsOverCap, readLessons } from '../src/checks/lessons.ts';
 import { lessonInstruction } from '../src/checks/findings-ledger.ts';
 import type { Project } from '../src/project/project.ts';
 import { preparePolicy } from '../src/temporal/policy.mjs';
 
 const lessons = (count: number) => '# Lessons\n' + Array.from({ length: count - 1 }, (_, index) => `- Lesson ${index + 1} (#${index + 1})`).join('\n') + '\n';
 
-test('project lessons are read in full, capped and promoted only on request', () => {
+test('project lessons are read in full and capped', () => {
   const repo = mkdtempSync(join(tmpdir(), 'hf-lessons-'));
   assert.equal(readLessons(repo), undefined);
   mkdirSync(join(repo, '.factory'));
@@ -21,13 +21,6 @@ test('project lessons are read in full, capped and promoted only on request', ()
   assert.equal(lessonsOverCap(lessons(40)), undefined);
   assert.match(lessonsOverCap(lessons(41))!, /41 lines; the cap is 40/);
   assert.match(lessonInstruction, /at most two one-line lessons to \.factory\/lessons\.md[\s\S]*within 40 lines/);
-  const rules = join(repo, 'house', 'architecture.md');
-  assert.equal(promoteLesson(repo, 'amount', rules, 'ledger-lab'), 'Validate every imported amount before computing totals (sample A)');
-  assert.equal(promoteLesson(repo, '3', rules, 'ledger-lab'), 'Use the source record to route each rejected row (sample A)');
-  promoteLesson(repo, 'amount', rules, 'ledger-lab');
-  assert.equal(readFileSync(rules, 'utf8'), '## Promoted lessons\n\n- Validate every imported amount before computing totals (sample A) (promoted from ledger-lab)\n'
-    + '- Use the source record to route each rejected row (sample A) (promoted from ledger-lab)\n', 'a lesson is promoted once');
-  assert.throws(() => promoteLesson(repo, '(sample A)', rules, 'ledger-lab'), /matches 2 lessons/);
 });
 
 test('a candidate whose lessons file exceeds the cap goes back to its Developer', async () => {

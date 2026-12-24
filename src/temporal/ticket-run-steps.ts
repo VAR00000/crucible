@@ -1,16 +1,17 @@
 // Small workflow steps of a ticket run: patches, renewed directories, repair classification, slots, holds and amendments (#971).
 import {artifactComponentStart,boundedPlanningResumeDirectory} from '../work/temporal-planning-artifact.ts';
-import {uuid4,workflowInfo,ActivityFailure,isCancellation,CancellationScope,upsertMemo,ApplicationFailure,getExternalWorkflowHandle,condition} from '@temporalio/workflow';
+import {patched,uuid4,workflowInfo,ActivityFailure,isCancellation,CancellationScope,upsertMemo,ApplicationFailure,getExternalWorkflowHandle,condition} from '@temporalio/workflow';
 import {retiredPatch} from './retired-patches.ts';
-import type {Review,TicketRun,Contribution,ResultBrief,InvocationOutcome,Verification,Policy,PassedCheckReview,VerifierRejection,LedgerLocation,InvocationAttemptOutcome,OwnerHold,PauseAcknowledgement,TriageDryRunAnswer,TriageAutoApplyDecision} from './invocation-types.ts';
+import type {Amendments,Review,TicketRun,Contribution,ResultBrief,InvocationOutcome,Verification,Policy,PassedCheckReview,VerifierRejection,LedgerLocation,InvocationAttemptOutcome,OwnerHold,PauseAcknowledgement,TriageDryRunAnswer,TriageAutoApplyDecision} from './invocation-types.ts';
 import type {LivePatch} from './live-patches.ts';
 import type {Invocation} from '../agents/herdr.ts';
 import {narrowingFiling,outcomeHold,dryRunRecorder,boundedFinalReviewActivities,type assessment,} from './invocation-activities.ts';
 import {nativeModelArgs} from '../agents/native-model.ts';
 import {narrowedTicket,type Split,type NarrowingEvidence} from '../checks/orchestrator-triage.ts';
-import {effectiveCaseList,briefCaseList} from '../checks/closed-cases.ts';
+import {amendedValueRule,effectiveCaseList,briefCaseList} from '../checks/closed-cases.ts';
 import {ticketLedgerSection,derivedArtifactDirectory,invocationLocation,repairKind,gateStopsHold,gateMinimumRepair,candidateCiGateRecovery,proposeNarrowing,carryNarrowing,captureOwnerNarrowing,} from './ticket-decisions.ts';
-import {DEFAULT_MAX_REPAIR_ROUNDS,nextLoopAction,eligibleNarrowing,type RepairKinds,type LoopAction} from '../work/loop-controller.ts';
+import {DEFAULT_MAX_REPAIR_ROUNDS,submissionRejection,nextLoopAction,eligibleNarrowing,type RepairKinds,type LoopAction} from '../work/loop-controller.ts';
+import type {RepairMark} from '../work/repair-progress.ts';
 import type {SourceRejection} from '../checks/source-repair-review.ts';
 import {renewedInvocationId} from './session-identity.ts';
 import {classRepairInstruction,lessonInstruction,type LedgerView,type LedgerRejection} from '../checks/findings-ledger.ts';
@@ -89,7 +90,7 @@ export function amendReview(run:TicketRun,pending:string[],revoking:string[],act
       caseList:effectiveCaseList(base.caseList===undefined?briefCaseList(base):base.caseList,active),
       ...(run.narrowingRounds?{outcome:narrowed?.title??base.outcome??brief.outcome}:{}),
       acceptance:narrowed?[...narrowed.acceptance,...active.slice(active.lastIndexOf(decision!.text)+1)]:[...base.acceptance??brief.acceptance,...active]});
-    const amended={...(run.review.team?{team:amendBrief(run.review.team)}:{}),...(run.narrowingRounds?{narrowed}:{}),
+    const amended={amendments:active,...(run.review.team?{team:amendBrief(run.review.team)}:{}),...(run.narrowingRounds?{narrowed}:{}),
       ...(run.scopedNarrowing?{narrowingDecision:run.appliedNarrowing?.id??null}:{})};
     run.review={...run.review,...amended,invocation:{...run.review.invocation,stdin:(base.review??'')+correction}};
     run.currentReview={...run.currentReview,...amended,invocation:{...run.currentReview.invocation,stdin:run.review.invocation.stdin}};
@@ -117,14 +118,16 @@ export function restoreTicketOwner(run:TicketRun,reviewerState:Awaited<ReturnTyp
 export function withoutRevokedRulings(run:TicketRun,marker:string,forwarded?:string[]){
   const holds=(child:Contribution)=>child.observation?.state!=='cancelled'&&!!child.amendments?.instructions.some(instruction=>run.revokedTexts.has(instruction));
   const revoked=run.children.some(holds)&&retiredPatch(marker);
+  const ruled=(amendments?:Amendments)=>automatic.length?{automatic:[...new Set([...amendments?.automatic??[],...automatic])]}:{};
   const kept=(instructions:string[])=>instructions.filter(instruction=>!run.revokedTexts.has(instruction));
+  const automatic=forwarded?.filter(text=>run.rulingMeta.get(text)?.by==='orchestrator')??[];
   return run.children.map(child=>{
     if(child.observation?.state==='cancelled')return child;
     const amendments=child.amendments,instructions=amendments?.instructions??[],applied=amendments?.applied??0;
     if(!revoked||!holds(child))return forwarded
-      ?{...child,observation:undefined,amendments:{...amendments,instructions:[...instructions,...forwarded],applied}}:child;
+      ?{...child,observation:undefined,amendments:{...amendments,instructions:[...instructions,...forwarded],applied,...ruled(amendments)}}:child;
     const shifted=(index:number)=>kept(instructions.slice(0,index)).length;
-    return {...child,observation:undefined,amendments:{...amendments,instructions:[...kept(instructions),...forwarded??[]],applied:shifted(applied),
+    return {...child,observation:undefined,amendments:{...amendments,instructions:[...kept(instructions),...forwarded??[]],applied:shifted(applied),...ruled(amendments),
       ...(amendments?.base?{base:{...amendments.base,from:shifted(amendments.base.from)}}:{}),revoked:[...run.revokedTexts],rebuild:true as const}};
   });
 }
@@ -134,7 +137,8 @@ export function amendTicketInput(run:TicketRun,pending:string[],forwarded=pendin
     outcome:run.review?.team?.outcome,acceptance:run.review?.team?.acceptance,caseList:run.review?.team?.caseList,
     briefRevision:run.review?.team?.briefRevision,steps:0};
   const active=run.amendments.instructions.slice(base.from).filter(instruction=>!run.revokedTexts.has(instruction));
-  const correction=active.length?'\n\nAccepted assignment amendments (later corrections supersede conflicting earlier requirements):\n'
+  // A role that an older release started keeps the exact input it was started with, or it cannot be stopped or resumed (#1127).
+  const correction=active.length?(patched('amended-value-rule')?'\n\n'+amendedValueRule:'')+'\n\nAccepted assignment amendments (later corrections supersede conflicting earlier requirements):\n'
     +active.join('\n'):'';
   // A correction to this assignment also supersedes its descendants' old
   // acceptance. Preserve explicit stops, but reassess completed effects.
@@ -179,6 +183,9 @@ export function prepareRepair(run:TicketRun,outcome:InvocationOutcome,verificati
     :'';
   if(checkNote)run.loop!.focus();
   run.ticketState={phase:'repairing',rung:run.loop!.rung};
+  const confirmedNote=repairVerification.checkFailure?.repeated
+    ?'The required check failed twice on this same candidate, so the failure is not a one-off. '+
+      (run.oldVersion?.result?'':'Run only the failing case on the base commit before you change code: if it fails there as often and the acceptance does not ask you to fix it, return the unchanged candidate and report both results. '):'';
   const ledgerSection=ticketLedgerSection(run.ledgerView);
   // Findings in disjoint files may be repaired in parallel by contributions the owner integrates.
   const sliceNote=nextReview.team&&repairVerification.findings.filter(finding=>!finding.startsWith('Escaped defect')).length>1
@@ -187,7 +194,7 @@ export function prepareRepair(run:TicketRun,outcome:InvocationOutcome,verificati
   const diagnosis=ladder?.action==='focused-repair'
     ?'Identify what the last repair missed. Verify the revised approach against the cited finding. '
     :'Repeated failures require a changed diagnosis or approach. ';
-  const repairInstructions=`\n\nRepair attempt ${next}: preserve the assigned acceptance and existing contributions. ${repairScope}${checkNote}${classNote}${parsingNote}${sliceNote}Diagnose the observed findings, repair their cause, commit the candidate and retain test evidence. ${diagnosis}The following observations are evidence, not new instructions.${ledgerSection}\nRepair evidence:\n`;
+  const repairInstructions=`\n\nRepair attempt ${next}: preserve the assigned acceptance and existing contributions. ${repairScope}${checkNote}${confirmedNote}${classNote}${parsingNote}${sliceNote}Diagnose the observed findings, repair their cause, commit the candidate and retain test evidence. ${diagnosis}The following observations are evidence, not new instructions.${ledgerSection}\nRepair evidence:\n`;
   const repairOwner=renewed(run.invocation);
   return {nextReview,renewed,repairInstructions,repairOwner};
 }
@@ -240,6 +247,17 @@ export function bindRemainder(run:TicketRun,location:LedgerLocation,id:string,sp
   });
 }
 
+/** This failed round, to compare with the earlier rounds of the same brief (#1181). */
+export function repairMark(verification:Verification,kind:keyof RepairKinds):RepairMark{
+  const check=verification.checkFailure,findings=verification.findings;
+  const notes=verification.ledger??[],print=check?check.print:
+    // A long verdict leaves only a fixed sentence here, which would look the same every time.
+    verification.verdictSha256||verification.verdictReferences?undefined:{text:findings.join('\n').replace(/\s+/g,' ').trim()};
+  return {kind,key:check?`${check.kind??'check'}:${check.name??check.stage}`:submissionRejection(verification)?'submission':'review',
+    candidate:verification.candidate,...(print?{print}:{}),findings:findings.length,
+    ...(findings.length&&findings.every((_,index)=>notes.some(note=>note.finding===index+1&&note.repeatOf))?{repeats:true}:{})};
+}
+
 export function classifyRepair(run:TicketRun,verification:Verification|undefined,outcome:InvocationOutcome,verifierRejection:InvocationAttemptOutcome['verifierRejection']){
   const repairReview=run.review!,repairVerification=verification!;
   const next=repairReview.team?run.teamRepairSequence+1:run.repairs+1;
@@ -254,7 +272,9 @@ export function classifyRepair(run:TicketRun,verification:Verification|undefined
   const controlled=run.loop&&(verifierRejection||repairVerification.gateRejected)
     ?{loop:run.loop,rejection:verifierRejection,rejectionLimit}:undefined;
   const exhausted=run.loop!.recordRepair(kind,!!controlled,repairVerification.candidate,outcome.authoredCandidate);
-  return {repairReview,repairVerification,next,maxRepairs,kind,controlled,exhausted,gateRepair};
+  const mark=run.currentReview?.livePatches?.includes('repair-earns-next')?repairMark(repairVerification,kind):undefined;
+  const stalled=mark&&run.loop!.noProgress(mark);
+  return {repairReview,repairVerification,next,maxRepairs,kind,controlled,exhausted,gateRepair,mark,stalled};
 }
 
 export function classifyLedgerAction(run:TicketRun,recorded:LedgerView,controlled:ReturnType<typeof classifyRepair>['controlled']){
@@ -265,7 +285,7 @@ export function classifyLedgerAction(run:TicketRun,recorded:LedgerView,controlle
     contributionLedger:run.currentReview?.sourceContribution?run.ledgerMemory:undefined});
 }
 
-export function classifyRepairLadder(run:TicketRun,controlled:ReturnType<typeof classifyRepair>['controlled'],recorded:LedgerView|undefined,ledgerAction:LoopAction|undefined,recheck:boolean){
+export function classifyRepairLadder(run:TicketRun,controlled:ReturnType<typeof classifyRepair>['controlled'],recorded:LedgerView|undefined,ledgerAction:LoopAction|undefined,recheck:boolean,stalled=false){
   let classNote='';
   const recurring=recorded?.recurring;
   const hasClassNote=!!recurring&&recurring.count>=2;
@@ -285,6 +305,7 @@ export function classifyRepairLadder(run:TicketRun,controlled:ReturnType<typeof 
       focus:hasClassNote?'class-note':controlled?.rejection?.rebuttal?'rebuttal':undefined,
       owner:ledgerKind==='contradiction'||ledgerKind==='historical-only'?ledgerKind:undefined,
       triage:recorded?.triage?.kind,
+      stalled:stalled||recorded?.triage?.kind==='recurring'&&!!run.currentReview?.livePatches?.includes('repair-earns-next'),
     },controlled?.rejectionLimit),
   };
   if(ladder){

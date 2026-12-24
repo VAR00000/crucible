@@ -42,7 +42,7 @@ test('Core receives one executable and one launcher for a supervised worker',asy
   const {stdout}=await execute(process.execPath,['--input-type=module','-e',`
     import {launchFactoryProcess} from ${JSON.stringify(new URL('../src/agents/chat.ts',import.meta.url).href)};
     const [state, entry] = process.argv.slice(1);
-    console.log(await launchFactoryProcess(state,entry,[state],undefined,{...process.env,HERDR_CORE_PATH:process.execPath}));
+    console.log(await launchFactoryProcess(state,entry,[state],{...process.env,HERDR_CORE_PATH:process.execPath}));
   `,state,entry],{cwd:state,windowsHide:true});
   assert.equal(stdout.trim(),'fixture');
   const exit=workerEvents(state).find(event=>event.event==='exit');
@@ -260,7 +260,6 @@ test('read-only commands and foreign checkout or state cannot replace a live wor
     await assert.rejects(replaceStaleTemporalWorker(store,state),/another checkout/);
     const missingState={code:1,stderr:/--state requires a value/};
     await assert.rejects(run('config','--state'),missingState);
-    await assert.rejects(run('--state'),missingState);
     assert.deepEqual(store.runnerOwner(),owner);
     assert.ok(store.runnerIsAlive());
   }finally{

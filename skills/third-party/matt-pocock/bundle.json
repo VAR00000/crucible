@@ -215,20 +215,6 @@
         "blob": "079c933b75743dec18b5d0c01006def20b6aad26"
       }
     ],
-    "ask-matt": [
-      {
-        "path": "PHASE-BOUNDARIES.md",
-        "blob": "fb58ef9febcfd558cdb4517e370f19034869ba26"
-      },
-      {
-        "path": "SKILL.md",
-        "blob": "91909d289505502c7a1ab9d0738be651a9897f54"
-      },
-      {
-        "path": "agents/openai.yaml",
-        "blob": "5c60d51b5b1248d7210bff8c6b42a5a06524b8a4"
-      }
-    ],
     "setup-matt-pocock-skills": [
       {
         "path": "SKILL.md",
@@ -269,16 +255,6 @@
         "blob": "b37544751e0570f9df8de6c02aef238de8c3e1e0"
       }
     ],
-    "implement-spec": [
-      {
-        "path": "SKILL.md",
-        "blob": "df8aaa393c2e704f10fddff348fb4699d3d31887"
-      },
-      {
-        "path": "agents/openai.yaml",
-        "blob": "f5e91af21e38eb1a167ea5aa93dfc7da3c4637b4"
-      }
-    ],
     "handoff": [
       {
         "path": "SKILL.md",
@@ -287,16 +263,6 @@
       {
         "path": "agents/openai.yaml",
         "blob": "6e1d8da121beceddc2f9ec7fa8714c1d914dd11a"
-      }
-    ],
-    "wait-what": [
-      {
-        "path": "SKILL.md",
-        "blob": "9b15cd1a7dda0854ca093e29e3e0de57e241b2ac"
-      },
-      {
-        "path": "agents/openai.yaml",
-        "blob": "6f7a9c33f99ec4ba70d986d6fc0de06c8b811bc3"
       }
     ],
     "triage": [

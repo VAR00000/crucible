@@ -5,7 +5,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {parseConfigurationJson} from '../platform/configuration-file-error.ts';
 import {unpricedRoles} from '../checks/cost-budget.ts';
 import {readProjectSetup,registeredProjects} from '../dashboard/dashboard-project.ts';
-import {loadProject,parseCoverageSetting,PROJECT_FILE,type Project} from '../project/project.ts';
+import {loadProject,parseCoverageSetting,PROJECT_FILE,unknownSettingWarnings,type Project} from '../project/project.ts';
 import {selectProject} from '../project/project-selection.ts';
 import {samePath} from '../platform/path-identity.ts';
 import {rememberProjectFile} from '../project/project-file.ts';
@@ -134,7 +134,7 @@ export async function writeSetupSettings(state:string,selector:string|undefined,
 }
 
 /** `crucible setup sync`: writes the project file's settings into the stored project record, and moves the record after its folder. */
-export async function syncSetupRecord(state:string,selector:string|undefined):Promise<{file:string;fields:string[];moved?:{id:string;from:string;to:string}}>{
+export async function syncSetupRecord(state:string,selector:string|undefined):Promise<{file:string;fields:string[];moved?:{id:string;from:string;to:string};warnings?:string[]}>{
   const projects=registeredProjects(state),selected=selectProject(state,projects,selector);
   const missing=selected.registered&&missingProjectFolder(selected.registered);
   // The project's ID names the folder that is gone; run in the new folder, it means this one.
@@ -142,7 +142,7 @@ export async function syncSetupRecord(state:string,selector:string|undefined):Pr
   if(file&&taken&&(!missing||taken.id===selected.registered!.id))return {file,fields:[],moved:await moveProjectFolder(state,file,taken)};
   if(missing)throw Error(missing);
   if(!file||!registered)throw Error('This project is not registered. Run crucible init to register it; the project file is already current.');
-  return {file,fields:syncProjectRecord(state,file,registered.id).fields};
+  return {file,fields:syncProjectRecord(state,file,registered.id).fields,warnings:unknownSettingWarnings(parseConfigurationJson(file,readFileSync(file,'utf8')))};
 }
 
 /**

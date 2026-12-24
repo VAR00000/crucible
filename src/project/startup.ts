@@ -1,14 +1,12 @@
-import {caseQuestion,missingCaseTicket} from '../checks/case-dispatch.ts';
 import {createHash} from 'node:crypto';
-import {existsSync,lstatSync,readFileSync,realpathSync,writeFileSync} from 'node:fs';
+import {existsSync,lstatSync,readFileSync,realpathSync} from 'node:fs';
 import {basename,dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {GitDelivery} from './git.ts';
 import type {Project,CheckCommand} from './project.ts';
-import {loadProject,missingChecks,projectFileCandidates,validCrossBaseInputs} from './project.ts';
-import type {FactoryStore,Intake} from '../store.ts';
+import {loadProject,projectFileCandidates,validCrossBaseInputs} from './project.ts';
+import type {FactoryStore} from '../store.ts';
 import {DatabaseSync} from 'node:sqlite';
-import {liveCoreTerminal} from '../agents/chat.ts';
 import {assertNotFactoryRepository} from '../platform/self-target.ts';
 import {bundledNpmCli} from '../platform/npm-cli.ts';
 
@@ -147,26 +145,6 @@ async function resolveRepositoryProject(repo:string,key:string,git:GitDelivery,s
   return {kind:'checkout' as const,target,project,template:preferred(matching)};
 }
 
-export async function repositoryOrchestrator(cwd:string,store:FactoryStore):Promise<Intake|undefined>{
-  const git=new GitDelivery(),key=await savedRepositoryKey(cwd,git);
-  if(!key)return;
-  const repo=resolve(await git.command(cwd,'rev-parse','--show-toplevel'));
-  const {kind,project}=await resolveRepositoryProject(repo,key,git,store);
-  if(!project)return;
-  if(kind==='file'){
-    const saved=store.projects().find(item=>item.id===project.id&&item.target===project.target);
-    if(!saved||await savedRepositoryKey(saved.repo,git)!==key)return;
-  }
-  let live:Intake|undefined;
-  for(const intake of store.nativeFrontends(project.id)){
-    const owner=intake.native?.owner;
-    if(!owner?.terminal||owner.retiring||(await liveCoreTerminal(owner.terminal))?.address!==owner.terminal)continue;
-    if(live)throw Error('More than one live Orchestrator matches this project');
-    live=intake;
-  }
-  return live;
-}
-
 function readState<T>(filename:string,query:string,table?:string):T[]{
   const database=new DatabaseSync(filename,{readOnly:true});
   try{
@@ -202,11 +180,6 @@ export async function repositoryState(cwd:string,fallback:string):Promise<string
     if(existsSync(filename)&&readState<Project>(filename,'SELECT document FROM projects').some(project=>project.id===id&&!existsSync(project.repo)))return location(state);
   }
   return fallback;
-}
-
-export async function rememberState(repo:string,state:string):Promise<void>{
-  const common=await new GitDelivery().command(repo,'rev-parse','--path-format=absolute','--git-common-dir');
-  writeFileSync(join(common,'herdr-factory-state.json'),JSON.stringify({state:resolve(state)}));
 }
 
 export async function prepareProject(cwd:string,store:FactoryStore):Promise<Project>{
@@ -266,26 +239,6 @@ export function inferChecks(repo:string,files:string[],{portable=false}={}):Pick
   const runner=nodeTestRunner(repo,files,portable);
   if(runner)return {checks:[runner]};
   throw Error(inferenceFailure);
-}
-
-export async function delegateNativeIntake(store:FactoryStore,intake:Intake){
-  if(intake.native?.codexGoalPaused)throw Error('The captured native goal is paused; preserve it until the human resumes');
-  const original=store.project(intake.project);
-  // Only a new automatic assignment follows the checkout. Delegated jobs and
-  // explicit integration targets retain their original authority.
-  const project=original.targetSource==='checkout'?await prepareProject(original.repo,store):original;
-  if(!project.checks.length&&!project.bootstrap)throw Error(missingChecks);
-  const missing=missingCaseTicket(project,intake);
-  if(missing){
-    const hold=intake.caseHold??caseQuestion(missing,intake);
-    if(!intake.caseHold)store.updateIntake(intake.id,intake.revision,{ready:false,start:false,caseHold:hold,
-      messages:[...intake.messages,{role:'assistant',content:hold.question,ownerPending:true}]});
-    throw Error(hold.question);
-  }
-  store.registerProject(project);
-  const job=store.delegateIntake(intake.id,intake.revision,project.id);
-  store.requestSelection(project);
-  return job;
 }
 
 async function prepareTarget(project:Project,git:GitDelivery):Promise<void>{

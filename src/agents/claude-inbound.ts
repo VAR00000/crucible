@@ -58,7 +58,7 @@ export async function acceptClaudeInbound(env:NodeJS.ProcessEnv):Promise<ClaudeI
     target=mode===undefined?path:realpathSync.native(path);
     const file=`${target}.crucible-${process.pid}.tmp`;
     temporary=file;
-    writeFileSync(file,JSON.stringify({...settings,crossSessionInbound:'accept'},null,2)+'\n',{flag:'wx',mode:mode??0o644});
+    writeFileSync(file,JSON.stringify({...settings,crossSessionInbound:'accept'},null,2)+'\n',{flag:'wx',flush:true,mode:mode??0o644});
     if(mode!==undefined&&process.platform!=='win32')chmodSync(file,mode);
     // Windows refuses a rename while a scanner or indexer briefly holds the file open.
     for(let attempt=0;;attempt++)try {renameSync(file,target);temporary=undefined;break;}

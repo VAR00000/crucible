@@ -1,5 +1,4 @@
 import '../require-harness.ts';
-import {testModel} from '../../src/install/test-model.ts';
 import {caseAssignmentInput,caseOutcome} from '../case-fixture.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -19,12 +18,9 @@ import { NativeConnection } from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import { FactoryStore } from '../../src/store.ts';
 import { GitDelivery } from '../../src/project/git.ts';
-import { captureNativeInput, nativeBootstrap } from '../../src/agents/native-journal.ts';
-import { temporalNativeEnvironment } from '../../src/platform/native-launch-environment.ts';
-import { openNativeFactory } from '../../src/frontend/native-tools.ts';
 import { processIdentity } from '../../src/platform/process-identity.ts';
-import { client as mcpClient } from '../mcp-client.ts';
 import { inspectTemporalIntake, requestTemporalControl } from '../../src/work/temporal-assignment-status.ts';
+import { delegateSelectedTemporalIntake } from '../../src/work/temporal-delegation.ts';
 import { startRoutedAssignment } from '../../src/temporal/assignment-client.ts';
 import { connectWorker } from '../../src/temporal/worker-startup.mjs';
 import { factoryTaskQueue } from '../../src/temporal/worker-queue.mjs';
@@ -242,44 +238,32 @@ test('pause readback survives a slow describe and reuses the exact update after 
   }
 });
 
-test('native delegation retains the ready brief through unavailability and reconciles a lost start on the same endpoint as the CLI',
+test('delegation retains the ready brief through unavailability, and the CLI reconciles a lost start on the same endpoint',
   { timeout: 180_000 }, async t => {
-    const root = mkdtempSync(join(tmpdir(), 'hf-temporal-native-dispatch-'));
+    const root = mkdtempSync(join(tmpdir(), 'hf-temporal-dispatch-'));
     const server = await fixtureService(root);
     selectEndpoint(t, '127.0.0.1:1');
     const store = new FactoryStore(join(root, 'factory.sqlite'));
     const stop = Promise.withResolvers();
-    let factory, native, workerRun, releaseOwner, intake;
+    let native, workerRun, releaseOwner, intake;
     try {
       const repo = join(root, 'repo');
       mkdirSync(repo);
       await new GitDelivery().command(repo, 'init', '-b', 'main');
       store.registerProject({ id: 'fixture', repo, target: 'main', checks: [] });
-      assert.deepEqual(store.fenceDrainedRepository(repo, 'native-dispatch-proof'), []);
-      assert.deepEqual(store.selectTemporalRoute(repo, 'native-dispatch-proof'), []);
-      const owner = { pid: process.pid, identity: processIdentity(process.pid), token: randomUUID() };
-      const session = randomUUID(), backend = { cli: 'codex', model: testModel.modelId, reasoning: 'low' };
-      intake = store.createNativeIntake('fixture', { session, owner, backend });
-      const bindingFile = join(root, 'binding.json');
-      writeFileSync(bindingFile, JSON.stringify({ state: root, project: 'fixture', intake: intake.id, session, backend, ...owner }));
-      factory = openNativeFactory(bindingFile);
-      const tool = (name, args = {}) => factory.tools.find(tool => tool.name === 'factory-' + name).handler(args);
-      captureNativeInput(store, intake.id, 'Implement the fixture.', 'human-goal', undefined, { human: true });
-      const captured = store.intake(intake.id);
-      const answer = await tool('answer', { turn: captured.native.input.id, revision: captured.revision,
-        result: { message: 'The brief is ready.', notes: 'Keep this request.', ready: true,
-          brief: { effect: 'result', outcome: caseOutcome('Read the fixture','Return the fixture result.'), acceptance: ['Return the fixture result'], dependencies: [] } },
-      });
-      assert.equal(answer.resultType, 'failure');
-      assert.match(answer.textResultForLlm, /connection\/GetSystemInfo at 127\.0\.0\.1:1/i);
+      assert.deepEqual(store.fenceDrainedRepository(repo, 'dispatch-proof'), []);
+      assert.deepEqual(store.selectTemporalRoute(repo, 'dispatch-proof'), []);
+      const draft = store.createIntake('fixture', 'Implement the fixture.');
+      intake = store.updateIntake(draft.id, draft.revision, { pending: false, ready: true, notes: 'Keep this request.', temporalBackend: null,
+        brief: { effect: 'result', outcome: caseOutcome('Read the fixture','Return the fixture result.'), acceptance: ['Return the fixture result'], dependencies: [] } });
+      const delegate = () => delegateSelectedTemporalIntake(store, root, intake.id, store.intake(intake.id).revision);
+      await assert.rejects(delegate(), /127\.0\.0\.1:1/);
       const ready = store.intake(intake.id);
       assert.equal(ready.ready, true);
       assert.equal(ready.pending, false);
       assert.equal(ready.temporalAdmission, undefined);
-      const held = store.setTemporalAdmissionControl(intake.id, 'native-dispatch-proof', 0, true);
-      const denied = await tool('delegate');
-      assert.equal(denied.resultType, 'failure');
-      assert.match(denied.textResultForLlm, /New Temporal admission is held/);
+      const held = store.setTemporalAdmissionControl(intake.id, 'dispatch-proof', 0, true);
+      await assert.rejects(delegate(), /New Temporal admission is held/);
       assert.equal(store.intake(intake.id).temporalAdmission, undefined);
       const opened = store.setTemporalAdmissionControl(intake.id, held.attempt, held.revision, false);
 
@@ -315,8 +299,7 @@ test('native delegation retains the ready brief through unavailability and recon
         startWorkflowExecution: async rpc => { starts++; await rpc(); throw lostResponse(); },
       });
       try {
-        const lost = await tool('delegate');
-        assert.equal(lost.resultType, 'failure', lost.textResultForLlm);
+        await assert.rejects(delegate());
         assert.equal(starts, 1);
         const issued = store.intake(intake.id).temporalAdmission;
         assert.equal(issued.startIssued, true);
@@ -324,50 +307,22 @@ test('native delegation retains the ready brief through unavailability and recon
         assert.equal(issued.address, server.address);
         const readbackHold = store.setTemporalAdmissionControl(intake.id, opened.attempt, opened.revision, true);
         const client = new Client({ connection: server.connection, namespace: server.namespace }).workflow;
-        // Reopening may advance the conversation revision while the request's
+        // A later note may advance the intake's revision while the request's
         // admission revision and manifest remain bound to the original start.
         const current = store.intake(intake.id);
-        store.updateIntake(current.id, current.revision, { native: {
-          ...current.native, owner: { ...current.native.owner, space: 'reopened' },
-        } });
-        captureNativeInput(store, intake.id, nativeBootstrap);
-        writeFileSync(bindingFile, JSON.stringify({ state: root, project: 'fixture', intake: intake.id, session,
-          backend, ...owner, codexServer: { pid: owner.pid, identity: owner.identity },
-          temporalEnvironment: temporalNativeEnvironment(),
-        }));
-        const bridge = fileURLToPath(new URL('../../src/codex-mcp.ts', import.meta.url));
-        const child = spawn(process.execPath, [bridge, bindingFile], { cwd: repo, windowsHide: true, stdio: 'pipe',
-          signal: AbortSignal.timeout(115_000),
-          env: { ...process.env, CBM_RUNTIME_DIR: join(root, 'filtered'), HERDR_TEMPORAL_ADDRESS: '127.0.0.1:1' },
-        });
-        let bridgeFailure;
-        child.once('error', error => { bridgeFailure = error; });
-        const closed = new Promise(resolve => child.once('close', resolve));
-        let nativeReceipt;
-        try {
-          const protocol = mcpClient(child, 100_000);
-          await protocol.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'native-dispatch-proof', version: '1' } });
-          protocol.notify('notifications/initialized');
-          const nativeRetry = await protocol.request('tools/call', { name: 'factory-delegate', arguments: {},
-            _meta: { threadId: session, sessionId: randomUUID() } });
-          assert.equal(nativeRetry.isError ?? false, false, nativeRetry.content[0].text);
-          nativeReceipt = JSON.parse(nativeRetry.content[0].text).status;
-        } finally {
-          child.stdin.end();
-          await closed;
-          if (bridgeFailure) throw bridgeFailure;
-        }
-        assert.equal(nativeReceipt.workflowId, issued.workflowId);
-        assert.ok(nativeReceipt.runId);
+        store.updateIntake(current.id, current.revision, { notes: 'Keep this request. Seen again.' });
         const env = { ...process.env };
         delete env.HERDR_TEMPORAL_ADDRESS;
         const cli = fileURLToPath(new URL('../../src/cli.ts', import.meta.url));
-        const { stdout } = await execute(process.execPath, [cli, '--state', root, 'delegate', intake.id, String(store.intake(intake.id).revision)],
-          { windowsHide: true, env, timeout: 70_000 });
-        assert.deepEqual(JSON.parse(stdout), nativeReceipt);
+        const retry = async () => JSON.parse((await execute(process.execPath,
+          [cli, '--state', root, 'delegate', intake.id, String(store.intake(intake.id).revision)], { windowsHide: true, env, timeout: 70_000 })).stdout);
+        const receipt = await retry();
+        assert.equal(receipt.workflowId, issued.workflowId);
+        assert.ok(receipt.runId);
+        assert.deepEqual(await retry(), receipt);
         assert.deepEqual(store.temporalAdmissionControl(intake.id), readbackHold);
         assert.equal(starts, 1);
-        const handle = client.getHandle(issued.workflowId, nativeReceipt.runId, { followRuns: false });
+        const handle = client.getHandle(issued.workflowId, receipt.runId, { followRuns: false });
         await server.connection.withDeadline(Date.now() + 35_000, () => handle.result());
         const history = await server.connection.withDeadline(Date.now() + 25_000, () => handle.fetchHistory());
         const children = history.events.flatMap(event => event.childWorkflowExecutionStartedEventAttributes?.workflowExecution ?? []);
@@ -384,7 +339,7 @@ test('native delegation retains the ready brief through unavailability and recon
           event.activityTaskCompletedEventAttributes?.scheduledEventId?.toString() === schedule[0].eventId.toString());
         assert.equal(completion.length, 1);
         assert.equal(developers, 1);
-        t.diagnostic(JSON.stringify({ nativeReceipt, outcome, developerActivity: schedule[0].eventId.toString() }));
+        t.diagnostic(JSON.stringify({ receipt, outcome, developerActivity: schedule[0].eventId.toString() }));
       } finally { observed.mock.restore(); }
     } finally {
       try { await closeFixture(server.connection, store, intake); }
@@ -393,7 +348,6 @@ test('native delegation retains the ready brief through unavailability and recon
         try { await workerRun; } finally {
           try { await native?.close(); } finally {
             releaseOwner?.();
-            factory?.close();
             store.close();
             await server.close();
           }

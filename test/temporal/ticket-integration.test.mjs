@@ -123,8 +123,8 @@ for(const [mode,name] of Object.entries(cases))test(name,
   const jointVerifiers=new Set();
   const role=(spec,script)=>({id:spec.id,directory:spec.directory,cwd:spec.cwd,stdin:spec.stdin,
     executable:process.execPath,timeoutMs:15000,args:['-e',fixtureGit+script]});
-  const verdict=(pass,evidence)=>`console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass:${pass},findings:${pass}?[]:['Merged behavior was lost'],
-    criteria:[{met:${pass},note:'Inspected both files'}],evidence:[${JSON.stringify(evidence)}]}));`;
+  const verdict=(pass,evidence,followUps=[])=>`console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass:${pass},findings:${pass}?[]:['Merged behavior was lost'],
+    criteria:[{met:${pass},note:'Inspected both files'}],evidence:[${JSON.stringify(evidence)}],followUps:${JSON.stringify(followUps)}}));`;
   const submitted="console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),summary:'Submitted the fixture',evidence:['Checked the files']}));";
   const loop=`for(const file of files)assert.ok(fs.readFileSync(file,'utf8').split(/\\r?\\n/).includes`;
   const authorKey=new Map();
@@ -167,7 +167,7 @@ for(const [mode,name] of Object.entries(cases))test(name,
           }
         }else for(const file of files)fs.appendFileSync(file,key+'\n');
         git('add','--',...files);git('commit','-m',key);${submitted}`),children,
-      {...review,invocation:role(review.invocation,`${loop}(${JSON.stringify(key)}));${verdict(true,key)}`)}];
+      {...review,invocation:role(review.invocation,`${loop}(${JSON.stringify(key)}));${verdict(true,key,[{kind:'wrong-result',note:'Wrong in '+key}])}`)}];
     },
     prepareGoalIntegration:async(...args)=>{
       if(mode==='pause'&&!integrations.length){
@@ -201,7 +201,7 @@ for(const [mode,name] of Object.entries(cases))test(name,
       {...review,invocation:role(review.invocation,`
         const patch=fs.readFileSync(${JSON.stringify(join(review.invocation.directory,'resolutions.diff'))},'utf8');
         for(const file of files)assert.ok(patch.includes(file));
-        for(const key of ${JSON.stringify(members)})${loop}(key));${verdict(!fail,'merge resolutions')}`)}]};
+        for(const key of ${JSON.stringify(members)})${loop}(key));${verdict(!fail,'merge resolutions',[{kind:'wrong-result',note:'Wrong in the merge'}])}`)}]};
     },
     executeInvocation:async spec=>{
       const key=authorKey.get(spec.id);
@@ -424,6 +424,12 @@ for(const [mode,name] of Object.entries(cases))test(name,
   if(!fail)for(const binding of bindings){
     assert.equal(binding.settlement.commit,deliveredCommit);
     assert.equal(binding.settlement.verifiedCandidate,integrations[0].commits[binding.outcome]);
+  }
+  // #1146: what each review noted, and once what the review of their merge noted, reaches the goal and the closing comments.
+  if(mode==='merge'){
+    assert.deepEqual(result.outcomes.flatMap(receipt=>receipt.followUps??[]).sort(),[...keys.map(key=>'Wrong in '+key),'Wrong in the merge']);
+    const comments=JSON.stringify(tracker.calls());
+    for(const note of [...keys.map(key=>'Wrong in '+key),'Wrong in the merge'])assert.ok(comments.includes('- '+note),note+' is in a closing comment');
   }
   if(recovering){
     assert.ok(publishedCommit);

@@ -1,4 +1,4 @@
-import {ago,answerWhere,checkSeconds,clock,goalStatus,nowBoard,sinceLastLooked,outcomeCase,outcomeStatus,phaseOf,pipelineLanes,pipelineMarkers as markers,plural,projectGraph,queueGroups,queueRow,spendText,splitProgress,stepDuration,ticketLabel,statusHint,ticketStatusItem,trackerLabelOf,trackerLinks,needChats} from './view.js';
+import {ago,answerPlaces,answerWhere,checkSeconds,clock,goalStatus,nowBoard,sinceLastLooked,outcomeCase,outcomeStatus,phaseOf,pipelineLanes,pipelineMarkers as markers,plural,projectGraph,queueGroups,queueRow,spendText,splitProgress,stepDuration,ticketLabel,statusHint,ticketStatusItem,trackerLabelOf,trackerLinks} from './view.js';
 import {decisionKey,superagentDecisionLink} from './superagent-view.js';
 import {contractCheckRecord,projectPage} from './project-view.js';
 import {rulesState} from './rules-view.js';
@@ -166,7 +166,7 @@ export function desktopDashboard(root, ui) {
     const matches = row => (!nowView.project||row.project===nowView.project)&&(!nowView.status||row.chip.label===nowView.status)&&
       words.every(word=>[row.ticket,row.title,row.summary,row.projectName,row.chip.label,row.status,row.role,row.who,row.currentStep,row.activity].join(' ').toLocaleLowerCase().includes(word));
     for (const {id,label,rows:all} of board) {
-      const items = all.filter(matches), count = items.length;
+      const items = all.filter(matches), count = items.length, places = id==='needs'?answerPlaces(items):{rows:[]};
       const card=content.querySelector(`[data-desk-focus="metric:${label}"]`), section=content.querySelector('#now-'+id);
       setText(card.querySelector('strong'),String(count));
       for (const part of [card,section]) part.toggleAttribute('data-empty',!count);
@@ -175,15 +175,15 @@ export function desktopDashboard(root, ui) {
       const message=section.querySelector('.now-empty');
       message.hidden=!!items.length;
       if (id==='needs') {
-        const where=section.querySelector('.now-answer-where'), chats=needChats(snapshot), key=JSON.stringify([count>0,chats]);
-        if (where.dataset.key!==key) {where.dataset.key=key;where.replaceChildren(...count?[answerWhere(h,chats)]:[]);}
+        const where=section.querySelector('.now-answer-where'), {shared}=places, key=JSON.stringify(shared??null);
+        if (where.dataset.key!==key) {where.dataset.key=key;where.replaceChildren(...shared?[answerWhere(h,shared.chats,shared.projects)]:[]);}
       }
       setText(message,{needs:'Nothing needs your attention.',running:'Nothing is running.',queued:'No tickets are queued.',
         delivered:'No deliveries in the last 24 hours.'}[id]);
       const current=new Map([...body.rows].map(node=>[node.dataset.deskRow,node]));
-      const nodes=items.map(row=>{
+      const nodes=items.map((row,index)=>{
         const node=current.get(row.id)??createRow(row,true,id==='running'?workColumns:columns);
-        updateRow(node,row,true);
+        updateRow(node,row,true,places.rows[index]);
         return node;
       });
       orderChildren(body,nodes,body.firstElementChild);
@@ -259,7 +259,7 @@ export function desktopDashboard(root, ui) {
     node.row = row;
     return node;
   }
-  function updateRow(node, row, now=false) {
+  function updateRow(node, row, now=false, place=undefined) {
     node.row = row;
     const [ticket,project,status,role,activity,updated,spend] = [...node.cells].map(cell=>cell.lastElementChild);
     const link = ticket.firstElementChild;
@@ -272,6 +272,12 @@ export function desktopDashboard(root, ui) {
     const landingNote=ticket.querySelector('.desk-landing-note');
     if(landing&&!landingNote)ticket.append(h('p',{class:'muted desk-landing-note'},landing));
     else if(!landing)landingNote?.remove();
+    const placeKey=place?.chats?JSON.stringify(place):'';
+    if((ticket.dataset.answerPlace??'')!==placeKey){
+      ticket.querySelector('.desk-answer-place')?.remove();
+      ticket.dataset.answerPlace=placeKey;
+      if(placeKey)ticket.append(h('div',{class:'muted desk-answer-place'},answerWhere(h,place.chats,place.projects,true)));
+    }
     const answer=row.sub?undefined:(row.outcome??row.goal)?.superagentAnswer;
     if(ticket.dataset.superagentAnswer!==String(answer?.id??'')){
       ticket.querySelector('.superagent-attribution')?.remove();
@@ -543,7 +549,7 @@ export function desktopDashboard(root, ui) {
         attention.cases.map(({goal,outcome,block,...card})=>[card.key,card,goal.id,goal.title,goal.project,goal.revision,goal.reason,goal.recheck,
           goal.actions,outcome?.key]),
         attention.decisions.map(({goal,outcome})=>[goal.id,goal.revision,outcome.key,outcome.title,ticketLabel(outcome),outcome.decisions,outcome.decided])]
-        : board?[page,board,needChats(snapshot),feed]:[page,blocks,filters]);
+        : board?[page,board,feed]:[page,blocks,filters]);
     if (key===signature) {
       if (page==='projects') selectInGraph();
       return;

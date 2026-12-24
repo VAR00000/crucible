@@ -77,7 +77,7 @@ if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
   for(const problem of problems)console.log('  '+problem);
   const missing=missingArchiveHashes();
   if(missing.length)console.log('Pinned archive hashes missing (the release checksums.txt is relied on instead):\n'+missing.map(line=>'  '+line).join('\n'));
-  console.log('Not covered here: Node, Claude/Codex/Copilot CLIs, Pocock skills, the Claude price table (see AGENTS.md, weekly upstream bump).');
+  console.log('Not covered here: Node, Claude/Codex/Copilot CLIs, Pocock skills, the Claude price table (see "Weekly upstream bump" in the repository rules).');
  }else if(command==='sync'){
   const pins=readUpstreamPins();
   if(argument==='--check'){

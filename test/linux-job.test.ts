@@ -18,7 +18,8 @@ function directory(t:import('node:test').TestContext){
   process.env.CRUCIBLE_LINUX_JOB_DIRECTORY=join(path,'jobs');
   t.after(()=>{
     if(previous===undefined)delete process.env.CRUCIBLE_LINUX_JOB_DIRECTORY;else process.env.CRUCIBLE_LINUX_JOB_DIRECTORY=previous;
-    rmSync(path,{recursive:true,force:true});
+    // A keeper may still remove its record while the folder goes.
+    rmSync(path,{recursive:true,force:true,maxRetries:10,retryDelay:50});
   });
   return join(path,'jobs');
 }
@@ -199,6 +200,8 @@ test('records left by an earlier boot are removed, and records of live processes
     writeFileSync(join(jobs,name+'.job'),JSON.stringify({version:1,name,root,keeper,members}));
   job('earlier',gone,gone,[gone]);job('live-root',live,gone);job('live-keeper',gone,live);job('live-member',gone,gone,[live]);
   writeFileSync(join(jobs,'damaged.job'),'{');
+  // A loss of power can leave a record without its content (#1167).
+  writeFileSync(join(jobs,'empty.job'),'');writeFileSync(join(jobs,'zeros.job'),'\0'.repeat(200));
   writeFileSync(join(jobs,`superagent-wake-${process.pid}.json`),JSON.stringify({identity:otherBoot,run:'x'}));
   writeFileSync(join(jobs,'superagent-wake-1.json'),JSON.stringify({identity:linuxProcessIdentity(1),run:'x'}));
   pruneDeadLinuxRecords();
@@ -239,6 +242,58 @@ spawnSync(process.execPath,['-e',${JSON.stringify(agent)}],{stdio:'inherit',env:
   };
   assert.equal(membership('watch-command.js'),'marked');
   assert.equal(membership('other-program.js'),'no','without a live wrapper nothing is restricted');
+});
+
+// #1069: a double fork or `setsid … &` as the last thing a command does leaves its tree before the keeper's next scan.
+test('a program that detaches itself at the very end is stopped with its job, and Herdr Core\'s server is not',linux,async t=>{
+  const jobs=directory(t),folder=join(jobs,'..');
+  const {linuxProcessIdentity}=await import('../src/platform/linux-process-identity.ts');
+  const jobModule=JSON.stringify(new URL('../src/platform/linux-job.ts',import.meta.url).href);
+  const identityModule=JSON.stringify(new URL('../src/platform/linux-process-identity.ts',import.meta.url).href);
+  const root=join(folder,'root.mjs'),core=join(folder,'hc'),{copyFileSync}=await import('node:fs');
+  // Not a copy of sleep: where the core utilities are one program, it goes by the name it is called with.
+  copyFileSync(process.execPath,core);
+  // The shell and the root end at once, so the detached programs are already orphans when the keeper looks.
+  writeFileSync(root,`import {spawnSync} from 'node:child_process';
+import {attachJob,markJob} from ${jobModule};
+import {linuxProcessIdentity} from ${identityModule};
+attachJob(process.pid,linuxProcessIdentity(process.pid),'detached');
+markJob('detached');
+spawnSync('sh',['-c','setsid sleep 60 & echo $! > "$1/plain"; setsid "$1/hc" -e "setTimeout(()=>{},60000)" & echo $! > "$1/core"','sh',${JSON.stringify(folder)}],{stdio:'ignore'});`);
+  for(let round=0;round<5;round++){
+    const result=spawnSync(process.execPath,['--no-warnings',root],{encoding:'utf8',env:process.env});
+    assert.equal(result.status,0,result.stderr);
+    const [plain,server]=['plain','core'].map(name=>Number(readFileSync(join(folder,name),'utf8')));
+    const deadline=Date.now()+10_000;
+    while(existsSync(join(jobs,'detached.job'))){assert.ok(Date.now()<deadline,'the keeper finishes');await delay(20);}
+    const left=linuxProcessIdentity(server!);
+    if(left)process.kill(server!,'SIGKILL');
+    assert.equal(linuxProcessIdentity(plain!),undefined,'the detached program ended with its job');
+    assert.ok(left,'the server that holds the owner\'s terminals is left alone');
+  }
+});
+
+test('a detached process of a wake stays restricted with another job folder and without the wake\'s variables (#1069)',linux,async t=>{
+  const jobs=directory(t),folder=join(jobs,'..'),cli=new URL('../src/linux-job-cli.ts',import.meta.url).pathname;
+  const jobModule=JSON.stringify(new URL('../src/platform/linux-job.ts',import.meta.url).href);
+  const wrapper=join(folder,'watch-command.js'),run='11111111-1111-4111-8111-111111111111',answer=join(folder,'answer');
+  writeFileSync(join(folder,'package.json'),'{"type":"module"}');
+  const script=join(folder,'detached.sh');
+  writeFileSync(script,`sleep 1\n'${process.execPath}' --no-warnings '${cli}' in-superagent-wake $$ > '${answer}.new'\nmv '${answer}.new' '${answer}'\n`);
+  writeFileSync(wrapper,`import {spawnSync} from 'node:child_process';
+import {existsSync} from 'node:fs';
+import {setTimeout as delay} from 'node:timers/promises';
+import {attachJob} from ${jobModule};
+const cli=(...args)=>spawnSync(process.execPath,['--no-warnings',${JSON.stringify(cli)},...args],{encoding:'utf8'}).stdout.trim();
+const identity=cli('identity',String(process.pid));
+attachJob(process.pid,identity,'herdr-factory-${run}');
+cli('bind-superagent-wake',${JSON.stringify(run)},String(process.pid),identity);
+// The keeper sees the process before its parent ends; what it does then is to look for its wake somewhere else.
+spawnSync('sh',['-c','env -i PATH="$PATH" CRUCIBLE_LINUX_JOB_DIRECTORY="$2" setsid sh "$1" & sleep 0.5','sh',${JSON.stringify(script)},${JSON.stringify(join(folder,'elsewhere'))}],{stdio:'ignore'});
+for(let wait=0;wait<200&&!existsSync(${JSON.stringify(answer)});wait++)await delay(50);`);
+  const result=spawnSync(process.execPath,['--no-warnings',wrapper],{encoding:'utf8',env:process.env});
+  assert.ok(existsSync(answer),result.stderr);
+  assert.equal(readFileSync(answer,'utf8').trim(),'yes');
 });
 
 // #1058: on Windows the dashboard needs a Core launch to leave its terminal's Job Object; Linux has no such container.

@@ -14,49 +14,21 @@ import type {ChatSender,ChatSessionLookup} from './superagent-chat.ts';
  *
  * The owner's chat runs the user-level extension that `superagent connect` writes to
  * `$COPILOT_HOME/extensions/crucible-chat/extension.mjs`. Every Copilot CLI session in experimental mode loads it, so it
- * stays idle until connect marks its session as a connected chat (`chats/<session>`). Crucible's own Copilot foreground
- * drains its own inbox in its worker-reports extension (native-notifications.ts).
+ * stays idle until connect marks its session as a connected chat (`chats/<session>`).
  */
 export const copilotSessionPattern=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const requestFile=/^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.json$/i;
 /** A session's extension refreshes its liveness file every 5 s; one this old means it stopped. */
 export const copilotLiveMs=20_000;
 
 export type InboxResult={sent:true;message:string}|{sent:false;error:string};
-export type InboxSend=(request:{id:string;text:string})=>Promise<unknown>;
 
 const copilotHome=(env:NodeJS.ProcessEnv)=>env.COPILOT_HOME||join(env.USERPROFILE||env.HOME||homedir(),'.copilot');
-/** Where `crucible send` leaves messages for Crucible's own Copilot CLI foreground of an intake. */
-export const foregroundSendInbox=(state:string,intake:string)=>join(state,'native',intake,'send-inbox');
 export const copilotChatRoot=(env:NodeJS.ProcessEnv=process.env)=>join(copilotHome(env),'crucible-chat');
 export const copilotChatExtension=(env:NodeJS.ProcessEnv=process.env)=>join(copilotHome(env),'extensions','crucible-chat','extension.mjs');
 
 function writeAtomic(path:string,value:unknown){
   writeFileSync(path+'.tmp',JSON.stringify(value));
   renameSync(path+'.tmp',path);
-}
-
-/** Sends every waiting request once, in name order. Used by Crucible's own foreground; the chat extension has the same loop. */
-export async function drainCopilotInbox(inbox:string,send:InboxSend):Promise<void>{
-  let names:string[];
-  try{names=readdirSync(inbox).sort();}catch{return;}
-  for(const name of names){
-    const id=requestFile.exec(name)?.[1];
-    if(!id)continue;
-    const taken=join(inbox,id+'.taken');
-    try{renameSync(join(inbox,name),taken);}catch{continue;}
-    let result:InboxResult;
-    try{
-      const request=JSON.parse(readFileSync(taken,'utf8'));
-      if(request?.id!==id||typeof request.text!=='string'||!request.text)throw Error('Invalid Crucible message');
-      const message=await send(request);
-      if(typeof message!=='string'||!message)throw Error('Copilot CLI returned no message ID');
-      result={sent:true,message};
-    }catch(error){result={sent:false,error:String((error as Error)?.message??error).slice(0,300)};}
-    // An unwritable result leaves the request taken, so a sender reports it unconfirmed instead of sending it again.
-    try{writeAtomic(join(inbox,id+'.result.json'),result);}catch{continue;}
-    rmSync(taken,{force:true});
-  }
 }
 
 /** Writes one request and waits for the extension's answer. 'pending' means the extension took it and has not answered. */

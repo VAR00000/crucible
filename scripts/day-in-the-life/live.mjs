@@ -19,7 +19,7 @@ import {week} from './week.mjs';
  * finding too. The run ends with a JSON report and exit code 1 when anything was found.
  *
  * The scripted day-in-the-life test proves the joins with scripted models in minutes; this run finds what real model output,
- * real process restarts and real timing do to the same flows. Use claude-haiku-5-5 at low effort (AGENTS.md) unless the owner
+ * real process restarts and real timing do to the same flows. Use claude-haiku-5-5 at low effort unless the owner
  * asks for the production models: a --config that binds any other model or effort is refused unless --production-models is given.
  *
  *   node scripts/day-in-the-life/live.mjs --checkout <crucible checkout> --root <empty scratch directory>
@@ -123,7 +123,7 @@ const collect=value=>{if(!value||typeof value!=='object')return;if('model' in va
 collect(JSON.parse(config));
 const offModel=bindings.filter(item=>(item.cli??'claude')!=='claude'||item.model!=='claude-haiku-5-5'||item.reasoning!=='low');
 if(!bindings.length||offModel.length&&!input['production-models'])
-  throw Error(`The config binds ${offModel.length?JSON.stringify(offModel):'no model'}: live runs use claude-haiku-5-5 at low effort (AGENTS.md). Pass --production-models only when the owner asked for them.`);
+  throw Error(`The config binds ${offModel.length?JSON.stringify(offModel):'no model'}: live runs use claude-haiku-5-5 at low effort. Pass --production-models only when the owner asked for them.`);
 // The fixture repository has 4 tracked files, under Codebase Memory's small-repo threshold (#927, default 100), so every worker would
 // skip the graph and the graph report would only find that. Index it anyway, so the graph path (and the `callers` lookup) stays covered,
 // unless the given config sets its own threshold.
@@ -905,9 +905,12 @@ const update=async()=>{
   for(const pid of services())stop(pid);
   await replaceInstallation();
   await startDashboard();
+  // `crucible update` starts the worker it stopped. The dashboard leaves a worker that was stopped on request alone.
+  const running=(await poll()).view.running[0];
+  if(running)await cli(['run','--intake',running.id]);
   await booted('after the update');
 };
-const actions={pause:0,cancel:0,send:0,remove:0,notices:0};
+const actions={pause:0,cancel:0,remove:0,notices:0};
 
 /** Day 1: work in two projects at once, conflicting requirements, a review rule, a cost budget, and the owner's own commands. */
 const day1=async full=>{
@@ -949,12 +952,6 @@ const day2=async()=>{
   await capture('work in progress (day 2)');
   const working=await untilWorking('jsdoc');
   if(!working)finding('jsdoc never reached its Developer or checks, so the update could not run with a goal in flight');
-  else{
-    // Only a goal whose Orchestrator session is live takes a message; the refusal otherwise says what to do instead.
-    const sent=await cli(['send',working.id,file('note.txt','Keep each comment to one line.')]);
-    if(sent.status===0)actions.send++;
-    note(`owner send to ${working.id}: ${(sent.stdout||sent.stderr).trim().slice(0,200)}`);
-  }
 };
 /** Day 2 goes on: the update with goals in flight, a goal cancelled and one paused after it, and a stale start grant. */
 const day2Update=async full=>{
@@ -1122,6 +1119,14 @@ const waking=async()=>{
   }finally{queue.close();}
 };
 
+/** Whether a claim about a module of the target branch is true there. */
+const holdsOnMain=(label,module,claim)=>{
+  const path=join(root,'tmp',`${label}-${randomUUID()}.mjs`);
+  writeFileSync(path,git('show',`main:src/${module}.mjs`));
+  const names=[...new Set(claim.match(/\b(?:add|subtract|multiply|average|square|divide|clamp|capitalize|reverse)\b/g))];
+  return execFileSync(process.execPath,['--input-type=module','-e',`import {${names}} from ${JSON.stringify(pathToFileURL(path).href)};console.log(${claim});`],{env,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()==='true';
+};
+
 /** Delivered has to be true: the run calls what each delivered goal added, on the target branch (#1076 for average). */
 const verifyDelivered=async()=>{
   const claims={subtract:['math','subtract(5,3)===2'],multiply:['math','multiply(4,3)===12'],average:['math','average([1,2,3])===2&&average([])===0'],square:['math','square(-3)===9'],
@@ -1131,11 +1136,8 @@ const verifyDelivered=async()=>{
   try{
     for(const [label,[module,claim]] of Object.entries(claims)){
       if(!goals.has(label)||view.history.find(goal=>goal.id===latest(store,goals.get(label))?.id)?.state!=='delivered')continue;
-      const source=git('show',`main:src/${module}.mjs`),path=join(root,'tmp',`${label}-${randomUUID()}.mjs`);
-      writeFileSync(path,source);
-      const names=[...new Set(claim.match(/\b(?:add|subtract|multiply|average|square|divide|clamp|capitalize|reverse)\b/g))];
       let right=false,problem='';
-      try{right=execFileSync(process.execPath,['--input-type=module','-e',`import {${names}} from ${JSON.stringify(pathToFileURL(path).href)};console.log(${claim});`],{env,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()==='true';}
+      try{right=holdsOnMain(label,module,claim);}
       catch(error){problem=String(error.stderr??error).trim().split('\n').slice(-3).join(' ').slice(0,300);}
       if(right)note(`${label}: delivered and true (${claim.slice(0,80)})`);
       else finding(`${label} is Delivered but ${claim} is false on main ${problem}`);
@@ -1187,6 +1189,7 @@ async function comprehensive(){
   // The owner's answer to the contradiction in conflict and woken can also be to leave everything as it is (#1042).
   const settled=(label,reached)=>reached==='delivered'||['conflict','woken'].includes(label)&&reached==='finished';
   labels.forEach((label,index)=>{if(!settled(label,states[index]))finding(`${label} (${goals.get(label)}) ended ${states[index]}, not delivered`);});
+  if(states[labels.indexOf('conflict')]==='finished'&&!holdsOnMain('conflict','math','add(2,3)===5'))finding('conflict ended with nothing delivered, but add(2, 3) on main is no longer 5');
   for(let day=4;day<=last;day++){await night('night '+(day-1),nightMs);await later['day'+day]();}
 }
 

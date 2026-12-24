@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {cpSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
+import {existsSync,cpSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -22,9 +22,9 @@ test('the pinned Pocock bundle includes the approved skills, licences and every 
   const bundle=JSON.parse(readFileSync(join(directory,'bundle.json'),'utf8'));
   assert.equal(bundle.revision,'6634aff3416b6cd9cc6ac825ab68349096ff35eb');
   assert.deepEqual(Object.keys(bundle.skills).sort(),[
-    'ask-matt','code-review','codebase-design','diagnosing-bugs','domain-modeling','grill-with-docs','grilling',
-    'handoff','implement','implement-spec','improve-codebase-architecture','pr','prototype','research','retro',
-    'setup-matt-pocock-skills','tdd','to-questionnaire','to-spec','to-tickets','triage','wait-what','wayfinder','writing-for-agents',
+    'code-review','codebase-design','diagnosing-bugs','domain-modeling','grill-with-docs','grilling',
+    'handoff','implement','improve-codebase-architecture','pr','prototype','research','retro',
+    'setup-matt-pocock-skills','tdd','to-questionnaire','to-spec','to-tickets','triage','wayfinder','writing-for-agents',
   ]);
   const snapshot=captureInstructions(root);
   for(const vendor of ['matt-pocock','stop-that-shit']){
@@ -265,7 +265,6 @@ for(const [path,budget] of Object.entries({
   'developer.md':58,
   'engineering-intake.md':48,
   'orchestrator.md':35,
-  'native-orchestrator.md':80,
   'planning-scope.md':21,
 }))test(`roles/${path} stays within its ${budget}-line budget`,()=>{
   const file=path.startsWith('skills/')?resolve('skills/worker',path.slice('skills/'.length)):resolve('prompts/roles',path);
@@ -371,32 +370,21 @@ test('developer handoffs provide adapted TDD guidance and verifier handoffs prov
   }finally{store.close();}
 });
 
-test('missing skill support fails native startup before routing, changing selection or frontend ownership',async()=>{
+test('missing or changed skill support is refused before any instructions are captured',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-skill-install-')),install=join(root,'factory');mkdirSync(install);
   try{
-    execFileSync('git',['init','-b','main'],{cwd:root,stdio:'ignore',windowsHide:true});
     for(const folder of ['src','scripts','prompts','skills'])cpSync(resolve(folder),join(install,folder),{recursive:true});
-    copyBuiltWindowsJob(install);
     symlinkSync(realpathSync(resolve('node_modules')),join(install,'node_modules'),'junction');
-    const missing=join(install,'skills/third-party/matt-pocock/prototype/LOGIC.md');unlinkSync(missing);
-    const {nativeChat}=await import(pathToFileURL(join(install,'src/frontend/native-frontend.ts')).href);
-    const store=new FactoryStore(join(root,'factory.sqlite'));
-    try{
-      const project={id:'p',repo:root,target:'main',checks:[]};store.registerProject(project);
-      const unrouted=()=>assert.equal(store.temporalRouteForRepository(root),undefined,'skill validation precedes Temporal routing');
-      await assert.rejects(nativeChat(store,project,root,'unused'),/Required engineering skill file unavailable: .*LOGIC\.md/);
-      unrouted();assert.deepEqual(store.intakes(),[]);assert.deepEqual(store.nativeFrontends('p'),[]);
-      writeFileSync(missing,'Substituted personal skill');
-      await assert.rejects(nativeChat(store,project,root,'unused'),/differs from pinned revision .*LOGIC\.md/);
-      unrouted();assert.deepEqual(store.intakes(),[]);
-      writeFileSync(missing,readFileSync(resolve('skills/third-party/matt-pocock/prototype/LOGIC.md')));
-      const license=join(install,'skills/third-party/matt-pocock/LICENSE');unlinkSync(license);
-      await assert.rejects(nativeChat(store,project,root,'unused'),/Required engineering skill file unavailable: .*LICENSE/);
-      unrouted();assert.deepEqual(store.intakes(),[]);
-      writeFileSync(license,'Unverified replacement license');
-      await assert.rejects(nativeChat(store,project,root,'unused'),/differs from pinned revision .*LICENSE/);
-      unrouted();assert.deepEqual(store.intakes(),[]);
-    }finally{store.close();}
+    const {captureInstructions:capture}=await import(pathToFileURL(join(install,'src/contracts/engineering-skills.ts')).href) as {captureInstructions:typeof captureInstructions};
+    const state=join(root,'state'),refused=(pattern:RegExp)=>{assert.throws(()=>capture(state),pattern);assert.equal(existsSync(join(state,'instructions')),false);};
+    for(const [path,name] of [['prototype/LOGIC.md',/LOGIC\.md/],['LICENSE',/LICENSE/]] as const){
+      const file=join(install,'skills/third-party/matt-pocock',path),original=readFileSync(file);
+      unlinkSync(file);refused(new RegExp('Required engineering skill file unavailable: .*'+name.source));
+      writeFileSync(file,'Substituted personal skill');refused(new RegExp('differs from pinned revision .*'+name.source));
+      writeFileSync(file,original);
+    }
+    capture(state);
+    assert.equal(existsSync(join(state,'instructions')),true);
   }finally{rmSync(root,{recursive:true,force:true});}
 });
 
@@ -436,7 +424,7 @@ test('fresh captures do not depend on retired UB files and require the shared pr
     rmSync(join(install,'prompts/roles/ub-mode.md'),{force:true});
     const methods=await import(pathToFileURL(join(install,'src/contracts/engineering-skills.ts')).href);
     const snapshot=methods.captureInstructions(root);
-    for(const profile of ['intake','native','developer','verifier'])
+    for(const profile of ['intake','developer','verifier'])
       assert.doesNotMatch(methods.engineeringGuidance(profile,snapshot).prompt,/ub-mode|unclebob/);
     unlinkSync(join(install,'prompts/roles/engineering-quality.md'));
     assert.throws(()=>methods.captureInstructions(root),/shared quality guidance|engineering-quality/);

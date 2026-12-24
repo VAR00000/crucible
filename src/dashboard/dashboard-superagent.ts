@@ -26,9 +26,10 @@ export function withSuperagentDashboard(view:DashboardView,superagent:Superagent
       if(hold.id!==undefined)return hold.id===need.id;
       return ['owner-decision','re-check','re-planning'].includes(need.kind);
     };
-    // A settled plan parked behind another goal waits there as a draft: it is not something the owner must answer now.
+    // A settled plan parked behind another goal waits there as a draft: it is not something the owner must answer now. A request whose
+    // planning failed is no settled plan, so it stays in Needs you (#1197).
     const planWait=goalDeferrals.find(({hold})=>hold.type==='planning');
-    const waiting=!!planWait&&goal.state==='question'&&goal.needsYou&&!goal.outcomes.length;
+    const waiting=!!planWait&&goal.state==='question'&&goal.needsYou&&!goal.outcomes.length&&!goal.planningReadbackFailed;
     const mark=(unheld:Need):Need=>{
       const need=held(unheld);
       const claimed=goalClaims.find(({hold})=>matches(hold,need));

@@ -2,6 +2,7 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {DecisionRole} from '../agents/backend-config.ts';
 import {criteriaReminder,invariantsReminder} from './invariant-verdict.ts';
+import {measureReminder} from './measure-verdict.ts';
 import {applyFileScope,hasFileScopeFinding} from './findings-ledger.ts';
 import {readInvocationInput,readScopedInvocationArtifact} from '../contracts/invocation-input.ts';
 
@@ -86,7 +87,7 @@ export function roleReminder(answer: string, input: string | undefined, asked: S
   const reply = structuredReply(answer);
   // A verdict that skips invariants or misaligns its criteria is malformed the same way: each gap is asked once.
   // The criteria reminder names the counts, so it is remembered by kind: another wrong count is not asked again.
-  const [key, reminder] = (reply ? [['invariants', invariantsReminder(reply, input)], ['criteria', criteriaReminder(reply, input)]] : [['format', formatReminder(answer)]])
+  const [key, reminder] = (reply ? [['invariants', invariantsReminder(reply, input)], ['criteria', criteriaReminder(reply, input)], ['measures', measureReminder(reply, input)]] : [['format', formatReminder(answer)]])
     .find(([kind, item]) => item && !asked.has(kind!) && !asked.has(item)) ?? [];
   if (!key || !reminder) return undefined;
   asked.add(key).add(reminder);

@@ -10,7 +10,8 @@ import {FactoryStore} from '../src/store.ts';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import {copilotCommand} from '../src/agents/copilot.ts';
 import {readRecoveryEvidence,evidenceReadCommand,isEvidenceReadCommand,} from '../src/checks/recovery-evidence.ts';
-import {evaluateMvpHook,type MvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import type {MvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {evaluateMvpHook} from './read-guard-fixture.ts';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
@@ -31,7 +32,6 @@ async function fixture(){
   development:[{candidate:base,invocation:'prior-owner',directory,summary:'Retained author result',evidence:['Detailed historical observation '.repeat(3000)],assumptions:[]}]});
  return {root,repo,directory,log,store,project,job};
 }
-process.env.CRUCIBLE_READ_GUARD='enforce';
 
 const taskOf=(prompt:string)=>JSON.parse(prompt.split('\n\nAssignment:\n')[1]!.split('\n\nBefore returning')[0]!);
 test('recovery handoff is concise while current authority and complete evidence remain available',async t=>{

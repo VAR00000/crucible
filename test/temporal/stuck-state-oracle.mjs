@@ -142,6 +142,9 @@ export function stuckStates({view,store,events,settling=new Set(),now=Date.now()
     // Between the approval and the admission the goal shows planning too; a start that stalls there is the #64 rule's.
     if(shown?.state==='planning'&&!intake.pending&&!['running','queued','starting'].includes(state.kind))
       problems.push(`planning with no planning turn (#58): ${describe(shown)}`);
+    // #1196: the turn of a superagent's answer runs on whatever CLI the answer captured, so an answer without one runs on the wrong CLI.
+    if(intake.temporalBackend===undefined&&intake.messages.some(message=>message.superagentDecision))
+      problems.push(`a superagent's answer planned without a chosen CLI (#1196): ${intake.id}`);
     // #1014: a stored message whose planning turn no command issued, or whose issued start has no recorded run.
     if(shown?.state==='planning'&&intake.pending&&!intake.temporalTurn?.runId&&!intake.temporalAdmission&&!intake.native&&!intake.invocation)
       problems.push(`a planning turn that never started (#1014): ${describe(shown)}`);

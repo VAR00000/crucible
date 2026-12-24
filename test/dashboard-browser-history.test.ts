@@ -99,7 +99,7 @@ test('ways out read the same everywhere: listed with their reasons, the primary 
       const lists = await page.locator('.desk-case .answer-in-chat').all();
       assert.ok(lists.length,state+' lists its ways out');
       for (const list of lists) {
-        assert.match(await list.innerText(),/(Answer in your superagent chat(: .+)?|No superagent chat connected\. .+, then answer there)\.$/);
+        assert.match(await list.innerText(),/(Answer in your superagent chat(: .+)?|No superagent chat connected( for .+)?\. .+, then answer there)\.$/);
         const items = list.locator('.need-options li');
         assert.ok(await list.locator('.need-options li.primary').count()<=1,'at most one primary');
         if (await list.locator('.need-options li.primary').count())

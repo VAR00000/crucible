@@ -451,7 +451,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
     'phone-run':dashboardView(views([phoneRun,...Array.from({length:11},(_,index)=>
       delivered('phone-earlier-'+index,String(201+index),'Earlier report change '+(index+1),90+index,6))]),
       context([{id:'fixture-toolkit',name:'fixture-toolkit',
-        parallelism:'Parallelism auto: 1 agent, 0 checks running · 1 queued (CPU 95%)'}])),
+        parallelism:'Parallelism auto: 1 ticket running · 1 queued (CPU 95%)'}])),
     'phone-hold':dashboardView(views([phoneHold]),context()),
     'phone-hold-after-replan':dashboardView(views([{...phoneHold,outcomes:phoneHold.outcomes.slice(0,1)}]),context()),
     'two-holds':dashboardView(views([twoHolds]),context()),
@@ -491,7 +491,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
     resumed:dashboardView(views([resumed,...history]),context()),
     reruns:dashboardView(views([{...splitBlocked,superseded:true},splitPartly,earlierCancelled,earlierBlocked,...history]),context()),
     orchestrator:dashboardView(views([asking,teamed,...history]),context([{id:'fixture-toolkit',name:'fixture-toolkit',
-      parallelism:'Parallelism auto: 3 agents, 1 check running (CPU 41%)'},{id:'rust-workbench',name:'rust-workbench',archived:true}])),
+      parallelism:'Parallelism auto: 2 tickets running (CPU 41%)'},{id:'rust-workbench',name:'rust-workbench',archived:true}])),
     'split-graph':dashboardView(views([graphGoal,graphEarlier('g7-old3',['registry'],250),graphEarlier('g7-old2',['registry'],300,'cancelled'),graphEarlier('g7-old1',['base','registry'],400,'blocked'),...history]),context()),
   };
 }

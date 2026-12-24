@@ -169,7 +169,7 @@ async function checkFixture(t: TestContext, transport: 'core' | 'direct') {
       writeFileSync(manifest, JSON.stringify(spec));
       try {
         await promisify(childProcess.execFile)(process.execPath, [worker, manifest],
-          {cwd, env: {...process.env, CRUCIBLE_MACHINE_LEASES: '0'}, timeout: 35_000, windowsHide: true});
+          {cwd, timeout: 35_000, windowsHide: true});
       } catch (error) {
         // The worker records admission failures before it exits with a nonzero status.
         if ((error as {killed?: boolean}).killed || readInvocationResult(spec).failureCode !== 'CHECK_FIXTURE_PREREQUISITE') throw error;

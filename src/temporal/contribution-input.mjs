@@ -7,6 +7,9 @@ import {repairReviewInstructions,sourceRepairReview} from '../checks/source-repa
 import {isContributionInput,sourceVerificationInput} from './contribution-context.ts';
 import {bindContributionReview} from './assignments.mjs';
 import {fileScopeImpact} from '../checks/change-impact.ts';
+import {measureChanges} from '../checks/measure-changes.ts';
+import {MEASURE_GUIDANCE} from '../checks/measure-verdict.ts';
+import {LEDGER_HEADER} from '../checks/findings-ledger.ts';
 import {reviewGuideSection} from '../checks/review-guide.ts';
 
 export async function prepareSourceVerification(invocation,context,sourceMvp,contribution){
@@ -26,12 +29,14 @@ export async function prepareSourceVerification(invocation,context,sourceMvp,con
     const instructions=repairReview?repairReviewInstructions:context.reconciledReview?
       'Use reconciledReview as prior independent evidence. Inspect the target and candidate deltas and their effect on the accepted requirements. Return a current verdict for the bound candidate and base.':undefined;
     const guide=reviewGuide&&reviewGuideSection(invocation.cwd,context.base);
-    const guidance=[instructions,guide,
+    // Changes to the tests, build or limits this candidate is judged by, which the Verifier answers for one by one (#1183).
+    const measures=context.base&&context.candidate?measureChanges(invocation.cwd,context.base,context.candidate):[];
+    const guidance=[instructions,guide,measures.length?MEASURE_GUIDANCE:undefined,
       context.narrowedAcceptance?'Use narrowedAcceptance as the current acceptance. For each item, in order, report met and a note with evidence from this candidate.':undefined,
       contribution?'For each finding, cite where the fix belongs as a repository-relative file:line. Put supporting locations in evidence.':undefined].filter(Boolean);
     const stdin=sourceVerificationInput(guidance.length?(bound??'')+'\n\n'+guidance.join('\n\n'):bound,
       contributions,{...current,impact:fileScopeImpact(current.impact,current.lessonScopeExempt),
-        contributions,...(repairReview?{repairReview}:{})});
+        contributions,...(measures.length?{measureChanges:measures}:{}),...(repairReview?{repairReview}:{})});
     // The Verifier reads the logs, coverage and running-app evidence of these checks, which lie outside its worktree.
     const checkOutput=[...new Set((context.checks??[]).map(check=>check.directory).filter(Boolean))];
     const sources=launch.mvpReadSources;
@@ -51,10 +56,8 @@ export function assertRetainedContributionInvocation(expected,actual){
   if(!valid)throw ApplicationFailure.nonRetryable('Resume original instructions differ from the retained invocation','RetainedInvocationMismatch');
 }
 
-const ticketLedgerHeader='\n\nFindings ledger of this ticket (rulings and the latest findings; settled entries are decided):\n';
-
 // A ticket attempt launches with the current findings ledger appended to its retained instructions.
 function withTicketLedger(original,actual){
-  if(typeof actual!=='string'||!actual.startsWith((original??'')+ticketLedgerHeader))return false;
-  try{return Array.isArray(JSON.parse(actual.slice((original??'').length+ticketLedgerHeader.length))?.entries);}catch{return false;}
+  if(typeof actual!=='string'||!actual.startsWith((original??'')+LEDGER_HEADER))return false;
+  try{return Array.isArray(JSON.parse(actual.slice((original??'').length+LEDGER_HEADER.length))?.entries);}catch{return false;}
 }
