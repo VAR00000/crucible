@@ -1,4 +1,4 @@
-# Rule or check? How to choose
+# Static checks and invariants
 
 [Quality gates](SETTINGS.md#quality-gates-tests-lint-coverage-and-mutation) · [Invariant format](REFERENCE.md#architecture-invariants) · [Check settings](REFERENCE.md#project-checks)
 
@@ -92,6 +92,16 @@ Here is how the two work together on "an order total is never negative".
 3. Later, a ticket adds refunds with its own calculation. The test still passes, because it only tries discount codes. Lint passes too, because the code is valid.
 4. The Verifier has the rule in front of it. It sees that a refund can push the total below zero and sends the work back.
 5. The Developer moves the limit to the one place every total goes through and adds a refund test. From then on, a test guards that case too.
+
+## How to add a static check
+
+Ask your superagent: "Tell me which checks this project has and which you would add, and set up the ones I approve." To do it yourself, run the tool's command once to see that it passes, then add it in the project's folder:
+
+```sh
+crucible setup checks add lint -- npm run lint
+```
+
+This saves the check to `crucible.json`. Commit that file on your target branch. From then on, the check runs on every ticket's change. [Quality gates](SETTINGS.md#quality-gates-tests-lint-coverage-and-mutation) lists the other kinds.
 
 ## How to write a good invariant
 
