@@ -141,7 +141,7 @@ When Crucible says that something is "Delivered", can you rely on it? To find ou
 
 Crucible builds each project three times, from one written request, with nobody there to answer questions. On the way we cut the power for ten minutes and ask for one thing more. Only when it says "Delivered" do we test the result, with hundreds of checks that it never saw.
 
-**Eight of the nine runs are graded so far, and every check passed in all eight.** Longer searches afterwards still found five bugs in the spreadsheets.
+**In all nine runs, every check passed.** Longer searches afterwards still found five bugs in the spreadsheets.
 
 In the picture, each ring is one run. Each piece of a ring is one area of the request, such as "undo", and it is green when all checks for that area passed.
 
