@@ -47,17 +47,6 @@ You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, H
 
 There is much more, such as phone notifications, architecture rules, issue trackers and checks against real environments: [all features, one line each](docs/FEATURES.md).
 
-## Tested on hard projects
-
-Crucible gets three difficult projects to build, three times each, and loses power in the middle of every run. Then the result is graded with checks it never saw. Eight of the nine runs are graded so far.
-
-<p><picture>
-  <source media="(max-width: 600px)" srcset="docs/images/hard-projects/nine-runs-phone.svg">
-  <img src="docs/images/hard-projects/nine-runs.svg" alt="Three dials, one per project: the Acorn parser, a SQL database and a shared spreadsheet. Each has a ring per run with a piece for every area of the request, lit when all hidden checks in it passed.">
-</picture></p>
-
-[The projects, with examples and every result](docs/HARD-PROJECTS.md)
-
 ## How it works
 
 Orange is your side, grey is Crucible itself, blue is the work of its AI agents and green is your repository.
@@ -126,6 +115,27 @@ flowchart TB
 ![The Now page: counters for Needs you, Work in progress, Up next and Delivered, then the tickets that need you with the chat to answer in, what happened since you last looked, and the work in progress](docs/images/dashboard-now.png)
 
 The dashboard shows what runs, what was delivered, what it cost and what waits for you, on your computer and [on your phone](docs/DASHBOARD.md#on-your-phone). You answer in your superagent chat. [Tour of the dashboard](docs/DASHBOARD.md)
+
+## Tested on hard projects
+
+When Crucible says that something is "Delivered", can you rely on it? To find out, we gave it three projects that are hard even for experienced developers:
+
+- **Acorn parser:** a deep change inside a widely used JavaScript library.
+- **SQL database:** a small database of its own, from an empty folder.
+- **Shared spreadsheet:** several people edit one sheet at once, also offline.
+
+Crucible builds each project three times, from one written request, with nobody there to answer questions. On the way we cut the power for ten minutes and ask for one thing more. Only when it says "Delivered" do we test the result, with hundreds of checks that it never saw.
+
+**Eight of the nine runs are graded so far, and every check passed in all eight.** Longer searches afterwards still found five bugs in the spreadsheets.
+
+In the picture, each ring is one run. Each piece of a ring is one area of the request, such as "undo", and it is green when all checks for that area passed.
+
+<p><picture>
+  <source media="(max-width: 600px)" srcset="docs/images/hard-projects/nine-runs-phone.svg">
+  <img src="docs/images/hard-projects/nine-runs.svg" alt="Three dials, one per project: the Acorn parser, a SQL database and a shared spreadsheet. Each has a ring per run with a piece for every area of the request, lit when all hidden checks in it passed.">
+</picture></p>
+
+[See the projects, every result and what went wrong](docs/HARD-PROJECTS.md)
 
 ## Releases
 
