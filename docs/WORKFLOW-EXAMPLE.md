@@ -1,104 +1,111 @@
-# Worked example: Mia's bakery gets a pickup day
+# Worked example: refunds in an order service
 
 [Back to README](../README.md#documentation)
 
-Mia runs a small bakery with an order page. Customers pick a cake and leave their name and phone number. Then they call, because nobody knows when the cake is ready.
+One feature, from the first message to the delivered commit. You see what you type, where Crucible stops to ask you, and what it checks before it touches your branch.
 
-Mia wants to fix that, and she does not write code. She has a chat with her **superagent**, the agent that runs Crucible for her. This page follows her through one afternoon.
+> This is a real run, recorded on 24 December 2026. The order service is a small sample project made for it. The chat, the dashboard, the commits and the numbers are from the run. The pictures show the parts that matter here.
 
-> This is a real run, recorded on 24 December 2026. Mia and her shop were made up for it. The agents, their answers, the dashboard and the delivered code are real. The pictures show the parts that matter here.
+## The project
 
-<p><img src="images/workflow-example/shop-before.png" alt="The order page of the bakery: three cakes to choose from, a field for the name, a field for the phone number and an Order button" width="460"></p>
+A TypeScript service that takes orders for a web shop and captures their payments. Every movement of money is an entry in an append-only ledger. The team wrote down three [invariants](RULES-AND-CHECKS.md), rules that no change may break:
 
-## 16:14: Mia says what bothers her
+| Invariant | Rule |
+| --- | --- |
+| `ORDER-001` | Money paid back for an order never exceeds the money captured for it. |
+| `PAY-001` | One business operation moves money at most once, also when a client retries. |
+| `ACCESS-001` | A customer can see and change only their own orders. |
 
-She types it into the chat the way she would tell a colleague. The superagent sees that something is missing, and asks before anything is built.
+Four checks run on every change: `types`, `module boundaries`, `tests` and `PAY-001 charge once`, a test that guards one of the invariants. The project's `AGENTS.md` tells every agent to compare a request with the invariants first.
 
-<p><img src="images/workflow-example/chat-request.png" alt="The chat. Mia asks for a pickup day on the order form, never on a closed day, and a page with the cakes to bake for each day. The superagent asks which days the bakery is closed and lists four choices." width="800"></p>
+## 1. The request
 
-Mia answers: *"Sundays and Mondays. And I need two days to bake a cake, so nobody can collect it tomorrow. Two weeks ahead is far enough."*
+You write to your **superagent**, the agent that runs Crucible for you, in a normal chat. The request asks for a refund endpoint, and for a goodwill bonus on top.
 
-The superagent writes all of this into a request and sends it to Crucible.
+<p><img src="images/workflow-example/chat-request.png" alt="The chat. The request: add POST /orders/:id/refunds for support only, partial and repeated refunds, each recorded in the ledger, and up to 10 EUR more than the customer paid. The superagent answers that the goodwill rule conflicts with ORDER-001 and offers three choices: keep the invariant, change the invariant, or handle goodwill as a separate credit." width="820"></p>
 
-## 16:15: Crucible has a question
+The bonus breaks `ORDER-001`, so nothing is built yet. Which of the two gives way is your decision. The answer here: *"Option 1, keep ORDER-001. Back it with a test, including two refunds at the same moment."*
 
-Inside Crucible, the **Orchestrator** plans the work. It read Mia's shop and found a few things still open, such as how the baking page should group the cakes. So it suggests a round of questions first.
+The last lines of the picture matter too. The request said nothing about retries or simultaneous refunds. The superagent added both, because `PAY-001` and `ORDER-001` require them.
 
-On the **dashboard**, the question waits under **Needs you**. It is in Crucible's own words, which mean little to Mia:
+## 2. Plan, build, review
 
-<p><img src="images/workflow-example/dashboard-question.png" alt="The Needs you page of the dashboard with one card: the Orchestrator suggests a route and lists the possible answers. The last line says to answer in the superagent chat named bakery." width="800"></p>
+The superagent sends the request with ten acceptance criteria. From here on, the agents work without you, and the dashboard shows each step:
 
-She does not need to understand it. The superagent brings the same question to the chat in plain words:
-
-<p><img src="images/workflow-example/chat-question.png" alt="The chat. The superagent explains three choices: proceed with a few questions, which it recommends, skip planning so that Crucible makes the small choices itself, or take another route." width="800"></p>
-
-Mia is in a hurry: *"You know everything now, so no more questions please: build it directly."* Remember this answer. It comes back later.
-
-## 16:16: Crucible builds, Mia bakes
-
-From here on, nobody needs Mia. When she is curious, she opens the ticket on the dashboard and sees how far it is:
-
-<p><img src="images/workflow-example/dashboard-building.png" alt="The ticket on the dashboard. Planning and Developer have a green tick, the Verifier is reviewing, both checks passed, and Merged is still open. On the right is the list of cases, such as: a pickup on a Sunday or Monday is rejected." width="800"></p>
+<p><img src="images/workflow-example/dashboard-ticket.png" alt="The delivered ticket on the dashboard. The pipeline shows Planning 36 seconds, Developer 2 minutes 38 seconds, Verifier 1 minute 19 seconds, Checks with four passed checks, and Merged. The column on the right lists the spend and three findings of the Verifier." width="820"></p>
 
 | Step | What happens |
 | --- | --- |
-| **Planning** | The Orchestrator turns Mia's words into a ticket with a list of cases, on the right in the picture. "Never a day we are closed" became "A pickup on a Sunday or Monday is rejected." |
-| **Developer** | An agent writes the code and its tests, in a copy of the shop. The real shop is not touched yet. |
-| **Checks** | Crucible itself runs the shop's own checks on the new code. |
-| **Verifier** | A second agent, which did not write the code, compares it with what Mia asked for. |
-| **Merged** | Only when the Verifier and the checks agree does the code go into the shop. |
+| **Planning** | The **Orchestrator** turns the request into a ticket with a closed list of cases, such as "a refund that would exceed what is left is refused". |
+| **Developer** | An agent writes the code, the tests and the documentation in its own Git worktree. Your branch does not change. |
+| **Checks** | Crucible itself runs your four checks on the commit. An agent's word that they pass does not count. |
+| **Verifier** | A second agent, which did not write the code, reviews it against the request, the cases and the invariants. |
+| **Merged** | The commit reaches `main` only when the checks and the Verifier have passed. |
 
-If the Verifier or a check finds a problem, the ticket goes back to the Developer, and Mia still has nothing to do. This time both passed at the first try.
+A failed check or a rejected review sends the ticket back to the Developer. Here everything passed in the first round. The Verifier still left three notes under **Findings**, such as a missing test for a refused key that is sent again.
 
-## 16:19: Delivered
+## 3. The report, and what it reveals
 
-Five minutes after her first message, the superagent reports back:
+Six minutes after the first message, the superagent reports the delivery:
 
-<p><img src="images/workflow-example/chat-delivered.png" alt="The chat. The superagent says that the cake pickup feature is delivered, what Mia can do now, and that the 16 tests and the form-label check pass." width="800"></p>
+<p><img src="images/workflow-example/chat-delivered.png" alt="The chat. The superagent reports commit 74c146e, what changed, the checks it ran and the result of the Verifier. The first point says that a refund is recorded as a negative ledger entry with no provider call." width="820"></p>
 
-It also asks her to place a test order herself, so she does. The order page now offers a pickup day. Sundays, Mondays and tomorrow are not in the list, and the shop also refuses them when somebody sends them another way.
+The first point says **"no provider call"**. The ledger records the refund, but nobody pays the money back. The request never mentioned the payment provider, and all agents took it literally. That is why the report is worth reading: Crucible checks a change against what you asked for, and only you know what you left out.
 
-<p><img src="images/workflow-example/shop-after.png" alt="The order page with the new Pickup day field, set to Tuesday 29 December 2026" width="460"></p>
+## 4. The second request
 
-## 16:21: Something is not right
+So you say what is missing: call the provider, answer 502 when it fails, and let the client retry. This time the superagent stops at `PAY-001`:
 
-Then Mia opens the page with the cakes to bake.
+<p><img src="images/workflow-example/chat-second-request.png" alt="The chat. The follow-up request asks to call PaymentProvider.refund before the ledger entry is written and to allow a retry with the same key after a 502. The superagent answers that this conflicts with PAY-001, because a retry after a timeout could refund twice, and offers three ways to handle it." width="820"></p>
 
-<p><img src="images/workflow-example/shop-bake-list-first.png" alt="The bake list. The first day on it is Sunday 27 December 2026." width="460"></p>
+If the provider pays and the answer gets lost, a retry pays twice. The answer: *"Option 1, keep PAY-001. The provider supports idempotency keys: it returns its first result for a repeated key. Pass ours on."*
 
-**It tells her to bake on a Sunday.** The bakery is closed on Sundays.
+The request also has to keep `ORDER-001` true while a call to the provider is running. The Developer solved it by holding the amount before the call starts:
 
-Nothing is broken. Mia needs two days to bake, so Crucible counted back two days from the pickup on Tuesday. How this page should group the cakes was exactly what the Orchestrator wanted to ask at 16:15, and Mia told it to decide by itself.
+```ts
+const held = this.#held.get(order.id) ?? 0;
+if (this.#ledger.balance(order.id) - held < amountCents) {
+  throw new ServiceError(409, 'REFUND_EXCEEDS_CAPTURED', 'The refunds would exceed the captured amount.');
+}
+this.#held.set(order.id, held + amountCents);
+```
 
-Changing it takes one more message: *"I tried it. The form is perfect. But the bake list tells me to bake on Sunday, and on Sunday we are closed. List the cakes under the day the customer collects them instead, I count back myself. Build it directly."*
+One of the new tests starts a slow refund of 30.00 on an order of 40.00, sends a second one of 15.00 while the first is still running, and expects a 409 without a second call to the provider.
 
-It becomes a request of its own, with its own Developer, Verifier and checks. The dashboard shows it next to the delivered one:
+## 5. Delivered, with open points
 
-<p><img src="images/workflow-example/dashboard-second-request.png" alt="The Projects page of the dashboard: the request Group the bake list by pickup day is running, and below it stands 1 request delivered." width="800"></p>
+Ten minutes later the second commit is on `main`. The project now has 27 tests instead of 8. The project page of the dashboard shows how each invariant did in both deliveries:
 
-## 16:22: Done
+<p><img src="images/workflow-example/dashboard-rules.png" alt="The Rules table of the dashboard. ORDER-001, PAY-001 and ACCESS-001 each have two green ticks, one per delivery. PAY-001 is enforced by a check, the other two by the Verifier." width="820"></p>
 
-One minute later the superagent writes again:
+`PAY-001` is marked **Check** because a check with its name runs on every change. `ORDER-001` has tests now too, but still counts as judged by the **Verifier**. [Give its test an entry of its own](RULES-AND-CHECKS.md#how-to-write-a-good-invariant) and it becomes a check as well.
 
-<p><img src="images/workflow-example/chat-delivered-again.png" alt="The chat. The superagent says that the bake list fix is delivered: each cake now appears under the day the customer collects it. The 16 tests and the label check pass, and it asks Mia to look at the page once." width="800"></p>
+The Verifier passed the change and again wrote down what it would look at next:
 
-Mia looks, and this time the list is what she had in mind:
+<p><img src="images/workflow-example/dashboard-findings.png" alt="The findings of the Verifier: the same key used on two orders reaches the provider unchanged, so a provider that looks at the key alone would return the first result and the second refund would be recorded unpaid; the provider call has no timeout; a provider error leaves no log line." width="420"></p>
 
-<p><img src="images/workflow-example/shop-bake-list-final.png" alt="The bake list, now with the cakes under their pickup days: Tuesday 29 December, Thursday 31 December and Saturday 2 January" width="460"></p>
+The first one is worth another message before this goes live: *"Send the order ID as part of the provider's key."* A passed review means that the change does what was asked and breaks no invariant. It does not mean that nothing is left to decide.
 
-Mia wrote four messages and no code. From the first message to the second delivery it took eight minutes.
+## The run in numbers
 
-By Crucible's own estimate, the agents that planned, built and checked both requests used 2.1 million tokens, about 40 US cents at list prices. The chat itself is not in that number. This is a very small shop, and the agents ran on Claude Haiku 5.5, the smallest Claude model. A bigger project or a bigger model takes longer and costs more.
+| | First request | Second request |
+| --- | --- | --- |
+| Your messages | 2 | 2 |
+| Planning | 36 s | 1 min 17 s |
+| Developer | 2 min 38 s | 6 min 29 s |
+| Verifier | 1 min 19 s | 1 min 16 s |
+| Repair rounds | 0 | 0 |
+| Tokens | 1.3 million | 3.1 million |
+| Estimated cost | US$0.29 | US$0.45 |
 
-## What to take from Mia
+The agents ran on Claude Haiku 5.5, the smallest Claude model, at low effort. The cost is Crucible's estimate at list prices and leaves out the superagent chat. A larger project or model takes longer and costs more.
 
-- **Say what bothers you, not how to build it.** The superagent asks for what is missing.
-- **Answer the questions when the details matter to you.** You can skip them, but then Crucible decides, and you may want a second round.
-- **Watch the dashboard, answer in the chat.** The dashboard shows where everything stands. Decisions are made in the chat.
-- **Try the result.** "Delivered" means that it does what the request said and that your checks pass. Only you know if it is what you had in mind.
+## What to take from it
 
-## Your own first request
+- **Write your invariants down first.** Both conflicts were found before any code was written, because the rules were in the repository.
+- **Decide in the chat, follow along on the dashboard.** Crucible asks you only for decisions that are yours.
+- **Read the report and the findings.** They show what your request left out.
 
-[Install Crucible](INSTALL.md), open your superagent chat and type what you would tell a colleague.
+To try it, [install Crucible](INSTALL.md) and tell your superagent: "Add an invariant: an order total is never negative. Back it with a test."
 
-To go deeper: [what your superagent may do](SUPERAGENT.md) · [every page of the dashboard](DASHBOARD.md) · [a ticket step by step](HOW-IT-WORKS.md#how-a-ticket-flows) · [how a request becomes tickets](SKILL-WORKFLOW.md)
+More: [invariants and checks](RULES-AND-CHECKS.md) · [what your superagent may do](SUPERAGENT.md) · [every page of the dashboard](DASHBOARD.md) · [a ticket step by step](HOW-IT-WORKS.md#how-a-ticket-flows)
