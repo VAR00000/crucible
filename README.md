@@ -165,7 +165,7 @@ In the picture, each ring is one run. Each piece of a ring is one area of the re
 | [Superagents](docs/SUPERAGENT.md) | Decide what your superagent does and may do. |
 | [Dashboard](docs/DASHBOARD.md) | Know what every page and status word means. |
 | [Settings](docs/SETTINGS.md) | Choose checks, models, budgets and limits. |
-| [Worked example](docs/WORKFLOW-EXAMPLE.md) | Follow one request from start to delivery. |
+| [Worked example](docs/WORKFLOW-EXAMPLE.md) | A real request as a story, with pictures of the chat and the dashboard. |
 | [All documents](docs/README.md) | Find the rest, with the full command and configuration reference. |
 
 ## Known limits
