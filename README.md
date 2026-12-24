@@ -1,9 +1,9 @@
-<h1 align="center">
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/wordmark-dark.png">
     <img src="docs/images/readme/wordmark-light.png" alt="Crucible" width="420">
   </picture>
-</h1>
+</p>
 
 <p align="center">
   <a href="https://github.com/VAR00000/crucible/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/VAR00000/crucible/ci.yml?branch=main&logo=github&label=CI" alt="CI"></a>
