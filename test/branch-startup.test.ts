@@ -7,7 +7,8 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {GitDelivery} from '../src/project/git.ts';
 import {FactoryStore} from '../src/store.ts';
-import {prepareProject,rememberState,repositoryState} from '../src/project/startup.ts';
+import {prepareProject,repositoryState} from '../src/project/startup.ts';
+import {rememberState} from './remembered-state.ts';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 
@@ -38,7 +39,7 @@ test('automatic startup retains the selected feature branch and an upstream whos
 test('linked branches share state discovery but keep separate targets, conversations and paused assignments',async()=>{
   const f=await fixture();try{
     const first=await prepareProject(f.repo,f.store);f.store.registerProject(first);await rememberState(f.repo,f.state);
-    f.store.setModelPreference(first.id,'developer',{modelId:'chosen',reasoningEffort:'medium'});
+    f.store.registerProject({...first,modelPreferences:{developer:{modelId:'chosen',reasoningEffort:'medium'}}});
     const job=f.store.accept({project:first.id,outcome:'Keep this assignment',acceptance:['Preserved'],dependencies:[]});
     const paused=f.store.update(job.id,job.revision,'paused',{phase:'Paused'});
     const linked=join(f.root,'linked');await f.git.command(f.repo,'worktree','add','-b','VR/456_Other',linked,'HEAD');

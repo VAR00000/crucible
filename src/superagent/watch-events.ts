@@ -28,7 +28,7 @@ export const ownerNotice=(kind:EventKind)=>kind==='needs-owner'||kind==='stalled
 export const ownerNoticeKinds="('needs-owner','stalled')";
 export const matchesWatchKind=(kind:string,events:string)=>`(${kind} IN (${events}) OR ${kind}='stalled' AND 'needs-owner' IN (${events}))`;
 
-export interface StallEvidence {case:'ci'|'resource'|'activity'|'stranded';step:string;since:string;waitsFor:string}
+export interface StallEvidence {case:'ci'|'resource'|'activity'|'stranded'|'failing';step:string;since:string;waitsFor:string}
 export interface StallSample extends Omit<StallEvidence,'since'|'waitsFor'> {
   attempt:string;
   outcome?:string;
@@ -36,8 +36,14 @@ export interface StallSample extends Omit<StallEvidence,'since'|'waitsFor'> {
   waitsFor?:string;
   provider?:'active'|'absent';
   timeoutAt?:string;
+  /** The whole wait, where `since` starts later because the worker was away: a notice about it stays open. */
+  waitingSince?:string;
+  /** The last failure, kept beside the fixed reason. */
+  detail?:string;
 }
-export interface StallGoal {samples:StallSample[];thresholds?:StallSettings;unavailableOutcomes?:string[];strandedUnknown?:boolean}
+export interface StallGoal {samples:StallSample[];thresholds?:StallSettings;unavailableOutcomes?:string[];strandedUnknown?:boolean;
+  /** Only failing steps could be read, so no open notice counts as over. */
+  partial?:true}
 
 export interface WatchCandidate {
   key:string;
@@ -61,7 +67,7 @@ export interface WatchObservation {
   goals?:Record<string,{project:string;ticket:string|null}>;
   missing?:string[];
   reconcile?:boolean;
-  stallGoals?:Record<string,Pick<StallGoal,'unavailableOutcomes'|'strandedUnknown'>>;
+  stallGoals?:Record<string,Pick<StallGoal,'unavailableOutcomes'|'strandedUnknown'|'partial'>>;
   uncertainStalls?:string[];
 }
 
@@ -86,13 +92,17 @@ export const isDashboardBannerSummary=(reason:string)=>Object.values(bannerReaso
 export const workerApprovalWatchKey=(run:string,invocation:string,thread:string,requestId:string|number)=>
   identity(run,'approval',invocation,thread,requestId);
 export const planningWatchHold=(goal:string,index:number,question:string)=>identity(goal,'planning',index,question.trim().slice(0,6000));
-export function failedPlanningNotice(goal:string,project:string,revision:number|undefined):WatchCandidate {
-  return {key:identity(goal,'planning-failed',revision),stable:true,
-    event:{kind:'needs-owner',goal,project,ticket:null,reason:'Planning failed. Review or discard the draft.'}};
+export const failedPlanningHold=(goal:string,revision:number|undefined)=>identity(goal,'planning-failed',revision);
+/** Its hold takes a decision, which plans the same request again (#1197). `round` is the owner round whose answer the failed turn carried. */
+export function failedPlanningNotice(goal:string,project:string,revision:number|undefined,round?:OwnerRound):WatchCandidate {
+  const hold=failedPlanningHold(goal,revision);
+  return {key:hold,hold,holdType:'planning',stable:true,
+    event:{kind:'needs-owner',goal,project,ticket:null,reason:'Planning failed. Answer to plan it again, or discard the draft.',...round?{route:round.route,audience:round.audience}:{}}};
 }
 export function planningQuestionNotice(goal:string,project:string,ticket:string|null,question:string|undefined,
-  index:number|undefined,fallbackTurn?:string,round?:OwnerRound):WatchCandidate {
-  return {key:identity(goal,'question',index??fallbackTurn,question),stable:true,holdType:'planning',
+  index:number|undefined,fallbackTurn?:string,round?:OwnerRound,failedAnswers?:number):WatchCandidate {
+  // A failed answer leaves the same question open. It needs its own event: a turn can fail between two looks, which then never see the question gone (#1196).
+  return {key:identity(goal,'question',index??fallbackTurn,question,...failedAnswers?[failedAnswers]:[]),stable:true,holdType:'planning',
     hold:index!==undefined&&question?planningWatchHold(goal,index,question):undefined,
     event:{kind:'needs-owner',goal,project,ticket,reason:'An Orchestrator planning reply is needed.',...round?{route:round.route,audience:round.audience}:{}}};
 }
@@ -100,7 +110,7 @@ const ticketLabel=(label?:string)=>label&&/^(?:AB)?#\d+$/.test(label)?label:null
 const goalTicket=(goal:GoalView)=>goal.tickets.length===1&&!goal.outcomes.some(outcome=>outcome.cancelled)?goal.tickets[0]?.label:undefined;
 
 function observeStalls(goal:GoalView,confirmed:StallGoal,time:string,observation:WatchObservation) {
-  observation.stallGoals![goal.id]={unavailableOutcomes:confirmed.unavailableOutcomes,strandedUnknown:confirmed.strandedUnknown};
+  observation.stallGoals![goal.id]={unavailableOutcomes:confirmed.unavailableOutcomes,strandedUnknown:confirmed.strandedUnknown,partial:confirmed.partial};
   const {ciMinutes,resourceMinutes,activityMinutes}={...stallDefaults,...confirmed.thresholds};
   const now=Date.parse(time);
   for(const sample of confirmed.samples){
@@ -114,12 +124,18 @@ function observeStalls(goal:GoalView,confirmed:StallGoal,time:string,observation
       continue;
     }
     const stalled=kind==='ci'?timedOut||sample.provider==='absent'&&age>ciMinutes:
-      kind==='resource'?age>resourceMinutes:kind==='activity'?age>activityMinutes:age>=0;
-    if(!stalled)continue;
+      kind==='resource'?age>resourceMinutes:kind==='activity'?age>activityMinutes:
+        // A failure can come after the moment this look at the goal began.
+        kind==='failing'||age>=0;
+    if(!stalled){
+      if(sample.waitingSince&&now-Date.parse(sample.waitingSince)>resourceMinutes*60_000)observation.uncertainStalls!.push(key);
+      continue;
+    }
     const ticket=ticketLabel(outcome===undefined?goalTicket(goal):goal.outcomes.find(item=>item.key===outcome)?.ticket?.label);
     const stall={case:kind,step,since,waitsFor};
     const reason=`Stalled ${goal.project}${ticket?' '+ticket:''} · ${step} since ${since}. ${waitsFor}`;
-    observation.candidates.push({key,outcome,event:{kind:'stalled',project:goal.project,goal:goal.id,ticket,reason,stall}});
+    observation.candidates.push({key,outcome,event:{kind:'stalled',project:goal.project,goal:goal.id,ticket,reason,stall,
+      ...(sample.detail?{detail:bannerDetail(sample.detail)}:{})}});
   }
 }
 
@@ -210,13 +226,13 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
     const stallGoal=stalls?.get(goal.id);
     if(stallGoal&&goal.active&&!goal.historyMissing&&goal.state!=='unknown'&&!goal.result)
       observeStalls(goal,stallGoal,observation.time,observation);
-    if(planning&&goal.planningReadbackFailed)candidates.push(failedPlanningNotice(goal.id,goal.project,goal.revision));
+    if(planning&&goal.planningReadbackFailed)candidates.push(failedPlanningNotice(goal.id,goal.project,goal.revision,goal.ownerRound));
     else if(planning) {
       // A start that ended has no open question; its hold is the settled plan's last Orchestrator reply, which a start answer settles (public #64).
       const question=goal.openPlanningQuestion??goal.question??(goal.deliveryStartNeedsOwner?goal.conversation?.findLast(message=>message.role==='assistant')?.text:undefined);
       const index=goal.conversation?.findLastIndex(message=>message.role==='assistant'&&!!question&&message.text.startsWith(question));
       candidates.push(planningQuestionNotice(goal.id,goal.project,ticketLabel(goalTicket(goal)),question,
-        index!==undefined&&index>=0?index:undefined,goal.openPlanningQuestion?undefined:goal.since,goal.ownerRound));
+        index!==undefined&&index>=0?index:undefined,goal.openPlanningQuestion?undefined:goal.since,goal.ownerRound,goal.failedAnswers));
     }
     if(!goal.stale&&needs.has(goal.id)&&goal.active&&goal.aggregateHold)
       notice(identity(run,'final-review',goal.aggregateHold.id),goal.aggregateHold.publication

@@ -39,18 +39,6 @@ export function assertTemporalIssueSources(sources: readonly RetainedIssue[] | u
   }
 }
 
-export function temporalIssueSourceViews(sources: readonly IssueSource[] | undefined) {
-  return sources?.map(source => {
-    try {
-      validateSourceArtifact(source);
-      return source;
-    } catch {
-      const { url, message, invocation, observedAt } = source;
-      return { url, message, invocation, observedAt, status: 'unavailable' as const,
-        error: 'Retained issue artifact failed validation' };
-    }
-  });
-}
 const fields = 'url,number,title,body,comments,state,updatedAt';
 export const githubIssueArgs = (url:string) => ['issue','view',url,'--json',fields];
 export function githubIssueRequest(args:readonly string[]) {

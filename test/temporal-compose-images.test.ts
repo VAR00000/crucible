@@ -1,6 +1,11 @@
+import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdirSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 const service:string='../deploy/temporal/compose-service.mjs';
 const {compatibleImage}=await import(service) as {compatibleImage:(service:string,recorded:string|undefined,configured:string)=>boolean};
 
@@ -20,8 +25,6 @@ test('a retained Temporal volume accepts moving tags but not a PostgreSQL major 
 
 // A fake `docker` on PATH: existing containers report the given image labels, and `compose up` is recorded.
 async function updateAgainst(t:import('node:test').TestContext,running:{temporal:{image:string;labels?:Record<string,string>};postgres:{image:string}}){
- const {mkdtempSync,writeFileSync,rmSync,existsSync,readFileSync}=await import('node:fs');
- const {tmpdir}=await import('node:os');const {join}=await import('node:path');
  const root=mkdtempSync(join(tmpdir(),'hf-compose-update-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
  const upLog=join(root,'up.log');
  const script=`#!${process.execPath}
@@ -66,4 +69,67 @@ test('a Temporal update refuses to downgrade a newer running server or PostgreSQ
  assert.equal(newerMinor.result,undefined);assert.equal(newerMinor.upRan,true);
  const newerPostgres=await updateAgainst(t,{temporal:{image:'temporalio/server:1.33.0'},postgres:{image:'postgres:17.1-alpine'}});
  assert.match(String(newerPostgres.result?.message),/running postgres 17 is newer than the pinned 16;/);assert.equal(newerPostgres.upRan,false);
+});
+
+/** Runs the real `npm run update -- temporal` in a checkout that holds setup's record, against a stand-in Docker. */
+function updateInstallation(t:import('node:test').TestContext,mode:'bundled'|'existing',temporalProject:string|undefined,{containers=true,password='c'.repeat(64)}={}){
+ const root=mkdtempSync(join(tmpdir(),'hf-installed-update-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const repository=fileURLToPath(new URL('..',import.meta.url)),checkout=join(root,'checkout'),state=join(root,'state'),home=join(root,'home');
+ for(const directory of [join(checkout,'scripts'),join(checkout,'.factory'),join(state,'temporal'),home])mkdirSync(directory,{recursive:true});
+ cpSync(join(repository,'scripts','update.mjs'),join(checkout,'scripts','update.mjs'));
+ cpSync(join(repository,'deploy'),join(checkout,'deploy'),{recursive:true});
+ symlinkSync(join(repository,'src'),join(checkout,'src'),'junction');
+ const Q3=mode==='bundled'?{mode,address:'127.0.0.1:7433',namespace:'default',port:7433,uiPort:8433}:{mode,address:'temporal.example:7233',namespace:'default'};
+ writeFileSync(join(checkout,'.factory','installation.json'),JSON.stringify({version:1,root:checkout,state,config:join(state,'config.json'),prefix:join(state,'commands'),
+  temporalProject,answers:{Q3,Q9:{port:8240}}}));
+ const calls=join(root,'calls.jsonl'),docker=join(root,'docker.mjs');
+ if(temporalProject)writeFileSync(join(state,'temporal','postgres-password'),password);
+ writeFileSync(docker,`
+import {appendFileSync} from 'node:fs';
+const args=process.argv.slice(2),project=args[args.indexOf('--project-name')+1],{HERDR_TEMPORAL_PORT:port,HERDR_TEMPORAL_UI_PORT:uiPort,HERDR_TEMPORAL_DB_PASSWORD:password}=process.env;
+appendFileSync(${JSON.stringify(calls)},JSON.stringify({args,project,port,uiPort,password})+'\\n');
+if(args.includes('config'))console.log(JSON.stringify({name:project,services:{temporal:{image:'temporalio/server:1.33.0'},postgres:{image:'postgres:16.16-alpine'}},volumes:{'temporal-postgres':{name:project+'_temporal-postgres'}}}));
+else if(args.includes('ps')&&${containers}&&project===${JSON.stringify(temporalProject??'herdr-factory-temporal')})console.log(args.at(-1)+'-id');
+else if(args.includes('port'))console.log('127.0.0.1:'+port);
+else if(args[0]==='container'&&args[1]==='inspect')console.log(JSON.stringify(args[3].includes('State')?{Running:true,Health:{Status:'healthy'}}:{Image:args[4]==='postgres-id'?'postgres:16.11-alpine':'temporalio/server:1.32.2'}));
+`);
+ // The credential of another deployment in the owner's environment must not reach this one.
+ const run=spawnSync(process.execPath,[join(checkout,'scripts','update.mjs'),'temporal'],{encoding:'utf8',windowsHide:true,
+  env:{...process.env,LOCALAPPDATA:home,HERDR_TEST_DOCKER_SCRIPT:docker,HERDR_TEMPORAL_DB_PASSWORD:'d'.repeat(64),HERDR_TEMPORAL_PORT:'7233',HERDR_TEMPORAL_UI_PORT:'8233'}});
+ const docked=existsSync(calls)?readFileSync(calls,'utf8').trim().split('\n').map(line=>JSON.parse(line) as {args:string[];project:string;port:string;uiPort:string;password:string}):[];
+ return {run,ups:docked.filter(call=>call.args.includes('up')).map(({project,port,uiPort,password})=>({project,port,uiPort,password})),docked,password};
+}
+
+test('npm run update moves the Temporal containers that setup created, with their own ports and credential (#1136)',t=>{
+ const {run,ups,password}=updateInstallation(t,'bundled','crucible-temporal-0123456789abcdef');
+ assert.equal(run.status,0,run.stdout+run.stderr);
+ assert.deepEqual(ups,[{project:'crucible-temporal-0123456789abcdef',port:'7433',uiPort:'8433',password}]);
+});
+
+test('npm run update fails when the containers that setup recorded are gone (#1136)',t=>{
+ const {run,ups}=updateInstallation(t,'bundled','crucible-temporal-0123456789abcdef',{containers:false});
+ assert.equal(run.status,1,run.stdout+run.stderr);
+ assert.match(run.stderr,/crucible-temporal-0123456789abcdef has no Temporal containers/);
+ assert.deepEqual(ups,[]);
+});
+
+test('npm run update leaves a Temporal server that Crucible did not start alone (#1136)',t=>{
+ const {run,docked}=updateInstallation(t,'existing',undefined);
+ assert.equal(run.status,0,run.stdout+run.stderr);
+ assert.match(run.stdout,/temporal\.example:7233/);
+ assert.deepEqual(docked,[]);
+});
+
+// `crucible doctor --fix` records a manual installation as bundled, without a Compose project.
+test('npm run update still moves the containers of a manual installation that doctor recorded (#1136)',t=>{
+ const {run,ups}=updateInstallation(t,'bundled',undefined);
+ assert.equal(run.status,0,run.stdout+run.stderr);
+ assert.deepEqual(ups.map(up=>up.project),['herdr-factory-temporal']);
+});
+
+test('npm run update touches no container when the password file was changed (#1136)',t=>{
+ const {run,docked}=updateInstallation(t,'bundled','crucible-temporal-0123456789abcdef',{password:'c'.repeat(64)+'\n'});
+ assert.equal(run.status,1,run.stdout+run.stderr);
+ assert.match(run.stderr,/postgres-password/);
+ assert.deepEqual(docked,[]);
 });

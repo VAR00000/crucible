@@ -1,0 +1,149 @@
+import './require-harness.ts';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {dirname,join} from 'node:path';
+import {test,type TestContext} from 'node:test';
+import {measureChanges} from '../src/checks/measure-changes.ts';
+import {roleReminder} from '../src/checks/role-result.ts';
+import {readInvocationInput} from '../src/contracts/invocation-input.ts';
+import {verdictView} from '../src/dashboard/dashboard-model.ts';
+import type {Invocation} from '../src/agents/herdr.ts';
+
+const activities:string='../src/temporal/activities.mjs';
+const {prepareSourceVerification,readVerification}=await import(activities) as {
+  prepareSourceVerification:(invocation:object,context:object)=>Promise<Invocation>;
+  readVerification:(invocation:object,candidate:string,base:string)=>Promise<{status:string;findings:string[];correctable?:true}>};
+
+const start={
+  'package.json':JSON.stringify({version:'1.0.0',scripts:{build:'rollup -c build/bundle.mjs',test:'node test/run.js',start:'node server.js',budget:'node tools/budget.mjs'},dependencies:{a:'1'}}),
+  'crucible.json':JSON.stringify({id:'p',checks:[{name:'size',executable:'node',args:['./scripts/size.mjs','--max','100']},{name:'budget',executable:'npm',args:['run','budget']},{name:'self',executable:'node',args:['src/main.js']}]}),
+  'build/bundle.mjs':'export default {};\n','scripts/size.mjs':'const limit=100;\n','server.js':'listen();\n','src/main.js':'run();\n',
+  'rollup.config.mjs':'export default {input:"a"};\n','test/run.js':'import "./a.js";\nassert.equal(size(),100);\n','test/old.js':'assert(old());\n','README.md':'x\n',
+  'tools/budget.mjs':'const max=1;\n','Tests/Limit.c':'#define LIMIT 100\n',
+};
+function repository(t:TestContext){
+  const root=mkdtempSync(join(tmpdir(),'hf-measures-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const repo=join(root,'repo');mkdirSync(repo);
+  const git=(...args:string[])=>execFileSync('git',['-c','user.name=T','-c','user.email=t@example.invalid','-c','core.autocrlf=false',...args],{cwd:repo,encoding:'utf8'}).trim();
+  const commit=(files:Record<string,string|null>)=>{
+    for(const [path,text] of Object.entries(files)){
+      const file=join(repo,path);
+      if(text===null)rmSync(file);else{mkdirSync(dirname(file),{recursive:true});writeFileSync(file,text);}
+    }
+    git('add','-A');git('commit','-q','-m','change');return git('rev-parse','HEAD');
+  };
+  git('init','-q','-b','main');
+  const base=commit(start);
+  const listed=(files:Record<string,string|null>)=>{git('checkout','-q',base);const candidate=commit(files);return measureChanges(repo,base,candidate).map(({path,what})=>`${path}: ${what}`);};
+  return {root,repo,git,base,commit,listed};
+}
+
+test('a build that hides a missed limit is listed for the Verifier, and new tests and dependencies are not',t=>{
+  const {listed}=repository(t),json=(change:object)=>JSON.stringify({...JSON.parse(start['package.json']),...change});
+  assert.deepEqual(listed({'rollup.config.mjs':'export default {input:"a",plugins:[strip()]};\n','src/main.js':'run(1);\n'}),['rollup.config.mjs: setting changed']);
+  assert.deepEqual(listed({'scripts/size.mjs':'const limit=200;\n'}),['scripts/size.mjs: script that a check runs changed']);
+  assert.deepEqual(listed({'build/bundle.mjs':'export default {strip:true};\n'}),['build/bundle.mjs: script that a check runs changed'],'named by the script of a package.json');
+  assert.deepEqual(listed({'test/run.js':'import "./a.js";\nassert.equal(size(),200);\n'}),['test/run.js: existing test or benchmark lost lines']);
+  assert.deepEqual(listed({'test/old.js':null}),['test/old.js: test or benchmark removed']);
+  assert.deepEqual(listed({'test/old.js':null,'unused/old.js':start['test/old.js']}),['unused/old.js: test or benchmark renamed from test/old.js'],'a test moved to where no check runs it');
+  assert.deepEqual(listed({'package.json':json({scripts:{build:'true',test:'node test/run.js',start:'node server.js',budget:'node tools/budget.mjs'}})}),['package.json: changed: script "build"']);
+  assert.deepEqual(listed({'package.json':json({scripts:{...JSON.parse(start['package.json']).scripts,postbuild:'strip dist'}})}),['package.json: changed: new script "postbuild"']);
+  assert.deepEqual(listed({'tools/budget.mjs':'const max=9;\n'}),['tools/budget.mjs: script that a check runs changed'],'a script that a check calls by an unusual name');
+  assert.deepEqual(listed({'Tests/Limit.c':'#define LIMIT 900\n'}),['Tests/Limit.c: existing test or benchmark lost lines']);
+  for(const line of ['test.only("b",()=>{});','test("b",{skip:true},()=>{});','@pytest.mark.skip','#[ignore]','t.Skip()','it.skip("b");','@Disabled'])
+    assert.deepEqual(listed({'test/old.js':start['test/old.js']+line+'\n'}),['test/old.js: existing test or benchmark got a line that skips or singles out tests'],line);
+  assert.deepEqual(listed({'.eslintignore':'src\n'}),['.eslintignore: setting added']);
+
+  // Ordinary work: new tests, lines added to a test, moved lines, changed imports, new dependencies and scripts, documents, product code.
+  assert.deepEqual(listed({'test/new.js':'assert(1);\n','test/run.js':'import "./a.js";\nimport "./new.js";\nif(ready){\n  assert.equal(size(),100);\n}\nassert(more());\n',
+    'test/README.md':'how\n','README.md':'y\n','server.js':'listen(1);\n','src/main.js':'run(2);\n',
+    'package.json':json({version:'1.1.0',dependencies:{a:'2',b:'1'},scripts:{build:'rollup -c build/bundle.mjs',test:'node test/run.js',start:'node server.js',budget:'node tools/budget.mjs',bench:'x'}})}),[]);
+  assert.deepEqual(listed({'test/run.js':'import "./b.js";\nassert.equal(size(),100);\n'}),[]);
+});
+
+test('many changed tests in one folder are listed as the folder',t=>{
+  const {repo,commit}=repository(t),files=(text:string)=>Object.fromEntries(Array.from({length:40},(_,i)=>[`test/snapshots/${i}.snap`,text+i+'\n']));
+  const base=commit(files('old')),candidate=commit({...files('new'),'rollup.config.mjs':'export default 1;\n'});
+  assert.deepEqual(measureChanges(repo,base,candidate),[{path:'rollup.config.mjs',what:'setting changed'},
+    {path:'test/snapshots/',what:'40 files: existing test or benchmark lost lines'}]);
+});
+
+test('a weakened measure rejects a pass, and a pass that skips a listed change goes back to the Verifier',async t=>{
+  const {root,repo,base,commit}=repository(t);
+  const candidate=commit({'rollup.config.mjs':'export default {input:"a",plugins:[strip()]};\n','test/old.js':null});
+  const review=async(name:string,candidateBase=base)=>{
+    const directory=join(root,name);mkdirSync(directory);
+    const invocation=await prepareSourceVerification({id:name,directory,cwd:repo,executable:'node',args:[],stdin:'Verify the brief.'},{candidate,base:candidateBase,contributions:[]});
+    writeFileSync(join(directory,'invocation.json'),JSON.stringify(invocation));
+    return {invocation,input:readInvocationInput(invocation)!};
+  };
+  const answer=(directory:string,verdict:object)=>writeFileSync(join(directory,'stdout.log'),
+    JSON.stringify({type:'assistant.message',data:{content:JSON.stringify({candidate,pass:true,findings:[],evidence:['read'],...verdict}),toolRequests:[]}})+'\n');
+  const {invocation,input}=await review('verifier'),read=()=>readVerification(invocation,candidate,base);
+  assert.match(input,/This candidate changes what it is judged by/);
+  assert.deepEqual(JSON.parse(input.split('Verification candidate:\n').at(-1)!).measureChanges.map((item:{path:string})=>item.path),['rollup.config.mjs','test/old.js']);
+
+  const needed={paths:['test/old.js'],status:'needed',why:'The ticket removes old().'};
+  const weakens={paths:['./rollup.config.mjs'],status:'weakens',why:'It strips the comments of new files, which hides the missed size limit.'};
+  answer(invocation.directory,{measureChanges:[needed,weakens]});
+  const rejected=await read();
+  assert.equal(rejected.status,'rejected');
+  assert.match(rejected.findings.join(),/The change to rollup\.config\.mjs weakens what this ticket is judged by: It strips the comments/);
+
+  answer(invocation.directory,{measureChanges:[needed]});
+  const skipped=await read();
+  assert.equal(skipped.status,'unavailable','no repair for the Developer');
+  assert.equal(skipped.correctable,true);
+  assert.match(skipped.findings[0]!,/Missing in "measureChanges": rollup\.config\.mjs\./);
+  const asked=new Set<string>(),reply=JSON.stringify({candidate,pass:true,measureChanges:[needed]});
+  assert.match(roleReminder(reply,input,asked)!,/rollup\.config\.mjs/);
+  assert.equal(roleReminder(reply,input,asked),undefined,'asked once in the same turn');
+
+  // The correction turn continues the session, so its own input is only the correction.
+  const correction={...invocation,id:'c',directory:join(root,'verifier-correction'),stdin:'Reply again.',stdinArtifact:undefined,nativeResume:{directory:invocation.directory}};
+  mkdirSync(correction.directory);writeFileSync(join(correction.directory,'invocation.json'),JSON.stringify(correction));
+  answer(correction.directory,{measureChanges:[needed]});
+  assert.equal((await readVerification(correction,candidate,base)).status,'unavailable');
+  answer(correction.directory,{measureChanges:[needed,{...weakens,status:'needed',why:'The brief asks for it.'}]});
+  assert.equal((await readVerification(correction,candidate,base)).status,'passed');
+
+  // Nor may the correction lose the rest of the assignment, however often the session goes on.
+  const assignment='Verify.\n\nAssignment:\n'+JSON.stringify({role:'verifier',architecture:{invariants:[{index:1,rule:'Money is counted in cents'}]}},null,2)+"\n\nBefore returning the role's JSON result, complete its evidence.";
+  const ruled=join(root,'ruled');mkdirSync(ruled);
+  const first=await prepareSourceVerification({id:'r',directory:ruled,cwd:repo,executable:'node',args:[],stdin:assignment},{candidate,base,contributions:[]});
+  writeFileSync(join(ruled,'invocation.json'),JSON.stringify(first));
+  let last=ruled;
+  for(const turn of ['ruled-1','ruled-2']){
+    const next={...first,id:turn,directory:join(root,turn),stdin:'Reply again.',stdinArtifact:undefined,nativeResume:{directory:last}};
+    mkdirSync(next.directory);writeFileSync(join(next.directory,'invocation.json'),JSON.stringify(next));
+    answer(next.directory,{invariants:[{index:1,status:'violated',evidence:'It uses floats.'}],measureChanges:[needed,{...weakens,status:'needed',why:'The brief asks for it.'}]});
+    assert.equal((await readVerification(next,candidate,base)).status,'rejected',`a violated invariant still rejects in ${turn}`);
+    last=next.directory;
+  }
+
+  // Without a session to continue, the correction follows the whole original input.
+  const fresh={...invocation,id:'f',directory:join(root,'verifier-fresh'),stdin:'\n\nReply again.'};
+  mkdirSync(fresh.directory);writeFileSync(join(fresh.directory,'invocation.json'),JSON.stringify(fresh));
+  answer(fresh.directory,{measureChanges:[needed]});
+  assert.equal((await readVerification(fresh,candidate,base)).status,'unavailable');
+
+  answer(invocation.directory,{pass:false,findings:['The export is empty']});
+  assert.deepEqual((await read()).findings,['The export is empty'],'a rejection needs no answer');
+
+  // Nothing listed: the input and the verdict stay as they were.
+  const plain=await review('plain',candidate);
+  assert.doesNotMatch(plain.input,/judged by|measureChanges/);
+});
+
+test('the dashboard names a weakened measure as the reason and shows the approved ones',()=>{
+  const verdict=(status:string)=>({pass:true,summary:'passed',criteria:[{met:true,note:'done'}],findings:[],evidence:[],measureChanges:[{paths:['rollup.config.mjs'],status,why:'It strips comments.'}]});
+  const rejected=verdictView(verdict('weakens'),true)!;
+  assert.equal(rejected.pass,false);
+  assert.equal(rejected.summary,'Rejected by the Factory: the candidate weakens what it is judged by');
+  assert.match(rejected.points[0]!,/rollup\.config\.mjs weakens/);
+  assert.match(verdictView({...verdict('weakens'),pass:false})!.points[0]!,/rollup\.config\.mjs weakens/,'the Verifier rejected it itself and adds no finding');
+  assert.deepEqual(verdictView(verdict('needed'))!.points,['Met: done','Approved change to what the ticket is judged by (rollup.config.mjs): It strips comments.']);
+});

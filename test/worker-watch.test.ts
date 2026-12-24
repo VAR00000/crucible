@@ -8,7 +8,6 @@ import {promisify} from 'node:util';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
 import {openWorkerView} from '../src/agents/herdr-view.ts';
-import {processIdentity} from '../src/platform/process-identity.ts';
 
 test('a worker watch shows actual model, tool activity and waiting reason without changing the assignment',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-watch-')),directory=join(root,'invocation');mkdirSync(directory);
@@ -56,8 +55,7 @@ test('opening workers while no model invocation is running does not create a wat
   try{
     store.registerProject({id:'p',repo:root,target:'delivery',checks:[{name:'tests',kind:'test',executable:process.execPath,args:['--version']}]});
     const job=store.accept({project:'p',outcome:'Export',acceptance:['Export works'],dependencies:[]});
-    store.createNativeIntake('p',{session:'00000000-0000-0000-0000-000000000000',owner:{pid:process.pid,identity:processIdentity(process.pid)!,token:'fixture'},workerViews:{[job.id]:'closed-view'}});
-    const opened=await openWorkerView(store,root,job.id,'closed-watch-fixture',true);
+    const opened=await openWorkerView(store,job.id);
     assert.equal(opened,undefined);assert.deepEqual(store.get(job.id),job,'Opening the UI cannot dispatch a worker or change its assignment');
   }finally{store.close();}
 });

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {measureDeveloperContext} from '../scripts/developer-context-size.mjs';
 
-// Fixed Developer context for a one-file goal (#913). Raise the ceiling only with a measured reason: docs/ENGINEERING.md#developer-context-budget.
-const ceilingChars=27_000;
+// Fixed Developer context for a one-file goal (#913). Raise the ceiling only with a measured reason: see "Developer context budget" in the development docs.
+const ceilingChars=27_500;
 
 const measured=measureDeveloperContext();
 

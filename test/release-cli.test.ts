@@ -262,7 +262,7 @@ registerHooks({resolve(specifier,context,next){
     if(output)assert.match(result.stdout,output);
     assert.equal(existsSync(marker),false,args.join(' '));
   }
-  for(const args of [['--state'],['config','--state'],['watch','list','--state'],['update','--state']]){
+  for(const args of [['config','--state'],['watch','list','--state'],['update','--state']]){
     const result=run(args);
     assert.equal(result.status,1,args.join(' '));
     assert.match(result.stdout+result.stderr,/state.*(requires|argument)/i);
@@ -305,12 +305,8 @@ test('status --intake falls back to the recorded goal when Temporal and the work
   const [diagnostic,...body]=output.split(/\r?\n/);
   assert.match(diagnostic!,/^Temporal is not reachable at 127\.0\.0\.1:1\b/);
   assert.match(body.pop()!,new RegExp(`^Then start the worker with crucible run --intake ${intake.id} --state `));
-  // A goal on the Temporal route with no interactive foreground reports where it can be asked (public #63).
-  const reopened=new FactoryStore(file);
-  let orchestrator;
-  try{orchestrator=goalOrchestrator(reopened,intake.id);}finally{reopened.close();}
-  assert.equal(orchestrator.route,'temporal');
+  // Status says how the Orchestrator can be asked about the goal (public #63).
   assert.deepEqual(JSON.parse(body.join('\n')),{
-    engine:'temporal',workflowId:'g',runId:'retained',status:'UNAVAILABLE',goal:recorded,release:null,orchestrator,
+    engine:'temporal',workflowId:'g',runId:'retained',status:'UNAVAILABLE',goal:recorded,release:null,orchestrator:goalOrchestrator,
   });
 });

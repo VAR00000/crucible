@@ -184,6 +184,7 @@ button.desk-sort { width: 100%; min-height: 38px; display: flex; gap: 5px; align
 .desk-ticket:focus-visible { outline-offset: -2px; }
 .desk-ticket strong { font-size: 13.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; }
 .desk-contributor .desk-ticket strong { color: var(--soft); font-weight: 400; }
+.desk-answer-place .answer-where { margin: 4px 0 8px; font-size: .88rem; white-space: normal; }
 .desk-ticket-number { color: var(--muted); font: 12px/1.4 var(--desk-mono); white-space: nowrap; }
 .desk-table .desk-ticket-number { flex: none; min-width: 36px; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; }
 .desk-table time { font: 11px/1.45 var(--desk-mono); color: var(--muted); }

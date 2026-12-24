@@ -6,6 +6,8 @@ import {existsSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {acceptance,answerOnce,fixtureTriageCommands,ruling,triageScenario} from './orchestrator-triage-case.mjs';
 import {recordFindingsRulings,revokeTicketDecision} from '../../src/temporal/activities.mjs';
+import {LEDGER_HEADER} from '../../src/checks/findings-ledger.ts';
+import {livePatchIds} from '../../src/temporal/live-patches.ts';
 
 test('Developer and Verifier prompts retain old owner rulings on a rerun and repair',{timeout:120_000},async t=>{
   const rulings=Array.from({length:25},(_,index)=>`Apply export rule ${index+1}.`);
@@ -170,4 +172,14 @@ test(`a pause and resume keeps the open revoked-decision hold${variant} (#834)`,
   assert.ok(revokedHold);
   assert.equal(result.verification.pass,true,JSON.stringify(result.verification).slice(0,800));
   assert.match((contributionFinding?contributor:developer).at(-1),/Owner: keep the acceptance as written\./);
+});
+
+// #1156: a contribution keeps its ledger itself, so a restart lost the owner's approval and its Verifier refused the rule change.
+for(const [release,livePatches,told,automatic] of [['a current',livePatchIds,true],['an older',['keep-review-notes'],false],['a current',livePatchIds,false,true]])
+test(`a contribution of ${release} release that restarts ${told?'still tells':'does not tell'} its Verifier which rule the owner let it change${automatic?' when the Orchestrator ruled it itself':''} (#1156)`,{timeout:180_000},async t=>{
+  const instruction='Change the recorded rule 10: the helper may write too.';
+  const {result,contributionVerifier}=await triageScenario(t,{roundFindings:[],contributionFinding:{pass:true,livePatches,amendments:{instructions:[instruction],applied:1,...(automatic?{automatic:[instruction]}:{})}}});
+  assert.equal(result.verification.pass,true);
+  const ledger=contributionVerifier[0].split(LEDGER_HEADER)[1]?.split('\n',1)[0];
+  assert.equal(!!ledger&&JSON.parse(ledger).entries.some(entry=>entry.summary===instruction&&entry.status==='settled-by-owner'),told);
 });

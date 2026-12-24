@@ -21,7 +21,7 @@ import { captureInstructions } from '../../src/contracts/engineering-skills.ts';
 import { GitDelivery } from '../../src/project/git.ts';
 import { HerdrAdapter } from '../../src/agents/herdr.ts';
 import { publishInvocationArtifact, readInvocationInput } from '../../src/contracts/invocation-input.ts';
-import { evaluateMvpHook } from '../../src/guard/mvp-hook.ts';
+import {evaluateMvpHook} from '../read-guard-fixture.ts';
 import { roleResult } from '../../src/checks/role-result.ts';
 import { temporalPublicationProcess } from '../../src/state/repository-ownership.ts';
 import { verificationPolicyHash } from '../../src/checks/verification-policy.ts';
@@ -39,7 +39,6 @@ import { protectPrivateHome } from './codex-private-home.mjs';
 import { observeRoutedCopilotMetadata, prepareRoutedCopilotProbe, verifyReadmeView } from './routed-copilot-admission.mjs';
 import { service } from './service.mjs';
 
-process.env.CRUCIBLE_READ_GUARD='enforce';
 
 const executable = process.env.HERDR_TEMPORAL_NATIVE_CODEX;
 const liveReview = process.argv.includes('--live');

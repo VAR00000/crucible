@@ -11,11 +11,12 @@ import { admitDispatch, dispatchKind, releaseDispatch } from '../src/temporal/di
 // @ts-expect-error The dispatch activity is plain JavaScript.
 import { releaseDispatchSlot } from '../src/temporal/triage-activities.mjs';
 import { GB } from '../src/runtime/parallelism.ts';
+import { readSlotWait, recordSlotWait } from '../src/runtime/machine-probe.ts';
 import { remoteWriterFallbackFile } from '../src/agents/remote-writer.ts';
 import { RepositoryOwnership } from '../src/state/repository-ownership.ts';
-import { rememberState, repositoryState } from '../src/project/startup.ts';
+import {repositoryState} from '../src/project/startup.ts';
+import {rememberState} from './remembered-state.ts';
 import { FactoryStore } from '../src/store.ts';
-import { MachineLeases } from '../src/runtime/machine-leases.ts';
 
 // Agent and local-job caps hold at the moment an invocation starts, counting what really runs.
 test('dispatch admits agents per ticket and local jobs up to their caps, and a release admits the next', async () => {
@@ -109,38 +110,22 @@ test('dispatch upgrades a slot-only database without inventing an ownership reco
   assert.equal(database.prepare('SELECT at FROM dispatch_slots').get()?.at, 1);
 });
 
-test('dispatch in separate repositories sees the same exclusive lease and ordinary local load', async t => {
-  const previous=process.env;
-  process.env={...previous,CRUCIBLE_MACHINE_LEASES:'1'};
-  t.after(()=>{process.env=previous;});
-  const repos = ['first','second'].map(name=>{
-    const repo=mkdtempSync(join(tmpdir(),`hf-dispatch-${name}-`));
-    execFileSync('git',['init','-b','main',repo],{stdio:'ignore',windowsHide:true});
-    return repo;
-  });
-  const sample={cores:4,totalMemory:16*GB,freeMemory:10*GB,cpu:0.2,at:Date.now()};
-  const tryStart=(repo:string,kind:'agent'|'local')=>admitDispatch({repo,kind,owner:kind+'/work',ticket:'work',sample,parallelism:{maxLocalJobs:1}});
-  const table=new MachineLeases();
-  const suite=await table.acquire({kind:'suite',exclusive:true,waitMs:0});
-  try{
-    for(const repo of repos)for(const kind of ['agent','local'] as const){
-      const decision=await tryStart(repo,kind);
-      assert.equal(decision.admitted,false);
-      assert.match(decision.reason,/exclusive machine lease/);
-    }
-  }finally{table.release(suite.id,suite);}
-  const build=await table.acquire({kind:'build',waitMs:0});
-  try{
-    for(const repo of repos)assert.equal((await tryStart(repo,'local')).admitted,false);
-    assert.equal((await tryStart(repos[0]!,'agent')).admitted,true);
-  }finally{table.release(build.id,build);}
-  assert.equal((await tryStart(repos[1]!,'local')).admitted,true);
+test('a Developer that a remote place takes no longer counts as waiting', async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'hf-dispatch-remote-wait-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-b', 'main', repo], { stdio: 'ignore', windowsHide: true });
+  const sample = { cores: 4, totalMemory: 16 * GB, freeMemory: 10 * GB, cpu: 0.2, at: Date.now() };
+  const slot = { repo, state: repo, owner: 't1/developer', ticket: 't1', parallelism: { maxAgentsPerTicket: 1 }, sample };
+  recordSlotWait(repo, 't1', 'machine limit (auto)');
+  assert.ok(readSlotWait(repo, 't1'));
+  assert.equal((await admitDispatch({ ...slot, kind: 'remote', maxRemote: 1 })).admitted, true);
+  assert.equal(readSlotWait(repo, 't1'), undefined);
 });
 
 test('linked worktrees retain project caps and busy reservations never grant or silently release',async t=>{
   const root=mkdtempSync(join(tmpdir(),'dispatch-cap-')),repo=join(root,'repo'),work=join(root,'external');
   const previous=process.env;
-  process.env={...previous,HERDR_TEMPORAL_FACTORY_STATE:root,CRUCIBLE_MACHINE_LEASES:'0'};
+  process.env={...previous,HERDR_TEMPORAL_FACTORY_STATE:root};
   t.after(()=>{process.env=previous;rmSync(root,{recursive:true,force:true});});
   const git=(...args:string[])=>execFileSync('git',args,{stdio:'ignore'});
   git('init','-b','main',repo);
@@ -170,10 +155,40 @@ test('linked worktrees retain project caps and busy reservations never grant or 
   }
 });
 
+test('the Runner\'s own merge needs no place, and a ticket with nothing running says why it waits (#1192)', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dispatch-merge-')), repo = join(root, 'repo');
+  const previous = process.env;
+  process.env = { ...previous, HERDR_TEMPORAL_FACTORY_STATE: root };
+  t.after(() => { process.env = previous; rmSync(root, { recursive: true, force: true }); });
+  execFileSync('git', ['init', '-b', 'main', repo], { stdio: 'ignore' });
+  const store = new FactoryStore(join(root, 'factory.sqlite'));
+  store.registerProject({ id: 'p', repo, target: 'main', checks: [], parallelism: { maxParallelTickets: 1, maxAgentsPerTicket: 1 } });
+  store.close();
+  // @ts-expect-error Activity module is JS.
+  const { acquireDispatchSlotWithSample: acquire } = await import('../src/temporal/triage-activities.mjs');
+  // 0.7 GB above the margin holds one more agent, so with one running the machine is full.
+  const sample = () => ({ cores: 4, totalMemory: 16 * GB, freeMemory: 2.1 * GB, cpu: 0.3, at: Date.now() });
+  const start = (workflow: string) => acquire({ cwd: repo }, workflow + '/slot', workflow, false, sample);
+  const limits = 'goal/outcome/limits', window = 'goal/outcome/window';
+  assert.equal((await start(limits)).admitted, true);
+  assert.equal((await start(window + '/review/r1')).admitted, false);
+  assert.match(readSlotWait(root, window)!.reason, /^machine limit \(/);
+  assert.equal(readSlotWait(root, window, Date.now() + 61_000), undefined, 'a wait that nobody repeats is over');
+  assert.equal((await start(limits + '/review/r1')).admitted, false);
+  assert.equal(readSlotWait(root, limits), undefined, 'this ticket still works');
+  assert.equal((await start(window + '/reconcile/m1')).admitted, true, 'the merge does not wait');
+  const helper = 'goal/outcome/reconcile/c1';
+  assert.equal((await acquire({ cwd: repo, agent: { role: 'developer' } }, helper + '/slot', helper, false, sample)).admitted, false,
+    'an agent of a ticket called reconcile does');
+  await releaseDispatch({ repo, owner: limits + '/slot' });
+  assert.equal((await start(window + '/review/r1')).admitted, true);
+  assert.equal(readSlotWait(root, window), undefined);
+});
+
 test('projects sharing a repository admit under the tightest of their caps',async t=>{
   const root=mkdtempSync(join(tmpdir(),'dispatch-shared-')),repo=join(root,'repo');
   const previous=process.env;
-  process.env={...previous,HERDR_TEMPORAL_FACTORY_STATE:root,CRUCIBLE_MACHINE_LEASES:'0'};
+  process.env={...previous,HERDR_TEMPORAL_FACTORY_STATE:root};
   t.after(()=>{process.env=previous;rmSync(root,{recursive:true,force:true});});
   execFileSync('git',['init','-b','main',repo],{stdio:'ignore'});
   execFileSync('git',['-C',repo,'-c','user.name=Test','-c','user.email=test@example.test','commit','--allow-empty','-m','base'],{stdio:'ignore'});

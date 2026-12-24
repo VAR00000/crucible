@@ -82,6 +82,8 @@ try {
 function verifyCredentialPath(path:string,mode:CredentialPathMode):void{
  if(process.platform==='win32'){windowsPrivate(path,mode);return;}
  if(mode==='create-directory'){
+  // A new Linux account may not have its data folder yet.
+  mkdirSync(dirname(path),{recursive:true,mode:0o700});
   try{mkdirSync(path,{mode:0o700});}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
  }
  if(mode==='check-directory'&&!lstatSync(path,{throwIfNoEntry:false})){

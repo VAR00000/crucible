@@ -19,7 +19,7 @@ import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
 import {caseOutcome} from '../case-fixture.ts';
 import {loadProject} from '../../src/project/project.ts';
 import {startGrantFreshness} from '../../src/superagent/superagent-start.ts';
-import {brief,goAsk,routeQuestion,scenario} from './prod-harness.mjs';
+import {brief,goAsk,neededMeasures,routeQuestion,scenario} from './prod-harness.mjs';
 import {ExitLedger,PausingLedger,readGraphRecord,stuckStates} from './stuck-state-oracle.mjs';
 import {OwnerAttention,glanceProblems} from './owner-attention-oracle.mjs';
 import {afterDeveloperCommit,graphModes,startGraph} from './graph-refresh-sim.mjs';
@@ -52,7 +52,7 @@ async function day(t){
   const worktreeGit=(cwd,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd,encoding:'utf8'}).trim();
 
   // Delivery roles. A goal in `finish` completes its roles; any other goal's Developer and Verifier keep working, as a long run does.
-  const finish=new Set(),heldReviews=new Set(),omitReviews=new Set(),edits=new Map(),log=[],graphRuns=[];
+  const finish=new Set(),heldReviews=new Set(),omitReviews=new Set(),lostReviews=new Set(),edits=new Map(),log=[],graphRuns=[];
   // A power-off kills the running role: its next runs end `interrupted` with no result file and no failure, as the restarted
   // worker reports them. A count of 1 is retried by itself; three Developer runs, or four Verifier runs (Copilot resumes in place once per run and the ticket reruns once), hold for the owner.
   const vanishDeveloper=new Map(),vanishVerifier=new Map();
@@ -97,12 +97,14 @@ async function day(t){
       const candidate=worktreeGit(invocation.cwd,'rev-parse','HEAD');
       if(invocation.finalReviewAttempt==='single'){
         if(heldReviews.has(goal))return {state:'completed',directory:invocation.directory,exitCode:1,failure:'The reviewer is unavailable'};
+        // The first final reviewer of every other goal goes away with its machine. The review starts again without the owner (#1137).
+        if(!omitReviews.has(goal)&&!lostReviews.has(goal)){lostReviews.add(goal);log.push(`${goal?.slice(0,8)} final reviewer vanished`);return {state:'interrupted',directory:invocation.directory};}
         // A reviewer that passes the goal but leaves out its evidence arrays (#61): the hold offers Integrate on the reviewer pass.
         write('stdout.log',{candidate,pass:true,findings:[],conformance:[],...omitReviews.has(goal)?{}:{evidence:['Observed the integrated change'],
           goalEvidence:['Every outcome is on the integrated candidate']}});
       }else{
-        const task=suppliedAssignment(readInvocationInput(invocation));
-        write('stdout.log',{candidate,pass:true,findings:[],evidence:['Observed the change'],
+        const input=readInvocationInput(invocation),task=suppliedAssignment(input);
+        write('stdout.log',{candidate,pass:true,findings:[],...neededMeasures(input),evidence:['Observed the change'],
           criteria:(task?.acceptance??[]).map(()=>({met:true,note:'Verified'}))});
       }
     }else return activities.executeInvocation(invocation);
@@ -512,17 +514,6 @@ async function day(t){
         else vanishVerifier.set(id,4);
         return `power-off kills the ${coin<0.7?'Developer':'Verifier'} of ${id}${coin<0.4?'':' again and again'}`;
       },
-      // `crucible send` by goal: the text repeats an earlier one ("continue"), and a goal with no live Orchestrator session says so.
-      send:async()=>{
-        const ids=live().map(admitted).filter(Boolean);
-        if(!ids.length)return 'nothing to send to';
-        const id=pick(ids),file=join(s.state,randomUUID()+'.txt');
-        writeFileSync(file,'Continue');
-        const sent=await s.run.async(['send',id,file]);
-        let status;try{status=JSON.parse(sent.stdout).status;}catch{}
-        if(sent.status===1||!status)findings.push(`${at('walk '+seed)}: crucible send on ${id} neither sent nor said why: exit ${sent.status}: ${(sent.stdout+sent.stderr).trim().slice(0,300)}`);
-        return `owner sends to ${id}: ${status}`;
-      },
       // A superagent that gives the same answer to the same question until the limit stops and escalates; the owner then answers.
       stubborn:async()=>{
         await freshGrant();
@@ -573,14 +564,12 @@ async function day(t){
         const own=[['superagent','claim',asked],['superagent','answer',asked,file,'--json']];
         const condensed=random()<0.5?await asOwner(true,own,'sample'):(await s.run.async(own[0],s.name),await s.run.async(own[1],s.name));
         if(condensed.status===0)findings.push(`${at('walk '+seed)}: the superagent's own answer to the grilling round of ${opened.id} was applied`);
-        // Owner authority neither continues the round's request nor messages its Orchestrator around it.
+        // Owner authority does not continue the round's request around it.
         const around=join(s.state,'grill-answers.txt');
         writeFileSync(around,'1. JSON 2. No');
-        for(const [label,command] of [['intake continuation',['intake',s.config,around,opened.id,'--json']],['send',['send',opened.id,around,'--reason','Ask around the round.']]]){
-          const result=await asOwner(true,command,'sample');
-          if(result.status===0||!/owner's own decision for each question/.test(result.stderr))
-            findings.push(`${at('walk '+seed)}: the superagent's ${label} around the grilling round of ${opened.id} under owner authority was not refused: ${result.status} ${result.stderr.trim()}`);
-        }
+        const continued=await asOwner(true,['intake',s.config,around,opened.id,'--json'],'sample');
+        if(continued.status===0||!/owner's own decision for each question/.test(continued.stderr))
+          findings.push(`${at('walk '+seed)}: the superagent's intake continuation around the grilling round of ${opened.id} under owner authority was not refused: ${continued.status} ${continued.stderr.trim()}`);
         await s.run.async(['superagent','claim',asked],s.name);
         s.replies.push({message:'Settled.',notes:'Use JSON.',brief,ready:true,start:true,ownerPending:false});
         writeFileSync(file,JSON.stringify({ownerDecisions:[{question:1,decision:'JSON.'},{question:2,decision:'No.'}],reason:'The owner answered each question in the chat.'}));
@@ -772,7 +761,7 @@ async function day(t){
     const run=async()=>{
       while(step<steps){
         step++;
-        const drawn=pick(['open','open','finish','finish','exit','later','restart','night','pause','send','stubborn','endstart','poweroff','squash','land','checks','reapprove','grilling']);
+        const drawn=pick(['open','open','finish','finish','exit','later','restart','night','pause','stubborn','endstart','poweroff','squash','land','checks','reapprove','grilling']);
         // The owner retires a project whose goals are all finished (#69). A generator of its own decides, so a seed's other draws stay as they were.
         const name=!live().length&&s.store.intakes().length&&retire()<0.5?'remove':drawn;
         if(name==='open'&&live().length>=3)continue;

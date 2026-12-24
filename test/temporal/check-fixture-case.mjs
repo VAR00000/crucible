@@ -14,8 +14,6 @@ import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import { GitDelivery } from '../../src/project/git.ts';
 import { temporalFixtureCli } from '../../src/platform/temporal-fixture-path.ts';
 import { factoryWorkflows, privateCheckRuntime, sharedTemporalService } from './service.mjs';
-import { FactoryStore } from '../../src/store.ts';
-import { relayCodexReports } from '../../src/frontend/codex-reports.ts';
 import { observeTemporalCheckStarts } from '../../src/work/temporal-workflow-reports.ts';
 import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
@@ -205,53 +203,30 @@ test(name, { skip: herdrCoreTestSkip(name), timeout: 180_000 }, async t => {
         assert.equal(adapter.inspectInvocationProcesses(queuedCheck), 'LIVE');
         assert.equal(existsSync(join(queuedCheck.directory, 'verification-started.json')), false);
         if (live) {
-          const {runId} = await handle.describe();
-          const store = new FactoryStore(join(root, 'reports.sqlite'));
-          try {
-            store.registerProject({ id: 'fixture', repo, target: 'main', checks: [] });
-            const intake = store.createNativeIntake('fixture', { session: id, owner: { pid: process.pid, identity: 'fixture', token: id } });
-            store.updateIntake(intake.id, intake.revision, { temporalAdmission: { workflowType: 'goalWorkflow',
-              workflowId: id, runId, namespace: server.namespace, taskQueue: id, fingerprint: id, revision: 0 } });
-            const messages = [];
-            const read = async () => ({
-              runId, receipts: [], status: (await handle.describe()).status.name,
-              progress: [{ key: 'fixture', workflowId: id, runId, ...observeTemporalCheckStarts(await handle.query('workflowReports')) }],
-            });
-            const report = () => relayCodexReports(store, intake.id, new Map(),
-              async () => assert.fail('Runner status must not submit a turn'), undefined, read, () => true,
-              { log: message => messages.push(message), eligible: () => true });
-            await report();
-            assert.ok(messages.some(message => /Runner queued required check 1 of 2/.test(message)), messages.join('\n'));
-            assert.ok(!messages.some(message => /Runner started/.test(message)));
-            assert.ok(!messages.some(message => /Verified at/.test(message)), messages.join('\n'));
-            for (const holder of slotHolders) await stopFixtureInvocation(holder);
-            const waitForCheckStart = async directory => {
-              const child = join(directory, 'child.json');
-              while (!existsSync(child) && Date.now() < deadline) await setTimeout(100);
-              assert.ok(existsSync(child) && existsSync(join(directory, 'verification-started.json')));
-            };
-            await waitForCheckStart(queuedCheck.directory);
-            await report();
-            assert.ok(messages.some(message => /Runner started required check 1 of 2/.test(message)), messages.join('\n'));
-            assert.equal(existsSync(join(queuedCheck.directory, 'result.json')), false);
-            const count = messages.length;
-            await report();
-            assert.equal(messages.length, count);
-            writeFileSync(releases[0], 'finish');
-            await waitForCheckStart(join(owner.directory, 'check-1'));
-            await report();
-            assert.ok(messages.some(message => /Runner passed required check 1 of 2/.test(message)), messages.join('\n'));
-            assert.ok(messages.some(message => /Runner started required check 2 of 2/.test(message)), messages.join('\n'));
-            writeFileSync(releases[1], 'finish');
-            const outcome = await server.connection.withDeadline(deadline, () => handle.result());
-            assert.deepEqual(outcome.checks.map(check => check.exitCode), [0, 7]);
-            assert.equal(launches.filter(invocation => invocation.startsWith(owner.id + '-check-1')).length, 1);
-            assert.equal(existsSync(verifier.directory),false);
-            await report();
-            assert.ok(messages.some(message => /Runner failed required check 2 of 2.*exit code 7/i.test(message)), messages.join('\n'));
-            await Worker.runReplayHistory(workflows, await handle.fetchHistory(), id);
-            return outcome;
-          } finally { store.close(); }
+          // What status shows of the required checks, read as crucible status does.
+          const checks = async () => observeTemporalCheckStarts(await handle.query('workflowReports')).events
+            .filter(event => event.check).map(({ check }) => check);
+          const waiting = await checks();
+          assert.deepEqual(waiting.map(check => [check.position, check.total, !!check.startedAt]), [[1, 2, false]], JSON.stringify(waiting));
+          for (const holder of slotHolders) await stopFixtureInvocation(holder);
+          const waitForCheckStart = async directory => {
+            const child = join(directory, 'child.json');
+            while (!existsSync(child) && Date.now() < deadline) await setTimeout(100);
+            assert.ok(existsSync(child) && existsSync(join(directory, 'verification-started.json')));
+          };
+          await waitForCheckStart(queuedCheck.directory);
+          assert.ok((await checks()).at(-1).startedAt, 'the started check reads as running');
+          assert.equal(existsSync(join(queuedCheck.directory, 'result.json')), false);
+          writeFileSync(releases[0], 'finish');
+          await waitForCheckStart(join(owner.directory, 'check-1'));
+          assert.equal((await checks()).at(-1).position, 2);
+          writeFileSync(releases[1], 'finish');
+          const outcome = await server.connection.withDeadline(deadline, () => handle.result());
+          assert.deepEqual(outcome.checks.map(check => check.exitCode), [0, 7]);
+          assert.equal(launches.filter(invocation => invocation.startsWith(owner.id + '-check-1')).length, 1);
+          assert.equal(existsSync(verifier.directory),false);
+          await Worker.runReplayHistory(workflows, await handle.fetchHistory(), id);
+          return outcome;
         }
         t.diagnostic(`Cancelling queued check ${queuedCheck.id}`);
         return;

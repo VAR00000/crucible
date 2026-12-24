@@ -21,7 +21,7 @@ export function nativeModelPlugin(directory:string,session:string,instructions?:
     import {writeFileSync,renameSync,rmSync} from 'node:fs';
     import {setTimeout} from 'node:timers/promises';
     const file=${JSON.stringify(join(directory,'model-selection.json'))},failure=${JSON.stringify(join(directory,'model-selection-error.json'))};
-    const record=(path,value)=>{writeFileSync(path+'.tmp',JSON.stringify(value));renameSync(path+'.tmp',path);};
+    const record=(path,value)=>{writeFileSync(path+'.tmp',JSON.stringify(value),{flush:true});renameSync(path+'.tmp',path);};
     try{
       const systemMessage=nativeDelegationSystemMessage(${JSON.stringify(instructions)});
       const session=await joinSession({tools:[],systemMessage,hooks:{onSubagentStart:()=>systemMessage?{

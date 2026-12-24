@@ -84,7 +84,7 @@ for(const [name,{state,mobile,height,show}] of Object.entries(pictures))test(`RE
       recorded[name]=seen;
       writeFileSync(wordsFile,JSON.stringify(recorded,null,1)+'\n');
     }else assert.deepEqual(seen,recorded[name],`The dashboard changed since docs/images/${name}.png was taken. `+
-      'Take the pictures again with HF_README_PICTURES=1 npm test -- test/dashboard-browser-pictures.test.ts, look at them, and correct what README.md says about them.');
+      'Take the pictures again with HF_README_PICTURES=1 npm test -- test/dashboard-browser-pictures.test.ts, look at them, and correct what docs/DASHBOARD.md and README.md say about them.');
   }finally{await page.close();}
 });
 

@@ -23,6 +23,8 @@ test('a passing second opinion adds its case notes beside the unchanged primary 
   const combined=combineFirstPasses(primary,[extra]);
   assert.equal(combined.verification,primary);
   assert.deepEqual(combined.followUps,['first note','second note']);
+  const rejected={...extra,pass:false,status:'rejected' as const,findings:['Acceptance failed']};
+  assert.deepEqual(new Set(combineFirstPasses(primary,[rejected]).followUps),new Set(['first note','second note']),'a rejection keeps the notes of both (#1146)');
 });
 
 test('a first review needs its configured Verifiers unless partial reviews are allowed',()=>{

@@ -123,11 +123,11 @@ export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:
 }
 
 
-const codexEnd=(invocation:Pick<Invocation,'agent'|'finalReviewAttempt'>,end:CodexSessionEnd,before:string):Error=>
+const codexEnd=(invocation:Pick<Invocation,'agent'>,end:CodexSessionEnd,before:string):Error=>
  end.error??(roleKilled(invocation,end)?new RoleProcessKilled('Codex',end):Error(`Native Codex ${end.component} exited before ${before} (${end.code})`));
 
 /** Rejects when the app-server or its connection ends first. A killed server loses its connection before its exit is known. */
-export async function codexRoleEnd(invocation:Pick<Invocation,'agent'|'finalReviewAttempt'>,closed:Promise<CodexSessionEnd>,ended:Promise<{reason:Error}>,exitMs=2_000):Promise<never>{
+export async function codexRoleEnd(invocation:Pick<Invocation,'agent'>,closed:Promise<CodexSessionEnd>,ended:Promise<{reason:Error}>,exitMs=2_000):Promise<never>{
  const first=await Promise.race([closed.then(end=>({end})),ended.then(({reason})=>({reason}))]);
  const end='end' in first?first.end:await Promise.race([closed,new Promise<undefined>(resolve=>setTimeout(resolve,exitMs,undefined).unref())]);
  if('reason' in first&&!(end&&!end.error&&roleKilled(invocation,end)))throw first.reason;

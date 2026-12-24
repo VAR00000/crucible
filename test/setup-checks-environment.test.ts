@@ -4,6 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {test,type TestContext} from 'node:test';
 import {setupCheckResults} from '../src/checks/setup-checks.ts';
 import type {CheckCommand} from '../src/project/project.ts';
@@ -61,4 +62,22 @@ test('verification gives an affected check the base and candidate a delivery giv
   const result=verify(t,check);
   assert.equal(result.exitCode,0);
   assert.match(result.note??'',/Verified with no changed files/);
+});
+
+test('the checks of two projects can be verified at the same time, and a store that stays busy is named (#1077)',t=>{
+  const first=project(t),second=project(t),path=join(first.state,'setup-checks.sqlite');
+  // The first project's check verifies the second project while it runs itself.
+  const inner=`import {setupCheckResults} from ${JSON.stringify(new URL('../src/checks/setup-checks.ts',import.meta.url).href)};
+    const check={name:'unit',kind:'test',executable:process.execPath,args:['-e','']};
+    process.exit(setupCheckResults(...${JSON.stringify([first.state,second.repo,second.file])},[check],60_000,true).results[0].exitCode);`;
+  const check:CheckCommand={name:'unit',kind:'test',executable:process.execPath,args:['--input-type=module','-e',inner]};
+  assert.equal(setupCheckResults(first.state,first.repo,first.file,[check],60_000,true)!.results[0]!.exitCode,0);
+  assert.deepEqual(setupCheckResults(first.state,first.repo,first.file,[check],60_000,false)!.unverified,[],'the result is recorded');
+
+  const busy=new DatabaseSync(path);
+  try{
+    busy.exec('BEGIN IMMEDIATE');
+    assert.throws(()=>setupCheckResults(first.state,first.repo,first.file,[{...check,args:['-e','']}],60_000,true),
+      /Another Crucible command is saving check results\. Run this command again in a moment\./);
+  }finally{busy.close();}
 });

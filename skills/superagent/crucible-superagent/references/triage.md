@@ -18,6 +18,7 @@ From `crucible superagent brief <event> --as <name> --json`:
 | The held check reports a missing command or package in a clean checkout | Check setup | Read `crucible config --json` in an authorized owner context and check its dependency warnings. Re-check once the prerequisite is restored. If the command needs a correction, get approval, then commit the correction and restart the request in the authorized context. |
 | Verifier demands evidence nobody can produce (live CI, original-source proof, provider vintages) | Unattainable evidence | Owner decision on what counts as met locally. Fix the brief for next time. |
 | Findings about behaviour the ticket never asked for; a new lint rule each round | Scope creep / arms race | "Outside acceptance: follow-up ticket." End the arms race with a closed list of agreed rules. |
+| "Repairs wait, because the failure is in doubt" (the old version fails the same way) or "Repairs stopped, because …" (the same failure came back after a repair) | No progress | Do not ask for another round of the same. Read what the reason says about the old version. If the old version fails too, or the limit lies inside the machine's noise, the requirement is the problem: bring the owner a corrected limit or a check that measures it steadily. If the old version passes, the change is at fault: suggest a different approach or a smaller ticket. |
 | Worker waits on a permission / network prompt | Permission | **Not yours.** Tell the human exactly what is asked. |
 | Orchestrator asks a product question | Question | Answer from documents and the owner's earlier choices; otherwise ask the human. |
 
@@ -27,6 +28,7 @@ When a separable part could ship independently and further repairs would delay i
 
 - Covered by documents, earlier owner answers, or it only *tightens or clarifies* without changing the product → you answer, and report it.
 - Changes what the product does or how it reads to users (style rules, what gets rejected, what gets shown) and nothing settles it → the human. Give your recommendation and the cost of waiting (which tickets are stuck behind it).
+- Changes a recorded rule (a finding says that the ticket "does not change that decision") → the human, unless you hold owner authority for the project. The ticket may change the rule only after an answer or amendment with a line that starts `Change the recorded rule <number or ID>:`. An approval in other words is refused again at the next review.
 - The owner said this project runs "without you" → never answer for them; recommend.
 
 ## 4. Choose an answer
@@ -44,6 +46,7 @@ When the Verifier keeps asking for a failing run that cannot exist, such as for 
 
 ## Timing rules of thumb
 
+- Every repair has to earn the next one. Crucible runs a failed check a second time, and once on the old version, before anyone repairs it, and stops repairs when one brings the work no closer. The Orchestrator may then give the Developer one different approach under the same acceptance (the ticket's log says "Orchestrator decided: a different approach"). When the same failure returns after that, the ticket waits for the owner. A flaky check named on a delivery was never repaired: offer a ticket to steady it.
 - Step in at the **second** repeat of a class. Crucible does the same: a finding the Verifier marks as an undefined term goes to the Orchestrator for a ruling at once, repairs stop at the second rejection of one class at the same spot, and the proposed ruling reaches the owner as a plain three-line card with one recommended action. It is never applied without the owner. Each extra round costs 15–30 minutes.
 - One ticket at nine rounds means the brief was wrong. Fix the *next* brief, not just this ticket.
 - A stuck ticket blocks its dependents. Always tell the human what is waiting behind a pending decision.

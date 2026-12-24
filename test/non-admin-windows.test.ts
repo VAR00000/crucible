@@ -78,9 +78,6 @@ New-Item -ItemType Directory -Path $env:CRUCIBLE_INSTALL_STATE | Out-Null
 & '${node}' --input-type=module -e "import { writeFileSync } from 'node:fs'; import { config } from './test/fixtures/ci-install-config.ts'; writeFileSync(process.env.CRUCIBLE_INSTALL_CONFIG, JSON.stringify(config));"
 $text = & '${node}' scripts/crucible.mjs doctor --offline --json --install '${root}' 2>$null | Out-String
 Save 'doctor' $text $LASTEXITCODE
-$env:CRUCIBLE_MACHINE_LEASES = '1'
-$text = & '${node}' scripts/crucible.mjs lease run --kind build --max-wait 30 -- '${node}' -e 0 2>&1 | Out-String
-Save 'lease' $text $LASTEXITCODE
 `);
  const ran=spawnSync(shell,['-NoProfile','-NonInteractive','-Command',`
 $ErrorActionPreference = 'Stop'
@@ -97,6 +94,5 @@ Start-Process -FilePath '${shell}' -ArgumentList '-NoProfile','-NonInteractive',
  assert.doesNotMatch(read('setup.txt'),/is elevated/,detail);
  const report=JSON.parse(read('doctor.txt').replace(/^\uFEFF/,'')) as {rows:{name:string;note:string}[]};
  const account=report.rows.find(item=>item.name==='Windows account');
- assert.match(account?.note??'',/standard user/,`doctor --json as ${name} has no standard-user row:\n${read('doctor.txt')}`);
- assert.equal(read('lease-exit.txt').trim(),'0',`lease run as ${name} failed:\n${read('lease.txt')}\n${detail}`);
+ assert.match(account?.note??'',new RegExp(String.raw`^(?:[^\\]+\\)?${name} is a standard user`,'i'),`doctor --json as ${name} has no standard-user row:\n${read('doctor.txt')}`);
 });

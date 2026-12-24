@@ -10,7 +10,6 @@ import type {CliCommand} from '../platform/cli-runtime.ts';
 import {processIdentity} from '../platform/process-identity.ts';
 import {samePath} from '../platform/path-identity.ts';
 import {connectCodex,CodexRpcError,CodexRpcTimeoutError,DEFER_CODEX_SERVER_REQUEST,type CodexConnection,type CodexNotification,type CodexServerRequest} from './codex-connection.ts';
-import type {codexForegroundCost,proxyCodexForeground} from './codex-foreground-cost.ts';
 import {configureCodexSkills} from './codex-skills.ts';
 import {observeCodexPaneStatus,type FactoryPane} from '../platform/terminal-appearance.ts';
 import type {InstructionSnapshot} from '../contracts/engineering-skills.ts';
@@ -43,7 +42,6 @@ export interface CodexSessionOptions {
  mvpHooks?:PreparedMvpHooks['codexHooks'];mvpHookCommand?:string;
  factoryPane?:FactoryPane;
  backgroundViewer?:boolean;
- foregroundCost?:ReturnType<typeof codexForegroundCost>;
  record:(name:string,value:unknown)=>void;diagnostics:(data:Buffer)=>void;
  notification?:(event:CodexNotification)=>void;
  continueAfterNotificationError?:boolean;
@@ -257,7 +255,6 @@ export async function openCodexSession(options:CodexSessionOptions){
  const run=promisify(execFile),token=randomBytes(32).toString('base64url'),hash=createHash('sha256').update(token).digest('hex');
  const lifetime=new AbortController(),owned:{child:ChildProcess;identity:string}[]=[];
  let connection:CodexConnection|undefined,connectionEnded=false;
- let relay:Awaited<ReturnType<typeof proxyCodexForeground>>|undefined;
  let stopped!:(value:CodexSessionEnd)=>void;
  const closed=new Promise<CodexSessionEnd>(resolve=>{stopped=resolve;});
  const completed=closed.then(end=>{throw end.error??Error(`Native Codex ${end.component} exited (${end.code})`);});
@@ -276,7 +273,7 @@ export async function openCodexSession(options:CodexSessionOptions){
   return child;
  };
  const close=()=>{
-  lifetime.abort();connection?.close();relay?.close();
+  lifetime.abort();connection?.close();
   for(const {child,identity} of owned.reverse())if(child.pid&&processIdentity(child.pid)===identity)child.kill();
  };
  try{
@@ -292,7 +289,7 @@ export async function openCodexSession(options:CodexSessionOptions){
   const server=own(spawn(options.command.executable,[...options.command.args,'app-server','--listen','ws://127.0.0.1:0',
    '--ws-auth','capability-token','--ws-token-sha256',hash],{cwd:options.cwd,windowsHide:true,stdio:['ignore','pipe','pipe'],env:environment}),'child');
   server.stdout!.resume();
-  const serverEndpoint=await Promise.race([completed.then(()=>{throw Error('Codex role ended during startup');}),new Promise<string>((resolve,reject)=>{
+  const endpoint=await Promise.race([completed.then(()=>{throw Error('Codex role ended during startup');}),new Promise<string>((resolve,reject)=>{
    let buffer='';const timer=setTimeout(()=>reject(Error('Native Codex server endpoint was not observed')),15000);
    const abort=()=>{clearTimeout(timer);};lifetime.signal.addEventListener('abort',abort,{once:true});
    server.stderr!.on('data',(data:Buffer)=>{
@@ -301,11 +298,6 @@ export async function openCodexSession(options:CodexSessionOptions){
     if(found){clearTimeout(timer);lifetime.signal.removeEventListener('abort',abort);resolve(found[0]);}
    });
   })]);
-  if(options.foregroundCost){
-   const {proxyCodexForeground}=await import('./codex-foreground-cost.ts');
-   relay=await proxyCodexForeground(serverEndpoint,token,options.foregroundCost);
-  }
-  const endpoint=relay?.endpoint??serverEndpoint;
   await options.serverReady?.({pid:server.pid!,identity:owned[0]!.identity,endpoint,token});
   connection=await connectCodex({endpoint,token,signal:lifetime.signal,serverRequest:request=>options.serverRequest?.(request)??Promise.resolve(DEFER_CODEX_SERVER_REQUEST),
    notification:codexSessionNotifications(options)});

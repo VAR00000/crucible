@@ -142,7 +142,6 @@ export function projectPage(h,{details,snapshot,id,days,now,windowControl,select
           'Parallel tickets · '+(parallelism.maxParallelTickets??'Automatic'),
           'Agents per ticket · '+(parallelism.maxAgentsPerTicket??'Automatic'),
           'Local jobs · '+(parallelism.maxLocalJobs??'Automatic'),
-          ...(parallelism.stepDownAfterSeconds===undefined?[]:['Step down after '+parallelism.stepDownAfterSeconds+' s']),
           ...(setup.concurrency===undefined?[]:['Repository concurrency · '+setup.concurrency]),
         ])],
         ['Repair-round limit',String(setup.maxRepairRounds)],

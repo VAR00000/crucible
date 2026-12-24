@@ -147,6 +147,8 @@ test('public CI gates on the production audit, and the weekly security workflow 
   assert.equal(init?.with?.languages, 'javascript-typescript');
   assert.equal(init?.with?.queries, 'security-extended');
   assert.ok(codeql.steps.some(step => step.uses?.startsWith('github/codeql-action/analyze@')));
+  if (existsSync(new URL('../.github/workflows/security.yml', import.meta.url)) && JSON.stringify(codeql).includes('sarif-output'))
+    assert.equal(codeql.steps.at(-1)!.run, 'node scripts/code-scan-findings.mjs "$RESULTS"', 'a finding fails the scan');
   assert.match(security.jobs.audit!.if!, /schedule/);
   assert.ok(security.jobs.audit!.steps.some(step => step.run === 'node scripts/audit-dependencies.mjs'), 'the weekly audit fails on an outage');
 });

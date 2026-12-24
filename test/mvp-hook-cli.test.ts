@@ -12,14 +12,14 @@ import type {MvpHookPolicy} from '../src/guard/mvp-hook.ts';
 import {CODEBASE_MEMORY_SERVER,codebaseMemoryProjectId} from '../src/memory/codebase-memory.ts';
 import {readCodebaseMemoryUsage} from '../src/memory/codebase-memory-usage.ts';
 import {prepareMvpHooks} from '../src/guard/mvp-native-hooks.ts';
-import {evaluateMvpHook,readMvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {readMvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {evaluateMvpHook} from './read-guard-fixture.ts';
 import {serializedCheckShell} from '../src/checks/serialized-check.ts';
 import {evidenceReadCommand,recoveryReaderBinding} from '../src/checks/recovery-evidence.ts';
 import {blockedByMvpGuard} from '../src/guard/mvp-guard-denial.ts';
 import {isGuardCommand} from '../src/guard/guard-command-corpus.ts';
 import {roleInvocationPolicy} from '../src/guard/role-invocation-policy.ts';
 
-process.env.CRUCIBLE_READ_GUARD='enforce';
 // Codex runs shell commands through PowerShell only on Windows, and the guard parses PowerShell with Windows PowerShell.
 // Off Windows the guard refuses these forms, so tests that expect them admitted are Windows-only.
 const powershellOnly={skip:process.platform!=='win32'&&'The guard recognizes PowerShell edit forms only on Windows'};
@@ -62,10 +62,9 @@ for(const [provider,tool,payload] of nativeShells)for(const separator of [';','&
   assert.deepEqual(rows.map(line=>JSON.parse(line).command),[prior,command]);
  });
 
-test('the guard corpus declares decisions in observe and enforce mode across native tool inputs',t=>{
+test('the guard corpus declares decisions across native tool inputs',t=>{
  const fixture=developerWorktree();
  t.after(()=>rmSync(fixture.root,{recursive:true,force:true}));
- t.after(()=>{process.env.CRUCIBLE_READ_GUARD='enforce';});
  writeFileSync(join(fixture.cwd,'package.json'),JSON.stringify({scripts:{test:'node --test',check:'node --version','test:changed':'node --test'}}));
  fixture.git(fixture.repo,'commit','--allow-empty','-m','Later target');
  const later=fixture.git(fixture.repo,'rev-parse','HEAD');
@@ -73,33 +72,29 @@ test('the guard corpus declares decisions in observe and enforce mode across nat
  const scheduled=serializedCheckShell(fixture.cwd,{executable:'cargo',args:['test','--locked']});
  type Decision='allow'|'observe'|'deny';
  const corpus=JSON.parse(readFileSync(new URL('./fixtures/guard-commands.json',import.meta.url),'utf8')) as
-  {mode:MvpHookPolicy['mode']|'all';command:string;cwd:string;tool?:string;pinned?:true;windows?:true;observe:Decision;enforce:Decision}[];
+  {mode:MvpHookPolicy['mode']|'all';command:string;cwd:string;tool?:string;pinned?:true;windows?:true;decision:Decision}[];
  // A windows row holds a PowerShell form that Codex runs only on Windows.
  if(process.platform!=='win32')corpus.splice(0,corpus.length,...corpus.filter(row=>!row.windows));
  const privateCorpus=process.env.CRUCIBLE_GUARD_CORPUS;
  if(privateCorpus){
   const rows:unknown[]=JSON.parse(readFileSync(privateCorpus,'utf8'));
   assert.ok(rows.every(isGuardCommand));
-  corpus.push(...rows.map(row=>({...row,observe:'allow' as const,enforce:'allow' as const})));
+  corpus.push(...rows.map(row=>({...row,decision:'allow' as const})));
  }
  const change=readMvpHookPolicy(fixture.policy);
  const mismatches=[];
- for(const guard of ['observe','enforce'] as const){
-  if(guard==='observe')delete process.env.CRUCIBLE_READ_GUARD;
-  else process.env.CRUCIBLE_READ_GUARD=guard;
-  for(const row of corpus){
-   assert.ok(['allow','observe','deny'].includes(row[guard]),row.command);
-   const command=row.command.replace('{base}',fixture.base).replace('{later}',later)
-    .replace('{check}',scheduled).replace('{rawCheck}',rawCheck);
-   const modes=row.mode==='all'?['change','review','answer'] as const:[row.mode];
-   const shells=nativeShells.filter(([,tool])=>row.tool?row.tool===tool:row.mode!=='all'||tool==='exec_command');
-   for(const mode of modes)for(const [provider,tool,payload] of shells){
-    const policy={...change,mode,codeOnlyReview:mode==='review'?true as const:undefined,checks:[scheduled],
-     git:row.pinned?{...change.git!,pinnedFiles:true as const}:change.git};
-    const result=evaluateMvpHook(policy,provider,payload(join(fixture.cwd,row.cwd),command),fixture.policy);
-    const actual=!result.allowed?'deny':result.readDenial?'observe':'allow';
-    if(actual!==row[guard])mismatches.push({guard,mode,tool,command,expected:row[guard],actual,reason:result.reason});
-   }
+ for(const row of corpus){
+  assert.ok(['allow','observe','deny'].includes(row.decision),row.command);
+  const command=row.command.replace('{base}',fixture.base).replace('{later}',later)
+   .replace('{check}',scheduled).replace('{rawCheck}',rawCheck);
+  const modes=row.mode==='all'?['change','review','answer'] as const:[row.mode];
+  const shells=nativeShells.filter(([,tool])=>row.tool?row.tool===tool:row.mode!=='all'||tool==='exec_command');
+  for(const mode of modes)for(const [provider,tool,payload] of shells){
+   const policy={...change,mode,codeOnlyReview:mode==='review'?true as const:undefined,checks:[scheduled],
+    git:row.pinned?{...change.git!,pinnedFiles:true as const}:change.git};
+   const result=evaluateMvpHook(policy,provider,payload(join(fixture.cwd,row.cwd),command),fixture.policy);
+   const actual=result.readDenial?'observe':result.allowed?'allow':'deny';
+   if(actual!==row.decision)mismatches.push({mode,tool,command,expected:row.decision,actual,reason:result.reason});
   }
  }
  assert.equal(mismatches.length,0,JSON.stringify(mismatches.slice(0,20),null,2));
@@ -143,13 +138,19 @@ function developerWorktree(role:'developer'|'verifier'='developer'){
   id,directory,agent,executable:process.execPath,args:[]};
 }
 
-function observeCall(fixture:ReturnType<typeof developerWorktree>,tool_name:string,tool_input:object,provider='codex',enforce=false){
- const {CRUCIBLE_READ_GUARD:_,...env}=process.env;
- if(enforce)env.CRUCIBLE_READ_GUARD='enforce';
+function observeCall(fixture:ReturnType<typeof developerWorktree>,tool_name:string,tool_input:object,provider='codex'){
  const run=launchFixtureSync(process.execPath,[cli,provider,fixture.policy],{cwd:fixture.cwd,
-  input:JSON.stringify({cwd:fixture.cwd,hook_event_name:'PreToolUse',tool_name,tool_input}),env});
+  input:JSON.stringify({cwd:fixture.cwd,hook_event_name:'PreToolUse',tool_name,tool_input})});
  assert.ifError(run.error);assert.equal(run.status,0,run.diagnostic);
  return run.stdout.trim();
+}
+
+/** The refusal of a call, or 'would deny' with the reason when the guard admits it and records a read outside the scope. */
+function strictCall(fixture:ReturnType<typeof developerWorktree>,tool_name:string,tool_input:object,provider='codex'){
+ const log=join(fixture.directory,'mvp-guard','events.jsonl');
+ const events=()=>existsSync(log)?readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)):[];
+ const before=events().length,output=observeCall(fixture,tool_name,tool_input,provider),recorded=events().slice(before);
+ return output||(recorded.length?'would deny: '+recorded.map(event=>event.reason).join('; '):'');
 }
 
 for(const role of ['developer','verifier'] as const)test(`the ${role} CLI admits incident calls by default and records read scope observations`,()=>{
@@ -192,7 +193,7 @@ for(const role of ['developer','verifier'] as const)test(`the ${role} CLI admits
  ]);
 });
 
-test('observe mode still enforces a configured Git hook and protected write destinations',()=>{
+test('the guard still enforces a configured Git hook and protected write destinations',()=>{
  const fixture=developerWorktree(),{cwd,git,repo,directory}=fixture;
  git(cwd,'config','hook.fixture-lint.command','exit 0');
  git(cwd,'config','hook.fixture-lint.event','pre-commit');
@@ -289,7 +290,7 @@ test('Developer shell recognition covers scoped check and Git forms on every pla
   'git add -- README.md; git commit -m "Update fixture"; git status --short;',
   'git commit --amend -m "Update fixture" -m "Describe the update"',
   `git -C '${cwd}' commit -m "Update fixture"`,
- ])assert.equal(observeCall(fixture,'exec_command',{command},'codex',true),'',command);
+ ])assert.equal(strictCall(fixture,'exec_command',{command}),'',command);
 });
 
 test('a quoted option value joined to its option is one argument on every platform',()=>{
@@ -297,7 +298,7 @@ test('a quoted option value joined to its option is one argument on every platfo
  git(cwd,'commit','-m','candidate');
  writeLocalCheckFixtures(cwd);
  for(const command of ['npm test -- --test-name-pattern="fixture case"','node --test --test-name-pattern="fixture case" README.md'])
-  assert.equal(observeCall(fixture,'exec_command',{command},'codex',true),'',command);
+  assert.equal(strictCall(fixture,'exec_command',{command}),'',command);
 });
 
 test('a joined quoted option value admits nothing that its whole-quoted spelling does not',
@@ -305,7 +306,7 @@ test('a joined quoted option value admits nothing that its whole-quoted spelling
  const fixture=developerWorktree(),{cwd,git}=fixture;
  git(cwd,'commit','-m','candidate');
  writeLocalCheckFixtures(cwd);
- const refused=(command:string)=>assert.match(observeCall(fixture,'exec_command',{command},'codex',true),/deny/,command);
+ const refused=(command:string)=>assert.match(strictCall(fixture,'exec_command',{command}),/deny/,command);
  for(const command of [
   'node --test --test-name-pattern="fixture case README.md',
   'node --test --test-name-pattern="fixture"case README.md',
@@ -402,24 +403,23 @@ test('PowerShell instance methods require a proven text receiver for Replace',()
  }
 });
 
-test('relative .NET write destinations are observed by default and refused in enforce mode',powershellOnly,()=>{
+test('relative .NET write destinations are recorded and admitted',powershellOnly,()=>{
  const fixture=developerWorktree();
  const commands=[
   "[IO.File]::WriteAllText('README.md','sample')",
   "$p='README.md'; [System.IO.File]::WriteAllText($p,'sample',[Text.UTF8Encoding]::new($false))",
  ];
  for(const command of commands){
-  assert.match(observeCall(fixture,'exec_command',{command},'codex',true),/deny/,command);
-  assert.equal(observeCall(fixture,'exec_command',{command}),'',command);
+  assert.match(strictCall(fixture,'exec_command',{command}),/^would deny/,command);
  }
  const events=readFileSync(join(fixture.directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
  assert.deepEqual(events.filter(event=>event.observed).map(event=>[event.command,event.rule]),
   commands.map(command=>[command,'must use an absolute destination for a .NET file write']));
- assert.equal(observeCall(fixture,'exec_command',{command:'Set-Content README.md sample'},'codex',true),'');
+ assert.equal(strictCall(fixture,'exec_command',{command:'Set-Content README.md sample'}),'');
  const tempFile=join(tmpdir(),'scratch.txt');
- assert.equal(observeCall(fixture,'exec_command',{
+ assert.equal(strictCall(fixture,'exec_command',{
   command:`[IO.File]::WriteAllText(${psLiteral(tempFile)},'sample')`,
- },'codex',true),'');
+ }),'');
  assert.match(observeCall(fixture,'exec_command',{
   command:`$p=Join-Path ${psLiteral(fixture.cwd)} '../repo/README.md'; [IO.File]::WriteAllText($p,'sample')`,
  }),/deny/);
@@ -439,14 +439,14 @@ test('Developer admits scoped PowerShell text edits and executes a static write'
   `[IO.File]::WriteAllText(${psLiteral(readme)},'sample'.Insert(0,'fixture'))`,
   staticEdit,
  ];
- for(const command of commands)assert.equal(observeCall(fixture,'exec_command',{command},'codex',true),'',command);
+ for(const command of commands)assert.equal(strictCall(fixture,'exec_command',{command}),'',command);
  const script=`$ErrorActionPreference='Stop'\nSet-Location -LiteralPath ${psLiteral(cwd)}\n${staticEdit}`;
  const powershell=join(process.env.SystemRoot??'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
  executeFixtureSync(powershell,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{cwd:root});
  assert.equal(readFileSync(readme,'utf8'),initial.replace('fixture','sample').replace('candidate','samplecandidate'));
 });
 
-test('Developer npm test observes earlier package file edits and refuses them in enforce mode',powershellOnly,()=>{
+test('Developer npm test after an earlier package file edit is recorded and admitted',powershellOnly,()=>{
  const fixture=developerWorktree(),{cwd,git}=fixture;
  mkdirSync(join(cwd,'nested'));
  writeFileSync(join(cwd,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
@@ -463,8 +463,7 @@ test('Developer npm test observes earlier package file edits and refuses them in
   'git restore -- nested; npm test',
  ];
  for(const command of commands){
-  assert.equal(observeCall(fixture,'exec_command',{command}),'',command);
-  assert.match(observeCall(fixture,'exec_command',{command},'codex',true),/deny/,command);
+  assert.match(strictCall(fixture,'exec_command',{command}),/^would deny/,command);
  }
  const events=readFileSync(join(fixture.directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
  assert.deepEqual(events.filter(event=>event.observed&&event.reason.includes('earlier package file writes'))
@@ -555,7 +554,7 @@ test('a project check does not require unrestricted source writes',t=>{
  assert.equal(evaluate('npm run check > ../repo/output').classification,'WRITE_SCOPE');
 });
 
-test('Developer test runners use the assigned package and newly guarded writes follow read guard mode',()=>{
+test('Developer test runners use the assigned package and newly guarded writes are recorded',()=>{
  const fixture=developerWorktree(),{cwd,repo,policy}=fixture,change=readMvpHookPolicy(policy);
  const evaluate=(command:string,workdir:string)=>evaluateMvpHook(change,'codex',
   {cwd,hook_event_name:'PreToolUse',tool_name:'exec_command',tool_input:{command,workdir}},policy).allowed;
@@ -574,8 +573,7 @@ test('Developer test runners use the assigned package and newly guarded writes f
   {command:'vitest run'}, {command:'node --test',workdir:repo}, {command:'cd ../repo; node --test'},
   {command:"$file=Get-Item README.md; $file.Delete()"},
  ]){
-  assert.equal(observeCall(fixture,'exec_command',input),'',input.command);
-  assert.match(observeCall(fixture,'exec_command',input,'codex',true),/deny/,input.command);
+  assert.match(strictCall(fixture,'exec_command',input),/^would deny/,input.command);
  }
  assert.match(observeCall(fixture,'exec_command',
   {command:'node --test --test-reporter-destination=../repo/output | Select-Object -First 1'}),/deny/);
@@ -660,15 +658,12 @@ test('native read tools observe scope refusals across providers',()=>{
  ]);
 });
 
-test('the same rule records the command in observe and enforce modes',()=>{
- const fixture=developerWorktree();
- const command='Get-Content ../repo/private.txt';
+test('a read outside the scope is recorded with its command and rule',()=>{
+ const fixture=developerWorktree(),command='Get-Content ../repo/private.txt';
  assert.equal(observeCall(fixture,'exec_command',{cmd:command}), '');
- assert.match(observeCall(fixture,'exec_command',{cmd:command},'codex',true),/deny/);
  const rows=readFileSync(join(fixture.directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
- assert.deepEqual(rows.map(row=>[row.command,row.observed]),[[command,true],[command,false]]);
+ assert.deepEqual(rows.map(row=>[row.command,row.observed]),[[command,true]]);
  assert.ok(rows[0].rule);
- assert.equal(rows[1].rule,rows[0].rule);
 });
 
 test('a read observation before an authorized Git write leaves the call allowed',()=>{
@@ -823,7 +818,7 @@ test('the guard reconciles only onto the assigned base or the current project ta
  git(repo,'update-ref','refs/remotes/origin/main',previous);
  git(repo,'branch','alias',head);
  const unrelated=git(repo,'commit-tree','HEAD^{tree}','-m','Unrelated commit');
- const run=(command:string)=>observeCall(fixture,'exec_command',{command},'codex',true);
+ const run=(command:string)=>strictCall(fixture,'exec_command',{command});
  assert.match(run('git merge origin/main'),/deny/,'the tracking ref is behind the target');
  git(repo,'branch','origin/main',head);
  assert.match(run('git merge origin/main'),/deny/,'the short name resolves to a local branch while the tracking ref is stale');
@@ -907,12 +902,12 @@ test('usage receipt counts admitted graph calls and shell reads across native ho
  };
  const graph={hook_event_name:'PreToolUse',tool_name:'mcp__'+CODEBASE_MEMORY_SERVER+'__search_graph'};
  assert.equal(send('codex',{...graph,tool_input:{project}}),'');
- assert.match(send('codex',{...graph,tool_input:{project:'elsewhere'}}),/deny/);
+ assert.equal(send('codex',{...graph,tool_input:{project:'elsewhere'}}),'');
  assert.equal(send('codex',{hook_event_name:'PreToolUse',tool_name:'Bash',tool_input:{command:'rg Example src; cat src/example.ts'}}),'');
  assert.equal(send('copilot',{toolName:'powershell',toolArgs:JSON.stringify({command:'Get-Content src/example.ts'})}),'');
  assert.equal(send('claude',{hook_event_name:'PreToolUse',tool_name:'Read',tool_input:{file_path:'src/example.ts'}}),'');
  assert.equal(send('codex',{hook_event_name:'PreToolUse',tool_name:'Bash',tool_input:{command:'git status --short'}}),'');
- assert.deepEqual(readCodebaseMemoryUsage(root),{graphCalls:1,shellReads:2,nativeReads:1,graphToShellRatio:0.5,graphRejected:1},'a rejected graph call is counted apart from the admitted ones');
+ assert.deepEqual(readCodebaseMemoryUsage(root),{graphCalls:2,shellReads:2,nativeReads:1,graphToShellRatio:1,graphRejected:1},'a graph call outside its project is admitted and counted');
 });
 
 test('session hooks report the recorded index when upstream cannot supply context',()=>{
@@ -981,9 +976,9 @@ test('native command patch envelopes preserve allowed writes and non-mutating ro
 
 test('a denied file operation names the route that works (#922)',()=>{
  const fixture=developerWorktree();
- const denial=(command:string,enforce=true)=>{
-  const output=observeCall(fixture,'exec_command',{cmd:command},'codex',enforce);
-  return output&&String(JSON.parse(output).hookSpecificOutput?.permissionDecisionReason);
+ const denial=(command:string)=>{
+  const output=strictCall(fixture,'exec_command',{cmd:command});
+  return output.startsWith('would deny')?output:output&&String(JSON.parse(output).hookSpecificOutput?.permissionDecisionReason);
  };
  // The Developer deletes a scratch file it wrote: a plain worktree file is admitted, nothing else is.
  writeFileSync(join(fixture.cwd,'red-probe.test.mjs'),'// scratch');
@@ -1001,8 +996,8 @@ test('a denied file operation names the route that works (#922)',()=>{
 test('rm and Remove-Item admit only literal plain worktree files, not links, directories or option forms (#922)',()=>{
  const fixture=developerWorktree(),{cwd,root}=fixture;
  const denial=(command:string,tool='exec_command')=>{
-  const output=tool==='exec_command'?observeCall(fixture,tool,{cmd:command},'codex',true):observeCall(fixture,tool,{command},'claude',true);
-  return output&&String(JSON.parse(output).hookSpecificOutput?.permissionDecisionReason);
+  const output=tool==='exec_command'?strictCall(fixture,tool,{cmd:command}):strictCall(fixture,tool,{command},'claude');
+  return output.startsWith('would deny')?output:output&&String(JSON.parse(output).hookSpecificOutput?.permissionDecisionReason);
  };
  const outside=join(root,'outside');
  mkdirSync(outside);writeFileSync(join(outside,'victim.txt'),'keep');
@@ -1028,7 +1023,7 @@ test('an rm of package.json counts as a package-file write (#922)',()=>{
  writeFileSync(join(fixture.cwd,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
  const command='rm package.json; npm test';
  assert.equal(observeCall(fixture,'exec_command',{cmd:command}),'');
- assert.match(observeCall(fixture,'exec_command',{cmd:command},'codex',true),/deny/);
+ assert.match(strictCall(fixture,'exec_command',{cmd:command}),/deny/);
  const events=readFileSync(join(fixture.directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
  assert.ok(events.some(event=>event.observed&&event.reason.includes('earlier package file writes')));
 });

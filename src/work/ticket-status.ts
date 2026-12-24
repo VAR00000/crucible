@@ -14,15 +14,22 @@ export interface TicketStatus {state:'running'|'waiting';step:string;since?:stri
 const agentStages = new Set(['Working','Submitted','Verifying','Triage','Reviewing ruling','Rejected','GateRejected','Unavailable',
   MERGE_CONFLICT_STAGE,SENT_BACK_STAGE]);
 
-/** The status of a running ticket: its owner hold first, then a pause, then the step its last lifecycle event names. */
+/** The step of the ticket that runs the review of the whole goal, which has no lifecycle event of its own (#1137). */
+export const FINAL_REVIEW_STEP = 'Final review of the whole goal';
+
+/** The step of a ticket whose next agent or check waits for a place on the machine. */
+export const SLOT_WAIT_STEP = 'Waiting for a free place on this machine';
+
+/** The status of a running ticket: its owner hold first, then a pause, then the final review, then the step its last lifecycle event names. */
 export function ticketStatus(input:{events:readonly StepEvent[];needs?:{id?:string;kind:string;reason:string};paused:boolean;pausing?:boolean;
-  target:string}):TicketStatus {
+  finalReview?:boolean;target:string}):TicketStatus {
   const {events,needs}=input;
   if (needs) return {state:'waiting',step:needs.kind==='recheck'?'Waiting for your Re-check':'Waiting for your decision',
     since:events.findLast(event=>event.stage==='NeedsOwner')?.at,waitingOn:'owner',
     hold:{...(needs.id?{id:needs.id}:{}),kind:needs.kind,reason:needs.reason}};
   if (input.pausing) return {state:'waiting',step:'Pausing',waitingOn:'crucible'};
   if (input.paused) return {state:'waiting',step:'Paused',waitingOn:'owner'};
+  if (input.finalReview) return {state:'running',step:FINAL_REVIEW_STEP,waitingOn:'agent'};
   const last = events.at(-1);
   const {step,since} = currentStep(last?.stage==='Delivered'?undefined:last,attempts(rounds([...events]))-1,input.target);
   return {state:'running',step,...(since?{since}:{}),
@@ -39,29 +46,36 @@ export function shortTitle(text:string|undefined, limit=72):string {
 
 export const leaf = (directory:string) => directory.replace(/[\\/]+$/,'').split(/[\\/]/).at(-1)!;
 
+/** Stages that give the ticket back to its Developer, so the run that follows is a repair. */
+const failedStages = new Set(['Rejected','GateRejected','CheckFailed','CI failed',MERGE_CONFLICT_STAGE,SENT_BACK_STAGE]);
 /**
- * Splits events into attempts in the order they ran: every new Developer invocation opens one, whatever its directory is
- * called (`developer-repair-2`, `developer-repair-2-resume-1-…`, `developer-repair-3-resume-2`).
+ * Splits events into rounds in the order they ran: every new Developer invocation opens one, whatever its directory is
+ * called (`developer-repair-2`, `developer-repair-2-resume-1-…`, `developer-repair-3-resume-2`). A run that takes over from one
+ * that was interrupted before anything sent it back is `resumed`: it carries on with the same attempt (#1124).
  */
-export type Round<T extends StepEvent = StepEvent> = T[] & {continued?:true};
+export type Round<T extends StepEvent = StepEvent> = T[] & {continued?:true;resumed?:true};
 export function rounds<T extends StepEvent>(events:T[]):Round<T>[] {
   const result:Round<T>[] = [[]];
-  let developer:string|undefined, held = false;
+  let developer:string|undefined, held = false, failed = false;
   for (const event of events) {
-    if (event.stage==='Working' && leaf(event.directory)!==developer) {
-      if (developer!==undefined && result.at(-1)!.length) result.push([]);
-      developer = leaf(event.directory);
+    const name = leaf(event.directory);
+    if (event.stage==='Working' && name!==developer) {
+      const resumed = !failed&&name.startsWith(developer+'-resume-');
+      if (developer!==undefined && result.at(-1)!.length) result.push(Object.assign([] as T[],resumed?{resumed:true as const}:{}));
+      developer = name;
+      failed = false;
     } else if (held && event.stage!=='Working') {
       // The workflow resumed after a hold without a new Developer (a Re-check): the same attempt continues in its own part.
       result.push(Object.assign([] as T[],{continued:true as const}));
     }
     held = event.stage==='NeedsOwner';
+    failed ||= failedStages.has(event.stage);
     result.at(-1)!.push(event);
   }
   return result;
 }
-/** Attempts: rounds that started a Developer, not the parts a Re-check continued. */
-export const attempts = (all:Round<StepEvent>[]) => all.filter(round=>!round.continued).length;
+/** Attempts: rounds that started one, not the parts that a Re-check or an interrupted Developer continued. */
+export const attempts = (all:Round<StepEvent>[]) => all.filter(round=>!round.continued&&!round.resumed).length;
 
 const workspaceWord = (workspace?:string) => workspace==='clean' ? 'clean checkout' : workspace==='developer' ? 'Developer worktree' : '';
 
@@ -85,6 +99,7 @@ export function currentStep(event:StepEvent|undefined, round:number, target:stri
     case MERGE_CONFLICT_STAGE: return {step:'Merge conflict with the target; the Developer resolves it',since};
     case SENT_BACK_STAGE: return {step:'Sent back before review; the Developer repairs its submission',since};
     case 'Unavailable': return {step:'No valid verdict; Factory is deciding the next step',since};
+    case 'Queued': return {step:SLOT_WAIT_STEP,since};
     case 'Integrating': return {step:`Integrating into ${target}`,since};
     case 'Waiting': return {step:'Waiting: '+(event.detail?shortTitle(event.detail,120):'a prerequisite'),since};
     case 'Delivered': return {step:'Delivered',since};

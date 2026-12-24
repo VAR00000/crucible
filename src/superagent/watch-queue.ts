@@ -11,7 +11,7 @@ import {initializeWatchDatabase,initializeWatchSchema} from './watch-schema.ts';
 import {unknownListItem} from '../platform/option-list.ts';
 import {chatSessionLost,chatSessionMissing,chatUnreachableLine,matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
-import {allProjects,chatSessionGone,closeHandledWatchWarning,confirmedObservation,containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentEventOpen,superagentName,SuperagentQueue,unreadBanner,unreadWatchEvent,
+import {allProjects,chatSessionGone,closeHandledWatchWarning,confirmedObservation,containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentEventOpen,superagentName,SuperagentQueue,deadlineMissed,unreadBanner,unreadWatchEvent,
   type SuperagentActor,type SuperagentInstall,type SuperagentLauncher,type SuperagentTool,type WakeLimits,type WakeOwner,type WakeResult,type WakeRun} from './superagent-queue.ts';
 import {buildResume,type ResumeDigest} from './superagent-resume.ts';
 import {readWorkerLog,workerLine} from '../runtime/worker-log.ts';
@@ -20,12 +20,15 @@ import {chatToolName} from '../contracts/chat-cli.ts';
 import {removeWatchProject,watchFootprint} from '../project/project-removal-queue.ts';
 import {superagentReach,type SuperagentReach} from './superagent-reach.ts';
 import {dashboardCredentials,dashboardNotificationsFile} from '../platform/dashboard-auth.ts';
+import {readAppliedUpdates} from '../platform/update-applied.ts';
 
 type Command={line:string}|{executable:string;args:string[]};
-export type WatchWake={method:'wait'}|{method:'command';command:Command;cwd:string;logOutput?:true}|{method:'webhook';url:string;secretFile:string};
+export type WatchWake={method:'wait'}|{method:'command';command:Command;cwd:string;logOutput?:true};
+/** Releases up to 1.5.0 could post events to a webhook. A saved registration stays until its owner registers it again, and wakes nobody. */
+type RetiredWebhook={method:'webhook'};
 type Hook=Exclude<WatchWake,{method:'wait'}>;
 export interface WatchRegistration {name:string;project?:string;goal?:string;events?:WatchKind[];wake?:WatchWake}
-type Registration={name:string;project?:string;goal?:string;events:WatchKind[];wake:WatchWake|{method:'superagent'}};
+type Registration={name:string;project?:string;goal?:string;events:WatchKind[];wake:WatchWake|{method:'superagent'}|RetiredWebhook};
 type RegistrationRow={token:string;document:string;cursor:number;progress_cursor:number;head:number;attempts:number;retry_at:number;lease:string|null;lease_until:number};
 type ObservationState={baseline:string;sampled:boolean;active:string[];details?:WatchObservation['goals'];edges:[string,string|null][];stallsAt?:string};
 type QueuedEvent={seq:number;body:string};
@@ -43,10 +46,11 @@ export type ReopenRecord={process:string;shell:string;options?:string[];refused?
 /** `process` is the chat's own CLI process; `connectedBy` holds every chat CLI above the command that connected it. */
 export type ConnectedChat={name:string;tool:SuperagentTool;session:string;terminal?:string;process?:string;connectedBy:string[];reopen?:ReopenRecord};
 export type ChatClaim={name:string;tool:SuperagentTool;session:string;sessionId?:string|null;generation:string;lease:string;attempt:number}&
-  ({seq:number;event:WatchEvent}|{replacement:number;eventId:string}|{summary:ChatSummary;eventId:string});
+  ({seq:number;event:WatchEvent}|{replacement:number;eventId:string}|{summary:ChatSummary;eventId:string}|{reminders:{event:string;goal:string|null}[];eventId:string});
 /** The queued backlog of a chat, sent as one message when several events wait at once (public #50). */
 export type ChatSummary={events:{seq:number;id:string;kind:WatchKind;goal:string|null}[];digest:ResumeDigest};
 const chatSummaryMinimum=3;
+const oldUpdateMs=60*60_000;
 export type WatchResult={failure?:string;durationMs?:number;exitCode?:number|null;stdoutBytes?:number;stderrBytes?:number;stdout?:string;stderr?:string};
 
 const detectorWindow=15_000,readLeaseMs=30_000,maxHookAttempts=5;
@@ -617,7 +621,7 @@ export class WatchQueue {
       this.queueIdentity=lstatSync(this.queuePath,{bigint:true});
       initializeWatchDatabase(this.db,busyMs);
       this.superagents=new SuperagentQueue(this.db,work=>this.transaction(work),this.output,this.emitSuperagentEscalation,
-        (event,now)=>this.closeRecoveredWorkerBanners(event,now),(candidate,time)=>this.emit(candidate,time));
+        (event,now)=>this.closeRecoveredWorkerBanners(event,now)||this.closeClearedWarnings(now,event.id),(candidate,time)=>this.emit(candidate,time));
       this.superagents.pauseSource=()=>factoryPaused(this.state);
       this.superagents.filterChat=(name,seq,id,reason,now)=>this.filterChatEvent(name,seq,id,reason,now);
     } catch(error) {this.db.close();throw error;}
@@ -662,11 +666,16 @@ export class WatchQueue {
   detectorRunning(now=Date.now()) {return detectorFresh(this.meta('detector'),now);}
 
   private hasHooks() {
-    return !!this.db.prepare(`SELECT 1 FROM watch_registrations WHERE json_extract(document,'$.wake.method') IN ('command','webhook','superagent')
+    return !!this.db.prepare(`SELECT 1 FROM watch_registrations WHERE json_extract(document,'$.wake.method') IN ('command','superagent')
       UNION ALL SELECT 1 FROM watch_superagent_chats LIMIT 1`).get();
   }
 
-  get hookWarning() {return this.meta('hooks-disabled')&&this.hasHooks()?hookSecurityWarning:undefined;}
+  get hookWarning() {
+    if(this.meta('hooks-disabled')&&this.hasHooks())return hookSecurityWarning;
+    const names=this.list().filter(item=>item.method==='webhook').map(item=>item.name);
+    if(names.length)return `Webhook watchers were removed in Crucible 1.5.1, so nothing wakes ${names.join(', ')}. `+
+      'Remove each with crucible watch unregister --name <name>; to replace it, register it again with crucible watch register --command.';
+  }
 
   async verifyHooks() {
     const refusal=await inspectHookSecurity(this.state)??this.queueBindingError();
@@ -955,7 +964,7 @@ export class WatchQueue {
         const {seq,goal,kind,outcome,stallCase}=hold;
         const sampled=goal?observation.stallGoals?.[goal]:undefined;
         const terminalStall=kind==='stalled'&&goal&&ended.has(goal);
-        const resolved=kind==='stalled'?currentStalls&&goal&&(terminalStall||sampled&&!uncertainStalls.has(key)&&
+        const resolved=kind==='stalled'?currentStalls&&goal&&(terminalStall||sampled&&!sampled.partial&&!uncertainStalls.has(key)&&
           !(stallCase==='stranded'?sampled.strandedUnknown:outcome&&sampled.unavailableOutcomes?.includes(outcome))):
           !goal||ended.has(goal)||missing.has(goal)||!uncertain.has(goal)&&!uncertainOutcome(goal,outcome);
         if(observation.complete&&!open.has(key)&&resolved){
@@ -990,8 +999,33 @@ export class WatchQueue {
         this.db.prepare('DELETE FROM watch_seen WHERE seq IS NULL').run();
         if(observation.time>(this.meta(confirmedObservation)??''))this.setMeta(confirmedObservation,observation.time);
       }
+      this.closeClearedWarnings(Date.parse(observation.time));
       this.prune(cutoff);
     });
+  }
+
+  /** The keys of the warnings that the latest observation still shows, as `banner_key` stores them. */
+  private shownBanners():string[]{
+    const checkpoint=this.db.prepare('SELECT document FROM watch_checkpoint WHERE id=1').get();
+    return checkpoint?(JSON.parse(String(checkpoint.document)) as ObservationState).edges.map(([key])=>createHash('sha256').update(key).digest('hex')):[];
+  }
+
+  /**
+   * A warning that is over leaves the owner nothing to do (#1092): an escalated one closes together with its escalation, and one that
+   * reaches its pick-up deadline (`id`) closes instead of escalating. One that shows again is reported again.
+   */
+  private closeClearedWarnings(now:number,id?:string):boolean{
+    const open=this.db.prepare(`SELECT e.seq,e.id,e.banner_key FROM watch_events e JOIN watch_superagent_work w USING(seq)
+      WHERE e.kind='banner' AND e.banner_key IS NOT NULL AND w.handled IS NULL AND ${id===undefined?'w.escalated IS NOT NULL':'e.id=?'}`)
+      .all(...id===undefined?[]:[id]);
+    if(!open.length)return false;
+    const shown=new Set(this.shownBanners()),cleared=open.filter(row=>!shown.has(String(row.banner_key)));
+    for(const {seq,id} of cleared){
+      this.db.prepare('UPDATE watch_superagent_work SET handled=?,claim_name=NULL,claim_run=NULL,lease_until=NULL WHERE seq=?').run(now,seq!);
+      this.db.prepare('DELETE FROM watch_seen WHERE seq=?').run(seq!);
+      closeHandledWatchWarning(this.db,String(id),now,true);
+    }
+    return cleared.length>0;
   }
 
   private closeRecoveredWorkerBanners(event:WatchEvent,now:number){
@@ -1047,15 +1081,15 @@ export class WatchQueue {
 
   /**
    * The owner installed the superagent again with a launcher (#1090): its registration, which may have waited for a listener so far, is woken
-   * with it from now on. A registration that starts the owner's own command or webhook keeps it. Returns the reason of a pause that ended.
+   * with it from now on. A registration that starts the owner's own command keeps it. Returns the reason of a pause that ended.
    */
   changeSuperagentLauncher(name:string,launcher:SuperagentLauncher,limits?:Partial<WakeLimits>,now=Date.now()){
     return this.transaction(()=>{
       const row=this.row(name)!,current=JSON.parse(row.document) as Registration;
-      if(current.wake.method==='command'||current.wake.method==='webhook')
-        throw Error(`${name} already starts the owner's own ${current.wake.method} for every event and keeps it. To wake it with a launcher instead, remove the superagent with `+
+      if(current.wake.method==='command')
+        throw Error(`${name} already starts the owner's own command for every event and keeps it. To wake it with a launcher instead, remove the superagent with `+
           `crucible superagent remove ${name} and install it again with --launcher.`);
-      if(current.wake.method==='wait')this.db.prepare('UPDATE watch_registrations SET document=? WHERE name=?')
+      if(current.wake.method!=='superagent')this.db.prepare('UPDATE watch_registrations SET document=? WHERE name=?')
         .run(JSON.stringify({...current,wake:{method:'superagent'}}),name);
       return this.superagents.setLauncher(name,launcher,limits,now);
     });
@@ -1217,10 +1251,8 @@ export class WatchQueue {
     const closedWarnings=this.db.prepare(`SELECT e.id FROM watch_events e JOIN watch_superagent_work w USING(seq)
       WHERE e.replay_only=1 AND w.warning_handled_at IS NOT NULL`).all().map(row=>String(row.id));
     // Warnings the latest observation still shows: a phone push for a warning waits a while and is dropped if the warning clears first (#952).
-    const checkpoint=this.db.prepare('SELECT document FROM watch_checkpoint WHERE id=1').get();
-    const shown=checkpoint?(JSON.parse(String(checkpoint.document)) as ObservationState).edges.map(([key])=>createHash('sha256').update(key).digest('hex')):[];
     const showingWarnings=this.db.prepare(`SELECT id FROM watch_events WHERE kind='banner' AND replay_only=0
-      AND banner_key IN (SELECT value FROM json_each(?))`).all(JSON.stringify(shown)).map(row=>String(row.id));
+      AND banner_key IN (SELECT value FROM json_each(?))`).all(JSON.stringify(this.shownBanners())).map(row=>String(row.id));
     return {cursor:tail,events:rows.filter(event=>event.seq>after),holds:rows.filter(event=>event.hold!==null),live,closedWarnings,showingWarnings};
   }
 
@@ -1329,6 +1361,7 @@ export class WatchQueue {
       if(token&&row.token!==token)throw Error('The watcher registration changed while waiting.');
       if(this.superagents.paused(name))return;
       const item=JSON.parse(row.document) as Registration;
+      if(!progress&&item.wake.method==='webhook')throw Error('Webhook delivery was removed in Crucible 1.5.1. Remove this watcher with crucible watch unregister --name '+name+'.');
       if(!progress&&item.wake.method!=='wait'&&item.wake.method!=='superagent')throw Error('This watcher uses '+item.wake.method+' delivery.');
       const now=Date.now();
       const reading=this.db.prepare('SELECT lease_until FROM watch_reads WHERE name=? AND progress=?').get(name,Number(progress));
@@ -1515,6 +1548,7 @@ export class WatchQueue {
       SELECT name,? FROM watch_superagent_chats WHERE name=?`).run(seq,name).changes)
       this.filterChatEvent(name,seq,id,'The superagent acknowledged it before the chat was sent it.',Date.now());
     this.db.prepare('DELETE FROM watch_pending_holds WHERE name=? AND seq=?').run(name,seq);
+    this.superagents.settleChatReminders(name,id);
     this.audit('acknowledged',{name,id});
     return true;
   }
@@ -1531,7 +1565,7 @@ export class WatchQueue {
       const row=this.row(name);
       if(!row||row.lease_until>now||this.superagents.paused(name))return;
       const item=JSON.parse(row.document) as Registration;
-    if(item.wake.method==='wait'||item.wake.method==='superagent')return;
+      if(item.wake.method!=='command')return;
       const next=this.next(row,item);
       if(!next||(row.head===next.seq&&row.retry_at>now))return;
       const attempt=row.head===next.seq?row.attempts+1:1,lease=randomUUID();
@@ -1555,7 +1589,7 @@ export class WatchQueue {
     const row=this.row(name);
     if(!row||row.lease_until>now||this.superagents.paused(name))return false;
     const item=JSON.parse(row.document) as Registration;
-    if(item.wake.method==='wait'||item.wake.method==='superagent')return false;
+    if(item.wake.method!=='command')return false;
     const next=this.next(row,item,false,false);
     return !!next&&(row.head!==next.seq||row.retry_at<=now);
   }
@@ -1568,7 +1602,7 @@ export class WatchQueue {
   settle(claim:WatchClaim,result:WatchResult,retryAt:number) {
     this.change(()=>{
       const {stdout,stderr,...metrics}=result;
-      const output=claim.wake.method==='command'&&claim.wake.logOutput===true?{logOutput:true,stdout,stderr}:{};
+      const output=claim.wake.logOutput===true?{logOutput:true,stdout,stderr}:{};
       const details={name:claim.name,id:claim.event.id,method:claim.wake.method,attempt:claim.attempt,...metrics,...output};
       const event=result.failure?'failure':'delivered';
       if(this.row(claim.name)?.lease!==claim.lease) {
@@ -1894,6 +1928,8 @@ export class WatchQueue {
 
   /** The catch-up digest for one superagent, without what only the Factory store or project files know (see completeResume). */
   resumeDigest(name:string,now=Date.now()){
+    // It settles the boot or update it was written after, also when the clock was set back since.
+    now=Math.max(now,Number(this.meta('resume-boot:'+name)??0));
     const since=this.superagents.resumeSince(name);
     const workerExits=readWorkerLog(this.state).events.filter(item=>item.event==='exit'&&Date.parse(item.at)>=since)
       .map(item=>({at:item.at,reason:workerLine((item.reason??'exited')+(item.detail?' - '+item.detail:''))}));
@@ -1906,7 +1942,7 @@ export class WatchQueue {
     if(chat.lease_until>now)return 'connected';
     if(this.chatReplacement(name,now))return 'send';
     if(this.superagents.paused(name))return 'connected';
-    if(chat.retry_at<=now&&(this.chatEvent(name)||this.superagents.bootResumeDue(name)))return 'send';
+    if(chat.retry_at<=now&&(this.chatEvent(name)||this.superagents.bootResumeDue(name)||this.superagents.chatReminders(name,now).length))return 'send';
     return chat.failure?'fallback':'connected';
   }
 
@@ -1920,7 +1956,8 @@ export class WatchQueue {
       const event=idle?this.chatEvent(name):undefined;
       // A boot owes the chat its digest even when nothing is queued (public #55 item E).
       const boot=idle&&this.superagents.bootResumeDue(name);
-      if(!replacement&&!event&&!boot)return;
+      const reminders=idle&&!event&&!boot?this.superagents.chatReminders(name,now):[];
+      if(!replacement&&!event&&!boot&&!reminders.length)return;
       let backlog=!replacement?this.chatBacklog(name):[];
       let digest:ResumeDigest|undefined;
       if(backlog.length||boot){
@@ -1934,6 +1971,7 @@ export class WatchQueue {
       const claim={name,tool:this.superagents.credential(name).tool,lease,generation:chat.generation};
       if(backlog.length>=chatSummaryMinimum||(backlog.length>0||boot)&&this.superagents.resumePending(name))return {...claim,attempt:chat.attempts+1,session:chat.session,sessionId:chat.session_id,
         summary:{events:backlog,digest:digest!},eventId:'chat-summary-'+(backlog[0]?.id??'boot-'+(this.meta('boot-instance')??now))};
+      if(reminders.length)return {...claim,attempt:chat.attempts+1,session:chat.session,sessionId:chat.session_id,reminders,eventId:'chat-reminder-'+now};
       if(replacement)return {...claim,attempt:replacement.attempts+1,session:replacement.session,sessionId:replacement.session_id,replacement:replacement.id,
         eventId:replacement.event_id??`chat-replacement-${replacement.id}`};
       return {...claim,attempt:chat.attempts+1,session:chat.session,sessionId:chat.session_id,seq:event!.seq,
@@ -1973,6 +2011,28 @@ export class WatchQueue {
     });
   }
 
+  /**
+   * `crucible update` finished since the last look: every connected chat is owed one digest that names the update, because its skills
+   * changed with it and it tells the owner what is new. The record on disk decides, so it does not matter who ran the update or whether
+   * the restart was long enough to count as downtime. A chat that read a digest after the update knows already (#1143). The very
+   * first look comes before the update that brought this notice is recorded, so an old update found then is no news.
+   */
+  noteUpdates(now=Date.now()):string[] {
+    const applied=readAppliedUpdates(this.state),newest=applied.at(-1)?.at??'',told=this.meta('update-digest');
+    // Nothing can be read: a record that was there before is not gone for good.
+    if(newest===told||!newest&&told!==undefined)return [];
+    return this.change(()=>{
+      this.setMeta('update-digest',newest);
+      if(!newest||told===undefined&&now-Date.parse(newest)>oldUpdateMs)return [];
+      const first=Date.parse(applied.find(item=>told!==undefined&&item.at>told)?.at??newest);
+      return this.db.prepare('SELECT name FROM watch_superagent_chats ORDER BY name').all().map(row=>String(row.name)).filter(name=>{
+        if((this.superagents.resumeCovered(name)??0)>=Date.parse(newest))return false;
+        this.superagents.noteUpdate(name,first,now);
+        return true;
+      });
+    });
+  }
+
   /** `reached` is the session name the send addressed, which differs from the stored name after a rename. */
   settleChatSend(claim:ChatClaim,failure:string|undefined,retryAt:number,now=Date.now(),reached=claim.session){
     this.change(()=>{
@@ -1993,14 +2053,17 @@ export class WatchQueue {
         else this.db.prepare('DELETE FROM watch_superagent_chat_replacements WHERE id=?').run(claim.replacement);
       }else{
         if(!failure){
-          const sent='summary' in claim?claim.summary.events:[{seq:claim.seq,kind:claim.event.kind}];
-          if('summary' in claim)this.superagents.clearResumePending(claim.name,now);
-          else this.superagents.clearResumeGap(claim.name);
-          for(const {seq,kind} of sent){
+          const sent='event' in claim?[{seq:claim.seq,id:claim.event.id,kind:claim.event.kind}]:'summary' in claim?claim.summary.events:[];
+          if('event' in claim)this.superagents.clearResumeGap(claim.name);
+          else this.superagents.postponeChatReminders(claim.name,now,'reminders' in claim);
+          if('summary' in claim)this.superagents.clearResumePending(claim.name,Date.parse(claim.summary.digest.at));
+          for(const {seq,id,kind} of sent){
             this.db.prepare(`INSERT OR IGNORE INTO watch_superagent_chat_sent(name,seq)
               SELECT ?,seq FROM watch_events WHERE seq=?`).run(claim.name,seq);
             // The chat was told about a delivered goal's ending, which is all it was owed (public #83).
             this.db.prepare('DELETE FROM watch_superagent_chat_owed WHERE name=? AND seq=?').run(claim.name,seq);
+            const missed='event' in claim&&kind==='escalation'&&deadlineMissed(claim.event.reason)?claim.event.relatedEvent:undefined;
+            this.superagents.remindChat(claim.name,missed??id,now);
             // A summary leaves out escalations, warnings, reminders and start requests, so it must not move the cursor past
             // them: only its own chat_sent rows mark what it covered. A single event is sent oldest first, so its cursor is safe.
             if('summary' in claim)continue;

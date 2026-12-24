@@ -6,7 +6,7 @@ import {join,resolve,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {dashboardCredentials,legacyDashboardCredentials} from '../platform/dashboard-auth.ts';
-import {assertSameHome,LEGACY_STATE_DIRECTORY,STATE_DIRECTORY,STATE_IDENTITY_FILE,StateHomeConflict} from '../platform/state-home.ts';
+import {assertSameHome,LEGACY_STATE_DIRECTORY,STATE_DIRECTORY,STATE_IDENTITY_FILE} from '../platform/state-home.ts';
 import {windowsPowerShellEnvironment} from '../platform/windows-powershell.ts';
 
 export interface StateMigrationChecks {
@@ -236,20 +236,5 @@ Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and [regex]::IsMa
  const output=execFileSync(powershell,['-NoProfile','-NonInteractive','-Command',script],
   {encoding:'utf8',windowsHide:true,timeout:20_000,env:windowsPowerShellEnvironment({...process.env,HF_MIGRATION_STATE:resolve(state)})});
  return output.split(/\r?\n/).map(line=>/^(\d+) (.+)$/.exec(line.trim())).filter(match=>match!==null).map(match=>({pid:Number(match[1]),name:match[2]!}));
-}
-
-/** Resolves the default state for a start, migrating the old home first when that is safe; prints why it was not. */
-export async function startupStateHome(localAppData:string,report:(line:string)=>void=line=>console.error(line)):Promise<string>{
- const current=join(localAppData,STATE_DIRECTORY),legacy=join(localAppData,LEGACY_STATE_DIRECTORY);
- let result:StateMigrationResult;
- try{result=await migrateStateHome(localAppData,stateMigrationChecks());}
- catch(error){
-  if(error instanceof StateHomeConflict)throw error;
-  result={status:'legacy',state:legacy,reason:String(error),warnings:[]};
- }
- if(result.status==='migrated')report(`Moved the Factory state to ${result.state} (Herdr Factory is now Crucible); ${legacy} links to it.`);
- if(result.status==='legacy')report(`Crucible keeps using ${legacy}: ${result.reason}. It moves to ${current} on a later start, or run npm run migrate-state.`);
- for(const warning of result.warnings)report('Warning: '+warning);
- return result.state;
 }
 

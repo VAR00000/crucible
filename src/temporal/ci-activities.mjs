@@ -41,7 +41,7 @@ function progressWriter(request){
       mkdirSync(directory,{recursive:true});
       /** @type {import('../checks/ci-check.ts').CiRunProgress} */
       const progress={identity,candidate,base,name:check.name,url:run?.url,github:run?.github,lockWait,at:new Date().toISOString()};
-      writeFileSync(temporary,JSON.stringify(progress),{flag:'wx'});
+      writeFileSync(temporary,JSON.stringify(progress),{flag:'wx',flush:true});
       renameSync(temporary,path);
       published=key;
     }finally{rmSync(temporary,{force:true});}

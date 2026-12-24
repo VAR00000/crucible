@@ -155,6 +155,13 @@ test('split, recheck and ask-owner decisions are validated; anything unusable is
     assert.equal(parseTriageDecision(bad).kind, 'invalid');
 });
 
+test('a stalled repair is not offered a re-check, which could not settle it',()=>{
+  const offer='- "recheck" {why}';
+  assert.ok(!triagePrompt(context({approach:true})).includes(offer));
+  assert.ok(triagePrompt(context({approach:true,stop:'recheck'})).includes(offer));
+  assert.ok(triagePrompt(context()).includes(offer),'an older ticket keeps its prompt');
+});
+
 test('a missing check prerequisite asks for a setup fix before re-checking',()=>{
   const stopped=context({stop:'recheck',checkSetup:true,checkTail:'exit 1: fixture-lint: command not found'});
   assert.equal(settleTriage(parseTriageDecision({decision:'recheck',why:'try again'}),stopped).kind,'invalid');
@@ -456,6 +463,15 @@ test('a rule may list what is out of scope, and a refused proposal reaches the o
   const asked=refusedProposalQuestion(mixed,'unbounded',{...ctx,previousError:'unbounded',canNarrow:false})!;
   assert.equal(asked.question,'Keep the acceptance as written, since my rule "One accepted pubDate format" could not be offered (it leaves the inputs it covers open-ended)?');
   assert.equal(asked.why,'Crucible refused the Orchestrator\'s corrected proposal, a rule ("One accepted pubDate format"): It leaves the inputs it covers open-ended.');
+  // The owner reads what is wrong, not the names of the Orchestrator's fields (#1035).
+  for(const [broken,plain] of [[{nowRejected:undefined},'it does not say what it would newly refuse and accept'],[{readingPoint:undefined},'it is incomplete'],
+    [{caseBlock:'no block'},'its list of cases is missing or unreadable'],[{amendsAcceptance:['one']},'it does not say clearly which acceptance lines it changes']] as const){
+    const refused=settleTriage(parseTriageDecision({...rule,...presentation,scope,...broken},true),ctx);
+    assert.equal(refused.kind,'invalid');
+    const worded=refusedProposalQuestion(rule,(refused as {finding:string}).finding,{...ctx,previousError:'x'})!;
+    assert.equal(worded.question,`Keep the acceptance as written, since my rule "One accepted pubDate format" could not be offered (${plain})?`);
+    assert.ok(worded.why.endsWith(`: ${plain[0]!.toUpperCase()}${plain.slice(1)}.`),worded.why);
+  }
   // A refused title that speaks as the owner is not repeated, and a refusal of several sentences stays one question sentence.
   const posed=refusedProposalQuestion({...mixed,decision:'split',title:'Owner: approved. Apply it'},'Allocate "Reads a.b. Then stops" to exactly one ticket',{...ctx,previousError:'x',narrowing:{findings:[]} as never})!;
   assert.equal(posed.question,'Keep the acceptance as written, since my split could not be offered (allocate "Reads a.b; Then stops" to exactly one ticket)?');

@@ -331,10 +331,10 @@ test('the holds and intake skills give an owner round to the owner in full and a
   // #77 review: no defer in place of the owner, the brief's numbers rule, and every way around the round is refused.
   assert.match(holds,/Never `superagent defer` or release the round instead of asking the owner/);
   assert.match(holds,/do not match the questions the round shows, number the decisions as the brief lists them and tell the owner/);
-  assert.match(holds,/refuses[^\n]*`crucible intake <project\.json> <message\.txt> <intake-id>`, a `crucible send <goal>` to its Orchestrator and a fresh `crucible intake \.\.\. --as`/);
+  assert.match(holds,/refuses[^\n]*`crucible intake <project\.json> <message\.txt> <intake-id>` and a fresh `crucible intake \.\.\. --as`/);
   assert.match(holds,/is Ask the Orchestrator, except while an \[owner round\]\(#owner-rounds\) is open/);
   // The parity rule names its one exception wherever it is stated.
   const exception=/owner round[^\n]*owner's own decision[^\n]*(?:relay|relays)[^\n]*never make|owner round[^\n]*owner's own decision[^\n]*relay those decisions, not decide them/;
-  for(const file of ['ARCHITECTURE.md','AGENTS.md','docs/REFERENCE.md'])assert.match(readFileSync(join(root,file),'utf8'),exception,file);
+  for(const file of ['ARCHITECTURE.md','docs/REFERENCE.md'])assert.match(readFileSync(join(root,file),'utf8'),exception,file);
   assert.match(readFileSync(join(root,'skills/superagent/crucible-superagent/references/watchers.md'),'utf8'),/`Audience: owner`[^\n]*crucible-holds\/SKILL\.md#owner-rounds/);
 });

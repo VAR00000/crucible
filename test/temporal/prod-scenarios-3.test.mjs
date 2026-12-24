@@ -13,7 +13,7 @@ import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
 import {coverlet} from '../coverlet-report.ts';
 import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
 import {HerdrAdapter} from '../../src/agents/herdr.ts';
-import {brief,goAsk,routeQuestion,scenario,withWorker} from './prod-harness.mjs';
+import {brief,goAsk,neededMeasures,routeQuestion,scenario,withWorker} from './prod-harness.mjs';
 
 // Production scenarios, continued from prod-scenarios-2.test.mjs, which reached the per-file time limit (15 min on Windows CI).
 
@@ -328,7 +328,7 @@ for(const removes of [false,true]){
       }else if(role==='verifier'){
         const candidate=git(invocation.cwd,'rev-parse','HEAD'),task=suppliedAssignment(readInvocationInput(invocation));
         write('stdout.log',invocation.finalReviewAttempt==='single'?{candidate,pass:true,findings:[],conformance:[],evidence:['Observed the change'],goalEvidence:['The change is on the candidate']}:
-          {candidate,pass:true,findings:[],evidence:['Observed the change'],criteria:(task?.acceptance??[]).map(()=>({met:true,note:'Verified'}))});
+          {candidate,pass:true,findings:[],...neededMeasures(readInvocationInput(invocation)),evidence:['Observed the change'],criteria:(task?.acceptance??[]).map(()=>({met:true,note:'Verified'}))});
       }else if(invocation.checkName!==undefined||invocation.checkTier){
         write('result.json',{id:invocation.id,completedAt:new Date().toISOString(),exitCode:0});
         return {state:'completed',directory:invocation.directory,exitCode:0};

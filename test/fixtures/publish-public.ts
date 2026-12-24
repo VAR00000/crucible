@@ -295,7 +295,7 @@ export function fixture(t: TestContext, {published = true, smoke = true} = {}) {
     import {mock} from 'node:test';
     mock.timers.enable({apis:['Date'],now:new Date(${JSON.stringify(time)})});
   `);
-  const publishFrom = (cwd:string, ref:string, ...options:string[]) => spawnSync(process.execPath, [
+  const run = (cwd:string, environment:NodeJS.ProcessEnv, ref:string, options:string[]) => spawnSync(process.execPath, [
     ...(existsSync(clock) ? ['--import', pathToFileURL(clock).href] : []), script, ref, '--public', target, ...options,
   ], {
     cwd, encoding:'utf8', timeout:20_000, env:{...process.env, GIT_ALLOW_PROTOCOL:'file',
@@ -303,9 +303,11 @@ export function fixture(t: TestContext, {published = true, smoke = true} = {}) {
       CRUCIBLE_STATE:root,
       FAKE_GH_AUTO_CI:String(options.includes('--merge')),
       TEMP:temporary, TMP:temporary, TMPDIR:temporary,
-      GIT_AUTHOR_EMAIL:'ambient@example.org', GIT_COMMITTER_EMAIL:'ambient@example.org'},
+      GIT_AUTHOR_EMAIL:'ambient@example.org', GIT_COMMITTER_EMAIL:'ambient@example.org', ...environment},
   });
+  const publishFrom = (cwd:string, ref:string, ...options:string[]) => run(cwd, {}, ref, options);
   const publish = (ref:string, ...options:string[]) => publishFrom(source, ref, ...options);
-  return {source, target, bare, log, put, setVersion, commit, publish, publishFrom, temporary, denylist, checks, ci, setClock, smokeDelivery, smokeFile,
+  const publishWith = (environment:NodeJS.ProcessEnv, ref:string, ...options:string[]) => run(source, environment, ref, options);
+  return {source, target, bare, log, put, setVersion, commit, publish, publishFrom, publishWith, temporary, denylist, checks, ci, setClock, smokeDelivery, smokeFile,
     prepareHotfix:()=>git(bare,'tag','v5.4.2','main')};
 }

@@ -50,7 +50,7 @@ flowchart TB
     linkStyle default color:#fff
 ```
 
-A ticket that cannot be repaired stops. Triage has it checked again when the environment was the cause, and otherwise brings you a proposal or a question:
+Every repair has to earn the next one. A failed check runs once more, and once on the old version, before anyone repairs it. A failure that the old version has too goes to triage first, and a repair that brings the work no closer stops the repairs. Triage then has the ticket checked again when the environment was the cause, gives the Developer a different approach once, or brings you a proposal or a question:
 
 ```mermaid
 ---
@@ -69,6 +69,7 @@ flowchart TB
     d("<b>Developer</b><br/>continues the ticket"):::agent
     s --> t
     t -->|re-check| k
+    t -->|different approach| d
     t -->|proposal or question| o
     o -->|re-check| k
     o -->|decision| d
@@ -89,7 +90,7 @@ flowchart TB
 | Plan | The runtime validates acceptance coverage and dependencies before dispatch. Independent tickets can run in parallel. A ticket can bind to an existing issue or create one through the project tracker. |
 | Develop | One Developer owns the ticket, tests changed behavior and assembles any scoped contributions into one candidate. |
 | Verify | Independent Verifiers review the candidate. The first review can use several passes. The runtime runs the project's checks before the review. The full tier runs again at integration, with fresh fast runs where existing evidence no longer applies. |
-| Repair | The Developer gets actionable review or check failures. On eligible holds, the Orchestrator triages the stop and proposes a ruling, split or narrowing for you to decide. |
+| Repair | A failed check is confirmed with a second run, then the Developer gets the actionable review or check failures. When a repair makes no progress, or on other eligible holds, the Orchestrator triages the stop: it gives the Developer a different approach under the same acceptance, or proposes a ruling, split or narrowing for you to decide. |
 | Deliver | The runtime confirms the checks and the local branch update. A bound tracker ticket gets a delivery comment and is closed if the tracker call succeeds. |
 
 When triage cannot settle a ticket, **Needs you** shows the question and the available answers. Answer in the superagent chat: pick a suggested answer, or give your own when the hold offers that option. Intake questions and permission requests can also appear there.
@@ -136,6 +137,7 @@ Crucible applies a fixed method at intake, development and review, built from Ma
 | `REVIEW.md` | Verifier | Put a `REVIEW.md` at your project's root and the Verifier reads it at review time, the same on Claude, Codex and Copilot. It says where to look and how to cite; it never lowers the blocking bar or replaces the acceptance criteria. |
 | `AGENTS.md` | Agents working in the repository | Repository guidance. `crucible init` creates it if missing. |
 | Project `checks` | Developer, Verifier, runtime | The runtime runs the captured commands and requires passing evidence for delivery. This includes any architecture tests or lints the project configures. |
+| Changes to existing tests, benchmarks, and build or check settings | Verifier | The runtime lists them from the diff. The Verifier must approve each one as needed by the ticket. A change that weakens the judgement rejects the candidate, and a pass that skips one does not count. |
 | Findings ledger | Developer, Verifier, Orchestrator during triage | The runtime records findings and rulings. A repeated class can require a class-wide repair or stop repairs for replanning. |
 | `.factory/lessons.md` | Orchestrator in controlled intake, Developer, Verifier | The Verifier reviews new lessons. The runtime enforces a 40-line cap when the candidate changes the file. |
 
@@ -150,7 +152,7 @@ See [intake routes and an invariant example](SKILL-WORKFLOW.md), [worker, supera
 | SQLite | Stores local projects, conversations, ticket bindings and execution records. The default database is `%LOCALAPPDATA%\crucible\factory.sqlite` (Linux: `~/.local/share/crucible/factory.sqlite`). |
 | Git worktrees | Isolate each ticket and its contributors. The runtime can create a separate detached checkout for required checks. |
 | Codex, Claude Code and Copilot CLIs | Run agent roles with separately configured models and reasoning effort. |
-| Herdr | Supplies terminal panes for the interactive Orchestrator and for viewing running agents on the host. |
+| Herdr | Supplies terminal panes for your superagent chat and for viewing running agents on the host. |
 | Dashboard | Plain HTML, CSS and JavaScript served by Node. The browser polls for snapshots. |
 | Tailscale Serve | Lets a configured tailnet login act as owner from a phone or another device. |
 | Codebase Memory and bundled skills | The optional MCP index helps agents find symbols and callers in their own worktree. Pinned skills supply planning, implementation and review guidance. |

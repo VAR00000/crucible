@@ -2,6 +2,7 @@
 // to check a proposed rule against the captured requirements; the owner decides every rule, split and narrowing (#970).
 
 import {closedCaseBlock,formatCaseBlock,type ClosedCase} from './closed-cases.ts';
+import {changedRules} from './invariant-verdict.ts';
 export type {TriageSettings} from '../contracts/project-types.ts';
 import type {NarrowedTicket} from '../contracts/review.ts';
 export type {NarrowedTicket} from '../contracts/review.ts';
@@ -50,6 +51,8 @@ export interface TriageContext {
   narrowingRequest?:NarrowingRequest;
   /** Current triage requires a tracker binding to defer acceptance. Earlier workflows omit this field. */
   canNarrow?:boolean;
+  /** Repairs stopped making progress: the Orchestrator may send the Developer on with a different approach (#1181). */
+  approach?:true;
 }
 /** What a ruling changes, stated by the Orchestrator and checked by the runtime and the reviewer. */
 export interface RulingImpact {
@@ -79,7 +82,9 @@ export interface Suggestion {id:string; label:string; consequence:string; recomm
   rerunReview?:true}
 export type {OwnerRuleCard};
 export interface AskOwner {kind:'ask-owner'; question:string; suggestions:Suggestion[]; why:string;ruleCard?:OwnerRuleCard}
-export type TriageDecision = {kind:'recheck';why:string}|{kind:'decline-narrowing';why:string}|Ruling|Split|AskOwner|
+/** How the Developer goes on under the unchanged acceptance. It is advice, never an amendment. */
+export interface Approach {kind:'approach';approach:string;why:string}
+export type TriageDecision = {kind:'recheck';why:string}|Approach|{kind:'decline-narrowing';why:string}|Ruling|Split|AskOwner|
   {kind:'invalid';finding:string;previousAnswer?:string};
 /** The reviewer's answer on a ruling, after the runtime checked its citations and cases. */
 export interface RulingReview {verdict:'no-conflict'|'conflict'|'unsure'|'unavailable'; cleared:boolean; objection?:string;
@@ -100,6 +105,9 @@ export function narrowedTicket(record:DecisionRecord|undefined):NarrowedTicket|u
   if(record?.kind==='narrow'&&record.status==='active'&&record.narrowing&&record.remainder?.url)
     return {title:record.title,...record.narrowing,followUp:{outcome:record.remainder.outcome,url:record.remainder.url}};
 }
+
+/** What the Developer reads for an approach: advice under the unchanged acceptance. */
+export const approachNote = ({approach,why}:Approach) => `Repairs stopped making progress. The Orchestrator advises a different approach, which changes no requirement: ${approach} (${why}) `;
 
 /** At most this many Orchestrator decisions per ticket, across reruns; then the owner is asked. */
 export const MAX_ORCHESTRATOR_RULINGS = 2;
@@ -138,7 +146,12 @@ export function triagePrompt(context:TriageContext):string {
   return [
     'You are the Orchestrator. A ticket stopped; settle it before the owner has to. Decide from the evidence below; change no files.',
     'Return one JSON object with "decision" set to exactly one of:',
-    '- "recheck" {why}: only for a check failure that is environmental.',
+    ...(context.approach&&context.stop!=='recheck'?[]:['- "recheck" {why}: only for a check failure that is environmental.']),
+    ...(context.approach?[
+      '- "approach" {approach, why}: the acceptance is right, but the repairs keep missing it, or this ticket is meant to fix what the old version fails too. Tell the Developer what to stop doing and which clearly different way to take.',
+      '  It is advice on how, offered once. It changes no requirement, limit or check. When one of those is the problem, such as a limit that the old version misses too,',
+      '  use "rule" to correct the ticket or "ask-owner".',
+    ]:[]),
     '- "rule" {title, mechanism, rule, readingPoint, test, verifier, narrows, conservative, nowRejected, nowAccepted, acceptanceLinesTouched,',
     ...(context.bounded?['  invariantsTouched, verifierScope}: settles the class. Propose conservative rules: the owner decides each one. They preserve all obligations and the public contract.']
       :['  invariantsTouched, verifierScope}: settles the repeated class. Allowed only when conservative: it narrows accepted input or behaviour in',
@@ -150,6 +163,8 @@ export function triagePrompt(context:TriageContext):string {
     context.bounded?'  acceptanceLinesTouched and invariantsTouched: verbatim lines clarified or made stricter. Preserve every obligation.'
       :'  acceptanceLinesTouched: acceptance lines it reinterprets, verbatim ([] if conservative); invariantsTouched ([] if conservative);',
     '  verifierScope: what the Verifier stops or starts judging. The owner approves the ruling before it applies.',
+    '  When the acceptance needs a recorded rule changed (a numbered invariant or a named rule such as LEDGER-001), propose that as a ruling whose rule',
+    '  starts "Change the recorded rule <its number or ID>:". The owner sees it on the card, and the ticket may then change that rule and no other.',
     ...(context.requireCaseList?[
       'For a rule, split or narrowing that settles the repeated class, include caseBlock as a string containing one fenced crucible-cases JSON block.',
       formatCaseBlock([{id:'short-id',text:'One concrete case the ticket must satisfy'}]),
@@ -223,6 +238,10 @@ export function parseTriageDecision(raw:unknown,bounded=true,narrowing?:Narrowin
     return invalid('The proposal needs one valid crucible-cases block in caseBlock');
   const closed=caseList?{caseList}:{};
   if (kind==='recheck') return {kind:'recheck',why:text(value.why) ?? 'environmental'};
+  if (kind==='approach') {
+    const [approach,why]=[text(value.approach,2000),text(value.why)].map(part=>part?.replace(hiddenFormatting,''));
+    return approach&&why?{kind:'approach',approach,why}:invalid('A different approach needs approach (what the Developer does differently) and why');
+  }
   if (kind==='rule') {
     const fields = ['title','mechanism','rule','readingPoint','test','verifier','narrows','verifierScope'] as const;
     const read = Object.fromEntries(fields.map(field=>[field,field==='title'||field==='mechanism'?text(value[field],160)
@@ -288,10 +307,14 @@ export function parseTriageDecision(raw:unknown,bounded=true,narrowing?:Narrowin
   return invalid('The decision is not recheck, rule, split, narrow or ask-owner');
 }
 
-/** Stable ids the owner's tap names and exactly one recommended answer. An open owner question of the triage turn bypasses this and recommends none. */
+/** Stable ids the owner's tap names, any recorded rule an answer changes, and exactly one recommended answer. An open owner question of the triage turn bypasses this and recommends none. */
 export const answers = (suggestions:Suggestion[]):Suggestion[] => {
   const chosen = Math.max(0,suggestions.findIndex(item=>item.recommended));
-  return suggestions.map(({recommended:_,...item},index)=>({...item,id:`A${index+1}`,...(index===chosen?{recommended:true as const}:{})}));
+  return suggestions.map(({recommended:_,...item},index)=>{
+    const rules=changedRules(item.amendment);
+    return {...item,id:`A${index+1}`,...(rules.length?{consequence:`Changes the recorded rule${rules.length>1?'s':''} ${rules.join(', ')}. ${item.consequence}`}:{}),
+      ...(index===chosen?{recommended:true as const}:{})};
+  });
 };
 
 export function unbounded(ruling:Ruling):boolean {
@@ -349,6 +372,19 @@ function weakening(decision:Ruling|Split, {brief,bounded}:TriageContext):string|
   if(lost)return `the split does not preserve "${clip(lost,120)}"`;
 }
 
+/** A refusal as the owner reads it. The Orchestrator needs the field names in its correction turn; the owner does not (#1035). */
+const plainRefusals:[RegExp,string][]=[
+  [/^unbounded$/,'it leaves the inputs it covers open-ended'],
+  [/impact statement/,'it does not say what it would newly refuse and accept'],
+  [/^The ruling lacks /,'it is incomplete'],
+  [/caseBlock/,'its list of cases is missing or unreadable'],
+  [/^amendsAcceptance/,'it does not say clearly which acceptance lines it changes'],
+  [/changesPublicBehavior/,'it does not say whether it changes how the product works today'],
+  [/^(Use decision "narrow"|Use a narrowing proposal|Propose narrowing)/,'it moves work out of this ticket without saying so'],
+  [/^The split needs/,'it does not say what stays in the ticket and what moves out'],
+  [/^Narrowing needs/,'it does not say what the product would lack until the follow-up'],
+];
+
 /**
  * A proposal still refused after its one correction goes to the owner as a question that names it and the refusal (#1005),
  * instead of vanishing into a hold with no offered answer. The offered answer continues under the current acceptance.
@@ -360,12 +396,13 @@ export function refusedProposalQuestion(raw:unknown,finding:string,context:Triag
   // The refused title is shown, never applied; one that claims authority is left out.
   const title=text(value!.title,160)?.replace(hiddenFormatting,''),named=title&&!claimedAuthority.test(title)?title:undefined;
   const noun=kind==='rule'?'rule':kind==='split'?'split':'narrowing';
-  const refusal=finding==='unbounded'?'It leaves the inputs it covers open-ended.':/[.!?]$/.test(finding)?finding:finding+'.';
+  const plain=plainRefusals.find(([pattern])=>pattern.test(finding))?.[1]??finding.charAt(0).toLowerCase()+finding.slice(1);
+  const refusal=plain.charAt(0).toUpperCase()+plain.slice(1)+(/[.!?]$/.test(plain)?'':'.');
   // The dashboard shows the question's first sentence, so the question is one sentence that names the proposal and the refusal.
   const inline=(part:string,length:number)=>clip(part,length).replace(/[.!?]+$/,'').replace(/[.!?]+(?=\s)/g,';');
   const {recommended:_,why:__,...keep}=continueAcceptance(!!context.narrowing);
   return {kind:'ask-owner',
-    question:`Keep the acceptance as written, since my ${noun}${named?` "${inline(named,50)}"`:''} could not be offered (${inline(refusal.charAt(0).toLowerCase()+refusal.slice(1),90)})?`,
+    question:`Keep the acceptance as written, since my ${noun}${named?` "${inline(named,50)}"`:''} could not be offered (${inline(plain,90)})?`,
     why:`Crucible refused the Orchestrator's corrected proposal, a ${noun}${named?` ("${named}")`:''}: ${clip(refusal,300)}`,
     suggestions:[{...keep,id:'A1'}]};
 }
@@ -465,6 +502,11 @@ export function settleTriage(decision:TriageDecision, context:TriageContext):Tri
   if(decision.kind==='rule'||decision.kind==='split'||decision.kind==='narrow'){
     const problem=proposalTextProblem(decision,context);
     if(problem)return {kind:'invalid',finding:problem};
+  }
+  if(decision.kind==='approach'){
+    if(!context.approach||context.narrowingRequest)return {kind:'invalid',finding:'A different approach is not on offer for this stop'};
+    if([decision.approach,decision.why].some(part=>claimedAuthority.test(part)))return {kind:'invalid',finding:'State the approach without saying who settled it'};
+    return decision;
   }
   if(decision.kind==='decline-narrowing')return context.narrowingRequest?decision:{kind:'invalid',finding:'There is no pending narrowing request'};
   if(decision.kind==='ask-owner'){
@@ -709,6 +751,7 @@ export const clearsNarrowing=(review:RulingReview|undefined):boolean=>review?.ve
 
 /** The amendment text of a ruling: who settled it, the rule, its impact, its one reading point, its proof and how the Verifier judges the class. */
 export function rulingAmendment(ruling:Ruling, number:number, by:'orchestrator'|'owner'='orchestrator'):string {
+  const changed=changedRules(ruling.rule).join(', ');
   return [
     `${by==='orchestrator'?'Settled by Orchestrator (conservative)':'Settled by the owner'}, ruling ${number} for "${ruling.mechanism}": ${ruling.title}.`,
     `Rule: ${ruling.rule}`,
@@ -721,7 +764,8 @@ export function rulingAmendment(ruling:Ruling, number:number, by:'orchestrator'|
     ruling.scope?`Where the rule applies: ${ruling.readingPoint}`:`Reading point: ${ruling.readingPoint} Nothing else reads this input.`,
     `Proof: ${ruling.test} Keep the reported cases as named examples; the test goes through the real entry point and is RED on the pre-fix commit.`,
     ...(ruling.scope?['Generate tests across the covered input class and its limits through the real entry point.']:[]),
-    `Record the rule in one sentence in the project's ADR for this boundary, in the candidate.`,
+    changed?`Update the text of recorded rule ${changed} where it stands, in the candidate.`
+      :`Record the rule in one sentence in the project's ADR for this boundary, in the candidate.`,
     `Verifier: ${ruling.verifier} ${ruling.scope?'Judge this class by the stated scope.':'Judge this class by the rule; a case outside it is a finding against the generator or the rule, reported once.'}`,
     `The Verifier now judges: ${ruling.verifierScope}`,
     ruling.scope?`Scope rationale: ${ruling.narrows}.`:`This narrows ${ruling.narrows}; no invariant, check or acceptance criterion is weakened.`,

@@ -14,5 +14,5 @@ export function workerModelRequest(directory:string,session:string):string|undef
 export function requestWorkerModelRead(directory:string,session:string,request:string):void{
  if(workerModelRequest(directory,session)===request)return;
  const file=join(directory,'model-observation-request.json');
- writeFileSync(file+'.tmp',JSON.stringify({session,request}));renameSync(file+'.tmp',file);
+ writeFileSync(file+'.tmp',JSON.stringify({session,request}),{flush:true});renameSync(file+'.tmp',file);
 }

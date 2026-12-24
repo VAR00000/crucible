@@ -22,11 +22,10 @@ import { captureGoalManifest, prepareAggregateGoalReview, prepareGoalOutcome, re
 import { delegateTemporalIntake } from '../../src/temporal/delegate-intake.mjs';
 import { prepareRootAssignment } from '../../src/temporal/root-assignment.ts';
 import { prepareAssignments } from '../../src/temporal/assignments.mjs';
-import { evaluateMvpHook } from '../../src/guard/mvp-hook.ts';
+import {evaluateMvpHook} from '../read-guard-fixture.ts';
 import { suppliedAssignment } from '../../src/checks/invariant-verdict.ts';
 import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
 
-process.env.CRUCIBLE_READ_GUARD='enforce';
 
 test('an explicit submission captures its own checks and refuses a changed retained manifest', async t => {
   const repo = mkdtempSync(join(tmpdir(), 'hf-first-submit-'));

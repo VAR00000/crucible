@@ -101,7 +101,7 @@ Ask your superagent: "Tell me which checks this project has and which you would 
 crucible setup checks add lint -- npm run lint
 ```
 
-This saves the check to `crucible.json`. Commit that file on your target branch. From then on, the check runs on every ticket's change. [Quality gates](SETTINGS.md#quality-gates-tests-lint-coverage-and-mutation) lists the other kinds.
+This saves the check to `crucible.json`. Commit that file on your target branch. From then on, the check runs on every ticket's change. [Set up your project's checks](CHECKS.md) has every step.
 
 ## How to write a good invariant
 
@@ -144,4 +144,4 @@ The project page of the dashboard has a [Rules section](REFERENCE.md#rules-secti
 
 If a static check now covers a rule completely, ask to take the rule off the invariant list. The check keeps enforcing it.
 
-Changing or removing a rule is your decision. When a request conflicts with an invariant, Crucible asks whether to keep the rule or change it.
+Changing or removing a rule is your decision. When a request conflicts with an invariant, Crucible asks whether to keep the rule or change it. If that shows up only while a ticket runs, the answer on its card names the rule it changes, or you can [name the rule yourself](REFERENCE.md#change-a-rule-on-a-running-ticket).

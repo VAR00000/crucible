@@ -18,11 +18,14 @@ export interface ResumeDigest {
   /** Updates `crucible update` finished while the superagent was away, and a note when the dashboard sign-in ran out (public #55 item D). */
   updates?:{from:string;to:string;at:string}[];
   dashboardNote?:string;
+  /** The identity has a connected chat: Crucible sends it every event, so it needs no listener. */
+  chat?:true;
   next:string;
 }
 
 const iso=(ms:number)=>new Date(ms).toISOString();
 const claimCommand=(event:string,name:string)=>`crucible superagent claim ${event} --as ${name}`;
+export const claimHint=(name:string)=>`Claim with: ${claimCommand('<event>',name)}, then read it with: crucible superagent brief <event> --as ${name}`;
 
 export function buildResume(snapshot:Pick<SuperagentSnapshot,'registrations'|'events'>,name:string,
   {since,downtime,workerExits,now}:{since:number;downtime:Downtime[];workerExits:{at:string;reason:string}[];now:number}):ResumeDigest {
@@ -39,10 +42,10 @@ export function buildResume(snapshot:Pick<SuperagentSnapshot,'registrations'|'ev
       claim:claimCommand(event.id,name)}));
   const waiting=mine.filter(item=>item.deferred&&item.status!=='handled').map(({event,deferred})=>({event:event.id,goal:event.goal,
     waitsOn:deferred!.goal?`goal ${deferred!.goal}`:`time ${deferred!.until??'unknown'}`,reason:deferred!.reason}));
-  const recent=downtime.filter(item=>item.to>=since);
+  const recent=downtime.filter(item=>item.to>=since),chat=registration?.chat?{chat:true as const}:{};
   return {name,since:iso(since),at:iso(now),
     factory:{downtime:recent.map(item=>({from:iso(item.from),to:iso(item.to),reason:item.reason})),workerExits},
-    ended,decisions,waiting,ownerBlockers:[],next:nextAction({name,decisions,ownerBlockers:[]})};
+    ended,decisions,waiting,ownerBlockers:[],...chat,next:nextAction({name,decisions,ownerBlockers:[],...chat})};
 }
 
 /** Adds what only the Factory store or the project files can tell: the verified commit of an ending and stale start grants. */
@@ -55,13 +58,15 @@ export async function completeResume(digest:ResumeDigest,
   });
   const ownerBlockers=await sources.staleGrants();
   const updates=sources.updates?.()??[],dashboardNote=sources.dashboardNote?.();
-  return {...digest,ended,ownerBlockers,...updates.length?{updates}:{},...dashboardNote?{dashboardNote}:{},next:nextAction({...digest,ownerBlockers})};
+  return {...digest,ended,ownerBlockers,...updates.length?{updates}:{},...dashboardNote?{dashboardNote}:{},next:nextAction({...digest,ownerBlockers,updates})};
 }
 
-function nextAction(digest:Pick<ResumeDigest,'name'|'decisions'|'ownerBlockers'>){
+function nextAction(digest:Pick<ResumeDigest,'name'|'decisions'|'ownerBlockers'|'updates'|'chat'>){
   const first=digest.decisions[0];
   if(first)return `Claim the oldest hold: ${first.claim}`;
   if(digest.ownerBlockers.length)return `Tell the owner: ${digest.ownerBlockers[0]!.detail}`;
+  if(digest.updates?.length)return 'Read what is new and tell the owner.';
+  if(digest.chat)return 'Nothing waits for you.';
   return `Nothing waits for you. Listen with: crucible watch wait --name ${digest.name} --as ${digest.name}`;
 }
 
@@ -69,15 +74,21 @@ const duration=(ms:number)=>ms>=3_600_000?`${Math.round(ms/360_000)/10}h`:`${Mat
 
 /** The chat message: the same content as `--json`, cut to the chat size limit with the command for the rest. */
 export function renderResume(digest:ResumeDigest):string {
-  const tail=`Full detail: crucible superagent resume --as ${digest.name}`;
+  const command=`crucible superagent resume --as ${digest.name}`;
+  const tail=`Full detail: ${command}`;
   const lines=[`Crucible: resume for ${digest.name}, away since ${digest.since}.`];
   const down=digest.factory.downtime.reduce((sum,item)=>sum+Date.parse(item.to)-Date.parse(item.from),0);
   const factory=[...digest.factory.downtime.length?[`Factory was down ${duration(down)} (${[...new Set(digest.factory.downtime.map(item=>item.reason))].join(', ')}); deadlines did not run`]:[],
     ...digest.factory.workerExits.length?[`worker exits: ${digest.factory.workerExits.slice(-2).map(item=>`${item.at} ${item.reason}`).join('; ')}`]:[]];
   if(factory.length)lines.push(factory.join('. ')+'.');
-  if(digest.updates?.length)lines.push(`Update applied: ${digest.updates.slice(-2).map(item=>`${item.from} -> ${item.to}`).join('; ')}.`);
+  if(digest.updates?.length){
+    // `whatsnew` alone covers the newest update; more than one needs the version before the first.
+    const from=digest.updates[0]!.from,since=digest.updates.length>1&&/^\d/.test(from)?` --since ${from}`:'';
+    lines.push(`Update applied: ${digest.updates.slice(-2).map(item=>`${item.from} -> ${item.to}`).join('; ')}. Run crucible whatsnew${since} and tell the owner in `+
+      'two or three sentences what is new for them. Your Crucible skills changed too: read them again before you use them.');
+  }
   if(digest.dashboardNote)lines.push(digest.dashboardNote);
-  const fixed=lines.join('\n').length+tail.length+digest.next.length+260;
+  const fixed=lines.join('\n').length+tail.length+digest.next.length+320;
   let room=chatMessageLimit-fixed;
   const list=(title:string,items:string[])=>{
     if(!items.length)return;
@@ -86,7 +97,7 @@ export function renderResume(digest:ResumeDigest):string {
     lines.push(`${title} (${items.length}): ${shown.join(', ')}${shown.length<items.length?`, +${items.length-shown.length} more`:''}`);
   };
   list('Decide now, oldest first',digest.decisions.map(item=>`${item.event} ${item.goal??''}`.trim()));
-  if(digest.decisions.length)lines.push(`Claim with: crucible superagent claim <event> --as ${digest.name}`);
+  if(digest.decisions.length)lines.push(claimHint(digest.name));
   list('Ended while away',digest.ended.map(item=>`${item.event} ${item.goal??''}${item.commit?' '+item.commit.slice(0,10):''}`.trim()));
   list('Waiting',digest.waiting.map(item=>`${item.event} on ${item.waitsOn}`));
   list('Never reached your chat',(digest.missed??[]).map(item=>`${item.event} ${item.kind}${item.goal?' '+item.goal:''}`));

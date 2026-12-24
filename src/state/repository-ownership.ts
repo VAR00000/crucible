@@ -11,6 +11,8 @@ import { installedGit } from '../platform/windows-long-paths.ts';
 
 // How long a caller in its own process waits for the repository lock, blocking.
 const ownershipWaitMs=5000;
+/** Starts the blocker that a caller waits for: another request is between the two steps of routing this repository. */
+export const routingHeld='another request is starting this project';
 // Route reads share the rollback-journal database with dispatch and publication writes.
 const ownershipReadOptions={readOnly:true,timeout:ownershipWaitMs} as const;
 
@@ -110,8 +112,9 @@ export class RepositoryOwnership {
       const document = this.fenceDocument(attempt);
       const current = ownership.prepare('SELECT document FROM ownership WHERE id=1').get()?.document;
       if (current === document) return [];
-      if (current && JSON.parse(String(current)).admission === 'fenced') {
-        return ['another cutover fence is retained'];
+      const retained = current && JSON.parse(String(current));
+      if (retained?.admission === 'fenced') {
+        return [`${routingHeld}. Try again in a moment. If no request is starting, free the repository with: crucible release <project.json> --state "${dirname(retained.state)}"`];
       }
       const hasAbandoned = ownership.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='abandoned_cutovers'").get();
       if (hasAbandoned && ownership.prepare('SELECT 1 FROM abandoned_cutovers WHERE state=? AND attempt=?').get(this.state, attempt)) {

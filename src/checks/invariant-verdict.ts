@@ -62,6 +62,12 @@ export function suppliedInvariants(assignment:Record<string,unknown>|undefined):
   return {invariants,changesDecision,...(typeof reference==='string'?{reference}:{})};
 }
 
+// This one phrase at the start of a line, with its capital: "do not change the recorded rule 6" names nothing, also when a line break splits it.
+const RULE_CHANGE=/^[ \t-]*(?:(?:Owner|Rule): )?Change the recorded (?:rule|invariant)s? ([A-Za-z0-9-]*\d(?:(?:, and |, | and )[A-Za-z0-9-]*\d)*)\b/gm;
+/** The recorded rules a text changes, by number or ID: those a line names after it starts "Change the recorded rule" (#1119). */
+export const changedRules=(text:string):string[]=>[...new Set([...text.replace(/[*`"#\uFEFF]/g,'').matchAll(RULE_CHANGE)]
+  .flatMap(match=>match[1]!.toUpperCase().split(/, AND |, | AND /)))];
+
 /** Whether a role input supplies a scoped invariant: only then does verification narrow the list to the candidate. */
 export const suppliesScopedInvariants=(input:string|undefined)=>suppliedInvariants(suppliedAssignment(input)).invariants.some(item=>item.scope);
 
@@ -112,14 +118,17 @@ export function invariantsReminder(verdict:Record<string,unknown>|undefined,inpu
 }
 
 const CANDIDATE_MARKER='\n\nVerification candidate:\n';
-/** The acceptance a Verifier judges: the narrowed list beside its candidate when one was supplied, else the assignment's. */
-export function reviewedAcceptance(input:string|undefined,assignment=suppliedAssignment(input)):unknown{
+/** The candidate section that closes a Verifier's input; undefined for an input without a readable one. */
+export function reviewedCandidate(input:string|undefined):Record<string,unknown>|undefined{
   const start=input?.lastIndexOf(CANDIDATE_MARKER)??-1;
   if(input&&start>=0)try{
-    const {narrowedAcceptance}=JSON.parse(input.slice(start+CANDIDATE_MARKER.length)) as {narrowedAcceptance?:unknown};
-    if(narrowedAcceptance!==undefined)return narrowedAcceptance;
-  }catch{/* The assignment's acceptance applies. */}
-  return assignment?.acceptance;
+    const context:unknown=JSON.parse(input.slice(start+CANDIDATE_MARKER.length));
+    return context&&typeof context==='object'&&!Array.isArray(context)?context as Record<string,unknown>:undefined;
+  }catch{/* Historical or incomplete input has none. */}
+}
+/** The acceptance a Verifier judges: the narrowed list beside its candidate when one was supplied, else the assignment's. */
+export function reviewedAcceptance(input:string|undefined,assignment=suppliedAssignment(input)):unknown{
+  return reviewedCandidate(input)?.narrowedAcceptance??assignment?.acceptance;
 }
 
 /**
@@ -138,8 +147,8 @@ export function criteriaReminder(verdict:Record<string,unknown>|undefined,input:
 
 /**
  * The factory's reading of the invariants verdict: any violation rejects; a change is accepted only when the ticket
- * names that decision in changesDecision and the candidate updates ARCHITECTURE.md or a decision record; an
- * incomplete list rejects. Returns the blocking findings, empty when the invariants hold.
+ * names that decision, in its plan or in the owner's words on the running ticket, and the candidate updates
+ * ARCHITECTURE.md or a decision record; an incomplete list rejects. Returns the blocking findings, empty when the invariants hold.
  */
 export function invariantFindings(invariants:readonly Invariant[],reported:unknown,
   options:{changesDecision:readonly number[];recordChanged:boolean}):string[]{
@@ -151,7 +160,7 @@ export function invariantFindings(invariants:readonly Invariant[],reported:unkno
     const quoted=`Architecture invariant ${invariant.index} ("${invariant.rule}")`,evidence=report.evidence?` Evidence: ${report.evidence}`:'';
     if(report.status==='violated')findings.push(`${quoted} is violated.${evidence}`);
     else if(report.status==='changed'&&!options.changesDecision.includes(invariant.index))
-      findings.push(`${quoted} is changed, but this ticket does not change that decision. Keep the invariant; changing it needs a ticket that names it.${evidence}`);
+      findings.push(`${quoted} is changed, but this ticket does not change that decision. Keep the invariant, unless the owner answers with a line that starts "Change the recorded rule ${invariant.id??invariant.index}:".${evidence}`);
     else if(report.status==='changed'&&!options.recordChanged)
       findings.push(`${quoted} is changed by this ticket, but the candidate does not update ARCHITECTURE.md or docs/adr or docs/invariants to record the new decision.${evidence}`);
   }

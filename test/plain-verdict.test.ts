@@ -245,6 +245,18 @@ test('bound source verdicts require all note conversion conditions',async t=>{
     assert.equal(verdict.followUps,undefined);
     assert.deepEqual(verdict.ledger?.map(note=>[note.finding,(note as {class?:string}).class]),[[1,'edge'],[2,'expected']]);
   });
+  // #1146: these notes never left the verdict, so a known bug was delivered as "nothing is missing".
+  await t.test('a noted wrong result leaves the verdict whether the review passes or rejects, and a minor remark does not',async()=>{
+    const wrong='A second undo repeats a row (sum.mjs:4)',followUps=[{kind:'wrong-result',note:wrong},{kind:'test-gap',note:'Test one row'},{kind:'idea',note:'Rename it'}];
+    const accepted=await assess('noted-pass',list,[],{pass:true,criteria,followUps});
+    assert.equal(accepted.status,'passed');
+    assert.deepEqual(accepted.followUps,[wrong]);
+    const rejected=await assess('noted-rejection',list,[blocker],{criteria,followUps});
+    assert.equal(rejected.status,'rejected');
+    assert.deepEqual(rejected.findings,[blocker.summary],'a note never becomes a finding to repair');
+    assert.deepEqual(rejected.followUps,[wrong]);
+    assert.deepEqual((await assess('noted-both',list,[edge],{criteria,followUps})).followUps,[edge.summary,wrong]);
+  });
   const unmetCriteria=[{met:false,note:'Expected input remains unreadable'},criteria[1]];
   const unmet=await assess('unmet-criterion',list,[edge],{pass:true,criteria:unmetCriteria});
   assert.equal(unmet.status,'rejected','a case note cannot satisfy an unmet acceptance criterion');

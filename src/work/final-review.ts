@@ -12,6 +12,8 @@ export interface FinalReviewVerdict extends ReviewLocation {
   findings:string[];
   evidence:string[];
   contractCoverage?:string;
+  /** Wrong results the reviewer noted without blocking on them. */
+  followUps?:string[];
   /** A passed stage's conformance findings, then the follow-up ticket each became once filed. */
   conformance?:(import('../checks/review-obligations.ts').ConformanceFinding|import('../checks/review-obligations.ts').FiledConformance)[];
   failureCode?:FailureCode;
@@ -46,6 +48,14 @@ export interface FinalReviewAnswer {hold:string;answer:string}
 /** Why a goal has no final review when a ticket of it is not delivered. */
 export const undeliveredOutcomes = 'Aggregate review needs every outcome delivered';
 
+/** What one run of the final reviewer may work. Its waits for a usage limit, a lost connection, a budget or a place on the machine do not count (#1137). */
+export const FINAL_REVIEW_TIMEOUT_MS = 20*60_000;
+
+/** The time limit of a final reviewer: the project's own for Verifiers when it is shorter. */
+export const finalReviewTimeout = (verifierMs:number) => verifierMs>0?Math.min(verifierMs,FINAL_REVIEW_TIMEOUT_MS):FINAL_REVIEW_TIMEOUT_MS;
+
+export const finalReviewOutOfTime = (timeoutMs=FINAL_REVIEW_TIMEOUT_MS) => `The final review reached its ${Math.ceil(timeoutMs/60_000)}-minute limit.`;
+
 export const finalReviewCouldNotRun = (reason:string) => `Final review could not run: ${reason}`;
 
 /** The correction turn for a verdict refused for its own fields (#61); the same reviewer resubmits it whole. */
@@ -60,7 +70,7 @@ export const finalReviewCorrection = (reason:string, fields:readonly string[]=[]
 export const sourceVerdictCorrection = (reason:string) =>
   `\n\nYour verdict was refused: ${reason}\n`+
   'Resubmit the complete verdict as one JSON object: the same candidate, pass and findings, adding exactly what the refusal names '+
-  '(the candidate, a boolean "pass", the required security section, or a "criteria" entry with met and a note for each acceptance item). '+
+  '(the candidate, a boolean "pass", the required security section, a "measureChanges" entry for each listed change, or a "criteria" entry with met and a note for each acceptance item). '+
   'Do not change your judgment: if you can no longer support pass:true, return pass:false with findings.';
 
 export type GoalAggregate = FinalReviewResult | {pass:false;finding:string};

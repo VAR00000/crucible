@@ -43,6 +43,7 @@ const script = () => import(new URL('../scripts/activate.mjs',import.meta.url).h
 const result = (stdout='',status=0) => ({stdout,stderr:'',status});
 const sourceRoot = new URL('../',import.meta.url);
 const activatorFile = 'scripts/activate.mjs';
+// Releases up to 1.3.0 kept the worker in experiments/temporal, and those up to 1.5.0 still had forwarding files there.
 const startupFile = 'experiments/temporal/worker-startup.mjs';
 const currentStartupFile = 'src/temporal/worker-startup.mjs';
 const legacyWorkerFile = 'experiments/temporal/run-worker.mjs';
@@ -740,6 +741,8 @@ for (const legacyActivator of [false, true]) test(
     "      if (args.includes('FETCH_HEAD^{commit}')) return {ok: true, text: " + JSON.stringify(target) + "};",
     "      if (args[0] === 'rev-parse') return {ok: true, text: 'a'.repeat(40)};",
     "      if (args[0] === 'fetch' || args.includes('diff')) return {ok: true, text: ''};",
+    // The release's own setup script says that it installs on Linux (#1073).
+    "      if (args[0] === 'show') return {ok: true, text: \"platform !== 'linux'\"};",
     "      throw Error('Unexpected fixture git command ' + args.join(' '));",
     '    },',
     '  });',
@@ -1138,6 +1141,7 @@ for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous',
         if (args[0] === 'ls-remote') return {ok: true, text: remote + '\t' + args.at(-2)};
         if (args[0] === 'fetch') return {ok: true, text: ''};
         if (args.includes('FETCH_HEAD^{commit}')) return {ok: true, text: remote};
+        if (args[0] === 'show' && args[1]?.endsWith(':scripts/install-environment.mjs')) return {ok: true, text: "platform !== 'linux'"};
         if (args[0] === 'merge-base') return {ok: f.git(...args).status === 0, text: ''};
         return {ok: true, text: f.must(...args)};
       },
@@ -1313,7 +1317,7 @@ test('running goals block activation even with force, which still permits an ope
   assert.equal(must('rev-parse','HEAD'),next);
   assert.deepEqual(calls.filter(call=>call.startsWith('stop ')),['stop 20','stop 21','stop 22']);
   assert.deepEqual(calls.filter(call=>call.startsWith('restart ')),['restart 20','restart 21']);
-  assert.ok(calls.some(call=>/Orchestrator demo.*old code/.test(call)));
+  assert.ok(calls.some(call=>/Orchestrator demo.*Close it/.test(call)));
   assert.ok(calls.indexOf('smoke')<calls.indexOf('dashboard'));
   assert.ok(calls.some(call=>call.includes('http://127.0.0.1:8240/')));
   assert.deepEqual(readdirSync(join(root,'.factory')),['worker-activation.sqlite']);
@@ -1701,15 +1705,13 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
           copyReleaseFile(snapshot,root,ownershipFile,ownershipFile+'.txt');
         }
       }else{
-        for(const file of [activatorFile,startupFile,currentStartupFile,legacyWorkerFile,ownershipFile])copyReleaseFile(sourceRoot,root,file);
+        if(supervised)rmSync(join(root,startupFile));
+        for(const file of [activatorFile,currentStartupFile,ownershipFile])copyReleaseFile(sourceRoot,root,file);
       }
     });
     copyBuiltWindowsJob(root);
     const rootURL=pathToFileURL(root+'/'),startup=new URL(startupFile,rootURL).href;
-    // The old activator keeps its loaded modules. A new startup reads the replaced files from the same root.
-    const installedStartup=startup+'?installed';
-    const currentStartup=new URL(currentStartupFile,rootURL).href,legacyWorker=new URL(legacyWorkerFile,rootURL).href;
-    const workerImports:string[]=[];
+    const currentStartup=new URL(currentStartupFile,rootURL).href;
     const stubs=new Map([
       ['@temporalio/client','export const Connection={lazy:()=>({ensureConnected:async()=>{},close:async()=>{}})};export const Client=class{};'],
       ['./worker-readiness.ts','export async function probeTemporalStartup(){};export async function waitForWorkerReady(){};'],
@@ -1719,14 +1721,12 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
         export function runnerNativeEnvironmentError(){throw Error('Unexpected native launch environment mismatch');}
         export async function launchFactoryProcess(...args){globalThis[Symbol.for('predecessor activation launch')](...args);return 'fixture';}`],
     ]);
+    const launchEnvironment=new URL('src/platform/native-launch-environment.ts',rootURL).href;
+    // Predecessor B imports a helper that a later release folded into nativeLaunchIdentity.
+    stubs.set('../../src/native-launch-environment.ts',`import {nativeLaunchIdentity} from ${JSON.stringify(launchEnvironment)};
+      export const nativeLaunchFingerprint=environment=>nativeLaunchIdentity(environment).nativeEnvironment;`);
     const hooks=registerHooks({resolve(specifier,context,nextResolve){
       const parent=context.parentURL;
-      if(parent===legacyWorker){
-        const target=new URL(specifier,parent).href;
-        assert.equal(target,new URL(workerFile,rootURL).href);
-        workerImports.push(target);
-        return nextResolve('data:text/javascript,export{}',context);
-      }
       if(parent===startup||parent===currentStartup){
         const stub=stubs.get(specifier.endsWith('/chat.ts')?'../../src/agents/chat.ts':specifier);
         if(stub)return nextResolve('data:text/javascript,'+encodeURIComponent(stub),context);
@@ -1748,7 +1748,9 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
     const launches:string[]=[],dashboards:string[]=[];
     let release:(()=>void)|undefined;
     const globals=globalThis as Record<symbol,unknown>,launchKey=Symbol.for('predecessor activation launch');
-    globals[launchKey]=(directory:string,entry:string,args:string[],_parent:unknown,env:NodeJS.ProcessEnv)=>{
+    globals[launchKey]=(directory:string,entry:string,args:string[],...rest:NodeJS.ProcessEnv[])=>{
+      // The predecessor still passes an unused foreground argument before the environment.
+      const env=rest.at(-1)!;
       assert.equal(activationInProgress(root),false);
       assert.equal(directory,state);
       const head=must('rev-parse','HEAD');
@@ -1763,7 +1765,7 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
     try {
       const {activate}=await import(new URL(activatorFile,rootURL).href);
       const start=async()=>{
-        const {ensureTemporalWorker}=await import(installedStartup);
+        const {ensureTemporalWorker}=await import(currentStartup);
         return ensureTemporalWorker(store,state,'',{environment});
       };
       const activation=activate(root,next,{...options,inspect:()=>[{...worker,args:workerArgs},processes[2]],
@@ -1771,11 +1773,9 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
         dashboard:async()=>{
           const head=must('rev-parse','HEAD');
           if(head===next){
-            assert.ok(readFileSync(join(root,startupFile)).equals(readFileSync(new URL(startupFile,sourceRoot))));
+            assert.equal(existsSync(join(root,startupFile)),false);
             assert.equal(activationInProgress(root),true);
             await assert.rejects(start,/Factory activation is in progress/);
-            await import(legacyWorker);
-            assert.deepEqual(workerImports,[new URL(workerFile,rootURL).href]);
             assert.equal(activationInProgress(root),true,'the attempted startup leaves the marker in place');
             dashboards.push(head);
             if(rollback)throw Error('forced dashboard failure');
@@ -1799,7 +1799,7 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
       else {
         await activation;
         assert.deepEqual(launches,[]);
-        // Exercise B's positional call against C with the marker gone.
+        // The new release starts the worker once the marker is gone.
         assert.equal((await start()).address,address);
       }
       assert.deepEqual(dashboards,rollback?[next,previous]:[next]);
@@ -1839,12 +1839,14 @@ for (const version of ['1.2.1','1.3.0','latest','1.4.0']) {
         if (version!=='1.4.0') writeFlatNames(directory,path=>'./'+path);
         copyReleaseFile(snapshot,directory,activatorFile);
         copyReleaseFile(snapshot,directory,dashboardLaunch,version==='1.4.0'?dashboardLaunch:dashboardLaunch+'.txt');
+        mkdirSync(join(directory,'experiments','temporal'),{recursive:true});
+        writeFileSync(join(directory,legacyWorkerFile),"import '../../src/temporal/run-worker.mjs';\n");
         // The 1.2.1 and 1.3.0 activators imported the same historical worker helper.
         if (version==='1.2.1'||version==='1.3.0') copyReleaseFile(predecessorRoot('predecessor-1.2.1'),directory,
           'src/activation-worker.ts','src/activation-worker.ts.txt');
       } else {
         copyReleaseFile(sourceRoot,directory,dashboardLaunch);
-        cpSync(new URL('experiments/temporal/',sourceRoot),join(directory,'experiments','temporal'),{recursive:true});
+        rmSync(join(directory,'experiments'),{recursive:true});
       }
     });
     const local=join(dirname(root),'appdata'),entry=join(root,'src','dashboard.ts');
@@ -2209,6 +2211,7 @@ test('update stages the actual previous release and restores its legacy worker a
         if (args[0] === 'fetch') return {ok: true, text: ''};
         if (args[0] === 'ls-remote') return {ok: true, text: releaseToStage+'\t'+args.at(-2)};
         if (args.includes('FETCH_HEAD^{commit}')) return {ok: true, text: releaseToStage};
+        if (args[0] === 'show' && args[1]?.endsWith(':scripts/install-environment.mjs')) return {ok: true, text: "platform !== 'linux'"};
         return {ok: true, text: git(cwd!, ...args)};
       }
       assert.equal(command, 'npm');

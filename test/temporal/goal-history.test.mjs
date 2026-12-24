@@ -2,6 +2,7 @@ import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {test} from 'node:test';
+import {livePatchIds} from '../../src/temporal/live-patches.ts';
 import {defaultPayloadConverter as codec} from '@temporalio/common';
 import proto from '@temporalio/proto';
 
@@ -270,7 +271,7 @@ test('an owner hold wakes the pending admission when it frees capacity',async t=
 
 const externalEvidence={kind:'external',reason:'The staging service is down.',resumeCondition:'Staging responds again.',evidence:['Connection refused']};
 
-async function settleDeliveredGoal(workflow,items=plan('first','second'),cancelKey){
+async function settleDeliveredGoal(workflow,items=plan('first','second'),cancelKey,review,stopKey){
   let commands=await begin(workflow,items,1);
   if(cancelKey){
     const cancelled=await workflow.activate([controlOutcome('cancel-before-review',{key:cancelKey,kind:'cancel'})]);
@@ -279,20 +280,22 @@ async function settleDeliveredGoal(workflow,items=plan('first','second'),cancelK
   for(const {key} of items.filter(item=>item.key!==cancelKey)){
     const admission=scheduled(commands,'acquireGoalSlot');
     const prepare=scheduled(await workflow.activate([resolveActivity(admission.seq,true)]),'prepareGoalOutcome');
-    const child=(await workflow.activate([resolveActivity(prepare.seq,[{id:key},[]])]))
+    const child=(await workflow.activate([resolveActivity(prepare.seq,[{id:key},[],...(review?[review]:[])])]))
       .find(command=>command.startChildWorkflowExecution).startChildWorkflowExecution;
     const startedCommands=await workflow.activate([started(child.seq,`${key}-child`)]);
     const prerequisites=startedCommands.find(command=>command.signalExternalWorkflowExecution)?.signalExternalWorkflowExecution;
     if(prerequisites)await workflow.activate([{resolveSignalExternalWorkflow:{seq:prerequisites.seq}}]);
     const unchanged=outcome(key);
     unchanged.delivery.unchanged=true;
-    const release=scheduled(await workflow.activate([finished(child.seq,unchanged)]),'releaseGoalSlot');
+    const release=scheduled(await workflow.activate([key!==stopKey?finished(child.seq,unchanged)
+      :{resolveChildWorkflowExecution:{seq:child.seq,result:{cancelled:{failure:{message:'Child workflow cancelled',
+        childWorkflowExecutionFailureInfo:{namespace:'default',workflowType:{name:'invocationProof'},workflowExecution:{workflowId:child.workflowId,runId:key},retryState:0},cause:{message:'Cancelled',canceledFailureInfo:{}}}}}}}]),'releaseGoalSlot');
     commands=await workflow.activate([resolveActivity(release.seq,undefined)]);
   }
   const receipts=await workflow.query('outcomeReceipts');
   assert.deepEqual(receipts.map(({key,status})=>[key,status]),[
     ...(cancelKey?[[cancelKey,'Cancelled']]:[]),
-    ...items.filter(item=>item.key!==cancelKey).map(({key})=>[key,'Delivered']),
+    ...items.filter(item=>item.key!==cancelKey).map(({key})=>[key,key===stopKey?'Blocked':'Delivered']),
   ]);
   return commands;
 }
@@ -372,6 +375,34 @@ test('aggregate review receives a pending cancellation alongside remaining deliv
   assert.deepEqual(decode(prepare.arguments[1]).map(({key,status})=>[key,status]),[
     ['first','Delivered'],['second','Delivered'],['removed','Cancelled'],
   ]);
+});
+
+test('the last ticket left after a cancellation still gets the goal review; a goal prepared by an older release ends as before (#1079)',async t=>{
+  const older=await execution(t);
+  const ended=await settleDeliveredGoal(older,plan('kept','removed'),'removed',{livePatches:['late-goal-prerequisites']});
+  assert.equal(scheduled(ended,'prepareAggregateGoalReview'),undefined);
+  assert.deepEqual(completedGoal(ended).map(({key,status})=>[key,status]),[['kept','Delivered'],['removed','Cancelled']]);
+  const current=await execution(t);
+  const commands=await settleDeliveredGoal(current,plan('kept','removed'),'removed',{livePatches:livePatchIds});
+  const prepare=scheduled(commands,'prepareAggregateGoalReview');
+  assert.ok(prepare,'The remaining ticket is compared with the owner\'s request');
+  assert.deepEqual(decode(prepare.arguments[1]).map(({key,status})=>[key,status]),[['kept','Delivered'],['removed','Cancelled']]);
+});
+
+test('a ticket cancelled while it ran does not keep the rest of the goal from its review (#1079)',async t=>{
+  for(const [items,livePatches,expected] of [
+    [plan('removed','kept'),livePatchIds,[['removed','Cancelled'],['kept','Delivered']]],
+    [plan('removed','kept','also'),livePatchIds,[['removed','Cancelled'],['kept','Delivered'],['also','Delivered']]],
+    [plan('removed','kept'),['late-goal-prerequisites'],undefined],
+  ]){
+    const commands=await settleDeliveredGoal(await execution(t),items,undefined,{livePatches},'removed');
+    const prepare=scheduled(commands,'prepareAggregateGoalReview');
+    if(expected)assert.deepEqual(decode(prepare.arguments[1]).map(({key,status,workflowId})=>[key,status,...(status==='Cancelled'&&workflowId?[workflowId]:[])]),expected);
+    else{
+      assert.equal(prepare,undefined);
+      assert.equal(completedGoal(commands).aggregate.pass,false,'an older release ends as before');
+    }
+  }
 });
 
 test('cancelling a pending hard prerequisite still prevents its dependent from starting',async t=>{
@@ -628,23 +659,52 @@ test('an unusable verdict is retried once and then waits for the owner',async t=
   assert.equal(completedGoal(await workflow.activate([{fireTimer:{seq:timer.seq}}])).aggregate.status,'blocked');
 });
 
-test('a review child has an overall deadline independent of activity retries',async t=>{
+const seconds=duration=>Number(duration.seconds);
+
+test('a final review has no clock around it, because every step of it has its own limit',async t=>{
   const workflow=await execution(t);
   const commands=await settleDeliveredGoal(workflow);
+  assert.ok(!commands.some(command=>command.startTimer),'waiting for a provider or a machine must not use up the review (#1137)');
+  const prepare=scheduled(commands,'prepareAggregateGoalReview');
+  assert.deepEqual([seconds(prepare.scheduleToCloseTimeout),prepare.retryPolicy.maximumAttempts],[5*60,1]);
+  const child=await startReview(workflow,prepare,'verifier-1');
+  // The reviewer's own process keeps the 20 minutes and reports when they are over.
+  const stop=scheduled(await workflow.activate([finished(child.seq,{state:'interrupted',directory:'verifier-1',
+    failureCode:'INVOCATION_DEADLINE',failure:'Invocation deadline exceeded'})]),'stopInvocation');
+  assert.equal(seconds(stop.scheduleToCloseTimeout),30);
+  const held=await workflow.activate([resolveActivity(stop.seq,'stopped')]);
+  assert.equal(scheduled(held,'prepareAggregateGoalReview'),undefined,'a review that used its time is not started again');
+  assert.match((await workflow.query('controlState')).aggregateHold.reason,/^Final review could not run: .*20.minute/i);
+  const again=scheduled(await workflow.activate([recheck('again','H1')]),'prepareAggregateGoalReview');
+  const read=await reviewedGoal(workflow,again,'verifier-2');
+  assert.deepEqual([seconds(read.scheduleToCloseTimeout),read.retryPolicy.maximumAttempts],[5*60,1]);
+});
+
+test('the child that runs a final reviewer notices a lost worker within seconds and gives it one more attempt',async t=>{
+  const workflow=await execution(t,invocationProof,{workflowId:'fixture-goal/aggregate-verifier/verifier-1',parent:{workflowId:'fixture-goal',runId:'parent'}});
+  const invocation={id:'verifier-1',directory:'verifier-1',cwd:'repo',executable:'node',args:[],finalReviewAttempt:'single'};
+  const slot=scheduled(await workflow.activate([initialize(invocation,[])]),'acquireDispatchSlot');
+  assert.equal(seconds(slot.scheduleToCloseTimeout),30);
+  const run=scheduled(await workflow.activate([resolveActivity(slot.seq,{admitted:true})]),'executeInvocation');
+  assert.deepEqual([seconds(run.heartbeatTimeout),run.retryPolicy.maximumAttempts],[5,2]);
+  assert.ok(seconds(run.startToCloseTimeout)>=24*60*60,'a usage limit that resets days later is waited for');
+});
+
+test('a final review that started before its working time was counted keeps the clock around it',async t=>{
+  const workflow=await execution(t);
+  // The history up to here comes from a release without the marker, so it is replayed.
+  const commands=await settleDeliveredGoal({...workflow,activate:jobs=>workflow.activate(jobs,{isReplaying:true})});
   const timer=commands.find(command=>command.startTimer)?.startTimer;
-  assert.ok(timer,'The final review must have a durable deadline');
-  assert.ok(Number(timer.startToFireTimeout.seconds)<=30*60);
-  const prepare=scheduled(commands,'prepareAggregateGoalReview'),invocation={id:'review',directory:'review',cwd:'repo',executable:'node',args:[]};
-  const child=(await workflow.activate([resolveActivity(prepare.seq,{invocation,candidate:'merged',target:'merged',fingerprint:'review'})]))
-    .find(command=>command.startChildWorkflowExecution).startChildWorkflowExecution;
-  await workflow.activate([started(child.seq,'review-run')]);
+  assert.ok(timer,'the timer of the recorded history must start again');
+  assert.equal(seconds(timer.startToFireTimeout),20*60);
+  const child=await startReview(workflow,scheduled(commands,'prepareAggregateGoalReview'),'verifier-1');
   const timedOut=await workflow.activate([{fireTimer:{seq:timer.seq}}]);
   assert.equal(timedOut.find(command=>command.cancelChildWorkflowExecution)?.cancelChildWorkflowExecution.childWorkflowSeq,child.seq);
   const cancelled={resolveChildWorkflowExecution:{seq:child.seq,result:{cancelled:{failure:{
     message:'Cancelled',canceledFailureInfo:{},
   }}}}};
   const stop=scheduled(await workflow.activate([cancelled]),'stopInvocation');
-  assert.equal(decode(stop.arguments[0]).id,invocation.id);
+  assert.equal(decode(stop.arguments[0]).id,'verifier-1');
   await workflow.activate([resolveActivity(stop.seq,'stopped')]);
   assert.match((await workflow.query('controlState')).aggregateHold.reason,/^Final review could not run: .*20.minute/i);
 });

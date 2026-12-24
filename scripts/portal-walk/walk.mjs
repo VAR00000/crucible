@@ -277,8 +277,8 @@ function grade(truth,answer){
       const got=rules.find(item=>norm(item?.id)===norm(rule.id));
       check('rules',`${rule.id}.enforcement`,rule.enforcement,got?.enforcement,norm(got?.enforcement).includes(norm(rule.enforcement)));
     }
-    const checks=list(answer.checks).map(norm);
-    check('rules','checks',truth.rules.checks,answer.checks,truth.rules.checks.every(name=>checks.includes(norm(name))));
+    // The page shows a check's tier beside its name ("test · fast").
+    check('rules','checks',truth.rules.checks,answer.checks,truth.rules.checks.every(name=>list(answer.checks).some(said=>[said,untiered(said)].some(text=>norm(text)===norm(name)))));
   }
   const act=norm(answer.whereToAct);
   check('whereToAct','where','the superagent chat',answer.whereToAct,act.includes('superagent')||act.includes('chat'));

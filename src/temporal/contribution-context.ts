@@ -41,12 +41,3 @@ export function isContributionInput(original:string|undefined,actual:unknown):bo
   }
   return false;
 }
-
-export function verificationCandidateContext(input:string|undefined):Record<string,unknown>|undefined{
-  const marker='\n\nVerification candidate:\n';
-  const start=input?.lastIndexOf(marker)??-1;
-  if(input&&start>=0)try{
-    const context:unknown=JSON.parse(input.slice(start+marker.length));
-    if(context&&typeof context==='object'&&!Array.isArray(context))return context as Record<string,unknown>;
-  }catch{/* Historical or incomplete input has no bound context. */}
-}

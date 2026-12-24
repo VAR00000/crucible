@@ -38,12 +38,10 @@ export async function herdrApp(command:string,args?:Record<string,unknown>):Prom
   return result;
 }
 
-// Retain the call shape for already-running foreground extensions.
-export async function openWorkerView(store:FactoryStore,_state:string,id:string,_space?:string,_automatic=false,_nodeExecutable=process.execPath):Promise<string|undefined>{
+export async function openWorkerView(store:FactoryStore,id:string):Promise<string|undefined>{
   const job=store.get(id),invocation=job.invocation,terminal=invocation?.handle?.address;
   if(!terminal||!['developer','verifier'].includes(invocation!.kind)||terminal.startsWith('retained:'))return;
-  const frontends=store.nativeFrontends(job.project),frontend=frontends.find(item=>item.id===job.goal?.intake)??frontends[0];
-  return openInvocationView(invocation!.spec.id,terminal,frontend?.native?.owner?.terminal);
+  return openInvocationView(invocation!.spec.id,terminal);
 }
 
 type WorkerHandle={address:string};

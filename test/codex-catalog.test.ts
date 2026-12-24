@@ -12,8 +12,7 @@ import {inspectCodexCatalog} from '../src/agents/codex-catalog.ts';
 import {validateBackendStartup} from '../src/agents/backend-preflight.ts';
 import {processIdentity} from '../src/platform/process-identity.ts';
 
-for(const policy of [{enabled:true},{enabled:false},{enabled:true,disabled_tools:['factory-answer']},
- {enabled:true,enabled_tools:['factory-context']}])test(`startup inspection reads exact cwd hook and factory bridge policy (${JSON.stringify(policy)}) without inference`,async()=>{
+test('startup inspection reads the exact cwd hook policy without inference',async()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-codex-startup-')),script=join(root,'cli.mjs'),log=join(root,'requests.jsonl');
  writeFileSync(script,`
   import {createInterface} from 'node:readline';import {appendFileSync} from 'node:fs';
@@ -26,7 +25,7 @@ for(const policy of [{enabled:true},{enabled:false},{enabled:true,disabled_tools
    else if(request.method==='model/list')result={data:[{model:'m',supportedReasoningEfforts:[{reasoningEffort:'low'}]}],nextCursor:null};
    else if(request.method==='config/read'){
     if(request.params.cwd!==${JSON.stringify(root)}||request.params.includeLayers!==false)throw Error('Wrong config scope');
-    result={config:{mcp_servers:{herdr_factory:${JSON.stringify(policy)}}},origins:{}};
+    result={config:{},origins:{}};
    }
    else if(request.method==='hooks/list'){
     if(process.cwd()!==${JSON.stringify(root)})throw Error('Wrong process cwd');
@@ -38,9 +37,7 @@ for(const policy of [{enabled:true},{enabled:false},{enabled:true,disabled_tools
   }
  `);
  const catalog=await inspectCodexCatalog({executable:process.execPath,args:[script]},15000,root);
- assert.equal(catalog.startup?.factoryBridgeEnabled,policy.enabled);
- const missing=policy.disabled_tools??(policy.enabled_tools?['factory-read_instructions','factory-model','factory-read_sources','factory-delegate','factory-answer','factory-new_goal','factory-clear_goal','factory-open_workers','factory-review','factory-review_feedback']:[]);
- assert.deepEqual(catalog.startup,{cwd:root,hookReviews:1,hookErrors:0,factoryBridgeEnabled:policy.enabled,factoryBridgeMissingTools:missing,
+ assert.deepEqual(catalog.startup,{cwd:root,hookReviews:1,hookErrors:0,
   codexPermissionFingerprint:'95bb3085d37286b397951c130c3c7230febf8407c51705774d68e1b1d6d0a8af'});
  const binding={cli:'codex',model:'m',reasoning:'low'} as const;
  assert.throws(()=>validateBackendStartup({version:1,roles:{orchestrator:binding,developer:binding,verifier:binding}},[catalog],root),/ordinary provider review/);

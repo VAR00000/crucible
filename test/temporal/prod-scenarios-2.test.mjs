@@ -7,7 +7,6 @@ import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {setTimeout as delay} from 'node:timers/promises';
 import * as activities from '../../src/temporal/activities.mjs';
 import {formatCaseBlock} from '../../src/checks/closed-cases.ts';
 import {caseOutcome} from '../case-fixture.ts';
@@ -186,17 +185,9 @@ test('prod scenario: 32 stored graphs make listing slow, the check still succeed
 });
 
 // Public #63, as the owner saw it: a Temporal goal was held and the superagent's fallback was Ask the Orchestrator, but nothing
-// named the Orchestrator's session: not status, not the hold's brief, not the help. The brief now offers the ready `crucible send`
-// (or says that none is live and what to run instead), status names the session, and `send` takes the goal alone.
-test('prod scenario: a superagent reads a held goal\'s brief, runs the offered crucible send and the Orchestrator gets the message',{timeout:600_000},async t=>{
+// named a way to do it: not status, not the hold's brief, not the help. Status and the brief now name `crucible intake`.
+test('prod scenario: a superagent reads a held goal\'s brief, runs the offered crucible intake and the Orchestrator gets the message',{timeout:600_000},async t=>{
   const s=await scenario(t);
-  const {appendFileSync}=await import('node:fs');
-  const {drainCopilotInbox,foregroundSendInbox}=await import('../../src/superagent/copilot-chat.ts');
-  const {processIdentity}=await import('../../src/platform/process-identity.ts');
-  const {nativeWorkerJournalPath}=await import('../../src/agents/native-worker.ts');
-  const copilotHome=process.env.COPILOT_HOME;
-  process.env.COPILOT_HOME=join(s.state,'copilot-home');
-  t.after(()=>{if(copilotHome===undefined)delete process.env.COPILOT_HOME;else process.env.COPILOT_HOME=copilotHome;});
   const git=(cwd,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd,encoding:'utf8'}).trim();
   writeFileSync(s.config,JSON.stringify({id:'sample',repo:'.',target:'main',parallelism:{maxParallelTickets:3},
     checks:[{name:'check',executable:process.execPath,args:['-e','console.error("Error: port 8080 is already in use");process.exit(1)']}]}));
@@ -232,66 +223,28 @@ test('prod scenario: a superagent reads a held goal\'s brief, runs the offered c
     },240_000);
     await s.owner(['superagent','permissions',s.name,'--grant','owner','--project','sample']);
 
-    // Every goal here runs on the Temporal route with no interactive foreground: status says so and the brief names the way that works.
+    // Status and the hold's brief name the way to ask.
     const eventId=()=>s.queue.superagents.snapshot().events.find(item=>item.event.kind==='needs-owner'&&item.event.goal===plan.id)?.event.id;
     const event=await s.waitFor('the hold event',async()=>{await s.poll();return eventId();});
-    const bare=JSON.parse((await s.superagent(['status','--intake',plan.id,'--json'])).stdout);
-    assert.equal(bare.orchestrator.route,'temporal');
-    assert.deepEqual(bare.orchestrator.sessions,[]);
-    const bareBrief=JSON.parse((await s.superagent(['superagent','brief',event,'--json'])).stdout);
-    assert.ok(bareBrief.commands.some(command=>command.startsWith('crucible intake ')&&command.includes('crucible.json')),JSON.stringify(bareBrief.commands));
-    const message=join(s.state,'ask.txt');
-    writeFileSync(message,'Why is the reviewer evidence missing?');
-    const none=await s.run.async(['send',plan.id,message,'--reason','The reviewer cannot run.'],s.name);
-    assert.equal(none.status,3,none.stderr+none.stdout);
-    assert.match(JSON.parse(none.stdout).instead,/crucible intake <project\.json> <message\.txt>/);
-
-    // The goal's Orchestrator foreground is live (a Copilot CLI Orchestrator whose extension takes sends from its inbox).
-    const session=randomUUID(),identity=processIdentity(process.pid);
-    const foreground=s.store.createNativeIntake('sample',{session,backend:{cli:'copilot',model:'model-free',reasoning:'low'},
-      owner:{pid:process.pid,identity,token:randomUUID(),terminal:'pane',inputReady:true}});
-    s.store.updateIntake(plan.id,s.store.intake(plan.id).revision,{temporalForeground:foreground.id});
-    const journal=nativeWorkerJournalPath(session),received=[];
-    mkdirSync(dirname(journal),{recursive:true});
-    appendFileSync(journal,JSON.stringify({type:'session.start',data:{sessionId:session}})+'\n');
-    let running=true;
-    const extension=(async()=>{
-      while(running){
-        await drainCopilotInbox(foregroundSendInbox(s.state,foreground.id),async request=>{
-          received.push(request.text);
-          appendFileSync(journal,JSON.stringify({type:'user.message',data:{content:request.text,messageId:'message-'+received.length,clientTurnId:request.id}})+'\n');
-          return 'message-'+received.length;
-        });
-        await delay(10);
-      }
-    })();
-    try{
-      const status=JSON.parse((await s.superagent(['status','--intake',plan.id,'--json'])).stdout);
-      assert.deepEqual(status.orchestrator.sessions,[{session,cli:'copilot',live:true,intake:foreground.id}]);
-      const brief=JSON.parse((await s.superagent(['superagent','brief',event,'--json'])).stdout);
-      assert.equal(brief.orchestrator.sessions[0].session,session);
-      const offered=brief.commands.find(command=>command.startsWith('crucible send '));
-      assert.ok(offered,JSON.stringify(brief.commands));
-      // The superagent runs the offered line, with its own message file and reason.
-      const [,,goal,file]=offered.split(' ');
-      assert.equal(goal,plan.id);
-      assert.equal(file,'message.txt');
-      const sent=await s.run.async(['send',goal,message,'--reason','The reviewer cannot run.'],s.name);
-      assert.equal(sent.status,0,sent.stderr+sent.stdout);
-      assert.equal(JSON.parse(sent.stdout).status,'accepted');
-      assert.deepEqual(received,['Why is the reviewer evidence missing?'],'the Orchestrator received the message');
-      assert.ok(s.queue.superagents.snapshot().log.some(entry=>entry.superagent===s.name&&entry.action==='send'&&entry.authority==='owner'&&entry.result==='ok'));
-      // The same text sent again after it was delivered is a new message, not a repeat of the accepted one (round-3 review).
-      const again=await s.run.async(['send',goal,message,'--reason','Nudge again.'],s.name);
-      assert.equal(again.status,0,again.stderr+again.stdout);
-      assert.deepEqual(received,['Why is the reviewer evidence missing?','Why is the reviewer evidence missing?'],'a repeated message is delivered');
-      // Owner-only stays: without the owner grant the same command is refused and sends nothing more.
-      await s.owner(['superagent','permissions',s.name,'--revoke','owner','--project','sample']);
-      const refused=await s.run.async(['send',goal,message,'--reason','Again.'],s.name);
-      assert.notEqual(refused.status,0);
-      assert.match(refused.stderr,/Missing permission 'owner'/);
-      assert.equal(received.length,2);
-    }finally{running=false;await extension;}
+    const status=JSON.parse((await s.superagent(['status','--intake',plan.id,'--json'])).stdout);
+    assert.match(status.orchestrator.ask.note,/crucible intake <project\.json> <message\.txt>/);
+    const eventBrief=JSON.parse((await s.superagent(['superagent','brief',event,'--json'])).stdout);
+    const offered=eventBrief.commands.find(command=>command.startsWith('crucible intake ')&&command.includes('crucible.json'));
+    assert.ok(offered,JSON.stringify(eventBrief.commands));
+    // The superagent runs the offered line with its own message file.
+    const message=join(s.state,'ask.txt'),question='Why is the reviewer evidence missing on goal '+plan.id+'?';
+    writeFileSync(message,question);
+    s.replies.push({message:'The reviewer could not run its check.',notes:'',ready:false,ownerPending:false});
+    const asked=await s.run.async(['intake',s.config,message,'--json'],s.name);
+    assert.equal(asked.status,0,asked.stderr+asked.stdout);
+    const request=s.store.intakes().find(item=>item.id!==plan.id);
+    assert.equal(request.messages[0].content,question,'the Orchestrator received the message');
+    // Owner-only stays: without the owner grant the same command is refused and records nothing more.
+    await s.owner(['superagent','permissions',s.name,'--revoke','owner','--project','sample']);
+    const count=s.store.intakes().length,refused=await s.run.async(['intake',s.config,message,'--json'],s.name);
+    assert.notEqual(refused.status,0);
+    assert.match(refused.stderr,/Missing permission/);
+    assert.equal(s.store.intakes().length,count);
   });
 });
 

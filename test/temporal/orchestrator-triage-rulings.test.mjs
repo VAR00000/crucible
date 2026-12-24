@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {ApplicationFailure} from '@temporalio/common';
 import {WorkflowUpdateStage} from '@temporalio/client';
-import {acceptance,answerOnce,fixtureTriageCommands as fixtureCommands,mechanism,noConflict,ruling,triageScenario} from './orchestrator-triage-case.mjs';
+import {acceptance,answerOnce,fixtureTriageCommands as fixtureCommands,invariant,mechanism,noConflict,ruling,triageScenario} from './orchestrator-triage-case.mjs';
 import {recordTicketDecision} from '../../src/temporal/triage-activities.mjs';
+import {livePatchIds} from '../../src/temporal/live-patches.ts';
 
 test('orchestrator triage: a conservative ruling reaches the owner without a ruling review and applies once approved (#970)',{timeout:300_000},async t=>{
   const {result,triages,reviews,seen,developer}=await triageScenario(t,fixtureCommands);
@@ -50,6 +51,59 @@ test('orchestrator triage: a weakening ruling becomes one owner question, answer
   assert.ok(asked.ask.suggestions.every(item=>item.id&&item.amendment));
   assert.match(developer.at(-1),/Settled by the owner, ruling 1/);
   assert.equal(result.reports.decided[0].by,'owner');
+});
+
+const changedRule='External access has two host classes. The public reader uses the release host and its mirror.';
+test('orchestrator triage: a rule change the owner approves on the card passes its next review (#1119)',{timeout:300_000},async t=>{
+  const finalReviews=[];
+  const {result,seen,developer}=await triageScenario(t,{...fixtureCommands,changedRule,finalReviews,
+    decision:{...ruling,rule:'Change the recorded rule 10: the public reader may also use the mirror host.',invariantsTouched:[invariant],changesPublicBehavior:true}});
+  assert.equal(result.verification.pass,true,JSON.stringify(result.verification).slice(0,1500));
+  assert.equal(developer.length,3,'two rejections, then one repair under the changed rule');
+  assert.match(developer.at(-1),/Update the text of recorded rule 10 where it stands/);
+  const {ask}=seen.find(reports=>reports.needs?.ask).needs;
+  assert.match(ask.ruleCard.fullRule,/^Change the recorded rule 10: /);
+  assert.equal(ask.suggestions.find(item=>item.decision).consequence,'Changes the recorded rule 10. Use the limits described above.');
+  assert.equal(ask.suggestions.find(item=>!item.decision).consequence,'Work may stop on the same problem again.');
+  // The final review of the goal judges the same change, so it needs the owner's answer too.
+  const [[own]]=finalReviews;
+  assert.equal(own.amendments?.length,1,JSON.stringify(own));
+  assert.match(own.amendments[0],/Change the recorded rule 10: /);
+});
+
+test('orchestrator triage: a rule change in the owner\'s own words passes its next review (#1119)',{timeout:300_000},async t=>{
+  const instruction='Change the recorded rule 10: the public reader may also use the mirror host.';
+  let amended=false;
+  const {result,developer}=await triageScenario(t,{...fixtureCommands,changedRule,passWhen:instruction,drive:async(handle,reports)=>{
+    if(amended||!reports.needs)return false;
+    amended=true;
+    await handle.executeUpdate('amendAssignment',{args:[{instruction,expectedRevision:reports.controlRevision}]});
+    return true;
+  }});
+  assert.equal(result.verification.pass,true,JSON.stringify(result.verification).slice(0,1500));
+  assert.equal(developer.length,3);
+});
+
+for(const current of [true,false])test(`an amendment on a last ticket that waits for its goal ${current?'keeps its final review before delivery':'changes nothing for a ticket that an older release prepared'} (#1166)`,{timeout:300_000},async t=>{
+  const finalReviews=[],manifest={path:'fixture',sha256:'fixture'},instruction='Keep the names short.';
+  let amended=false,ready=false;
+  const {result}=await triageScenario(t,{...fixtureCommands,finalReviews,passWhen:instruction,
+    reviewOptions:{aggregate:undefined,goalPublication:true,...(current?{livePatches:livePatchIds}:{})},drive:async(handle,reports)=>{
+      const working=revision=>reports.events.some(event=>event.stage==='Working'&&event.revision===revision);
+      if(!amended&&working(0)){
+        amended=true;
+        await handle.executeUpdate('amendAssignment',{args:[{instruction,expectedRevision:reports.controlRevision}]});
+        return true;
+      }
+      // The goal reports that the other tickets are done once the amended work has started.
+      if(ready||!working(1))return false;
+      ready=true;
+      await handle.signal('goalPrerequisites',{aggregate:{manifest,key:'feed',outcomes:[]}});
+      return true;
+    }});
+  assert.equal(result.delivery?.status,'delivered',JSON.stringify(result.delivery));
+  assert.equal(result.aggregate?.pass,current?true:undefined);
+  assert.deepEqual(finalReviews.map(([own])=>own.amendments),current?[[instruction]]:[]);
 });
 
 for(const replacementFails of [false,true])test(`an owner submission waits for the replacement ruling to ${replacementFails?'fail':'finish recording'}`,

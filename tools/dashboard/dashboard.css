@@ -67,12 +67,6 @@ textarea { width:100%; resize:vertical; min-height:2.8em; line-height:1.45; }
 .notification-enable { display:grid; gap:8px; }
 .notification-enable[hidden], #notification-message:empty { display:none; }
 
-#machine-leases { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 16px; margin:0 0 16px; padding:8px 12px; border:1px solid var(--line); border-radius:8px; background:var(--surface); font-size:.86rem; }
-#machine-leases[hidden] { display:none; }
-#machine-leases h2 { margin:0; font:inherit; font-weight:650; letter-spacing:0; }
-#machine-leases ul { display:flex; flex-wrap:wrap; gap:2px 16px; margin:0; padding:0; list-style:none; overflow-wrap:anywhere; }
-#machine-leases time { color:var(--muted); }
-
 main { max-width:1180px; margin:0 auto; padding:20px 24px 48px; outline:none; }
 section { margin-bottom:34px; scroll-margin-top:72px; }
 h1, h2 { font-family:var(--title); font-weight:460; letter-spacing:-.012em; }
@@ -374,7 +368,7 @@ html.sheet-open { overflow:hidden; }
 
 /* Full page: the graph alone over the whole screen, with Exit always in reach. */
 html.graph-full { overflow:hidden; }
-html.graph-full .sticky-top, html.graph-full #machine-leases, html.graph-full .state, html.graph-full .skip { display:none; }
+html.graph-full .sticky-top, html.graph-full .state, html.graph-full .skip { display:none; }
 
 @media (max-width:760px) {
   .top-inner { flex-wrap:wrap; }

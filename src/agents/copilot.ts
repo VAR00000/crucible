@@ -166,7 +166,7 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
  */
 export const copilotIntakeCommand: IntakeCommand = (intake, project, job, jobs, store) => intakeCommandFor('copilot', intake, project, job, jobs, store);
 export function intakeCommandFor(cli: CliBackend, ...[intake, project, job, jobs = job ? [job] : [], store]: Parameters<IntakeCommand>): ReturnType<IntakeCommand> {
-  const snapshot=job?.instructions??intake.instructions,root=instructionRoot(snapshot),mcp=planEnvironmentMcp(project.environments,'copilot',project.repo);
+  const snapshot=job?.instructions??intake.instructions,root=instructionRoot(snapshot),mcp=planEnvironmentMcp(project.environments);
   // A follow-up on a running goal runs no route: every method is a reference there. An older capture keeps its embedded methods.
   const skills=job?engineeringGuidance('intake',snapshot,{embed:[]}):engineeringMethods('intake',snapshot,{embed:['architecture']});
   const instructions = readFileSync(join(root,snapshot?'roles':rolePromptsDirectory,'orchestrator.md'), 'utf8');
@@ -217,7 +217,7 @@ export function intakeCommandFor(cli: CliBackend, ...[intake, project, job, jobs
   return { ...policy, ...(approvedRules?{planningArchitectureRules:{files:approvedRules,settings:project.architecture}}:{}),
     executable: process.env.COPILOT_EXECUTABLE ?? defaultCopilot, stdin: `${planning}\n\nThis turn:\n`
       + [routeSuggestion(intake, project).line, intakeSteeringInstruction(intake, project, store), architectureRulesLine(project,undefined,rules),
-        environmentsLine(project.environments,cli==='copilot'?environmentMcpReasons(project.environments,mcp.unavailable):environmentMcpAllUnavailable(project.environments)), store ? planningBudgetLine(store, intake) : undefined].filter(Boolean).join(' ')
+        environmentsLine(project.environments,cli==='copilot'?environmentMcpReasons(project.environments,mcp.unavailable):environmentMcpAllUnavailable(project.environments)), store ? planningBudgetLine(store, intake, undefined, true) : undefined].filter(Boolean).join(' ')
       + (readLessons(project.repo) ? ` Project lessons (read in full): ${join(project.repo,'.factory','lessons.md')}.` : '')
       + sourceInstructions
       + `\n\nPinned methods:\n${skills.prompt}\nContext:\n${JSON.stringify({ project, intake, ...(()=>{const projectGoals=store?projectGoalsContext(store as Pick<FactoryStore,'intakes'|'tickets'>,stateLocation(store.filename),intake):undefined;return projectGoals?.length?{projectGoals}:{};})() }, null, 2)}`,

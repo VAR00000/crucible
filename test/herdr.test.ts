@@ -89,7 +89,7 @@ test('the invocation worker withholds a role when a retained Temporal issue chan
     writeFileSync(file, original);
     const approved = stage('approved');
     await execute(process.execPath, [worker, approved.manifest],
-      {env:{...process.env,CRUCIBLE_MACHINE_LEASES:'0'},timeout:20_000});
+      {timeout:20_000});
     assert.equal(readFileSync(marker, 'utf8'), 'launched');
     const started = JSON.parse(readFileSync(join(approved.directory,'started.json'),'utf8'));
     assert.equal(started.deadlineAt,Date.parse(started.startedAt)+approved.invocation.timeoutMs!);
@@ -455,6 +455,57 @@ test('a missing receipt plus a vanished wrapper and result cannot settle an unce
  }finally{if(processIdentity(child.pid)===childIdentity)stopOwnedProcess(child.pid,childIdentity);}
 });
 
+/** What a power-off leaves of a launch when it comes before the containment receipt: Core still lists the terminal as finished (#1164). */
+async function lostStartupFixture(started:boolean){
+ const directory=mkdtempSync(join(tmpdir(),'hf-launch-lost-')),id=crypto.randomUUID(),adapter=new HerdrAdapter();
+ const invocation={id,directory,cwd:directory,executable:process.execPath,args:['-e','require("node:fs").writeFileSync("role-ran","")']};
+ writeFileSync(join(directory,'invocation.json'),JSON.stringify(invocation));
+ writeFileSync(join(directory,'containment-required.json'),JSON.stringify({id,version:2}));
+ const wrapper=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{windowsHide:true,stdio:'ignore'});
+ assert.ok(wrapper.pid);const pid=wrapper.pid,identity=await waitForIdentity(pid);
+ if(started)writeFileSync(join(directory,'started.json'),JSON.stringify({id,wrapperPid:pid,wrapperIdentity:identity,startedAt:new Date().toISOString()}));
+ const terminal={address:'fixture-terminal',state:'live',labels:{'factory-invocation':id}};
+ lookupAdapter(adapter,async args=>args[0]==='ls'?{terminals:[terminal]}:args[0]==='get'?terminal:assert.fail(`Unexpected Core command ${args}`));
+ return {directory,id,adapter,invocation,handle:{id,directory,address:'fixture-terminal'},async lose(){
+  if(processIdentity(pid)===identity)stopOwnedProcess(pid,identity);
+  if(wrapper.exitCode===null&&wrapper.signalCode===null)await new Promise<void>(resolve=>wrapper.once('exit',()=>resolve()));
+  terminal.state='finished';
+ }};
+}
+
+for(const started of [true,false])
+ test(`a worker lost ${started?'between its start record and':'before its start record and'} its containment receipt counts as interrupted, and no late worker starts its role`,async()=>{
+  const f=await lostStartupFixture(started);
+  try{
+   await f.lose();
+   assert.deepEqual(await f.adapter.launch(f.invocation),f.handle);
+   assert.deepEqual(await f.adapter.observe(f.handle),{state:'interrupted'});
+   await f.adapter.stop(f.handle);
+   assert.equal(f.adapter.workspaceWritersStopped(f.directory,f.directory),true,'its worktree can be retired');
+   // The activity that fenced it can be lost as well; its next attempt reads the same answer.
+   assert.equal((await f.adapter.launch(f.invocation)).id,f.id);
+   const late=fileURLToPath(new URL('../src/invocation-worker.ts',import.meta.url));
+   await assert.rejects(promisify(execFile)(process.execPath,[late,join(f.directory,'invocation.json')],{timeout:20_000}),{code:1});
+   assert.equal(existsSync(join(f.directory,'role-ran')),false);
+  }finally{rmSync(f.directory,{recursive:true,force:true});}
+ });
+
+test('stopping a worker lost before its containment receipt settles without an earlier observation',async()=>{
+ const f=await lostStartupFixture(true);
+ try{await f.lose();await f.adapter.stop(f.handle);assert.deepEqual(await f.adapter.observe(f.handle),{state:'interrupted'});}
+ finally{rmSync(f.directory,{recursive:true,force:true});}
+});
+
+test('a slow worker that still lives without its containment receipt is waited for, not fenced',async()=>{
+ const f=await lostStartupFixture(true);let settled=false;
+ const launching=f.adapter.launch(f.invocation).finally(()=>{settled=true;});
+ try{
+  await setTimeout(2_500);
+  assert.equal(settled,false);
+  assert.equal(existsSync(join(f.directory,'invocation-startup.json')),false,'its startup stays its own to claim');
+ }finally{await f.lose();await launching;rmSync(f.directory,{recursive:true,force:true});}
+});
+
 test('contained shutdown waits when PID observation briefly lags an empty kernel job',{skip: herdrCoreSkip},async()=>{
  const directory=mkdtempSync(join(tmpdir(),'hf-stop-observation-lag-')),adapter=new HerdrAdapter();
  const handle=await adapter.launch({id:crypto.randomUUID(),directory,cwd:directory,executable:process.execPath,
@@ -782,7 +833,7 @@ test('a native reader holding the initial process record cannot interrupt comman
       while(!(Test-Path -LiteralPath (Join-Path $directory 'reader-release')) -and [DateTime]::UtcNow -lt $end){[Threading.Thread]::Sleep(10)}
     }finally{$stream.Dispose()}`);
   const reader=promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-File',script,directory],{windowsHide:true,timeout:15000});
-  const adapter=new HerdrAdapter(undefined,{...process.env,CRUCIBLE_MACHINE_LEASES:'1'});let handle:Awaited<ReturnType<HerdrAdapter['launch']>>|undefined;
+  const adapter=new HerdrAdapter();let handle:Awaited<ReturnType<HerdrAdapter['launch']>>|undefined;
   const until=async(predicate:()=>boolean)=>{const end=Date.now()+10000;while(!predicate()&&Date.now()<end)await setTimeout(10);assert.ok(predicate());};
   try{
     await until(()=>existsSync(join(directory,'reader-ready')));
@@ -796,7 +847,6 @@ test('a native reader holding the initial process record cannot interrupt comman
     assert.equal(observed.state,'completed');assert.equal(observed.exitCode,7);
     assert.match(readFileSync(join(directory,'stdout.log'),'utf8'),/completion-under-reader/);
     assert.equal(readFileSync(join(directory,'started.json'),'utf8'),receipt);
-    assert.equal(JSON.parse(readFileSync(join(directory,'machine-admitted.json'),'utf8')).id,handle.id);
   }finally{writeFileSync(join(directory,'reader-release'),'release');await reader;if(handle)await adapter.stop(handle);}
 });
 

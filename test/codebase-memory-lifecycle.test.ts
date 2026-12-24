@@ -60,7 +60,7 @@ async function exercise(mode:string,verify:(fixture:{
  notify:(method:string,params?:object)=>void;
  call:(pattern:string)=>Promise<any>; read:(name:string)=>string;
  notices:object[]; root:string; initialization:any;
-})=>Promise<void>,guardMode?:'observe'|'enforce'){
+})=>Promise<void>){
  const root=mkdtempSync(join(tmpdir(),'cbm-lifecycle-')),server=join(root,'fake.mjs'),marker=join(root,'spawns');
  writeFileSync(server,fake);
  if(mode==='previously-unavailable')writeFileSync(join(root,'codebase-memory-lifecycle.jsonl'),
@@ -72,8 +72,7 @@ async function exercise(mode:string,verify:(fixture:{
   `import {serveCodebaseMemory} from ${JSON.stringify(proxy)}; serveCodebaseMemory(${JSON.stringify(options)});`]:
   [fileURLToPath(proxy),options.executable,options.workspace,options.directory,...options.args];
  const child=spawn(process.execPath,args,
-  {cwd:root,stdio:['pipe','pipe','pipe'],windowsHide:true,
-   ...(guardMode?{env:{...process.env,CRUCIBLE_READ_GUARD:guardMode}}:{})});
+  {cwd:root,stdio:['pipe','pipe','pipe'],windowsHide:true});
  const closed=once(child,'close');
  let stderr='',sequence=0;
  child.stderr.setEncoding('utf8').on('data',data=>{stderr+=data;});
@@ -112,19 +111,19 @@ async function exercise(mode:string,verify:(fixture:{
  }
 }
 
-test('both guard modes fill an omitted graph project from the worker binding',async()=>{
- for(const mode of ['observe','enforce'] as const)await exercise('recovered',async({request,root})=>{
+test('the proxy fills an omitted graph project from the worker binding',async()=>{
+ await exercise('recovered',async({request,root})=>{
   const result=await request('tools/call',{name:'search_graph',arguments:{name_pattern:'show-project'}});
   assert.equal(result.content[0].text,codebaseMemoryProjectId(root));
- },mode);
+ });
 });
 
-test('both guard modes replace a foreign graph project and record the completed call',async()=>{
- for(const mode of ['observe','enforce'] as const)await exercise('recovered',async({request,root})=>{
+test('the proxy replaces a foreign graph project and records the completed call',async()=>{
+ await exercise('recovered',async({request,root})=>{
   const result=await request('tools/call',{name:'search_graph',arguments:{name_pattern:'show-project',project:'foreign'}});
   assert.equal(result.content[0].text,codebaseMemoryProjectId(root));
   assert.equal(readCodebaseMemoryUsage(root,root).graphCompleted,1);
- },mode);
+ });
 });
 
 test('a refused tool call names the allowed tools',async()=>{

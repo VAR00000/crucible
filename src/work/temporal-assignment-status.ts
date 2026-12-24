@@ -8,13 +8,14 @@ import { dirname, join } from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import { samePath, stateLocation } from '../platform/path-identity.ts';
 import { type GoalOutcomeReceipt } from './assignment-result.ts';
-import type { FactoryStore, Intake, TemporalAdmission } from '../store.ts';
+import { unansweredPlannerChat, type FactoryStore, type Intake, type TemporalAdmission } from '../store.ts';
 import { temporalEvidenceLookup, type TemporalEvidenceLookup } from '../checks/recovery-evidence.ts';
 import { GitDelivery, type Workspace } from '../project/git.ts';
 import { HerdrAdapter } from '../agents/herdr.ts';
 import { finalReviewReport, projectFinalReview, type FinalReviewHold, type FinalReviewResult, type GoalAggregate } from './final-review.ts';
 import { readPriorDiagnoses } from './temporal-diagnosis.ts';
 import {observeTemporalCheckStarts,terminalEvents,type TemporalProgress,type TemporalReportSnapshot} from './temporal-workflow-reports.ts';
+import {failingSteps,type FailingStep} from './failing-steps.ts';
 import { retainedTemporalVerifierLocation } from './temporal-artifact-path.ts';
 import { liveWorkerModel } from '../agents/native-worker-model.ts';
 
@@ -252,6 +253,24 @@ async function temporalWorkerViews(client: WorkflowClient, root:Awaited<ReturnTy
     return [...(view.invocation?[retainedTemporalVerifierLocation(view.invocation)]:[]),...descendants.flat()];
   };
   return visit(root);
+}
+
+/** The failing steps of a run and everything below it. Reads descriptions only, because a workflow that fails answers no query. */
+async function readFailingSteps(client:WorkflowClient,execution:WorkflowExecutionDescription):Promise<FailingStep[]>{
+  if(execution.status.name!=='RUNNING')return [];
+  const children=await Promise.all((execution.raw.pendingChildren??[]).map(async({workflowId,runId})=>{
+    if(!workflowId||!runId)return [];
+    // A child that is gone has no failing step. Any other error leaves the answer open, so that nothing told before counts as over.
+    try{return await readFailingSteps(client,await client.getHandle(workflowId,runId,{followRuns:false}).describe());}
+    catch(error){if(error instanceof WorkflowNotFoundError)return [];throw error;}
+  }));
+  return [...failingSteps(execution.workflowId,execution.runId,execution.raw,Date.now()),...children.flat()];
+}
+
+/** The failing steps of a goal that answers no query, and of a planning turn, which has no report. */
+export async function inspectFailingSteps(retained:TemporalAdmission,address:string):Promise<FailingStep[]>{
+  return withTemporalBinding(retained,retained.address??address,async client=>
+    readFailingSteps(client,(await describeRetainedAssignment(client,retained,retained.runId)).execution));
 }
 
 export function inspectTemporalWorkerViews(store:FactoryStore,intake:string,address:string){
@@ -651,13 +670,13 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
     const {runId,status}=goal.execution;
     const timing=mode==='dashboard'?{startedAt:goal.execution.startTime.toISOString(),closedAt:goal.execution.closeTime?.toISOString()}:{};
     const result=await completedGoalResult(goal);
-    const readProgress=async(key:string,workflowId:string,childRunId?:string)=>{
+    const readProgress=async(key:string,workflowId:string,childRunId?:string,active?:TemporalReportSnapshot['invocations'])=>{
       const child=await recordedChild(client,goal.execution,workflowId,childRunId);
       // A finished outcome is rebuilt from its result: querying a closed workflow needs a live worker and can take many seconds.
       const finished=mode==='dashboard'&&child.execution.status.name==='COMPLETED';
       const report=finished?{events:[],revision:0,controlRevision:0,paused:false}:
         await child.handle.query<Omit<TemporalProgress,'key'|'workflowId'|'runId'>>('workflowReports');
-      const observation=observeTemporalCheckStarts(report);
+      const observation=observeTemporalCheckStarts(report,active);
       const scheduled=mode==='dashboard' ? child.execution.raw.pendingActivities?.find(activity=>activity.state===1 && (activity.attempt??1)<=1) : undefined;
       const seconds=scheduled ? scheduled.scheduledTime?.seconds : undefined;
       const activityWait=scheduled?.activityType?.name ? {name:scheduled.activityType.name,
@@ -709,9 +728,9 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
         executionStatus:child.execution.status.name,
         ...(terminal.ticketIntegration?{ticketIntegration:terminal.ticketIntegration}:{})};
     };
-    const observeProgress=async(outcomes:{key:string;workflowId?:string;runId?:string}[])=>{
+    const observeProgress=async(outcomes:{key:string;workflowId?:string;runId?:string}[],active?:TemporalReportSnapshot['invocations'])=>{
       const observed=outcomes.filter(({workflowId})=>!!workflowId);
-      const observations=await Promise.allSettled(observed.map(({key,workflowId,runId})=>readProgress(key,workflowId!,runId)));
+      const observations=await Promise.allSettled(observed.map(({key,workflowId,runId})=>readProgress(key,workflowId!,runId,active)));
       const unavailableOutcomes=observations.flatMap((result,index)=>result.status==='rejected'?[observed[index]!.key]:[]);
       return {progress:observations.flatMap(result=>result.status==='fulfilled'?result.value:[]),
         progressUnavailable:observations.some(result=>result.status==='rejected'),
@@ -725,7 +744,8 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
         ...(finding?{aggregateFinding:finding}:{}),...timing};
     }
     if(status.name!=='RUNNING')return {runId,status:status.name,receipts:[],...timing};
-    const [receipts,outcomes,control,invocations]=await Promise.all([
+    const [failing,receipts,outcomes,control,invocations]=await Promise.all([
+      mode==='dashboard'?readFailingSteps(client,goal.execution):[],
       goal.handle.query<GoalOutcomeReceipt[]>('outcomeReceipts'),
       goal.handle.query<{key:string;workflowId:string}[]>('outcomeExecutions'),
       goal.handle.query<{pausedByUser:boolean;phase:string;queued?:string[];aggregateHold?:FinalReviewHold}&
@@ -745,7 +765,7 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
           liveOutcomes.set(key,{key,workflowId:pending.workflowId,runId:pending.runId});
       }
     }
-    const observed=await observeProgress([...liveOutcomes.values()]);
+    const observed=await observeProgress([...liveOutcomes.values()],invocations);
     // The members report their participation. The exact pending integration child owns the shared lifecycle.
     const integrationPrefix=goal.execution.workflowId+'/integration/';
     const pendingIntegrations=pendingChildren.filter(child=>child.workflowId?.startsWith(integrationPrefix));
@@ -761,7 +781,7 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
       if(runId)integrations.push({key,workflowId,runId});
       else unavailableOutcomes.add(key);
     }
-    const shared=integrations.length?await observeProgress(integrations):undefined;
+    const shared=integrations.length?await observeProgress(integrations,invocations):undefined;
     for(const key of shared?.unavailableOutcomes??[])unavailableOutcomes.add(key);
     const jointHold=shared?.progress.find(({needs,executionStatus})=>needs?.publication&&executionStatus==='RUNNING');
     const needs=jointHold?.needs;
@@ -770,7 +790,7 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
       reason:needs.reason,resumeCondition:needs.resumeCondition,
     }:undefined);
     return {runId,status:status.name,receipts,paused:control.pausedByUser||control.phase!=='Running',
-      ...observed,invocations,...timing,
+      ...observed,invocations,...timing,...(failing.length?{failing}:{}),
       ...(shared?.progress.length?{integrationProgress:shared.progress}:{}),
       ...(unavailableOutcomes.size?{unavailableOutcomes:[...unavailableOutcomes]}:{}),
       ...(mode==='dashboard'&&(goal.execution.raw.pendingActivities?.length||pendingIntegrations.length)?{workPending:true as const}:{}),
@@ -1009,7 +1029,7 @@ export async function requestTemporalControl(store: FactoryStore, intake: string
           return {status:'cancellation-requested' as const,runId:execution.runId};
         },'temporalTurn');
       // Planning stores no delivery run yet, so there is nothing to cancel: say what the goal does and what works (#1018).
-      if(!source.temporalAdmission)throw Error(source.pending
+      if(!source.temporalAdmission)throw Error(source.pending&&!unansweredPlannerChat(source)
         ?'This goal is still being planned, so it has no run to cancel yet. Try again in a minute, once the planning turn has ended.'
         :`This goal has not started delivery, so it has no run to cancel. Close it with: crucible discard ${intake}`);
     }

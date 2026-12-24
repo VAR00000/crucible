@@ -23,6 +23,10 @@ const escapeRegex = value => value.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
 export const publishExcludeFile = '.publish-exclude';
 export const publicScanAllowlistFile = 'public-scan-allowlist.json';
 
+// Every repository may have these files, so a text that only names one says nothing about an excluded one. A link or a path to it does.
+const sharedName = /^(?:AGENTS|CLAUDE|REVIEW)\.md$/i;
+const linked = '(?<=(?:\\]\\(\\s*<?|\\]:[ \\t]*|\\b(?:href|src)=["\']|(?<!\\w)@)(?:\\./)?)';
+
 export function parsePublishExclusions(content = '') {
   const paths = new Set();
   for (const raw of content.split(/\r?\n/)) {
@@ -92,22 +96,24 @@ export function createPublicScan(root, exclusions = [], readEntry = path => {
   }
 
   const excludedRules = new Map();
-  function rulesFor(directory) {
-    if (!excludedRules.has(directory)) {
-      excludedRules.set(directory, exclusions.map(path => {
+  function rulesFor(directory, isLink) {
+    const key = (isLink ? 'link ' : 'text ') + directory;
+    if (!excludedRules.has(key)) {
+      excludedRules.set(key, exclusions.map(path => {
         const relative = posix.relative(directory, path);
-        const forms = [...new Set([path, relative].filter(Boolean))].map(referencePattern);
+        const forms = [...new Set([path, relative].filter(Boolean))]
+          .map(form => (sharedName.test(form) && !isLink ? linked : '') + referencePattern(form));
         const pattern = new RegExp('(?<![\\w.-])(?:' + forms.join('|') + ')(?![\\w-]|\\.[\\w-])', 'gi');
         return {id: 'excluded path ' + path, pattern, reference: true};
       }));
     }
-    return excludedRules.get(directory);
+    return excludedRules.get(key);
   }
 
   function scanText(path, content, source = '', firstLine = 1) {
     const hits = [];
     const allowed = exceptions.get(path) ?? [];
-    const references = source === 'filename' && !strictPrivate ? [] : rulesFor(posix.dirname(path));
+    const references = source === 'filename' && !strictPrivate ? [] : rulesFor(posix.dirname(path), source === 'link target');
     for (const {id, secret, pattern, applies, reference} of [...active, ...references]) {
       const mandatory = strictPrivate && id === 'private-denylist';
       if (!strictPrivate && (path.startsWith('skills/third-party/') || path.startsWith('vendor/')) && !secret && !reference) continue;

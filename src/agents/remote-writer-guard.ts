@@ -20,8 +20,8 @@ type ToolCall = {hook_event_name?: unknown; tool_name?: unknown; tool_input?: an
 const copilotTools: Record<string, string> = {
   bash: 'Bash', create: 'Write', edit: 'Edit', str_replace_editor: 'Edit', view: 'Read', glob: 'Glob', grep: 'Grep',
 };
-/** Copilot tools that only report or plan. report_progress commits and pushes to the agent's own pull request branch. */
-const copilotReports = new Set(['report_progress', 'report_intent', 'think', 'update_todo']);
+/** Copilot tools that only report, plan, or follow and stop its own command. report_progress commits and pushes to the agent's own pull request branch. */
+const copilotReports = new Set(['report_progress', 'report_intent', 'think', 'update_todo', 'read_bash', 'stop_bash']);
 
 /** Read Copilot's camelCase hook payload (toolName, toolArgs) as a Claude PreToolUse call. */
 export function remoteWriterToolCall(input: any): ToolCall {
@@ -73,7 +73,7 @@ export function runRemoteWriterGuard(root: string, branch: string, allowedPaths:
     if (decision.outcome !== 'allow') throw Error(decision.explanation);
     return;
   }
-  if (['TodoWrite', 'TaskUpdate', 'TaskGet', 'TaskList', 'TaskOutput', 'TaskStop'].includes(tool_name)) return;
+  if (['TodoWrite', 'TaskUpdate', 'TaskGet', 'TaskList', 'TaskOutput', 'TaskStop', 'ToolSearch'].includes(tool_name)) return;
   if (tool_name !== 'Bash') throw Error('Tool has no proven scope under the remote writer guard');
 
   const shell = shellReadInput(scope, tool_input, false, cwd);

@@ -33,11 +33,6 @@ export const instructionResourceTool={name:'read_instructions',readOnly:true,
   description:'Read an exact file from the captured instruction bundle using its bundled path. Returns complete content, source path, revision and hash. A read supplies guidance; method execution still needs behavioral evidence.',
   inputSchema:{type:'object',properties:{path:{type:'string'}},required:['path'],additionalProperties:false}};
 
-export function nativeAgentPrompt(snapshot:InstructionSnapshot):string{
-  const guidance=engineeringGuidance('native',snapshot),role=readFileSync(join(instructionRoot(snapshot),'roles/native-orchestrator.md'),'utf8');
-  // The role contract opens the prompt; a capture taken before the short contract keeps its original order.
-  return guidance.contractFirst?role.trimEnd()+'\n\n'+guidance.prompt:'Bundled intake workflow:\n'+guidance.prompt+'\n\n'+role;
-}
 type SnapshotFile={path:string;sha256:string};
 export const digest=(content:string)=>createHash('sha256').update(content).digest('hex');
 export const readText=(path:string)=>readFileSync(path,'utf8').replaceAll('\r\n','\n');
@@ -123,7 +118,7 @@ export function captureInstructions(state:string):InstructionSnapshot{
   const delegation=JSON.parse(retain('roles/native-delegation-policy.json'));
   if(!Array.isArray(delegation.exclusions)||!delegation.exclusions.every((rule:unknown)=>typeof rule==='string'&&rule.trim())
     ||typeof delegation.content!=='string'||!delegation.content.trim())throw Error('Invalid native delegation policy');
-  for(const role of ['developer','verifier','orchestrator','planning','native-orchestrator'])
+  for(const role of ['developer','verifier','orchestrator','planning'])
     if(!files.has(`roles/${role}.md`))throw Error(`Required factory role unavailable: ${role}.md`);
   files.set('profiles.json',JSON.stringify(profiles));
   const manifest={files:[...files].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([path,content])=>({path,sha256:digest(content)}))};
@@ -178,13 +173,11 @@ export function installNativeSkills(plugin:string,snapshot:InstructionSnapshot,r
 const intake=['grill-with-docs','grilling','domain-modeling'];
 const planningReferences=['to-spec','to-tickets','diagnosing-bugs','research','prototype','codebase-design','improve-codebase-architecture','writing-for-agents','wayfinder'];
 const profiles={
-  // Every intake route in prompts/roles/planning.md is an exact bundled reference for both Orchestrator paths.
+  // Every intake route in prompts/roles/planning.md is an exact bundled reference for the Orchestrator.
   // architecture is embedded where a route can run: as a reference the model skipped it and drafted from memory.
-  // planning: the named sections of prompts/roles/planning.md, so the planning turn and these profiles share one wording.
+  // planning: the named sections of prompts/roles/planning.md, so the planning turn and this profile share one wording.
   intake:{embedded:[...intake,'architecture'],references:planningReferences,adaptations:'intake',
     ownRules:true,planning:['Scope','Notes and communication']},
-  native:{embedded:['architecture'],references:[...intake,...planningReferences,'code-review','pr','retro'],adaptations:'intake',
-    ownRules:true,planning:['When to ask instead','Reading','Route','Invariants','Brief and plan','Scope','Notes and communication']},
   // ownRules: the role contract states its own scope, project-memory, wait and evidence rules, so the shared files
   // and the full Stop That Shit text are not embedded; for the Developer the pinned skill stays an exact reference.
   // A capture taken before this key keeps every shared file, as its retained contract expects.
@@ -257,20 +250,16 @@ export function engineeringGuidance(role:keyof typeof profiles,snapshot?:Instruc
   if(ownRules&&shared){
     // Naming the embedded methods keeps them out of the reference catalog.
     const methods=engineeringMethods(role,snapshot,{...options,embed:options.embed??profile.embedded});
-    // Orchestrator profiles: the role contract comes first (see contractFirst), then the planning sections in the
-    // planning turn's own wording, the running-goal rules and, last, the methods and their catalog.
-    const operations=resolveResource('roles/engineering-operations.md').replaceAll('\\','/');
-    let planning=options.referencesOnly?roleResource('roles/planning.md'):planningSections(readText(resolveResource('roles/planning.md')),shared);
-    if(role==='native'&&!options.referencesOnly)planning=withPlanningCases(planning,snapshot);
+    // The Orchestrator profile: the role contract comes first (see contractFirst), then the planning sections in the planning turn's own wording, the running-goal rules and, last,
+    // the methods and their catalog.
+    const planning=options.referencesOnly?roleResource('roles/planning.md'):planningSections(readText(resolveResource('roles/planning.md')),shared);
     return {directory:root,contractFirst:true,prompt:[
       planning,
       roleResource(`roles/engineering-${profile.adaptations}.md`).trimEnd(),
-      ...(role==='native'?[`Requested operations reference: ${operations}`]:[]),
       methods.prompt].join('\n\n')};
   }
   const methods=captured;
-  const adaptations=roleResource(`roles/engineering-${profile.adaptations}.md`)
-    +(role==='native'?'\n\n'+readFileSync(resolveResource('roles/engineering-operations.md'),'utf8'):'');
+  const adaptations=roleResource(`roles/engineering-${profile.adaptations}.md`);
   const stsPin=JSON.parse(readFileSync(resolveResource(`${sts}/pin.json`),'utf8')) as {commit:string;files:{path:string;blob:string}[]};
   const stsPath=resolveResource(`${sts}/${stsSkillFile}`),stsSkill=readText(stsPath);
   const stsEntry=stsPin.files.find(file=>file.path===stsSkillFile);

@@ -24,10 +24,14 @@ export function readInvocationInput({ directory, stdin, stdinArtifact }: Invocat
   return input + (stdin ?? '');
 }
 
+/**
+ * Writes a record once, whole. It is on the disk before it gets its name: a loss of power otherwise leaves an empty file, and an
+ * invocation with one could be neither watched, stopped nor given up (#1167).
+ */
 export function publishInvocationArtifact(path: string, bytes: string | Buffer): boolean {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temporary, bytes, { flag: 'wx' });
+    writeFileSync(temporary, bytes, { flag: 'wx', flush: true });
     try { linkSync(temporary, path); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;

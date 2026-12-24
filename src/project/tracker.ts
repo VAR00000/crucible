@@ -66,7 +66,7 @@ export async function confirmedTicketRef(tracker:Tracker,ref:TicketRef):Promise<
 /** A failure with `binding` set is about the tracker binding itself (CLI, sign-in, work item type, permission): every ticket of the goal would fail the same way. */
 export type TrackerResult<T>={ok:true;value:T}|{ok:false;reason:string;binding?:true};
 export interface OpenIssue {ref:TicketRef;title:string;body?:string;labels?:string[];updatedAt?:string}
-interface AcceptanceOptions {writtenHash?:string;writtenOffset?:number;apply?:boolean;closed?:boolean;canWrite?:()=>boolean}
+interface AcceptanceOptions {writtenHash?:string;writtenOffset?:number}
 interface TicketDetails {title:string;body:string;state:string;url:string}
 export interface Tracker {
   config:Exclude<TrackerConfig,{type:'none'}>;
@@ -113,7 +113,6 @@ export function ticketAcceptanceRegistration(tracker:Tracker,body:string,accepta
   return body.startsWith(acceptanceSection(acceptance),acceptanceOffset)?{acceptanceHash:acceptanceBodyHash(body,acceptanceOffset),acceptanceOffset}:{};
 }
 export const checklist=(items:AcceptanceItem[])=>items.map(item=>`- [${item.met?'x':' '}] ${item.text}`).join('\n');
-export const backfillProjectClosed='The project is no longer open.';
 
 const repoPattern=/^[\w.-]+\/[\w.-]+$/;
 const text=(value:unknown)=>typeof value==='string'&&value.trim()!=='';
@@ -452,19 +451,16 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
       await assignees(ref,'DELETE',me.value);
       return {ok:true,value:{takenBy}};
     },
-    async markAcceptance(ref,items,{writtenHash,writtenOffset,apply=true,closed=false,canWrite}={}){
+    async markAcceptance(ref,items,{writtenHash,writtenOffset}={}){
       const current=await readIssue(ref,true);if(!current.ok)return current;
-      if(closed&&current.value.state!=='CLOSED')return {ok:false,reason:'The issue is open.'};
       const currentBody=current.value.body??'';
       const {body,...result}=planAcceptanceUpdate(currentBody,items,writtenHash,writtenOffset);
       const conflict=(reason:string):TrackerResult<AcceptanceUpdate>=>({ok:true,value:{...result,ticked:[],complete:false,conflict:reason}});
-      if(!apply||!result.ticked.length)return {ok:true,value:result};
+      if(!result.ticked.length)return {ok:true,value:result};
       const latest=await readIssue(ref,true);if(!latest.ok)return latest;
-      if(closed&&latest.value.state!=='CLOSED')return {ok:false,reason:'The issue reopened during the update.'};
       if(latest.value.body!==current.value.body)return conflict('The issue body changed while Crucible was updating acceptance.');
       if(latest.value.updatedAt!==current.value.updatedAt)return conflict('The issue changed while Crucible was updating acceptance.');
       if(!latest.value.updatedAt)return conflict('GitHub did not return the issue update timestamp.');
-      if(canWrite&&!canWrite())return {ok:false,reason:backfillProjectClosed};
       const edited=await gh(['issue','edit',ref.url,'--body-file','-'],body);
       return edited.ok?{ok:true,value:result}:edited;
     }};
@@ -822,12 +818,8 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
       return assignedTo(assigned.value)?{ok:true,value:{}}:{ok:false,reason:'Azure DevOps did not assign it to the signed-in account.'};
     },
     /** Work items keep acceptance in the Acceptance Criteria field (Agile, Scrum, CMMI); a type without it gets the list in the comment. */
-    async markAcceptance(ref,items,{writtenHash,apply=true,closed=false,canWrite}={}){
+    async markAcceptance(ref,items,{writtenHash}={}){
       const read=await readInScope(ref);if(!read.ok)return read;
-      const categories=closed?await stateCategories():undefined;if(categories&&!categories.ok)return categories;
-      const isClosed=(fields:any)=>typeof fields?.['System.State']==='string'&&!!categories?.ok&&
-        categories.value.closed(fields['System.State'],typeof fields['System.WorkItemType']==='string'?fields['System.WorkItemType']:undefined);
-      if(closed&&!isClosed(read.value?.fields))return {ok:false,reason:'The work item is open.'};
       const current=read.value?.fields?.[azureAcceptanceField];
       const original=azureAcceptance(items.map(({text})=>({text,met:false})));
       const checkbox=/<li>&#974([45]); /g;
@@ -845,19 +837,16 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
         return '<li>&#9745; ';
       });
       const result={ticked,complete:!repeated.length,repeated};
-      if(!apply||!ticked.length)return {ok:true,value:result};
+      if(!ticked.length)return {ok:true,value:result};
       const latest=await readInScope(ref);if(!latest.ok)return latest;
-      if(closed&&!isClosed(latest.value?.fields))return {ok:false,reason:'The work item reopened during the update.'};
       const revision=latest.value?.rev;
       const changed='The work item changed while Crucible was updating acceptance.';
       if(revision!==read.value?.rev||latest.value?.fields?.[azureAcceptanceField]!==current)return conflict(changed);
       if(!Number.isSafeInteger(revision)||revision<1)return conflict('Azure DevOps did not return the work item revision.');
-      if(canWrite&&!canWrite())return {ok:false,reason:backfillProjectClosed};
       const updated=await invokeWorkItems(['project='+config.project,'id='+ref.id],'PATCH',[{op:'test',path:'/rev',value:revision},
         {op:'replace',path:'/fields/'+azureAcceptanceField,value:desired}],'az boards work-item update');
       if(updated.ok)return {ok:true,value:result};
       const after=await readInScope(ref);if(!after.ok)return after;
-      if(closed&&!isClosed(after.value?.fields))return {ok:false,reason:'The work item reopened during the update.'};
       if(after.value?.rev!==revision||after.value?.fields?.[azureAcceptanceField]!==current)return conflict(changed);
       return updated;
     }};

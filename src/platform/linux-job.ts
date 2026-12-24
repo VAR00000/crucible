@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
-import {chmodSync,linkSync,lstatSync,mkdirSync,readdirSync,readFileSync,renameSync,unlinkSync,writeFileSync} from 'node:fs';
+import {chmodSync,linkSync,lstatSync,mkdirSync,readdirSync,readFileSync,readlinkSync,renameSync,unlinkSync,writeFileSync} from 'node:fs';
 import {userInfo} from 'node:os';
 import {basename,dirname,isAbsolute,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -11,8 +11,9 @@ import {linuxProcessEnded,linuxProcessIdentity,listLinuxProcesses,readLinuxProce
  *
  * A job is a registry record plus a keeper process. The keeper follows the attached root's process
  * tree, so descendants stay members after they are reparented, and kills every member once the root
- * exits (Windows KILL_ON_JOB_CLOSE). A process that starts and is orphaned between two keeper scans can
- * escape; a Job Object has no such gap. A mutex is a lock file naming its holder's PID and creation
+ * exits (Windows KILL_ON_JOB_CLOSE). A process that starts and is orphaned between two keeper scans is
+ * found by the job names in the environment it started with (markJob); one that clears its environment as
+ * well escapes, which a Job Object would not allow. A mutex is a lock file naming its holder's PID and creation
  * identity; a holder that exited leaves an abandoned lock that the next waiter takes over.
  */
 
@@ -37,8 +38,16 @@ export function defaultLinuxJobDirectory(environment:NodeJS.ProcessEnv=process.e
   return join(root,'crucible-jobs',/^[0-9a-f]{32}$/.test(machine)?machine:'');
 }
 
+let otherDirectory:string|undefined;
+/** Ask about the jobs of another job folder of this user, such as the one a process of a wake left (#1069). */
+export function inJobDirectory<T>(directory:string,ask:()=>T):T {
+  const previous=otherDirectory;
+  otherDirectory=directory;
+  try{return ask();}finally{otherDirectory=previous;}
+}
+
 export function linuxJobDirectory():string {
-  const directory=process.env.CRUCIBLE_LINUX_JOB_DIRECTORY??defaultLinuxJobDirectory();
+  const directory=otherDirectory??process.env.CRUCIBLE_LINUX_JOB_DIRECTORY??defaultLinuxJobDirectory();
   for(const path of [directory,join(directory,'locks')]){
     mkdirSync(path,{recursive:true,mode:0o700});
     // An override or a shared data root can let another user create the directory first: then its launcher,
@@ -106,6 +115,35 @@ function closure(record:JobRecord,table=listLinuxProcesses()):ProcessRef[] {
   return [...members.values()];
 }
 
+const jobsVariable='CRUCIBLE_LINUX_JOBS';
+/** Name the job this process is the root of in what it starts from now on, beside the jobs around it (#1069). */
+export function markJob(name:string):void {
+  process.env[jobsVariable]=[process.env[jobsVariable],kernelName(name)].filter(Boolean).join(',');
+}
+const namesJob=(pid:number,name:string)=>{
+  try{
+    const entry=readFileSync(`/proc/${pid}/environ`,'utf8').split('\0').find(entry=>entry.startsWith(jobsVariable+'='));
+    return !!entry?.slice(jobsVariable.length+1).split(',').includes(kernelName(name));
+  }catch{return false;/* Exited, or another user's. */}
+};
+/** Herdr Core's server holds every terminal of the owner. One that a job happened to start first gives them all the job's environment. */
+function belowHerdrCore(entry:LinuxProcess|undefined,table:Map<number,LinuxProcess>):boolean {
+  for(const seen=new Set<number>();entry&&!seen.has(entry.pid);entry=table.get(entry.ppid)){
+    seen.add(entry.pid);
+    try{if(/^(?:hc|herdr-core)$/.test(basename(readlinkSync(`/proc/${entry.pid}/exe`).replace(/ \(deleted\)$/,''))))return true;}
+    catch{/* Another user's. */}
+  }
+  return false;
+}
+const escaped=(entry:LinuxProcess|undefined,record:JobRecord,table:Map<number,LinuxProcess>)=>
+  !!entry&&!linuxProcessEnded(entry)&&entry.pid!==record.keeper?.pid&&
+  BigInt(entry.identity)>=BigInt(record.root.identity)&&namesJob(entry.pid,record.name)&&!belowHerdrCore(entry,table);
+/** The live members and those that left the tree between two scans. It reads the environment of every process, so only a job that ends asks for it. */
+function everyMember(record:JobRecord,table=listLinuxProcesses()):ProcessRef[] {
+  const strays=[...table.values()].filter(entry=>escaped(entry,record,table)).map(({pid,identity})=>({pid,identity}));
+  return closure({...record,members:[...record.members,...strays]},table);
+}
+
 function killAll(members:ProcessRef[]){
   for(const member of members){
     try{if(alive(member))process.kill(member.pid,'SIGKILL');}
@@ -122,8 +160,10 @@ function removeJob(name:string,record:JobRecord){
 export function jobMembers(name:string):ProcessRef[]|undefined {
   const record=readJob(name);
   if(!record)return;
-  const table=listLinuxProcesses(),members=closure(record,table);
-  if(!alive(record.root,table)&&!(record.keeper&&alive(record.keeper,table))){
+  const table=listLinuxProcesses();
+  if(alive(record.root,table))return closure(record,table);
+  const members=everyMember(record,table);
+  if(!(record.keeper&&alive(record.keeper,table))){
     // The keeper died with its root: finish its shutdown.
     killAll(members);
     removeJob(name,record);
@@ -155,6 +195,8 @@ export function pruneDeadLinuxRecords():void {
         const {identity}=JSON.parse(readFileSync(join(directory,file),'utf8')) as {identity:string};
         if(!alive({pid:Number(wake[1]),identity}))unlinkSync(join(directory,file));
       }else if(file.endsWith('.job')){
+        // A record appears whole, so one with no content lost it to a power-off, which ended its processes too.
+        if(!readFileSync(join(directory,file),'utf8').replaceAll('\0','')){unlinkSync(join(directory,file));continue;}
         const name=file.slice(0,-'.job'.length),record=readJob(name);
         const dead=(table:Map<number,LinuxProcess>)=>!!record&&!(record.keeper&&alive(record.keeper,table))&&!closure(record,table).length;
         if(record&&dead(table)&&dead(listLinuxProcesses()))removeJob(name,record);
@@ -170,7 +212,9 @@ export function jobMembership(pid:number,identity:string,name:string):'owned'|'e
   if(linuxProcessEnded(entry))return 'exited';
   const members=jobMembers(name);
   if(!members)return 'unowned';
-  return members.some(member=>member.pid===pid&&member.identity===identity)?'owned':'unowned';
+  if(members.some(member=>member.pid===pid&&member.identity===identity))return 'owned';
+  const record=readJob(name),table=listLinuxProcesses();
+  return record&&escaped(table.get(pid),record,table)?'owned':'unowned';
 }
 
 const cli=fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'../linux-job-cli.ts':'../linux-job-cli.js',import.meta.url));
@@ -212,17 +256,17 @@ export function keepJob(name:string):void {
   for(;;){
     const record=readJob(name);
     if(!record||record.keeper?.pid!==self.pid||record.keeper.identity!==self.identity)return;
-    const table=listLinuxProcesses(),members=closure(record,table);
+    const table=listLinuxProcesses();
     if(!alive(record.root,table)){
-      for(let remaining=members;remaining.length;){
+      for(let remaining=everyMember(record,table);remaining.length;){
         killAll(remaining);
         sleep(scanMs);
-        remaining=closure({...record,members:remaining.filter(member=>member.pid!==self.pid)});
+        remaining=everyMember({...record,members:remaining.filter(member=>member.pid!==self.pid)});
       }
       removeJob(name,record);
       return;
     }
-    const next=JSON.stringify(members.filter(member=>member.pid!==record.root.pid));
+    const next=JSON.stringify(closure(record,table).filter(member=>member.pid!==record.root.pid));
     if(next!==recorded){writeJob({...record,members:JSON.parse(next)});recorded=next;}
     sleep(scanMs);
   }

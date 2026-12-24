@@ -2,6 +2,7 @@ import {readFileSync} from 'node:fs';
 import {dirname,join,relative} from 'node:path';
 import {contentHash,describeCheckChanges,listChecks,type ProjectStartGrant,type StartCheckPolicy} from '../checks/start-check-policy.ts';
 import {captureArchitectureRules,type ArchitectureRuleSnapshot} from '../checks/architecture.ts';
+import {changedRules} from '../checks/invariant-verdict.ts';
 import {readProjectAdmission,repositoryProjectFile,triageBindings,type BackendSelection} from '../agents/backend-config.ts';
 import {inspectBackendModels} from '../agents/backend-model-inspection.ts';
 import {findCliExecutable} from '../platform/cli-runtime.ts';
@@ -414,14 +415,19 @@ export function planOnlyRefusal(store:FactoryStore,actor:SuperagentActor|undefin
     `Once they tell you to start it, run crucible delegate ${intake.id} ${intake.revision} --as ${actor.name} (this needs owner authority for the project; without it, the owner runs it).`;
 }
 
-/** Whether owner authority the owner delegated to this identity covers a project (#826). */
-/** Why a superagent may not choose this offered answer, or undefined: the answer that integrates on the final reviewer's pass is the owner's alone (#61). */
+/** What only the owner may answer: integrating on the final reviewer's pass without its evidence (#61), and changing a recorded rule (#1119). */
+export const ownerOnlyAnswer=(answer:{acceptFinalReview?:true;amendment?:string}):string|undefined=>
+  answer.acceptFinalReview?'Integrating on the final reviewer\'s pass without its evidence':changedRules(answer.amendment??'').length?'Changing a recorded rule':undefined;
+
+/** Why a superagent may not choose this offered answer, or undefined. */
 export function ownerOnlyAnswerRefusal(superagents:SuperagentQueue,actor:SuperagentActor|undefined,project:string|null|undefined,
-  answer:{acceptFinalReview?:true}){
-  if(!actor||!answer.acceptFinalReview||project&&ownsProject(superagents,actor.name,project))return;
-  return 'Integrating on the final reviewer\'s pass without its evidence is the owner\'s answer. Escalate it with crucible notify escalate, or Re-check; the owner can delegate owner authority with crucible superagent permissions <name> --grant owner [--project <id>].';
+  answer:Parameters<typeof ownerOnlyAnswer>[0]){
+  const owners=ownerOnlyAnswer(answer);
+  if(!actor||!owners||project&&ownsProject(superagents,actor.name,project))return;
+  return `${owners} is the owner's answer. Escalate it with crucible notify escalate${answer.acceptFinalReview?', or Re-check':''}; the owner can delegate owner authority with crucible superagent permissions <name> --grant owner [--project <id>].`;
 }
 
+/** Whether owner authority the owner delegated to this identity covers a project (#826). */
 export function ownsProject(superagents:SuperagentQueue,name:string,project:string){
   const projects=superagents.get(name).ownerProjects??[];
   return projects.includes(allProjects)||projects.includes(project);

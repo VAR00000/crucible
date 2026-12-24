@@ -6,7 +6,7 @@ import {inspectCopilotCatalog} from './copilot-catalog.ts';
 import {inspectClaudeCatalog} from './claude-catalog.ts';
 import type {InstructionSnapshot} from '../contracts/engineering-skills.ts';
 
-export interface BackendSkillContext {cwd:string;snapshot:InstructionSnapshot;foreground:boolean}
+export interface BackendSkillContext {cwd:string;snapshot:InstructionSnapshot}
 
 /** Without cwd this is catalog inspection only; startup also checks native capabilities and cwd hooks. */
 export async function inspectBackendModels(configuration:BackendConfiguration,localAppData:string,cwd?:string,skills:readonly BackendSkillContext[]=[]):Promise<{
@@ -32,7 +32,7 @@ export async function inspectBackendModels(configuration:BackendConfiguration,lo
    if(context===first)continue;
    const catalog=await inspectCodexCatalog({executable:executables.codex,args:[]},15000,context.cwd,context.snapshot);
    validateBackendModels(configuration,catalogs.map(item=>item.cli==='codex'?catalog:item));
-   validateCodexStartup(catalog,context.cwd,context.foreground);
+   validateCodexStartup(catalog,context.cwd);
   }
  }
  return {catalogs,executables};

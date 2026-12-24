@@ -7,7 +7,7 @@ import {validSecurity} from '../checks/review-obligations.ts';
 import type { AgreedDocument,InputForm,Intake,PlannedOutcome,TeamSlice,TicketSpec } from '../store.ts';
 import type {IntakeReply} from '../state/intake-reply.ts';
 import {validatePlan} from '../state/plan-validation.ts';
-export {isInformationalReply,validatePlan} from '../state/plan-validation.ts';
+export {validatePlan} from '../state/plan-validation.ts';
 export {isGoAhead} from '../state/intake-question.ts';
 
 /**

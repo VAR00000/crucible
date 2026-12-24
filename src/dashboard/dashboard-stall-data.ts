@@ -5,13 +5,13 @@ import {ciBranch,DEFAULT_CI_TIMEOUT_MS,type CiRequest} from '../checks/ci-check.
 import type {GoalView} from './dashboard-model.ts';
 import {githubActionsCi} from '../checks/github-actions-ci.ts';
 import type {Invocation} from '../agents/herdr.ts';
-import type {MachineLeaseSnapshot} from '../runtime/machine-leases.ts';
 import {DEFAULT_OWNER_TIMEOUT_HOURS,MILLISECONDS_PER_HOUR} from '../contracts/owner-hold.ts';
 import {stallDefaults,type Project} from '../project/project.ts';
 import {remoteCi} from '../checks/remote-ci.ts';
 import {sharedCheckActive,type CheckContention} from '../runtime/shared-check.ts';
 import type {TemporalLifecycleEvent,TemporalReportSnapshot} from '../work/temporal-workflow-reports.ts';
 import type {StallGoal,StallSample} from '../superagent/watch-events.ts';
+import type {FailingStep} from '../work/failing-steps.ts';
 import {readLiveProcessIdentity,readVerificationSlotHolders} from '../platform/windows-job.ts';
 
 const sha=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -92,24 +92,6 @@ function receipt<T>(directory:string,name:string):T|undefined {
   return JSON.parse(readFileSync(path,'utf8')) as T;
 }
 
-function machineHolder(id:string,leases:MachineLeaseSnapshot|undefined) {
-  if(!leases)return;
-  const index=leases.waiting.findIndex(row=>row.id===id);
-  const wait=leases.waiting[index];
-  if(!wait)return;
-  const exclusive=leases.held.find(row=>row.exclusive);
-  const local=leases.held.filter(row=>row.work!=='agent');
-  // An earlier local request can mask the reason the head of the queue cannot acquire a slot.
-  const reason=wait.waitReason?.startsWith('earlier ')?
-    leases.waiting.slice(0,index).find(row=>row.work!=='agent')?.waitReason:wait.waitReason;
-  const responsible=exclusive?[exclusive]:wait.exclusive?leases.held:
-    reason==='machine job slots are full'?local:
-      local.filter(row=>row.staleSince&&reason?.includes(`held by PID ${row.pid} (${row.id}), stale since `));
-  return {since:wait.requestedAt,waitsFor:responsible.length?
-    'Waiting for '+responsible.map(holder=>`${holder.kind} lease held by PID ${holder.pid}`).join(', ')+'.':
-    'Waiting for a machine slot (holder unknown).'};
-}
-
 function exclusiveHolder(key:string|undefined,requester:string) {
   if(!key||!/^[a-f0-9]{64}$/.test(key))return;
   const path=checkRecordPath(`exclusive-${key}.owner`);
@@ -122,16 +104,14 @@ function exclusiveHolder(key:string|undefined,requester:string) {
   if(job!==requester&&sharedCheckActive({job,pid:Number(pid),identity}))return `Waiting for the check lock held by PID ${pid} (invocation ${job}).`;
 }
 
-function invocationSamples(event:Pick<TemporalLifecycleEvent,'invocation'|'check'|'stage'|'at'|'detail'>,outcome:string|undefined,directory:string|undefined,active:boolean,
-  leases:MachineLeaseSnapshot|undefined):StallSample[] {
+function invocationSamples(event:Pick<TemporalLifecycleEvent,'invocation'|'check'|'stage'|'at'|'detail'>,outcome:string|undefined,directory:string|undefined,active:boolean):StallSample[] {
   const {invocation:id}=event;
   const step=(event.check?.name??event.stage).replace(/[\p{Cc}\p{Cf}]/gu,' ').slice(0,160);
   const activity:StallSample={case:'activity',attempt:id,outcome,step,waitsFor:'Waiting for output or a state change.'};
   const resource:StallSample={case:'resource',attempt:id,outcome,step};
   const contention=event.stage==='Waiting'&&event.detail?.startsWith('A concurrent run holds this check resource.');
   const lockWait={...resource,since:event.at,waitsFor:'Waiting for the check resource (holder unknown).'};
-  const wait=machineHolder(id,leases);
-  if(!directory)return contention?[lockWait]:wait?[{...resource,...wait}]:[activity,resource];
+  if(!directory)return contention?[lockWait]:[activity,resource];
   let resourceUnknown=true;
   try{
     const result=receipt<{id:string;checkContention?:CheckContention}>(directory,'result.json');
@@ -141,7 +121,6 @@ function invocationSamples(event:Pick<TemporalLifecycleEvent,'invocation'|'check
       return peers.length?[{...resource,since:event.at,waitsFor:`Waiting for the check resource held by PID ${peers.map(owner=>owner.pid).join(', ')}.`}]:[];
     }
     if(result?.id===id)return [];
-    if(wait)return [{...resource,...wait}];
     const queued=receipt<{id:string;queuedAt:string}>(directory,'verification-queued.json');
     const started=receipt<{id:string;startedAt:string}>(directory,'verification-started.json');
     if(queued?.id===id&&started?.id!==id){
@@ -184,22 +163,41 @@ function invocationSamples(event:Pick<TemporalLifecycleEvent,'invocation'|'check
     }
     activity.since=times.filter(validTime).sort().at(-1);
     return [activity];
-  }catch{return contention?[lockWait]:wait?[{...resource,...wait}]:[activity,...(resourceUnknown?[resource]:[])];}
+  }catch{return contention?[lockWait]:[activity,...(resourceUnknown?[resource]:[])];}
 }
 
 interface CollectOptions {
-  state:string;now:number;leases?:MachineLeaseSnapshot;directory:(path:string)=>string|undefined;fetcher?:typeof fetch;
+  state:string;now:number;directory:(path:string)=>string|undefined;fetcher?:typeof fetch;
   ciReads?:StallCiReads;
   ownerWaiting?:(directory:string)=>boolean;
+  /** Since when the worker is up. */
+  workerSince?:number;
 }
 
-export function collectPlanningStalls(turn:{id:string;directory:string},options:Pick<CollectOptions,'leases'|'directory'>):StallSample[] {
-  return invocationSamples({stage:'Orchestrator planning',invocation:turn.id},undefined,options.directory(turn.directory),true,options.leases);
+export function collectPlanningStalls(turn:{id:string;directory:string},options:Pick<CollectOptions,'directory'>):StallSample[] {
+  return invocationSamples({stage:'Orchestrator planning',invocation:turn.id},undefined,options.directory(turn.directory),true);
+}
+
+/**
+ * A step that fails again and again is retried without an end, so it is told here, whatever the ticket's own record says (#1171).
+ * What a restart or a sleep of the machine does to a step is no failure and no wait: `workerSince` is since when the worker is up.
+ * Such a step has no `since`, so it raises no notice, and one that is open stays.
+ */
+export function failingSamples(failing:readonly FailingStep[]=[],workerSince?:number):StallSample[]{
+  return failing.map(({id,outcome,step,since,kind,attempts,detail,workerLost})=>({case:kind==='unclaimed'?'resource':'failing',attempt:id,outcome,step,
+      since:workerLost&&!(workerSince!==undefined&&Date.parse(since)>workerSince+60_000)?undefined:kind!=='unclaimed'?since:workerSince===undefined?undefined:new Date(Math.max(Date.parse(since),workerSince)).toISOString(),
+      ...(kind==='unclaimed'?{waitingSince:since}:{}),
+      waitsFor:kind==='failing'?`${attempts===undefined?'Its last try failed.':`Failures in a row so far: ${attempts}.`} Crucible keeps trying.`:
+        kind==='paused'?'It is paused in Temporal and goes on once it is unpaused there.':'No Factory worker has taken this step.',
+      ...(detail?{detail}:{})}));
 }
 
 export async function collectStalls(goal:GoalView,report:TemporalReportSnapshot,project:Project|undefined,options:CollectOptions):Promise<StallGoal|undefined> {
-  if(report.status!=='RUNNING'||!report.progress||!report.invocations||report.progressUnavailable&&!report.unavailableOutcomes)return;
-  const samples:StallSample[]=[];
+  if(report.status!=='RUNNING')return;
+  const samples=failingSamples(report.failing,options.workerSince);
+  if(!report.progress||!report.invocations||report.progressUnavailable&&!report.unavailableOutcomes)
+    // Nothing else is known, so what was told before stays open.
+    return samples.length?{samples,thresholds:project?.stall,partial:true}:undefined;
   const thresholds=project?.stall;
   if(report.paused)return {samples,thresholds};
   const settled=new Set(report.receipts.map(item=>item.key));
@@ -235,7 +233,7 @@ export async function collectStalls(goal:GoalView,report:TemporalReportSnapshot,
       if(!event.invocation||!(roleStages.has(event.stage)||event.stage==='Checking'||event.stage==='Waiting'&&event.check))continue;
       const running=active.get(event.directory)===event.invocation;
       if(!running&&event!==events.at(-1)&&event.stage!=='Checking')continue;
-      samples.push(...invocationSamples(event,child.key,options.directory(event.directory),running,options.leases));
+      samples.push(...invocationSamples(event,child.key,options.directory(event.directory),running));
     }
   }));
   if(!unavailableOutcomes?.length)for(const [path,id] of active){
@@ -243,7 +241,7 @@ export async function collectStalls(goal:GoalView,report:TemporalReportSnapshot,
     const directory=options.directory(path);
     if(directory&&options.ownerWaiting?.(directory))continue;
     const sample={invocation:id,stage:'Agent turn'};
-    samples.push(...invocationSamples(sample,undefined,directory,true,options.leases));
+    samples.push(...invocationSamples(sample,undefined,directory,true));
   }
   const open=goal.outcomes.filter(outcome=>outcome.ticket&&outcome.ticket.closed!==true);
   const running=report.workPending||active.size||work.some(child=>!child.stop);

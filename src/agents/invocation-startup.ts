@@ -16,7 +16,8 @@ export function invocationStartupDecision({ id, directory }: Identity): Decision
   let bytes: string;
   try { bytes = readFileSync(startupPath(directory), 'utf8'); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    // ENOTDIR: a parent folder is a file, so there is no record either (#1171).
+    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return;
     throw error;
   }
   const record = JSON.parse(bytes);

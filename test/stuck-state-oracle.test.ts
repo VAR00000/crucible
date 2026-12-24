@@ -223,3 +223,9 @@ test('#1018: a stale start grant notice closes once the grant is approved again'
   assert.match(run([]).join('\n'),/outlives the re-approval \(#1018\)/);
   assert.deepEqual(run(),[],'not judged when the caller did not read the grants');
 });
+
+test('#1196: a superagent\'s answer whose planning turn captured no CLI is reported',()=>{
+  const answered=(fields:Record<string,unknown>)=>check({intakes:[{id:'a',project:'sample',messages:[{role:'user',content:'JSON.',superagentDecision:'k'}],...fields}]});
+  assert.match(answered({}).join('\n'),/answer planned without a chosen CLI \(#1196\): a/);
+  assert.deepEqual(answered({temporalBackend:null}),[]);
+});

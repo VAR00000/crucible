@@ -1,17 +1,20 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {createHash} from 'node:crypto';
+import {execFileSync,spawn} from 'node:child_process';
+import {createHash,randomUUID} from 'node:crypto';
+import {once} from 'node:events';
 import {mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {captureInstructions,engineeringGuidance} from '../src/contracts/engineering-skills.ts';
 import {GitDelivery} from '../src/project/git.ts';
-import {evaluateMvpHook,mvpHookResponse,type MvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {mvpHookResponse,type MvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {evaluateMvpHook} from './read-guard-fixture.ts';
 import {CODEBASE_MEMORY_SERVER} from '../src/memory/codebase-memory.ts';
 import {captureReadGrants} from '../src/guard/mvp-read-scope.ts';
+import {attachWorkerJob,readProcessIdentity} from '../src/platform/windows-job.ts';
 
-process.env.CRUCIBLE_READ_GUARD='enforce';
 
 const state=mkdtempSync(join(tmpdir(),'hf-mvp-guard-'));
 const codebaseMemoryProjectId=(workspace:string)=>`factory-worktree-${createHash('sha256').update(workspace.toLowerCase()).digest('hex').slice(0,16)}`;
@@ -27,15 +30,13 @@ test('complete English upstream skill is pinned and supplied in captured guidanc
  const text=readFileSync(join(snapshot.directory,'vendor/stop-that-shit/skills/stop-that-shit/SKILL.md'),'utf8');
  assert.match(text,/## Follow the Stop Ladder/);
  assert.doesNotMatch(text,/\p{Script=Han}/u);
- // A profile without its own rules embeds the pinned text; the Orchestrator profiles carry the planning contract's adapted scope rules.
+ // A profile without its own rules embeds the pinned text; the Orchestrator profile carries the planning contract's adapted scope rules.
  const prompt=engineeringGuidance('verifier',snapshot).prompt;
  assert.ok(prompt.includes(text));
  assert.match(prompt,/Pinned Stop That Shit skill/);
- for(const role of ['intake','native'] as const){
-  const orchestrator=engineeringGuidance(role,snapshot).prompt;
-  assert.ok(!orchestrator.includes(text));
-  assert.match(orchestrator,/## Scope\n\nCheck the plan once:/);
- }
+ const orchestrator=engineeringGuidance('intake',snapshot).prompt;
+ assert.ok(!orchestrator.includes(text));
+ assert.match(orchestrator,/## Scope\n\nCheck the plan once:/);
  // The Developer contract adapts the ladder; the pinned skill is its exact reference.
  const developer=engineeringGuidance('developer',snapshot).prompt;
  assert.match(developer,/Pinned Stop That Shit skill/);
@@ -238,6 +239,64 @@ test('authorized editing tools share the owned workspace boundary',()=>{
  assert.equal(evaluateMvpHook(locked,'copilot',{toolName:'powershell',toolArgs:{command:"[IO.File]::WriteAllText('../outside.ts','data')"}}).allowed,false);
  assert.equal(evaluateMvpHook(change,'copilot',{cwd:join(state,'..'),toolName:'edit',toolArgs:{path:'../outside.ts'}}).allowed,false);
  assert.equal(evaluateMvpHook(change,'copilot',{toolName:'write',toolArgs:{path:'.git'}}).allowed,false);
+});
+
+test('a worker in any role can stop the commands it started, and gains nothing else',()=>{
+ // Claude Code 2.1 defers TaskStop until ToolSearch loads it; Copilot 1.0 names the shell of a command that outlasts its wait.
+ // Codex asks no hook when it polls or ends its own command.
+ const own=[['claude','ToolSearch',{query:'select:TaskStop',max_results:1}],['claude','TaskStop',{task_id:'biqxqavvh'}],
+  ...['bash','powershell'].flatMap(shell=>[['copilot','read_'+shell,{shellId:'1',delay:30}],['copilot','stop_'+shell,{shellId:'1'}]] as const)] as const;
+ const other=[['claude','Monitor',{command:'npm test'}],['claude','SendMessage',{to:'peer',message:'stop'}],['claude','CronCreate',{}],['claude','WebFetch',{url:'https://example.com'}],
+  ['copilot','write_bash',{shellId:'1',input:'npm test{enter}'}],['copilot','write_powershell',{shellId:'1',input:'npm test{enter}'}],['codex','TaskStop',{task_id:'1'}]] as const;
+ const event=(provider:'claude'|'copilot'|'codex',name:string,args:object)=>provider==='copilot'?{toolName:name,toolArgs:args}:
+  {hook_event_name:'PreToolUse',tool_name:name,tool_input:args};
+ for(const role of [policy('change'),{...policy('review'),mode:'answer' as const},policy('review'),{...policy('review'),codeOnlyReview:true as const}]){
+  const label=role.mode+(role.codeOnlyReview?' (Verifier)':'');
+  for(const [provider,name,args] of own)assert.equal(evaluateMvpHook(role,provider,event(provider,name,args)).allowed,true,`${label}: ${name}`);
+  for(const [provider,name,args] of other)assert.equal(evaluateMvpHook(role,provider,event(provider,name,args)).allowed,false,`${label}: ${name}`);
+ }
+});
+
+test('a worker stops no processes by name, through a search or by an ID that is not its own',async t=>{
+ // A real process in the worker's job, and this test as a process of someone else.
+ const worker=randomUUID(),child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});
+ t.after(async()=>{if(child.exitCode===null&&child.kill('SIGKILL'))await once(child,'exit');});
+ const identity=readProcessIdentity(child.pid!);assert.ok(identity);attachWorkerJob(worker,child.pid!,identity);
+ const own=child.pid!,other=process.pid,gone=0x7fffffff;
+ const refused:Record<string,string[]>={
+  Bash:['pkill -f "page.test.mjs"','cd web && pkill -9 node','npm test; pkill -f vite || true','killall node','sudo -n /usr/bin/pkill node','timeout 5 pkill node','if pkill node; then echo done; fi',
+   'fuser -k 3000/tcp','kill $(pgrep -f vite)','kill -9 "$(lsof -ti :3000)"','kill `pidof node`','pgrep -f vite | xargs -r kill -9','ps aux 2>&1 | grep vite | awk \'{print $2}\' |\n xargs kill',
+   'PID=$(pgrep -f vite); kill $PID','for pid in $(pgrep -f vite); do kill $pid; done','bash -c "pkill -f vite"','taskkill //F //IM node.exe','taskkill -F -IM node.exe',
+   'pgrep -f vite | while read -r pid; do kill $pid; done','powershell -Command "Stop-Process -Name node -Force"','cmd /c "taskkill /IM node.exe /F"',
+   `taskkill //F //PID ${other}`,`powershell -Command "Stop-Process -Id ${other} -Force"`,
+   'MSYS_NO_PATHCONV=1 taskkill /F /IM node.exe','env CI=1 pkill node','powershell -NoProfile -Command Stop-Process -Name node','tasklist | grep node | awk \'{print $2}\' | xargs -n1 taskkill //F //PID'],
+  PowerShell:['Stop-Process -Name node -Force','stop-process -ProcessName "node"','Get-Process node | Stop-Process -Force','Get-Process node | ForEach-Object { Stop-Process -Id $_.Id }',
+   '$p = Get-Process node; $p | Stop-Process','foreach ($p in Get-Process node) { Stop-Process -Id $p.Id }','Stop-Process -Id (Get-NetTCPConnection -LocalPort 3000).OwningProcess',
+   'Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*vite*" } | % { Stop-Process -Id $_.ProcessId -Force }','taskkill.exe /F /IM node.exe','taskkill /FI "IMAGENAME eq node.exe" /F',
+   `Stop-Process -Id ${other}`,`Stop-Process ${own},${other} -Force`,`kill ${other}`,`taskkill /PID ${other} /T /F`,`Get-Process -Id ${other} | Stop-Process`],
+ };
+ const left:Record<string,string[]>={
+  Bash:[`kill ${own}`,`kill -9 ${own} ${gone}`,`kill -s TERM ${own} 2>&1`,`kill -n 9 ${own}`,`kill -0 ${other}`,'kill -9 "$PID"','kill -1 "$PID"','node server.js & PID=$!; sleep 1; ss -ltn | grep 3000; kill $PID','kill $(cat server.pid)','kill $(jobs -p)','pkill -P $$',
+   `kill ${own}; ps aux | grep vite`,'pgrep -fl vite','lsof -i :3000','grep -rn "pkill" src','grep -rn pkill src | head','git commit -m "Stop using pkill; killall too"','echo "kill $PID"','rg \'taskkill /IM\' docs'],
+  PowerShell:[`Stop-Process -Id ${own} -PassThru`,'Stop-Process -Id $server.Id','Get-Process node',`Get-Process -Id ${other}`,`Get-Process -Id ${own} | Stop-Process -Force`,
+   'if (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) { Stop-Process -Id $p.Id -Force }','Get-Process -Id $p.Id -ErrorAction SilentlyContinue | Stop-Process -Force',`taskkill /PID ${own} /T /F`,'Select-String -Pattern "Stop-Process -Name" -Path docs/*.md'],
+ };
+ // Its parent is gone and it is in no job, but it runs in the assigned worktree.
+ if(process.platform==='linux'){
+  const orphan=Number(execFileSync('sh',['-c','sleep 60 >/dev/null 2>&1 & echo $!'],{cwd:state,encoding:'utf8'}));
+  t.after(()=>process.kill(orphan));
+  left.Bash!.push(`kill ${orphan}`);
+ }
+ // Git Bash on Windows numbers its processes itself, so there the guard cannot look up what `kill` takes.
+ if(process.platform==='win32')left.Bash!.push(`kill ${other}`);
+ else refused.Bash!.push(`kill ${other}`,`LC_ALL=C kill ${other}`,`kill --signal=TERM ${other}`,`kill -9 ${own} ${other}`,`kill -- -${other}`,'kill -9 -1',`echo stop; kill -TERM ${other} 2>/dev/null`);
+ for(const role of [policy('change'),{...policy('review'),mode:'answer' as const},policy('review'),{...policy('review'),codeOnlyReview:true as const}])for(const tool of ['Bash','PowerShell']){
+  const run=(command:string)=>evaluateMvpHook({...role,invocation:worker},'claude',{hook_event_name:'PreToolUse',tool_name:tool,tool_input:{command}});
+  for(const command of refused[tool]!){const result=run(command);assert.equal(result.allowed,false,command);assert.match(result.reason!,/other tickets/,command);}
+  for(const command of left[tool]!)assert.doesNotMatch(run(command).reason??'',/other tickets/,command);
+ }
+ for(const [provider,event] of [['codex',{hook_event_name:'PreToolUse',tool_name:'exec_command',tool_input:{cmd:'pkill node'}}],['copilot',{toolName:'powershell',toolArgs:{command:'Stop-Process -Name node'}}]] as const)
+  assert.match(evaluateMvpHook(policy('change'),provider,event).reason!,/other tickets/);
 });
 
 test('developer session tools can collect their agents without granting a generic file reader',()=>{

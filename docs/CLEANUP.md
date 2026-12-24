@@ -23,6 +23,6 @@ Keep `%LOCALAPPDATA%\crucible` and any migration junction from `%LOCALAPPDATA%\h
 
 ## Temporary files and disk space
 
-- `crucible-env-mcp-<pid>-*` directories in the user's Temp directory (`%LOCALAPPDATA%\Temp` on Windows) hold a Claude Orchestrator's temporary MCP server file. The session removes its own on exit and every Orchestrator launch removes those whose owning process (pid and creation identity) no longer runs, so a leftover from a crash may be deleted by hand once that process is gone. They can hold server credentials.
+- `crucible-env-mcp-<pid>-*` directories in the user's Temp directory (`%LOCALAPPDATA%\Temp` on Windows) are left over from a terminal planner chat of 1.5.0 or older that crashed. They can hold server credentials. Each cleanup sweep and `crucible cleanup` remove those whose owning process no longer runs.
 - `crucible doctor` reports free space on the state and Temp volumes and warns below 5 GB. Set `CRUCIBLE_DISK_WARNING_GB` to change the threshold.
 - Its **Test scratch** row counts what test runs of Crucible itself left in the Temp directory. `crucible cleanup --scratch` removes the folders whose run has ended and which nobody has written to for 24 hours. It keeps any folder that holds Git metadata or a Factory database.

@@ -9,7 +9,8 @@ import type {DashboardTask,TaskAction} from '../contracts/record-types.ts';
 export type {DashboardTask} from '../contracts/record-types.ts';
 export type DashboardTaskResult =
   | {status: 'missing' | 'mismatch' | 'unrecorded'; name: string; changed: boolean}
-  | {status: 'correct'; name: string; changed: boolean; task: DashboardTask};
+  /** `settingsNote` (Linux): how the recorded settings differ from this shell's. */
+  | {status: 'correct'; name: string; changed: boolean; task: DashboardTask; settingsNote?: string};
 
 const checkPaths = Buffer.from(`
 $ErrorActionPreference = 'Stop'

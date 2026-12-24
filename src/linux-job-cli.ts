@@ -5,8 +5,8 @@ import {closeSync,existsSync,lstatSync,readlinkSync,mkdirSync,openSync,readFileS
 import {hostname} from 'node:os';
 import {basename,dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {attachJob,inspectJob,jobMembers,jobMembership,keepJob,kernelName,linuxJobDirectory,lockAnyUntilExit,
-  processExited,unlock,waitForExit,type ProcessRef} from './platform/linux-job.ts';
+import {attachJob,defaultLinuxJobDirectory,inJobDirectory,inspectJob,jobMembers,jobMembership,keepJob,kernelName,linuxJobDirectory,lockAnyUntilExit,
+  markJob,processExited,unlock,waitForExit,type ProcessRef} from './platform/linux-job.ts';
 import {linuxProcessEnded,linuxProcessStartedAt,linuxProcessIdentity,listLinuxProcesses,readLinuxProcess} from './platform/linux-process-identity.ts';
 
 /*
@@ -112,45 +112,6 @@ function testJob(id:string,anchor:ProcessRef,expected?:Map<number,string>,owner?
   return records;
 }
 
-/** True when `target` descends from `ancestor` through live parents that are each older than their child. */
-function hasLiveAncestor(target:ProcessRef,ancestor:ProcessRef){
-  const table=listLinuxProcesses(),seen=new Set<number>();
-  let child=table.get(target.pid);
-  if(!child||child.identity!==target.identity)return false;
-  while(child.pid!==ancestor.pid){
-    if(seen.has(child.pid))return false;
-    seen.add(child.pid);
-    const parent=table.get(child.ppid);
-    if(!parent||linuxProcessEnded(parent)||BigInt(parent.identity)>BigInt(child.identity))return false;
-    child=parent;
-  }
-  return child.identity===ancestor.identity;
-}
-
-function leaseCaller(command:number,caller:number,target:number):string {
-  const entry=readLinuxProcess(command),parent=readLinuxProcess(caller);
-  if(!entry||!parent||entry.ppid!==caller||linuxProcessEnded(parent)||BigInt(parent.identity)>BigInt(entry.identity))return 'unrelated';
-  const goal=target===0?caller:target,identity=linuxProcessIdentity(goal);
-  if(!identity||!hasLiveAncestor({pid:goal,identity},{pid:caller,identity:parent.identity}))return 'unrelated';
-  return `${goal} ${identity}`;
-}
-
-function leaseAncestry(requester:ProcessRef,owner:ProcessRef):string {
-  const table=listLinuxProcesses(),seen=new Set<number>();
-  let entry=table.get(requester.pid);
-  if(!entry||entry.identity!==requester.identity)return 'unverified';
-  for(;;){
-    if(entry.pid===owner.pid&&entry.identity===owner.identity)return 'inside';
-    if(BigInt(entry.identity)<BigInt(owner.identity))return 'unrelated';
-    if(seen.has(entry.pid))return 'unverified';
-    seen.add(entry.pid);
-    if(entry.ppid===0)return 'unrelated';
-    const parent=table.get(entry.ppid);
-    if(!parent||BigInt(parent.identity)>BigInt(entry.identity))return 'unverified';
-    entry=parent;
-  }
-}
-
 /** The npm package each chat CLI's Node or Bun launcher runs. */
 const chatPackages=/\/(?:@anthropic-ai\/claude-code|@openai\/codex|@github\/copilot)\//;
 
@@ -209,6 +170,7 @@ function descendsFrom(pid:number,root:number){
   return false;
 }
 
+const isWakeWrapper=(pid:number)=>!!readArgs(pid)?.some(arg=>/\/watch-command\.[jt]s$/.test(arg));
 const environmentOf=(pid:number)=>{
   try{return readFileSync(`/proc/${pid}/environ`,'utf8').split('\0');}catch{return [];/* Exited, or another user's. */}
 };
@@ -221,7 +183,7 @@ function belowWakeWrapper(pid:number):boolean {
   const table=listLinuxProcesses();
   let waked=false;
   for(let entry=table.get(pid);entry&&!linuxProcessEnded(entry);){
-    if(waked&&readArgs(entry.pid)?.some(arg=>/\/watch-command\.[jt]s$/.test(arg)))return true;
+    if(waked&&isWakeWrapper(entry.pid))return true;
     waked||=environmentOf(entry.pid).includes('CRUCIBLE_SUPERAGENT_WAKE=1');
     const parent=table.get(entry.ppid);
     if(!parent||BigInt(parent.identity)>BigInt(entry.identity))return false;
@@ -230,7 +192,30 @@ function belowWakeWrapper(pid:number):boolean {
   return false;
 }
 
+/** The job folders of the live wakes, read from what each wrapper started with: a process of a wake can name another one for itself (#1069). */
+function wakeJobDirectories():string[] {
+  const own=linuxJobDirectory(),found=new Set<string>();
+  for(const entry of listLinuxProcesses().values()){
+    if(linuxProcessEnded(entry)||!isWakeWrapper(entry.pid))continue;
+    const environment=readEnvironment(entry.pid);
+    if(!environment)continue;
+    const directory=environment.get('CRUCIBLE_LINUX_JOB_DIRECTORY')??defaultLinuxJobDirectory(Object.fromEntries(environment));
+    if(directory!==own&&existsSync(directory))found.add(directory);
+  }
+  return [...found];
+}
+
 function wakeMembership(pid:number):string {
+  const own=wakeMembershipHere(pid);
+  if(own==='yes')return own;
+  for(const directory of wakeJobDirectories()){
+    const there=inJobDirectory(directory,()=>wakeMembershipHere(pid));
+    if(there!=='no')return there;
+  }
+  return own;
+}
+
+function wakeMembershipHere(pid:number):string {
   const identity=linuxProcessIdentity(pid);
   if(!identity)throw Error('Process is unavailable');
   let marked=belowWakeWrapper(pid);
@@ -412,6 +397,7 @@ async function runCheck(args:string[]):Promise<number> {
     waitForRecordedOwner(record,/^[a-f\d-]{36}$/i);
     const id=randomUUID();
     attachJob(self.pid,self.identity,invocationJob(id));
+    markJob(invocationJob(id));
     if(exclusiveFile){waitForRecordedOwner(exclusiveFile);recordOwner(exclusiveFile,id,self);}
     recordOwner(record,id,self);
     const env={...projectEnvironment(process.env),HERDR_FACTORY_CHECK_OWNER:`${id}|${self.pid}|${self.identity}`};
@@ -574,8 +560,6 @@ export function linuxJobCommand(args:string[]):string {
       testJob(args[1]!,ref(args[2]!,args[3]!),expected,ref(args[4]!,args[5]!));
       return 'ok';
     }
-    case 'lease-caller':return leaseCaller(Number(args[1]),Number(args[2]),Number(args[3]));
-    case 'lease-ancestry':return leaseAncestry(ref(args[1]!,args[2]!),ref(args[3]!,args[4]!));
     case 'bind-superagent-wake':bindWake(args[1]!,ref(args[2]!,args[3]!));return '';
     case 'in-superagent-wake':return wakeMembership(Number(args[1]));
     case 'chat-cli-ancestors':return chatCliAncestors(Number(args[1]));

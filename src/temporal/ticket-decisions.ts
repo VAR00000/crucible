@@ -5,7 +5,7 @@ import {suffixedArtifactDirectory,artifactComponentStart} from '../work/temporal
 import {specificFinding} from './outcome-reason.ts';
 import {fileScopeImpact,type ChangeImpact} from '../checks/change-impact.ts';
 import {waitAtPauseBoundary,} from './invocation-control.ts';
-import type {LedgerView} from '../checks/findings-ledger.ts';
+import {earlierReview,LEDGER_HEADER,type LedgerView} from '../checks/findings-ledger.ts';
 import {answers,keptAcceptance,type NarrowingRequest,type NarrowingEvidence,type AskOwner,type RulingReview,type DecisionRecord,type Ruling,type Split} from '../checks/orchestrator-triage.ts';
 import {PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,temporalErrorSignatures,CRUCIBLE_GUARD_DENIED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,CHECK_FIXTURE_PREREQUISITE,PLANNING_ARCHITECTURE_CHANGED} from '../contracts/temporal-evidence-signatures.ts';
 import {nativeModelArgs} from '../agents/native-model.ts';
@@ -23,6 +23,7 @@ export const invocationOptions={startToCloseTimeout:'4 hours',heartbeatTimeout:'
 
 export const replacementOptions={...invocationOptions,retry:{...invocationOptions.retry,maximumAttempts:2}};
 
+/** Only for final reviews that started before #1137: a clock around the whole review, waits and lost machines included. */
 export const finalReviewWindow='20 minutes';
 
 export const finalReviewCleanupOptions={...replacementOptions,startToCloseTimeout:'30 seconds',scheduleToCloseTimeout:'30 seconds'} as const;
@@ -133,7 +134,7 @@ export function revoke(run:TicketRun,decision:string){
 }
 
 export function ticketLedgerSection(view:LedgerView|undefined):string{
-  return view?`\n\nFindings ledger of this ticket (rulings and the latest findings; settled entries are decided):\n${view.text}\n`:'';
+  return view?LEDGER_HEADER+view.text+'\n':'';
 }
 
 export function withVerifierLedger(reviewer:Invocation,section:string):Invocation{
@@ -150,6 +151,14 @@ export function checkSuggestionTicket(review:Review|undefined){
 }
 
 export const vanishedDeveloperRuns=3;
+
+/** How many runs of a final review may end with their process, worker or machine before the owner is asked (#1137). */
+export const interruptedReviewRuns=3;
+
+/** `timeout`: Temporal's words when a step of the review never reported back. Without it the last reviewer's process ended. */
+export const interruptedReview=(timeout?:string)=>`The review was interrupted ${interruptedReviewRuns} times without a result. The last time ${timeout
+  ?`a step of it did not report back in time (${timeout}): the Factory worker or the machine was gone, or the step took too long.`
+  :'the process of the Verifier ended (a host restart, a stop, or the system ending it, for example because memory ran out).'}`;
 
 /** How many times a required check whose process vanished runs again before it counts as unavailable. */
 export const vanishedCheckRuns=2;
@@ -175,12 +184,22 @@ export const vanishedVerifierHold=(reason:string):OwnerHold=>({kind:'decision',r
     suggestions:answers([{id:'',label:'Run the review again',recommended:true,consequence:'A new Verifier reviews the same candidate; the Developer does not run again.',
       amendment:'',rerunReview:true}])}});
 
-export function vanishedDeveloperHold(run:TicketRun):OwnerHold{
+/** Names the cause when the last run could not even start. */
+export const neverStarted=(result:InvocationOutcome)=>result.launchFailure?` The last run never started: ${result.launchFailure}.`:'';
+
+export function vanishedDeveloperHold(run:TicketRun,result:InvocationOutcome):OwnerHold{
   const name=run.owner.agent?.name??'Developer';
-  return {kind:'decision',reason:`The ${name} was interrupted ${vanishedDeveloperRuns} times without a result, each time by its process ending (a host restart, a stop, or the system ending it, for example because memory ran out). Its worktree and any work in it are kept.`,
+  return {kind:'decision',reason:`The ${name} was interrupted ${vanishedDeveloperRuns} times without a result${result.launchFailure?'.':', each time by its process ending (a host restart, a stop, or the system ending it, for example because memory ran out).'}${neverStarted(result)} Its worktree and any work in it are kept.`,
     ask:{question:'Run the Developer again in its retained worktree?',why:'Each run ended before it reported a result, so no result was lost.',
       suggestions:answers([{id:'',label:'Run the Developer again',recommended:true,consequence:'A new Developer run inspects and keeps the existing work and finishes the assignment.',
         amendment:'Owner: the previous Developer runs were interrupted. Inspect and keep the existing work in the worktree, then finish the assignment.'}])}};
+}
+
+/** A Re-check of the ticket keeps a contribution's result, so it does not reach a part of that contribution. An amendment does (#1171). */
+export function innerContributionHold(hold:OwnerHold):Pick<OwnerHold,'ask'|'ownerOnly'>{
+  return {ownerOnly:true,ask:hold.ask??{question:'Run this part again?',why:'It stopped before it had a result to judge.',
+    suggestions:answers([{id:'',label:'Run the part again',recommended:true,consequence:'Its Developer checks and keeps the existing work, and what stopped runs again.',
+      amendment:'Owner: a part of this contribution stopped without a verdict. Keep the existing work and run what stopped again.'}])}};
 }
 
 export function retainInvocationModels(run:TicketRun,result:InvocationOutcome){
@@ -413,11 +432,11 @@ export function contradictedDecisionHold(run:TicketRun,id:string,cites:string):O
   return hold;
 }
 
-export function spentRepairOutcome(run:TicketRun,outcome:InvocationOutcome,repairVerification:Verification,maxRepairs:number):InvocationOutcome{
+export function spentRepairOutcome(run:TicketRun,outcome:InvocationOutcome,repairVerification:Verification,maxRepairs:number,stalled?:string):InvocationOutcome{
     const check=repairVerification.checkFailure;
     const merge=run.currentReview?.contributionLead&&repairVerification.reconciliation;
     return {...outcome,repairs:run.repairs,...completedRepairKinds(run),...completedRepairHistory(run),verification:{...repairVerification,status:'unavailable',
-      findings:[check?`Stopped after ${maxRepairs} repair rounds; the ${check.name??'required'} check still fails after the last source change. Its output follows.`
+      findings:[stalled?`Stopped repairing, because ${stalled}. The last findings follow.`:check?`Stopped after ${maxRepairs} repair rounds; the ${check.name??'required'} check still fails after the last source change. Its output follows.`
         :merge?`Stopped after ${maxRepairs} merge repair rounds. The contribution merge remains unresolved.`
         :repairVerification.reconciliation?`Stopped after ${maxRepairs} merge repair rounds. The merge with the current target remains unresolved.`
         :`Stopped after ${maxRepairs} repair rounds; the Verifier's last findings follow.`,...repairVerification.findings],
@@ -515,13 +534,23 @@ export function combineFirstPasses(reviewed:Verification,passes:(Verification|Un
   }else if(missing){
     secondOpinion=`Second opinion unavailable: ${missing} of ${passes.length} extra first-review pass${passes.length===1?'':'es'} failed twice.`;
   }
-  const extraNotes=verification.pass?completed.flatMap(pass=>pass.pass?pass.followUps??[]:[]):[];
+  const extraNotes=completed.flatMap(pass=>pass.followUps??[]);
   return {verification,...(secondOpinion?{secondOpinion}:{}),
-    ...(extraNotes.length?{followUps:[...new Set([...verification.followUps??[],...extraNotes])]}:{})};
+    ...(extraNotes.length?{followUps:[...new Set([...reviewed.followUps??[],...extraNotes])]}:{})};
+}
+
+/**
+ * Keeps what a review noted without blocking on it, and returns every note so far. A later review often passes without a word
+ * about an earlier note, which settles nothing (#1146), so the note then says where it comes from.
+ */
+export function collectReviewNotes(notes:Set<string>,latest:readonly string[]=[]):string[]{
+  const earlier=[...notes].filter(note=>!latest.includes(note));
+  for(const note of latest)notes.add(note);
+  return [...latest,...earlier.map(note=>note+earlierReview)];
 }
 
 export function verifierFailureReason(outcome:InvocationOutcome):string{
-  return outcome.failure||outcome.failureCode||(typeof outcome.exitCode==='number'? `Exit code ${outcome.exitCode}`:`Invocation ${outcome.state}`);
+  return outcome.failure||outcome.failureCode||outcome.launchFailure&&`It never started: ${outcome.launchFailure}`||(typeof outcome.exitCode==='number'? `Exit code ${outcome.exitCode}`:`Invocation ${outcome.state}`);
 }
 
 /**
@@ -674,7 +703,7 @@ export const acceptedEvidence=(key:string,lines:string[])=>lines.map(line=>`Acce
 export function planningFailure(observed: InvocationOutcome, finding: string) {
   return {
     finding: observed.failureCode === PLANNING_ARCHITECTURE_CHANGED && observed.failure
-      ? observed.failure : finding,
+      ? observed.failure : finding + (observed.launchFailure ? `. It never started: ${observed.launchFailure}` : ''),
     directory: observed.directory,
   };
 }

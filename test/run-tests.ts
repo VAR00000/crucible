@@ -16,7 +16,6 @@ import {checkLocalDependencies} from './verification-setup.ts';
 import {prepareHerdrCore} from '../src/agents/herdr-core-fixture.ts';
 import {isTemporalScenario,parseSuiteShard,runFullSuite,suiteFiles} from './full-suite.ts';
 import {verificationSlotPreload} from './verification-slot-fixture.ts';
-import {testLeaseAdmitted,testLeaseKind,withTestLease} from './test-lease.ts';
 
 if(process.platform!=='win32'&&process.platform!=='linux')throw Error('Test scratch containment requires native Windows or Linux');
 // Tests keep job records and locks out of the per-user data root. One directory for all runs, so that a later run
@@ -64,19 +63,18 @@ if(options[0]==='--reap'){
   const herdrCore=await prepareHerdrCore(root);
   if(herdrCore)process.env.HERDR_CORE_PATH=herdrCore;
   if(affected&&(!files.length||args[0]!=='--'))throw Error('Expected --affected -- followed by test files');
-  process.exitCode=await withTestLease(testLeaseKind(atRoot&&!files.length,files.map(file=>resolve(file))),async suiteLease=>{
-   if(suiteLease&&process.env.HERDR_FACTORY_TEST_SUITE_LEASE&&process.connected)process.send?.(testLeaseAdmitted);
+  process.exitCode=await (async()=>{
    const reclaimed=await reap();
    if(reclaimed.removed.length)console.log(formatScratchCleanup(reclaimed));
    if(affected||full)return runFullSuite(root,{fast,passThrough:affected?[]:args,selectedFiles:affected?files:undefined,
-    shard,suiteLease,retryFailed:retryFailed||undefined});
+    shard,retryFailed:retryFailed||undefined});
    const focusedFiles=files.length?files.map(file=>relative(root,resolve(file)).replaceAll('\\','/')):suiteFiles(root,true);
    const managedTemporal=process.env.HERDR_FACTORY_TEST_SUITE_CHILD!=='1'&&focusedFiles.some(isTemporalScenario);
    if(retryFailed||managedTemporal){
-    return runFullSuite(root,{focusedFiles:[...new Set(focusedFiles)],passThrough:nodeOptions,suiteLease,retryFailed});
+    return runFullSuite(root,{focusedFiles:[...new Set(focusedFiles)],passThrough:nodeOptions,retryFailed});
    }
    return runFocused();
-  });
+  })();
  }finally{
   for(const [index,file] of manifests.entries())if(!existsSync(file)||!readFileSync(file).equals(before[index]!)){
    console.error(`Tests changed the repository manifest ${file}. Keep npm installs inside their fixtures.`);
@@ -101,8 +99,7 @@ const env:NodeJS.ProcessEnv={...process.env,TEMP:run.temporary,TMP:run.temporary
  XDG_CONFIG_HOME:join(run.temporary,'core-config'),
  // Off Windows, per-user installs such as Codebase Memory live under the XDG data home.
  ...(process.platform==='win32'?{}:{XDG_DATA_HOME:join(run.temporary,'data-home'),XDG_RUNTIME_DIR:coreRuntime})};
-for(const name of ['NODE_TEST_CONTEXT','HERDR_FACTORY_TEST_HARNESS','HC_SOCKET','HC_TERMINAL_ID','SSH_CONNECTION','SSH_CLIENT','SSH_TTY',
- 'CRUCIBLE_LEASE_ID','HERDR_FACTORY_TEST_SUITE_LEASE'])delete env[name];
+for(const name of ['NODE_TEST_CONTEXT','HERDR_FACTORY_TEST_HARNESS','HC_SOCKET','HC_TERMINAL_ID','SSH_CONNECTION','SSH_CLIENT','SSH_TTY'])delete env[name];
 const inheritedPreload=env.HERDR_FACTORY_TEST_VERIFICATION_PRELOAD;
 if(inheritedPreload&&env.NODE_OPTIONS)env.NODE_OPTIONS=env.NODE_OPTIONS.replace(inheritedPreload,'').trim();
 delete env.HERDR_FACTORY_TEST_VERIFICATION_PRELOAD;

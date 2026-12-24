@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {registerHooks} from 'node:module';
 import * as preflight from '../src/agents/backend-preflight.ts';
-import {validateBackendModels,validateBackendStartup,validateCodexStartup,assertQualifiedBackendVersion,type BackendCatalog} from '../src/agents/backend-preflight.ts';
+import {validateBackendModels,validateBackendStartup,assertQualifiedBackendVersion,type BackendCatalog} from '../src/agents/backend-preflight.ts';
 import type {BackendConfiguration} from '../src/agents/backend-config.ts';
 import {claudeCatalogFrom} from '../src/agents/claude-catalog.ts';
 
@@ -12,7 +12,7 @@ test('startup accepts untested versions but rejects missing, foreign or blocked 
  const binding={cli:'codex',model:'m',reasoning:'low'} as const;
  const configuration:BackendConfiguration={version:1,roles:{orchestrator:binding,developer:binding,verifier:binding}};
  const catalog:BackendCatalog={cli:'codex',version:'0.166.0',authenticated:true,models:[{id:'m',enabled:true,reasoning:['low']}],
-  startup:{cwd:process.cwd(),hookReviews:0,hookErrors:0,factoryBridgeEnabled:true,...{factoryBridgeMissingTools:[]}}};
+  startup:{cwd:process.cwd(),hookReviews:0,hookErrors:0}};
  validateBackendStartup(configuration,[catalog],process.cwd());
  validateBackendStartup(configuration,[{...catalog,version:'0.167.0'}],process.cwd());
  for(const invalid of [
@@ -20,19 +20,7 @@ test('startup accepts untested versions but rejects missing, foreign or blocked 
   {...catalog,startup:{cwd:'C:/missing-foreign-factory-cwd',hookReviews:0,hookErrors:0}},
   {...catalog,startup:{...catalog.startup!,hookReviews:1}},
   {...catalog,startup:{...catalog.startup!,hookErrors:1}},
-  {...catalog,startup:{...catalog.startup!,factoryBridgeEnabled:undefined}},
-  {...catalog,startup:{...catalog.startup!,...{factoryBridgeMissingTools:['factory-answer']}}},
- ])assert.throws(()=>validateBackendStartup(configuration,[invalid],process.cwd()),/qualified|hook|scope|bridge/i);
-});
-
-test('a disabled required Codex foreground bridge rejects startup rather than broadening native policy',()=>{
- const binding={cli:'codex',model:'m',reasoning:'low'} as const;
- const configuration:BackendConfiguration={version:1,roles:{orchestrator:binding,developer:binding,verifier:binding}};
- const catalog:BackendCatalog={cli:'codex',version:'0.166.0',authenticated:true,models:[{id:'m',enabled:true,reasoning:['low']}],
-  startup:{cwd:process.cwd(),hookReviews:0,hookErrors:0,...{factoryBridgeEnabled:false}}};
- assert.throws(()=>validateBackendStartup(configuration,[catalog],process.cwd()),/factory.*bridge.*disabled/i);
- assert.doesNotThrow(()=>validateCodexStartup(catalog,process.cwd(),false));
- assert.throws(()=>validateCodexStartup({...catalog,startup:{...catalog.startup!,hookReviews:1}},process.cwd(),false),/provider review/);
+ ])assert.throws(()=>validateBackendStartup(configuration,[invalid],process.cwd()),/qualified|hook|scope/i);
 });
 
 test('preflight rejects unsupported provider-specific model and effort without substituting a choice',()=>{

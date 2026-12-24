@@ -48,7 +48,7 @@ export function recordBackendRebind(spec:Spec,selection:BackendSelection|undefin
  const rebind=backendRebind(spec,selection);
  if(!rebind){if(existsSync(file))throw Error('A retained backend rebinding no longer matches the current selection; restart through the supported cutover');return;}
  mkdirSync(spec.directory,{recursive:true});
- writeFileSync(file+'.tmp',JSON.stringify(rebind));renameSync(file+'.tmp',file);
+ writeFileSync(file+'.tmp',JSON.stringify(rebind),{flush:true});renameSync(file+'.tmp',file);
  return rebind;
 }
 

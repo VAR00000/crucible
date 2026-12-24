@@ -30,9 +30,8 @@ for(const width of [390,1440])test(`Superagent page shows state read-only, and t
       .filter(node=>node.nodeType===Node.TEXT_NODE).map(node=>node.textContent?.trim()).filter(Boolean));
     assert.deepEqual(bareText,[]);
     await page.getByRole('navigation',{name:'Pages'}).getByRole('link',{name:'Superagent'}).waitFor({timeout:5000});
-    await section.getByText('Listening',{exact:true}).waitFor();
-    await section.getByText('Not listening',{exact:true}).waitFor();
-    await section.getByText('Wakes automatically',{exact:true}).waitFor();
+    for(const state of ['Listening','Not listening','Wakes automatically'])
+      await section.locator(`[data-reach="${state}"]`).waitFor();
     if(width<1024){
       // The page keeps the same side margins as the other pages on a phone (#677).
       for(const box of [await page.locator('#superagent-title').boundingBox(),await page.locator('.superagent-detector').boundingBox(),
@@ -434,6 +433,14 @@ for(const width of [1440,390])test(`the Superagent panel answers who answers for
     assert.equal(await panel.locator('button, input, select, textarea').count(),0,'the panel only reads');
     assert.equal(await overflow(page),0);
     await shot(page,`superagent-panel-${width}`);
+    // A superagent that only listens has no chat to answer in, so it does not read "Connected" beside "No chat connected" (#1123).
+    lookout.chat=undefined;lookout.superagent!.listening=true;lookout.reach=superagentReach(lookout);
+    writeFileSync(fixture,JSON.stringify(snapshot));
+    await nextDashboardPoll(page);
+    await row.getByText('No chat connected',{exact:true}).waitFor();
+    await row.getByText('Listening',{exact:true}).waitFor();
+    await panel.getByText('Superagent: connected.',{exact:true}).waitFor();
+    assert.equal(await row.getByText('Connected',{exact:true}).count(),0);
     // Down: no superagent is connected. The one line moves to the top of the main page, above everything else.
     for(const entry of snapshot.superagent!.registrations){
       entry.chat=undefined;entry.superagent!.listening=false;delete entry.superagent!.waking;entry.reach=superagentReach(entry);

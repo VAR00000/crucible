@@ -137,7 +137,8 @@ function readScope(text:string):{rule:string;scope?:string[];bad?:string}{
 
 /** The numbered rules of a checkout's ARCHITECTURE.md by name: the bold title, or the start of a rule without one. */
 export const numberedRules=(repo:string)=>ruleNames(readMarkdown(join(repo,'ARCHITECTURE.md'))??'');
-export const ruleNames=(markdown:string)=>documentInvariants(markdown).invariants
+export const ruleNames=(markdown:string)=>namedRules(documentInvariants(markdown).invariants);
+export const namedRules=(invariants:readonly Pick<Invariant,'index'|'rule'>[])=>invariants
   .map(({index,rule})=>({index,name:/^\*\*[^*]+\*\*/.exec(rule)?.[0]??rule.slice(0,120)}));
 
 /**

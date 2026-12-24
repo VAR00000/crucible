@@ -5,14 +5,11 @@ import {DatabaseSync} from 'node:sqlite';
 import {realpathSync} from 'node:fs';
 import {join} from 'node:path';
 import {GitDelivery} from '../project/git.ts';
-import {admit,nextState,schedulerLimits} from '../runtime/parallelism.ts';
-import {sampleMachine} from '../runtime/machine-probe.ts';
+import {admit,schedulerLimits} from '../runtime/parallelism.ts';
+import {recordSlotWait,sampleMachine,schedulerState} from '../runtime/machine-probe.ts';
 import {notifySlotChange} from './goal-admission.ts';
-import {MachineLeases} from '../runtime/machine-leases.ts';
-import {machineLeasesEnabled} from '../runtime/machine-lease-settings.ts';
 import {beginPublication,retryPublicationLock,sweepClosedPublication} from './publication-sweep.mjs';
 
-let state;
 const lockWaitMs=2000;
 const writeSlots=(database,operation)=>retryPublicationLock(database,operation,undefined,lockWaitMs);
 
@@ -27,8 +24,9 @@ async function dispatchDatabase(repo){
   }catch(error){database.close();throw error;}
 }
 
-/** Admits one invocation of `kind` for `ticket`, or says why it waits. `stale(owner)` clears rows of closed workflows. */
-export async function admitDispatch({repo,owner,kind,ticket,parallelism,sample,stale,maxRemote,client}){
+/** Admits one invocation of `kind` for `ticket`, or says why it waits. `stale(owner)` clears rows of closed workflows;
+ * `state` is the directory where the dashboard reads which tickets wait. */
+export async function admitDispatch({repo,owner,kind,ticket,parallelism,sample,stale,maxRemote,client,state}){
   const database=await dispatchDatabase(repo);
   try{
     await sweepClosedPublication(database,client);
@@ -46,19 +44,20 @@ export async function admitDispatch({repo,owner,kind,ticket,parallelism,sample,s
         const admitted=count("SELECT COUNT(*) count FROM dispatch_slots WHERE kind='remote'")<maxRemote;
         if(admitted)database.prepare('INSERT INTO dispatch_slots(owner,kind,ticket,at) VALUES (?,?,?,?)').run(owner,kind,ticket,Date.now());
         database.exec('COMMIT');
+        if(admitted&&state)recordSlotWait(state,ticket,undefined);
         return {admitted};
       }
       sample??=sampleMachine();
       const load={tickets:count("SELECT COUNT(DISTINCT ticket) count FROM dispatch_slots WHERE kind!='remote'"),agents:count("SELECT COUNT(*) count FROM dispatch_slots WHERE kind='agent'"),
         local:count("SELECT COUNT(*) count FROM dispatch_slots WHERE kind='local'")};
-      if(machineLeasesEnabled())load.leases=new MachineLeases().load();
-      state=nextState(state,sample,load);
-      const limits=schedulerLimits(parallelism,sample,load,state);
+      const limits=schedulerLimits(parallelism,sample,load,schedulerState(sample));
       let decision=admit(kind,limits,load);
       if(decision.admitted&&kind==='agent'&&count("SELECT COUNT(*) count FROM dispatch_slots WHERE kind='agent' AND ticket=?",ticket)>=limits.agentsPerTicket)
         decision={admitted:false,reason:`queued: machine limit (${limits.agentsPerTicket} agent${limits.agentsPerTicket===1?'':'s'} per ticket)`};
       if(decision.admitted)database.prepare('INSERT INTO dispatch_slots(owner,kind,ticket,at) VALUES (?,?,?,?)').run(owner,kind,ticket,Date.now());
+      const working=count('SELECT COUNT(*) count FROM dispatch_slots WHERE ticket=?',ticket)>0;
       database.exec('COMMIT');
+      if(state)recordSlotWait(state,ticket,working?undefined:decision.reason?.replace(/^queued: /,''));
       return decision;
     }catch(error){if(database.isTransaction)database.exec('ROLLBACK');throw error;}
   }finally{database.close();}

@@ -74,7 +74,6 @@ export const commandAuthority:Readonly<Record<string,CommandAuthority>>={
   intake:{permission:'start',ownerProject:true,does:'Starts a request; under owner authority also continues or retries one.',effects:'Starting work may record the identity\'s chat as unreachable and warn that it cannot be reached.',skill:intake},
   submit:{permission:'start',ownerProject:true,does:'Starts a settled brief.',effects:'Starting work may record the identity\'s chat as unreachable and warn that it cannot be reached.',skill:commands},
   delegate:{ownerProject:true,does:'Starts a settled draft (Start on Needs you).',effects:'Starting work may record the identity\'s chat as unreachable and warn that it cannot be reached.',skill:commands},
-  send:{ownerProject:true,does:'Asks the goal\'s live Orchestrator.',skill:commands},
   'superagent answer':{permission:'answer',does:'Answers a Needs you item with a decision file: an offered answer, a ruling, or a way out (a `recheck` answer needs permission `recheck` instead of `answer`; `retry` and `continue-dependants` need owner authority).',skill:holds},
   recheck:{permission:'recheck',ownerProject:true,does:'Re-checks a goal or outcome.',skill:holds},
   run:{permission:'restart',ownerProject:true,does:'Restarts a goal\'s worker; under owner authority `--intake` also starts a settled plan that was never started.',effects:'Starting a plan may record the identity\'s chat as unreachable and warn that it cannot be reached.',skill:commands},
@@ -89,7 +88,6 @@ export const commandAuthority:Readonly<Record<string,CommandAuthority>>={
   'continue-dependants':{ownerProject:true,does:'Lets dependent goals continue.',skill:commands},
   pause:{permission:'pause',ownerProject:true,notice:true,does:'With `--intake`: pauses a goal. Without: pauses the whole Factory (owner authority for all projects).',skill:operate},
   resume:{permission:'resume',ownerProject:true,notice:true,does:'With `--intake`: resumes a goal. Without: resumes the whole Factory (owner authority for all projects).',skill:operate},
-  'promote-lesson':{does:'Promotes a lesson into the project\'s house rules.',skill:operate},
   // Projects and the installation.
   'project archive':{ownerProject:true,does:'Archives a project.',skill:operate},
   'project unarchive':{ownerProject:true,does:'Unarchives a project.',skill:operate},

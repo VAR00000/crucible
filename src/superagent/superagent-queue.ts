@@ -66,7 +66,14 @@ export type SuperagentEventView={event:WatchEvent;status:'pending'|'claimed'|'ha
 export type SuperagentSnapshot={detectorHeartbeat:string|null;/** When the server computed every registration's `reach` (#928): the page shows its age and never presents an old answer as current. */reachCheckedAt?:string;/** The server's own time when it sent the snapshot, so the page never compares the server's clock with its own (#928). */reachServedAt?:string;registrations:SuperagentRegistration[];schedules:SuperagentSchedule[];
   events:SuperagentEventView[];log:SuperagentAction[];/** With a windowed log (#926): how many rows the log holds and the newest id. */logTotal?:number;logHead?:number|null;/** The newest result per event over the whole log. */outcomes?:Record<string,string>;/** Each actor's newest decisions and changes over the whole log (#978). */recentActions?:Record<string,SuperagentAction[]>;answers?:SuperagentAction[];/** Owner warnings the queue raises itself (self-approvals, public #67). */notices?:string[];permissions?:readonly SuperagentPermission[]};
 export type SuperagentEscalation=(event:WatchEvent,superagent:string,reason:string,now:number)=>void;
-const pickupMissed='Pick-up deadline missed.';
+const pickupMissed='Pick-up deadline missed.',handlingMissed='Handling deadline missed.';
+/** An escalation that no one raised: the hold's deadline passed. */
+export const deadlineMissed=(reason:string|null)=>reason===pickupMissed||reason===handlingMissed;
+/**
+ * A connected chat can take a message and never act on it: its model hits a usage limit, or its connection drops. A hold it was sent and
+ * did nothing about is sent again after this long, then after twice as long each time, up to the longest wait (#1110).
+ */
+export const chatReminderMs=15*60_000,chatReminderLongestMs=4*3_600_000;
 /** How the action log names a claim's session run: a fingerprint, so the log never holds the chat's session-derived run itself (#76 review). */
 const sessionRunRecord=(run:string)=>'Session run '+createHash('sha256').update(run).digest('hex').slice(0,16);
 /** The action log entry and identity an owner-authority notice banner reports (#929), from the banner's detail line. */
@@ -79,9 +86,6 @@ export function ownerActNotice(detail:unknown){
  * action is already the owner's record on the dashboard until they mark it handled. Neither asks the owner for a decision.
  */
 const routineEvent=(event:WatchEvent)=>event.kind==='idle'||event.kind==='banner'&&!!ownerActNotice(event.detail);
-export class SuperagentPickupExpired extends Error {
-  constructor(){super(pickupMissed+' The hold was escalated to the owner.');}
-}
 export type {Decision};
 
 type Row={name:string;tool:SuperagentTool;created:number;token_hash:string;credential:string;skill:string|null;skill_digest:string|null;
@@ -253,7 +257,7 @@ export function initializeSuperagentSchema(db:DatabaseSync){
     );
     CREATE TABLE IF NOT EXISTS watch_superagent_chat_sent (
       name TEXT REFERENCES watch_superagent_chats(name) ON DELETE CASCADE,
-      seq INTEGER REFERENCES watch_events(seq) ON DELETE CASCADE, PRIMARY KEY(name,seq)
+      seq INTEGER REFERENCES watch_events(seq) ON DELETE CASCADE, remind_at INTEGER, reminders INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(name,seq)
     );
     CREATE TABLE IF NOT EXISTS watch_superagent_chat_filtered (
       name TEXT REFERENCES watch_superagent_chats(name) ON DELETE CASCADE,
@@ -329,6 +333,10 @@ export function initializeSuperagentSchema(db:DatabaseSync){
   // How to start the chat again after Herdr lost its terminal (ReopenRecord in watch-queue.ts, #1063).
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='reopen'").get())
     db.exec('ALTER TABLE watch_superagent_chats ADD COLUMN reopen TEXT');
+  // When to send a hold again that the chat was sent and has not acted on; empty once it has (#1110).
+  if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chat_sent') WHERE name='remind_at'").get())
+    db.exec(`ALTER TABLE watch_superagent_chat_sent ADD COLUMN remind_at INTEGER;
+      ALTER TABLE watch_superagent_chat_sent ADD COLUMN reminders INTEGER NOT NULL DEFAULT 0;`);
   // The newest event when this chat connected: a later event in its scope that never reached it is a missed delivery (public #83).
   // A chat connected before this column existed counts from its first send, so a gap its cursor skipped since then still shows.
   if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_chats') WHERE name='connected_through'").get())
@@ -954,7 +962,9 @@ export class SuperagentQueue {
       const covered=Number(this.metaValue('resume-covered:'+actor.name)??NaN);
       const previous=recorded!=null&&Number.isFinite(covered)?Math.max(Number(recorded),covered):recorded;
       if(previous!=null&&now-Number(previous)>listenerAwayMs){
-        this.setMetaValue('resume-since:'+actor.name,Number(previous));
+        // A boot or an update that the chat still has to hear of keeps its start when that is earlier.
+        this.setMetaValue('resume-since:'+actor.name,this.metaValue('resume-boot:'+actor.name)===undefined?Number(previous):
+          Math.min(Number(previous),this.resumeSince(actor.name)));
         // Silence between commands is not absence: the one catch-up message waits for a recorded Factory downtime, or for the chat to
         // be unreachable or connect again (see noteChatReturn and noteChatAway).
         this.setMetaValue('resume-gap:'+actor.name,now);
@@ -1103,8 +1113,10 @@ export class SuperagentQueue {
     const bindings={$name:name};
     this.db.prepare(`DELETE FROM watch_pending_holds WHERE name=$name
       AND seq IN (SELECT e.seq FROM watch_events e WHERE NOT (${openSuperagentEvent}))`).run(bindings);
+    // A parked question is not open for an offer now. It keeps its delivery, so that it returns when its time comes (#1152).
     this.db.prepare(`DELETE FROM watch_superagent_deliveries WHERE name=$name AND offered_run IS NULL
-      AND seq IN (SELECT e.seq FROM watch_events e WHERE NOT (${openSuperagentEvent}))`).run(bindings);
+      AND seq IN (SELECT e.seq FROM watch_events e WHERE NOT (${openSuperagentEvent}))
+      AND seq NOT IN (SELECT seq FROM watch_superagent_work WHERE deferred_at IS NOT NULL AND handled IS NULL)`).run(bindings);
     this.db.prepare(`UPDATE watch_superagent_deliveries SET pickup=max(pickup,?) WHERE name=?`).run(pickup,name);
     const holds=this.db.prepare(`SELECT e.seq FROM watch_open_holds h JOIN watch_events e USING(seq)
       JOIN watch_registrations r ON r.name=$name
@@ -1273,6 +1285,7 @@ export class SuperagentQueue {
       this.clearClaim(seq);
       const record=this.append({superagent:by,event:id,action:'superagent answer',decision:way,reason,result:'handled',...delegated?{authority:'owner' as const}:{}},now);
       this.recordResolution(seq,event,work,record,now);
+      closeHandledWatchWarning(this.db,id,now,true);
     });
   }
 
@@ -1331,7 +1344,6 @@ export class SuperagentQueue {
       if(!work)throw Error('This event is read-only.');
       if(this.paused(actor.name))throw Error('The owner paused this superagent.');
       if(work.handled!=null&&!this.pendingDecision(work,now))throw Error('This event was already handled.');
-      if(ownerNotice(event.kind)&&work.handling_due==null&&work.escalation===pickupMissed)throw new SuperagentPickupExpired();
       const current=this.liveClaim(work,now);
       if(current){
         if(current.claim_name!==actor.name||current.claim_run!==actor.run)throw this.claimConflict(current);
@@ -1374,11 +1386,11 @@ export class SuperagentQueue {
   /**
    * A claim this session made whose lease ran out while nobody else claimed the event is renewed for it, as a new claim would be: a
    * chat that claimed minutes ago completes or answers from any of its shells, which share its run (#76). Another session of the same
-   * identity (another chat, an automatic wake) is not this session. An escalated, handled or deferred event, a pending decision, a
-   * paused identity, or a claim released on purpose is not renewed.
+   * identity (another chat, an automatic wake) is not this session. A handled or deferred event, one that was
+   * escalated on purpose, a pending decision, a paused identity, or a claim released on purpose is not renewed.
    */
   private renewLapsedClaim(work:Work,actor:SuperagentActor,now:number){
-    if(work.handled!=null||work.escalated!=null||work.deferred_at!=null||work.intent||work.attempt||this.paused(actor.name))return false;
+    if(work.handled!=null||work.escalated!=null&&!deadlineMissed(work.escalation)||work.deferred_at!=null||work.intent||work.attempt||this.paused(actor.name))return false;
     if(work.claim_name!==null&&(work.claim_name!==actor.name||work.claim_run!==actor.run||this.liveClaim(work,now)))return false;
     const event=this.db.prepare('SELECT id,kind FROM watch_events WHERE seq=?').get(work.seq)!,id=String(event.id);
     if(work.claim_name===null){
@@ -1729,6 +1741,7 @@ export class SuperagentQueue {
     const result=this.db.prepare(`INSERT INTO watch_superagent_log(superagent,generation,body,bytes)
       VALUES (?,(SELECT credential FROM watch_superagents WHERE name=?),?,?)`)
       .run(record.superagent,record.superagent,body,Buffer.byteLength(body));
+    if(record.event)this.settleChatReminders(record.superagent,record.event);
     this.db.prepare(`DELETE FROM watch_superagent_log WHERE id IN (SELECT id FROM (
       SELECT id,row_number() OVER (ORDER BY id DESC) n,sum(bytes) OVER (ORDER BY id DESC) bytes FROM watch_superagent_log)
       WHERE n>? OR bytes>?)`).run(retentionCount,retentionBytes);
@@ -1819,10 +1832,15 @@ export class SuperagentQueue {
 
   /** Whether the identity came back from a gap and has not yet been sent its one catch-up message. */
   resumePending(name:string){return this.metaValue('resume-pending:'+name)!==undefined;}
-  /** The catch-up was sent or read: it covers every absence up to now, so the chat's next heartbeat or reconnect cannot ask for it again (#905). */
-  clearResumePending(name:string,now=Date.now()){
-    this.db.prepare('DELETE FROM watch_meta WHERE key IN (?,?,?)').run('resume-pending:'+name,'resume-gap:'+name,'resume-boot:'+name);
-    this.setMetaValue('resume-covered:'+name,Math.max(now,Number(this.metaValue('resume-covered:'+name)??0)));
+  /**
+   * The catch-up written at `at` was sent or read: it covers every absence up to then, so the chat's next heartbeat or reconnect cannot ask
+   * for it again (#905). A boot or an update noted while it was on its way still owes the chat a digest, which starts where this one ended.
+   */
+  clearResumePending(name:string,at=Date.now()){
+    if(Number(this.metaValue('resume-boot:'+name)??0)>at)this.setMetaValue('resume-since:'+name,Math.max(at,this.resumeSince(name)));
+    else this.db.prepare('DELETE FROM watch_meta WHERE key IN (?,?)').run('resume-pending:'+name,'resume-boot:'+name);
+    this.clearResumeGap(name);
+    this.setMetaValue('resume-covered:'+name,Math.max(at,Number(this.metaValue('resume-covered:'+name)??0)));
   }
   /** When a sent or read digest last covered this identity's absences, if one ever did. */
   resumeCovered(name:string):number|undefined{
@@ -1836,6 +1854,39 @@ export class SuperagentQueue {
     this.noteChatAway(name,since,now);
     this.setMetaValue('resume-boot:'+name,now);
   }
+  /** An applied update owes the chat its digest, which starts no later than the update, so the digest names it (#1143). */
+  noteUpdate(name:string,at:number,now:number){
+    this.noteBoot(name,at,now);
+    if(Number(this.metaValue('resume-since:'+name))>at)this.setMetaValue('resume-since:'+name,at);
+  }
+
+  /** The chat was sent this event, or was told that its deadline passed: a hold is repeated from now on until the chat acts on it (#1110). */
+  remindChat(name:string,event:string,now:number){
+    this.db.prepare(`UPDATE watch_superagent_chat_sent SET remind_at=?,reminders=0 WHERE name=? AND seq=(
+      SELECT seq FROM watch_events WHERE id=? AND kind IN ${ownerNoticeKinds})`).run(now+chatReminderMs,name,event);
+  }
+  /** The chat acted on the hold or on its escalation, or read everything that waits (no event): nothing it was sent is lost. */
+  settleChatReminders(name:string,event?:string){
+    this.db.prepare(`UPDATE watch_superagent_chat_sent SET remind_at=NULL WHERE name=?1 AND remind_at IS NOT NULL AND (?2 IS NULL OR seq IN (
+      SELECT seq FROM watch_events WHERE id=?2 OR id=(SELECT json_extract(body,'$.relatedEvent') FROM watch_events WHERE id=?2)))`).run(name,event??null);
+  }
+  /** The chat was sent a digest of everything that waits, so each reminder starts its wait again; `reminded` makes the next one longer. */
+  postponeChatReminders(name:string,now:number,reminded:boolean){
+    this.db.prepare(`UPDATE watch_superagent_chat_sent SET reminders=reminders+?1,remind_at=?2+min(?3*(1<<min(reminders+?1,10)),?4)
+      WHERE name=?5 AND remind_at IS NOT NULL`).run(Number(reminded),now,chatReminderMs,chatReminderLongestMs,name);
+  }
+  /**
+   * The holds the chat was sent that still wait and that it has not acted on, once one of them is due. A chat at work gets none, because it
+   * runs commands and so reads its messages, except for a hold whose deferral ended (`remind_at` 0): that is news to it.
+   */
+  chatReminders(name:string,now:number){
+    const rows=this.db.prepare(`SELECT e.id,e.goal,s.remind_at FROM watch_superagent_chat_sent s JOIN watch_superagents a USING(name)
+      JOIN watch_superagent_deliveries d USING(name,seq) JOIN watch_events e USING(seq) LEFT JOIN watch_superagent_work w USING(seq)
+      WHERE s.name=? AND s.remind_at IS NOT NULL AND (s.remind_at=0 OR a.heartbeat IS NULL OR a.heartbeat<=?)
+      AND ${superagentEventOpen('s.name')} AND (w.claim_name IS NULL OR w.lease_until<=?) ORDER BY e.seq`).all(name,now-chatReminderMs,now);
+    return rows.some(row=>Number(row.remind_at)<=now)?rows.map(row=>({event:String(row.id),goal:row.goal as string|null})):[];
+  }
+
   /** A message that reached the chat ends the silence that preceded it; a later reconnect is not a resume because of it (review M4). */
   clearResumeGap(name:string){this.db.prepare('DELETE FROM watch_meta WHERE key=?').run('resume-gap:'+name);}
   /** A chat that connects after a silence longer than the away threshold is the identity coming back: it gets the one catch-up message. */
@@ -1939,7 +1990,7 @@ export class SuperagentQueue {
         if(!recipient)return;
       }
       this.markEscalated(seq,event,String(row.handling_name??recipient??'owner'),
-        row.handling_due==null?pickupMissed:'Handling deadline missed.',now);
+        row.handling_due==null?pickupMissed:handlingMissed,now);
     };
     if(this.db.isTransaction)settle();
     else this.transact(settle);
@@ -1969,6 +2020,8 @@ export class SuperagentQueue {
     this.db.prepare(`UPDATE watch_events SET owner_pickup_due=(SELECT min(pickup) FROM watch_superagent_deliveries WHERE seq=watch_events.seq)
       WHERE seq=? AND owner_pickup_due IS NOT NULL AND owner_escalation IS NULL`).run(seq);
     this.db.prepare(`INSERT OR IGNORE INTO watch_pending_holds(name,seq) SELECT name,seq FROM watch_superagent_deliveries WHERE seq=?`).run(seq);
+    // A chat gets each event once, so the hold comes back to it as a reminder.
+    this.db.prepare('UPDATE watch_superagent_chat_sent SET remind_at=0,reminders=0 WHERE seq=?').run(seq);
     const reason=goal===undefined?'The deferral time passed.':`Goal ${goal} ended.`;
     this.append({superagent:'system',event:String(event.id),action:'resume deferred hold',reason:work.deferred_reason??undefined,
       decision:reason,result:'ok'},now);
@@ -2023,10 +2076,12 @@ export class SuperagentQueue {
   escalateHold(id:string,actor:SuperagentActor,reason:string,now:number){
     this.withWork(id,actor,now,({seq,event,work})=>{
       if(!ownerNotice(event.kind)||work?.handled!=null)throw Error('Choose an open owner hold to escalate.');
-      if(work?.escalated!=null)return;
+      if(work?.escalated!=null&&!deadlineMissed(work.escalation))return;
       this.requireClaim(work,actor,now);
       if(work?.attempt)throw Error('Wait for the submitted decision before escalating this hold.');
       this.clearClaim(seq);
+      // The owner knows that the deadline passed; the same escalation now says what they decide (#1144).
+      this.db.prepare('UPDATE watch_superagent_work SET escalated=NULL WHERE seq=?').run(seq);
       this.markEscalated(seq,event,actor.name,reason,now,actor.name);
     });
   }

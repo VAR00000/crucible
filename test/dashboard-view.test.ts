@@ -47,7 +47,7 @@ test('a project summary counts only the current goals and tickets',()=>{
   assert.equal(block.line,'1 goal · 2 tickets in progress · 3 waiting · nothing needs you');
   assert.equal(block.tickets,16);
   assert.equal(projectGraph(snapshot,block.id).counts.find(item=>item.kind==='done')?.count,11);
-  assert.equal(block.details,'Parallelism auto: 1 agent, 0 checks running · 1 queued (CPU 95%)','the counts stand in the graph');
+  assert.equal(block.details,'Parallelism auto: 1 ticket running · 1 queued (CPU 95%)','the counts stand in the graph');
   const current = snapshot.running[0]!;
   assert.equal(figure(current,now),'0 of 5 delivered · 3 waiting for #101, #102');
   assert.equal(figure(current,now,true),'0 of 5 delivered');
@@ -1014,4 +1014,20 @@ test('Needs you says no chat is connected only when superagent state was read',a
   assert.deepEqual(answerWhere(build,needChats(unread)),{chat:'unknown',text:'Answer in your superagent chat.'});
   assert.deepEqual(needChats(none),[]);
   assert.match((answerWhere(build,needChats(none)) as {text:string}).text,/^No superagent chat connected\. Connect one from your chat with crucible superagent connect/);
+  assert.match((answerWhere(build,[],['service','side','service']) as {text:string}).text,/^No superagent chat connected for service or side\. Connect one/);
+  assert.deepEqual(answerWhere(build,[],['service'],true),{chat:'none',text:'No superagent chat connected for service.'});
+});
+
+test('rows of projects with different superagent chats each say where they are answered (#1123)',async ()=>{
+  const {answerPlaces} = await import('../tools/dashboard/view.js');
+  const row = (projectName:string,...sessions:string[]) => ({projectName,goal:{need:{kind:'question',chats:sessions.map(session=>({tool:'claude',session}))}}});
+  const chats = (session:string) => [{tool:'claude',session}];
+  const paused = {projectName:'tool',goal:{}}, unread = {projectName:'tool',goal:{need:{kind:'question'}}};
+  assert.deepEqual(answerPlaces([row('day','scout'),row('service')]),
+    {rows:[{chats:chats('scout'),projects:['day']},{chats:[],projects:['service']}]});
+  // One chat for them all, or none for any of them, is said once. A row that asks nothing does not count.
+  assert.deepEqual(answerPlaces([row('day','scout'),row('side','scout'),paused]),{shared:{chats:chats('scout'),projects:['day','side']},rows:[]});
+  assert.deepEqual(answerPlaces([row('service'),row('side')]),{shared:{chats:[],projects:['service','side']},rows:[]});
+  assert.deepEqual(answerPlaces([unread]),{shared:{chats:undefined,projects:[]},rows:[]});
+  assert.deepEqual(answerPlaces([]),{rows:[]});
 });

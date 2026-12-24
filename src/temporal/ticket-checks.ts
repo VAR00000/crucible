@@ -1,19 +1,25 @@
 // Required check runs of a ticket attempt and after its review (#971).
 import type {LoopController} from '../work/loop-controller.ts';
 import type {Invocation} from '../agents/herdr.ts';
-import type {StartAssignmentChild,CheckReuse,ObserveStage,CheckRetry,Review,CheckObservation,Verification,InvocationOutcome} from './invocation-types.ts';
-import {derivedArtifactDirectory,deliverySuiteSpec,vanishedRole,vanishedCheckRuns,repairableCheckFailure,isEnvironmentalCheckFailure} from './ticket-decisions.ts';
+import type {StartAssignmentChild,CheckReuse,ObserveStage,CheckRetry,Review,CheckObservation,Verification,InvocationOutcome,TicketRun} from './invocation-types.ts';
+import {derivedArtifactDirectory,observedFailedCheck,observeStage,deliverySuiteSpec,vanishedRole,vanishedCheckRuns,repairableCheckFailure,isEnvironmentalCheckFailure} from './ticket-decisions.ts';
 import {checksForStage,checkQueueInvocation,inCheckCheckout,checkLocation} from '../checks/check-stages.ts';
 import {uuid4,workflowInfo,CancellationScope,isCancellation,ChildWorkflowFailure,ActivityFailure,sleep,patched} from '@temporalio/workflow';
 import {retiredPatch} from './retired-patches.ts';
 import {assessment,peerProbe} from './invocation-activities.ts';
 import type {TemporalLifecycleEvent} from '../work/temporal-workflow-reports.ts';
-import {runAssignmentChild} from './invocation-workflow.ts';
+import {runAssignmentChild,startNested} from './invocation-workflow.ts';
 import {decidedPatch} from './ticket-run-steps.ts';
+import {waitAtPauseBoundary} from './invocation-control.ts';
+import {certainFailure,sameFailure} from '../work/repair-progress.ts';
 import {legacyBusyCheckOutput,busyCheckOutput,busyCheckEndpoint,checkEnvironment,ENVIRONMENT_UNAVAILABLE_EXIT,environmentUnavailableOutput,escapedDefectNote,escapedDefectSuggestion} from '../checks/check-resource-output.ts';
 import {DEFAULT_COMMAND_TIMEOUT_MS,DEFAULT_CHECK_TIMEOUT_MS} from '../platform/timeouts.ts';
 import {CHECK_FIXTURE_PREREQUISITE,checkFixtureResumeCondition} from '../contracts/temporal-evidence-signatures.ts';
+import type {FailurePrint} from '../checks/failure-print.ts';
 import {missingBuildStepHold} from '../checks/project-check-step.ts';
+
+const gateFailureIsCertain=(check:Invocation,failed:CheckObservation)=>!!check.mutation||!!failed.missingCheckLauncher||
+  certainFailure({name:check.checkName,executable:check.executable,args:check.args});
 
 export async function runChecks(loop:LoopController|undefined,owner:Invocation,candidate:string,base:string,required:Invocation[],integration=false,boundary?:()=>Promise<void>,
   startStage?:StartAssignmentChild,reuse?:CheckReuse,observeStage?:ObserveStage,checkout?:string,onlyIndex?:number,skip?:ReadonlySet<number>,retry?:CheckRetry,deterministicGate=false,decided?:Pick<Review,'livePatches'>):Promise<{checks:CheckObservation[];verification?:Verification}>{
@@ -74,6 +80,7 @@ export async function runChecks(loop:LoopController|undefined,owner:Invocation,c
               vanishedRuns++;
               continue;
             }
+            if(observed.launchFailure)return {...observed,state:'unavailable',failure:observed.launchFailure};
             if(!sharedResourceQueue)return observed;
             const contention=observed.checkContention;
             // Native receipts retain the legacy matcher. Use the diagnostic to rule out false peer contention.
@@ -228,7 +235,8 @@ export async function runChecks(loop:LoopController|undefined,owner:Invocation,c
             const exit=checked.exitCode??'unavailable';
             const buildHold=checked.buildSteps&&missingBuildStepHold(checked.buildSteps,check,selected.slice(0,position));
             return {checks,verification:{candidate,base,pass:false,status:'rejected',gateRejected:true,directory:check.directory,
-              checkFailure:{name:check.checkName,tier:check.checkTier??'fast',stage:integration?'integration':'candidate'},
+              checkFailure:{name:check.checkName,tier:check.checkTier??'fast',stage:integration?'integration':'candidate',
+                ...(checked.failurePrint&&decided?.livePatches?.includes('repair-earns-next')?{print:checked.failurePrint}:{})},
               ...escaped,
               findings:[...findings,
                 ...(buildHold?[buildHold.reason]:[])],
@@ -257,35 +265,97 @@ export async function runChecks(loop:LoopController|undefined,owner:Invocation,c
       return {checks};
 }
 
+const prepares=(check:Invocation)=>!check.mutation&&!check.coverage&&!checkEnvironment(check);
+const ordinaryFailure=(check:CheckObservation|undefined)=>check?.state==='completed'&&(check.exitCode??0)>0&&!check.failure&&!check.failureCode;
+
+/**
+ * Runs one check, and the ones before it that prepare the checkout, on its own clean checkout of a commit (#1181).
+ * Undefined when it does not apply: no clean checkouts, or a check of another kind. 'inconclusive' when it could not finish there.
+ */
+export async function runOnFreshCheckout(repo:string,owner:Invocation,commit:string,base:string,required:Invocation[],index:number,label:string,
+  boundary?:()=>Promise<void>,startStage?:StartAssignmentChild,decided?:Pick<Review,'livePatches'>):Promise<{passed:true}|{passed:false;print?:FailurePrint}|'inconclusive'|undefined>{
+  const spec=required[index];
+  if(spec?.checkWorkspace!=='clean'||!prepares(spec))return;
+  const suffix=`-${label}-${uuid4()}`;
+  const specs=required.slice(0,index+1).filter(prepares).map((check):Invocation=>({...check,id:check.id+suffix,directory:derivedArtifactDirectory(check.directory,suffix),
+    ...(commit===base?{checkAdmission:{candidate:base,base}}:{}),crossBaseInputs:undefined}));
+  const checkout=await CancellationScope.nonCancellable(()=>assessment.prepareCheckWorkspace({repo},spec.cwd,commit));
+  if(!checkout||typeof checkout==='string')return 'inconclusive';
+  try{
+    const {checks,verification}=await runChecks(undefined,{...owner,cwd:checkout.path},commit,base,specs,false,boundary,startStage,undefined,undefined,checkout.path,
+      undefined,undefined,undefined,true,decided);
+    if(!verification)return {passed:true};
+    const print=verification.checkFailure?.print;
+    return checks.length===specs.length&&ordinaryFailure(checks.at(-1))?{passed:false,...(print?{print}:{})}:'inconclusive';
+  }finally{
+    await CancellationScope.nonCancellable(()=>assessment.removeCheckWorkspace({repo},checkout.path,checkout.owner));
+  }
+}
+
+/**
+ * Whether the old version fails a check too, so that this change may not be the cause (#1181). The check runs there once per base.
+ * Undefined when nothing can be said.
+ */
+export async function oldVersionResult(run:TicketRun,outcome:InvocationOutcome):Promise<{same:boolean;text:string}|undefined>{
+  const failed=observedFailedCheck(outcome),required=run.attemptChecks,project=run.currentReview?.project;
+  const index=failed&&required?required.findIndex(spec=>failed.invocation===spec.id||failed.invocation===spec.id+'-integration'):-1;
+  const spec=required?.[index];
+  if(!failed||!spec||!project||!ordinaryFailure(failed)||spec.checkWorkspace!=='clean'||!prepares(spec))return;
+  const name=spec.checkName??'the check',base=failed.base,key=JSON.stringify([base,run.attemptPolicy?.policyHash,name,spec.executable,spec.args]);
+  if(run.oldVersion?.key!==key){
+    observeStage(run,'Waiting',spec,failed.candidate,base,`Running ${name} on the old version, to see whether this change caused the failure.`);
+    const result=await runOnFreshCheckout(project.repo,run.owner,base,base,required!,index,'old',waitAtPauseBoundary.bind(undefined,run),
+      run.goalManaged?startNested.bind(undefined,run):undefined,run.currentReview);
+    run.oldVersion={key,...(result&&result!=='inconclusive'?{result}:{})};
+  }
+  const result=run.oldVersion.result;
+  if(!result)return;
+  if(result.passed)return {same:false,text:`The old version passed ${name} when it ran there once, so this change is the likely cause.`};
+  return sameFailure(result.print,outcome.verification?.checkFailure?.print)
+    ?{same:true,text:`The old version fails ${name} the same way, so this change may not be the cause.`}
+    :{same:false,text:`The old version fails ${name} too, with other output.`};
+}
+
 /**
  * Checks after a passed review, at the candidate stage and at integration, where sibling tickets share ports, databases and devices.
  * An ordinary failure is run once more on the same candidate and base before anything else:
  * a pass continues with the flake recorded on the receipt; a second failure is a check failure after a passed review.
+ * At the gate before the review the same rule decides whether there is anything to repair (#1181). There a pass must also hold on a
+ * fresh checkout, because what the first run left behind can make the second one pass.
  */
 export async function checksAfterReview(loop:LoopController|undefined,owner:Invocation,candidate:string,base:string,required:Invocation[],integration:boolean,boundary?:()=>Promise<void>,
   startStage?:StartAssignmentChild,reuse?:CheckReuse,observeStage?:ObserveStage,checkout?:string,
-  firstRun?:Awaited<ReturnType<typeof runChecks>>,decided?:Pick<Review,'livePatches'>):Promise<{checks:CheckObservation[];verification?:Verification}>{
+  firstRun?:Awaited<ReturnType<typeof runChecks>>,decided?:Pick<Review,'livePatches'>,
+  gate?:{fresh?:(index:number)=>ReturnType<typeof runOnFreshCheckout>}):Promise<{checks:CheckObservation[];verification?:Verification}>{
   const suffix=integration?'-integration':'';
   const indexOf=(check:CheckObservation)=>required.findIndex(spec=>check.invocation===spec.id+suffix||check.invocation===spec.id);
   const checks:CheckObservation[]=[],done=new Set<number>();
   // Each failing check gets its own single re-run; the stage continues after every re-run that passes.
   for(;;){
-    const run=firstRun??await runChecks(loop,owner,candidate,base,required,integration,boundary,startStage,reuse,observeStage,checkout,undefined,done.size?done:undefined,undefined,false,decided);
+    const run=firstRun??await runChecks(loop,owner,candidate,base,required,integration,boundary,startStage,reuse,observeStage,checkout,undefined,done.size?done:undefined,undefined,!!gate,decided);
     firstRun=undefined;
     const failed=run.checks.at(-1);
     const index=failed?indexOf(failed):-1;
     if(run.verification?.status!=='rejected'||!failed||failed.state!=='completed'||(failed.exitCode??0)<=0||failed.failure||failed.failureCode||
-      failed.contentionExhausted||failed.contentionRetried||index<0)return {checks:[...checks,...run.checks],...(run.verification?{verification:run.verification}:{})};
+      failed.contentionExhausted||failed.contentionRetried||index<0||gate&&gateFailureIsCertain(required[index]!,failed))return {checks:[...checks,...run.checks],...(run.verification?{verification:run.verification}:{})};
     const earlier=run.checks.slice(0,-1);
     for(const check of earlier)done.add(indexOf(check));
-    const again=await runChecks(loop,owner,candidate,base,required,integration,boundary,startStage,reuse&&{policyHash:reuse.policyHash},observeStage,checkout,index,undefined,{suffix:'-recheck'},false,decided);
+    const again=await runChecks(loop,owner,candidate,base,required,integration,boundary,startStage,reuse&&{policyHash:reuse.policyHash},observeStage,checkout,index,undefined,{suffix:'-recheck'},!!gate,decided);
     const rerun=again.checks.at(-1);
-    if(!rerun)return {checks:[...checks,...run.checks],...(run.verification?{verification:run.verification}:{})};
+    // At the gate a second run that could not finish proves nothing: the first failure stands.
+    if(!rerun||gate&&again.verification&&!ordinaryFailure(rerun))
+      return {checks:[...checks,...run.checks],...(run.verification?{verification:run.verification}:{})};
+    const fresh=gate&&!again.verification?await gate.fresh?.(index):undefined;
+    // A fresh run that could not finish leaves the pass unproven: the first failure stands, but it is not called repeated.
+    if(fresh==='inconclusive')return {checks:[...checks,...run.checks],verification:run.verification};
+    if(fresh?.passed===false)return {checks:[...checks,...run.checks],verification:{...run.verification,
+      ...(run.verification.checkFailure?{checkFailure:{...run.verification.checkFailure,repeated:true as const}}:{})}};
     const receipt:CheckObservation={...rerun,...(again.verification?{}:{flakyRetryOf:failed.directory})};
     checks.push(...earlier,receipt);
     if(again.verification){
       const verification=again.verification.status==='rejected'&&again.verification.checkFailure
-        ?{...again.verification,checkFailure:{...again.verification.checkFailure,afterReview:true as const},
+        ?gate?{...again.verification,checkFailure:{...again.verification.checkFailure,repeated:true as const}}
+        :{...again.verification,checkFailure:{...again.verification.checkFailure,afterReview:true as const},
           findings:again.verification.findings.map(finding=>`Check failed after a passed review, and again on a re-run of the same candidate and base. ${finding}`)}
         :again.verification;
       return {checks,verification};

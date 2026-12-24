@@ -8,10 +8,11 @@ import {test,type TestContext} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
 import {processIdentity} from '../src/platform/process-identity.ts';
 import {ensureTemporalRoute} from '../src/project/temporal-route.ts';
-import {rememberState,repositoryState} from '../src/project/startup.ts';
+import {repositoryState} from '../src/project/startup.ts';
+import {rememberState} from './remembered-state.ts';
 import {dashboardCredentials,legacyDashboardCredentials} from '../src/platform/dashboard-auth.ts';
 import {factoryHome,StateHomeConflict,stateIdentity} from '../src/platform/state-home.ts';
-import {migrateStateHome,startupStateHome,stateMigrationChecks,type StateMigrationChecks} from '../src/install/state-migration.ts';
+import {migrateStateHome,stateMigrationChecks,type StateMigrationChecks} from '../src/install/state-migration.ts';
 import type {Project} from '../src/project/project.ts';
 const queueModule:string='../src/temporal/worker-queue.mjs';
 const {factoryTaskQueue}=await import(queueModule) as {factoryTaskQueue(state:string):string};
@@ -181,7 +182,6 @@ test('two independent homes, or an old path linked elsewhere, are refused before
  mkdirSync(home.current);writeFileSync(join(home.current,'config.json'),'{}');
  assert.throws(()=>factoryHome(home.localAppData),StateHomeConflict);
  await assert.rejects(migrateStateHome(home.localAppData,idle),StateHomeConflict);
- await assert.rejects(startupStateHome(home.localAppData,()=>{}),StateHomeConflict);
  assert.equal(lstatSync(home.legacy).isSymbolicLink(),false,'nothing was moved');
 
  const elsewhere=join(home.localAppData,'elsewhere');

@@ -37,7 +37,7 @@ import {windowsPowerShellEnvironment} from '../platform/windows-powershell.ts';
 import {activationMarker, ownsWorker} from '../worker-ownership.ts';
 import {startHeartbeat} from './update-progress.ts';
 import {workerLogger} from '../runtime/worker-log.ts';
-import {describeOpen, installedWorkerProtocol, openWorkflows, replayOnRelease, temporalReader, workerProtocol, type OpenWorkflow} from './update-carry-over.ts';
+import {describeOpen, installedWorkerProtocol, onceOnlyNames, onceOnlyRefusal, openWorkflows, replayOnRelease, temporalReader, workerProtocol, type OpenWorkflow} from './update-carry-over.ts';
 import {defaultHerdrCorePath} from '../agents/herdr-core-path.ts';
 import {commandFile, commandFolder, moduleFolder, pathCommands} from '../platform/command-links.ts';
 import {linuxListeningPorts} from '../platform/linux-listeners.ts';
@@ -825,13 +825,11 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
         let workflows = await openWorkflows(states, reader);
         const verify = async () => {
           workflows = await openWorkflows(states, reader);
-          // A step that runs once (a final review, a decision turn, a CI read) fails for good if the worker stops under it.
-          // These take minutes at most, so wait for them rather than stop the worker.
+          // A step without another attempt (a CI read, preparing a decision, an agent's run that a restart already interrupted) is lost
+          // if the worker stops under it. Most take minutes, so wait for them rather than stop the worker.
           for (const deadline = Date.now() + carryOverWaitMs; workflows.some(workflow => workflow.onceOnly?.length);) {
-            const steps = [...new Set(workflows.flatMap(workflow => workflow.onceOnly ?? []).map(step => step.activityType))].join(', ');
-            if (Date.now() > deadline) throw Error(`${describeOpen(workflows.filter(workflow => workflow.onceOnly?.length))} ` +
-              `is running a step that cannot start again after a worker restart (${steps}). Run update again in a few minutes.`);
-            system.print(`Waiting for ${steps} to finish before the worker stops.`);
+            if (Date.now() > deadline) throw Error(onceOnlyRefusal(workflows));
+            system.print(`Waiting for ${onceOnlyNames(workflows)} to finish before the worker stops.`);
             await delay(10_000);
             workflows = await openWorkflows(states, reader);
           }

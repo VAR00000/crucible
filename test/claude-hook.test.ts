@@ -8,9 +8,9 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import {GitDelivery} from '../src/project/git.ts';
-import {evaluateMvpHook,mvpHookResponse,type MvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {mvpHookResponse,type MvpHookPolicy} from '../src/guard/mvp-hook.ts';
+import {evaluateMvpHook} from './read-guard-fixture.ts';
 
-process.env.CRUCIBLE_READ_GUARD='enforce';
 
 const state=mkdtempSync(join(tmpdir(),'hf-claude-guard-'));
 const snapshot=captureInstructions(state);

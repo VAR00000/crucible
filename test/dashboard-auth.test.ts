@@ -696,3 +696,25 @@ test('local sign-in is never granted to a non-loopback peer or a configured orig
   assert.equal(localSignInAllowed(request({host:'desk.example.com'}),remoteOrigin,origin),false);
   assert.equal(localSignInAllowed(request({host,origin:'http://evil.example'}),origin,origin),false);
 });
+
+test('the credentials of a new account are made together with its missing data folder',{skip:process.platform==='win32'&&'Windows always has %LOCALAPPDATA%'},t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-dashboard-account-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const credentials=join(root,'.local','share','crucible-dashboard');
+  assert.equal(ownerKey(credentials),ownerKey(credentials));
+});
+
+test('crucible dashboard --revoke signs out every session and takes no value',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-dashboard-revoke-')),state=join(root,'state');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(state);
+  const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
+  const revoke=()=>execFileSync(process.execPath,[cli,'dashboard','--revoke','--state',state],
+    {cwd:root,encoding:'utf8',stdio:'pipe'});
+  const credentials=dashboardCredentials(state),origin='http://localhost:8240',now=Date.now();
+  const sessions=new DashboardSessions(ownerKey(credentials),randomUUID(),credentials);
+  assert.ok(sessions.exchangeLocal(sessions.localNonce(origin,now),origin,4321,now));
+  assert.equal(sessions.recentLocalSessions(now).length,1);
+  assert.match(revoke(),/Signed out every dashboard session/);
+  assert.deepEqual(sessions.recentLocalSessions(now),[]);
+});

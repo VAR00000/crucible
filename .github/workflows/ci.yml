@@ -210,7 +210,7 @@ jobs:
           node test/fixtures/ci-release-upgrade.mjs 2>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'crucible-upgrade.log')
           exit $LASTEXITCODE
       # The legs below share this job's runner and checkout (#909, #910), so they add no job slot. They are informational until they
-      # prove themselves on a runner: drop continue-on-error from both once three consecutive CI runs on `next` pass them (see docs/ENGINEERING.md).
+      # prove themselves on a runner: drop continue-on-error from both once three consecutive CI runs on `next` pass them (see "Continuous integration" in the development docs).
       # Until then the report step below names a failed leg, and publish-public refuses to promote past one without --override-legs.
       - name: Update with a goal in flight on the previous release
         id: in_flight

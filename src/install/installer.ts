@@ -59,9 +59,6 @@ import {nativeOwnerTokens,reportOutput} from '../platform/report-output.ts';
 import {superagentDefaults} from '../superagent/superagent-queue.ts';
 import {lastWorkerExit,readWorkerLog} from '../runtime/worker-log.ts';
 import {nativeLaunchMismatch} from '../platform/native-launch-environment.ts';
-import {MachineLeases,machineLeasePath} from '../runtime/machine-leases.ts';
-import {machineLeasesEnabled} from '../runtime/machine-lease-settings.ts';
-import {readGuardMode} from '../guard/mvp-read-guard-mode.ts';
 import {guardDenialsByRelease} from '../guard/mvp-guard-denial.ts';
 import {describeTestServices} from './test-leftovers.ts';
 import {formatDiskBytes,scratchDiskWarning,scratchRegistries,scratchTemp,testScratchBytes} from './test-scratch.ts';
@@ -435,7 +432,9 @@ function inspectAutostart(system: InstallerSystem, profile: Installation, fix: b
   const unavailable = sessionUnavailable(system);
   if (unavailable) return {status: 'unavailable' as const, required: false, note: unavailable};
   const managed = existsSync(installationFile(profile.root));
-  const repair = fix && managed && profile.answers.Q15 !== false;
+  // A pause switched autostart off. Repairing it here would start the dashboard again within five minutes (#1070).
+  const paused = readFactoryPause(profile.state) ?? readFactoryPause(state);
+  const repair = fix && !paused && managed && profile.answers.Q15 !== false;
   let observed: DashboardTaskResult;
   try { observed = repair ? configureDashboardTask(system, profile, true, false, state).result! : dashboardTask(system, profile, 'inspect', state); }
   catch (error) {
@@ -443,9 +442,13 @@ function inspectAutostart(system: InstallerSystem, profile: Installation, fix: b
   }
   const {status, name, changed} = observed;
   if (status === 'correct') return {status, name, changed, boot: observed.task.boot, interval: observed.task.interval,
-    required: false, note: system.platform === 'linux' && !observed.task.boot ?
+    required: false, note: (system.platform === 'linux' && !observed.task.boot ?
       `${name} runs after you sign in and every 5 minutes. To start it at boot, run loginctl enable-linger ${userInfo().username}.` :
-      `${name} runs ${observed.task.boot ? 'at system start and logon' : 'at logon (boot requires more rights)'} and every 5 minutes.`};
+      `${name} runs ${observed.task.boot ? 'at system start and logon' : 'at logon (boot requires more rights)'} and every 5 minutes.`) +
+      (observed.settingsNote ? ' ' + observed.settingsNote : '')};
+  // Only what the pause switched off is explained by it; a task that was missing or foreign before still says so.
+  if (paused?.autostart.includes(name) && profile.answers.Q15 !== false) return {status: 'paused' as const, name, required: false,
+    note: 'Switched off by the pause until crucible resume.'};
   if (status === 'unrecorded') return {status, name, required: repair, note: `${name} has no creation record for this installation.`};
   if (status === 'mismatch') return {status, name, required: repair,
     note: `${name} points to another installation or state, or has different task settings.`};
@@ -659,9 +662,6 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   };
   for(const warning of await check('State migration',()=>stateMigrationListingWarnings(system.env.LOCALAPPDATA!),[],false))
     rows.push({...row('State migration',false,warning,false),warning:true});
-  let mode:ReturnType<typeof readGuardMode>|undefined;
-  try{mode=readGuardMode(system.env);rows.push(row('Read guard',true,mode,false));}
-  catch(error){rows.push(failedCheck('Read guard',error));}
   let releases:ReturnType<typeof guardDenialsByRelease>=[];
   try{
     releases=guardDenialsByRelease([profile.state],readReleaseHistory(profile.state));
@@ -683,7 +683,7 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     catch(error){rows.push(failedCheck('Report credential redaction',error));}
     const output=reportOutput(undefined,{ownerTokens});
     const ok=rows.every(item => item.ok || !item.required);
-    system.print(output.json({ok, state: profile.state, ...details, readGuard:{mode,releases},rows,
+    system.print(output.json({ok, state: profile.state, ...details, readGuard:{releases},rows,
       checks: rows.map(entry => ({name: entry.name, status: rowStatus(entry), detail: entry.note, required: entry.required, details: entry.details}))}));
     return ok ? 0 : 1;
   };
@@ -849,11 +849,6 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     `${delivery.status}${delivery.code?` (HTTP ${delivery.code})`:''} at ${delivery.at}`:'has not run yet'}.${dropped}`:
     `Notification settings are unreadable.${notificationError?' '+notificationError:''}`;
   rows.push({...row('Owner notifications',!!notifications&&(!delivery||delivery.status==='accepted'),detail,false),warning:delivery||!notifications?true:undefined});
-  if(machineLeasesEnabled(system.env))try{
-    const table=new MachineLeases(machineLeasePath({...process.env,...system.env}));
-    const {held,waiting}=table.list();
-    rows.push(row('Machine leases',true,`${held.length} held, ${waiting.length} waiting in ${table.path}. Run crucible lease list for owners.`));
-  }catch(error){rows.push(row('Machine leases',false,`Shared table unavailable. ${(error as Error).message}`));}
   let superagentHealth: {configured:number;listening:number;reachable:number;activeGoals:boolean}|undefined;
   try{
     const found=await superagentListenerRow(profile.state,async()=>(await system.active(profile,[profile.state])).length>0,!!opts.offline);
@@ -927,12 +922,14 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   const canStart = worker.canStart && temporal.namespace && configValid && writable && backend.every(item => item.ok) &&
     rows.filter(item => item.name.startsWith('Herdr')).every(item => item.ok);
   let fixed = true;
-  if (opts.fix && !driftDeclined && canStart && !worker.running && worker.intake) {
+  // During a pause the worker stays off too, until crucible resume.
+  const repairWorker = opts.fix && !driftDeclined && worker.intake && readFactoryPause(profile.state)?.phase !== 'paused';
+  if (repairWorker && canStart && !worker.running) {
     fixed=await check('Worker repair',()=>system.fixWorker(profile,true),false);
   }
   rows.push(row('Worker', worker.running || canStart&&fixed, worker.detail ?? (worker.running ? 'The matching worker is running.' : canStart ?
     !fixed ? 'The worker could not start. Inspect worker.log and the selected project route.' :
-    opts.fix&&!driftDeclined&&worker.intake ? 'Started the worker for the selected state.' : 'Ready to start at intake. A new state needs its first project route.' :
+    repairWorker ? 'Started the worker for the selected state.' : 'Ready to start at intake. A new state needs its first project route.' :
     'Verify the worker build, installed dependencies and Temporal.')));
   const workerLog=readWorkerLog(profile.state);
   const lastExit=lastWorkerExit(workerLog.events);
@@ -1215,6 +1212,12 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
       `Wait for a newer ${channel} release, or choose the other channel with --channel.`);
   else if (olderLabel)
     system.print(`${version} is older than the installed ${previousVersion}. Returning to it restores the upgrade backup; work done since the upgrade is lost.`);
+  // Its own setup would refuse only after this release has stopped (#1073).
+  if (system.platform === 'linux') {
+    const setup = system.run('git', ['show', `${next}:scripts/install-environment.mjs`], profile.root);
+    if (!setup.ok || !/['"]linux['"]/.test(setup.text))
+      blockers.push(`${version} has no Linux support: it installs only on Windows. Choose stable 1.5.0 or later, or a newer canary.`);
+  }
   // Running goals move to the release when every open workflow's history replays on its code (#870).
   let carry: CarryOver | undefined;
   // A return that restores the upgrade backup puts the database back to before running goals existed: they must finish first.

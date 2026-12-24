@@ -1,15 +1,5 @@
 import {withoutCaseBlocks} from '../contracts/case-blocks.ts';
 import type {PlannedOutcome} from '../store.ts';
-/** A current status answer has no execution or goal-setting effects. */
-export function isInformationalReply(value:unknown):boolean{
- if(!value||typeof value!=='object'||Array.isArray(value))return false;
- const reply=value as Record<string,unknown>;
- return reply.ready===false&&typeof reply.message==='string'&&!!reply.message.trim()
-  &&(reply.notes===undefined||typeof reply.notes==='string')&&reply.action==null
-  &&(reply.actions===undefined||Array.isArray(reply.actions)&&reply.actions.length===0)
-  &&(reply.ownerPending===undefined||typeof reply.ownerPending==='boolean')
-  &&Object.keys(reply).every(key=>['message','notes','ready','action','actions','ownerPending'].includes(key));
-}
 const range=(last:number)=>last<0?'none, because the brief has no acceptance':last?`0 to ${last}`:'only 0';
 /** Every fault of one planned ticket, each in words that say where it is: the planner repairs what the refusal names (#1098). */
 function ticketFaults(item:PlannedOutcome|undefined|null,position:number,keys:ReadonlySet<string>,acceptance:readonly string[]):string[]{

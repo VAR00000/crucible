@@ -7,7 +7,8 @@ export {parseChangelog,precedingVersion,readChangelog,releaseNotes,type Changelo
 /** Canaries of one version share a CHANGELOG section, so the notes between two commits are the fragments added between them (public #51). */
 export function fragmentNotes(git:(args:string[])=>string|undefined, from:string|undefined, to:string, version:string):ChangelogSection[] {
   if (!from || from===to) return [];
-  const listed = git(['-c','core.quotepath=off','diff','--name-only','--diff-filter=AM',from,to,'--','changes/']);
+  // Only an unchanged file counts as moved: a new fragment often resembles one that the last stable release removed.
+  const listed = git(['-c','core.quotepath=off','diff','--name-only','--diff-filter=AM','--find-renames=100%',from,to,'--',...changelogFragmentPaths]);
   const changes:string[] = [];
   for (const path of (listed??'').split(/\r?\n/).filter(isChangelogFragment).sort()) {
     const text = git(['show',to+':'+path]);
@@ -45,9 +46,11 @@ export function formatWhatsNew(notes:WhatsNew):string {
   ].join('\n')).join('\n\n');
 }
 
-/** A pending change's entry lives in its own `changes/<name>.md`, so parallel branches never edit the same CHANGELOG.md lines. */
-export const changelogFragmentDirectory='changes';
-export const isChangelogFragment=(path:string)=>/^changes\/[^/]+\.md$/.test(path)&&path!=='changes/README.md';
+/** A pending change's entry lives in its own `docs/changes/<name>.md`, so parallel branches never edit the same CHANGELOG.md lines. */
+export const changelogFragmentDirectory='docs/changes';
+/** Git paths of the fragments, also in a commit from before 1.5.1, which kept them in `changes/`. */
+export const changelogFragmentPaths=[changelogFragmentDirectory+'/','changes/'];
+export const isChangelogFragment=(path:string)=>/^(?:docs\/)?changes\/(?!README\.md$)[^/]+\.md$/.test(path);
 
 /** Joins fragment files, in path order, into one list of entries. Each fragment holds one or more `- ` items. */
 export function changelogFragments(fragments:{path:string;text:string}[]):string{

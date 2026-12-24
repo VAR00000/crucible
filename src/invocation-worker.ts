@@ -1,7 +1,7 @@
 import {workerUsage} from './runtime/invocation-cost.ts';
 import {mutationFailure,mutationReportLimit} from './checks/mutation-check.ts';
 import {evaluateCoverage} from './checks/coverage-check.ts';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, openSync, readFileSync, renameSync, writeFileSync, writeSync,existsSync,realpathSync,statSync } from 'node:fs';
 import { join } from 'node:path';
 import { OBSOLETE_CHECK_INPUT, type Invocation, type VerificationTiming } from './agents/herdr.ts';
@@ -16,7 +16,7 @@ import {checkComparisonBase,checkEnvironment,checkInputFiles,failedCheckInputs} 
 import {CHECK_FIXTURE_PREREQUISITE} from './contracts/temporal-evidence-signatures.ts';
 import {observeSharedCheck,retainedBusyCheckOutput,type CheckContention} from './runtime/shared-check.ts';
 import {runCodexWorker} from './agents/codex-worker.ts';
-import {runClaudeWorker} from './agents/claude-worker.ts';
+import {providerContinuePrompt,ProviderWaits,runClaudeWorker,waitForProvider,waitsForConnection,type ProviderHold} from './agents/claude-worker.ts';
 import {commandLaunch} from './platform/windows-command.ts';
 import {applyBackendRebind} from './agents/backend-rebind.ts';
 import {fallbackGitIdentity} from './platform/git-identity.ts';
@@ -27,7 +27,7 @@ import {nativeModelPlugin} from './agents/native-worker-model.ts';
 import {prepareMvpHooks} from './guard/mvp-native-hooks.ts';
 import {copilotForegroundEnv,reportFactoryPane} from './platform/terminal-appearance.ts';
 import {nativeCompletion} from './agents/native-worker-completion.ts';
-import {acquireExclusiveCheck,acquireVerificationSlot,attachWorkerJob,inspectWorkerJob,readWorkerJobScope,watchCheckOwner} from './platform/windows-job.ts';
+import {acquireExclusiveCheck,acquireVerificationSlot,attachWorkerJob,inspectWorkerJob,markWorkerJob,readWorkerJobScope,watchCheckOwner} from './platform/windows-job.ts';
 import {listLinuxProcesses} from './platform/linux-process-identity.ts';
 import {admitVerifierTransportStartup} from './checks/verifier-transport-dispatch.ts';
 import {assertExpectedCodebaseMemory,codebaseMemoryCacheRoot,codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryProviderArgs,
@@ -36,8 +36,6 @@ import {indexInvocationCodebaseMemory,previouslyIndexedHead} from './memory/code
 import {readRefreshState,reconcileStartupRefresh,refreshWaitMs,settleBackgroundRefresh,writeInvocationRecord} from './memory/codebase-memory-refresh.ts';
 import {resolveCodebaseMemoryLimits,startupIndexBudgetMs,trackedFileListingBudgetMs} from './memory/codebase-memory-limits.ts';
 import {readCodebaseMemoryUsage} from './memory/codebase-memory-usage.ts';
-import {holdMachineWork} from './runtime/machine-leases.ts';
-import {machineLeasesEnabled} from './runtime/machine-lease-settings.ts';
 import {TicketCheckTokenBudget} from './contracts/ticket-need-budget.ts';
 
 // A startup backend change rebinds captured durable work; the retained manifest itself stays unchanged.
@@ -59,7 +57,8 @@ report('working');
 const cost=workerUsage(invocation);
 function record(name: string, value: unknown): void {
   const temporary = join(invocation.directory, `${name}.tmp`);
-  writeFileSync(temporary, JSON.stringify(value));
+  // On the disk before it gets its name, as publishInvocationArtifact does.
+  writeFileSync(temporary, JSON.stringify(value), { flush: true });
   renameSync(temporary, join(invocation.directory, `${name}.json`));
   if(name==='model-selection')cost?.selection(value);
 }
@@ -68,10 +67,9 @@ const stdout = openSync(join(invocation.directory, 'stdout.log'), 'wx');
 const stderr = openSync(join(invocation.directory, 'stderr.log'), 'wx');
 const timeoutMs = invocation.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
 const startedAt = new Date().toISOString();
-const leasesEnabled=invocation.ticketCheckTokenLimit===undefined&&machineLeasesEnabled();
-let deadlineAt=leasesEnabled||timeoutMs===0||invocation.verificationSlot?null:Date.parse(startedAt)+timeoutMs;
+let deadlineAt=timeoutMs===0||invocation.verificationSlot?null:Date.parse(startedAt)+timeoutMs;
 const started = { id: invocation.id, wrapperPid: process.pid, wrapperIdentity: processIdentity(process.pid), startedAt, timeoutMs,
-  deadlineAt,...(leasesEnabled?{machineLeasePending:true}:{}),
+  deadlineAt,
   checkEnvironment:checkEnvironment() };
 record('started', started);
 let finishSharedCheck:ReturnType<typeof observeSharedCheck>|undefined;
@@ -89,6 +87,8 @@ function settleSharedCheck(failed:boolean):CheckContention|undefined{
 }
 async function admitInvocationStartup(): Promise<void> {
   attachWorkerJob(invocation.id, process.pid, started.wrapperIdentity!);
+  // An agent CLI can start a service its other sessions share, so only a command's job is named.
+  if(!invocation.agent)markWorkerJob(invocation.id);
   record('containment', { id: invocation.id, version: 1, wrapperPid: process.pid, wrapperIdentity: started.wrapperIdentity,
     jobScope: readWorkerJobScope() });
   // Cancellation and the wrapper compete before the command can access its worktree.
@@ -160,20 +160,6 @@ async function verifyCheckAdmission():Promise<void>{
   throw Object.assign(Error('Required check inputs changed before command admission'),{code:OBSOLETE_CHECK_INPUT});
 }
 let deadline=commandDeadline(deadlineAt);
-async function admitMachineWork(work:'agent'|'local'):Promise<void>{
-  const release=await holdMachineWork(work,invocation.id,message=>{
-    try{record('machine-lease-error',{id:invocation.id,message});}catch{/* Preserve the invocation result. */}
-  },message=>{
-    try{writeSync(stderr,message+'\n');}catch{/* Preserve the invocation result. */}
-  });
-  process.once('exit',release);
-  if(invocation.verificationSlot)return;
-  const at=Date.now();
-  deadlineAt=timeoutMs===0?null:at+timeoutMs;
-  // Observers may hold the initial process receipt open while the command waits for admission.
-  record('machine-admitted',{id:invocation.id,startedAt:new Date(at).toISOString(),deadlineAt});
-  deadline=commandDeadline(deadlineAt);
-}
 let verificationTiming: VerificationTiming | undefined;
 let checkInputs:string|undefined;
 let retryCheckInputs:string|undefined;
@@ -198,31 +184,45 @@ let verificationRunStart = 0;
 function completedVerificationTiming() {
   return verificationTiming && { ...verificationTiming, runMs: Math.round(performance.now() - verificationRunStart) };
 }
+// The role's time limit stands still while it waits: for a budget, a usage limit or a lost connection. Observers read the moved limit from the receipts.
+let remaining:number|null|undefined;
+const holdDeadline=()=>{remaining=deadlineAt===null?null:deadlineAt-Date.now();clearTimeout(deadline);};
+const moveDeadline=()=>{
+  if(remaining!==undefined){
+    deadlineAt=remaining===null?null:Date.now()+remaining;
+    remaining=undefined;
+    deadline=commandDeadline(deadlineAt);
+  }
+  return deadlineAt;
+};
+/** Another turn of the role starts only within the cost limits. */
+const admitFollowUp=cost?.followUp&&((signal?:AbortSignal)=>{
+  const waiting=cost.followUp!(signal);
+  if(!waiting)return;
+  holdDeadline();
+  record('cost-wait',{id:invocation.id,waiting:true});
+  return waiting.then(()=>{
+    record('cost-wait',{id:invocation.id,waiting:false,deadlineAt:moveDeadline()});
+  });
+});
+const recordWait=(name:string,value:unknown)=>{
+  if(name==='provider-wait')holdDeadline();
+  // Nobody stops a decision turn that its activity gave up on (two attempts), so it waits for its permit on its own time.
+  if(name==='provider-wait-ready'&&invocation.decisionRole)moveDeadline();
+  record(name,name==='provider-wait-ended'?{...value as object,deadlineAt:moveDeadline()}:value);
+};
 if(invocation.backend?.cli==='codex'||invocation.backend?.cli==='claude'){
   const runNative=invocation.backend.cli==='claude'?runClaudeWorker:runCodexWorker;
   const ignoreInterrupt=()=>{};process.on('SIGINT',ignoreInterrupt);
   let failure:string|undefined,failureCode:string|undefined;
   try{
     await admitInvocationStartup();
-    if(leasesEnabled)await admitMachineWork('agent');
     const watcher=await watchCheckOwner(invocation.id,process.pid,started.wrapperIdentity!);if(watcher)record('check-owner',watcher);
     invocation.stdin=roleInput();
     await prepareMemory();
-    if(invocation.stdin!==undefined)writeFileSync(join(invocation.directory,'stdin.txt'),invocation.stdin,{flag:'wx'});
+    if(invocation.stdin!==undefined)writeFileSync(join(invocation.directory,'stdin.txt'),invocation.stdin,{flag:'wx',flush:true});
     assertTemporalIssueSources(invocation.temporalIssueSources, 'role launch');
-    const admitFollowUp=cost?.followUp&&((signal?:AbortSignal)=>{
-      const waiting=cost.followUp!(signal);
-      if(!waiting)return;
-      const remaining=deadlineAt===null?null:deadlineAt-Date.now();
-      clearTimeout(deadline);
-      record('cost-wait',{id:invocation.id,waiting:true});
-      return waiting.then(()=>{
-        deadlineAt=remaining===null?null:Date.now()+remaining;
-        record('cost-wait',{id:invocation.id,waiting:false,deadlineAt});
-        deadline=commandDeadline(deadlineAt);
-      });
-    });
-    await runNative(invocation,stdout,stderr,record,{usage:cost?.usage,admitFollowUp,deadlineAt:()=>deadlineAt});
+    await runNative(invocation,stdout,stderr,recordWait,{usage:cost?.usage,admitFollowUp,deadlineAt:()=>deadlineAt});
     clearTimeout(deadline);
     if(invocation.agent?.role==='developer')await refreshWorkerMemoryAtExit();
   }catch(error){failure=String(error);failureCode=(error as NodeJS.ErrnoException).code;}
@@ -301,7 +301,10 @@ function memoryUsage(){
  return {};
 }
 let journal:NativeWorkerJournal|undefined,args=invocation.args;
-let child;
+/** Prepares the next Copilot process of the role's session. Without a prompt it gets the assignment. */
+let attachNative:((prompt?:string,resume?:boolean)=>void)|undefined;
+let child:ChildProcess;
+const startNative=()=>spawn(invocation.executable,args,{cwd:invocation.cwd,windowsHide:true,stdio:'inherit',env:copilotForegroundEnv(process.env,Boolean(process.stdout.isTTY))});
 const observeCheck=()=>{
   const key=invocation.sharedCheck?.key??invocation.exclusiveCheck;
   if(key&&started.wrapperIdentity)finishSharedCheck=observeSharedCheck(key,
@@ -311,11 +314,10 @@ const nativeBudget=invocation.nativeCopilot&&invocation.ticketCheckTokenLimit!==
   ?new TicketCheckTokenBudget(invocation.ticketCheckTokenLimit):undefined;
 try{
   await admitInvocationStartup();
-  if(leasesEnabled&&(invocation.agent||invocation.nativeCopilot)&&!invocation.verificationSlot)await admitMachineWork('agent');
   const watcher=await watchCheckOwner(invocation.id,process.pid,started.wrapperIdentity!);if(watcher)record('check-owner',watcher);
   invocation.stdin=roleInput();
   if(invocation.stdin!==undefined){
-    const file=join(invocation.directory,'stdin.txt');writeFileSync(file,invocation.stdin,{flag:'wx'});if(!invocation.nativeCopilot)input=openSync(file,'r');
+    const file=join(invocation.directory,'stdin.txt');writeFileSync(file,invocation.stdin,{flag:'wx',flush:true});if(!invocation.nativeCopilot)input=openSync(file,'r');
   }
   const resume=invocation.nativeCopilot?invocation.nativeResume:undefined;
   if(resume?.required&&!existsSync(resume.path))throw Error('Required native Copilot resume journal is unavailable');
@@ -327,16 +329,19 @@ try{
     if(resuming&&realpathSync.native(resume.path).toLowerCase()!==realpathSync.native(nativeWorkerJournalPath(session)).toLowerCase())throw Error('Native Copilot resume journal location changed');
     const prompt=nativeWorkerPrompt(invocation.directory);
     cost?.copilot(session);
-    journal=new NativeWorkerJournal(session,stdout,{resume:resuming,expectedPrompt:prompt,budget:nativeBudget,usage:cost?.usage});
-    if(resume?.required&&(!validBackendVersion(journal.sessionInfo?.version)||!journal.sessionInfo?.cwd||
-      realpathSync.native(journal.sessionInfo.cwd).toLowerCase()!==realpathSync.native(invocation.cwd).toLowerCase()))
-      throw Error('Required native Copilot resume journal workspace or version is invalid');
     const mvp=prepareMvpHooks(invocation);
     const sessionName=(invocation.agent?.name??'Factory worker').replaceAll('"','')||'Factory worker';
-    args=[...invocation.args,...(invocation.codebaseMemoryLaunchArgs??[]),
+    const roleArgs=[...invocation.args,...(invocation.codebaseMemoryLaunchArgs??[]),
       ...(invocation.agent?.role==='verifier'||nativeBudget?['--excluded-tools','task','write_agent']:[]),
-      ...(mvp?['--plugin-dir',mvp.plugin]:[]),'--plugin-dir',nativeModelPlugin(invocation.directory,session,invocation.instructions,invocation.agent?.role),'--experimental','--session-id',session,
-      ...(resuming?[]:['--name',sessionName]),'--add-dir',invocation.directory,'-i',prompt];
+      ...(mvp?['--plugin-dir',mvp.plugin]:[]),'--plugin-dir',nativeModelPlugin(invocation.directory,session,invocation.instructions,invocation.agent?.role),'--experimental','--session-id',session];
+    attachNative=(expectedPrompt=prompt,resume=existsSync(nativeWorkerJournalPath(session)))=>{
+      journal=new NativeWorkerJournal(session,stdout,{resume,expectedPrompt,budget:nativeBudget,usage:cost?.usage});
+      args=[...roleArgs,...(resume?[]:['--name',sessionName]),'--add-dir',invocation.directory,'-i',expectedPrompt];
+    };
+    attachNative(prompt,resuming);
+    if(resume?.required&&(!validBackendVersion(journal?.sessionInfo?.version)||!journal?.sessionInfo?.cwd||
+      realpathSync.native(journal.sessionInfo.cwd).toLowerCase()!==realpathSync.native(invocation.cwd).toLowerCase()))
+      throw Error('Required native Copilot resume journal workspace or version is invalid');
   }else if(invocation.mvpMode==='answer'&&!invocation.backend){
     const mvp=prepareMvpHooks(invocation)!;
     args=[...args,'--plugin-dir',mvp.plugin,'--add-dir',invocation.directory];
@@ -348,7 +353,6 @@ try{
     // Take the exclusive check first, so waiting for it never holds a machine slot.
     if (invocation.exclusiveCheck) await acquireExclusiveCheck(invocation.exclusiveCheck, invocation.id, invocation.waitForExclusiveCheck?0:timeoutMs);
     const slot = await acquireVerificationSlot(watcher?.owner, invocation.verificationClass);
-    if(leasesEnabled)await admitMachineWork('local');
     await captureCheckInputs();
     verificationRunStart = performance.now();
     const startedAt = new Date().toISOString();
@@ -356,11 +360,7 @@ try{
     record('verification-started', { id: invocation.id, ...verificationTiming,
       ...(checkInputs?{checkInputs}:{}), ...(retryCheckInputs?{retryCheckInputs}:{}) });
     deadline = commandDeadline(timeoutMs===0?null:Date.parse(startedAt) + timeoutMs);
-  }else{
-    const localCommand=!invocation.agent&&!invocation.nativeCopilot;
-    if(leasesEnabled&&localCommand)await admitMachineWork('local');
-    if(invocation.checkAdmission&&(!leasesEnabled||localCommand))await captureCheckInputs();
-  }
+  }else if(invocation.checkAdmission)await captureCheckInputs();
   observeCheck();
   // A report older than this run is stale; the margin covers coarse file times.
   coverageSince=Date.now()-2000;
@@ -368,15 +368,14 @@ try{
   const launch=invocation.agent||invocation.nativeCopilot?{executable:invocation.executable,args}:commandLaunch(invocation.executable,args,invocation.cwd);
   // A running-app capture (#897) saves beside this check's logs, where the Verifier reads it.
   const evidenceCapture=!invocation.agent&&args.some(arg=>/[\\/]app-evidence-cli\.[jt]s$/.test(arg));
-  child=spawn(launch.executable, launch.args, {
+  child=invocation.nativeCopilot?startNative():spawn(launch.executable, launch.args, {
   cwd: invocation.cwd, windowsHide: true, windowsVerbatimArguments: launch.windowsVerbatimArguments,
-  ...(invocation.nativeCopilot?{stdio:'inherit',env:copilotForegroundEnv(process.env,Boolean(process.stdout.isTTY))}:
-    {stdio:[input??'ignore',invocation.agent?'pipe':stdout,invocation.agent?'pipe':stderr],
-      ...(invocation.checkAdmission||invocation.mutation||evidenceCapture?{env:{...process.env,
-        ...(evidenceCapture?{CRUCIBLE_EVIDENCE_DIR:join(invocation.directory,'evidence')}:{}),
-        ...(invocation.checkAdmission?{HERDR_CHECK_BASE:checkComparisonBase(invocation.checkAdmission),
-          HERDR_CHECK_CANDIDATE:invocation.checkAdmission.candidate}:{}),
-        ...(invocation.mutation?{HERDR_MUTATION_FILES:JSON.stringify(invocation.mutation.files)}:{})}}:{})}),
+  stdio:[input??'ignore',invocation.agent?'pipe':stdout,invocation.agent?'pipe':stderr],
+  ...(invocation.checkAdmission||invocation.mutation||evidenceCapture?{env:{...process.env,
+    ...(evidenceCapture?{CRUCIBLE_EVIDENCE_DIR:join(invocation.directory,'evidence')}:{}),
+    ...(invocation.checkAdmission?{HERDR_CHECK_BASE:checkComparisonBase(invocation.checkAdmission),
+      HERDR_CHECK_CANDIDATE:invocation.checkAdmission.candidate}:{}),
+    ...(invocation.mutation?{HERDR_MUTATION_FILES:JSON.stringify(invocation.mutation.files)}:{})}}:{}),
 });}catch(error){
   try{finishSharedCheck?.(false);}catch{/* Report the command startup failure below. */}
   const failure=error as NodeJS.ErrnoException;
@@ -393,28 +392,48 @@ if(invocation.agent){
 }
 let failure: string | undefined;
 let failureCode: string | undefined;
-let closed=false,exitRequested=false;
-const ownedChildIdentity=child.pid?processIdentity(child.pid):undefined;
-const nativeJournal=journal;let checkpointed=false;
+let closed=false,exitRequested=false,ownedChildIdentity:string|undefined,capture:NodeJS.Timeout|undefined;
+let checkpointed=false,openedAt:number|undefined,turnStarted=false;
+const nativeWaits=new ProviderWaits({waitsForConnection:waitsForConnection(invocation),deadlineAt:()=>deadlineAt});
+/** Copilot CLI shows its error only on the screen when it opens without a connection: it neither sends the prompt nor reports a session error. */
+const nativeStartMs=3*60_000,unstarted='Copilot CLI opened its session but did not start the turn. Check the connection and the sign-in (copilot login).';
 const captureJournal=(mode?:'settled')=>{
-  nativeJournal!.capture(mode);const info=nativeJournal!.sessionInfo;
-  if(checkpointed||!nativeJournal!.assignmentStarted||!info||!validBackendVersion(info.version)||typeof info.cwd!=='string')return;
+  journal!.capture(mode);const info=journal!.sessionInfo;
+  if(info)openedAt??=Date.now();
+  if(!journal!.assignmentStarted&&!journal!.error&&openedAt&&Date.now()-openedAt>nativeStartMs&&waitsForConnection(invocation)){
+    journal!.error=unstarted;journal!.hold={reason:unstarted,offline:true};
+  }
+  if(checkpointed||!journal!.assignmentStarted||!info||!validBackendVersion(info.version)||typeof info.cwd!=='string')return;
   if(realpathSync.native(info.cwd).toLowerCase()!==realpathSync.native(invocation.cwd).toLowerCase())throw Error('Native Copilot journal workspace identity changed');
   record('native-session',{id:invocation.id,provider:'copilot',session:info.session,version:info.version});
   record('native-checkpoint',{id:invocation.id,provider:'copilot',session:info.session,path:info.path,cwd:info.cwd});checkpointed=true;
 };
 const ignoreInterrupt=()=>{};
-if(nativeJournal)process.on('SIGINT',ignoreInterrupt);
+if(journal)process.on('SIGINT',ignoreInterrupt);
 const observeCompletion=()=>{
-  const source=nativeJournal?.completionSource;
+  const source=journal?.completionSource;
   if(!source)return;
   nativeBudget?.finish();
-  const info=nativeJournal.sessionInfo;
+  const info=journal!.sessionInfo;
   if(!info?.cwd||realpathSync.native(info.cwd).toLowerCase()!==realpathSync.native(invocation.cwd).toLowerCase())
     throw Error('Native completion workspace changed');
   return nativeCompletion(invocation,info.session,source,{pid:process.pid,identity:started.wrapperIdentity!});
 };
-const capture=nativeJournal?setInterval(()=>{
+/** A usage limit or a lost connection is a wait, not a failure: Copilot then starts again in the same session (#1114). */
+async function continueNative(hold:ProviderHold|undefined):Promise<boolean>{
+  const wait=nativeBudget?undefined:nativeWaits.next(hold);
+  if(!wait)return false;
+  turnStarted||=journal!.assignmentStarted;
+  await waitForProvider(invocation,'copilot',wait,recordWait);
+  await admitFollowUp?.();
+  attachNative!(turnStarted?providerContinuePrompt(wait.hold):undefined);
+  report('working');
+  child=startNative();
+  superviseChild();
+  return true;
+}
+function observeNative():void{
+  const nativeJournal=journal!;
   if(closed)return;
   try{captureJournal();}catch(error){failure=String(error);failureCode=(error as NodeJS.ErrnoException).code;}
   if((!nativeJournal.complete&&!nativeJournal.error&&!failure)||exitRequested)return;
@@ -436,19 +455,30 @@ const capture=nativeJournal?setInterval(()=>{
     if(!child.kill())throw Error('Owned native child stop was not accepted');
   }catch(error){
     const stopError=String(error);
-    failure??=nativeJournal.error??stopError;
+    if(!nativeJournal.error)failure??=stopError;
     record('native-stop-error',{id:invocation.id,error:stopError});
   }
-},500):undefined;
-child.once('error', (error: NodeJS.ErrnoException) => { failure = error.message; failureCode = error.code; });
-record('child', {
-  ...started, childPid: child.pid, childIdentity: ownedChildIdentity,
-});
-child.once('close', async (exitCode, signal) => {
-  closed=true;if(capture)clearInterval(capture);process.removeListener('SIGINT',ignoreInterrupt);
+}
+function superviseChild():void{
+  closed=false;exitRequested=false;openedAt=undefined;
+  ownedChildIdentity=child.pid?processIdentity(child.pid):undefined;
+  if(journal)capture=setInterval(observeNative,500);
+  child.once('error', (error: NodeJS.ErrnoException) => { failure = error.message; failureCode = error.code; });
+  record('child', {
+    ...started, childPid: child.pid, childIdentity: ownedChildIdentity,
+  });
+  child.once('close', settleChild);
+}
+superviseChild();
+async function settleChild(exitCode:number|null, signal:NodeJS.Signals|null):Promise<void>{
+  closed=true;clearInterval(capture);
+  const nativeJournal=journal;
   if(nativeJournal){
     try{
       captureJournal('settled');
+      if(!failure&&await continueNative(nativeJournal.hold))return;
+    }catch(error){failure??=String(error);failureCode??=(error as NodeJS.ErrnoException).code;}
+    try{
       cost?.finish();
       failure??=nativeJournal.error;
       if(!failure&&!observeCompletion()){
@@ -457,6 +487,7 @@ child.once('close', async (exitCode, signal) => {
       }
     }catch(error){failure??=String(error);failureCode??=(error as NodeJS.ErrnoException).code;}
   }
+  process.removeListener('SIGINT',ignoreInterrupt);
   clearTimeout(deadline);
   if(nativeJournal&&!failure&&invocation.agent?.role==='developer')await refreshWorkerMemoryAtExit();
   closeSync(stdout);
@@ -490,4 +521,4 @@ child.once('close', async (exitCode, signal) => {
   });
   process.exitCode = completedCode;
   report(completedCode===0?'done':'idle');
-});
+}

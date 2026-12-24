@@ -16,11 +16,11 @@ State normally lives in `%LOCALAPPDATA%\crucible` (Linux: `~/.local/share/crucib
 
 ## Updates
 
-Run `crucible update --check` to see the next release and `crucible update` to install it. Use `crucible update --channel canary` for canaries or `crucible update --channel stable` to return to the last stable release. You can also name a published version tag. Close Orchestrators before updating. Running goals keep running: update checks that their histories replay on the new release and moves them to it, or names why they must finish first. [Update procedure](INSTALL.md#update)
+Run `crucible update --check` to see the next release and `crucible update` to install it. Use `crucible update --channel canary` for canaries or `crucible update --channel stable` to return to the last stable release. You can also name a published version tag. Close a planner chat of 1.5.0 or older (`crucible chat`) before updating. Running goals keep running: update checks that their histories replay on the new release and moves them to it, or names why they must finish first. [Update procedure](INSTALL.md#update)
 
 `crucible version`, the dashboard footer and `crucible doctor` show the installed channel. The footer and doctor show available updates from that channel. Set `"checkForUpdates": false` in the installation's `.factory/installation.json` to turn off automatic checks. [Release checks](REFERENCE.md#release-channels)
 
-After updating, read the release notes in the terminal or open **What's new** on the dashboard. Use `crucible whatsnew --json` to read the notes and actions as data. [Changelog](../CHANGELOG.md)
+After updating, your superagent tells you in its chat what is new. You can also read the release notes in the terminal or open **What's new** on the dashboard. Use `crucible whatsnew --json` to read the notes and actions as data. [Changelog](../CHANGELOG.md)
 
 ## Versions
 
@@ -55,6 +55,11 @@ Each update first backs up the Factory database and the watcher queue. Going bac
 ## Deliver follow-ups to one pull request
 
 Keep the integration branch in `target`. Configure `"deliveryBranches": ["feature/*"]` and use `--delivery-branch feature/json` on each fresh `intake` or `submit` for that pull request. The branch stays local. [Branch rules and start grants](REFERENCE.md#feature-branch-delivery)
+
+1. Add `"deliveryBranches": ["feature/*"]` to `crucible.json` on the integration branch, commit it and run `crucible setup sync`. If your superagent may start work here, approve the change: `crucible superagent permissions superagent --grant start --project <project>`.
+2. In chat, ask: "Deliver this to feature/json: …" Say the branch again for every further request that belongs to the same pull request.
+3. When the first goal is delivered, run `git log --oneline main..feature/json`, with your own integration branch in place of `main`. The delivered commit is listed there, and `main` has not moved.
+4. When all goals are delivered, ask for the pull request, or push the branch and open it yourself.
 
 ## Manual setup
 
@@ -112,4 +117,4 @@ crucible intake crucible.json request.txt
 crucible dashboard
 ```
 
-Normally your superagent runs these commands for you. `intake` prints the Orchestrator's reply and the next command. A settled request that authorizes implementation can start delivery immediately. For an interactive Orchestrator, run `crucible` in the project folder.
+Normally your superagent runs these commands for you. `intake` prints the Orchestrator's reply and the next command. A settled request that authorizes implementation can start delivery immediately.

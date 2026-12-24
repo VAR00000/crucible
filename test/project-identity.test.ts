@@ -10,7 +10,7 @@ import {fileURLToPath} from 'node:url';
 import {DashboardData} from '../src/dashboard/dashboard-data.ts';
 import {projectFile,rememberProjectFile} from '../src/project/project-file.ts';
 import {ensureTemporalRoute} from '../src/project/temporal-route.ts';
-import {rememberState} from '../src/project/startup.ts';
+import {rememberState} from './remembered-state.ts';
 import {freeProjectId,projectLabel} from '../src/state/project-identity.ts';
 import {FactoryStore} from '../src/store.ts';
 import {retainedGoalCapture} from '../src/work/dependent-tickets.ts';
@@ -158,6 +158,11 @@ test('a renamed folder keeps its project, and every step names the command that 
   assert.equal(projectFile(state,{id:'shop',repo:webshop}),join(webshop,'crucible.json'));
   assert.match(run(webshop,'init').out,/Already initialized/);
   assert.match(run(webshop,'setup','sync').out,/already matches/);
+  // A misspelled setting does nothing, so sync names it (#1139).
+  const settings=readFileSync(join(webshop,'crucible.json'),'utf8');
+  writeFileSync(join(webshop,'crucible.json'),JSON.stringify({...JSON.parse(settings),maxRepairRound:2}));
+  assert.match(run(webshop,'setup','sync').out,/settings Crucible does not know, so they do nothing: maxRepairRound\./);
+  writeFileSync(join(webshop,'crucible.json'),settings);
   assert.deepEqual((await dashboard(state)).projects.map(({id,name,warnings})=>({id,name,lost:/no longer exists/.test(warnings?.join()??'')})),
     [{id:'shop',name:'shop',lost:false}]);
 });

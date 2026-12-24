@@ -15,9 +15,10 @@ import {Worker} from '@temporalio/worker';
 import {defaultPayloadConverter} from '@temporalio/common';
 import {GitDelivery} from '../../src/project/git.ts';
 import {HerdrAdapter} from '../../src/agents/herdr.ts';
+import {claimInvocationStartup} from '../../src/agents/invocation-startup.ts';
 import {temporalPublicationProcess} from '../../src/state/repository-ownership.ts';
 import {processIdentity} from '../../src/platform/process-identity.ts';
-import {deliverCandidate,preparePolicy,readVerification} from '../../src/temporal/activities.mjs';
+import {deliverCandidate,preparePolicy,readVerification,stopPublication} from '../../src/temporal/activities.mjs';
 import {factoryWorkflowBundleFile,factoryWorkflows,postgresService,privateTemporalService,sharedTemporalService} from './service.mjs';
 import {ownWorker,stop} from './recovery-worker.mjs';
 
@@ -81,6 +82,52 @@ test('delivery heartbeat reports the owned publication throughout native observa
   assert.deepEqual(tick(),[]);
 });
 
+}
+
+export function lostPublicationCase(){
+for(const lost of [1,3])test(`a publication whose worker is lost ${lost===1?'once':'three times'} before it claimed its start ${lost===1?'is published by a new one':'asks, and the next try goes on with a new one'} (#1171)`,async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-publication-lost-')),repo=join(root,'repo'),git=new GitDelivery();
+  mkdirSync(repo);await git.command(repo,'init','-b','main');
+  await git.command(repo,'-c','user.name=Proof','-c','user.email=proof@example.invalid','commit','--allow-empty','-m','baseline');
+  const project={repo,target:'main',checks:[{name:'docs',kind:'test',executable:process.execPath,args:['--version']}]},base=await git.target(project),owner={id:'author',directory:join(root,'author'),cwd:repo};
+  const verifier={...owner,id:'review',directory:join(root,'review')},policy=await preparePolicy(owner,base,base,project);
+  const [check]=policy.checks,integration={...check,id:check.id+'-integration',directory:check.directory+'-integration'};
+  for(const spec of [check,integration,verifier]){
+    mkdirSync(spec.directory,{recursive:true});writeFileSync(join(spec.directory,'invocation.json'),JSON.stringify(spec));
+  }
+  writeFileSync(join(verifier.directory,'stdout.log'),JSON.stringify({candidate:base,pass:true,findings:[],evidence:['Read baseline']}));
+  const verification=await readVerification(verifier,base,base),passing={state:'completed',exitCode:0};
+  const receipt=spec=>({...passing,invocation:spec.id,directory:spec.directory,base,candidate:base});
+  const outcome={checks:[receipt(check)],integrationChecks:[receipt(integration)],verification};
+  const launched=[];
+  t.mock.method(Context,'current',()=>({info:{attempt:1},heartbeat:()=>{},cancellationSignal:new AbortController().signal}));
+  t.mock.method(HerdrAdapter.prototype,'find',async spec=>spec);
+  t.mock.method(HerdrAdapter.prototype,'launch',async spec=>{
+    launched.push(spec.id);
+    mkdirSync(spec.directory,{recursive:true});writeFileSync(join(spec.directory,'invocation.json'),JSON.stringify(spec));
+    if(launched.length<=lost)claimInvocationStartup(spec,'cancel');
+    else writeFileSync(join(spec.directory,'stdout.log'),JSON.stringify({candidate:base,base,publication:spec.id}));
+    return spec;
+  });
+  t.mock.method(HerdrAdapter.prototype,'observe',async spec=>spec.id.includes('-publication')&&!existsSync(join(spec.directory,'stdout.log'))
+    ?{state:'interrupted',failure:'The worker was lost'}:passing);
+  const deliver=()=>deliverCandidate(owner,{project,base},outcome,policy,verifier);
+  const delivered=await deliver();
+  if(lost===1){
+    assert.equal(delivered.status,'delivered',delivered.finding);
+    assert.deepEqual(launched,['author-publication','author-publication-1']);
+    // The one after a dirty target is counted from those that ran.
+    const next=await deliverCandidate(owner,{project,base,publicationRetry:1},outcome,policy,verifier);
+    assert.equal(next.status,'delivered',next.finding);
+    assert.equal(launched.at(-1),'author-publication-2');
+    return;
+  }
+  assert.deepEqual([delivered.status,delivered.retainedPublication,launched.length],['unavailable',true,3],delivered.finding);
+  for(const stop of ['a stop','a repeated stop'])
+    assert.equal((await stopPublication(owner,{project,base},base))?.invocation.id,'author-publication-2',stop+' settles the reserved one');
+  assert.equal((await deliver()).status,'delivered');
+  assert.equal(launched.at(-1),'author-publication-3');
+});
 }
 
 export function publicationRecoveryCase(mode){

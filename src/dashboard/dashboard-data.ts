@@ -1,3 +1,4 @@
+import {setTimeout as delay} from 'node:timers/promises';
 import {costBanners,goalSpendBreakdown,normalizedCostState,readCostLedger,type CostPolicy} from '../checks/cost-budget.ts';
 import {withCostHolds,type CostHold} from './cost-hold-view.ts';
 import {goalCostPolicy} from '../runtime/invocation-cost.ts';
@@ -6,9 +7,7 @@ import {withoutCaseBlocks} from '../checks/closed-cases.ts';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import type {CiCheck,CiReceipt,CiRunProgress} from '../checks/ci-check.ts';
-import {readParallelism} from '../runtime/machine-probe.ts';
-import {MachineLeases,type MachineLeaseSnapshot} from '../runtime/machine-leases.ts';
-import {machineLeasesEnabled} from '../runtime/machine-lease-settings.ts';
+import {readParallelism,readSlotWait} from '../runtime/machine-probe.ts';
 import {execFile} from 'node:child_process';
 import {projectGitEnvironment} from '../platform/project-git-environment.ts';
 import {GitDelivery} from '../project/git.ts';
@@ -25,7 +24,7 @@ import {roleResult} from '../checks/role-result.ts';
 import {guardDenials,guardDenialsByRelease} from '../guard/mvp-guard-denial.ts';
 import {readableText} from '../platform/outcome-text.ts';
 import {approvalPresentation,readApprovalAnswer,type NativeApprovalView} from '../guard/native-command-approvals.ts';
-import {FactoryStore,localLandingKey,type Intake,type TemporalAdmission,type TicketLanding} from '../store.ts';
+import {FactoryStore,localLandingKey,unansweredPlannerChat,type Intake,type TemporalAdmission,type TicketLanding} from '../store.ts';
 import {readRemoteWriterRequests} from '../superagent/watch-queue.ts';
 import {remoteWriterFallbackFile} from '../agents/remote-writer.ts';
 import {RepositoryOwnership} from '../state/repository-ownership.ts';
@@ -34,6 +33,7 @@ import {missingProjectFolder,projectLabel} from '../state/project-identity.ts';
 import {boundTicketIdentity} from '../project/tracker.ts';
 import type {GoalOutcomeReceipt} from '../work/assignment-result.ts';
 import {ticketDecisions,ticketLedgerName} from '../work/ticket-verdict.ts';
+import {rounds} from '../work/ticket-status.ts';
 import type {TemporalReportSnapshot} from '../work/temporal-workflow-reports.ts';
 import type {IntegratedDelivery} from '../temporal/ticket-integration.ts';
 import {projectFile} from './dashboard-actions.ts';
@@ -54,6 +54,7 @@ import {briefCaseList,closedCaseBlock,verificationCaseList} from '../checks/clos
 import {dispatchedIssueLocation,githubIssueBudget,readDispatchedGithubIssue,validateSourceArtifact} from '../project/issues.ts';
 import {MERGE_CONFLICT_STAGE,SENT_BACK_STAGE,submissionRejection} from '../work/loop-controller.ts';
 import {inScopeReports,suppliedAssignment,suppliedInvariants,type Invariant} from '../checks/invariant-verdict.ts';
+import {measureFindings} from '../checks/measure-verdict.ts';
 import {installedGit,windowsLongPathWarning} from '../platform/windows-long-paths.ts';
 import {openIntakeQuestion,ownerRound} from '../work/intake-workflow.ts';
 import {dependentOffers,retainedGoalCapture,retainedPlan,settledRetryReport,verifyDependentOffer} from '../work/dependent-tickets.ts';
@@ -61,7 +62,7 @@ import {readCodebaseMemoryUsage} from '../memory/codebase-memory-usage.ts';
 import {installationRelease,formatVersion,installedCommit,readPackageVersion} from '../platform/release.ts';
 import {pendingWhatsNew} from './dashboard-release.ts';
 import {namesCandidate} from '../checks/source-verdict.ts';
-import {collectPlanningStalls,collectStalls,StallCiReads} from './dashboard-stall-data.ts';
+import {collectPlanningStalls,collectStalls,failingSamples,StallCiReads} from './dashboard-stall-data.ts';
 import type {StallGoal} from '../superagent/watch-events.ts';
 import type {WorkflowClient} from '@temporalio/client';
 import {reconcileTemporalPlanningTurn} from '../work/temporal-delegation.ts';
@@ -93,7 +94,7 @@ export function providerWait(directory:string):TimedEvent|undefined {
   const wait = json<{provider?:string;reason?:string;offline?:boolean;resumeAt?:string;since?:string;attempt?:number}>(join(directory,'provider-wait.json'));
   const ended = json<{attempt?:number}>(join(directory,'provider-wait-ended.json'));
   if (!wait?.attempt || wait.attempt<=(ended?.attempt??0)) return;
-  const cause = wait.offline ? (wait.provider==='codex'?'Codex':'Claude')+' cannot be reached: ' : 'Provider usage limit: ';
+  const cause = wait.offline ? ({codex:'Codex',copilot:'Copilot'}[wait.provider??'']??'Claude')+' cannot be reached: ' : 'Provider usage limit: ';
   return {stage:'Waiting',directory,...(validTime(wait.since)?{at:wait.since}:{}),detail:cause+(wait.reason??'reached'),
     ...(wait.offline?{offline:true}:{}),...(validTime(wait.resumeAt)?{resumeAt:wait.resumeAt}:{})};
 }
@@ -359,17 +360,13 @@ function readVerdict(native:string,directory:string,rejected=false,repo?:string)
 
 function invocationStarted(native:string,directory:string) {
   const path=contained(native,directory,'started.json');
-  const started=path?json<{id?:string;startedAt?:string}>(path):undefined;
-  if(!started?.id||!machineLeasesEnabled())return started;
-  const admissionPath=contained(native,directory,'machine-admitted.json');
-  const admitted=admissionPath?json<{id?:string;startedAt?:string}>(admissionPath):undefined;
-  return admitted?.id===started.id&&validTime(admitted.startedAt)?{...started,startedAt:admitted.startedAt}:started;
+  return path?json<{id?:string;startedAt?:string}>(path):undefined;
 }
 
-/** A reported invariant broke the review; reports on invariants the ticket left out of scope are ignored, as the Factory ignores them. */
-const hasBrokenInvariant = (raw:Record<string,unknown>,input?:string) => {
+/** The Factory rejects this review whatever it passed: a weakened measure (#1183) or a reported invariant broke it. Reports on invariants the ticket left out of scope are ignored, as the Factory ignores them. */
+const factoryRejects = (raw:Record<string,unknown>,input?:string) => {
   const reported = inScopeReports(raw.invariants,suppliedAssignment(input));
-  return Array.isArray(reported) && reported.some(item=>
+  return measureFindings(raw).length>0 || Array.isArray(reported) && reported.some(item=>
     !!item&&typeof item==='object'&&['violated','changed'].includes((item as {status?:unknown}).status as string));
 };
 
@@ -379,7 +376,7 @@ function recordedReviewPass(native:string,event:Pick<TimedEvent,'directory'|'can
   if(!raw)return false;
   const {verdict}=classifyCaseFindings(raw,retainedReviewInput(native,event.directory));
   return verdict.pass===true && !verdict.waiting && (!event.candidate||namesCandidate(verdict.candidate,event.candidate)) &&
-    !verdictFindings(verdict.findings).length && !hasBrokenInvariant(verdict,retainedReviewInput(native,event.directory));
+    !verdictFindings(verdict.findings).length && !factoryRejects(verdict,retainedReviewInput(native,event.directory));
 }
 
 function triageTurn(result:{exitCode?:number;failure?:string;failureCode?:string}|undefined,raw?:Record<string,unknown>):TriageTurnView {
@@ -563,7 +560,7 @@ export function ticketRelatedSteps(native:string,events:TimedEvent[],active:stri
       return [{id,name:'Orchestrator triage',state:end?'done':'current',at,end,note,...(triage?{triage}:{})}];
     }
     const contribution = contributionName(directory)??'Helper '+basename(dirname(directory));
-    const verdict = typeof raw?.pass==='boolean' ? readVerdict(native,directory,!raw.pass||hasBrokenInvariant(raw,retainedReviewInput(native,directory)),repo) : undefined;
+    const verdict = typeof raw?.pass==='boolean' ? readVerdict(native,directory,!raw.pass||factoryRejects(raw,retainedReviewInput(native,directory)),repo) : undefined;
     return [{id,name:contribution+' · Verifier',contribution,state:!end?'current':verdict?.pass?'done':'failed',at,end,verdict,
       note:verdict?(verdict.pass?'passed: ':'rejected: ')+verdict.summary:end?'no valid verdict':undefined}];
   });
@@ -609,7 +606,11 @@ export function aggregateReview(native:string,revision?:number):NonNullable<Goal
         ...(typeof raw?.repairOutcome==='string'?{sendsBack:raw.repairOutcome}:{})};
     }
   }
-  if (newest && !newest.end) {const live = latestActivity([newest.directory],newest.directory);if (live?.now) newest.tail = {role:'Verifier',text:live.now,at:live.at,...(live.command?{command:live.command}:{})};}
+  if (newest && !newest.end) {
+    const live = latestActivity([newest.directory],newest.directory), wait = providerWait(newest.directory);
+    if (wait) newest.wait = wait;
+    if (live?.now) newest.tail = {role:'Verifier',text:live.now,at:live.at,...(live.command?{command:live.command}:{})};
+  }
   return newest;
 }
 export function earlierInvocations(native:string,events:TimedEvent[],repo?:string):TimedEvent[] {
@@ -639,7 +640,7 @@ export function earlierInvocations(native:string,events:TimedEvent[],repo?:strin
     // The run ended but left no readable verdict: say so, never a pass.
     if (typeof raw?.pass!=='boolean') return [{stage:'Verifying',directory,at:started.startedAt,...usage},{stage:'Unavailable',directory,at:done}];
     // The Factory enforces invariants itself: a raw pass with a broken invariant was a rejection.
-    const passed = raw.pass && !hasBrokenInvariant(raw,retainedReviewInput(native,directory));
+    const passed = raw.pass && !factoryRejects(raw,retainedReviewInput(native,directory));
     const verdict = readVerdict(native,directory,!passed,repo);
     return [{stage:'Verifying',directory,at:started.startedAt,...usage},{stage:passed?'Verified':'Rejected',directory,at:done,...(verdict?{verdict}:{})}];
   });
@@ -668,6 +669,8 @@ export function readPriority(run:string|undefined,reports:Map<string,Sample<Repo
 export class DashboardData {
   sampledAt?:string;
   stallObservations:ReadonlyMap<string,StallGoal>=new Map();
+  /** Since when the worker is up without a gap, as far as the stall looks saw it. A gap is a restart or a sleep of the machine. */
+  private workerSeen?:{since:number;last:number};
   private readonly decodedIntakes=new Map<string,Intake>();
   private readonly history=new Map<string,{inputs:unknown[];facts:GoalFacts;checkedAt:number;ledgers:string[];ledgerRevision:number}>();
   private readonly artifactVersions=new Map<string,number>();
@@ -829,7 +832,7 @@ export class DashboardData {
       const tickets=bindings.get(id)??[],cached=this.history.get(id);
       const project=byProject.get(intake.project);
       const inputs=[intake,project,deliveryState(intake,project,at,report?.value),tickets,report?.value,report?.unavailable,report?.reason,
-        binding&&this.bindingUnavailable(binding),admission?.runId&&this.missing.has(admission.runId),
+        binding&&this.bindingUnavailable(binding),admission?.runId&&this.missing.has(admission.runId),admission?.runId&&this.health.value?.runs.has(admission.runId),
         turnsOf(intake).map(turn=>this.turnEnds.get(turn.runId!)),this.artifactEpoch,this.artifactVersions.get(id),
         tickets.map(item=>item.ticket&&landings.get(intake.project)?.get(item.ticket.url)),
         [...landings.get(intake.project)?.entries()??[]].filter(([key])=>key.startsWith(localLandingKey(id,'')))];
@@ -1074,6 +1077,17 @@ export class DashboardData {
           if (missing) this.missing.set(runId,Date.now());
           this.reports.set(runId,{...this.reports.get(runId),at:now(),unavailable:true,
             reason:missing?`Workflow run ${runId} was not found in Temporal.`:`Reading workflow run ${runId} failed: ${firstLine(error)}`});
+          // A goal whose own workflow fails answers no query, but Temporal still says what fails.
+          if(options.watchStalls&&!missing&&worker==='up'){
+            const failing=await reader.inspectFailingSteps(intake.temporalAdmission!,this.runtime.address).catch(()=>[]);
+            if(failing.length){
+              const report={runId,status:'RUNNING' as const,receipts:[],failing};
+              this.pendingStallReports.set(runId,report);
+              // Without an earlier report, as after a restart, the goal would not count as running and nobody would be told.
+              const known=this.reports.get(runId);
+              if(!known?.value)this.reports.set(runId,{...known,at:now(),unavailable:true,value:{runId,status:'RUNNING',receipts:[]}});
+            }
+          }
         } finally {this.reading.delete(runId);}
       }):[];
       // A run without a live worker can take many seconds to answer; it lands in a later refresh instead of holding this one.
@@ -1095,9 +1109,6 @@ export class DashboardData {
       const release=watchOnly?undefined:installationRelease(this.state);
       const versionLabel=watchOnly?undefined:release?formatVersion(release.version??this.version,release.commit,release.activatedAt):
         (this.fallbackVersionLabel??=formatVersion(this.version,installedCommit()));
-      let machineLeases:MachineLeaseSnapshot|undefined;
-      const leasesEnabled=machineLeasesEnabled();
-      if(leasesEnabled)try{machineLeases=new MachineLeases().list();}catch{/* Keep the rest of the snapshot available. */}
       if(release&&(!this.guardSummary||this.guardSummary.release!==release.id||Date.now()>=this.guardSummary.expires)){
         const counts=guardDenialsByRelease([this.state],[release]).find(row=>row.release===release.id);
         // Guard events record tool decisions without establishing their effect on delivery.
@@ -1115,7 +1126,6 @@ export class DashboardData {
       const spend=options.copiedState?undefined:this.spendByGoal(store,intakes,sampled);
       const context={budgetBanners,...(spend?{spend}:{}),...(this.costHolds.length?{costHolds:this.costHolds}:{}),state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
         remoteWriterRequests:readRemoteWriterRequests(this.state,{project:options.project,goal:options.intake},{copiedState:options.copiedState}),
-        machineLeases,machineLeasesUnavailable:leasesEnabled&&!machineLeases,
         whatsNew:watchOnly?undefined:pendingWhatsNew(this.state,release??null),
         projects:watchOnly?[]:await Promise.all(projects.map(async project=>{
           const file = projectFile(this.state,project);
@@ -1136,7 +1146,8 @@ export class DashboardData {
       if(guardInfo)view.guardInfo=guardInfo;
       if(reuse)this.views.set(watchOnly,{goals,context,view});
       if(options.watchStalls){
-        const stalls=new Map<string,StallGoal>();
+        const stalls=new Map<string,StallGoal>(),seen=Date.now(),before=this.workerSeen;
+        this.workerSeen=worker==='up'?{since:before&&seen-before.last<60_000?before.since:seen,last:seen}:undefined;
         const byId=new Map(goals.map(goal=>[goal.id,goal]));
         const reportsForStalls=new Map(this.pendingStallReports);
         const byProject=new Map(projects.map(project=>[project.id,project]));
@@ -1155,14 +1166,19 @@ export class DashboardData {
                 ?contained(join(this.routeState??this.state,'invocations'),path):undefined;
               const dir=planningDirectory(worker.directory);
               const waiting=dir&&ownerWaiting(dir);
-              stalls.set(intake.id,{samples:waiting?[]:collectPlanningStalls(worker,{directory:planningDirectory,leases:machineLeases}),thresholds:project?.stall});
+              // Without an answer what was told before stays open (partial). One slow answer must not hold this refresh.
+              const failing=await Promise.race([delay(4000,undefined,{ref:false}),
+                import('../work/temporal-assignment-status.ts').then(work=>work.inspectFailingSteps(turn,this.runtime.address)).catch(()=>undefined)]);
+              stalls.set(intake.id,{samples:[...failingSamples(failing,this.workerSeen?.since),
+                ...waiting?[]:collectPlanningStalls(worker,{directory:planningDirectory})],thresholds:project?.stall,
+                ...(failing?{}:{partial:true as const})});
             }
             return;
           }
           if(!goal?.active||report?.status!=='RUNNING')return;
           const captured=retainedGoalCapture(this.routeState??this.state,intake)?.project??project;
-          const sample=await collectStalls(goal,report,captured,{state:store.filename,now:Date.parse(at),leases:machineLeases,
-            directory,ownerWaiting,ciReads:this.stallCiReads});
+          const sample=await collectStalls(goal,report,captured,{state:store.filename,now:Date.parse(at),
+            directory,ownerWaiting,ciReads:this.stallCiReads,workerSince:this.workerSeen?.since});
           if(sample)stalls.set(goal.id,sample);
         }));
         for(const [run,report] of reportsForStalls)if(this.pendingStallReports.get(run)===report)this.pendingStallReports.delete(run);
@@ -1226,7 +1242,6 @@ export class DashboardData {
     const retained = !intake.plan && (report?.receipts.length??0)>1 ? retainedPlan(this.routeState??this.state,intake) : undefined;
     const plan = intake.plan ?? retained?.plan ?? (intake.brief ? [{key:'outcome',outcome:intake.brief.outcome,acceptance:intake.brief.acceptance,dependencies:[] as string[],ticket:intake.brief.ticket}] : []);
     const children = report?.progress ?? [];
-    const machinePauses=machineLeasesEnabled()&&admission?.runId&&readParallelism(this.state,intake.project)?.paused;
     const unavailableOutcomes = new Set(report?.unavailableOutcomes);
     const keys = [...new Set([...plan.map(item=>item.key),...children.map(child=>child.key),
       ...(report?.receipts??[]).map(receipt=>receipt.key),...unavailableOutcomes,
@@ -1241,6 +1256,8 @@ export class DashboardData {
     // Why an admitted goal has no workflow status: the endpoint, the run, or the read error, so it never looks like 'Starting'.
     const unavailableReason = report?.status ? undefined : endpointUnavailable ? `Temporal at ${binding!.address??this.runtime.address} is unreachable.`
       : sample?.reason ?? (admission?.runId ? `The workflow for run ${admission.runId} has not been read yet.` : undefined);
+    // Temporal lists the run, so it is at work; only its first report is still on its way (#1100).
+    const unread = !sample && !endpointUnavailable && !!admission?.runId && !!this.health.value?.runs.has(admission.runId);
     const ended = report?.status==='RUNNING' && !!this.health.value && !endpointUnavailable && !this.health.value.runs.has(admission!.runId!);
     const launched:string[] = [];
     const outcomes:OutcomeFacts[] = await Promise.all(keys.map(async key=>{
@@ -1310,9 +1327,11 @@ export class DashboardData {
         }
       }
       const events = measuredChecks(native,[...earlierInvocations(native,deliveryEvents,project?.repo),...deliveryEvents]);
-      // Every Developer invocation after the first is a repair, numbered in the order they ran, resumes included.
+      // Every Developer invocation after the first is a repair, numbered in the order they ran, unless it takes over an interrupted one.
       const repairs:Repair[] = [];
-      const developers = [...new Set(events.filter(event=>event.stage==='Working'&&/^developer/.test(basename(event.directory))).map(event=>event.directory))];
+      const resumed = new Set(rounds(events).filter(round=>round.resumed).map(([working])=>working!.directory));
+      const developers = [...new Set(events.filter(event=>event.stage==='Working'&&/^developer/.test(basename(event.directory))&&!resumed.has(event.directory))
+        .map(event=>event.directory))];
       developers.slice(1).forEach((directory,index)=>{
         if (!contains(native,directory)) return;
         const evidence = repairEvidence(directory);
@@ -1344,7 +1363,7 @@ export class DashboardData {
       const verdict = said && !/^Returned a /.test(said) ? said : child?.stop?.verification?.evidence?.length ? child.stop.verification.evidence.join('\n') : said;
       const aggregate = stop?.aggregate;
       const queued=!child&&report?.queued?.includes(key);
-      const machinePause=queued&&machinePauses?machinePauses.find(item=>item.owner===`${admission!.workflowId}/${admission!.runId}/${key}`):undefined;
+      const slotWait=child&&report?.status==='RUNNING'&&!ended&&!receipt?readSlotWait(this.state,child.workflowId):undefined;
       const reviewDirectory = aggregate?.directory && contains(native,aggregate.directory) ? aggregate.directory : undefined;
       const finalReview = aggregate ? {...(reviewDirectory?(times=>times)({at:invocationStarted(native,reviewDirectory)?.startedAt,
         end:json<{completedAt?:string}>(join(reviewDirectory,'result.json'))?.completedAt}):{}),
@@ -1392,7 +1411,8 @@ export class DashboardData {
         paused:child?.paused,pausing:child?.pausing,...(child?.status?{status:child.status}:{}),activityWait:child?.activityWait?(child.activityWait.at??now()):undefined,
         ...(ticketHold?{needs:ticketHold}:child?{needs:child.needs??null}:{}),...(team.length?{team}:{}),
         ...(ticketHold&&sample&&!sample.unavailable&&!endpointUnavailable?{parentHold:{kind:ticketHold.kind,id:ticketHold.id}}:{}),
-        ...(machinePause?{queued:'machine pressure' as const,machinePausedAt:machinePause.at}:queued?{queued:'machine limit' as const}:{}),
+        ...(queued?{queued:'machine limit' as const}:{}),
+        ...(slotWait?{slotWait}:{}),
         ...(decided?.length?{decided}:{}),
         ...(stop?{stop:{findings:stop.verification?.findings?.map(trimFinding).slice(0,8),failure:stop.failure??stop.checkFailure??stop.deliveryFailure,
           status:stop.verification?.status,resumeCondition:stop.verification?.resumeCondition}}:{}),
@@ -1436,7 +1456,7 @@ export class DashboardData {
       ...(intake.continuedDependantsOf?{continuedDependants:true}:{}),
       ...(intake.ticketsTaken?{ticketsTaken:true}:{}),
       ...(workers.length?{workers}:{}),
-      pending:intake.pending,planningClosed:!!intake.temporalTurn?.runId&&
+      pending:intake.pending,...(unansweredPlannerChat(intake)?{plannerChatRemoved:true as const}:{}),planningClosed:!!intake.temporalTurn?.runId&&
         (this.turnEnds.has(intake.temporalTurn.runId)||this.turnMissing.has(intake.temporalTurn.runId)),
       starting: delivery.kind==='queued'||delivery.kind==='starting',lastSpeaker,lastReply:reply?.trim().slice(0,6000),
       deliveryStartUnissued:delivery.kind==='queued',
@@ -1456,7 +1476,7 @@ export class DashboardData {
       startedAt:report?.startedAt??runStartedAt(admission?.runId),closedAt:report?.closedAt,
       paused,...(paused&&admission?.runId?{pausedAt:this.pausedSince.get(admission.runId)}:{}),
       ended,unavailable:endpointUnavailable||sample?.unavailable,
-      ...(unavailableReason?{unavailableReason}:{}),aggregatePassed:aggregateUnavailable?undefined:report?.aggregate,
+      ...(unavailableReason?{unavailableReason}:{}),...(unread?{unread:true as const}:{}),aggregatePassed:aggregateUnavailable?undefined:report?.aggregate,
       aggregateUnavailable,aggregateContractCoverage:report?.aggregateContractCoverage,aggregateConformance:report?.aggregateConformance,aggregateFindings:(report?.aggregateFindings??(recordedFinding?[recordedFinding]:retainedFindings))?.map(trimFinding),
       aggregateHold:report?.aggregateHold,
       historyMissing:!!admission?.runId && !endpointUnavailable && this.missing.has(admission.runId) && !this.health.value?.runs.has(admission.runId),

@@ -151,7 +151,7 @@ test('the invocation worker puts the evidence beside the check logs',async t=>{
   writeFileSync(join(directory,'invocation.json'),JSON.stringify({id:'capture',directory,cwd:repo,
     executable:check.executable,args:check.args,timeoutMs:15_000}));
   execFileSync(process.execPath,[resolve('src/invocation-worker.ts'),join(directory,'invocation.json')],
-    {env:{...process.env,CRUCIBLE_MACHINE_LEASES:'0'},timeout:20_000,windowsHide:true,stdio:'ignore'});
+    {timeout:20_000,windowsHide:true,stdio:'ignore'});
   assert.equal(JSON.parse(readFileSync(join(directory,'evidence.json'),'utf8')).images.length,3);
 });
 
@@ -168,13 +168,10 @@ test('an unreachable environment is recognised through the capture, so it waits'
 
 test('whoever opens a pull request is told how to add the screenshots, and never by committing them',()=>{
   const read=(path:string)=>readFileSync(resolve(import.meta.dirname,'..',path),'utf8');
-  const operations=read('prompts/roles/engineering-operations.md'),section=operations.split('## Add screenshots to a PR')[1]?.split('\n## ')[0];
-  assert.ok(section);
-  assert.match(operations.split('## Add screenshots to a PR')[0]!,/\(#add-screenshots-to-a-pr\)/);
+  const section=read('skills/superagent/crucible-superagent/references/pr-screenshots.md');
   assert.match(section,/public one anyone can, so add screenshots there only when the human asked/);
   assert.match(section,/never commit the images/);
   for(const route of ['gh pr edit <number> --attach','/pullRequests/<id>/attachments/'])assert.ok(section.includes(route),route);
-  // The superagent has no factory-context; its command guide points at the same section.
   const commands=read('skills/superagent/crucible-superagent/references/commands.md');
-  assert.match(commands,/\*\*Add screenshots to a PR\*\* in `prompts\/roles\/engineering-operations\.md`/);
+  assert.match(commands,/\[pr-screenshots\.md\]\(pr-screenshots\.md\)/);
 });

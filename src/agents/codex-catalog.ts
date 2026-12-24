@@ -14,7 +14,7 @@ export async function inspectCodexCatalog(command:CliCommand,timeoutMs=15_000,cw
 }
 
 /** Runs only inside the contained one-shot inspection worker. */
-export async function collectCodexCatalog(command:CliCommand,factoryTools:readonly string[],timeoutMs:number,cwd?:string,instructions?:InstructionSnapshot):Promise<BackendCatalog>{
+export async function collectCodexCatalog(command:CliCommand,timeoutMs:number,cwd?:string,instructions?:InstructionSnapshot):Promise<BackendCatalog>{
  const versionResult=await promisify(execFile)(command.executable,[...command.args,'--version'],
   {windowsHide:true,timeout:timeoutMs,maxBuffer:1024*1024});
  const version=/^codex-cli (\d+\.\d+\.\d+(?:[-+][\w.-]+)?)$/.exec(versionResult.stdout.trim())?.[1];
@@ -60,25 +60,12 @@ export async function collectCodexCatalog(command:CliCommand,factoryTools:readon
    throw Error('Invalid Codex account metadata');
   const models=await readCodexModels(request);
   const hooks=cwd?await readCodexHooks({request:async<T>(method:string,params:Record<string,unknown>)=>await request(method,params) as T},cwd):undefined;
-  let factoryBridgeEnabled:boolean|undefined;
-  let factoryBridgeMissingTools:string[]|undefined;
   let permissionFingerprint:string|undefined;
   if(cwd){
    const settings=await request('config/read',{cwd,includeLayers:false});
    const object=(value:unknown)=>value!==null&&typeof value==='object'&&!Array.isArray(value);
-   if(!object(settings?.config))throw Error('Codex factory bridge configuration is unavailable');
+   if(!object(settings?.config))throw Error('Codex configuration is unavailable');
    permissionFingerprint=codexPermissionFingerprint(settings.config);
-   const servers=settings.config.mcp_servers;
-   if(servers!==undefined&&!object(servers))throw Error('Invalid Codex MCP server configuration');
-   const bridge=servers?.herdr_factory;
-   if(bridge!==undefined&&(!object(bridge)||(bridge.enabled!==undefined&&typeof bridge.enabled!=='boolean')))
-    throw Error('Invalid Codex factory bridge policy');
-   for(const key of ['enabled_tools','disabled_tools'])if(bridge?.[key]!==undefined&&
-    (!Array.isArray(bridge[key])||bridge[key].some((value:unknown)=>typeof value!=='string'||!value.trim())))
-    throw Error('Invalid Codex factory bridge tool policy');
-   factoryBridgeEnabled=bridge?.enabled!==false;
-   factoryBridgeMissingTools=factoryTools.filter(name=>
-    (bridge?.enabled_tools!==undefined&&!bridge.enabled_tools.includes(name))||bridge?.disabled_tools?.includes(name));
   }
   if(instructions){
    try{
@@ -87,7 +74,7 @@ export async function collectCodexCatalog(command:CliCommand,factoryTools:readon
    }catch{throw Error('Captured native skill preflight failed');}
   }
   catalog={cli:'codex',version,authenticated:Boolean(account.account),models,
-   ...(hooks?{startup:{cwd:hooks.cwd,hookReviews:hooks.needsReview.length,hookErrors:hooks.errors,factoryBridgeEnabled,factoryBridgeMissingTools,
+   ...(hooks?{startup:{cwd:hooks.cwd,hookReviews:hooks.needsReview.length,hookErrors:hooks.errors,
     codexPermissionFingerprint:permissionFingerprint}}:{})};
  }finally{
   child.stdin.end();exitCode=await closed;

@@ -11,10 +11,11 @@ import {asyncLocalStorage,type Context} from '@temporalio/activity';
 import {defaultPayloadConverter} from '@temporalio/client';
 import {captureGoalManifest,fileStageConformance,prepareAggregateGoalReview,prepareGoalOutcome,readAggregateGoalReview,type AggregateOutcomeEvidence} from '../src/temporal/goal-preparation.ts';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
-import {finalReviewReport} from '../src/work/final-review.ts';
+import {finalReviewReport,finalReviewTimeout} from '../src/work/final-review.ts';
 import type {ConformanceFinding} from '../src/checks/review-obligations.ts';
 import {GitDelivery} from '../src/project/git.ts';
 import {assertTemporalIssueSources,captureGithubIssue,githubIssueArgs,githubIssueBudget} from '../src/project/issues.ts';
+import {amendedValueRule} from '../src/checks/closed-cases.ts';
 import {suppliedAssignment} from '../src/checks/invariant-verdict.ts';
 import {readInvocationInput} from '../src/contracts/invocation-input.ts';
 import {FactoryStore} from '../src/store.ts';
@@ -62,7 +63,7 @@ ambiguities: []
   const candidate=await git.target(project);
   const delivered=(key:string):AggregateOutcomeEvidence=>({
     key,status:'Delivered',workflowId:key,evidenceDirectory:join(root,key),candidate:key==='last'?candidate:base,briefRevision:1,
-    ...(key==='last'?{deliveredCommits:[candidate]}:{}),
+    ...(key==='last'?{deliveredCommits:[candidate],amendments:['Round to 2 decimals instead of 1.']}:{}),
   });
   const cancelled={key:'removed',status:'Cancelled' as const,reason:'the human cancelled it'};
   const prep=(receipts:Parameters<typeof prepareAggregateGoalReview>[1])=>
@@ -80,6 +81,7 @@ ambiguities: []
     ['INV-1','proven'],['INV-2','pending'],['INV-4','missing'],
   ]);
   assert.match(review.invocation.stdin!,/pending coverage as informational goalEvidence/);
+  assert.ok(review.invocation.stdin!.includes(amendedValueRule),'an amended outcome is judged with its new value (#1127)');
   const verdict=async (prepared:typeof review)=>{
     const directory=prepared.invocation.directory;
     mkdirSync(directory);
@@ -390,6 +392,8 @@ process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comm
   assert.equal(first.ownerResponseTimeoutMs,60_000);
   // #920: the final review's late patch decisions travel in the prepared review the workflow records.
   assert.ok(first.livePatches.includes('retry-incomplete-model-turn'));
+  assert.equal(first.invocation.timeoutMs,20*60_000,'the reviewer has its own time limit (#1137)');
+  assert.deepEqual([0,60_000,90*60_000].map(finalReviewTimeout),[20*60_000,60_000,20*60_000],'a project gives its Verifiers less, never more');
   const sources=first.invocation.temporalIssueSources!.filter(source=>source.url!==intakeUrl);
   assert.equal(sources.length,2);
   assert.deepEqual(sources.map(source=>source.status),['read','read']);
@@ -672,6 +676,12 @@ test('the final review of a stage needs its conformance review and a required se
   const receipts=keys.map((key):AggregateOutcomeEvidence=>({key,status:'Delivered',workflowId:key,evidenceDirectory:join(root,key),
     candidate,briefRevision:1,deliveredCommits:[candidate]}));
   const review=await prepareAggregateGoalReview(manifest,receipts,'stage-review');
+  // #1146: this review judges what the ticket reviews noted without blocking on it.
+  const wrong='An empty feed reports the last total (report.mjs:4)',judge=/Judge each in the candidate against the whole request/;
+  assert.doesNotMatch(review.invocation.stdin!,judge);
+  const noted=await prepareAggregateGoalReview(manifest,[{...receipts[0]!,followUps:[wrong]},receipts[1]!],'noted-review');
+  assert.match(noted.invocation.stdin!,judge);
+  assert.deepEqual((suppliedAssignment(noted.invocation.stdin)?.goalReview as GoalReview).outcomes.map(item=>item.followUps),[[wrong],undefined]);
   assert.match(review.invocation.stdin!,/also its conformance review/);
   assert.match(review.invocation.stdin!,/security review against these signals: \[\{"kind":"untrusted-input"/);
   assert.deepEqual(review.obligations,{conformance:true,security});
@@ -694,6 +704,11 @@ test('the final review of a stage needs its conformance review and a required se
   assert.ok('pass' in passed&&passed.pass);
   // The read only reports the findings; filing them is a separate activity, after the verdict.
   assert.deepEqual(passed.conformance,[drift]);
+  assert.equal(passed.followUps,undefined);
+  const followUps=[{kind:'wrong-result',note:wrong},{kind:'idea',note:'Rename the report'}];
+  for(const extra of [{},{pass:false,findings:['The total is missing']}])
+    assert.deepEqual((await read({...section,conformance:[drift],followUps,...extra}) as {followUps?:string[]}).followUps,[wrong]);
+  await read({...section,conformance:[drift]});
   const filed=await fileStageConformance(manifest,directory,[drift as ConformanceFinding]);
   assert.deepEqual(filed,[{...drift,local:true}]);
   assert.deepEqual(await fileStageConformance(manifest,directory,[drift as ConformanceFinding]),filed);
@@ -827,7 +842,36 @@ test('the owner\'s own messages reach the review that decides on Delivered',asyn
     const ready=store.updateIntake(linked.id,linked.revision,{pending:false,ready:true,instructions,brief:parent.brief!,
       messages:[...linked.messages,{role:'assistant',content:'Reporting starts.',ownerPending:false}]});
     for(const assignment of await roles(await capture(ready),'outcome','linked'))
-      assert.deepEqual(assignment?.ownerRequest,['Use JSON.'],String(assignment?.role));
+      // What the first message said about reporting binds this goal, and the parent's own work is named as the parent's (#1079).
+      assert.deepEqual(assignment?.ownerRequest,['Build capture and then reporting.',
+        '[Crucible: the messages above opened an earlier goal, and the messages below continue it in this one. '+
+        `The earlier goal delivers this, and it is not missing here: ${JSON.stringify(parent.brief!.outcome.split('\n')[0])}. `+
+        "From the messages above, only what they say about this goal's own work counts.]",'Use JSON.'],String(assignment?.role));
+  });
+
+  await t.test('a goal linked to a linked goal keeps each message on its side of the notes (#1079)',()=>{
+    const user=(content:string)=>({role:'user' as const,content}),asked=(content:string)=>({role:'assistant' as const,content,ownerPending:true});
+    const brief=(outcome:string)=>({outcome,acceptance:[],dependencies:[]});
+    const messages=[user('Build it.'),asked('Which format?'),user('JSON.'),asked('Which colour?'),user('Blue.')];
+    const goals:Record<string,Parameters<typeof ownerRequest>[0]>={a:{messages:messages.slice(0,2),brief:brief('Part A')},
+      b:{messages:messages.slice(0,4),brief:brief('Part B'),continuationOf:'a',continuationMessageIndex:2}};
+    const request=ownerRequest({messages,continuationOf:'b',continuationMessageIndex:4},id=>goals[id])!;
+    assert.deepEqual(request.map(text=>/"Part [AB]"/.exec(text)?.[0]??text),['Build it.','"Part A"','JSON.','"Part B"','Blue.']);
+  });
+
+  await t.test('Run again and continued dependent tickets are compared with the request they carry out (#1079)',async()=>{
+    const first=settle(['ids','readme']);
+    const again='Deliver the existing ticket https://example.test/1 again (ticket ref https://example.test/1).';
+    const rerun=settle(undefined,{messages:[{role:'user',content:again}],retryFrom:{intake:first.id,outcome:'ids'}});
+    const continued=settle(['readme'],{messages:[{role:'user',content:`Continue dependent tickets after ${rerun.id} delivered.`}],continuedDependantsOf:first.id,
+      brief:{outcome:first.brief!.outcome,acceptance:[acceptance[0]!],dependencies:[]}});
+    const twice=settle(undefined,{messages:[{role:'user',content:again}],retryFrom:{intake:continued.id,outcome:'readme'}});
+    const others=(key:string)=>'[Crucible: this goal carries out only a part of the request above. Work that belongs to these other tickets of that request '+
+      `is not missing here: ${JSON.stringify(first.plan!.find(item=>item.key===key)!.outcome.split('\n')[0])}.]`;
+    for(const [intake,expected] of [[rerun,[request,answer,others('readme'),again]],[continued,[request,answer,others('ids')]],
+      [twice,[request,answer,others('ids'),again]]] as const)
+      for(const assignment of await roles(await capture(intake),intake.plan?.[0]?.key??'outcome','carried-'+intake.id))
+        assert.deepEqual(assignment?.ownerRequest,expected,String(assignment?.role));
   });
 
   await t.test('a pasted log is cut and says so, and never hides a later correction',()=>{
@@ -844,7 +888,7 @@ test('the owner\'s own messages reach the review that decides on Delivered',asyn
     assert.ok(2*Buffer.byteLength(JSON.stringify(many))<1024*1024);
   });
 
-  await t.test('a goal captured before the update, and one that continues dependent tickets, run without them',async()=>{
+  await t.test('a goal captured before the update, and one whose earlier goal is gone, run without them',async()=>{
     const manifest=await capture(settle());
     const {ownerRequest:_,...older}=JSON.parse(readFileSync(manifest.path,'utf8'));
     const bytes=JSON.stringify(older),path=join(root,'older-goal.json');

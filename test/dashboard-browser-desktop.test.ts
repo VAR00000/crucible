@@ -402,34 +402,6 @@ test('History grid sorts by project and keeps its filters and sort across a refr
   } finally {await page.close();}
 });
 
-for(const width of [390,1440]) {
-  test(`machine leases share a readable row at ${width}px`,async t=>{
-    const unavailable=skip();
-    if(unavailable)return t.skip(unavailable);
-    const since=new Date(now-60_000).toISOString(),requestedAt=new Date(now-20_000).toISOString();
-    const snapshot:DashboardView={...states.idle!,machineLeases:{
-      held:[{kind:'suite',exclusive:true,pid:4100,requestedAt:since,acquiredAt:since}],
-      waiting:[{kind:'agent',exclusive:false,pid:8200,requestedAt,work:'agent',waitReason:'exclusive suite lease held'}],
-      expired:[{kind:'browser',exclusive:false,pid:6100,requestedAt:since,expiredAt:requestedAt,expiryReason:'heartbeat missed'}],
-    }};
-    const page=await open('idle',{snapshot,width,mobile:width===390});
-    try {
-      assert.equal(await page.getByRole('region',{name:'Machine leases'}).count(),0);
-      await tab(page,'Projects');
-      const row=page.getByRole('region',{name:'Machine leases'});
-      assert.match(await row.innerText(),/Held · suite \(exclusive\) · PID 4100/);
-      assert.match(await row.innerText(),/Waiting · agent · Crucible PID 8200 · exclusive suite lease held/);
-      assert.match(await row.innerText(),/Expired · browser · PID 6100 · heartbeat missed/);
-      assert.equal(await row.locator('time').nth(0).getAttribute('datetime'),since);
-      assert.equal(await row.locator('time').nth(1).getAttribute('datetime'),requestedAt);
-      assert.equal(await row.locator('time').nth(2).getAttribute('datetime'),requestedAt);
-      const bounds=await row.boundingBox();
-      assert.ok(bounds&&bounds.x>=0&&bounds.x+bounds.width<=width);
-      assert.ok(await overflow(page)<=1);
-    } finally {await page.close();}
-  });
-}
-
 for (const width of [390,1440]) {
   test(`a 200-character planning title wraps in the request panel at ${width}px`,async t=>{
     if (skip()) return t.skip(skip() as string);

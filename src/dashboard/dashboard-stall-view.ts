@@ -8,7 +8,7 @@ export function withStallNotices(view:DashboardView,open:readonly {event:WatchEv
     if(!event.goal)continue;
     const cards=needs.get(event.goal)??[];
     cards.push({kind:'external-wait',id:event.id,ticket:event.ticket??undefined,outcome,
-      summary:event.reason,attention:true,suggestions:[]});
+      summary:event.reason+(event.detail?` The last failure: ${event.detail}`:''),attention:true,suggestions:[]});
     needs.set(event.goal,cards);
   }
   const goals=new Map([...view.history,...view.recent,...view.drafts,...view.running,...view.needsYou].map(goal=>[goal.id,goal]));
