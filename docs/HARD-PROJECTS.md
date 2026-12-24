@@ -125,7 +125,7 @@ The review of the whole request sent it back once. It had found a real bug befor
 
 Review sent back three tickets, each for a real fault. A longer search on the finished database, with 720 random databases compared with SQLite, 150 kills and 4,800 simulated crashes, found nothing wrong.
 
-**The third run** cut the work into 20 tickets and took the longest: all 223 checks right after 12.1 hours. During the last ticket, the builder saw that sorting by hundreds of columns ignored the time limit and took up to 1.3 GB of memory, and called it fine. The superagent noticed that when it got a reminder to look, and had it repaired. After the delivery it compared about 28,000 statements with SQLite by itself, found small differences and had those fixed as well.
+**The third run** cut the work into 20 tickets and took the longest of the three: all 223 checks right after 12.1 hours. During the last ticket, the builder saw that sorting by hundreds of columns ignored the time limit and took up to 1.3 GB of memory, and called it fine. The superagent noticed that when it got a reminder to look, and had it repaired. After the delivery it compared about 28,000 statements with SQLite by itself, found small differences and had those fixed as well.
 
 <p><picture>
   <source media="(max-width: 600px)" srcset="images/hard-projects/tickets-tarn-3-phone.svg">
