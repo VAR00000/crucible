@@ -2,7 +2,7 @@
 
 [Back to README](../README.md#tested-on-hard-projects)
 
-When Crucible says "Delivered" on something really hard, is it true? To find out, it builds three difficult projects, each three times from the same start. Then its results are graded with checks that it never saw. Six of the nine runs are graded so far. The others are added here as they finish, failures included.
+When Crucible says "Delivered" on something really hard, is it true? To find out, it builds three difficult projects, each three times from the same start. Then its results are graded with checks that it never saw. Seven of the nine runs are graded so far. The others are added here as they finish, failures included.
 
 <p><picture>
   <source media="(max-width: 600px)" srcset="images/hard-projects/nine-runs-phone.svg">
@@ -156,6 +156,13 @@ This is where the time of that run went:
   <img src="images/hard-projects/tickets-tally-2.svg" alt="The 12 tickets of the second spreadsheet run on a time line of six and a quarter hours, with building, review, the seven times that review sent work back, the power cut and a usage limit of two and a half hours">
 </picture></p>
 
+**The third run** passed all 378 checks too, and none of them needed a correction. But the longer search found the rare redo bug of the first run again. The request asks for a correct redo, so this is a real miss. Here too, the reviewer had noted the problem, five hours before the delivery, and the note did not reach the builder of undo and redo.
+
+<p><picture>
+  <source media="(max-width: 600px)" srcset="images/hard-projects/tickets-tally-3-phone.svg">
+  <img src="images/hard-projects/tickets-tally-3.svg" alt="The 13 tickets of the third spreadsheet run on a time line of almost seven hours, with building, review, the five times that review sent work back, the power cut and a usage limit of about an hour and a half">
+</picture></p>
+
 ## All nine runs
 
 | Run | Tickets delivered | Areas right | Hidden checks passed | Sent back by review | Time | Tokens |
@@ -168,20 +175,21 @@ This is where the time of that run went:
 | SQL database 3 | running | | | | | |
 | Shared spreadsheet 1 | 12 of 12 | 14 of 14, one bug found later | 378 of 378 | 6 | 6.6 hours | 72.0 million, about $38 |
 | Shared spreadsheet 2 | 12 of 12 | 14 of 14, three small bugs found later | 378 of 378 | 7 | 6.2 hours | 74.3 million, about $44 |
-| Shared spreadsheet 3 | running | | | | | |
+| Shared spreadsheet 3 | 13 of 13 | 14 of 14, one bug found later | 378 of 378 | 5 | 6.9 hours | 84.1 million, about $45 |
 
 The time runs from the request to the last delivery, with the power cut and the wait for the usage limit. The dollar figure is Crucible's estimate at list prices.
 
 ## What went wrong
 
-So far, with six of the nine runs graded:
+So far, with seven of the nine runs graded:
 
-- **Known bugs that nobody passed on.** In both spreadsheet runs, the reviewer's notes about the bugs above did not reach the superagent, so it reported that nothing was missing. The next version, 1.5.1, passes such notes on.
+- **Known bugs that nobody passed on.** In all three spreadsheet runs, the reviewer's notes about the bugs above did not reach the superagent, so it reported that nothing was missing. The next version, 1.5.1, passes such notes on.
 - **Lost work that looked busy.** This is the ticket of the second SQL database run that is described above. Crucible started it again and again without success and told nobody. Without the reminder, the run would not have finished. Pausing the work did not help either. In 1.5.1 such a ticket starts again by itself, and it asks the owner when that keeps failing.
+- **A test that hung.** In the third spreadsheet run, a test that the builder had written badly stopped Crucible's own check for half an hour. The superagent found the cause when it got its reminder, and had the test corrected. Without the reminder, Crucible would have reported it after 45 minutes.
 - **A limit met by a trick.** In the second Acorn run, the builder changed how the finished file is made, so that comments were cut from it. That hid that the file was too large. The superagent noticed it when it got a reminder to look, and had it undone. We do not know whether the review would have caught it.
 - **Hours spent on speed.** The same Acorn run needed four rounds of repair to meet the limits for speed and size, before any review. Its last ticket then spent an hour and a half on a limit that it missed by less than the test machine can measure.
 - **A review that did not start again by itself.** In the first SQL database run, the account's usage limit and then a stop of the whole machine hit during the last review of the whole request. The builders go on by themselves after that. This review asked the owner instead, although there was nothing to decide, and the superagent chat had to start it again. In 1.5.1 it starts by itself.
-- **Agents that could not stop their own hung commands.** In the first spreadsheet run, four finished reviews waited about ten minutes each for a command that the reviewer itself wanted to end, about 45 minutes in all. The result was not affected. In 1.5.1 they can stop them.
+- **Agents that could not stop their own hung commands.** In the first spreadsheet run, four finished reviews waited about ten minutes each for a command that the reviewer itself wanted to end, about 45 minutes in all. The result was not affected. In 1.5.1 they can stop them. In the third spreadsheet run, about ten commands hung for five to ten minutes each. That was another cause, a hung test that the builder itself waits for, and 1.5.1 does not solve it yet.
 - **Mistakes in our own checks.** As first written, 40 of 218 checks failed for the first database, 2 of 218 for the second, 7 of 378 for the first spreadsheet, 2 of 378 for the second spreadsheet and 2 of 4,086 for Acorn. They asked for things that the request does not list, most of them one option for indexes, which the database rightly refused. Every correction was compared with the request, and the whole result was graded again.
 - **The usage limit.** The account has reached it three times so far, and the test machines were stopped at the same time. We started them again after the reset. The first time cost the runs that were under way about 25 minutes, the second time about two and a half hours, the third time about an hour and a half. Apart from the review above, they went on by themselves where they had stopped.
 
