@@ -28,7 +28,7 @@ Crucible is a software factory that runs on your own machine. You describe the w
 1. Run this in a terminal with Node.js and Git:
 
    ```powershell
-   npx "github:VAR00000/crucible#v1.5.1" setup
+   npx "github:VAR00000/crucible#v1.5.2" setup
    ```
 
 2. Answer setup's questions. Its defaults install the skill that turns your agent chat into your **superagent**.

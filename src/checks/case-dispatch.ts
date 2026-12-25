@@ -60,7 +60,9 @@ function pendingTickets(project:CasePolicy,intake:CaseDraft):PendingTicket[]{
   if(!tickets.length)return [];
   const open=openAmbiguities(draftContract(project,intake)??{api:[],invariants:[],ambiguities:[]});
   return tickets.flatMap(ticket=>{
-    const casesMissing=project.planning?.requireCaseBlock!==false&&!briefCaseList(ticket);
+    const cases=briefCaseList(ticket);
+    // A damaged list (null) holds its ticket also where lists are optional: the owner wrote cases that nobody can read.
+    const casesMissing=cases===null||project.planning?.requireCaseBlock!==false&&!cases;
     const names=ticketNames(ticket);
     const found=open.find(item=>names.has(String(item.ticket).trim().replace(/^#/,'').toLowerCase())||names.has(String(item.ticket).trim().toLowerCase()));
     if(!casesMissing&&!found||caseWasOverridden(intake,ticket))return [];
@@ -115,7 +117,7 @@ export function applyCasePlanning(project:CasePolicy,intake:CaseDraft & CaseHist
   const reply=withNumberedRules(project,intake,returned);
   const {caseHold:previous}=intake;
   const draft={...intake,...reply,...(previous&&!reply.brief?{brief:intake.brief,plan:intake.plan}:{})};
-  // Without required case lists only an open contract ambiguity can hold a ticket.
+  // Without required case lists only an open contract ambiguity or a damaged list can hold a ticket.
   // Earlier answers stay recorded, and an answer to a held ambiguity is still recorded below.
   if(project.planning?.requireCaseBlock===false&&!previous&&!pendingTickets(project,draft).length)
     return intake.caseAnswers?{...reply,caseAnswers:intake.caseAnswers}:reply;

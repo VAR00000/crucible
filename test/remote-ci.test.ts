@@ -1275,6 +1275,29 @@ test('the bound ticket retries a failed CI comment and records it only after pos
   }finally{store.close();}
 });
 
+test('a CI result that the tracker took is commented once, although Crucible could not note it (#1219)',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-ci-once-')),{env,calls}=fakeTrackerTools(root);
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  store.registerProject({id:'target',repo:root,target:'main',checks:[],tracker:{type:'github',repo:'acme/widgets'}});
+  const intake=store.createIntake('target','Export reports',{brief:{outcome:'Export reports',acceptance:['A CSV exists'],dependencies:[]}});
+  await openTickets(store,intake.id,{env});
+  const receipt=(identity:string):CiReceipt=>({check:ci,identity,branch:ciBranch(ci,identity),candidate:'a'.repeat(40),base:'b'.repeat(40),
+    directory:join(root,'ci'),policyHash:'policy',status:'passed',conclusion:'success',startedAt:new Date().toISOString(),completedAt:new Date().toISOString()});
+  const mark=store.markTicketCiCommented.bind(store);
+  const [first,second]=['00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002'];
+  store.markTicketCiCommented=()=>{throw Error('database is locked');};
+  assert.equal(await recordTicketCi(store,intake.id,'outcome',receipt(first!),{env}),false);
+  store.markTicketCiCommented=mark;
+  assert.equal(await recordTicketCi(store,intake.id,'outcome',receipt(first!),{env}),true);
+  const comments=()=>calls().filter(call=>call.args[1]==='comment').length;
+  assert.equal(comments(),1);
+  assert.equal(store.tickets(intake.id)[0]!.ciEvidence?.[first!]?.commented,true);
+  // Another run of the same check is another result.
+  assert.equal(await recordTicketCi(store,intake.id,'outcome',receipt(second!),{env}),true);
+  assert.equal(comments(),2);
+});
+
 test('a CI check requires explicit safe publication settings and a local check', () => {
   for (const change of [{remote:undefined}, {remote:'https://example.invalid/repo'}, {remote:'--mirror'},
     {branchPrefix:undefined}, {branchPrefix:'refs/heads/main'}, {branchPrefix:'ci/../main'}, {workflow:'../ci.yml'},

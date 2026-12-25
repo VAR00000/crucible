@@ -35,7 +35,7 @@ test('ci runs after all required jobs and fails for every non-success result', {
   const step = ci.steps.find(step => step.env?.CI_NEEDS === '$'+'{{ toJSON(needs) }}');
   assert.ok(step?.run);
   const powershell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const results = Object.fromEntries(ci.needs!.map(job => [job, {result: 'success'}]));
+  const results: Record<string, {result: string; outputs?: Record<string, string>}> = Object.fromEntries(ci.needs!.map(job => [job, {result: 'success'}]));
   const run = () => spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', step.run!], {
     encoding: 'utf8', windowsHide: true, env: {...process.env, CI_NEEDS: JSON.stringify(results)},
   });
@@ -47,6 +47,19 @@ test('ci runs after all required jobs and fails for every non-success result', {
     assert.equal(failed.status, 1, failed.stderr);
     assert.ok(failed.stderr.includes('suite ('+result+')'), failed.stderr);
   }
+  // The CI export runs the base's workflow, which may not look for an earlier pass yet.
+  if (!workflow.jobs.reuse) return;
+  for (const job of Object.keys(results)) results[job] = {result: 'skipped'};
+  results.reuse = {result: 'success', outputs: {}};
+  assert.equal(run().status, 1, 'skipped jobs without an earlier pass fail');
+  results.reuse = {result: 'success', outputs: {run: '730'}};
+  const reused = run();
+  assert.equal(reused.status, 0, reused.stderr);
+  results.suite = {result: 'failure'};
+  assert.equal(run().status, 1, 'a failed job is never covered by an earlier pass');
+  results.suite = {result: 'skipped'};
+  results.reuse.result = 'failure';
+  assert.equal(run().status, 1, 'the lookup itself must succeed');
 });
 
 test('the upgrade job has the tested commit and public release history on its Windows runner', () => {

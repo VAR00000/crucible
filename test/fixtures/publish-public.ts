@@ -34,10 +34,16 @@ if [ "$1" = api ]; then
       prerelease=true; if [ -f "$FAKE_GH_LOG.stable-release" ]; then prerelease=false; fi
       printf '{"tagName":"%s","isDraft":false,"isPrerelease":%s,"publishedAt":"2024-01-01T00:00:00Z"}\\n' "\${2##*/releases/tags/}" "$prerelease" ;;
     */actions/workflows/ci.yml/runs*)
-      if [ -f "$FAKE_GH_LOG.ci-history" ]; then cat "$FAKE_GH_LOG.ci-history"; else printf '{"workflow_runs":[]}\\n'; fi ;;
+      if [ -f "$FAKE_GH_LOG.passed-runs" ]; then cat "$FAKE_GH_LOG.passed-runs"; else printf '{"workflow_runs":[]}\\n'; fi ;;
+    */actions/runs/*/jobs*) cat "$FAKE_GH_LOG.jobs" ;;
+    */actions/runs/*/rerun)
+      if [ -f "$FAKE_GH_LOG.passed-runs.rerun" ]; then mv "$FAKE_GH_LOG.passed-runs.rerun" "$FAKE_GH_LOG.passed-runs"; fi ;;
+    */releases\\?*) printf '[]\\n' ;;
+    */pulls\\?*) if [ -f "$FAKE_GH_LOG.open-pulls" ]; then cat "$FAKE_GH_LOG.open-pulls"; else printf '[]\\n'; fi ;;
     */actions/runs/*/artifacts*)
       if [ -f "$FAKE_GH_LOG.artifacts-failed" ]; then echo 'HTTP 500: Server Error' >&2; exit 1; fi
       if [ -f "$FAKE_GH_LOG.artifacts" ]; then cat "$FAKE_GH_LOG.artifacts"; else printf '{"artifacts":[]}\\n'; fi ;;
+    */actions/runs/*) printf '{"run_attempt":2,"status":"completed"}\\n' ;;
     */actions/runs*)
       if [ -f "$FAKE_GH_LOG.workflow-runs" ]; then cat "$FAKE_GH_LOG.workflow-runs"; else printf '[]\\n'; fi ;;
     */releases)
@@ -57,6 +63,12 @@ if [ "$1" = api ]; then
       if [ -f "$FAKE_GH_LOG.retarget" ]; then printf 'main' > "$FAKE_GH_LOG.base"; fi
       if [ -f "$FAKE_GH_LOG.failed" ]; then printf '[{"name":"ci","bucket":"fail"}]\\n'; else cat "$FAKE_GH_LOG.checks"; fi ;;
     */pulls/*/merge)
+      if [ -f "$FAKE_GH_LOG.merge-late" ]; then
+        # A commit named in the file lands on main while GitHub is not ready.
+        moved=$(cat "$FAKE_GH_LOG.merge-late"); rm "$FAKE_GH_LOG.merge-late"
+        if [ -n "$moved" ]; then git --git-dir "$FAKE_GH_REMOTE" update-ref refs/heads/main "$moved"; fi
+        echo 'HTTP 405: Not mergeable yet' >&2; exit 1
+      fi
       subject=$(cat "$FAKE_GH_LOG.branch")
       base="refs/heads/$(cat "$FAKE_GH_LOG.base")"
       merged=$(git --git-dir "$FAKE_GH_REMOTE" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree "refs/heads/$subject^{tree}" -p "$base" -m Squashed) || exit
@@ -144,7 +156,20 @@ class FakeGh {
         return 0;
       }
       if (args[1].Contains("/actions/workflows/ci.yml/runs")) {
-        Console.WriteLine(File.Exists(log + ".ci-history") ? File.ReadAllText(log + ".ci-history") : "{\\"workflow_runs\\":[]}");
+        Console.WriteLine(File.Exists(log + ".passed-runs") ? File.ReadAllText(log + ".passed-runs") : "{\\"workflow_runs\\":[]}");
+        return 0;
+      }
+      if (args[1].Contains("/actions/runs/") && args[1].Contains("/jobs")) {
+        Console.WriteLine(File.ReadAllText(log + ".jobs"));
+        return 0;
+      }
+      if (args[1].Contains("/actions/runs/") && args[1].EndsWith("/rerun")) {
+        if (File.Exists(log + ".passed-runs.rerun")) File.Copy(log + ".passed-runs.rerun", log + ".passed-runs", true);
+        return 0;
+      }
+      if (args[1].Contains("/releases?")) { Console.WriteLine("[]"); return 0; }
+      if (args[1].Contains("/pulls?")) {
+        Console.WriteLine(File.Exists(log + ".open-pulls") ? File.ReadAllText(log + ".open-pulls") : "[]");
         return 0;
       }
       if (args[1].Contains("/actions/runs/") && args[1].Contains("/artifacts")) {
@@ -152,6 +177,7 @@ class FakeGh {
         Console.WriteLine(File.Exists(log + ".artifacts") ? File.ReadAllText(log + ".artifacts") : "{\\"artifacts\\":[]}");
         return 0;
       }
+      if (args[1].Contains("/actions/runs/")) { Console.WriteLine("{\\"run_attempt\\":2,\\"status\\":\\"completed\\"}"); return 0; }
       if (args[1].Contains("/actions/runs")) {
         Console.WriteLine(File.Exists(log + ".workflow-runs") ? File.ReadAllText(log + ".workflow-runs") : "[]");
         return 0;
@@ -178,6 +204,13 @@ class FakeGh {
         return 0;
       }
       if (args[1].Contains("/pulls/") && args[1].EndsWith("/merge")) {
+        if (File.Exists(log + ".merge-late")) {
+          var moved = File.ReadAllText(log + ".merge-late");
+          File.Delete(log + ".merge-late");
+          if (moved != "") Git("update-ref refs/heads/main " + moved);
+          Console.Error.WriteLine("HTTP 405: Not mergeable yet");
+          return 1;
+        }
         var branch = "refs/heads/" + File.ReadAllText(log + ".branch");
         var parent = "refs/heads/" + File.ReadAllText(log + ".base");
         var merged = Git("-c user.name=Fixture -c user.email=fixture@example.invalid commit-tree " + branch + "^{tree} -p " + parent + " -m Squashed");
@@ -298,7 +331,7 @@ export function fixture(t: TestContext, {published = true, smoke = true} = {}) {
   const run = (cwd:string, environment:NodeJS.ProcessEnv, ref:string, options:string[]) => spawnSync(process.execPath, [
     ...(existsSync(clock) ? ['--import', pathToFileURL(clock).href] : []), script, ref, '--public', target, ...options,
   ], {
-    cwd, encoding:'utf8', timeout:20_000, env:{...process.env, GIT_ALLOW_PROTOCOL:'file',
+    cwd, encoding:'utf8', timeout:60_000, env:{...process.env, GIT_ALLOW_PROTOCOL:'file',
       PATH:fakeBin+delimiter+process.env.PATH, FAKE_GH_LOG:log, FAKE_GH_REMOTE:bare, CRUCIBLE_PUBLIC_DENYLIST:denylist,
       CRUCIBLE_STATE:root,
       FAKE_GH_AUTO_CI:String(options.includes('--merge')),

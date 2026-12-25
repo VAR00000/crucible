@@ -1,8 +1,8 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {formatRemovalPreview,previewProjectRemoval,removeProject,RemovalRefused,treeBytes,treeConcurrency} from '../src/install/project-removal.ts';
@@ -10,7 +10,7 @@ import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
 import {FactoryStore} from '../src/store.ts';
 import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {fixtureGit,limits} from './superagent-fixture.ts';
-import {spawnSync} from 'node:child_process';
+import {execFileSync,spawnSync} from 'node:child_process';
 
 const DOOMED='doomed-project',KEEPER='keeper-project';
 
@@ -425,4 +425,46 @@ test('a refused removal releases the lock so the owner can fix the cause and try
   await assert.rejects(removeProject(state,store,DOOMED,options),(error:Error)=>/untracked or ignored/.test(error.message));
   await removeProject(state,store,DOOMED,{...options,discardUnlanded:true});
   assert.equal(existsSync(path),false);
+});
+
+test('work folders of a repository that was moved or deleted stop the removal, because nothing in them can be checked (#1212)',async t=>{
+  // Linux keeps a checkout inside the goal's evidence folder, Windows below the state's worktrees folder. Both layouts are read on both.
+  for(const how of ['moved','deleted','unreadable','cloned again','inside another repository'] as const)for(const layout of ['evidence','worktrees'] as const){
+    const state=mkdtempSync(join(tmpdir(),'crucible-remove-gone-'));
+    const {repo,git,store,path:first,options}=worktreeFixture(t,state,state);
+    const intake=store.intakes(DOOMED)[0]!,id='assignment-two';
+    const evidence=join(state,'native',intake.id,'artifacts','run',id);
+    const path=layout==='evidence'?join(evidence,'work'):first;
+    if(layout==='evidence'){
+      mkdirSync(evidence,{recursive:true});
+      git('worktree','remove','--force',first);
+      git('worktree','add','-b','factory/'+id,path,'main');
+    }
+    writeFileSync(join(path,'tracked.txt'),'edited, not committed');writeFileSync(join(path,'mine.ts'),'untracked');
+    if(how==='moved')renameSync(repo,repo+'-moved');
+    else if(how==='cloned again'){renameSync(repo,repo+'-moved');execFileSync('git',['clone','-q',repo+'-moved',repo],{windowsHide:true});}
+    else if(how==='deleted')rmSync(repo,{recursive:true,force:true});
+    else rmSync(join(repo,'.git'),{recursive:true,force:true});
+    if(how==='inside another repository')execFileSync('git',['init','-q'],{cwd:dirname(repo),windowsHide:true});
+    const preview=await previewProjectRemoval(state,store,DOOMED,options),label=how+', '+layout;
+    assert.deepEqual(preview.removes.unchecked,[{path,repo}],label);
+    assert.match(formatRemovalPreview(preview),/cannot be checked[\s\S]*--discard-unlanded/,label);
+    await assert.rejects(removeProject(state,store,DOOMED,options),(error:Error)=>error instanceof RemovalRefused&&error.message.includes(path)&&
+      error.message.includes(repo)&&/Nothing was removed/.test(error.message)&&/--discard-unlanded/.test(error.message),label);
+    assert.equal(readFileSync(join(path,'mine.ts'),'utf8'),'untracked',label);
+    assert.equal(existsSync(join(state,'project-removals')),false,'no journal was written');
+    await removeProject(state,store,DOOMED,{...options,discardUnlanded:true});
+    assert.equal(existsSync(path),false,label+': the owner chose to delete them');
+    assert.deepEqual(store.projects(),[]);
+  }
+});
+
+test('a project whose repository is gone is removed without a flag when no work folder is left (#1212)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-remove-gone-'));
+  const {repo,git,store,path,options}=worktreeFixture(t,state,state);
+  git('worktree','remove','--force',path);
+  rmSync(repo,{recursive:true,force:true});
+  assert.deepEqual((await previewProjectRemoval(state,store,DOOMED,options)).removes.unchecked,[]);
+  await removeProject(state,store,DOOMED,options);
+  assert.deepEqual(store.projects(),[]);
 });

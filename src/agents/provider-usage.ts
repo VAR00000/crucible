@@ -28,6 +28,9 @@ export class ProviderUsage {
  private readonly codexTotals=new Map<string,TokenSample>();
  private readonly claudeMessages=new Map<string,string>();
  private readonly claudeSettled=new Set<string>();
+ /** Per sub-agent, its newest message. While background work runs, it may still be writing it. */
+ private readonly claudeOpen=new Map<string,string>();
+ private claudeBackground=false;
  private readonly claudeTurns=new Map<number,{count:number;tokens:number}>();
  private readonly claudeRestored=new Map<number,ClaudeModelUsage>();
  private baselineFromLast:boolean;
@@ -64,6 +67,7 @@ export class ProviderUsage {
  }
  /** `restored` is what the resumed session had used before this process; Claude Code counts on from there. */
  beginClaude(attempt:number,restored?:ClaudeModelUsage){
+  this.claudeBackground=false;
   if(restored)this.claudeRestored.set(attempt,restored);
   this.pending(attempt+':pending');
  }
@@ -95,25 +99,28 @@ export class ProviderUsage {
  }
  claude(row:any,attempt:number){
   if(this.provider!=='claude')return;
-  const prefix=attempt+':';
+  const prefix=attempt+':',agent=label(row?.parent_tool_use_id),channel=prefix+(agent??'');
+  if(row?.type==='system'&&row.subtype==='background_tasks_changed'&&Array.isArray(row.tasks)){this.claudeBackground=row.tasks.length>0;return;}
   if(row?.type==='result'&&row.usage){this.claudeResult(row,attempt,prefix);return;}
   if(row?.type==='assistant'){
    // Counts at the message's start, so its output stays unknown until the result: a stopped worker keeps this much.
    const {id,usage,model}=row.message??{},key=prefix+label(id);
    // Claude Code writes its own error messages as a model of this name.
    if(!label(id)||!usage||model==='<synthetic>'||this.reported.has(key)||this.claudeSettled.has(key))return;
+   if(agent)this.claudeOpen.set(channel,key);
    this.reported.delete(prefix+'pending');
    this.record(key,sample(usage.input_tokens,undefined,usage.cache_read_input_tokens,usage.cache_creation_input_tokens,model));
    return;
   }
   if(row?.type!=='stream_event')return;
-  const event=row.event,channel=prefix+(label(row.parent_tool_use_id)??'');
+  const event=row.event;
   if(event?.type==='message_start'){
    const message=event.message,usage=message?.usage,id=label(message?.id);
    if(!usage||!id)return;
    const key=prefix+id;
    if(this.claudeSettled.has(key))return;
    this.claudeMessages.set(channel,key);
+   if(agent)this.claudeOpen.set(channel,key);
    this.reported.delete(prefix+'pending');
    this.record(key,sample(usage.input_tokens,usage.output_tokens,usage.cache_read_input_tokens,usage.cache_creation_input_tokens,message.model));
   }else if(event?.type==='message_delta'){
@@ -134,8 +141,9 @@ export class ProviderUsage {
   this.claudeTurns.set(attempt,turns);
   const entries=claudeProcessUsage(breakdown,this.claudeRestored.get(attempt),turns.tokens);
   const total=prefix+'total:',turn=prefix+'turn:';
+  const open=this.claudeUnfinished(entries,prefix);
   for(const key of this.reported.keys()){
-   if(!key.startsWith(prefix))continue;
+   if(!key.startsWith(prefix)||open.has(key))continue;
    const settled=key.startsWith(total)||key.startsWith(turn);
    if(!settled)this.claudeSettled.add(key);
    if(entries||!settled)this.reported.delete(key);
@@ -144,10 +152,32 @@ export class ProviderUsage {
   else this.reported.set(turn+turns.count,amounts);
   this.changed(this.samples());
  }
+ /**
+  * A background sub-agent can be in the middle of a message when a result arrives, so the breakdown may not hold it yet.
+  * It stays until a result without background work: with its input where the breakdown is short by that much, else only as output not known.
+  */
+ private claudeUnfinished(entries:TokenSample[]|undefined,prefix:string){
+  const seen=[...this.reported].filter(([key])=>key.startsWith(prefix)).map(([,value])=>value),open=new Map<string,TokenSample>();
+  if(!this.claudeBackground)return open;
+  for(const [channel,key] of this.claudeOpen){
+   const value=this.reported.get(key);
+   if(value&&channel.startsWith(prefix))open.set(key,value);
+  }
+  let missing=entries?prompt(seen)-prompt(entries):0;
+  for(const [key,value] of [...open].sort(([,a],[,b])=>prompt([b])-prompt([a]))){
+   const size=prompt([value]);
+   if(size<=missing)missing-=size;
+   else this.reported.set(key,{model:value.model,input:0,cached:0,cacheCreation:0});
+  }
+  return open;
+ }
 }
 
 const tokens=(samples:TokenSample[])=>samples.reduce((sum,{input,output,cached,cacheCreation})=>
  sum+(input??0)+(output??0)+(cached??0)+(cacheCreation??0),0);
+
+/** Without the output, which a message reports only at its end. */
+const prompt=(samples:TokenSample[])=>tokens(samples.map(value=>({...value,output:undefined})));
 
 /** What this process used per model, or nothing when the breakdown is incomplete or smaller than its own turns' usage. */
 function claudeProcessUsage(breakdown:ClaudeModelUsage,restored:ClaudeModelUsage|undefined,turns:number):TokenSample[]|undefined{
