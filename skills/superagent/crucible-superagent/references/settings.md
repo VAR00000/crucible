@@ -32,7 +32,7 @@ Requests already started keep the project settings they were approved with. Thre
 | `triage` | 2 | `narrowingRounds`: reviews in a row with new defects before Crucible proposes to deliver less now. |
 | `holds` | 168 | `ownerTimeoutHours`: how long a question waits for the owner before the ticket ends Blocked. |
 | `intake` | `suggest` | `workflow`: `suggest` offers a planning route, `auto` picks one, `skip` goes straight to a ticket. Set it with `crucible setup intake`. |
-| `planning` | `true` | `requireCaseBlock`: every ticket needs a closed list of cases. `false` makes it optional. |
+| `planning` | `true` | `requireCaseBlock`: every ticket needs a closed list of cases. `false` makes it optional; a damaged list still holds its ticket. |
 | `architecture` | `.factory/architecture.md`, 500 | `rules` names the file with house rules for designs; `words` is the length `crucible architecture check` allows `ARCHITECTURE.md`. |
 | `tracker` | from `origin` | `type` is `github`, `azure-devops` or `none`. GitHub: `repo`. Azure DevOps: `organization`, `project`, `workItemType`, `areaPath`, `closedState`, and `scope` for the queue. Commands: `crucible setup tracker scope` and `crucible setup tracker none`. |
 | `permissions` | unattended | `yolo` (`true`) runs agents without approval prompts, `network` lists the hosts a sandboxed Codex worker may reach, `approvalWaitMinutes` (30) is how long an approval waits. |

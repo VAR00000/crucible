@@ -17,8 +17,9 @@ export function invocationScope(store:Pick<FactoryStore,'project'|'filename'>,in
 }
 
 const plainAmount=(unit:'tokens'|'usd',value:number)=>unit==='usd'?'USD '+Number(value.toFixed(2)):Math.round(value).toLocaleString('en-US')+' tokens';
+const units=['tokens','usd'] as const;
 const amounts=(limit:{tokens?:number;usd?:number})=>
- (['tokens','usd'] as const).filter(unit=>limit[unit]!==undefined).map(unit=>plainAmount(unit,limit[unit]!)).join(' and ');
+ units.filter(unit=>limit[unit]!==undefined).map(unit=>plainAmount(unit,limit[unit]!)).join(' and ');
 
 /** The cost policy that applies to a goal: its project file over the global config. */
 export function goalCostPolicy(store:Pick<FactoryStore,'project'>,intake:Intake){
@@ -43,14 +44,14 @@ export function planningBudgetLine(store:Pick<FactoryStore,'project'|'filename'>
  }catch{spent=undefined;}
  const used=(limit:{tokens?:number;usd?:number},total:NonNullable<typeof spent>['goal']|undefined)=>{
   if(!total)return 'an unavailable amount';
-  const units=(['tokens','usd'] as const).filter(unit=>limit[unit]!==undefined);
-  const known=units.filter(unit=>(unit==='usd'?total.costStatus:total.usageStatus)!=='unknown'||!total[unit]);
-  const shown=amounts(Object.fromEntries(known.map(unit=>[unit,total[unit]])));
-  const unknown=units.filter(unit=>!known.includes(unit)).map(unit=>unit==='usd'?'unknown dollars':'unknown tokens');
-  return [shown,...unknown].filter(Boolean).join(' and ');
+  return units.filter(unit=>limit[unit]!==undefined).map(unit=>{
+   const status=unit==='usd'?total.costStatus:total.usageStatus;
+   if(status==='unknown')return unit==='usd'?'unknown dollars':'unknown tokens';
+   return (status==='partly unknown'?'at least ':'')+plainAmount(unit,total[unit]);
+  }).join(' and ');
  };
  const full=(limit:{tokens?:number;usd?:number}|undefined,total:NonNullable<typeof spent>['goal']|undefined)=>
-  !!limit&&!!total&&(['tokens','usd'] as const).some(unit=>limit[unit]!==undefined&&total[unit]>=limit[unit]!);
+  !!limit&&!!total&&units.some(unit=>limit[unit]!==undefined&&total[unit]>=limit[unit]!);
  const lines=[
   ...(policy.goal?[`this goal may spend ${amounts(policy.goal)}; it has used ${used(policy.goal,spent?.goal)} so far.`]:[]),
   ...(policy.projectDay?[`This project may spend ${amounts(policy.projectDay)} per UTC day; ${used(policy.projectDay,spent?.projectDay)} used today.`]:[]),

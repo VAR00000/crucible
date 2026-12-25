@@ -12,7 +12,7 @@ import {codebaseMemoryGuidance,codebaseMemoryProjectId,codebaseMemoryToolName,CO
 import {DEFAULT_CODEBASE_MEMORY_LIMITS,codebaseMemoryLimitsText,parseCodebaseMemoryLimits} from '../src/memory/codebase-memory-limits.ts';
 import {indexInvocationCodebaseMemory} from '../src/memory/codebase-memory-hooks.ts';
 import {beginCommitRefresh,graphCommitNotice,readRefreshState,reconcileRefreshState,runCommitRefresh,settleBackgroundRefresh,
- writeInvocationRecord,processAlive,refreshWaitMs,runnerIdentity,stopRefreshRunner,type RefreshState} from '../src/memory/codebase-memory-refresh.ts';
+ writeInvocationRecord,processAlive,refreshWaitMs,runnerIdentity,runnerVerified,stopRefreshRunner,type RefreshState} from '../src/memory/codebase-memory-refresh.ts';
 import {graphUnused,sumCodebaseMemoryUsage} from '../src/memory/codebase-memory-usage.ts';
 import {graphUseNote,recentGraphUse} from '../src/memory/codebase-memory-unused.ts';
 import {FactoryStore} from '../src/store.ts';
@@ -167,6 +167,13 @@ test('a reused pid is never trusted or stopped: the runner is alive and stopped 
  const kill=process.kill;process.kill=((...args:unknown[])=>{killed.push(args);return true;}) as typeof process.kill;
  try{await stopRefreshRunner(process.pid,'1');}finally{process.kill=kill;}
  assert.deepEqual(killed,[]);
+ // An identity that cannot be read right now keeps the runner in the state, but never earns it a signal (#1220).
+ const unreadable=()=>{throw Error('lookup timed out');};
+ assert.equal(processAlive(process.pid,real,undefined,unreadable),true);
+ const signalled:number[]=[];
+ await stopRefreshRunner(process.pid,real,undefined,(pid,identity,job)=>runnerVerified(pid,identity,job,unreadable),'linux',target=>{signalled.push(target);});
+ assert.deepEqual(signalled,[]);
+ assert.equal(runnerVerified(process.pid,real),true);
  // A verified runner: Linux signals its process group then the pid; Windows terminates only the verified pid (no taskkill /T, no lineage kill).
  const sent:Record<string,number[]>={linux:[],win32:[]};
  for(const platform of ['linux','win32'] as const)await stopRefreshRunner(4242,'1','job',()=>true,platform,target=>{sent[platform]!.push(target);});

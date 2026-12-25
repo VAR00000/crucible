@@ -1033,3 +1033,27 @@ test('watch register preserves help flags passed to the executable after --',asy
     assert.deepEqual(wake.command,{executable:process.execPath,args:tail});
   } finally {db.close();}
 });
+
+test('a crashed log writer never blocks watcher.log, even when its process number belongs to another process now (#1218)',t=>{
+  const directory=state(t),queue=new WatchQueue(directory),db=new DatabaseSync(database(directory));
+  const left=(owner:string)=>{
+    db.prepare('INSERT INTO watch_log(body) VALUES (?)').run('{"event":"kept"}');
+    db.prepare("INSERT OR REPLACE INTO watch_meta(key,value) VALUES ('log-owner',?)").run(owner);
+    queue.syncLog();
+    return Number(db.prepare('SELECT count(*) AS count FROM watch_log').get()!.count);
+  };
+  const identity=processIdentity(process.pid);
+  assert.equal(left(`${process.pid}:another-writer:${identity}`),1,'a living writer keeps the log to itself');
+  assert.equal(left(`${process.pid}:another-writer:1`),0,'the number was reused by another process');
+  assert.equal(left(`${process.pid}:0b0e9b3a-5435-4670-8c70-28e336a94e9f`),0,'an owner that an earlier version left behind proves nothing');
+  assert.equal(left('2147483646:another-writer:1'),0,'the writer is gone');
+  assert.equal(log(directory).length,4);
+  db.close();queue.close();
+});
+
+test('the log writer reads its own identity before it takes the write lock (#1218)',()=>{
+  const source=readFileSync(new URL('../src/superagent/watch-queue.ts',import.meta.url),'utf8');
+  const body=source.slice(source.indexOf('  syncLog() {'),source.indexOf("this.setMeta('log-owner'"));
+  assert.ok(body.indexOf('this.logOwner')>0&&body.indexOf('this.logOwner')<body.indexOf('this.transaction('),'a lookup inside the transaction blocks every other writer on Windows');
+  assert.doesNotMatch(body.slice(body.indexOf('this.transaction(')),/logOwner|processIdentity/);
+});

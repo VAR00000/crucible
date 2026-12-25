@@ -15,6 +15,15 @@ const timing=/(?<![\w.,])(\d+(?:\.\d+)?)( ?)(ms|s|x)(?!\w)/g;
 const duration=String.raw`\d+(?:\.\d+)? ?(?:ms|s|sec|seconds|m|min)\b`;
 const escaped=(value:string)=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 
+/**
+ * A path below the temporary folder without what is new in every run: a UUID, a long number or hash, and the endings that mkdtemp, mktemp
+ * and Python give a folder. The other names stay, because which file is missing can be the whole failure (#1217).
+ */
+const stableScratch=(path:string)=>path.replace(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/gi,'⟨random⟩').split(/[\\/]+/).map(name=>name
+  .replace(/^tmp\w{8}(?=$|\.)/,'tmp⟨random⟩').replace(/^(?:tmp\.|\.tmp(?![a-z]+$))\w{6,}$/,'tmp⟨random⟩').replace(/^pytest-\d+$/,'pytest-⟨random⟩')
+  .replace(/([-_.])(?!(?:[A-Z]?[a-z]+|[A-Z]+)\d*$)(?:[A-Za-z\d]{6}|(?=.*[a-z])(?=.*\d|(?:[a-z]*[A-Z]){3})[A-Za-z\d]{10})$/,'$1⟨random⟩')
+  .replace(/\d{5,}|(?=[a-f]*\d)[\da-f]{12,}/g,'⟨random⟩')).join('/');
+
 /** Known places and commits of one run, which say nothing about its failure. */
 export interface PrintedRun {cwd:string;directory?:string;commits?:(string|undefined)[]}
 
@@ -30,12 +39,15 @@ export function failurePrint(output:string,run:PrintedRun):FailurePrint|undefine
     text=text.replace(new RegExp(folder.split(/[\\/]+/).map(escaped).join(String.raw`[\\/]+`)+String.raw`(?![\w.-])`,flags),`⟨${name}⟩`);
   for(const commit of run.commits??[])if(commit&&commit.length>=40)
     text=text.replace(new RegExp(String.raw`\b${commit.slice(0,7)}(?:${[...commit.slice(7)].map(letter=>`(?:${letter}`).join('')}${')?'.repeat(commit.length-7)})\b`,'g'),'⟨commit⟩');
-  const scratch=new RegExp(tmpdir().split(/[\\/]+/).map(escaped).join(String.raw`[\\/]+`)+String.raw`[\\/][^\s'"\x60)]*`,flags);
+  const scratch=new RegExp(tmpdir().split(/[\\/]+/).map(escaped).join(String.raw`[\\/]+`)+String.raw`[\\/]+([^\s'"\x60)]*)`,flags);
   // A repair adds tests. How many ran or passed says nothing, as long as the number of failures is there to compare.
   const counted=failedCount.test(text),times:number[]=[];
   const lines=text.split('\n').filter(line=>line.trim()&&!passing.test(line)).map(line=>{
     if(compares.test(line))return line;
-    let kept=line.replace(scratch,'⟨scratch⟩').replace(/(\.[A-Za-z]\w*):\d+(?::\d+)?/g,'$1').replace(/(\.[A-Za-z]\w*)\(\d+,\d+\)/g,'$1')
+    let kept=line.replace(scratch,(_match,path:string)=>{
+      const end=/[:,;.>\]}]*$/.exec(path)![0];
+      return '⟨scratch⟩/'+stableScratch(path.slice(0,path.length-end.length))+end;
+    }).replace(/(\.[A-Za-z]\w*):\d+(?::\d+)?/g,'$1').replace(/(\.[A-Za-z]\w*)\(\d+,\d+\)/g,'$1')
       .replace(/^\s*\d+:\d+(?=\s+(?:error|warning)\b)/,'').replace(/^(\s*not ok )\d+/,'$1').replace(/\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d[\d:.]*Z?/g,'⟨date⟩')
       .replace(new RegExp(String.raw`[([]${duration}[)\]]\s*$`,'i'),'').replace(/^(\W*(?:duration\w*|time|elapsed)\b[ :=]*)\d.*$/i,'$1')
       .replace(new RegExp(String.raw`(\b(?:passed|failed|skipped|tests?|files?|finished|done|completed)\b.* in )${duration}`,'i'),'$1');

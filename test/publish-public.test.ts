@@ -1,6 +1,5 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
 import {existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {test, type TestContext} from 'node:test';
@@ -295,44 +294,6 @@ test('a staged pin file adds its Tested with section to the release request note
   assert.match(body.notes, /\n\n## Tested with\n\nPinned: Temporal server 1\.33\.0, admin-tools 1\.33\.0, UI 2\.61\.0, PostgreSQL 16\.16-alpine; Codebase Memory 0\.13\.0; Temporal CLI 1\.10\.0; Herdr Core 0\.1\.23\./);
 });
 
-// The staged tree without its PUBLISHED marker: what a CI export of the same private commit holds.
-function unmarked(bare: string, commit: string) {
-  const rows = git(bare, 'ls-tree', commit).split('\n').filter(row => row && !row.endsWith('\tPUBLISHED'));
-  return execFileSync('git', ['--git-dir', bare, 'mktree'], {input: rows.join('\n')+'\n', encoding: 'utf8'}).trim();
-}
-
-test('a canary reuses a passed CI run on the same tree instead of waiting for CI on next (#819)', t => {
-  const f = requestingCandidate(t);
-  const history = (tree: string, extra: Record<string, unknown> = {}) => writeFileSync(f.log+'.ci-history', JSON.stringify({workflow_runs: [{
-    id: 730, event: 'push', head_branch: 'crucible/ci/cloud-1', head_sha: 'c'.repeat(40), status: 'completed',
-    conclusion: 'success', path: '.github/workflows/ci.yml', html_url: 'https://example.test/public/actions/runs/730',
-    head_commit: {id: 'c'.repeat(40), tree_id: tree}, ...extra}]}));
-  const request = () => f.publish(f.revision, '--channel', 'canary', '--override-smoke', 'No smoke machine');
-
-  // Another tree, a failed run or a pull request run proves nothing for the staged commit.
-  for (const [tree, extra] of [['d'.repeat(40), {}], [unmarked(f.bare, f.staged), {conclusion: 'failure'}],
-    [unmarked(f.bare, f.staged), {event: 'pull_request'}], [unmarked(f.bare, f.staged), {path: '.github/workflows/other.yml'}],
-    [git(f.bare, 'rev-parse', f.staged+'^{tree}'), {}]] as const) {
-    history(tree, extra);
-    const refused = request();
-    assert.equal(refused.status, 1, refused.stdout);
-    assert.match(refused.stderr, /No CI \(ci\.yml\) run found/);
-  }
-
-  history(unmarked(f.bare, f.staged));
-  writeFileSync(f.log, '');
-  const planned = f.publish(f.revision, '--channel', 'canary', '--override-smoke', 'No smoke machine', '--dry-run');
-  assert.equal(planned.status, 0, planned.stderr);
-  assert.doesNotMatch(readFileSync(f.log, 'utf8'), /actions\/workflows\/ci\.yml\/runs/);
-  const result = request();
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Verified CI run 730 .*holds the same tree without the PUBLISHED marker/);
-  const body = JSON.parse(git(f.bare, 'show', 'release-request/'+tag+'-canary.20261231:RELEASE-REQUEST.json'));
-  assert.equal(body.ciRun, 730);
-  assert.ok(body.notes.endsWith('CI: run https://example.test/public/actions/runs/730 passed on commit '+'c'.repeat(40)+
-    ', which holds this release tree without the PUBLISHED marker.'), body.notes);
-});
-
 test('a pending release request for another staged commit is never replaced', t => {
   const f = requestingCandidate(t);
   f.ci('next', f.staged);
@@ -405,19 +366,6 @@ test('a release request fails closed when the artifacts of the CI run cannot be 
   const rerun = request();
   assert.equal(rerun.status, 0, rerun.stderr);
   assert.notEqual(branches(), '');
-});
-
-test('a reused same-tree CI run is checked for failed Windows legs too (#909, #910)', t => {
-  const f = requestingCandidate(t);
-  writeFileSync(f.log+'.ci-history', JSON.stringify({workflow_runs: [{
-    id: 730, run_attempt: 1, event: 'push', head_branch: 'crucible/ci/cloud-1', head_sha: 'c'.repeat(40), status: 'completed',
-    conclusion: 'success', path: '.github/workflows/ci.yml', html_url: 'https://example.test/public/actions/runs/730',
-    head_commit: {id: 'c'.repeat(40), tree_id: unmarked(f.bare, f.staged)}}]}));
-  writeFileSync(f.log+'.artifacts', JSON.stringify({artifacts: [{name: 'windows-legs-failed-1', expired: false}]}));
-  const refused = f.publish(f.revision, '--channel', 'canary', '--override-smoke', 'No smoke machine');
-  assert.equal(refused.status, 1, refused.stdout);
-  assert.match(refused.stderr, /CI run 730.*failed informational Windows leg/s);
-  assert.match(readFileSync(f.log, 'utf8'), /actions\/runs\/730\/artifacts/);
 });
 
 test('a release request is never made without green CI on the staged commit', t => {

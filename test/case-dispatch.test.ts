@@ -239,3 +239,16 @@ test('an open contract ambiguity holds its ticket without required case lists, b
   assert.deepEqual(after.caseAnswers?.at(-1),{identity:missing.identity,answer:'Keep a cursor per feed.',ambiguity:true});
   assert.match(after.message,/could not settle its state model/);
 });
+
+test('optional case lists still hold a ticket whose list is damaged, and start one without a list (#1214)',()=>{
+  const damaged='Adjust the report\n\n```crucible-cases\n{"cases":[{"id":"empty"\n```';
+  const draft=(outcome:string)=>({id:'goal',brief:{outcome,acceptance:['Report total'],dependencies:[]},messages:[{role:'user' as const,content:'Adjust the report'}]});
+  for(const requireCaseBlock of [true,false]){
+    const project={repo:'.',tracker:{type:'none' as const},planning:{requireCaseBlock}};
+    assert.equal(briefCaseList(draft(damaged).brief),null);
+    assert.throws(()=>assertCaseDispatch(project,draft(damaged)),/Adjust the report/,String(requireCaseBlock));
+    const [ticket]=caseTickets(project,draft(damaged));
+    assert.doesNotThrow(()=>assertCaseDispatch(project,{...draft(damaged),caseOverrides:[{key:ticket!.identity,brief:caseBriefIdentity(ticket!)}]} as never),'the owner can still dispatch it as is');
+    if(!requireCaseBlock)assert.doesNotThrow(()=>assertCaseDispatch(project,draft('Adjust the report')));
+  }
+});

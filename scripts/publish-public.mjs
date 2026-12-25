@@ -11,7 +11,8 @@ import {hasSmokeDelivery,recordReleaseSmoke} from '../src/install/release-smoke.
 import {defaultStateDirectory} from '../src/platform/state-home.ts';
 import {parseTestedWithRecord, testedWithSection, validateUpstreamPins} from '../src/platform/upstream-pins.ts';
 import {createPublicScan, isPublishedPath, loadPublicDenylist, parsePublishExclusions, publishExcludeFile, reportHits} from './public-scan.mjs';
-import {passedOnTree, requestFile, requestPrefix, requestWorkflow, unmarkedTree} from './canary-release.mjs';
+import {passedRun} from '../.github/scripts/reuse-passed-ci.mjs';
+import {requestFile, requestPrefix, requestWorkflow} from './canary-release.mjs';
 
 const main = 'refs/heads/main';
 const nextRef = 'refs/heads/next';
@@ -20,7 +21,7 @@ const legsFailedArtifact = 'windows-legs-failed';
 const sequenceCapability = 'canary-sequence';
 const stableRequestCapability = 'stable-release-request';
 const sequenceMarker = '<!-- crucible-capabilities: '+sequenceCapability+' -->';
-const usage = 'Usage: npm run publish-public -- <commit-or-branch> --public <clone> [--channel stable|canary] [--canary-sequence <one-line reason> | --urgent-canary <one-line reason>] [--override-smoke <one-line reason>] [--override-legs <one-line reason>] [--message <one line>] [--stage | --merge | --tag [--json]] [--wait] [--first-publication] [--hotfix install|data-loss|security] [--dry-run]';
+const usage = 'Usage: npm run publish-public -- <commit-or-branch> --public <clone> [--channel stable|canary] [--canary-sequence <one-line reason> | --urgent-canary <one-line reason>] [--override-smoke <one-line reason>] [--override-legs <one-line reason>] [--message <one line>] [--stage | --release | --merge | --tag [--json]] [--wait] [--first-publication] [--hotfix install|data-loss|security] [--dry-run]';
 
 function options([ref, ...args]) {
   const parsed = {ref};
@@ -28,6 +29,7 @@ function options([ref, ...args]) {
   while (args.length) {
     const option = args.shift();
     if (option === '--merge' && !parsed.merge) parsed.merge = true;
+    else if (option === '--release' && !parsed.release) parsed.release = true;
     else if (option === '--stage' && !parsed.stage) parsed.stage = true;
     else if (option === '--wait' && !parsed.wait) parsed.wait = true;
     else if (option === '--tag' && !parsed.tag) parsed.tag = true;
@@ -48,6 +50,8 @@ function options([ref, ...args]) {
   if (!parsed.public || parsed.public.startsWith('--') || (parsed.merge && parsed.tag) || (parsed.json && !parsed.tag) ||
       (parsed.stage && (parsed.channel !== 'canary' || parsed.merge || parsed.tag || parsed.wait ||
         parsed.urgentCanary !== undefined || parsed.canarySequence !== undefined)) ||
+      (parsed.release && (parsed.channel !== 'stable' || parsed.stage || parsed.merge || parsed.tag ||
+        parsed.firstPublication || parsed.hotfix !== undefined || parsed.overrideLegs !== undefined)) ||
       (parsed.wait && parsed.channel !== 'canary') ||
       !['stable','canary'].includes(parsed.channel) ||
       (parsed.hotfix !== undefined && (parsed.channel !== 'stable' || !['install','data-loss','security'].includes(parsed.hotfix))))
@@ -354,7 +358,7 @@ function publish(settings, scratch, report) {
     ...(settings.canarySequence !== undefined ? ['--canary-sequence',settings.canarySequence] : []),
     ...(settings.overrideSmoke !== undefined ? ['--override-smoke',settings.overrideSmoke] : []),
     ...(settings.overrideLegs !== undefined ? ['--override-legs',settings.overrideLegs] : []),
-    '--tag', ...(settings.json ? ['--json'] : [])].map(shellArgument).join(' ');
+    settings.release ? '--release' : '--tag', ...(settings.json ? ['--json'] : [])].map(shellArgument).join(' ');
   const pushed = resume => { if (!settings.dryRun) report.resume = resume; };
   if (source(['remote']).split(/\r?\n/).includes('origin')) {
     const urls = source(['remote', 'get-url', '--all', 'origin']).trim().split(/\r?\n/);
@@ -457,7 +461,7 @@ function publish(settings, scratch, report) {
   if (!canary && !parseChangelog(changelog).some(section=>section.version===version))
     throw Error('CHANGELOG.md must contain a complete section for '+version+' before publishing stable.');
   if (canary && (settings.merge || settings.tag)) changelogSection(changelog, version, fragments);
-  if (settings.stage || (!canary && (settings.merge || settings.tag))) verifiedReleaseNotes(changelog, fragments);
+  if (settings.stage || (!canary && (settings.merge || settings.tag || settings.release))) verifiedReleaseNotes(changelog, fragments);
   const releaseDate = new Date().toISOString().slice(0,10);
   const daily = date => date.replaceAll('-','');
   const tagFor = date => 'v'+version+(canary ? '-canary.'+daily(date) : '');
@@ -536,7 +540,7 @@ function publish(settings, scratch, report) {
     function verifyCandidate(candidate, subject) {
       if (!holdsReleaseTree(history,candidate,entries)) return false;
       verifyMarkerChain(source,history,candidate,false);
-      try { requireStagedCi(candidate,subject,false,false); }
+      try { requireStagedCi(candidate,subject,false); }
       catch (error) { ciError ??= error; return false; }
       return true;
     }
@@ -571,7 +575,7 @@ function publish(settings, scratch, report) {
     if (settings.dryRun) return null;
     const runInfo = JSON.parse(listed)[0];
     const targetCommit = 'origin/'+publicBranch+' at '+merged;
-    const retry = ' Rerun with --tag after the push run succeeds.';
+    const retry = settings.release ? ' Run this command again after the push run succeeds.' : ' Rerun with --tag after the push run succeeds.';
     if (runInfo?.headSha !== merged || runInfo.headBranch !== publicBranch || runInfo.event !== 'push')
       throw Error('No CI (ci.yml) push run found for '+targetCommit+'.'+retry);
     const name = 'CI run '+runInfo.databaseId+' ('+runInfo.url+')';
@@ -587,9 +591,10 @@ function publish(settings, scratch, report) {
   // final step then uploads `windows-legs-failed-<run_attempt>`, and promotion refuses unless the owner overrides it. The
   // artifacts API lists every attempt, so only the run's current attempt counts: a green rerun is not blocked.
   function requireLegs(info) {
+    const legsRoute = settings.release ? ' to the separate steps --merge and --tag' : '';
     if (settings.dryRun || !info?.databaseId) return;
     const name = 'CI run '+info.databaseId+' ('+info.url+')';
-    const unlisted = Error('Could not list artifacts of CI run '+info.databaseId+'; retry, or pass --override-legs with a reason.');
+    const unlisted = Error('Could not list artifacts of CI run '+info.databaseId+'; retry, or pass --override-legs with a reason'+legsRoute+'.');
     const listed = run('gh',['api',...api('actions/runs/'+info.databaseId+'/artifacts?per_page=100')],publicRoot,{allowFailure:true});
     let names;
     try { names = JSON.parse(listed).artifacts.map(artifact=>artifact.name); }
@@ -597,11 +602,11 @@ function publish(settings, scratch, report) {
     if (!names.includes(legsFailedArtifact+'-'+(info.attempt ?? 1))) return;
     if (settings.overrideLegs === undefined)
       throw Error(name+' passed with a failed informational Windows leg (update with a goal in flight, or the npm shim smoke); its `windows-legs-failed` artifact names it. '+
-        'Fix the leg and rerun CI, or for an authorized override pass --override-legs with a reason.');
+        'Fix the leg and rerun CI, or for an authorized override pass --override-legs with a reason'+legsRoute+'.');
     if (!settings.json) print('Windows leg override on '+name+': '+settings.overrideLegs);
   }
-  // Stable promotion keeps the exact-commit rule; only a canary may reuse a passed run on the same tree (#819).
-  function requireStagedCi(staged, subject = 'staged commit', wait = settings.wait, reuse = canary) {
+  // The run on this exact commit decides. When its files already passed, that run skipped the tests itself (.github/scripts/reuse-passed-ci.mjs).
+  function requireStagedCi(staged, subject = 'staged commit', wait = settings.wait) {
     const list = () => {
       const listed = run('gh',['run','list',...repo,'--workflow','ci.yml','--commit',staged,'--limit','100',
         '--json','attempt,databaseId,event,headBranch,headSha,status,conclusion,url'],publicRoot,{write:true});
@@ -613,16 +618,6 @@ function publish(settings, scratch, report) {
     const pending = info => info.status !== 'completed';
     let runs = list();
     if (settings.dryRun) return null;
-    if (reuse && !runs.some(success)) {
-      // A CI export of the same private commit already tested these bytes and workflow files (#819).
-      const reused = sameTreeRun(staged);
-      if (reused) {
-        if (!settings.json) print('Verified CI run '+reused.databaseId+' ('+reused.url+') for '+subject+' '+staged+
-          ': it passed on commit '+reused.headSha+', which holds the same tree without the PUBLISHED marker.');
-        requireLegs(reused);
-        return reused;
-      }
-    }
     const waiting = runs.find(pending);
     if (wait && waiting && !runs.some(success)) {
       print('Waiting for CI run '+waiting.databaseId+' ('+waiting.url+') for '+subject+' '+staged+'.');
@@ -638,20 +633,9 @@ function publish(settings, scratch, report) {
     const info = runs.find(pending) ?? runs[0];
     if (!info) throw Error('No CI (ci.yml) run found for '+subject+' '+staged+'. Retry after GitHub starts the run.');
     const state = pending(info) ? info.status : info.conclusion || 'completed without a conclusion';
-    const retry = pending(info) ? ' Retry with --wait to watch the run.' : ' Retry after CI succeeds.';
+    const retry = pending(info) ? settings.release ? ' Run this command again when it has ended.' : ' Retry with --wait to watch the run.' : ' Retry after CI succeeds.';
     throw Object.assign(Error('CI run '+info.databaseId+' ('+info.url+') for '+subject+' '+staged+' is '+state+'.'+retry),
       {ciRun:info});
-  }
-  // The newest passed CI (ci.yml) push run whose commit holds the staged tree without its PUBLISHED marker.
-  function sameTreeRun(staged) {
-    const tree = unmarkedTree((args, {input} = {}) => history(args, {write: true, input}), staged);
-    const listed = run('gh',['api',...api('actions/workflows/ci.yml/runs?event=push&status=success&per_page=100')],
-      publicRoot,{allowFailure:true});
-    let runs = [];
-    try { runs = JSON.parse(listed ?? '{}').workflow_runs ?? []; } catch {}
-    const found = runs.find(info => passedOnTree(info, tree));
-    return found && {databaseId:found.id,event:found.event,headBranch:found.head_branch,headSha:found.head_sha,
-      status:found.status,conclusion:found.conclusion,url:found.html_url,attempt:found.run_attempt,reused:true};
   }
   // "Tested with": the exact versions upstream.json pins in this release, plus what Windows CI recorded when that run
   // uploaded its tested-with artifact (a run from before the artifact existed, or an unreadable one, adds nothing).
@@ -669,17 +653,6 @@ function publish(settings, scratch, report) {
       } catch {} finally { if (directory) rmSync(directory,{recursive:true,force:true}); }
     }
     const note = '\n\n'+testedWithSection(pins,record);
-    const hits = scan.scanText('release-notes', note);
-    if (hits.length) {
-      reportHits(hits);
-      throw Error('Public scan rejected the release notes.');
-    }
-    return note;
-  }
-  function ciNote(ciRun) {
-    if (!ciRun?.reused) return '';
-    const note = '\n\nCI: run '+ciRun.url+' passed on commit '+ciRun.headSha+
-      ', which holds this release tree without the PUBLISHED marker.';
     const hits = scan.scanText('release-notes', note);
     if (hits.length) {
       reportHits(hits);
@@ -737,7 +710,7 @@ function publish(settings, scratch, report) {
     if (!exists) requireReleaseSequence(tag);
     const tagRef = tagPrefix+tag, title = 'Crucible '+tag.slice(1);
     const ciRun = staged ? requireStagedCi(merged) : requireMergedCi(merged);
-    const releaseBody = notes+testedWithNote(ciRun)+ciNote(ciRun);
+    const releaseBody = notes+testedWithNote(ciRun);
     if (!exists) {
       git(['-c', 'tag.gpgSign=false', 'tag', '--annotate', '--message', title, tag, merged], {write: true, overrides: identity});
       git(['push', '--no-follow-tags', '--recurse-submodules=no',
@@ -764,18 +737,18 @@ function publish(settings, scratch, report) {
     const capabilities = JSON.parse(git(['show', commit+':package.json'])).crucibleReleaseCapabilities;
     return Array.isArray(capabilities) && capabilities.includes(stableRequestCapability);
   };
-  function requestTag(commit, date, {git = read, planned} = {}) {
+  function requestTag(commit, date, {git = read, planned, passed} = {}) {
     const notes = verifiedReleaseNotes(git(['show', commit+':CHANGELOG.md']), committedFragments(git, commit), previousCanaryOf(git, commit), git);
-    const {tag,exists} = settings.dryRun && planned ? planned : selectTag(date, settings.tag ? commit : undefined);
+    const {tag,exists} = settings.dryRun && planned ? planned : selectTag(date, settings.tag || settings.release ? commit : undefined);
     if (planned && planned.tag !== tag) throw Error('The release tag slot changed on origin. Retry with --tag.');
     if (!exists) requireReleaseSequence(tag);
     const title = 'Crucible '+tag.slice(1);
-    const ciRun = canary ? requireStagedCi(commit) : requireMergedCi(commit);
+    const ciRun = canary ? requireStagedCi(commit) : passed ?? requireMergedCi(commit);
     const branch = requestPrefix+tag, branchRef = 'refs/heads/'+branch;
     const release = canary ? 'prerelease' : 'release';
     // requestedAt makes every request a new commit, so pushing it again always starts the workflow.
-    const body = JSON.stringify({version:1, channel:settings.channel, tag, commit, title, notes:notes+testedWithNote(ciRun)+ciNote(ciRun),
-      ...(ciRun?.reused ? {ciRun:ciRun.databaseId} : {}), requestedAt:new Date().toISOString()}, null, 2)+'\n';
+    const body = JSON.stringify({version:1, channel:settings.channel, tag, commit, title, notes:notes+testedWithNote(ciRun),
+      requestedAt:new Date().toISOString()}, null, 2)+'\n';
     const pending = remoteTip(branchRef);
     if (pending && !settings.dryRun) {
       fetchHistory(branchRef);
@@ -800,8 +773,8 @@ function publish(settings, scratch, report) {
       (canary ? 'fast-forwards canary, pushes the tag and creates the prerelease.' : 'pushes the tag and creates the release.'));
     const result = {tag, commit, branch:publicBranch, channel:settings.channel, ciRun, request:branch};
     if (settings.dryRun) return {status:'planned', ...result};
-    pushed('Follow the Release request workflow run for '+branch+'. If it fails, fix the cause and rerun this command, '+
-      'adding --tag once tag '+tag+' is on origin.');
+    pushed('Follow the Release request workflow run for '+branch+'. If it fails, fix the cause and '+
+      (settings.release ? 'run this again: '+resumeCommand : 'rerun this command, adding --tag once tag '+tag+' is on origin.'));
     if (canary && !settings.wait) return {status:'requested', ...result};
     const deadline = Date.now() + requestWatchMinutes * 60_000;
     let announced = false;
@@ -827,30 +800,37 @@ function publish(settings, scratch, report) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, checkPollSeconds * 1000);
     }
   }
-  function checkPullRequest(pr, sha) {
-    // The public repository has no required checks, so watch every check run of the pull request's head.
+  function requireChecks(subject, sha, required = ['ci']) {
+    // The public repository has no required checks, so watch every check run of the commit.
     const list = () => run('gh',['api',...api('commits/'+sha+'/check-runs?per_page=100'),'--jq',checkBuckets],
       publicRoot,{write:true,allowFailure:true});
+    // A job that waits for another may have no check run yet, so the commit's workflow runs must have ended too.
+    const running = () => JSON.parse(run('gh',['api',...api('actions/runs?per_page=100&head_sha='+sha),'--jq',
+      '[.workflow_runs[]|select(.status != "completed")|{status,url:.html_url}]'],publicRoot,{allowFailure:true}) || '[]').length > 0;
+    const missing = () => required.filter(name=>!checks.some(check=>check.name===name));
     const reported = () => { const checks = JSON.parse(list() || '[]'); return checks.length && checks; };
-    let checks = settings.dryRun ? [] : waitFor(reported);
-    if (!settings.dryRun && !checks)
-      throw Error('GitHub reported no checks for the release pull request '+pr+' within two minutes.');
+    if (settings.dryRun) { list(); return; }
+    let checks = waitFor(reported);
+    if (!checks)
+      throw Error('GitHub reported no checks for '+subject+' within two minutes.');
     const deadline = Date.now() + checkWatchHours * 3600_000;
     // Stop watching once any check has failed, as the pull request cannot merge then.
-    while (checks.some(check=>check.bucket==='pending') && checks.every(check=>['pass','skipping','pending'].includes(check.bucket))) {
-      if (Date.now() > deadline) throw Error('The release pull request '+pr+' still has running checks after '+
+    while (checks.every(check=>['pass','skipping','pending'].includes(check.bucket)) &&
+        (checks.some(check=>check.bucket==='pending') || (missing().length && running()))) {
+      if (Date.now() > deadline) throw Error(subject+' still has running checks after '+
         checkWatchHours+' hours.');
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, checkPollSeconds * 1000);
       checks = reported() || checks;
     }
-    if (settings.dryRun) return;
     const unfinished = checks.filter(check=>!['pass','skipping'].includes(check.bucket));
-    if (unfinished.length) throw Error('The release pull request has checks that did not succeed: '+
+    if (unfinished.length) throw Error(subject+' has checks that did not succeed: '+
       unfinished.map(check=>check.name+' ('+check.bucket+')').join(', ')+'.');
-    if (!checks.some(check=>check.name==='ci' && check.bucket==='pass'))
-      throw Error('The release pull request needs a passing check named ci.');
+    // Read the list again: the last jobs may have reported between the two questions above.
+    if (missing().length) checks = reported() || checks;
+    const lacking = required.find(name=>!checks.some(check=>check.name===name && check.bucket==='pass'));
+    if (lacking) throw Error(subject+' needs a passing check named '+lacking+'.');
   }
-  const next = canary ? remoteTip(nextRef) : '';
+  const next = canary || settings.release ? remoteTip(nextRef) : '';
   const read = settings.dryRun ? target : history;
   function loadTip(ref, expected) {
     const available = read(['rev-parse','--verify','--quiet',expected+'^{commit}'],{allowFailure:true})?.trim();
@@ -858,6 +838,99 @@ function publish(settings, scratch, report) {
     fetchHistory(ref);
     if (history(['rev-parse','FETCH_HEAD']).trim() !== expected) throw Error('origin/'+ref.slice('refs/heads/'.length)+' advanced. Retry the release.');
     return expected;
+  }
+  // One command from a private commit to the published stable release. Everything that can refuse the release runs before
+  // public main changes, and running it again continues where it stopped.
+  function releaseStable() {
+    const gh = (path, ...args) => run('gh',['api',...api(path),...args],publicRoot,{write:true});
+    const usablePass = commit => {
+      const found = passedRun({git:(args, {input} = {}) => history(args,{write:true,input}), github:path=>JSON.parse(gh(path)), commit});
+      return found && {databaseId:found.id,url:found.html_url,headSha:found.head_sha,attempt:found.run_attempt,status:found.status,conclusion:found.conclusion};
+    };
+    const mixed = 'origin/main does not contain the verified release tree, because another commit landed on it during the merge. Nothing was tagged. '+
+      'Bring that change into private main, export it to CI and release the new commit.';
+    const mergedOn = () => { fetchHistory(publicRef); return releaseCommit(history,'FETCH_HEAD',commit); };
+    const finish = merged => {
+      if (!holdsReleaseTree(history,merged,entries)) throw Error(mixed);
+      verifyMarkerChain(source,history,merged,false);
+      if (!requestsRelease(merged,history)) throw Error('--release needs the Release request workflow in the released commit. Use --merge and --tag.');
+      // Without a usable pass the run on main itself has to succeed, as for --tag.
+      return requestTag(merged,publishedMarker(history,merged).date,{git:history,passed:usablePass(merged)});
+    };
+    const already = !settings.dryRun && mergedOn();
+    if (already) return finish(already);
+    const planned = selectTag(releaseDate);
+    if (planned.exists) throw Error('Public tag '+planned.tag+' already exists on origin.');
+    requireReleaseSequence(planned.tag);
+    if (!entries.some(({path})=>path===requestWorkflow) || !crucibleReleaseCapabilities?.includes(stableRequestCapability))
+      throw Error('--release needs the Release request workflow in the released commit. Use --merge and --tag.');
+    const title = 'Crucible '+planned.tag.slice(1);
+    const requestBody = previous => [settings.message,releaseNotes(source,previous,commit,scan).join('\n')].filter(Boolean).join('\n\n');
+    if (settings.dryRun) {
+      print('Would '+(staged ? 'use staged commit '+staged : 'stage the revision on next')+', wait for its CI and code scan, merge the release pull request and request '+planned.tag+'.');
+      const tip = loadTip(publicRef,remoteTip(publicRef));
+      const previous = tip && publishedMarker(target,tip)?.revision;
+      print(previous ? 'Pull request: '+title+'\n\n'+requestBody(previous) : 'Fetch origin/main in the public clone to preview the pull request text.');
+      return {status:'planned',tag:planned.tag,branch:publicBranch,channel:settings.channel};
+    }
+    const candidate = staged || report.stage(commit).staged;
+    if (!staged) fetchHistory(nextRef);
+    if (!holdsReleaseTree(history,candidate,entries)) throw Error('The staged commit does not contain the verified release tree.');
+    print('Waiting for CI and the code scan on staged commit '+candidate+'.');
+    requireChecks('Staged commit '+candidate,candidate,['ci','codeql']);
+    let passed = usablePass(candidate);
+    if (!passed) {
+      // Its pass is over 24 hours old, or a public release came out since: a rerun looks again and then tests in full.
+      const {databaseId, attempt = 1} = requireStagedCi(candidate,'staged commit',false);
+      // Runs on one branch cancel each other, so a rerun here would stop the CI of a newer candidate.
+      const other = JSON.parse(gh('actions/runs?branch=next&per_page=100','--jq',
+        '[.workflow_runs[]|select(.path==".github/workflows/ci.yml" and .status!="completed")|{sha:.head_sha,url:.html_url}]')).find(run=>run.sha!==candidate);
+      if (other) throw Error('CI run '+databaseId+' no longer counts, and CI run '+other.url+' is testing another revision on next. Run this command again when it has ended.');
+      print('CI run '+databaseId+' no longer counts, so it runs again.');
+      gh('actions/runs/'+databaseId+'/rerun','-X','POST');
+      const deadline = Date.now() + checkWatchHours * 3600_000;
+      for (;;) {
+        const info = JSON.parse(gh('actions/runs/'+databaseId));
+        if (info.run_attempt > attempt && info.status === 'completed') break;
+        if (Date.now() > deadline) throw Error('CI run '+databaseId+' did not finish within '+checkWatchHours+' hours.');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,checkPollSeconds*1000);
+      }
+      passed = usablePass(candidate);
+      if (!passed) throw Error('No usable CI pass on staged commit '+candidate+'. Read CI run '+databaseId+', fix the cause and run this command again.');
+    }
+    print('Verified CI run '+passed.databaseId+' ('+passed.url+') on the files of this release.');
+
+    // The pull request holds exactly the staged files on top of public main.
+    const tip = remoteTip(publicRef);
+    if (mergedOn()) throw Error('origin/main received this release meanwhile. Run this command again.');
+    if (history(['rev-parse','FETCH_HEAD']).trim() !== tip) throw Error('origin/main advanced. Run this command again.');
+    const previous = verifyMarkerChain(source,history,tip,false);
+    if (!ancestor(source,previous,commit)) throw Error('The published commit must precede the selected release.');
+    const tree = history(['rev-parse',candidate+'^{tree}']).trim();
+    const body = requestBody(previous);
+    const proposal = history(['commit-tree',tree,'-p',tip,'-m',title],{write:true,overrides:identity}).trim();
+    const branch = 'release/'+commit.slice(0,12), branchRef = 'refs/heads/'+branch;
+    history(['push','--no-follow-tags','--recurse-submodules=no','--force-with-lease='+branchRef+':'+remoteTip(branchRef),
+      'origin',proposal+':'+branchRef],{write:true});
+    pushed('Resume with: '+resumeCommand);
+    const open = JSON.parse(gh('pulls?state=open&base='+publicBranch+'&head='+(apiOwner ? apiOwner+':' : '')+branch));
+    const bodyFile = join(scratch,'pr-body.txt');
+    writeFileSync(bodyFile,body+'\n');
+    const url = open.find(request=>request.head?.ref===branch)?.html_url ?? gh('pulls','-X','POST','-f','base='+publicBranch,'-f','head='+branch,'-f','title='+title,
+      '-F','body=@'+bodyFile,'--jq','.html_url').trim();
+    const number = /\/pull\/(\d+)$/.exec(url)?.[1];
+    if (!number) throw Error('gh did not return a pull request URL.');
+    print(url);
+    const merge = ['pulls/'+number+'/merge','-X','PUT','-f','merge_method=squash','-f','sha='+proposal];
+    // GitHub needs a moment before a new pull request can merge. It would also merge over a commit that lands on main
+    // meanwhile, so every try looks at main first. The last try reports GitHub's refusal.
+    const unmoved = () => { if (remoteTip(publicRef) !== tip) throw Error('origin/main advanced. Run this command again.'); };
+    const merged = waitFor(()=>mergedOn() || (unmoved(),
+      run('gh',['api',...api(merge[0]),...merge.slice(1)],publicRoot,{write:true,allowFailure:true}) !== undefined && mergedOn()))
+      || mergedOn() || (unmoved(), gh(...merge), mergedOn());
+    if (!merged) throw Error('The selected release has not been merged into origin/'+publicBranch+'.');
+    if (history(['rev-parse',merged+'^{tree}']).trim() !== tree) throw Error(mixed);
+    return finish(merged);
   }
   const nextTip = next && loadTip(nextRef,next);
   const staged = nextTip && (publishedMarker(read,nextTip)?.revision === commit ? nextTip : releaseCommit(read,nextTip,commit));
@@ -868,11 +941,11 @@ function publish(settings, scratch, report) {
     verifyMarkerChain(source,read,staged,false);
     if (settings.stage) {
       print('Staged public commit '+staged+'.');
-      return;
+      return {staged};
     }
   }
   const stagedTag = staged && existingCanaryTag(staged);
-  if (stagedTag && (!settings.tag || stagedTag.core !== version))
+  if (canary && stagedTag && (!settings.tag || stagedTag.core !== version))
     throw Error('The staged commit already has canary tag '+stagedTag.tag+' on origin.');
   if (canary && (settings.stage || staged || (settings.dryRun && next && !nextTip))) {
     if (settings.stage) {
@@ -896,7 +969,7 @@ function publish(settings, scratch, report) {
       history(['push','--no-follow-tags','--recurse-submodules=no','--force-with-lease='+nextRef+':'+next,
         'origin',proposal+':'+nextRef],{write:true});
       print((settings.dryRun ? 'Would stage ' : 'Staged ')+'public commit '+proposal+'.');
-      return;
+      return {staged:proposal};
     }
     if (!staged) {
       print('Would inspect origin/next for the selected revision before choosing the canary publication path.');
@@ -914,6 +987,7 @@ function publish(settings, scratch, report) {
     if (requestsRelease(staged)) return requestTag(staged,releaseDate);
     return publishTag(history,staged,releaseDate,{read,staged:true,advance:true});
   }
+  if (settings.release) return releaseStable();
   if (settings.tag) {
     if (!remote) throw Error('The selected release has not been merged into origin/'+publicBranch+'.');
     let read = history, ref = 'FETCH_HEAD';
@@ -999,7 +1073,7 @@ function publish(settings, scratch, report) {
   if (settings.merge) {
     const url = pr || '<pull-request-url>';
     const pull = 'pulls/'+(/\/pull\/(\d+)$/.exec(url)?.[1] ?? '<number>');
-    checkPullRequest(url, proposal);
+    requireChecks('The release pull request '+url, proposal);
     const usePullRequest = !canary ||
       run('gh',['api',...api('branches/'+publicBranch),'--jq','.protected'],publicRoot,{write:true}).trim() !== 'false';
     if (!(settings.dryRun && initialCanary) && head !== remoteTip(publicRef))
@@ -1043,6 +1117,12 @@ try {
   else {
     // A private directory (mkdtemp creates it with mode 0700) holds every scratch file of the publish.
     const scratch = mkdtempSync(join(tmpdir(),'crucible-public-'));
+    // --release stages through the same code as --stage, in a scratch directory of its own.
+    report.stage = ref => {
+      const own = join(scratch,'stage');
+      mkdirSync(own);
+      return publish({ref,public:settings.public,channel:'canary',stage:true,json:settings.json},own,{});
+    };
     try { result = publish(settings,scratch,report); }
     finally { rmSync(scratch,{recursive:true,force:true}); }
   }

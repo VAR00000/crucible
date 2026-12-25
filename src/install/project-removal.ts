@@ -10,7 +10,7 @@ import {costLedgerFile,CostLedger} from '../checks/cost-budget.ts';
 import {goalProject} from '../work/dependent-tickets.ts';
 import {deliveryState} from '../project/delivery-start.ts';
 import {GitDelivery,KeepWorktreeError,UncommittedChangesError} from '../project/git.ts';
-import {insidePath,samePath} from '../platform/path-identity.ts';
+import {canonicalPath,insidePath,samePath} from '../platform/path-identity.ts';
 import {removeOwnedDirectory} from '../platform/remove-owned-directory.ts';
 import {releaseBackupDirectory} from '../platform/release.ts';
 import {unansweredPlannerChat,type FactoryStore,type Intake,type Job} from '../store.ts';
@@ -35,6 +35,7 @@ export interface RemovalPreview {
     /** Worktrees with uncommitted changes to tracked files: removal is refused unless --discard-unlanded, which discards them. */dirty:{path:string;files:string[]}[];
     /** Worktrees with untracked or ignored files other than the disposable directories: refused unless --discard-unlanded, which deletes them. */leftovers:{path:string;files:string[]}[];
     /** Registered worktrees that are no longer Crucible worktrees (their .git file is gone): never read, and removal is refused whatever the flags. */broken:{path:string;reason:string}[];
+    /** Work folders whose repository is gone, cannot be read or does not know them, so nobody can say what they hold: refused unless --discard-unlanded, which deletes them (#1212). */unchecked:{path:string;repo:string}[];
     watchers:string[];grants:{identity:string;kind:'owner'|'start'}[];reminders:{name:string;note:string}[];scopes:number;answers:number};
   /** Reminders and notes of other scopes that only mention the project by name: kept. */
   mentioned:{name:string;note:string}[];
@@ -147,7 +148,7 @@ interface Survey {
   evidence:RemovalPath[];files:string[];ledgers:string[];
   /** Each entry names the repository it was found in: a goal's captured repository can differ from the project's. `dirty` lists tracked files with uncommitted changes. */
   worktrees:(RemovalPath&{branch:string;commit:string;repo:string;dirty:string[];leftovers:string[];broken?:string})[];branches:{branch:string;commit:string;repo:string}[];
-  shared:RemovalPreview['keeps']['shared'];unlanded:UnlandedBranch[];
+  shared:RemovalPreview['keeps']['shared'];unlanded:UnlandedBranch[];unchecked:RemovalPreview['removes']['unchecked'];
   counts:{assignments:number;tickets:number;landings:number;events:number};
 }
 
@@ -158,12 +159,26 @@ function jobDirectories(state:string,job:Job){
   return found.filter((path):path is string=>typeof path==='string'&&path.length>0&&insidePath(state,path));
 }
 
-function assignmentIds(state:string,intake:string){
-  const ids:string[]=[],root=join(state,'native',intake,'artifacts');
+function assignmentDirectories(state:string,intake:string){
+  const found:string[]=[],root=join(state,'native',intake,'artifacts');
   const dirs=(path:string)=>{try{return readdirSync(path,{withFileTypes:true}).filter(entry=>entry.isDirectory()).map(entry=>join(path,entry.name));}catch{return [];}};
-  const visit=(directory:string)=>{ids.push(basename(directory));for(const member of dirs(join(directory,'team')))visit(member);};
+  const visit=(directory:string)=>{found.push(directory);for(const member of dirs(join(directory,'team')))visit(member);};
   for(const run of dirs(root))for(const directory of dirs(run))visit(directory);
-  return ids;
+  return found;
+}
+const assignmentIds=(state:string,intake:string)=>assignmentDirectories(state,intake).map(path=>basename(path));
+
+/** The checkouts of a project's assignments, wherever its platform keeps them: below the state's worktrees folder or in the assignment's own evidence. */
+function workFolders(state:string,intakes:Intake[],jobs:Job[]){
+  const found=[...jobs.flatMap(job=>job.workspace?.path??[]),
+    ...intakes.flatMap(intake=>assignmentDirectories(state,intake.id).flatMap(path=>[join(state,'worktrees',basename(path),'work'),join(path,'work')]))];
+  // Most folders are gone after delivery, so the cheap look comes first.
+  return found.filter(path=>holdsFiles(path)&&insidePath(state,path));
+}
+function holdsFiles(path:string){
+  const entry=lstatSync(path,{throwIfNoEntry:false});
+  if(!entry?.isDirectory())return false;
+  try{return readdirSync(path).length>0;}catch{return true;}
 }
 
 async function survey(state:string,store:FactoryStore,id:string,options:RemovalOptions,git:GitDelivery):Promise<Survey>{
@@ -205,10 +220,9 @@ async function survey(state:string,store:FactoryStore,id:string,options:RemovalO
   const owned=new Set([...intakes.flatMap(intake=>assignmentIds(state,intake.id)),...jobs.flatMap(job=>job.id)]
     .map(item=>'factory/'+item));
   for(const job of jobs)if(job.workspace?.branch)owned.add(job.workspace.branch);
-  const repos:string[]=[];
-  for(const repo of [project.repo,...intakes.map(intake=>{try{return goalProject(store,intake,state).repo;}catch{return project.repo;}})])
-    if(!repos.some(item=>samePath(item,repo)))repos.push(repo);
-  const worktrees:Survey['worktrees']=[],branches:Survey['branches']=[],unlanded:UnlandedBranch[]=[];
+  const repos:string[]=[],repoOf=(intake:Intake)=>{try{return goalProject(store,intake,state).repo;}catch{return project.repo;}};
+  for(const repo of [project.repo,...intakes.map(repoOf)])if(!repos.some(item=>samePath(item,repo)))repos.push(repo);
+  const worktrees:Survey['worktrees']=[],branches:Survey['branches']=[],unlanded:UnlandedBranch[]=[],unchecked:Survey['unchecked']=[];
   for(const repo of repos){
     if(!existsSync(repo))continue;
     let refs:string[]=[],records:string[]=[];
@@ -246,8 +260,17 @@ async function survey(state:string,store:FactoryStore,id:string,options:RemovalO
     const unlandedHere=await unlandedBranches(git,repo,branches.filter(item=>item.repo===repo&&refs.some(ref=>ref.startsWith(item.branch+' '))),store,intakes);
     unlanded.push(...unlandedHere);
   }
+  // Every other work folder: its repository is gone or unreadable, or another clone or an enclosing repository answers at that path and does
+  // not know the folder. Nobody can say what it holds, and removal would delete it.
+  // Each path is resolved once: comparing every pair took seconds in a project with hundreds of assignments.
+  const known=new Set([...worktrees.map(item=>item.path),...otherWorkspaces,...shared.map(item=>item.item)].map(canonicalPath));
+  for(const repo of repos)for(const path of workFolders(state,intakes.filter(intake=>samePath(repoOf(intake),repo)),samePath(project.repo,repo)?jobs:[])){
+    const key=canonicalPath(path);
+    if(known.has(key)||usedElsewhere(path))continue;
+    known.add(key);unchecked.push({path,repo});
+  }
   const events=jobs.reduce((total,job)=>total+store.history(job.id).length,0);
-  return {project,intakes,jobs,goals,evidence,files,ledgers,worktrees,branches,shared,unlanded,
+  return {project,intakes,jobs,goals,evidence,files,ledgers,worktrees,branches,shared,unlanded,unchecked,
     counts:{assignments:jobs.length+intakes.reduce((total,intake)=>total+assignmentIds(state,intake.id).length,0),tickets,
       landings:store.ticketLandings(id).size,events}};
 }
@@ -308,6 +331,7 @@ async function previewFrom(state:string,id:string,found:Survey):Promise<RemovalP
       dirty:found.worktrees.filter(item=>item.dirty.length).map(item=>({path:item.path,files:item.dirty})),
       leftovers:found.worktrees.filter(item=>item.leftovers.length).map(item=>({path:item.path,files:item.leftovers})),
       broken:found.worktrees.filter(item=>item.broken).map(item=>({path:item.path,reason:item.broken!})),
+      unchecked:found.unchecked,
       watchers:footprint?.watchers??[],grants:footprint?.grants??[],reminders:footprint?.reminders??[],
       scopes:(footprint?.watchers.length??0)+identities.length,answers:footprint?.answers??0},
     mentioned:footprint?.mentioned??[],
@@ -361,6 +385,11 @@ export function formatRemovalPreview(preview:RemovalPreview):string{
     lines.push('Refused: worktrees that are not a Crucible worktree any more:');
     for(const item of removes.broken)lines.push(`  ${item.path}: ${item.reason}`);
     lines.push('  Crucible does not read or change them. Check the folder, copy anything you need, delete it yourself and run \'git worktree prune\' in the repository, then run the removal again. --discard-unlanded does not override this.');
+  }
+  if(removes.unchecked.length){
+    lines.push('Warning: work folders that cannot be checked for uncommitted files or unlanded commits, because their repository is gone, cannot be read or does not know them:');
+    for(const item of removes.unchecked)lines.push(`  ${item.path} (repository ${item.repo})`);
+    lines.push('  Put the original repository back at that path, or check out the factory/ branch of that folder again, or copy what you need first, or run the removal with --discard-unlanded to delete those folders. Without it removal refuses before anything is removed.');
   }
   if(preview.blocking.length){
     lines.push('Refused until these goals end:');
@@ -468,6 +497,10 @@ async function removeRegisteredProject(state:string,store:FactoryStore,id:string
     throw new RemovalRefused(`Project ${id} has worktrees with untracked or ignored files that removal deletes:\n`+
       preview.removes.leftovers.map(item=>`  ${item.path}: ${listed(item.files)}`).join('\n')+
       '\nNothing was removed. Copy those files first, or run the removal again with --discard-unlanded to delete them.');
+  if(preview.removes.unchecked.length&&!options.discardUnlanded)
+    throw new RemovalRefused(`Project ${id} has work folders that cannot be checked for uncommitted files or unlanded commits, because their repository is gone, cannot be read or does not know them:\n`+
+      preview.removes.unchecked.map(item=>`  ${item.path} (repository ${item.repo})`).join('\n')+
+      '\nNothing was removed. Put the original repository back at that path, or check out the factory/ branch of that folder again, or copy what you need first, or run the removal again with --discard-unlanded to delete those folders.');
   const named=options.removeIdentities??[];
   for(const name of named)if(!preview.identities.some(item=>item.name===name))
     throw new RemovalRefused(`${name} is not a superagent identity scoped only to project ${id}. Identities that can be removed with it: ${preview.identities.map(item=>item.name).join(', ')||'none'}.`);
@@ -482,7 +515,10 @@ async function removeRegisteredProject(state:string,store:FactoryStore,id:string
   // 2. The journal names what is left to delete on disk, so a run after an interruption finishes it.
   const runs=found.intakes.flatMap(intake=>[intake.temporalAdmission?.runId,intake.temporalTurn?.runId,
     ...(intake.temporalTurnHistory??[]).map(turn=>turn.runId)].filter((run):run is string=>!!run));
-  const journal:Journal={id,startedAt:new Date().toISOString(),directories:found.evidence.map(item=>item.path),
+  const journal:Journal={id,startedAt:new Date().toISOString(),directories:[...found.evidence.map(item=>item.path),
+      // Git cannot remove these, so they go like the evidence; one inside an evidence folder is already covered.
+      ...found.unchecked.map(item=>item.path).filter(path=>!found.evidence.some(item=>withinOrSame(item.path,path)))
+        .map(path=>samePath(join(path,'..','..'),join(state,'worktrees'))?join(path,'..'):path)],
     files:[...found.files,...found.ledgers],runs,goals};
   mkdirSync(join(state,'project-removals'),{recursive:true});
   writeFileSync(journalFile(state,id),JSON.stringify(journal,null,2));

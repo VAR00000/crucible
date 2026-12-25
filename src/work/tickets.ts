@@ -519,14 +519,20 @@ export function recordTicketCi(store:FactoryStore,id:string,key:string,receipt:C
   const prior=ciComments.get(posting);
   if(prior!==undefined)return prior;
   const post=async()=>{
-    store.recordTicketCi(id,key,identity,{candidate,name:check.name,conclusion,directory,...(run?{url:run.url}:{})});
+    const first=store.recordTicketCi(id,key,identity,{candidate,name:check.name,conclusion,directory,...(run?{url:run.url}:{})});
     const binding=store.tickets(id).find(item=>item.outcome===key);
     if(!binding?.ticket||binding.ciEvidence?.[identity]?.commented)return true;
     const tracker=trackerFor(store,store.intake(id),options);
     const ref=tracker&&await confirmedTicketRef(tracker,binding.ticket);
     if(!tracker||!ref)return true;
-    const result=await tracker.comment(ref,ciEvidenceText(receipt));
-    if(!result.ok)return false;
+    const name=`Crucible CI result ${identity}`,marker=tracker.config.type==='github'?`<!-- ${name} -->`:name;
+    // An earlier try may have reached the tracker without Crucible noting it (#1219).
+    const found=first?undefined:await tracker.findCommentByBodyMarker(ref,marker);
+    if(found&&!found.ok)return false;
+    if(!found?.value){
+      const result=await tracker.comment(ref,`${ciEvidenceText(receipt)}\n\n${marker}`);
+      if(!result.ok)return false;
+    }
     store.markTicketCiCommented(id,key,identity);
     return true;
   };
@@ -541,7 +547,9 @@ export async function commentTicketDecision(store:FactoryStore,id:string,key:str
     const intake=store.intake(id),binding=store.tickets(id).find(item=>item.outcome===key),tracker=trackerFor(store,intake,options);
     if(!tracker)return {commented:false,reason:noTracker};
     if(!binding?.ticket)return {commented:false,reason:'The outcome has no ticket'};
-    const done=await tracker.comment(binding.ticket,text);
+    const ref=await confirmedTicketRef(tracker,binding.ticket);
+    if(!ref)return {commented:false,reason:'The ticket binding no longer matches its tracker identity.'};
+    const done=await tracker.comment(ref,text);
     return {commented:done.ok,...(done.ok?{}:{reason:done.reason})};
   }catch(error){return {commented:false,reason:String(error)};}
 }
