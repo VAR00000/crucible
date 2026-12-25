@@ -207,14 +207,14 @@ test('silence between a chat’s own commands does not turn the next event into 
   queue.superagents.heartbeat(actor,connect+2*day);
   assert.equal(queue.superagents.resumePending('lookout'),true);
   // `superagent resume --as` clears it.
-  queue.superagents.clearResumePending('lookout');
+  queue.superagents.clearResumePending('lookout',connect+2*day+1);
   assert.equal(queue.superagents.resumePending('lookout'),false);
   // A chat that failed to receive a message was away.
   const claim=queue.reserveChatSend('lookout',connect+3*day,5_000);
   if(claim)queue.settleChatSend(claim,'Claude Code session chat not found.',connect+3*day+1,connect+3*day);
   assert.equal(queue.superagents.resumePending('lookout'),!!claim);
   // A reconnect after a long silence is the identity coming back.
-  queue.superagents.clearResumePending('lookout');
+  queue.superagents.clearResumePending('lookout',connect+3*day+2);
   queue.superagents.heartbeat(actor,connect+10*day);
   assert.equal(queue.superagents.resumePending('lookout'),false);
   queue.connectSuperagentChat(actor,'chat',connect+10*day);

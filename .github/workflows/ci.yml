@@ -21,10 +21,48 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  reuse:
+    # Finds an earlier run that passed every test on the same files. The jobs below then skip, and `ci` passes on that evidence.
+    if: github.repository == 'VAR00000/crucible'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Look for a passed run on the same files
+        id: find
+        # A manual run always tests.
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/reuse-passed-ci.mjs
+      # The release notes read the tool versions from the run on the released commit, so carry them over.
+      - uses: actions/download-artifact@v8
+        if: steps.find.outputs.run
+        continue-on-error: true
+        with:
+          name: tested-with
+          run-id: ${{ steps.find.outputs.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/tested-with
+      - uses: actions/upload-artifact@v7
+        if: steps.find.outputs.run
+        with:
+          name: tested-with
+          path: ${{ runner.temp }}/tested-with/tested-with.json
+          if-no-files-found: ignore
+          overwrite: true
+
   check:
     # Static checks, the dependency audit and the setup preview share one runner: a GitHub Free account runs at most
     # 20 jobs at once, so every job slot a run saves lets parallel CI runs start sooner.
-    if: github.repository == 'VAR00000/crucible'
+    needs: reuse
+    if: github.repository == 'VAR00000/crucible' && needs.reuse.outputs.run == ''
     runs-on: windows-latest
     steps:
       - name: Enable long paths on the disposable runner
@@ -104,7 +142,8 @@ jobs:
           overwrite: true
 
   suite:
-    if: github.repository == 'VAR00000/crucible'
+    needs: reuse
+    if: github.repository == 'VAR00000/crucible' && needs.reuse.outputs.run == ''
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -183,7 +222,8 @@ jobs:
           overwrite: true
 
   upgrade:
-    if: github.repository == 'VAR00000/crucible'
+    needs: reuse
+    if: github.repository == 'VAR00000/crucible' && needs.reuse.outputs.run == ''
     runs-on: windows-latest
     env:
       npm_config_prefer_offline: 'true'
@@ -210,7 +250,7 @@ jobs:
           node test/fixtures/ci-release-upgrade.mjs 2>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'crucible-upgrade.log')
           exit $LASTEXITCODE
       # The legs below share this job's runner and checkout (#909, #910), so they add no job slot. They are informational until they
-      # prove themselves on a runner: drop continue-on-error from both once three consecutive CI runs on `next` pass them (see "Continuous integration" in the development docs).
+      # prove themselves on a runner: drop continue-on-error from both once three consecutive CI runs that executed this job pass them (see "Continuous integration" in the development docs).
       # Until then the report step below names a failed leg, and publish-public refuses to promote past one without --override-legs.
       - name: Update with a goal in flight on the previous release
         id: in_flight
@@ -257,7 +297,8 @@ jobs:
   linux:
     # The full suite on Linux, required like the Windows one (#1052). Shards that wait for one of the account's 20
     # runners start when the short Windows jobs end, and finish before the upgrade job does.
-    if: github.repository == 'VAR00000/crucible'
+    needs: reuse
+    if: github.repository == 'VAR00000/crucible' && needs.reuse.outputs.run == ''
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -301,7 +342,8 @@ jobs:
   linux-install:
     # Install, update and uninstall on Linux (#1059), what `check` and `upgrade` do on Windows. The fixture needs Docker, which hosted
     # runners have, for the bundled Temporal server, and no secret.
-    if: github.repository == 'VAR00000/crucible'
+    needs: reuse
+    if: github.repository == 'VAR00000/crucible' && needs.reuse.outputs.run == ''
     # The oldest system docs/INSTALL.md names, so that a download needing a newer glibc fails here. The suite shards run on the newest.
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -346,38 +388,46 @@ jobs:
     name: ci
     # The coverage merge runs here instead of in its own job, so the run waits for one runner after the shards, not two.
     if: ${{ always() && github.repository == 'VAR00000/crucible' }}
-    needs: [check, suite, upgrade, linux, linux-install]
+    needs: [reuse, check, suite, upgrade, linux, linux-install]
     runs-on: windows-latest
     steps:
-      - name: Require each CI job to succeed
+      - name: Require each CI job to succeed, or an earlier pass on the same files
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
         run: |
-          $failedJobs = @((ConvertFrom-Json $env:CI_NEEDS).PSObject.Properties |
-            Where-Object { $_.Value.result -ne 'success' } |
+          $needs = ConvertFrom-Json $env:CI_NEEDS
+          $expected = if ($needs.reuse.outputs.run) { 'skipped' } else { 'success' }
+          $failedJobs = @($needs.PSObject.Properties |
+            Where-Object { $_.Value.result -ne $(if ($_.Name -eq 'reuse') { 'success' } else { $expected }) } |
             ForEach-Object { "$($_.Name) ($($_.Value.result))" })
           if ($failedJobs.Count) { throw "Required CI jobs did not succeed. $($failedJobs -join ', ')" }
       - name: Enable long paths on the disposable runner
+        if: ${{ !needs.reuse.outputs.run }}
         run: |
           Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
           git config --global core.longpaths true
       # Same workspace path as the suite shards, so the recorded coverage file URLs resolve.
       - uses: actions/checkout@v7
+        if: ${{ !needs.reuse.outputs.run }}
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v7
+        if: ${{ !needs.reuse.outputs.run }}
         with:
           node-version: '>=24.12.0 <25'
           cache: npm
       - run: npm ci
+        if: ${{ !needs.reuse.outputs.run }}
       - uses: actions/download-artifact@v8
+        if: ${{ !needs.reuse.outputs.run }}
         with:
           pattern: coverage-v8-*
           merge-multiple: true
           path: ${{ runner.temp }}/coverage-shards
       - name: Merge shard coverage and enforce the baseline
         id: report
+        if: ${{ !needs.reuse.outputs.run }}
         run: node scripts/coverage.mjs report "${{ runner.temp }}/coverage-shards" --ratchet
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && steps.report.outcome != 'skipped' }}
@@ -390,4 +440,5 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - name: Enforce the weekly flake limit
+        if: ${{ !needs.reuse.outputs.run }}
         run: node scripts/check-ci-flakes.mjs

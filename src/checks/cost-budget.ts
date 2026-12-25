@@ -313,8 +313,9 @@ function spend(rows:UsageRow[],prices:CostPolicy['prices']):SpendTotal{
    const name=model??row.model;
    const price=name!=='unknown'?modelPrice(prices,row.provider,name):undefined;
    if(!price){
-    unknownCost=true;
-    if([input,output,cached,cacheCreation].some(count=>count!==undefined)){
+    // No use costs nothing at any price, such as a turn that could not connect.
+    unknownCost ||= input!==0||output!==0||cached!==0||missingCreation||!!cacheCreation;
+    if([input,output,cached,cacheCreation].some(Boolean)){
      unpriced=true;
      if(name!=='unknown'&&!total.unpricedModels.includes(name))total.unpricedModels.push(name);
     }

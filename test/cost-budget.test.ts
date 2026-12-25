@@ -279,6 +279,54 @@ test('a resumed Claude process counts only its own usage, whether or not Claude 
  assert.deepEqual(counts(failed),[['claude-sonnet-5-6',0,0,0,0],['claude-haiku-5-5',0,0,0,0]]);
 });
 
+test('a sub-agent message that a result does not cover yet still counts (#1206)',()=>{
+ const background=(usage:ProviderUsage,tasks:string[])=>usage.claude({type:'system',subtype:'background_tasks_changed',tasks:tasks.map(task_id=>({task_id}))},0);
+ const start=()=>{
+  const usage=new ProviderUsage('claude');
+  usage.beginClaude(0);
+  background(usage,['agent']);
+  usage.claude(claudeMessage('main',4),0);
+  usage.claude(claudeMessage('done',5,'agent'),0);
+  usage.claude(claudeMessage('running',6,'agent'),0);
+  return usage;
+ };
+ const total=['claude-sonnet-5-6',9,20,200,20],running=['claude-sonnet-5-6',6,undefined,100,10];
+ const usage=start();
+ usage.claude(claudeResult([4,10,100,10],{'claude-sonnet-5-6':[9,20,200,20]}),0);
+ const sorted=(value:ProviderUsage)=>counts(value).toSorted((a,b)=>Number(b[1])-Number(a[1]));
+ assert.deepEqual(sorted(usage),[total,running]);
+ usage.claude(claudeResult([0,0,0,0],{'claude-sonnet-5-6':[9,20,200,20]}),0);
+ assert.deepEqual(sorted(usage),[total,running],'it stays while its sub-agent runs');
+ background(usage,[]);
+ usage.claude(claudeResult([2,1,100,0],{'claude-sonnet-5-6':[17,40,400,30]}),0);
+ assert.deepEqual(counts(usage),[['claude-sonnet-5-6',17,40,400,30]],'a result without background work covers everything');
+ const covered=start();
+ covered.claude(claudeResult([4,10,100,10],{'claude-sonnet-5-6':[15,30,300,30]}),0);
+ // The breakdown holds as much as was seen, perhaps with a call the stream never showed: nothing counts twice, but the output stays unknown.
+ assert.deepEqual(sorted(covered),[['claude-sonnet-5-6',15,30,300,30],['claude-sonnet-5-6',0,undefined,0,0]]);
+ const parallel=start();
+ parallel.claude(claudeMessage('other',1,'quick'),0);
+ parallel.claude(claudeResult([4,10,100,10],{'claude-sonnet-5-6':[10,30,300,30]}),0);
+ assert.ok(counts(parallel).some(([,input])=>input===6),'the message of the running sub-agent is kept, not the newest one');
+});
+
+test('a turn that used nothing never warns about a missing price (#1206)',t=>{
+ const state=mkdtempSync(join(tmpdir(),'crucible-offline-cost-'));
+ const ledger=new CostLedger(join(state,'agent-spend.sqlite'));
+ t.after(()=>{ledger.close();rmSync(state,{recursive:true,force:true});});
+ const scope:CostScope={state,project:'sample',repository:'sample',goal:'goal',role:'developer'};
+ const at='2026-12-10T12:00:00Z',policy={goal:{usd:1}};
+ assert.equal(ledger.admit('offline',scope,'claude',policy,at).admitted,true);
+ const usage=new ProviderUsage('claude',samples=>{ledger.observe('offline',samples,policy,at,undefined,undefined,'claude');});
+ usage.beginClaude(0);
+ usage.claude(claudeResult([0,0,0,0],{}),0);
+ const spend=()=>budgetStatus(ledger,state,[{scope,policy}],at).goals[0]!.spend;
+ assert.deepEqual([spend().unpriced,spend().costStatus,costBanners(ledger,state,at)],[0,'complete',[]]);
+ usage.claude(claudeResult([1,0,0,0],{}),0);
+ assert.equal(spend().unpriced,1);
+ assert.match(costBanners(ledger,state,at).join(' '),/has no price/);
+});
+
 test('a Claude worker that is stopped keeps the usage it had shown until then (#1205)',t=>{
  const state=mkdtempSync(join(tmpdir(),'crucible-stopped-cost-'));
  const ledger=new CostLedger(join(state,'agent-spend.sqlite'));
@@ -518,6 +566,30 @@ test('a planning turn names the goal budget, the spend so far and what to do whe
  writeFileSync(projectFile,JSON.stringify({costBudgets:{goal:{tokens:100_000}}}));
  assert.match(copilotIntakeCommand(intake,store.project('sample'),undefined,undefined,store).stdin!,/it has used 120,000 tokens so far\. These amounts are from when the request came in\..*do not report it as used up\./);
  assert.doesNotMatch(planningBudgetLine(store,intake)!,/when the request came in/,'a live chat reads the amounts as they are now');
+});
+
+// #1215: an amount that nobody reported is not an amount of zero.
+test('the planning turn says unknown for a spend nobody reported, and zero only when nothing was spent',t=>{
+ const root=mkdtempSync(join(tmpdir(),'hf-planning-unknown-')),store=new FactoryStore(join(root,'factory.sqlite'));
+ const projectFile=join(root,'crucible.json'),config=process.env.CRUCIBLE_CONFIG;
+ process.env.CRUCIBLE_CONFIG=join(root,'global.json');
+ t.after(()=>{
+  if(config===undefined)delete process.env.CRUCIBLE_CONFIG;else process.env.CRUCIBLE_CONFIG=config;
+  store.close();rmSync(root,{recursive:true,force:true});
+ });
+ writeFileSync(projectFile,JSON.stringify({costBudgets:{goal:{tokens:2_000_000,usd:20}}}));
+ store.registerProject({id:'sample',repo:root,target:'main',checks:[],configFile:projectFile});
+ const intake=store.createIntake('sample','Add an export');
+ const scope={state:normalizedCostState(root),project:'sample',repository:canonicalPath(root),goal:intake.id,role:'orchestrator' as const};
+ const record=(usage:Parameters<CostLedger['record']>[5])=>{
+  const ledger=new CostLedger(costLedgerFile(root));
+  try{ledger.record(randomUUID(),scope,'claude',{},new Date().toISOString(),usage,undefined,undefined,true);}finally{ledger.close();}
+ };
+ assert.match(planningBudgetLine(store,intake)!,/it has used 0 tokens and USD 0 so far\./);
+ record([]);
+ assert.match(planningBudgetLine(store,intake)!,/it has used unknown tokens and unknown dollars so far\./);
+ record([{input:100_000,output:20_000,cached:0,cacheCreation:0,model:'claude-sonnet-5-5'}]);
+ assert.match(planningBudgetLine(store,intake)!,/it has used at least 120,000 tokens and at least USD 0\.4 so far\./);
 });
 
 test('a removed project takes the warnings of its own goals along, and its spend stays in the totals (#1093)',t=>{

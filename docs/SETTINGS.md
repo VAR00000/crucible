@@ -159,7 +159,7 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 | Project | `cleanup` | `retainDays` for Blocked or Cancelled worktrees. |
 | Project | `tracker` | GitHub, Azure DevOps or local-only ticket binding; `tracker.scope` narrows an Azure DevOps queue. |
 | Project | `intake` | `workflow` chooses whether intake suggests, skips or applies an engineering route. |
-| Project | `planning` | `requireCaseBlock`: set false to make each ticket's list of cases optional. |
+| Project | `planning` | `requireCaseBlock`: set false to make each ticket's list of cases optional. A damaged list still holds its ticket. |
 | Project | `architecture` | `rules` selects the project's architecture guidance file. `words` is the length that `crucible architecture check` allows `ARCHITECTURE.md` (default 500). |
 | Project | `stall` | Minutes without progress before a stall warning: `ciMinutes` (20), `resourceMinutes` (30) and `activityMinutes` (45). |
 | Project | `codebaseMemory` | Set false to turn off worktree indexing. |

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {delimiter, join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 // @ts-expect-error The release workflow script is plain JavaScript.
 import {publishRequest, requestFile} from '../scripts/canary-release.mjs';
@@ -49,6 +49,7 @@ function fixture(t: TestContext) {
   const github = (method: string, path: string, fields?: Record<string, unknown>) => {
     calls.push({method, path, ...(fields ? {fields} : {})});
     if (path.startsWith('actions/runs?head_sha=')) return {workflow_runs: state.ci};
+    if (path.startsWith('actions/workflows/ci.yml/runs?')) return {workflow_runs: []};
     if (path.startsWith('releases/tags/')) return state.release;
     if (method === 'POST' && path === 'releases') return state.release = {prerelease: fields?.prerelease, html_url: 'https://example.test/r'};
     if (path.startsWith('git/ref/heads/')) {
@@ -175,41 +176,45 @@ for (const [name, prepare, message] of stableRefusals) {
   });
 }
 
-test('a canary request may name a passed CI run on the same tree without the PUBLISHED marker (#819)', t => {
-  const f = fixture(t);
-  const rows = f.git(['ls-tree', f.staged])!.split('\n').filter(row => row && !row.endsWith('\tPUBLISHED'));
-  const tree = execFileSync('git', ['mktree'], {cwd: f.work, input: rows.join('\n')+'\n', encoding: 'utf8'}).trim();
-  const reused: Record<string, unknown> = {id: 730, html_url: 'https://example.test/runs/730', head_sha: 'c'.repeat(40),
-    path: '.github/workflows/ci.yml', event: 'push', status: 'completed', conclusion: 'success', head_commit: {tree_id: tree}};
+test('a stable release request does not wait for main when the same files passed, and refuses any other pass', t => {
+  const f = stableFixture(t);
   f.state.ci = [];
-  const github = f.github;
-  const publish = (sha: string) => publishRequest({git: f.git, request: sha, branch: 'release-request/'+tag, log: () => {},
+  const release = () => publishRequest({git: f.git, request: f.request(), branch: 'release-request/'+f.stable, log: () => {},
     github: (method: string, path: string, fields?: Record<string, unknown>) =>
-      path === 'actions/runs/730' ? reused : path === 'actions/runs/731' ? undefined : github(method, path, fields)});
-
-  assert.throws(() => publish(f.request()), /No successful CI/);
-  for (const change of [{head_commit: {tree_id: f.git(['rev-parse', f.staged+'^{tree}'])!.trim()}}, {event: 'pull_request'},
-    {conclusion: 'failure'}, {status: 'in_progress', conclusion: null}, {path: '.github/workflows/other.yml'}]) {
-    const saved = {...reused};
-    Object.assign(reused, change);
-    assert.throws(() => publish(f.request({ciRun: 730})), /CI run 730 is not a successful/);
-    for (const key of Object.keys(reused)) delete reused[key];
-    Object.assign(reused, saved);
-  }
-  for (const ciRun of ['x', 0, 1.5, null]) assert.throws(() => publish(f.request({ciRun})), /positive run id/);
-  assert.throws(() => publish(f.request({ciRun: 731})), /CI run 731 is not a successful/);
-  // A named run is checked even when another run on the exact commit passed: it is what the notes cite.
-  f.state.ci = [{id: 7, html_url: 'https://example.test/runs/7', head_sha: f.staged, path: '.github/workflows/ci.yml',
-    event: 'push', status: 'completed', conclusion: 'success'}];
-  reused.conclusion = 'failure';
-  assert.throws(() => publish(f.request({ciRun: 730})), /CI run 730 is not a successful/);
-  reused.conclusion = 'success';
-  assert.deepEqual(publish(f.request({ciRun: 730})), {tag, commit: f.staged});
-  assert.equal(run(f.bare, 'rev-parse', tag+'^{commit}'), f.staged);
+      path.startsWith('actions/workflows/ci.yml/runs?') ? {workflow_runs: [passed]} :
+      path === 'actions/runs/730/jobs?per_page=100' ? {jobs: [{name: 'upgrade', conclusion: 'success', started_at: new Date().toISOString()}]} :
+      path.startsWith('actions/runs/730/artifacts') ? {artifacts: []} : path === 'releases?per_page=100' ? [] : f.github(method, path, fields)});
+  const passed = {id: 730, html_url: 'https://example.test/runs/730', event: 'push', head_branch: 'crucible/ci/cloud-1', status: 'completed',
+    conclusion: 'success', path: '.github/workflows/ci.yml', head_commit: {tree_id: 'd'.repeat(40)}};
+  assert.throws(release, /No successful CI \(ci\.yml\) push run on main/);
+  assert.equal(run(f.bare, 'tag'), '');
+  const rows = run(f.work, 'ls-tree', f.staged).split('\n').filter(row => !row.endsWith('\tPUBLISHED'));
+  passed.head_commit.tree_id = execFileSync('git', ['mktree'], {cwd: f.work, input: rows.join('\n')+'\n', encoding: 'utf8'}).trim();
+  assert.deepEqual(release(), {tag: f.stable, commit: f.staged});
 });
 
-test('a stable request may not name a reused CI run (#819)', t => {
+// The workflow runs on Ubuntu. A hundred releases with their notes are more than Node reads from a command by default.
+test('the workflow script reads GitHub answers over 1 MiB', {skip: process.platform === 'win32'}, t => {
   const f = stableFixture(t);
-  assert.throws(() => publishRequest({git: f.git, github: f.github, request: f.request({ciRun: 730}),
-    branch: 'release-request/'+f.stable, log: () => {}}), /only for a canary/);
+  const sha = f.request();
+  run(f.work, 'switch', '-q', '--detach', sha);
+  const tree = execFileSync('git', ['mktree'], {cwd: f.work, encoding: 'utf8',
+    input: run(f.work, 'ls-tree', f.staged).split('\n').filter(row => !row.endsWith('\tPUBLISHED')).join('\n')+'\n'}).trim();
+  const bin = mkdtempSync(join(tmpdir(), 'canary-release-gh-'));
+  t.after(() => rmSync(bin, {recursive: true, force: true}));
+  writeFileSync(join(bin, 'gh'), `#!${process.execPath}
+const [, , , , method, path] = process.argv;
+const answer = value => process.stdout.write(JSON.stringify(value));
+if (method === 'POST') answer({html_url: 'https://example.test/r'});
+else if (path.includes('/releases/tags/') || path.includes('/git/ref/')) { console.error('HTTP 404'); process.exitCode = 1; }
+else if (path.includes('/releases?')) answer([{draft: false, tag_name: 'v1.0.0', published_at: '2020-01-01T00:00:00Z', body: 'x'.repeat(2 ** 21)}]);
+else if (path.includes('/jobs?')) answer({jobs: [{name: 'upgrade', conclusion: 'success', started_at: new Date().toISOString()}]});
+else if (path.includes('/artifacts?')) answer({artifacts: []});
+else if (path.includes('/ci.yml/runs?')) answer({workflow_runs: [{id: 730, event: 'push', head_branch: 'crucible/ci/cloud-1', status: 'completed',
+  conclusion: 'success', path: '.github/workflows/ci.yml', html_url: 'https://example.test/runs/730', head_commit: {tree_id: '${tree}'}}]});
+else answer({workflow_runs: []});
+`, {mode: 0o755});
+  execFileSync(process.execPath, [join(import.meta.dirname, '..', 'scripts', 'canary-release.mjs')], {cwd: f.work, stdio: 'pipe',
+    env: {...process.env, PATH: bin+delimiter+process.env.PATH, GITHUB_REPOSITORY: 'fixture/public', GITHUB_SHA: sha, RELEASE_BRANCH: 'release-request/'+f.stable}});
+  assert.equal(run(f.bare, 'rev-parse', f.stable+'^{commit}'), f.staged);
 });

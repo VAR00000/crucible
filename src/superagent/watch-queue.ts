@@ -4,6 +4,7 @@ import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {reportOutput} from '../platform/report-output.ts';
+import {processIdentity} from '../platform/process-identity.ts';
 import {openReadOnlyDatabase} from '../platform/sqlite-read-only.ts';
 import {FactoryStore} from '../store.ts';
 import {applyRemoteWriterReport,remoteWriterRunners,type RemoteWriterInput,type RemoteWriterReport,type RemoteWriterRequest} from '../agents/remote-writer.ts';
@@ -306,6 +307,25 @@ function processAlive(pid:number) {
   catch(error) {return (error as NodeJS.ErrnoException).code!=='ESRCH';}
 }
 
+/**
+ * Whether the recorded log writer (`<pid>:<random>:<creation identity>`) still runs. Windows and Linux reuse process numbers, so the number
+ * alone would let a stranger hold the log after a crash (#1218). A writer that could not read its own identity left it empty.
+ */
+function logWriterAlive(owner:string) {
+  const [number,,identity]=owner.split(':'),pid=Number(number);
+  if(identity===undefined||!processAlive(pid))return false;
+  if(!identity)return true;
+  try {return processIdentity(pid)===identity;}
+  catch {return true;}
+}
+
+let knownIdentity:string|undefined;
+/** Read once per process, because Windows starts a helper for it. Empty when it cannot be read: others then go by the process number. */
+function ownIdentity() {
+  if(knownIdentity===undefined)try {knownIdentity=processIdentity(process.pid)??'';} catch {knownIdentity='';}
+  return knownIdentity;
+}
+
 function logLine(body:string,output:ReturnType<typeof reportOutput>) {
   if(Buffer.byteLength(body)>maxLogBytes)return Buffer.from('{"event":"oversize-audit-record"}\n');
   const record=JSON.parse(body);
@@ -604,7 +624,8 @@ export class WatchQueue {
   private readonly queueIdentity:{dev:bigint;ino:bigint};
   private readonly output:ReturnType<typeof reportOutput>;
   private readonly logFile:string;
-  private readonly logOwner=process.pid+':'+randomUUID();
+  private readonly logId=randomUUID();
+  private get logOwner() {return `${process.pid}:${this.logId}:${ownIdentity()}`;}
   private logPending=false;
   private logFailed=false;
   private readonly autoOwnerWake:boolean;
@@ -716,11 +737,12 @@ export class WatchQueue {
     let owns=false;
     try {
       if(!this.db.prepare('SELECT 1 FROM watch_log LIMIT 1').get())return;
-      const owner=this.meta('log-owner');
-      if(owner&&owner!==this.logOwner&&processAlive(Number(owner.split(':')[0])))return;
+      // Before the transaction: a slow identity lookup must not hold the write lock of the queue.
+      const self=this.logOwner,owner=this.meta('log-owner');
+      if(owner&&owner!==self&&logWriterAlive(owner))return;
       owns=this.transaction(()=>{
         if(this.meta('log-owner')!==owner)return false;
-        this.setMeta('log-owner',this.logOwner);
+        this.setMeta('log-owner',self);
         return true;
       });
       if(!owns)return;

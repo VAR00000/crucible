@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {appendFileSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {codexLog,describeTool,replyProse,roleLog} from '../src/dashboard/dashboard-activity.ts';
+import {codexLog,describeTool,replyProse,roleLog,toolCommand} from '../src/dashboard/dashboard-activity.ts';
 
 test('tool requests read as plain actions with worktree-relative paths',()=>{
   assert.equal(describeTool({name:'Bash',arguments:{command:'npm test -- test/a.test.ts\nsecond line'}}),'Running tests');
@@ -102,4 +102,17 @@ test('an unterminated journal record is never kept beyond its cap, and the next 
     for(let refresh=0;refresh<8&&codexLog(directory)?.now!=='Running tests';refresh++);
     assert.equal(codexLog(directory)?.now,'Running tests','the record after the dropped one reads');
   }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+test('the tools of every CLI read the same on the dashboard, whatever name and argument each uses (#1216)',()=>{
+  const read=(name:string,args:object)=>[describeTool({name,arguments:args}),toolCommand({name,arguments:args})];
+  for(const name of ['Bash','PowerShell','shell','bash','powershell'])assert.deepEqual(read(name,{command:'npm test'}),['Running tests','npm test'],name);
+  const path='/state/worktrees/a/work/src/a.ts';
+  assert.deepEqual(read('view',{path}),read('Read',{file_path:path}));
+  assert.deepEqual(read('str_replace_editor',{command:'view',path}),read('Read',{file_path:path}));
+  for(const name of ['edit','create','str_replace_editor'])assert.deepEqual(read(name,{path}),['Editing src/a.ts',undefined],name);
+  assert.deepEqual(read('grep',{pattern:'total'}),['Searching for total',undefined]);
+  assert.deepEqual(read('glob',{pattern:'**/*.ts'}),['Finding files matching **/*.ts',undefined]);
+  assert.deepEqual(read('web_fetch',{url:'https://example.com'}),['Looking up https://example.com',undefined]);
+  assert.deepEqual(read('report_intent',{}),['Using report_intent',undefined]);
 });

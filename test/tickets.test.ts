@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {announceBlockedTicket,claimPlanTickets,openTickets,settleTicket,settleObservedTickets,takenTicketsQuestion} from '../src/work/tickets.ts';
+import {announceBlockedTicket,claimPlanTickets,commentTicketDecision,openTickets,settleTicket,settleObservedTickets,takenTicketsQuestion} from '../src/work/tickets.ts';
 import type {Project} from '../src/project/project.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {nextIssue} from '../src/project/issues.ts';
@@ -731,6 +731,25 @@ test('a delivered ticket closes after its GitHub repository was renamed, and a r
       assert.ok(writes.every(args=>args[2]===`https://github.com/${configured}/issues/41`),'every write names the configured repository: '+JSON.stringify(writes));
     }finally{store.close();}
   }
+});
+
+test('a decision is commented only on a ticket of the project\'s own repository (#1213)',async()=>{
+  const {store,env,calls}=fixture({type:'github',repo:'acme/widgets'});
+  try{
+    const intake=settledIntake(store,{brief:{outcome:'Export reports',acceptance:['Export CSV'],dependencies:[]}});
+    const binding=(await openTickets(store,intake.id,{env})).tickets[0]!;
+    store.saveTicket({...binding,ticket:{...binding.ticket!,id:'41',url:'https://github.com/acme/gadgets/issues/41'}});
+    const decide=async(names:object)=>{
+      const before=calls().length,done=await commentTicketDecision(store,intake.id,'outcome','Crucible decision',{env:{...env,FAKE_GH_RENAMED:JSON.stringify(names)}});
+      return {done,comments:calls().slice(before).filter(call=>call.args[1]==='comment').map(call=>call.args[2])};
+    };
+    // Someone else took the old name.
+    const foreign=await decide({});
+    assert.equal(foreign.done.commented,false);
+    assert.match(foreign.done.reason??'',/tracker identity/);
+    assert.deepEqual(foreign.comments,[]);
+    assert.deepEqual(await decide({'acme/gadgets':'acme/widgets'}),{done:{commented:true},comments:['https://github.com/acme/widgets/issues/41']});
+  }finally{store.close();}
 });
 
 test('a delivered ticket never shows a factory obligation as unmet',async()=>{

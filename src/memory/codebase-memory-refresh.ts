@@ -68,15 +68,21 @@ export function runnerIdentity(pid:number|undefined):string|undefined{
  * The recorded runner is alive only when the process with its pid still has the identity recorded with it, and on Windows (given the worker's job)
  * is inside that job. A bare pid proves nothing: pids are reused. Without a recorded identity the runner cannot be told from a stranger, so it is gone.
  */
-export function processAlive(pid:number|undefined,identity?:string,job?:string):boolean{
+export function processAlive(pid:number|undefined,identity?:string,job?:string,lookup=processIdentity):boolean{
  if(pid===undefined||identity===undefined)return false;
  // An identity that cannot be read right now (a Windows lookup that timed out under load) does not prove the runner gone: only an absent
  // process or a different identity does. The ceiling still ends a runner that never reports.
  let current:string|undefined;
- try{current=processIdentity(pid);}catch{return true;}
+ try{current=lookup(pid);}catch{return true;}
  if(current!==identity)return false;
  if(process.platform==='win32'&&job!==undefined)try{return workerJobMembership(job,pid,identity)==='owned';}catch{return false;}
  return true;
+}
+/** The same process for certain. Only this earns it a signal: an identity that cannot be read right now may be a stranger's (#1220). */
+export function runnerVerified(pid:number|undefined,identity?:string,job?:string,lookup=processIdentity):boolean{
+ if(pid===undefined||identity===undefined)return false;
+ try{if(lookup(pid)!==identity)return false;}catch{return false;}
+ return processAlive(pid,identity,job);
 }
 type Alive=(pid:number|undefined,identity?:string,job?:string)=>boolean;
 
@@ -131,7 +137,7 @@ export function graphCommitNotice(state:RefreshState|undefined,head:string,graph
  * verified runner is terminated: `taskkill /T` follows parent-pid lineage, which can name unrelated processes after pid reuse, and the job helper has no
  * call that ends one verified process, so what the runner started ends with the worker's job.
  */
-export function stopRefreshRunner(pid:number,identity?:string,job?:string,alive:Alive=processAlive,platform:NodeJS.Platform=process.platform,
+export function stopRefreshRunner(pid:number,identity?:string,job?:string,alive:Alive=runnerVerified,platform:NodeJS.Platform=process.platform,
  send:(pid:number,signal:NodeJS.Signals)=>unknown=(target,signal)=>process.kill(target,signal)):Promise<void>{
  if(!alive(pid,identity,job))return Promise.resolve();
  for(const target of platform==='win32'?[pid]:[-pid,pid])try{send(target,'SIGKILL');}catch{/* Already gone, or not a group leader. */}

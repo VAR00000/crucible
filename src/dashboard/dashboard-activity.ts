@@ -23,23 +23,32 @@ function tail(path:string,size:number):string{
   return size>length?text.slice(text.indexOf('\n')+1):text;
 }
 
+/** Copilot names its tools in lower case and passes a file as `path`; each reads like the same tool of the other CLIs (#1216). */
+const copilotTools:Record<string,string>={bash:'Bash',powershell:'PowerShell',view:'Read',edit:'Edit',create:'Write',str_replace_editor:'Edit',
+  grep:'Grep',glob:'Glob',task:'Task',web_fetch:'WebFetch',web_search:'WebSearch',update_todo:'TodoWrite'};
+function toolRequest(request:{name?:unknown;arguments?:unknown}){
+  const input=(request.arguments&&typeof request.arguments==='object'?request.arguments:{}) as Record<string,unknown>;
+  const given=typeof request.name==='string'?request.name:'a tool';
+  const name=given==='str_replace_editor'&&input.command==='view'?'Read':Object.hasOwn(copilotTools,given)?copilotTools[given]!:given;
+  return {name,input};
+}
+
 /** The raw shell command of a tool request, kept behind its description. */
 export function toolCommand(request:{name?:unknown;arguments?:unknown}):string|undefined{
-  const input=(request.arguments&&typeof request.arguments==='object'?request.arguments:{}) as Record<string,unknown>;
-  return ['Bash','PowerShell','shell'].includes(request.name as string)&&typeof input.command==='string'&&input.command.trim()?
+  const {name,input}=toolRequest(request);
+  return ['Bash','PowerShell','shell'].includes(name)&&typeof input.command==='string'&&input.command.trim()?
     clean(rawCommand(input.command),2000):undefined;
 }
 
 /** A plain description of one tool request. */
 export function describeTool(request:{name?:unknown;arguments?:unknown}):string{
-  const name=typeof request.name==='string'?request.name:'a tool';
-  const input=(request.arguments&&typeof request.arguments==='object'?request.arguments:{}) as Record<string,unknown>;
+  const {name,input}=toolRequest(request);
   const text=(value:unknown)=>typeof value==='string'?clean(value.split(/\r?\n/)[0]!,140):'';
   switch(name){
     case 'Bash':case 'PowerShell':case 'shell':
       return text(input.description)||(typeof input.command==='string'&&input.command.trim()?describeCommand(input.command):'Running a command');
-    case 'Edit':case 'MultiEdit':case 'Write':case 'NotebookEdit':return 'Editing '+shortPath(input.file_path??input.notebook_path);
-    case 'Read':return 'Reading '+shortPath(input.file_path);
+    case 'Edit':case 'MultiEdit':case 'Write':case 'NotebookEdit':return 'Editing '+shortPath(input.file_path??input.notebook_path??input.path);
+    case 'Read':return 'Reading '+shortPath(input.file_path??input.path);
     case 'Grep':return 'Searching for '+(text(input.pattern)||'text');
     case 'Glob':return 'Finding files matching '+(text(input.pattern)||'a pattern');
     case 'Agent':case 'Task':return 'Delegating: '+(text(input.description)||'a subtask');

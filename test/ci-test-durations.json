@@ -211,6 +211,7 @@
   "test/public-releases.test.ts": 5,
   "test/public-scan.test.ts": 7,
   "test/publish-public-promotion.test.ts": 179,
+  "test/publish-public-release.test.ts": 90,
   "test/publish-public.test.ts": 703,
   "test/recovery-handoff.test.ts": 13,
   "test/regex-backtracking.test.ts": 2,

@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.5.2
+
+### What changed
+
+- **In short:** a bug fix release. Removing a project no longer deletes unfinished work when its repository was moved or deleted. The spend of Claude workers is counted more completely and says so when a part is unknown. Repairs that make progress are no longer stopped by mistake, and comments reach the right GitHub issue, once. Every change is listed below.
+- With a dollar limit set, a Claude worker that starts without a connection no longer makes the dashboard warn for the rest of the day that a price is missing (#1206).
+- When a Claude worker is stopped while a background sub-agent writes a message, the part that Claude Code already showed counts where Crucible can tell that it is missing. Otherwise the spend says "partly unknown" instead of looking complete (#1206).
+- Removing a project whose repository was moved, deleted or cloned again no longer deletes its work folders without asking. Crucible lists the folders that it cannot check and refuses until the repository is back or `--discard-unlanded` is passed (#1212).
+- A decision is commented on a GitHub issue only after GitHub confirmed that it belongs to the project's repository, so a repository that took over an old name gets no comment (#1213).
+- With `planning.requireCaseBlock` set to `false`, a ticket whose list of cases is damaged waits for you instead of starting without the cases (#1214).
+- The Orchestrator reads an unknown spend as unknown, not as 0 tokens, and a partly known one as "at least" (#1215).
+- The dashboard describes the commands and files of a Copilot worker like those of Claude and Codex (#1216).
+- Two failed checks that name different files in the temporary folder no longer count as the same failure, so repairs that move on are not stopped (#1217).
+- `watcher.log` is written again after a crash, also when another process got the old process number (#1218).
+- The result of a remote CI check is commented once on its ticket, also when Crucible was interrupted right after posting (#1219).
+- A background refresh of the code map is stopped only when Crucible can confirm that the process is its own (#1220).
+
+### What to do after updating
+
+- Restart a superagent chat that was open during the update if it does not say what is new by itself.
+- Run `crucible doctor` and apply what it suggests.
+
 ## 1.5.1
 
 ### What changed

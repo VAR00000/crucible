@@ -175,7 +175,7 @@ function budgeted(s,scopeName){
     spent(goal){
       const ledger=new CostLedger(costLedgerFile(s.state)),policy={goal:{tokens:10}},id=randomUUID();
       const scope={state:normalizedCostState(s.state),project:'sample',repository:canonicalPath(dirname(s.config)),goal,role:'developer'};
-      try{ledger.admit(id,scope,'claude',policy);ledger.observe(id,[{input:8,output:4,cached:0}],policy);}finally{ledger.close();}
+      try{ledger.admit(id,scope,'claude',policy);ledger.observe(id,[{input:8,output:4,cached:0,cacheCreation:0}],policy);}finally{ledger.close();}
     },
   };
 }
